@@ -2,11 +2,10 @@
 //!
 //! Sources : <https://ai.google.dev/api/live> et
 //! <https://ai.google.dev/gemini-api/docs/live-api/live-translate>.
-//! La documentation n'est pas cohérente sur l'emplacement des configurations
-//! de transcription : les deux variantes sont prises en charge, celle qui est
-//! réellement acceptée sera fixée par le spike S-a. Les messages serveur
-//! utilisés dans les tests sont rédigés d'après la documentation, en attendant
-//! des captures réelles.
+//! Vérifié contre le serveur (spike S-a, 2026-10-14) : les configurations de
+//! transcription vont à la racine de `setup`. Dans `generationConfig`, comme le
+//! montre la page live-translate, le serveur ferme avec 1007 « Unknown name
+//! inputAudioTranscription at setup.generation_config ».
 
 use std::time::Duration;
 
@@ -15,15 +14,6 @@ use voxbridge_core::pcm;
 
 pub const WS_ENDPOINT: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 pub const INPUT_MIME: &str = "audio/pcm;rate=16000";
-
-/// Emplacement des configurations de transcription dans le message `setup`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SetupVariant {
-    /// À la racine de `setup` (référence de l'API, SDK Python).
-    Root,
-    /// Dans `generationConfig` (exemple de la page live-translate).
-    InGenerationConfig,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetupParams {
@@ -52,10 +42,8 @@ struct ClientSetup {
 struct Setup {
     model: String,
     generation_config: GenerationConfig,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input_audio_transcription: Option<Empty>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output_audio_transcription: Option<Empty>,
+    input_audio_transcription: Empty,
+    output_audio_transcription: Empty,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_resumption: Option<SessionResumptionConfig>,
 }
@@ -65,10 +53,6 @@ struct Setup {
 struct GenerationConfig {
     response_modalities: [&'static str; 1],
     translation_config: TranslationConfig,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input_audio_transcription: Option<Empty>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output_audio_transcription: Option<Empty>,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,11 +70,7 @@ struct SessionResumptionConfig {
 }
 
 /// Premier message à envoyer après l'ouverture du WebSocket.
-pub fn setup_message(params: &SetupParams, variant: SetupVariant) -> String {
-    let (root, nested) = match variant {
-        SetupVariant::Root => (Some(Empty {}), None),
-        SetupVariant::InGenerationConfig => (None, Some(Empty {})),
-    };
+pub fn setup_message(params: &SetupParams) -> String {
     let msg = ClientSetup {
         setup: Setup {
             model: format!("models/{}", params.model),
@@ -100,11 +80,9 @@ pub fn setup_message(params: &SetupParams, variant: SetupVariant) -> String {
                     target_language_code: params.target_language_code.clone(),
                     echo_target_language: params.echo_target_language,
                 },
-                input_audio_transcription: nested,
-                output_audio_transcription: nested,
             },
-            input_audio_transcription: root,
-            output_audio_transcription: root,
+            input_audio_transcription: Empty {},
+            output_audio_transcription: Empty {},
             session_resumption: params.session_resumption.then(|| SessionResumptionConfig {
                 handle: params.resume_handle.clone(),
             }),
@@ -288,9 +266,9 @@ mod tests {
     }
 
     #[test]
-    fn setup_root_variant() {
+    fn setup_message_accepted_by_server() {
         assert_eq!(
-            as_value(&setup_message(&params(), SetupVariant::Root)),
+            as_value(&setup_message(&params())),
             json!({"setup": {
                 "model": "models/gemini-3.5-live-translate-preview",
                 "generationConfig": {
@@ -305,26 +283,19 @@ mod tests {
     }
 
     #[test]
-    fn setup_generation_config_variant_with_resume_handle() {
+    fn setup_with_echo_and_resume_handle() {
         let p = SetupParams {
             echo_target_language: true,
             target_language_code: "en".into(),
             resume_handle: Some("abc".into()),
             ..params()
         };
+        let v = as_value(&setup_message(&p));
         assert_eq!(
-            as_value(&setup_message(&p, SetupVariant::InGenerationConfig)),
-            json!({"setup": {
-                "model": "models/gemini-3.5-live-translate-preview",
-                "generationConfig": {
-                    "responseModalities": ["AUDIO"],
-                    "translationConfig": {"targetLanguageCode": "en", "echoTargetLanguage": true},
-                    "inputAudioTranscription": {},
-                    "outputAudioTranscription": {}
-                },
-                "sessionResumption": {"handle": "abc"}
-            }})
+            v["setup"]["generationConfig"]["translationConfig"],
+            json!({"targetLanguageCode": "en", "echoTargetLanguage": true})
         );
+        assert_eq!(v["setup"]["sessionResumption"], json!({"handle": "abc"}));
     }
 
     #[test]
@@ -333,7 +304,7 @@ mod tests {
             session_resumption: false,
             ..params()
         };
-        let v = as_value(&setup_message(&p, SetupVariant::Root));
+        let v = as_value(&setup_message(&p));
         assert!(v["setup"].get("sessionResumption").is_none());
     }
 

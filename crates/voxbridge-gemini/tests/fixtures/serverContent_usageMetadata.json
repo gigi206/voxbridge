@@ -1,0 +1,20 @@
+{
+  "serverContent": {},
+  "usageMetadata": {
+    "promptTokenCount": 50,
+    "promptTokensDetails": [
+      {
+        "modality": "AUDIO",
+        "tokenCount": 50
+      }
+    ],
+    "responseTokenCount": 50,
+    "responseTokensDetails": [
+      {
+        "modality": "AUDIO",
+        "tokenCount": 50
+      }
+    ],
+    "totalTokenCount": 100
+  }
+}

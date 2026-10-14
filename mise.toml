@@ -29,10 +29,10 @@ run = [
 ]
 
 [tasks.spike-gemini]
-run = "cargo run --release -p voxbridge-gemini --example spike_gemini"
+run = "cargo run --release -p voxbridge-gemini --example spike_gemini --"
 
 [tasks.spike-hibiki]
-run = "cargo run --release -p voxbridge-hibiki --features cuda --example spike_hibiki"
+run = "cargo run --release -p voxbridge-hibiki --features cuda --example spike_hibiki --"
 
 [tasks.spike-audio]
-run = "cargo run --release -p voxbridge-audio-pw --example spike_pw"
+run = "cargo run --release -p voxbridge-audio-pw --example spike_pw --"
