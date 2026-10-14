@@ -19,7 +19,7 @@ use crate::model::{FRAME, HibikiFiles, SAMPLE_RATE, Translator, TranslatorOption
 use crate::scheduler::{ResetPolicy, ResetScheduler};
 
 /// Attente quand moins de 80 ms d'audio sont disponibles.
-const POLL: Duration = Duration::from_millis(5);
+const POLL: Duration = Duration::from_millis(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceChoice {
@@ -118,6 +118,7 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
     let mut scheduler = ResetScheduler::new(ResetPolicy::default());
     let mut tap = LatencyTap::new(side, SAMPLE_RATE, SAMPLE_RATE);
     let mut frame = [0.0f32; FRAME];
+    let mut silence = [0.0f32; FRAME];
     while !stop.load(Ordering::Relaxed) {
         if io.input.slots() < FRAME {
             std::thread::sleep(POLL);
@@ -149,7 +150,15 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
         {
             translator.reset();
         }
-        io.output.write(&mut out.audio);
+        if out.audio.is_empty() {
+            // Les 2 premiers pas après une réinitialisation ne produisent pas
+            // d'audio : du silence garde la sortie au rythme de l'entrée (sinon
+            // 160 ms manquent et le tampon de sortie se vide, vu en endurance J1).
+            silence.fill(0.0);
+            io.output.write(&mut silence);
+        } else {
+            io.output.write(&mut out.audio);
+        }
         if let Some(event) = tap.levels(Instant::now()) {
             emit(event);
         }

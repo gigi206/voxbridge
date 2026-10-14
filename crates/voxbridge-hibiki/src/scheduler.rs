@@ -28,7 +28,9 @@ impl Default for ResetPolicy {
     fn default() -> Self {
         Self {
             input_silence_ms: 1_500,
-            output_silence_ms: 500,
+            // La traduction d'une phrase contient des pauses : avec 500 ms, une
+            // réinitialisation pouvait en couper la fin (endurance J1).
+            output_silence_ms: 1_500,
             min_session_ms: 60_000,
             forced_margin_steps: 50,
             voice_dbfs: -45.0,
@@ -134,10 +136,11 @@ mod tests {
         assert!(run(&mut s, steps(70_000), &VOICE, &VOICE).is_empty());
         // Pause : la traduction déborde de 3 s, puis silence complet.
         assert!(run(&mut s, steps(3_000), &SILENCE, &VOICE).is_empty());
-        let resets = run(&mut s, steps(2_000), &SILENCE, &SILENCE);
-        // Entrée silencieuse depuis 3 s ; 500 ms de sortie silencieuse = 7 pas
-        // de 80 ms (560 ms) → index 6.
-        assert_eq!(resets, vec![(6, ResetReason::Pause)]);
+        let resets = run(&mut s, steps(3_000), &SILENCE, &SILENCE);
+        // Entrée silencieuse depuis 3 s : il faut encore `output_silence_ms` de
+        // sortie silencieuse, arrondis au pas de 80 ms supérieur.
+        let needed = ResetPolicy::default().output_silence_ms.div_ceil(STEP_MS);
+        assert_eq!(resets, vec![(needed - 1, ResetReason::Pause)]);
     }
 
     #[test]

@@ -59,8 +59,10 @@ impl EngineKind {
                 input_rate: 24_000,
                 output_rate: 24_000,
                 input_chunk: 1_920,
-                // Audio produit au rythme du micro, par pas de 80 ms.
-                playout_ms: (160, 160, 400),
+                // Audio produit par rafales de 80 ms : 3 pas d'avance gardent
+                // ~130 ms de marge quand la machine est chargée (2 pas
+                // donnaient des trous pendant l'endurance J1).
+                playout_ms: (240, 240, 480),
             },
         }
     }

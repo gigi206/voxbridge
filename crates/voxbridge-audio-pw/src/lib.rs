@@ -1,11 +1,14 @@
 //! Audio PipeWire de voxbridge : thread dédié qui possède la boucle PipeWire,
-//! capture du micro physique et micro virtuel `translated_mic`.
+//! capture du micro physique, micro virtuel `translated_mic` et flux entrant
+//! (capture d'une application, traduction et original dans le casque).
 
 mod format;
+mod incoming;
 mod mic;
 mod thread;
 mod virtual_mic;
 
+pub use incoming::{IncomingSetup, IncomingStats, REDIRECT_SINK};
 pub use mic::CaptureStats;
 pub use thread::{AudioError, NodeInfo, PwThread};
 pub use virtual_mic::PlayoutCounters;

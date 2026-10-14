@@ -8,6 +8,8 @@ use pw::properties::properties;
 use pw::spa;
 use pw::spa::pod::Pod;
 
+use voxbridge_core::config::OWN_APP_NAME;
+
 use crate::format;
 use crate::thread::AudioError;
 
@@ -48,6 +50,7 @@ pub(crate) fn start(
             *pw::keys::MEDIA_CATEGORY => "Capture",
             *pw::keys::MEDIA_ROLE => "Communication",
             *pw::keys::NODE_NAME => "voxbridge_mic_capture",
+            *pw::keys::APP_NAME => OWN_APP_NAME,
             *pw::keys::TARGET_OBJECT => target,
             // Ne jamais suivre la source par défaut : elle pourrait devenir le micro virtuel.
             *pw::keys::NODE_DONT_RECONNECT => "true",
@@ -85,7 +88,7 @@ pub(crate) fn start(
                 .fetch_add((samples.len() - n) as u64, Ordering::Relaxed);
         })
         .register()?;
-    let format = format::mono_f32(rate);
+    let format = format::f32(rate, 1);
     let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
     stream.connect(
         spa::utils::Direction::Input,

@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// `application.name` de tous les nœuds créés par voxbridge : ils sont exclus
+/// des applications capturables (sinon voxbridge pourrait se capturer).
+pub const OWN_APP_NAME: &str = "voxbridge";
 /// `node.name` du micro virtuel exposé par voxbridge.
 pub const VIRTUAL_MIC_NODE_NAME: &str = "translated_mic";
 /// Description affichée par les mixeurs pour le micro virtuel.
@@ -115,6 +118,15 @@ pub enum OriginalMix {
     Unchanged,
     /// Traduction seule.
     Muted,
+}
+
+impl AppSelector {
+    /// Vrai si le sélecteur désigne voxbridge lui-même.
+    pub fn is_self(&self) -> bool {
+        match self {
+            AppSelector::Binary(v) | AppSelector::Name(v) => v.eq_ignore_ascii_case(OWN_APP_NAME),
+        }
+    }
 }
 
 impl Default for OriginalMix {

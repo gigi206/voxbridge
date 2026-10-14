@@ -10,7 +10,7 @@ use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
 use pw::spa::pod::Pod;
-use voxbridge_core::config::{VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME};
+use voxbridge_core::config::{OWN_APP_NAME, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME};
 use voxbridge_core::playout::{PlayoutBuffer, PlayoutConfig, PlayoutStats};
 
 use crate::format;
@@ -29,7 +29,7 @@ pub struct PlayoutCounters {
 }
 
 impl PlayoutCounters {
-    fn store(&self, stats: PlayoutStats, fill: usize) {
+    pub(crate) fn store(&self, stats: PlayoutStats, fill: usize) {
         self.underruns.store(stats.underruns, Ordering::Relaxed);
         self.discarded.store(stats.discarded, Ordering::Relaxed);
         self.silence.store(stats.silence, Ordering::Relaxed);
@@ -76,6 +76,7 @@ pub(crate) fn start(
             *pw::keys::MEDIA_ROLE => "Communication",
             *pw::keys::MEDIA_CLASS => "Audio/Source",
             *pw::keys::NODE_NAME => VIRTUAL_MIC_NODE_NAME,
+            *pw::keys::APP_NAME => OWN_APP_NAME,
             *pw::keys::NODE_DESCRIPTION => VIRTUAL_MIC_DESCRIPTION,
         },
     )?;
@@ -122,7 +123,7 @@ pub(crate) fn start(
             *chunk.size_mut() = (n * 4) as u32;
         })
         .register()?;
-    let format = format::mono_f32(rate);
+    let format = format::f32(rate, 1);
     let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
     stream.connect(
         spa::utils::Direction::Output,

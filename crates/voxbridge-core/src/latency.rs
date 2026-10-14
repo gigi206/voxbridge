@@ -58,6 +58,9 @@ const LEVELS_PERIOD: Duration = Duration::from_millis(100);
 const SOURCE_PHRASE_SILENCE: Duration = Duration::from_millis(1_500);
 /// Silence de sortie confirmant la fin de la traduction d'une phrase.
 const TRANSLATION_PHRASE_SILENCE: Duration = Duration::from_millis(1_000);
+/// Au-delà, la fin de traduction ne correspond pas à cette phrase (sortie sans
+/// silence pendant longtemps) : l'appariement est abandonné.
+const MAX_PLAUSIBLE_OFFSET: Duration = Duration::from_secs(15);
 
 /// Fin de parole confirmée seulement après un silence suffisamment long.
 struct PhraseEnd {
@@ -162,6 +165,9 @@ impl LatencyTap {
         }
         self.confirmed_source = None;
         let duration = translation - source;
+        if duration > MAX_PLAUSIBLE_OFFSET {
+            return None;
+        }
         self.offsets.record(duration);
         Some(EngineEvent::EndOffset {
             side: self.side,
@@ -259,6 +265,32 @@ mod tests {
             (2_600..=3_000).contains(&duration.as_millis()),
             "{duration:?}"
         );
+    }
+
+    #[test]
+    fn implausible_offsets_are_dropped() {
+        let t0 = Instant::now();
+        let mut tap = LatencyTap::new(Side::Outgoing, 16_000, 24_000);
+        let at = |t: u64| t0 + ms(t);
+        // Source : 1 s de parole ; sortie : parole jusqu'à 21 s → 20 s d'écart.
+        // La sortie a des micro-pauses de 100 ms, comme de la vraie parole (un
+        // son constant finirait absorbé par le plancher de bruit du VAD).
+        let mut events = Vec::new();
+        for i in 0..240 {
+            let input = if i < 10 {
+                tone(1_600)
+            } else {
+                vec![0.0; 1_600]
+            };
+            tap.input(&input, at(i * 100));
+            let output = if i < 210 && i % 3 != 2 {
+                tone(2_400)
+            } else {
+                vec![0.0; 2_400]
+            };
+            events.extend(tap.output(&output, at(i * 100)));
+        }
+        assert!(events.is_empty(), "{events:?}");
     }
 
     #[test]

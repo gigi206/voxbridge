@@ -4,7 +4,8 @@
 # le traduit vers translated_mic, qu'on enregistre. Rien n'est joué sur les
 # haut-parleurs ; tout ce qui est créé est retiré à la fin.
 #
-# Usage : scripts/e2e_outgoing.sh hibiki|gemini [extrait.wav]
+# Usage : [VB_DURATION=s] scripts/e2e_outgoing.sh hibiki|gemini [extrait.wav]
+# (VB_DURATION : arrêt de sécurité de voxbridge, 90 s par défaut)
 set -euo pipefail
 
 ENGINE=${1:?moteur : hibiki ou gemini}
@@ -39,7 +40,7 @@ setsid pw-loopback -n voxtest-mic \
     >/dev/null 2>&1 &
 sleep 1
 
-./target/release/voxbridge outgoing --engine "$ENGINE" --mic voxtest_mic --duration 90 >"$LOG" 2>&1 &
+./target/release/voxbridge outgoing --engine "$ENGINE" --mic voxtest_mic --duration "${VB_DURATION:-90}" >"$LOG" 2>&1 &
 VB_PID=$!
 for _ in $(seq 120); do
     grep -q "état : Ready" "$LOG" && break

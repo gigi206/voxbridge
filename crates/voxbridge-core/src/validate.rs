@@ -1,7 +1,8 @@
 //! Validation d'une configuration avant démarrage (et pour griser la GUI).
 
 use crate::config::{
-    AppConfig, EngineKind, HIBIKI_CFG_RANGE, Lang, OriginalMix, Side, VIRTUAL_MIC_NODE_NAME,
+    AppConfig, AppSelector, EngineKind, HIBIKI_CFG_RANGE, Lang, OriginalMix, Side,
+    VIRTUAL_MIC_NODE_NAME,
 };
 
 /// Informations d'exécution nécessaires à la validation.
@@ -9,9 +10,6 @@ use crate::config::{
 pub struct ValidationContext {
     pub gemini_key_present: bool,
     pub hibiki_weights_present: bool,
-    pub own_pid: u32,
-    /// PID de l'application actuellement ciblée par le flux entrant, si connue.
-    pub captured_app_pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +133,7 @@ pub fn validate(cfg: &AppConfig, ctx: &ValidationContext) -> Vec<Issue> {
         if cfg.incoming.app.is_none() {
             issues.push(Issue::NoAppSelected);
         }
-        if ctx.captured_app_pid == Some(ctx.own_pid) {
+        if cfg.incoming.app.as_ref().is_some_and(AppSelector::is_self) {
             issues.push(Issue::CapturingOwnProcess);
         }
         if let OriginalMix::Ducked { level } = cfg.incoming.original_mix
@@ -155,14 +153,11 @@ pub fn validate(cfg: &AppConfig, ctx: &ValidationContext) -> Vec<Issue> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::AppSelector;
 
     fn ctx() -> ValidationContext {
         ValidationContext {
             gemini_key_present: true,
             hibiki_weights_present: true,
-            own_pid: 100,
-            captured_app_pid: Some(200),
         }
     }
 
@@ -241,7 +236,6 @@ mod tests {
         let ctx = ValidationContext {
             gemini_key_present: false,
             hibiki_weights_present: false,
-            ..ctx()
         };
         assert_eq!(
             validate(&valid_cfg(), &ctx),
@@ -274,12 +268,9 @@ mod tests {
         cfg.outgoing.mic = Some(VIRTUAL_MIC_NODE_NAME.into());
         cfg.incoming.original_mix = OriginalMix::Ducked { level: 1.5 };
         cfg.hibiki.cfg_alpha = 0.5;
-        let ctx = ValidationContext {
-            captured_app_pid: Some(100),
-            ..ctx()
-        };
+        cfg.incoming.app = Some(AppSelector::Name("VoxBridge".into()));
         assert_eq!(
-            validate(&cfg, &ctx),
+            validate(&cfg, &ctx()),
             vec![
                 Issue::HibikiCfgOutOfRange(0.5),
                 Issue::CapturingOwnProcess,

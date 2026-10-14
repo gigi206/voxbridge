@@ -9,10 +9,12 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use pipewire as pw;
+use pw::properties::properties;
 use pw::types::ObjectType;
-use voxbridge_core::config::VIRTUAL_MIC_NODE_NAME;
+use voxbridge_core::config::{OWN_APP_NAME, VIRTUAL_MIC_NODE_NAME};
 use voxbridge_core::playout::PlayoutConfig;
 
+use crate::incoming::{self, IncomingSession, IncomingSetup, IncomingStats, PortInfo};
 use crate::mic::{self, CaptureStats};
 use crate::virtual_mic::{self, PlayoutCounters};
 
@@ -45,6 +47,13 @@ pub struct NodeInfo {
     pub serial: String,
 }
 
+impl NodeInfo {
+    /// Flux audio d'une application tierce (voxbridge exclu).
+    pub fn is_foreign_app_stream(&self) -> bool {
+        self.class == "Stream/Output/Audio" && self.app != OWN_APP_NAME
+    }
+}
+
 enum Command {
     ListNodes(mpsc::Sender<Vec<NodeInfo>>),
     DefaultSource(mpsc::Sender<Option<String>>),
@@ -60,6 +69,12 @@ enum Command {
         playout: PlayoutConfig,
         reply: mpsc::Sender<Result<Arc<PlayoutCounters>, AudioError>>,
     },
+    StartIncoming {
+        setup: IncomingSetup,
+        engine_producer: rtrb::Producer<f32>,
+        translation_consumer: rtrb::Consumer<f32>,
+        reply: mpsc::Sender<Result<Arc<IncomingStats>, AudioError>>,
+    },
     StopStreams(mpsc::Sender<()>),
     Quit,
 }
@@ -67,6 +82,8 @@ enum Command {
 pub struct PwThread {
     tx: pw::channel::Sender<Command>,
     join: Option<JoinHandle<()>>,
+    /// Redirections laissées par un plantage précédent et effacées au démarrage.
+    pub stale_redirects_cleaned: usize,
 }
 
 impl PwThread {
@@ -77,12 +94,13 @@ impl PwThread {
             .name("pipewire".into())
             .spawn(move || run(rx, ready_tx))
             .map_err(|e| AudioError::Pipewire(e.to_string()))?;
-        ready_rx
+        let stale_redirects_cleaned = ready_rx
             .recv_timeout(REPLY_TIMEOUT)
             .map_err(|_| AudioError::ThreadGone)??;
         Ok(Self {
             tx,
             join: Some(join),
+            stale_redirects_cleaned,
         })
     }
 
@@ -136,6 +154,23 @@ impl PwThread {
         })?
     }
 
+    /// Démarre le flux entrant : capture de l'appli vers `engine_producer`,
+    /// traduction lue depuis `translation_consumer` vers le casque.
+    pub fn start_incoming(
+        &self,
+        setup: IncomingSetup,
+        engine_producer: rtrb::Producer<f32>,
+        translation_consumer: rtrb::Consumer<f32>,
+    ) -> Result<Arc<IncomingStats>, AudioError> {
+        self.request(|reply| Command::StartIncoming {
+            setup,
+            engine_producer,
+            translation_consumer,
+            reply,
+        })?
+    }
+
+    /// Arrête tous les flux ; les applications redirigées retrouvent leur routage.
     pub fn stop_streams(&self) -> Result<(), AudioError> {
         self.request(Command::StopStreams)
     }
@@ -151,19 +186,55 @@ impl Drop for PwThread {
 }
 
 /// Objets à garder en vie tant que le flux existe (flux + listener).
-type Keepalive = Box<dyn std::any::Any>;
+pub(crate) type Keepalive = Box<dyn std::any::Any>;
 
 #[derive(Default)]
 struct Graph {
     nodes: BTreeMap<u32, NodeInfo>,
+    ports: BTreeMap<u32, PortInfo>,
     default_source: Option<String>,
+    /// Valeurs `target.object` des métadonnées `default`, par sujet.
+    targets: BTreeMap<u32, String>,
 }
 
-fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<(), AudioError>>) {
+type SharedMetadata = Rc<RefCell<Option<(pw::metadata::Metadata, pw::metadata::MetadataListener)>>>;
+type SharedSession = Rc<RefCell<Option<IncomingSession>>>;
+
+/// Applique la session entrante à l'état courant du graphe.
+fn sync_session(
+    core: &pw::core::CoreRc,
+    graph: &Graph,
+    metadata: &SharedMetadata,
+    session: &SharedSession,
+) {
+    if let Some(s) = session.borrow_mut().as_mut() {
+        let meta = metadata.borrow();
+        s.sync(
+            core,
+            &graph.nodes,
+            &graph.ports,
+            meta.as_ref().map(|(m, _)| m),
+        );
+    }
+}
+
+/// Défait les redirections et arrête la session entrante, s'il y en a une.
+fn stop_session(metadata: &SharedMetadata, session: &SharedSession) {
+    if let Some(mut s) = session.borrow_mut().take() {
+        let meta = metadata.borrow();
+        s.restore(meta.as_ref().map(|(m, _)| m));
+        s.stop();
+    }
+}
+
+fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, AudioError>>) {
     pw::init();
     let setup = || -> Result<_, AudioError> {
         let mainloop = pw::main_loop::MainLoopRc::new(None)?;
-        let context = pw::context::ContextRc::new(&mainloop, None)?;
+        let context = pw::context::ContextRc::new(
+            &mainloop,
+            Some(properties! { *pw::keys::APP_NAME => OWN_APP_NAME }),
+        )?;
         let core = context.connect_rc(None)?;
         let registry = core.get_registry_rc()?;
         Ok((mainloop, context, core, registry))
@@ -177,18 +248,24 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<(), AudioE
     };
 
     let graph: Rc<RefCell<Graph>> = Rc::default();
-    let metadata: Rc<RefCell<Option<(pw::metadata::Metadata, pw::metadata::MetadataListener)>>> =
-        Rc::default();
-    let (g, m, reg) = (graph.clone(), metadata.clone(), registry.clone());
+    let metadata: SharedMetadata = Rc::default();
+    let session: SharedSession = Rc::default();
+    let (g, m, reg, core_r, sess) = (
+        graph.clone(),
+        metadata.clone(),
+        registry.clone(),
+        core.clone(),
+        session.clone(),
+    );
     let _registry_listener = registry
         .add_listener_local()
         .global(move |global| {
             let Some(props) = global.props else {
                 return;
             };
+            let get = |k: &str| props.get(k).unwrap_or_default().to_owned();
             match global.type_ {
                 ObjectType::Node => {
-                    let get = |k: &str| props.get(k).unwrap_or_default().to_owned();
                     g.borrow_mut().nodes.insert(
                         global.id,
                         NodeInfo {
@@ -201,6 +278,19 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<(), AudioE
                         },
                     );
                 }
+                ObjectType::Port => {
+                    if let Ok(node) = get("node.id").parse() {
+                        g.borrow_mut().ports.insert(
+                            global.id,
+                            PortInfo {
+                                node,
+                                output: get("port.direction") == "out",
+                                monitor: get("port.monitor") == "true",
+                                channel: get("audio.channel"),
+                            },
+                        );
+                    }
+                }
                 ObjectType::Metadata if props.get("metadata.name") == Some("default") => {
                     let Ok(meta) = reg.bind::<pw::metadata::Metadata, _>(global) else {
                         return;
@@ -208,22 +298,44 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<(), AudioE
                     let g = g.clone();
                     let listener = meta
                         .add_listener_local()
-                        .property(move |_subject, key, _type, value| {
-                            if key == Some("default.audio.source") {
-                                g.borrow_mut().default_source = value.and_then(json_name);
+                        .property(move |subject, key, _type, value| {
+                            let mut graph = g.borrow_mut();
+                            match key {
+                                Some("default.audio.source") => {
+                                    graph.default_source = value.and_then(json_name);
+                                }
+                                Some("target.object") => match value {
+                                    Some(v) => {
+                                        graph.targets.insert(subject, v.to_owned());
+                                    }
+                                    None => {
+                                        graph.targets.remove(&subject);
+                                    }
+                                },
+                                // Effacement de toutes les propriétés d'un sujet.
+                                None => {
+                                    graph.targets.remove(&subject);
+                                }
+                                _ => {}
                             }
                             0
                         })
                         .register();
                     *m.borrow_mut() = Some((meta, listener));
                 }
-                _ => {}
+                _ => return,
             }
+            sync_session(&core_r, &g.borrow(), &m, &sess);
         })
         .global_remove({
-            let g = graph.clone();
+            let (g, sess) = (graph.clone(), session.clone());
             move |id| {
-                g.borrow_mut().nodes.remove(&id);
+                let mut graph = g.borrow_mut();
+                graph.nodes.remove(&id);
+                graph.ports.remove(&id);
+                if let Some(s) = sess.borrow_mut().as_mut() {
+                    s.on_removed(id);
+                }
             }
         })
         .register();
@@ -235,12 +347,23 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<(), AudioE
         }
     }
 
+    // Redirections laissées par un voxbridge arrêté brutalement.
+    let mut cleaned = 0;
+    if let Some(stale) = incoming::stale_redirect_serial() {
+        let still_there = graph.borrow().nodes.values().any(|n| n.serial == stale);
+        if let (false, Some((meta, _))) = (still_there, metadata.borrow().as_ref()) {
+            cleaned = incoming::clean_stale_redirects(meta, &graph.borrow().targets, &stale);
+        }
+    }
+
     let streams: Rc<RefCell<Vec<Keepalive>>> = Rc::default();
-    let (ml, core_c, g, s) = (
+    let (ml, core_c, g, s, m, sess) = (
         mainloop.clone(),
         core.clone(),
         graph.clone(),
         streams.clone(),
+        metadata.clone(),
+        session.clone(),
     );
     let _attached = rx.attach(mainloop.loop_(), move |cmd| match cmd {
         Command::ListNodes(reply) => {
@@ -276,18 +399,43 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<(), AudioE
             );
             let _ = reply.send(result);
         }
+        Command::StartIncoming {
+            setup,
+            engine_producer,
+            translation_consumer,
+            reply,
+        } => {
+            let result = if sess.borrow().is_some() {
+                Err(AudioError::Refused("un flux entrant est déjà actif".into()))
+            } else {
+                IncomingSession::start(&core_c, setup, engine_producer, translation_consumer).map(
+                    |(new_session, stats)| {
+                        *sess.borrow_mut() = Some(new_session);
+                        sync_session(&core_c, &g.borrow(), &m, &sess);
+                        stats
+                    },
+                )
+            };
+            let _ = reply.send(result);
+        }
         Command::StopStreams(reply) => {
+            stop_session(&m, &sess);
             s.borrow_mut().clear();
             let _ = reply.send(());
         }
         Command::Quit => {
+            stop_session(&m, &sess);
             s.borrow_mut().clear();
             ml.quit();
         }
     });
-    let _ = ready.send(Ok(()));
+    let _ = ready.send(Ok(cleaned));
     mainloop.run();
+    // Sortie de boucle sans Quit (ne devrait pas arriver) : défaire quand même.
+    stop_session(&metadata, &session);
     streams.borrow_mut().clear();
+    // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
+    let _ = roundtrip(&mainloop, &core);
 }
 
 /// Le micro capturé doit exister, être une source et ne pas être notre micro virtuel.
@@ -374,5 +522,16 @@ mod tests {
         assert!(check_mic_target(&graph, "alsa_output").is_err());
         assert!(check_mic_target(&graph, VIRTUAL_MIC_NODE_NAME).is_err());
         assert!(check_mic_target(&graph, "absent").is_err());
+    }
+
+    #[test]
+    fn own_streams_are_not_foreign_apps() {
+        let stream = |app: &str| NodeInfo {
+            class: "Stream/Output/Audio".into(),
+            app: app.into(),
+            ..Default::default()
+        };
+        assert!(stream("Firefox").is_foreign_app_stream());
+        assert!(!stream(OWN_APP_NAME).is_foreign_app_stream());
     }
 }

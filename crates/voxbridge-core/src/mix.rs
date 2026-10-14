@@ -97,9 +97,10 @@ impl Ducker {
         self.gain
     }
 
-    /// Écrit `original × gain + traduction` dans `out` (tranches de même longueur).
-    pub fn mix(&mut self, original: &[f32], translation: &[f32], out: &mut [f32]) {
-        assert!(original.len() == translation.len() && translation.len() == out.len());
+    /// Fait avancer l'enveloppe sur un bloc de traduction et renvoie le gain
+    /// à appliquer à l'original à la fin de ce bloc. Appelée par le callback
+    /// temps réel de la traduction ; le flux de l'original lit ce gain.
+    pub fn advance(&mut self, translation: &[f32]) -> f32 {
         let peak = translation.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         if peak > self.activity_threshold {
             self.hold_left = self.hold_samples;
@@ -112,10 +113,24 @@ impl Ducker {
         } else {
             self.release_coef
         };
-        for ((o, t), y) in original.iter().zip(translation).zip(out.iter_mut()) {
-            self.gain += (target - self.gain) * coef;
-            *y = (o * self.gain + t).clamp(-1.0, 1.0);
-        }
+        // Lissage exponentiel par échantillon, sous forme fermée sur le bloc.
+        self.gain = target + (self.gain - target) * (1.0 - coef).powi(translation.len() as i32);
+        self.gain
+    }
+}
+
+/// Applique un gain passant linéairement de `from` à `to` sur des trames
+/// entrelacées de `channels` canaux : pas de saut audible entre deux blocs.
+pub fn apply_gain_ramp(samples: &mut [f32], channels: usize, from: f32, to: f32) {
+    let channels = channels.max(1);
+    let frames = samples.len() / channels;
+    if frames == 0 {
+        return;
+    }
+    let step = (to - from) / frames as f32;
+    for (i, frame) in samples.chunks_mut(channels).enumerate() {
+        let g = from + step * (i + 1) as f32;
+        frame.iter_mut().for_each(|s| *s *= g);
     }
 }
 
@@ -154,28 +169,16 @@ mod tests {
         assert!(echo_target_language(Side::Incoming, &OriginalMix::Muted));
     }
 
-    /// Fait tourner le ducker `blocks` blocs et renvoie le gain après chaque échantillon.
+    /// Fait tourner le ducker `blocks` blocs et renvoie le gain après chaque bloc.
     fn run(d: &mut Ducker, blocks: usize, translation_level: f32) -> Vec<f32> {
-        let original = vec![0.5; BLOCK];
         let translation = vec![translation_level; BLOCK];
-        let mut out = vec![0.0; BLOCK];
-        let mut gains = Vec::new();
-        for _ in 0..blocks {
-            d.mix(&original, &translation, &mut out);
-            gains.push(d.gain());
-        }
-        gains
+        (0..blocks).map(|_| d.advance(&translation)).collect()
     }
 
     #[test]
-    fn no_translation_leaves_original_untouched() {
+    fn no_translation_keeps_full_gain() {
         let mut d = Ducker::new(SR, 0.2, DuckerTiming::default());
-        let original: Vec<f32> = (0..BLOCK)
-            .map(|i| (i as f32 / BLOCK as f32) - 0.5)
-            .collect();
-        let mut out = vec![0.0; BLOCK];
-        d.mix(&original, &vec![0.0; BLOCK], &mut out);
-        assert_eq!(out, original);
+        assert!(run(&mut d, 50, 0.0).iter().all(|&g| g == 1.0));
     }
 
     #[test]
@@ -192,31 +195,31 @@ mod tests {
     }
 
     #[test]
-    fn gain_changes_without_clicks() {
-        let mut d = Ducker::new(SR, 0.0, DuckerTiming::default());
-        let original = vec![0.5; BLOCK];
-        let mut out = vec![0.0; BLOCK];
-        let mut prev = 1.0f32;
-        let mut max_step = 0.0f32;
-        for i in 0..100 {
-            let level = if i < 50 { 0.3 } else { 0.0 };
-            d.mix(&original, &vec![level; BLOCK], &mut out);
-            // Traduction et original constants : la variation vient du seul gain.
-            for &y in &out {
-                let g = (y - level) / 0.5;
-                max_step = max_step.max((g - prev).abs());
-                prev = g;
-            }
-        }
-        // Constante de 50 ms à 24 kHz → pas maximal ≈ 1/1200.
-        assert!(max_step < 0.002, "saut de gain {max_step}");
+    fn block_size_does_not_change_the_envelope() {
+        // Même durée de traduction, découpée en blocs de tailles différentes.
+        let (mut a, mut b) = (
+            Ducker::new(SR, 0.2, DuckerTiming::default()),
+            Ducker::new(SR, 0.2, DuckerTiming::default()),
+        );
+        let ga = (0..10).map(|_| a.advance(&[0.3; 240])).last().unwrap();
+        let gb = b.advance(&[0.3; 2_400]);
+        assert!((ga - gb).abs() < 1e-4, "{ga} vs {gb}");
     }
 
     #[test]
-    fn output_is_clamped() {
-        let mut d = Ducker::new(SR, 1.0, DuckerTiming::default());
-        let mut out = vec![0.0; 2];
-        d.mix(&[0.9, -0.9], &[0.9, -0.9], &mut out);
-        assert_eq!(out, vec![1.0, -1.0]);
+    fn gain_ramp_has_no_jumps() {
+        // Stéréo, 1024 trames, gain de 1 vers 0,2 : pas maximal = 0,8 / 1024.
+        let mut samples = vec![1.0f32; 2_048];
+        apply_gain_ramp(&mut samples, 2, 1.0, 0.2);
+        let max_step = samples
+            .chunks(2)
+            .map(|f| f[0])
+            .collect::<Vec<_>>()
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_step <= 0.8 / 1024.0 + 1e-6, "{max_step}");
+        assert!((samples[2_046] - 0.2).abs() < 1e-6);
+        assert_eq!(samples[0], samples[1], "même gain sur les deux canaux");
     }
 }
