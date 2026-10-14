@@ -1,9 +1,14 @@
-//! voxbridge : traduction vocale temps réel (ligne de commande, jalons J1-J2).
+//! voxbridge : traduction vocale temps réel. Sans sous-commande : interface
+//! graphique ; sous-commandes : ligne de commande.
 
+mod flows;
+mod gui;
 mod incoming;
 mod monitor;
 mod outgoing;
 mod secrets;
+mod settings;
+mod weights_dl;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -12,13 +17,17 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[command(name = "voxbridge", about = "Traduction vocale temps réel")]
 struct Cli {
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Cmd {
+    /// Ouvre l'interface graphique (par défaut).
+    Gui,
     /// Liste les micros (sources audio) disponibles.
     Mics,
+    /// Télécharge les poids Hibiki (≈ 2,3 Go, révision épinglée, SHA-256 vérifiés).
+    DownloadWeights,
     /// Liste les applications qui jouent du son.
     Apps,
     /// Traduit ta voix vers le micro virtuel « Micro traduit ».
@@ -89,9 +98,37 @@ struct IncomingArgs {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Mics => outgoing::list_mics(),
-        Cmd::Apps => incoming::list_apps(),
-        Cmd::Outgoing(args) => outgoing::run(args),
-        Cmd::Incoming(args) => incoming::run(args),
+        None | Some(Cmd::Gui) => gui::run(),
+        Some(Cmd::Mics) => outgoing::list_mics(),
+        Some(Cmd::DownloadWeights) => download_weights(),
+        Some(Cmd::Apps) => incoming::list_apps(),
+        Some(Cmd::Outgoing(args)) => outgoing::run(args),
+        Some(Cmd::Incoming(args)) => incoming::run(args),
     }
+}
+
+fn download_weights() -> Result<()> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    weights_dl::spawn(tx, Arc::new(AtomicBool::new(false)), Arc::new(|| {}));
+    let mut last_percent = None;
+    for msg in rx {
+        match msg {
+            weights_dl::DownloadMsg::Progress { file, done, total } => {
+                let percent = done * 100 / total.max(1);
+                if last_percent != Some(percent / 5) {
+                    last_percent = Some(percent / 5);
+                    println!("{percent:>3} %  {file}");
+                }
+            }
+            weights_dl::DownloadMsg::Done(result) => {
+                return result
+                    .map_err(anyhow::Error::msg)
+                    .map(|()| println!("poids Hibiki prêts"));
+            }
+        }
+    }
+    Ok(())
 }

@@ -5,8 +5,8 @@
 //! - pré-remplissage avant de jouer (absorbe la gigue du moteur ou du réseau) ;
 //! - au-delà d'un plafond, on jette le plus ancien jusqu'au niveau cible
 //!   (la latence ne peut pas croître indéfiniment) ;
-//! - après une période sans consommateur (flux suspendu), tout ce qui attend
-//!   est périmé et vidé ;
+//! - au premier branchement d'un consommateur, ou après une période sans
+//!   consommateur (flux suspendu), tout ce qui attend est périmé et vidé ;
 //! - un manque d'échantillons repasse en pré-remplissage plutôt que de
 //!   produire des craquements répétés.
 
@@ -84,9 +84,11 @@ impl PlayoutBuffer {
         let mut plan = Plan::default();
         let mut available = available;
 
+        // Premier appel (un consommateur vient de se brancher) ou retour après
+        // une période sans consommateur : tout ce qui attend est périmé.
         if self
             .last_call_ns
-            .is_some_and(|last| now_ns.saturating_sub(last) > self.cfg.idle_flush_ns)
+            .is_none_or(|last| now_ns.saturating_sub(last) > self.cfg.idle_flush_ns)
         {
             plan.discard = available;
             available = 0;
@@ -133,6 +135,13 @@ mod tests {
         PlayoutBuffer::new(PlayoutConfig::from_ms(24_000, 100, 100, 300))
     }
 
+    /// Tampon dont le consommateur est déjà branché (premier appel, à vide).
+    fn connected() -> PlayoutBuffer {
+        let mut b = buffer();
+        b.plan(0, 480, 0);
+        b
+    }
+
     #[test]
     fn thresholds_in_samples() {
         let cfg = PlayoutConfig::from_ms(24_000, 100, 100, 300);
@@ -141,7 +150,7 @@ mod tests {
 
     #[test]
     fn waits_for_prefill_then_plays() {
-        let mut b = buffer();
+        let mut b = connected();
         assert_eq!(
             b.plan(1_000, 480, 0),
             Plan {
@@ -175,12 +184,13 @@ mod tests {
                 silence: 0
             }
         );
-        assert_eq!(b.stats().silence, 960);
+        // 480 du branchement + 2 × 480 en préremplissage.
+        assert_eq!(b.stats().silence, 1_440);
     }
 
     #[test]
     fn underrun_returns_to_prefill() {
-        let mut b = buffer();
+        let mut b = connected();
         b.plan(2_400, 480, 0);
         assert_eq!(
             b.plan(100, 480, 10 * MS),
@@ -204,7 +214,7 @@ mod tests {
 
     #[test]
     fn excess_is_trimmed_to_target() {
-        let mut b = buffer();
+        let mut b = connected();
         b.plan(2_400, 480, 0);
         // 10 000 > plafond 7 200 : on jette jusqu'à la cible 2 400.
         assert_eq!(
@@ -229,7 +239,7 @@ mod tests {
 
     #[test]
     fn stale_content_is_flushed_after_idle_period() {
-        let mut b = buffer();
+        let mut b = connected();
         b.plan(2_400, 480, 0);
         // 2 s sans appel (personne n'écoutait) : 5 000 échantillons périmés jetés.
         assert_eq!(
@@ -241,7 +251,8 @@ mod tests {
             }
         );
         let s = b.stats();
-        assert_eq!((s.flushes, s.discarded), (1, 5_000));
+        // Le branchement compte déjà un vidage (à vide).
+        assert_eq!((s.flushes, s.discarded), (2, 5_000));
         // Puis préremplissage normal avec le contenu frais.
         assert_eq!(
             b.plan(2_400, 480, 2_010 * MS),
@@ -254,9 +265,16 @@ mod tests {
     }
 
     #[test]
-    fn first_call_is_not_a_flush() {
+    fn first_call_flushes_content_accumulated_before_any_consumer() {
         let mut b = buffer();
-        assert_eq!(b.plan(3_000, 480, 5_000 * MS).discard, 0);
-        assert_eq!(b.stats().flushes, 0);
+        assert_eq!(
+            b.plan(3_000, 480, 5_000 * MS),
+            Plan {
+                discard: 3_000,
+                play: 0,
+                silence: 480
+            }
+        );
+        assert_eq!(b.stats().flushes, 1);
     }
 }

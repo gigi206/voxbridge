@@ -2,19 +2,20 @@
 //! événements et état périodique.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use voxbridge_audio_pw::PlayoutCounters;
-use voxbridge_core::config::AppConfig;
-use voxbridge_core::engine::{EngineEvent, EngineStatus, TranscriptKind};
+use voxbridge_audio_pw::PwThread;
+use voxbridge_core::config::{AppConfig, Side};
+use voxbridge_core::engine::{EngineEvent, TranscriptKind};
 use voxbridge_core::latency::Percentiles;
 use voxbridge_core::validate::{Severity, ValidationContext, validate};
 
+use crate::flows::{self, FlowEvent, FlowStats};
+
 const STATS_PERIOD: Duration = Duration::from_secs(5);
-/// Chargement d'Hibiki : 1 à 13 s mesurées ; connexion Gemini : quelques secondes.
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Affiche les problèmes de configuration ; échoue s'il y a une erreur.
 pub fn check_config(cfg: &AppConfig, ctx: &ValidationContext) -> Result<()> {
@@ -116,62 +117,6 @@ impl Monitor {
         }
     }
 
-    /// Attend `Ready` ; en cas d'échec, le moteur est déjà arrêté ou à arrêter.
-    pub fn wait_ready(&mut self, events: &mpsc::Receiver<EngineEvent>) -> Result<()> {
-        let deadline = Instant::now() + READY_TIMEOUT;
-        loop {
-            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(event) => {
-                    let status = match &event {
-                        EngineEvent::Status { status, .. } => Some(status.clone()),
-                        _ => None,
-                    };
-                    self.on_event(event);
-                    match status {
-                        Some(EngineStatus::Ready) => return Ok(()),
-                        Some(EngineStatus::Stopped) => {
-                            while let Ok(event) = events.try_recv() {
-                                self.on_event(event);
-                            }
-                            bail!("le moteur s'est arrêté avant d'être prêt");
-                        }
-                        _ => {}
-                    }
-                }
-                Err(_) => bail!("moteur pas prêt après {} s", READY_TIMEOUT.as_secs()),
-            }
-        }
-    }
-
-    /// Traite les événements jusqu'à Ctrl+C ou l'échéance ; `report` produit la
-    /// partie audio de l'état périodique.
-    pub fn run(
-        &mut self,
-        events: &mpsc::Receiver<EngineEvent>,
-        duration: Option<u64>,
-        mut report: impl FnMut() -> String,
-    ) -> Result<()> {
-        let stop = stop_flag()?;
-        let deadline = duration.map(|d| Instant::now() + Duration::from_secs(d));
-        while !stop.load(Ordering::Relaxed) && deadline.is_none_or(|d| Instant::now() < d) {
-            match events.recv_timeout(Duration::from_millis(200)) {
-                Ok(event) => self.on_event(event),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-            if self.last_report.elapsed() >= STATS_PERIOD {
-                self.report(&report());
-            }
-        }
-        Ok(())
-    }
-
-    pub fn drain(&mut self, events: &mpsc::Receiver<EngineEvent>) {
-        while let Ok(event) = events.try_recv() {
-            self.on_event(event);
-        }
-    }
-
     pub fn report(&mut self, audio: &str) {
         self.last_report = Instant::now();
         let ms = |d: Option<Duration>| {
@@ -197,5 +142,93 @@ impl Monitor {
             line += &format!(" | jetons {}/{}", self.prompt_tokens, self.response_tokens);
         }
         println!("{line}");
+    }
+}
+
+/// Ligne d'état audio d'un flux en cours.
+pub fn stats_line(stats: &FlowStats, output_rate: u32) -> String {
+    match stats {
+        FlowStats::Outgoing { capture, playout } => {
+            let (frames, overflow) = capture.snapshot();
+            format!(
+                "capté {frames} (perdu {overflow}) | {}",
+                playout_line("micro traduit", playout, output_rate)
+            )
+        }
+        FlowStats::Incoming(stats) => {
+            let (frames, overflow) = stats.capture.snapshot();
+            let mut line = format!(
+                "flux appli {} | capté {frames} (perdu {overflow}) | {}",
+                stats.app_streams.load(Ordering::Relaxed),
+                playout_line("traduction", &stats.translation, output_rate),
+            );
+            if stats.original.delivered.load(Ordering::Relaxed) > 0 {
+                line += &format!(
+                    " | {} (perdu à la capture {}) | gain {:.2}",
+                    playout_line("original", &stats.original, 48_000),
+                    stats.original_capture_overflow.load(Ordering::Relaxed),
+                    stats.duck_gain()
+                );
+            }
+            line
+        }
+    }
+}
+
+/// Fait tourner un sens en ligne de commande jusqu'à Ctrl+C ou l'échéance.
+pub fn run_cli(
+    side: Side,
+    cfg: AppConfig,
+    api_key: Option<String>,
+    duration: Option<u64>,
+) -> Result<()> {
+    let output_rate = cfg.flow(side).engine.caps().output_rate;
+    let pw = PwThread::spawn()?;
+    if pw.stale_redirects_cleaned > 0 {
+        println!(
+            "{} redirection(s) laissée(s) par un arrêt brutal précédent : effacée(s)",
+            pw.stale_redirects_cleaned
+        );
+    }
+    let pw = Arc::new(Mutex::new(pw));
+    let (tx, rx) = mpsc::channel();
+    let handle = flows::start(side, cfg, api_key, pw, tx, Arc::new(|| {}));
+    let stop = stop_flag()?;
+    let deadline = duration.map(|d| Instant::now() + Duration::from_secs(d));
+    let mut monitor = Monitor::new();
+    let mut stats: Option<FlowStats> = None;
+    let mut failure = None;
+    let mut handle = Some(handle);
+    loop {
+        if handle.is_some()
+            && (stop.load(Ordering::Relaxed) || deadline.is_some_and(|d| Instant::now() >= d))
+        {
+            println!("arrêt…");
+            if let Some(h) = handle.take() {
+                h.stop();
+            }
+        }
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(msg) => match msg.event {
+                FlowEvent::Engine(event) => monitor.on_event(event),
+                FlowEvent::Started(s) => stats = Some(s),
+                FlowEvent::Failed(message) => failure = Some(message),
+                FlowEvent::Finished => break,
+            },
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if let Some(s) = &stats
+            && monitor.last_report.elapsed() >= STATS_PERIOD
+        {
+            monitor.report(&stats_line(s, output_rate));
+        }
+    }
+    if let Some(s) = &stats {
+        monitor.report(&stats_line(s, output_rate));
+    }
+    match failure {
+        Some(message) => bail!(message),
+        None => Ok(()),
     }
 }

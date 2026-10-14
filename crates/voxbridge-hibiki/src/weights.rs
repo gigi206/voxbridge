@@ -1,24 +1,240 @@
-//! Emplacement local des poids, à une révision épinglée (pas de « main » mouvant).
+//! Poids Hibiki : emplacement local à une révision épinglée (pas de « main »
+//! mouvant) et téléchargement vérifié (SHA-256) depuis Hugging Face.
 
+use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use sha2::{Digest, Sha256};
 use voxbridge_core::config::HibikiWeights;
 
-/// Révision Hugging Face vérifiée (SHA-256 contrôlés au spike S-b1).
-fn pinned_revision(weights: HibikiWeights) -> Option<&'static str> {
+/// Révision Hugging Face et fichiers attendus (nom, taille, SHA-256), relevés
+/// et vérifiés au spike S-b1.
+struct Pinned {
+    revision: &'static str,
+    files: &'static [(&'static str, u64, &'static str)],
+}
+
+fn pinned(weights: HibikiWeights) -> Option<Pinned> {
     match weights {
-        HibikiWeights::Q8 => Some("f1773534bf30050b3a372b14c3f62603d9f1fbfd"),
+        HibikiWeights::Q8 => Some(Pinned {
+            revision: "f1773534bf30050b3a372b14c3f62603d9f1fbfd",
+            files: &[
+                (
+                    "config.toml",
+                    1_171,
+                    "132a1bb5b59a669c1f4caaa1a975e7eed014d585cd96ab873287c351b5f44058",
+                ),
+                (
+                    "tokenizer_spm_48k_multi6_2.model",
+                    857_314,
+                    "c22110fb855aa049e17346ea2e88355bdd664f06cbfd09948380ab5e85b39697",
+                ),
+                (
+                    "mimi-dbaa9758@125.safetensors",
+                    384_644_900,
+                    "31c14cf365353131094e8248150c6fe58e8642cf91899c50d9e450f861630e55",
+                ),
+                (
+                    "hibiki-rs-dc2cf5a5@80.q8.gguf",
+                    1_913_122_976,
+                    "6a56c0b6ecf7fc8000c7cfe221ae58e65e2643fb90aec0352b7a999d4fc48615",
+                ),
+            ],
+        }),
         // Pas encore téléchargée ni vérifiée.
         HibikiWeights::Q6k => None,
     }
 }
 
-/// `~/.cache/voxbridge/models/<dépôt>/<révision>`, s'il existe et contient `config.toml`.
-pub fn local_dir(weights: HibikiWeights) -> Option<PathBuf> {
+fn target_dir(weights: HibikiWeights) -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
-    let dir = PathBuf::from(home)
-        .join(".cache/voxbridge/models")
-        .join(weights.hf_repo())
-        .join(pinned_revision(weights)?);
+    Some(
+        PathBuf::from(home)
+            .join(".cache/voxbridge/models")
+            .join(weights.hf_repo())
+            .join(pinned(weights)?.revision),
+    )
+}
+
+/// Dossier des poids s'il est complet (`config.toml` présent).
+pub fn local_dir(weights: HibikiWeights) -> Option<PathBuf> {
+    let dir = target_dir(weights)?;
     dir.join("config.toml").is_file().then_some(dir)
+}
+
+/// Taille totale à télécharger, en octets.
+pub fn download_size(weights: HibikiWeights) -> Option<u64> {
+    Some(pinned(weights)?.files.iter().map(|(_, size, _)| size).sum())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub file: String,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// Télécharge les poids dans un dossier `.partial`, vérifie chaque fichier
+/// (taille et SHA-256) puis renomme le dossier : les poids ne sont jamais
+/// vus comme présents s'ils sont incomplets.
+pub fn download(
+    weights: HibikiWeights,
+    mut on_progress: impl FnMut(&DownloadProgress),
+    cancel: &AtomicBool,
+) -> Result<PathBuf, String> {
+    let pin = pinned(weights).ok_or("révision non épinglée pour ces poids")?;
+    let dir = target_dir(weights).ok_or("dossier personnel introuvable")?;
+    if local_dir(weights).is_some() {
+        return Ok(dir);
+    }
+    let partial = dir.with_extension("partial");
+    std::fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
+    let total: u64 = pin.files.iter().map(|(_, size, _)| size).sum();
+    let mut done_before = 0u64;
+    for &(name, size, sha256) in pin.files {
+        let path = partial.join(name);
+        // Reprise : un fichier déjà complet et vérifié n'est pas retéléchargé.
+        let already =
+            path.metadata().is_ok_and(|m| m.len() == size) && file_sha256(&path)? == sha256;
+        if !already {
+            let url = format!(
+                "https://huggingface.co/{}/resolve/{}/{}",
+                weights.hf_repo(),
+                pin.revision,
+                name.replace('@', "%40")
+            );
+            fetch(&url, &path, size, sha256, cancel, |n| {
+                on_progress(&DownloadProgress {
+                    file: name.to_owned(),
+                    done: done_before + n,
+                    total,
+                })
+            })?;
+        }
+        done_before += size;
+        on_progress(&DownloadProgress {
+            file: name.to_owned(),
+            done: done_before,
+            total,
+        });
+    }
+    std::fs::rename(&partial, &dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+fn fetch(
+    url: &str,
+    path: &PathBuf,
+    size: u64,
+    sha256: &str,
+    cancel: &AtomicBool,
+    mut on_bytes: impl FnMut(u64),
+) -> Result<(), String> {
+    let response = ureq::get(url).call().map_err(|e| format!("{url} : {e}"))?;
+    let mut reader = response.into_body().into_reader();
+    let mut file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut written = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("téléchargement annulé".into());
+        }
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        hasher.update(&buf[..n]);
+        written += n as u64;
+        on_bytes(written);
+    }
+    file.flush().map_err(|e| e.to_string())?;
+    let got = hex(&hasher.finalize());
+    if written != size || got != sha256 {
+        let _ = std::fs::remove_file(path);
+        return Err(format!(
+            "{} : fichier corrompu (taille {written}/{size}, SHA-256 {got})",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn file_sha256(path: &PathBuf) -> Result<String, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn q8_is_pinned_with_its_four_files() {
+        let pin = pinned(HibikiWeights::Q8).unwrap();
+        assert_eq!(pin.files.len(), 4);
+        assert!(pin.files.iter().all(|(_, _, h)| h.len() == 64));
+        assert_eq!(download_size(HibikiWeights::Q8), Some(2_298_626_361));
+        assert!(pinned(HibikiWeights::Q6k).is_none());
+    }
+
+    #[test]
+    fn sha256_hex_of_known_input() {
+        // Vecteur de test FIPS 180-2 : "abc".
+        assert_eq!(
+            hex(&Sha256::digest(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    /// Vérifie les fichiers locaux contre la table épinglée (2,3 Go lus).
+    /// `cargo test -p voxbridge-hibiki -- --ignored local_files`
+    #[test]
+    #[ignore = "lit les poids locaux (2,3 Go)"]
+    fn local_files_match_pinned_hashes() {
+        let dir = local_dir(HibikiWeights::Q8).expect("poids absents");
+        for (name, size, sha256) in pinned(HibikiWeights::Q8).unwrap().files {
+            let path = dir.join(name);
+            assert_eq!(path.metadata().unwrap().len(), *size, "{name}");
+            assert_eq!(file_sha256(&path).unwrap(), *sha256, "{name}");
+        }
+    }
+
+    /// Télécharge deux petits fichiers (≈ 0,9 Mo) pour tester le chemin réseau :
+    /// `config.toml` (servi directement) et le tokenizer (LFS, redirection CDN).
+    /// `cargo test -p voxbridge-hibiki -- --ignored fetch_small`
+    #[test]
+    #[ignore = "accès réseau à Hugging Face"]
+    fn fetch_small_files_from_hugging_face() {
+        let pin = pinned(HibikiWeights::Q8).unwrap();
+        let dir = std::env::temp_dir().join(format!("voxbridge-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for &(name, size, sha256) in &pin.files[..2] {
+            let url = format!(
+                "https://huggingface.co/{}/resolve/{}/{name}",
+                HibikiWeights::Q8.hf_repo(),
+                pin.revision
+            );
+            let mut last = 0;
+            let cancel = AtomicBool::new(false);
+            fetch(&url, &dir.join(name), size, sha256, &cancel, |n| last = n).unwrap();
+            assert_eq!(last, size, "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

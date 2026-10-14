@@ -75,6 +75,8 @@ enum Command {
         translation_consumer: rtrb::Consumer<f32>,
         reply: mpsc::Sender<Result<Arc<IncomingStats>, AudioError>>,
     },
+    StopOutgoing(mpsc::Sender<()>),
+    StopIncoming(mpsc::Sender<()>),
     StopStreams(mpsc::Sender<()>),
     Quit,
 }
@@ -168,6 +170,16 @@ impl PwThread {
             translation_consumer,
             reply,
         })?
+    }
+
+    /// Arrête le flux sortant (micro physique et micro virtuel).
+    pub fn stop_outgoing(&self) -> Result<(), AudioError> {
+        self.request(Command::StopOutgoing)
+    }
+
+    /// Arrête le flux entrant ; les applications redirigées retrouvent leur routage.
+    pub fn stop_incoming(&self) -> Result<(), AudioError> {
+        self.request(Command::StopIncoming)
     }
 
     /// Arrête tous les flux ; les applications redirigées retrouvent leur routage.
@@ -356,6 +368,7 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
         }
     }
 
+    // Flux du sens sortant (le sens entrant vit dans `session`).
     let streams: Rc<RefCell<Vec<Keepalive>>> = Rc::default();
     let (ml, core_c, g, s, m, sess) = (
         mainloop.clone(),
@@ -417,6 +430,14 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
                 )
             };
             let _ = reply.send(result);
+        }
+        Command::StopOutgoing(reply) => {
+            s.borrow_mut().clear();
+            let _ = reply.send(());
+        }
+        Command::StopIncoming(reply) => {
+            stop_session(&m, &sess);
+            let _ = reply.send(());
         }
         Command::StopStreams(reply) => {
             stop_session(&m, &sess);

@@ -1,0 +1,339 @@
+//! Démarrage et arrêt d'un sens de traduction sans bloquer l'appelant
+//! (interface ou CLI) : un thread par flux construit le moteur, attend qu'il
+//! soit prêt, branche l'audio, relaie les événements puis nettoie à l'arrêt.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use voxbridge_audio_pw::{CaptureStats, IncomingSetup, IncomingStats, PlayoutCounters, PwThread};
+use voxbridge_core::config::{AppConfig, AppSelector, EngineKind, Side};
+use voxbridge_core::engine::{EngineEvent, EngineIo, EngineStatus, TranslationEngine};
+use voxbridge_core::mix;
+use voxbridge_core::playout::PlayoutConfig;
+use voxbridge_core::voice::OutputSink;
+use voxbridge_gemini::engine::GeminiEngine;
+
+/// Durée des rings entre PipeWire et le moteur.
+const INPUT_RING_SECS: u32 = 2;
+const OUTPUT_RING_SECS: u32 = 3;
+/// Chargement d'Hibiki : 1 à 13 s mesurées ; connexion Gemini : quelques secondes.
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
+const POLL: Duration = Duration::from_millis(100);
+
+pub type SharedPw = Arc<Mutex<PwThread>>;
+
+/// Compteurs audio d'un flux en cours.
+#[derive(Clone)]
+pub enum FlowStats {
+    Outgoing {
+        capture: Arc<CaptureStats>,
+        playout: Arc<PlayoutCounters>,
+    },
+    Incoming(Arc<IncomingStats>),
+}
+
+pub enum FlowEvent {
+    Engine(EngineEvent),
+    /// Moteur prêt et audio branché.
+    Started(FlowStats),
+    Failed(String),
+    /// Le flux est entièrement arrêté et nettoyé.
+    Finished,
+}
+
+pub struct FlowMsg {
+    pub side: Side,
+    pub event: FlowEvent,
+}
+
+pub struct FlowHandle {
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl FlowHandle {
+    /// Demande l'arrêt et attend la fin du nettoyage.
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for FlowHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+/// Démarre le sens `side` de `cfg`. `notify` est appelé après chaque message
+/// (l'interface s'en sert pour se redessiner).
+pub fn start(
+    side: Side,
+    cfg: AppConfig,
+    api_key: Option<String>,
+    pw: SharedPw,
+    out: mpsc::Sender<FlowMsg>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+) -> FlowHandle {
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    let join = std::thread::Builder::new()
+        .name(format!("flux-{side}"))
+        .spawn(move || {
+            let send = |event| {
+                let _ = out.send(FlowMsg { side, event });
+                notify();
+            };
+            if let Err(e) = run(side, &cfg, api_key, &pw, &s, &send) {
+                send(FlowEvent::Failed(format!("{e:#}")));
+            }
+            send(FlowEvent::Finished);
+        })
+        .expect("création du thread de flux");
+    FlowHandle {
+        stop,
+        join: Some(join),
+    }
+}
+
+fn lock(pw: &SharedPw) -> std::sync::MutexGuard<'_, PwThread> {
+    pw.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Branchement audio différé jusqu'à ce que le moteur soit prêt (sinon l'audio
+/// du chargement déborde des rings).
+enum PendingAudio {
+    Mic {
+        name: String,
+        rate: u32,
+        producer: rtrb::Producer<f32>,
+        playout: Arc<PlayoutCounters>,
+    },
+    Incoming {
+        setup: IncomingSetup,
+        engine_producer: rtrb::Producer<f32>,
+        translation_consumer: rtrb::Consumer<f32>,
+    },
+}
+
+fn run(
+    side: Side,
+    cfg: &AppConfig,
+    api_key: Option<String>,
+    pw: &SharedPw,
+    stop: &AtomicBool,
+    send: &dyn Fn(FlowEvent),
+) -> Result<()> {
+    let flow = cfg.flow(side);
+    let caps = flow.engine.caps();
+    let (in_producer, in_consumer) =
+        rtrb::RingBuffer::new((caps.input_rate * INPUT_RING_SECS) as usize);
+    let (out_producer, out_consumer) =
+        rtrb::RingBuffer::new((caps.output_rate * OUTPUT_RING_SECS) as usize);
+    let (prefill, target, max) = caps.playout_ms;
+    let playout_cfg = PlayoutConfig::from_ms(caps.output_rate, prefill, target, max);
+
+    let mut pending = match side {
+        Side::Outgoing => {
+            let name = match &cfg.outgoing.mic {
+                Some(mic) => mic.clone(),
+                None => lock(pw)
+                    .default_source()?
+                    .context("aucune source par défaut : choisir un micro")?,
+            };
+            let playout =
+                lock(pw).start_virtual_mic(out_consumer, caps.output_rate, playout_cfg)?;
+            Some(PendingAudio::Mic {
+                name,
+                rate: caps.input_rate,
+                producer: in_producer,
+                playout,
+            })
+        }
+        Side::Incoming => {
+            let app = match &cfg.incoming.app {
+                Some(AppSelector::Name(name) | AppSelector::Binary(name)) => name.clone(),
+                None => bail!("aucune application choisie"),
+            };
+            Some(PendingAudio::Incoming {
+                setup: IncomingSetup {
+                    app,
+                    mode: cfg.incoming.original_mix,
+                    engine_rate: caps.input_rate,
+                    translation_rate: caps.output_rate,
+                    playout: playout_cfg,
+                    output: cfg.incoming.output.clone(),
+                },
+                engine_producer: in_producer,
+                translation_consumer: out_consumer,
+            })
+        }
+    };
+
+    let engine = match build_engine(side, cfg, api_key) {
+        Ok(engine) => engine,
+        Err(e) => {
+            stop_audio(side, pw);
+            return Err(e);
+        }
+    };
+    let (events_tx, events) = mpsc::channel();
+    let session = match engine.start(
+        EngineIo {
+            side,
+            input: in_consumer,
+            output: OutputSink::new(out_producer, caps.output_rate),
+        },
+        events_tx,
+    ) {
+        Ok(session) => session,
+        Err(e) => {
+            stop_audio(side, pw);
+            return Err(e.into());
+        }
+    };
+
+    let result = pump(side, pw, stop, send, &events, &mut pending);
+    session.stop();
+    while let Ok(event) = events.try_recv() {
+        send(FlowEvent::Engine(event));
+    }
+    stop_audio(side, pw);
+    result
+}
+
+/// Relaie les événements du moteur jusqu'à l'arrêt ; branche l'audio au `Ready`.
+fn pump(
+    side: Side,
+    pw: &SharedPw,
+    stop: &AtomicBool,
+    send: &dyn Fn(FlowEvent),
+    events: &mpsc::Receiver<EngineEvent>,
+    pending: &mut Option<PendingAudio>,
+) -> Result<()> {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    while !stop.load(Ordering::Relaxed) {
+        if pending.is_some() && Instant::now() > deadline {
+            bail!("moteur pas prêt après {} s", READY_TIMEOUT.as_secs());
+        }
+        let event = match events.recv_timeout(POLL) {
+            Ok(event) => event,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("le moteur s'est arrêté"),
+        };
+        let status = match &event {
+            EngineEvent::Status { status, .. } => Some(status.clone()),
+            _ => None,
+        };
+        send(FlowEvent::Engine(event));
+        match status {
+            Some(EngineStatus::Ready) => {
+                if let Some(audio) = pending.take() {
+                    send(FlowEvent::Started(connect_audio(side, pw, audio)?));
+                }
+            }
+            Some(EngineStatus::Stopped) => bail!("le moteur s'est arrêté"),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn connect_audio(side: Side, pw: &SharedPw, audio: PendingAudio) -> Result<FlowStats> {
+    let pw = lock(pw);
+    Ok(match audio {
+        PendingAudio::Mic {
+            name,
+            rate,
+            producer,
+            playout,
+        } => FlowStats::Outgoing {
+            capture: pw.start_mic(&name, rate, producer)?,
+            playout,
+        },
+        PendingAudio::Incoming {
+            setup,
+            engine_producer,
+            translation_consumer,
+        } => {
+            debug_assert_eq!(side, Side::Incoming);
+            FlowStats::Incoming(pw.start_incoming(setup, engine_producer, translation_consumer)?)
+        }
+    })
+}
+
+fn stop_audio(side: Side, pw: &SharedPw) {
+    let pw = lock(pw);
+    let _ = match side {
+        Side::Outgoing => pw.stop_outgoing(),
+        Side::Incoming => pw.stop_incoming(),
+    };
+}
+
+fn build_engine(
+    side: Side,
+    cfg: &AppConfig,
+    api_key: Option<String>,
+) -> Result<Box<dyn TranslationEngine>> {
+    let flow = cfg.flow(side);
+    Ok(match flow.engine {
+        EngineKind::Gemini => Box::new(GeminiEngine {
+            api_key: api_key.context("clé API Gemini absente")?,
+            model: cfg.gemini.model.clone(),
+            target_language: flow.target_lang.to_string(),
+            echo_target_language: mix::echo_target_language(side, &cfg.incoming.original_mix),
+            reconnect: Default::default(),
+        }),
+        EngineKind::Hibiki => hibiki_engine(cfg)?,
+    })
+}
+
+/// Poids Hibiki présents localement (révision épinglée).
+pub fn hibiki_weights_present() -> bool {
+    #[cfg(feature = "hibiki")]
+    {
+        voxbridge_hibiki::weights::local_dir(Default::default()).is_some()
+    }
+    #[cfg(not(feature = "hibiki"))]
+    false
+}
+
+#[cfg(feature = "hibiki")]
+fn hibiki_engine(cfg: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
+    use voxbridge_hibiki::model::{HibikiFiles, TranslatorOptions};
+    use voxbridge_hibiki::worker::{DeviceChoice, HibikiEngine, check_realtime_device};
+
+    let device = DeviceChoice::Cuda(0);
+    check_realtime_device(device).map_err(anyhow::Error::msg)?;
+    let dir =
+        voxbridge_hibiki::weights::local_dir(cfg.hibiki.weights).context("poids Hibiki absents")?;
+    Ok(Box::new(HibikiEngine {
+        files: HibikiFiles::from_dir(&dir)?,
+        device,
+        options: TranslatorOptions {
+            cfg_alpha: f64::from(cfg.hibiki.cfg_alpha),
+            ..TranslatorOptions::default()
+        },
+    }))
+}
+
+#[cfg(not(feature = "hibiki"))]
+fn hibiki_engine(_: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
+    bail!("voxbridge a été compilé sans Hibiki (feature `hibiki`)")
+}
+
+/// Pour un flux, une config où seul ce sens est actif (validation par sens).
+pub fn single_flow(cfg: &AppConfig, side: Side) -> AppConfig {
+    let mut c = cfg.clone();
+    c.incoming.flow.enabled = side == Side::Incoming;
+    c.outgoing.flow.enabled = side == Side::Outgoing;
+    c
+}

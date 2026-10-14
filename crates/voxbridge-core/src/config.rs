@@ -141,6 +141,8 @@ pub struct IncomingConfig {
     pub flow: FlowConfig,
     pub app: Option<AppSelector>,
     pub original_mix: OriginalMix,
+    /// `node.name` de la sortie (casque) ; `None` = sortie par défaut.
+    pub output: Option<String>,
 }
 
 impl Default for IncomingConfig {
@@ -154,6 +156,7 @@ impl Default for IncomingConfig {
             },
             app: None,
             original_mix: OriginalMix::default(),
+            output: None,
         }
     }
 }
