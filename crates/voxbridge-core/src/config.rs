@@ -196,8 +196,8 @@ pub const HIBIKI_CFG_RANGE: std::ops::RangeInclusive<f32> = 1.0..=10.0;
 pub struct HibikiConfig {
     pub weights: HibikiWeights,
     /// Ressemblance de la voix : plus haut = voix plus fidèle mais traduction
-    /// dégradée. 1 = pas de guidance. Valeur par défaut provisoire, à fixer
-    /// par le spike S-b2 (3 si le temps réel tient, sinon 1).
+    /// dégradée. 1 = pas de guidance. Défaut 3 (valeur testée par Kyutai) :
+    /// le spike S-b2 mesure 24 ms par pas sur RTX 3050 Ti (budget 80 ms).
     pub cfg_alpha: f32,
 }
 

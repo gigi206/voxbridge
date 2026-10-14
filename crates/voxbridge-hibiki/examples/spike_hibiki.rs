@@ -11,8 +11,12 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 use moshi::candle::Device;
 use voxbridge_core::latency::Percentiles;
-use voxbridge_core::pcm::{self, Chunker};
+use voxbridge_core::pcm;
 use voxbridge_hibiki::model::{FRAME, HibikiFiles, SAMPLE_RATE, Translator, TranslatorOptions};
+use voxbridge_hibiki::scheduler::{ResetPolicy, ResetReason, ResetScheduler};
+
+/// 60 s / 80 ms.
+const STEPS_PER_MINUTE: usize = 750;
 
 const DEFAULT_MODEL_DIR: &str =
     ".cache/voxbridge/models/kyutai/hibiki-1b-rs-q8/f1773534bf30050b3a372b14c3f62603d9f1fbfd";
@@ -45,6 +49,14 @@ struct Args {
     /// Teste une réinitialisation au milieu de l'entrée et mesure sa durée.
     #[arg(long)]
     reset_midway: bool,
+    /// Rejoue l'entrée (séparée par `gap_secs` de silence) jusqu'à cette durée (s).
+    #[arg(long, default_value_t = 0.0)]
+    loop_secs: f32,
+    #[arg(long, default_value_t = 5.0)]
+    gap_secs: f32,
+    /// Cadence les pas en temps réel (un toutes les 80 ms), comme en direct.
+    #[arg(long)]
+    realtime: bool,
     #[arg(long, default_value = "samples/out")]
     out_dir: PathBuf,
 }
@@ -63,12 +75,15 @@ fn main() -> Result<()> {
         DeviceArg::Cuda => Device::new_cuda(0).context("CUDA indisponible (feature `cuda` ?)")?,
     };
 
-    let mut input = read_wav_24k(&args.input)?;
-    let source_secs = input.len() as f32 / SAMPLE_RATE as f32;
-    input.extend(std::iter::repeat_n(
-        0.0,
-        (args.tail_secs * SAMPLE_RATE as f32) as usize,
-    ));
+    let source = read_wav_24k(&args.input)?;
+    let source_secs = source.len() as f32 / SAMPLE_RATE as f32;
+    let samples = |secs: f32| (secs * SAMPLE_RATE as f32) as usize;
+    let mut input = source.clone();
+    while (input.len() as f32 / SAMPLE_RATE as f32) < args.loop_secs {
+        input.extend(std::iter::repeat_n(0.0, samples(args.gap_secs)));
+        input.extend_from_slice(&source);
+    }
+    input.extend(std::iter::repeat_n(0.0, samples(args.tail_secs)));
 
     let t = Instant::now();
     let files = HibikiFiles::from_dir(&model_dir)?;
@@ -78,29 +93,37 @@ fn main() -> Result<()> {
         ..TranslatorOptions::default()
     };
     let mut translator = Translator::load(&files, &device, opts)?;
-    let load_time = t.elapsed();
     println!(
-        "Modèle chargé en {:.1} s sur {:?} (cfg_alpha {}) ; entrée {:.1} s + {:.1} s de silence",
-        load_time.as_secs_f32(),
+        "Modèle chargé et chauffé en {:.1} s sur {:?} (cfg_alpha {}) ; entrée {:.1} s (source {:.1} s){}",
+        t.elapsed().as_secs_f32(),
         args.device,
         args.cfg_alpha,
+        input.len() as f32 / SAMPLE_RATE as f32,
         source_secs,
-        args.tail_secs
+        if args.realtime {
+            ", cadencée en temps réel"
+        } else {
+            ""
+        }
     );
 
     let mut step_times = Percentiles::new(100_000);
+    let mut per_minute: Vec<Percentiles> = Vec::new();
+    let mut scheduler = ResetScheduler::new(ResetPolicy::default());
+    let mut resets: Vec<(usize, ResetReason, Duration)> = Vec::new();
     let mut output = Vec::new();
     let mut text_tokens = 0usize;
     let mut first_audio_step = None;
     let mut reset_time = None;
+    let mut busy = Duration::ZERO;
     let total_steps = input.len() / FRAME;
-    let mut chunker = Chunker::new(FRAME);
-    let mut step = 0usize;
-    let mut error = None;
     let started = Instant::now();
-    chunker.push(&input, |frame| {
-        if error.is_some() {
-            return;
+    for (step, frame) in input.as_chunks::<FRAME>().0.iter().enumerate() {
+        if args.realtime {
+            let due = started + Duration::from_millis(80 * step as u64);
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
         }
         if args.reset_midway && step == total_steps / 2 {
             let t = Instant::now();
@@ -108,28 +131,38 @@ fn main() -> Result<()> {
             reset_time = Some(t.elapsed());
         }
         let t = Instant::now();
-        match translator.step(frame) {
-            Ok(out) => {
-                step_times.record(t.elapsed());
-                text_tokens += out.text_tokens.len();
-                if !out.audio.is_empty() && first_audio_step.is_none() {
-                    first_audio_step = Some(step);
-                }
-                output.extend(out.audio);
-            }
-            Err(e) => error = Some(e),
+        let out = translator
+            .step(frame)
+            .with_context(|| format!("pas {step}"))?;
+        let dt = t.elapsed();
+        busy += dt;
+        step_times.record(dt);
+        let minute = step / STEPS_PER_MINUTE;
+        if per_minute.len() <= minute {
+            per_minute.push(Percentiles::new(STEPS_PER_MINUTE));
         }
-        step += 1;
-        if step.is_multiple_of(25) {
+        per_minute[minute].record(dt);
+        text_tokens += out.text_tokens.len();
+        if !out.audio.is_empty() && first_audio_step.is_none() {
+            first_audio_step = Some(step);
+        }
+        if let Some(reason) = scheduler.after_step(frame, &out.audio, translator.steps_left()) {
+            let t = Instant::now();
+            translator.reset();
+            resets.push((step, reason, t.elapsed()));
+        }
+        output.extend(out.audio);
+        if (step + 1).is_multiple_of(25) {
             let p50 = step_times.percentile(0.5).unwrap_or_default();
-            eprint!("\r{step}/{total_steps} pas, p50 {} ms   ", p50.as_millis());
+            eprint!(
+                "\r{}/{total_steps} pas, p50 {} ms   ",
+                step + 1,
+                p50.as_millis()
+            );
         }
-    });
-    eprintln!();
-    if let Some(e) = error {
-        bail!("pas {step} : {e}");
     }
-    let compute = started.elapsed();
+    eprintln!();
+    let step = total_steps;
 
     let ms = |d: Option<Duration>| {
         d.map_or("—".into(), |d| {
@@ -156,7 +189,7 @@ fn main() -> Result<()> {
     );
     println!(
         "facteur temps réel      : {:.2} (calcul / durée audio ; < 1 = plus rapide que le temps réel)",
-        compute.as_secs_f64() / audio_secs
+        busy.as_secs_f64() / audio_secs
     );
     println!(
         "1er audio produit       : pas {} ({})",
@@ -170,6 +203,26 @@ fn main() -> Result<()> {
     println!("jetons texte            : {text_tokens}");
     if args.reset_midway {
         println!("réinitialisation        : {}", ms(reset_time));
+    }
+    println!("réinitialisations auto  : {}", resets.len());
+    for (step, reason, d) in &resets {
+        println!(
+            "  à {:>6.1} s : {reason:?} en {}",
+            *step as f32 * 0.08,
+            ms(Some(*d))
+        );
+    }
+    if per_minute.len() > 1 {
+        println!("minute  p50       p99       max");
+        for (i, p) in per_minute.iter().enumerate() {
+            println!(
+                "{:>6}  {:<9} {:<9} {}",
+                i + 1,
+                ms(p.percentile(0.5)),
+                ms(p.percentile(0.99)),
+                ms(p.percentile(1.0))
+            );
+        }
     }
     println!("mémoire résidente max   : {}", peak_rss());
 

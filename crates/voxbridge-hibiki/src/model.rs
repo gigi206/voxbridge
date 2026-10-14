@@ -17,6 +17,9 @@ pub const SAMPLE_RATE: u32 = 24_000;
 /// Un pas du modèle : 80 ms à 24 kHz.
 pub const FRAME: usize = 1_920;
 
+/// Pas exécutés à vide au chargement (voir [`Translator::warm_up`]).
+const WARM_UP_STEPS: usize = 4;
+
 /// Jetons texte sans contenu (fin de mot, remplissage).
 const TEXT_EOP: u32 = 0;
 const TEXT_PAD: u32 = 3;
@@ -144,7 +147,7 @@ impl Translator {
             generated_audio_codebooks,
             &opts,
         );
-        Ok(Self {
+        let mut translator = Self {
             prev_text_token: text_start_token(&files.lm_config),
             base_model,
             mimi,
@@ -154,7 +157,20 @@ impl Translator {
             generated_audio_codebooks,
             opts,
             device: device.clone(),
-        })
+        };
+        translator.warm_up()?;
+        Ok(translator)
+    }
+
+    /// Exécute quelques pas à vide pour que l'initialisation du GPU (cuBLAS,
+    /// compilation des noyaux : ~2,5 s mesurées au spike S-b2) ne tombe pas
+    /// sur le premier vrai pas. Le décodage audio démarre au 3e pas.
+    fn warm_up(&mut self) -> Result<(), HibikiError> {
+        for _ in 0..WARM_UP_STEPS {
+            self.step(&[0.0; FRAME])?;
+        }
+        self.reset();
+        Ok(())
     }
 
     /// Pas restants avant réinitialisation obligatoire.
