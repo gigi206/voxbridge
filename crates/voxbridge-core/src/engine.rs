@@ -1,0 +1,171 @@
+//! Interface commune aux moteurs de traduction (Gemini, Hibiki).
+
+use std::sync::mpsc::Sender;
+
+use crate::config::{EngineKind, Lang, Side};
+use crate::voice::OutputSink;
+
+/// Paires de langues prises en charge par un moteur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupportedPairs {
+    /// Toute paire ; la langue source peut être détectée automatiquement.
+    Any,
+    /// Seulement ces paires (sous-étiquettes primaires), source explicite requise.
+    Only(&'static [(&'static str, &'static str)]),
+}
+
+/// Capacités statiques d'un moteur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineCaps {
+    pub pairs: SupportedPairs,
+    /// Fréquence attendue en entrée (Hz, mono).
+    pub input_rate: u32,
+    /// Fréquence produite en sortie (Hz, mono).
+    pub output_rate: u32,
+    /// Taille des blocs envoyés au moteur, en échantillons.
+    pub input_chunk: usize,
+}
+
+impl EngineCaps {
+    pub fn supports(&self, source: Option<&Lang>, target: &Lang) -> bool {
+        match self.pairs {
+            SupportedPairs::Any => true,
+            SupportedPairs::Only(pairs) => source.is_some_and(|src| {
+                let (src, dst) = (src.primary(), target.primary());
+                pairs.iter().any(|&(s, t)| s == src && t == dst)
+            }),
+        }
+    }
+}
+
+impl EngineKind {
+    pub fn caps(self) -> EngineCaps {
+        match self {
+            // PCM16 16 kHz en entrée par blocs de 100 ms, 24 kHz en sortie.
+            EngineKind::Gemini => EngineCaps {
+                pairs: SupportedPairs::Any,
+                input_rate: 16_000,
+                output_rate: 24_000,
+                input_chunk: 1_600,
+            },
+            // Mimi 24 kHz, un pas = 80 ms ; Hibiki ne traduit que fr → en.
+            EngineKind::Hibiki => EngineCaps {
+                pairs: SupportedPairs::Only(&[("fr", "en")]),
+                input_rate: 24_000,
+                output_rate: 24_000,
+                input_chunk: 1_920,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineStatus {
+    Connecting,
+    Ready,
+    Reconnecting { attempt: u32 },
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranscriptKind {
+    /// Ce qui a été entendu.
+    Source,
+    /// La traduction produite.
+    Translation,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EngineEvent {
+    Status {
+        side: Side,
+        status: EngineStatus,
+    },
+    Transcript {
+        side: Side,
+        kind: TranscriptKind,
+        text: String,
+        lang: Option<Lang>,
+    },
+    /// Durée d'un pas d'inférence local (Hibiki).
+    StepTime {
+        side: Side,
+        duration: std::time::Duration,
+    },
+    Usage {
+        side: Side,
+        prompt_tokens: u64,
+        response_tokens: u64,
+    },
+    Error {
+        side: Side,
+        message: String,
+        fatal: bool,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("démarrage du moteur impossible : {0}")]
+    Start(String),
+}
+
+/// Entrées/sorties audio d'une session.
+pub struct EngineIo {
+    pub side: Side,
+    /// Audio source mono à `EngineCaps::input_rate`.
+    pub input: rtrb::Consumer<f32>,
+    /// Audio traduit mono à `EngineCaps::output_rate`.
+    pub output: OutputSink,
+}
+
+/// Contrôle d'une session démarrée.
+pub trait SessionControl: Send {
+    /// Arrête la session et libère ses ressources.
+    fn stop(self: Box<Self>);
+}
+
+pub trait TranslationEngine: Send {
+    fn kind(&self) -> EngineKind;
+
+    fn start(
+        self: Box<Self>,
+        io: EngineIo,
+        events: Sender<EngineEvent>,
+    ) -> Result<Box<dyn SessionControl>, EngineError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hibiki_supports_only_explicit_fr_to_en() {
+        let caps = EngineKind::Hibiki.caps();
+        let (fr, en) = (Lang::new("fr"), Lang::new("en"));
+        assert!(caps.supports(Some(&fr), &en));
+        assert!(caps.supports(Some(&Lang::new("fr-FR")), &Lang::new("en-US")));
+        assert!(
+            !caps.supports(None, &en),
+            "détection auto non prise en charge"
+        );
+        assert!(!caps.supports(Some(&en), &fr));
+        assert!(!caps.supports(Some(&Lang::new("es")), &en));
+    }
+
+    #[test]
+    fn gemini_supports_any_pair_and_auto_detect() {
+        let caps = EngineKind::Gemini.caps();
+        assert!(caps.supports(None, &Lang::new("fr")));
+        assert!(caps.supports(Some(&Lang::new("ja")), &Lang::new("en")));
+    }
+
+    #[test]
+    fn chunk_durations() {
+        for kind in [EngineKind::Gemini, EngineKind::Hibiki] {
+            let caps = kind.caps();
+            let ms = caps.input_chunk as u32 * 1000 / caps.input_rate;
+            assert_eq!(ms, if kind == EngineKind::Gemini { 100 } else { 80 });
+        }
+    }
+}

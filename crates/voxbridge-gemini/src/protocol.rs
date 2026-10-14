@@ -1,0 +1,438 @@
+//! Messages JSON de la Gemini Live API pour le modèle de traduction.
+//!
+//! Sources : <https://ai.google.dev/api/live> et
+//! <https://ai.google.dev/gemini-api/docs/live-api/live-translate>.
+//! La documentation n'est pas cohérente sur l'emplacement des configurations
+//! de transcription : les deux variantes sont prises en charge, celle qui est
+//! réellement acceptée sera fixée par le spike S-a. Les messages serveur
+//! utilisés dans les tests sont rédigés d'après la documentation, en attendant
+//! des captures réelles.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use voxbridge_core::pcm;
+
+pub const WS_ENDPOINT: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+pub const INPUT_MIME: &str = "audio/pcm;rate=16000";
+
+/// Emplacement des configurations de transcription dans le message `setup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupVariant {
+    /// À la racine de `setup` (référence de l'API, SDK Python).
+    Root,
+    /// Dans `generationConfig` (exemple de la page live-translate).
+    InGenerationConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupParams {
+    /// Nom du modèle sans le préfixe `models/`.
+    pub model: String,
+    pub target_language_code: String,
+    pub echo_target_language: bool,
+    /// Demande des jetons de reprise de session (`sessionResumptionUpdate`).
+    pub session_resumption: bool,
+    /// Jeton d'une session précédente à reprendre.
+    pub resume_handle: Option<String>,
+}
+
+/// Objet JSON vide `{}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Empty {}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientSetup {
+    setup: Setup,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Setup {
+    model: String,
+    generation_config: GenerationConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_audio_transcription: Option<Empty>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_audio_transcription: Option<Empty>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_resumption: Option<SessionResumptionConfig>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerationConfig {
+    response_modalities: [&'static str; 1],
+    translation_config: TranslationConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_audio_transcription: Option<Empty>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_audio_transcription: Option<Empty>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TranslationConfig {
+    target_language_code: String,
+    echo_target_language: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionResumptionConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handle: Option<String>,
+}
+
+/// Premier message à envoyer après l'ouverture du WebSocket.
+pub fn setup_message(params: &SetupParams, variant: SetupVariant) -> String {
+    let (root, nested) = match variant {
+        SetupVariant::Root => (Some(Empty {}), None),
+        SetupVariant::InGenerationConfig => (None, Some(Empty {})),
+    };
+    let msg = ClientSetup {
+        setup: Setup {
+            model: format!("models/{}", params.model),
+            generation_config: GenerationConfig {
+                response_modalities: ["AUDIO"],
+                translation_config: TranslationConfig {
+                    target_language_code: params.target_language_code.clone(),
+                    echo_target_language: params.echo_target_language,
+                },
+                input_audio_transcription: nested,
+                output_audio_transcription: nested,
+            },
+            input_audio_transcription: root,
+            output_audio_transcription: root,
+            session_resumption: params.session_resumption.then(|| SessionResumptionConfig {
+                handle: params.resume_handle.clone(),
+            }),
+        },
+    };
+    serde_json::to_string(&msg).expect("sérialisation d'une structure statique")
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientRealtimeInput {
+    realtime_input: RealtimeInput,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RealtimeInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio: Option<Blob>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_stream_end: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Blob {
+    data: String,
+    mime_type: &'static str,
+}
+
+/// Bloc audio mono 16 kHz (f32) → message `realtimeInput`.
+pub fn audio_message(samples_16k: &[f32]) -> String {
+    let msg = ClientRealtimeInput {
+        realtime_input: RealtimeInput {
+            audio: Some(Blob {
+                data: pcm::encode_pcm16le_base64(samples_16k),
+                mime_type: INPUT_MIME,
+            }),
+            audio_stream_end: None,
+        },
+    };
+    serde_json::to_string(&msg).expect("sérialisation d'une structure statique")
+}
+
+/// Signale une interruption du flux audio (micro coupé, silence prolongé).
+pub fn audio_stream_end_message() -> String {
+    let msg = ClientRealtimeInput {
+        realtime_input: RealtimeInput {
+            audio: None,
+            audio_stream_end: Some(true),
+        },
+    };
+    serde_json::to_string(&msg).expect("sérialisation d'une structure statique")
+}
+
+/// Message reçu du serveur. Les champs inconnus sont ignorés.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerMessage {
+    pub setup_complete: Option<serde_json::Value>,
+    pub server_content: Option<ServerContent>,
+    pub go_away: Option<GoAway>,
+    pub session_resumption_update: Option<SessionResumptionUpdate>,
+    pub usage_metadata: Option<UsageMetadata>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerContent {
+    pub model_turn: Option<Content>,
+    pub input_transcription: Option<Transcription>,
+    pub output_transcription: Option<Transcription>,
+    #[serde(default)]
+    pub turn_complete: bool,
+    #[serde(default)]
+    pub generation_complete: bool,
+    #[serde(default)]
+    pub interrupted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Content {
+    #[serde(default)]
+    pub parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Part {
+    pub inline_data: Option<InlineData>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineData {
+    pub data: String,
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Transcription {
+    #[serde(default)]
+    pub text: String,
+    pub language_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoAway {
+    /// Durée protobuf JSON, ex. `"50s"` ou `"49.5s"`.
+    pub time_left: Option<String>,
+}
+
+impl GoAway {
+    pub fn time_left(&self) -> Option<Duration> {
+        self.time_left.as_deref().and_then(parse_proto_duration)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionResumptionUpdate {
+    pub new_handle: Option<String>,
+    #[serde(default)]
+    pub resumable: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageMetadata {
+    pub prompt_token_count: Option<u64>,
+    pub response_token_count: Option<u64>,
+    pub total_token_count: Option<u64>,
+}
+
+impl ServerMessage {
+    pub fn parse(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+
+    /// Blocs audio (base64 PCM16 24 kHz) contenus dans ce message.
+    pub fn audio_chunks(&self) -> impl Iterator<Item = &InlineData> {
+        self.server_content
+            .iter()
+            .filter_map(|c| c.model_turn.as_ref())
+            .flat_map(|t| &t.parts)
+            .filter_map(|p| p.inline_data.as_ref())
+            .filter(|d| {
+                d.mime_type
+                    .as_deref()
+                    .is_none_or(|m| m.starts_with("audio/pcm"))
+            })
+    }
+}
+
+/// Analyse une durée protobuf JSON (`"12s"`, `"0.5s"`).
+pub fn parse_proto_duration(s: &str) -> Option<Duration> {
+    let secs: f64 = s.strip_suffix('s')?.parse().ok()?;
+    (secs.is_finite() && secs >= 0.0).then(|| Duration::from_secs_f64(secs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn params() -> SetupParams {
+        SetupParams {
+            model: "gemini-3.5-live-translate-preview".into(),
+            target_language_code: "fr".into(),
+            echo_target_language: false,
+            session_resumption: true,
+            resume_handle: None,
+        }
+    }
+
+    fn as_value(s: &str) -> Value {
+        serde_json::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn setup_root_variant() {
+        assert_eq!(
+            as_value(&setup_message(&params(), SetupVariant::Root)),
+            json!({"setup": {
+                "model": "models/gemini-3.5-live-translate-preview",
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "translationConfig": {"targetLanguageCode": "fr", "echoTargetLanguage": false}
+                },
+                "inputAudioTranscription": {},
+                "outputAudioTranscription": {},
+                "sessionResumption": {}
+            }})
+        );
+    }
+
+    #[test]
+    fn setup_generation_config_variant_with_resume_handle() {
+        let p = SetupParams {
+            echo_target_language: true,
+            target_language_code: "en".into(),
+            resume_handle: Some("abc".into()),
+            ..params()
+        };
+        assert_eq!(
+            as_value(&setup_message(&p, SetupVariant::InGenerationConfig)),
+            json!({"setup": {
+                "model": "models/gemini-3.5-live-translate-preview",
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "translationConfig": {"targetLanguageCode": "en", "echoTargetLanguage": true},
+                    "inputAudioTranscription": {},
+                    "outputAudioTranscription": {}
+                },
+                "sessionResumption": {"handle": "abc"}
+            }})
+        );
+    }
+
+    #[test]
+    fn setup_without_session_resumption() {
+        let p = SetupParams {
+            session_resumption: false,
+            ..params()
+        };
+        let v = as_value(&setup_message(&p, SetupVariant::Root));
+        assert!(v["setup"].get("sessionResumption").is_none());
+    }
+
+    #[test]
+    fn audio_message_roundtrip() {
+        let samples = [0.0, 0.5, -0.5];
+        let v = as_value(&audio_message(&samples));
+        assert_eq!(
+            v["realtimeInput"]["audio"]["mimeType"],
+            "audio/pcm;rate=16000"
+        );
+        let decoded =
+            pcm::decode_pcm16le_base64(v["realtimeInput"]["audio"]["data"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(decoded, vec![0.0, 0.5, -0.5]);
+        assert!(v["realtimeInput"].get("audioStreamEnd").is_none());
+    }
+
+    #[test]
+    fn audio_stream_end() {
+        assert_eq!(
+            as_value(&audio_stream_end_message()),
+            json!({"realtimeInput": {"audioStreamEnd": true}})
+        );
+    }
+
+    #[test]
+    fn parse_setup_complete() {
+        let m = ServerMessage::parse(r#"{"setupComplete": {}}"#).unwrap();
+        assert!(m.setup_complete.is_some());
+        assert!(m.server_content.is_none());
+    }
+
+    #[test]
+    fn parse_audio_and_transcriptions() {
+        let json = r#"{"serverContent": {
+            "modelTurn": {"parts": [
+                {"inlineData": {"mimeType": "audio/pcm;rate=24000", "data": "AEA="}},
+                {"inlineData": {"mimeType": "image/png", "data": "xx"}}
+            ]},
+            "inputTranscription": {"text": "hello", "languageCode": "en"},
+            "outputTranscription": {"text": "bonjour", "languageCode": "fr"},
+            "turnComplete": true
+        }}"#;
+        let m = ServerMessage::parse(json).unwrap();
+        let chunks: Vec<_> = m.audio_chunks().collect();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(
+            pcm::decode_pcm16le_base64(&chunks[0].data).unwrap(),
+            vec![0.5]
+        );
+        let c = m.server_content.unwrap();
+        assert_eq!(
+            c.input_transcription.unwrap().language_code.as_deref(),
+            Some("en")
+        );
+        assert_eq!(c.output_transcription.unwrap().text, "bonjour");
+        assert!(c.turn_complete);
+        assert!(!c.interrupted);
+    }
+
+    #[test]
+    fn parse_go_away_resumption_and_usage() {
+        let m = ServerMessage::parse(r#"{"goAway": {"timeLeft": "49.5s"}}"#).unwrap();
+        assert_eq!(
+            m.go_away.unwrap().time_left(),
+            Some(Duration::from_millis(49_500))
+        );
+
+        let m = ServerMessage::parse(
+            r#"{"sessionResumptionUpdate": {"newHandle": "h1", "resumable": true}}"#,
+        )
+        .unwrap();
+        let u = m.session_resumption_update.unwrap();
+        assert_eq!((u.new_handle.as_deref(), u.resumable), (Some("h1"), true));
+
+        let m = ServerMessage::parse(r#"{"usageMetadata": {"promptTokenCount": 25, "responseTokenCount": 50, "totalTokenCount": 75}}"#)
+            .unwrap();
+        assert_eq!(m.usage_metadata.unwrap().total_token_count, Some(75));
+    }
+
+    #[test]
+    fn unknown_fields_are_tolerated() {
+        let m = ServerMessage::parse(
+            r#"{"futureField": 1, "serverContent": {"newThing": true, "turnComplete": true}}"#,
+        )
+        .unwrap();
+        assert!(m.server_content.unwrap().turn_complete);
+    }
+
+    #[test]
+    fn proto_durations() {
+        assert_eq!(parse_proto_duration("50s"), Some(Duration::from_secs(50)));
+        assert_eq!(
+            parse_proto_duration("0.25s"),
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(parse_proto_duration("50"), None);
+        assert_eq!(parse_proto_duration("-1s"), None);
+        assert_eq!(parse_proto_duration("abcs"), None);
+    }
+}

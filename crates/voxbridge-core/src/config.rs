@@ -1,0 +1,290 @@
+//! Configuration de l'application, sérialisable (TOML côté appli).
+
+use serde::{Deserialize, Serialize};
+
+/// `node.name` du micro virtuel exposé par voxbridge.
+pub const VIRTUAL_MIC_NODE_NAME: &str = "translated_mic";
+/// Description affichée par les mixeurs pour le micro virtuel.
+pub const VIRTUAL_MIC_DESCRIPTION: &str = "Micro traduit";
+
+/// Code de langue BCP-47 (ex. `fr`, `en`, `pt-BR`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Lang(String);
+
+impl Lang {
+    pub fn new(code: impl Into<String>) -> Self {
+        Self(code.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Sous-étiquette primaire en minuscules : `pt-BR` → `pt`.
+    pub fn primary(&self) -> String {
+        self.0
+            .split(['-', '_'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    }
+
+    /// Contrôle syntaxique minimal : sous-étiquettes ASCII alphanumériques de
+    /// 1 à 8 caractères séparées par `-`, la première étant alphabétique (2-3).
+    pub fn is_well_formed(&self) -> bool {
+        let mut parts = self.0.split('-');
+        let Some(first) = parts.next() else {
+            return false;
+        };
+        (2..=3).contains(&first.len())
+            && first.chars().all(|c| c.is_ascii_alphabetic())
+            && parts
+                .all(|p| (1..=8).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric()))
+    }
+}
+
+impl std::fmt::Display for Lang {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Sens de traduction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    /// Son d'une application → casque.
+    Incoming,
+    /// Micro physique → micro virtuel.
+    Outgoing,
+}
+
+impl std::fmt::Display for Side {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Side::Incoming => "entrant",
+            Side::Outgoing => "sortant",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineKind {
+    Gemini,
+    Hibiki,
+}
+
+impl std::fmt::Display for EngineKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            EngineKind::Gemini => "Gemini",
+            EngineKind::Hibiki => "Hibiki",
+        })
+    }
+}
+
+/// Réglages communs à un flux de traduction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FlowConfig {
+    pub enabled: bool,
+    pub engine: EngineKind,
+    /// Langue parlée en entrée ; `None` = détection automatique.
+    pub source_lang: Option<Lang>,
+    pub target_lang: Lang,
+}
+
+/// Application dont on capture la sortie audio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppSelector {
+    /// Propriété PipeWire `application.process.binary` (ex. `firefox`).
+    Binary(String),
+    /// Propriété PipeWire `application.name` (ex. `Firefox`).
+    Name(String),
+}
+
+/// Ce que l'utilisateur entend du son original de l'application capturée.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum OriginalMix {
+    /// Original à plein volume, abaissé à `level` (0..=1) pendant la traduction.
+    Ducked { level: f32 },
+    /// Original laissé sur son chemin habituel, routage non modifié.
+    Unchanged,
+    /// Traduction seule.
+    Muted,
+}
+
+impl Default for OriginalMix {
+    fn default() -> Self {
+        OriginalMix::Ducked { level: 0.2 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IncomingConfig {
+    pub flow: FlowConfig,
+    pub app: Option<AppSelector>,
+    pub original_mix: OriginalMix,
+}
+
+impl Default for IncomingConfig {
+    fn default() -> Self {
+        Self {
+            flow: FlowConfig {
+                enabled: true,
+                engine: EngineKind::Gemini,
+                source_lang: None,
+                target_lang: Lang::new("fr"),
+            },
+            app: None,
+            original_mix: OriginalMix::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutgoingConfig {
+    pub flow: FlowConfig,
+    /// `node.name` du micro physique ; `None` = source par défaut au démarrage.
+    pub mic: Option<String>,
+}
+
+impl Default for OutgoingConfig {
+    fn default() -> Self {
+        Self {
+            flow: FlowConfig {
+                enabled: true,
+                engine: EngineKind::Gemini,
+                source_lang: None,
+                target_lang: Lang::new("en"),
+            },
+            mic: None,
+        }
+    }
+}
+
+/// Poids Hibiki publiés par Kyutai pour le backend Rust (candle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HibikiWeights {
+    /// GGUF Q8_0, LM ≈ 1,91 Go.
+    #[default]
+    Q8,
+    /// GGUF Q6K, LM ≈ 1,48 Go.
+    Q6k,
+}
+
+impl HibikiWeights {
+    pub fn hf_repo(self) -> &'static str {
+        match self {
+            HibikiWeights::Q8 => "kyutai/hibiki-1b-rs-q8",
+            HibikiWeights::Q6k => "kyutai/hibiki-1b-rs-q6k",
+        }
+    }
+}
+
+/// Bornes du coefficient de classifier-free guidance (valeurs testées par Kyutai : 1, 3, 10).
+pub const HIBIKI_CFG_RANGE: std::ops::RangeInclusive<f32> = 1.0..=10.0;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HibikiConfig {
+    pub weights: HibikiWeights,
+    /// Ressemblance de la voix : plus haut = voix plus fidèle mais traduction
+    /// dégradée. 1 = pas de guidance. Valeur par défaut provisoire, à fixer
+    /// par le spike S-b2 (3 si le temps réel tient, sinon 1).
+    pub cfg_alpha: f32,
+}
+
+impl Default for HibikiConfig {
+    fn default() -> Self {
+        Self {
+            weights: HibikiWeights::default(),
+            cfg_alpha: 3.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeminiConfig {
+    pub model: String,
+}
+
+impl Default for GeminiConfig {
+    fn default() -> Self {
+        Self {
+            model: "gemini-3.5-live-translate-preview".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub incoming: IncomingConfig,
+    pub outgoing: OutgoingConfig,
+    pub hibiki: HibikiConfig,
+    pub gemini: GeminiConfig,
+}
+
+impl AppConfig {
+    pub fn flow(&self, side: Side) -> &FlowConfig {
+        match side {
+            Side::Incoming => &self.incoming.flow,
+            Side::Outgoing => &self.outgoing.flow,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_validated_choices() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.incoming.flow.target_lang, Lang::new("fr"));
+        assert_eq!(cfg.outgoing.flow.target_lang, Lang::new("en"));
+        assert_eq!(
+            cfg.incoming.original_mix,
+            OriginalMix::Ducked { level: 0.2 }
+        );
+        assert_eq!(cfg.hibiki.weights.hf_repo(), "kyutai/hibiki-1b-rs-q8");
+    }
+
+    #[test]
+    fn lang_primary_and_syntax() {
+        assert_eq!(Lang::new("pt-BR").primary(), "pt");
+        assert_eq!(Lang::new("FR").primary(), "fr");
+        assert!(Lang::new("fr").is_well_formed());
+        assert!(Lang::new("pt-BR").is_well_formed());
+        assert!(Lang::new("zh-Hant-TW").is_well_formed());
+        assert!(!Lang::new("").is_well_formed());
+        assert!(!Lang::new("f").is_well_formed());
+        assert!(!Lang::new("fr_FR").is_well_formed());
+        assert!(!Lang::new("fr-").is_well_formed());
+    }
+
+    #[test]
+    fn json_roundtrip_with_partial_input() {
+        // Un fichier partiel doit compléter les champs manquants par les défauts.
+        let partial =
+            r#"{"incoming":{"original_mix":{"mode":"muted"},"app":{"binary":"firefox"}}}"#;
+        let cfg: AppConfig = serde_json::from_str(partial).unwrap();
+        assert_eq!(cfg.incoming.original_mix, OriginalMix::Muted);
+        assert_eq!(
+            cfg.incoming.app,
+            Some(AppSelector::Binary("firefox".into()))
+        );
+        assert_eq!(cfg.outgoing, OutgoingConfig::default());
+
+        let back: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back, cfg);
+    }
+}

@@ -1,0 +1,38 @@
+[tools]
+rust = { version = "1.99.0", profile = "default" } # rustc + cargo + clippy + rustfmt
+
+[env]
+# RTX 3050 Ti (compute capability 8.6, nvidia-smi) — lu par bindgen_cuda/candle
+CUDA_COMPUTE_CAP = "86"
+# nvcc 12.4 (apt nvidia-cuda-toolkit) n'accepte pas g++ 15 ; lu par bindgen_cuda
+NVCC_CCBIN = "g++-13"
+# LIBCLANG_PATH (bindgen, pipewire-sys) : ajouté au spike S-c, pointant vers
+# `conda:libclang` géré par mise (installation soumise à confirmation).
+RUST_LOG = { default = "info,voxbridge=debug" }
+
+[tasks.build]
+run = "cargo build --release"
+
+[tasks.build-cuda]
+run = "cargo build --release --features cuda"
+
+[tasks.run]
+run = "cargo run --release -p voxbridge-app --features cuda"
+
+[tasks.test]
+run = "cargo test --workspace"
+
+[tasks.lint]
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --workspace --all-targets -- -D warnings",
+]
+
+[tasks.spike-gemini]
+run = "cargo run --release -p voxbridge-gemini --example spike_gemini"
+
+[tasks.spike-hibiki]
+run = "cargo run --release -p voxbridge-hibiki --features cuda --example spike_hibiki"
+
+[tasks.spike-audio]
+run = "cargo run --release -p voxbridge-audio-pw --example spike_pw"

@@ -1,0 +1,318 @@
+//! Validation d'une configuration avant démarrage (et pour griser la GUI).
+
+use crate::config::{
+    AppConfig, EngineKind, HIBIKI_CFG_RANGE, Lang, OriginalMix, Side, VIRTUAL_MIC_NODE_NAME,
+};
+
+/// Informations d'exécution nécessaires à la validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationContext {
+    pub gemini_key_present: bool,
+    pub hibiki_weights_present: bool,
+    pub own_pid: u32,
+    /// PID de l'application actuellement ciblée par le flux entrant, si connue.
+    pub captured_app_pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// Empêche le démarrage.
+    Error,
+    /// Signalé à l'utilisateur, démarrage possible.
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum Issue {
+    #[error("aucun flux activé")]
+    NoFlowEnabled,
+    #[error("flux {side} : code de langue invalide « {code} »")]
+    InvalidLang { side: Side, code: String },
+    // Pas de champ `source` : thiserror le prendrait pour la cause de l'erreur.
+    #[error("flux {side} : {engine} ne traduit pas {from} → {target}")]
+    UnsupportedPair {
+        side: Side,
+        engine: EngineKind,
+        from: String,
+        target: Lang,
+    },
+    #[error("flux entrant : Hibiki est réservé au flux sortant (une seule instance sur le GPU)")]
+    HibikiOnIncoming,
+    #[error("flux {side} : poids Hibiki absents, à télécharger")]
+    HibikiWeightsMissing { side: Side },
+    #[error("coefficient de ressemblance de voix (CFG) hors de [1, 10] : {0}")]
+    HibikiCfgOutOfRange(f32),
+    #[error("flux {side} : clé API Gemini absente")]
+    GeminiKeyMissing { side: Side },
+    #[error("flux entrant : aucune application sélectionnée")]
+    NoAppSelected,
+    #[error("flux entrant : voxbridge ne peut pas capturer son propre son")]
+    CapturingOwnProcess,
+    #[error("niveau de l'original hors de [0, 1] : {0}")]
+    DuckingLevelOutOfRange(f32),
+    #[error("flux sortant : le micro choisi est le micro virtuel de voxbridge (boucle)")]
+    OutgoingMicIsVirtual,
+    #[error("les deux flux utilisent Gemini : deux sessions facturées en parallèle")]
+    BothFlowsOnGemini,
+}
+
+impl Issue {
+    pub fn severity(&self) -> Severity {
+        match self {
+            Issue::BothFlowsOnGemini => Severity::Warning,
+            _ => Severity::Error,
+        }
+    }
+}
+
+/// Renvoie tous les problèmes trouvés (vide = configuration valide).
+pub fn validate(cfg: &AppConfig, ctx: &ValidationContext) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let enabled: Vec<Side> = [Side::Incoming, Side::Outgoing]
+        .into_iter()
+        .filter(|&s| cfg.flow(s).enabled)
+        .collect();
+
+    if enabled.is_empty() {
+        issues.push(Issue::NoFlowEnabled);
+    }
+
+    for &side in &enabled {
+        let flow = cfg.flow(side);
+        let langs = flow.source_lang.iter().chain([&flow.target_lang]);
+        let invalid: Vec<&Lang> = langs.filter(|l| !l.is_well_formed()).collect();
+        for lang in &invalid {
+            issues.push(Issue::InvalidLang {
+                side,
+                code: lang.to_string(),
+            });
+        }
+        if side == Side::Incoming && flow.engine == EngineKind::Hibiki {
+            issues.push(Issue::HibikiOnIncoming);
+            continue;
+        }
+        if invalid.is_empty()
+            && !flow
+                .engine
+                .caps()
+                .supports(flow.source_lang.as_ref(), &flow.target_lang)
+        {
+            issues.push(Issue::UnsupportedPair {
+                side,
+                engine: flow.engine,
+                from: flow
+                    .source_lang
+                    .as_ref()
+                    .map_or_else(|| "détection automatique".to_owned(), Lang::to_string),
+                target: flow.target_lang.clone(),
+            });
+        }
+        match flow.engine {
+            EngineKind::Gemini if !ctx.gemini_key_present => {
+                issues.push(Issue::GeminiKeyMissing { side })
+            }
+            EngineKind::Hibiki if !ctx.hibiki_weights_present => {
+                issues.push(Issue::HibikiWeightsMissing { side })
+            }
+            _ => {}
+        }
+    }
+
+    let on_engine = |kind| {
+        enabled
+            .iter()
+            .filter(|&&s| cfg.flow(s).engine == kind)
+            .count()
+    };
+    if on_engine(EngineKind::Hibiki) > 0 && !HIBIKI_CFG_RANGE.contains(&cfg.hibiki.cfg_alpha) {
+        issues.push(Issue::HibikiCfgOutOfRange(cfg.hibiki.cfg_alpha));
+    }
+    if on_engine(EngineKind::Gemini) > 1 {
+        issues.push(Issue::BothFlowsOnGemini);
+    }
+
+    if cfg.incoming.flow.enabled {
+        if cfg.incoming.app.is_none() {
+            issues.push(Issue::NoAppSelected);
+        }
+        if ctx.captured_app_pid == Some(ctx.own_pid) {
+            issues.push(Issue::CapturingOwnProcess);
+        }
+        if let OriginalMix::Ducked { level } = cfg.incoming.original_mix
+            && !(0.0..=1.0).contains(&level)
+        {
+            issues.push(Issue::DuckingLevelOutOfRange(level));
+        }
+    }
+
+    if cfg.outgoing.flow.enabled && cfg.outgoing.mic.as_deref() == Some(VIRTUAL_MIC_NODE_NAME) {
+        issues.push(Issue::OutgoingMicIsVirtual);
+    }
+
+    issues
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppSelector;
+
+    fn ctx() -> ValidationContext {
+        ValidationContext {
+            gemini_key_present: true,
+            hibiki_weights_present: true,
+            own_pid: 100,
+            captured_app_pid: Some(200),
+        }
+    }
+
+    /// Config valide : entrant Gemini (auto → fr), sortant Hibiki (fr → en).
+    fn valid_cfg() -> AppConfig {
+        let mut cfg = AppConfig::default();
+        cfg.incoming.app = Some(AppSelector::Binary("firefox".into()));
+        cfg.outgoing.flow.engine = EngineKind::Hibiki;
+        cfg.outgoing.flow.source_lang = Some(Lang::new("fr"));
+        cfg
+    }
+
+    #[test]
+    fn valid_configuration_has_no_issue() {
+        assert_eq!(validate(&valid_cfg(), &ctx()), vec![]);
+    }
+
+    #[test]
+    fn default_configuration_needs_an_app_and_warns_about_cost() {
+        let issues = validate(&AppConfig::default(), &ctx());
+        assert_eq!(issues, vec![Issue::BothFlowsOnGemini, Issue::NoAppSelected]);
+        assert_eq!(issues[0].severity(), Severity::Warning);
+        assert_eq!(issues[1].severity(), Severity::Error);
+    }
+
+    #[test]
+    fn engine_flow_language_table() {
+        let fr = || Some(Lang::new("fr"));
+        let en = || Some(Lang::new("en"));
+        // (moteur, flux, source, cible, accepté ?)
+        let table = [
+            (EngineKind::Hibiki, Side::Outgoing, fr(), "en", true),
+            (EngineKind::Hibiki, Side::Outgoing, None, "en", false),
+            (EngineKind::Hibiki, Side::Outgoing, en(), "fr", false),
+            (EngineKind::Hibiki, Side::Incoming, None, "fr", false),
+            (EngineKind::Hibiki, Side::Incoming, fr(), "en", false),
+            (EngineKind::Gemini, Side::Incoming, None, "fr", true),
+            (EngineKind::Gemini, Side::Outgoing, None, "en", true),
+            (
+                EngineKind::Gemini,
+                Side::Outgoing,
+                Some(Lang::new("ja")),
+                "de",
+                true,
+            ),
+        ];
+        for (engine, side, source, target, ok) in table {
+            let mut cfg = valid_cfg();
+            cfg.outgoing.flow.engine = EngineKind::Gemini;
+            let flow = match side {
+                Side::Incoming => &mut cfg.incoming.flow,
+                Side::Outgoing => &mut cfg.outgoing.flow,
+            };
+            flow.engine = engine;
+            flow.source_lang = source;
+            flow.target_lang = Lang::new(target);
+            let issues = validate(&cfg, &ctx());
+            let rejected = issues
+                .iter()
+                .any(|i| matches!(i, Issue::UnsupportedPair { .. } | Issue::HibikiOnIncoming));
+            assert_eq!(!rejected, ok, "{engine} {side} → {target} : {issues:?}");
+        }
+    }
+
+    #[test]
+    fn hibiki_on_incoming_is_rejected_even_for_fr_to_en() {
+        let mut cfg = valid_cfg();
+        cfg.incoming.flow.engine = EngineKind::Hibiki;
+        cfg.incoming.flow.source_lang = Some(Lang::new("fr"));
+        cfg.incoming.flow.target_lang = Lang::new("en");
+        assert_eq!(validate(&cfg, &ctx()), vec![Issue::HibikiOnIncoming]);
+    }
+
+    #[test]
+    fn missing_resources() {
+        let ctx = ValidationContext {
+            gemini_key_present: false,
+            hibiki_weights_present: false,
+            ..ctx()
+        };
+        assert_eq!(
+            validate(&valid_cfg(), &ctx),
+            vec![
+                Issue::GeminiKeyMissing {
+                    side: Side::Incoming
+                },
+                Issue::HibikiWeightsMissing {
+                    side: Side::Outgoing
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn disabled_flow_is_not_checked() {
+        let mut cfg = valid_cfg();
+        cfg.incoming.flow.enabled = false;
+        cfg.incoming.app = None;
+        cfg.incoming.flow.target_lang = Lang::new("??");
+        assert_eq!(validate(&cfg, &ctx()), vec![]);
+
+        cfg.outgoing.flow.enabled = false;
+        assert_eq!(validate(&cfg, &ctx()), vec![Issue::NoFlowEnabled]);
+    }
+
+    #[test]
+    fn loops_and_ranges() {
+        let mut cfg = valid_cfg();
+        cfg.outgoing.mic = Some(VIRTUAL_MIC_NODE_NAME.into());
+        cfg.incoming.original_mix = OriginalMix::Ducked { level: 1.5 };
+        cfg.hibiki.cfg_alpha = 0.5;
+        let ctx = ValidationContext {
+            captured_app_pid: Some(100),
+            ..ctx()
+        };
+        assert_eq!(
+            validate(&cfg, &ctx),
+            vec![
+                Issue::HibikiCfgOutOfRange(0.5),
+                Issue::CapturingOwnProcess,
+                Issue::DuckingLevelOutOfRange(1.5),
+                Issue::OutgoingMicIsVirtual,
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_language_code() {
+        let mut cfg = valid_cfg();
+        cfg.incoming.flow.target_lang = Lang::new("français");
+        assert_eq!(
+            validate(&cfg, &ctx()),
+            vec![Issue::InvalidLang {
+                side: Side::Incoming,
+                code: "français".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn messages_are_readable() {
+        let issue = Issue::UnsupportedPair {
+            side: Side::Outgoing,
+            engine: EngineKind::Hibiki,
+            from: "détection automatique".into(),
+            target: Lang::new("en"),
+        };
+        assert_eq!(
+            issue.to_string(),
+            "flux sortant : Hibiki ne traduit pas détection automatique → en"
+        );
+    }
+}

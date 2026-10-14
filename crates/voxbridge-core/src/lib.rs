@@ -1,0 +1,11 @@
+//! Cœur de voxbridge : configuration, validation, interfaces des moteurs de
+//! traduction et traitements audio sans dépendance système (testables partout).
+
+pub mod config;
+pub mod engine;
+pub mod latency;
+pub mod mix;
+pub mod pcm;
+pub mod vad;
+pub mod validate;
+pub mod voice;
