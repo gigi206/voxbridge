@@ -1,4 +1,5 @@
 /target
 mise.local.toml
+/samples/
 *.wav
 !**/tests/fixtures/*.wav

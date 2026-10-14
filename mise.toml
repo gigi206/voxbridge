@@ -21,7 +21,7 @@ run = "cargo build --release"
 run = "cargo build --release --features cuda"
 
 [tasks.run]
-run = "cargo run --release -p voxbridge-app --features cuda"
+run = "cargo run --release -p voxbridge-app --features cuda --"
 
 [tasks.test]
 run = "cargo test --workspace"

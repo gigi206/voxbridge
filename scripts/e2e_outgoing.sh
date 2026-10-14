@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Test de bout en bout du flux sortant (J1), sans interlocuteur ni vrai micro :
+# un faux micro (pw-loopback « voxtest_mic ») reçoit un extrait audio, voxbridge
+# le traduit vers translated_mic, qu'on enregistre. Rien n'est joué sur les
+# haut-parleurs ; tout ce qui est créé est retiré à la fin.
+#
+# Usage : scripts/e2e_outgoing.sh hibiki|gemini [extrait.wav]
+set -euo pipefail
+
+ENGINE=${1:?moteur : hibiki ou gemini}
+INPUT=${2:-samples/fr2.wav}
+OUT_DIR=samples/out/e2e
+LOG=$OUT_DIR/voxbridge_$ENGINE.log
+REC=$OUT_DIR/translated_$ENGINE.wav
+mkdir -p "$OUT_DIR"
+
+defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
+BEFORE=$(defaults)
+VB_PID=""
+REC_PID=""
+cleanup() {
+    [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
+    [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
+    pkill -f '^pw-loopback -n voxtest-mic' 2>/dev/null || true
+    sleep 0.5
+    local after
+    after=$(defaults)
+    if [[ $after != "$BEFORE" ]]; then
+        echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
+    else
+        echo "défauts inchangés : $after"
+    fi
+}
+trap cleanup EXIT
+
+setsid pw-loopback -n voxtest-mic \
+    --capture-props='media.class=Audio/Sink node.name=voxtest_mic_in node.description=voxtest_mic_in audio.position=[MONO]' \
+    --playback-props='media.class=Audio/Source node.name=voxtest_mic node.description=voxtest_mic audio.position=[MONO]' \
+    >/dev/null 2>&1 &
+sleep 1
+
+./target/release/voxbridge outgoing --engine "$ENGINE" --mic voxtest_mic --duration 90 >"$LOG" 2>&1 &
+VB_PID=$!
+for _ in $(seq 120); do
+    grep -q "état : Ready" "$LOG" && break
+    kill -0 "$VB_PID" 2>/dev/null || { cat "$LOG"; exit 1; }
+    sleep 0.5
+done
+grep -q "état : Ready" "$LOG" || { echo "voxbridge pas prêt"; cat "$LOG"; exit 1; }
+
+pw-record --target translated_mic --rate 24000 --channels 1 --format s16 "$REC" &
+REC_PID=$!
+sleep 1
+paplay --device=voxtest_mic_in "$INPUT"
+sleep 8
+kill -INT "$REC_PID"
+wait "$REC_PID" 2>/dev/null || true
+REC_PID=""
+echo "enregistrement : $REC"
+echo "journal : $LOG"

@@ -1,0 +1,173 @@
+//! Moteur Hibiki derrière l'interface commune : un thread dédié possède le
+//! GPU, le modèle et l'état ; il traduit l'audio du ring d'entrée au rythme
+//! où il arrive.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use moshi::candle::Device;
+use voxbridge_core::config::EngineKind;
+use voxbridge_core::engine::{
+    EngineError, EngineEvent, EngineIo, EngineStatus, SessionControl, TranslationEngine,
+};
+use voxbridge_core::latency::LatencyTap;
+
+use crate::model::{FRAME, HibikiFiles, SAMPLE_RATE, Translator, TranslatorOptions};
+use crate::scheduler::{ResetPolicy, ResetScheduler};
+
+/// Attente quand moins de 80 ms d'audio sont disponibles.
+const POLL: Duration = Duration::from_millis(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceChoice {
+    Cuda(usize),
+    /// Environ 3 fois trop lent pour le temps réel (spike S-b1) : tests seulement.
+    Cpu,
+}
+
+pub struct HibikiEngine {
+    pub files: HibikiFiles,
+    pub device: DeviceChoice,
+    pub options: TranslatorOptions,
+}
+
+impl TranslationEngine for HibikiEngine {
+    fn kind(&self) -> EngineKind {
+        EngineKind::Hibiki
+    }
+
+    fn start(
+        self: Box<Self>,
+        io: EngineIo,
+        events: Sender<EngineEvent>,
+    ) -> Result<Box<dyn SessionControl>, EngineError> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let join = std::thread::Builder::new()
+            .name("hibiki".into())
+            .spawn(move || run(*self, io, events, s))
+            .map_err(|e| EngineError::Start(e.to_string()))?;
+        Ok(Box::new(HibikiSession {
+            stop,
+            join: Some(join),
+        }))
+    }
+}
+
+struct HibikiSession {
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl SessionControl for HibikiSession {
+    fn stop(mut self: Box<Self>) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop: Arc<AtomicBool>) {
+    let side = io.side;
+    let emit = |e| {
+        let _ = events.send(e);
+    };
+    let fail = |message: String| {
+        emit(EngineEvent::Error {
+            side,
+            message,
+            fatal: true,
+        });
+        emit(EngineEvent::Status {
+            side,
+            status: EngineStatus::Stopped,
+        });
+    };
+    emit(EngineEvent::Status {
+        side,
+        status: EngineStatus::Connecting,
+    });
+
+    // Le contexte CUDA reste dans ce thread : chargement ici, pas ailleurs.
+    let device = match engine.device {
+        DeviceChoice::Cuda(i) => match Device::new_cuda(i) {
+            Ok(d) => d,
+            Err(e) => return fail(format!("GPU CUDA {i} indisponible : {e}")),
+        },
+        DeviceChoice::Cpu => Device::Cpu,
+    };
+    let mut translator = match Translator::load(&engine.files, &device, engine.options) {
+        Ok(t) => t,
+        Err(e) => return fail(format!("chargement d'Hibiki : {e}")),
+    };
+    emit(EngineEvent::Status {
+        side,
+        status: EngineStatus::Ready,
+    });
+    // L'audio capté pendant le chargement est périmé : le traduire ajouterait
+    // son retard à toute la session.
+    let stale = io.input.slots();
+    if let Ok(chunk) = io.input.read_chunk(stale) {
+        chunk.commit_all();
+    }
+
+    let mut scheduler = ResetScheduler::new(ResetPolicy::default());
+    let mut tap = LatencyTap::new(side, SAMPLE_RATE, SAMPLE_RATE);
+    let mut frame = [0.0f32; FRAME];
+    while !stop.load(Ordering::Relaxed) {
+        if io.input.slots() < FRAME {
+            std::thread::sleep(POLL);
+            continue;
+        }
+        let chunk = io.input.read_chunk(FRAME).expect("slots() >= FRAME");
+        let (a, b) = chunk.as_slices();
+        frame[..a.len()].copy_from_slice(a);
+        frame[a.len()..].copy_from_slice(b);
+        chunk.commit_all();
+
+        let now = Instant::now();
+        tap.input(&frame, now);
+        let started = Instant::now();
+        let mut out = match translator.step(&frame) {
+            Ok(out) => out,
+            Err(e) => return fail(format!("pas Hibiki : {e}")),
+        };
+        emit(EngineEvent::StepTime {
+            side,
+            duration: started.elapsed(),
+        });
+        if let Some(event) = tap.output(&out.audio, Instant::now()) {
+            emit(event);
+        }
+        if scheduler
+            .after_step(&frame, &out.audio, translator.steps_left())
+            .is_some()
+        {
+            translator.reset();
+        }
+        io.output.write(&mut out.audio);
+        if let Some(event) = tap.levels(Instant::now()) {
+            emit(event);
+        }
+    }
+    emit(EngineEvent::Status {
+        side,
+        status: EngineStatus::Stopped,
+    });
+}
+
+/// Refuse le CPU pour le temps réel (temps par pas ≈ 3 × le budget de 80 ms).
+pub fn check_realtime_device(device: DeviceChoice) -> Result<(), String> {
+    match device {
+        DeviceChoice::Cuda(_) => Ok(()),
+        DeviceChoice::Cpu => Err(
+            "Hibiki sur CPU est environ 3 fois trop lent pour le temps réel (234 ms par pas pour \
+             un budget de 80 ms, spike S-b1) : GPU CUDA requis"
+                .into(),
+        ),
+    }
+}

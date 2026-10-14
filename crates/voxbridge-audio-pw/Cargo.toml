@@ -10,6 +10,7 @@ publish.workspace = true
 voxbridge-core.workspace = true
 pipewire = { version = "0.10.1", features = ["v1_2_0"] }
 rtrb.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true

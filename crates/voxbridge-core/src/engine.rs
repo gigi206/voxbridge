@@ -24,6 +24,8 @@ pub struct EngineCaps {
     pub output_rate: u32,
     /// Taille des blocs envoyés au moteur, en échantillons.
     pub input_chunk: usize,
+    /// Tampon de sortie (ms) : préremplissage, cible, plafond.
+    pub playout_ms: (u32, u32, u32),
 }
 
 impl EngineCaps {
@@ -47,6 +49,9 @@ impl EngineKind {
                 input_rate: 16_000,
                 output_rate: 24_000,
                 input_chunk: 1_600,
+                // Audio reçu par rafales réseau : marge large, plafond haut
+                // pour ne pas jeter de parole (à ajuster d'après les mesures J1).
+                playout_ms: (300, 300, 1_500),
             },
             // Mimi 24 kHz, un pas = 80 ms ; Hibiki ne traduit que fr → en.
             EngineKind::Hibiki => EngineCaps {
@@ -54,6 +59,8 @@ impl EngineKind {
                 input_rate: 24_000,
                 output_rate: 24_000,
                 input_chunk: 1_920,
+                // Audio produit au rythme du micro, par pas de 80 ms.
+                playout_ms: (160, 160, 400),
             },
         }
     }
@@ -96,6 +103,17 @@ pub enum EngineEvent {
         side: Side,
         prompt_tokens: u64,
         response_tokens: u64,
+    },
+    /// Niveaux crête sur la période écoulée (≈ 10 Hz).
+    Levels {
+        side: Side,
+        input_dbfs: f32,
+        output_dbfs: f32,
+    },
+    /// Fin de la parole source → fin de la parole traduite.
+    EndOffset {
+        side: Side,
+        duration: std::time::Duration,
     },
     Error {
         side: Side,

@@ -6,6 +6,7 @@ pub mod engine;
 pub mod latency;
 pub mod mix;
 pub mod pcm;
+pub mod playout;
 pub mod vad;
 pub mod validate;
 pub mod voice;
