@@ -32,6 +32,9 @@ run = [
 run = "cargo run --release -p voxbridge-gemini --example spike_gemini --"
 
 [tasks.spike-hibiki]
+run = "cargo run --release -p voxbridge-hibiki --example spike_hibiki --"
+
+[tasks.spike-hibiki-cuda]
 run = "cargo run --release -p voxbridge-hibiki --features cuda --example spike_hibiki --"
 
 [tasks.spike-audio]
