@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, CornerRadius, FontId, Margin, RichText, TextFormat};
 use voxbridge_audio_pw::{NodeInfo, PwThread, REDIRECT_SINK};
 use voxbridge_core::config::{
     AppConfig, AppSelector, EngineKind, HIBIKI_CFG_RANGE, HibikiWeights, Lang, OWN_APP_NAME,
@@ -19,7 +19,7 @@ use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
 use crate::secrets::{self, KeySource};
 use crate::weights_dl::{self, DownloadMsg};
-use crate::{monitor, settings};
+use crate::{monitor, settings, theme};
 
 /// Langues proposées (codes BCP-47) ; Gemini en accepte plus de 70.
 const LANGUAGES: &[(&str, &str)] = &[
@@ -47,6 +47,13 @@ const RESTART_DEBOUNCE: Duration = Duration::from_millis(600);
 fn fr(value: f64, decimals: usize) -> String {
     format!("{value:.decimals$}").replace('.', ",")
 }
+/// Saisie d'un nombre à la française (virgule ou point).
+fn parse_fr(text: &str) -> Option<f64> {
+    text.trim().replace(',', ".").parse().ok()
+}
+/// En dessous de cette largeur utile, les deux cartes sont empilées : côte à
+/// côte, les réglages les plus larges (sélecteurs, curseurs) débordent.
+const TWO_COLUMNS_MIN_WIDTH: f32 = 900.0;
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 const TRANSCRIPT_LINES: usize = 200;
 /// Tarif payant Gemini (page pricing, vérifié S-a) : $ par million de jetons.
@@ -58,7 +65,12 @@ pub fn run() -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("voxbridge")
             .with_inner_size([1040.0, 760.0])
-            .with_min_inner_size([760.0, 560.0]),
+            .with_min_inner_size([760.0, 560.0])
+            // Cadre dessiné par voxbridge (barre de titre façon Warp) : sous
+            // GNOME/Wayland, winit sans sctk-adwaita n'a qu'un cadre de secours
+            // rudimentaire. Transparence : pour les coins arrondis.
+            .with_decorations(false)
+            .with_transparent(true),
         ..Default::default()
     };
     eframe::run_native(
@@ -227,6 +239,7 @@ impl VoxApp {
             }
             std::process::exit(0);
         })?;
+        theme::apply(&cc.egui_ctx);
         let pw = PwThread::spawn()?;
         let stale_cleaned = pw.stale_redirects_cleaned;
         let cfg = settings::load();
@@ -541,54 +554,128 @@ impl eframe::App for VoxApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        egui::Panel::top("entete").show(ui, |ui| self.header(ui));
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.columns(2, |cols| {
-                self.outgoing_column(&mut cols[0], &ctx);
-                self.incoming_column(&mut cols[1], &ctx);
+        // Coins arrondis de la fenêtre : en haut pour la barre de titre, en bas
+        // pour le pied de page (le reste de la fenêtre est transparent).
+        let radius = theme::window_radius(&ctx);
+        let bar = |margin_y, corners: CornerRadius| {
+            egui::Frame::new()
+                .fill(theme::BG)
+                .inner_margin(Margin::symmetric(20, margin_y))
+                .corner_radius(corners)
+        };
+        let top = CornerRadius {
+            nw: radius,
+            ne: radius,
+            ..CornerRadius::ZERO
+        };
+        let bottom = CornerRadius {
+            sw: radius,
+            se: radius,
+            ..CornerRadius::ZERO
+        };
+        egui::Panel::top("entete")
+            .frame(bar(10, top))
+            .show(ui, |ui| self.header(ui));
+        egui::Panel::bottom("pied")
+            .frame(bar(8, bottom))
+            .show(ui, |ui| {
+                ui.label(theme::hint(
+                    "Casque obligatoire. Avec Gemini, l'audio est envoyé à Google.",
+                ));
             });
-        });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(Margin::same(16)),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if ui.available_width() >= TWO_COLUMNS_MIN_WIDTH {
+                            ui.spacing_mut().item_spacing.x = 16.0;
+                            ui.columns(2, |cols| {
+                                theme::card(&mut cols[0], |ui| self.outgoing_column(ui, &ctx));
+                                theme::card(&mut cols[1], |ui| self.incoming_column(ui, &ctx));
+                            });
+                        } else {
+                            ui.spacing_mut().item_spacing.y = 16.0;
+                            theme::card(ui, |ui| self.outgoing_column(ui, &ctx));
+                            theme::card(ui, |ui| self.incoming_column(ui, &ctx));
+                        }
+                    });
+            });
+        theme::window_edges(&ctx);
+    }
+
+    /// Fenêtre transparente hors des panneaux : coins arrondis.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
     }
 }
 
 // ------------------------------------------------------------------ vues
 
-fn db_bar(ui: &mut egui::Ui, label: &str, dbfs: f32) {
-    let level = ((dbfs + 60.0) / 60.0).clamp(0.0, 1.0);
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.add(
-            egui::ProgressBar::new(level)
-                .desired_width(160.0)
-                .text(if dbfs <= -199.0 {
-                    "—".to_owned()
-                } else {
-                    format!("{dbfs:.0} dB")
-                }),
-        );
-    });
+fn status_pill(ui: &mut egui::Ui, flow: &FlowUi) {
+    let (color, text) = if flow.stopping {
+        (theme::TEXT_FAINT, "arrêt…".to_owned())
+    } else {
+        match &flow.status {
+            None | Some(EngineStatus::Stopped) => (theme::TEXT_FAINT, "arrêté".to_owned()),
+            Some(EngineStatus::Connecting) => (theme::WARNING, "démarrage…".to_owned()),
+            Some(EngineStatus::Ready) => (theme::SUCCESS, "en cours".to_owned()),
+            Some(EngineStatus::Reconnecting { attempt }) => {
+                (theme::WARNING, format!("reconnexion ({attempt})…"))
+            }
+        }
+    };
+    theme::pill(ui, color, &text);
 }
 
-fn status_text(status: Option<&EngineStatus>, stopping: bool) -> RichText {
-    if stopping {
-        return RichText::new("arrêt…").color(Color32::GRAY);
-    }
-    match status {
-        None | Some(EngineStatus::Stopped) => RichText::new("arrêté").color(Color32::GRAY),
-        Some(EngineStatus::Connecting) => RichText::new("démarrage…").color(Color32::YELLOW),
-        Some(EngineStatus::Ready) => RichText::new("en cours").color(Color32::LIGHT_GREEN),
-        Some(EngineStatus::Reconnecting { attempt }) => {
-            RichText::new(format!("reconnexion ({attempt})…")).color(Color32::YELLOW)
-        }
-    }
+/// En-tête d'une carte : titre et statut sur une ligne, explication dessous.
+fn card_header(ui: &mut egui::Ui, title: &str, subtitle: &str, flow: &FlowUi) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(title)
+                .font(theme::semibold(17.0))
+                .color(theme::TEXT),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            status_pill(ui, flow)
+        });
+    });
+    ui.label(theme::hint(subtitle));
+    ui.add_space(2.0);
+}
+
+fn lang_label(value: &Lang) -> String {
+    LANGUAGES
+        .iter()
+        .find(|(c, _)| *c == value.as_str())
+        .map_or_else(|| value.to_string(), |(c, l)| format!("{l} ({c})"))
+}
+
+/// Langue parlée : détection automatique (`None`) ou langue imposée.
+fn source_lang_combo(ui: &mut egui::Ui, id: &str, value: &mut Option<Lang>) {
+    let label = value
+        .as_ref()
+        .map_or("détection automatique".to_owned(), lang_label);
+    egui::ComboBox::from_id_salt(id)
+        .width(theme::field_width(ui))
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, None, "détection automatique");
+            for (code, name) in LANGUAGES {
+                ui.selectable_value(value, Some(Lang::new(*code)), format!("{name} ({code})"));
+            }
+        });
 }
 
 fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut Lang) {
-    let label = LANGUAGES
-        .iter()
-        .find(|(c, _)| *c == value.as_str())
-        .map_or_else(|| value.to_string(), |(c, l)| format!("{l} ({c})"));
+    let label = lang_label(value);
     egui::ComboBox::from_id_salt(id)
+        .width(theme::field_width(ui))
         .selected_text(label)
         .show_ui(ui, |ui| {
             for (code, name) in LANGUAGES {
@@ -596,6 +683,16 @@ fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut Lang) {
             }
         });
 }
+
+/// Explication des modes du son original (bulle et ligne sous les réglages).
+const MODE_HELP: [&str; 3] = [
+    "Baissé : le son de l'appli baisse quand la traduction parle (niveau réglable en direct), \
+     puis revient. L'appli passe par voxbridge pendant la traduction.",
+    "Inchangé : le son de l'appli n'est pas touché, la traduction s'ajoute par-dessus. \
+     Le plus sûr : voxbridge ne modifie pas le routage de l'appli.",
+    "Coupé : tu n'entends que la traduction ; ce qui est déjà en français est répété. \
+     L'appli passe par voxbridge pendant la traduction.",
+];
 
 /// Réglages d'un sens dont le changement impose de redémarrer le flux. Le
 /// niveau de l'original (mode Baissé) n'en fait pas partie : réglé en direct.
@@ -615,183 +712,256 @@ fn restart_key(cfg: &AppConfig, side: Side) -> String {
 fn show_issues(ui: &mut egui::Ui, issues: &[Issue]) {
     for issue in issues {
         let color = match issue.severity() {
-            Severity::Error => Color32::LIGHT_RED,
-            Severity::Warning => Color32::YELLOW,
+            Severity::Error => theme::ERROR,
+            Severity::Warning => theme::WARNING,
         };
-        ui.label(RichText::new(format!("⚠ {issue}")).color(color));
+        theme::callout(ui, color, &issue.to_string());
     }
 }
 
 fn transcripts(ui: &mut egui::Ui, id: &str, flow: &FlowUi) {
-    egui::ScrollArea::vertical()
-        .id_salt(id)
-        .max_height(180.0)
-        .stick_to_bottom(true)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if flow.transcripts.is_empty() {
-                ui.label(RichText::new("(transcriptions de Gemini)").color(Color32::GRAY));
-            }
-            for (kind, line) in &flow.transcripts {
-                let (prefix, color) = match kind {
-                    TranscriptKind::Source => ("entendu", Color32::GRAY),
-                    TranscriptKind::Translation => ("traduit", Color32::WHITE),
-                };
-                ui.label(RichText::new(format!("{prefix} : {line}")).color(color));
-            }
-        });
+    theme::section(ui, "Transcriptions");
+    theme::sunken(ui, Margin::same(10), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt(id)
+            .max_height(200.0)
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if flow.transcripts.is_empty() {
+                    ui.label(theme::hint("(transcriptions de Gemini)"));
+                }
+                for (kind, line) in &flow.transcripts {
+                    let (prefix, prefix_color, color) = match kind {
+                        TranscriptKind::Source => ("entendu", theme::TEXT_FAINT, theme::TEXT_SUB),
+                        TranscriptKind::Translation => ("traduit", theme::ACCENT, theme::TEXT),
+                    };
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(
+                        prefix,
+                        0.0,
+                        TextFormat::simple(FontId::monospace(11.0), prefix_color),
+                    );
+                    job.append(
+                        line,
+                        8.0,
+                        TextFormat::simple(FontId::proportional(14.0), color),
+                    );
+                    ui.add(egui::Label::new(job).wrap());
+                }
+            });
+    });
 }
 
 fn live_stats(ui: &mut egui::Ui, flow: &FlowUi, output_rate: u32, engine: EngineKind) {
     if !flow.running() && flow.offsets.is_none() && flow.tokens.0 == 0 {
         return;
     }
+    theme::section(ui, "En direct");
     if flow.running() {
         let (input, output) = flow.levels.unwrap_or((-200.0, -200.0));
-        db_bar(ui, "entrée ", input);
-        db_bar(ui, "sortie ", output);
+        theme::meter(ui, "entrée", input);
+        theme::meter(ui, "sortie", output);
     }
-    let ms = |p: &Option<Percentiles>, q| {
+    let secs = |p: &Option<Percentiles>, q| {
         p.as_ref()
             .and_then(|p| p.percentile(q))
             .map_or("—".to_owned(), |d| {
                 format!("{} s", fr(d.as_secs_f64(), 1))
             })
     };
-    ui.label(format!(
-        "latence de fin de phrase (médiane) : {}",
-        ms(&flow.offsets, 0.5)
-    ));
-    if let Some(steps) = &flow.steps {
-        ui.label(format!(
-            "temps par pas : {} ms (p99 {} ms, budget 80 ms)",
-            steps.percentile(0.5).map_or(0, |d| d.as_millis()),
-            steps.percentile(0.99).map_or(0, |d| d.as_millis())
-        ));
-    }
+    ui.horizontal_wrapped(|ui| {
+        theme::metric(
+            ui,
+            "latence de fin de phrase (médiane)",
+            &secs(&flow.offsets, 0.5),
+        );
+        if let Some(steps) = &flow.steps {
+            theme::metric(
+                ui,
+                "temps par pas (budget 80 ms)",
+                &format!(
+                    "{} ms · p99 {} ms",
+                    steps.percentile(0.5).map_or(0, |d| d.as_millis()),
+                    steps.percentile(0.99).map_or(0, |d| d.as_millis())
+                ),
+            );
+        }
+        if engine == EngineKind::Gemini && flow.tokens.0 > 0 {
+            let cost = flow.tokens.0 as f64 * PRICE_INPUT / 1e6
+                + flow.tokens.1 as f64 * PRICE_OUTPUT / 1e6;
+            theme::metric(
+                ui,
+                "jetons envoyés / reçus",
+                &format!("{} / {}", flow.tokens.0, flow.tokens.1),
+            );
+            theme::metric(ui, "coût au tarif payant", &format!("≈ {} $", fr(cost, 3)));
+        }
+    });
     if let Some(stats) = &flow.stats {
         if let FlowStats::Outgoing { capture, .. } = stats
             && flow.running()
             && capture.unplugged.load(Ordering::Relaxed)
         {
-            ui.label(
-                RichText::new("micro débranché : la traduction reprendra à son retour")
-                    .color(Color32::LIGHT_RED),
+            theme::callout(
+                ui,
+                theme::ERROR,
+                "micro débranché : la traduction reprendra à son retour",
             );
         }
-        ui.label(RichText::new(monitor::stats_line(stats, output_rate)).small());
-    }
-    if engine == EngineKind::Gemini && flow.tokens.0 > 0 {
-        let cost =
-            flow.tokens.0 as f64 * PRICE_INPUT / 1e6 + flow.tokens.1 as f64 * PRICE_OUTPUT / 1e6;
-        ui.label(format!(
-            "jetons {} / {} (≈ {} $ au tarif payant)",
-            flow.tokens.0,
-            flow.tokens.1,
-            fr(cost, 3)
-        ));
+        ui.add(
+            egui::Label::new(
+                RichText::new(monitor::stats_line(stats, output_rate))
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::TEXT_FAINT),
+            )
+            .wrap(),
+        );
     }
 }
 
 impl VoxApp {
     fn header(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("voxbridge");
-            ui.separator();
-            match self.key {
-                Some(KeySource::Environment) => {
-                    ui.label("clé Gemini : variable GEMINI_API_KEY ✔");
-                }
-                Some(KeySource::Keyring) => {
-                    ui.label("clé Gemini : trousseau système ✔");
-                    if ui.small_button("oublier").clicked() {
-                        self.key_message = secrets::delete_gemini_api_key().err();
-                        self.key = secrets::gemini_api_key().map(|(_, s)| s);
-                    }
-                }
-                None => {
-                    ui.label(RichText::new("clé Gemini absente").color(Color32::LIGHT_RED));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.key_input)
-                            .password(true)
-                            .hint_text("coller la clé API")
-                            .desired_width(220.0),
+        let (weights, present) = self.hibiki_present;
+        // Toute la barre (marges comprises) déplace la fenêtre.
+        theme::title_bar_drag(ui, ui.max_rect().expand2(egui::vec2(20.0, 10.0)));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.label(
+                RichText::new("vox")
+                    .font(theme::semibold(20.0))
+                    .color(theme::TEXT),
+            );
+            ui.label(
+                RichText::new("bridge")
+                    .font(theme::semibold(20.0))
+                    .color(theme::ACCENT),
+            );
+            ui.add_space(12.0);
+            ui.label(theme::hint("traduction vocale en temps réel"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // De droite à gauche : boutons de la fenêtre, poids Hibiki, clé Gemini.
+                ui.spacing_mut().item_spacing.x = 2.0;
+                theme::window_buttons(ui);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add_space(10.0);
+                if present {
+                    theme::pill(
+                        ui,
+                        theme::SUCCESS,
+                        &format!("{} : poids présents", weights.label()),
                     );
-                    if ui.button("enregistrer dans le trousseau").clicked()
-                        && !self.key_input.trim().is_empty()
-                    {
-                        self.key_message = secrets::save_gemini_api_key(&self.key_input).err();
-                        self.key_input.clear();
-                        self.key = secrets::gemini_api_key().map(|(_, s)| s);
+                } else {
+                    theme::pill(
+                        ui,
+                        theme::WARNING,
+                        &format!("{} : poids absents", weights.label()),
+                    );
+                }
+                match self.key {
+                    Some(KeySource::Environment) => {
+                        theme::pill(ui, theme::SUCCESS, "clé Gemini : variable GEMINI_API_KEY");
+                    }
+                    Some(KeySource::Keyring) => {
+                        if ui
+                            .small_button("oublier")
+                            .on_hover_text("retirer la clé du trousseau système")
+                            .clicked()
+                        {
+                            self.key_message = secrets::delete_gemini_api_key().err();
+                            self.key = secrets::gemini_api_key().map(|(_, s)| s);
+                        }
+                        theme::pill(ui, theme::SUCCESS, "clé Gemini : trousseau système");
+                    }
+                    None => {
+                        theme::pill(ui, theme::ERROR, "clé Gemini absente");
                     }
                 }
-            }
-            ui.separator();
-            let (weights, present) = self.hibiki_present;
-            if present {
-                ui.label(format!("{} : poids présents ✔", weights.label()));
-            } else {
-                ui.label(
-                    RichText::new(format!("{} : poids absents", weights.label()))
-                        .color(Color32::YELLOW),
+            });
+        });
+        if self.key.is_none() {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.key_input)
+                        .password(true)
+                        .hint_text("coller la clé API Gemini")
+                        .desired_width(260.0),
                 );
-                let ctx = ui.ctx().clone();
-                match &self.download {
-                    Some(dl) if dl.running => {
-                        if dl.weights != weights {
-                            ui.label(format!("téléchargement de {}", dl.weights.label()));
-                        }
-                        let (file, done, total) = dl.progress.clone().unwrap_or_default();
-                        let fraction = if total > 0 {
-                            done as f32 / total as f32
-                        } else {
-                            0.0
-                        };
-                        ui.add(egui::ProgressBar::new(fraction).desired_width(220.0).text(
-                            format!(
+                if ui.button("enregistrer dans le trousseau").clicked()
+                    && !self.key_input.trim().is_empty()
+                {
+                    self.key_message = secrets::save_gemini_api_key(&self.key_input).err();
+                    self.key_input.clear();
+                    self.key = secrets::gemini_api_key().map(|(_, s)| s);
+                }
+            });
+        }
+        if !present {
+            let ctx = ui.ctx().clone();
+            ui.horizontal(|ui| match &self.download {
+                Some(dl) if dl.running => {
+                    if dl.weights != weights {
+                        ui.label(theme::sub(format!(
+                            "téléchargement de {}",
+                            dl.weights.label()
+                        )));
+                    }
+                    let (file, done, total) = dl.progress.clone().unwrap_or_default();
+                    let fraction = if total > 0 {
+                        done as f32 / total as f32
+                    } else {
+                        0.0
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .desired_width(280.0)
+                            .fill(theme::ACCENT)
+                            .text(format!(
                                 "{file} {}/{} Go",
                                 fr(done as f64 / 1e9, 2),
                                 fr(total as f64 / 1e9, 2)
-                            ),
-                        ));
-                        if ui.small_button("annuler").clicked() {
-                            dl.cancel.store(true, Ordering::Relaxed);
-                        }
-                    }
-                    _ => {
-                        let size = weights_dl::download_size(weights).map_or(String::new(), |s| {
-                            format!(" ({} Go)", fr(s as f64 / 1e9, 1))
-                        });
-                        if ui.button(format!("télécharger les poids{size}")).clicked() {
-                            self.start_download(&ctx);
-                        }
+                            )),
+                    );
+                    if ui.small_button("annuler").clicked() {
+                        dl.cancel.store(true, Ordering::Relaxed);
                     }
                 }
-            }
-        });
+                _ => {
+                    let size = weights_dl::download_size(weights).map_or(String::new(), |s| {
+                        format!(" ({} Go)", fr(s as f64 / 1e9, 1))
+                    });
+                    if ui
+                        .button(format!(
+                            "télécharger les poids de {}{size}",
+                            weights.label()
+                        ))
+                        .clicked()
+                    {
+                        self.start_download(&ctx);
+                    }
+                }
+            });
+        }
         if let Some(DownloadUi { error: Some(e), .. }) = &self.download {
-            ui.label(RichText::new(format!("téléchargement : {e}")).color(Color32::LIGHT_RED));
+            theme::callout(ui, theme::ERROR, &format!("téléchargement : {e}"));
         }
         if let Some(message) = &self.key_message {
-            ui.label(RichText::new(format!("trousseau : {message}")).color(Color32::LIGHT_RED));
+            theme::callout(ui, theme::ERROR, &format!("trousseau : {message}"));
         }
         if let Some(e) = &self.save_error {
-            ui.label(
-                RichText::new(format!("configuration non enregistrée : {e}"))
-                    .color(Color32::LIGHT_RED),
+            theme::callout(
+                ui,
+                theme::ERROR,
+                &format!("configuration non enregistrée : {e}"),
             );
         }
         if self.stale_cleaned > 0 {
-            ui.label(format!(
+            ui.label(theme::hint(format!(
                 "{} redirection(s) laissée(s) par un arrêt brutal précédent : effacée(s)",
                 self.stale_cleaned
-            ));
+            )));
         }
-        ui.label(
-            RichText::new("Casque obligatoire. Avec Gemini, l'audio est envoyé à Google.")
-                .small()
-                .color(Color32::GRAY),
-        );
     }
 
     fn start_stop(&mut self, ui: &mut egui::Ui, side: Side, ctx: &egui::Context, issues: &[Issue]) {
@@ -800,46 +970,41 @@ impl VoxApp {
         let (running, stopping) = (flow.running(), flow.stopping);
         ui.horizontal(|ui| {
             if running {
-                if ui.button("⏹ Arrêter").clicked() {
+                if ui.add(theme::danger_button("⏹  Arrêter")).clicked() {
                     self.flow_mut(side).restart_pending = false;
                     self.stop(side);
                 }
             } else {
                 let enabled = !blocked && !stopping;
                 if ui
-                    .add_enabled(enabled, egui::Button::new("▶ Démarrer"))
+                    .add_enabled(enabled, theme::primary_button("▶  Démarrer"))
                     .clicked()
                 {
                     self.start(side, ctx);
                 }
             }
             let flow = self.flow_mut(side);
-            ui.label(status_text(flow.status.as_ref(), flow.stopping));
+            let message = if flow.restart_pending || flow.changed_since.is_some() {
+                Some("redémarrage pour appliquer le changement…")
+            } else {
+                flow.notice.as_deref().filter(|_| flow.running)
+            };
+            if let Some(message) = message {
+                ui.add(egui::Label::new(theme::hint(message)).wrap());
+            }
         });
-        let flow = self.flow_mut(side);
-        if flow.restart_pending || flow.changed_since.is_some() {
-            ui.label(
-                RichText::new("redémarrage pour appliquer le changement…")
-                    .small()
-                    .color(Color32::GRAY),
-            );
-        } else if let Some(message) = flow.notice.as_ref().filter(|_| flow.running) {
-            ui.label(RichText::new(message).small().color(Color32::GRAY));
-        }
-        if let Some(e) = &flow.error {
-            ui.label(RichText::new(e).color(Color32::LIGHT_RED));
+        if let Some(e) = &self.flow_mut(side).error {
+            theme::callout(ui, theme::ERROR, e);
         }
     }
 
     fn outgoing_column(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Ma voix vers « Micro traduit »");
-        ui.label(
-            RichText::new(format!(
-                "Choisir « {VIRTUAL_MIC_DESCRIPTION} » comme micro dans l'appli de visio."
-            ))
-            .small(),
+        card_header(
+            ui,
+            "Ma voix vers « Micro traduit »",
+            &format!("Choisir « {VIRTUAL_MIC_DESCRIPTION} » comme micro dans l'appli de visio."),
+            &self.outgoing,
         );
-        ui.add_space(4.0);
         let locked = self.outgoing.stopping || self.outgoing.restart_pending;
         let mics: Vec<(String, String)> = self
             .nodes
@@ -859,33 +1024,40 @@ impl VoxApp {
                 format!("par défaut : {desc}")
             });
 
+        theme::section(ui, "Réglages");
         ui.add_enabled_ui(!locked, |ui| {
             egui::Grid::new("reglages_sortant")
                 .num_columns(2)
+                .spacing([16.0, 10.0])
                 .show(ui, |ui| {
                     let out = &mut self.cfg.outgoing;
-                    ui.label("Moteur");
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(
-                            &mut out.flow.engine,
-                            EngineKind::Hibiki,
-                            "Hibiki (local, fr vers en)",
-                        );
-                        ui.selectable_value(
-                            &mut out.flow.engine,
-                            EngineKind::Gemini,
-                            "Gemini (cloud)",
-                        );
-                    });
+                    ui.label(theme::sub("Moteur"));
+                    theme::segmented(
+                        ui,
+                        &mut out.flow.engine,
+                        &[
+                            (
+                                EngineKind::Hibiki,
+                                "Hibiki · local",
+                                Some("Sur ta carte graphique, du français vers l'anglais."),
+                            ),
+                            (
+                                EngineKind::Gemini,
+                                "Gemini · cloud",
+                                Some("Plus de 70 langues ; l'audio est envoyé à Google."),
+                            ),
+                        ],
+                    );
                     ui.end_row();
 
-                    ui.label("Micro");
+                    ui.label(theme::sub("Micro"));
                     let selected = out
                         .mic
                         .as_ref()
                         .and_then(|m| mics.iter().find(|(n, _)| n == m))
                         .map_or(default_label.clone(), |(_, d)| d.clone());
                     egui::ComboBox::from_id_salt("micro")
+                        .width(theme::field_width(ui))
                         .selected_text(selected)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut out.mic, None, default_label.clone());
@@ -895,27 +1067,17 @@ impl VoxApp {
                         });
                     ui.end_row();
 
-                    ui.label("Je parle");
+                    ui.label(theme::sub("Je parle"));
                     if out.flow.engine == EngineKind::Hibiki {
                         out.flow.source_lang = Some(Lang::new("fr"));
                         out.flow.target_lang = Lang::new("en");
                         ui.label("français");
                     } else {
-                        let mut auto = out.flow.source_lang.is_none();
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut auto, "détection automatique");
-                            if auto {
-                                out.flow.source_lang = None;
-                            } else {
-                                let lang =
-                                    out.flow.source_lang.get_or_insert_with(|| Lang::new("fr"));
-                                lang_combo(ui, "langue_parlee", lang);
-                            }
-                        });
+                        source_lang_combo(ui, "langue_parlee", &mut out.flow.source_lang);
                     }
                     ui.end_row();
 
-                    ui.label("Traduire en");
+                    ui.label(theme::sub("Traduire en"));
                     if out.flow.engine == EngineKind::Hibiki {
                         ui.label("anglais");
                     } else {
@@ -924,9 +1086,10 @@ impl VoxApp {
                     ui.end_row();
 
                     if out.flow.engine == EngineKind::Hibiki {
-                        ui.label("Modèle");
+                        ui.label(theme::sub("Modèle"));
                         let weights = &mut self.cfg.hibiki.weights;
                         egui::ComboBox::from_id_salt("poids_hibiki")
+                            .width(theme::field_width(ui))
                             .selected_text(weights.label())
                             .show_ui(ui, |ui| {
                                 for w in HibikiWeights::ALL {
@@ -948,19 +1111,25 @@ impl VoxApp {
                             });
                         ui.end_row();
 
-                        ui.label("Ressemblance de ma voix");
+                        ui.label(theme::sub("Ressemblance de ma voix"));
                         ui.add(
                             egui::Slider::new(&mut self.cfg.hibiki.cfg_alpha, HIBIKI_CFG_RANGE)
                                 .step_by(0.5)
-                                .text("1 = sans, 3 = conseillé"),
+                                .custom_formatter(|v, _| fr(v, 1))
+                                .custom_parser(parse_fr),
                         );
+                        ui.end_row();
+                        ui.label("");
+                        ui.label(theme::hint("1 = sans, 3 = conseillé"));
                         ui.end_row();
                     }
                 });
         });
         let issues = self.issues(Side::Outgoing);
         show_issues(ui, &issues);
+        ui.add_space(2.0);
         ui.separator();
+        ui.add_space(2.0);
         self.start_stop(ui, Side::Outgoing, ctx, &issues);
         let engine = self.cfg.outgoing.flow.engine;
         live_stats(ui, &self.outgoing, engine.caps().output_rate, engine);
@@ -970,9 +1139,12 @@ impl VoxApp {
     }
 
     fn incoming_column(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Son d'une appli vers le casque");
-        ui.label(RichText::new("Traduit par Gemini.").small());
-        ui.add_space(4.0);
+        card_header(
+            ui,
+            "Son d'une appli vers le casque",
+            "Traduit par Gemini.",
+            &self.incoming,
+        );
         let locked = self.incoming.stopping || self.incoming.restart_pending;
         let mut apps: Vec<String> = self
             .nodes
@@ -989,17 +1161,20 @@ impl VoxApp {
             .map(|n| (n.name.clone(), n.description.clone()))
             .collect();
 
+        theme::section(ui, "Réglages");
         ui.add_enabled_ui(!locked, |ui| {
             egui::Grid::new("reglages_entrant")
                 .num_columns(2)
+                .spacing([16.0, 10.0])
                 .show(ui, |ui| {
                     let inc = &mut self.cfg.incoming;
-                    ui.label("Application");
+                    ui.label(theme::sub("Application"));
                     let current = match &inc.app {
                         Some(AppSelector::Name(n) | AppSelector::Binary(n)) => n.clone(),
                         None => String::new(),
                     };
                     egui::ComboBox::from_id_salt("appli")
+                        .width(theme::field_width(ui))
                         .selected_text(if current.is_empty() {
                             "choisir…".to_owned()
                         } else {
@@ -1022,11 +1197,11 @@ impl VoxApp {
                         });
                     ui.end_row();
 
-                    ui.label("Traduire en");
+                    ui.label(theme::sub("Traduire en"));
                     lang_combo(ui, "langue_cible_entrant", &mut inc.flow.target_lang);
                     ui.end_row();
 
-                    ui.label("Son original");
+                    ui.label(theme::sub("Son original"));
                     let mut mode = match inc.original_mix {
                         OriginalMix::Ducked { .. } => 0,
                         OriginalMix::Unchanged => 1,
@@ -1036,11 +1211,15 @@ impl VoxApp {
                         OriginalMix::Ducked { level } => level,
                         _ => 0.2,
                     };
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut mode, 0, "baissé pendant la traduction");
-                        ui.selectable_value(&mut mode, 1, "inchangé");
-                        ui.selectable_value(&mut mode, 2, "coupé");
-                    });
+                    theme::segmented(
+                        ui,
+                        &mut mode,
+                        &[
+                            (0, "baissé", Some(MODE_HELP[0])),
+                            (1, "inchangé", Some(MODE_HELP[1])),
+                            (2, "coupé", Some(MODE_HELP[2])),
+                        ],
+                    );
                     inc.original_mix = match mode {
                         0 => OriginalMix::Ducked { level },
                         1 => OriginalMix::Unchanged,
@@ -1049,20 +1228,26 @@ impl VoxApp {
                     ui.end_row();
 
                     if let OriginalMix::Ducked { level } = &mut inc.original_mix {
-                        ui.label("Niveau de l'original");
+                        ui.label(theme::sub("Niveau de l'original"));
                         let mut percent = *level * 100.0;
-                        ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix(" %"));
+                        ui.add(
+                            egui::Slider::new(&mut percent, 0.0..=100.0)
+                                .suffix(" %")
+                                .custom_formatter(|v, _| fr(v, 0))
+                                .custom_parser(parse_fr),
+                        );
                         *level = percent / 100.0;
                         ui.end_row();
                     }
 
-                    ui.label("Sortie");
+                    ui.label(theme::sub("Sortie"));
                     let selected = inc
                         .output
                         .as_ref()
                         .and_then(|o| outputs.iter().find(|(n, _)| n == o))
                         .map_or("sortie par défaut".to_owned(), |(_, d)| d.clone());
                     egui::ComboBox::from_id_salt("sortie")
+                        .width(theme::field_width(ui))
                         .selected_text(selected)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut inc.output, None, "sortie par défaut");
@@ -1073,19 +1258,17 @@ impl VoxApp {
                     ui.end_row();
                 });
         });
-        if matches!(
-            self.cfg.incoming.original_mix,
-            OriginalMix::Ducked { .. } | OriginalMix::Muted
-        ) {
-            ui.label(
-                RichText::new("L'appli est redirigée pendant la traduction ; elle retrouve sa sortie à l'arrêt.")
-                    .small()
-                    .color(Color32::GRAY),
-            );
-        }
+        let help = match self.cfg.incoming.original_mix {
+            OriginalMix::Ducked { .. } => MODE_HELP[0],
+            OriginalMix::Unchanged => MODE_HELP[1],
+            OriginalMix::Muted => MODE_HELP[2],
+        };
+        ui.add(egui::Label::new(theme::hint(help)).wrap());
         let issues = self.issues(Side::Incoming);
         show_issues(ui, &issues);
+        ui.add_space(2.0);
         ui.separator();
+        ui.add_space(2.0);
         self.start_stop(ui, Side::Incoming, ctx, &issues);
         live_stats(
             ui,

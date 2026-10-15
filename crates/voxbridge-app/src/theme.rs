@@ -1,0 +1,531 @@
+//! Thème sombre inspiré de Warp (fond presque noir, cartes, accent cyan du
+//! thème « Dark » de Warp) et éléments d'interface partagés : cartes,
+//! pastilles, sélecteurs segmentés, barres de niveau, et cadre de fenêtre
+//! maison (barre de titre, boutons, bords de redimensionnement).
+
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Id,
+    LayerId, Margin, Order, Rect, RichText, Sense, Shadow, Stroke, StrokeKind, TextStyle,
+    ViewportCommand, vec2, viewport::ResizeDirection,
+};
+
+pub const BG: Color32 = Color32::from_rgb(0x07, 0x07, 0x08);
+pub const SURFACE: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
+pub const SURFACE_2: Color32 = Color32::from_rgb(0x1b, 0x1b, 0x1f);
+pub const SURFACE_3: Color32 = Color32::from_rgb(0x26, 0x26, 0x2b);
+/// Fond des zones « creusées » : champs, transcriptions, sélecteurs.
+pub const SUNKEN: Color32 = Color32::from_rgb(0x0b, 0x0b, 0x0d);
+pub const BORDER: Color32 = Color32::from_rgb(0x27, 0x27, 0x2c);
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x42);
+pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xe8, 0xec);
+pub const TEXT_SUB: Color32 = Color32::from_rgb(0xa0, 0xa0, 0xa8);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x80, 0x80, 0x89);
+/// Accent du thème sombre par défaut de Warp (`dark_theme()`).
+pub const ACCENT: Color32 = Color32::from_rgb(0x19, 0xaa, 0xd8);
+/// Texte posé sur l'accent (contraste suffisant, contrairement au blanc).
+const ON_ACCENT: Color32 = Color32::from_rgb(0x03, 0x16, 0x1d);
+pub const SUCCESS: Color32 = Color32::from_rgb(0x3f, 0xcf, 0x8e);
+pub const WARNING: Color32 = Color32::from_rgb(0xe8, 0xb8, 0x3c);
+pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x65, 0x5f);
+
+/// Polices d'interface déjà installées (Warp utilise Roboto, absente ici) :
+/// première paire (normale, demi-grasse) lisible. Fichiers statiques : une
+/// police variable ne donnerait que sa graisse par défaut.
+const UI_FONTS: &[(&str, &str)] = &[
+    (
+        "/usr/share/fonts/truetype/lato/Lato-Regular.ttf",
+        "/usr/share/fonts/truetype/lato/Lato-Semibold.ttf",
+    ),
+    (
+        "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+        "/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf",
+    ),
+];
+const SEMIBOLD: &str = "demi-gras";
+
+/// Mélange `color` sur la surface des cartes (fonds de pastilles, d'alertes).
+pub fn tint(color: Color32, amount: f32) -> Color32 {
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+    Color32::from_rgb(
+        mix(SURFACE.r(), color.r()),
+        mix(SURFACE.g(), color.g()),
+        mix(SURFACE.b(), color.b()),
+    )
+}
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// Thème sombre imposé (même si le bureau est en clair) et polices.
+pub fn apply(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
+    ctx.set_theme(egui::ThemePreference::Dark);
+    ctx.style_mut_of(egui::Theme::Dark, style);
+}
+
+/// Polices choisies en tête, celles d'egui derrière en secours : elles seules
+/// ont les symboles (▶ ⏹ ✔ ⚠). Monospace : Hack, comme Warp (déjà dans egui).
+fn fonts() -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    let defaults = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mut semibold = defaults.clone();
+    let pair = UI_FONTS.iter().find_map(|(regular, bold)| {
+        Some((std::fs::read(regular).ok()?, std::fs::read(bold).ok()?))
+    });
+    if let Some((regular, bold)) = pair {
+        for (name, data) in [("ui", regular), ("ui-demi-gras", bold)] {
+            fonts
+                .font_data
+                .insert(name.into(), Arc::new(FontData::from_owned(data)));
+        }
+        if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
+            family.insert(0, "ui".into());
+        }
+        semibold.insert(0, "ui-demi-gras".into());
+    }
+    fonts
+        .families
+        .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
+    fonts
+}
+
+fn style(style: &mut egui::Style) {
+    style.text_styles = [
+        (TextStyle::Heading, semibold(19.0)),
+        (TextStyle::Body, FontId::proportional(14.5)),
+        (TextStyle::Button, FontId::proportional(14.5)),
+        (TextStyle::Small, FontId::proportional(12.0)),
+        (TextStyle::Monospace, FontId::monospace(12.5)),
+    ]
+    .into();
+
+    let spacing = &mut style.spacing;
+    spacing.item_spacing = vec2(8.0, 8.0);
+    spacing.button_padding = vec2(10.0, 5.0);
+    spacing.interact_size.y = 26.0;
+    spacing.combo_width = 230.0;
+    spacing.slider_width = 170.0;
+    spacing.menu_margin = Margin::same(6);
+
+    let v = &mut style.visuals;
+    v.dark_mode = true;
+    v.panel_fill = BG;
+    v.window_fill = SURFACE_2;
+    v.window_stroke = Stroke::new(1.0, BORDER_STRONG);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(8);
+    let shadow = Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_black_alpha(150),
+    };
+    v.window_shadow = shadow;
+    v.popup_shadow = shadow;
+    v.extreme_bg_color = SUNKEN;
+    v.faint_bg_color = SURFACE_2;
+    v.code_bg_color = SURFACE_2;
+    v.weak_text_color = Some(TEXT_SUB);
+    v.warn_fg_color = WARNING;
+    v.error_fg_color = ERROR;
+    v.hyperlink_color = ACCENT;
+    v.selection.bg_fill = tint(ACCENT, 0.22);
+    v.selection.stroke = Stroke::new(1.0, ACCENT);
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Circle;
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
+
+    let radius = CornerRadius::same(6);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = SURFACE;
+    w.noninteractive.weak_bg_fill = SURFACE;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.noninteractive.corner_radius = radius;
+    w.inactive.weak_bg_fill = SURFACE_2;
+    w.inactive.bg_fill = SURFACE_3;
+    w.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+    w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.inactive.corner_radius = radius;
+    w.hovered.weak_bg_fill = SURFACE_3;
+    w.hovered.bg_fill = SURFACE_3;
+    w.hovered.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
+    w.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+    w.hovered.corner_radius = radius;
+    w.hovered.expansion = 0.0;
+    w.active.weak_bg_fill = SURFACE_3;
+    w.active.bg_fill = SURFACE_3;
+    w.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    w.active.fg_stroke = Stroke::new(2.0, Color32::WHITE);
+    w.active.corner_radius = radius;
+    w.active.expansion = 0.0;
+    w.open.weak_bg_fill = SURFACE_3;
+    w.open.bg_fill = SURFACE_2;
+    w.open.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
+    w.open.fg_stroke = Stroke::new(1.0, TEXT);
+    w.open.corner_radius = radius;
+}
+
+// ------------------------------------------------------------ éléments
+
+/// Carte : surface arrondie et bordée, sur toute la largeur disponible.
+pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            add(ui)
+        })
+        .inner
+}
+
+/// Zone creusée (transcriptions, indicateurs).
+pub fn sunken<R>(ui: &mut egui::Ui, margin: Margin, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(SUNKEN)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(margin)
+        .show(ui, add)
+        .inner
+}
+
+/// Titre de section en petites capitales espacées.
+pub fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(title.to_uppercase())
+            .font(semibold(10.5))
+            .extra_letter_spacing(1.0)
+            .color(TEXT_FAINT),
+    );
+}
+
+pub fn sub(text: impl Into<String>) -> RichText {
+    RichText::new(text).color(TEXT_SUB)
+}
+
+pub fn hint(text: impl Into<String>) -> RichText {
+    RichText::new(text).small().color(TEXT_FAINT)
+}
+
+fn dot(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, color);
+}
+
+/// Pastille arrondie : point coloré et texte.
+pub fn pill(ui: &mut egui::Ui, color: Color32, text: &str) -> egui::Response {
+    egui::Frame::new()
+        .fill(tint(color, 0.12))
+        .stroke(Stroke::new(1.0, tint(color, 0.35)))
+        .corner_radius(CornerRadius::same(255))
+        .inner_margin(Margin::symmetric(10, 3))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            // Dans une mise en page de droite à gauche, `horizontal` l'est aussi :
+            // on inverse l'ordre pour garder le point à gauche du texte.
+            let rtl = ui.layout().prefer_right_to_left();
+            ui.horizontal(|ui| {
+                if !rtl {
+                    dot(ui, color);
+                }
+                ui.label(RichText::new(text).size(12.5).color(color));
+                if rtl {
+                    dot(ui, color);
+                }
+            });
+        })
+        .response
+}
+
+/// Encadré d'alerte (erreur, avertissement).
+pub fn callout(ui: &mut egui::Ui, color: Color32, text: &str) {
+    egui::Frame::new()
+        .fill(tint(color, 0.08))
+        .stroke(Stroke::new(1.0, tint(color, 0.35)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(format!("⚠ {text}")).color(color));
+        });
+}
+
+/// Bouton principal plein, couleur d'accent.
+pub fn primary_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text).font(semibold(14.5)).color(ON_ACCENT))
+        .fill(ACCENT)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(8))
+        .min_size(vec2(140.0, 34.0))
+}
+
+/// Bouton d'arrêt, discret mais rouge.
+pub fn danger_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text).font(semibold(14.5)).color(ERROR))
+        .fill(tint(ERROR, 0.12))
+        .stroke(Stroke::new(1.0, tint(ERROR, 0.45)))
+        .corner_radius(CornerRadius::same(8))
+        .min_size(vec2(140.0, 34.0))
+}
+
+/// Sélecteur segmenté (choix exclusifs côte à côte) ; bulle d'aide facultative.
+pub fn segmented<T: PartialEq + Clone>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    options: &[(T, &str, Option<&str>)],
+) {
+    egui::Frame::new()
+        .fill(SUNKEN)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(3))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().button_padding = vec2(12.0, 3.0);
+            ui.horizontal(|ui| {
+                for (option, label, help) in options {
+                    let mut response = ui.add(
+                        egui::Button::selectable(*value == *option, *label)
+                            .corner_radius(CornerRadius::same(6)),
+                    );
+                    if let Some(help) = help {
+                        response = response.on_hover_text(*help);
+                    }
+                    if response.clicked() {
+                        *value = option.clone();
+                    }
+                }
+            });
+        });
+}
+
+/// Barre de niveau en dBFS (−60 à 0), arrondie, avec la valeur à droite.
+pub fn meter(ui: &mut egui::Ui, label: &str, dbfs: f32) {
+    let level = ((dbfs + 60.0) / 60.0).clamp(0.0, 1.0);
+    ui.horizontal(|ui| {
+        ui.add_sized([52.0, 16.0], egui::Label::new(hint(label)));
+        let width = (ui.available_width() - 64.0).max(60.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(3), SUNKEN);
+        if level > 0.0 {
+            let mut fill = rect;
+            fill.set_width(rect.width() * level);
+            let color = if dbfs > -3.0 { WARNING } else { ACCENT };
+            painter.rect_filled(fill, CornerRadius::same(3), color);
+        }
+        let value = if dbfs <= -199.0 {
+            "—".to_owned()
+        } else {
+            format!("{dbfs:.0} dB")
+        };
+        ui.label(RichText::new(value).monospace().color(TEXT_SUB));
+    });
+}
+
+/// Largeur des listes et curseurs dans la colonne de droite d'une grille de
+/// réglages : la place restante, dans des bornes raisonnables.
+pub fn field_width(ui: &egui::Ui) -> f32 {
+    ui.available_width().clamp(140.0, 300.0)
+}
+
+/// Petite tuile de mesure : intitulé discret, valeur en monospace.
+pub fn metric(ui: &mut egui::Ui, label: &str, value: &str) {
+    sunken(ui, Margin::symmetric(10, 6), |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.vertical(|ui| {
+            ui.label(RichText::new(label).size(11.0).color(TEXT_FAINT));
+            ui.label(RichText::new(value).monospace().size(13.5).color(TEXT));
+        });
+    });
+}
+
+// ------------------------------------------------------------ cadre de fenêtre
+
+/// Rayon des coins de la fenêtre quand elle n'est ni agrandie ni en plein écran.
+pub const WINDOW_RADIUS: u8 = 10;
+/// Épaisseur des bords qui servent à redimensionner, et taille des coins.
+const RESIZE_EDGE: f32 = 6.0;
+const RESIZE_CORNER: f32 = 14.0;
+
+pub fn is_maximized(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        let viewport = i.viewport();
+        viewport.maximized.unwrap_or(false) || viewport.fullscreen.unwrap_or(false)
+    })
+}
+
+/// Rayon des coins de la fenêtre dans son état actuel.
+pub fn window_radius(ctx: &egui::Context) -> u8 {
+    if is_maximized(ctx) { 0 } else { WINDOW_RADIUS }
+}
+
+/// Bord (ou coin) de la fenêtre sous le pointeur, s'il permet de la redimensionner.
+pub fn resize_direction(ctx: &egui::Context) -> Option<ResizeDirection> {
+    if is_maximized(ctx) {
+        return None;
+    }
+    let rect = ctx.viewport_rect();
+    let pos = ctx.input(|i| i.pointer.hover_pos())?;
+    let (l, r, t, b) = (
+        pos.x - rect.left(),
+        rect.right() - pos.x,
+        pos.y - rect.top(),
+        rect.bottom() - pos.y,
+    );
+    let edge = |d: f32| d <= RESIZE_EDGE;
+    let corner = |d: f32| d <= RESIZE_CORNER;
+    use ResizeDirection::*;
+    Some(if (edge(t) && corner(l)) || (edge(l) && corner(t)) {
+        NorthWest
+    } else if (edge(t) && corner(r)) || (edge(r) && corner(t)) {
+        NorthEast
+    } else if (edge(b) && corner(l)) || (edge(l) && corner(b)) {
+        SouthWest
+    } else if (edge(b) && corner(r)) || (edge(r) && corner(b)) {
+        SouthEast
+    } else if edge(l) {
+        West
+    } else if edge(r) {
+        East
+    } else if edge(t) {
+        North
+    } else if edge(b) {
+        South
+    } else {
+        return None;
+    })
+}
+
+/// Bords de la fenêtre : redimensionnement à la souris et liseré. À appeler
+/// après le contenu (le curseur de redimensionnement l'emporte).
+pub fn window_edges(ctx: &egui::Context) {
+    if let Some(direction) = resize_direction(ctx) {
+        use ResizeDirection::*;
+        ctx.set_cursor_icon(match direction {
+            North => CursorIcon::ResizeNorth,
+            South => CursorIcon::ResizeSouth,
+            East => CursorIcon::ResizeEast,
+            West => CursorIcon::ResizeWest,
+            NorthEast => CursorIcon::ResizeNorthEast,
+            SouthEast => CursorIcon::ResizeSouthEast,
+            NorthWest => CursorIcon::ResizeNorthWest,
+            SouthWest => CursorIcon::ResizeSouthWest,
+        });
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+        }
+    }
+    if !is_maximized(ctx) {
+        ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("bord_fenetre")))
+            .rect_stroke(
+                ctx.viewport_rect(),
+                CornerRadius::same(WINDOW_RADIUS),
+                Stroke::new(1.0, BORDER_STRONG),
+                StrokeKind::Inside,
+            );
+    }
+}
+
+/// Barre de titre : glisser pour déplacer, double-clic pour agrandir. À
+/// appeler avant le contenu de la barre, dont les boutons restent prioritaires.
+pub fn title_bar_drag(ui: &mut egui::Ui, rect: Rect) {
+    let response = ui.interact(rect, Id::new("barre_de_titre"), Sense::click_and_drag());
+    let ctx = ui.ctx();
+    if response.double_clicked() {
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized(ctx)));
+    } else if response.drag_started_by(egui::PointerButton::Primary)
+        && resize_direction(ctx).is_none()
+    {
+        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum WindowIcon {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+/// Boutons réduire, agrandir/restaurer et fermer, dans une mise en page de
+/// droite à gauche (fermer tout à droite).
+pub fn window_buttons(ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let maximized = is_maximized(&ctx);
+    if window_button(ui, WindowIcon::Close, "Fermer").clicked() {
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+    let (icon, tip) = if maximized {
+        (WindowIcon::Restore, "Restaurer")
+    } else {
+        (WindowIcon::Maximize, "Agrandir")
+    };
+    if window_button(ui, icon, tip).clicked() {
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+    }
+    if window_button(ui, WindowIcon::Minimize, "Réduire").clicked() {
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+    }
+}
+
+fn window_button(ui: &mut egui::Ui, icon: WindowIcon, tip: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
+    let hovered = response.hovered();
+    let close = icon == WindowIcon::Close;
+    let painter = ui.painter();
+    if hovered {
+        let fill = if close { ERROR } else { SURFACE_3 };
+        painter.rect_filled(rect, CornerRadius::same(6), fill);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let color = match (hovered, close) {
+        (true, true) => Color32::WHITE,
+        (true, false) => TEXT,
+        (false, _) => TEXT_SUB,
+    };
+    let stroke = Stroke::new(1.2, color);
+    let c = rect.center();
+    let s = 4.5;
+    let square = |center, half: f32| Rect::from_center_size(center, vec2(2.0 * half, 2.0 * half));
+    match icon {
+        WindowIcon::Minimize => {
+            painter.line_segment([c + vec2(-s, 0.0), c + vec2(s, 0.0)], stroke);
+        }
+        WindowIcon::Maximize => {
+            painter.rect_stroke(
+                square(c, s),
+                CornerRadius::same(1),
+                stroke,
+                StrokeKind::Middle,
+            );
+        }
+        WindowIcon::Restore => {
+            // Deux fenêtres superposées : celle de derrière dépasse en haut à droite.
+            let front = square(c + vec2(-1.0, 1.0), s - 1.0);
+            let back = front.translate(vec2(2.5, -2.5));
+            painter.line_segment([back.left_top(), back.right_top()], stroke);
+            painter.line_segment([back.right_top(), back.right_bottom()], stroke);
+            painter.rect_stroke(front, CornerRadius::same(1), stroke, StrokeKind::Middle);
+        }
+        WindowIcon::Close => {
+            painter.line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
+            painter.line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
+        }
+    }
+    response.on_hover_text(tip)
+}

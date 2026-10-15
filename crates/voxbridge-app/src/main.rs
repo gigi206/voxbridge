@@ -8,6 +8,7 @@ mod monitor;
 mod outgoing;
 mod secrets;
 mod settings;
+mod theme;
 mod weights_dl;
 
 use anyhow::Result;
