@@ -25,6 +25,9 @@ pub struct SetupParams {
     pub session_resumption: bool,
     /// Jeton d'une session précédente à reprendre.
     pub resume_handle: Option<String>,
+    /// Compression du contexte par fenêtre glissante : sans elle, une session
+    /// audio est limitée à 15 min, reprises comprises (documentation Live API).
+    pub context_window_compression: bool,
 }
 
 /// Objet JSON vide `{}`.
@@ -46,6 +49,15 @@ struct Setup {
     output_audio_transcription: Empty,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_resumption: Option<SessionResumptionConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_window_compression: Option<ContextWindowCompression>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextWindowCompression {
+    /// Paramètres par défaut du serveur.
+    sliding_window: Empty,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,6 +98,11 @@ pub fn setup_message(params: &SetupParams) -> String {
             session_resumption: params.session_resumption.then(|| SessionResumptionConfig {
                 handle: params.resume_handle.clone(),
             }),
+            context_window_compression: params.context_window_compression.then_some(
+                ContextWindowCompression {
+                    sliding_window: Empty {},
+                },
+            ),
         },
     };
     serde_json::to_string(&msg).expect("sérialisation d'une structure statique")
@@ -258,6 +275,7 @@ mod tests {
             echo_target_language: false,
             session_resumption: true,
             resume_handle: None,
+            context_window_compression: false,
         }
     }
 
@@ -296,6 +314,20 @@ mod tests {
             json!({"targetLanguageCode": "en", "echoTargetLanguage": true})
         );
         assert_eq!(v["setup"]["sessionResumption"], json!({"handle": "abc"}));
+        assert!(v["setup"].get("contextWindowCompression").is_none());
+    }
+
+    #[test]
+    fn setup_with_context_window_compression() {
+        let p = SetupParams {
+            context_window_compression: true,
+            ..params()
+        };
+        let v = as_value(&setup_message(&p));
+        assert_eq!(
+            v["setup"]["contextWindowCompression"],
+            json!({"slidingWindow": {}})
+        );
     }
 
     #[test]

@@ -58,6 +58,11 @@ impl OutputSink {
         n
     }
 
+    /// Échantillons écrits et pas encore lus par le thread PipeWire.
+    pub fn buffered(&self) -> usize {
+        self.producer.buffer().capacity() - self.producer.slots()
+    }
+
     /// Échantillons jetés faute de place depuis la création.
     pub fn dropped_samples(&self) -> u64 {
         self.dropped
@@ -104,7 +109,9 @@ mod tests {
         let (p, mut c) = rtrb::RingBuffer::new(8);
         let mut sink = OutputSink::new(p, 24_000);
         assert_eq!(sink.write(&mut [0.1, 0.2, 0.3]), 3);
+        assert_eq!(sink.buffered(), 3);
         assert_eq!(drain(&mut c), vec![0.1, 0.2, 0.3]);
+        assert_eq!(sink.buffered(), 0);
     }
 
     #[test]

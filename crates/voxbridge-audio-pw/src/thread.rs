@@ -15,7 +15,7 @@ use voxbridge_core::config::{OWN_APP_NAME, VIRTUAL_MIC_NODE_NAME};
 use voxbridge_core::playout::PlayoutConfig;
 
 use crate::incoming::{self, IncomingSession, IncomingSetup, IncomingStats, PortInfo};
-use crate::mic::{self, CaptureStats};
+use crate::mic::{self, CaptureStats, MicCapture};
 use crate::virtual_mic::{self, PlayoutCounters};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -211,6 +211,7 @@ struct Graph {
 
 type SharedMetadata = Rc<RefCell<Option<(pw::metadata::Metadata, pw::metadata::MetadataListener)>>>;
 type SharedSession = Rc<RefCell<Option<IncomingSession>>>;
+type SharedMic = Rc<RefCell<Option<MicCapture>>>;
 
 /// Applique la session entrante à l'état courant du graphe.
 fn sync_session(
@@ -262,12 +263,14 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
     let graph: Rc<RefCell<Graph>> = Rc::default();
     let metadata: SharedMetadata = Rc::default();
     let session: SharedSession = Rc::default();
-    let (g, m, reg, core_r, sess) = (
+    let mic: SharedMic = Rc::default();
+    let (g, m, reg, core_r, sess, mic_r) = (
         graph.clone(),
         metadata.clone(),
         registry.clone(),
         core.clone(),
         session.clone(),
+        mic.clone(),
     );
     let _registry_listener = registry
         .add_listener_local()
@@ -278,12 +281,16 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
             let get = |k: &str| props.get(k).unwrap_or_default().to_owned();
             match global.type_ {
                 ObjectType::Node => {
+                    let name = get("node.name");
+                    if let Some(capture) = mic_r.borrow_mut().as_mut() {
+                        capture.on_node_added(global.id, &name);
+                    }
                     g.borrow_mut().nodes.insert(
                         global.id,
                         NodeInfo {
                             id: global.id,
                             class: get("media.class"),
-                            name: get("node.name"),
+                            name,
                             description: get("node.description"),
                             app: get("application.name"),
                             serial: get("object.serial"),
@@ -340,13 +347,26 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
             sync_session(&core_r, &g.borrow(), &m, &sess);
         })
         .global_remove({
-            let (g, sess) = (graph.clone(), session.clone());
+            let (g, sess, mic, m, core_r) = (
+                graph.clone(),
+                session.clone(),
+                mic.clone(),
+                metadata.clone(),
+                core.clone(),
+            );
             move |id| {
-                let mut graph = g.borrow_mut();
-                graph.nodes.remove(&id);
-                graph.ports.remove(&id);
+                {
+                    let mut graph = g.borrow_mut();
+                    graph.nodes.remove(&id);
+                    graph.ports.remove(&id);
+                }
                 if let Some(s) = sess.borrow_mut().as_mut() {
                     s.on_removed(id);
+                }
+                // Recompte les flux de l'appli (affichage) après un départ.
+                sync_session(&core_r, &g.borrow(), &m, &sess);
+                if let Some(capture) = mic.borrow_mut().as_mut() {
+                    capture.on_node_removed(id);
                 }
             }
         })
@@ -370,13 +390,14 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
 
     // Flux du sens sortant (le sens entrant vit dans `session`).
     let streams: Rc<RefCell<Vec<Keepalive>>> = Rc::default();
-    let (ml, core_c, g, s, m, sess) = (
+    let (ml, core_c, g, s, m, sess, mic_c) = (
         mainloop.clone(),
         core.clone(),
         graph.clone(),
         streams.clone(),
         metadata.clone(),
         session.clone(),
+        mic.clone(),
     );
     let _attached = rx.attach(mainloop.loop_(), move |cmd| match cmd {
         Command::ListNodes(reply) => {
@@ -392,8 +413,17 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
             reply,
         } => {
             let result = check_mic_target(&g.borrow(), &target).and_then(|()| {
-                let (keepalive, stats) = mic::start(&core_c, &target, rate, producer)?;
-                s.borrow_mut().push(keepalive);
+                if mic_c.borrow().is_some() {
+                    return Err(AudioError::Refused("un micro est déjà capturé".into()));
+                }
+                let target_id = g
+                    .borrow()
+                    .nodes
+                    .values()
+                    .find(|n| n.name == target)
+                    .map(|n| n.id);
+                let (capture, stats) = mic::start(&core_c, &target, target_id, rate, producer)?;
+                *mic_c.borrow_mut() = Some(capture);
                 Ok(stats)
             });
             let _ = reply.send(result);
@@ -432,6 +462,7 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
             let _ = reply.send(result);
         }
         Command::StopOutgoing(reply) => {
+            *mic_c.borrow_mut() = None;
             s.borrow_mut().clear();
             let _ = reply.send(());
         }
@@ -441,11 +472,13 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
         }
         Command::StopStreams(reply) => {
             stop_session(&m, &sess);
+            *mic_c.borrow_mut() = None;
             s.borrow_mut().clear();
             let _ = reply.send(());
         }
         Command::Quit => {
             stop_session(&m, &sess);
+            *mic_c.borrow_mut() = None;
             s.borrow_mut().clear();
             ml.quit();
         }
@@ -454,6 +487,7 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
     mainloop.run();
     // Sortie de boucle sans Quit (ne devrait pas arriver) : défaire quand même.
     stop_session(&metadata, &session);
+    *mic.borrow_mut() = None;
     streams.borrow_mut().clear();
     // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
     let _ = roundtrip(&mainloop, &core);

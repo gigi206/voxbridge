@@ -100,6 +100,8 @@ struct FlowUi {
     offsets: Option<Percentiles>,
     tokens: (u64, u64),
     transcripts: VecDeque<(TranscriptKind, String)>,
+    /// Dernière information de fonctionnement (rotation, entrée muette…).
+    notice: Option<String>,
     error: Option<String>,
 }
 
@@ -152,6 +154,7 @@ impl FlowUi {
                 .offsets
                 .get_or_insert_with(|| Percentiles::new(200))
                 .record(duration),
+            EngineEvent::Notice { message, .. } => self.notice = Some(message),
             EngineEvent::Error { message, fatal, .. } => {
                 if fatal || self.error.is_none() {
                     self.error = Some(message);
@@ -575,6 +578,15 @@ fn live_stats(ui: &mut egui::Ui, flow: &FlowUi, output_rate: u32, engine: Engine
         ));
     }
     if let Some(stats) = &flow.stats {
+        if let FlowStats::Outgoing { capture, .. } = stats
+            && flow.running()
+            && capture.unplugged.load(Ordering::Relaxed)
+        {
+            ui.label(
+                RichText::new("micro débranché : la traduction reprendra à son retour")
+                    .color(Color32::LIGHT_RED),
+            );
+        }
         ui.label(RichText::new(monitor::stats_line(stats, output_rate)).small());
     }
     if engine == EngineKind::Gemini && flow.tokens.0 > 0 {
@@ -704,7 +716,11 @@ impl VoxApp {
             let flow = self.flow_mut(side);
             ui.label(status_text(flow.status.as_ref(), flow.stopping));
         });
-        if let Some(e) = &self.flow_mut(side).error {
+        let flow = self.flow_mut(side);
+        if let Some(message) = flow.notice.as_ref().filter(|_| flow.running) {
+            ui.label(RichText::new(message).small().color(Color32::GRAY));
+        }
+        if let Some(e) = &flow.error {
             ui.label(RichText::new(e).color(Color32::LIGHT_RED));
         }
     }

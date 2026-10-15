@@ -52,7 +52,10 @@ grep -q "état : Ready" "$LOG" || { echo "voxbridge pas prêt"; cat "$LOG"; exit
 pw-record --target translated_mic --rate 24000 --channels 1 --format s16 "$REC" &
 REC_PID=$!
 sleep 1
-paplay --device=voxtest_mic_in "$INPUT"
+# Lecteur non déplaçable : si le faux micro disparaît (interruption du script),
+# il ne doit pas partir sur la sortie par défaut (paplay y serait déplacé).
+pw-play --target voxtest_mic_in \
+    -P '{ node.dont-reconnect = true node.dont-move = true }' "$INPUT"
 sleep 8
 kill -INT "$REC_PID"
 wait "$REC_PID" 2>/dev/null || true

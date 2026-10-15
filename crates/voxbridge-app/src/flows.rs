@@ -14,7 +14,8 @@ use voxbridge_core::engine::{EngineEvent, EngineIo, EngineStatus, TranslationEng
 use voxbridge_core::mix;
 use voxbridge_core::playout::PlayoutConfig;
 use voxbridge_core::voice::OutputSink;
-use voxbridge_gemini::engine::GeminiEngine;
+use voxbridge_gemini::engine::{Fault, GeminiEngine};
+use voxbridge_gemini::reconnect::ReconnectConfig;
 
 /// Durée des rings entre PipeWire et le moteur.
 const INPUT_RING_SECS: u32 = 2;
@@ -290,10 +291,38 @@ fn build_engine(
             model: cfg.gemini.model.clone(),
             target_language: flow.target_lang.to_string(),
             echo_target_language: mix::echo_target_language(side, &cfg.incoming.original_mix),
-            reconnect: Default::default(),
+            context_window_compression: true,
+            reconnect: gemini_reconnect_config()?,
+            fault: dev_env("VOXBRIDGE_GEMINI_FAULT")
+                .map(|spec| {
+                    Fault::parse(&spec).with_context(|| {
+                        format!("VOXBRIDGE_GEMINI_FAULT={spec} : attendu stall:<s> ou drop:<s>")
+                    })
+                })
+                .transpose()?,
         }),
         EngineKind::Hibiki => hibiki_engine(cfg)?,
     })
+}
+
+/// Variable d'environnement de développement (absente ou vide : `None`).
+fn dev_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// Réglages de rotation ; développement : `VOXBRIDGE_GEMINI_ROTATE_S=<s>`
+/// avance la rotation (essais sans attendre 8 min) et ramène l'attente d'une
+/// pause à la moitié de ce délai.
+fn gemini_reconnect_config() -> Result<ReconnectConfig> {
+    let mut cfg = ReconnectConfig::default();
+    if let Some(secs) = dev_env("VOXBRIDGE_GEMINI_ROTATE_S") {
+        let secs: u64 = secs
+            .parse()
+            .with_context(|| format!("VOXBRIDGE_GEMINI_ROTATE_S={secs} : nombre de secondes"))?;
+        cfg.rotate_after = Duration::from_secs(secs);
+        cfg.switch_window = cfg.switch_window.min(cfg.rotate_after / 2);
+    }
+    Ok(cfg)
 }
 
 /// Poids Hibiki présents localement (révision épinglée).

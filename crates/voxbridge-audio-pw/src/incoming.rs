@@ -94,8 +94,9 @@ pub(crate) struct IncomingSession {
     redirected: BTreeSet<u32>,
     // M2
     capture_node: Option<u32>,
-    links: Vec<pw::link::Link>,
-    linked: BTreeSet<(u32, u32)>,
+    /// Liens créés, par (port de l'appli, port de capture) ; retirés quand
+    /// un des ports disparaît (sinon un proxy mort s'ajoute à chaque retour).
+    links: BTreeMap<(u32, u32), pw::link::Link>,
     keepalive: Vec<Keepalive>,
 }
 
@@ -155,8 +156,7 @@ impl IncomingSession {
                 sink_serial: None,
                 redirected: BTreeSet::new(),
                 capture_node: None,
-                links: Vec::new(),
-                linked: BTreeSet::new(),
+                links: BTreeMap::new(),
                 keepalive,
             },
             stats,
@@ -236,7 +236,7 @@ impl IncomingSession {
                         same_channel
                     };
                     for input in targets {
-                        if !self.linked.insert((*out_id, input)) {
+                        if self.links.contains_key(&(*out_id, input)) {
                             continue;
                         }
                         if let Ok(link) = core.create_object::<pw::link::Link>(
@@ -249,7 +249,7 @@ impl IncomingSession {
                                 "object.linger" => "false",
                             },
                         ) {
-                            self.links.push(link);
+                            self.links.insert((*out_id, input), link);
                         }
                     }
                 }
@@ -260,8 +260,8 @@ impl IncomingSession {
     /// Un nœud ou un port a disparu.
     pub(crate) fn on_removed(&mut self, id: u32) {
         self.redirected.remove(&id);
-        self.linked
-            .retain(|(out, input)| *out != id && *input != id);
+        self.links
+            .retain(|(out, input), _| *out != id && *input != id);
     }
 
     /// Remet chaque flux redirigé sur son routage d'origine.

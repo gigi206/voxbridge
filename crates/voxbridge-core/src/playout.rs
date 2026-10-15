@@ -55,12 +55,16 @@ pub struct PlayoutStats {
     pub silence: u64,
     /// Vidages après une période sans consommateur.
     pub flushes: u64,
+    /// Plus long trou (échantillons) : du manque jusqu'à la reprise de la lecture.
+    pub longest_gap: u64,
 }
 
 pub struct PlayoutBuffer {
     cfg: PlayoutConfig,
     playing: bool,
     last_call_ns: Option<u64>,
+    /// Durée du trou en cours (échantillons), depuis le dernier manque.
+    gap: Option<u64>,
     stats: PlayoutStats,
 }
 
@@ -70,6 +74,7 @@ impl PlayoutBuffer {
             cfg,
             playing: false,
             last_call_ns: None,
+            gap: None,
             stats: PlayoutStats::default(),
         }
     }
@@ -93,6 +98,7 @@ impl PlayoutBuffer {
             plan.discard = available;
             available = 0;
             self.playing = false;
+            self.gap = None;
             self.stats.flushes += 1;
         }
         self.last_call_ns = Some(now_ns);
@@ -102,9 +108,15 @@ impl PlayoutBuffer {
                 plan.silence = requested;
                 self.stats.silence += requested as u64;
                 self.stats.discarded += plan.discard as u64;
+                if let Some(gap) = &mut self.gap {
+                    *gap += requested as u64;
+                }
                 return plan;
             }
             self.playing = true;
+            if let Some(gap) = self.gap.take() {
+                self.stats.longest_gap = self.stats.longest_gap.max(gap);
+            }
         }
 
         if available > self.cfg.max {
@@ -118,6 +130,7 @@ impl PlayoutBuffer {
             self.stats.underruns += 1;
             self.stats.silence += plan.silence as u64;
             self.playing = false;
+            self.gap = Some(plan.silence as u64);
         }
         self.stats.discarded += plan.discard as u64;
         plan
@@ -210,6 +223,10 @@ mod tests {
                 silence: 480
             }
         );
+        // Reprise : le trou a duré 380 + 480 échantillons.
+        assert_eq!(b.stats().longest_gap, 0);
+        b.plan(2_400, 480, 30 * MS);
+        assert_eq!(b.stats().longest_gap, 860);
     }
 
     #[test]

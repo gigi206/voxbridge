@@ -24,6 +24,8 @@ pub struct PlayoutCounters {
     pub discarded: AtomicU64,
     pub silence: AtomicU64,
     pub flushes: AtomicU64,
+    /// Plus long trou, en échantillons.
+    pub longest_gap: AtomicU64,
     /// Échantillons en attente au dernier cycle.
     pub fill: AtomicU64,
 }
@@ -34,6 +36,7 @@ impl PlayoutCounters {
         self.discarded.store(stats.discarded, Ordering::Relaxed);
         self.silence.store(stats.silence, Ordering::Relaxed);
         self.flushes.store(stats.flushes, Ordering::Relaxed);
+        self.longest_gap.store(stats.longest_gap, Ordering::Relaxed);
         self.fill.store(fill as u64, Ordering::Relaxed);
     }
 }

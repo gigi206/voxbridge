@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod engine;
+pub mod gapfill;
 pub mod latency;
 pub mod mix;
 pub mod pcm;

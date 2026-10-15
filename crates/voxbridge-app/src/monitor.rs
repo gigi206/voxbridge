@@ -49,16 +49,20 @@ pub fn stop_flag() -> Result<Arc<AtomicBool>> {
 pub fn playout_line(label: &str, counters: &PlayoutCounters, rate: u32) -> String {
     let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
     format!(
-        "{label} : tampon {} ms, trous {}, jetés {}, vidages {}",
+        "{label} : tampon {} ms, trous {} (max {} ms), jetés {}, vidages {}",
         load(&counters.fill) * 1000 / u64::from(rate),
         load(&counters.underruns),
+        load(&counters.longest_gap) * 1000 / u64::from(rate),
         load(&counters.discarded),
         load(&counters.flushes),
     )
 }
 
-/// Agrège les événements des moteurs et affiche un état périodique.
+/// Agrège les événements des moteurs et affiche un état périodique. Chaque
+/// ligne commence par le temps écoulé depuis le lancement (`[  12.345 s]`),
+/// pour rapprocher le journal d'un enregistrement (rotations, trous).
 pub struct Monitor {
+    start: Instant,
     step_times: Percentiles,
     end_offsets: Percentiles,
     prompt_tokens: u64,
@@ -70,6 +74,7 @@ pub struct Monitor {
 impl Monitor {
     pub fn new() -> Self {
         Self {
+            start: Instant::now(),
             step_times: Percentiles::new(10_000),
             end_offsets: Percentiles::new(1_000),
             prompt_tokens: 0,
@@ -79,9 +84,28 @@ impl Monitor {
         }
     }
 
+    /// Préfixe de ligne : temps écoulé depuis le lancement.
+    fn stamp(&self) -> String {
+        format!("[{:8.3} s]", self.start.elapsed().as_secs_f64())
+    }
+
+    /// Origine des temps du journal, en secondes depuis l'epoch Unix
+    /// (comparable à `date +%s.%N`).
+    pub fn print_origin(&self) {
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64())
+            - self.start.elapsed().as_secs_f64();
+        println!(
+            "{} origine du journal : {epoch:.3} s (epoch Unix)",
+            self.stamp()
+        );
+    }
+
     pub fn on_event(&mut self, event: EngineEvent) {
+        let t = self.stamp();
         match event {
-            EngineEvent::Status { status, .. } => println!("état : {status:?}"),
+            EngineEvent::Status { status, .. } => println!("{t} état : {status:?}"),
             EngineEvent::Transcript {
                 kind, text, lang, ..
             } => {
@@ -90,7 +114,7 @@ impl Monitor {
                     TranscriptKind::Translation => "traduit",
                 };
                 let lang = lang.map_or_else(|| "?".to_owned(), |l| l.to_string());
-                println!("[{label} {lang}] {text}");
+                println!("{t} [{label} {lang}] {text}");
             }
             EngineEvent::StepTime { duration, .. } => self.step_times.record(duration),
             EngineEvent::Usage {
@@ -108,11 +132,15 @@ impl Monitor {
             } => self.levels = (input_dbfs, output_dbfs),
             EngineEvent::EndOffset { duration, .. } => {
                 self.end_offsets.record(duration);
-                println!("latence de fin de phrase : {:.1} s", duration.as_secs_f32());
+                println!(
+                    "{t} latence de fin de phrase : {:.1} s",
+                    duration.as_secs_f32()
+                );
             }
+            EngineEvent::Notice { message, .. } => println!("{t} info : {message}"),
             EngineEvent::Error { message, fatal, .. } => {
                 let label = if fatal { "ERREUR" } else { "incident" };
-                eprintln!("{label} : {message}");
+                eprintln!("{t} {label} : {message}");
             }
         }
     }
@@ -125,8 +153,10 @@ impl Monitor {
             })
         };
         let mut line = format!(
-            "entrée {:.0} dB / sortie {:.0} dB | {audio}",
-            self.levels.0, self.levels.1
+            "{} entrée {:.0} dB / sortie {:.0} dB | {audio}",
+            self.stamp(),
+            self.levels.0,
+            self.levels.1
         );
         if !self.step_times.is_empty() {
             line += &format!(
@@ -150,8 +180,19 @@ pub fn stats_line(stats: &FlowStats, output_rate: u32) -> String {
     match stats {
         FlowStats::Outgoing { capture, playout } => {
             let (frames, overflow) = capture.snapshot();
+            let mic = if capture.unplugged.load(Ordering::Relaxed) {
+                "MICRO DÉBRANCHÉ | "
+            } else {
+                ""
+            };
+            let replugs = capture.replugs.load(Ordering::Relaxed);
+            let replugs = if replugs > 0 {
+                format!(", rebranché {replugs} fois")
+            } else {
+                String::new()
+            };
             format!(
-                "capté {frames} (perdu {overflow}) | {}",
+                "{mic}capté {frames} (perdu {overflow}{replugs}) | {}",
                 playout_line("micro traduit", playout, output_rate)
             )
         }
@@ -196,6 +237,7 @@ pub fn run_cli(
     let stop = stop_flag()?;
     let deadline = duration.map(|d| Instant::now() + Duration::from_secs(d));
     let mut monitor = Monitor::new();
+    monitor.print_origin();
     let mut stats: Option<FlowStats> = None;
     let mut failure = None;
     let mut handle = Some(handle);

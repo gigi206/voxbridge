@@ -1,6 +1,7 @@
 //! Moteur Gemini derrière l'interface commune : un thread avec un runtime
-//! tokio pilote les connexions selon [`Reconnector`] (rotation sur `goAway`
-//! avec reprise de session, backoff, watchdog).
+//! tokio pilote les connexions selon [`Reconnector`] (rotation pendant une
+//! pause avec drainage de l'ancienne connexion, reprise de session, backoff,
+//! watchdog).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::Sender;
@@ -14,11 +15,15 @@ use voxbridge_core::config::{EngineKind, Lang, Side};
 use voxbridge_core::engine::{
     EngineError, EngineEvent, EngineIo, SessionControl, TranscriptKind, TranslationEngine,
 };
+use voxbridge_core::gapfill::InputGapFiller;
 use voxbridge_core::latency::LatencyTap;
 use voxbridge_core::pcm;
+use voxbridge_core::vad::rms_dbfs;
 
-use crate::protocol::{self, ServerMessage, SetupParams};
-use crate::reconnect::{Action, ConnId, Event, ReconnectConfig, Reconnector};
+use crate::protocol::{self, ServerContent, ServerMessage, SetupParams};
+use crate::reconnect::{
+    Action, ConnId, DrainEnd, Event, ReconnectConfig, Reconnector, RotationReport,
+};
 use crate::session::{self, ConnectError};
 
 const INPUT_RATE: u32 = 16_000;
@@ -30,13 +35,55 @@ const BACKLOG_MAX: usize = 20;
 /// Messages en attente d'envoi par connexion avant de jeter.
 const WRITER_QUEUE: usize = 64;
 const PING_PERIOD: Duration = Duration::from_secs(15);
+/// Entrée muette depuis ce délai : du silence est envoyé à sa place.
+const INPUT_GRACE: Duration = Duration::from_millis(300);
+/// Bloc de sortie (250 ms, sonde J4) au-dessus de ce niveau : de la voix.
+const VOICE_DBFS: f32 = -45.0;
+/// Bloc de sortie sous ce niveau : du silence (le serveur envoie ~−70 dBFS).
+const SILENT_DBFS: f32 = -55.0;
+/// Au-delà de 800 ms en attente (normalement 300 à 730 ms, sonde J4), les
+/// blocs silencieux sont jetés : la latence ajoutée par un drainage ou une
+/// dérive d'horloge se résorbe pendant les pauses, sans couper de parole.
+const HIGH_WATER_MS: usize = 800;
+/// Remplissage maximal du ring de sortie : sous le plafond du tampon de
+/// lecture (1 500 ms), qui jetterait sinon de la parole ; le surplus attend
+/// dans `out_queue` (vu en J4 : 2,9 s de parole jetées après des rotations).
+const FEED_MAX_MS: usize = 1_200;
+/// Sortie retenue pendant un drainage : 16 s au plus.
+const HELD_MAX: usize = 64;
+
+/// Panne simulée sur la première connexion (crochet de développement).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// Après ce délai, les messages du serveur ne sont plus transmis (connexion figée).
+    Stall(Duration),
+    /// Après ce délai, la connexion est coupée sans trame de fermeture.
+    Drop(Duration),
+}
+
+impl Fault {
+    /// `stall:30` ou `drop:30` (secondes).
+    pub fn parse(spec: &str) -> Option<Self> {
+        let (kind, secs) = spec.split_once(':')?;
+        let after = Duration::from_secs(secs.trim().parse().ok()?);
+        match kind.trim() {
+            "stall" => Some(Fault::Stall(after)),
+            "drop" => Some(Fault::Drop(after)),
+            _ => None,
+        }
+    }
+}
 
 pub struct GeminiEngine {
     pub api_key: String,
     pub model: String,
     pub target_language: String,
     pub echo_target_language: bool,
+    /// Sans compression, une session audio est limitée à 15 min, reprises
+    /// comprises (documentation Live API) ; acceptée par le modèle (sonde J4).
+    pub context_window_compression: bool,
     pub reconnect: ReconnectConfig,
+    pub fault: Option<Fault>,
 }
 
 impl TranslationEngine for GeminiEngine {
@@ -101,6 +148,20 @@ struct Driver {
     tap: LatencyTap,
     dropped_chunks: u64,
     connected_once: bool,
+    /// Ancienne connexion en cours de drainage : c'est sa sortie qui est jouée.
+    draining: Option<ConnId>,
+    /// Sortie de la connexion active retenue pendant le drainage.
+    held: VecDeque<Vec<f32>>,
+    held_dropped: usize,
+    /// Bloc de 100 ms de silence, pour les connexions en attente ou drainées.
+    silence_msg: String,
+    gap: InputGapFiller,
+    input_seen: bool,
+    /// Échantillons de silence jetés au-dessus de `HIGH_WATER_MS`.
+    dropped_silence: u64,
+    /// Audio à jouer qui ne tient pas encore dans le ring (`FEED_MAX_MS`).
+    out_queue: VecDeque<Vec<f32>>,
+    queued: usize,
 }
 
 impl Driver {
@@ -124,6 +185,7 @@ impl Driver {
                         echo_target_language: self.engine.echo_target_language,
                         session_resumption: true,
                         resume_handle,
+                        context_window_compression: self.engine.context_window_compression,
                     };
                     tokio::spawn(run_connection(
                         conn,
@@ -131,6 +193,7 @@ impl Driver {
                         params,
                         rx,
                         self.conn_tx.clone(),
+                        self.engine.fault.filter(|_| conn == 0),
                     ));
                 }
                 Action::Close { conn } => {
@@ -140,6 +203,8 @@ impl Driver {
                         self.route = None;
                     }
                 }
+                Action::Drain { conn } => self.draining = Some(conn),
+                Action::EndDrain { report, .. } => self.end_drain(report),
                 Action::RouteAudio { conn } => {
                     self.route = Some(conn);
                     if !self.connected_once {
@@ -179,6 +244,7 @@ impl Driver {
 
     /// Toutes les 100 ms : envoie tous les blocs complets disponibles.
     fn on_tick(&mut self) {
+        let now = Instant::now();
         let available = self.io.input.slots();
         if available > 0
             && let Ok(chunk) = self.io.input.read_chunk(available)
@@ -187,18 +253,106 @@ impl Driver {
             self.pending.extend_from_slice(a);
             self.pending.extend_from_slice(b);
             chunk.commit_all();
+            if self.gap.is_filling() && self.input_seen {
+                self.notice("entrée rétablie".into());
+            }
+            self.gap.on_input(now);
+            self.input_seen = true;
         }
-        let now = Instant::now();
+        let was_filling = self.gap.is_filling();
+        let due = self.gap.due(now);
+        if due > 0 {
+            // Avant le premier audio (branchement en cours), rien d'anormal.
+            if !was_filling && self.input_seen {
+                self.notice("entrée muette : du silence est envoyé à sa place".into());
+            }
+            self.pending.resize(self.pending.len() + due, 0.0);
+        }
         while self.pending.len() >= CHUNK {
             let block: Vec<f32> = self.pending.drain(..CHUNK).collect();
             let speech = self.tap.input(&block, now);
             self.handle(Event::AudioSent { speech });
             self.send_audio(protocol::audio_message(&block));
         }
+        self.feed_output();
+        // La connexion suivante (prête) et l'ancienne (drainée) reçoivent du
+        // silence au rythme réel.
+        for conn in self.reconnector.silence_targets() {
+            if let Some(tx) = self.writers.get(&conn) {
+                let _ = tx.try_send(Message::text(self.silence_msg.clone()));
+            }
+        }
         self.handle(Event::Tick);
         if let Some(event) = self.tap.levels(now) {
             self.emit(event);
         }
+    }
+
+    fn notice(&self, message: String) {
+        self.emit(EngineEvent::Notice {
+            side: self.side,
+            message,
+        });
+    }
+
+    /// Joue un bloc traduit ; un bloc silencieux est jeté si le tampon est
+    /// déjà bien rempli.
+    fn play(&mut self, samples: Vec<f32>) {
+        let high_water = OUTPUT_RATE as usize * HIGH_WATER_MS / 1000;
+        let waiting = self.io.output.buffered() + self.queued;
+        if rms_dbfs(&samples) < SILENT_DBFS && waiting >= high_water {
+            self.dropped_silence += samples.len() as u64;
+            return;
+        }
+        if let Some(event) = self.tap.output(&samples, Instant::now()) {
+            self.emit(event);
+        }
+        self.queued += samples.len();
+        self.out_queue.push_back(samples);
+        self.feed_output();
+    }
+
+    /// Passe la file de sortie au ring tant qu'il reste sous `FEED_MAX_MS`.
+    fn feed_output(&mut self) {
+        let feed_max = OUTPUT_RATE as usize * FEED_MAX_MS / 1000;
+        while let Some(front) = self.out_queue.front()
+            && self.io.output.buffered() + front.len() <= feed_max
+        {
+            let mut block = self.out_queue.pop_front().expect("front() existe");
+            self.queued -= block.len();
+            self.io.output.write(&mut block);
+        }
+    }
+
+    /// Fin du drainage : la sortie retenue de la nouvelle connexion est jouée,
+    /// sans son silence de tête (sa latence de démarrage).
+    fn end_drain(&mut self, report: RotationReport) {
+        self.draining = None;
+        let ms = |samples: usize| samples * 1000 / OUTPUT_RATE as usize;
+        let held: usize = self.held.iter().map(Vec::len).sum();
+        let mut skipped = 0;
+        while self.held.front().is_some_and(|b| rms_dbfs(b) < SILENT_DBFS) {
+            skipped += self.held.pop_front().map_or(0, |b| b.len());
+        }
+        while let Some(block) = self.held.pop_front() {
+            self.play(block);
+        }
+        let lost = std::mem::take(&mut self.held_dropped);
+        let end = match report.end {
+            DrainEnd::Quiet => "ancienne connexion tue",
+            DrainEnd::Timeout => "délai maximal",
+            DrainEnd::Closed => "ancienne connexion fermée",
+        };
+        self.notice(format!(
+            "rotation {}: pause d'entrée {} ms, drainage {} ms ({end}), sortie retenue {} ms \
+             dont {} ms de silence de tête ignorés, {} ms perdus",
+            if report.forced { "forcée " } else { "" },
+            report.input_quiet.as_millis(),
+            report.drain.as_millis(),
+            ms(held),
+            ms(skipped),
+            ms(lost),
+        ));
     }
 
     fn on_connection(&mut self, conn: ConnId, event: ConnEvent) {
@@ -235,6 +389,54 @@ impl Driver {
         }
     }
 
+    /// Audio et transcriptions d'une connexion jouée (active ou drainée).
+    fn on_content(
+        &mut self,
+        conn: ConnId,
+        msg: &ServerMessage,
+        content: &ServerContent,
+        draining: bool,
+    ) {
+        for chunk in msg.audio_chunks() {
+            let samples = match pcm::decode_pcm16le_base64(&chunk.data) {
+                Ok(samples) => samples,
+                Err(e) => {
+                    self.emit(EngineEvent::Error {
+                        side: self.side,
+                        message: format!("audio reçu illisible : {e}"),
+                        fatal: false,
+                    });
+                    continue;
+                }
+            };
+            if draining {
+                let voice = rms_dbfs(&samples) > VOICE_DBFS;
+                self.handle(Event::DrainOutput { conn, voice });
+                self.play(samples);
+            } else if self.draining.is_some() {
+                if self.held.len() == HELD_MAX {
+                    self.held_dropped += self.held.pop_front().map_or(0, |b| b.len());
+                }
+                self.held.push_back(samples);
+            } else {
+                self.play(samples);
+            }
+        }
+        for (kind, transcription) in [
+            (TranscriptKind::Source, &content.input_transcription),
+            (TranscriptKind::Translation, &content.output_transcription),
+        ] {
+            if let Some(t) = transcription.as_ref().filter(|t| !t.text.is_empty()) {
+                self.emit(EngineEvent::Transcript {
+                    side: self.side,
+                    kind,
+                    text: t.text.clone(),
+                    lang: t.language_code.as_deref().map(Lang::new),
+                });
+            }
+        }
+    }
+
     fn on_message(&mut self, conn: ConnId, msg: &ServerMessage) {
         if msg.setup_complete.is_some() {
             self.handle(Event::SetupComplete { conn });
@@ -244,44 +446,27 @@ impl Driver {
             && let Some(handle) = &update.new_handle
         {
             self.handle(Event::ResumptionHandle {
+                conn,
                 handle: handle.clone(),
             });
         }
-        if msg.go_away.is_some() {
+        if let Some(go_away) = &msg.go_away {
+            if self.reconnector.active_conn() == Some(conn) {
+                self.notice(format!(
+                    "goAway du serveur (temps restant {})",
+                    go_away.time_left.as_deref().unwrap_or("?")
+                ));
+            }
             self.handle(Event::GoAway { conn });
         }
         if let Some(content) = &msg.server_content {
             self.handle(Event::ServerContent { conn });
-            // Seule la connexion qui reçoit l'audio produit la traduction jouée.
-            if self.route == Some(conn) {
-                for chunk in msg.audio_chunks() {
-                    match pcm::decode_pcm16le_base64(&chunk.data) {
-                        Ok(mut samples) => {
-                            if let Some(event) = self.tap.output(&samples, Instant::now()) {
-                                self.emit(event);
-                            }
-                            self.io.output.write(&mut samples);
-                        }
-                        Err(e) => self.emit(EngineEvent::Error {
-                            side: self.side,
-                            message: format!("audio reçu illisible : {e}"),
-                            fatal: false,
-                        }),
-                    }
-                }
-            }
-            for (kind, transcription) in [
-                (TranscriptKind::Source, &content.input_transcription),
-                (TranscriptKind::Translation, &content.output_transcription),
-            ] {
-                if let Some(t) = transcription.as_ref().filter(|t| !t.text.is_empty()) {
-                    self.emit(EngineEvent::Transcript {
-                        side: self.side,
-                        kind,
-                        text: t.text.clone(),
-                        lang: t.language_code.as_deref().map(Lang::new),
-                    });
-                }
+            // Sortie jouée : celle de l'ancienne connexion pendant un drainage,
+            // sinon celle de la connexion active ; les autres (en attente) sont
+            // ignorées, sauf leur usage (facturé), compté plus bas.
+            let draining = self.draining == Some(conn);
+            if draining || self.route == Some(conn) {
+                self.on_content(conn, msg, content, draining);
             }
         }
         if let Some(usage) = &msg.usage_metadata {
@@ -317,6 +502,15 @@ async fn drive(
         tap: LatencyTap::new(side, INPUT_RATE, OUTPUT_RATE),
         dropped_chunks: 0,
         connected_once: false,
+        draining: None,
+        held: VecDeque::new(),
+        held_dropped: 0,
+        silence_msg: protocol::audio_message(&[0.0; CHUNK]),
+        gap: InputGapFiller::new(INPUT_RATE, INPUT_GRACE, Instant::now()),
+        input_seen: false,
+        dropped_silence: 0,
+        out_queue: VecDeque::new(),
+        queued: 0,
     };
     driver.handle(Event::Start);
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -329,6 +523,12 @@ async fn drive(
         }
     }
     driver.handle(Event::Stop);
+    if driver.dropped_silence > 0 {
+        driver.notice(format!(
+            "{} ms de silence de sortie sautés pour limiter la latence",
+            driver.dropped_silence * 1000 / u64::from(OUTPUT_RATE)
+        ));
+    }
     if driver.dropped_chunks > 0 {
         driver.emit(EngineEvent::Error {
             side,
@@ -349,6 +549,7 @@ async fn run_connection(
     params: SetupParams,
     mut outgoing: mpsc::Receiver<Message>,
     events: mpsc::Sender<(ConnId, ConnEvent)>,
+    fault: Option<Fault>,
 ) {
     let ws = match session::connect(&api_key).await {
         Ok(ws) => ws,
@@ -387,6 +588,13 @@ async fn run_connection(
     }
     let mut ping = tokio::time::interval(PING_PERIOD);
     ping.tick().await;
+    let fault_after = match fault {
+        Some(Fault::Stall(d) | Fault::Drop(d)) => d,
+        None => Duration::MAX,
+    };
+    let fault_timer = tokio::time::sleep(fault_after.min(Duration::from_secs(1 << 30)));
+    tokio::pin!(fault_timer);
+    let mut stalled = false;
     let reason = loop {
         let text = tokio::select! {
             outgoing_msg = outgoing.recv() => match outgoing_msg {
@@ -416,7 +624,17 @@ async fn run_connection(
                 let _ = sink.send(Message::Ping(Default::default())).await;
                 continue;
             }
+            _ = &mut fault_timer, if fault.is_some() && !stalled => match fault {
+                Some(Fault::Drop(_)) => break "panne simulée : coupure".into(),
+                _ => {
+                    stalled = true;
+                    continue;
+                }
+            },
         };
+        if stalled {
+            continue;
+        }
         if let Ok(msg) = ServerMessage::parse(&text)
             && events
                 .send((conn, ConnEvent::Message(Box::new(msg))))
@@ -427,4 +645,23 @@ async fn run_connection(
         }
     };
     let _ = events.send((conn, ConnEvent::Closed { reason })).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fault_spec() {
+        assert_eq!(
+            Fault::parse("stall:30"),
+            Some(Fault::Stall(Duration::from_secs(30)))
+        );
+        assert_eq!(
+            Fault::parse("drop: 5"),
+            Some(Fault::Drop(Duration::from_secs(5)))
+        );
+        assert_eq!(Fault::parse("drop"), None);
+        assert_eq!(Fault::parse("freeze:3"), None);
+    }
 }

@@ -13,6 +13,7 @@ use voxbridge_core::config::EngineKind;
 use voxbridge_core::engine::{
     EngineError, EngineEvent, EngineIo, EngineStatus, SessionControl, TranslationEngine,
 };
+use voxbridge_core::gapfill::InputGapFiller;
 use voxbridge_core::latency::LatencyTap;
 
 use crate::model::{FRAME, HibikiFiles, SAMPLE_RATE, Translator, TranslatorOptions};
@@ -20,6 +21,9 @@ use crate::scheduler::{ResetPolicy, ResetScheduler};
 
 /// Attente quand moins de 80 ms d'audio sont disponibles.
 const POLL: Duration = Duration::from_millis(2);
+/// Entrée muette depuis ce délai (micro débranché) : des trames de silence
+/// la remplacent, sinon la traduction en cours resterait bloquée.
+const INPUT_GRACE: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceChoice {
@@ -119,16 +123,43 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
     let mut tap = LatencyTap::new(side, SAMPLE_RATE, SAMPLE_RATE);
     let mut frame = [0.0f32; FRAME];
     let mut silence = [0.0f32; FRAME];
+    let mut gap = InputGapFiller::new(SAMPLE_RATE, INPUT_GRACE, Instant::now());
+    // Silence dû mais pas encore traduit (en échantillons).
+    let mut gap_due = 0usize;
+    // Avant le premier audio (branchement du micro en cours), rien d'anormal.
+    let mut input_seen = false;
     while !stop.load(Ordering::Relaxed) {
-        if io.input.slots() < FRAME {
-            std::thread::sleep(POLL);
-            continue;
+        if io.input.slots() >= FRAME {
+            let chunk = io.input.read_chunk(FRAME).expect("slots() >= FRAME");
+            let (a, b) = chunk.as_slices();
+            frame[..a.len()].copy_from_slice(a);
+            frame[a.len()..].copy_from_slice(b);
+            chunk.commit_all();
+            if gap.is_filling() && input_seen {
+                emit(EngineEvent::Notice {
+                    side,
+                    message: "entrée rétablie".into(),
+                });
+            }
+            gap.on_input(Instant::now());
+            gap_due = 0;
+            input_seen = true;
+        } else {
+            let was_filling = gap.is_filling();
+            gap_due += gap.due(Instant::now());
+            if !was_filling && gap.is_filling() && input_seen {
+                emit(EngineEvent::Notice {
+                    side,
+                    message: "entrée muette : du silence est traduit à sa place".into(),
+                });
+            }
+            if gap_due < FRAME {
+                std::thread::sleep(POLL);
+                continue;
+            }
+            gap_due -= FRAME;
+            frame.fill(0.0);
         }
-        let chunk = io.input.read_chunk(FRAME).expect("slots() >= FRAME");
-        let (a, b) = chunk.as_slices();
-        frame[..a.len()].copy_from_slice(a);
-        frame[a.len()..].copy_from_slice(b);
-        chunk.commit_all();
 
         let now = Instant::now();
         tap.input(&frame, now);

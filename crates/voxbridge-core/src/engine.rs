@@ -117,6 +117,11 @@ pub enum EngineEvent {
         side: Side,
         duration: std::time::Duration,
     },
+    /// Information de fonctionnement (rotation de connexion, micro débranché…).
+    Notice {
+        side: Side,
+        message: String,
+    },
     Error {
         side: Side,
         message: String,

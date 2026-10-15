@@ -1,7 +1,12 @@
 //! Capture du micro physique vers un ring, au format attendu par le moteur.
+//!
+//! Micro débranché puis rebranché : le flux reste en place (sans lien) et
+//! WirePlumber ne le relie pas au retour du micro (`node.dont-reconnect`,
+//! vérifié en J4 sur le graphe réel). Au retour d'un nœud du même nom, le flux
+//! est déconnecté puis reconnecté, et WirePlumber le relie à sa cible.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -20,6 +25,10 @@ pub struct CaptureStats {
     pub frames: AtomicU64,
     /// Échantillons perdus faute de place dans le ring (moteur en retard).
     pub overflow: AtomicU64,
+    /// Le micro a disparu du graphe (débranché).
+    pub unplugged: AtomicBool,
+    /// Reconnexions au retour du micro.
+    pub replugs: AtomicU64,
 }
 
 impl CaptureStats {
@@ -36,12 +45,65 @@ struct MicData {
     stats: Arc<CaptureStats>,
 }
 
+/// Flux de capture du micro et suivi de sa cible dans le graphe.
+pub(crate) struct MicCapture {
+    stream: pw::stream::StreamRc,
+    _listener: pw::stream::StreamListener<MicData>,
+    rate: u32,
+    target: String,
+    /// Identifiant du nœud cible tant qu'il existe.
+    target_id: Option<u32>,
+    stats: Arc<CaptureStats>,
+}
+
+impl MicCapture {
+    /// Un nœud vient d'apparaître : si c'est le micro qui revient, on se reconnecte.
+    pub(crate) fn on_node_added(&mut self, id: u32, name: &str) {
+        if name != self.target || self.target_id == Some(id) {
+            return;
+        }
+        let was_lost = self.target_id.is_none();
+        self.target_id = Some(id);
+        if was_lost {
+            // Échec : le flux reste sans lien et l'entrée muette est comblée
+            // par le moteur ; un prochain retour retentera.
+            if self.stream.disconnect().is_ok() && connect(&self.stream, self.rate).is_ok() {
+                self.stats.unplugged.store(false, Ordering::Relaxed);
+                self.stats.replugs.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub(crate) fn on_node_removed(&mut self, id: u32) {
+        if self.target_id == Some(id) {
+            self.target_id = None;
+            self.stats.unplugged.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn connect(stream: &pw::stream::StreamRc, rate: u32) -> Result<(), AudioError> {
+    let format = format::f32(rate, 1);
+    let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
+    stream.connect(
+        spa::utils::Direction::Input,
+        None,
+        pw::stream::StreamFlags::AUTOCONNECT
+            | pw::stream::StreamFlags::MAP_BUFFERS
+            | pw::stream::StreamFlags::RT_PROCESS,
+        &mut params,
+    )?;
+    Ok(())
+}
+
+/// `target_id` : nœud du micro au démarrage (pour suivre sa disparition).
 pub(crate) fn start(
     core: &pw::core::CoreRc,
     target: &str,
+    target_id: Option<u32>,
     rate: u32,
     producer: rtrb::Producer<f32>,
-) -> Result<(Box<dyn std::any::Any>, Arc<CaptureStats>), AudioError> {
+) -> Result<(MicCapture, Arc<CaptureStats>), AudioError> {
     let stream = pw::stream::StreamRc::new(
         core.clone(),
         "voxbridge-micro",
@@ -88,15 +150,16 @@ pub(crate) fn start(
                 .fetch_add((samples.len() - n) as u64, Ordering::Relaxed);
         })
         .register()?;
-    let format = format::f32(rate, 1);
-    let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
-    stream.connect(
-        spa::utils::Direction::Input,
-        None,
-        pw::stream::StreamFlags::AUTOCONNECT
-            | pw::stream::StreamFlags::MAP_BUFFERS
-            | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
-    Ok((Box::new((stream, listener)), stats))
+    connect(&stream, rate)?;
+    Ok((
+        MicCapture {
+            stream,
+            _listener: listener,
+            rate,
+            target: target.to_owned(),
+            target_id,
+            stats: stats.clone(),
+        },
+        stats,
+    ))
 }

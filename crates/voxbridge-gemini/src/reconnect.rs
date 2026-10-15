@@ -1,7 +1,20 @@
 //! Machine d'états des connexions Gemini, sans E/S : rotation préventive ou
-//! sur `goAway` (nouvelle connexion ouverte avant de fermer l'ancienne),
-//! reprise de session par handle, backoff et watchdog. Le pilote réseau lui
-//! transmet des [`Event`] datés et exécute les [`Action`] renvoyées.
+//! sur `goAway`, reprise de session par handle, backoff et watchdog. Le pilote
+//! réseau lui transmet des [`Event`] datés et exécute les [`Action`] renvoyées.
+//!
+//! Rotation (le serveur coupe une connexion vers 10 min) :
+//! 1. à `rotate_after`, la connexion suivante s'ouvre avec le dernier handle ;
+//!    prête, elle reçoit du silence en attendant ;
+//! 2. l'audio bascule vers elle à la première pause d'entrée (`quiet_input`),
+//!    ou de force à l'échéance (`switch_window`, raccourcie par un `goAway`) ;
+//! 3. l'ancienne connexion est drainée : elle reçoit du silence pour finir la
+//!    traduction en cours (sans audio entrant, le serveur ne la termine pas,
+//!    spike S-a) et c'est sa sortie qu'on joue ; celle de la nouvelle est
+//!    retenue. Le drainage finit quand l'ancienne se tait (`drain_quiet`), à
+//!    `drain_max`, ou si elle se ferme.
+//!
+//! Vérifié contre le serveur (sonde J4) : la reprise par handle sur une
+//! seconde connexion ne ferme pas la première, qui continue de traduire.
 
 use std::time::{Duration, Instant};
 
@@ -18,6 +31,7 @@ pub enum Event {
         conn: ConnId,
     },
     ResumptionHandle {
+        conn: ConnId,
         handle: String,
     },
     GoAway {
@@ -27,9 +41,14 @@ pub enum Event {
     ServerContent {
         conn: ConnId,
     },
-    /// Bloc audio envoyé ; `speech` = il contenait de la voix.
+    /// Bloc d'entrée envoyé à la connexion active ; `speech` = il contenait de la voix.
     AudioSent {
         speech: bool,
+    },
+    /// Bloc audio reçu de la connexion drainée ; `voice` = audible.
+    DrainOutput {
+        conn: ConnId,
+        voice: bool,
     },
     /// La connexion s'est fermée (normalement ou non).
     Closed {
@@ -40,8 +59,30 @@ pub enum Event {
         conn: ConnId,
         http_status: Option<u16>,
     },
-    /// Horloge du pilote (rotation, watchdog, nouvelle tentative).
+    /// Horloge du pilote (rotation, drainage, watchdog, nouvelle tentative).
     Tick,
+}
+
+/// Pourquoi un drainage s'est terminé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainEnd {
+    /// L'ancienne connexion s'est tue.
+    Quiet,
+    /// `drain_max` atteint.
+    Timeout,
+    /// L'ancienne connexion s'est fermée.
+    Closed,
+}
+
+/// Bilan d'une rotation, émis à la fin du drainage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RotationReport {
+    /// Bascule faite à l'échéance, sans pause d'entrée.
+    pub forced: bool,
+    /// Silence d'entrée au moment de la bascule.
+    pub input_quiet: Duration,
+    pub drain: Duration,
+    pub end: DrainEnd,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,18 +95,41 @@ pub enum Action {
     Close {
         conn: ConnId,
     },
-    /// Envoyer désormais l'audio sur cette connexion.
+    /// Envoyer désormais l'audio d'entrée sur cette connexion.
     RouteAudio {
         conn: ConnId,
+    },
+    /// Jouer la sortie de cette ancienne connexion (qui reçoit du silence) et
+    /// retenir celle de la connexion active.
+    Drain {
+        conn: ConnId,
+    },
+    /// Fin du drainage de `conn` : libérer la sortie retenue.
+    EndDrain {
+        conn: ConnId,
+        report: RotationReport,
     },
     Status(EngineStatus),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReconnectConfig {
-    /// Rotation préventive (le serveur coupe vers 10 min).
+    /// Ouverture de la connexion suivante (le serveur envoie `goAway` à 9 min).
     pub rotate_after: Duration,
-    /// Délai sans `serverContent` malgré de la voix envoyée avant de reconnecter.
+    /// Attente maximale d'une pause d'entrée pour basculer.
+    pub switch_window: Duration,
+    /// Bascule au plus tard ce délai après un `goAway` (`timeLeft` observé : 50 s).
+    pub go_away_grace: Duration,
+    /// Silence d'entrée (après la prolongation du VAD) qui permet de basculer.
+    pub quiet_input: Duration,
+    /// Silence de sortie de l'ancienne connexion qui termine le drainage.
+    pub drain_quiet: Duration,
+    pub drain_max: Duration,
+    /// Délai maximal entre l'ouverture et le `setupComplete`.
+    pub setup_timeout: Duration,
+    /// Délai sans `serverContent` malgré de l'audio envoyé avant de reconnecter
+    /// (le serveur répond en continu, silences compris : spike S-a, sonde J4 ;
+    /// premier audio 3 à 4 s après l'ouverture).
     pub watchdog: Duration,
     pub backoff_base: Duration,
     pub backoff_max: Duration,
@@ -74,7 +138,13 @@ pub struct ReconnectConfig {
 impl Default for ReconnectConfig {
     fn default() -> Self {
         Self {
-            rotate_after: Duration::from_secs(9 * 60),
+            rotate_after: Duration::from_secs(8 * 60),
+            switch_window: Duration::from_secs(50),
+            go_away_grace: Duration::from_secs(20),
+            quiet_input: Duration::from_millis(400),
+            drain_quiet: Duration::from_millis(800),
+            drain_max: Duration::from_secs(8),
+            setup_timeout: Duration::from_secs(10),
             watchdog: Duration::from_secs(8),
             backoff_base: Duration::from_secs(1),
             backoff_max: Duration::from_secs(30),
@@ -88,17 +158,38 @@ struct Conn {
     opened_at: Instant,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    conn: Conn,
+    /// `setupComplete` reçu : prête à recevoir l'audio.
+    ready: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Drain {
+    conn: ConnId,
+    since: Instant,
+    last_voice: Instant,
+    forced: bool,
+    input_quiet: Duration,
+}
+
 pub struct Reconnector {
     cfg: ReconnectConfig,
     /// Connexion qui reçoit l'audio.
     active: Option<Conn>,
-    /// Connexion en cours d'ouverture (démarrage, rotation ou reprise).
-    pending: Option<Conn>,
+    /// Connexion en cours d'ouverture, ou prête et en attente de bascule.
+    pending: Option<Pending>,
+    /// Échéance de la bascule d'une rotation en cours.
+    switch_deadline: Option<Instant>,
+    draining: Option<Drain>,
     handle: Option<String>,
     failures: u32,
     retry_at: Option<Instant>,
-    /// Première voix envoyée restée sans `serverContent` depuis.
+    /// Premier audio envoyé resté sans `serverContent` depuis.
     awaiting_since: Option<Instant>,
+    /// Début du silence d'entrée en cours.
+    quiet_since: Option<Instant>,
     next_id: ConnId,
     running: bool,
 }
@@ -109,10 +200,13 @@ impl Reconnector {
             cfg,
             active: None,
             pending: None,
+            switch_deadline: None,
+            draining: None,
             handle: None,
             failures: 0,
             retry_at: None,
             awaiting_since: None,
+            quiet_since: None,
             next_id: 0,
             running: false,
         }
@@ -120,6 +214,13 @@ impl Reconnector {
 
     pub fn active_conn(&self) -> Option<ConnId> {
         self.active.map(|c| c.id)
+    }
+
+    /// Connexions ouvertes qui doivent recevoir du silence : la suivante, prête
+    /// mais pas encore active, et celle en cours de drainage.
+    pub fn silence_targets(&self) -> impl Iterator<Item = ConnId> + use<> {
+        let standby = self.pending.filter(|p| p.ready).map(|p| p.conn.id);
+        standby.into_iter().chain(self.draining.map(|d| d.conn))
     }
 
     pub fn handle(&mut self, event: Event, now: Instant) -> Vec<Action> {
@@ -135,56 +236,80 @@ impl Reconnector {
             }
             Event::Stop => {
                 self.running = false;
-                for conn in [self.pending.take(), self.active.take()]
-                    .into_iter()
-                    .flatten()
-                {
-                    actions.push(Action::Close { conn: conn.id });
+                let pending = self.pending.take().map(|p| p.conn.id);
+                let draining = self.draining.take().map(|d| d.conn);
+                let active = self.active.take().map(|c| c.id);
+                for conn in [pending, draining, active].into_iter().flatten() {
+                    actions.push(Action::Close { conn });
                 }
                 actions.push(Action::Status(EngineStatus::Stopped));
             }
             Event::SetupComplete { conn } if self.is_pending(conn) => {
-                let new = self.pending.take().expect("is_pending");
-                if let Some(old) = self.active.replace(new) {
-                    actions.push(Action::Close { conn: old.id });
+                if let Some(p) = &mut self.pending {
+                    p.ready = true;
                 }
-                actions.push(Action::RouteAudio { conn });
-                // Le watchdog repart de zéro sur la nouvelle connexion.
-                self.awaiting_since = None;
-                self.failures = 0;
-                self.retry_at = None;
-                actions.push(Action::Status(EngineStatus::Ready));
+                if self.active.is_none() || self.input_is_quiet(now) {
+                    self.switch(now, false, &mut actions);
+                }
             }
-            Event::ResumptionHandle { handle } => self.handle = Some(handle),
-            Event::GoAway { conn } if self.is_active(conn) && self.pending.is_none() => {
-                self.open(now, &mut actions);
+            Event::ResumptionHandle { conn, handle } if self.is_active(conn) => {
+                self.handle = Some(handle);
+            }
+            Event::GoAway { conn } if self.is_active(conn) => {
+                let deadline = now + self.cfg.go_away_grace;
+                self.switch_deadline =
+                    Some(self.switch_deadline.map_or(deadline, |d| d.min(deadline)));
+                if self.pending.is_none() && self.retry_at.is_none() {
+                    self.open(now, &mut actions);
+                }
             }
             Event::ServerContent { conn } if self.is_active(conn) => {
                 self.awaiting_since = None;
             }
-            Event::AudioSent { speech: true } if self.active.is_some() => {
-                self.awaiting_since.get_or_insert(now);
+            Event::AudioSent { speech } => {
+                if speech {
+                    self.quiet_since = None;
+                } else {
+                    self.quiet_since.get_or_insert(now);
+                }
+                if self.active.is_some() {
+                    self.awaiting_since.get_or_insert(now);
+                }
+                if self.active.is_some()
+                    && self.pending.is_some_and(|p| p.ready)
+                    && self.input_is_quiet(now)
+                {
+                    self.switch(now, false, &mut actions);
+                }
+            }
+            Event::DrainOutput { conn, voice: true } if self.is_draining(conn) => {
+                if let Some(d) = &mut self.draining {
+                    d.last_voice = now;
+                }
+            }
+            Event::Closed { conn } if self.is_draining(conn) => {
+                self.end_drain(now, DrainEnd::Closed, &mut actions);
             }
             Event::Closed { conn } if self.is_active(conn) => {
                 self.active = None;
-                if self.pending.is_none() {
-                    actions.push(Action::Status(EngineStatus::Reconnecting {
+                self.awaiting_since = None;
+                match self.pending {
+                    // La suivante est prête : bascule immédiate (rien à drainer).
+                    Some(p) if p.ready => self.switch(now, false, &mut actions),
+                    Some(_) => actions.push(Action::Status(EngineStatus::Reconnecting {
                         attempt: self.failures + 1,
-                    }));
-                    self.open(now, &mut actions);
+                    })),
+                    None => {
+                        actions.push(Action::Status(EngineStatus::Reconnecting {
+                            attempt: self.failures + 1,
+                        }));
+                        self.retry_at = None;
+                        self.open(now, &mut actions);
+                    }
                 }
             }
             Event::Closed { conn } | Event::OpenFailed { conn, .. } if self.is_pending(conn) => {
-                self.pending = None;
-                // Un handle refusé ou expiré ne doit pas bloquer les essais suivants.
-                self.handle = None;
-                self.failures += 1;
-                self.retry_at = Some(now + self.backoff());
-                if self.active.is_none() {
-                    actions.push(Action::Status(EngineStatus::Reconnecting {
-                        attempt: self.failures,
-                    }));
-                }
+                self.pending_failed(now, &mut actions);
             }
             Event::Tick => self.tick(now, &mut actions),
             _ => {}
@@ -193,8 +318,24 @@ impl Reconnector {
     }
 
     fn tick(&mut self, now: Instant, actions: &mut Vec<Action>) {
-        if self.pending.is_some() {
-            return;
+        if let Some(d) = self.draining {
+            if now.duration_since(d.last_voice) >= self.cfg.drain_quiet {
+                self.end_drain(now, DrainEnd::Quiet, actions);
+            } else if now.duration_since(d.since) >= self.cfg.drain_max {
+                self.end_drain(now, DrainEnd::Timeout, actions);
+            }
+        }
+        if let Some(p) = self.pending {
+            if !p.ready {
+                if now.duration_since(p.conn.opened_at) >= self.cfg.setup_timeout {
+                    actions.push(Action::Close { conn: p.conn.id });
+                    self.pending_failed(now, actions);
+                }
+                return;
+            }
+            if self.active.is_some() && self.switch_deadline.is_some_and(|d| now >= d) {
+                self.switch(now, true, actions);
+            }
         }
         if let Some(at) = self.retry_at {
             if now >= at {
@@ -214,10 +355,85 @@ impl Reconnector {
             self.active = None;
             self.awaiting_since = None;
             actions.push(Action::Status(EngineStatus::Reconnecting { attempt: 1 }));
-            self.open(now, actions);
-        } else if now.duration_since(active.opened_at) >= self.cfg.rotate_after {
+            match self.pending {
+                Some(p) if p.ready => self.switch(now, false, actions),
+                Some(_) => {}
+                None => self.open(now, actions),
+            }
+        } else if self.pending.is_none()
+            && self.switch_deadline.is_none()
+            && self.draining.is_none()
+            && now.duration_since(active.opened_at) >= self.cfg.rotate_after
+        {
+            self.switch_deadline = Some(now + self.cfg.switch_window);
             self.open(now, actions);
         }
+    }
+
+    /// La connexion en attente (prête) devient active ; l'ancienne est drainée.
+    fn switch(&mut self, now: Instant, forced: bool, actions: &mut Vec<Action>) {
+        let Some(new) = self.pending.take() else {
+            return;
+        };
+        if self.draining.is_some() {
+            // Rotation pendant un drainage (rare) : le précédent s'arrête là.
+            self.end_drain(now, DrainEnd::Timeout, actions);
+        }
+        actions.push(Action::RouteAudio { conn: new.conn.id });
+        if let Some(old) = self.active.replace(new.conn) {
+            self.draining = Some(Drain {
+                conn: old.id,
+                since: now,
+                last_voice: now,
+                forced,
+                input_quiet: self
+                    .quiet_since
+                    .map_or(Duration::ZERO, |t| now.duration_since(t)),
+            });
+            actions.push(Action::Drain { conn: old.id });
+        }
+        self.switch_deadline = None;
+        // Le watchdog repart de zéro sur la nouvelle connexion.
+        self.awaiting_since = None;
+        self.failures = 0;
+        self.retry_at = None;
+        actions.push(Action::Status(EngineStatus::Ready));
+    }
+
+    fn end_drain(&mut self, now: Instant, end: DrainEnd, actions: &mut Vec<Action>) {
+        let Some(d) = self.draining.take() else {
+            return;
+        };
+        if end != DrainEnd::Closed {
+            actions.push(Action::Close { conn: d.conn });
+        }
+        actions.push(Action::EndDrain {
+            conn: d.conn,
+            report: RotationReport {
+                forced: d.forced,
+                input_quiet: d.input_quiet,
+                drain: now.duration_since(d.since),
+                end,
+            },
+        });
+    }
+
+    fn pending_failed(&mut self, now: Instant, actions: &mut Vec<Action>) {
+        self.pending = None;
+        // Un handle refusé ou expiré ne doit pas bloquer les essais suivants.
+        self.handle = None;
+        self.failures += 1;
+        self.retry_at = Some(now + self.backoff());
+        if self.active.is_none() {
+            actions.push(Action::Status(EngineStatus::Reconnecting {
+                attempt: self.failures,
+            }));
+        }
+    }
+
+    fn input_is_quiet(&self, now: Instant) -> bool {
+        self.quiet_since
+            .is_some_and(|t| now.duration_since(t) >= self.cfg.quiet_input)
     }
 
     fn backoff(&self) -> Duration {
@@ -228,7 +444,10 @@ impl Reconnector {
     fn open(&mut self, now: Instant, actions: &mut Vec<Action>) {
         let id = self.next_id;
         self.next_id += 1;
-        self.pending = Some(Conn { id, opened_at: now });
+        self.pending = Some(Pending {
+            conn: Conn { id, opened_at: now },
+            ready: false,
+        });
         actions.push(Action::Open {
             conn: id,
             resume_handle: self.handle.clone(),
@@ -240,7 +459,11 @@ impl Reconnector {
     }
 
     fn is_pending(&self, conn: ConnId) -> bool {
-        self.pending.is_some_and(|c| c.id == conn)
+        self.pending.is_some_and(|p| p.conn.id == conn)
+    }
+
+    fn is_draining(&self, conn: ConnId) -> bool {
+        self.draining.is_some_and(|d| d.conn == conn)
     }
 }
 
@@ -250,6 +473,10 @@ mod tests {
 
     fn secs(s: u64) -> Duration {
         Duration::from_secs(s)
+    }
+
+    fn ms(v: u64) -> Duration {
+        Duration::from_millis(v)
     }
 
     /// Démarre et rend la connexion 0 prête.
@@ -275,67 +502,299 @@ mod tests {
         r
     }
 
-    #[test]
-    fn go_away_rotates_with_resume_handle_before_closing_old() {
-        let t0 = Instant::now();
-        let mut r = ready(t0);
+    fn handle(r: &mut Reconnector, conn: ConnId, h: &str, t: Instant) {
         r.handle(
             Event::ResumptionHandle {
-                handle: "h1".into(),
+                conn,
+                handle: h.into(),
             },
-            t0,
+            t,
+        );
+    }
+
+    /// Envoie des blocs de 100 ms de `from` à `to` (exclu) ; la connexion
+    /// active répond à chacun, comme le serveur (flux continu).
+    fn audio(r: &mut Reconnector, speech: bool, from: Instant, to: Instant) -> Vec<Action> {
+        let mut out = Vec::new();
+        let mut t = from;
+        while t < to {
+            out.extend(r.handle(Event::AudioSent { speech }, t));
+            if let Some(conn) = r.active_conn() {
+                out.extend(r.handle(Event::ServerContent { conn }, t));
+            }
+            t += ms(100);
+        }
+        out
+    }
+
+    #[test]
+    fn rotation_opens_early_then_switches_on_input_pause_and_drains() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        handle(&mut r, 0, "h1", t0);
+        audio(&mut r, true, t0, t0 + secs(1));
+        r.handle(Event::ServerContent { conn: 0 }, t0 + secs(1));
+        assert_eq!(r.handle(Event::Tick, t0 + secs(479)), vec![]);
+        let t = t0 + secs(480);
+        assert_eq!(
+            r.handle(Event::Tick, t),
+            vec![Action::Open {
+                conn: 1,
+                resume_handle: Some("h1".into())
+            }]
+        );
+        // Prête pendant que l'on parle : elle attend (et reçoit du silence).
+        audio(&mut r, true, t, t + secs(1));
+        assert_eq!(
+            r.handle(Event::SetupComplete { conn: 1 }, t + secs(1)),
+            vec![]
+        );
+        assert_eq!(r.silence_targets().collect::<Vec<_>>(), vec![1]);
+        assert_eq!(audio(&mut r, true, t + secs(1), t + secs(5)), vec![]);
+        assert_eq!(r.active_conn(), Some(0));
+        // Pause : bascule après 400 ms de silence d'entrée.
+        assert_eq!(audio(&mut r, false, t + secs(5), t + ms(5_400)), vec![]);
+        let switch = t + ms(5_400);
+        assert_eq!(
+            r.handle(Event::AudioSent { speech: false }, switch),
+            vec![
+                Action::RouteAudio { conn: 1 },
+                Action::Drain { conn: 0 },
+                Action::Status(EngineStatus::Ready),
+            ]
+        );
+        assert_eq!(r.active_conn(), Some(1));
+        assert_eq!(r.silence_targets().collect::<Vec<_>>(), vec![0]);
+        // Les handles de l'ancienne connexion ne comptent plus.
+        handle(&mut r, 0, "vieux", switch);
+        handle(&mut r, 1, "h2", switch);
+        // L'ancienne finit sa phrase (2 s de voix), puis se tait 800 ms.
+        for i in 0..8 {
+            r.handle(
+                Event::DrainOutput {
+                    conn: 0,
+                    voice: true,
+                },
+                switch + ms(250 * i),
+            );
+        }
+        let last_voice = switch + ms(1_750);
+        assert_eq!(r.handle(Event::Tick, last_voice + ms(799)), vec![]);
+        assert_eq!(
+            r.handle(Event::Tick, last_voice + ms(800)),
+            vec![
+                Action::Close { conn: 0 },
+                Action::EndDrain {
+                    conn: 0,
+                    report: RotationReport {
+                        forced: false,
+                        input_quiet: ms(400),
+                        drain: ms(2_550),
+                        end: DrainEnd::Quiet,
+                    }
+                },
+            ]
+        );
+        assert_eq!(r.silence_targets().count(), 0);
+        // La fermeture de l'ancienne n'est plus un incident ; la rotation
+        // suivante reprend avec le handle de la nouvelle.
+        assert_eq!(
+            r.handle(Event::Closed { conn: 0 }, last_voice + secs(1)),
+            vec![]
         );
         assert_eq!(
-            r.handle(Event::GoAway { conn: 0 }, t0 + secs(550)),
+            r.handle(Event::Tick, switch + secs(480)),
+            vec![Action::Open {
+                conn: 2,
+                resume_handle: Some("h2".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn no_preventive_rotation_while_draining() {
+        let t0 = Instant::now();
+        let mut r = Reconnector::new(ReconnectConfig {
+            rotate_after: secs(30),
+            ..Default::default()
+        });
+        r.handle(Event::Start, t0);
+        r.handle(Event::SetupComplete { conn: 0 }, t0);
+        // La suivante attend une pause pendant 29 s : à la bascule, elle a
+        // déjà presque l'âge d'une rotation.
+        let t = t0 + secs(30);
+        r.handle(Event::Tick, t);
+        audio(&mut r, true, t, t + secs(29));
+        r.handle(Event::SetupComplete { conn: 1 }, t);
+        audio(&mut r, false, t + secs(29), t + ms(29_500));
+        assert_eq!(r.active_conn(), Some(1));
+        let drained = |r: &mut Reconnector, at| {
+            r.handle(
+                Event::DrainOutput {
+                    conn: 0,
+                    voice: true,
+                },
+                at,
+            )
+        };
+        drained(&mut r, t + secs(30));
+        // Âge atteint pendant le drainage : la rotation attend sa fin.
+        assert_eq!(r.handle(Event::Tick, t + ms(30_100)), vec![]);
+        // Fin du drainage, puis rotation au même tick.
+        assert_eq!(
+            r.handle(Event::Tick, t + ms(30_800)),
+            vec![
+                Action::Close { conn: 0 },
+                Action::EndDrain {
+                    conn: 0,
+                    report: RotationReport {
+                        forced: false,
+                        input_quiet: ms(400),
+                        drain: ms(1_400),
+                        end: DrainEnd::Quiet,
+                    }
+                },
+                Action::Open {
+                    conn: 2,
+                    resume_handle: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn switch_is_forced_at_deadline_without_pause() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        let t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        r.handle(Event::SetupComplete { conn: 1 }, t);
+        audio(&mut r, true, t, t + secs(50));
+        assert_eq!(r.handle(Event::Tick, t + ms(49_900)), vec![]);
+        assert_eq!(
+            r.handle(Event::Tick, t + secs(50)),
+            vec![
+                Action::RouteAudio { conn: 1 },
+                Action::Drain { conn: 0 },
+                Action::Status(EngineStatus::Ready),
+            ]
+        );
+        // L'ancienne parle sans arrêt : drainage limité à 8 s.
+        let s = t + secs(50);
+        let mut t = s;
+        while t < s + secs(8) {
+            r.handle(
+                Event::DrainOutput {
+                    conn: 0,
+                    voice: true,
+                },
+                t,
+            );
+            t += ms(250);
+        }
+        assert_eq!(
+            r.handle(Event::Tick, s + secs(8)),
+            vec![
+                Action::Close { conn: 0 },
+                Action::EndDrain {
+                    conn: 0,
+                    report: RotationReport {
+                        forced: true,
+                        input_quiet: Duration::ZERO,
+                        drain: secs(8),
+                        end: DrainEnd::Timeout,
+                    }
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn go_away_opens_next_and_shortens_the_deadline() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        handle(&mut r, 0, "h1", t0);
+        let t = t0 + secs(300);
+        assert_eq!(
+            r.handle(Event::GoAway { conn: 0 }, t),
             vec![Action::Open {
                 conn: 1,
                 resume_handle: Some("h1".into())
             }]
         );
         // Un second goAway pendant l'ouverture n'ouvre rien de plus.
-        assert_eq!(r.handle(Event::GoAway { conn: 0 }, t0 + secs(551)), vec![]);
+        assert_eq!(r.handle(Event::GoAway { conn: 0 }, t + secs(1)), vec![]);
+        r.handle(Event::SetupComplete { conn: 1 }, t + secs(1));
+        audio(&mut r, true, t, t + secs(20));
+        assert_eq!(r.handle(Event::Tick, t + ms(19_900)), vec![]);
         assert_eq!(
-            r.active_conn(),
-            Some(0),
-            "l'ancienne reste active jusqu'au setup"
+            r.handle(Event::Tick, t + secs(20))[..2],
+            [Action::RouteAudio { conn: 1 }, Action::Drain { conn: 0 }]
         );
+    }
+
+    #[test]
+    fn setup_during_a_pause_switches_immediately() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        let t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        audio(&mut r, false, t, t + secs(1));
         assert_eq!(
-            r.handle(Event::SetupComplete { conn: 1 }, t0 + secs(552)),
+            r.handle(Event::SetupComplete { conn: 1 }, t + secs(1)),
             vec![
-                Action::Close { conn: 0 },
+                Action::RouteAudio { conn: 1 },
+                Action::Drain { conn: 0 },
+                Action::Status(EngineStatus::Ready),
+            ]
+        );
+    }
+
+    #[test]
+    fn drained_connection_closing_ends_the_drain() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        let t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        audio(&mut r, false, t, t + secs(1));
+        r.handle(Event::SetupComplete { conn: 1 }, t + secs(1));
+        assert_eq!(
+            r.handle(Event::Closed { conn: 0 }, t + secs(2)),
+            vec![Action::EndDrain {
+                conn: 0,
+                report: RotationReport {
+                    forced: false,
+                    input_quiet: ms(1_000),
+                    drain: secs(1),
+                    end: DrainEnd::Closed,
+                }
+            }]
+        );
+    }
+
+    #[test]
+    fn active_lost_while_next_is_ready_switches_without_drain() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        let t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        audio(&mut r, true, t, t + secs(1));
+        r.handle(Event::SetupComplete { conn: 1 }, t + secs(1));
+        assert_eq!(
+            r.handle(Event::Closed { conn: 0 }, t + secs(2)),
+            vec![
                 Action::RouteAudio { conn: 1 },
                 Action::Status(EngineStatus::Ready),
             ]
         );
-        assert_eq!(r.active_conn(), Some(1));
-        // La fermeture de l'ancienne connexion n'est plus un incident.
-        assert_eq!(r.handle(Event::Closed { conn: 0 }, t0 + secs(553)), vec![]);
-    }
-
-    #[test]
-    fn preventive_rotation_after_nine_minutes() {
-        let t0 = Instant::now();
-        let mut r = ready(t0);
-        assert_eq!(r.handle(Event::Tick, t0 + secs(539)), vec![]);
-        assert_eq!(
-            r.handle(Event::Tick, t0 + secs(540)),
-            vec![Action::Open {
-                conn: 1,
-                resume_handle: None
-            }]
-        );
+        assert_eq!(r.silence_targets().count(), 0);
     }
 
     #[test]
     fn unexpected_close_reopens_immediately_with_handle() {
         let t0 = Instant::now();
         let mut r = ready(t0);
-        r.handle(
-            Event::ResumptionHandle {
-                handle: "h1".into(),
-            },
-            t0,
-        );
+        handle(&mut r, 0, "h1", t0);
         assert_eq!(
             r.handle(Event::Closed { conn: 0 }, t0 + secs(5)),
             vec![
@@ -346,18 +805,21 @@ mod tests {
                 },
             ]
         );
+        // Ouverture réussie : active aussitôt, sans attendre de pause.
+        assert_eq!(
+            r.handle(Event::SetupComplete { conn: 1 }, t0 + secs(6)),
+            vec![
+                Action::RouteAudio { conn: 1 },
+                Action::Status(EngineStatus::Ready)
+            ]
+        );
     }
 
     #[test]
     fn failed_attempts_back_off_and_drop_the_handle() {
         let t0 = Instant::now();
         let mut r = ready(t0);
-        r.handle(
-            Event::ResumptionHandle {
-                handle: "h1".into(),
-            },
-            t0,
-        );
+        handle(&mut r, 0, "h1", t0);
         r.handle(Event::Closed { conn: 0 }, t0);
         // Reprise refusée : handle abandonné, nouvel essai après 1 s.
         assert_eq!(
@@ -370,10 +832,7 @@ mod tests {
             ),
             vec![Action::Status(EngineStatus::Reconnecting { attempt: 1 })]
         );
-        assert_eq!(
-            r.handle(Event::Tick, t0 + Duration::from_millis(999)),
-            vec![]
-        );
+        assert_eq!(r.handle(Event::Tick, t0 + ms(999)), vec![]);
         assert_eq!(
             r.handle(Event::Tick, t0 + secs(1)),
             vec![Action::Open {
@@ -386,10 +845,7 @@ mod tests {
         let mut conn = 2;
         for expected in [2, 4, 8, 16, 30, 30] {
             r.handle(Event::Closed { conn }, t);
-            assert_eq!(
-                r.handle(Event::Tick, t + secs(expected) - Duration::from_millis(1)),
-                vec![]
-            );
+            assert_eq!(r.handle(Event::Tick, t + secs(expected) - ms(1)), vec![]);
             t += secs(expected);
             conn += 1;
             assert_eq!(
@@ -414,20 +870,68 @@ mod tests {
     }
 
     #[test]
-    fn watchdog_fires_only_when_speech_gets_no_answer() {
+    fn setup_that_never_completes_times_out() {
         let t0 = Instant::now();
         let mut r = ready(t0);
-        // Silence envoyé, aucune réponse : pas d'alerte.
-        r.handle(Event::AudioSent { speech: false }, t0);
+        r.handle(Event::Closed { conn: 0 }, t0);
+        assert_eq!(r.handle(Event::Tick, t0 + ms(9_900)), vec![]);
+        assert_eq!(
+            r.handle(Event::Tick, t0 + secs(10)),
+            vec![
+                Action::Close { conn: 1 },
+                Action::Status(EngineStatus::Reconnecting { attempt: 1 }),
+            ]
+        );
+        assert_eq!(
+            r.handle(Event::Tick, t0 + secs(11)),
+            vec![Action::Open {
+                conn: 2,
+                resume_handle: None
+            }]
+        );
+    }
+
+    #[test]
+    fn failed_rotation_attempt_is_retried_while_active_keeps_working() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        let t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        // Échec de la suivante : pas de changement d'état visible.
+        assert_eq!(
+            r.handle(
+                Event::OpenFailed {
+                    conn: 1,
+                    http_status: None
+                },
+                t
+            ),
+            vec![]
+        );
+        assert_eq!(r.active_conn(), Some(0));
+        assert_eq!(
+            r.handle(Event::Tick, t + secs(1)),
+            vec![Action::Open {
+                conn: 2,
+                resume_handle: None
+            }]
+        );
+    }
+
+    #[test]
+    fn watchdog_fires_when_audio_gets_no_answer() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        // Rien envoyé : pas d'alerte.
         assert_eq!(r.handle(Event::Tick, t0 + secs(20)), vec![]);
 
-        // Voix envoyée puis réponse : pas d'alerte.
+        // Audio envoyé puis réponse : pas d'alerte.
         r.handle(Event::AudioSent { speech: true }, t0 + secs(20));
         r.handle(Event::ServerContent { conn: 0 }, t0 + secs(21));
         assert_eq!(r.handle(Event::Tick, t0 + secs(30)), vec![]);
 
-        // Voix envoyée, plus rien pendant 8 s : reconnexion.
-        r.handle(Event::AudioSent { speech: true }, t0 + secs(30));
+        // Silence envoyé (gel pendant une pause), plus rien pendant 8 s : reconnexion.
+        r.handle(Event::AudioSent { speech: false }, t0 + secs(30));
         r.handle(Event::AudioSent { speech: true }, t0 + secs(35));
         assert_eq!(r.handle(Event::Tick, t0 + secs(37)), vec![]);
         assert_eq!(
@@ -447,16 +951,21 @@ mod tests {
     fn stop_closes_everything_and_ignores_later_events() {
         let t0 = Instant::now();
         let mut r = ready(t0);
-        r.handle(Event::GoAway { conn: 0 }, t0);
+        let t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        audio(&mut r, false, t, t + secs(1));
+        r.handle(Event::SetupComplete { conn: 1 }, t + secs(1));
+        r.handle(Event::Tick, t + secs(479));
+        r.handle(Event::Tick, t + secs(481));
         assert_eq!(
-            r.handle(Event::Stop, t0),
+            r.handle(Event::Stop, t + secs(482)),
             vec![
+                Action::Close { conn: 2 },
                 Action::Close { conn: 1 },
-                Action::Close { conn: 0 },
                 Action::Status(EngineStatus::Stopped),
             ]
         );
-        assert_eq!(r.handle(Event::Tick, t0 + secs(600)), vec![]);
+        assert_eq!(r.handle(Event::Tick, t0 + secs(2_000)), vec![]);
         assert_eq!(r.handle(Event::Closed { conn: 0 }, t0), vec![]);
     }
 
@@ -467,5 +976,13 @@ mod tests {
         assert_eq!(r.handle(Event::SetupComplete { conn: 42 }, t0), vec![]);
         assert_eq!(r.handle(Event::GoAway { conn: 42 }, t0), vec![]);
         assert_eq!(r.handle(Event::Closed { conn: 42 }, t0), vec![]);
+        handle(&mut r, 42, "intrus", t0);
+        assert_eq!(
+            r.handle(Event::Tick, t0 + secs(480)),
+            vec![Action::Open {
+                conn: 1,
+                resume_handle: None
+            }]
+        );
     }
 }
