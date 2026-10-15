@@ -52,5 +52,8 @@ pub fn run(args: OutgoingArgs) -> Result<()> {
             hibiki_weights_present: flows::hibiki_weights_present(cfg.hibiki.weights),
         },
     )?;
+    if let Some(n) = args.cycles {
+        return monitor::run_cycles(Side::Outgoing, cfg, api_key, n, args.duration.unwrap_or(3));
+    }
     monitor::run_cli(Side::Outgoing, cfg, api_key, args.duration)
 }

@@ -84,6 +84,11 @@ struct OutgoingArgs {
     /// Arrêt automatique après ce nombre de secondes (essais).
     #[arg(long)]
     duration: Option<u64>,
+    /// Développement : N démarrages/arrêts dans le même processus (comme la
+    /// fenêtre), `--duration` secondes chacun (3 par défaut) ; compte les nœuds
+    /// et liens PipeWire après chaque arrêt.
+    #[arg(long, hide = true)]
+    cycles: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

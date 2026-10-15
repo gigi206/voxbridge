@@ -217,6 +217,92 @@ pub fn stats_line(stats: &FlowStats, output_rate: u32) -> String {
 }
 
 /// Fait tourner un sens en ligne de commande jusqu'à Ctrl+C ou l'échéance.
+/// Objets d'un type dans le graphe PipeWire (`pw-cli ls Node`, `ls Link`).
+fn count_pw_objects(kind: &str) -> Result<usize> {
+    let out = std::process::Command::new("pw-cli")
+        .args(["ls", kind])
+        .output()?;
+    let marker = format!("type PipeWire:Interface:{kind}");
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.contains(&marker))
+        .count())
+}
+
+/// Développement : `n` démarrages/arrêts du même sens dans un seul processus
+/// (un seul fil PipeWire, comme la fenêtre), `hold_secs` secondes chacun. Après
+/// chaque arrêt, nœuds et liens du graphe : ils doivent revenir au niveau de
+/// départ (critère J3).
+pub fn run_cycles(
+    side: Side,
+    cfg: AppConfig,
+    api_key: Option<String>,
+    n: u32,
+    hold_secs: u64,
+) -> Result<()> {
+    let pw = Arc::new(Mutex::new(PwThread::spawn()?));
+    let stop = stop_flag()?;
+    let before = (count_pw_objects("Node")?, count_pw_objects("Link")?);
+    println!("avant : {} nœuds, {} liens", before.0, before.1);
+    let mut stable = 0;
+    for i in 1..=n {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let (tx, rx) = mpsc::channel();
+        let started = Instant::now();
+        let handle = flows::start(
+            side,
+            cfg.clone(),
+            api_key.clone(),
+            pw.clone(),
+            tx,
+            Arc::new(|| {}),
+        );
+        let mut ready = None;
+        let mut failure = None;
+        // Attente du moteur prêt et de l'audio branché (chargement d'Hibiki compris).
+        while ready.is_none() && failure.is_none() {
+            match rx.recv_timeout(Duration::from_secs(60)) {
+                Ok(msg) => match msg.event {
+                    FlowEvent::Started(_) => ready = Some(started.elapsed()),
+                    FlowEvent::Failed(m) => failure = Some(m),
+                    FlowEvent::Finished => failure = Some("fin inattendue".into()),
+                    FlowEvent::Engine(_) => {}
+                },
+                Err(_) => failure = Some("pas prêt en 60 s".into()),
+            }
+        }
+        if let Some(m) = failure {
+            handle.stop();
+            bail!("cycle {i} : {m}");
+        }
+        let during = count_pw_objects("Node")?;
+        std::thread::sleep(Duration::from_secs(hold_secs));
+        let stopping = Instant::now();
+        handle.stop();
+        let stopped = stopping.elapsed();
+        // Laisse le serveur PipeWire retirer les objets détruits.
+        std::thread::sleep(Duration::from_millis(500));
+        let after = (count_pw_objects("Node")?, count_pw_objects("Link")?);
+        stable += u32::from(after == before);
+        println!(
+            "cycle {i:>2} : prêt en {:.1} s, {during} nœuds en marche, arrêt en {:.2} s → {} nœuds, {} liens{}",
+            ready.unwrap_or_default().as_secs_f32(),
+            stopped.as_secs_f32(),
+            after.0,
+            after.1,
+            if after == before {
+                ""
+            } else {
+                "  ← différent du départ"
+            }
+        );
+    }
+    println!("{stable}/{n} cycles revenus à l'état de départ");
+    Ok(())
+}
+
 pub fn run_cli(
     side: Side,
     cfg: AppConfig,
