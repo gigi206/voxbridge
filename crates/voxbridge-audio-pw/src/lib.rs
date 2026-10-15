@@ -8,7 +8,7 @@ mod mic;
 mod thread;
 mod virtual_mic;
 
-pub use incoming::{IncomingSetup, IncomingStats, REDIRECT_SINK};
+pub use incoming::{IncomingSetup, IncomingStats, REDIRECT_SINK, redirect_state_file};
 pub use mic::CaptureStats;
 pub use thread::{AudioError, NodeInfo, PwThread};
 pub use virtual_mic::PlayoutCounters;

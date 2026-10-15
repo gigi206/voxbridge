@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use voxbridge_audio_pw::PlayoutCounters;
-use voxbridge_audio_pw::PwThread;
+use voxbridge_audio_pw::{PwThread, redirect_state_file};
 use voxbridge_core::config::{AppConfig, Side};
 use voxbridge_core::engine::{EngineEvent, TranscriptKind};
 use voxbridge_core::latency::Percentiles;
@@ -229,10 +229,23 @@ fn count_pw_objects(kind: &str) -> Result<usize> {
         .count())
 }
 
+/// Redirections (`target.object`, `target.node`) dans les métadonnées `default`.
+fn count_target_metadata() -> Result<usize> {
+    let out = std::process::Command::new("pw-metadata")
+        .args(["-n", "default"])
+        .output()?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.contains("'target.object'") || l.contains("'target.node'"))
+        .count())
+}
+
 /// Développement : `n` démarrages/arrêts du même sens dans un seul processus
 /// (un seul fil PipeWire, comme la fenêtre), `hold_secs` secondes chacun. Après
 /// chaque arrêt, nœuds et liens du graphe : ils doivent revenir au niveau de
-/// départ (critère J3).
+/// départ (critère J3) ; aucune redirection ni fichier d'état ne doit rester.
+/// `VOXBRIDGE_CYCLE_CHECK=<commande sh>` : contrôle supplémentaire affiché
+/// après chaque arrêt (ex. sortie de l'appli de test).
 pub fn run_cycles(
     side: Side,
     cfg: AppConfig,
@@ -285,14 +298,30 @@ pub fn run_cycles(
         // Laisse le serveur PipeWire retirer les objets détruits.
         std::thread::sleep(Duration::from_millis(500));
         let after = (count_pw_objects("Node")?, count_pw_objects("Link")?);
-        stable += u32::from(after == before);
+        let targets = count_target_metadata()?;
+        let state = redirect_state_file().is_some_and(|p| p.exists());
+        let check = std::env::var("VOXBRIDGE_CYCLE_CHECK")
+            .ok()
+            .filter(|c| !c.is_empty())
+            .map(|cmd| {
+                std::process::Command::new("sh")
+                    .args(["-c", &cmd])
+                    .output()
+                    .map(|o| format!(", contrôle : {}", String::from_utf8_lossy(&o.stdout).trim()))
+                    .unwrap_or_else(|e| format!(", contrôle impossible : {e}"))
+            })
+            .unwrap_or_default();
+        let clean = after == before && targets == 0 && !state;
+        stable += u32::from(clean);
         println!(
-            "cycle {i:>2} : prêt en {:.1} s, {during} nœuds en marche, arrêt en {:.2} s → {} nœuds, {} liens{}",
+            "cycle {i:>2} : prêt en {:.1} s, {during} nœuds en marche, arrêt en {:.2} s → {} nœuds, \
+             {} liens, {targets} redirection(s), état {}{check}{}",
             ready.unwrap_or_default().as_secs_f32(),
             stopped.as_secs_f32(),
             after.0,
             after.1,
-            if after == before {
+            if state { "présent" } else { "absent" },
+            if clean {
                 ""
             } else {
                 "  ← différent du départ"

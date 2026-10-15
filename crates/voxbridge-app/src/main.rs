@@ -121,6 +121,9 @@ struct IncomingArgs {
     /// Arrêt automatique après ce nombre de secondes (essais).
     #[arg(long)]
     duration: Option<u64>,
+    /// Développement : voir `outgoing --cycles`.
+    #[arg(long, hide = true)]
+    cycles: Option<u32>,
 }
 
 fn main() -> Result<()> {

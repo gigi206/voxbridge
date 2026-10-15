@@ -61,5 +61,8 @@ pub fn run(args: IncomingArgs) -> Result<()> {
             OriginalMix::Muted => "coupé".into(),
         }
     );
+    if let Some(n) = args.cycles {
+        return monitor::run_cycles(Side::Incoming, cfg, api_key, n, args.duration.unwrap_or(3));
+    }
     monitor::run_cli(Side::Incoming, cfg, api_key, args.duration)
 }

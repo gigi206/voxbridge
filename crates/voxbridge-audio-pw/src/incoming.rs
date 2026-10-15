@@ -630,6 +630,11 @@ fn read_into(consumer: &mut rtrb::Consumer<f32>, n: usize, out: Option<&mut [f32
 
 // ------------------------------------------------- état de redirection (M1)
 
+/// Fichier d'état de la redirection en cours (M1) ; absent hors redirection.
+pub fn redirect_state_file() -> Option<PathBuf> {
+    state_file()
+}
+
 fn state_file() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
