@@ -24,7 +24,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 use voxbridge_core::pcm;
 use voxbridge_core::vad::rms_dbfs;
-use voxbridge_gemini::protocol::{self, ServerMessage, SetupParams};
+use voxbridge_gemini::protocol::{self, Compression, ServerMessage, SetupParams};
 use voxbridge_gemini::session::{self, WsStream};
 
 const INPUT_RATE: u32 = 16_000;
@@ -247,7 +247,7 @@ async fn main() -> Result<()> {
         echo_target_language: true,
         session_resumption: true,
         resume_handle,
-        context_window_compression: args.compression,
+        context_window_compression: args.compression.then(Compression::default),
     };
     println!(
         "Entrée {} en boucle → {} | mode {:?} | compression {} | B à {} s, observation {} s",

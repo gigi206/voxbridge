@@ -15,6 +15,7 @@ use voxbridge_core::mix;
 use voxbridge_core::playout::PlayoutConfig;
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::{Fault, GeminiEngine};
+use voxbridge_gemini::protocol::Compression;
 use voxbridge_gemini::reconnect::ReconnectConfig;
 
 /// Durée des rings entre PipeWire et le moteur.
@@ -291,7 +292,7 @@ fn build_engine(
             model: cfg.gemini.model.clone(),
             target_language: flow.target_lang.to_string(),
             echo_target_language: mix::echo_target_language(side, &cfg.incoming.original_mix),
-            context_window_compression: true,
+            context_window_compression: Some(gemini_compression()?),
             reconnect: gemini_reconnect_config()?,
             fault: dev_env("VOXBRIDGE_GEMINI_FAULT")
                 .map(|spec| {
@@ -308,6 +309,21 @@ fn build_engine(
 /// Variable d'environnement de développement (absente ou vide : `None`).
 fn dev_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// Compression du contexte ; développement :
+/// `VOXBRIDGE_GEMINI_COMPRESSION_TRIGGER=<jetons>` abaisse son seuil (défaut
+/// du serveur : ≈ 105 000 jetons, atteint après 35 min ou plus) pour
+/// l'éprouver en quelques minutes.
+fn gemini_compression() -> Result<Compression> {
+    let trigger_tokens = dev_env("VOXBRIDGE_GEMINI_COMPRESSION_TRIGGER")
+        .map(|n| {
+            n.parse::<u64>().with_context(|| {
+                format!("VOXBRIDGE_GEMINI_COMPRESSION_TRIGGER={n} : nombre de jetons")
+            })
+        })
+        .transpose()?;
+    Ok(Compression { trigger_tokens })
 }
 
 /// Réglages de rotation ; développement : `VOXBRIDGE_GEMINI_ROTATE_S=<s>`

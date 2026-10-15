@@ -27,7 +27,16 @@ pub struct SetupParams {
     pub resume_handle: Option<String>,
     /// Compression du contexte par fenêtre glissante : sans elle, une session
     /// audio est limitée à 15 min, reprises comprises (documentation Live API).
-    pub context_window_compression: bool,
+    pub context_window_compression: Option<Compression>,
+}
+
+/// Réglages de la compression du contexte (fenêtre glissante).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Compression {
+    /// Taille du contexte (jetons) qui déclenche la compression ; `None` :
+    /// défaut du serveur, 80 % de la limite d'entrée du modèle. La fenêtre
+    /// est ramenée à la moitié de ce seuil (défaut du serveur).
+    pub trigger_tokens: Option<u64>,
 }
 
 /// Objet JSON vide `{}`.
@@ -56,7 +65,8 @@ struct Setup {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ContextWindowCompression {
-    /// Paramètres par défaut du serveur.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trigger_tokens: Option<u64>,
     sliding_window: Empty,
 }
 
@@ -98,11 +108,12 @@ pub fn setup_message(params: &SetupParams) -> String {
             session_resumption: params.session_resumption.then(|| SessionResumptionConfig {
                 handle: params.resume_handle.clone(),
             }),
-            context_window_compression: params.context_window_compression.then_some(
+            context_window_compression: params.context_window_compression.map(|c| {
                 ContextWindowCompression {
+                    trigger_tokens: c.trigger_tokens,
                     sliding_window: Empty {},
-                },
-            ),
+                }
+            }),
         },
     };
     serde_json::to_string(&msg).expect("sérialisation d'une structure statique")
@@ -275,7 +286,7 @@ mod tests {
             echo_target_language: false,
             session_resumption: true,
             resume_handle: None,
-            context_window_compression: false,
+            context_window_compression: None,
         }
     }
 
@@ -320,13 +331,24 @@ mod tests {
     #[test]
     fn setup_with_context_window_compression() {
         let p = SetupParams {
-            context_window_compression: true,
+            context_window_compression: Some(Compression::default()),
             ..params()
         };
         let v = as_value(&setup_message(&p));
         assert_eq!(
             v["setup"]["contextWindowCompression"],
             json!({"slidingWindow": {}})
+        );
+        let p = SetupParams {
+            context_window_compression: Some(Compression {
+                trigger_tokens: Some(2_000),
+            }),
+            ..params()
+        };
+        let v = as_value(&setup_message(&p));
+        assert_eq!(
+            v["setup"]["contextWindowCompression"],
+            json!({"triggerTokens": 2000, "slidingWindow": {}})
         );
     }
 

@@ -21,7 +21,7 @@ use voxbridge_core::pcm;
 use voxbridge_core::vad::rms_dbfs;
 use voxbridge_core::voice::ConsumerWatch;
 
-use crate::protocol::{self, ServerContent, ServerMessage, SetupParams};
+use crate::protocol::{self, Compression, ServerContent, ServerMessage, SetupParams};
 use crate::reconnect::{
     Action, ConnId, DrainEnd, Event, ReconnectConfig, Reconnector, RotationReport,
 };
@@ -86,7 +86,7 @@ pub struct GeminiEngine {
     pub echo_target_language: bool,
     /// Sans compression, une session audio est limitée à 15 min, reprises
     /// comprises (documentation Live API) ; acceptée par le modèle (sonde J4).
-    pub context_window_compression: bool,
+    pub context_window_compression: Option<Compression>,
     pub reconnect: ReconnectConfig,
     pub fault: Option<Fault>,
 }
@@ -577,6 +577,15 @@ async fn drive(
         consumer: ConsumerWatch::new(NO_CONSUMER, Instant::now()),
         unheard: 0,
     };
+    if let Some(n) = driver
+        .engine
+        .context_window_compression
+        .and_then(|c| c.trigger_tokens)
+    {
+        driver.notice(format!(
+            "compression du contexte dès {n} jetons (réglage de développement)"
+        ));
+    }
     driver.handle(Event::Start);
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

@@ -144,7 +144,7 @@ async fn run_session(
         echo_target_language: args.echo,
         session_resumption: !args.no_resumption,
         resume_handle: None,
-        context_window_compression: false,
+        context_window_compression: None,
     };
 
     let mut ws = session::connect(key).await?;
@@ -340,7 +340,7 @@ async fn test_resume(args: &Args, key: &str, handle: Option<String>) -> String {
         echo_target_language: args.echo,
         session_resumption: true,
         resume_handle: Some(handle),
-        context_window_compression: false,
+        context_window_compression: None,
     };
     let attempt = async {
         let mut ws = session::connect(key).await?;
