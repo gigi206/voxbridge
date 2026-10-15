@@ -64,11 +64,20 @@ pub struct IncomingStats {
     pub original_capture_overflow: AtomicU64,
     /// Gain appliqué à l'original (bits d'un f32).
     pub duck_gain: AtomicU32,
+    /// Niveau de l'original pendant la traduction (mode Baissé, bits d'un f32) :
+    /// réglable en marche, lu à chaque cycle par la lecture de la traduction.
+    pub duck_floor: AtomicU32,
     /// Flux de l'application capturés (liés ou redirigés).
     pub app_streams: AtomicU64,
 }
 
 impl IncomingStats {
+    /// Change le niveau de l'original pendant la traduction (mode Baissé).
+    pub fn set_duck_floor(&self, level: f32) {
+        self.duck_floor
+            .store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
     pub fn duck_gain(&self) -> f32 {
         f32::from_bits(self.duck_gain.load(Ordering::Relaxed))
     }
@@ -110,6 +119,9 @@ impl IncomingSession {
         let method = setup.mode.capture_method();
         let stats = Arc::new(IncomingStats::default());
         stats.duck_gain.store(1.0f32.to_bits(), Ordering::Relaxed);
+        if let OriginalMix::Ducked { level } = setup.mode {
+            stats.set_duck_floor(level);
+        }
         let mut keepalive: Vec<Keepalive> = Vec::new();
 
         let sink = match method {
@@ -276,6 +288,14 @@ impl IncomingSession {
         }
     }
 
+    /// M1 : des applis ont pu être redirigées vers la sortie virtuelle ; à
+    /// l'arrêt, elle doit leur survivre le temps que WirePlumber les ramène
+    /// (une appli qui voit disparaître sa sortie, un navigateur par exemple,
+    /// met sa lecture en pause).
+    pub(crate) fn redirects(&self) -> bool {
+        self.method == CaptureMethod::NullSinkRedirect && self.sink.is_some()
+    }
+
     /// Arrête les flux (après [`Self::restore`]).
     pub(crate) fn stop(mut self) {
         self.links.clear();
@@ -431,6 +451,9 @@ fn start_translation_playback(
             read_into(&mut data.consumer, plan.play, Some(&mut out[..plan.play]));
             out[plan.play..].fill(0.0);
             if let Some(ducker) = &mut data.ducker {
+                ducker.set_floor(f32::from_bits(
+                    data.stats.duck_floor.load(Ordering::Relaxed),
+                ));
                 let gain = ducker.advance(out);
                 data.stats
                     .duck_gain

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -19,6 +19,16 @@ use crate::mic::{self, CaptureStats, MicCapture};
 use crate::virtual_mic::{self, PlayoutCounters};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Attente maximale du retour des applis redirigées avant de retirer la sortie
+/// virtuelle (voir [`Closing`]).
+const CLOSING_MAX: Duration = Duration::from_secs(2);
+/// Délai entre le départ de la dernière appli et le retrait de la sortie
+/// virtuelle : WirePlumber (`linking/mpris-pause.lua`, 0.5.13) met en pause,
+/// via MPRIS, les lecteurs encore branchés sur une sortie qui disparaît, et ne
+/// prend acte d'un lien retiré qu'après un aller-retour avec le serveur.
+const CLOSING_GRACE: Duration = Duration::from_millis(500);
+/// Vérification de secours de cette attente.
+const CLOSING_TICK: Duration = Duration::from_millis(100);
 
 #[derive(Debug, thiserror::Error)]
 pub enum AudioError {
@@ -207,6 +217,85 @@ struct Graph {
     default_source: Option<String>,
     /// Valeurs `target.object` des métadonnées `default`, par sujet.
     targets: BTreeMap<u32, String>,
+    /// Liens : nœud d'entrée de chaque lien.
+    links: BTreeMap<u32, u32>,
+}
+
+/// Arrêt en cours d'une session M1 : la redirection est effacée, mais la
+/// sortie virtuelle et nos flux restent en marche jusqu'à ce que WirePlumber
+/// ait ramené les applis sur leur sortie (plus aucun lien n'y entre), puis
+/// `CLOSING_GRACE` ; `CLOSING_MAX` au plus. Sinon WirePlumber croit l'appli
+/// encore branchée sur la sortie qui disparaît et la met en pause (Firefox et
+/// YouTube à chaque arrêt ou changement de mode, vu le 2026-10-15). Nos flux
+/// restent aussi : ils donnent son horloge au groupe de la sortie virtuelle.
+struct Closing {
+    session: IncomingSession,
+    since: Instant,
+    /// Depuis quand plus aucun lien n'entre dans la sortie virtuelle.
+    unused_since: Option<Instant>,
+    reply: mpsc::Sender<()>,
+}
+
+type SharedClosing = Rc<RefCell<Option<Closing>>>;
+
+/// Un lien entre-t-il encore dans la sortie virtuelle ?
+fn redirect_sink_in_use(graph: &Graph) -> bool {
+    graph
+        .nodes
+        .values()
+        .filter(|n| n.name == incoming::REDIRECT_SINK)
+        .any(|n| graph.links.values().any(|&input| input == n.id))
+}
+
+/// Termine l'arrêt en cours s'il peut l'être (ou de force).
+fn finish_closing(graph: &RefCell<Graph>, closing: &SharedClosing, force: bool) {
+    let in_use = redirect_sink_in_use(&graph.borrow());
+    let done = match closing.borrow_mut().as_mut() {
+        Some(c) => {
+            if in_use {
+                c.unused_since = None;
+            } else {
+                c.unused_since.get_or_insert_with(Instant::now);
+            }
+            force
+                || c.since.elapsed() >= CLOSING_MAX
+                || c.unused_since.is_some_and(|t| t.elapsed() >= CLOSING_GRACE)
+        }
+        None => false,
+    };
+    if done && let Some(c) = closing.borrow_mut().take() {
+        c.session.stop();
+        let _ = c.reply.send(());
+    }
+}
+
+/// Arrêt du flux entrant : immédiat, sauf en M1 (voir [`Closing`]).
+fn begin_stop_incoming(
+    metadata: &SharedMetadata,
+    session: &SharedSession,
+    graph: &RefCell<Graph>,
+    closing: &SharedClosing,
+    reply: mpsc::Sender<()>,
+) {
+    finish_closing(graph, closing, true);
+    let Some(mut s) = session.borrow_mut().take() else {
+        let _ = reply.send(());
+        return;
+    };
+    s.restore(metadata.borrow().as_ref().map(|(m, _)| m));
+    if s.redirects() {
+        *closing.borrow_mut() = Some(Closing {
+            session: s,
+            since: Instant::now(),
+            unused_since: None,
+            reply,
+        });
+        // Vérifiée de nouveau à chaque retrait d'objet et par le minuteur.
+        finish_closing(graph, closing, false);
+    } else {
+        s.stop();
+        let _ = reply.send(());
+    }
 }
 
 type SharedMetadata = Rc<RefCell<Option<(pw::metadata::Metadata, pw::metadata::MetadataListener)>>>;
@@ -263,6 +352,7 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
     let graph: Rc<RefCell<Graph>> = Rc::default();
     let metadata: SharedMetadata = Rc::default();
     let session: SharedSession = Rc::default();
+    let closing: SharedClosing = Rc::default();
     let mic: SharedMic = Rc::default();
     let (g, m, reg, core_r, sess, mic_r) = (
         graph.clone(),
@@ -342,24 +432,34 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
                         .register();
                     *m.borrow_mut() = Some((meta, listener));
                 }
+                ObjectType::Link => {
+                    if let Ok(input) = get("link.input.node").parse() {
+                        g.borrow_mut().links.insert(global.id, input);
+                    }
+                    return;
+                }
                 _ => return,
             }
             sync_session(&core_r, &g.borrow(), &m, &sess);
         })
         .global_remove({
-            let (g, sess, mic, m, core_r) = (
+            let (g, sess, mic, m, core_r, closing) = (
                 graph.clone(),
                 session.clone(),
                 mic.clone(),
                 metadata.clone(),
                 core.clone(),
+                closing.clone(),
             );
             move |id| {
                 {
                     let mut graph = g.borrow_mut();
                     graph.nodes.remove(&id);
                     graph.ports.remove(&id);
+                    graph.links.remove(&id);
                 }
+                // Une appli redirigée vient peut-être de quitter la sortie virtuelle.
+                finish_closing(&g, &closing, false);
                 if let Some(s) = sess.borrow_mut().as_mut() {
                     s.on_removed(id);
                 }
@@ -390,7 +490,7 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
 
     // Flux du sens sortant (le sens entrant vit dans `session`).
     let streams: Rc<RefCell<Vec<Keepalive>>> = Rc::default();
-    let (ml, core_c, g, s, m, sess, mic_c) = (
+    let (ml, core_c, g, s, m, sess, mic_c, closing_c) = (
         mainloop.clone(),
         core.clone(),
         graph.clone(),
@@ -398,6 +498,7 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
         metadata.clone(),
         session.clone(),
         mic.clone(),
+        closing.clone(),
     );
     let _attached = rx.attach(mainloop.loop_(), move |cmd| match cmd {
         Command::ListNodes(reply) => {
@@ -448,6 +549,8 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
             translation_consumer,
             reply,
         } => {
+            // Un arrêt inachevé : sa sortie virtuelle doit partir avant la nouvelle.
+            finish_closing(&g, &closing_c, true);
             let result = if sess.borrow().is_some() {
                 Err(AudioError::Refused("un flux entrant est déjà actif".into()))
             } else {
@@ -466,26 +569,32 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
             s.borrow_mut().clear();
             let _ = reply.send(());
         }
-        Command::StopIncoming(reply) => {
-            stop_session(&m, &sess);
-            let _ = reply.send(());
-        }
+        Command::StopIncoming(reply) => begin_stop_incoming(&m, &sess, &g, &closing_c, reply),
         Command::StopStreams(reply) => {
+            finish_closing(&g, &closing_c, true);
             stop_session(&m, &sess);
             *mic_c.borrow_mut() = None;
             s.borrow_mut().clear();
             let _ = reply.send(());
         }
         Command::Quit => {
+            finish_closing(&g, &closing_c, true);
             stop_session(&m, &sess);
             *mic_c.borrow_mut() = None;
             s.borrow_mut().clear();
             ml.quit();
         }
     });
+    // Vérification de secours de l'arrêt différé (délai maximal).
+    let closing_timer = mainloop.loop_().add_timer({
+        let (g, c) = (graph.clone(), closing.clone());
+        move |_| finish_closing(&g, &c, false)
+    });
+    let _ = closing_timer.update_timer(Some(CLOSING_TICK), Some(CLOSING_TICK));
     let _ = ready.send(Ok(cleaned));
     mainloop.run();
     // Sortie de boucle sans Quit (ne devrait pas arriver) : défaire quand même.
+    finish_closing(&graph, &closing, true);
     stop_session(&metadata, &session);
     *mic.borrow_mut() = None;
     streams.borrow_mut().clear();

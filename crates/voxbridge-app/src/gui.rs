@@ -39,6 +39,9 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("hi", "hindi"),
 ];
 const REFRESH_PERIOD: Duration = Duration::from_secs(2);
+/// Réglage modifié pendant la traduction : redémarrage après ce délai sans
+/// nouveau changement (on ne redémarre pas à chaque clic).
+const RESTART_DEBOUNCE: Duration = Duration::from_millis(600);
 
 /// Nombre décimal à la française (virgule).
 fn fr(value: f64, decimals: usize) -> String {
@@ -93,6 +96,12 @@ fn lock_slots(slots: &Mutex<Slots>) -> std::sync::MutexGuard<'_, Slots> {
 struct FlowUi {
     running: bool,
     stopping: bool,
+    /// Réglages avec lesquels le flux tourne (voir `restart_key`).
+    started_key: Option<String>,
+    /// Réglage modifié en marche : depuis quand (anti-rebond).
+    changed_since: Option<Instant>,
+    /// Arrêt demandé pour appliquer un changement : redémarrer une fois fini.
+    restart_pending: bool,
     status: Option<EngineStatus>,
     stats: Option<FlowStats>,
     levels: Option<(f32, f32)>,
@@ -394,10 +403,57 @@ impl VoxApp {
             Arc::new(move || ctx.request_repaint()),
         );
         *lock_slots(&self.slots).get(side) = Some(handle);
+        let key = restart_key(&self.cfg, side);
         let flow = self.flow_mut(side);
         flow.reset_live();
         flow.running = true;
         flow.status = Some(EngineStatus::Connecting);
+        flow.started_key = Some(key);
+    }
+
+    /// Réglages modifiés pendant la traduction : le niveau de l'original
+    /// s'applique en direct ; tout autre changement redémarre le flux, une fois
+    /// l'ancien entièrement nettoyé (jamais deux redirections de l'appli à la
+    /// fois). Un réglage invalide laisse tourner le flux en cours.
+    fn apply_settings_changes(&mut self, ctx: &egui::Context) {
+        for side in [Side::Outgoing, Side::Incoming] {
+            let key = restart_key(&self.cfg, side);
+            let blocked = self
+                .issues(side)
+                .iter()
+                .any(|i| i.severity() == Severity::Error);
+            let level = match self.cfg.incoming.original_mix {
+                OriginalMix::Ducked { level } => Some(level),
+                _ => None,
+            };
+            let flow = self.flow_mut(side);
+            if flow.restart_pending && !flow.running {
+                flow.restart_pending = false;
+                if !blocked {
+                    self.start(side, ctx);
+                    self.flow_mut(side).notice =
+                        Some("redémarré avec les nouveaux réglages".into());
+                }
+                continue;
+            }
+            if !flow.running || flow.stopping {
+                flow.changed_since = None;
+                continue;
+            }
+            if let (Some(level), Some(FlowStats::Incoming(stats))) = (level, &flow.stats) {
+                stats.set_duck_floor(level);
+            }
+            if blocked || flow.started_key.as_deref() == Some(key.as_str()) {
+                flow.changed_since = None;
+                continue;
+            }
+            let since = *flow.changed_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= RESTART_DEBOUNCE {
+                flow.changed_since = None;
+                flow.restart_pending = true;
+                self.stop(side);
+            }
+        }
     }
 
     fn stop(&mut self, side: Side) {
@@ -467,11 +523,14 @@ impl eframe::App for VoxApp {
         self.refresh_hibiki_present(false);
         self.refresh_nodes();
         self.autosave();
+        self.apply_settings_changes(ctx);
         self.handle_screenshot(ctx);
         let downloading = self.download.as_ref().is_some_and(|d| d.running);
         if self.outgoing.running()
             || self.incoming.running()
             || self.changed_at.is_some()
+            || self.outgoing.restart_pending
+            || self.incoming.restart_pending
             || downloading
         {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -536,6 +595,21 @@ fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut Lang) {
                 ui.selectable_value(value, Lang::new(*code), format!("{name} ({code})"));
             }
         });
+}
+
+/// Réglages d'un sens dont le changement impose de redémarrer le flux. Le
+/// niveau de l'original (mode Baissé) n'en fait pas partie : réglé en direct.
+fn restart_key(cfg: &AppConfig, side: Side) -> String {
+    match side {
+        Side::Incoming => {
+            let mut inc = cfg.incoming.clone();
+            if let OriginalMix::Ducked { level } = &mut inc.original_mix {
+                *level = 0.0;
+            }
+            format!("{inc:?} {:?}", cfg.gemini)
+        }
+        Side::Outgoing => format!("{:?} {:?} {:?}", cfg.outgoing, cfg.hibiki, cfg.gemini),
+    }
 }
 
 fn show_issues(ui: &mut egui::Ui, issues: &[Issue]) {
@@ -727,6 +801,7 @@ impl VoxApp {
         ui.horizontal(|ui| {
             if running {
                 if ui.button("⏹ Arrêter").clicked() {
+                    self.flow_mut(side).restart_pending = false;
                     self.stop(side);
                 }
             } else {
@@ -742,7 +817,13 @@ impl VoxApp {
             ui.label(status_text(flow.status.as_ref(), flow.stopping));
         });
         let flow = self.flow_mut(side);
-        if let Some(message) = flow.notice.as_ref().filter(|_| flow.running) {
+        if flow.restart_pending || flow.changed_since.is_some() {
+            ui.label(
+                RichText::new("redémarrage pour appliquer le changement…")
+                    .small()
+                    .color(Color32::GRAY),
+            );
+        } else if let Some(message) = flow.notice.as_ref().filter(|_| flow.running) {
             ui.label(RichText::new(message).small().color(Color32::GRAY));
         }
         if let Some(e) = &flow.error {
@@ -759,7 +840,7 @@ impl VoxApp {
             .small(),
         );
         ui.add_space(4.0);
-        let running = self.outgoing.running();
+        let locked = self.outgoing.stopping || self.outgoing.restart_pending;
         let mics: Vec<(String, String)> = self
             .nodes
             .iter()
@@ -778,7 +859,7 @@ impl VoxApp {
                 format!("par défaut : {desc}")
             });
 
-        ui.add_enabled_ui(!running, |ui| {
+        ui.add_enabled_ui(!locked, |ui| {
             egui::Grid::new("reglages_sortant")
                 .num_columns(2)
                 .show(ui, |ui| {
@@ -892,7 +973,7 @@ impl VoxApp {
         ui.heading("Son d'une appli vers le casque");
         ui.label(RichText::new("Traduit par Gemini.").small());
         ui.add_space(4.0);
-        let running = self.incoming.running();
+        let locked = self.incoming.stopping || self.incoming.restart_pending;
         let mut apps: Vec<String> = self
             .nodes
             .iter()
@@ -908,7 +989,7 @@ impl VoxApp {
             .map(|n| (n.name.clone(), n.description.clone()))
             .collect();
 
-        ui.add_enabled_ui(!running, |ui| {
+        ui.add_enabled_ui(!locked, |ui| {
             egui::Grid::new("reglages_entrant")
                 .num_columns(2)
                 .show(ui, |ui| {
@@ -1013,5 +1094,33 @@ impl VoxApp {
             EngineKind::Gemini,
         );
         transcripts(ui, "transcriptions_entrant", &self.incoming);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_key_ignores_live_level_and_the_other_side() {
+        let base = AppConfig::default();
+        let key = |cfg: &AppConfig, side| restart_key(cfg, side);
+
+        // Niveau de l'original : appliqué en direct, pas de redémarrage.
+        let mut level = base.clone();
+        level.incoming.original_mix = OriginalMix::Ducked { level: 0.55 };
+        assert_eq!(key(&level, Side::Incoming), key(&base, Side::Incoming));
+
+        // Changement de mode : redémarrage du flux entrant seulement.
+        let mut mode = base.clone();
+        mode.incoming.original_mix = OriginalMix::Unchanged;
+        assert_ne!(key(&mode, Side::Incoming), key(&base, Side::Incoming));
+        assert_eq!(key(&mode, Side::Outgoing), key(&base, Side::Outgoing));
+
+        // Ressemblance de voix : redémarrage du flux sortant seulement.
+        let mut cfg = base.clone();
+        cfg.hibiki.cfg_alpha = 6.0;
+        assert_ne!(key(&cfg, Side::Outgoing), key(&base, Side::Outgoing));
+        assert_eq!(key(&cfg, Side::Incoming), key(&base, Side::Incoming));
     }
 }
