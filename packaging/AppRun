@@ -1,0 +1,17 @@
+#!/bin/sh
+# Lanceur de l'AppImage voxbridge : version CUDA (Hibiki et Gemini) si elle
+# démarre sur cette machine (pilote NVIDIA présent), sinon version sans CUDA
+# (Gemini seulement). VOXBRIDGE_SANS_CUDA=1 force la version sans CUDA.
+HERE=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+
+# Essai à blanc : `--help` est traité avant tout le reste (aucun effet de
+# bord) ; le chargeur échoue si libcuda.so.1 (pilote NVIDIA) manque.
+if [ -z "$VOXBRIDGE_SANS_CUDA" ] && "$HERE/usr/bin/voxbridge" --help >/dev/null 2>&1; then
+    exec "$HERE/usr/bin/voxbridge" "$@"
+fi
+if [ -n "$VOXBRIDGE_SANS_CUDA" ]; then
+    echo "voxbridge : version sans CUDA (VOXBRIDGE_SANS_CUDA) : Gemini seulement" >&2
+else
+    echo "voxbridge : pilote NVIDIA (CUDA) introuvable, version sans CUDA : Gemini seulement" >&2
+fi
+exec "$HERE/usr/bin/voxbridge-sans-cuda" "$@"

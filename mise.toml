@@ -23,6 +23,10 @@ run = "cargo build --release --features cuda"
 [tasks.run]
 run = "cargo run --release -p voxbridge-app --features cuda --"
 
+[tasks.appimage]
+# dist/voxbridge-x86_64.AppImage (runtime AppImage requis : voir le script)
+run = "scripts/build_appimage.sh"
+
 [tasks.test]
 run = "cargo test --workspace"
 

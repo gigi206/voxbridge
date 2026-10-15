@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=voxbridge
+GenericName=Traduction vocale
+Comment=Traduction vocale en temps réel (PipeWire)
+Exec=voxbridge
+Icon=voxbridge
+Terminal=false
+Categories=AudioVideo;Audio;

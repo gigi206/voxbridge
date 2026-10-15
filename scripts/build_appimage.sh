@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Construit dist/voxbridge-x86_64.AppImage : deux binaires (avec et sans CUDA),
+# les bibliothèques d'exécution CUDA (redistribuables d'après la licence
+# NVIDIA, « Attachment A ») et le lanceur packaging/AppRun, qui choisit.
+# Restent à la charge de la machine : pilote NVIDIA (libcuda), PipeWire,
+# OpenGL/Wayland, glibc au moins aussi récente que celle de la compilation.
+#
+# Rien n'est téléchargé ici : le runtime AppImage (type2-runtime) doit déjà se
+# trouver dans $RUNTIME, avec l'empreinte attendue.
+#
+# Usage : mise run appimage
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+RUNTIME=${VOXBRIDGE_APPIMAGE_RUNTIME:-$HOME/.cache/voxbridge/appimage/runtime-x86_64}
+# Publication « continuous » du 2026-09-28 (commit 8f39b89) ; l'étiquette peut
+# bouger : l'empreinte épingle ce fichier-là.
+RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+RUNTIME_SHA256=156f4bdbde9c52d01814600013e0a273f0118dc2de98975f3c8c63427ec79074
+WORK=target/appimage
+APPDIR=$WORK/AppDir
+OUT=dist/voxbridge-x86_64.AppImage
+
+if [[ ! -s $RUNTIME ]]; then
+    echo "runtime AppImage absent : $RUNTIME" >&2
+    echo "le télécharger : curl -fL --create-dirs -o '$RUNTIME' $RUNTIME_URL" >&2
+    exit 1
+fi
+echo "$RUNTIME_SHA256  $RUNTIME" | sha256sum --check --quiet - ||
+    { echo "empreinte du runtime inattendue : $RUNTIME" >&2; exit 1; }
+
+rm -rf "$APPDIR"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/doc/voxbridge"
+
+# 1. Sans CUDA : Gemini ; Hibiki refusé au démarrage (pas de GPU).
+cargo build --release -p voxbridge-app
+cp target/release/voxbridge "$APPDIR/usr/bin/voxbridge-sans-cuda"
+if readelf -d "$APPDIR/usr/bin/voxbridge-sans-cuda" | grep -q 'NEEDED.*\[libcu'; then
+    echo "la version sans CUDA dépend de CUDA" >&2
+    exit 1
+fi
+
+# 2. Avec CUDA, en dernier : target/release/voxbridge reste la version CUDA.
+# RUNPATH $ORIGIN/../lib : les bibliothèques CUDA de l'AppImage pour ce seul
+# binaire (un LD_LIBRARY_PATH serait hérité par pw-cli, ss…).
+# shellcheck disable=SC2016 # $ORIGIN : littéral, interprété par le chargeur.
+cargo rustc --release -p voxbridge-app --features cuda --bin voxbridge -- \
+    -C 'link-arg=-Wl,-rpath,$ORIGIN/../lib'
+cp target/release/voxbridge "$APPDIR/usr/bin/voxbridge"
+# shellcheck disable=SC2016
+readelf -d "$APPDIR/usr/bin/voxbridge" | grep -q 'RUNPATH.*\[\$ORIGIN/\.\./lib\]' ||
+    { echo "RUNPATH absent du binaire CUDA" >&2; exit 1; }
+
+# 3. Bibliothèques CUDA d'exécution, d'après ldd (dépendances indirectes
+# comprises) ; libcuda.so.1 appartient au pilote de la machine.
+ldd "$APPDIR/usr/bin/voxbridge" |
+    awk '$1 ~ /^libcu/ && $1 != "libcuda.so.1" { print $1, $3 }' >"$WORK/cuda-libs.txt"
+while read -r name path; do
+    [[ -f $path ]] || { echo "bibliothèque introuvable : $name" >&2; exit 1; }
+    cp -L "$path" "$APPDIR/usr/lib/$name"
+done <"$WORK/cuda-libs.txt"
+echo "bibliothèques CUDA embarquées : $(cut -d' ' -f1 "$WORK/cuda-libs.txt" | tr '\n' ' ')"
+
+# 4. Lanceur, raccourci, icônes, licence NVIDIA des bibliothèques embarquées.
+install -m 755 packaging/AppRun "$APPDIR/AppRun"
+cp packaging/voxbridge.desktop packaging/voxbridge.svg "$APPDIR/"
+python3 -I packaging/icon_png.py "$APPDIR/.DirIcon"
+cp /usr/share/doc/nvidia-cuda-toolkit/copyright "$APPDIR/usr/share/doc/voxbridge/LICENCE-CUDA.txt"
+
+# 5. Image squashfs (zstd) accolée au runtime.
+mksquashfs "$APPDIR" "$WORK/voxbridge.squashfs" -noappend -all-root \
+    -comp zstd -Xcompression-level 19 -quiet
+mkdir -p dist
+cat "$RUNTIME" "$WORK/voxbridge.squashfs" >"$OUT.tmp"
+chmod 755 "$OUT.tmp"
+mv -f "$OUT.tmp" "$OUT"
+rm -f "$WORK/voxbridge.squashfs"
+echo "AppImage : $OUT ($(du -h "$OUT" | cut -f1))"
