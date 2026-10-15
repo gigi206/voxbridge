@@ -95,6 +95,12 @@ pub enum Action {
     Close {
         conn: ConnId,
     },
+    /// La connexion active ne répond plus depuis `since` (premier audio resté
+    /// sans réponse) ; suivie de sa fermeture et d'une reconnexion.
+    Stalled {
+        conn: ConnId,
+        since: Instant,
+    },
     /// Envoyer désormais l'audio d'entrée sur cette connexion.
     RouteAudio {
         conn: ConnId,
@@ -127,10 +133,15 @@ pub struct ReconnectConfig {
     pub drain_max: Duration,
     /// Délai maximal entre l'ouverture et le `setupComplete`.
     pub setup_timeout: Duration,
-    /// Délai sans `serverContent` malgré de l'audio envoyé avant de reconnecter
-    /// (le serveur répond en continu, silences compris : spike S-a, sonde J4 ;
-    /// premier audio 3 à 4 s après l'ouverture).
+    /// Délai sans `serverContent` malgré de l'audio envoyé avant de reconnecter,
+    /// une fois que la connexion a répondu (le serveur répond en continu,
+    /// silences compris : un bloc toutes les 250 ms, écart maximal 758 ms
+    /// mesuré par la sonde J4). Endurance J4 : connexions figées sans préavis
+    /// toutes les ~10 min ; à 8 s, ~12 s de trou.
     pub watchdog: Duration,
+    /// Même délai avant la première réponse (premier audio 3 à 4 s après
+    /// l'ouverture).
+    pub watchdog_startup: Duration,
     pub backoff_base: Duration,
     pub backoff_max: Duration,
 }
@@ -145,7 +156,8 @@ impl Default for ReconnectConfig {
             drain_quiet: Duration::from_millis(800),
             drain_max: Duration::from_secs(8),
             setup_timeout: Duration::from_secs(10),
-            watchdog: Duration::from_secs(8),
+            watchdog: Duration::from_secs(3),
+            watchdog_startup: Duration::from_secs(8),
             backoff_base: Duration::from_secs(1),
             backoff_max: Duration::from_secs(30),
         }
@@ -156,6 +168,8 @@ impl Default for ReconnectConfig {
 struct Conn {
     id: ConnId,
     opened_at: Instant,
+    /// Au moins un `serverContent` reçu.
+    answered: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -248,7 +262,9 @@ impl Reconnector {
                 if let Some(p) = &mut self.pending {
                     p.ready = true;
                 }
-                if self.active.is_none() || self.input_is_quiet(now) {
+                // Pendant une pause, la bascule attend la première réponse
+                // de la nouvelle connexion (voir `AudioSent`).
+                if self.active.is_none() {
                     self.switch(now, false, &mut actions);
                 }
             }
@@ -265,6 +281,14 @@ impl Reconnector {
             }
             Event::ServerContent { conn } if self.is_active(conn) => {
                 self.awaiting_since = None;
+                if let Some(c) = &mut self.active {
+                    c.answered = true;
+                }
+            }
+            Event::ServerContent { conn } if self.is_pending(conn) => {
+                if let Some(p) = &mut self.pending {
+                    p.conn.answered = true;
+                }
             }
             Event::AudioSent { speech } => {
                 if speech {
@@ -276,7 +300,9 @@ impl Reconnector {
                     self.awaiting_since.get_or_insert(now);
                 }
                 if self.active.is_some()
-                    && self.pending.is_some_and(|p| p.ready)
+                    // Une connexion qui n'a pas encore répondu laisserait un trou
+                    // (premier audio 3 à 4 s après l'ouverture ; endurance J4).
+                    && self.pending.is_some_and(|p| p.ready && p.conn.answered)
                     && self.input_is_quiet(now)
                 {
                     self.switch(now, false, &mut actions);
@@ -347,10 +373,19 @@ impl Reconnector {
         let Some(active) = self.active else {
             return;
         };
-        if self
+        let watchdog = if active.answered {
+            self.cfg.watchdog
+        } else {
+            self.cfg.watchdog_startup
+        };
+        if let Some(since) = self
             .awaiting_since
-            .is_some_and(|t| now.duration_since(t) >= self.cfg.watchdog)
+            .filter(|&t| now.duration_since(t) >= watchdog)
         {
+            actions.push(Action::Stalled {
+                conn: active.id,
+                since,
+            });
             actions.push(Action::Close { conn: active.id });
             self.active = None;
             self.awaiting_since = None;
@@ -445,7 +480,11 @@ impl Reconnector {
         let id = self.next_id;
         self.next_id += 1;
         self.pending = Some(Pending {
-            conn: Conn { id, opened_at: now },
+            conn: Conn {
+                id,
+                opened_at: now,
+                answered: false,
+            },
             ready: false,
         });
         actions.push(Action::Open {
@@ -519,7 +558,12 @@ mod tests {
         let mut t = from;
         while t < to {
             out.extend(r.handle(Event::AudioSent { speech }, t));
-            if let Some(conn) = r.active_conn() {
+            // Le serveur répond en continu, connexion en attente comprise.
+            let answering = [
+                r.active_conn(),
+                r.pending.filter(|p| p.ready).map(|p| p.conn.id),
+            ];
+            for conn in answering.into_iter().flatten() {
                 out.extend(r.handle(Event::ServerContent { conn }, t));
             }
             t += ms(100);
@@ -734,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_during_a_pause_switches_immediately() {
+    fn setup_during_a_pause_switches_once_the_next_connection_answers() {
         let t0 = Instant::now();
         let mut r = ready(t0);
         let t = t0 + secs(480);
@@ -742,6 +786,11 @@ mod tests {
         audio(&mut r, false, t, t + secs(1));
         assert_eq!(
             r.handle(Event::SetupComplete { conn: 1 }, t + secs(1)),
+            vec![]
+        );
+        r.handle(Event::ServerContent { conn: 1 }, t + ms(1_050));
+        assert_eq!(
+            r.handle(Event::AudioSent { speech: false }, t + ms(1_100)),
             vec![
                 Action::RouteAudio { conn: 1 },
                 Action::Drain { conn: 0 },
@@ -758,6 +807,8 @@ mod tests {
         r.handle(Event::Tick, t);
         audio(&mut r, false, t, t + secs(1));
         r.handle(Event::SetupComplete { conn: 1 }, t + secs(1));
+        r.handle(Event::ServerContent { conn: 1 }, t + secs(1));
+        r.handle(Event::AudioSent { speech: false }, t + secs(1));
         assert_eq!(
             r.handle(Event::Closed { conn: 0 }, t + secs(2)),
             vec![Action::EndDrain {
@@ -930,13 +981,16 @@ mod tests {
         r.handle(Event::ServerContent { conn: 0 }, t0 + secs(21));
         assert_eq!(r.handle(Event::Tick, t0 + secs(30)), vec![]);
 
-        // Silence envoyé (gel pendant une pause), plus rien pendant 8 s : reconnexion.
-        r.handle(Event::AudioSent { speech: false }, t0 + secs(30));
-        r.handle(Event::AudioSent { speech: true }, t0 + secs(35));
-        assert_eq!(r.handle(Event::Tick, t0 + secs(37)), vec![]);
+        // La connexion a déjà répondu ; silence envoyé (gel pendant une pause)
+        // puis plus rien pendant 3 s : reconnexion.
+        let since = t0 + secs(30);
+        r.handle(Event::AudioSent { speech: false }, since);
+        r.handle(Event::AudioSent { speech: true }, t0 + secs(32));
+        assert_eq!(r.handle(Event::Tick, t0 + ms(32_900)), vec![]);
         assert_eq!(
-            r.handle(Event::Tick, t0 + secs(38)),
+            r.handle(Event::Tick, t0 + secs(33)),
             vec![
+                Action::Stalled { conn: 0, since },
                 Action::Close { conn: 0 },
                 Action::Status(EngineStatus::Reconnecting { attempt: 1 }),
                 Action::Open {
@@ -945,6 +999,44 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn pause_switch_waits_for_the_next_connection_to_answer() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        handle(&mut r, 0, "h1", t0);
+        audio(&mut r, true, t0, t0 + secs(1));
+        let t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        r.handle(Event::SetupComplete { conn: 1 }, t);
+        // Pause d'entrée, mais la connexion 1 n'a pas encore répondu : pas de bascule.
+        for i in 0..20 {
+            let now = t + ms(100 * i);
+            let actions = r.handle(Event::AudioSent { speech: false }, now);
+            assert!(
+                !actions.contains(&Action::RouteAudio { conn: 1 }),
+                "bascule à {i}"
+            );
+            r.handle(Event::ServerContent { conn: 0 }, now);
+        }
+        // Premier audio de la connexion 1 : bascule à l'envoi suivant.
+        r.handle(Event::ServerContent { conn: 1 }, t + secs(2));
+        let actions = r.handle(Event::AudioSent { speech: false }, t + ms(2_100));
+        assert!(actions.contains(&Action::RouteAudio { conn: 1 }));
+    }
+
+    #[test]
+    fn watchdog_waits_longer_before_the_first_answer() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        // Connexion neuve : premier audio du serveur 3 à 4 s après l'ouverture.
+        let since = t0 + secs(1);
+        r.handle(Event::AudioSent { speech: true }, since);
+        assert_eq!(r.handle(Event::Tick, t0 + secs(5)), vec![]);
+        assert_eq!(r.handle(Event::Tick, t0 + ms(8_900)), vec![]);
+        let actions = r.handle(Event::Tick, t0 + secs(9));
+        assert_eq!(actions[0], Action::Stalled { conn: 0, since });
     }
 
     #[test]

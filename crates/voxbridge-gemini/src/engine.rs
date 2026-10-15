@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -31,8 +32,19 @@ const INPUT_RATE: u32 = 16_000;
 const OUTPUT_RATE: u32 = 24_000;
 /// 100 ms à 16 kHz, taille recommandée par la documentation.
 const CHUNK: usize = 1_600;
-/// Audio gardé pendant une reconnexion : 2 s.
-const BACKLOG_MAX: usize = 20;
+/// Audio gardé pendant une reconnexion : 8 s (dont l'audio renvoyé après un
+/// gel, voir `REPLAY_MARGIN`).
+const BACKLOG_MAX: usize = 80;
+/// Après un gel, l'audio envoyé depuis la dernière réponse (moins cette marge,
+/// la parole entendue mais pas encore traduite) est renvoyé à la nouvelle
+/// connexion : quelques mots peuvent être traduits deux fois, aucun perdu.
+const REPLAY_MARGIN: Duration = Duration::from_secs(1);
+/// Écart entre deux réponses du serveur signalé (normal : 250 ms, 758 ms au
+/// plus mesurés), pour régler le watchdog.
+const SERVER_GAP_NOTICE: Duration = Duration::from_millis(1_500);
+/// Relevé (pongs, état TCP) dès ce délai sans réponse, avant le watchdog :
+/// diagnostique aussi les pauses du serveur qui se résolvent seules.
+const SERVER_SILENCE_PROBE: Duration = Duration::from_secs(2);
 /// Messages en attente d'envoi par connexion avant de jeter.
 const WRITER_QUEUE: usize = 64;
 const PING_PERIOD: Duration = Duration::from_secs(15);
@@ -77,6 +89,79 @@ impl Fault {
             _ => None,
         }
     }
+}
+
+/// Relevés d'une connexion, tenus par sa tâche et lus par le pilote quand elle
+/// ne répond plus : distinguer un serveur figé (le transport vit : pongs,
+/// accusés TCP), un chemin réseau coupé, ou des messages qu'on ne sait pas lire.
+#[derive(Debug, Default)]
+struct ConnDiag {
+    local_port: Option<u16>,
+    last_frame: Option<Instant>,
+    last_pong: Option<Instant>,
+    pings: u32,
+    pongs: u32,
+    unreadable: u32,
+    last_unreadable: Option<String>,
+}
+
+type SharedDiag = Arc<Mutex<ConnDiag>>;
+
+fn lock_diag(diag: &SharedDiag) -> std::sync::MutexGuard<'_, ConnDiag> {
+    diag.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn age_ms(t: Option<Instant>) -> String {
+    t.map_or("jamais".to_owned(), |t| {
+        format!("{} ms", t.elapsed().as_millis())
+    })
+}
+
+/// État TCP de la socket (port local) vu par le noyau (`ss -tin`) : files,
+/// RTT, retransmissions, âge du dernier envoi, de la dernière réception et du
+/// dernier accusé de réception.
+fn tcp_summary(port: u16) -> String {
+    let filter = format!("sport = :{port}");
+    let out = match std::process::Command::new("ss")
+        .args(["-tinH", "state", "all", &filter])
+        .output()
+    {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Err(e) => return format!("ss indisponible ({e})"),
+    };
+    let mut lines = out.lines();
+    let Some(first) = lines.next() else {
+        return "socket déjà fermée".into();
+    };
+    let queues: Vec<&str> = first
+        .split_whitespace()
+        .filter(|t| t.parse::<u64>().is_ok())
+        .take(2)
+        .collect();
+    const KEYS: [&str; 9] = [
+        "rtt:",
+        "retrans:",
+        "unacked:",
+        "lost:",
+        "lastsnd:",
+        "lastrcv:",
+        "lastack:",
+        "notsent:",
+        "bytes_received:",
+    ];
+    let info: Vec<&str> = lines
+        .flat_map(str::split_whitespace)
+        .filter(|t| KEYS.iter().any(|k| t.starts_with(k)))
+        .collect();
+    format!(
+        "{} {} {}",
+        first.split_whitespace().next().unwrap_or("?"),
+        queues.first().map_or(String::new(), |r| format!(
+            "recv-q {r} send-q {}",
+            queues.get(1).unwrap_or(&"?")
+        )),
+        info.join(" ")
+    )
 }
 
 pub struct GeminiEngine {
@@ -161,6 +246,14 @@ struct Driver {
     drain_audio: usize,
     /// Dernier message reçu de chaque connexion ouverte.
     last_message: HashMap<ConnId, Instant>,
+    diags: HashMap<ConnId, SharedDiag>,
+    /// Audio envoyé récemment à la connexion active, renvoyé après un gel.
+    sent: VecDeque<(Instant, String)>,
+    /// Dernière réponse (`serverContent`) de la connexion jouée.
+    last_content: Option<(ConnId, Instant)>,
+    longest_server_gap: Duration,
+    /// Relevé déjà fait pour le silence en cours.
+    silence_probed: bool,
     held_dropped: usize,
     /// Bloc de 100 ms de silence, pour les connexions en attente ou drainées.
     silence_msg: String,
@@ -191,6 +284,8 @@ impl Driver {
                 } => {
                     let (tx, rx) = mpsc::channel(WRITER_QUEUE);
                     self.writers.insert(conn, tx);
+                    let diag = SharedDiag::default();
+                    self.diags.insert(conn, diag.clone());
                     let params = SetupParams {
                         model: self.engine.model.clone(),
                         target_language_code: self.engine.target_language.clone(),
@@ -206,6 +301,7 @@ impl Driver {
                         rx,
                         self.conn_tx.clone(),
                         self.engine.fault.filter(|_| conn == 0),
+                        diag,
                     ));
                 }
                 Action::Close { conn } => {
@@ -215,6 +311,7 @@ impl Driver {
                         self.route = None;
                     }
                 }
+                Action::Stalled { conn, since } => self.on_stalled(conn, since),
                 Action::Drain { conn } => {
                     self.draining = Some(conn);
                     self.drain_audio = 0;
@@ -243,9 +340,13 @@ impl Driver {
     fn send_audio(&mut self, msg: String) {
         match self.route.and_then(|c| self.writers.get(&c)) {
             Some(tx) => {
-                if tx.try_send(Message::text(msg)).is_err() {
+                if tx.try_send(Message::text(msg.clone())).is_err() {
                     self.dropped_chunks += 1;
                 }
+                if self.sent.len() == BACKLOG_MAX {
+                    self.sent.pop_front();
+                }
+                self.sent.push_back((Instant::now(), msg));
             }
             None => {
                 if self.backlog.len() == BACKLOG_MAX {
@@ -290,6 +391,7 @@ impl Driver {
             self.send_audio(protocol::audio_message(&block));
         }
         self.watch_consumer(now);
+        self.probe_server_silence();
         self.feed_output();
         // La connexion suivante (prête) et l'ancienne (drainée) reçoivent du
         // silence au rythme réel.
@@ -412,6 +514,85 @@ impl Driver {
         ));
     }
 
+    /// La connexion active ne répond plus : diagnostic, puis l'audio envoyé
+    /// depuis sa dernière réponse (moins `REPLAY_MARGIN`) est gardé pour la
+    /// suivante (la fermeture et la reconnexion suivent).
+    fn on_stalled(&mut self, conn: ConnId, since: Instant) {
+        let diag = self
+            .diags
+            .get(&conn)
+            .map(|d| std::mem::take(&mut *lock_diag(d)))
+            .unwrap_or_default();
+        let tcp = diag
+            .local_port
+            .map_or("port local inconnu".to_owned(), tcp_summary);
+        let unreadable = diag
+            .last_unreadable
+            .map_or(String::new(), |m| format!(", dernier : {m}"));
+        let from = since.checked_sub(REPLAY_MARGIN).unwrap_or(since);
+        self.backlog.clear();
+        self.backlog.extend(
+            self.sent
+                .iter()
+                .filter(|(t, _)| *t >= from)
+                .map(|(_, m)| m.clone()),
+        );
+        self.sent.clear();
+        self.notice(format!(
+            "connexion figée : aucune réponse depuis {} ms ; dernier message il y a {}, \
+             dernière trame {}, dernier pong {} ({}/{} pings), {} message(s) illisible(s){unreadable} ; \
+             TCP : {tcp} ; {} ms d'audio renvoyés à la connexion suivante",
+            since.elapsed().as_millis(),
+            age_ms(self.last_message.get(&conn).copied()),
+            age_ms(diag.last_frame),
+            age_ms(diag.last_pong),
+            diag.pongs,
+            diag.pings,
+            diag.unreadable,
+            self.backlog.len() * 100,
+        ));
+    }
+
+    /// Écart entre deux réponses de la connexion jouée (réglage du watchdog).
+    fn on_server_content_gap(&mut self, conn: ConnId) {
+        let now = Instant::now();
+        if let Some((c, t)) = self.last_content
+            && c == conn
+        {
+            let gap = now.duration_since(t);
+            self.longest_server_gap = self.longest_server_gap.max(gap);
+            if gap >= SERVER_GAP_NOTICE {
+                self.notice(format!("serveur muet {} ms puis reprise", gap.as_millis()));
+            }
+        }
+        self.last_content = Some((conn, now));
+        self.silence_probed = false;
+    }
+
+    fn probe_server_silence(&mut self) {
+        let Some((conn, t)) = self.last_content else {
+            return;
+        };
+        if self.route != Some(conn) || self.silence_probed || t.elapsed() < SERVER_SILENCE_PROBE {
+            return;
+        }
+        self.silence_probed = true;
+        let Some((last_frame, last_pong, pongs, pings, port)) = self.diags.get(&conn).map(|d| {
+            let d = lock_diag(d);
+            (d.last_frame, d.last_pong, d.pongs, d.pings, d.local_port)
+        }) else {
+            return;
+        };
+        self.notice(format!(
+            "serveur muet depuis {} ms : dernière trame {}, dernier pong {} ({pongs}/{pings} pings) ; \
+             TCP : {}",
+            t.elapsed().as_millis(),
+            age_ms(last_frame),
+            age_ms(last_pong),
+            port.map_or("port local inconnu".to_owned(), tcp_summary),
+        ));
+    }
+
     fn on_connection(&mut self, conn: ConnId, event: ConnEvent) {
         match event {
             ConnEvent::Message(msg) => self.on_message(conn, &msg),
@@ -431,6 +612,7 @@ impl Driver {
                 }
                 self.handle(Event::Closed { conn });
                 self.last_message.remove(&conn);
+                self.diags.remove(&conn);
             }
             ConnEvent::Failed { status, error } => {
                 self.writers.remove(&conn);
@@ -444,6 +626,7 @@ impl Driver {
                     http_status: status,
                 });
                 self.last_message.remove(&conn);
+                self.diags.remove(&conn);
             }
         }
     }
@@ -521,6 +704,9 @@ impl Driver {
             self.handle(Event::GoAway { conn });
         }
         if let Some(content) = &msg.server_content {
+            if self.route == Some(conn) {
+                self.on_server_content_gap(conn);
+            }
             self.handle(Event::ServerContent { conn });
             // Sortie jouée : celle de l'ancienne connexion pendant un drainage,
             // sinon celle de la connexion active ; les autres (en attente) sont
@@ -567,6 +753,11 @@ async fn drive(
         held: VecDeque::new(),
         drain_audio: 0,
         last_message: HashMap::new(),
+        diags: HashMap::new(),
+        sent: VecDeque::new(),
+        last_content: None,
+        longest_server_gap: Duration::ZERO,
+        silence_probed: false,
         held_dropped: 0,
         silence_msg: protocol::audio_message(&[0.0; CHUNK]),
         gap: InputGapFiller::new(INPUT_RATE, INPUT_GRACE, Instant::now()),
@@ -603,6 +794,10 @@ async fn drive(
             driver.dropped_silence * 1000 / u64::from(OUTPUT_RATE)
         ));
     }
+    driver.notice(format!(
+        "plus long silence du serveur hors gels : {} ms",
+        driver.longest_server_gap.as_millis()
+    ));
     if driver.unheard > 0 {
         driver.notice(format!(
             "{} ms de sortie jetés faute d'auditeur",
@@ -630,9 +825,14 @@ async fn run_connection(
     mut outgoing: mpsc::Receiver<Message>,
     events: mpsc::Sender<(ConnId, ConnEvent)>,
     fault: Option<Fault>,
+    diag: SharedDiag,
 ) {
     let ws = match session::connect(&api_key).await {
-        Ok(ws) => ws,
+        Ok(ws) => {
+            lock_diag(&diag).local_port =
+                ws.get_ref().get_ref().local_addr().ok().map(|a| a.port());
+            ws
+        }
         Err(e) => {
             let status = match &e {
                 ConnectError::Http { status, .. } => Some(*status),
@@ -690,7 +890,16 @@ async fn run_connection(
                     break String::new();
                 }
             },
-            frame = stream.next() => match frame {
+            frame = stream.next() => {
+                if let Some(Ok(f)) = &frame {
+                    let mut d = lock_diag(&diag);
+                    d.last_frame = Some(Instant::now());
+                    if matches!(f, Message::Pong(_)) {
+                        d.last_pong = d.last_frame;
+                        d.pongs += 1;
+                    }
+                }
+                match frame {
                 Some(Ok(Message::Text(t))) => t.to_string(),
                 Some(Ok(Message::Binary(b))) => String::from_utf8_lossy(&b).into_owned(),
                 Some(Ok(Message::Close(frame))) => {
@@ -699,8 +908,10 @@ async fn run_connection(
                 Some(Ok(_)) => continue,
                 Some(Err(e)) => break format!("réception : {e}"),
                 None => break "flux terminé".into(),
+                }
             },
             _ = ping.tick() => {
+                lock_diag(&diag).pings += 1;
                 let _ = sink.send(Message::Ping(Default::default())).await;
                 continue;
             }
@@ -715,13 +926,23 @@ async fn run_connection(
         if stalled {
             continue;
         }
-        if let Ok(msg) = ServerMessage::parse(&text)
-            && events
-                .send((conn, ConnEvent::Message(Box::new(msg))))
-                .await
-                .is_err()
-        {
-            break String::new();
+        match ServerMessage::parse(&text) {
+            Ok(msg) => {
+                if events
+                    .send((conn, ConnEvent::Message(Box::new(msg))))
+                    .await
+                    .is_err()
+                {
+                    break String::new();
+                }
+            }
+            Err(e) => {
+                // Gardé pour le diagnostic (tronqué, clé masquée) au lieu d'être ignoré.
+                let mut d = lock_diag(&diag);
+                d.unreadable += 1;
+                let head: String = text.chars().take(200).collect();
+                d.last_unreadable = Some(format!("{e} : {}", session::redact(&head, &api_key)));
+            }
         }
     };
     let _ = events.send((conn, ConnEvent::Closed { reason })).await;
