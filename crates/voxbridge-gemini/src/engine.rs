@@ -19,6 +19,7 @@ use voxbridge_core::gapfill::InputGapFiller;
 use voxbridge_core::latency::LatencyTap;
 use voxbridge_core::pcm;
 use voxbridge_core::vad::rms_dbfs;
+use voxbridge_core::voice::ConsumerWatch;
 
 use crate::protocol::{self, ServerContent, ServerMessage, SetupParams};
 use crate::reconnect::{
@@ -51,6 +52,10 @@ const HIGH_WATER_MS: usize = 800;
 const FEED_MAX_MS: usize = 1_200;
 /// Sortie retenue pendant un drainage : 16 s au plus.
 const HELD_MAX: usize = 64;
+/// Rien ne sort du ring depuis ce délai : personne n'écoute la sortie (aucune
+/// appli n'utilise le micro traduit). Plus rien n'est mis en attente, sinon un
+/// auditeur branché plus tard recevrait toute la parole accumulée (vu en J4).
+const NO_CONSUMER: Duration = Duration::from_secs(1);
 
 /// Panne simulée sur la première connexion (crochet de développement).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +157,10 @@ struct Driver {
     draining: Option<ConnId>,
     /// Sortie de la connexion active retenue pendant le drainage.
     held: VecDeque<Vec<f32>>,
+    /// Blocs audio reçus de la connexion drainée (diagnostic des rotations).
+    drain_audio: usize,
+    /// Dernier message reçu de chaque connexion ouverte.
+    last_message: HashMap<ConnId, Instant>,
     held_dropped: usize,
     /// Bloc de 100 ms de silence, pour les connexions en attente ou drainées.
     silence_msg: String,
@@ -162,6 +171,9 @@ struct Driver {
     /// Audio à jouer qui ne tient pas encore dans le ring (`FEED_MAX_MS`).
     out_queue: VecDeque<Vec<f32>>,
     queued: usize,
+    consumer: ConsumerWatch,
+    /// Échantillons de sortie jetés faute d'auditeur.
+    unheard: u64,
 }
 
 impl Driver {
@@ -203,8 +215,11 @@ impl Driver {
                         self.route = None;
                     }
                 }
-                Action::Drain { conn } => self.draining = Some(conn),
-                Action::EndDrain { report, .. } => self.end_drain(report),
+                Action::Drain { conn } => {
+                    self.draining = Some(conn);
+                    self.drain_audio = 0;
+                }
+                Action::EndDrain { conn, report } => self.end_drain(conn, report),
                 Action::RouteAudio { conn } => {
                     self.route = Some(conn);
                     if !self.connected_once {
@@ -274,6 +289,7 @@ impl Driver {
             self.handle(Event::AudioSent { speech });
             self.send_audio(protocol::audio_message(&block));
         }
+        self.watch_consumer(now);
         self.feed_output();
         // La connexion suivante (prête) et l'ancienne (drainée) reçoivent du
         // silence au rythme réel.
@@ -295,21 +311,54 @@ impl Driver {
         });
     }
 
+    /// Personne ne lit le ring : la file est vidée et plus rien n'y attend
+    /// (voir `play`). Au retour d'un auditeur, le tampon de lecture vide le
+    /// ring (contenu périmé) : la sortie repart sur de l'audio frais.
+    fn watch_consumer(&mut self, now: Instant) {
+        let (consumed, buffered) = (self.io.output.consumed(), self.io.output.buffered());
+        match self.consumer.update(consumed, buffered, now) {
+            Some(true) => {
+                self.unheard += self.queued as u64;
+                self.out_queue.clear();
+                self.queued = 0;
+                let hint = match self.side {
+                    Side::Outgoing => "aucune appli n'utilise le micro traduit ?",
+                    Side::Incoming => "sortie audio indisponible ?",
+                };
+                self.notice(format!(
+                    "sortie non lue ({hint}) : la traduction n'est pas mise en attente"
+                ));
+            }
+            Some(false) => self.notice("sortie de nouveau lue".into()),
+            None => {}
+        }
+    }
+
     /// Joue un bloc traduit ; un bloc silencieux est jeté si le tampon est
     /// déjà bien rempli.
     fn play(&mut self, samples: Vec<f32>) {
+        // Avant tout abandon : la fin de la traduction doit être vue (latence).
+        if let Some(event) = self.tap.output(&samples, Instant::now()) {
+            self.emit(event);
+        }
         let high_water = OUTPUT_RATE as usize * HIGH_WATER_MS / 1000;
         let waiting = self.io.output.buffered() + self.queued;
         if rms_dbfs(&samples) < SILENT_DBFS && waiting >= high_water {
             self.dropped_silence += samples.len() as u64;
             return;
         }
-        if let Some(event) = self.tap.output(&samples, Instant::now()) {
-            self.emit(event);
-        }
         self.queued += samples.len();
         self.out_queue.push_back(samples);
         self.feed_output();
+        if self.consumer.is_absent() {
+            // Personne ne lit : rien n'attend hors du ring. Le ring, lui, reste
+            // alimenté jusqu'à `FEED_MAX_MS` : une lecture en pré-remplissage
+            // (qui ne consomme rien sous 300 ms) peut toujours redémarrer après
+            // un silence du serveur de plus de `NO_CONSUMER`.
+            self.unheard += self.queued as u64;
+            self.out_queue.clear();
+            self.queued = 0;
+        }
     }
 
     /// Passe la file de sortie au ring tant qu'il reste sous `FEED_MAX_MS`.
@@ -326,8 +375,14 @@ impl Driver {
 
     /// Fin du drainage : la sortie retenue de la nouvelle connexion est jouée,
     /// sans son silence de tête (sa latence de démarrage).
-    fn end_drain(&mut self, report: RotationReport) {
+    fn end_drain(&mut self, conn: ConnId, report: RotationReport) {
         self.draining = None;
+        // Une connexion drainée qui n'envoie plus rien est figée, pas tue : à
+        // distinguer avant de changer la règle de fin du drainage (essai 4 de J4).
+        let silent_for = self
+            .last_message
+            .get(&conn)
+            .map_or("?".to_owned(), |t| t.elapsed().as_millis().to_string());
         let ms = |samples: usize| samples * 1000 / OUTPUT_RATE as usize;
         let held: usize = self.held.iter().map(Vec::len).sum();
         let mut skipped = 0;
@@ -344,11 +399,13 @@ impl Driver {
             DrainEnd::Closed => "ancienne connexion fermée",
         };
         self.notice(format!(
-            "rotation {}: pause d'entrée {} ms, drainage {} ms ({end}), sortie retenue {} ms \
-             dont {} ms de silence de tête ignorés, {} ms perdus",
+            "rotation {}: pause d'entrée {} ms, drainage {} ms ({end}, {} blocs reçus, dernier \
+             message il y a {silent_for} ms), sortie retenue {} ms dont {} ms de silence de tête \
+             ignorés, {} ms perdus",
             if report.forced { "forcée " } else { "" },
             report.input_quiet.as_millis(),
             report.drain.as_millis(),
+            self.drain_audio,
             ms(held),
             ms(skipped),
             ms(lost),
@@ -373,6 +430,7 @@ impl Driver {
                     self.route = None;
                 }
                 self.handle(Event::Closed { conn });
+                self.last_message.remove(&conn);
             }
             ConnEvent::Failed { status, error } => {
                 self.writers.remove(&conn);
@@ -385,6 +443,7 @@ impl Driver {
                     conn,
                     http_status: status,
                 });
+                self.last_message.remove(&conn);
             }
         }
     }
@@ -410,6 +469,7 @@ impl Driver {
                 }
             };
             if draining {
+                self.drain_audio += 1;
                 let voice = rms_dbfs(&samples) > VOICE_DBFS;
                 self.handle(Event::DrainOutput { conn, voice });
                 self.play(samples);
@@ -438,6 +498,7 @@ impl Driver {
     }
 
     fn on_message(&mut self, conn: ConnId, msg: &ServerMessage) {
+        self.last_message.insert(conn, Instant::now());
         if msg.setup_complete.is_some() {
             self.handle(Event::SetupComplete { conn });
         }
@@ -504,6 +565,8 @@ async fn drive(
         connected_once: false,
         draining: None,
         held: VecDeque::new(),
+        drain_audio: 0,
+        last_message: HashMap::new(),
         held_dropped: 0,
         silence_msg: protocol::audio_message(&[0.0; CHUNK]),
         gap: InputGapFiller::new(INPUT_RATE, INPUT_GRACE, Instant::now()),
@@ -511,6 +574,8 @@ async fn drive(
         dropped_silence: 0,
         out_queue: VecDeque::new(),
         queued: 0,
+        consumer: ConsumerWatch::new(NO_CONSUMER, Instant::now()),
+        unheard: 0,
     };
     driver.handle(Event::Start);
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -527,6 +592,12 @@ async fn drive(
         driver.notice(format!(
             "{} ms de silence de sortie sautés pour limiter la latence",
             driver.dropped_silence * 1000 / u64::from(OUTPUT_RATE)
+        ));
+    }
+    if driver.unheard > 0 {
+        driver.notice(format!(
+            "{} ms de sortie jetés faute d'auditeur",
+            driver.unheard * 1000 / u64::from(OUTPUT_RATE)
         ));
     }
     if driver.dropped_chunks > 0 {
