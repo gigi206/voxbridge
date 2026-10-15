@@ -9,8 +9,8 @@ use anyhow::Result;
 use eframe::egui::{self, Color32, RichText};
 use voxbridge_audio_pw::{NodeInfo, PwThread, REDIRECT_SINK};
 use voxbridge_core::config::{
-    AppConfig, AppSelector, EngineKind, HIBIKI_CFG_RANGE, Lang, OWN_APP_NAME, OriginalMix, Side,
-    VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
+    AppConfig, AppSelector, EngineKind, HIBIKI_CFG_RANGE, HibikiWeights, Lang, OWN_APP_NAME,
+    OriginalMix, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
 };
 use voxbridge_core::engine::{EngineEvent, EngineStatus, TranscriptKind};
 use voxbridge_core::latency::Percentiles;
@@ -166,6 +166,7 @@ impl FlowUi {
 
 /// Téléchargement des poids Hibiki en cours ou terminé.
 struct DownloadUi {
+    weights: HibikiWeights,
     rx: mpsc::Receiver<DownloadMsg>,
     cancel: Arc<AtomicBool>,
     progress: Option<(String, u64, u64)>,
@@ -190,7 +191,8 @@ struct VoxApp {
     key: Option<KeySource>,
     key_input: String,
     key_message: Option<String>,
-    hibiki_present: bool,
+    /// Poids Hibiki choisis et leur présence, recalculée quand le choix change.
+    hibiki_present: (HibikiWeights, bool),
     download: Option<DownloadUi>,
     screenshot: Option<(String, Instant, bool)>,
     /// Développement : démarre `outgoing` ou `incoming` au lancement.
@@ -219,6 +221,7 @@ impl VoxApp {
         let pw = PwThread::spawn()?;
         let stale_cleaned = pw.stale_redirects_cleaned;
         let cfg = settings::load();
+        let weights = cfg.hibiki.weights;
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             saved_cfg: cfg.clone(),
@@ -237,7 +240,7 @@ impl VoxApp {
             key: secrets::gemini_api_key().map(|(_, source)| source),
             key_input: String::new(),
             key_message: None,
-            hibiki_present: flows::hibiki_weights_present(),
+            hibiki_present: (weights, flows::hibiki_weights_present(weights)),
             download: None,
             // Capture d'écran de développement : VOXBRIDGE_SCREENSHOT=fichier.ppm
             // (après VOXBRIDGE_SCREENSHOT_DELAY secondes, 1,5 par défaut).
@@ -320,7 +323,14 @@ impl VoxApp {
         }
         if !dl.running && dl.error.is_none() {
             self.download = None;
-            self.hibiki_present = flows::hibiki_weights_present();
+            self.refresh_hibiki_present(true);
+        }
+    }
+
+    fn refresh_hibiki_present(&mut self, force: bool) {
+        let weights = self.cfg.hibiki.weights;
+        if force || self.hibiki_present.0 != weights {
+            self.hibiki_present = (weights, flows::hibiki_weights_present(weights));
         }
     }
 
@@ -328,8 +338,15 @@ impl VoxApp {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let ctx = ctx.clone();
-        weights_dl::spawn(tx, cancel.clone(), Arc::new(move || ctx.request_repaint()));
+        let weights = self.cfg.hibiki.weights;
+        weights_dl::spawn(
+            weights,
+            tx,
+            cancel.clone(),
+            Arc::new(move || ctx.request_repaint()),
+        );
         self.download = Some(DownloadUi {
+            weights,
             rx,
             cancel,
             progress: None,
@@ -357,7 +374,7 @@ impl VoxApp {
             &flows::single_flow(&self.cfg, side),
             &ValidationContext {
                 gemini_key_present: self.key.is_some(),
-                hibiki_weights_present: self.hibiki_present,
+                hibiki_weights_present: self.hibiki_present.1,
             },
         )
         .into_iter()
@@ -447,6 +464,7 @@ impl eframe::App for VoxApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_messages();
         self.drain_download();
+        self.refresh_hibiki_present(false);
         self.refresh_nodes();
         self.autosave();
         self.handle_screenshot(ctx);
@@ -635,13 +653,20 @@ impl VoxApp {
                 }
             }
             ui.separator();
-            if self.hibiki_present {
-                ui.label("Hibiki : poids présents ✔");
+            let (weights, present) = self.hibiki_present;
+            if present {
+                ui.label(format!("{} : poids présents ✔", weights.label()));
             } else {
-                ui.label(RichText::new("Hibiki : poids absents").color(Color32::YELLOW));
+                ui.label(
+                    RichText::new(format!("{} : poids absents", weights.label()))
+                        .color(Color32::YELLOW),
+                );
                 let ctx = ui.ctx().clone();
                 match &self.download {
                     Some(dl) if dl.running => {
+                        if dl.weights != weights {
+                            ui.label(format!("téléchargement de {}", dl.weights.label()));
+                        }
                         let (file, done, total) = dl.progress.clone().unwrap_or_default();
                         let fraction = if total > 0 {
                             done as f32 / total as f32
@@ -660,7 +685,7 @@ impl VoxApp {
                         }
                     }
                     _ => {
-                        let size = weights_dl::download_size().map_or(String::new(), |s| {
+                        let size = weights_dl::download_size(weights).map_or(String::new(), |s| {
                             format!(" ({} Go)", fr(s as f64 / 1e9, 1))
                         });
                         if ui.button(format!("télécharger les poids{size}")).clicked() {
@@ -818,6 +843,30 @@ impl VoxApp {
                     ui.end_row();
 
                     if out.flow.engine == EngineKind::Hibiki {
+                        ui.label("Modèle");
+                        let weights = &mut self.cfg.hibiki.weights;
+                        egui::ComboBox::from_id_salt("poids_hibiki")
+                            .selected_text(weights.label())
+                            .show_ui(ui, |ui| {
+                                for w in HibikiWeights::ALL {
+                                    let size = weights_dl::download_size(w)
+                                        .map_or(String::new(), |s| {
+                                            format!(" — {} Go", fr(s as f64 / 1e9, 1))
+                                        });
+                                    let mark = if flows::hibiki_weights_present(w) {
+                                        " ✔"
+                                    } else {
+                                        ""
+                                    };
+                                    ui.selectable_value(
+                                        weights,
+                                        w,
+                                        format!("{}{size}{mark}", w.label()),
+                                    );
+                                }
+                            });
+                        ui.end_row();
+
                         ui.label("Ressemblance de ma voix");
                         ui.add(
                             egui::Slider::new(&mut self.cfg.hibiki.cfg_alpha, HIBIKI_CFG_RANGE)

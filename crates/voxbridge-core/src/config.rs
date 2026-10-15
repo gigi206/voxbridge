@@ -195,10 +195,20 @@ pub enum HibikiWeights {
 }
 
 impl HibikiWeights {
+    pub const ALL: [HibikiWeights; 2] = [HibikiWeights::Q8, HibikiWeights::Q6k];
+
     pub fn hf_repo(self) -> &'static str {
         match self {
             HibikiWeights::Q8 => "kyutai/hibiki-1b-rs-q8",
             HibikiWeights::Q6k => "kyutai/hibiki-1b-rs-q6k",
+        }
+    }
+
+    /// Nom affiché.
+    pub fn label(self) -> &'static str {
+        match self {
+            HibikiWeights::Q8 => "Hibiki 1B q8",
+            HibikiWeights::Q6k => "Hibiki 1B q6k (plus léger)",
         }
     }
 }

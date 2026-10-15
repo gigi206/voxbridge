@@ -12,6 +12,7 @@ mod weights_dl;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
+use voxbridge_core::config::HibikiWeights;
 
 #[derive(Debug, Parser)]
 #[command(name = "voxbridge", about = "Traduction vocale temps réel")]
@@ -26,14 +27,33 @@ enum Cmd {
     Gui,
     /// Liste les micros (sources audio) disponibles.
     Mics,
-    /// Télécharge les poids Hibiki (≈ 2,3 Go, révision épinglée, SHA-256 vérifiés).
-    DownloadWeights,
+    /// Télécharge les poids Hibiki (révision épinglée, SHA-256 vérifiés).
+    DownloadWeights {
+        /// Variante : q8 (≈ 2,3 Go) ou q6k (≈ 1,9 Go, plus légère).
+        #[arg(long, value_enum, default_value_t = WeightsArg::Q8)]
+        weights: WeightsArg,
+    },
     /// Liste les applications qui jouent du son.
     Apps,
     /// Traduit ta voix vers le micro virtuel « Micro traduit ».
     Outgoing(OutgoingArgs),
     /// Traduit le son d'une application dans ton casque.
     Incoming(IncomingArgs),
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum WeightsArg {
+    Q8,
+    Q6k,
+}
+
+impl From<WeightsArg> for HibikiWeights {
+    fn from(w: WeightsArg) -> Self {
+        match w {
+            WeightsArg::Q8 => HibikiWeights::Q8,
+            WeightsArg::Q6k => HibikiWeights::Q6k,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -58,6 +78,9 @@ struct OutgoingArgs {
     /// Ressemblance de la voix pour Hibiki (1 = sans guidance).
     #[arg(long, default_value_t = 3.0)]
     cfg: f32,
+    /// Variante des poids Hibiki.
+    #[arg(long, value_enum, default_value_t = WeightsArg::Q8)]
+    weights: WeightsArg,
     /// Arrêt automatique après ce nombre de secondes (essais).
     #[arg(long)]
     duration: Option<u64>,
@@ -100,19 +123,24 @@ fn main() -> Result<()> {
     match cli.cmd {
         None | Some(Cmd::Gui) => gui::run(),
         Some(Cmd::Mics) => outgoing::list_mics(),
-        Some(Cmd::DownloadWeights) => download_weights(),
+        Some(Cmd::DownloadWeights { weights }) => download_weights(weights.into()),
         Some(Cmd::Apps) => incoming::list_apps(),
         Some(Cmd::Outgoing(args)) => outgoing::run(args),
         Some(Cmd::Incoming(args)) => incoming::run(args),
     }
 }
 
-fn download_weights() -> Result<()> {
+fn download_weights(weights: HibikiWeights) -> Result<()> {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
     let (tx, rx) = std::sync::mpsc::channel();
-    weights_dl::spawn(tx, Arc::new(AtomicBool::new(false)), Arc::new(|| {}));
+    weights_dl::spawn(
+        weights,
+        tx,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(|| {}),
+    );
     let mut last_percent = None;
     for msg in rx {
         match msg {
@@ -126,7 +154,7 @@ fn download_weights() -> Result<()> {
             weights_dl::DownloadMsg::Done(result) => {
                 return result
                     .map_err(anyhow::Error::msg)
-                    .map(|()| println!("poids Hibiki prêts"));
+                    .map(|()| println!("poids Hibiki prêts : {}", weights.label()));
             }
         }
     }

@@ -42,13 +42,14 @@ pub fn run(args: OutgoingArgs) -> Result<()> {
     cfg.outgoing.flow.target_lang = Lang::new(&args.target);
     cfg.outgoing.mic = args.mic.clone();
     cfg.hibiki.cfg_alpha = args.cfg;
+    cfg.hibiki.weights = args.weights.into();
 
     let api_key = secrets::gemini_api_key().map(|(key, _)| key);
     monitor::check_config(
         &cfg,
         &ValidationContext {
             gemini_key_present: api_key.is_some(),
-            hibiki_weights_present: flows::hibiki_weights_present(),
+            hibiki_weights_present: flows::hibiki_weights_present(cfg.hibiki.weights),
         },
     )?;
     monitor::run_cli(Side::Outgoing, cfg, api_key, args.duration)

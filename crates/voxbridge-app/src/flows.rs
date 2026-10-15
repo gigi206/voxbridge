@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use voxbridge_audio_pw::{CaptureStats, IncomingSetup, IncomingStats, PlayoutCounters, PwThread};
-use voxbridge_core::config::{AppConfig, AppSelector, EngineKind, Side};
+use voxbridge_core::config::{AppConfig, AppSelector, EngineKind, HibikiWeights, Side};
 use voxbridge_core::engine::{EngineEvent, EngineIo, EngineStatus, TranslationEngine};
 use voxbridge_core::mix;
 use voxbridge_core::playout::PlayoutConfig;
@@ -342,13 +342,16 @@ fn gemini_reconnect_config() -> Result<ReconnectConfig> {
 }
 
 /// Poids Hibiki présents localement (révision épinglée).
-pub fn hibiki_weights_present() -> bool {
+pub fn hibiki_weights_present(weights: HibikiWeights) -> bool {
     #[cfg(feature = "hibiki")]
     {
-        voxbridge_hibiki::weights::local_dir(Default::default()).is_some()
+        voxbridge_hibiki::weights::local_dir(weights).is_some()
     }
     #[cfg(not(feature = "hibiki"))]
-    false
+    {
+        let _ = weights;
+        false
+    }
 }
 
 #[cfg(feature = "hibiki")]
