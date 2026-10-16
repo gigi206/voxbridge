@@ -1,7 +1,26 @@
 //! Client Gemini : traduction vocale en direct (`gemini-3.5-live-translate-preview`)
 //! et lecture à voix haute (Gemini TTS).
 
+/// Version de l'API Gemini, la même pour la WebSocket et les requêtes HTTP.
+/// `v1` ne propose ni le direct, ni la voix, ni la transcription (vérifié le
+/// 2026-10-16 : 24 modèles, WebSocket en 404).
+macro_rules! api_version {
+    () => {
+        "v1beta"
+    };
+}
+
+/// Racine des requêtes HTTP de l'API.
+macro_rules! rest_base {
+    () => {
+        concat!("https://generativelanguage.googleapis.com/", api_version!())
+    };
+}
+
+pub const API_VERSION: &str = api_version!();
+
 pub mod engine;
+pub mod models;
 pub mod protocol;
 pub mod reconnect;
 pub mod session;

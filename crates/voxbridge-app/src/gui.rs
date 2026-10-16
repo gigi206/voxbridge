@@ -16,14 +16,17 @@ use voxbridge_core::config::{
 use voxbridge_core::engine::{EngineEvent, EngineStatus, TranscriptKind};
 use voxbridge_core::latency::Percentiles;
 use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
+use voxbridge_gemini::models::Family;
 
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
 use crate::secrets::{self, KeySource};
 use crate::weights_dl::{self, DownloadMsg};
 use crate::{monitor, settings, theme};
 
+mod models;
 mod reading;
 
+use models::ModelList;
 use reading::ReadingUi;
 
 /// Langues proposées (codes BCP-47) ; Gemini en accepte plus de 70.
@@ -274,6 +277,8 @@ struct VoxApp {
     slots: Arc<Mutex<Slots>>,
     tab: Tab,
     reading: ReadingUi,
+    /// Modèles Gemini proposés dans les réglages.
+    models: ModelList,
 }
 
 impl VoxApp {
@@ -340,6 +345,7 @@ impl VoxApp {
                 _ => Tab::Translation,
             },
             reading: ReadingUi::default(),
+            models: ModelList::default(),
         };
         app.refresh_key();
         app.key_panel_first = app.key.is_none();
@@ -617,6 +623,7 @@ impl eframe::App for VoxApp {
         self.drain_download();
         self.drain_key_check();
         self.drain_reading();
+        self.drain_models(ctx);
         self.refresh_hibiki_present(false);
         self.refresh_nodes();
         self.autosave();
@@ -806,16 +813,31 @@ const MODE_HELP: [&str; 3] = [
 
 /// Réglages d'un sens dont le changement impose de redémarrer le flux. Le
 /// niveau de l'original (mode Baissé) n'en fait pas partie : réglé en direct.
+/// Des modèles Gemini, seul celui de la traduction compte.
 fn restart_key(cfg: &AppConfig, side: Side) -> String {
+    let model = &cfg.gemini.model;
     match side {
         Side::Incoming => {
             let mut inc = cfg.incoming.clone();
             if let OriginalMix::Ducked { level } = &mut inc.original_mix {
                 *level = 0.0;
             }
-            format!("{inc:?} {:?}", cfg.gemini)
+            format!("{inc:?} {model}")
         }
-        Side::Outgoing => format!("{:?} {:?} {:?}", cfg.outgoing, cfg.hibiki, cfg.gemini),
+        Side::Outgoing => format!("{:?} {:?} {model}", cfg.outgoing, cfg.hibiki),
+    }
+}
+
+/// Lignes « Modèle » d'une grille de réglages de traduction (modèle commun
+/// aux deux sens), avec l'avertissement s'il n'est plus proposé.
+fn translate_model_rows(ui: &mut egui::Ui, id_salt: &str, model: &mut String, list: &ModelList) {
+    ui.label(theme::sub("Modèle"));
+    models::model_combo(ui, id_salt, Family::Translate, model, list, None);
+    ui.end_row();
+    if let Some(note) = list.missing_note(Family::Translate, model) {
+        ui.label("");
+        ui.label(theme::hint(note).color(theme::WARNING));
+        ui.end_row();
     }
 }
 
@@ -942,7 +964,12 @@ impl VoxApp {
     fn refresh_key(&mut self) {
         let found = secrets::gemini_api_key();
         self.key = found.as_ref().map(|(_, source)| *source);
-        self.key_tail = found.map(|(key, _)| secrets::key_tail(&key));
+        let tail = found.map(|(key, _)| secrets::key_tail(&key));
+        // Autre clé, autre projet Google : les modèles proposés peuvent changer.
+        if tail != self.key_tail {
+            self.models.invalidate();
+        }
+        self.key_tail = tail;
         self.key_env = secrets::env_key_present();
     }
 
@@ -1073,6 +1100,8 @@ impl VoxApp {
             "Gardée dans le trousseau système, jamais dans un fichier. « Tester » envoie \
              la clé et la configuration à Google, sans audio.",
         ));
+        ui.separator();
+        self.models_status(ui);
     }
 
     /// « Supprimer la clé ? » : la suppression n'a lieu qu'après confirmation.
@@ -1377,6 +1406,15 @@ impl VoxApp {
                     }
                     ui.end_row();
 
+                    if out.flow.engine == EngineKind::Gemini {
+                        translate_model_rows(
+                            ui,
+                            "modele_sortant",
+                            &mut self.cfg.gemini.model,
+                            &self.models,
+                        );
+                    }
+
                     if out.flow.engine == EngineKind::Hibiki {
                         ui.label(theme::sub("Modèle"));
                         let weights = &mut self.cfg.hibiki.weights;
@@ -1493,6 +1531,13 @@ impl VoxApp {
                     lang_combo(ui, "langue_cible_entrant", &mut inc.flow.target_lang);
                     ui.end_row();
 
+                    translate_model_rows(
+                        ui,
+                        "modele_entrant",
+                        &mut self.cfg.gemini.model,
+                        &self.models,
+                    );
+
                     ui.label(theme::sub("Son original"));
                     let mut mode = match inc.original_mix {
                         OriginalMix::Ducked { .. } => 0,
@@ -1597,5 +1642,16 @@ mod tests {
         cfg.hibiki.cfg_alpha = 6.0;
         assert_ne!(key(&cfg, Side::Outgoing), key(&base, Side::Outgoing));
         assert_eq!(key(&cfg, Side::Incoming), key(&base, Side::Incoming));
+
+        // Modèle de traduction : les deux flux redémarrent ; modèles de la
+        // lecture à voix haute : aucun.
+        let mut model = base.clone();
+        model.gemini.model = "gemini-9.9-live-translate".into();
+        assert_ne!(key(&model, Side::Incoming), key(&base, Side::Incoming));
+        assert_ne!(key(&model, Side::Outgoing), key(&base, Side::Outgoing));
+        let mut tts = base.clone();
+        tts.gemini.tts_models = vec!["gemini-9.9-flash-tts".into()];
+        assert_eq!(key(&tts, Side::Incoming), key(&base, Side::Incoming));
+        assert_eq!(key(&tts, Side::Outgoing), key(&base, Side::Outgoing));
     }
 }

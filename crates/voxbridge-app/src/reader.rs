@@ -6,7 +6,8 @@
 //! [`AHEAD`] (quota par minute, et rien de gaspillé si la lecture est arrêtée).
 //!
 //! Niveau gratuit (choix de l'utilisateur) : 10 requêtes par jour et par
-//! modèle. Les modèles sont essayés dans l'ordre ; un modèle épuisé est
+//! modèle. Les modèles choisis (configuration `gemini.tts_models`) sont
+//! essayés dans l'ordre ; un modèle épuisé est
 //! mémorisé sur le disque jusqu'au retour annoncé par Google. Ensuite (ou si
 //! Google est injoignable), la voix locale prend le relais si elle est
 //! téléchargée. Le flux PipeWire suit la fréquence de chaque moteur (Gemini
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use voxbridge_audio_pw::SpeechStats;
 use voxbridge_core::config::ReaderEngine;
+use voxbridge_gemini::models;
 use voxbridge_gemini::tts::{self, Pacer, QuotaPeriod, TTS_RATE, TtsError};
 use voxbridge_sherpa::piper::PiperVoice;
 
@@ -37,10 +39,6 @@ const QUOTA_ATTEMPTS: u32 = 4;
 const QUOTA_MIN_WAIT: Duration = Duration::from_secs(5);
 /// Modèle épuisé sans délai annoncé : réessayé le lendemain (secondes).
 const DAY_FALLBACK: u64 = 24 * 3600;
-
-/// Modèles Gemini TTS essayés dans l'ordre (quotas gratuits séparés, même
-/// bibliothèque de voix).
-pub const GEMINI_TTS_MODELS: [&str; 2] = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
 
 /// Rythme des requêtes TTS par modèle, commun à toutes les lectures du
 /// processus (le quota est par minute glissante).
@@ -112,14 +110,6 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Nom court d'un modèle pour les messages.
-fn model_label(model: &str) -> &str {
-    match model {
-        "gemini-3.8-flash-lite-tts" => "Gemini Flash-Lite",
-        "gemini-3.8-flash-tts" => "Gemini Flash",
-        other => other,
-    }
-}
 const POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone)]
@@ -400,6 +390,9 @@ fn gemini_chunk(
     blocks: &mpsc::Sender<Block>,
     send: &impl Fn(ReaderEvent),
 ) -> Gemini {
+    if settings.models.is_empty() {
+        return Gemini::Unavailable("aucun modèle Gemini TTS choisi".into());
+    }
     let mut attempt = 1;
     loop {
         let now = unix_now();
@@ -459,7 +452,7 @@ fn gemini_chunk(
                 exhausted.save();
                 send(ReaderEvent::Notice(format!(
                     "quota du jour de {} épuisé (retour dans {})",
-                    model_label(model),
+                    models::label(model),
                     hours_minutes(Duration::from_secs(until))
                 )));
             }

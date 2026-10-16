@@ -45,6 +45,8 @@ enum Cmd {
     Read(ReadArgs),
     /// Télécharge la voix locale siwis (67 Mo, SHA-256 vérifié).
     DownloadVoice,
+    /// Liste les modèles Gemini que ta clé peut utiliser, par usage.
+    Models,
     /// Liste les voix Gemini en français.
     Voices {
         /// Ajoute les voix du français canadien.
@@ -158,8 +160,9 @@ struct ReadArgs {
     /// Voix Gemini (voir `voxbridge voices`).
     #[arg(long, default_value = voxbridge_core::config::DEFAULT_GEMINI_VOICE)]
     voice: String,
-    /// Modèle Gemini TTS (défaut : Flash-Lite, puis Flash quand son quota du
-    /// jour est épuisé).
+    /// Modèle Gemini TTS (défaut : ceux de la configuration, le suivant
+    /// prenant le relais quand le quota du jour du précédent est épuisé ;
+    /// voir `voxbridge models`).
     #[arg(long)]
     model: Option<String>,
     /// `node.name` de la sortie (défaut : sortie par défaut).
@@ -197,7 +200,7 @@ fn main() -> Result<()> {
                     local_voice: voxbridge_sherpa::piper::local_dir(),
                     models: match args.model {
                         Some(model) => vec![model],
-                        None => reader::GEMINI_TTS_MODELS.map(str::to_owned).to_vec(),
+                        None => settings::peek().gemini.tts_models,
                     },
                     voice: args.voice,
                     output: args.output,
@@ -206,6 +209,7 @@ fn main() -> Result<()> {
             )
         }
         Some(Cmd::DownloadVoice) => reader::download_voice_cli(),
+        Some(Cmd::Models) => list_models(),
         Some(Cmd::Voices { canada }) => {
             let languages: &[&str] = if canada {
                 &["fr-FR", "fr-CA"]
@@ -215,6 +219,45 @@ fn main() -> Result<()> {
             reader::list_voices_cli(languages)
         }
     }
+}
+
+/// Modèles Gemini par usage : « ← choisi » (configuration), « conseillé »
+/// (défaut essayé). La liste lue sert aussi de cache à l'interface.
+fn list_models() -> Result<()> {
+    use voxbridge_gemini::models::{self, Family, ModelCache};
+
+    let (key, _) = secrets::gemini_api_key().ok_or_else(|| {
+        anyhow::anyhow!("clé Gemini absente : variable d'environnement GEMINI_API_KEY ou trousseau")
+    })?;
+    let all = models::list_models(&key).map_err(anyhow::Error::msg)?;
+    let cfg = settings::peek().gemini;
+    let families = [
+        (Family::Translate, "Traduction en direct", vec![cfg.model]),
+        (Family::Transcribe, "Transcription en direct", vec![]),
+        (Family::Speech, "Lecture à voix haute", cfg.tts_models),
+        (Family::Text, "Texte (correction)", vec![]),
+    ];
+    for (family, title, chosen) in families {
+        println!("{title} :");
+        for m in models::of_family(&all, family) {
+            let mut marks = Vec::new();
+            if let Some(i) = chosen.iter().position(|c| *c == m.id) {
+                marks.push(if i == 0 { "← choisi" } else { "← relais" });
+            }
+            if family.recommended().contains(&m.id.as_str()) {
+                marks.push("conseillé");
+            }
+            println!("  {:<40} {} {}", m.id, m.display_name, marks.join(" · "));
+        }
+    }
+    let cache = ModelCache {
+        fetched_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        models: all,
+    };
+    models::save_cache(&cache)?;
+    Ok(())
 }
 
 fn download_weights(weights: HibikiWeights) -> Result<()> {

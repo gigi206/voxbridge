@@ -6,9 +6,11 @@ use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
 use voxbridge_core::config::ReaderEngine;
+use voxbridge_gemini::models::Family;
 use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
 
 use super::VoxApp;
+use super::models::model_combo;
 use crate::reader::{self, ReadSettings, ReaderEvent, ReaderHandle};
 use crate::{secrets, theme};
 
@@ -340,6 +342,71 @@ impl VoxApp {
         }
     }
 
+    /// Modèles Gemini TTS : principal, puis relais quand son quota du jour
+    /// est épuisé (quotas séparés).
+    fn gemini_model_rows(&mut self, ui: &mut egui::Ui, running: bool) {
+        theme::section(ui, "Modèles Gemini");
+        let chain = &mut self.cfg.gemini.tts_models;
+        let mut main = chain
+            .first()
+            .cloned()
+            .unwrap_or_else(|| Family::Speech.default_model().to_owned());
+        let mut relay = chain.get(1).cloned().unwrap_or_default();
+        ui.add_enabled_ui(!running, |ui| {
+            egui::Grid::new("modeles_tts")
+                .num_columns(2)
+                .spacing([16.0, 10.0])
+                .show(ui, |ui| {
+                    ui.label(theme::sub("Modèle"));
+                    model_combo(
+                        ui,
+                        "modele_tts",
+                        Family::Speech,
+                        &mut main,
+                        &self.models,
+                        None,
+                    );
+                    ui.end_row();
+                    ui.label(theme::sub("Relais"));
+                    model_combo(
+                        ui,
+                        "modele_tts_relais",
+                        Family::Speech,
+                        &mut relay,
+                        &self.models,
+                        Some("aucun"),
+                    );
+                    ui.end_row();
+                });
+        });
+        for id in [&main, &relay] {
+            if let Some(note) = self.models.missing_note(Family::Speech, id) {
+                ui.label(theme::hint(note).color(theme::WARNING));
+            }
+        }
+        // Vérifié le 2026-10-16 : `gemini-3.1-flash-tts-preview` refuse les voix
+        // de la bibliothèque (« No matching speaker voice found »).
+        let untried = [&main, &relay]
+            .into_iter()
+            .any(|id| !id.is_empty() && !Family::Speech.recommended().contains(&id.as_str()));
+        if untried {
+            ui.label(
+                theme::hint(
+                    "Modèle non conseillé : il peut refuser les voix de la bibliothèque \
+                     (c'est le cas de la 3.1). La voix locale prend alors le relais.",
+                )
+                .color(theme::WARNING),
+            );
+        }
+        let mut updated = vec![main];
+        if !relay.is_empty() && relay != updated[0] {
+            updated.push(relay);
+        }
+        if *chain != updated {
+            *chain = updated;
+        }
+    }
+
     fn start_reading(&mut self, text: &str, preview: bool, ctx: &egui::Context) {
         self.reading.stop();
         self.reading.error = None;
@@ -349,7 +416,7 @@ impl VoxApp {
         let ctx = ctx.clone();
         let settings = ReadSettings {
             engine: self.cfg.reader.engine,
-            models: reader::GEMINI_TTS_MODELS.map(str::to_owned).to_vec(),
+            models: self.cfg.gemini.tts_models.clone(),
             voice: self.cfg.reader.gemini_voice.clone(),
             // L'essai d'une voix Gemini ne bascule jamais sur la voix locale :
             // le message de quota s'affiche plutôt.
@@ -401,8 +468,9 @@ impl VoxApp {
         let engine = self.cfg.reader.engine;
         ui.label(theme::hint(match engine {
             ReaderEngine::Gemini => {
-                "Gemini : le texte est envoyé à Google. Gratuit : Flash-Lite, 10 lectures par \
-                 jour, puis Flash, qui a son propre quota ; ensuite la voix locale."
+                "Gemini : le texte est envoyé à Google. Gratuit : chaque modèle a son quota du \
+                 jour (10 lectures pour les modèles 3.8) ; le relais prend la suite, puis la \
+                 voix locale."
             }
             ReaderEngine::Local => "Voix locale siwis : rien n'est envoyé.",
         }));
@@ -433,6 +501,7 @@ impl VoxApp {
 
         if engine == ReaderEngine::Gemini {
             self.gemini_voice_row(ui, ctx, running);
+            self.gemini_model_rows(ui, running);
         }
 
         theme::section(ui, "Texte");

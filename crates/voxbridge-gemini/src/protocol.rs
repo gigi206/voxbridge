@@ -12,7 +12,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use voxbridge_core::pcm;
 
-pub const WS_ENDPOINT: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+pub const WS_ENDPOINT: &str = concat!(
+    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.",
+    api_version!(),
+    ".GenerativeService.BidiGenerateContent"
+);
 pub const INPUT_MIME: &str = "audio/pcm;rate=16000";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

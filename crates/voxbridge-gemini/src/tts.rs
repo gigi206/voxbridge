@@ -19,8 +19,8 @@ use voxbridge_core::pcm::i16_to_f32;
 
 use crate::session::redact;
 
-const INTERACTIONS_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/interactions";
-const VOICES_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/voices";
+const INTERACTIONS_ENDPOINT: &str = concat!(rest_base!(), "/interactions");
+const VOICES_ENDPOINT: &str = concat!(rest_base!(), "/voices");
 
 /// Fréquence de l'audio produit (audio/l16 par défaut en flux).
 pub const TTS_RATE: u32 = 24_000;
@@ -251,7 +251,7 @@ fn pcm16_to_f32(carry: &mut Option<u8>, mut bytes: &[u8], out: &mut Vec<f32>) {
     *carry = rest.first().copied();
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_recv_response(Some(RESPONSE_TIMEOUT))
@@ -482,6 +482,28 @@ fn split_after(text: &str, at: impl Fn(&str, usize) -> bool) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn endpoints_are_unchanged_by_the_api_version_constant() {
+        // Adresses écrites en entier avant la constante `api_version!` ; celle
+        // de la WebSocket est vérifiée par l'essai réel de la clé.
+        assert_eq!(
+            INTERACTIONS_ENDPOINT,
+            "https://generativelanguage.googleapis.com/v1beta/interactions"
+        );
+        assert_eq!(
+            VOICES_ENDPOINT,
+            "https://generativelanguage.googleapis.com/v1beta/voices"
+        );
+        assert_eq!(
+            crate::protocol::WS_ENDPOINT,
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        );
+        assert_eq!(
+            crate::models::MODELS_ENDPOINT,
+            "https://generativelanguage.googleapis.com/v1beta/models"
+        );
+    }
 
     #[test]
     fn request_streams_without_storage() {

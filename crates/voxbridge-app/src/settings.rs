@@ -19,6 +19,16 @@ pub fn load() -> (AppConfig, Option<String>) {
     }
 }
 
+/// Config enregistrée pour les commandes en ligne : valeurs par défaut si
+/// elle est absente ou illisible, sans rien déplacer (c'est l'interface qui
+/// met de côté un fichier illisible).
+pub fn peek() -> AppConfig {
+    config_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| toml::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
 fn load_from(path: &Path) -> (AppConfig, Option<String>) {
     let problem = match std::fs::read_to_string(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return (AppConfig::default(), None),

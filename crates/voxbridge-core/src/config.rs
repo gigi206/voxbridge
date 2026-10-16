@@ -232,16 +232,31 @@ impl Default for HibikiConfig {
     }
 }
 
+/// Modèles Gemini par défaut, essayés et retenus (spikes S-a et S-h) ;
+/// l'utilisateur en choisit d'autres parmi ceux que sa clé voit.
+pub const DEFAULT_TRANSLATE_MODEL: &str = "gemini-3.5-live-translate-preview";
+/// Voix : quotas gratuits séparés par modèle, essayés dans l'ordre.
+pub const DEFAULT_TTS_MODELS: [&str; 2] = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
+/// Transcription en direct (seul modèle de transcription directe le 2026-10-16).
+pub const DEFAULT_TRANSCRIBE_MODEL: &str = "gemini-3.5-transcribe-live";
+/// Texte (correction de la dictée) : 500 requêtes par jour au niveau gratuit.
+pub const DEFAULT_TEXT_MODEL: &str = "gemini-3.5-flash-lite";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeminiConfig {
+    /// Traduction vocale en direct (nom historique du champ).
     pub model: String,
+    /// Lecture à voix haute : le suivant prend le relais quand le quota du
+    /// jour du précédent est épuisé.
+    pub tts_models: Vec<String>,
 }
 
 impl Default for GeminiConfig {
     fn default() -> Self {
         Self {
-            model: "gemini-3.5-live-translate-preview".to_owned(),
+            model: DEFAULT_TRANSLATE_MODEL.to_owned(),
+            tts_models: DEFAULT_TTS_MODELS.map(str::to_owned).to_vec(),
         }
     }
 }
@@ -314,6 +329,20 @@ mod tests {
         assert_eq!(cfg.hibiki.weights.hf_repo(), "kyutai/hibiki-1b-rs-q8");
         assert_eq!(cfg.reader.gemini_voice, "fr-fr-advisor-1");
         assert_eq!(cfg.reader.engine, ReaderEngine::Gemini);
+        assert_eq!(cfg.gemini.model, "gemini-3.5-live-translate-preview");
+        assert_eq!(
+            cfg.gemini.tts_models,
+            ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"]
+        );
+    }
+
+    #[test]
+    fn older_gemini_section_keeps_its_model_and_gets_tts_defaults() {
+        // Configuration d'avant le choix des modèles : seul `model` existait.
+        let old = r#"{"gemini":{"model":"gemini-9.9-live-translate"}}"#;
+        let cfg: AppConfig = serde_json::from_str(old).unwrap();
+        assert_eq!(cfg.gemini.model, "gemini-9.9-live-translate");
+        assert_eq!(cfg.gemini.tts_models, GeminiConfig::default().tts_models);
     }
 
     #[test]
