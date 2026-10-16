@@ -246,6 +246,25 @@ impl Default for GeminiConfig {
     }
 }
 
+/// Voix Gemini TTS par défaut (choisie à l'écoute, spike S-h).
+pub const DEFAULT_GEMINI_VOICE: &str = "fr-fr-advisor-1";
+
+/// Lecture à voix haute.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReaderConfig {
+    /// Voix de la bibliothèque Gemini TTS (`voxbridge voices`).
+    pub gemini_voice: String,
+}
+
+impl Default for ReaderConfig {
+    fn default() -> Self {
+        Self {
+            gemini_voice: DEFAULT_GEMINI_VOICE.to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -253,6 +272,7 @@ pub struct AppConfig {
     pub outgoing: OutgoingConfig,
     pub hibiki: HibikiConfig,
     pub gemini: GeminiConfig,
+    pub reader: ReaderConfig,
 }
 
 impl AppConfig {
@@ -278,6 +298,7 @@ mod tests {
             OriginalMix::Ducked { level: 0.2 }
         );
         assert_eq!(cfg.hibiki.weights.hf_repo(), "kyutai/hibiki-1b-rs-q8");
+        assert_eq!(cfg.reader.gemini_voice, "fr-fr-advisor-1");
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod gui;
 mod incoming;
 mod monitor;
 mod outgoing;
+mod reader;
 mod secrets;
 mod settings;
 mod theme;
@@ -40,6 +41,14 @@ enum Cmd {
     Outgoing(OutgoingArgs),
     /// Traduit le son d'une application dans ton casque.
     Incoming(IncomingArgs),
+    /// Lit un texte à voix haute (Gemini TTS).
+    Read(ReadArgs),
+    /// Liste les voix Gemini en français.
+    Voices {
+        /// Ajoute les voix du français canadien.
+        #[arg(long)]
+        canada: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -127,6 +136,29 @@ struct IncomingArgs {
     cycles: Option<u32>,
 }
 
+#[derive(Debug, clap::Args)]
+struct ReadArgs {
+    /// Texte à lire (sinon `--file`).
+    #[arg(required_unless_present = "file", conflicts_with = "file")]
+    text: Vec<String>,
+    /// Fichier texte à lire.
+    #[arg(long)]
+    file: Option<std::path::PathBuf>,
+    /// Voix Gemini (voir `voxbridge voices`).
+    #[arg(long, default_value = voxbridge_core::config::DEFAULT_GEMINI_VOICE)]
+    voice: String,
+    /// Modèle Gemini TTS (défaut : Flash-Lite, puis Flash quand son quota du
+    /// jour est épuisé).
+    #[arg(long)]
+    model: Option<String>,
+    /// `node.name` de la sortie (défaut : sortie par défaut).
+    #[arg(long)]
+    output: Option<String>,
+    /// Développement : taille maximale d'un morceau envoyé à Gemini.
+    #[arg(long, hide = true, default_value_t = voxbridge_gemini::tts::MAX_CHUNK_CHARS)]
+    chunk_chars: usize,
+}
+
 fn main() -> Result<()> {
     // Fournisseur cryptographique de rustls choisi explicitement (ring) : ne
     // dépend pas des fonctionnalités que les dépendances activent.
@@ -139,6 +171,32 @@ fn main() -> Result<()> {
         Some(Cmd::Apps) => incoming::list_apps(),
         Some(Cmd::Outgoing(args)) => outgoing::run(args),
         Some(Cmd::Incoming(args)) => incoming::run(args),
+        Some(Cmd::Read(args)) => {
+            let text = match &args.file {
+                Some(path) => std::fs::read_to_string(path)?,
+                None => args.text.join(" "),
+            };
+            reader::run_cli(
+                &text,
+                reader::ReadSettings {
+                    models: match args.model {
+                        Some(model) => vec![model],
+                        None => reader::GEMINI_TTS_MODELS.map(str::to_owned).to_vec(),
+                    },
+                    voice: args.voice,
+                    output: args.output,
+                    chunk_chars: args.chunk_chars,
+                },
+            )
+        }
+        Some(Cmd::Voices { canada }) => {
+            let languages: &[&str] = if canada {
+                &["fr-FR", "fr-CA"]
+            } else {
+                &["fr-FR"]
+            };
+            reader::list_voices_cli(languages)
+        }
     }
 }
 

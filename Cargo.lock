@@ -4537,6 +4537,7 @@ name = "voxbridge-gemini"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
  "futures-util",
  "hound",
@@ -4548,6 +4549,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "ureq",
  "voxbridge-core",
 ]
 

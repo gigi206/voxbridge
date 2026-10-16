@@ -108,7 +108,7 @@ pub fn start(
     }
 }
 
-fn lock(pw: &SharedPw) -> std::sync::MutexGuard<'_, PwThread> {
+pub(crate) fn lock(pw: &SharedPw) -> std::sync::MutexGuard<'_, PwThread> {
     pw.lock().unwrap_or_else(|e| e.into_inner())
 }
 

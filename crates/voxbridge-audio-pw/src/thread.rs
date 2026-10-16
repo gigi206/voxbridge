@@ -17,6 +17,7 @@ use voxbridge_core::playout::PlayoutConfig;
 
 use crate::incoming::{self, IncomingSession, IncomingSetup, IncomingStats, PortInfo};
 use crate::mic::{self, CaptureStats, MicCapture};
+use crate::speech::{self, SpeechStats};
 use crate::virtual_mic::{self, PlayoutCounters};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -90,6 +91,14 @@ enum Command {
         translation_consumer: rtrb::Consumer<f32>,
         reply: mpsc::Sender<Result<Arc<IncomingStats>, AudioError>>,
     },
+    StartSpeech {
+        consumer: rtrb::Consumer<f32>,
+        rate: u32,
+        output: Option<String>,
+        input_done: Arc<AtomicBool>,
+        reply: mpsc::Sender<Result<Arc<SpeechStats>, AudioError>>,
+    },
+    StopSpeech(mpsc::Sender<()>),
     StopOutgoing(mpsc::Sender<()>),
     StopIncoming(mpsc::Sender<()>),
     StopStreams(mpsc::Sender<()>),
@@ -217,6 +226,31 @@ impl PwThread {
             translation_consumer,
             reply,
         })?
+    }
+
+    /// Lit le ring `consumer` (F32 mono à `rate` Hz) sur la sortie par défaut
+    /// ou `output` ; remplace une lecture en cours. `input_done` : tout l'audio
+    /// est écrit (la fin est jouée sans attendre le pré-remplissage).
+    pub fn start_speech(
+        &self,
+        consumer: rtrb::Consumer<f32>,
+        rate: u32,
+        output: Option<&str>,
+        input_done: Arc<AtomicBool>,
+    ) -> Result<Arc<SpeechStats>, AudioError> {
+        let output = output.map(str::to_owned);
+        self.request(|reply| Command::StartSpeech {
+            consumer,
+            rate,
+            output,
+            input_done,
+            reply,
+        })?
+    }
+
+    /// Arrête la lecture à voix haute.
+    pub fn stop_speech(&self) -> Result<(), AudioError> {
+        self.request(Command::StopSpeech)
     }
 
     /// Arrête le flux sortant (micro physique et micro virtuel).
@@ -546,6 +580,9 @@ fn run(
 
     // Flux du sens sortant (le sens entrant vit dans `session`).
     let streams: Rc<RefCell<Vec<Keepalive>>> = Rc::default();
+    // Lecture à voix haute, indépendante des deux sens de traduction.
+    let speech: Rc<RefCell<Option<Keepalive>>> = Rc::default();
+    let speech_c = speech.clone();
     let (ml, core_c, g, s, m, sess, mic_c, closing_c) = (
         mainloop.clone(),
         core.clone(),
@@ -626,6 +663,27 @@ fn run(
             };
             let _ = reply.send(result);
         }
+        Command::StartSpeech {
+            consumer,
+            rate,
+            output,
+            input_done,
+            reply,
+        } => {
+            // L'ancienne lecture s'arrête avant que la nouvelle ne prenne son nom.
+            *speech_c.borrow_mut() = None;
+            let result = speech::start(&core_c, consumer, rate, output.as_deref(), input_done).map(
+                |(keepalive, stats)| {
+                    *speech_c.borrow_mut() = Some(keepalive);
+                    stats
+                },
+            );
+            let _ = reply.send(result);
+        }
+        Command::StopSpeech(reply) => {
+            *speech_c.borrow_mut() = None;
+            let _ = reply.send(());
+        }
         Command::StopOutgoing(reply) => {
             *mic_c.borrow_mut() = None;
             s.borrow_mut().clear();
@@ -637,6 +695,7 @@ fn run(
             stop_session(&m, &sess);
             *mic_c.borrow_mut() = None;
             s.borrow_mut().clear();
+            *speech_c.borrow_mut() = None;
             let _ = reply.send(());
         }
         Command::Quit => {
@@ -644,6 +703,7 @@ fn run(
             stop_session(&m, &sess);
             *mic_c.borrow_mut() = None;
             s.borrow_mut().clear();
+            *speech_c.borrow_mut() = None;
             ml.quit();
         }
     });
@@ -666,6 +726,7 @@ fn run(
     stop_session(&metadata, &session);
     *mic.borrow_mut() = None;
     streams.borrow_mut().clear();
+    *speech.borrow_mut() = None;
     // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
     let _ = roundtrip(&mainloop, &core, &lost);
 }

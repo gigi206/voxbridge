@@ -1,6 +1,6 @@
 [package]
 name = "voxbridge-gemini"
-description = "Client Gemini Live (traduction vocale) de voxbridge"
+description = "Client Gemini (traduction vocale, lecture à voix haute) de voxbridge"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,8 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 rustls.workspace = true
+ureq.workspace = true
+base64.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true

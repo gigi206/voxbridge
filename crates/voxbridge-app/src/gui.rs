@@ -22,6 +22,10 @@ use crate::secrets::{self, KeySource};
 use crate::weights_dl::{self, DownloadMsg};
 use crate::{monitor, settings, theme};
 
+mod reading;
+
+use reading::ReadingUi;
+
 /// Langues proposées (codes BCP-47) ; Gemini en accepte plus de 70.
 const LANGUAGES: &[(&str, &str)] = &[
     ("fr", "français"),
@@ -224,6 +228,13 @@ enum KeyCheck {
     Done(Result<(), String>),
 }
 
+/// Onglets de la fenêtre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Translation,
+    Reading,
+}
+
 struct VoxApp {
     cfg: AppConfig,
     saved_cfg: AppConfig,
@@ -261,6 +272,8 @@ struct VoxApp {
     /// Développement : démarre `outgoing` ou `incoming` au lancement.
     autostart: Option<String>,
     slots: Arc<Mutex<Slots>>,
+    tab: Tab,
+    reading: ReadingUi,
 }
 
 impl VoxApp {
@@ -321,6 +334,12 @@ impl VoxApp {
                 .map(|p| (p, Instant::now(), false)),
             autostart: std::env::var("VOXBRIDGE_AUTOSTART").ok(),
             slots,
+            // Développement : VOXBRIDGE_TAB=lecture ouvre l'onglet de lecture.
+            tab: match std::env::var("VOXBRIDGE_TAB").as_deref() {
+                Ok("lecture") => Tab::Reading,
+                _ => Tab::Translation,
+            },
+            reading: ReadingUi::default(),
         };
         app.refresh_key();
         app.key_panel_first = app.key.is_none();
@@ -581,6 +600,7 @@ impl Drop for VoxApp {
         if let Some(dl) = &self.download {
             dl.cancel.store(true, Ordering::Relaxed);
         }
+        self.reading.stop();
         // Arrête proprement les flux (rend aux applis leur routage) avant
         // PipeWire, arrêts déjà lancés compris.
         Slots::stop_all(&self.slots);
@@ -596,6 +616,7 @@ impl eframe::App for VoxApp {
         self.drain_messages();
         self.drain_download();
         self.drain_key_check();
+        self.drain_reading();
         self.refresh_hibiki_present(false);
         self.refresh_nodes();
         self.autosave();
@@ -608,6 +629,7 @@ impl eframe::App for VoxApp {
             || self.outgoing.restart_pending
             || self.incoming.restart_pending
             || downloading
+            || self.reading.running()
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else {
@@ -642,9 +664,12 @@ impl eframe::App for VoxApp {
         egui::Panel::bottom("pied")
             .frame(bar(8, bottom))
             .show(ui, |ui| {
-                ui.label(theme::hint(
-                    "Casque obligatoire. Avec Gemini, l'audio est envoyé à Google.",
-                ));
+                ui.label(theme::hint(match self.tab {
+                    Tab::Translation => {
+                        "Casque obligatoire. Avec Gemini, l'audio est envoyé à Google."
+                    }
+                    Tab::Reading => "Avec Gemini, le texte est envoyé à Google.",
+                }));
             });
         egui::CentralPanel::default()
             .frame(
@@ -660,7 +685,18 @@ impl eframe::App for VoxApp {
                             theme::callout(ui, theme::ERROR, &AudioError::Lost.to_string());
                             ui.add_space(12.0);
                         }
-                        if ui.available_width() >= TWO_COLUMNS_MIN_WIDTH {
+                        theme::segmented(
+                            ui,
+                            &mut self.tab,
+                            &[
+                                (Tab::Translation, "Traduction", None),
+                                (Tab::Reading, "Lecture à voix haute", None),
+                            ],
+                        );
+                        ui.add_space(12.0);
+                        if self.tab == Tab::Reading {
+                            theme::card(ui, |ui| self.reading_card(ui, &ctx));
+                        } else if ui.available_width() >= TWO_COLUMNS_MIN_WIDTH {
                             ui.spacing_mut().item_spacing.x = 16.0;
                             ui.columns(2, |cols| {
                                 theme::card(&mut cols[0], |ui| self.outgoing_column(ui, &ctx));
