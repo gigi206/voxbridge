@@ -4743,6 +4743,7 @@ dependencies = [
  "toml",
  "voxbridge-audio-pw",
  "voxbridge-core",
+ "voxbridge-fetch",
  "voxbridge-gemini",
  "voxbridge-hibiki",
  "voxbridge-sherpa",
@@ -4777,6 +4778,7 @@ name = "voxbridge-fetch"
 version = "0.1.0"
 dependencies = [
  "bzip2",
+ "rustix 1.1.5",
  "sha2",
  "tar",
  "ureq 3.4.2",

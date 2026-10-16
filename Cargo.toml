@@ -35,6 +35,8 @@ ureq = "3.4.2"
 sha2 = "0.11.1"
 tar = "0.4.46"
 bzip2 = "0.6.1"
+# Place libre (statvfs) sans code unsafe ; déjà dans le lock (via d'autres dépendances).
+rustix = { version = "1.1.5", default-features = false, features = ["std", "fs"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

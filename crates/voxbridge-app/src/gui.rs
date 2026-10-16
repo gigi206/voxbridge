@@ -20,12 +20,14 @@ use voxbridge_gemini::models::Family;
 
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
 use crate::secrets::{self, KeySource};
-use crate::weights_dl::{self, DownloadMsg};
+use crate::weights_dl;
 use crate::{monitor, settings, theme};
 
+mod local_models;
 mod models;
 mod reading;
 
+use local_models::{LocalModel, LocalModels};
 use models::ModelList;
 use reading::ReadingUi;
 
@@ -215,16 +217,6 @@ impl FlowUi {
     }
 }
 
-/// Téléchargement des poids Hibiki en cours ou terminé.
-struct DownloadUi {
-    weights: HibikiWeights,
-    rx: mpsc::Receiver<DownloadMsg>,
-    cancel: Arc<AtomicBool>,
-    progress: Option<(String, u64, u64)>,
-    error: Option<String>,
-    running: bool,
-}
-
 /// Vérification de la clé Gemini (« Tester »).
 enum KeyCheck {
     Running(mpsc::Receiver<Result<(), String>>),
@@ -270,7 +262,6 @@ struct VoxApp {
     key_delete_confirm: bool,
     /// Poids Hibiki choisis et leur présence, recalculée quand le choix change.
     hibiki_present: (HibikiWeights, bool),
-    download: Option<DownloadUi>,
     screenshot: Option<(String, Instant, bool)>,
     /// Développement : démarre `outgoing` ou `incoming` au lancement.
     autostart: Option<String>,
@@ -279,6 +270,8 @@ struct VoxApp {
     reading: ReadingUi,
     /// Modèles Gemini proposés dans les réglages.
     models: ModelList,
+    /// Modèles locaux : téléchargements et suppressions.
+    local_models: LocalModels,
 }
 
 impl VoxApp {
@@ -331,7 +324,6 @@ impl VoxApp {
             key_panel_first: false,
             key_delete_confirm: false,
             hibiki_present: (weights, flows::hibiki_weights_present(weights)),
-            download: None,
             // Capture d'écran de développement : VOXBRIDGE_SCREENSHOT=fichier.ppm
             // (après VOXBRIDGE_SCREENSHOT_DELAY secondes, 1,5 par défaut).
             screenshot: std::env::var("VOXBRIDGE_SCREENSHOT")
@@ -346,6 +338,7 @@ impl VoxApp {
             },
             reading: ReadingUi::default(),
             models: ModelList::default(),
+            local_models: LocalModels::default(),
         };
         app.refresh_key();
         app.key_panel_first = app.key.is_none();
@@ -410,53 +403,11 @@ impl VoxApp {
         }
     }
 
-    fn drain_download(&mut self) {
-        let Some(dl) = &mut self.download else {
-            return;
-        };
-        while let Ok(msg) = dl.rx.try_recv() {
-            match msg {
-                DownloadMsg::Progress { file, done, total } => {
-                    dl.progress = Some((file, done, total))
-                }
-                DownloadMsg::Done(result) => {
-                    dl.running = false;
-                    dl.error = result.err();
-                }
-            }
-        }
-        if !dl.running && dl.error.is_none() {
-            self.download = None;
-            self.refresh_hibiki_present(true);
-        }
-    }
-
     fn refresh_hibiki_present(&mut self, force: bool) {
         let weights = self.cfg.hibiki.weights;
         if force || self.hibiki_present.0 != weights {
             self.hibiki_present = (weights, flows::hibiki_weights_present(weights));
         }
-    }
-
-    fn start_download(&mut self, ctx: &egui::Context) {
-        let (tx, rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let ctx = ctx.clone();
-        let weights = self.cfg.hibiki.weights;
-        weights_dl::spawn(
-            weights,
-            tx,
-            cancel.clone(),
-            Arc::new(move || ctx.request_repaint()),
-        );
-        self.download = Some(DownloadUi {
-            weights,
-            rx,
-            cancel,
-            progress: None,
-            error: None,
-            running: true,
-        });
     }
 
     fn autosave(&mut self) {
@@ -603,9 +554,7 @@ impl VoxApp {
 
 impl Drop for VoxApp {
     fn drop(&mut self) {
-        if let Some(dl) = &self.download {
-            dl.cancel.store(true, Ordering::Relaxed);
-        }
+        self.local_models.cancel_all();
         self.reading.shutdown();
         // Arrête proprement les flux (rend aux applis leur routage) avant
         // PipeWire, arrêts déjà lancés compris.
@@ -620,7 +569,7 @@ impl Drop for VoxApp {
 impl eframe::App for VoxApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_messages();
-        self.drain_download();
+        self.drain_local_models();
         self.drain_key_check();
         self.drain_reading();
         self.drain_models(ctx);
@@ -629,15 +578,13 @@ impl eframe::App for VoxApp {
         self.autosave();
         self.apply_settings_changes(ctx);
         self.handle_screenshot(ctx);
-        let downloading = self.download.as_ref().is_some_and(|d| d.running);
         if self.outgoing.running()
             || self.incoming.running()
             || self.changed_at.is_some()
             || self.outgoing.restart_pending
             || self.incoming.restart_pending
-            || downloading
+            || self.local_models.downloading()
             || self.reading.running()
-            || self.reading.downloading()
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else {
@@ -723,6 +670,7 @@ impl eframe::App for VoxApp {
         if self.key_delete_confirm {
             self.key_delete_modal(&ctx);
         }
+        self.local_delete_modal(&ctx);
         theme::window_edges(&ctx);
     }
 
@@ -1214,55 +1162,6 @@ impl VoxApp {
                 self.key_button(ui);
             });
         });
-        if !present {
-            let ctx = ui.ctx().clone();
-            ui.horizontal(|ui| match &self.download {
-                Some(dl) if dl.running => {
-                    if dl.weights != weights {
-                        ui.label(theme::sub(format!(
-                            "téléchargement de {}",
-                            dl.weights.label()
-                        )));
-                    }
-                    let (file, done, total) = dl.progress.clone().unwrap_or_default();
-                    let fraction = if total > 0 {
-                        done as f32 / total as f32
-                    } else {
-                        0.0
-                    };
-                    ui.add(
-                        egui::ProgressBar::new(fraction)
-                            .desired_width(280.0)
-                            .fill(theme::ACCENT)
-                            .text(format!(
-                                "{file} {}/{} Go",
-                                fr(done as f64 / 1e9, 2),
-                                fr(total as f64 / 1e9, 2)
-                            )),
-                    );
-                    if ui.small_button("annuler").clicked() {
-                        dl.cancel.store(true, Ordering::Relaxed);
-                    }
-                }
-                _ => {
-                    let size = weights_dl::download_size(weights).map_or(String::new(), |s| {
-                        format!(" ({} Go)", fr(s as f64 / 1e9, 1))
-                    });
-                    if ui
-                        .button(format!(
-                            "télécharger les poids de {}{size}",
-                            weights.label()
-                        ))
-                        .clicked()
-                    {
-                        self.start_download(&ctx);
-                    }
-                }
-            });
-        }
-        if let Some(DownloadUi { error: Some(e), .. }) = &self.download {
-            theme::callout(ui, theme::ERROR, &format!("téléchargement : {e}"));
-        }
         if let Some(message) = &self.key_message {
             theme::callout(ui, theme::ERROR, &format!("trousseau : {message}"));
         }
@@ -1439,6 +1338,11 @@ impl VoxApp {
                                     );
                                 }
                             });
+                        ui.end_row();
+
+                        ui.label("");
+                        let selected = LocalModel::Hibiki(self.cfg.hibiki.weights);
+                        self.local_model_row(ui, selected);
                         ui.end_row();
 
                         ui.label(theme::sub("Ressemblance de ma voix"));

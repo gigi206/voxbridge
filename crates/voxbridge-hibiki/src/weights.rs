@@ -91,6 +91,24 @@ pub fn local_dir(weights: HibikiWeights) -> Option<PathBuf> {
     voxbridge_fetch::is_complete(&dir, pinned(weights)?.files).then_some(dir)
 }
 
+/// Place libérée en supprimant ces poids : Mimi et le tokenizer, s'ils sont
+/// partagés (liens physiques) avec l'autre variante, restent.
+pub fn removable_size(weights: HibikiWeights) -> u64 {
+    target_dir(weights).map_or(0, |dir| voxbridge_fetch::removable_size(&dir))
+}
+
+/// Supprime ces poids (refusé pendant leur téléchargement) ; renvoie les
+/// octets libérés. L'autre variante garde ses fichiers communs.
+pub fn remove(weights: HibikiWeights) -> Result<u64, String> {
+    let dir = target_dir(weights).ok_or("dossier personnel introuvable")?;
+    let freed = voxbridge_fetch::remove_install(&dir)?;
+    // Dossier du dépôt (`kyutai/hibiki-1b-rs-q8`) vide : retiré aussi.
+    if let Some(repo) = dir.parent() {
+        let _ = std::fs::remove_dir(repo);
+    }
+    Ok(freed)
+}
+
 /// Taille totale à télécharger, en octets.
 pub fn download_size(weights: HibikiWeights) -> Option<u64> {
     Some(pinned(weights)?.files.iter().map(|(_, size, _)| size).sum())

@@ -35,12 +35,16 @@ pub const SIWIS: PinnedArchive = PinnedArchive {
         ("espeak-ng-data/intonations", 2_040, ""),
         ("espeak-ng-data/fr_dict", 63_727, ""),
     ],
+    // Mesuré après extraction (359 fichiers), le 2026-10-16.
+    installed: 81_146_921,
 };
 
 const URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-fr_FR-siwis-medium.tar.bz2";
 
 /// Taille à télécharger, en octets.
 pub const DOWNLOAD_SIZE: u64 = SIWIS.file.1;
+/// Place occupée une fois installée, en octets.
+pub const DISK_SIZE: u64 = SIWIS.installed;
 
 fn target_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
@@ -55,6 +59,17 @@ fn target_dir() -> Option<PathBuf> {
 pub fn local_dir() -> Option<PathBuf> {
     let dir = target_dir()?;
     voxbridge_fetch::is_complete(&dir, SIWIS.check).then_some(dir)
+}
+
+/// Place libérée en supprimant la voix.
+pub fn removable_size() -> u64 {
+    target_dir().map_or(0, |dir| voxbridge_fetch::removable_size(&dir))
+}
+
+/// Supprime la voix (refusé pendant son téléchargement) ; renvoie les octets
+/// libérés.
+pub fn remove() -> Result<u64, String> {
+    voxbridge_fetch::remove_install(&target_dir().ok_or("dossier personnel introuvable")?)
 }
 
 /// Télécharge (archive vérifiée) et extrait la voix.

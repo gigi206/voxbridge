@@ -42,6 +42,89 @@ pub fn is_complete(dir: &Path, files: &[PinnedFile]) -> bool {
     })
 }
 
+/// Marge laissée libre sur le disque en plus de ce qu'une installation écrit.
+pub const SPACE_MARGIN: u64 = 200_000_000;
+
+/// « 4,6 Go », « 475 Mo », « 12 Ko » (unités décimales, virgule française).
+pub fn human_size(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.1} Go", bytes as f64 / 1e9).replace('.', ",")
+    } else if bytes >= 1_000_000 {
+        format!("{} Mo", bytes / 1_000_000)
+    } else {
+        format!("{} Ko", bytes.div_ceil(1_000))
+    }
+}
+
+/// Octets disponibles sur le disque de `path` (ou de son plus proche dossier
+/// existant).
+pub fn free_space(path: &Path) -> Result<u64, String> {
+    let existing = path
+        .ancestors()
+        .find(|p| p.exists())
+        .ok_or("aucun dossier existant")?;
+    let stat = rustix::fs::statvfs(existing).map_err(|e| e.to_string())?;
+    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
+/// Refuse une installation qui écrirait `needed` octets dans `dir` sans
+/// laisser [`SPACE_MARGIN`] libres.
+pub fn check_space(dir: &Path, needed: u64) -> Result<(), String> {
+    let free = free_space(dir)?;
+    let wanted = needed.saturating_add(SPACE_MARGIN);
+    if wanted > free {
+        return Err(format!(
+            "place insuffisante sur le disque : {} nécessaires (marge comprise), {} libres",
+            human_size(wanted),
+            human_size(free)
+        ));
+    }
+    Ok(())
+}
+
+/// Octets libérés en supprimant `dir` : seuls les fichiers sans autre lien
+/// physique comptent (un fichier partagé avec une autre variante reste).
+pub fn removable_size(dir: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        // `DirEntry::metadata` ne suit pas les liens symboliques.
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => removable_size(&e.path()),
+            Ok(m) if m.is_file() && m.nlink() == 1 => m.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Supprime une installation (dossier final et dossier partiel) sous le
+/// verrou des téléchargements ; renvoie les octets libérés.
+pub fn remove_install(dir: &Path) -> Result<u64, String> {
+    let lock_path = dir.with_extension("lock");
+    let lock = match File::create(&lock_path) {
+        Ok(lock) => lock,
+        // Dossier parent absent : rien d'installé.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e.to_string()),
+    };
+    lock.try_lock()
+        .map_err(|_| "téléchargement en cours : l'annuler d'abord".to_owned())?;
+    let partial = dir.with_extension("partial");
+    let freed = removable_size(dir) + removable_size(&partial);
+    for d in [dir, partial.as_path()] {
+        if d.exists() {
+            std::fs::remove_dir_all(d).map_err(|e| e.to_string())?;
+        }
+    }
+    drop(lock);
+    let _ = std::fs::remove_file(lock_path);
+    Ok(freed)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadProgress {
     pub file: String,
@@ -76,6 +159,18 @@ pub fn install(
         return Ok(());
     }
     let partial = dir.with_extension("partial");
+    // Place à prévoir : fichiers ni déjà là (dossier final ou partiel), ni
+    // réutilisables d'une autre variante (même nom et même taille).
+    let reusable = others();
+    let needed: u64 = files
+        .iter()
+        .filter(|&&(name, size, _)| {
+            let here = |d: &Path| d.join(name).metadata().is_ok_and(|m| m.len() == size);
+            !here(dir) && !here(&partial) && !reusable.iter().any(|o| here(o))
+        })
+        .map(|(_, size, _)| size)
+        .sum();
+    check_space(parent, needed)?;
     // Dossier final incomplet (fichier tronqué ou disparu) : il redevient un
     // dossier partiel, dont les fichiers intacts ne sont pas retéléchargés.
     if dir.exists() {
@@ -138,6 +233,9 @@ pub struct PinnedArchive {
     /// Fichiers attendus après extraction (nom relatif, taille ; le SHA-256
     /// n'est pas relu) : le dossier est complet s'ils sont tous là.
     pub check: &'static [PinnedFile],
+    /// Place occupée une fois extraite (octets) : l'archive et son contenu
+    /// coexistent pendant l'extraction.
+    pub installed: u64,
 }
 
 /// Étape affichée pendant l'extraction (après le téléchargement).
@@ -187,6 +285,12 @@ pub fn install_archive(
             }
         }
     }
+    // Pic : archive (sauf si déjà là, vérifiée plus bas) + contenu extrait.
+    let archive_there = archive_path.metadata().is_ok_and(|m| m.len() == size);
+    check_space(
+        parent,
+        if archive_there { 0 } else { size } + archive.installed,
+    )?;
     std::fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
     let present = archive_path.metadata().is_ok_and(|m| m.len() == size)
         && file_sha256(&archive_path)? == sha256;
@@ -806,6 +910,56 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn sizes_read_in_french() {
+        assert_eq!(human_size(4_600_000_000), "4,6 Go");
+        assert_eq!(human_size(475_271_763), "475 Mo");
+        assert_eq!(human_size(643_854), "644 Ko");
+    }
+
+    #[test]
+    fn space_check_refuses_more_than_the_disk_holds() {
+        let root = test_dir("place");
+        let free = free_space(&root.join("pas/encore/créé")).unwrap();
+        assert!(free > 0);
+        check_space(&root, 0).unwrap();
+        let error = check_space(&root, free).unwrap_err();
+        assert!(error.contains("place insuffisante"), "{error}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removal_frees_only_unshared_files_and_respects_the_lock() {
+        let root = test_dir("suppression");
+        let (a, b) = (root.join("variante-a"), root.join("variante-b"));
+        std::fs::create_dir_all(a.join("sous")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("propre.bin"), [0u8; 1000]).unwrap();
+        std::fs::write(a.join("sous/aussi.bin"), [0u8; 10]).unwrap();
+        std::fs::write(a.join("commun.bin"), [0u8; 500]).unwrap();
+        std::fs::hard_link(a.join("commun.bin"), b.join("commun.bin")).unwrap();
+        assert_eq!(removable_size(&a), 1010);
+        assert_eq!(removable_size(&root.join("absent")), 0);
+
+        // Téléchargement en cours : refusé, rien n'est touché.
+        let held = File::create(a.with_extension("lock")).unwrap();
+        held.try_lock().unwrap();
+        assert!(remove_install(&a).unwrap_err().contains("en cours"));
+        assert!(a.join("propre.bin").exists());
+        drop(held);
+
+        std::fs::create_dir_all(a.with_extension("partial")).unwrap();
+        std::fs::write(a.with_extension("partial").join("x"), [0u8; 7]).unwrap();
+        assert_eq!(remove_install(&a).unwrap(), 1017);
+        assert!(!a.exists() && !a.with_extension("partial").exists());
+        assert!(!a.with_extension("lock").exists());
+        // Le fichier partagé reste entier dans l'autre variante.
+        assert_eq!(std::fs::read(b.join("commun.bin")).unwrap().len(), 500);
+        assert_eq!(removable_size(&b), 500);
+        assert_eq!(remove_install(&root.join("jamais/installé")).unwrap(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Archive `.tar.bz2` de test : `entries` sous `root/`.
     fn tar_bz2(root: &str, entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
@@ -845,6 +999,7 @@ mod tests {
             file: ("voix.tar.bz2", data.len() as u64, sha),
             root: "voix",
             check,
+            installed: 100,
         };
         let server = serve(vec![("voix.tar.bz2", data.clone())], Serve::Ranges);
         let dir = root_dir.join("voix");

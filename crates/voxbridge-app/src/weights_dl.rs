@@ -23,6 +23,33 @@ pub fn download_size(weights: HibikiWeights) -> Option<u64> {
     }
 }
 
+/// Place libérée en supprimant ces poids (fichiers partagés avec l'autre
+/// variante exclus).
+pub fn removable_size(weights: HibikiWeights) -> u64 {
+    #[cfg(feature = "hibiki")]
+    {
+        voxbridge_hibiki::weights::removable_size(weights)
+    }
+    #[cfg(not(feature = "hibiki"))]
+    {
+        let _ = weights;
+        0
+    }
+}
+
+/// Supprime ces poids ; renvoie les octets libérés.
+pub fn remove(weights: HibikiWeights) -> Result<u64, String> {
+    #[cfg(feature = "hibiki")]
+    {
+        voxbridge_hibiki::weights::remove(weights)
+    }
+    #[cfg(not(feature = "hibiki"))]
+    {
+        let _ = weights;
+        Err("voxbridge a été compilé sans Hibiki".into())
+    }
+}
+
 pub fn spawn(
     weights: HibikiWeights,
     tx: mpsc::Sender<DownloadMsg>,

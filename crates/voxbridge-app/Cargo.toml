@@ -15,6 +15,7 @@ voxbridge-core.workspace = true
 voxbridge-gemini = { path = "../voxbridge-gemini" }
 voxbridge-audio-pw = { path = "../voxbridge-audio-pw" }
 voxbridge-sherpa.workspace = true
+voxbridge-fetch.workspace = true
 voxbridge-hibiki = { path = "../voxbridge-hibiki", optional = true }
 anyhow.workspace = true
 clap.workspace = true

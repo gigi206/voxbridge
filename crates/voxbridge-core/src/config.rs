@@ -181,7 +181,7 @@ impl Default for OutgoingConfig {
 }
 
 /// Poids Hibiki publiés par Kyutai pour le backend Rust (candle).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HibikiWeights {
     /// GGUF Q8_0, LM ≈ 1,91 Go.
