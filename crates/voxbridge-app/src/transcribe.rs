@@ -1,0 +1,415 @@
+//! `voxbridge transcribe` : essai des moteurs de reconnaissance sur des
+//! fichiers WAV, au rythme réel (comme un micro). Dictée : un fichier = un
+//! appui, texte et délai après le relâchement. Sous-titres : fichiers
+//! enchaînés (silences entre eux), partiels et finals horodatés.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use clap::ValueEnum;
+use voxbridge_core::stt::{STT_RATE, SttEvent};
+use voxbridge_gemini::models::Family;
+use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
+use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, NemotronStream, Vad};
+use voxbridge_sherpa::stt::{self as local, CohereDictation, LocalSubtitles};
+
+use crate::secrets;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum EngineArg {
+    Gemini,
+    Nemotron,
+    Cohere,
+    /// Sous-titres : Nemotron en direct, Cohere pour le texte définitif.
+    Hybride,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ModeArg {
+    /// Un fichier = un appui de dictée.
+    Dictee,
+    /// Fichiers enchaînés, comme le son d'une vidéo.
+    SousTitres,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct TranscribeArgs {
+    #[arg(long, value_enum)]
+    engine: EngineArg,
+    #[arg(long, value_enum, default_value_t = ModeArg::Dictee)]
+    mode: ModeArg,
+    /// Langue parlée (BCP-47), ou « auto » (Gemini, Nemotron).
+    #[arg(long, default_value = "fr-FR")]
+    lang: String,
+    /// Gemini : mode SMART (mise en forme) au lieu de VERBATIM.
+    #[arg(long)]
+    smart: bool,
+    /// Gemini : modèle de transcription (voir `voxbridge models`).
+    #[arg(long)]
+    model: Option<String>,
+    /// Dossier des modèles locaux (défaut : ~/.cache/voxbridge/models/sherpa).
+    #[arg(long)]
+    models_dir: Option<PathBuf>,
+    /// Sous-titres : silence entre deux fichiers (s).
+    #[arg(long, default_value_t = 3.0)]
+    gap: f32,
+    /// Développement : pause qui coupe un morceau de dictée Cohere (s).
+    #[arg(long, hide = true, default_value_t = local::DICTATION_SILENCE)]
+    vad_silence: f32,
+    /// Développement : durée maximale d'un morceau de dictée Cohere (s).
+    #[arg(long, hide = true, default_value_t = local::DICTATION_MAX_SPEECH)]
+    vad_max: f32,
+    /// Développement : affiche chaque partiel (sous-titres).
+    #[arg(long, hide = true)]
+    partials: bool,
+    /// Résultats : texte par fichier (dictée) ou JSON {fichier: texte}.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+}
+
+const CHUNK: usize = STT_RATE as usize / 10;
+
+/// Appelle `each` avec des blocs de 100 ms, au rythme réel.
+fn paced(samples: &[f32], mut each: impl FnMut(&[f32])) {
+    let t0 = Instant::now();
+    for (i, chunk) in samples.chunks(CHUNK).enumerate() {
+        let due = t0 + Duration::from_millis(100 * i as u64);
+        if let Some(wait) = due.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        each(chunk);
+    }
+}
+
+fn clip_name(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    stem.strip_suffix("_16k").unwrap_or(&stem).to_owned()
+}
+
+/// « fr-FR » → « fr » (Nemotron, Cohere) ; « auto » gardé.
+fn primary(lang: &str) -> String {
+    lang.split('-').next().unwrap_or(lang).to_ascii_lowercase()
+}
+
+fn model_dir(args: &TranscribeArgs, model: AsrModel) -> Result<PathBuf> {
+    let root = match &args.models_dir {
+        Some(dir) => dir.clone(),
+        None => PathBuf::from(std::env::var_os("HOME").context("HOME absent")?)
+            .join(".cache/voxbridge/models/sherpa"),
+    };
+    let dir = model.dir_in(&root);
+    if !model.complete_in(&dir) {
+        bail!("{model:?} absent ou incomplet dans {}", dir.display());
+    }
+    Ok(dir)
+}
+
+fn gemini(args: &TranscribeArgs, mode: Mode) -> Result<(GeminiStt, mpsc::Receiver<SttEvent>)> {
+    let (key, _) = secrets::gemini_api_key()
+        .context("clé Gemini absente : variable d'environnement GEMINI_API_KEY ou trousseau")?;
+    let config = TranscribeConfig {
+        model: args
+            .model
+            .clone()
+            .unwrap_or_else(|| Family::Transcribe.default_model().to_owned()),
+        languages: if args.lang == "auto" {
+            Vec::new()
+        } else {
+            vec![args.lang.clone()]
+        },
+        smart: args.smart,
+    };
+    let (tx, rx) = mpsc::channel();
+    let stt = GeminiStt::spawn(key, config, mode, tx, Arc::new(|| {}))?;
+    Ok((stt, rx))
+}
+
+fn cohere(args: &TranscribeArgs) -> Result<(CohereWorker, PathBuf)> {
+    if args.lang == "auto" {
+        bail!("Cohere n'a pas de détection de langue : préciser --lang");
+    }
+    let worker = CohereWorker::spawn(model_dir(args, AsrModel::Cohere)?, asr::cohere_threads())?;
+    // Chargement (≈ 4,5 s) avant le premier essai, hors des délais mesurés.
+    let t = Instant::now();
+    worker
+        .submit(vec![0.0; STT_RATE as usize], &primary(&args.lang), true)
+        .recv()
+        .context("Cohere arrêté")?
+        .map_err(anyhow::Error::msg)?;
+    eprintln!("Cohere chargé en {:.1} s", t.elapsed().as_secs_f32());
+    Ok((
+        worker,
+        model_dir(args, AsrModel::Silero)?.join(asr::SILERO.0),
+    ))
+}
+
+pub fn run(args: TranscribeArgs) -> Result<()> {
+    match args.mode {
+        ModeArg::Dictee => dictation(&args),
+        ModeArg::SousTitres => subtitles(&args),
+    }
+}
+
+fn dictation(args: &TranscribeArgs) -> Result<()> {
+    if args.engine == EngineArg::Hybride {
+        bail!("le moteur hybride ne sert qu'aux sous-titres");
+    }
+    let mut report = String::new();
+    let mut lags = Vec::new();
+    let mut gemini_stt = None;
+    let mut nemotron = None;
+    let mut cohere_worker = None;
+    match args.engine {
+        EngineArg::Gemini => gemini_stt = Some(gemini(args, Mode::Dictation)?),
+        EngineArg::Nemotron => {
+            nemotron = Some(
+                Nemotron::load(&model_dir(args, AsrModel::Nemotron)?, 4)
+                    .map_err(anyhow::Error::msg)?,
+            )
+        }
+        EngineArg::Cohere => cohere_worker = Some(cohere(args)?),
+        EngineArg::Hybride => unreachable!(),
+    }
+    for path in &args.files {
+        let samples = asr::read_wav_16k(path).map_err(anyhow::Error::msg)?;
+        let (text, lag) = match args.engine {
+            EngineArg::Gemini => {
+                let (stt, rx) = gemini_stt.as_ref().expect("Gemini démarré");
+                stt.begin();
+                paced(&samples, |chunk| stt.audio(chunk));
+                let t = Instant::now();
+                stt.end();
+                let text = loop {
+                    match rx.recv_timeout(Duration::from_secs(20)) {
+                        Ok(SttEvent::Final { text, .. }) => break text,
+                        Ok(SttEvent::Failed(e)) => break format!("[échec : {e}]"),
+                        Ok(SttEvent::Notice(n)) => eprintln!("{n}"),
+                        Ok(SttEvent::Partial { .. }) => {}
+                        Err(_) => break "[aucune réponse en 20 s]".to_owned(),
+                    }
+                };
+                let lag = t.elapsed();
+                // Pause entre deux appuis.
+                std::thread::sleep(Duration::from_secs(1));
+                (text, lag)
+            }
+            EngineArg::Nemotron => {
+                let model = nemotron.as_ref().expect("Nemotron chargé").clone();
+                let mut stream = NemotronStream::new(model, &primary(&args.lang));
+                paced(&samples, |chunk| {
+                    stream.accept(chunk);
+                });
+                let t = Instant::now();
+                let text = stream.finish();
+                (text, t.elapsed())
+            }
+            EngineArg::Cohere => {
+                let (worker, silero) = cohere_worker.as_ref().expect("Cohere chargé");
+                let vad = Vad::load(silero, args.vad_silence, args.vad_max)
+                    .map_err(anyhow::Error::msg)?;
+                let mut dictation = CohereDictation::new(worker.clone(), vad, &primary(&args.lang));
+                paced(&samples, |chunk| dictation.push(chunk));
+                let t = Instant::now();
+                let text = dictation.finish().map_err(anyhow::Error::msg)?;
+                (text, t.elapsed())
+            }
+            EngineArg::Hybride => unreachable!(),
+        };
+        let name = clip_name(path);
+        let line = format!(
+            "{name}_16k.wav : final {:.2} s après le relâchement ({:.1} s de parole)\n   {text}\n",
+            lag.as_secs_f32(),
+            samples.len() as f32 / STT_RATE as f32
+        );
+        print!("{line}");
+        report.push_str(&line);
+        lags.push(lag.as_secs_f32());
+    }
+    lags.sort_by(f32::total_cmp);
+    if let (Some(median), Some(max)) = (lags.get(lags.len() / 2), lags.last()) {
+        eprintln!("délai après le relâchement : médiane {median:.2} s, max {max:.2} s");
+    }
+    if let Some(out) = &args.out {
+        std::fs::write(out, report)?;
+    }
+    Ok(())
+}
+
+/// Segment affiché : dernier texte connu.
+struct Shown {
+    text: String,
+    start: Option<f64>,
+    end: Option<f64>,
+    provisional: bool,
+    /// Instant (temps du flux, s) où le texte définitif est arrivé.
+    arrived: f64,
+}
+
+enum Runner {
+    Gemini(GeminiStt, mpsc::Receiver<SttEvent>),
+    Local(Box<LocalSubtitles>),
+}
+
+fn subtitles(args: &TranscribeArgs) -> Result<()> {
+    // 0,5 s de silence, puis chaque fichier suivi de `gap` s.
+    let mut audio = vec![0.0f32; STT_RATE as usize / 2];
+    let mut clips = Vec::new();
+    for path in &args.files {
+        let samples = asr::read_wav_16k(path).map_err(anyhow::Error::msg)?;
+        clips.push((clip_name(path), audio.len() as f64 / f64::from(STT_RATE)));
+        audio.extend(samples);
+        audio.extend(std::iter::repeat_n(
+            0.0,
+            (args.gap * STT_RATE as f32) as usize,
+        ));
+    }
+    // Moteur prêt (modèles chargés, connexion lancée) avant l'horloge.
+    let mut runner = match args.engine {
+        EngineArg::Gemini => {
+            let (stt, rx) = gemini(args, Mode::Subtitles)?;
+            Runner::Gemini(stt, rx)
+        }
+        EngineArg::Nemotron | EngineArg::Hybride => {
+            let nemotron = Nemotron::load(&model_dir(args, AsrModel::Nemotron)?, 4)
+                .map_err(anyhow::Error::msg)?;
+            let (worker, silero) = if args.engine == EngineArg::Hybride {
+                let (worker, silero) = cohere(args)?;
+                (Some(worker), silero)
+            } else {
+                (None, model_dir(args, AsrModel::Silero)?.join(asr::SILERO.0))
+            };
+            let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)
+                .map_err(anyhow::Error::msg)?;
+            let lang = primary(&args.lang);
+            Runner::Local(Box::new(LocalSubtitles::new(
+                nemotron, worker, vad, &lang, &lang,
+            )))
+        }
+        EngineArg::Cohere => bail!("Cohere seul ne fait pas de sous-titres : moteur hybride"),
+    };
+    let mut shown: BTreeMap<u64, Shown> = BTreeMap::new();
+    let mut partials = 0usize;
+    let t0 = Instant::now();
+    let mut handle = |event: SttEvent| {
+        let now = t0.elapsed().as_secs_f64();
+        match event {
+            SttEvent::Partial { id, text } => {
+                partials += 1;
+                if args.partials {
+                    let tail: String = text
+                        .chars()
+                        .rev()
+                        .take(50)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    println!(
+                        "[{now:6.2}]   partiel #{id} ({} car.) …{tail}",
+                        text.chars().count()
+                    );
+                }
+            }
+            SttEvent::Final {
+                id,
+                text,
+                start,
+                end,
+                provisional,
+            } => {
+                let tag = if provisional { " (provisoire)" } else { "" };
+                let span = match (start, end) {
+                    (Some(s), Some(e)) => format!("{s:6.2} → {e:6.2}"),
+                    _ => "  ?".to_owned(),
+                };
+                println!("[{now:6.2}] #{id} ({span}){tag} {text}");
+                shown.insert(
+                    id,
+                    Shown {
+                        text,
+                        start,
+                        end,
+                        provisional,
+                        arrived: now,
+                    },
+                );
+            }
+            SttEvent::Notice(n) => println!("[{now:6.2}] {n}"),
+            SttEvent::Failed(e) => println!("[{now:6.2}] ÉCHEC {e}"),
+        }
+    };
+    match &mut runner {
+        Runner::Gemini(stt, rx) => {
+            paced(&audio, |chunk| {
+                stt.audio(chunk);
+                while let Ok(event) = rx.try_recv() {
+                    handle(event);
+                }
+            });
+            // Derniers finals : silence encore envoyé quelques secondes.
+            let silence = vec![0.0f32; STT_RATE as usize * 4];
+            paced(&silence, |chunk| {
+                stt.audio(chunk);
+                while let Ok(event) = rx.try_recv() {
+                    handle(event);
+                }
+            });
+        }
+        Runner::Local(pipeline) => {
+            paced(&audio, |chunk| {
+                for event in pipeline.push(chunk) {
+                    handle(event);
+                }
+            });
+            for event in pipeline.finish() {
+                handle(event);
+            }
+        }
+    }
+    // Délai du texte définitif après la fin de parole.
+    let mut lags: Vec<f64> = shown
+        .values()
+        .filter(|s| !s.provisional)
+        .filter_map(|s| s.end.map(|e| s.arrived - e))
+        .collect();
+    lags.sort_by(f64::total_cmp);
+    if let (Some(median), Some(max)) = (lags.get(lags.len() / 2), lags.last()) {
+        eprintln!(
+            "{} segments, {partials} partiels ; texte définitif après la fin de parole : \
+             médiane {median:.2} s, max {max:.2} s",
+            shown.len()
+        );
+    }
+    if let Some(out) = &args.out {
+        // Texte par fichier : segment rangé d'après son début.
+        let mut per_clip: Vec<String> = vec![String::new(); clips.len()];
+        for s in shown.values() {
+            let at = s.start.unwrap_or(s.arrived);
+            let k = clips
+                .iter()
+                .rposition(|(_, t)| *t <= at + 0.05)
+                .unwrap_or(0);
+            if !per_clip[k].is_empty() {
+                per_clip[k].push(' ');
+            }
+            per_clip[k].push_str(&s.text);
+        }
+        let mut json = String::from("{\n");
+        for (i, ((name, _), text)) in clips.iter().zip(&per_clip).enumerate() {
+            let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+            let comma = if i + 1 < clips.len() { "," } else { "" };
+            writeln!(json, " \"{name}\": \"{escaped}\"{comma}")?;
+        }
+        json.push('}');
+        std::fs::write(out, json)?;
+    }
+    Ok(())
+}

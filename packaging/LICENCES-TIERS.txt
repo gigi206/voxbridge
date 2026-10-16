@@ -23,5 +23,10 @@ Téléchargés à la demande, absents de l'AppImage :
 - voix Piper fr_FR « siwis » (medium) : données SIWIS, CC-BY 4.0
   https://datashare.is.ed.ac.uk/handle/10283/2353
 - poids Hibiki (Kyutai) : CC-BY 4.0  https://huggingface.co/kyutai/hibiki-1b-rs-q8
+- reconnaissance vocale (exports sherpa-onnx, release asr-models), vérifié le 2026-10-16 :
+  - Nemotron 3.5 ASR streaming 0.6B (NVIDIA) : OpenMDW-1.1  https://openmdw.ai/license/1-1/
+    https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
+  - Cohere Transcribe 03-2026 : Apache-2.0  https://huggingface.co/CohereLabs/cohere-transcribe-03-2026
+  - Silero VAD : MIT  https://github.com/snakers4/silero-vad
 
 Bibliothèques CUDA d'exécution : voir LICENCE-CUDA.txt.

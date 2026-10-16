@@ -8,6 +8,7 @@ pub mod latency;
 pub mod mix;
 pub mod pcm;
 pub mod playout;
+pub mod stt;
 pub mod vad;
 pub mod validate;
 pub mod voice;

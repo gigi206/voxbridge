@@ -10,6 +10,7 @@ mod reader;
 mod secrets;
 mod settings;
 mod theme;
+mod transcribe;
 mod weights_dl;
 
 use anyhow::Result;
@@ -47,6 +48,8 @@ enum Cmd {
     DownloadVoice,
     /// Liste les modèles Gemini que ta clé peut utiliser, par usage.
     Models,
+    /// Essai de la reconnaissance vocale (dictée, sous-titres) sur des WAV.
+    Transcribe(transcribe::TranscribeArgs),
     /// Liste les voix Gemini en français.
     Voices {
         /// Ajoute les voix du français canadien.
@@ -210,6 +213,7 @@ fn main() -> Result<()> {
         }
         Some(Cmd::DownloadVoice) => reader::download_voice_cli(),
         Some(Cmd::Models) => list_models(),
+        Some(Cmd::Transcribe(args)) => transcribe::run(args),
         Some(Cmd::Voices { canada }) => {
             let languages: &[&str] = if canada {
                 &["fr-FR", "fr-CA"]

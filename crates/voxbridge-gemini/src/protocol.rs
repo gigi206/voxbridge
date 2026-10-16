@@ -176,6 +176,8 @@ pub fn audio_stream_end_message() -> String {
 pub struct ServerMessage {
     pub setup_complete: Option<serde_json::Value>,
     pub server_content: Option<ServerContent>,
+    /// Début ou fin de parole détectés par le serveur (transcription).
+    pub voice_activity: Option<VoiceActivity>,
     pub go_away: Option<GoAway>,
     pub session_resumption_update: Option<SessionResumptionUpdate>,
     pub usage_metadata: Option<UsageMetadata>,
@@ -186,6 +188,9 @@ pub struct ServerMessage {
 pub struct ServerContent {
     pub model_turn: Option<Content>,
     pub input_transcription: Option<Transcription>,
+    /// Texte provisoire de l'énoncé en cours (transcription), révisé au fil
+    /// des messages.
+    pub interim_input_transcription: Option<Transcription>,
     pub output_transcription: Option<Transcription>,
     #[serde(default)]
     pub turn_complete: bool,
@@ -221,6 +226,30 @@ pub struct Transcription {
     #[serde(default)]
     pub text: String,
     pub language_code: Option<String>,
+}
+
+/// `voiceActivity` : `{"type": "ACTIVITY_START", "audioOffset": "0.240s"}`,
+/// décalage compté depuis le début de la session.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceActivity {
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub audio_offset: Option<String>,
+}
+
+impl VoiceActivity {
+    pub fn is_start(&self) -> bool {
+        self.kind.as_deref() == Some("ACTIVITY_START")
+    }
+
+    pub fn is_end(&self) -> bool {
+        self.kind.as_deref() == Some("ACTIVITY_END")
+    }
+
+    pub fn offset(&self) -> Option<Duration> {
+        self.audio_offset.as_deref().and_then(parse_proto_duration)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -297,6 +326,47 @@ mod tests {
 
     fn as_value(s: &str) -> Value {
         serde_json::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn transcription_messages_from_the_live_service() {
+        // Messages réels de `gemini-3.5-transcribe-live` (spike S-h, 2026-10-16).
+        let start = ServerMessage::parse(
+            r#"{"serverContent": {}, "voiceActivity": {"type": "ACTIVITY_START", "audioOffset": "0.240s"}}"#,
+        )
+        .unwrap();
+        let activity = start.voice_activity.unwrap();
+        assert!(activity.is_start() && !activity.is_end());
+        assert_eq!(activity.offset(), Some(Duration::from_millis(240)));
+
+        let end = ServerMessage::parse(
+            r#"{"serverContent": {}, "voiceActivity": {"type": "ACTIVITY_END", "audioOffset": "18.330062500s"}}"#,
+        )
+        .unwrap()
+        .voice_activity
+        .unwrap();
+        assert!(end.is_end());
+        assert_eq!(end.offset().unwrap().as_millis(), 18_330);
+
+        let interim = ServerMessage::parse(
+            r#"{"serverContent": {"interimInputTranscription": {"text": "va troubler la"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            interim
+                .server_content
+                .unwrap()
+                .interim_input_transcription
+                .unwrap()
+                .text,
+            "va troubler la"
+        );
+
+        let done = ServerMessage::parse(r#"{"serverContent": {"generationComplete": true}}"#)
+            .unwrap()
+            .server_content
+            .unwrap();
+        assert!(done.generation_complete && !done.turn_complete);
     }
 
     #[test]

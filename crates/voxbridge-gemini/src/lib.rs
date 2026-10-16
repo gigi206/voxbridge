@@ -24,4 +24,5 @@ pub mod models;
 pub mod protocol;
 pub mod reconnect;
 pub mod session;
+pub mod stt;
 pub mod tts;

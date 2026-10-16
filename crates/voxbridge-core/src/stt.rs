@@ -1,0 +1,138 @@
+//! Reconnaissance vocale (dictée, sous-titres) : événements communs aux
+//! moteurs (Gemini en direct, Nemotron, Cohere) et mise en forme du texte.
+
+/// Fréquence de l'audio donné aux moteurs de reconnaissance (mono).
+pub const STT_RATE: u32 = 16_000;
+
+/// Ce que produit un moteur. Chaque segment (énoncé) porte un identifiant :
+/// l'interface remplace le texte d'un segment quand un nouvel événement du
+/// même `id` arrive.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SttEvent {
+    /// Texte provisoire du segment en cours (Gemini révise ses partiels).
+    Partial { id: u64, text: String },
+    /// Texte d'un segment terminé, bornes en secondes depuis le début du
+    /// flux si elles sont connues. `provisional` : un texte plus juste suivra
+    /// sous le même `id` (hybride local : Nemotron, puis Cohere).
+    Final {
+        id: u64,
+        text: String,
+        start: Option<f64>,
+        end: Option<f64>,
+        provisional: bool,
+    },
+    /// Information (reconnexion, rotation de session).
+    Notice(String),
+    /// Le moteur s'est arrêté sur une erreur (ou un énoncé de dictée a échoué).
+    Failed(String),
+}
+
+/// Texte prêt à taper ou à afficher : sauts de ligne (mode SMART de Gemini)
+/// remplacés par une espace (sinon Entrée enverrait un message de chat),
+/// espaces regroupées, espace remise entre deux phrases collées par Gemini
+/// (« ridicule.Mais » : minuscule, `. ? !`, puis majuscule).
+pub fn dictation_text(text: &str) -> String {
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = joined.chars().collect();
+    let mut out = String::with_capacity(joined.len() + 4);
+    for (i, &c) in chars.iter().enumerate() {
+        out.push(c);
+        let glued = matches!(c, '.' | '?' | '!')
+            && i > 0
+            && chars[i - 1].is_lowercase()
+            && chars.get(i + 1).is_some_and(|n| n.is_uppercase());
+        if glued {
+            out.push(' ');
+        }
+    }
+    out
+}
+
+/// Recolle des morceaux d'un même énoncé transcrits séparément : espace entre
+/// eux, majuscule au début d'un morceau qui suit `. ? !`, minuscule sinon
+/// (Cohere met une majuscule en tête de chaque morceau, ou parfois aucune).
+pub fn join_segments<S: AsRef<str>>(parts: &[S]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        let part = dictation_text(part.as_ref());
+        if part.is_empty() {
+            continue;
+        }
+        if out.is_empty() {
+            out = part;
+            continue;
+        }
+        let sentence_end = out.ends_with(['.', '?', '!', '…']);
+        out.push(' ');
+        if sentence_end {
+            out.push_str(&uppercase_first(&part));
+        } else {
+            out.push_str(&lowercase_first_word(&part));
+        }
+    }
+    out
+}
+
+/// Majuscule à la première lettre.
+fn uppercase_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// Minuscule à la première lettre d'un mot en « Majuscule initiale » ; un
+/// sigle (« ONU ») ou un mot d'une lettre (« À ») est laissé tel quel.
+fn lowercase_first_word(text: &str) -> String {
+    let word = text.split_whitespace().next().unwrap_or_default();
+    let mut letters = word.chars().filter(|c| c.is_alphabetic());
+    let capitalized = matches!(
+        (letters.next(), letters.next()),
+        (Some(a), Some(b)) if a.is_uppercase() && b.is_lowercase()
+    );
+    if !capitalized {
+        return text.to_owned();
+    }
+    let mut chars = text.chars();
+    let first = chars.next().expect("mot non vide");
+    first.to_lowercase().chain(chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dictation_text_has_no_line_breaks() {
+        assert_eq!(
+            dictation_text("Il est midi.\n\nL'Angélus sonne.  \n"),
+            "Il est midi. L'Angélus sonne."
+        );
+        assert_eq!(dictation_text(" \n "), "");
+        assert_eq!(
+            dictation_text("rien n'est plus ridicule.Mais le père ? Oui.Non"),
+            "rien n'est plus ridicule. Mais le père ? Oui. Non"
+        );
+        // Sigles et nombres intacts.
+        assert_eq!(dictation_text("U.S.A. et 1,5.Fin"), "U.S.A. et 1,5.Fin");
+    }
+
+    #[test]
+    fn segments_are_joined_with_sentence_aware_case() {
+        assert_eq!(
+            join_segments(&[
+                "Les filles, de leur côté,",
+                "Furent enveloppées.",
+                "il est midi"
+            ]),
+            "Les filles, de leur côté, furent enveloppées. Il est midi"
+        );
+        assert_eq!(join_segments(&["Ça va ?", "écoute"]), "Ça va ? Écoute");
+        // Sigle et mot d'une lettre gardent leur majuscule ; morceaux vides ignorés.
+        assert_eq!(
+            join_segments(&["Rendez-vous à", "", "ONU demain", "À bientôt"]),
+            "Rendez-vous à ONU demain À bientôt"
+        );
+        assert_eq!(join_segments::<&str>(&[]), "");
+    }
+}
