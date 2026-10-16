@@ -4525,6 +4525,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxbridge-fetch"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "ureq",
+]
+
+[[package]]
 name = "voxbridge-gemini"
 version = "0.1.0"
 dependencies = [
@@ -4553,12 +4561,11 @@ dependencies = [
  "hound",
  "moshi",
  "serde",
- "sha2",
  "thiserror 2.0.21",
  "toml",
  "tracing-subscriber",
- "ureq",
  "voxbridge-core",
+ "voxbridge-fetch",
 ]
 
 [[package]]

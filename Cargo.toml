@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-app"]
+members = ["crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-fetch", "crates/voxbridge-app"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 voxbridge-core = { path = "crates/voxbridge-core" }
+voxbridge-fetch = { path = "crates/voxbridge-fetch" }
 base64 = "0.23.1"
 rtrb = "0.4.0"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -29,6 +30,8 @@ toml = "1.1.8"
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 keyring = "4.2.0"
 directories = "6.0.0"
+ureq = "3.4.2"
+sha2 = "0.11.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

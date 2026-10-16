@@ -8,14 +8,13 @@ publish.workspace = true
 
 [dependencies]
 voxbridge-core.workspace = true
+voxbridge-fetch.workspace = true
 # candle 0.9.x imposé par moshi : ne pas monter candle-transformers seul.
 moshi = "0.6.4"
 candle-transformers = "0.9.1"
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
-ureq = "3.4.2"
-sha2 = "0.11.1"
 
 [dev-dependencies]
 anyhow.workspace = true
