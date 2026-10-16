@@ -117,7 +117,7 @@ pub fn parse_event(data: &str) -> Result<SseEvent, TtsError> {
     }
 }
 
-fn error_message(error: &serde_json::Value) -> String {
+pub(crate) fn error_message(error: &serde_json::Value) -> String {
     error["message"]
         .as_str()
         .map_or_else(|| error.to_string(), str::to_owned)

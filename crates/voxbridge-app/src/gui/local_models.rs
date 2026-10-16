@@ -1,4 +1,5 @@
-//! Modèles locaux (poids Hibiki, voix siwis) : présence, Télécharger ou
+//! Modèles locaux (poids Hibiki, voix siwis, reconnaissance vocale) :
+//! présence, Télécharger ou
 //! Supprimer à côté de leur choix. La suppression demande confirmation et
 //! n'est pas proposée pendant que le modèle sert ; la place libérée ne compte
 //! pas les fichiers partagés avec une autre variante (liens physiques).
@@ -8,8 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
-use voxbridge_core::config::{EngineKind, HibikiWeights};
-use voxbridge_fetch::{EXTRACTING, human_size};
+use voxbridge_core::config::{DictationEngine, EngineKind, HibikiWeights, LocalAsr};
+use voxbridge_fetch::{DownloadProgress, EXTRACTING, human_size};
+use voxbridge_sherpa::asr::AsrModel;
 use voxbridge_sherpa::piper;
 
 use super::VoxApp;
@@ -20,6 +22,8 @@ use crate::{flows, theme};
 pub(super) enum LocalModel {
     Hibiki(HibikiWeights),
     Siwis,
+    /// Reconnaissance vocale (dictée) : Nemotron, Cohere, détecteur Silero.
+    Asr(AsrModel),
 }
 
 impl LocalModel {
@@ -27,6 +31,9 @@ impl LocalModel {
         match self {
             LocalModel::Hibiki(w) => format!("poids Hibiki {}", w.label()),
             LocalModel::Siwis => "voix siwis".to_owned(),
+            LocalModel::Asr(AsrModel::Nemotron) => "modèle Nemotron".to_owned(),
+            LocalModel::Asr(AsrModel::Cohere) => "modèle Cohere Transcribe".to_owned(),
+            LocalModel::Asr(AsrModel::Silero) => "détecteur de parole Silero".to_owned(),
         }
     }
 
@@ -35,6 +42,7 @@ impl LocalModel {
         match self {
             LocalModel::Hibiki(_) => ("les", "les"),
             LocalModel::Siwis => ("la", "la"),
+            LocalModel::Asr(_) => ("le", "le"),
         }
     }
 
@@ -43,6 +51,7 @@ impl LocalModel {
         match self {
             LocalModel::Hibiki(_) => "supprimés",
             LocalModel::Siwis => "supprimée",
+            LocalModel::Asr(_) => "supprimé",
         }
     }
 
@@ -50,6 +59,7 @@ impl LocalModel {
         match self {
             LocalModel::Hibiki(w) => flows::hibiki_weights_present(w),
             LocalModel::Siwis => piper::local_dir().is_some(),
+            LocalModel::Asr(m) => m.local_dir().is_some(),
         }
     }
 
@@ -59,6 +69,7 @@ impl LocalModel {
             // Fichiers posés tels quels : même taille sur le disque.
             LocalModel::Hibiki(w) => weights_dl::download_size(w).map(|s| (s, s)),
             LocalModel::Siwis => Some((piper::DOWNLOAD_SIZE, piper::DISK_SIZE)),
+            LocalModel::Asr(m) => Some(m.sizes()),
         }
     }
 
@@ -66,6 +77,7 @@ impl LocalModel {
         match self {
             LocalModel::Hibiki(w) => weights_dl::removable_size(w),
             LocalModel::Siwis => piper::removable_size(),
+            LocalModel::Asr(m) => m.removable_size(),
         }
     }
 
@@ -73,6 +85,7 @@ impl LocalModel {
         match self {
             LocalModel::Hibiki(w) => weights_dl::remove(w),
             LocalModel::Siwis => piper::remove(),
+            LocalModel::Asr(m) => m.remove(),
         }
     }
 
@@ -84,30 +97,42 @@ impl LocalModel {
     ) {
         match self {
             LocalModel::Hibiki(w) => weights_dl::spawn(w, tx, cancel, notify),
-            LocalModel::Siwis => {
-                std::thread::spawn(move || {
-                    let mut last = std::time::Instant::now();
-                    let result = piper::download(
-                        |p| {
-                            // Au plus 10 messages par seconde.
-                            if last.elapsed().as_millis() >= 100 || p.done == p.total {
-                                last = std::time::Instant::now();
-                                let _ = tx.send(DownloadMsg::Progress {
-                                    file: p.file.clone(),
-                                    done: p.done,
-                                    total: p.total,
-                                });
-                                notify();
-                            }
-                        },
-                        &cancel,
-                    );
-                    let _ = tx.send(DownloadMsg::Done(result.map(|_| ())));
-                    notify();
-                });
-            }
+            LocalModel::Siwis => spawn_fetch(tx, cancel, notify, |progress, cancel| {
+                piper::download(progress, cancel).map(|_| ())
+            }),
+            LocalModel::Asr(m) => spawn_fetch(tx, cancel, notify, move |progress, cancel| {
+                m.download(progress, cancel).map(|_| ())
+            }),
         }
     }
+}
+
+/// Téléchargement dans son thread ; au plus 10 messages de progression par seconde.
+fn spawn_fetch(
+    tx: mpsc::Sender<DownloadMsg>,
+    cancel: Arc<AtomicBool>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+    fetch: impl FnOnce(&mut dyn FnMut(&DownloadProgress), &AtomicBool) -> Result<(), String>
+    + Send
+    + 'static,
+) {
+    std::thread::spawn(move || {
+        let mut last = std::time::Instant::now();
+        let mut progress = |p: &DownloadProgress| {
+            if last.elapsed().as_millis() >= 100 || p.done == p.total {
+                last = std::time::Instant::now();
+                let _ = tx.send(DownloadMsg::Progress {
+                    file: p.file.clone(),
+                    done: p.done,
+                    total: p.total,
+                });
+                notify();
+            }
+        };
+        let result = fetch(&mut progress, &cancel);
+        let _ = tx.send(DownloadMsg::Done(result));
+        notify();
+    });
 }
 
 struct Download {
@@ -195,6 +220,25 @@ impl VoxApp {
                 .reading
                 .running()
                 .then_some("une lecture est en cours : l'arrêter d'abord"),
+            LocalModel::Asr(m) => {
+                let d = &self.cfg.dictation;
+                let local = |kind: LocalAsr| match kind {
+                    LocalAsr::Cohere => AsrModel::Cohere,
+                    LocalAsr::Nemotron => AsrModel::Nemotron,
+                };
+                let engine = d.engine.local().map(local);
+                let fallback = d
+                    .fallback
+                    .map(local)
+                    .filter(|_| d.engine == DictationEngine::Gemini);
+                let used = engine == Some(m)
+                    || fallback == Some(m)
+                    || (m == AsrModel::Silero
+                        && (engine == Some(AsrModel::Cohere)
+                            || fallback == Some(AsrModel::Cohere)));
+                (self.dictation.running() && used)
+                    .then_some("la dictée s'en sert : la désactiver d'abord")
+            }
         }
     }
 

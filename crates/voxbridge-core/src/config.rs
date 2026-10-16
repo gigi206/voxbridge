@@ -250,6 +250,10 @@ pub struct GeminiConfig {
     /// Lecture à voix haute : le suivant prend le relais quand le quota du
     /// jour du précédent est épuisé.
     pub tts_models: Vec<String>,
+    /// Dictée (transcription en direct).
+    pub transcribe_model: String,
+    /// Correction de la dictée.
+    pub text_model: String,
 }
 
 impl Default for GeminiConfig {
@@ -257,6 +261,8 @@ impl Default for GeminiConfig {
         Self {
             model: DEFAULT_TRANSLATE_MODEL.to_owned(),
             tts_models: DEFAULT_TTS_MODELS.map(str::to_owned).to_vec(),
+            transcribe_model: DEFAULT_TRANSCRIBE_MODEL.to_owned(),
+            text_model: DEFAULT_TEXT_MODEL.to_owned(),
         }
     }
 }
@@ -294,6 +300,76 @@ impl Default for ReaderConfig {
     }
 }
 
+/// Moteur de reconnaissance de la dictée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DictationEngine {
+    /// Gemini en direct (le plus juste, 1,3 % d'erreurs ; connexion requise).
+    #[default]
+    Gemini,
+    /// Cohere Transcribe en local (3,3 %, 3,7 Go de mémoire).
+    Cohere,
+    /// Nemotron en local (8,3 %, le plus rapide et le plus léger).
+    Nemotron,
+}
+
+impl DictationEngine {
+    /// Moteur local correspondant (aucun pour Gemini).
+    pub fn local(self) -> Option<LocalAsr> {
+        match self {
+            DictationEngine::Gemini => None,
+            DictationEngine::Cohere => Some(LocalAsr::Cohere),
+            DictationEngine::Nemotron => Some(LocalAsr::Nemotron),
+        }
+    }
+}
+
+/// Moteur de reconnaissance local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalAsr {
+    Cohere,
+    Nemotron,
+}
+
+/// Dictée : maintenir le raccourci, parler, relâcher ; le texte est tapé
+/// dans la fenêtre active.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DictationConfig {
+    /// Raccourci actif.
+    pub enabled: bool,
+    pub engine: DictationEngine,
+    /// Moteur local qui prend le relais quand Gemini échoue (réseau, refus),
+    /// s'il est installé.
+    pub fallback: Option<LocalAsr>,
+    /// Langue parlée (BCP-47).
+    pub language: Lang,
+    /// Gemini : mise en forme (SMART) au lieu du mot à mot (VERBATIM).
+    pub smart: bool,
+    /// Correction du texte par un modèle texte Gemini (`gemini.text_model`).
+    pub correction: bool,
+    /// Attente maximale de la correction, puis texte brut.
+    pub correction_timeout_ms: u32,
+    /// `node.name` du micro (défaut : source par défaut).
+    pub mic: Option<String>,
+}
+
+impl Default for DictationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            engine: DictationEngine::Gemini,
+            fallback: Some(LocalAsr::Nemotron),
+            language: Lang::new("fr-FR"),
+            smart: false,
+            correction: false,
+            correction_timeout_ms: 3_000,
+            mic: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -302,6 +378,7 @@ pub struct AppConfig {
     pub hibiki: HibikiConfig,
     pub gemini: GeminiConfig,
     pub reader: ReaderConfig,
+    pub dictation: DictationConfig,
 }
 
 impl AppConfig {
@@ -334,6 +411,11 @@ mod tests {
             cfg.gemini.tts_models,
             ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"]
         );
+        assert_eq!(cfg.gemini.transcribe_model, "gemini-3.5-transcribe-live");
+        assert_eq!(cfg.gemini.text_model, "gemini-3.5-flash-lite");
+        assert_eq!(cfg.dictation.engine, DictationEngine::Gemini);
+        assert_eq!(cfg.dictation.language, Lang::new("fr-FR"));
+        assert!(!cfg.dictation.smart && !cfg.dictation.correction && !cfg.dictation.enabled);
     }
 
     #[test]

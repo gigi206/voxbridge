@@ -101,10 +101,20 @@ pub fn removable_size(dir: &Path) -> u64 {
         .sum()
 }
 
+/// `<dir>.<suffixe>` à côté du dossier, nom complet gardé : `with_extension`
+/// coupait au dernier point (« …-streaming-0.6b-560ms… » → « …-streaming-0.lock »,
+/// vu sur Nemotron le 2026-10-16).
+fn sibling(dir: &Path, suffix: &str) -> PathBuf {
+    let mut name = dir.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(suffix);
+    dir.with_file_name(name)
+}
+
 /// Supprime une installation (dossier final et dossier partiel) sous le
 /// verrou des téléchargements ; renvoie les octets libérés.
 pub fn remove_install(dir: &Path) -> Result<u64, String> {
-    let lock_path = dir.with_extension("lock");
+    let lock_path = sibling(dir, "lock");
     let lock = match File::create(&lock_path) {
         Ok(lock) => lock,
         // Dossier parent absent : rien d'installé.
@@ -113,7 +123,7 @@ pub fn remove_install(dir: &Path) -> Result<u64, String> {
     };
     lock.try_lock()
         .map_err(|_| "téléchargement en cours : l'annuler d'abord".to_owned())?;
-    let partial = dir.with_extension("partial");
+    let partial = sibling(dir, "partial");
     let freed = removable_size(dir) + removable_size(&partial);
     for d in [dir, partial.as_path()] {
         if d.exists() {
@@ -122,6 +132,13 @@ pub fn remove_install(dir: &Path) -> Result<u64, String> {
     }
     drop(lock);
     let _ = std::fs::remove_file(lock_path);
+    // Verrou vide laissé sous l'ancien nom (avant `sibling`).
+    let legacy = dir.with_extension("lock");
+    if legacy != sibling(dir, "lock")
+        && std::fs::metadata(&legacy).is_ok_and(|m| m.is_file() && m.len() == 0)
+    {
+        let _ = std::fs::remove_file(legacy);
+    }
     Ok(freed)
 }
 
@@ -152,13 +169,13 @@ pub fn install(
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     // Un seul téléchargement à la fois (interface et `download-weights`) :
     // verrou libéré à la fin de cette fonction, même en cas d'erreur.
-    let lock = File::create(dir.with_extension("lock")).map_err(|e| e.to_string())?;
+    let lock = File::create(sibling(dir, "lock")).map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|_| "téléchargement déjà en cours dans un autre voxbridge".to_owned())?;
     if is_complete(dir, files) {
         return Ok(());
     }
-    let partial = dir.with_extension("partial");
+    let partial = sibling(dir, "partial");
     // Place à prévoir : fichiers ni déjà là (dossier final ou partiel), ni
     // réutilisables d'une autre variante (même nom et même taille).
     let reusable = others();
@@ -258,7 +275,7 @@ pub fn install_archive(
     }
     let parent = dir.parent().ok_or("dossier de destination invalide")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let lock = File::create(dir.with_extension("lock")).map_err(|e| e.to_string())?;
+    let lock = File::create(sibling(dir, "lock")).map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|_| "téléchargement déjà en cours dans un autre voxbridge".to_owned())?;
     if is_complete(dir, archive.check) {
@@ -268,7 +285,7 @@ pub fn install_archive(
     if dir.exists() {
         std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let partial = dir.with_extension("partial");
+    let partial = sibling(dir, "partial");
     let (name, size, sha256) = archive.file;
     let archive_path = partial.join(name);
     // Seule l'archive (vérifiée) d'un essai précédent est gardée.
@@ -893,7 +910,7 @@ mod tests {
         let root = test_dir("verrou");
         let pin = test_pin(b"abc", b"de");
         let dir = root.join("rev");
-        let held = File::create(dir.with_extension("lock")).unwrap();
+        let held = File::create(sibling(&dir, "lock")).unwrap();
         held.try_lock().unwrap();
         let error = install(
             &dir,
@@ -942,21 +959,43 @@ mod tests {
         assert_eq!(removable_size(&root.join("absent")), 0);
 
         // Téléchargement en cours : refusé, rien n'est touché.
-        let held = File::create(a.with_extension("lock")).unwrap();
+        let held = File::create(sibling(&a, "lock")).unwrap();
         held.try_lock().unwrap();
         assert!(remove_install(&a).unwrap_err().contains("en cours"));
         assert!(a.join("propre.bin").exists());
         drop(held);
 
-        std::fs::create_dir_all(a.with_extension("partial")).unwrap();
-        std::fs::write(a.with_extension("partial").join("x"), [0u8; 7]).unwrap();
+        std::fs::create_dir_all(sibling(&a, "partial")).unwrap();
+        std::fs::write(sibling(&a, "partial").join("x"), [0u8; 7]).unwrap();
         assert_eq!(remove_install(&a).unwrap(), 1017);
-        assert!(!a.exists() && !a.with_extension("partial").exists());
-        assert!(!a.with_extension("lock").exists());
+        assert!(!a.exists() && !sibling(&a, "partial").exists());
+        assert!(!sibling(&a, "lock").exists());
         // Le fichier partagé reste entier dans l'autre variante.
         assert_eq!(std::fs::read(b.join("commun.bin")).unwrap().len(), 500);
         assert_eq!(removable_size(&b), 500);
         assert_eq!(remove_install(&root.join("jamais/installé")).unwrap(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dotted_names_keep_their_own_lock_and_partial() {
+        let root = test_dir("points");
+        let dir = root.join("modele-3.5-0.6b-int8");
+        assert_eq!(
+            sibling(&dir, "lock"),
+            root.join("modele-3.5-0.6b-int8.lock")
+        );
+        assert_eq!(
+            sibling(&dir, "partial"),
+            root.join("modele-3.5-0.6b-int8.partial")
+        );
+        // Verrou vide laissé sous l'ancien nom (coupé au dernier point) : retiré.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f"), [0u8; 3]).unwrap();
+        std::fs::write(root.join("modele-3.5-0.lock"), b"").unwrap();
+        assert_eq!(remove_install(&dir).unwrap(), 3);
+        assert!(!root.join("modele-3.5-0.lock").exists());
+        assert!(!sibling(&dir, "lock").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

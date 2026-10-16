@@ -1,0 +1,701 @@
+//! Dictée : maintenir le raccourci, parler, relâcher. Le micro n'est ouvert
+//! que pendant l'appui ; le texte vient de Gemini en direct (un moteur local
+//! prend le relais s'il échoue) ou d'un moteur local, puis d'une correction
+//! facultative par un modèle texte.
+
+pub mod keymap;
+pub mod launcher;
+mod local;
+pub mod portal;
+pub mod service;
+
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use voxbridge_core::config::{AppConfig, DictationEngine, Lang, LocalAsr};
+use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
+use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
+use voxbridge_gemini::text::{self, TextError};
+
+use crate::flows::{SharedPw, lock};
+use local::{LocalEngine, LocalUtterance};
+
+/// Cadence de lecture du micro pendant l'appui.
+const TICK: Duration = Duration::from_millis(20);
+/// Attente d'une commande entre deux appuis.
+const IDLE_TICK: Duration = Duration::from_millis(200);
+/// Audio encore capturé après le relâchement (fin de la dernière syllabe).
+const RELEASE_TAIL: Duration = Duration::from_millis(100);
+/// Ring du micro : 2 s (vidé toutes les 20 ms).
+const RING: usize = STT_RATE as usize * 2;
+/// Énoncé gardé pour le relais local : 5 min au plus.
+const KEEP_MAX: usize = STT_RATE as usize * 300;
+/// Niveau envoyé à la bulle : 25 fois par seconde.
+const LEVEL_EVERY: Duration = Duration::from_millis(40);
+/// Appui sans son audible (crête sous −50 dBFS) : texte vide, sans moteur
+/// (même seuil que Gemini, qui ne répond rien à du silence).
+const SILENT_PEAK: f32 = 0.003;
+/// Attente maximale du texte de Gemini après le relâchement (le moteur
+/// abandonne de lui-même avant : 3 s, plus l'ouverture de la session).
+const GEMINI_WAIT: Duration = Duration::from_secs(15);
+/// Attente maximale de l'arrêt du thread de dictée.
+const STOP_WAIT: Duration = Duration::from_secs(1);
+/// Correction suspendue après un refus pour quota sans délai annoncé.
+const QUOTA_PAUSE: Duration = Duration::from_secs(3600);
+
+/// Réglages de la dictée (tirés de la configuration).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DictationSettings {
+    pub engine: DictationEngine,
+    pub fallback: Option<LocalAsr>,
+    pub language: Lang,
+    pub smart: bool,
+    pub transcribe_model: String,
+    pub correction: Option<Correction>,
+    /// `node.name` du micro ; `None` : source par défaut.
+    pub mic: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Correction {
+    pub model: String,
+    pub timeout: Duration,
+}
+
+impl DictationSettings {
+    pub fn from_config(cfg: &AppConfig) -> Self {
+        let d = &cfg.dictation;
+        Self {
+            engine: d.engine,
+            fallback: d.fallback,
+            language: d.language.clone(),
+            smart: d.smart,
+            transcribe_model: cfg.gemini.transcribe_model.clone(),
+            correction: d.correction.then(|| Correction {
+                model: cfg.gemini.text_model.clone(),
+                timeout: Duration::from_millis(u64::from(d.correction_timeout_ms)),
+            }),
+            mic: d.mic.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DictationEvent {
+    /// Moteur prêt pour un appui (`load` : chargement d'un modèle local).
+    Ready {
+        engine: String,
+        load: Duration,
+    },
+    /// Micro ouvert : parler.
+    Listening,
+    /// Niveau de la voix (0 à 1) pendant l'appui.
+    Level(f32),
+    /// Relâché : reconnaissance en cours.
+    Transcribing,
+    /// Correction en cours.
+    Correcting,
+    Done(Outcome),
+    Notice(String),
+    /// Échec d'un appui (le suivant peut réussir), ou moteur indisponible.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    /// Texte prêt à taper ; vide : rien entendu.
+    pub text: String,
+    /// Moteur qui a donné le texte.
+    pub engine: String,
+    /// Durée capturée.
+    pub speech: Duration,
+    /// Du relâchement au texte (correction comprise).
+    pub after_release: Duration,
+    pub correction: CorrectionResult,
+    /// De l'ouverture du micro au premier son reçu.
+    pub mic_delay: Option<Duration>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CorrectionResult {
+    NotAsked,
+    /// Correction appliquée ; `raw` : texte avant correction.
+    Applied {
+        took: Duration,
+        raw: String,
+    },
+    /// Texte brut gardé, et pourquoi.
+    Skipped(String),
+}
+
+enum Cmd {
+    Press,
+    Release,
+    Update(Box<DictationSettings>, Option<String>),
+    Quit,
+}
+
+/// Dictée dans son propre thread : [`Dictation::press`] à l'appui du
+/// raccourci, [`Dictation::release`] au relâchement.
+pub struct Dictation {
+    tx: mpsc::Sender<Cmd>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl Dictation {
+    /// Charge le moteur (Cohere : ≈ 4,5 s) puis attend les appuis. `key` :
+    /// clé Gemini (sans clé, le moteur local de relais sert de moteur).
+    pub fn spawn(
+        pw: SharedPw,
+        settings: DictationSettings,
+        key: Option<String>,
+        events: mpsc::Sender<DictationEvent>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let join = std::thread::Builder::new()
+            .name("dictation".into())
+            .spawn(move || {
+                let mut worker = Worker {
+                    pw,
+                    settings,
+                    key,
+                    events,
+                    notify,
+                    primary: Primary::None(String::new()),
+                    fallback: None,
+                    correction_paused: None,
+                };
+                worker.load();
+                worker.run(&rx);
+            })
+            .expect("création du thread de dictée");
+        Self {
+            tx,
+            join: Some(join),
+        }
+    }
+
+    pub fn press(&self) {
+        let _ = self.tx.send(Cmd::Press);
+    }
+
+    pub fn release(&self) {
+        let _ = self.tx.send(Cmd::Release);
+    }
+
+    /// Nouveaux réglages ou nouvelle clé (appliqués après l'appui en cours) ;
+    /// le moteur n'est rechargé que si le moteur, la langue, le mode, le
+    /// modèle de transcription ou la clé changent.
+    pub fn update(&self, settings: DictationSettings, key: Option<String>) {
+        let _ = self.tx.send(Cmd::Update(Box::new(settings), key));
+    }
+}
+
+impl Drop for Dictation {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Cmd::Quit);
+        if let Some(join) = self.join.take() {
+            // Gemini, Cohere ou la correction peuvent tenir le thread plusieurs
+            // secondes : on ne l'attend pas au-delà (il finit seul).
+            join_within(join, STOP_WAIT);
+        }
+    }
+}
+
+/// Attente de la fin d'un thread, bornée ; au-delà, il est laissé finir seul.
+pub(crate) fn join_within(join: JoinHandle<()>, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while !join.is_finished() {
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = join.join();
+}
+
+/// Moteur principal.
+enum Primary {
+    Gemini(GeminiStt, mpsc::Receiver<SttEvent>),
+    Local(LocalEngine),
+    /// Aucun moteur utilisable (raison).
+    None(String),
+}
+
+/// Appui en cours.
+struct Listening {
+    consumer: rtrb::Consumer<f32>,
+    opened: Instant,
+    first_sound: Option<Duration>,
+    /// Énoncé gardé pour le relais local (Gemini seulement).
+    kept: Vec<f32>,
+    total: usize,
+    peak: f32,
+    local: Option<LocalUtterance>,
+    /// Gemini a échoué pendant l'appui (connexion).
+    gemini_failed: Option<String>,
+    released_at: Option<Instant>,
+    last_level: Instant,
+}
+
+struct Worker {
+    pw: SharedPw,
+    settings: DictationSettings,
+    key: Option<String>,
+    events: mpsc::Sender<DictationEvent>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+    primary: Primary,
+    /// Relais de Gemini, chargé au premier échec.
+    fallback: Option<Result<LocalEngine, String>>,
+    /// Correction suspendue jusqu'à cet instant (quota du jour).
+    correction_paused: Option<Instant>,
+}
+
+impl Worker {
+    fn send(&self, event: DictationEvent) {
+        let _ = self.events.send(event);
+        (self.notify)();
+    }
+
+    fn lang_short(&self) -> String {
+        self.settings.language.primary()
+    }
+
+    fn load(&mut self) {
+        let local = match (self.settings.engine.local(), &self.key) {
+            (Some(kind), _) => kind,
+            (None, Some(key)) => {
+                let config = TranscribeConfig {
+                    model: self.settings.transcribe_model.clone(),
+                    languages: vec![self.settings.language.as_str().to_owned()],
+                    smart: self.settings.smart,
+                };
+                let (tx, rx) = mpsc::channel();
+                let notify = self.notify.clone();
+                match GeminiStt::spawn(key.clone(), config, Mode::Dictation, tx, notify) {
+                    Ok(stt) => {
+                        self.primary = Primary::Gemini(stt, rx);
+                        self.send(DictationEvent::Ready {
+                            engine: "Gemini".into(),
+                            load: Duration::ZERO,
+                        });
+                    }
+                    Err(e) => self.unavailable(format!("Gemini : {e}")),
+                }
+                return;
+            }
+            (None, None) => match self.settings.fallback {
+                Some(kind) => {
+                    self.send(DictationEvent::Notice(
+                        "pas de clé Gemini : dictée avec le moteur local".into(),
+                    ));
+                    kind
+                }
+                None => {
+                    self.unavailable(
+                        "pas de clé Gemini (variable d'environnement GEMINI_API_KEY ou trousseau)"
+                            .into(),
+                    );
+                    return;
+                }
+            },
+        };
+        match LocalEngine::load(local) {
+            Ok((engine, took)) => {
+                let name = engine.name().to_owned();
+                self.primary = Primary::Local(engine);
+                self.send(DictationEvent::Ready {
+                    engine: name,
+                    load: took,
+                });
+            }
+            Err(e) => self.unavailable(e),
+        }
+    }
+
+    fn apply_update(&mut self, settings: DictationSettings, key: Option<String>) {
+        let s = &self.settings;
+        let reload = settings.engine != s.engine
+            || settings.language != s.language
+            || settings.smart != s.smart
+            || settings.transcribe_model != s.transcribe_model
+            || key != self.key;
+        if settings.fallback != s.fallback {
+            self.fallback = None;
+        }
+        self.settings = settings;
+        self.key = key;
+        if reload {
+            // L'ancien moteur part avant que le nouveau ne charge (mémoire de Cohere).
+            self.primary = Primary::None("rechargement".into());
+            self.fallback = None;
+            self.load();
+        }
+    }
+
+    fn unavailable(&mut self, reason: String) {
+        self.send(DictationEvent::Failed(reason.clone()));
+        self.primary = Primary::None(reason);
+    }
+
+    fn run(&mut self, rx: &mpsc::Receiver<Cmd>) {
+        let mut listening: Option<Listening> = None;
+        let mut pending: Option<(DictationSettings, Option<String>)> = None;
+        loop {
+            if listening.is_none()
+                && let Some((settings, key)) = pending.take()
+            {
+                self.apply_update(settings, key);
+            }
+            let wait = if listening.is_some() { TICK } else { IDLE_TICK };
+            match rx.recv_timeout(wait) {
+                Ok(Cmd::Update(settings, key)) => pending = Some((*settings, key)),
+                Ok(Cmd::Press) if listening.is_none() => listening = self.press(),
+                Ok(Cmd::Release) => {
+                    if let Some(l) = &mut listening {
+                        l.released_at.get_or_insert_with(Instant::now);
+                    }
+                }
+                Ok(Cmd::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // Déjà relâché : le texte de cet appui est encore rendu.
+                    if let Some(l) = listening.take_if(|l| l.released_at.is_some()) {
+                        self.finish(l);
+                    }
+                    break;
+                }
+                Ok(Cmd::Press) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if let Some(l) = &mut listening {
+                self.pump(l);
+                if l.released_at.is_some_and(|t| t.elapsed() >= RELEASE_TAIL) {
+                    let l = listening.take().expect("appui en cours");
+                    self.finish(l);
+                    // Appuis arrivés pendant la reconnaissance : le dernier
+                    // compte s'il n'a pas encore été relâché.
+                    let mut pressed = false;
+                    for cmd in rx.try_iter() {
+                        match cmd {
+                            Cmd::Press => pressed = true,
+                            Cmd::Release => pressed = false,
+                            Cmd::Update(settings, key) => pending = Some((*settings, key)),
+                            Cmd::Quit => return,
+                        }
+                    }
+                    if let Some((settings, key)) = pending.take() {
+                        self.apply_update(settings, key);
+                    }
+                    if pressed {
+                        self.send(DictationEvent::Notice(
+                            "début de l'appui perdu : la dictée précédente était en cours".into(),
+                        ));
+                        listening = self.press();
+                    }
+                }
+            } else {
+                self.idle_events();
+            }
+        }
+        if listening.is_some() {
+            let _ = lock(&self.pw).stop_dictation_mic();
+        }
+    }
+
+    /// Entre deux appuis : informations de Gemini (connexion fermée…).
+    fn idle_events(&self) {
+        if let Primary::Gemini(_, rx) = &self.primary {
+            for event in rx.try_iter() {
+                if let SttEvent::Notice(n) = event {
+                    self.send(DictationEvent::Notice(n));
+                }
+            }
+        }
+    }
+
+    fn press(&mut self) -> Option<Listening> {
+        if let Primary::None(reason) = &self.primary {
+            self.send(DictationEvent::Failed(reason.clone()));
+            return None;
+        }
+        let target = match &self.settings.mic {
+            Some(mic) => Ok(mic.clone()),
+            None => match lock(&self.pw).default_source() {
+                Ok(Some(source)) => Ok(source),
+                Ok(None) => Err("aucun micro trouvé".to_owned()),
+                Err(e) => Err(e.to_string()),
+            },
+        };
+        let target = match target {
+            Ok(target) => target,
+            Err(e) => {
+                self.send(DictationEvent::Failed(e));
+                return None;
+            }
+        };
+        let lang = self.lang_short();
+        let mut local = None;
+        match &self.primary {
+            // La connexion s'ouvre pendant que le micro démarre.
+            Primary::Gemini(stt, rx) => {
+                rx.try_iter().for_each(drop);
+                stt.begin();
+            }
+            Primary::Local(engine) => match engine.start(&lang) {
+                Ok(utterance) => local = Some(utterance),
+                Err(e) => {
+                    self.send(DictationEvent::Failed(e));
+                    return None;
+                }
+            },
+            Primary::None(_) => unreachable!("vérifié plus haut"),
+        }
+        let (producer, consumer) = rtrb::RingBuffer::new(RING);
+        let opened = Instant::now();
+        if let Err(e) = lock(&self.pw).start_dictation_mic(&target, STT_RATE, producer) {
+            if let Primary::Gemini(stt, _) = &self.primary {
+                stt.end();
+            }
+            self.send(DictationEvent::Failed(format!("micro : {e}")));
+            return None;
+        }
+        self.send(DictationEvent::Listening);
+        Some(Listening {
+            consumer,
+            opened,
+            first_sound: None,
+            kept: Vec::new(),
+            total: 0,
+            peak: 0.0,
+            local,
+            gemini_failed: None,
+            released_at: None,
+            last_level: opened,
+        })
+    }
+
+    /// Audio reçu depuis le dernier passage → moteur ; niveau → bulle.
+    fn pump(&mut self, l: &mut Listening) {
+        if let Primary::Gemini(_, rx) = &self.primary {
+            for event in rx.try_iter() {
+                match event {
+                    SttEvent::Failed(e) => l.gemini_failed = Some(e),
+                    SttEvent::Notice(n) => self.send(DictationEvent::Notice(n)),
+                    _ => {}
+                }
+            }
+        }
+        let n = l.consumer.slots();
+        if n == 0 {
+            return;
+        }
+        let Ok(chunk) = l.consumer.read_chunk(n) else {
+            return;
+        };
+        let (a, b) = chunk.as_slices();
+        let samples = [a, b].concat();
+        chunk.commit_all();
+        l.first_sound.get_or_insert_with(|| l.opened.elapsed());
+        l.total += samples.len();
+        let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        l.peak = l.peak.max(peak);
+        match (&self.primary, &mut l.local) {
+            (_, Some(utterance)) => utterance.push(&samples),
+            (Primary::Gemini(stt, _), None) => {
+                stt.audio(&samples);
+                let room = KEEP_MAX.saturating_sub(l.kept.len());
+                l.kept
+                    .extend_from_slice(&samples[..samples.len().min(room)]);
+            }
+            _ => {}
+        }
+        if l.last_level.elapsed() >= LEVEL_EVERY {
+            l.last_level = Instant::now();
+            self.send(DictationEvent::Level(level(&samples)));
+        }
+    }
+
+    fn finish(&mut self, mut l: Listening) {
+        let _ = lock(&self.pw).stop_dictation_mic();
+        self.pump(&mut l);
+        let released = l.released_at.unwrap_or_else(Instant::now);
+        self.send(DictationEvent::Transcribing);
+        let silent = l.peak < SILENT_PEAK;
+        let lang = self.lang_short();
+        let got = match (&self.primary, l.local.take()) {
+            (Primary::Local(engine), Some(utterance)) => {
+                let text = if silent {
+                    Ok(String::new())
+                } else {
+                    utterance.finish()
+                };
+                Ok((text, engine.name().to_owned()))
+            }
+            (Primary::Gemini(stt, rx), _) => {
+                stt.end();
+                // Échec déjà connu (connexion refusée pendant l'appui) : rien à attendre.
+                let gemini = match l.gemini_failed.take() {
+                    Some(e) => Err(e),
+                    None => wait_gemini(rx),
+                };
+                match gemini {
+                    Ok(text) => Ok((Ok(text), "Gemini".to_owned())),
+                    Err(_) if silent => Ok((Ok(String::new()), "Gemini".to_owned())),
+                    Err(e) => Err(e),
+                }
+            }
+            _ => Ok((Err("aucun moteur".to_owned()), String::new())),
+        };
+        let (result, engine) = match got {
+            Ok(got) => got,
+            Err(gemini_error) => self.relay(gemini_error, &l.kept, &lang),
+        };
+        let mut text = match result {
+            Ok(text) => dictation_text(&text),
+            Err(e) => {
+                self.send(DictationEvent::Failed(e));
+                return;
+            }
+        };
+        let correction = self.correct(&mut text);
+        self.send(DictationEvent::Done(Outcome {
+            text,
+            engine,
+            speech: Duration::from_secs_f64(l.total as f64 / f64::from(STT_RATE)),
+            after_release: released.elapsed(),
+            correction,
+            mic_delay: l.first_sound,
+        }));
+    }
+
+    /// Gemini a échoué : le moteur local de relais transcrit l'énoncé gardé.
+    fn relay(
+        &mut self,
+        error: String,
+        kept: &[f32],
+        lang: &str,
+    ) -> (Result<String, String>, String) {
+        let Some(kind) = self.settings.fallback else {
+            return (Err(error), "Gemini".to_owned());
+        };
+        if self.fallback.is_none() {
+            self.send(DictationEvent::Notice(format!(
+                "{error} ; chargement du moteur local de relais"
+            )));
+            self.fallback = Some(LocalEngine::load(kind).map(|(engine, _)| engine));
+        }
+        match self.fallback.as_ref().expect("relais chargé") {
+            Ok(engine) => {
+                self.send(DictationEvent::Notice(format!(
+                    "{error} ; texte de {} (relais)",
+                    engine.name()
+                )));
+                (
+                    engine.transcribe(kept, lang),
+                    format!("{} (relais)", engine.name()),
+                )
+            }
+            Err(e) => (
+                Err(format!("{error} ; relais impossible : {e}")),
+                "Gemini".to_owned(),
+            ),
+        }
+    }
+
+    fn correct(&mut self, text: &mut String) -> CorrectionResult {
+        let (Some(correction), Some(key)) = (&self.settings.correction, &self.key) else {
+            return CorrectionResult::NotAsked;
+        };
+        if text.is_empty() {
+            return CorrectionResult::NotAsked;
+        }
+        if let Some(until) = self.correction_paused {
+            if Instant::now() < until {
+                return CorrectionResult::Skipped("quota du jour de la correction atteint".into());
+            }
+            self.correction_paused = None;
+        }
+        let (model, timeout, key) = (correction.model.clone(), correction.timeout, key.clone());
+        self.send(DictationEvent::Correcting);
+        let t = Instant::now();
+        match text::correct(&key, &model, text, self.settings.language.as_str(), timeout) {
+            Ok(fixed) if text::plausible(text, &fixed) => {
+                let raw = std::mem::replace(text, dictation_text(&fixed));
+                CorrectionResult::Applied {
+                    took: t.elapsed(),
+                    raw,
+                }
+            }
+            Ok(_) => {
+                CorrectionResult::Skipped("réponse du modèle écartée (pas une correction)".into())
+            }
+            Err(TextError::RateLimited {
+                retry_after,
+                daily: true,
+                ..
+            }) => {
+                self.correction_paused = Some(Instant::now() + retry_after.unwrap_or(QUOTA_PAUSE));
+                CorrectionResult::Skipped("quota du jour de la correction atteint".into())
+            }
+            Err(e) => CorrectionResult::Skipped(e.to_string()),
+        }
+    }
+}
+
+/// Texte (ou échec) de l'énoncé que Gemini termine.
+fn wait_gemini(rx: &mpsc::Receiver<SttEvent>) -> Result<String, String> {
+    let deadline = Instant::now() + GEMINI_WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(SttEvent::Final { text, .. }) => return Ok(text),
+            Ok(SttEvent::Failed(e)) => return Err(e),
+            Ok(_) => {}
+            Err(_) => return Err("Gemini : pas de réponse".into()),
+        }
+    }
+}
+
+/// Niveau affiché (0 à 1) : −55 dBFS → 0, −10 dBFS → 1.
+fn level(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mean = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
+    let db = 10.0 * mean.max(1e-12).log10();
+    ((db + 55.0) / 45.0).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_scale() {
+        assert_eq!(level(&[]), 0.0);
+        assert_eq!(level(&[0.0; 320]), 0.0);
+        // Pleine échelle : au-delà de −10 dBFS.
+        assert_eq!(level(&[1.0, -1.0, 1.0, -1.0]), 1.0);
+        // −32,5 dBFS : à mi-hauteur.
+        let a = 10f32.powf(-32.5 / 20.0);
+        assert!((level(&[a, -a, a, -a]) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn settings_follow_the_configuration() {
+        let mut cfg = AppConfig::default();
+        let s = DictationSettings::from_config(&cfg);
+        assert_eq!(s.correction, None);
+        assert_eq!(s.transcribe_model, cfg.gemini.transcribe_model);
+        cfg.dictation.correction = true;
+        cfg.dictation.correction_timeout_ms = 2_500;
+        let s = DictationSettings::from_config(&cfg);
+        assert_eq!(
+            s.correction,
+            Some(Correction {
+                model: cfg.gemini.text_model.clone(),
+                timeout: Duration::from_millis(2_500),
+            })
+        );
+    }
+}

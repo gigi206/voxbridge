@@ -23,6 +23,7 @@ use crate::secrets::{self, KeySource};
 use crate::weights_dl;
 use crate::{monitor, settings, theme};
 
+mod dictation;
 mod local_models;
 mod models;
 mod reading;
@@ -228,6 +229,7 @@ enum KeyCheck {
 enum Tab {
     Translation,
     Reading,
+    Dictation,
 }
 
 struct VoxApp {
@@ -272,6 +274,7 @@ struct VoxApp {
     models: ModelList,
     /// Modèles locaux : téléchargements et suppressions.
     local_models: LocalModels,
+    dictation: dictation::DictationUi,
 }
 
 impl VoxApp {
@@ -334,11 +337,13 @@ impl VoxApp {
             // Développement : VOXBRIDGE_TAB=lecture ouvre l'onglet de lecture.
             tab: match std::env::var("VOXBRIDGE_TAB").as_deref() {
                 Ok("lecture") => Tab::Reading,
+                Ok("dictee") => Tab::Dictation,
                 _ => Tab::Translation,
             },
             reading: ReadingUi::default(),
             models: ModelList::default(),
             local_models: LocalModels::default(),
+            dictation: dictation::DictationUi::default(),
         };
         app.refresh_key();
         app.key_panel_first = app.key.is_none();
@@ -556,6 +561,8 @@ impl Drop for VoxApp {
     fn drop(&mut self) {
         self.local_models.cancel_all();
         self.reading.shutdown();
+        // Avant PipeWire : la dictée a peut-être un micro ouvert.
+        self.dictation.shutdown();
         // Arrête proprement les flux (rend aux applis leur routage) avant
         // PipeWire, arrêts déjà lancés compris.
         Slots::stop_all(&self.slots);
@@ -573,6 +580,7 @@ impl eframe::App for VoxApp {
         self.drain_key_check();
         self.drain_reading();
         self.drain_models(ctx);
+        self.drain_dictation(ctx);
         self.refresh_hibiki_present(false);
         self.refresh_nodes();
         self.autosave();
@@ -585,6 +593,7 @@ impl eframe::App for VoxApp {
             || self.incoming.restart_pending
             || self.local_models.downloading()
             || self.reading.running()
+            || self.dictation.busy()
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else {
@@ -616,18 +625,18 @@ impl eframe::App for VoxApp {
         egui::Panel::top("entete")
             .frame(bar(10, top))
             .show(ui, |ui| self.header(ui));
+        let footer = match self.tab {
+            Tab::Translation => "Casque obligatoire. Avec Gemini, l'audio est envoyé à Google.",
+            Tab::Reading => match self.cfg.reader.engine {
+                ReaderEngine::Gemini => "Avec Gemini, le texte est envoyé à Google.",
+                ReaderEngine::Local => "Voix locale : rien n'est envoyé.",
+            },
+            Tab::Dictation => self.dictation_footer(),
+        };
         egui::Panel::bottom("pied")
             .frame(bar(8, bottom))
             .show(ui, |ui| {
-                ui.label(theme::hint(match self.tab {
-                    Tab::Translation => {
-                        "Casque obligatoire. Avec Gemini, l'audio est envoyé à Google."
-                    }
-                    Tab::Reading => match self.cfg.reader.engine {
-                        ReaderEngine::Gemini => "Avec Gemini, le texte est envoyé à Google.",
-                        ReaderEngine::Local => "Voix locale : rien n'est envoyé.",
-                    },
-                }));
+                ui.label(theme::hint(footer));
             });
         egui::CentralPanel::default()
             .frame(
@@ -649,10 +658,13 @@ impl eframe::App for VoxApp {
                             &[
                                 (Tab::Translation, "Traduction", None),
                                 (Tab::Reading, "Lecture à voix haute", None),
+                                (Tab::Dictation, "Dictée", None),
                             ],
                         );
                         ui.add_space(12.0);
-                        if self.tab == Tab::Reading {
+                        if self.tab == Tab::Dictation {
+                            theme::card(ui, |ui| self.dictation_card(ui));
+                        } else if self.tab == Tab::Reading {
                             theme::card(ui, |ui| self.reading_card(ui, &ctx));
                         } else if ui.available_width() >= TWO_COLUMNS_MIN_WIDTH {
                             ui.spacing_mut().item_spacing.x = 16.0;

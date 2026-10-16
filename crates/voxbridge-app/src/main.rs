@@ -1,6 +1,9 @@
 //! voxbridge : traduction vocale temps réel. Sans sous-commande : interface
 //! graphique ; sous-commandes : ligne de commande.
 
+mod bubble;
+mod dictate;
+mod dictation;
 mod flows;
 mod gui;
 mod incoming;
@@ -50,6 +53,12 @@ enum Cmd {
     Models,
     /// Essai de la reconnaissance vocale (dictée, sous-titres) sur des WAV.
     Transcribe(transcribe::TranscribeArgs),
+    /// Essai de la dictée sans raccourci ni frappe : Entrée pour parler,
+    /// Entrée pour finir ; le texte est affiché.
+    Dictate(dictate::DictateArgs),
+    /// Bulle de dictée (lancée par voxbridge lui-même, ordres sur l'entrée).
+    #[command(hide = true)]
+    Bubble,
     /// Liste les voix Gemini en français.
     Voices {
         /// Ajoute les voix du français canadien.
@@ -214,6 +223,8 @@ fn main() -> Result<()> {
         Some(Cmd::DownloadVoice) => reader::download_voice_cli(),
         Some(Cmd::Models) => list_models(),
         Some(Cmd::Transcribe(args)) => transcribe::run(args),
+        Some(Cmd::Dictate(args)) => dictate::run(args),
+        Some(Cmd::Bubble) => bubble::run(),
         Some(Cmd::Voices { canada }) => {
             let languages: &[&str] = if canada {
                 &["fr-FR", "fr-CA"]

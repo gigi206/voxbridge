@@ -1,0 +1,188 @@
+//! Lanceur `io.github.voxbridge.desktop` : GNOME ne transmet le raccourci
+//! global qu'à une appli connue par son lanceur et ouverte depuis lui (scope
+//! systemd `app-gnome-io.github.voxbridge-….scope` ; spike S-h §7).
+//! Fichiers écrits (sur demande, bouton de l'onglet Dictée) :
+//! `~/.local/share/applications/io.github.voxbridge.desktop` et
+//! `~/.local/share/icons/hicolor/scalable/apps/io.github.voxbridge.svg`.
+
+use std::path::{Path, PathBuf};
+
+pub const APP_ID: &str = "io.github.voxbridge";
+const ICON: &str = include_str!("../../../../packaging/voxbridge.svg");
+
+fn data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+}
+
+pub fn desktop_path() -> Option<PathBuf> {
+    Some(data_home()?.join(format!("applications/{APP_ID}.desktop")))
+}
+
+fn icon_path() -> Option<PathBuf> {
+    Some(data_home()?.join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg")))
+}
+
+pub fn installed() -> bool {
+    desktop_path().is_some_and(|p| p.is_file())
+}
+
+/// Programme lancé : l'AppImage elle-même (variable `APPIMAGE` posée par son
+/// moteur), sinon ce binaire. Binaire remplacé depuis le lancement (nouvelle
+/// compilation) : Linux ajoute « (deleted) » à son chemin, retiré ici (vu le
+/// 2026-10-16 : lanceur écrit avec ce suffixe, donc inutilisable).
+pub fn exec_target() -> Result<PathBuf, String> {
+    match std::env::var_os("APPIMAGE").map(PathBuf::from) {
+        Some(appimage) if appimage.is_absolute() => Ok(appimage),
+        _ => {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            Ok(without_deleted(exe))
+        }
+    }
+}
+
+fn without_deleted(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(original) => PathBuf::from(original),
+        None => path,
+    }
+}
+
+/// Le lanceur installé ouvre bien ce programme-ci.
+pub fn up_to_date() -> bool {
+    let Some(path) = desktop_path() else {
+        return false;
+    };
+    let (Ok(installed), Ok(target)) = (std::fs::read_to_string(path), exec_target()) else {
+        return false;
+    };
+    desktop_entry(&target).is_ok_and(|expected| installed == expected)
+}
+
+/// Contenu du lanceur. Les chemins qui exigeraient des échappements (`"`,
+/// `` ` ``, `$`, `\`, `%`, saut de ligne) sont refusés ; une espace est
+/// permise (chemin entre guillemets).
+pub fn desktop_entry(exec: &Path) -> Result<String, String> {
+    let path = exec.to_str().ok_or("chemin du programme non UTF-8")?;
+    if path
+        .chars()
+        .any(|c| matches!(c, '"' | '`' | '$' | '\\' | '%' | '\n' | '\r'))
+    {
+        return Err(format!("chemin du programme non pris en charge : {path}"));
+    }
+    let exec = if path.contains(' ') {
+        format!("\"{path}\"")
+    } else {
+        path.to_owned()
+    };
+    Ok(format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=voxbridge\n\
+         GenericName=Traduction vocale et dictée\n\
+         Comment=Traduction vocale en temps réel, dictée et lecture à voix haute\n\
+         Exec={exec}\n\
+         Icon={APP_ID}\n\
+         Terminal=false\n\
+         Categories=AudioVideo;Audio;Utility;\n\
+         StartupWMClass=voxbridge\n"
+    ))
+}
+
+/// Écrit le lanceur et son icône ; renvoie le chemin du lanceur.
+pub fn install() -> Result<PathBuf, String> {
+    let (desktop, icon) = desktop_path()
+        .zip(icon_path())
+        .ok_or("dossier personnel introuvable")?;
+    let entry = desktop_entry(&exec_target()?)?;
+    for (path, content) in [(&icon, ICON), (&desktop, entry.as_str())] {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+        }
+        std::fs::write(path, content).map_err(|e| format!("{} : {e}", path.display()))?;
+    }
+    Ok(desktop)
+}
+
+/// Retire le lanceur et son icône.
+pub fn remove() -> Result<(), String> {
+    for path in [desktop_path(), icon_path()].into_iter().flatten() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{} : {e}", path.display())),
+        }
+    }
+    Ok(())
+}
+
+/// Vrai si ce processus a été lancé depuis le lanceur (scope de GNOME).
+pub fn in_app_scope() -> bool {
+    std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|c| scope_matches(&c))
+}
+
+/// Scope systemd d'une appli lancée par GNOME : `app-gnome-<id>-<pid>.scope`
+/// (ou `app-<id>-….scope` selon le lanceur).
+fn scope_matches(cgroup: &str) -> bool {
+    cgroup.lines().any(|line| {
+        line.rsplit('/').next().is_some_and(|unit| {
+            unit.ends_with(".scope")
+                && (unit.starts_with(&format!("app-{APP_ID}-"))
+                    || unit.starts_with(&format!("app-gnome-{APP_ID}-")))
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_points_to_the_program() {
+        let entry =
+            desktop_entry(Path::new("/home/g/Applications/voxbridge-x86_64.AppImage")).unwrap();
+        assert!(entry.starts_with("[Desktop Entry]\n"));
+        assert!(entry.contains("\nExec=/home/g/Applications/voxbridge-x86_64.AppImage\n"));
+        assert!(entry.contains("\nIcon=io.github.voxbridge\n"));
+        let spaced = desktop_entry(Path::new("/home/g/Mes Applis/voxbridge")).unwrap();
+        assert!(spaced.contains("\nExec=\"/home/g/Mes Applis/voxbridge\"\n"));
+        assert!(desktop_entry(Path::new("/tmp/100%/voxbridge")).is_err());
+        assert!(desktop_entry(Path::new("/tmp/$HOME/voxbridge")).is_err());
+    }
+
+    #[test]
+    fn replaced_binary_keeps_its_path() {
+        assert_eq!(
+            without_deleted(PathBuf::from(
+                "/home/g/test/target/release/voxbridge (deleted)"
+            )),
+            PathBuf::from("/home/g/test/target/release/voxbridge")
+        );
+        assert_eq!(
+            without_deleted(PathBuf::from("/usr/bin/voxbridge")),
+            PathBuf::from("/usr/bin/voxbridge")
+        );
+    }
+
+    #[test]
+    fn gnome_scope_is_recognized() {
+        let gnome = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/\
+                     app-gnome-io.github.voxbridge-41235.scope\n";
+        assert!(scope_matches(gnome));
+        let other = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/\
+                     app-org.gnome.Terminal.slice/vte-spawn-1234.scope\n";
+        assert!(!scope_matches(other));
+        let lookalike = "0::/user.slice/app-gnome-io.github.voxbridgeX-1.scope\n";
+        assert!(!scope_matches(lookalike));
+        assert!(scope_matches(
+            "0::/app.slice/app-io.github.voxbridge-abc.scope"
+        ));
+    }
+
+    #[test]
+    fn icon_is_an_svg() {
+        assert!(ICON.contains("<svg"));
+    }
+}

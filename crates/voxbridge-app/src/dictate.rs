@@ -1,0 +1,230 @@
+//! `voxbridge dictate` : essai de la dictée sans raccourci ni frappe. Chaque
+//! ligne vide de l'entrée standard appuie ou relâche (Entrée pour parler,
+//! Entrée pour finir) ; le texte est affiché. « q » ou la fin de l'entrée
+//! arrête l'essai.
+
+use std::io::BufRead as _;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use clap::ValueEnum;
+use voxbridge_audio_pw::PwThread;
+use voxbridge_core::config::{DictationEngine, Lang, LocalAsr};
+
+use crate::bubble::BubbleProcess;
+use crate::dictation::keymap::Keymap;
+use crate::dictation::portal::{Portal, PortalEvent};
+use crate::dictation::service::bubble_order;
+use crate::dictation::{CorrectionResult, Dictation, DictationEvent, DictationSettings};
+use crate::{secrets, settings};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum EngineArg {
+    Gemini,
+    Cohere,
+    Nemotron,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum FallbackArg {
+    Aucun,
+    Cohere,
+    Nemotron,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct DictateArgs {
+    /// Moteur (défaut : celui de la configuration).
+    #[arg(long, value_enum)]
+    engine: Option<EngineArg>,
+    /// Relais de Gemini (défaut : celui de la configuration).
+    #[arg(long, value_enum)]
+    fallback: Option<FallbackArg>,
+    /// Micro (`node.name` ; défaut : configuration, puis source par défaut).
+    #[arg(long)]
+    mic: Option<String>,
+    /// Langue parlée (BCP-47).
+    #[arg(long)]
+    lang: Option<String>,
+    /// Gemini : mise en forme (SMART).
+    #[arg(long)]
+    smart: bool,
+    /// Correction par le modèle texte de la configuration.
+    #[arg(long)]
+    correct: bool,
+    /// Attente maximale de la correction (ms).
+    #[arg(long)]
+    correct_timeout: Option<u32>,
+    /// Affiche la bulle de dictée pendant l'essai.
+    #[arg(long)]
+    bulle: bool,
+    /// Tape le texte dans la fenêtre active (portail RemoteDesktop).
+    #[arg(long)]
+    taper: bool,
+    /// Appuis par le raccourci global (voxbridge ouvert depuis son lanceur)
+    /// au lieu de la touche Entrée.
+    #[arg(long)]
+    raccourci: bool,
+    /// Développement : touches qui taperaient ce texte (disposition active),
+    /// sans rien taper.
+    #[arg(long, hide = true)]
+    keys: Option<String>,
+}
+
+pub fn run(args: DictateArgs) -> Result<()> {
+    if let Some(text) = &args.keys {
+        let map = Keymap::load().map_err(anyhow::Error::msg)?;
+        let (events, missing) = map.events(text);
+        let shown: Vec<String> = events
+            .iter()
+            .map(|(code, down)| format!("{code}{}", if *down { "↓" } else { "↑" }))
+            .collect();
+        println!("{}", shown.join(" "));
+        println!("introuvables : {missing:?}");
+        return Ok(());
+    }
+    let mut cfg = settings::peek();
+    if let Some(engine) = args.engine {
+        cfg.dictation.engine = match engine {
+            EngineArg::Gemini => DictationEngine::Gemini,
+            EngineArg::Cohere => DictationEngine::Cohere,
+            EngineArg::Nemotron => DictationEngine::Nemotron,
+        };
+    }
+    if let Some(fallback) = args.fallback {
+        cfg.dictation.fallback = match fallback {
+            FallbackArg::Aucun => None,
+            FallbackArg::Cohere => Some(LocalAsr::Cohere),
+            FallbackArg::Nemotron => Some(LocalAsr::Nemotron),
+        };
+    }
+    if args.mic.is_some() {
+        cfg.dictation.mic = args.mic;
+    }
+    if let Some(lang) = args.lang {
+        cfg.dictation.language = Lang::new(lang);
+    }
+    cfg.dictation.smart |= args.smart;
+    cfg.dictation.correction |= args.correct;
+    if let Some(ms) = args.correct_timeout {
+        cfg.dictation.correction_timeout_ms = ms;
+    }
+    let pw = Arc::new(Mutex::new(PwThread::spawn()?));
+    let key = secrets::gemini_api_key().map(|(key, _)| key);
+    let (tx, rx) = mpsc::channel();
+    let t0 = Instant::now();
+    let dictation = Arc::new(Dictation::spawn(
+        pw,
+        DictationSettings::from_config(&cfg),
+        key,
+        tx,
+        Arc::new(|| {}),
+    ));
+    let portal = (args.taper || args.raccourci).then(|| {
+        let (ptx, prx) = mpsc::channel();
+        let portal = Arc::new(Portal::spawn(args.raccourci, ptx, Arc::new(|| {})));
+        let d = dictation.clone();
+        std::thread::spawn(move || {
+            for event in prx {
+                let at = t0.elapsed().as_secs_f32();
+                match event {
+                    PortalEvent::Pressed => d.press(),
+                    PortalEvent::Released => d.release(),
+                    other => println!("[{at:6.2}] portail : {other:?}"),
+                }
+            }
+        });
+        portal
+    });
+    // Référence faible : le portail s'arrête quand `portal` est lâché.
+    let typist = portal.as_ref().filter(|_| args.taper).map(Arc::downgrade);
+    let mut bubble = if args.bulle {
+        Some(BubbleProcess::spawn().map_err(anyhow::Error::msg)?)
+    } else {
+        None
+    };
+    // Événements affichés par un thread à part ; l'entrée pilote les appuis.
+    let printer = std::thread::spawn(move || {
+        let mut levels = Vec::new();
+        for event in rx {
+            let at = t0.elapsed().as_secs_f32();
+            if let (Some(b), Some(order)) = (&mut bubble, bubble_order(&event)) {
+                b.send(&order);
+            }
+            match event {
+                DictationEvent::Level(l) => levels.push(l),
+                DictationEvent::Listening => println!("[{at:6.2}] écoute"),
+                DictationEvent::Transcribing => {
+                    let max = levels.iter().copied().fold(0.0f32, f32::max);
+                    println!(
+                        "[{at:6.2}] relâché : reconnaissance ({} niveaux, max {max:.2})",
+                        levels.len()
+                    );
+                    levels.clear();
+                }
+                DictationEvent::Correcting => println!("[{at:6.2}] correction"),
+                DictationEvent::Ready { engine, load } => println!(
+                    "[{at:6.2}] prêt : {engine} (chargé en {:.1} s)",
+                    load.as_secs_f32()
+                ),
+                DictationEvent::Done(o) => {
+                    if let Some(p) = typist.as_ref().and_then(std::sync::Weak::upgrade)
+                        && !o.text.is_empty()
+                    {
+                        p.type_text(&o.text);
+                    }
+                    let correction = match &o.correction {
+                        CorrectionResult::NotAsked => String::new(),
+                        CorrectionResult::Applied { took, .. } => {
+                            format!(", corrigé en {:.2} s", took.as_secs_f32())
+                        }
+                        CorrectionResult::Skipped(why) => format!(", non corrigé : {why}"),
+                    };
+                    println!(
+                        "[{at:6.2}] texte ({}, {:.1} s de son, {:.2} s après le relâchement, \
+                         micro {}{correction}) :\n   {}",
+                        o.engine,
+                        o.speech.as_secs_f32(),
+                        o.after_release.as_secs_f32(),
+                        o.mic_delay
+                            .map_or_else(|| "muet".to_owned(), |d| format!("{} ms", d.as_millis())),
+                        if o.text.is_empty() {
+                            "(rien entendu)"
+                        } else {
+                            &o.text
+                        }
+                    );
+                    if let CorrectionResult::Applied { raw, .. } = &o.correction {
+                        println!("   avant correction : {raw}");
+                    }
+                }
+                DictationEvent::Notice(n) => println!("[{at:6.2}] info : {n}"),
+                DictationEvent::Failed(e) => println!("[{at:6.2}] échec : {e}"),
+            }
+        }
+    });
+    eprintln!("Entrée : appuyer / relâcher ; q : quitter.");
+    let mut pressed = false;
+    for line in std::io::stdin().lock().lines() {
+        let line = line?;
+        if line.trim() == "q" {
+            break;
+        }
+        pressed = !pressed;
+        if pressed {
+            dictation.press();
+        } else {
+            dictation.release();
+        }
+    }
+    if pressed {
+        dictation.release();
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    // Portail d'abord : son thread rend la dernière référence à la dictée.
+    drop(portal);
+    drop(dictation);
+    let _ = printer.join();
+    Ok(())
+}

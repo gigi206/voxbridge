@@ -120,9 +120,11 @@ fn connect(stream: &pw::stream::StreamRc, rate: u32) -> Result<(), AudioError> {
     Ok(())
 }
 
-/// `target_id` : nœud du micro au démarrage (pour suivre sa disparition).
+/// `node_name` : nom de notre flux (un par emplacement) ; `target_id` : nœud
+/// du micro au démarrage (pour suivre sa disparition).
 pub(crate) fn start(
     core: &pw::core::CoreRc,
+    node_name: &str,
     target: &str,
     target_id: Option<u32>,
     rate: u32,
@@ -135,7 +137,7 @@ pub(crate) fn start(
             *pw::keys::MEDIA_TYPE => "Audio",
             *pw::keys::MEDIA_CATEGORY => "Capture",
             *pw::keys::MEDIA_ROLE => "Communication",
-            *pw::keys::NODE_NAME => "voxbridge_mic_capture",
+            *pw::keys::NODE_NAME => node_name,
             *pw::keys::APP_NAME => OWN_APP_NAME,
             *pw::keys::TARGET_OBJECT => target,
             // Ne jamais suivre la source par défaut : elle pourrait devenir le micro virtuel.

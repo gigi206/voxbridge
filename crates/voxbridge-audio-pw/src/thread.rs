@@ -74,6 +74,7 @@ enum Command {
     ListNodes(mpsc::Sender<Vec<NodeInfo>>),
     DefaultSource(mpsc::Sender<Option<String>>),
     StartMic {
+        slot: MicSlot,
         target: String,
         rate: u32,
         producer: rtrb::Producer<f32>,
@@ -99,6 +100,7 @@ enum Command {
         reply: mpsc::Sender<Result<Arc<SpeechStats>, AudioError>>,
     },
     StopSpeech(mpsc::Sender<()>),
+    StopDictationMic(mpsc::Sender<()>),
     StopOutgoing(mpsc::Sender<()>),
     StopIncoming(mpsc::Sender<()>),
     StopStreams(mpsc::Sender<()>),
@@ -190,11 +192,34 @@ impl PwThread {
     ) -> Result<Arc<CaptureStats>, AudioError> {
         let target = target.to_owned();
         self.request(|reply| Command::StartMic {
+            slot: MicSlot::Outgoing,
             target,
             rate,
             producer,
             reply,
         })?
+    }
+
+    /// Capture le micro `target` pour la dictée, à côté de celui du sens
+    /// sortant (on peut dicter pendant une traduction).
+    pub fn start_dictation_mic(
+        &self,
+        target: &str,
+        rate: u32,
+        producer: rtrb::Producer<f32>,
+    ) -> Result<Arc<CaptureStats>, AudioError> {
+        let target = target.to_owned();
+        self.request(|reply| Command::StartMic {
+            slot: MicSlot::Dictation,
+            target,
+            rate,
+            producer,
+            reply,
+        })?
+    }
+
+    pub fn stop_dictation_mic(&self) -> Result<(), AudioError> {
+        self.request(Command::StopDictationMic)
     }
 
     /// Expose le micro virtuel, alimenté par `consumer` (F32 mono à `rate` Hz).
@@ -371,7 +396,45 @@ fn begin_stop_incoming(
 
 type SharedMetadata = Rc<RefCell<Option<(pw::metadata::Metadata, pw::metadata::MetadataListener)>>>;
 type SharedSession = Rc<RefCell<Option<IncomingSession>>>;
-type SharedMic = Rc<RefCell<Option<MicCapture>>>;
+type SharedMic = Rc<RefCell<Mics>>;
+
+/// Emplacement d'un micro capturé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MicSlot {
+    /// Voix à traduire (sens sortant).
+    Outgoing,
+    /// Dictée, ouverte le temps d'un appui.
+    Dictation,
+}
+
+impl MicSlot {
+    fn node_name(self) -> &'static str {
+        match self {
+            MicSlot::Outgoing => "voxbridge_mic_capture",
+            MicSlot::Dictation => "voxbridge_dictation_capture",
+        }
+    }
+}
+
+/// Micros capturés, indépendants l'un de l'autre.
+#[derive(Default)]
+struct Mics {
+    outgoing: Option<MicCapture>,
+    dictation: Option<MicCapture>,
+}
+
+impl Mics {
+    fn slot(&mut self, slot: MicSlot) -> &mut Option<MicCapture> {
+        match slot {
+            MicSlot::Outgoing => &mut self.outgoing,
+            MicSlot::Dictation => &mut self.dictation,
+        }
+    }
+
+    fn each(&mut self) -> impl Iterator<Item = &mut MicCapture> {
+        self.outgoing.iter_mut().chain(self.dictation.iter_mut())
+    }
+}
 
 /// Applique la session entrante à l'état courant du graphe.
 fn sync_session(
@@ -462,7 +525,7 @@ fn run(
             match global.type_ {
                 ObjectType::Node => {
                     let name = get("node.name");
-                    if let Some(capture) = mic_r.borrow_mut().as_mut() {
+                    for capture in mic_r.borrow_mut().each() {
                         capture.on_node_added(global.id, &name);
                     }
                     g.borrow_mut().nodes.insert(
@@ -555,7 +618,7 @@ fn run(
                 }
                 // Recompte les flux de l'appli (affichage) après un départ.
                 sync_session(&core_r, &g.borrow(), &m, &sess);
-                if let Some(capture) = mic.borrow_mut().as_mut() {
+                for capture in mic.borrow_mut().each() {
                     capture.on_node_removed(id);
                 }
             }
@@ -601,13 +664,14 @@ fn run(
             let _ = reply.send(g.borrow().default_source.clone());
         }
         Command::StartMic {
+            slot,
             target,
             rate,
             producer,
             reply,
         } => {
             let result = check_mic_target(&g.borrow(), &target).and_then(|()| {
-                if mic_c.borrow().is_some() {
+                if mic_c.borrow_mut().slot(slot).is_some() {
                     return Err(AudioError::Refused("un micro est déjà capturé".into()));
                 }
                 let target_id = g
@@ -616,8 +680,15 @@ fn run(
                     .values()
                     .find(|n| n.name == target)
                     .map(|n| n.id);
-                let (capture, stats) = mic::start(&core_c, &target, target_id, rate, producer)?;
-                *mic_c.borrow_mut() = Some(capture);
+                let (capture, stats) = mic::start(
+                    &core_c,
+                    slot.node_name(),
+                    &target,
+                    target_id,
+                    rate,
+                    producer,
+                )?;
+                *mic_c.borrow_mut().slot(slot) = Some(capture);
                 Ok(stats)
             });
             let _ = reply.send(result);
@@ -684,8 +755,12 @@ fn run(
             *speech_c.borrow_mut() = None;
             let _ = reply.send(());
         }
+        Command::StopDictationMic(reply) => {
+            mic_c.borrow_mut().dictation = None;
+            let _ = reply.send(());
+        }
         Command::StopOutgoing(reply) => {
-            *mic_c.borrow_mut() = None;
+            mic_c.borrow_mut().outgoing = None;
             s.borrow_mut().clear();
             let _ = reply.send(());
         }
@@ -693,7 +768,7 @@ fn run(
         Command::StopStreams(reply) => {
             finish_closing(&g, &closing_c, true);
             stop_session(&m, &sess);
-            *mic_c.borrow_mut() = None;
+            *mic_c.borrow_mut() = Mics::default();
             s.borrow_mut().clear();
             *speech_c.borrow_mut() = None;
             let _ = reply.send(());
@@ -701,7 +776,7 @@ fn run(
         Command::Quit => {
             finish_closing(&g, &closing_c, true);
             stop_session(&m, &sess);
-            *mic_c.borrow_mut() = None;
+            *mic_c.borrow_mut() = Mics::default();
             s.borrow_mut().clear();
             *speech_c.borrow_mut() = None;
             ml.quit();
@@ -713,7 +788,7 @@ fn run(
         let (g, c, m) = (graph.clone(), closing.clone(), mic.clone());
         move |_| {
             finish_closing(&g, &c, false);
-            if let Some(capture) = m.borrow_mut().as_mut() {
+            for capture in m.borrow_mut().each() {
                 capture.retry_reconnect(Instant::now());
             }
         }
@@ -724,7 +799,7 @@ fn run(
     // Après `Quit` ou une perte de connexion : défaire ce qui resterait.
     finish_closing(&graph, &closing, true);
     stop_session(&metadata, &session);
-    *mic.borrow_mut() = None;
+    *mic.borrow_mut() = Mics::default();
     streams.borrow_mut().clear();
     *speech.borrow_mut() = None;
     // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
