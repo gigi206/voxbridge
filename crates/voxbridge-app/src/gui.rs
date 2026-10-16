@@ -252,6 +252,8 @@ struct VoxApp {
     key_check: Option<KeyCheck>,
     /// Panneau de la clé à ouvrir à la première image (aucune clé trouvée).
     key_panel_first: bool,
+    /// Confirmation de la suppression de la clé affichée.
+    key_delete_confirm: bool,
     /// Poids Hibiki choisis et leur présence, recalculée quand le choix change.
     hibiki_present: (HibikiWeights, bool),
     download: Option<DownloadUi>,
@@ -309,6 +311,7 @@ impl VoxApp {
             key_message: None,
             key_check: None,
             key_panel_first: false,
+            key_delete_confirm: false,
             hibiki_present: (weights, flows::hibiki_weights_present(weights)),
             download: None,
             // Capture d'écran de développement : VOXBRIDGE_SCREENSHOT=fichier.ppm
@@ -670,6 +673,9 @@ impl eframe::App for VoxApp {
                         }
                     });
             });
+        if self.key_delete_confirm {
+            self.key_delete_modal(&ctx);
+        }
         theme::window_edges(&ctx);
     }
 
@@ -990,13 +996,11 @@ impl VoxApp {
             }
             if self.key == Some(KeySource::Keyring)
                 && ui
-                    .button("Oublier")
+                    .add(theme::danger_button("Supprimer"))
                     .on_hover_text("retirer la clé du trousseau système")
                     .clicked()
             {
-                self.key_message = secrets::delete_gemini_api_key().err();
-                self.key_check = None;
-                self.refresh_key();
+                self.key_delete_confirm = true;
             }
         });
         match &self.key_check {
@@ -1021,6 +1025,45 @@ impl VoxApp {
             "Gardée dans le trousseau système, jamais dans un fichier. « Tester » envoie \
              la clé et la configuration à Google, sans audio.",
         ));
+    }
+
+    /// « Supprimer la clé ? » : la suppression n'a lieu qu'après confirmation.
+    fn key_delete_modal(&mut self, ctx: &egui::Context) {
+        let tail = self.key_tail.clone().unwrap_or_default();
+        let env = self.key_env;
+        let response = egui::Modal::new(egui::Id::new("supprimer-cle-gemini")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.label(
+                RichText::new("Supprimer la clé Gemini ?")
+                    .font(theme::semibold(16.0))
+                    .color(theme::TEXT),
+            );
+            ui.label(theme::sub(format!(
+                "La clé qui se termine par « {tail} » sera retirée du trousseau système. \
+                 Il faudra la coller de nouveau pour utiliser Gemini."
+            )));
+            if env {
+                ui.label(theme::hint("La variable GEMINI_API_KEY prendra le relais."));
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let delete = ui.add(theme::danger_button("Supprimer")).clicked();
+                let cancel = ui.button("Annuler").clicked();
+                (delete, cancel)
+            })
+            .inner
+        });
+        let (delete, cancel) = response.inner;
+        if delete {
+            self.key_message = secrets::delete_gemini_api_key().err();
+            self.key_check = None;
+            self.refresh_key();
+        }
+        // Échap ou clic hors de la fenêtre : annulation.
+        if delete || cancel || response.should_close() {
+            self.key_delete_confirm = false;
+        }
     }
 
     /// Vérifie la clé saisie, sinon la clé utilisée, hors du thread UI.
