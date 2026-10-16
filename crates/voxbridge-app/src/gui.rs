@@ -954,7 +954,8 @@ impl VoxApp {
             }
             Some(KeySource::Environment) => {
                 ui.label(theme::hint(
-                    "Une clé enregistrée ici passera avant la variable.",
+                    "Elle vient de mise.local.toml ou du shell et se retire là-bas. \
+                     Une clé enregistrée ici passera avant elle.",
                 ));
             }
             _ => {}
@@ -994,13 +995,20 @@ impl VoxApp {
             {
                 self.start_key_check(ui.ctx());
             }
-            if self.key == Some(KeySource::Keyring)
-                && ui
-                    .add(theme::danger_button("Supprimer"))
+            // Une clé de la variable d'environnement ne se supprime pas d'ici :
+            // bouton grisé, avec la raison.
+            if let Some(source) = self.key {
+                let stored = source == KeySource::Keyring;
+                let button = ui
+                    .add_enabled(stored, theme::danger_button("Supprimer"))
                     .on_hover_text("retirer la clé du trousseau système")
-                    .clicked()
-            {
-                self.key_delete_confirm = true;
+                    .on_disabled_hover_text(
+                        "clé fournie par la variable GEMINI_API_KEY (mise.local.toml ou \
+                         shell), pas par le trousseau : à retirer à sa source",
+                    );
+                if button.clicked() {
+                    self.key_delete_confirm = true;
+                }
             }
         });
         match &self.key_check {
