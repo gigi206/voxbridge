@@ -1,11 +1,12 @@
 //! Téléchargement vérifié de fichiers épinglés (nom, taille, SHA-256) : lecture
 //! par tranches (`Range`) avec reprise, dossier `.partial` renommé une fois
-//! complet, un seul téléchargement à la fois par dossier.
+//! complet, un seul téléchargement à la fois par dossier. Les archives
+//! `.tar.bz2` épinglées sont vérifiées puis extraites (chemins contrôlés).
 
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -124,6 +125,154 @@ pub fn install(
     File::open(parent)
         .and_then(|d| d.sync_all())
         .map_err(|e| e.to_string())
+}
+
+/// Archive `.tar.bz2` épinglée, extraite dans un dossier.
+#[derive(Debug, Clone, Copy)]
+pub struct PinnedArchive {
+    /// Nom du fichier, taille et SHA-256 de l'archive.
+    pub file: PinnedFile,
+    /// Dossier racine de l'archive : son contenu est extrait directement dans
+    /// le dossier cible.
+    pub root: &'static str,
+    /// Fichiers attendus après extraction (nom relatif, taille ; le SHA-256
+    /// n'est pas relu) : le dossier est complet s'ils sont tous là.
+    pub check: &'static [PinnedFile],
+}
+
+/// Étape affichée pendant l'extraction (après le téléchargement).
+pub const EXTRACTING: &str = "extraction";
+
+/// Rend `dir` complet pour `archive` : téléchargement vérifié dans
+/// `<dir>.partial`, extraction à côté, archive supprimée, puis renommage.
+/// Une extraction interrompue est reprise depuis l'archive (gardée tant que
+/// le dossier n'est pas complet).
+pub fn install_archive(
+    dir: &Path,
+    archive: &PinnedArchive,
+    url: &str,
+    mut on_progress: impl FnMut(&DownloadProgress),
+    cancel: &AtomicBool,
+    limits: FetchLimits,
+) -> Result<(), String> {
+    if is_complete(dir, archive.check) {
+        return Ok(());
+    }
+    let parent = dir.parent().ok_or("dossier de destination invalide")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let lock = File::create(dir.with_extension("lock")).map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|_| "téléchargement déjà en cours dans un autre voxbridge".to_owned())?;
+    if is_complete(dir, archive.check) {
+        return Ok(());
+    }
+    // Contenu extrait incomplet : on l'extrait de nouveau.
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let partial = dir.with_extension("partial");
+    let (name, size, sha256) = archive.file;
+    let archive_path = partial.join(name);
+    // Seule l'archive (vérifiée) d'un essai précédent est gardée.
+    if partial.exists() {
+        for entry in std::fs::read_dir(&partial).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path != archive_path {
+                let removed = if path.is_dir() {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                };
+                removed.map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    std::fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
+    let present = archive_path.metadata().is_ok_and(|m| m.len() == size)
+        && file_sha256(&archive_path)? == sha256;
+    if !present {
+        fetch(url, &archive_path, size, sha256, cancel, limits, |n| {
+            on_progress(&DownloadProgress {
+                file: name.to_owned(),
+                done: n,
+                total: size,
+            })
+        })?;
+    }
+    on_progress(&DownloadProgress {
+        file: EXTRACTING.to_owned(),
+        done: size,
+        total: size,
+    });
+    extract(&archive_path, archive.root, &partial, cancel)?;
+    std::fs::remove_file(&archive_path).map_err(|e| e.to_string())?;
+    if !is_complete(&partial, archive.check) {
+        return Err(format!(
+            "{name} : fichiers attendus absents après extraction"
+        ));
+    }
+    std::fs::rename(&partial, dir).map_err(|e| e.to_string())?;
+    File::open(parent)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| e.to_string())
+}
+
+/// Extrait le contenu du dossier `root` de l'archive dans `dest`. Seuls les
+/// dossiers et fichiers ordinaires sont acceptés, sous `root` et sans `..`.
+fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), String> {
+    let file = File::open(archive).map_err(|e| e.to_string())?;
+    let decoder = bzip2::read::BzDecoder::new(io::BufReader::new(file));
+    let mut tar = tar::Archive::new(decoder);
+    let entries = tar.entries().map_err(|e| e.to_string())?;
+    for entry in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CANCELLED.into());
+        }
+        let mut entry = entry.map_err(|e| format!("archive illisible : {e}"))?;
+        let path = entry.path().map_err(|e| e.to_string())?.into_owned();
+        let kind = entry.header().entry_type();
+        if kind.is_pax_global_extensions() {
+            continue;
+        }
+        let Some(relative) = relative_to_root(&path, root)? else {
+            continue;
+        };
+        let target = dest.join(&relative);
+        if kind.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        } else if kind.is_file() {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut out = File::create(&target).map_err(|e| e.to_string())?;
+            io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        } else {
+            return Err(format!(
+                "{} : type d'entrée refusé dans l'archive ({kind:?})",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Chemin relatif à `root` d'une entrée d'archive ; `None` pour `root` lui-même.
+/// Refuse ce qui sort de `root` (autre racine, `..`, chemin absolu).
+fn relative_to_root(path: &Path, root: &str) -> Result<Option<PathBuf>, String> {
+    let refused = || format!("{} : chemin refusé dans l'archive", path.display());
+    let mut components = path.components().filter(|c| *c != Component::CurDir);
+    match components.next() {
+        Some(Component::Normal(first)) if first == root => {}
+        _ => return Err(refused()),
+    }
+    let mut relative = PathBuf::new();
+    for component in components {
+        match component {
+            Component::Normal(part) => relative.push(part),
+            _ => return Err(refused()),
+        }
+    }
+    Ok((!relative.as_os_str().is_empty()).then_some(relative))
 }
 
 /// Délais du téléchargement. ureq 3 n'a pas de délai d'inactivité, seulement
@@ -655,6 +804,107 @@ mod tests {
         assert!(error.contains("déjà en cours"), "{error}");
         drop(held);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Archive `.tar.bz2` de test : `entries` sous `root/`.
+    fn tar_bz2(root: &str, entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_size(0);
+        header.set_mode(0o755);
+        builder
+            .append_data(&mut header, format!("{root}/"), io::empty())
+            .unwrap();
+        for (name, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            builder
+                .append_data(&mut header, format!("{root}/{name}"), *data)
+                .unwrap();
+        }
+        let tar = builder.into_inner().unwrap();
+        let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+        encoder.write_all(&tar).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn archive_is_checked_extracted_and_removed() {
+        let root_dir = test_dir("archive");
+        let model = pattern(40_000);
+        let data = tar_bz2(
+            "voix",
+            &[("model.onnx", &model), ("data/fr_dict", b"bonjour")],
+        );
+        let sha: &'static str = Box::leak(hex(&Sha256::digest(&data)).into_boxed_str());
+        let check: &'static [PinnedFile] =
+            Box::leak(vec![("model.onnx", 40_000, ""), ("data/fr_dict", 7, "")].into_boxed_slice());
+        let archive = PinnedArchive {
+            file: ("voix.tar.bz2", data.len() as u64, sha),
+            root: "voix",
+            check,
+        };
+        let server = serve(vec![("voix.tar.bz2", data.clone())], Serve::Ranges);
+        let dir = root_dir.join("voix");
+        let mut steps = Vec::new();
+        install_archive(
+            &dir,
+            &archive,
+            &format!("{}/voix.tar.bz2", server.base),
+            |p| steps.push(p.file.clone()),
+            &AtomicBool::new(false),
+            TEST_LIMITS,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(dir.join("model.onnx")).unwrap(), model);
+        assert_eq!(std::fs::read(dir.join("data/fr_dict")).unwrap(), b"bonjour");
+        assert!(!dir.join("voix.tar.bz2").exists());
+        assert!(!root_dir.join("voix.partial").exists());
+        assert_eq!(steps.last().map(String::as_str), Some(EXTRACTING));
+        // Déjà complet : rien n'est redemandé.
+        let before = server.requests.lock().unwrap().len();
+        install_archive(
+            &dir,
+            &archive,
+            &format!("{}/voix.tar.bz2", server.base),
+            |_| {},
+            &AtomicBool::new(false),
+            TEST_LIMITS,
+        )
+        .unwrap();
+        assert_eq!(server.requests.lock().unwrap().len(), before);
+        // Archive altérée : refusée avant toute extraction.
+        let bad = PinnedArchive {
+            file: ("voix.tar.bz2", data.len() as u64, "0".repeat(64).leak()),
+            ..archive
+        };
+        let other = root_dir.join("autre");
+        let error = install_archive(
+            &other,
+            &bad,
+            &format!("{}/voix.tar.bz2", server.base),
+            |_| {},
+            &AtomicBool::new(false),
+            TEST_LIMITS,
+        )
+        .unwrap_err();
+        assert!(error.contains("fichier corrompu"), "{error}");
+        assert!(!other.exists());
+        std::fs::remove_dir_all(root_dir).unwrap();
+    }
+
+    #[test]
+    fn archive_paths_stay_under_the_root() {
+        let ok = |p: &str| relative_to_root(Path::new(p), "voix");
+        assert_eq!(ok("voix/a/b.txt").unwrap(), Some(PathBuf::from("a/b.txt")));
+        assert_eq!(ok("./voix/a").unwrap(), Some(PathBuf::from("a")));
+        assert_eq!(ok("voix/").unwrap(), None);
+        assert!(ok("voix/../evil").is_err());
+        assert!(ok("autre/a").is_err());
+        assert!(ok("/voix/a").is_err());
+        assert!(ok("voix//a/../../b").is_err());
     }
 
     #[test]

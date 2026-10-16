@@ -11,7 +11,7 @@ use eframe::egui::{self, CornerRadius, FontId, Margin, RichText, TextFormat};
 use voxbridge_audio_pw::{AudioError, NodeInfo, PwThread, REDIRECT_SINK};
 use voxbridge_core::config::{
     AppConfig, AppSelector, EngineKind, HIBIKI_CFG_RANGE, HibikiWeights, Lang, OWN_APP_NAME,
-    OriginalMix, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
+    OriginalMix, ReaderEngine, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
 };
 use voxbridge_core::engine::{EngineEvent, EngineStatus, TranscriptKind};
 use voxbridge_core::latency::Percentiles;
@@ -600,7 +600,7 @@ impl Drop for VoxApp {
         if let Some(dl) = &self.download {
             dl.cancel.store(true, Ordering::Relaxed);
         }
-        self.reading.stop();
+        self.reading.shutdown();
         // Arrête proprement les flux (rend aux applis leur routage) avant
         // PipeWire, arrêts déjà lancés compris.
         Slots::stop_all(&self.slots);
@@ -630,6 +630,7 @@ impl eframe::App for VoxApp {
             || self.incoming.restart_pending
             || downloading
             || self.reading.running()
+            || self.reading.downloading()
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else {
@@ -668,7 +669,10 @@ impl eframe::App for VoxApp {
                     Tab::Translation => {
                         "Casque obligatoire. Avec Gemini, l'audio est envoyé à Google."
                     }
-                    Tab::Reading => "Avec Gemini, le texte est envoyé à Google.",
+                    Tab::Reading => match self.cfg.reader.engine {
+                        ReaderEngine::Gemini => "Avec Gemini, le texte est envoyé à Google.",
+                        ReaderEngine::Local => "Voix locale : rien n'est envoyé.",
+                    },
                 }));
             });
         egui::CentralPanel::default()

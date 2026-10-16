@@ -1,24 +1,29 @@
-//! Lecture à voix haute : texte découpé en morceaux, synthèse Gemini en flux,
-//! lecture PipeWire. La synthèse va plus vite que la lecture : son audio
-//! attend dans une file, que le thread d'alimentation verse dans le ring du
-//! flux PipeWire au rythme de la lecture. Le morceau suivant n'est demandé
-//! qu'une fois l'attente redescendue sous [`AHEAD`] (quota par minute, et rien
-//! de gaspillé si la lecture est arrêtée).
+//! Lecture à voix haute : texte découpé en morceaux, synthèse (Gemini en flux,
+//! ou voix locale siwis phrase par phrase), lecture PipeWire. La synthèse va
+//! plus vite que la lecture : son audio attend dans une file, que le thread
+//! d'alimentation verse dans le ring du flux PipeWire au rythme de la lecture.
+//! Le morceau suivant n'est demandé qu'une fois l'attente redescendue sous
+//! [`AHEAD`] (quota par minute, et rien de gaspillé si la lecture est arrêtée).
 //!
 //! Niveau gratuit (choix de l'utilisateur) : 10 requêtes par jour et par
 //! modèle. Les modèles sont essayés dans l'ordre ; un modèle épuisé est
-//! mémorisé sur le disque jusqu'au retour annoncé par Google.
+//! mémorisé sur le disque jusqu'au retour annoncé par Google. Ensuite (ou si
+//! Google est injoignable), la voix locale prend le relais si elle est
+//! téléchargée. Le flux PipeWire suit la fréquence de chaque moteur (Gemini
+//! 24 kHz, siwis 22,05 kHz) : il est rouvert quand elle change.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use voxbridge_audio_pw::SpeechStats;
+use voxbridge_core::config::ReaderEngine;
 use voxbridge_gemini::tts::{self, Pacer, QuotaPeriod, TTS_RATE, TtsError};
+use voxbridge_sherpa::piper::PiperVoice;
 
 use crate::flows::SharedPw;
 
@@ -119,9 +124,14 @@ const POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone)]
 pub struct ReadSettings {
-    /// Modèles essayés dans l'ordre quand le quota du jour est épuisé.
+    pub engine: ReaderEngine,
+    /// Modèles Gemini essayés dans l'ordre quand le quota du jour est épuisé.
     pub models: Vec<String>,
+    /// Voix Gemini.
     pub voice: String,
+    /// Dossier de la voix locale, si elle est téléchargée : moteur local, ou
+    /// relais de Gemini.
+    pub local_voice: Option<PathBuf>,
     /// `node.name` de la sortie (défaut : sortie par défaut).
     pub output: Option<String>,
     /// Taille maximale d'un morceau (caractères).
@@ -134,7 +144,7 @@ pub enum ReaderEvent {
     Chunk { index: usize, total: usize },
     /// Quota Gemini atteint : nouvel essai dans `seconds`.
     Waiting { seconds: u64 },
-    /// Information (changement de modèle).
+    /// Information (changement de modèle ou de moteur).
     Notice(String),
     /// Tout a été lu.
     Finished,
@@ -143,17 +153,48 @@ pub enum ReaderEvent {
     Failed(String),
 }
 
+/// Bloc d'audio et sa fréquence.
+struct Block {
+    rate: u32,
+    samples: Vec<f32>,
+}
+
+/// État commun aux threads d'une lecture.
+#[derive(Default)]
+struct Shared {
+    cancel: AtomicBool,
+    /// Échantillons reçus mais pas encore versés dans le ring.
+    pending: AtomicUsize,
+    /// Compteurs du flux PipeWire en cours (ouvert au premier bloc).
+    stats: Mutex<Option<Arc<SpeechStats>>>,
+    /// Trous des flux précédents (changement de fréquence).
+    past_underruns: AtomicU64,
+}
+
+impl Shared {
+    fn stats(&self) -> Option<Arc<SpeechStats>> {
+        self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
 pub struct ReaderHandle {
-    cancel: Arc<AtomicBool>,
+    shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
     pw: SharedPw,
-    stats: Arc<SpeechStats>,
 }
 
 impl ReaderHandle {
     /// Trous dans la lecture (manque d'audio avant la fin du texte).
     pub fn underruns(&self) -> u64 {
-        self.stats.underruns.load(Ordering::Relaxed)
+        self.shared.past_underruns.load(Ordering::Relaxed)
+            + self
+                .shared
+                .stats()
+                .map_or(0, |s| s.underruns.load(Ordering::Relaxed))
     }
 
     /// Arrête la lecture : le son se coupe tout de suite. Les threads se
@@ -164,7 +205,7 @@ impl ReaderHandle {
     }
 
     fn shutdown(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.shared.cancel.store(true, Ordering::Relaxed);
         let _ = crate::flows::lock(&self.pw).stop_speech();
         self.threads.clear();
     }
@@ -178,11 +219,12 @@ impl Drop for ReaderHandle {
     }
 }
 
-/// Lance la lecture de `text`. Les événements arrivent sur `events`, suivis
-/// d'un appel à `notify` (rafraîchissement de l'interface).
+/// Lance la lecture de `text` (clé Gemini facultative avec la voix locale).
+/// Les événements arrivent sur `events`, suivis d'un appel à `notify`
+/// (rafraîchissement de l'interface).
 pub fn start(
     pw: SharedPw,
-    api_key: String,
+    api_key: Option<String>,
     text: &str,
     settings: ReadSettings,
     events: mpsc::Sender<ReaderEvent>,
@@ -190,19 +232,16 @@ pub fn start(
 ) -> Result<ReaderHandle> {
     let chunks = tts::split_text(text, settings.chunk_chars);
     anyhow::ensure!(!chunks.is_empty(), "rien à lire : le texte est vide");
-    let (producer, consumer) = rtrb::RingBuffer::new(TTS_RATE as usize * RING_SECONDS);
-    let input_done = Arc::new(AtomicBool::new(false));
-    let stats = crate::flows::lock(&pw).start_speech(
-        consumer,
-        TTS_RATE,
-        settings.output.as_deref(),
-        input_done.clone(),
-    )?;
-    let speech_stats = stats.clone();
-    let cancel = Arc::new(AtomicBool::new(false));
-    // Échantillons reçus mais pas encore versés dans le ring.
-    let pending = Arc::new(AtomicUsize::new(0));
-    let (blocks_tx, blocks_rx) = mpsc::channel::<Vec<f32>>();
+    if settings.engine == ReaderEngine::Local {
+        anyhow::ensure!(settings.local_voice.is_some(), "{LOCAL_MISSING}");
+    } else {
+        anyhow::ensure!(
+            api_key.is_some() || settings.local_voice.is_some(),
+            "clé Gemini absente"
+        );
+    }
+    let shared = Arc::new(Shared::default());
+    let (blocks_tx, blocks_rx) = mpsc::channel::<Block>();
     let send = {
         let (events, notify) = (events.clone(), notify.clone());
         move |event: ReaderEvent| {
@@ -210,14 +249,19 @@ pub fn start(
             notify();
         }
     };
+    let output = settings.output.clone();
     let synth = {
-        let (cancel, pending, stats, send) =
-            (cancel.clone(), pending.clone(), stats.clone(), send.clone());
+        let (shared, send) = (shared.clone(), send.clone());
         std::thread::Builder::new()
             .name("lecture-synthese".into())
             .spawn(move || {
                 let result = synthesize(
-                    &api_key, &chunks, &settings, &cancel, &pending, &stats, &blocks_tx, &send,
+                    api_key.as_deref(),
+                    &chunks,
+                    &settings,
+                    &shared,
+                    &blocks_tx,
+                    &send,
                 );
                 if let Err(message) = result {
                     send(ReaderEvent::Failed(message));
@@ -226,26 +270,38 @@ pub fn start(
             })?
     };
     let feeder = {
-        let cancel = cancel.clone();
+        let (shared, pw) = (shared.clone(), pw.clone());
         std::thread::Builder::new()
             .name("lecture-alimentation".into())
-            .spawn(move || {
-                if feed(producer, blocks_rx, &pending, &stats, &input_done, &cancel) {
-                    send(ReaderEvent::Finished);
-                }
-            })?
+            .spawn(
+                move || match feed(&pw, output.as_deref(), blocks_rx, &shared) {
+                    Ok(true) => send(ReaderEvent::Finished),
+                    Ok(false) => {}
+                    Err(message) => {
+                        // Plus rien ne sera lu : la synthèse s'arrête aussi.
+                        shared.cancel.store(true, Ordering::Relaxed);
+                        send(ReaderEvent::Failed(message));
+                        send(ReaderEvent::Finished);
+                    }
+                },
+            )?
     };
     Ok(ReaderHandle {
-        cancel,
+        shared,
         threads: vec![synth, feeder],
         pw,
-        stats: speech_stats,
     })
 }
 
-/// Audio d'avance (file + ring), en durée.
-fn ahead(pending: &AtomicUsize, stats: &SpeechStats) -> Duration {
-    let samples = pending.load(Ordering::Relaxed) + stats.queued.load(Ordering::Relaxed);
+const LOCAL_MISSING: &str = "voix locale siwis absente : la télécharger (67 Mo)";
+
+/// Audio d'avance (file + ring), en durée (à la fréquence de Gemini, la plus
+/// haute : l'avance de la voix locale est un peu sous-estimée).
+fn ahead(shared: &Shared) -> Duration {
+    let queued = shared
+        .stats()
+        .map_or(0, |s| s.queued.load(Ordering::Relaxed));
+    let samples = shared.pending.load(Ordering::Relaxed) + queued;
     Duration::from_secs_f64(samples as f64 / f64::from(TTS_RATE))
 }
 
@@ -261,21 +317,33 @@ fn wait(delay: Duration, cancel: &AtomicBool) -> bool {
     !cancel.load(Ordering::Relaxed)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Gemini ne peut pas lire ce morceau : raison, pour le relais local.
+enum Gemini {
+    Done,
+    Cancelled,
+    Unavailable(String),
+}
+
 fn synthesize(
-    api_key: &str,
+    api_key: Option<&str>,
     chunks: &[String],
     settings: &ReadSettings,
-    cancel: &AtomicBool,
-    pending: &AtomicUsize,
-    stats: &SpeechStats,
-    blocks: &mpsc::Sender<Vec<f32>>,
+    shared: &Arc<Shared>,
+    blocks: &mpsc::Sender<Block>,
     send: &impl Fn(ReaderEvent),
 ) -> Result<(), String> {
     let mut exhausted = Exhausted::load();
+    let mut local: Option<PiperVoice> = None;
+    let mut use_local = settings.engine == ReaderEngine::Local;
+    if !use_local && api_key.is_none() {
+        use_local = true;
+        send(ReaderEvent::Notice(
+            "clé Gemini absente : lecture avec la voix locale siwis".into(),
+        ));
+    }
     for (i, chunk) in chunks.iter().enumerate() {
-        while ahead(pending, stats) > AHEAD {
-            if !wait(Duration::from_millis(500), cancel) {
+        while ahead(shared) > AHEAD {
+            if !wait(Duration::from_millis(500), &shared.cancel) {
                 return Ok(());
             }
         }
@@ -283,82 +351,144 @@ fn synthesize(
             index: i + 1,
             total: chunks.len(),
         });
-        let mut attempt = 1;
-        loop {
-            let now = unix_now();
-            let Some(model) = settings
-                .models
-                .iter()
-                .find(|m| exhausted.remaining(m, now).is_zero())
-            else {
-                let back = settings
-                    .models
-                    .iter()
-                    .map(|m| exhausted.remaining(m, now))
-                    .min()
-                    .unwrap_or_default();
-                return Err(format!(
-                    "quota gratuit du jour épuisé pour Gemini TTS ; de nouveau disponible dans {}",
-                    hours_minutes(back)
-                ));
-            };
-            let delay = with_pacer(model, |p| p.delay(Instant::now()));
-            if !delay.is_zero() {
-                send(ReaderEvent::Waiting {
-                    seconds: delay.as_secs_f64().ceil() as u64,
-                });
-                if !wait(delay, cancel) {
-                    return Ok(());
-                }
-            }
-            with_pacer(model, |p| p.record(Instant::now()));
-            let result = tts::speak(api_key, model, &settings.voice, chunk, cancel, |samples| {
-                pending.fetch_add(samples.len(), Ordering::Relaxed);
-                let _ = blocks.send(samples.to_vec());
-            });
-            // Un refus pour quota arrive avant tout audio : relancer le
-            // morceau (même modèle ou suivant) ne répète rien.
-            match result {
-                Ok(()) => break,
-                Err(TtsError::Cancelled) => return Ok(()),
-                // Quota du jour : modèle suivant, sans attendre.
-                Err(TtsError::RateLimited {
-                    retry_after,
-                    quota: Some((_, QuotaPeriod::Day)),
-                    ..
-                }) => {
-                    let until = retry_after.map_or(DAY_FALLBACK, |d| d.as_secs());
-                    exhausted.mark(model, unix_now() + until);
-                    exhausted.save();
+        if !use_local && let Some(key) = api_key {
+            match gemini_chunk(key, chunk, settings, &mut exhausted, shared, blocks, send) {
+                Gemini::Done => continue,
+                Gemini::Cancelled => return Ok(()),
+                Gemini::Unavailable(reason) if settings.local_voice.is_some() => {
+                    use_local = true;
                     send(ReaderEvent::Notice(format!(
-                        "quota du jour de {} épuisé (retour dans {})",
-                        model_label(model),
-                        hours_minutes(Duration::from_secs(until))
+                        "{reason} : la voix locale siwis prend le relais"
                     )));
                 }
-                // Quota par minute : le régulateur apprend la limite et règle
-                // l'attente ; le délai annoncé par le serveur sert de plancher.
-                Err(TtsError::RateLimited {
-                    retry_after,
-                    message,
-                    ..
-                }) if attempt < QUOTA_ATTEMPTS => {
-                    with_pacer(model, |p| p.learn(&message));
-                    let floor = retry_after.unwrap_or_default().max(QUOTA_MIN_WAIT);
-                    let delay = with_pacer(model, |p| p.delay(Instant::now())).max(floor);
-                    send(ReaderEvent::Waiting {
-                        seconds: delay.as_secs_f64().ceil() as u64,
-                    });
-                    if !wait(delay, cancel) {
-                        return Ok(());
-                    }
-                    attempt += 1;
+                Gemini::Unavailable(reason) => {
+                    return Err(format!("{reason} (voix locale siwis non téléchargée)"));
                 }
-                Err(e) => return Err(e.to_string()),
             }
+        }
+        if local.is_none() {
+            let dir = settings.local_voice.as_ref().ok_or(LOCAL_MISSING)?;
+            local = Some(PiperVoice::load(dir)?);
+        }
+        let voice = local.as_ref().expect("voix chargée juste avant");
+        let rate = voice.sample_rate();
+        let (shared_cb, blocks_cb) = (shared.clone(), blocks.clone());
+        voice.speak(chunk, move |samples| {
+            shared_cb
+                .pending
+                .fetch_add(samples.len(), Ordering::Relaxed);
+            let sent = blocks_cb.send(Block {
+                rate,
+                samples: samples.to_vec(),
+            });
+            sent.is_ok() && !shared_cb.cancelled()
+        })?;
+        if shared.cancelled() {
+            return Ok(());
         }
     }
     Ok(())
+}
+
+/// Lit `chunk` avec Gemini (modèles dans l'ordre, quotas gérés).
+fn gemini_chunk(
+    api_key: &str,
+    chunk: &str,
+    settings: &ReadSettings,
+    exhausted: &mut Exhausted,
+    shared: &Shared,
+    blocks: &mpsc::Sender<Block>,
+    send: &impl Fn(ReaderEvent),
+) -> Gemini {
+    let mut attempt = 1;
+    loop {
+        let now = unix_now();
+        let Some(model) = settings
+            .models
+            .iter()
+            .find(|m| exhausted.remaining(m, now).is_zero())
+        else {
+            let back = settings
+                .models
+                .iter()
+                .map(|m| exhausted.remaining(m, now))
+                .min()
+                .unwrap_or_default();
+            return Gemini::Unavailable(format!(
+                "quota gratuit du jour épuisé pour Gemini TTS (retour dans {})",
+                hours_minutes(back)
+            ));
+        };
+        let delay = with_pacer(model, |p| p.delay(Instant::now()));
+        if !delay.is_zero() {
+            send(ReaderEvent::Waiting {
+                seconds: delay.as_secs_f64().ceil() as u64,
+            });
+            if !wait(delay, &shared.cancel) {
+                return Gemini::Cancelled;
+            }
+        }
+        with_pacer(model, |p| p.record(Instant::now()));
+        let result = tts::speak(
+            api_key,
+            model,
+            &settings.voice,
+            chunk,
+            &shared.cancel,
+            |samples| {
+                shared.pending.fetch_add(samples.len(), Ordering::Relaxed);
+                let _ = blocks.send(Block {
+                    rate: TTS_RATE,
+                    samples: samples.to_vec(),
+                });
+            },
+        );
+        // Un refus pour quota arrive avant tout audio : relancer le morceau
+        // (même modèle ou suivant) ne répète rien.
+        match result {
+            Ok(()) => return Gemini::Done,
+            Err(TtsError::Cancelled) => return Gemini::Cancelled,
+            // Quota du jour : modèle suivant, sans attendre.
+            Err(TtsError::RateLimited {
+                retry_after,
+                quota: Some((_, QuotaPeriod::Day)),
+                ..
+            }) => {
+                let until = retry_after.map_or(DAY_FALLBACK, |d| d.as_secs());
+                exhausted.mark(model, unix_now() + until);
+                exhausted.save();
+                send(ReaderEvent::Notice(format!(
+                    "quota du jour de {} épuisé (retour dans {})",
+                    model_label(model),
+                    hours_minutes(Duration::from_secs(until))
+                )));
+            }
+            // Quota par minute : le régulateur apprend la limite et règle
+            // l'attente ; le délai annoncé par le serveur sert de plancher.
+            Err(TtsError::RateLimited {
+                retry_after,
+                message,
+                ..
+            }) if attempt < QUOTA_ATTEMPTS => {
+                with_pacer(model, |p| p.learn(&message));
+                let floor = retry_after.unwrap_or_default().max(QUOTA_MIN_WAIT);
+                let delay = with_pacer(model, |p| p.delay(Instant::now())).max(floor);
+                send(ReaderEvent::Waiting {
+                    seconds: delay.as_secs_f64().ceil() as u64,
+                });
+                if !wait(delay, &shared.cancel) {
+                    return Gemini::Cancelled;
+                }
+                attempt += 1;
+            }
+            // Réseau : le passage est repris par la voix locale (son début
+            // peut être entendu deux fois).
+            Err(TtsError::Network(e)) => {
+                return Gemini::Unavailable(format!("Google injoignable ({e})"));
+            }
+            Err(e) => return Gemini::Unavailable(e.to_string()),
+        }
+    }
 }
 
 /// « 10 h 39 min », « 25 min », « 40 s ».
@@ -371,57 +501,120 @@ fn hours_minutes(d: Duration) -> String {
     }
 }
 
-/// Verse les blocs reçus dans le ring au rythme de la lecture. Vrai si tout
-/// a été joué (fin normale), faux si la lecture a été annulée.
+/// Flux PipeWire ouvert pour une fréquence.
+struct Stream {
+    rate: u32,
+    producer: rtrb::Producer<f32>,
+    input_done: Arc<AtomicBool>,
+    stats: Arc<SpeechStats>,
+}
+
+impl Stream {
+    /// Ouvre le flux ; `None` si la lecture est annulée. L'annulation est
+    /// vérifiée sous le verrou de PipeWire, que `ReaderHandle::stop` prend
+    /// après l'avoir signalée : un flux n'est jamais ouvert après l'arrêt (ni
+    /// à la place de celui d'une lecture suivante).
+    fn open(
+        pw: &SharedPw,
+        output: Option<&str>,
+        rate: u32,
+        shared: &Shared,
+    ) -> Result<Option<Self>, String> {
+        let (producer, consumer) = rtrb::RingBuffer::new(rate as usize * RING_SECONDS);
+        let input_done = Arc::new(AtomicBool::new(false));
+        let pw = crate::flows::lock(pw);
+        if shared.cancelled() {
+            return Ok(None);
+        }
+        let stats = pw
+            .start_speech(consumer, rate, output, input_done.clone())
+            .map_err(|e| e.to_string())?;
+        Ok(Some(Self {
+            rate,
+            producer,
+            input_done,
+            stats,
+        }))
+    }
+
+    /// Attend que tout ce qui a été écrit soit joué ; faux si annulé.
+    fn drain(&self, shared: &Shared) -> bool {
+        self.input_done.store(true, Ordering::Release);
+        while self.producer.slots() < self.producer.buffer().capacity()
+            || self.stats.queued.load(Ordering::Relaxed) > 0
+        {
+            if shared.cancelled() {
+                return false;
+            }
+            std::thread::sleep(POLL);
+        }
+        // Laisse sortir les derniers cycles déjà remis à PipeWire.
+        std::thread::sleep(Duration::from_millis(300));
+        true
+    }
+}
+
+/// Verse les blocs reçus dans le ring au rythme de la lecture ; ouvre le flux
+/// au premier bloc et le rouvre quand la fréquence change. Vrai si tout a été
+/// joué (fin normale), faux si la lecture a été annulée.
 fn feed(
-    mut producer: rtrb::Producer<f32>,
-    blocks: mpsc::Receiver<Vec<f32>>,
-    pending: &AtomicUsize,
-    stats: &SpeechStats,
-    input_done: &AtomicBool,
-    cancel: &AtomicBool,
-) -> bool {
+    pw: &SharedPw,
+    output: Option<&str>,
+    blocks: mpsc::Receiver<Block>,
+    shared: &Shared,
+) -> Result<bool, String> {
+    let mut stream: Option<Stream> = None;
     let mut current: Vec<f32> = Vec::new();
     let mut offset = 0;
     let mut received_all = false;
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            return false;
+        if shared.cancelled() {
+            return Ok(false);
         }
         if offset == current.len() && !received_all {
             match blocks.recv_timeout(POLL) {
                 Ok(block) => {
-                    current = block;
+                    if stream.as_ref().map(|s| s.rate) != Some(block.rate) {
+                        if let Some(old) = stream.take() {
+                            if !old.drain(shared) {
+                                return Ok(false);
+                            }
+                            shared.past_underruns.fetch_add(
+                                old.stats.underruns.load(Ordering::Relaxed),
+                                Ordering::Relaxed,
+                            );
+                        }
+                        let Some(new) = Stream::open(pw, output, block.rate, shared)? else {
+                            return Ok(false);
+                        };
+                        *shared.stats.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(new.stats.clone());
+                        stream = Some(new);
+                    }
+                    current = block.samples;
                     offset = 0;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => received_all = true,
             }
         }
-        if offset < current.len() {
-            let n = producer.slots().min(current.len() - offset);
+        if offset < current.len()
+            && let Some(s) = stream.as_mut()
+        {
+            let n = s.producer.slots().min(current.len() - offset);
             if n > 0
-                && let Ok(chunk) = producer.write_chunk_uninit(n)
+                && let Ok(chunk) = s.producer.write_chunk_uninit(n)
             {
                 let written = chunk.fill_from_iter(current[offset..offset + n].iter().copied());
                 offset += written;
-                pending.fetch_sub(written, Ordering::Relaxed);
+                shared.pending.fetch_sub(written, Ordering::Relaxed);
             } else {
                 std::thread::sleep(POLL);
             }
             continue;
         }
         if received_all {
-            input_done.store(true, Ordering::Release);
-            // Fin : le ring se vide (le callback publie son remplissage).
-            if producer.slots() == producer.buffer().capacity()
-                && stats.queued.load(Ordering::Relaxed) == 0
-            {
-                // Laisse sortir les derniers cycles déjà remis à PipeWire.
-                std::thread::sleep(Duration::from_millis(300));
-                return true;
-            }
-            std::thread::sleep(POLL);
+            return Ok(stream.is_none_or(|s| s.drain(shared)));
         }
     }
 }
@@ -430,9 +623,7 @@ fn feed(
 
 /// `voxbridge read` : lit le texte et rend la main à la fin (ou sur Ctrl+C).
 pub fn run_cli(text: &str, settings: ReadSettings) -> Result<()> {
-    let (api_key, _) = crate::secrets::gemini_api_key().ok_or_else(|| {
-        anyhow::anyhow!("clé Gemini absente : variable d'environnement GEMINI_API_KEY ou interface")
-    })?;
+    let api_key = crate::secrets::gemini_api_key().map(|(key, _)| key);
     let stop = crate::monitor::stop_flag()?;
     let pw: SharedPw = Arc::new(std::sync::Mutex::new(voxbridge_audio_pw::PwThread::spawn()?));
     let (tx, rx) = mpsc::channel();
@@ -482,6 +673,28 @@ fn describe(event: &ReaderEvent) -> String {
     }
 }
 
+/// `voxbridge download-voice` : télécharge la voix locale siwis.
+pub fn download_voice_cli() -> Result<()> {
+    if let Some(dir) = voxbridge_sherpa::piper::local_dir() {
+        println!("voix locale siwis déjà présente : {}", dir.display());
+        return Ok(());
+    }
+    let mut last = None;
+    let dir = voxbridge_sherpa::piper::download(
+        |p| {
+            let step = (p.file.clone(), p.done * 20 / p.total.max(1));
+            if last.as_ref() != Some(&step) {
+                println!("{:>3} %  {}", p.done * 100 / p.total.max(1), p.file);
+                last = Some(step);
+            }
+        },
+        &AtomicBool::new(false),
+    )
+    .map_err(anyhow::Error::msg)?;
+    println!("voix locale siwis prête : {}", dir.display());
+    Ok(())
+}
+
 /// `voxbridge voices` : voix Gemini en français.
 pub fn list_voices_cli(languages: &[&str]) -> Result<()> {
     let (api_key, _) = crate::secrets::gemini_api_key().ok_or_else(|| {
@@ -517,6 +730,150 @@ mod tests {
         assert_eq!(back.remaining("autre", 0), Duration::ZERO);
         // Lignes illisibles ignorées.
         assert_eq!(Exhausted::parse("x\ny=abc\n").0.len(), 0);
+    }
+
+    /// Deux blocs à des fréquences différentes (Gemini puis voix locale) vers
+    /// un null sink de test, enregistré : le flux est rouvert et tout est joué
+    /// avant la fin (rien de coupé au changement de flux ni à l'arrêt).
+    /// `cargo test -p voxbridge-app -- --ignored rate_change`
+    #[test]
+    #[ignore = "session PipeWire requise (null sink de test)"]
+    fn rate_change_reopens_the_stream() {
+        use std::process::Command;
+
+        let load = Command::new("pactl")
+            .args([
+                "load-module",
+                "module-null-sink",
+                "sink_name=voxtest_feed",
+                "sink_properties=device.description=voxtest_feed",
+            ])
+            .output()
+            .unwrap();
+        let module = String::from_utf8(load.stdout).unwrap().trim().to_owned();
+        let wav = std::env::temp_dir().join(format!("voxtest-feed-{}.wav", std::process::id()));
+        // pw-record (parecord perd la fin de ses tampons à l'interruption).
+        let mut recorder = Command::new("pw-record")
+            .args([
+                "--target",
+                "voxtest_feed",
+                "-P",
+                "{ stream.capture.sink = true }",
+                "--rate",
+                "48000",
+                "--channels",
+                "1",
+                "--format",
+                "s16",
+            ])
+            .arg(&wav)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let pw: SharedPw = Arc::new(Mutex::new(voxbridge_audio_pw::PwThread::spawn().unwrap()));
+        let shared = Shared::default();
+        let (tx, rx) = mpsc::channel();
+        for rate in [24_000u32, 22_050] {
+            let n = rate as usize / 2;
+            let samples = (0..n)
+                .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.1)
+                .collect();
+            shared.pending.fetch_add(n, Ordering::Relaxed);
+            tx.send(Block { rate, samples }).unwrap();
+        }
+        drop(tx);
+        let started = Instant::now();
+        let result = feed(&pw, Some("voxtest_feed"), rx, &shared);
+        let elapsed = started.elapsed();
+        let queued = shared.stats().map(|s| s.queued.load(Ordering::Relaxed));
+        let _ = crate::flows::lock(&pw).stop_speech();
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = Command::new("kill")
+            .args(["-INT", &recorder.id().to_string()])
+            .status();
+        let _ = recorder.wait();
+        let _ = Command::new("pactl")
+            .args(["unload-module", &module])
+            .status();
+        // Durée de son enregistrée (fenêtres de 10 ms au-dessus du bruit).
+        let mut reader = hound::WavReader::open(&wav).unwrap();
+        let samples: Vec<f32> = reader
+            .samples::<i16>()
+            .map(|s| f32::from(s.unwrap()) / 32768.0)
+            .collect();
+        if std::env::var_os("VOXTEST_KEEP_WAV").is_none() {
+            let _ = std::fs::remove_file(&wav);
+        }
+        let heard = samples
+            .chunks(480)
+            .filter(|w| (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt() > 0.01)
+            .count() as f32
+            / 100.0;
+        assert!(
+            (0.95..1.1).contains(&heard),
+            "son enregistré : {heard} s sur 1 s"
+        );
+        assert_eq!(result, Ok(true));
+        // 0,5 s de chaque bloc, plus les deux attentes de fin de flux.
+        assert!(elapsed >= Duration::from_millis(1_000), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+        assert_eq!(shared.pending.load(Ordering::Relaxed), 0);
+        assert_eq!(queued, Some(0));
+        assert_eq!(shared.past_underruns.load(Ordering::Relaxed), 0);
+    }
+
+    /// « Arrêter » avant le premier son (voix encore en chargement) : la
+    /// lecture s'arrête sans ouvrir de flux. Ne reproduit pas la course fermée
+    /// dans `Stream::open` (bloc arrivé dans les ~20 ms entre la vérification
+    /// de l'annulation et la réception) : il réussit aussi sans ce correctif.
+    /// `cargo test -p voxbridge-app -- --ignored stop_before`
+    #[test]
+    #[ignore = "voix siwis téléchargée et session PipeWire requises"]
+    fn stop_before_the_first_sound_opens_no_stream() {
+        use std::process::Command;
+
+        let load = Command::new("pactl")
+            .args([
+                "load-module",
+                "module-null-sink",
+                "sink_name=voxtest_stop",
+                "sink_properties=device.description=voxtest_stop",
+            ])
+            .output()
+            .unwrap();
+        let module = String::from_utf8(load.stdout).unwrap().trim().to_owned();
+        let pw: SharedPw = Arc::new(Mutex::new(voxbridge_audio_pw::PwThread::spawn().unwrap()));
+        let settings = ReadSettings {
+            engine: ReaderEngine::Local,
+            models: Vec::new(),
+            voice: String::new(),
+            local_voice: Some(voxbridge_sherpa::piper::local_dir().expect("voix absente")),
+            output: Some("voxtest_stop".into()),
+            chunk_chars: tts::MAX_CHUNK_CHARS,
+        };
+        let (tx, rx) = mpsc::channel();
+        let handle = start(
+            pw.clone(),
+            None,
+            "Une première phrase. Une deuxième phrase.",
+            settings,
+            tx,
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let shared = handle.shared.clone();
+        handle.stop();
+        std::thread::sleep(Duration::from_millis(1_500));
+        let _ = Command::new("pactl")
+            .args(["unload-module", &module])
+            .status();
+        // Vérifié sur cette lecture (un autre voxbridge peut lire en même temps).
+        assert!(
+            shared.stats().is_none(),
+            "flux de lecture ouvert après l'arrêt"
+        );
+        assert!(rx.try_iter().all(|e| e != ReaderEvent::Finished));
     }
 
     #[test]

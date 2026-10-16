@@ -1,0 +1,27 @@
+Composants tiers des binaires voxbridge
+=======================================
+
+Voix locale (lecture à voix haute) : sherpa-onnx v1.13.8, bibliothèque statique
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8
+Elle embarque (licences relevées sur les dépôts le 2026-10-16) :
+
+- sherpa-onnx ............ Apache-2.0    https://github.com/k2-fsa/sherpa-onnx
+- ONNX Runtime ........... MIT           https://github.com/microsoft/onnxruntime
+- espeak-ng .............. GPL-3.0       https://github.com/espeak-ng/espeak-ng
+- piper-phonemize ........ GPL-3.0       https://github.com/csukuangfj/piper-phonemize
+- kaldi-native-fbank ..... Apache-2.0    https://github.com/csukuangfj/kaldi-native-fbank
+- kaldi-decoder .......... Apache-2.0    https://github.com/k2-fsa/kaldi-decoder
+- kaldifst (OpenFst) ..... Apache-2.0    https://github.com/k2-fsa/kaldifst
+- KISS FFT ............... BSD-3-Clause  https://github.com/mborgerding/kissfft
+- simple-sentencepiece ... Apache-2.0    https://github.com/pkufool/simple-sentencepiece
+
+espeak-ng et piper-phonemize sont sous GPL-3.0 : qui distribue ces binaires
+doit respecter la GPL-3.0 (code source correspondant, mêmes droits).
+
+Téléchargés à la demande, absents de l'AppImage :
+
+- voix Piper fr_FR « siwis » (medium) : données SIWIS, CC-BY 4.0
+  https://datashare.is.ed.ac.uk/handle/10283/2353
+- poids Hibiki (Kyutai) : CC-BY 4.0  https://huggingface.co/kyutai/hibiki-1b-rs-q8
+
+Bibliothèques CUDA d'exécution : voir LICENCE-CUDA.txt.

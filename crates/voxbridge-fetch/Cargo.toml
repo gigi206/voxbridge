@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 ureq.workspace = true
 sha2.workspace = true
+tar.workspace = true
+bzip2.workspace = true
 
 [lints]
 workspace = true

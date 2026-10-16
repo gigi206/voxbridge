@@ -33,7 +33,9 @@ trap cleanup EXIT
 
 MODULE=$(pactl load-module module-null-sink sink_name=voxtest_read sink_properties=device.description=voxtest_read)
 sleep 0.5
-parecord --device=voxtest_read.monitor --file-format=wav --rate=24000 --channels=1 "$REC" &
+# pw-record : parecord perd la fin de ses tampons quand on l'interrompt.
+pw-record --target voxtest_read -P '{ stream.capture.sink = true }' \
+    --rate 24000 --channels 1 --format s16 "$REC" &
 REC_PID=$!
 sleep 0.5
 START=$(date +%s.%N)

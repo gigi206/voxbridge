@@ -14,6 +14,7 @@ path = "src/main.rs"
 voxbridge-core.workspace = true
 voxbridge-gemini = { path = "../voxbridge-gemini" }
 voxbridge-audio-pw = { path = "../voxbridge-audio-pw" }
+voxbridge-sherpa.workspace = true
 voxbridge-hibiki = { path = "../voxbridge-hibiki", optional = true }
 anyhow.workspace = true
 clap.workspace = true
@@ -24,6 +25,9 @@ keyring.workspace = true
 directories.workspace = true
 toml.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+hound.workspace = true
 
 [features]
 default = ["hibiki"]

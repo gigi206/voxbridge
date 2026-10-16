@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-fetch", "crates/voxbridge-app"]
+members = ["crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-fetch", "crates/voxbridge-sherpa", "crates/voxbridge-app"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 voxbridge-core = { path = "crates/voxbridge-core" }
 voxbridge-fetch = { path = "crates/voxbridge-fetch" }
+voxbridge-sherpa = { path = "crates/voxbridge-sherpa" }
 base64 = "0.23.1"
 rtrb = "0.4.0"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -32,6 +33,8 @@ keyring = "4.2.0"
 directories = "6.0.0"
 ureq = "3.4.2"
 sha2 = "0.11.1"
+tar = "0.4.46"
+bzip2 = "0.6.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -45,3 +48,8 @@ all = { level = "warn", priority = -1 }
 # qui accepte zip 9.
 [patch.crates-io]
 candle-core = { path = "vendor/candle-core" }
+# sherpa-onnx-sys 1.13.8 exige zip ^2 (retiré de crates.io, seulement pour les
+# archives iOS) et télécharge sa bibliothèque statique sans la vérifier. Copie
+# locale : zip retiré (iOS refusé), bzip2 0.6 (pur Rust), empreinte SHA-256 de
+# l'archive vérifiée. À supprimer quand sherpa-onnx-sys n'utilise plus zip 2.
+sherpa-onnx-sys = { path = "vendor/sherpa-onnx-sys" }

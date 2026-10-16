@@ -1,8 +1,11 @@
-//! Onglet « Lecture » : lecture à voix haute d'un texte collé (Gemini TTS).
+//! Onglet « Lecture » : lecture à voix haute d'un texte collé (Gemini TTS, ou
+//! voix locale siwis, qui prend aussi le relais de Gemini).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
+use voxbridge_core::config::ReaderEngine;
 use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
 
 use super::VoxApp;
@@ -22,6 +25,18 @@ pub(super) enum VoiceList {
     Failed(String),
 }
 
+/// Téléchargement de la voix locale.
+struct LocalDownload {
+    rx: mpsc::Receiver<LocalMsg>,
+    cancel: Arc<AtomicBool>,
+    progress: Option<(String, u64, u64)>,
+}
+
+enum LocalMsg {
+    Progress { file: String, done: u64, total: u64 },
+    Done(Result<(), String>),
+}
+
 pub(super) struct ReadingUi {
     text: String,
     handle: Option<ReaderHandle>,
@@ -32,6 +47,10 @@ pub(super) struct ReadingUi {
     notice: Option<String>,
     error: Option<String>,
     voices: VoiceList,
+    /// Voix locale téléchargée (relu après un téléchargement).
+    local_present: bool,
+    local_download: Option<LocalDownload>,
+    local_error: Option<String>,
 }
 
 impl Default for ReadingUi {
@@ -45,6 +64,9 @@ impl Default for ReadingUi {
             notice: None,
             error: None,
             voices: VoiceList::Idle,
+            local_present: voxbridge_sherpa::piper::local_dir().is_some(),
+            local_download: None,
+            local_error: None,
         }
     }
 }
@@ -52,6 +74,19 @@ impl Default for ReadingUi {
 impl ReadingUi {
     pub(super) fn running(&self) -> bool {
         self.handle.is_some()
+    }
+
+    pub(super) fn downloading(&self) -> bool {
+        self.local_download.is_some()
+    }
+
+    /// Arrête la lecture en cours (le son se coupe tout de suite) et un
+    /// téléchargement de la voix locale.
+    pub(super) fn shutdown(&mut self) {
+        self.stop();
+        if let Some(dl) = &self.local_download {
+            dl.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Arrête la lecture en cours (le son se coupe tout de suite).
@@ -109,6 +144,22 @@ impl VoxApp {
                 Err(e) => VoiceList::Failed(e),
             };
         }
+        if let Some(dl) = &mut r.local_download {
+            let mut finished = None;
+            while let Ok(msg) = dl.rx.try_recv() {
+                match msg {
+                    LocalMsg::Progress { file, done, total } => {
+                        dl.progress = Some((file, done, total));
+                    }
+                    LocalMsg::Done(result) => finished = Some(result),
+                }
+            }
+            if let Some(result) = finished {
+                r.local_download = None;
+                r.local_error = result.err();
+                r.local_present = voxbridge_sherpa::piper::local_dir().is_some();
+            }
+        }
         let Some(rx) = &r.rx else {
             return;
         };
@@ -148,66 +199,99 @@ impl VoxApp {
         self.reading.voices = VoiceList::Loading(rx);
     }
 
-    fn start_reading(&mut self, text: &str, preview: bool, ctx: &egui::Context) {
-        self.reading.stop();
-        self.reading.error = None;
-        self.reading.notice = None;
-        let Some((key, _)) = secrets::gemini_api_key() else {
-            self.reading.error = Some("clé Gemini absente".into());
-            return;
-        };
+    fn start_local_download(&mut self, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        let settings = ReadSettings {
-            models: reader::GEMINI_TTS_MODELS.map(str::to_owned).to_vec(),
-            voice: self.cfg.reader.gemini_voice.clone(),
-            output: None,
-            chunk_chars: MAX_CHUNK_CHARS,
-        };
-        match reader::start(
-            self.pw.clone(),
-            key,
-            text,
-            settings,
-            tx,
-            Arc::new(move || ctx.request_repaint()),
-        ) {
-            Ok(handle) => {
-                self.reading.handle = Some(handle);
-                self.reading.rx = Some(rx);
-                self.reading.preview = preview;
-                self.reading.status = Some("connexion…".into());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (c, ctx) = (cancel.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let mut last = std::time::Instant::now();
+            let result = voxbridge_sherpa::piper::download(
+                |p| {
+                    // Au plus 10 messages par seconde.
+                    if last.elapsed().as_millis() >= 100 || p.done == p.total {
+                        last = std::time::Instant::now();
+                        let _ = tx.send(LocalMsg::Progress {
+                            file: p.file.clone(),
+                            done: p.done,
+                            total: p.total,
+                        });
+                        ctx.request_repaint();
+                    }
+                },
+                &c,
+            );
+            let _ = tx.send(LocalMsg::Done(result.map(|_| ())));
+            ctx.request_repaint();
+        });
+        self.reading.local_error = None;
+        self.reading.local_download = Some(LocalDownload {
+            rx,
+            cancel,
+            progress: None,
+        });
+    }
+
+    /// Voix locale : présence, téléchargement (avec progression).
+    fn local_voice_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let engine = self.cfg.reader.engine;
+        ui.horizontal(|ui| {
+            if self.reading.local_present {
+                theme::pill(ui, theme::SUCCESS, "siwis : présente");
+            } else {
+                theme::pill(ui, theme::WARNING, "siwis : absente");
             }
-            Err(e) => self.reading.error = Some(format!("{e:#}")),
+            match &self.reading.local_download {
+                Some(dl) => {
+                    let (file, done, total) = dl.progress.clone().unwrap_or_default();
+                    let fraction = if total > 0 {
+                        done as f32 / total as f32
+                    } else {
+                        0.0
+                    };
+                    let text = if file == voxbridge_sherpa::piper::EXTRACTING {
+                        "extraction…".to_owned()
+                    } else {
+                        format!("{} / {} Mo", done / 1_000_000, total / 1_000_000)
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .desired_width(220.0)
+                            .fill(theme::ACCENT)
+                            .text(text),
+                    );
+                    if ui.small_button("annuler").clicked() {
+                        dl.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+                None if !self.reading.local_present => {
+                    let size = voxbridge_sherpa::piper::DOWNLOAD_SIZE / 1_000_000;
+                    if ui
+                        .button(format!("télécharger siwis ({size} Mo)"))
+                        .clicked()
+                    {
+                        self.start_local_download(ctx);
+                    }
+                }
+                None => {}
+            }
+        });
+        ui.label(theme::hint(match engine {
+            ReaderEngine::Gemini => {
+                "Prend le relais quand les quotas Gemini du jour sont épuisés ou sans réseau."
+            }
+            ReaderEngine::Local => {
+                "Sur ton ordinateur : sans limite, sans connexion, rien n'est envoyé. \
+                 Voix SIWIS (données CC-BY 4.0)."
+            }
+        }));
+        if let Some(e) = &self.reading.local_error {
+            theme::callout(ui, theme::ERROR, &format!("téléchargement de siwis : {e}"));
         }
     }
 
-    pub(super) fn reading_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if matches!(self.reading.voices, VoiceList::Idle) && self.key.is_some() {
-            self.load_voices(ctx);
-        }
-        let running = self.reading.running();
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Lecture à voix haute")
-                    .font(theme::semibold(17.0))
-                    .color(theme::TEXT),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if running {
-                    theme::pill(ui, theme::SUCCESS, "lecture");
-                } else {
-                    theme::pill(ui, theme::TEXT_FAINT, "prêt");
-                }
-            });
-        });
-        ui.label(theme::hint(
-            "Gemini : le texte est envoyé à Google. Gratuit : Flash-Lite, 10 lectures par jour, \
-             puis Flash, qui a son propre quota.",
-        ));
-        ui.add_space(2.0);
-
-        theme::section(ui, "Voix");
+    /// Voix Gemini : liste (lue chez Google), essai, description.
+    fn gemini_voice_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, running: bool) {
+        theme::section(ui, "Voix Gemini");
         ui.horizontal(|ui| {
             let current = self.cfg.reader.gemini_voice.clone();
             match &self.reading.voices {
@@ -254,6 +338,102 @@ impl VoxApp {
         {
             ui.label(theme::hint(&v.description));
         }
+    }
+
+    fn start_reading(&mut self, text: &str, preview: bool, ctx: &egui::Context) {
+        self.reading.stop();
+        self.reading.error = None;
+        self.reading.notice = None;
+        let key = secrets::gemini_api_key().map(|(key, _)| key);
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        let settings = ReadSettings {
+            engine: self.cfg.reader.engine,
+            models: reader::GEMINI_TTS_MODELS.map(str::to_owned).to_vec(),
+            voice: self.cfg.reader.gemini_voice.clone(),
+            // L'essai d'une voix Gemini ne bascule jamais sur la voix locale :
+            // le message de quota s'affiche plutôt.
+            local_voice: if preview {
+                None
+            } else {
+                voxbridge_sherpa::piper::local_dir()
+            },
+            output: None,
+            chunk_chars: MAX_CHUNK_CHARS,
+        };
+        match reader::start(
+            self.pw.clone(),
+            key,
+            text,
+            settings,
+            tx,
+            Arc::new(move || ctx.request_repaint()),
+        ) {
+            Ok(handle) => {
+                self.reading.handle = Some(handle);
+                self.reading.rx = Some(rx);
+                self.reading.preview = preview;
+                self.reading.status = Some("connexion…".into());
+            }
+            Err(e) => self.reading.error = Some(format!("{e:#}")),
+        }
+    }
+
+    pub(super) fn reading_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if matches!(self.reading.voices, VoiceList::Idle) && self.key.is_some() {
+            self.load_voices(ctx);
+        }
+        let running = self.reading.running();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Lecture à voix haute")
+                    .font(theme::semibold(17.0))
+                    .color(theme::TEXT),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if running {
+                    theme::pill(ui, theme::SUCCESS, "lecture");
+                } else {
+                    theme::pill(ui, theme::TEXT_FAINT, "prêt");
+                }
+            });
+        });
+        let engine = self.cfg.reader.engine;
+        ui.label(theme::hint(match engine {
+            ReaderEngine::Gemini => {
+                "Gemini : le texte est envoyé à Google. Gratuit : Flash-Lite, 10 lectures par \
+                 jour, puis Flash, qui a son propre quota ; ensuite la voix locale."
+            }
+            ReaderEngine::Local => "Voix locale siwis : rien n'est envoyé.",
+        }));
+        ui.add_space(2.0);
+
+        theme::section(ui, "Moteur");
+        ui.add_enabled_ui(!running, |ui| {
+            theme::segmented(
+                ui,
+                &mut self.cfg.reader.engine,
+                &[
+                    (
+                        ReaderEngine::Gemini,
+                        "Gemini · cloud",
+                        Some("Voix Google, très naturelles ; quota gratuit limité."),
+                    ),
+                    (
+                        ReaderEngine::Local,
+                        "siwis · local",
+                        Some("Sur ton ordinateur, sans limite ni connexion."),
+                    ),
+                ],
+            );
+        });
+
+        theme::section(ui, "Voix locale");
+        self.local_voice_row(ui, ctx);
+
+        if engine == ReaderEngine::Gemini {
+            self.gemini_voice_row(ui, ctx, running);
+        }
 
         theme::section(ui, "Texte");
         let chars = self.reading.text.chars().count();
@@ -261,15 +441,17 @@ impl VoxApp {
             ui.add(
                 egui::TextEdit::multiline(&mut self.reading.text)
                     .hint_text("Colle ici le texte à lire…")
-                    .desired_rows(12)
+                    .desired_rows(8)
                     .desired_width(f32::INFINITY)
                     .frame(egui::Frame::NONE),
             );
         });
         let requests = chars.div_ceil(MAX_CHUNK_CHARS);
-        ui.label(theme::hint(match requests {
-            0 | 1 => format!("{chars} caractères"),
-            n => format!("{chars} caractères : {n} lectures du quota"),
+        ui.label(theme::hint(match (engine, requests) {
+            (ReaderEngine::Gemini, n) if n > 1 => {
+                format!("{chars} caractères : {n} lectures du quota Gemini")
+            }
+            _ => format!("{chars} caractères"),
         }));
 
         ui.horizontal(|ui| {
@@ -278,7 +460,11 @@ impl VoxApp {
                     self.reading.stop();
                 }
             } else {
-                let enabled = self.key.is_some() && !self.reading.text.trim().is_empty();
+                let ready = match engine {
+                    ReaderEngine::Gemini => self.key.is_some() || self.reading.local_present,
+                    ReaderEngine::Local => self.reading.local_present,
+                };
+                let enabled = ready && !self.reading.text.trim().is_empty();
                 if ui
                     .add_enabled(enabled, theme::primary_button("▶  Lire"))
                     .clicked()
@@ -296,12 +482,19 @@ impl VoxApp {
                 ui.add(egui::Label::new(theme::hint(status)).wrap());
             }
         });
-        if self.key.is_none() {
-            theme::callout(
+        match engine {
+            ReaderEngine::Gemini if self.key.is_none() => theme::callout(
                 ui,
                 theme::WARNING,
-                "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut",
-            );
+                "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut (sinon, \
+                 lecture avec la voix locale)",
+            ),
+            ReaderEngine::Local if !self.reading.local_present => theme::callout(
+                ui,
+                theme::WARNING,
+                "voix locale absente : la télécharger ci-dessus",
+            ),
+            _ => {}
         }
         if let Some(notice) = &self.reading.notice {
             theme::callout(ui, theme::WARNING, notice);

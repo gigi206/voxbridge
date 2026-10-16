@@ -6,7 +6,8 @@
 # OpenGL/Wayland, glibc au moins aussi récente que celle de la compilation.
 #
 # Rien n'est téléchargé ici : le runtime AppImage (type2-runtime) doit déjà se
-# trouver dans $RUNTIME, avec l'empreinte attendue.
+# trouver dans $RUNTIME, et la bibliothèque statique de sherpa-onnx dans
+# $SHERPA_ONNX_ARCHIVE_DIR (mise.toml), avec les empreintes attendues.
 #
 # Usage : mise run appimage
 set -euo pipefail
@@ -28,6 +29,18 @@ if [[ ! -s $RUNTIME ]]; then
 fi
 echo "$RUNTIME_SHA256  $RUNTIME" | sha256sum --check --quiet - ||
     { echo "empreinte du runtime inattendue : $RUNTIME" >&2; exit 1; }
+
+# Sans elle, la compilation de sherpa-onnx-sys la téléchargerait sur GitHub.
+SHERPA_ARCHIVE=${SHERPA_ONNX_ARCHIVE_DIR:?à lancer par mise run appimage}/sherpa-onnx-v1.13.8-linux-x64-static-lib.tar.bz2
+SHERPA_URL=https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-linux-x64-static-lib.tar.bz2
+SHERPA_SHA256=e1fdc5b67530e15741ef897fa5ffff297056f3bf0c6d829a27af9225a4c4b5a6
+if [[ ! -s $SHERPA_ARCHIVE ]]; then
+    echo "bibliothèque sherpa-onnx absente : $SHERPA_ARCHIVE" >&2
+    echo "la télécharger : curl -fL --create-dirs -o '$SHERPA_ARCHIVE' $SHERPA_URL" >&2
+    exit 1
+fi
+echo "$SHERPA_SHA256  $SHERPA_ARCHIVE" | sha256sum --check --quiet - ||
+    { echo "empreinte de sherpa-onnx inattendue : $SHERPA_ARCHIVE" >&2; exit 1; }
 
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/doc/voxbridge"
@@ -61,11 +74,12 @@ while read -r name path; do
 done <"$WORK/cuda-libs.txt"
 echo "bibliothèques CUDA embarquées : $(cut -d' ' -f1 "$WORK/cuda-libs.txt" | tr '\n' ' ')"
 
-# 4. Lanceur, raccourci, icônes, licence NVIDIA des bibliothèques embarquées.
+# 4. Lanceur, raccourci, icônes, licences (NVIDIA, composants de sherpa-onnx).
 install -m 755 packaging/AppRun "$APPDIR/AppRun"
 cp packaging/voxbridge.desktop packaging/voxbridge.svg "$APPDIR/"
 python3 -I packaging/icon_png.py "$APPDIR/.DirIcon"
 cp /usr/share/doc/nvidia-cuda-toolkit/copyright "$APPDIR/usr/share/doc/voxbridge/LICENCE-CUDA.txt"
+cp packaging/LICENCES-TIERS.txt "$APPDIR/usr/share/doc/voxbridge/"
 
 # 5. Image squashfs (zstd) accolée au runtime.
 mksquashfs "$APPDIR" "$WORK/voxbridge.squashfs" -noappend -all-root \

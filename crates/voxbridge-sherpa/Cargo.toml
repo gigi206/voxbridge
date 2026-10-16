@@ -1,0 +1,14 @@
+[package]
+name = "voxbridge-sherpa"
+description = "Moteurs locaux sherpa-onnx de voxbridge (voix Piper)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+voxbridge-fetch.workspace = true
+sherpa-onnx = "=1.13.8"
+
+[lints]
+workspace = true

@@ -13,6 +13,11 @@ LIBCLANG_PATH = { value = "{{ tools['conda:libclang'].path }}/lib", tools = true
 # bindgen utilise ceux de GCC, sinon il dépendrait d'un clang présent dans le PATH.
 BINDGEN_EXTRA_CLANG_ARGS = "-isystem {{ exec(command='gcc -print-file-name=include') }}"
 RUST_LOG = { default = "info,voxbridge=debug" }
+# Bibliothèque statique de sherpa-onnx (voix et reconnaissance locales) : lue
+# dans ce dossier au lieu d'être téléchargée à chaque compilation, et vérifiée
+# (SHA-256) par la rustine vendor/sherpa-onnx-sys. À y placer une fois :
+# https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-linux-x64-static-lib.tar.bz2
+SHERPA_ONNX_ARCHIVE_DIR = "{{ env.HOME }}/.cache/voxbridge/sherpa-onnx"
 
 [tasks.build]
 run = "cargo build --release"

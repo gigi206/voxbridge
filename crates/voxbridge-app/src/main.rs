@@ -14,7 +14,7 @@ mod weights_dl;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
-use voxbridge_core::config::HibikiWeights;
+use voxbridge_core::config::{HibikiWeights, ReaderEngine};
 
 #[derive(Debug, Parser)]
 #[command(name = "voxbridge", about = "Traduction vocale temps réel")]
@@ -41,8 +41,10 @@ enum Cmd {
     Outgoing(OutgoingArgs),
     /// Traduit le son d'une application dans ton casque.
     Incoming(IncomingArgs),
-    /// Lit un texte à voix haute (Gemini TTS).
+    /// Lit un texte à voix haute (Gemini TTS ou voix locale).
     Read(ReadArgs),
+    /// Télécharge la voix locale siwis (67 Mo, SHA-256 vérifié).
+    DownloadVoice,
     /// Liste les voix Gemini en français.
     Voices {
         /// Ajoute les voix du français canadien.
@@ -136,8 +138,17 @@ struct IncomingArgs {
     cycles: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ReaderArg {
+    Gemini,
+    Local,
+}
+
 #[derive(Debug, clap::Args)]
 struct ReadArgs {
+    /// Moteur : gemini (voix locale en relais si elle est téléchargée) ou local.
+    #[arg(long, value_enum, default_value_t = ReaderArg::Gemini)]
+    engine: ReaderArg,
     /// Texte à lire (sinon `--file`).
     #[arg(required_unless_present = "file", conflicts_with = "file")]
     text: Vec<String>,
@@ -179,6 +190,11 @@ fn main() -> Result<()> {
             reader::run_cli(
                 &text,
                 reader::ReadSettings {
+                    engine: match args.engine {
+                        ReaderArg::Gemini => ReaderEngine::Gemini,
+                        ReaderArg::Local => ReaderEngine::Local,
+                    },
+                    local_voice: voxbridge_sherpa::piper::local_dir(),
                     models: match args.model {
                         Some(model) => vec![model],
                         None => reader::GEMINI_TTS_MODELS.map(str::to_owned).to_vec(),
@@ -189,6 +205,7 @@ fn main() -> Result<()> {
                 },
             )
         }
+        Some(Cmd::DownloadVoice) => reader::download_voice_cli(),
         Some(Cmd::Voices { canada }) => {
             let languages: &[&str] = if canada {
                 &["fr-FR", "fr-CA"]
