@@ -102,8 +102,6 @@ pub struct FlowConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppSelector {
-    /// Propriété PipeWire `application.process.binary` (ex. `firefox`).
-    Binary(String),
     /// Propriété PipeWire `application.name` (ex. `Firefox`).
     Name(String),
 }
@@ -123,9 +121,8 @@ pub enum OriginalMix {
 impl AppSelector {
     /// Vrai si le sélecteur désigne voxbridge lui-même.
     pub fn is_self(&self) -> bool {
-        match self {
-            AppSelector::Binary(v) | AppSelector::Name(v) => v.eq_ignore_ascii_case(OWN_APP_NAME),
-        }
+        let AppSelector::Name(v) = self;
+        v.eq_ignore_ascii_case(OWN_APP_NAME)
     }
 }
 
@@ -299,17 +296,21 @@ mod tests {
     #[test]
     fn json_roundtrip_with_partial_input() {
         // Un fichier partiel doit compléter les champs manquants par les défauts.
-        let partial =
-            r#"{"incoming":{"original_mix":{"mode":"muted"},"app":{"binary":"firefox"}}}"#;
+        let partial = r#"{"incoming":{"original_mix":{"mode":"muted"},"app":{"name":"Firefox"}}}"#;
         let cfg: AppConfig = serde_json::from_str(partial).unwrap();
         assert_eq!(cfg.incoming.original_mix, OriginalMix::Muted);
-        assert_eq!(
-            cfg.incoming.app,
-            Some(AppSelector::Binary("firefox".into()))
-        );
+        assert_eq!(cfg.incoming.app, Some(AppSelector::Name("Firefox".into())));
         assert_eq!(cfg.outgoing, OutgoingConfig::default());
 
         let back: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn binary_app_selector_is_no_longer_accepted() {
+        // Jamais apparié (seul `application.name` est relevé) : refusé à la
+        // lecture plutôt que de capturer en silence.
+        let old = r#"{"incoming":{"app":{"binary":"firefox"}}}"#;
+        assert!(serde_json::from_str::<AppConfig>(old).is_err());
     }
 }

@@ -59,6 +59,12 @@ pub enum Event {
         conn: ConnId,
         http_status: Option<u16>,
     },
+    /// Refus définitif de la connexion en cours d'ouverture : clé API
+    /// invalide ou setup refusé (fermeture 1007 avant `setupComplete`,
+    /// vérifié avec une clé bidon), ou refus HTTP 4xx.
+    Refused {
+        conn: ConnId,
+    },
     /// Horloge du pilote (rotation, drainage, watchdog, nouvelle tentative).
     Tick,
 }
@@ -116,6 +122,9 @@ pub enum Action {
         report: RotationReport,
     },
     Status(EngineStatus),
+    /// Refus définitif et aucune connexion ne fonctionne : la session s'arrête
+    /// (suivi de `Status(Stopped)`).
+    Fatal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -177,6 +186,8 @@ struct Pending {
     conn: Conn,
     /// `setupComplete` reçu : prête à recevoir l'audio.
     ready: bool,
+    /// Ouverte avec un handle de reprise : un refus peut venir du handle.
+    resumed: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -228,6 +239,11 @@ impl Reconnector {
 
     pub fn active_conn(&self) -> Option<ConnId> {
         self.active.map(|c| c.id)
+    }
+
+    /// Connexion en cours d'ouverture (avant son `setupComplete`).
+    pub fn opening_conn(&self) -> Option<ConnId> {
+        self.pending.filter(|p| !p.ready).map(|p| p.conn.id)
     }
 
     /// Connexions ouvertes qui doivent recevoir du silence : la suivante, prête
@@ -337,6 +353,9 @@ impl Reconnector {
             Event::Closed { conn } | Event::OpenFailed { conn, .. } if self.is_pending(conn) => {
                 self.pending_failed(now, &mut actions);
             }
+            Event::Refused { conn } if self.opening_conn() == Some(conn) => {
+                self.refused(now, &mut actions)
+            }
             Event::Tick => self.tick(now, &mut actions),
             _ => {}
         }
@@ -351,6 +370,9 @@ impl Reconnector {
                 self.end_drain(now, DrainEnd::Timeout, actions);
             }
         }
+        // Avant tout : la connexion active se surveille aussi pendant
+        // l'ouverture de la suivante et l'attente d'un nouvel essai.
+        self.watchdog(now, actions);
         if let Some(p) = self.pending {
             if !p.ready {
                 if now.duration_since(p.conn.opened_at) >= self.cfg.setup_timeout {
@@ -373,35 +395,67 @@ impl Reconnector {
         let Some(active) = self.active else {
             return;
         };
-        let watchdog = if active.answered {
-            self.cfg.watchdog
-        } else {
-            self.cfg.watchdog_startup
-        };
-        if let Some(since) = self
-            .awaiting_since
-            .filter(|&t| now.duration_since(t) >= watchdog)
-        {
-            actions.push(Action::Stalled {
-                conn: active.id,
-                since,
-            });
-            actions.push(Action::Close { conn: active.id });
-            self.active = None;
-            self.awaiting_since = None;
-            actions.push(Action::Status(EngineStatus::Reconnecting { attempt: 1 }));
-            match self.pending {
-                Some(p) if p.ready => self.switch(now, false, actions),
-                Some(_) => {}
-                None => self.open(now, actions),
-            }
-        } else if self.pending.is_none()
+        if self.pending.is_none()
             && self.switch_deadline.is_none()
             && self.draining.is_none()
             && now.duration_since(active.opened_at) >= self.cfg.rotate_after
         {
             self.switch_deadline = Some(now + self.cfg.switch_window);
             self.open(now, actions);
+        }
+    }
+
+    /// Audio resté sans réponse trop longtemps : la connexion active est figée.
+    fn watchdog(&mut self, now: Instant, actions: &mut Vec<Action>) {
+        let Some(active) = self.active else {
+            return;
+        };
+        let limit = if active.answered {
+            self.cfg.watchdog
+        } else {
+            self.cfg.watchdog_startup
+        };
+        let Some(since) = self
+            .awaiting_since
+            .filter(|&t| now.duration_since(t) >= limit)
+        else {
+            return;
+        };
+        actions.push(Action::Stalled {
+            conn: active.id,
+            since,
+        });
+        actions.push(Action::Close { conn: active.id });
+        self.active = None;
+        self.awaiting_since = None;
+        actions.push(Action::Status(EngineStatus::Reconnecting { attempt: 1 }));
+        match self.pending {
+            Some(p) if p.ready => self.switch(now, false, actions),
+            // La suivante s'ouvre : elle devient active à son `setupComplete`.
+            Some(_) => {}
+            // Un nouvel essai est déjà programmé.
+            None if self.retry_at.is_some() => {}
+            None => self.open(now, actions),
+        }
+    }
+
+    /// Refus définitif de la connexion en cours d'ouverture.
+    fn refused(&mut self, now: Instant, actions: &mut Vec<Action>) {
+        if self.pending.is_some_and(|p| p.resumed) {
+            // Le handle de reprise peut être en cause : essai suivant sans lui.
+            self.pending_failed(now, actions);
+        } else if self.active.is_some() {
+            // Rotation refusée : la connexion active continue jusqu'à sa
+            // fermeture ; pas de nouvel essai d'ici là.
+            self.pending = None;
+        } else {
+            self.running = false;
+            self.pending = None;
+            if let Some(d) = self.draining.take() {
+                actions.push(Action::Close { conn: d.conn });
+            }
+            actions.push(Action::Fatal);
+            actions.push(Action::Status(EngineStatus::Stopped));
         }
     }
 
@@ -477,6 +531,10 @@ impl Reconnector {
     }
 
     fn open(&mut self, now: Instant, actions: &mut Vec<Action>) {
+        debug_assert!(
+            self.pending.is_none(),
+            "une connexion en cours d'ouverture serait perdue sans être fermée"
+        );
         let id = self.next_id;
         self.next_id += 1;
         self.pending = Some(Pending {
@@ -486,6 +544,7 @@ impl Reconnector {
                 answered: false,
             },
             ready: false,
+            resumed: self.handle.is_some(),
         });
         actions.push(Action::Open {
             conn: id,
@@ -1037,6 +1096,172 @@ mod tests {
         assert_eq!(r.handle(Event::Tick, t0 + ms(8_900)), vec![]);
         let actions = r.handle(Event::Tick, t0 + secs(9));
         assert_eq!(actions[0], Action::Stalled { conn: 0, since });
+    }
+
+    #[test]
+    fn watchdog_fires_while_the_next_connection_is_opening() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        audio(&mut r, true, t0, t0 + secs(1));
+        let t = t0 + secs(480);
+        assert_eq!(
+            r.handle(Event::Tick, t)[0],
+            Action::Open {
+                conn: 1,
+                resume_handle: None
+            }
+        );
+        // La connexion active se fige pendant l'ouverture de la suivante.
+        r.handle(Event::AudioSent { speech: true }, t);
+        assert_eq!(r.handle(Event::Tick, t + ms(2_900)), vec![]);
+        assert_eq!(
+            r.handle(Event::Tick, t + secs(3)),
+            vec![
+                Action::Stalled { conn: 0, since: t },
+                Action::Close { conn: 0 },
+                Action::Status(EngineStatus::Reconnecting { attempt: 1 }),
+            ]
+        );
+        // Pas de seconde ouverture : la suivante prend le relais à son setup.
+        assert_eq!(
+            r.handle(Event::SetupComplete { conn: 1 }, t + secs(4)),
+            vec![
+                Action::RouteAudio { conn: 1 },
+                Action::Status(EngineStatus::Ready)
+            ]
+        );
+    }
+
+    #[test]
+    fn watchdog_fires_while_a_retry_is_scheduled() {
+        let t0 = Instant::now();
+        let mut r = Reconnector::new(ReconnectConfig {
+            backoff_base: secs(10),
+            ..Default::default()
+        });
+        r.handle(Event::Start, t0);
+        r.handle(Event::SetupComplete { conn: 0 }, t0);
+        audio(&mut r, true, t0, t0 + secs(1));
+        let t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        r.handle(
+            Event::OpenFailed {
+                conn: 1,
+                http_status: None,
+            },
+            t,
+        );
+        r.handle(Event::AudioSent { speech: true }, t);
+        assert_eq!(
+            r.handle(Event::Tick, t + secs(3)),
+            vec![
+                Action::Stalled { conn: 0, since: t },
+                Action::Close { conn: 0 },
+                Action::Status(EngineStatus::Reconnecting { attempt: 1 }),
+            ]
+        );
+        // Le nouvel essai garde son échéance.
+        assert_eq!(r.handle(Event::Tick, t + ms(9_900)), vec![]);
+        assert_eq!(
+            r.handle(Event::Tick, t + secs(10)),
+            vec![Action::Open {
+                conn: 2,
+                resume_handle: None
+            }]
+        );
+        assert_eq!(
+            r.handle(Event::SetupComplete { conn: 2 }, t + secs(11)),
+            vec![
+                Action::RouteAudio { conn: 2 },
+                Action::Status(EngineStatus::Ready)
+            ]
+        );
+    }
+
+    #[test]
+    fn watchdog_and_setup_timeout_on_the_same_tick() {
+        let t0 = Instant::now();
+        let mut r = Reconnector::new(ReconnectConfig {
+            watchdog: secs(10),
+            ..Default::default()
+        });
+        r.handle(Event::Start, t0);
+        r.handle(Event::SetupComplete { conn: 0 }, t0);
+        audio(&mut r, true, t0, t0 + secs(1));
+        let t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        r.handle(Event::AudioSent { speech: true }, t);
+        assert_eq!(
+            r.handle(Event::Tick, t + secs(10)),
+            vec![
+                Action::Stalled { conn: 0, since: t },
+                Action::Close { conn: 0 },
+                Action::Status(EngineStatus::Reconnecting { attempt: 1 }),
+                Action::Close { conn: 1 },
+                Action::Status(EngineStatus::Reconnecting { attempt: 1 }),
+            ]
+        );
+        assert_eq!(
+            r.handle(Event::Tick, t + secs(11)),
+            vec![Action::Open {
+                conn: 2,
+                resume_handle: None
+            }]
+        );
+    }
+
+    #[test]
+    fn refusal_without_a_working_connection_is_fatal() {
+        let t0 = Instant::now();
+        let mut r = Reconnector::new(ReconnectConfig::default());
+        r.handle(Event::Start, t0);
+        assert_eq!(
+            r.handle(Event::Refused { conn: 0 }, t0),
+            vec![Action::Fatal, Action::Status(EngineStatus::Stopped)]
+        );
+        assert_eq!(r.handle(Event::Tick, t0 + secs(60)), vec![]);
+    }
+
+    #[test]
+    fn refused_resumption_retries_without_the_handle_then_gives_up() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        handle(&mut r, 0, "h1", t0);
+        r.handle(Event::Closed { conn: 0 }, t0);
+        assert_eq!(
+            r.handle(Event::Refused { conn: 1 }, t0),
+            vec![Action::Status(EngineStatus::Reconnecting { attempt: 1 })]
+        );
+        assert_eq!(
+            r.handle(Event::Tick, t0 + secs(1)),
+            vec![Action::Open {
+                conn: 2,
+                resume_handle: None
+            }]
+        );
+        assert_eq!(
+            r.handle(Event::Refused { conn: 2 }, t0 + secs(1)),
+            vec![Action::Fatal, Action::Status(EngineStatus::Stopped)]
+        );
+    }
+
+    #[test]
+    fn refused_rotation_keeps_the_active_connection() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        let t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        assert_eq!(r.handle(Event::Refused { conn: 1 }, t), vec![]);
+        assert_eq!(r.active_conn(), Some(0));
+        // Plus d'essai tant que l'active fonctionne.
+        audio(&mut r, true, t, t + secs(120));
+        assert_eq!(r.handle(Event::Tick, t + secs(120)), vec![]);
+        // Elle se ferme : un dernier essai, refusé, arrête tout.
+        r.handle(Event::Closed { conn: 0 }, t + secs(121));
+        assert_eq!(
+            r.handle(Event::Refused { conn: 2 }, t + secs(121)),
+            vec![Action::Fatal, Action::Status(EngineStatus::Stopped)]
+        );
     }
 
     #[test]

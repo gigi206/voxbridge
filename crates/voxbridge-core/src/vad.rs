@@ -65,8 +65,12 @@ impl Vad {
 
         // Le plancher descend immédiatement et remonte lentement : un bruit
         // de fond stable finit par ne plus être pris pour de la parole.
+        // Borné en bas là où il ne change plus la décision (seul le minimum
+        // absolu compte) : une trame de zéros (comblement d'entrée, micro
+        // coupé) le ferait sinon tomber à −200 dB, et le bruit de fond
+        // passerait pour de la parole le temps qu'il remonte (~50 s).
         if level < self.floor_dbfs {
-            self.floor_dbfs = level;
+            self.floor_dbfs = level.max(self.cfg.min_speech_dbfs - self.cfg.threshold_db);
         } else {
             self.floor_dbfs = (self.floor_dbfs + self.cfg.floor_rise_db_per_s * frame_s).min(level);
         }
@@ -165,6 +169,20 @@ mod tests {
         assert!(states[states.len() - 50..].iter().all(|&s| !s));
         // Une voix nettement plus forte reste détectée.
         assert!(run(&mut vad, &sine(0.5, 10 * FRAME)).iter().all(|&s| s));
+    }
+
+    #[test]
+    fn digital_silence_does_not_turn_background_noise_into_speech() {
+        let mut vad = Vad::new(VadConfig::new(SR));
+        run(&mut vad, &vec![0.0; 50 * FRAME]);
+        // Bruit stable à environ −45 dBFS, au-dessus du minimum absolu.
+        let states = run(&mut vad, &sine(0.008, 10 * SR as usize));
+        let last_speech = states.iter().rposition(|&s| s).unwrap_or(0);
+        assert!(
+            last_speech * 20 < 3_000,
+            "parole jusqu'à {} ms",
+            last_speech * 20
+        );
     }
 
     #[test]

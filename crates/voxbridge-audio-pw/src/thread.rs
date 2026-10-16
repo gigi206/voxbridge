@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,6 +30,8 @@ const CLOSING_MAX: Duration = Duration::from_secs(2);
 const CLOSING_GRACE: Duration = Duration::from_millis(500);
 /// Vérification de secours de cette attente.
 const CLOSING_TICK: Duration = Duration::from_millis(100);
+/// Erreur du core quand la connexion au serveur est coupée (`EPIPE`).
+const CONNECTION_LOST: i32 = -32;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AudioError {
@@ -36,6 +39,8 @@ pub enum AudioError {
     Pipewire(String),
     #[error("le thread PipeWire ne répond plus")]
     ThreadGone,
+    #[error("connexion à PipeWire perdue (serveur redémarré ?) : relancer voxbridge")]
+    Lost,
     #[error("{0}")]
     Refused(String),
 }
@@ -94,6 +99,8 @@ enum Command {
 pub struct PwThread {
     tx: pw::channel::Sender<Command>,
     join: Option<JoinHandle<()>>,
+    /// Connexion au serveur perdue : le thread s'est arrêté.
+    lost: Arc<AtomicBool>,
     /// Redirections laissées par un plantage précédent et effacées au démarrage.
     pub stale_redirects_cleaned: usize,
 }
@@ -102,9 +109,11 @@ impl PwThread {
     pub fn spawn() -> Result<Self, AudioError> {
         let (tx, rx) = pw::channel::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
+        let lost = Arc::new(AtomicBool::new(false));
+        let l = lost.clone();
         let join = std::thread::Builder::new()
             .name("pipewire".into())
-            .spawn(move || run(rx, ready_tx))
+            .spawn(move || run(rx, ready_tx, l))
             .map_err(|e| AudioError::Pipewire(e.to_string()))?;
         let stale_redirects_cleaned = ready_rx
             .recv_timeout(REPLY_TIMEOUT)
@@ -112,18 +121,46 @@ impl PwThread {
         Ok(Self {
             tx,
             join: Some(join),
+            lost,
             stale_redirects_cleaned,
         })
     }
 
+    /// Vrai si la connexion au serveur PipeWire est perdue (redémarrage ou
+    /// plantage du serveur) : plus rien ne fonctionne avant un relancement.
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+
+    /// Drapeau partagé de [`Self::is_lost`], consultable sans ce `PwThread`.
+    pub fn lost_flag(&self) -> Arc<AtomicBool> {
+        self.lost.clone()
+    }
+
     fn request<T>(&self, make: impl FnOnce(mpsc::Sender<T>) -> Command) -> Result<T, AudioError> {
+        if self.is_lost() {
+            return Err(AudioError::Lost);
+        }
         let (reply, response) = mpsc::channel();
         self.tx
             .send(make(reply))
             .map_err(|_| AudioError::ThreadGone)?;
-        response
-            .recv_timeout(REPLY_TIMEOUT)
-            .map_err(|_| AudioError::ThreadGone)
+        // Par tranches : une perte de connexion pendant l'attente répond tout
+        // de suite (la commande resterait sinon sans réponse jusqu'au délai).
+        let deadline = Instant::now() + REPLY_TIMEOUT;
+        loop {
+            match response.recv_timeout(Duration::from_millis(100)) {
+                Ok(value) => return Ok(value),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(AudioError::ThreadGone),
+                Err(mpsc::RecvTimeoutError::Timeout) if self.is_lost() => {
+                    return Err(AudioError::Lost);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                    return Err(AudioError::ThreadGone);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 
     pub fn list_nodes(&self) -> Result<Vec<NodeInfo>, AudioError> {
@@ -329,7 +366,11 @@ fn stop_session(metadata: &SharedMetadata, session: &SharedSession) {
     }
 }
 
-fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, AudioError>>) {
+fn run(
+    rx: pw::channel::Receiver<Command>,
+    ready: mpsc::Sender<Result<usize, AudioError>>,
+    lost: Arc<AtomicBool>,
+) {
     pw::init();
     let setup = || -> Result<_, AudioError> {
         let mainloop = pw::main_loop::MainLoopRc::new(None)?;
@@ -348,6 +389,21 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
             return;
         }
     };
+    // Serveur redémarré ou planté : la connexion ne revient pas. On le signale
+    // et la boucle s'arrête (les autres erreurs du core ne sont pas fatales).
+    let _core_listener = core
+        .add_listener_local()
+        .error({
+            let (lost, ml) = (lost.clone(), mainloop.clone());
+            move |id, _seq, res, message| {
+                if id == pw::core::PW_ID_CORE && res == CONNECTION_LOST {
+                    eprintln!("PipeWire : connexion perdue ({message})");
+                    lost.store(true, Ordering::Relaxed);
+                    ml.quit();
+                }
+            }
+        })
+        .register();
 
     let graph: Rc<RefCell<Graph>> = Rc::default();
     let metadata: SharedMetadata = Rc::default();
@@ -473,7 +529,7 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
         .register();
     // Deux allers-retours : objets globaux, puis propriétés des métadonnées liées.
     for _ in 0..2 {
-        if let Err(e) = roundtrip(&mainloop, &core) {
+        if let Err(e) = roundtrip(&mainloop, &core, &lost) {
             let _ = ready.send(Err(e));
             return;
         }
@@ -593,13 +649,13 @@ fn run(rx: pw::channel::Receiver<Command>, ready: mpsc::Sender<Result<usize, Aud
     let _ = closing_timer.update_timer(Some(CLOSING_TICK), Some(CLOSING_TICK));
     let _ = ready.send(Ok(cleaned));
     mainloop.run();
-    // Sortie de boucle sans Quit (ne devrait pas arriver) : défaire quand même.
+    // Après `Quit` ou une perte de connexion : défaire ce qui resterait.
     finish_closing(&graph, &closing, true);
     stop_session(&metadata, &session);
     *mic.borrow_mut() = None;
     streams.borrow_mut().clear();
     // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
-    let _ = roundtrip(&mainloop, &core);
+    let _ = roundtrip(&mainloop, &core, &lost);
 }
 
 /// Le micro capturé doit exister, être une source et ne pas être notre micro virtuel.
@@ -621,10 +677,16 @@ fn check_mic_target(graph: &Graph, target: &str) -> Result<(), AudioError> {
     }
 }
 
+/// Attend que le serveur ait traité les requêtes envoyées ; échoue si la
+/// connexion est perdue (le serveur ne répondra plus).
 fn roundtrip(
     mainloop: &pw::main_loop::MainLoopRc,
     core: &pw::core::CoreRc,
+    lost: &AtomicBool,
 ) -> Result<(), AudioError> {
+    if lost.load(Ordering::Relaxed) {
+        return Err(AudioError::Lost);
+    }
     let done = Rc::new(std::cell::Cell::new(false));
     let pending = core.sync(0)?;
     let (d, ml) = (done.clone(), mainloop.clone());
@@ -638,6 +700,9 @@ fn roundtrip(
         })
         .register();
     while !done.get() {
+        if lost.load(Ordering::Relaxed) {
+            return Err(AudioError::Lost);
+        }
         mainloop.run();
     }
     Ok(())

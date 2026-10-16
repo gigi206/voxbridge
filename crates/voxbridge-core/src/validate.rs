@@ -164,7 +164,7 @@ mod tests {
     /// Config valide : entrant Gemini (auto → fr), sortant Hibiki (fr → en).
     fn valid_cfg() -> AppConfig {
         let mut cfg = AppConfig::default();
-        cfg.incoming.app = Some(AppSelector::Binary("firefox".into()));
+        cfg.incoming.app = Some(AppSelector::Name("Firefox".into()));
         cfg.outgoing.flow.engine = EngineKind::Hibiki;
         cfg.outgoing.flow.source_lang = Some(Lang::new("fr"));
         cfg

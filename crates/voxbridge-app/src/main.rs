@@ -128,6 +128,9 @@ struct IncomingArgs {
 }
 
 fn main() -> Result<()> {
+    // Fournisseur cryptographique de rustls choisi explicitement (ring) : ne
+    // dépend pas des fonctionnalités que les dépendances activent.
+    voxbridge_gemini::session::install_crypto_provider();
     let cli = Cli::parse();
     match cli.cmd {
         None | Some(Cmd::Gui) => gui::run(),

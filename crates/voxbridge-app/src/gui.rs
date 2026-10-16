@@ -2,12 +2,13 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, TryLockError, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use eframe::egui::{self, CornerRadius, FontId, Margin, RichText, TextFormat};
-use voxbridge_audio_pw::{NodeInfo, PwThread, REDIRECT_SINK};
+use voxbridge_audio_pw::{AudioError, NodeInfo, PwThread, REDIRECT_SINK};
 use voxbridge_core::config::{
     AppConfig, AppSelector, EngineKind, HIBIKI_CFG_RANGE, HibikiWeights, Lang, OWN_APP_NAME,
     OriginalMix, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
@@ -88,6 +89,9 @@ pub fn run() -> Result<()> {
 struct Slots {
     outgoing: Option<FlowHandle>,
     incoming: Option<FlowHandle>,
+    /// Arrêts lancés hors du thread UI : à attendre avant de quitter, sinon
+    /// le nettoyage (retour des applis redirigées) serait interrompu.
+    stopping: Vec<JoinHandle<()>>,
 }
 
 impl Slots {
@@ -95,6 +99,23 @@ impl Slots {
         match side {
             Side::Outgoing => &mut self.outgoing,
             Side::Incoming => &mut self.incoming,
+        }
+    }
+
+    /// Arrête les flux en cours et attend la fin de tous les arrêts.
+    fn stop_all(slots: &Mutex<Slots>) {
+        let (handles, stopping) = {
+            let mut guard = lock_slots(slots);
+            (
+                [guard.outgoing.take(), guard.incoming.take()],
+                std::mem::take(&mut guard.stopping),
+            )
+        };
+        for handle in handles.into_iter().flatten() {
+            handle.stop();
+        }
+        for join in stopping {
+            let _ = join.join();
         }
     }
 }
@@ -200,7 +221,11 @@ struct VoxApp {
     saved_cfg: AppConfig,
     changed_at: Option<Instant>,
     save_error: Option<String>,
+    /// Configuration illisible au lancement (mise de côté).
+    load_warning: Option<String>,
     pw: SharedPw,
+    /// Connexion au serveur PipeWire perdue : relancer voxbridge.
+    pw_lost: Arc<AtomicBool>,
     stale_cleaned: usize,
     tx: mpsc::Sender<FlowMsg>,
     rx: mpsc::Receiver<FlowMsg>,
@@ -230,19 +255,13 @@ impl VoxApp {
         let slots: Arc<Mutex<Slots>> = Arc::default();
         let s = slots.clone();
         ctrlc::set_handler(move || {
-            let handles = {
-                let mut guard = lock_slots(&s);
-                [guard.outgoing.take(), guard.incoming.take()]
-            };
-            for handle in handles.into_iter().flatten() {
-                handle.stop();
-            }
+            Slots::stop_all(&s);
             std::process::exit(0);
         })?;
         theme::apply(&cc.egui_ctx);
         let pw = PwThread::spawn()?;
         let stale_cleaned = pw.stale_redirects_cleaned;
-        let cfg = settings::load();
+        let (cfg, load_warning) = settings::load();
         let weights = cfg.hibiki.weights;
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
@@ -250,6 +269,8 @@ impl VoxApp {
             cfg,
             changed_at: None,
             save_error: None,
+            load_warning,
+            pw_lost: pw.lost_flag(),
             pw: Arc::new(Mutex::new(pw)),
             stale_cleaned,
             tx,
@@ -296,14 +317,19 @@ impl VoxApp {
         {
             return;
         }
+        // Sans attendre : l'arrêt du flux entrant garde le verrou jusqu'à 2 s
+        // (retour des applis redirigées) ; nouvel essai à l'image suivante.
+        let pw = match self.pw.try_lock() {
+            Ok(pw) => pw,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
         self.last_refresh = Some(Instant::now());
-        if let Ok(pw) = self.pw.lock() {
-            if let Ok(nodes) = pw.list_nodes() {
-                self.nodes = nodes;
-            }
-            if let Ok(default) = pw.default_source() {
-                self.default_source = default;
-            }
+        if let Ok(nodes) = pw.list_nodes() {
+            self.nodes = nodes;
+        }
+        if let Ok(default) = pw.default_source() {
+            self.default_source = default;
         }
     }
 
@@ -434,7 +460,8 @@ impl VoxApp {
             let blocked = self
                 .issues(side)
                 .iter()
-                .any(|i| i.severity() == Severity::Error);
+                .any(|i| i.severity() == Severity::Error)
+                || self.pw_lost.load(Ordering::Relaxed);
             let level = match self.cfg.incoming.original_mix {
                 OriginalMix::Ducked { level } => Some(level),
                 _ => None,
@@ -475,7 +502,10 @@ impl VoxApp {
             self.flow_mut(side).stopping = true;
             // Le nettoyage (moteur, PipeWire) peut prendre un instant : hors du
             // thread UI. `Finished` arrivera par le canal.
-            std::thread::spawn(move || handle.stop());
+            let join = std::thread::spawn(move || handle.stop());
+            let mut slots = lock_slots(&self.slots);
+            slots.stopping.retain(|j| !j.is_finished());
+            slots.stopping.push(join);
         }
     }
 
@@ -520,12 +550,9 @@ impl Drop for VoxApp {
         if let Some(dl) = &self.download {
             dl.cancel.store(true, Ordering::Relaxed);
         }
-        // Arrête proprement les flux (rend aux applis leur routage) avant PipeWire.
-        let handles = {
-            let mut guard = lock_slots(&self.slots);
-            [guard.outgoing.take(), guard.incoming.take()]
-        };
-        drop(handles);
+        // Arrête proprement les flux (rend aux applis leur routage) avant
+        // PipeWire, arrêts déjà lancés compris.
+        Slots::stop_all(&self.slots);
     }
 }
 
@@ -593,6 +620,10 @@ impl eframe::App for VoxApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if self.pw_lost.load(Ordering::Relaxed) {
+                            theme::callout(ui, theme::ERROR, &AudioError::Lost.to_string());
+                            ui.add_space(12.0);
+                        }
                         if ui.available_width() >= TWO_COLUMNS_MIN_WIDTH {
                             ui.spacing_mut().item_spacing.x = 16.0;
                             ui.columns(2, |cols| {
@@ -956,6 +987,9 @@ impl VoxApp {
                 &format!("configuration non enregistrée : {e}"),
             );
         }
+        if let Some(warning) = &self.load_warning {
+            theme::callout(ui, theme::WARNING, warning);
+        }
         if self.stale_cleaned > 0 {
             ui.label(theme::hint(format!(
                 "{} redirection(s) laissée(s) par un arrêt brutal précédent : effacée(s)",
@@ -965,7 +999,8 @@ impl VoxApp {
     }
 
     fn start_stop(&mut self, ui: &mut egui::Ui, side: Side, ctx: &egui::Context, issues: &[Issue]) {
-        let blocked = issues.iter().any(|i| i.severity() == Severity::Error);
+        let blocked = issues.iter().any(|i| i.severity() == Severity::Error)
+            || self.pw_lost.load(Ordering::Relaxed);
         let flow = self.flow_mut(side);
         let (running, stopping) = (flow.running(), flow.stopping);
         ui.horizontal(|ui| {
@@ -1170,7 +1205,7 @@ impl VoxApp {
                     let inc = &mut self.cfg.incoming;
                     ui.label(theme::sub("Application"));
                     let current = match &inc.app {
-                        Some(AppSelector::Name(n) | AppSelector::Binary(n)) => n.clone(),
+                        Some(AppSelector::Name(n)) => n.clone(),
                         None => String::new(),
                     };
                     egui::ComboBox::from_id_salt("appli")

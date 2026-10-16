@@ -267,6 +267,19 @@ struct Driver {
     consumer: ConsumerWatch,
     /// Échantillons de sortie jetés faute d'auditeur.
     unheard: u64,
+    /// Cause du dernier refus définitif d'une connexion.
+    refusal: Option<String>,
+}
+
+/// Fermeture qui refuse une connexion avant son setup : 1007 (clé API
+/// invalide, setup refusé ; vérifié avec une clé bidon).
+fn is_refusal_close(reason: &str) -> bool {
+    reason == "1007" || reason.starts_with("1007 ")
+}
+
+/// Refus HTTP définitif à l'ouverture (hors délai, conflit et limite de débit).
+fn is_permanent_http(status: u16) -> bool {
+    (400..500).contains(&status) && !matches!(status, 408 | 409 | 429)
 }
 
 impl Driver {
@@ -333,6 +346,14 @@ impl Driver {
                     side: self.side,
                     status,
                 }),
+                Action::Fatal => {
+                    let cause = self.refusal.take().unwrap_or_default();
+                    self.emit(EngineEvent::Error {
+                        side: self.side,
+                        message: format!("connexion refusée par Gemini : {cause}"),
+                        fatal: true,
+                    });
+                }
             }
         }
     }
@@ -600,7 +621,8 @@ impl Driver {
                 self.writers.remove(&conn);
                 let was_live =
                     self.route == Some(conn) || self.reconnector.active_conn() == Some(conn);
-                if was_live && !reason.is_empty() && !reason.starts_with("1000") {
+                let opening = self.reconnector.opening_conn() == Some(conn);
+                if (was_live || opening) && !reason.is_empty() && !reason.starts_with("1000") {
                     self.emit(EngineEvent::Error {
                         side: self.side,
                         message: format!("connexion fermée : {reason}"),
@@ -610,21 +632,35 @@ impl Driver {
                 if self.route == Some(conn) {
                     self.route = None;
                 }
-                self.handle(Event::Closed { conn });
+                if opening && is_refusal_close(&reason) {
+                    self.refusal = Some(reason);
+                    self.handle(Event::Refused { conn });
+                } else {
+                    self.handle(Event::Closed { conn });
+                }
                 self.last_message.remove(&conn);
                 self.diags.remove(&conn);
             }
             ConnEvent::Failed { status, error } => {
                 self.writers.remove(&conn);
-                self.emit(EngineEvent::Error {
-                    side: self.side,
-                    message: error,
-                    fatal: false,
-                });
-                self.handle(Event::OpenFailed {
-                    conn,
-                    http_status: status,
-                });
+                // Une connexion déjà abandonnée (setup trop long) qui échoue
+                // plus tard n'est plus un incident.
+                if self.reconnector.opening_conn() == Some(conn) {
+                    self.emit(EngineEvent::Error {
+                        side: self.side,
+                        message: error.clone(),
+                        fatal: false,
+                    });
+                    if status.is_some_and(is_permanent_http) {
+                        self.refusal = Some(error);
+                        self.handle(Event::Refused { conn });
+                    } else {
+                        self.handle(Event::OpenFailed {
+                            conn,
+                            http_status: status,
+                        });
+                    }
+                }
                 self.last_message.remove(&conn);
                 self.diags.remove(&conn);
             }
@@ -767,6 +803,7 @@ async fn drive(
         queued: 0,
         consumer: ConsumerWatch::new(NO_CONSUMER, Instant::now()),
         unheard: 0,
+        refusal: None,
     };
     if let Some(n) = driver
         .engine
@@ -964,5 +1001,18 @@ mod tests {
         );
         assert_eq!(Fault::parse("drop"), None);
         assert_eq!(Fault::parse("freeze:3"), None);
+    }
+
+    #[test]
+    fn permanent_refusals() {
+        assert!(is_refusal_close(
+            "1007 API key not valid. Please pass a valid API key."
+        ));
+        assert!(is_refusal_close("1007"));
+        assert!(!is_refusal_close("10070 autre"));
+        assert!(!is_refusal_close("1008 Connection aborted"));
+        assert!(!is_refusal_close("1000 "));
+        assert!([400, 401, 403, 404].into_iter().all(is_permanent_http));
+        assert!(![408, 409, 429, 500, 503].into_iter().any(is_permanent_http));
     }
 }

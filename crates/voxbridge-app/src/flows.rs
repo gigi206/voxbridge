@@ -8,7 +8,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use voxbridge_audio_pw::{CaptureStats, IncomingSetup, IncomingStats, PlayoutCounters, PwThread};
+use voxbridge_audio_pw::{
+    AudioError, CaptureStats, IncomingSetup, IncomingStats, PlayoutCounters, PwThread,
+};
 use voxbridge_core::config::{AppConfig, AppSelector, EngineKind, HibikiWeights, Side};
 use voxbridge_core::engine::{EngineEvent, EngineIo, EngineStatus, TranslationEngine};
 use voxbridge_core::mix;
@@ -162,7 +164,7 @@ fn run(
         }
         Side::Incoming => {
             let app = match &cfg.incoming.app {
-                Some(AppSelector::Name(name) | AppSelector::Binary(name)) => name.clone(),
+                Some(AppSelector::Name(name)) => name.clone(),
                 None => bail!("aucune application choisie"),
             };
             Some(PendingAudio::Incoming {
@@ -203,7 +205,8 @@ fn run(
         }
     };
 
-    let result = pump(side, pw, stop, send, &events, &mut pending);
+    let lost = lock(pw).lost_flag();
+    let result = pump(side, pw, &lost, stop, send, &events, &mut pending);
     session.stop();
     while let Ok(event) = events.try_recv() {
         send(FlowEvent::Engine(event));
@@ -216,23 +219,38 @@ fn run(
 fn pump(
     side: Side,
     pw: &SharedPw,
+    pw_lost: &AtomicBool,
     stop: &AtomicBool,
     send: &dyn Fn(FlowEvent),
     events: &mpsc::Receiver<EngineEvent>,
     pending: &mut Option<PendingAudio>,
 ) -> Result<()> {
     let deadline = Instant::now() + READY_TIMEOUT;
+    // Cause de l'arrêt annoncée par le moteur, reprise dans l'échec du flux.
+    let mut fatal = None;
+    let stopped = |fatal: Option<String>| fatal.unwrap_or_else(|| "le moteur s'est arrêté".into());
     while !stop.load(Ordering::Relaxed) {
         if pending.is_some() && Instant::now() > deadline {
             bail!("moteur pas prêt après {} s", READY_TIMEOUT.as_secs());
         }
+        if pw_lost.load(Ordering::Relaxed) {
+            bail!(AudioError::Lost);
+        }
         let event = match events.recv_timeout(POLL) {
             Ok(event) => event,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("le moteur s'est arrêté"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => bail!(stopped(fatal)),
         };
         let status = match &event {
             EngineEvent::Status { status, .. } => Some(status.clone()),
+            EngineEvent::Error {
+                message,
+                fatal: true,
+                ..
+            } => {
+                fatal = Some(message.clone());
+                None
+            }
             _ => None,
         };
         send(FlowEvent::Engine(event));
@@ -242,7 +260,7 @@ fn pump(
                     send(FlowEvent::Started(connect_audio(side, pw, audio)?));
                 }
             }
-            Some(EngineStatus::Stopped) => bail!("le moteur s'est arrêté"),
+            Some(EngineStatus::Stopped) => bail!(stopped(fatal)),
             _ => {}
         }
     }

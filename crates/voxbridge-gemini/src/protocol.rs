@@ -271,7 +271,8 @@ impl ServerMessage {
 /// Analyse une durée protobuf JSON (`"12s"`, `"0.5s"`).
 pub fn parse_proto_duration(s: &str) -> Option<Duration> {
     let secs: f64 = s.strip_suffix('s')?.parse().ok()?;
-    (secs.is_finite() && secs >= 0.0).then(|| Duration::from_secs_f64(secs))
+    // Négatif, infini ou au-delà de `Duration::MAX` : `None`, sans panique.
+    Duration::try_from_secs_f64(secs).ok()
 }
 
 #[cfg(test)]
@@ -459,5 +460,7 @@ mod tests {
         assert_eq!(parse_proto_duration("50"), None);
         assert_eq!(parse_proto_duration("-1s"), None);
         assert_eq!(parse_proto_duration("abcs"), None);
+        assert_eq!(parse_proto_duration("99999999999999999999s"), None);
+        assert_eq!(parse_proto_duration("infs"), None);
     }
 }
