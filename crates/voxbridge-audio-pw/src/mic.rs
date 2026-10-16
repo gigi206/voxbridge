@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -17,6 +18,9 @@ use voxbridge_core::config::OWN_APP_NAME;
 
 use crate::format;
 use crate::thread::AudioError;
+
+/// Délai avant de retenter une reconnexion qui a échoué.
+const RETRY_AFTER: Duration = Duration::from_secs(1);
 
 /// Compteurs mis à jour par le callback temps réel.
 #[derive(Debug, Default)]
@@ -53,6 +57,8 @@ pub(crate) struct MicCapture {
     target: String,
     /// Identifiant du nœud cible tant qu'il existe.
     target_id: Option<u32>,
+    /// Reconnexion au micro revenu à retenter à cet instant (échec précédent).
+    retry_at: Option<Instant>,
     stats: Arc<CaptureStats>,
 }
 
@@ -65,19 +71,37 @@ impl MicCapture {
         let was_lost = self.target_id.is_none();
         self.target_id = Some(id);
         if was_lost {
-            // Échec : le flux reste sans lien et l'entrée muette est comblée
-            // par le moteur ; un prochain retour retentera.
-            if self.stream.disconnect().is_ok() && connect(&self.stream, self.rate).is_ok() {
-                self.stats.unplugged.store(false, Ordering::Relaxed);
-                self.stats.replugs.fetch_add(1, Ordering::Relaxed);
-            }
+            self.reconnect();
         }
     }
 
     pub(crate) fn on_node_removed(&mut self, id: u32) {
         if self.target_id == Some(id) {
             self.target_id = None;
+            self.retry_at = None;
             self.stats.unplugged.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Minuteur du thread PipeWire : retente une reconnexion qui a échoué.
+    pub(crate) fn retry_reconnect(&mut self, now: Instant) {
+        if self.retry_at.is_some_and(|at| now >= at) && self.target_id.is_some() {
+            self.reconnect();
+        }
+    }
+
+    /// Le micro est revenu : déconnexion puis reconnexion du flux. En cas
+    /// d'échec, le flux reste sans lien (l'entrée muette est comblée par le
+    /// moteur) et l'essai est refait après `RETRY_AFTER`.
+    fn reconnect(&mut self) {
+        // Un flux jamais reconnecté peut être déjà déconnecté : sans importance.
+        let _ = self.stream.disconnect();
+        if connect(&self.stream, self.rate).is_ok() {
+            self.retry_at = None;
+            self.stats.unplugged.store(false, Ordering::Relaxed);
+            self.stats.replugs.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.retry_at = Some(Instant::now() + RETRY_AFTER);
         }
     }
 }
@@ -158,6 +182,7 @@ pub(crate) fn start(
             rate,
             target: target.to_owned(),
             target_id,
+            retry_at: None,
             stats: stats.clone(),
         },
         stats,

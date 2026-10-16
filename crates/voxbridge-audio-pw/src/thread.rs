@@ -591,12 +591,18 @@ fn run(
             playout,
             reply,
         } => {
-            let result = virtual_mic::start(&core_c, consumer, rate, playout).map(
-                |(keepalive, counters)| {
+            // Un seul micro virtuel : un second, alimenté par un autre ring,
+            // laisserait le premier jouer du silence sous le même nom.
+            let result = if s.borrow().is_empty() {
+                virtual_mic::start(&core_c, consumer, rate, playout).map(|(keepalive, counters)| {
                     s.borrow_mut().push(keepalive);
                     counters
-                },
-            );
+                })
+            } else {
+                Err(AudioError::Refused(
+                    "le micro virtuel est déjà actif".into(),
+                ))
+            };
             let _ = reply.send(result);
         }
         Command::StartIncoming {
@@ -642,9 +648,15 @@ fn run(
         }
     });
     // Vérification de secours de l'arrêt différé (délai maximal).
+    // Sert aussi à retenter la reconnexion du micro revenu.
     let closing_timer = mainloop.loop_().add_timer({
-        let (g, c) = (graph.clone(), closing.clone());
-        move |_| finish_closing(&g, &c, false)
+        let (g, c, m) = (graph.clone(), closing.clone(), mic.clone());
+        move |_| {
+            finish_closing(&g, &c, false);
+            if let Some(capture) = m.borrow_mut().as_mut() {
+                capture.retry_reconnect(Instant::now());
+            }
+        }
     });
     let _ = closing_timer.update_timer(Some(CLOSING_TICK), Some(CLOSING_TICK));
     let _ = ready.send(Ok(cleaned));
@@ -751,6 +763,26 @@ mod tests {
         assert!(check_mic_target(&graph, "alsa_output").is_err());
         assert!(check_mic_target(&graph, VIRTUAL_MIC_NODE_NAME).is_err());
         assert!(check_mic_target(&graph, "absent").is_err());
+    }
+
+    /// Contre un serveur PipeWire (de préférence privé, `PIPEWIRE_RUNTIME_DIR`,
+    /// avec `XDG_STATE_HOME` temporaire) :
+    /// `cargo test -p voxbridge-audio-pw -- --ignored second_virtual_mic`
+    #[test]
+    #[ignore = "serveur PipeWire"]
+    fn second_virtual_mic_is_refused() {
+        let pw = PwThread::spawn().unwrap();
+        let cfg = PlayoutConfig::from_ms(24_000, 100, 100, 300);
+        let consumer = || rtrb::RingBuffer::<f32>::new(1_024).1;
+        pw.start_virtual_mic(consumer(), 24_000, cfg).unwrap();
+        assert!(matches!(
+            pw.start_virtual_mic(consumer(), 24_000, cfg),
+            Err(AudioError::Refused(_))
+        ));
+        pw.stop_outgoing().unwrap();
+        // De nouveau possible après l'arrêt.
+        pw.start_virtual_mic(consumer(), 24_000, cfg).unwrap();
+        pw.stop_outgoing().unwrap();
     }
 
     #[test]

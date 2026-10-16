@@ -48,6 +48,8 @@ const SERVER_SILENCE_PROBE: Duration = Duration::from_secs(2);
 /// Messages en attente d'envoi par connexion avant de jeter.
 const WRITER_QUEUE: usize = 64;
 const PING_PERIOD: Duration = Duration::from_secs(15);
+/// Délai laissé à une connexion pour se fermer avant d'abandonner sa tâche.
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
 /// Entrée muette depuis ce délai : du silence est envoyé à sa place.
 const INPUT_GRACE: Duration = Duration::from_millis(300);
 /// Bloc de sortie (250 ms, sonde J4) au-dessus de ce niveau : de la voix.
@@ -64,6 +66,9 @@ const HIGH_WATER_MS: usize = 800;
 const FEED_MAX_MS: usize = 1_200;
 /// Sortie retenue pendant un drainage : 16 s au plus.
 const HELD_MAX: usize = 64;
+/// Attente maximale dans `out_queue` ; au-delà, le plus ancien est jeté.
+/// Au-dessus de la sortie retenue d'un drainage, qui y passe d'un coup.
+const QUEUE_MAX_MS: usize = 20_000;
 /// Rien ne sort du ring depuis ce délai : personne n'écoute la sortie (aucune
 /// appli n'utilise le micro traduit). Plus rien n'est mis en attente, sinon un
 /// auditeur branché plus tard recevrait toute la parole accumulée (vu en J4).
@@ -76,16 +81,20 @@ pub enum Fault {
     Stall(Duration),
     /// Après ce délai, la connexion est coupée sans trame de fermeture.
     Drop(Duration),
+    /// Après ce délai, la tâche de la connexion ne fait plus rien, pas même
+    /// fermer quand on le lui demande (envoi bloqué sur un TCP figé).
+    Freeze(Duration),
 }
 
 impl Fault {
-    /// `stall:30` ou `drop:30` (secondes).
+    /// `stall:30`, `drop:30` ou `freeze:30` (secondes).
     pub fn parse(spec: &str) -> Option<Self> {
         let (kind, secs) = spec.split_once(':')?;
         let after = Duration::from_secs(secs.trim().parse().ok()?);
         match kind.trim() {
             "stall" => Some(Fault::Stall(after)),
             "drop" => Some(Fault::Drop(after)),
+            "freeze" => Some(Fault::Freeze(after)),
             _ => None,
         }
     }
@@ -231,6 +240,8 @@ struct Driver {
     events: Sender<EngineEvent>,
     reconnector: Reconnector,
     writers: HashMap<ConnId, mpsc::Sender<Message>>,
+    /// Tâche de chaque connexion, jusqu'à sa fin ou sa fermeture demandée.
+    tasks: HashMap<ConnId, tokio::task::AbortHandle>,
     route: Option<ConnId>,
     backlog: VecDeque<String>,
     pending: Vec<f32>,
@@ -267,8 +278,24 @@ struct Driver {
     consumer: ConsumerWatch,
     /// Échantillons de sortie jetés faute d'auditeur.
     unheard: u64,
+    /// Échantillons de sortie jetés parce que la file dépassait `QUEUE_MAX_MS`.
+    late_dropped: u64,
     /// Cause du dernier refus définitif d'une connexion.
     refusal: Option<String>,
+}
+
+/// Jette le début de `queue` tant qu'elle dépasse `max` échantillons ;
+/// renvoie le nombre d'échantillons jetés.
+fn trim_queue(queue: &mut VecDeque<Vec<f32>>, queued: &mut usize, max: usize) -> usize {
+    let mut dropped = 0;
+    while *queued > max {
+        let Some(block) = queue.pop_front() else {
+            break;
+        };
+        *queued -= block.len();
+        dropped += block.len();
+    }
+    dropped
 }
 
 /// Fermeture qui refuse une connexion avant son setup : 1007 (clé API
@@ -307,7 +334,7 @@ impl Driver {
                         resume_handle,
                         context_window_compression: self.engine.context_window_compression,
                     };
-                    tokio::spawn(run_connection(
+                    let task = tokio::spawn(run_connection(
                         conn,
                         self.engine.api_key.clone(),
                         params,
@@ -316,12 +343,28 @@ impl Driver {
                         self.engine.fault.filter(|_| conn == 0),
                         diag,
                     ));
+                    self.tasks.insert(conn, task.abort_handle());
                 }
                 Action::Close { conn } => {
                     // Fermer le canal demande à la tâche de fermer le WebSocket.
                     self.writers.remove(&conn);
                     if self.route == Some(conn) {
                         self.route = None;
+                    }
+                    // Une tâche figée (envoi bloqué sur un TCP gelé) ne verrait
+                    // jamais la demande : abandonnée, avec sa socket, après un délai.
+                    if let Some(task) = self.tasks.remove(&conn) {
+                        let (events, side) = (self.events.clone(), self.side);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(CLOSE_GRACE).await;
+                            if !task.is_finished() {
+                                task.abort();
+                                let _ = events.send(EngineEvent::Notice {
+                                    side,
+                                    message: format!("connexion {conn} figée abandonnée"),
+                                });
+                            }
+                        });
                     }
                 }
                 Action::Stalled { conn, since } => self.on_stalled(conn, since),
@@ -473,6 +516,8 @@ impl Driver {
         self.queued += samples.len();
         self.out_queue.push_back(samples);
         self.feed_output();
+        let queue_max = OUTPUT_RATE as usize * QUEUE_MAX_MS / 1000;
+        self.late_dropped += trim_queue(&mut self.out_queue, &mut self.queued, queue_max) as u64;
         if self.consumer.is_absent() {
             // Personne ne lit : rien n'attend hors du ring. Le ring, lui, reste
             // alimenté jusqu'à `FEED_MAX_MS` : une lecture en pré-remplissage
@@ -619,6 +664,7 @@ impl Driver {
             ConnEvent::Message(msg) => self.on_message(conn, &msg),
             ConnEvent::Closed { reason } => {
                 self.writers.remove(&conn);
+                self.tasks.remove(&conn);
                 let was_live =
                     self.route == Some(conn) || self.reconnector.active_conn() == Some(conn);
                 let opening = self.reconnector.opening_conn() == Some(conn);
@@ -643,6 +689,7 @@ impl Driver {
             }
             ConnEvent::Failed { status, error } => {
                 self.writers.remove(&conn);
+                self.tasks.remove(&conn);
                 // Une connexion déjà abandonnée (setup trop long) qui échoue
                 // plus tard n'est plus un incident.
                 if self.reconnector.opening_conn() == Some(conn) {
@@ -778,6 +825,7 @@ async fn drive(
         events,
         reconnector: Reconnector::new(reconnect),
         writers: HashMap::new(),
+        tasks: HashMap::new(),
         route: None,
         backlog: VecDeque::new(),
         pending: Vec::new(),
@@ -803,6 +851,7 @@ async fn drive(
         queued: 0,
         consumer: ConsumerWatch::new(NO_CONSUMER, Instant::now()),
         unheard: 0,
+        late_dropped: 0,
         refusal: None,
     };
     if let Some(n) = driver
@@ -835,6 +884,13 @@ async fn drive(
         "plus long silence du serveur hors gels : {} ms",
         driver.longest_server_gap.as_millis()
     ));
+    if driver.late_dropped > 0 {
+        driver.notice(format!(
+            "{} ms de traduction jetés : plus de {} s en attente",
+            driver.late_dropped * 1000 / u64::from(OUTPUT_RATE),
+            QUEUE_MAX_MS / 1000
+        ));
+    }
     if driver.unheard > 0 {
         driver.notice(format!(
             "{} ms de sortie jetés faute d'auditeur",
@@ -906,7 +962,7 @@ async fn run_connection(
     let mut ping = tokio::time::interval(PING_PERIOD);
     ping.tick().await;
     let fault_after = match fault {
-        Some(Fault::Stall(d) | Fault::Drop(d)) => d,
+        Some(Fault::Stall(d) | Fault::Drop(d) | Fault::Freeze(d)) => d,
         None => Duration::MAX,
     };
     let fault_timer = tokio::time::sleep(fault_after.min(Duration::from_secs(1 << 30)));
@@ -954,6 +1010,7 @@ async fn run_connection(
             }
             _ = &mut fault_timer, if fault.is_some() && !stalled => match fault {
                 Some(Fault::Drop(_)) => break "panne simulée : coupure".into(),
+                Some(Fault::Freeze(_)) => std::future::pending().await,
                 _ => {
                     stalled = true;
                     continue;
@@ -1000,7 +1057,21 @@ mod tests {
             Some(Fault::Drop(Duration::from_secs(5)))
         );
         assert_eq!(Fault::parse("drop"), None);
-        assert_eq!(Fault::parse("freeze:3"), None);
+        assert_eq!(
+            Fault::parse("freeze:3"),
+            Some(Fault::Freeze(Duration::from_secs(3)))
+        );
+        assert_eq!(Fault::parse("gel:3"), None);
+    }
+
+    #[test]
+    fn queue_is_trimmed_from_the_oldest_block() {
+        let mut queue: VecDeque<Vec<f32>> = (0..5).map(|i| vec![i as f32; 10]).collect();
+        let mut queued = 50;
+        assert_eq!(trim_queue(&mut queue, &mut queued, 50), 0);
+        assert_eq!(trim_queue(&mut queue, &mut queued, 25), 30);
+        assert_eq!(queued, 20);
+        assert_eq!(queue.front().unwrap()[0], 3.0);
     }
 
     #[test]

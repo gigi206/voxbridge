@@ -45,6 +45,14 @@ impl InputGapFiller {
         let from = self.filled_until.unwrap_or(start);
         let n =
             (now.duration_since(from).as_nanos() * u128::from(self.rate) / 1_000_000_000) as usize;
+        // Processus gelé (débogueur, SIGSTOP ; la veille n'avance pas
+        // l'horloge) : au-delà d'une seconde, le retard est abandonné plutôt
+        // que rattrapé d'un coup (allocation et rafale de blocs à la mesure du gel).
+        let max = self.rate as usize;
+        if n > max {
+            self.filled_until = Some(now);
+            return max;
+        }
         // On n'avance que des échantillons produits : pas de dérive par arrondi.
         let produced =
             Duration::from_nanos((n as u128 * 1_000_000_000 / u128::from(self.rate)) as u64);
@@ -88,5 +96,15 @@ mod tests {
         f.on_input(t0 + ms(1_310));
         assert!(!f.is_filling());
         assert_eq!(f.due(t0 + ms(1_400)), 0);
+    }
+
+    #[test]
+    fn a_long_freeze_is_not_caught_up() {
+        let t0 = Instant::now();
+        let mut f = InputGapFiller::new(16_000, ms(300), t0);
+        let hour = t0 + Duration::from_secs(3_600);
+        assert_eq!(f.due(hour), 16_000);
+        // Retard abandonné : le rythme réel reprend.
+        assert_eq!(f.due(hour + ms(100)), 1_600);
     }
 }

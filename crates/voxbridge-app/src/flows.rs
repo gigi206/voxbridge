@@ -153,8 +153,16 @@ fn run(
                     .default_source()?
                     .context("aucune source par défaut : choisir un micro")?,
             };
-            let playout =
-                lock(pw).start_virtual_mic(out_consumer, caps.output_rate, playout_cfg)?;
+            let started = lock(pw).start_virtual_mic(out_consumer, caps.output_rate, playout_cfg);
+            let playout = match started {
+                Ok(playout) => playout,
+                Err(e) => {
+                    // Délai dépassé : la commande peut encore s'exécuter ; l'arrêt,
+                    // traité après elle, retire ce micro virtuel.
+                    stop_audio(side, pw);
+                    return Err(e.into());
+                }
+            };
             Some(PendingAudio::Mic {
                 name,
                 rate: caps.input_rate,
@@ -315,7 +323,7 @@ fn build_engine(
             fault: dev_env("VOXBRIDGE_GEMINI_FAULT")
                 .map(|spec| {
                     Fault::parse(&spec).with_context(|| {
-                        format!("VOXBRIDGE_GEMINI_FAULT={spec} : attendu stall:<s> ou drop:<s>")
+                        format!("VOXBRIDGE_GEMINI_FAULT={spec} : attendu stall:<s>, drop:<s> ou freeze:<s>")
                     })
                 })
                 .transpose()?,

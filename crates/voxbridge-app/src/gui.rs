@@ -56,6 +56,8 @@ fn parse_fr(text: &str) -> Option<f64> {
 /// côte, les réglages les plus larges (sélecteurs, curseurs) débordent.
 const TWO_COLUMNS_MIN_WIDTH: f32 = 900.0;
 const SAVE_DELAY: Duration = Duration::from_millis(800);
+/// Après SIGINT/SIGTERM, délai laissé à la fenêtre pour se fermer d'elle-même.
+const SIGNAL_CLOSE_GRACE: Duration = Duration::from_secs(3);
 const TRANSCRIPT_LINES: usize = 200;
 /// Tarif payant Gemini (page pricing, vérifié S-a) : $ par million de jetons.
 const PRICE_INPUT: f64 = 3.50;
@@ -251,11 +253,18 @@ impl VoxApp {
         cc: &eframe::CreationContext<'_>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         // SIGINT/SIGTERM : arrêt des flux depuis le thread du signal (les applis
-        // redirigées retrouvent leur sortie), puis sortie du processus.
+        // redirigées retrouvent leur sortie), puis fermeture par la boucle de
+        // la fenêtre. Un `exit` depuis ce thread pendant qu'elle dessine (flux
+        // en cours : 10 images/s) fait planter les destructeurs de libEGL
+        // (SIGSEGV vu sous gdb) ; sortie directe seulement si la fenêtre ne se
+        // ferme pas (masquée, plus redessinée).
         let slots: Arc<Mutex<Slots>> = Arc::default();
-        let s = slots.clone();
+        let (s, ctx) = (slots.clone(), cc.egui_ctx.clone());
         ctrlc::set_handler(move || {
             Slots::stop_all(&s);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            ctx.request_repaint();
+            std::thread::sleep(SIGNAL_CLOSE_GRACE);
             std::process::exit(0);
         })?;
         theme::apply(&cc.egui_ctx);
@@ -553,6 +562,10 @@ impl Drop for VoxApp {
         // Arrête proprement les flux (rend aux applis leur routage) avant
         // PipeWire, arrêts déjà lancés compris.
         Slots::stop_all(&self.slots);
+        // Réglage modifié juste avant la fermeture (`SAVE_DELAY` pas écoulé).
+        if self.cfg != self.saved_cfg {
+            let _ = settings::save(&self.cfg);
+        }
     }
 }
 
