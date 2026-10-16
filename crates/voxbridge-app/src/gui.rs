@@ -218,6 +218,12 @@ struct DownloadUi {
     running: bool,
 }
 
+/// Vérification de la clé Gemini (« Tester »).
+enum KeyCheck {
+    Running(mpsc::Receiver<Result<(), String>>),
+    Done(Result<(), String>),
+}
+
 struct VoxApp {
     cfg: AppConfig,
     saved_cfg: AppConfig,
@@ -237,8 +243,15 @@ struct VoxApp {
     default_source: Option<String>,
     last_refresh: Option<Instant>,
     key: Option<KeySource>,
+    /// 4 derniers caractères de la clé utilisée (la reconnaître sans l'afficher).
+    key_tail: Option<String>,
+    /// Une clé est aussi dans `GEMINI_API_KEY` (secours si le trousseau est vide).
+    key_env: bool,
     key_input: String,
     key_message: Option<String>,
+    key_check: Option<KeyCheck>,
+    /// Panneau de la clé à ouvrir à la première image (aucune clé trouvée).
+    key_panel_first: bool,
     /// Poids Hibiki choisis et leur présence, recalculée quand le choix change.
     hibiki_present: (HibikiWeights, bool),
     download: Option<DownloadUi>,
@@ -289,9 +302,13 @@ impl VoxApp {
             nodes: Vec::new(),
             default_source: None,
             last_refresh: None,
-            key: secrets::gemini_api_key().map(|(_, source)| source),
+            key: None,
+            key_tail: None,
+            key_env: false,
             key_input: String::new(),
             key_message: None,
+            key_check: None,
+            key_panel_first: false,
             hibiki_present: (weights, flows::hibiki_weights_present(weights)),
             download: None,
             // Capture d'écran de développement : VOXBRIDGE_SCREENSHOT=fichier.ppm
@@ -302,6 +319,8 @@ impl VoxApp {
             autostart: std::env::var("VOXBRIDGE_AUTOSTART").ok(),
             slots,
         };
+        app.refresh_key();
+        app.key_panel_first = app.key.is_none();
         // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming. Ici plutôt que
         // dans `logic` : la création a lieu même quand la fenêtre est masquée.
         match app.autostart.take().as_deref() {
@@ -573,6 +592,7 @@ impl eframe::App for VoxApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_messages();
         self.drain_download();
+        self.drain_key_check();
         self.refresh_hibiki_present(false);
         self.refresh_nodes();
         self.autosave();
@@ -759,7 +779,13 @@ fn show_issues(ui: &mut egui::Ui, issues: &[Issue]) {
             Severity::Error => theme::ERROR,
             Severity::Warning => theme::WARNING,
         };
-        theme::callout(ui, color, &issue.to_string());
+        let text = match issue {
+            Issue::GeminiKeyMissing { .. } => {
+                format!("{issue} : clique sur « clé Gemini » en haut à droite")
+            }
+            _ => issue.to_string(),
+        };
+        theme::callout(ui, color, &text);
     }
 }
 
@@ -866,6 +892,168 @@ fn live_stats(ui: &mut egui::Ui, flow: &FlowUi, output_rate: u32, engine: Engine
 }
 
 impl VoxApp {
+    /// Relit la clé utilisée et son origine.
+    fn refresh_key(&mut self) {
+        let found = secrets::gemini_api_key();
+        self.key = found.as_ref().map(|(_, source)| *source);
+        self.key_tail = found.map(|(key, _)| secrets::key_tail(&key));
+        self.key_env = secrets::env_key_present();
+    }
+
+    /// Pastille de la clé Gemini : ouvre le panneau de gestion de la clé.
+    fn key_button(&mut self, ui: &mut egui::Ui) {
+        let (color, text) = match self.key {
+            Some(KeySource::Keyring) => (theme::SUCCESS, "clé Gemini : trousseau ⏷"),
+            Some(KeySource::Environment) => (theme::SUCCESS, "clé Gemini : variable ⏷"),
+            None => (theme::ERROR, "clé Gemini absente ⏷"),
+        };
+        let pill = theme::pill(ui, color, text)
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("gérer la clé API Gemini");
+        let mut popup = egui::Popup::from_toggle_button_response(&pill)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .align(egui::RectAlign::BOTTOM_END)
+            .gap(6.0)
+            .width(340.0);
+        // Aucune clé au lancement : le panneau s'ouvre de lui-même.
+        if std::mem::take(&mut self.key_panel_first) {
+            popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
+        }
+        popup.show(|ui| self.key_panel(ui));
+    }
+
+    fn key_panel(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.label(
+            RichText::new("Clé API Gemini")
+                .font(theme::semibold(15.0))
+                .color(theme::TEXT),
+        );
+        let origin = match (self.key, &self.key_tail) {
+            (Some(KeySource::Keyring), Some(tail)) => {
+                format!("Trousseau système, se termine par « {tail} ».")
+            }
+            (Some(KeySource::Environment), Some(tail)) => {
+                format!("Variable GEMINI_API_KEY, se termine par « {tail} ».")
+            }
+            _ => "Aucune clé : colle la tienne ci-dessous.".to_owned(),
+        };
+        ui.label(theme::sub(origin));
+        match self.key {
+            Some(KeySource::Keyring) if self.key_env => {
+                ui.label(theme::hint(
+                    "La variable GEMINI_API_KEY sert de secours si tu oublies cette clé.",
+                ));
+            }
+            Some(KeySource::Environment) => {
+                ui.label(theme::hint(
+                    "Une clé enregistrée ici passera avant la variable.",
+                ));
+            }
+            _ => {}
+        }
+        let hint = if self.key.is_some() {
+            "coller une nouvelle clé"
+        } else {
+            "coller la clé"
+        };
+        ui.add(
+            egui::TextEdit::singleline(&mut self.key_input)
+                .password(true)
+                .hint_text(hint)
+                .desired_width(f32::INFINITY),
+        );
+        let typed = !self.key_input.trim().is_empty();
+        let testing = matches!(self.key_check, Some(KeyCheck::Running(_)));
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(typed, theme::primary_button("Enregistrer"))
+                .clicked()
+            {
+                self.key_message = secrets::save_gemini_api_key(&self.key_input).err();
+                if self.key_message.is_none() {
+                    self.key_input.clear();
+                    self.key_check = None;
+                }
+                self.refresh_key();
+            }
+            if ui
+                .add_enabled(
+                    (typed || self.key.is_some()) && !testing,
+                    egui::Button::new("Tester"),
+                )
+                .on_hover_text("ouvre une session Gemini sans audio")
+                .clicked()
+            {
+                self.start_key_check(ui.ctx());
+            }
+            if self.key == Some(KeySource::Keyring)
+                && ui
+                    .button("Oublier")
+                    .on_hover_text("retirer la clé du trousseau système")
+                    .clicked()
+            {
+                self.key_message = secrets::delete_gemini_api_key().err();
+                self.key_check = None;
+                self.refresh_key();
+            }
+        });
+        match &self.key_check {
+            Some(KeyCheck::Running(_)) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(theme::sub("vérification…"));
+                });
+            }
+            Some(KeyCheck::Done(Ok(()))) => {
+                ui.label(RichText::new("✓ clé acceptée par Gemini").color(theme::SUCCESS));
+            }
+            Some(KeyCheck::Done(Err(e))) => {
+                theme::callout(ui, theme::ERROR, &format!("refusée : {e}"))
+            }
+            None => {}
+        }
+        if let Some(message) = &self.key_message {
+            theme::callout(ui, theme::ERROR, &format!("trousseau : {message}"));
+        }
+        ui.label(theme::hint(
+            "Gardée dans le trousseau système, jamais dans un fichier. « Tester » envoie \
+             la clé et la configuration à Google, sans audio.",
+        ));
+    }
+
+    /// Vérifie la clé saisie, sinon la clé utilisée, hors du thread UI.
+    fn start_key_check(&mut self, ctx: &egui::Context) {
+        let key = match self.key_input.trim() {
+            "" => secrets::gemini_api_key().map(|(key, _)| key),
+            typed => Some(typed.to_owned()),
+        };
+        let Some(key) = key else {
+            return;
+        };
+        let model = self.cfg.gemini.model.clone();
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(voxbridge_gemini::session::check_key(&key, &model));
+            ctx.request_repaint();
+        });
+        self.key_check = Some(KeyCheck::Running(rx));
+    }
+
+    fn drain_key_check(&mut self) {
+        if let Some(KeyCheck::Running(rx)) = &self.key_check {
+            match rx.try_recv() {
+                Ok(result) => self.key_check = Some(KeyCheck::Done(result)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.key_check = Some(KeyCheck::Done(Err("vérification interrompue".into())));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+    }
+
     fn header(&mut self, ui: &mut egui::Ui) {
         let (weights, present) = self.hibiki_present;
         // Toute la barre (marges comprises) déplace la fenêtre.
@@ -903,44 +1091,9 @@ impl VoxApp {
                         &format!("{} : poids absents", weights.label()),
                     );
                 }
-                match self.key {
-                    Some(KeySource::Environment) => {
-                        theme::pill(ui, theme::SUCCESS, "clé Gemini : variable GEMINI_API_KEY");
-                    }
-                    Some(KeySource::Keyring) => {
-                        if ui
-                            .small_button("oublier")
-                            .on_hover_text("retirer la clé du trousseau système")
-                            .clicked()
-                        {
-                            self.key_message = secrets::delete_gemini_api_key().err();
-                            self.key = secrets::gemini_api_key().map(|(_, s)| s);
-                        }
-                        theme::pill(ui, theme::SUCCESS, "clé Gemini : trousseau système");
-                    }
-                    None => {
-                        theme::pill(ui, theme::ERROR, "clé Gemini absente");
-                    }
-                }
+                self.key_button(ui);
             });
         });
-        if self.key.is_none() {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.key_input)
-                        .password(true)
-                        .hint_text("coller la clé API Gemini")
-                        .desired_width(260.0),
-                );
-                if ui.button("enregistrer dans le trousseau").clicked()
-                    && !self.key_input.trim().is_empty()
-                {
-                    self.key_message = secrets::save_gemini_api_key(&self.key_input).err();
-                    self.key_input.clear();
-                    self.key = secrets::gemini_api_key().map(|(_, s)| s);
-                }
-            });
-        }
         if !present {
             let ctx = ui.ctx().clone();
             ui.horizontal(|ui| match &self.download {

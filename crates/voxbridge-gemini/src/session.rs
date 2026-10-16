@@ -1,17 +1,23 @@
 //! Ouverture d'une connexion WebSocket à la Live API.
 
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config, tungstenite};
 
-use crate::protocol::WS_ENDPOINT;
+use crate::protocol::{self, ServerMessage, SetupParams, WS_ENDPOINT};
 
 /// Taille maximale d'un message (ou d'une trame) du serveur : un bloc audio
 /// pèse ~16 Ko en base64 (250 ms) ; 4 Mio ≈ 60 s d'audio. Au-delà, la
 /// connexion échoue au lieu d'allouer sans borne (défaut de tungstenite : 64 Mio).
 const MAX_MESSAGE: usize = 4 << 20;
+/// Attente maximale du `setupComplete` lors d'une vérification de clé.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -69,12 +75,61 @@ async fn connect_to(url: &str, api_key: &str) -> Result<WsStream, ConnectError> 
     }
 }
 
+/// Vérifie une clé sans envoyer d'audio : connexion et setup (modèle, langue
+/// cible), `Ok` au `setupComplete`. Une clé invalide est refusée par une
+/// fermeture 1007 « API key not valid » (vérifié avec une clé bidon).
+pub fn check_key(api_key: &str, model: &str) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime.block_on(check_key_at(WS_ENDPOINT, api_key, model))
+}
+
+async fn check_key_at(url: &str, api_key: &str, model: &str) -> Result<(), String> {
+    let mut ws = connect_to(url, api_key).await.map_err(|e| e.to_string())?;
+    let setup = protocol::setup_message(&SetupParams {
+        model: model.to_owned(),
+        target_language_code: "fr".into(),
+        echo_target_language: false,
+        session_resumption: false,
+        resume_handle: None,
+        context_window_compression: None,
+    });
+    if let Err(e) = ws.send(Message::text(setup)).await {
+        return Err(format!(
+            "envoi du setup : {}",
+            redact(&e.to_string(), api_key)
+        ));
+    }
+    let answer = tokio::time::timeout(CHECK_TIMEOUT, async {
+        loop {
+            let text = match ws.next().await {
+                Some(Ok(Message::Text(t))) => t.to_string(),
+                Some(Ok(Message::Binary(b))) => String::from_utf8_lossy(&b).into_owned(),
+                Some(Ok(Message::Close(frame))) => {
+                    return Err(frame.map_or("connexion fermée sans motif".to_owned(), |f| {
+                        format!("{} {}", f.code, f.reason)
+                    }));
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => return Err(redact(&e.to_string(), api_key)),
+                None => return Err("connexion fermée".to_owned()),
+            };
+            if ServerMessage::parse(&text).is_ok_and(|m| m.setup_complete.is_some()) {
+                return Ok(());
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err(format!("pas de réponse en {} s", CHECK_TIMEOUT.as_secs())));
+    let _ = ws.close(None).await;
+    answer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message;
 
     /// Serveur WebSocket local qui envoie ces messages texte à la connexion.
     async fn serve(messages: Vec<String>) -> String {
@@ -102,6 +157,70 @@ mod tests {
         assert_eq!(first.into_text().unwrap().len(), 1_000);
         let error = ws.next().await.unwrap().unwrap_err();
         assert!(matches!(error, tungstenite::Error::Capacity(_)), "{error}");
+    }
+
+    /// Serveur local qui lit le setup puis répond par `reply` (texte, ou
+    /// fermeture avec ce code et ce motif).
+    async fn serve_setup(reply: Result<&'static str, (u16, &'static str)>) -> String {
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let setup = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            assert!(setup.contains("\"setup\""), "{setup}");
+            let _ = match reply {
+                Ok(text) => ws.send(Message::text(text)).await,
+                Err((code, reason)) => {
+                    ws.close(Some(CloseFrame {
+                        code: code.into(),
+                        reason: reason.into(),
+                    }))
+                    .await
+                }
+            };
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn key_check_accepts_setup_complete() {
+        let url = serve_setup(Ok(r#"{"setupComplete": {}}"#)).await;
+        assert_eq!(check_key_at(&url, "cle", "modele").await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn key_check_reports_the_refusal() {
+        let url = serve_setup(Err((1007, "API key not valid."))).await;
+        assert_eq!(
+            check_key_at(&url, "cle", "modele").await,
+            Err("1007 API key not valid.".to_owned())
+        );
+    }
+
+    /// Contre le vrai serveur, sans audio : une clé bidon est refusée.
+    /// `cargo test -p voxbridge-gemini --lib -- --ignored fake_key`
+    #[test]
+    #[ignore = "accès réseau à Google"]
+    fn fake_key_is_refused_by_google() {
+        install_crypto_provider();
+        let result = check_key("CLE-BIDON-POUR-TEST", "gemini-3.5-live-translate-preview");
+        assert!(
+            result.as_ref().is_err_and(|e| e.starts_with("1007 ")),
+            "{result:?}"
+        );
+    }
+
+    /// Contre le vrai serveur, sans audio, avec `GEMINI_API_KEY` (mise) :
+    /// `mise exec -- cargo test -p voxbridge-gemini --lib -- --ignored real_key`
+    #[test]
+    #[ignore = "accès réseau à Google, clé réelle"]
+    fn real_key_is_accepted_by_google() {
+        install_crypto_provider();
+        let key = std::env::var("GEMINI_API_KEY").expect("GEMINI_API_KEY absente");
+        assert_eq!(check_key(&key, "gemini-3.5-live-translate-preview"), Ok(()));
     }
 
     #[test]
