@@ -334,8 +334,8 @@ impl VoxApp {
             if !launcher::up_to_date() {
                 ui.label(
                     theme::hint(
-                        "Le lanceur n'ouvre pas ce programme-ci (autre emplacement, ou \
-                         programme recompilé depuis) : le mettre à jour.",
+                        "Le lanceur n'ouvre pas ce programme-ci (autre emplacement, \
+                         programme recompilé depuis) ou son icône a changé : le mettre à jour.",
                     )
                     .color(theme::WARNING),
                 );

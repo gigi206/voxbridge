@@ -77,7 +77,7 @@ echo "bibliothèques CUDA embarquées : $(cut -d' ' -f1 "$WORK/cuda-libs.txt" | 
 # 4. Lanceur, raccourci, icônes, licences (NVIDIA, composants de sherpa-onnx).
 install -m 755 packaging/AppRun "$APPDIR/AppRun"
 cp packaging/voxbridge.desktop packaging/voxbridge.svg "$APPDIR/"
-python3 -I packaging/icon_png.py "$APPDIR/.DirIcon"
+cp packaging/icones/voxbridge-256.png "$APPDIR/.DirIcon"
 cp /usr/share/doc/nvidia-cuda-toolkit/copyright "$APPDIR/usr/share/doc/voxbridge/LICENCE-CUDA.txt"
 cp packaging/LICENCES-TIERS.txt "$APPDIR/usr/share/doc/voxbridge/"
 

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Variante des petites tailles (16 à 32 px) : traits épais, deux suspentes. -->
+  <defs>
+    <linearGradient id="fond" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d2027"/>
+      <stop offset="1" stop-color="#0b0b0d"/>
+    </linearGradient>
+    <linearGradient id="voix" x1="40" y1="0" x2="216" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0.2" stop-color="#eceef2"/>
+      <stop offset="0.8" stop-color="#19aad8"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="248" height="248" rx="52" fill="url(#fond)"/>
+  <g fill="none" stroke="url(#voix)" stroke-linecap="round">
+    <path d="M 34 168 Q 128 6 222 168" stroke-width="26"/>
+    <line x1="30" y1="194" x2="226" y2="194" stroke-width="24"/>
+    <line x1="92" y1="130" x2="92" y2="160" stroke-width="24"/>
+    <line x1="164" y1="118" x2="164" y2="160" stroke-width="24"/>
+  </g>
+</svg>

@@ -50,15 +50,17 @@ fn without_deleted(path: PathBuf) -> PathBuf {
     }
 }
 
-/// Le lanceur installé ouvre bien ce programme-ci.
+/// Le lanceur installé ouvre bien ce programme-ci, avec l'icône actuelle.
 pub fn up_to_date() -> bool {
-    let Some(path) = desktop_path() else {
+    let (Some(path), Some(icon)) = (desktop_path(), icon_path()) else {
         return false;
     };
     let (Ok(installed), Ok(target)) = (std::fs::read_to_string(path), exec_target()) else {
         return false;
     };
+    // Icône redessinée depuis l'installation : à remplacer aussi.
     desktop_entry(&target).is_ok_and(|expected| installed == expected)
+        && std::fs::read_to_string(icon).is_ok_and(|svg| svg == ICON)
 }
 
 /// Contenu du lanceur. Les chemins qui exigeraient des échappements (`"`,
