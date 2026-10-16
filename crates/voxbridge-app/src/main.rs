@@ -7,6 +7,7 @@ mod dictation;
 mod flows;
 mod gui;
 mod incoming;
+mod instance;
 mod monitor;
 mod outgoing;
 mod reader;
@@ -14,6 +15,7 @@ mod secrets;
 mod settings;
 mod theme;
 mod transcribe;
+mod tray;
 mod weights_dl;
 
 use anyhow::Result;

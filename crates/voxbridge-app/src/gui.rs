@@ -19,7 +19,9 @@ use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 use voxbridge_gemini::models::Family;
 
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
+use crate::instance;
 use crate::secrets::{self, KeySource};
+use crate::tray::{self, TrayOrder};
 use crate::weights_dl;
 use crate::{monitor, settings, theme};
 
@@ -74,6 +76,17 @@ const PRICE_INPUT: f64 = 3.50;
 const PRICE_OUTPUT: f64 = 21.0;
 
 pub fn run() -> Result<()> {
+    let listener = match instance::claim() {
+        instance::Claim::First(listener) => Some(listener),
+        instance::Claim::AlreadyRunning => {
+            eprintln!("voxbridge est déjà ouvert : sa fenêtre est réaffichée");
+            return Ok(());
+        }
+        instance::Claim::Unchecked(e) => {
+            eprintln!("voxbridge : instance unique non vérifiée ({e})");
+            None
+        }
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("voxbridge")
@@ -84,12 +97,23 @@ pub fn run() -> Result<()> {
             // rudimentaire. Transparence : pour les coins arrondis.
             .with_decorations(false)
             .with_transparent(true),
+        // Fenêtre X11 par XWayland quand il existe : sous Wayland, une appli ne
+        // peut ni cacher sa fenêtre ni la sortir de la réduction (winit 0.30 :
+        // `set_visible` et `set_minimized(false)` sans effet), or la croix la
+        // cache dans la barre du haut et l'icône la réaffiche.
+        event_loop_builder: std::env::var_os("DISPLAY").map(|_| {
+            Box::new(
+                |builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>| {
+                    winit::platform::x11::EventLoopBuilderExtX11::with_x11(builder);
+                },
+            ) as eframe::EventLoopBuilderHook
+        }),
         ..Default::default()
     };
     eframe::run_native(
         "voxbridge",
         options,
-        Box::new(|cc| Ok(Box::new(VoxApp::new(cc)?))),
+        Box::new(|cc| Ok(Box::new(VoxApp::new(cc, listener)?))),
     )
     .map_err(|e| anyhow::anyhow!("interface graphique : {e}"))
 }
@@ -275,11 +299,17 @@ struct VoxApp {
     /// Modèles locaux : téléchargements et suppressions.
     local_models: LocalModels,
     dictation: dictation::DictationUi,
+    /// Icône de la barre du haut ; sans elle, la croix ferme voxbridge.
+    tray: Option<tray::Tray>,
+    tray_rx: mpsc::Receiver<TrayOrder>,
+    /// Fermeture voulue (menu « Quitter », signal) : la croix ne cache plus.
+    quit: Arc<AtomicBool>,
 }
 
 impl VoxApp {
     fn new(
         cc: &eframe::CreationContext<'_>,
+        listener: Option<std::os::unix::net::UnixListener>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         // SIGINT/SIGTERM : arrêt des flux depuis le thread du signal (les applis
         // redirigées retrouvent leur sortie), puis fermeture par la boucle de
@@ -288,8 +318,11 @@ impl VoxApp {
         // (SIGSEGV vu sous gdb) ; sortie directe seulement si la fenêtre ne se
         // ferme pas (masquée, plus redessinée).
         let slots: Arc<Mutex<Slots>> = Arc::default();
-        let (s, ctx) = (slots.clone(), cc.egui_ctx.clone());
+        let quit = Arc::new(AtomicBool::new(false));
+        let (s, ctx, q) = (slots.clone(), cc.egui_ctx.clone(), quit.clone());
         ctrlc::set_handler(move || {
+            // Fermeture voulue : la fenêtre ne doit pas se cacher dans la barre.
+            q.store(true, Ordering::Relaxed);
             Slots::stop_all(&s);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ctx.request_repaint();
@@ -302,6 +335,15 @@ impl VoxApp {
         let (cfg, load_warning) = settings::load();
         let weights = cfg.hibiki.weights;
         let (tx, rx) = mpsc::channel();
+        let (tray_tx, tray_rx) = mpsc::channel();
+        // Lancements suivants : même effet que « Afficher voxbridge » de l'icône.
+        if let Some(listener) = listener {
+            let (tx, ctx) = (tray_tx.clone(), cc.egui_ctx.clone());
+            instance::serve(listener, move || {
+                let _ = tx.send(TrayOrder::Show);
+                ctx.request_repaint();
+            });
+        }
         let mut app = Self {
             saved_cfg: cfg.clone(),
             cfg,
@@ -344,7 +386,18 @@ impl VoxApp {
             models: ModelList::default(),
             local_models: LocalModels::default(),
             dictation: dictation::DictationUi::default(),
+            tray: None,
+            tray_rx,
+            quit,
         };
+        // Icône seulement avec une fenêtre X11 (sinon elle ne pourrait pas la
+        // réafficher) ; affichée par la zone de notification (extension AppIndicator).
+        if std::env::var_os("DISPLAY").is_some() {
+            match tray::Tray::spawn(tray_tx, cc.egui_ctx.clone()) {
+                Ok(tray) => app.tray = Some(tray),
+                Err(e) => eprintln!("voxbridge : {e} ; la croix fermera voxbridge"),
+            }
+        }
         app.refresh_key();
         app.key_panel_first = app.key.is_none();
         // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming. Ici plutôt que
@@ -542,6 +595,7 @@ impl VoxApp {
         // Fenêtre masquée (Wayland ne la redessine plus) : on n'attend pas indéfiniment.
         if *requested && since.elapsed().as_secs_f32() > delay + 10.0 {
             eprintln!("capture impossible (fenêtre masquée ?) : fermeture");
+            self.quit.store(true, Ordering::Relaxed);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if let Some(image) = image {
@@ -551,9 +605,38 @@ impl VoxApp {
                 ppm.extend_from_slice(&[p.r(), p.g(), p.b()]);
             }
             let _ = std::fs::write(&*path, ppm);
+            self.quit.store(true, Ordering::Relaxed);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ctx.request_repaint_after(Duration::from_millis(100));
+    }
+}
+
+impl VoxApp {
+    /// Icône de la barre du haut : réafficher ou quitter ; croix de la fenêtre
+    /// (et Alt+F4) : cacher, tant que l'icône est affichée pour la réafficher
+    /// (sinon fermer : jamais de fenêtre cachée sans moyen de la retrouver).
+    fn tray_orders(&mut self, ctx: &egui::Context) {
+        while let Ok(order) = self.tray_rx.try_recv() {
+            match order {
+                TrayOrder::Show => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayOrder::Quit => {
+                    self.quit.store(true, Ordering::Relaxed);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        if self.tray.as_ref().is_some_and(tray::Tray::shown)
+            && !self.quit.load(Ordering::Relaxed)
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
     }
 }
 
@@ -575,6 +658,7 @@ impl Drop for VoxApp {
 
 impl eframe::App for VoxApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tray_orders(ctx);
         self.drain_messages();
         self.drain_local_models();
         self.drain_key_check();

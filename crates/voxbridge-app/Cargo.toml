@@ -28,6 +28,9 @@ toml.workspace = true
 serde.workspace = true
 ashpd.workspace = true
 x11rb.workspace = true
+ksni.workspace = true
+winit.workspace = true
+png.workspace = true
 futures-util.workspace = true
 tokio.workspace = true
 
