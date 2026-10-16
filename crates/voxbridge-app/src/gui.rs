@@ -954,7 +954,7 @@ impl VoxApp {
             }
             Some(KeySource::Environment) => {
                 ui.label(theme::hint(
-                    "Elle vient de mise.local.toml ou du shell et se retire là-bas. \
+                    "Elle se retire là où la variable est définie. \
                      Une clé enregistrée ici passera avant elle.",
                 ));
             }
@@ -1003,8 +1003,8 @@ impl VoxApp {
                     .add_enabled(stored, theme::danger_button("Supprimer"))
                     .on_hover_text("retirer la clé du trousseau système")
                     .on_disabled_hover_text(
-                        "clé fournie par la variable GEMINI_API_KEY (mise.local.toml ou \
-                         shell), pas par le trousseau : à retirer à sa source",
+                        "clé fournie par la variable d'environnement GEMINI_API_KEY, pas \
+                         par le trousseau : à retirer là où elle est définie",
                     );
                 if button.clicked() {
                     self.key_delete_confirm = true;
