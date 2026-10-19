@@ -24,6 +24,7 @@ use voxbridge_core::config::{OWN_APP_NAME, OriginalMix};
 use voxbridge_core::mix::{self, CaptureMethod, Ducker, DuckerTiming};
 use voxbridge_core::playout::{PlayoutBuffer, PlayoutConfig};
 
+use crate::app_capture::{DirectLinks, app_streams};
 use crate::format;
 use crate::mic::CaptureStats;
 use crate::thread::{AudioError, Keepalive, NodeInfo};
@@ -102,10 +103,7 @@ pub(crate) struct IncomingSession {
     sink_serial: Option<String>,
     redirected: BTreeSet<u32>,
     // M2
-    capture_node: Option<u32>,
-    /// Liens créés, par (port de l'appli, port de capture) ; retirés quand
-    /// un des ports disparaît (sinon un proxy mort s'ajoute à chaque retour).
-    links: BTreeMap<(u32, u32), pw::link::Link>,
+    links: DirectLinks,
     keepalive: Vec<Keepalive>,
 }
 
@@ -167,18 +165,11 @@ impl IncomingSession {
                 sink,
                 sink_serial: None,
                 redirected: BTreeSet::new(),
-                capture_node: None,
-                links: BTreeMap::new(),
+                links: DirectLinks::new(CAPTURE_NODE),
                 keepalive,
             },
             stats,
         ))
-    }
-
-    fn is_target_app(&self, node: &NodeInfo) -> bool {
-        node.class == "Stream/Output/Audio"
-            && node.app == self.setup.app
-            && node.app != OWN_APP_NAME
     }
 
     /// Applique la capture à l'état courant du graphe ; appelée à chaque changement.
@@ -189,11 +180,7 @@ impl IncomingSession {
         ports: &BTreeMap<u32, PortInfo>,
         metadata: Option<&pw::metadata::Metadata>,
     ) {
-        let apps: BTreeSet<u32> = nodes
-            .values()
-            .filter(|n| self.is_target_app(n))
-            .map(|n| n.id)
-            .collect();
+        let apps = app_streams(&self.setup.app, nodes);
         self.stats
             .app_streams
             .store(apps.len() as u64, Ordering::Relaxed);
@@ -217,63 +204,14 @@ impl IncomingSession {
                     }
                 }
             }
-            CaptureMethod::DirectLinks => {
-                if self.capture_node.is_none() {
-                    self.capture_node = nodes
-                        .values()
-                        .find(|n| n.name == CAPTURE_NODE)
-                        .map(|n| n.id);
-                }
-                let Some(our) = self.capture_node else {
-                    return;
-                };
-                let inputs: Vec<(u32, &str)> = ports
-                    .iter()
-                    .filter(|(_, p)| p.node == our && !p.output)
-                    .map(|(id, p)| (*id, p.channel.as_str()))
-                    .collect();
-                for (out_id, port) in ports
-                    .iter()
-                    .filter(|(_, p)| p.output && !p.monitor && apps.contains(&p.node))
-                {
-                    let same_channel: Vec<u32> = inputs
-                        .iter()
-                        .filter(|(_, c)| *c == port.channel)
-                        .map(|(id, _)| *id)
-                        .collect();
-                    // Mono ou canal inconnu : vers les deux canaux.
-                    let targets = if same_channel.is_empty() {
-                        inputs.iter().map(|(id, _)| *id).collect()
-                    } else {
-                        same_channel
-                    };
-                    for input in targets {
-                        if self.links.contains_key(&(*out_id, input)) {
-                            continue;
-                        }
-                        if let Ok(link) = core.create_object::<pw::link::Link>(
-                            "link-factory",
-                            &properties! {
-                                "link.output.node" => port.node.to_string(),
-                                "link.output.port" => out_id.to_string(),
-                                "link.input.node" => our.to_string(),
-                                "link.input.port" => input.to_string(),
-                                "object.linger" => "false",
-                            },
-                        ) {
-                            self.links.insert((*out_id, input), link);
-                        }
-                    }
-                }
-            }
+            CaptureMethod::DirectLinks => self.links.sync(core, &apps, nodes, ports),
         }
     }
 
     /// Un nœud ou un port a disparu.
     pub(crate) fn on_removed(&mut self, id: u32) {
         self.redirected.remove(&id);
-        self.links
-            .retain(|(out, input), _| *out != id && *input != id);
+        self.links.on_removed(id);
     }
 
     /// Remet chaque flux redirigé sur son routage d'origine.

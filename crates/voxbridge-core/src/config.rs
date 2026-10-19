@@ -379,6 +379,54 @@ pub struct AppConfig {
     pub gemini: GeminiConfig,
     pub reader: ReaderConfig,
     pub dictation: DictationConfig,
+    pub subtitles: SubtitlesConfig,
+}
+
+/// Moteur de reconnaissance des sous-titres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleEngine {
+    /// Gemini en direct (le plus juste ; connexion requise).
+    #[default]
+    Gemini,
+    /// Nemotron en local (texte en direct, le plus rapide).
+    Nemotron,
+    /// Nemotron en direct, réécrit par Cohere à la fin de chaque phrase.
+    Hybrid,
+}
+
+/// Sous-titres d'une conversation : l'interlocuteur (son d'une application)
+/// et moi (micro), chacun transcrit à part.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitlesConfig {
+    /// Voie « Interlocuteur » : `application.name` (aucune : voie coupée).
+    pub app: Option<String>,
+    /// Voie « Moi » active.
+    pub mic_enabled: bool,
+    /// `node.name` du micro (défaut : source par défaut).
+    pub mic: Option<String>,
+    pub engine: SubtitleEngine,
+    /// Nemotron prend le relais quand Gemini échoue, s'il est installé.
+    pub fallback: bool,
+    /// Langue parlée par l'interlocuteur (BCP-47, ou « auto »).
+    pub app_language: Lang,
+    /// Ma langue (BCP-47, ou « auto »).
+    pub mic_language: Lang,
+}
+
+impl Default for SubtitlesConfig {
+    fn default() -> Self {
+        Self {
+            app: None,
+            mic_enabled: true,
+            mic: None,
+            engine: SubtitleEngine::Gemini,
+            fallback: true,
+            app_language: Lang::new("fr-FR"),
+            mic_language: Lang::new("fr-FR"),
+        }
+    }
 }
 
 impl AppConfig {

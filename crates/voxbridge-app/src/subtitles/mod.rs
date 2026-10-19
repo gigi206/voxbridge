@@ -1,0 +1,684 @@
+//! Sous-titres d'une conversation (D4) : l'interlocuteur (son d'une
+//! application, capturé sans toucher à son routage) et moi (micro), chacun
+//! transcrit par son moteur dans un fil à lui. Tout va dans une
+//! [`Transcript`] commune, rapportée à l'horloge de la session : de quoi
+//! afficher, exporter, et servir à l'assistant (D5).
+//!
+//! - Un son qui se tarit (application en pause) est complété par du silence
+//!   jusqu'à l'heure de la session : les bornes des segments restent sur
+//!   l'horloge de la session, même après des pauses, et Gemini ne ferme pas
+//!   sa connexion (60 s sans audio).
+//! - Silero, s'il est installé, donne le début et la fin de chaque prise de
+//!   parole, et découpe les tours envoyés à Gemini ([`GeminiTurns`]) : la
+//!   détection de Gemini décroche sur une parole continue (rien, ou ≈ 10 s
+//!   perdues ; essai du 2026-10-19) et ses fins d'énoncé arrivent ≈ 1,5 s trop
+//!   tard (spike S-i). Sans Silero, Gemini découpe lui-même.
+//! - Quand Gemini échoue, Nemotron prend le relais (s'il est installé), avec
+//!   des identifiants de segments décalés pour ne rien écraser.
+
+pub mod cli;
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use voxbridge_core::config::{AppConfig, Lang, SubtitleEngine};
+use voxbridge_core::stt::{STT_RATE, SttEvent};
+use voxbridge_core::transcript::{Transcript, Voice};
+use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
+use voxbridge_gemini::turns::GeminiTurns;
+use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, Vad, VadEvent};
+use voxbridge_sherpa::stt::{self as local, LocalSubtitles};
+
+use voxbridge_audio_pw::AppCaptureStats;
+
+use crate::flows::{SharedPw, lock};
+
+const RATE: usize = STT_RATE as usize;
+/// Bloc donné aux moteurs : 100 ms.
+const BLOCK: usize = RATE / 10;
+/// Ring de la capture : de quoi couvrir le chargement d'un moteur local
+/// (Cohere : ≈ 4,5 s).
+const RING: usize = RATE * 16;
+const TICK: Duration = Duration::from_millis(50);
+/// Entrée muette depuis ce délai : complétée par du silence.
+const GAP_GRACE: Duration = Duration::from_millis(300);
+/// Retard toléré du flux sur l'horloge de la session (latence de la capture).
+const CLOCK_SLACK: f64 = 0.1;
+/// Silence ajouté au plus en une fois (processus gelé : retard abandonné).
+const MAX_FILL: usize = RATE * 2;
+/// Détection locale de la parole : fin après 0,3 s de silence (calcul
+/// d'avance de l'assistant, spike S-i), longues prises de parole permises.
+const SPEECH_SILENCE: f32 = 0.3;
+/// Tour le plus long envoyé à Gemini (son texte n'arrive qu'à la fin du tour).
+const SPEECH_MAX: f32 = 15.0;
+/// Son ajouté avant le début détecté d'un tour (en plus du délai de
+/// détection) et après sa fin : mots entiers.
+const TURN_PRE_ROLL: f64 = 0.75;
+const TURN_POST_ROLL: f64 = 0.2;
+/// Délai de détection d'un début de parole par Silero (parole minimale).
+const SPEECH_DETECT_LAG: f64 = 0.25;
+const NEMOTRON_THREADS: i32 = 4;
+
+/// Source d'une voie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// `application.name` de l'application.
+    App(String),
+    /// `node.name` du micro (aucun : source par défaut).
+    Mic(Option<String>),
+}
+
+/// Réglages d'une session de sous-titres.
+#[derive(Debug, Clone)]
+pub struct SubtitleSettings {
+    pub voices: Vec<(Voice, Source, Lang)>,
+    pub engine: SubtitleEngine,
+    /// Nemotron prend le relais quand Gemini échoue.
+    pub fallback: bool,
+    /// Modèle Gemini de transcription (liste « transcription »).
+    pub transcribe_model: String,
+}
+
+impl SubtitleSettings {
+    pub fn from_config(cfg: &AppConfig) -> Self {
+        let s = &cfg.subtitles;
+        let mut voices = Vec::new();
+        if let Some(app) = &s.app {
+            voices.push((
+                Voice::Them,
+                Source::App(app.clone()),
+                s.app_language.clone(),
+            ));
+        }
+        if s.mic_enabled {
+            voices.push((
+                Voice::Me,
+                Source::Mic(s.mic.clone()),
+                s.mic_language.clone(),
+            ));
+        }
+        Self {
+            voices,
+            engine: s.engine,
+            fallback: s.fallback,
+            transcribe_model: cfg.gemini.transcribe_model.clone(),
+        }
+    }
+}
+
+/// Événement d'une voie.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubtitleEvent {
+    /// Moteur prêt.
+    Ready { voice: Voice, engine: &'static str },
+    /// Information : relais, reconnexion de Gemini…
+    Notice { voice: Voice, message: String },
+    /// La voie s'est arrêtée sur une erreur.
+    Failed { voice: Voice, message: String },
+}
+
+pub type SharedTranscript = Arc<Mutex<Transcript>>;
+
+/// Crête du son reçu au dernier passage, par voie (bits d'un f32, 0 à 1) ;
+/// le silence ajouté pour tenir l'horloge n'y compte pas.
+type Levels = Arc<[AtomicU32; 2]>;
+
+fn level_slot(voice: Voice) -> usize {
+    match voice {
+        Voice::Them => 0,
+        Voice::Me => 1,
+    }
+}
+
+pub fn lock_transcript(t: &SharedTranscript) -> MutexGuard<'_, Transcript> {
+    t.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Session en cours : captures et fils des voies.
+pub struct Subtitles {
+    pw: SharedPw,
+    transcript: SharedTranscript,
+    stop: Arc<AtomicBool>,
+    workers: Vec<JoinHandle<()>>,
+    captures: Vec<Source>,
+    app_stats: Option<Arc<AppCaptureStats>>,
+    levels: Levels,
+}
+
+impl Subtitles {
+    /// Démarre les captures puis un fil par voie (le moteur s'y charge).
+    /// `notify` est appelé à chaque changement de la transcription.
+    pub fn start(
+        pw: SharedPw,
+        settings: SubtitleSettings,
+        key: Option<String>,
+        events: mpsc::Sender<SubtitleEvent>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, String> {
+        if settings.voices.is_empty() {
+            return Err("aucune source : choisir une application ou le micro".into());
+        }
+        let transcript: SharedTranscript = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut session = Self {
+            pw: pw.clone(),
+            transcript: transcript.clone(),
+            stop: stop.clone(),
+            workers: Vec::new(),
+            captures: Vec::new(),
+            app_stats: None,
+            levels: Arc::default(),
+        };
+        let t0 = Instant::now();
+        for (voice, source, lang) in &settings.voices {
+            let (producer, consumer) = rtrb::RingBuffer::new(RING);
+            match source {
+                Source::App(app) => {
+                    let stats = lock(&pw)
+                        .start_app_capture(app, STT_RATE, producer)
+                        .map_err(|e| format!("{} : {e}", voice.label()))?;
+                    session.app_stats = Some(stats);
+                }
+                Source::Mic(mic) => {
+                    let target = match mic {
+                        Some(mic) => mic.clone(),
+                        None => lock(&pw)
+                            .default_source()
+                            .map_err(|e| e.to_string())?
+                            .ok_or("aucun micro trouvé")?,
+                    };
+                    lock(&pw)
+                        .start_subtitle_mic(&target, STT_RATE, producer)
+                        .map_err(|e| format!("{} : {e}", voice.label()))?;
+                }
+            }
+            session.captures.push(source.clone());
+            let worker = VoiceWorker {
+                voice: *voice,
+                lang: lang.clone(),
+                consumer,
+                transcript: transcript.clone(),
+                events: events.clone(),
+                notify: notify.clone(),
+                stop: stop.clone(),
+                levels: session.levels.clone(),
+                t0,
+                engine: settings.engine,
+                fallback: settings.fallback,
+                model: settings.transcribe_model.clone(),
+                key: key.clone(),
+            };
+            let join = std::thread::Builder::new()
+                .name(format!("sous-titres-{}", voice.label()))
+                .spawn(move || worker.run())
+                .map_err(|e| e.to_string())?;
+            session.workers.push(join);
+        }
+        Ok(session)
+    }
+
+    pub fn transcript(&self) -> SharedTranscript {
+        self.transcript.clone()
+    }
+
+    /// Crête du son reçu sur `voice` au dernier passage (0 à 1).
+    pub fn level(&self, voice: Voice) -> f32 {
+        f32::from_bits(self.levels[level_slot(voice)].load(Ordering::Relaxed))
+    }
+
+    /// Flux de l'application reliés en ce moment (voie Interlocuteur) : 0 si
+    /// elle ne joue pas, ou si son nom ne correspond à aucune application.
+    pub fn app_streams(&self) -> Option<u64> {
+        self.app_stats
+            .as_ref()
+            .map(|s| s.app_streams.load(Ordering::Relaxed))
+    }
+}
+
+impl Drop for Subtitles {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for join in self.workers.drain(..) {
+            let _ = join.join();
+        }
+        let pw = lock(&self.pw);
+        for source in &self.captures {
+            let _ = match source {
+                Source::App(_) => pw.stop_app_capture(),
+                Source::Mic(_) => pw.stop_subtitle_mic(),
+            };
+        }
+    }
+}
+
+/// Moteur d'une voie.
+enum Engine {
+    /// Tours découpés par Silero.
+    Turns(GeminiTurns, mpsc::Receiver<SttEvent>),
+    /// Découpage par Gemini (Silero absent).
+    Gemini(GeminiStt, mpsc::Receiver<SttEvent>),
+    Local(Box<LocalSubtitles>, &'static str),
+}
+
+impl Engine {
+    fn name(&self) -> &'static str {
+        match self {
+            Engine::Turns(..) | Engine::Gemini(..) => "Gemini",
+            Engine::Local(_, name) => name,
+        }
+    }
+}
+
+/// Durée → échantillons.
+fn seconds(s: f64) -> usize {
+    (s * RATE as f64) as usize
+}
+
+/// Silence à ajouter pour que le flux (`have` échantillons) rattrape
+/// l'horloge de la session (`expected`), l'entrée étant muette depuis `quiet`.
+fn silence_due(expected: f64, have: usize, quiet: Duration) -> usize {
+    if quiet < GAP_GRACE {
+        return 0;
+    }
+    let target = expected - CLOCK_SLACK * RATE as f64;
+    if target <= have as f64 {
+        return 0;
+    }
+    ((target - have as f64) as usize).min(MAX_FILL)
+}
+
+struct VoiceWorker {
+    voice: Voice,
+    lang: Lang,
+    consumer: rtrb::Consumer<f32>,
+    transcript: SharedTranscript,
+    events: mpsc::Sender<SubtitleEvent>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+    stop: Arc<AtomicBool>,
+    levels: Levels,
+    t0: Instant,
+    engine: SubtitleEngine,
+    fallback: bool,
+    model: String,
+    key: Option<String>,
+}
+
+/// Langue d'un moteur local : code court, ou « auto » (Nemotron seul).
+fn local_lang(lang: &Lang) -> String {
+    if lang.as_str() == "auto" {
+        "auto".into()
+    } else {
+        lang.primary()
+    }
+}
+
+fn installed(model: AsrModel) -> Result<std::path::PathBuf, String> {
+    model.local_dir().ok_or_else(|| {
+        let name = match model {
+            AsrModel::Nemotron => "Nemotron",
+            AsrModel::Cohere => "Cohere",
+            AsrModel::Silero => "le détecteur de parole Silero",
+        };
+        format!("{name} n'est pas installé (onglet Dictée, « Télécharger »)")
+    })
+}
+
+impl VoiceWorker {
+    fn send(&self, event: SubtitleEvent) {
+        let _ = self.events.send(event);
+        (self.notify)();
+    }
+
+    fn gemini(&self) -> Result<Engine, String> {
+        let key = self.key.clone().ok_or("clé Gemini absente")?;
+        let config = TranscribeConfig {
+            model: self.model.clone(),
+            languages: if self.lang.as_str() == "auto" {
+                Vec::new()
+            } else {
+                vec![self.lang.as_str().to_owned()]
+            },
+            smart: false,
+        };
+        let (tx, rx) = mpsc::channel();
+        if installed(AsrModel::Silero).is_ok() {
+            let turns = GeminiTurns::spawn(key, config, tx, self.notify.clone())
+                .map_err(|e| e.to_string())?;
+            return Ok(Engine::Turns(turns, rx));
+        }
+        self.send(SubtitleEvent::Notice {
+            voice: self.voice,
+            message: "détecteur Silero absent : Gemini découpe lui-même la parole \
+                      (moins fiable quand on parle sans pause)"
+                .into(),
+        });
+        let stt = GeminiStt::spawn(key, config, Mode::Subtitles, tx, self.notify.clone())
+            .map_err(|e| e.to_string())?;
+        Ok(Engine::Gemini(stt, rx))
+    }
+
+    fn local(&self, hybrid: bool) -> Result<Engine, String> {
+        let nemotron = Nemotron::load(&installed(AsrModel::Nemotron)?, NEMOTRON_THREADS)?;
+        let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
+        let cohere = if hybrid {
+            if self.lang.as_str() == "auto" {
+                return Err("Cohere a besoin d'une langue précise (pas « auto »)".into());
+            }
+            Some(
+                CohereWorker::spawn(installed(AsrModel::Cohere)?, asr::cohere_threads())
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)?;
+        let lang = local_lang(&self.lang);
+        let name = if hybrid { "hybride" } else { "Nemotron" };
+        Ok(Engine::Local(
+            Box::new(LocalSubtitles::new(nemotron, cohere, vad, &lang, &lang)),
+            name,
+        ))
+    }
+
+    /// Moteur choisi, sinon le relais local.
+    fn first_engine(&self) -> Result<Engine, String> {
+        let primary = match self.engine {
+            SubtitleEngine::Gemini => self.gemini(),
+            SubtitleEngine::Nemotron => self.local(false),
+            SubtitleEngine::Hybrid => self.local(true),
+        };
+        match primary {
+            Err(e) if self.engine == SubtitleEngine::Gemini && self.fallback => {
+                let engine = self
+                    .local(false)
+                    .map_err(|l| format!("{e} ; relais : {l}"))?;
+                self.send(SubtitleEvent::Notice {
+                    voice: self.voice,
+                    message: format!("Gemini indisponible ({e}) : Nemotron prend le relais"),
+                });
+                Ok(engine)
+            }
+            other => other,
+        }
+    }
+
+    fn run(mut self) {
+        let mut engine = match self.first_engine() {
+            Ok(engine) => engine,
+            Err(message) => {
+                self.send(SubtitleEvent::Failed {
+                    voice: self.voice,
+                    message,
+                });
+                return;
+            }
+        };
+        self.send(SubtitleEvent::Ready {
+            voice: self.voice,
+            engine: engine.name(),
+        });
+        let mut speech = installed(AsrModel::Silero)
+            .and_then(|dir| Vad::load(&dir.join(asr::SILERO.0), SPEECH_SILENCE, SPEECH_MAX))
+            .ok();
+        let mut last_input = Instant::now();
+        let mut pending: Vec<f32> = Vec::with_capacity(RATE);
+        let mut origin: Option<f64> = None;
+        // Échantillons donnés à la voie, et au moteur actuel depuis son début.
+        let mut fed = 0usize;
+        let mut engine_from = 0usize;
+        let mut id_base = 0u64;
+        let mut next_id = 0u64;
+        // Fin du dernier tour envoyé à Gemini (le suivant ne commence pas avant).
+        let mut turn_end = 0usize;
+        while !self.stop.load(Ordering::Relaxed) {
+            std::thread::sleep(TICK);
+            let now = Instant::now();
+            let available = self.consumer.slots();
+            let mut peak = 0.0f32;
+            if available > 0 {
+                if let Ok(chunk) = self.consumer.read_chunk(available) {
+                    let from = pending.len();
+                    pending.extend(chunk);
+                    peak = pending[from..].iter().fold(0.0, |m, s| m.max(s.abs()));
+                }
+                last_input = now;
+            }
+            self.levels[level_slot(self.voice)].store(peak.to_bits(), Ordering::Relaxed);
+            let session = self.t0.elapsed().as_secs_f64();
+            let origin = match origin {
+                Some(origin) => {
+                    let expected = (session - origin) * RATE as f64;
+                    let due = silence_due(expected, fed + pending.len(), now - last_input);
+                    pending.extend(std::iter::repeat_n(0.0, due));
+                    origin
+                }
+                // Début du flux : premier son reçu (ou entrée muette au départ).
+                None if !pending.is_empty() || now - last_input >= GAP_GRACE => {
+                    let at = (session - pending.len() as f64 / RATE as f64).max(0.0);
+                    lock_transcript(&self.transcript).set_origin(self.voice, at);
+                    origin = Some(at);
+                    at
+                }
+                None => continue,
+            };
+            let mut out = Vec::new();
+            // Prises de parole : (début ?, échantillon du flux de la voie).
+            let mut marks: Vec<(bool, usize)> = Vec::new();
+            let blocks = pending.len() / BLOCK;
+            for block in pending.chunks(BLOCK).take(blocks) {
+                let first = marks.len();
+                if let Some(vad) = speech.as_mut() {
+                    vad.accept(block, |_, events| {
+                        for event in events {
+                            marks.push(match event {
+                                VadEvent::Started(at) => {
+                                    (true, at.saturating_sub(seconds(SPEECH_DETECT_LAG)))
+                                }
+                                VadEvent::Segment(r) => (false, r.end),
+                            });
+                        }
+                    });
+                }
+                match &mut engine {
+                    Engine::Turns(turns, _) => {
+                        turns.audio(block);
+                        for &(started, at) in &marks[first..] {
+                            if started {
+                                let from = at.saturating_sub(seconds(TURN_PRE_ROLL)).max(turn_end);
+                                turns.start(from);
+                            } else {
+                                turn_end = at + seconds(TURN_POST_ROLL);
+                                turns.end(turn_end);
+                            }
+                        }
+                    }
+                    Engine::Gemini(stt, _) => stt.audio(block),
+                    Engine::Local(pipeline, _) => out.extend(pipeline.push(block)),
+                }
+                fed += BLOCK;
+            }
+            pending.drain(..blocks * BLOCK);
+            if let Engine::Turns(_, rx) | Engine::Gemini(_, rx) = &engine {
+                out.extend(rx.try_iter());
+            }
+            let marks: Vec<(bool, f64)> = marks
+                .into_iter()
+                .map(|(started, at)| (started, origin + at as f64 / RATE as f64))
+                .collect();
+            let mut changed = !marks.is_empty();
+            let mut failed = None;
+            {
+                let mut transcript = lock_transcript(&self.transcript);
+                for (started, at) in marks {
+                    transcript.speech(self.voice, started, at);
+                }
+                let at = self.t0.elapsed().as_secs_f64();
+                for event in out {
+                    match shift(event, id_base, (engine_from as f64) / RATE as f64) {
+                        SttEvent::Failed(e) => failed = Some(e),
+                        SttEvent::Notice(message) => {
+                            let _ = self.events.send(SubtitleEvent::Notice {
+                                voice: self.voice,
+                                message,
+                            });
+                        }
+                        event => {
+                            if let SttEvent::Partial { id, .. } | SttEvent::Final { id, .. } =
+                                &event
+                            {
+                                next_id = next_id.max(id + 1);
+                            }
+                            transcript.apply(self.voice, &event, at);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                (self.notify)();
+            }
+            if let Some(error) = failed {
+                // Gemini arrêté : relais local, segments numérotés à la suite.
+                let relay = (matches!(engine, Engine::Turns(..) | Engine::Gemini(..))
+                    && self.fallback)
+                    .then(|| self.local(false));
+                match relay {
+                    Some(Ok(local)) => {
+                        engine = local;
+                        engine_from = fed;
+                        id_base = next_id;
+                        self.send(SubtitleEvent::Notice {
+                            voice: self.voice,
+                            message: format!("Gemini arrêté ({error}) : Nemotron prend le relais"),
+                        });
+                    }
+                    Some(Err(relay_error)) => {
+                        self.send(SubtitleEvent::Failed {
+                            voice: self.voice,
+                            message: format!("{error} ; relais : {relay_error}"),
+                        });
+                        return;
+                    }
+                    None => {
+                        self.send(SubtitleEvent::Failed {
+                            voice: self.voice,
+                            message: error,
+                        });
+                        return;
+                    }
+                }
+            }
+        }
+        // Arrêt : derniers segments du moteur local.
+        if let Engine::Local(mut pipeline, _) = engine {
+            let at = self.t0.elapsed().as_secs_f64();
+            let mut transcript = lock_transcript(&self.transcript);
+            for event in pipeline.finish() {
+                let event = shift(event, id_base, (engine_from as f64) / RATE as f64);
+                transcript.apply(self.voice, &event, at);
+            }
+        }
+    }
+}
+
+/// Identifiants et bornes d'un moteur ramenés à ceux de la voie.
+fn shift(event: SttEvent, id_base: u64, offset: f64) -> SttEvent {
+    match event {
+        SttEvent::Partial { id, text } => SttEvent::Partial {
+            id: id + id_base,
+            text,
+        },
+        SttEvent::Final {
+            id,
+            text,
+            start,
+            end,
+            provisional,
+        } => SttEvent::Final {
+            id: id + id_base,
+            text,
+            start: start.map(|s| s + offset),
+            end: end.map(|e| e + offset),
+            provisional,
+        },
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_segments_follow_the_previous_engine() {
+        let event = SttEvent::Final {
+            id: 0,
+            text: "relais".into(),
+            start: Some(1.0),
+            end: Some(2.0),
+            provisional: true,
+        };
+        assert_eq!(
+            shift(event, 7, 30.0),
+            SttEvent::Final {
+                id: 7,
+                text: "relais".into(),
+                start: Some(31.0),
+                end: Some(32.0),
+                provisional: true,
+            }
+        );
+        assert_eq!(
+            shift(
+                SttEvent::Partial {
+                    id: 1,
+                    text: "x".into()
+                },
+                7,
+                30.0
+            ),
+            SttEvent::Partial {
+                id: 8,
+                text: "x".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_quiet_input_is_padded_up_to_the_session_clock() {
+        let quiet = Duration::from_millis(500);
+        // Flux à l'heure (latence de capture comprise) : rien.
+        assert_eq!(silence_due(16_000.0, 15_000, quiet), 0);
+        // Application en pause depuis 2 s : le flux rattrape l'horloge.
+        assert_eq!(silence_due(48_000.0, 16_000, quiet), 30_400);
+        // Entrée qui vient de se taire : on attend encore.
+        assert_eq!(silence_due(48_000.0, 16_000, Duration::from_millis(100)), 0);
+        // Gel de plusieurs secondes : 2 s au plus d'un coup.
+        assert_eq!(silence_due(16_000.0 * 60.0, 0, quiet), MAX_FILL);
+    }
+
+    #[test]
+    fn settings_follow_the_configuration() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(SubtitleSettings::from_config(&cfg).voices.len(), 1);
+        cfg.subtitles.app = Some("Firefox".into());
+        cfg.subtitles.app_language = Lang::new("en-US");
+        let s = SubtitleSettings::from_config(&cfg);
+        assert_eq!(
+            s.voices,
+            vec![
+                (
+                    Voice::Them,
+                    Source::App("Firefox".into()),
+                    Lang::new("en-US")
+                ),
+                (Voice::Me, Source::Mic(None), Lang::new("fr-FR")),
+            ]
+        );
+        assert_eq!(s.transcribe_model, cfg.gemini.transcribe_model);
+        assert_eq!(local_lang(&Lang::new("en-US")), "en");
+        assert_eq!(local_lang(&Lang::new("auto")), "auto");
+    }
+}

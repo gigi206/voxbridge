@@ -165,7 +165,7 @@ impl Drop for GeminiStt {
 type Connecting = Pin<Box<dyn Future<Output = Result<WsStream, String>>>>;
 
 /// Connexion et setup ; `Ok` au `setupComplete`.
-async fn open(api_key: String, setup: String) -> Result<WsStream, String> {
+pub(crate) async fn open(api_key: String, setup: String) -> Result<WsStream, String> {
     let mut ws = session::connect(&api_key)
         .await
         .map_err(|e| e.to_string())?;
@@ -203,7 +203,7 @@ async fn open(api_key: String, setup: String) -> Result<WsStream, String> {
 
 /// Ce qu'un message du serveur apporte à la transcription.
 #[derive(Debug, Clone, PartialEq)]
-enum Incoming {
+pub(crate) enum Incoming {
     Interim(String),
     Final(String),
     Start(Option<f64>),
@@ -211,7 +211,7 @@ enum Incoming {
     Complete,
 }
 
-fn incoming(message: &ServerMessage) -> Vec<Incoming> {
+pub(crate) fn incoming(message: &ServerMessage) -> Vec<Incoming> {
     let mut out = Vec::new();
     if let Some(content) = &message.server_content {
         if let Some(t) = &content.interim_input_transcription {
@@ -760,7 +760,7 @@ impl Worker {
 }
 
 /// Texte JSON d'une trame (texte ou binaire).
-fn message_text(message: &Message) -> String {
+pub(crate) fn message_text(message: &Message) -> String {
     match message {
         Message::Text(text) => text.to_string(),
         Message::Binary(bytes) => String::from_utf8_lossy(bytes).into_owned(),

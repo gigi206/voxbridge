@@ -15,6 +15,7 @@ use pw::types::ObjectType;
 use voxbridge_core::config::{OWN_APP_NAME, VIRTUAL_MIC_NODE_NAME};
 use voxbridge_core::playout::PlayoutConfig;
 
+use crate::app_capture::{AppCaptureStats, SubtitleCapture};
 use crate::incoming::{self, IncomingSession, IncomingSetup, IncomingStats, PortInfo};
 use crate::mic::{self, CaptureStats, MicCapture};
 use crate::speech::{self, SpeechStats};
@@ -99,8 +100,16 @@ enum Command {
         input_done: Arc<AtomicBool>,
         reply: mpsc::Sender<Result<Arc<SpeechStats>, AudioError>>,
     },
+    StartAppCapture {
+        app: String,
+        rate: u32,
+        producer: rtrb::Producer<f32>,
+        reply: mpsc::Sender<Result<Arc<AppCaptureStats>, AudioError>>,
+    },
+    StopAppCapture(mpsc::Sender<()>),
     StopSpeech(mpsc::Sender<()>),
     StopDictationMic(mpsc::Sender<()>),
+    StopSubtitleMic(mpsc::Sender<()>),
     StopOutgoing(mpsc::Sender<()>),
     StopIncoming(mpsc::Sender<()>),
     StopStreams(mpsc::Sender<()>),
@@ -220,6 +229,50 @@ impl PwThread {
 
     pub fn stop_dictation_mic(&self) -> Result<(), AudioError> {
         self.request(Command::StopDictationMic)
+    }
+
+    /// Capture le micro `target` pour les sous-titres (voie « Moi »), à côté
+    /// de ceux de la traduction et de la dictée.
+    pub fn start_subtitle_mic(
+        &self,
+        target: &str,
+        rate: u32,
+        producer: rtrb::Producer<f32>,
+    ) -> Result<Arc<CaptureStats>, AudioError> {
+        let target = target.to_owned();
+        self.request(|reply| Command::StartMic {
+            slot: MicSlot::Subtitles,
+            target,
+            rate,
+            producer,
+            reply,
+        })?
+    }
+
+    pub fn stop_subtitle_mic(&self) -> Result<(), AudioError> {
+        self.request(Command::StopSubtitleMic)
+    }
+
+    /// Capture le son de l'application `app` (`application.name`) pour les
+    /// sous-titres, en F32 mono à `rate` Hz, sans toucher à son routage ;
+    /// ses flux sont reliés à mesure qu'ils apparaissent.
+    pub fn start_app_capture(
+        &self,
+        app: &str,
+        rate: u32,
+        producer: rtrb::Producer<f32>,
+    ) -> Result<Arc<AppCaptureStats>, AudioError> {
+        let app = app.to_owned();
+        self.request(|reply| Command::StartAppCapture {
+            app,
+            rate,
+            producer,
+            reply,
+        })?
+    }
+
+    pub fn stop_app_capture(&self) -> Result<(), AudioError> {
+        self.request(Command::StopAppCapture)
     }
 
     /// Expose le micro virtuel, alimenté par `consumer` (F32 mono à `rate` Hz).
@@ -396,6 +449,14 @@ fn begin_stop_incoming(
 
 type SharedMetadata = Rc<RefCell<Option<(pw::metadata::Metadata, pw::metadata::MetadataListener)>>>;
 type SharedSession = Rc<RefCell<Option<IncomingSession>>>;
+type SharedSubtitles = Rc<RefCell<Option<SubtitleCapture>>>;
+
+/// Relie les flux de l'application des sous-titres, s'il y a une capture.
+fn sync_subtitles(core: &pw::core::CoreRc, graph: &Graph, subtitles: &SharedSubtitles) {
+    if let Some(c) = subtitles.borrow_mut().as_mut() {
+        c.sync(core, &graph.nodes, &graph.ports);
+    }
+}
 type SharedMic = Rc<RefCell<Mics>>;
 
 /// Emplacement d'un micro capturé.
@@ -405,6 +466,8 @@ enum MicSlot {
     Outgoing,
     /// Dictée, ouverte le temps d'un appui.
     Dictation,
+    /// Sous-titres, voie « Moi ».
+    Subtitles,
 }
 
 impl MicSlot {
@@ -412,6 +475,7 @@ impl MicSlot {
         match self {
             MicSlot::Outgoing => "voxbridge_mic_capture",
             MicSlot::Dictation => "voxbridge_dictation_capture",
+            MicSlot::Subtitles => "voxbridge_subtitle_mic",
         }
     }
 }
@@ -421,6 +485,7 @@ impl MicSlot {
 struct Mics {
     outgoing: Option<MicCapture>,
     dictation: Option<MicCapture>,
+    subtitles: Option<MicCapture>,
 }
 
 impl Mics {
@@ -428,11 +493,15 @@ impl Mics {
         match slot {
             MicSlot::Outgoing => &mut self.outgoing,
             MicSlot::Dictation => &mut self.dictation,
+            MicSlot::Subtitles => &mut self.subtitles,
         }
     }
 
     fn each(&mut self) -> impl Iterator<Item = &mut MicCapture> {
-        self.outgoing.iter_mut().chain(self.dictation.iter_mut())
+        self.outgoing
+            .iter_mut()
+            .chain(self.dictation.iter_mut())
+            .chain(self.subtitles.iter_mut())
     }
 }
 
@@ -505,15 +574,17 @@ fn run(
     let graph: Rc<RefCell<Graph>> = Rc::default();
     let metadata: SharedMetadata = Rc::default();
     let session: SharedSession = Rc::default();
+    let subtitles: SharedSubtitles = Rc::default();
     let closing: SharedClosing = Rc::default();
     let mic: SharedMic = Rc::default();
-    let (g, m, reg, core_r, sess, mic_r) = (
+    let (g, m, reg, core_r, sess, mic_r, subs) = (
         graph.clone(),
         metadata.clone(),
         registry.clone(),
         core.clone(),
         session.clone(),
         mic.clone(),
+        subtitles.clone(),
     );
     let _registry_listener = registry
         .add_listener_local()
@@ -594,15 +665,17 @@ fn run(
                 _ => return,
             }
             sync_session(&core_r, &g.borrow(), &m, &sess);
+            sync_subtitles(&core_r, &g.borrow(), &subs);
         })
         .global_remove({
-            let (g, sess, mic, m, core_r, closing) = (
+            let (g, sess, mic, m, core_r, closing, subs) = (
                 graph.clone(),
                 session.clone(),
                 mic.clone(),
                 metadata.clone(),
                 core.clone(),
                 closing.clone(),
+                subtitles.clone(),
             );
             move |id| {
                 {
@@ -616,8 +689,12 @@ fn run(
                 if let Some(s) = sess.borrow_mut().as_mut() {
                     s.on_removed(id);
                 }
+                if let Some(c) = subs.borrow_mut().as_mut() {
+                    c.on_removed(id);
+                }
                 // Recompte les flux de l'appli (affichage) après un départ.
                 sync_session(&core_r, &g.borrow(), &m, &sess);
+                sync_subtitles(&core_r, &g.borrow(), &subs);
                 for capture in mic.borrow_mut().each() {
                     capture.on_node_removed(id);
                 }
@@ -646,7 +723,7 @@ fn run(
     // Lecture à voix haute, indépendante des deux sens de traduction.
     let speech: Rc<RefCell<Option<Keepalive>>> = Rc::default();
     let speech_c = speech.clone();
-    let (ml, core_c, g, s, m, sess, mic_c, closing_c) = (
+    let (ml, core_c, g, s, m, sess, mic_c, closing_c, subs_c) = (
         mainloop.clone(),
         core.clone(),
         graph.clone(),
@@ -655,6 +732,7 @@ fn run(
         session.clone(),
         mic.clone(),
         closing.clone(),
+        subtitles.clone(),
     );
     let _attached = rx.attach(mainloop.loop_(), move |cmd| match cmd {
         Command::ListNodes(reply) => {
@@ -751,6 +829,37 @@ fn run(
             );
             let _ = reply.send(result);
         }
+        Command::StartAppCapture {
+            app,
+            rate,
+            producer,
+            reply,
+        } => {
+            let result = if subs_c.borrow().is_some() {
+                Err(AudioError::Refused(
+                    "une capture de sous-titres est déjà active".into(),
+                ))
+            } else if app == OWN_APP_NAME {
+                Err(AudioError::Refused(
+                    "voxbridge ne se capture pas lui-même".into(),
+                ))
+            } else {
+                SubtitleCapture::start(&core_c, app, rate, producer).map(|(capture, stats)| {
+                    *subs_c.borrow_mut() = Some(capture);
+                    sync_subtitles(&core_c, &g.borrow(), &subs_c);
+                    stats
+                })
+            };
+            let _ = reply.send(result);
+        }
+        Command::StopAppCapture(reply) => {
+            *subs_c.borrow_mut() = None;
+            let _ = reply.send(());
+        }
+        Command::StopSubtitleMic(reply) => {
+            mic_c.borrow_mut().subtitles = None;
+            let _ = reply.send(());
+        }
         Command::StopSpeech(reply) => {
             *speech_c.borrow_mut() = None;
             let _ = reply.send(());
@@ -769,6 +878,7 @@ fn run(
             finish_closing(&g, &closing_c, true);
             stop_session(&m, &sess);
             *mic_c.borrow_mut() = Mics::default();
+            *subs_c.borrow_mut() = None;
             s.borrow_mut().clear();
             *speech_c.borrow_mut() = None;
             let _ = reply.send(());
@@ -777,6 +887,7 @@ fn run(
             finish_closing(&g, &closing_c, true);
             stop_session(&m, &sess);
             *mic_c.borrow_mut() = Mics::default();
+            *subs_c.borrow_mut() = None;
             s.borrow_mut().clear();
             *speech_c.borrow_mut() = None;
             ml.quit();

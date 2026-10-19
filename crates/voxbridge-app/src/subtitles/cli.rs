@@ -1,0 +1,248 @@
+//! `voxbridge subtitles` : sous-titres d'une conversation dans le terminal,
+//! sans interface. Chaque phrase terminée s'affiche avec sa voie et son heure ;
+//! exports à l'arrêt (Ctrl+C ou `--duree`).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+use clap::ValueEnum;
+use voxbridge_audio_pw::PwThread;
+use voxbridge_core::config::{Lang, SubtitleEngine};
+use voxbridge_core::transcript::{Transcript, Voice};
+
+use super::{Source, SubtitleEvent, SubtitleSettings, Subtitles, lock_transcript};
+use crate::{monitor, secrets, settings};
+
+/// Crête au-delà de laquelle une voie reçoit du son (≈ −50 dBFS), et durée
+/// pendant laquelle on le considère présent après la dernière crête.
+const SOUND_PEAK: f32 = 0.003;
+const SOUND_HOLD: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum EngineArg {
+    Gemini,
+    Nemotron,
+    /// Nemotron en direct, réécrit par Cohere à la fin de chaque phrase.
+    Hybride,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct SubtitlesArgs {
+    /// Voie « Interlocuteur » : `application.name` (voir `voxbridge apps`).
+    #[arg(long)]
+    app: Option<String>,
+    /// Voie « Moi » : `node.name` du micro (voir `voxbridge mics`).
+    #[arg(long)]
+    mic: Option<String>,
+    /// Voie « Moi » avec la source par défaut.
+    #[arg(long, conflicts_with = "mic")]
+    default_mic: bool,
+    /// Moteur (défaut : celui de la configuration).
+    #[arg(long, value_enum)]
+    engine: Option<EngineArg>,
+    /// Pas de relais local quand Gemini échoue.
+    #[arg(long)]
+    no_fallback: bool,
+    /// Langue de l'interlocuteur (BCP-47 ou « auto »).
+    #[arg(long)]
+    app_lang: Option<String>,
+    /// Ma langue (BCP-47 ou « auto »).
+    #[arg(long)]
+    mic_lang: Option<String>,
+    /// Modèle Gemini de transcription (défaut : configuration ; voir `voxbridge models`).
+    #[arg(long)]
+    model: Option<String>,
+    /// Arrêt après ce nombre de secondes (sinon Ctrl+C).
+    #[arg(long)]
+    duree: Option<f64>,
+    /// Affiche aussi les textes provisoires.
+    #[arg(long)]
+    partials: bool,
+    /// Export SubRip à l'arrêt.
+    #[arg(long)]
+    srt: Option<PathBuf>,
+    /// Export texte à l'arrêt.
+    #[arg(long)]
+    text: Option<PathBuf>,
+    /// Développement : segments en TSV (voie, début, fin, arrivée, texte) pour les essais.
+    #[arg(long, hide = true)]
+    tsv: Option<PathBuf>,
+}
+
+fn engine(arg: EngineArg) -> SubtitleEngine {
+    match arg {
+        EngineArg::Gemini => SubtitleEngine::Gemini,
+        EngineArg::Nemotron => SubtitleEngine::Nemotron,
+        EngineArg::Hybride => SubtitleEngine::Hybrid,
+    }
+}
+
+fn settings_from(args: &SubtitlesArgs) -> SubtitleSettings {
+    let mut cfg = settings::peek();
+    // Sources données en ligne de commande : elles remplacent la configuration.
+    if args.app.is_some() || args.mic.is_some() || args.default_mic {
+        cfg.subtitles.app = args.app.clone();
+        cfg.subtitles.mic_enabled = args.mic.is_some() || args.default_mic;
+        cfg.subtitles.mic = args.mic.clone();
+    }
+    if let Some(arg) = args.engine {
+        cfg.subtitles.engine = engine(arg);
+    }
+    cfg.subtitles.fallback &= !args.no_fallback;
+    if let Some(lang) = &args.app_lang {
+        cfg.subtitles.app_language = Lang::new(lang.clone());
+    }
+    if let Some(lang) = &args.mic_lang {
+        cfg.subtitles.mic_language = Lang::new(lang.clone());
+    }
+    if let Some(model) = &args.model {
+        cfg.gemini.transcribe_model = model.clone();
+    }
+    SubtitleSettings::from_config(&cfg)
+}
+
+fn tsv(t: &Transcript) -> String {
+    let opt = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v:.3}"));
+    let mut out = String::from("voie\tdebut\tfin\tarrivee\ttexte\n");
+    for e in t.entries() {
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{:.3}\t{}\n",
+            e.voice.label(),
+            opt(e.start),
+            opt(e.end),
+            e.arrived,
+            e.text.replace(['\t', '\n'], " ")
+        ));
+    }
+    out
+}
+
+pub fn run(args: SubtitlesArgs) -> Result<()> {
+    let settings = settings_from(&args);
+    let app = settings
+        .voices
+        .iter()
+        .find_map(|(_, source, _)| match source {
+            Source::App(app) => Some(app.clone()),
+            Source::Mic(_) => None,
+        });
+    for (voice, source, lang) in &settings.voices {
+        let what = match source {
+            Source::App(app) => format!("application « {app} »"),
+            Source::Mic(Some(mic)) => format!("micro {mic}"),
+            Source::Mic(None) => "micro par défaut".into(),
+        };
+        eprintln!("{} : {what}, langue {}", voice.label(), lang.as_str());
+    }
+    let settings_voices = settings.voices.clone();
+    let stop = monitor::stop_flag()?;
+    let pw = Arc::new(Mutex::new(PwThread::spawn()?));
+    let key = secrets::gemini_api_key().map(|(key, _)| key);
+    let (tx, rx) = mpsc::channel();
+    let t0 = Instant::now();
+    let session =
+        Subtitles::start(pw, settings, key, tx, Arc::new(|| {})).map_err(anyhow::Error::msg)?;
+    let transcript = session.transcript();
+    // Dernier texte affiché par segment (voie, id).
+    let mut shown: BTreeMap<(Voice, u64), String> = BTreeMap::new();
+    let mut partials: BTreeMap<Voice, String> = BTreeMap::new();
+    let mut failed = 0;
+    let mut linked = None;
+    // Dernier son entendu par voie, et état affiché (son ou silence).
+    let mut heard: BTreeMap<Voice, Instant> = BTreeMap::new();
+    let mut sound_shown: BTreeMap<Voice, bool> = BTreeMap::new();
+    let deadline = args.duree.map(|s| t0 + Duration::from_secs_f64(s));
+    while !stop.load(Ordering::Relaxed) && deadline.is_none_or(|d| Instant::now() < d) {
+        std::thread::sleep(Duration::from_millis(100));
+        let at = t0.elapsed().as_secs_f64();
+        for event in rx.try_iter() {
+            match event {
+                SubtitleEvent::Ready { voice, engine } => {
+                    eprintln!("[{at:7.2}] {} : {engine} prêt", voice.label())
+                }
+                SubtitleEvent::Notice { voice, message } => {
+                    eprintln!("[{at:7.2}] {} : {message}", voice.label())
+                }
+                SubtitleEvent::Failed { voice, message } => {
+                    eprintln!("[{at:7.2}] {} : ÉCHEC {message}", voice.label());
+                    failed += 1;
+                }
+            }
+        }
+        // Application trouvée ou non : de quoi vérifier son nom.
+        let streams = session.app_streams();
+        if streams != linked
+            && let (Some(n), Some(app)) = (streams, &app)
+        {
+            if n == 0 {
+                eprintln!(
+                    "[{at:7.2}] Interlocuteur : aucun son de « {app} » pour l'instant \
+                     (lecture arrêtée, ou nom différent : voir `voxbridge apps`)"
+                );
+            } else {
+                eprintln!("[{at:7.2}] Interlocuteur : « {app} » capté ({n} flux)");
+            }
+            linked = streams;
+        }
+        for (voice, _, _) in &settings_voices {
+            let peak = session.level(*voice);
+            if peak > SOUND_PEAK {
+                heard.insert(*voice, Instant::now());
+            }
+            let sound = heard.get(voice).is_some_and(|t| t.elapsed() < SOUND_HOLD);
+            if sound_shown.get(voice) != Some(&sound) {
+                let state = if sound {
+                    format!("son reçu (crête {:.0} dB)", 20.0 * peak.max(1e-6).log10())
+                } else {
+                    "silence".into()
+                };
+                eprintln!("[{at:7.2}] {} : {state}", voice.label());
+                sound_shown.insert(*voice, sound);
+            }
+        }
+        let t = lock_transcript(&transcript);
+        for e in t.entries() {
+            let key = (e.voice, e.id);
+            if shown.get(&key) != Some(&e.text) && !e.text.is_empty() {
+                let span = match (e.start, e.end) {
+                    (Some(s), Some(end)) => format!("{s:7.2} → {end:7.2}"),
+                    _ => "      ?".into(),
+                };
+                let tag = if e.provisional { " (provisoire)" } else { "" };
+                println!("[{at:7.2}] {:13} ({span}){tag} {}", e.voice.label(), e.text);
+                shown.insert(key, e.text.clone());
+            }
+        }
+        if args.partials {
+            for voice in Voice::ALL {
+                if let Some(p) = t.partial(voice)
+                    && partials.get(&voice) != Some(&p.text)
+                {
+                    println!("[{at:7.2}] {:13}   … {}", voice.label(), p.text);
+                    partials.insert(voice, p.text.clone());
+                }
+            }
+        }
+    }
+    // Arrêt : captures fermées, derniers segments du moteur local.
+    drop(session);
+    let t = lock_transcript(&transcript);
+    if let Some(path) = &args.srt {
+        std::fs::write(path, t.to_srt())?;
+    }
+    if let Some(path) = &args.text {
+        std::fs::write(path, t.to_text())?;
+    }
+    if let Some(path) = &args.tsv {
+        std::fs::write(path, tsv(&t))?;
+    }
+    eprintln!("{} segments", t.entries().len());
+    if failed > 0 && t.entries().is_empty() {
+        bail!("aucun sous-titre (voie arrêtée sur une erreur)");
+    }
+    Ok(())
+}

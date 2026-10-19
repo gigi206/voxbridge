@@ -13,6 +13,7 @@ mod outgoing;
 mod reader;
 mod secrets;
 mod settings;
+mod subtitles;
 mod theme;
 mod transcribe;
 mod tray;
@@ -55,6 +56,9 @@ enum Cmd {
     Models,
     /// Essai de la reconnaissance vocale (dictée, sous-titres) sur des WAV.
     Transcribe(transcribe::TranscribeArgs),
+    /// Sous-titres d'une conversation dans le terminal : l'interlocuteur
+    /// (son d'une application) et/ou toi (micro).
+    Subtitles(subtitles::cli::SubtitlesArgs),
     /// Essai de la dictée sans raccourci ni frappe : Entrée pour parler,
     /// Entrée pour finir ; le texte est affiché.
     Dictate(dictate::DictateArgs),
@@ -225,6 +229,7 @@ fn main() -> Result<()> {
         Some(Cmd::DownloadVoice) => reader::download_voice_cli(),
         Some(Cmd::Models) => list_models(),
         Some(Cmd::Transcribe(args)) => transcribe::run(args),
+        Some(Cmd::Subtitles(args)) => subtitles::cli::run(args),
         Some(Cmd::Dictate(args)) => dictate::run(args),
         Some(Cmd::Bubble) => bubble::run(),
         Some(Cmd::Voices { canada }) => {

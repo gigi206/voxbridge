@@ -9,6 +9,7 @@ pub mod mix;
 pub mod pcm;
 pub mod playout;
 pub mod stt;
+pub mod transcript;
 pub mod vad;
 pub mod validate;
 pub mod voice;

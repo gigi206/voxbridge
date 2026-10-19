@@ -27,3 +27,4 @@ pub mod session;
 pub mod stt;
 pub mod text;
 pub mod tts;
+pub mod turns;
