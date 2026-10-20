@@ -606,12 +606,7 @@ impl VoxApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if let Some(image) = image {
-            let [w, h] = image.size;
-            let mut ppm = format!("P6 {w} {h} 255\n").into_bytes();
-            for p in &image.pixels {
-                ppm.extend_from_slice(&[p.r(), p.g(), p.b()]);
-            }
-            let _ = std::fs::write(&*path, ppm);
+            let _ = std::fs::write(&*path, theme::ppm(&image));
             self.quit.store(true, Ordering::Relaxed);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

@@ -416,6 +416,8 @@ pub struct SubtitlesConfig {
     pub app_language: Lang,
     /// Ma langue (BCP-47, ou « auto »).
     pub mic_language: Lang,
+    /// Dernières phrases en bas de l'écran, par-dessus les fenêtres.
+    pub overlay: bool,
 }
 
 impl Default for SubtitlesConfig {
@@ -429,6 +431,7 @@ impl Default for SubtitlesConfig {
             fallback: true,
             app_language: Lang::new("fr-FR"),
             mic_language: Lang::new("fr-FR"),
+            overlay: true,
         }
     }
 }

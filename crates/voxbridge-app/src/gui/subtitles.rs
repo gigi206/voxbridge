@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, FontId, Margin, RichText, TextFormat};
 use voxbridge_core::config::{Lang, SubtitleEngine};
-use voxbridge_core::transcript::{Entry, Partial, Speaker, Transcript, Voice};
+use voxbridge_core::transcript::{Entry, Partial, Transcript, Voice};
 use voxbridge_gemini::models::Family;
 use voxbridge_sherpa::asr::AsrModel;
 
@@ -21,6 +21,7 @@ use super::VoxApp;
 use super::dictation::LANGUAGES;
 use super::local_models::LocalModel;
 use super::models::model_combo;
+use crate::subtitles::overlay::{speaker_color, voice_color};
 use crate::subtitles::{
     SOUND_HOLD, SOUND_PEAK, SharedTranscript, Source, SubtitleEvent, SubtitleSettings, Subtitles,
     lock_transcript,
@@ -35,16 +36,6 @@ const HISTORY_MIN_HEIGHT: f32 = 160.0;
 const BELOW_HISTORY: f32 = 110.0;
 /// Code de la détection automatique de la langue.
 const AUTO: &str = "auto";
-/// Couleurs des interlocuteurs quand plusieurs voix sont distinguées (le
-/// vert reste à « Moi »).
-const SPEAKER_COLORS: [Color32; 6] = [
-    theme::ACCENT,
-    Color32::from_rgb(0xb1, 0x8c, 0xff),
-    Color32::from_rgb(0xf0, 0xa0, 0x50),
-    Color32::from_rgb(0xe8, 0x7b, 0xb0),
-    Color32::from_rgb(0x4f, 0xd1, 0xc5),
-    Color32::from_rgb(0xe8, 0xd0, 0x6a),
-];
 
 enum Session {
     Idle,
@@ -76,6 +67,8 @@ pub(super) struct SubtitlesUi {
     voices: Vec<(Voice, Source)>,
     states: [VoiceState; 2],
     error: Option<String>,
+    /// Superposition impossible ou arrêtée.
+    overlay: Option<String>,
     saved: Option<Result<PathBuf, String>>,
     /// Démarrage de la session (heure locale) : nom des enregistrements.
     started: Option<chrono::DateTime<chrono::Local>>,
@@ -90,6 +83,7 @@ impl Default for SubtitlesUi {
             voices: Vec::new(),
             states: Default::default(),
             error: None,
+            overlay: None,
             saved: None,
             started: None,
         }
@@ -100,13 +94,6 @@ fn slot(voice: Voice) -> usize {
     match voice {
         Voice::Them => 0,
         Voice::Me => 1,
-    }
-}
-
-fn voice_color(voice: Voice) -> Color32 {
-    match voice {
-        Voice::Them => theme::ACCENT,
-        Voice::Me => theme::SUCCESS,
     }
 }
 
@@ -160,6 +147,7 @@ impl SubtitlesUi {
             SubtitleEvent::Failed { voice, message } => {
                 self.states[slot(voice)].failed = Some(message);
             }
+            SubtitleEvent::Overlay(message) => self.overlay = Some(message),
         }
     }
 }
@@ -246,16 +234,6 @@ fn save(transcript: &Transcript, stem: &str, ext: &str) -> Result<PathBuf, Strin
         _ => transcript.to_text(),
     };
     save_new(&dir, stem, ext, &content)
-}
-
-/// Couleur du nom d'un segment : par voie, et par voix quand plusieurs
-/// interlocuteurs sont distingués (voix pas encore confirmée : grisée).
-fn speaker_color(t: &Transcript, voice: Voice, speaker: Option<Speaker>) -> Color32 {
-    match speaker {
-        _ if voice == Voice::Me || t.speakers(voice) < 2 => voice_color(voice),
-        Some(Speaker::Number(n)) => SPEAKER_COLORS[(n - 1) % SPEAKER_COLORS.len()],
-        _ => theme::TEXT_SUB,
-    }
 }
 
 /// Une phrase de l'historique, avec le nom et la couleur de sa voix.
@@ -372,6 +350,7 @@ impl VoxApp {
             .collect();
         s.states = Default::default();
         s.error = None;
+        s.overlay = None;
         s.saved = None;
         s.started = Some(chrono::Local::now());
         s.transcript = None;
@@ -435,6 +414,9 @@ impl VoxApp {
         if matches!(self.subtitles.session, Session::Running(_)) {
             theme::section(ui, "En direct");
             self.subtitle_live(ui);
+            if let Some(m) = &self.subtitles.overlay {
+                ui.label(theme::hint(m).color(theme::WARNING));
+            }
         } else {
             // Session arrêtée (par l'utilisateur, ou toutes les voies en
             // échec) : pourquoi une voie s'est arrêtée.
@@ -571,6 +553,14 @@ impl VoxApp {
             "Le son de l'application est lu sans changer sa sortie. On peut sous-titrer \
              pendant une traduction ou une dictée.",
         ));
+        ui.checkbox(
+            &mut self.cfg.subtitles.overlay,
+            "Aussi en bas de l'écran, par-dessus les fenêtres",
+        )
+        .on_hover_text(
+            "Les deux dernières phrases, même par-dessus une vidéo en plein écran ; \
+             les clics passent au travers.",
+        );
     }
 
     fn subtitle_engine(&mut self, ui: &mut egui::Ui) {

@@ -22,6 +22,7 @@
 //!   mêle pas deux voix (spike S-j).
 
 pub mod cli;
+pub mod overlay;
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -104,6 +105,8 @@ pub struct SubtitleSettings {
     pub fallback: bool,
     /// Modèle Gemini de transcription (liste « transcription »).
     pub transcribe_model: String,
+    /// Sous-titres en superposition (bas de l'écran).
+    pub overlay: bool,
 }
 
 impl SubtitleSettings {
@@ -130,6 +133,7 @@ impl SubtitleSettings {
             engine: s.engine,
             fallback: s.fallback,
             transcribe_model: cfg.gemini.transcribe_model.clone(),
+            overlay: s.overlay,
         }
     }
 }
@@ -143,6 +147,8 @@ pub enum SubtitleEvent {
     Notice { voice: Voice, message: String },
     /// La voie s'est arrêtée sur une erreur.
     Failed { voice: Voice, message: String },
+    /// Superposition impossible ou arrêtée (les sous-titres continuent).
+    Overlay(String),
 }
 
 pub type SharedTranscript = Arc<Mutex<Transcript>>;
@@ -242,6 +248,16 @@ impl Subtitles {
                 .spawn(move || worker.run())
                 .map_err(|e| e.to_string())?;
             session.workers.push(join);
+        }
+        if settings.overlay {
+            let feed = overlay::spawn_feed(
+                transcript.clone(),
+                stop.clone(),
+                settings.voices.len() == 2,
+                events.clone(),
+            )
+            .map_err(|e| e.to_string())?;
+            session.workers.push(feed);
         }
         Ok(session)
     }

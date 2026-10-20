@@ -7,8 +7,7 @@
 //! §14 et §16). Lancé sans `WAYLAND_DISPLAY` (winit choisit alors X11), il
 //! lit ses ordres sur l'entrée standard et s'arrête quand elle se ferme.
 
-use std::io::{BufRead as _, Write as _};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::BufRead as _;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -17,6 +16,8 @@ use eframe::egui::viewport::X11WindowType;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2, ViewportCommand,
 };
+
+use crate::x11_child::{self, X11Child};
 
 const W: f32 = 220.0;
 const H: f32 = 52.0;
@@ -71,50 +72,17 @@ impl Order {
 }
 
 /// Bulle lancée par l'appli ; arrêtée quand elle est lâchée.
-pub struct BubbleProcess {
-    child: Child,
-    stdin: ChildStdin,
-}
+pub struct BubbleProcess(X11Child);
 
 impl BubbleProcess {
-    /// Lance `voxbridge bubble` : ce même programme par `/proc/self/exe`
-    /// (la bonne variante dans l'AppImage ; marche encore si le binaire a été
-    /// remplacé depuis le lancement). Sans XWayland (`DISPLAY`), pas de bulle.
+    /// Lance `voxbridge bubble` ; sans XWayland (`DISPLAY`), pas de bulle.
     pub fn spawn() -> Result<Self, String> {
-        if std::env::var_os("DISPLAY").is_none() {
-            return Err("pas d'affichage X11 (XWayland) pour la bulle".into());
-        }
-        let mut child = Command::new("/proc/self/exe")
-            .arg("bubble")
-            .env_remove("WAYLAND_DISPLAY")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("bulle : {e}"))?;
-        let stdin = child.stdin.take().ok_or("bulle : entrée absente")?;
-        Ok(Self { child, stdin })
+        X11Child::spawn("bubble", "la bulle").map(Self)
     }
 
     /// Envoie un ordre ; faux si la bulle s'est arrêtée.
     pub fn send(&mut self, order: &Order) -> bool {
-        writeln!(self.stdin, "{}", order.line()).is_ok() && self.stdin.flush().is_ok()
-    }
-}
-
-impl Drop for BubbleProcess {
-    fn drop(&mut self) {
-        // Entrée fermée : la bulle s'arrête d'elle-même ; sinon, arrêt forcé.
-        let _ = self.stdin.flush();
-        let deadline = Instant::now() + Duration::from_millis(500);
-        while Instant::now() < deadline {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.0.send_line(&order.line())
     }
 }
 
@@ -329,6 +297,7 @@ pub fn run() -> Result<()> {
                 }
                 let _ = tx.send(None);
                 ctx.request_repaint();
+                x11_child::exit_soon();
             });
             Ok(Box::new(Bubble {
                 rx,

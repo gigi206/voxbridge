@@ -10,6 +10,7 @@ mod incoming;
 mod instance;
 mod monitor;
 mod outgoing;
+mod overlay;
 mod reader;
 mod secrets;
 mod settings;
@@ -18,6 +19,7 @@ mod theme;
 mod transcribe;
 mod tray;
 mod weights_dl;
+mod x11_child;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -65,6 +67,10 @@ enum Cmd {
     /// Bulle de dictée (lancée par voxbridge lui-même, ordres sur l'entrée).
     #[command(hide = true)]
     Bubble,
+    /// Sous-titres en superposition (lancés par voxbridge lui-même, ordres
+    /// sur l'entrée).
+    #[command(hide = true)]
+    Overlay,
     /// Liste les voix Gemini en français.
     Voices {
         /// Ajoute les voix du français canadien.
@@ -232,6 +238,7 @@ fn main() -> Result<()> {
         Some(Cmd::Subtitles(args)) => subtitles::cli::run(args),
         Some(Cmd::Dictate(args)) => dictate::run(args),
         Some(Cmd::Bubble) => bubble::run(),
+        Some(Cmd::Overlay) => overlay::run(),
         Some(Cmd::Voices { canada }) => {
             let languages: &[&str] = if canada {
                 &["fr-FR", "fr-CA"]

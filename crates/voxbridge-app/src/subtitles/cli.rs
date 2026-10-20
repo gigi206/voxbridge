@@ -57,6 +57,9 @@ pub struct SubtitlesArgs {
     /// Modèle Gemini de transcription (défaut : configuration ; voir `voxbridge models`).
     #[arg(long)]
     model: Option<String>,
+    /// Dernières phrases aussi en bas de l'écran, par-dessus les fenêtres.
+    #[arg(long)]
+    superposition: bool,
     /// Arrêt après ce nombre de secondes (sinon Ctrl+C).
     #[arg(long)]
     duree: Option<f64>,
@@ -104,6 +107,8 @@ fn settings_from(args: &SubtitlesArgs) -> SubtitleSettings {
     if let Some(model) = &args.model {
         cfg.gemini.transcribe_model = model.clone();
     }
+    // Le terminal affiche les sous-titres : superposition sur demande seulement.
+    cfg.subtitles.overlay = args.superposition;
     SubtitleSettings::from_config(&cfg)
 }
 
@@ -177,6 +182,7 @@ pub fn run(args: SubtitlesArgs) -> Result<()> {
                     eprintln!("[{at:7.2}] {} : ÉCHEC {message}", voice.label());
                     failed += 1;
                 }
+                SubtitleEvent::Overlay(message) => eprintln!("[{at:7.2}] {message}"),
             }
         }
         // Application trouvée ou non : de quoi vérifier son nom.
