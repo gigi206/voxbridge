@@ -553,6 +553,7 @@ impl VoxApp {
                     AsrModel::Nemotron => "Nemotron",
                     AsrModel::Cohere => "Cohere",
                     AsrModel::Silero => "Silero (découpage)",
+                    AsrModel::Speakers => "TitaNet (voix)",
                 }));
                 self.local_model_row(ui, LocalModel::Asr(m));
             });

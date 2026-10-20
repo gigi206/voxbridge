@@ -11,7 +11,8 @@
 #   ex. : scripts/e2e_subtitles_continu.sh /tmp/continu --engine gemini
 # CLIPS : extraits de samples/eval (défaut : belle1 à belle4) ; COUPE : début
 # retiré au premier extrait (s, défaut 1,5).
-# VB_HOME : dossier personnel donné à voxbridge seul (modèles locaux).
+# VB_HOME : dossier personnel donné à voxbridge seul (modèles locaux) ;
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 OUT=${1:?dossier de sortie}
@@ -61,7 +62,7 @@ EOF
 MODULES+=("$(pactl load-module module-null-sink sink_name=voxtest_app_out sink_properties=device.description=voxtest_app_out)")
 sleep 0.5
 HOME=${VB_HOME:-$HOME} XDG_CONFIG_HOME=$TMP/config XDG_STATE_HOME=$TMP/state \
-    ./target/release/voxbridge subtitles --app "$APP" --app-lang fr-FR \
+    "${VB_BIN:-./target/release/voxbridge}" subtitles --app "$APP" --app-lang fr-FR \
     --srt "$OUT/sous-titres.srt" --text "$OUT/sous-titres.txt" --tsv "$OUT/segments.tsv" \
     "$@" >"$LOG" 2>&1 &
 VB_PID=$!

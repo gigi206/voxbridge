@@ -32,6 +32,10 @@ pub struct SubtitlesArgs {
     /// Voie « Interlocuteur » : `application.name` (voir `voxbridge apps`).
     #[arg(long)]
     app: Option<String>,
+    /// Plusieurs interlocuteurs dans le son de l'application : voix
+    /// distinguées (« Interlocuteur 2 ») ; demande TitaNet et Silero.
+    #[arg(long)]
+    interlocuteurs: bool,
     /// Voie « Moi » : `node.name` du micro (voir `voxbridge mics`).
     #[arg(long)]
     mic: Option<String>,
@@ -90,6 +94,7 @@ fn settings_from(args: &SubtitlesArgs) -> SubtitleSettings {
         cfg.subtitles.engine = engine(arg);
     }
     cfg.subtitles.fallback &= !args.no_fallback;
+    cfg.subtitles.speakers |= args.interlocuteurs;
     if let Some(lang) = &args.app_lang {
         cfg.subtitles.app_language = Lang::new(lang.clone());
     }
@@ -108,7 +113,7 @@ fn tsv(t: &Transcript) -> String {
     for e in t.entries() {
         out.push_str(&format!(
             "{}\t{}\t{}\t{:.3}\t{}\n",
-            e.voice.label(),
+            t.label(e),
             opt(e.start),
             opt(e.end),
             e.arrived,
@@ -135,6 +140,9 @@ pub fn run(args: SubtitlesArgs) -> Result<()> {
         };
         eprintln!("{} : {what}, langue {}", voice.label(), lang.as_str());
     }
+    if settings.speakers && app.is_some() {
+        eprintln!("Interlocuteur : plusieurs voix distinguées");
+    }
     let settings_voices = settings.voices.clone();
     let stop = monitor::stop_flag()?;
     let pw = Arc::new(Mutex::new(PwThread::spawn()?));
@@ -144,8 +152,9 @@ pub fn run(args: SubtitlesArgs) -> Result<()> {
     let session =
         Subtitles::start(pw, settings, key, tx, Arc::new(|| {})).map_err(anyhow::Error::msg)?;
     let transcript = session.transcript();
-    // Dernier texte affiché par segment (voie, id).
-    let mut shown: BTreeMap<(Voice, u64), String> = BTreeMap::new();
+    // Dernier texte et nom affichés par segment (voie, id) : le nom change
+    // quand une voix est confirmée.
+    let mut shown: BTreeMap<(Voice, u64), (String, String)> = BTreeMap::new();
     let mut partials: BTreeMap<Voice, String> = BTreeMap::new();
     let mut failed = 0;
     let mut linked = None;
@@ -204,14 +213,15 @@ pub fn run(args: SubtitlesArgs) -> Result<()> {
         let t = lock_transcript(&transcript);
         for e in t.entries() {
             let key = (e.voice, e.id);
-            if shown.get(&key) != Some(&e.text) && !e.text.is_empty() {
+            let label = t.label(e);
+            if shown.get(&key) != Some(&(e.text.clone(), label.clone())) && !e.text.is_empty() {
                 let span = match (e.start, e.end) {
                     (Some(s), Some(end)) => format!("{s:7.2} → {end:7.2}"),
                     _ => "      ?".into(),
                 };
                 let tag = if e.provisional { " (provisoire)" } else { "" };
-                println!("[{at:7.2}] {:13} ({span}){tag} {}", e.voice.label(), e.text);
-                shown.insert(key, e.text.clone());
+                println!("[{at:7.2}] {label:16} ({span}){tag} {}", e.text);
+                shown.insert(key, (e.text.clone(), label));
             }
         }
         if args.partials {
@@ -219,7 +229,7 @@ pub fn run(args: SubtitlesArgs) -> Result<()> {
                 if let Some(p) = t.partial(voice)
                     && partials.get(&voice) != Some(&p.text)
                 {
-                    println!("[{at:7.2}] {:13}   … {}", voice.label(), p.text);
+                    println!("[{at:7.2}] {:16}   … {}", t.partial_label(voice), p.text);
                     partials.insert(voice, p.text.clone());
                 }
             }

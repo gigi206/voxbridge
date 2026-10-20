@@ -8,6 +8,7 @@ pub mod latency;
 pub mod mix;
 pub mod pcm;
 pub mod playout;
+pub mod speakers;
 pub mod stt;
 pub mod transcript;
 pub mod vad;

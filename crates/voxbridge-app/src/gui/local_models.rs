@@ -34,6 +34,7 @@ impl LocalModel {
             LocalModel::Asr(AsrModel::Nemotron) => "modèle Nemotron".to_owned(),
             LocalModel::Asr(AsrModel::Cohere) => "modèle Cohere Transcribe".to_owned(),
             LocalModel::Asr(AsrModel::Silero) => "détecteur de parole Silero".to_owned(),
+            LocalModel::Asr(AsrModel::Speakers) => "modèle d'empreinte de voix TitaNet".to_owned(),
         }
     }
 

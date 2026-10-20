@@ -13,7 +13,8 @@
 #   ex. : scripts/e2e_subtitles.sh /tmp/st_gemini --engine gemini
 # Dialogue : DIALOGUE (dossier de spike_dialogue : autre.wav, moi.wav,
 # chronologie.tsv) et TEXTE (dialogue.txt), par défaut samples/assistant.
-# VB_HOME : dossier personnel donné à voxbridge seul (modèles locaux).
+# VB_HOME : dossier personnel donné à voxbridge seul (modèles locaux) ;
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 OUT=${1:?dossier de sortie}
@@ -64,7 +65,7 @@ setsid pw-loopback -n voxtest-mic \
 sleep 1
 
 HOME=${VB_HOME:-$HOME} XDG_CONFIG_HOME=$TMP/config XDG_STATE_HOME=$TMP/state \
-    ./target/release/voxbridge subtitles --app "$APP" --mic voxtest_mic \
+    "${VB_BIN:-./target/release/voxbridge}" subtitles --app "$APP" --mic voxtest_mic \
     --srt "$OUT/sous-titres.srt" --text "$OUT/sous-titres.txt" --tsv "$OUT/segments.tsv" \
     "$@" >"$LOG" 2>&1 &
 VB_PID=$!

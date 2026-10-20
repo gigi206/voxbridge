@@ -1,8 +1,9 @@
 //! Reconnaissance vocale locale (CPU) : Nemotron 3.5 en flux, Cohere
-//! Transcribe hors ligne, détecteur de parole Silero. Archives de la release
-//! `asr-models` de sherpa-onnx, épinglées (taille et SHA-256 du champ
-//! `digest` de l'API GitHub, relevés le 2026-10-16 ; tailles extraites
-//! mesurées). Choix et mesures : spike S-h §10-13.
+//! Transcribe hors ligne, détecteur de parole Silero, empreinte de voix
+//! TitaNet. Archives de la release `asr-models` de sherpa-onnx, épinglées
+//! (taille et SHA-256 du champ `digest` de l'API GitHub, relevés le
+//! 2026-10-16 ; tailles extraites mesurées). Choix et mesures : spike S-h
+//! §10-13 ; TitaNet : spike S-j.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -61,12 +62,26 @@ pub const SILERO: PinnedFile = (
 /// Dossier du détecteur de parole sous `models/sherpa/`.
 const SILERO_DIR: &str = "silero-vad";
 
+/// Empreinte de voix (plusieurs interlocuteurs) : NeMo TitaNet small, release
+/// `speaker-recongition-models` (sic) de sherpa-onnx ; SHA-256 de son
+/// `checksum.txt`, vérifiée au téléchargement le 2026-10-19 (spike S-j).
+pub const TITANET: PinnedFile = (
+    "nemo_en_titanet_small.onnx",
+    40_257_283,
+    "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e",
+);
+const SPEAKERS_RELEASE: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/";
+const TITANET_DIR: &str = "titanet-small";
+
 /// Modèle local de reconnaissance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AsrModel {
     Nemotron,
     Cohere,
     Silero,
+    /// Empreinte de voix TitaNet (distinguer plusieurs interlocuteurs).
+    Speakers,
 }
 
 impl AsrModel {
@@ -75,6 +90,7 @@ impl AsrModel {
             AsrModel::Nemotron => NEMOTRON.root,
             AsrModel::Cohere => COHERE.root,
             AsrModel::Silero => SILERO_DIR,
+            AsrModel::Speakers => TITANET_DIR,
         }
     }
 
@@ -89,6 +105,7 @@ impl AsrModel {
             AsrModel::Nemotron => NEMOTRON.check,
             AsrModel::Cohere => COHERE.check,
             AsrModel::Silero => std::slice::from_ref(&SILERO),
+            AsrModel::Speakers => std::slice::from_ref(&TITANET),
         }
     }
 
@@ -103,6 +120,7 @@ impl AsrModel {
             AsrModel::Nemotron => (NEMOTRON.file.1, NEMOTRON.installed),
             AsrModel::Cohere => (COHERE.file.1, COHERE.installed),
             AsrModel::Silero => (SILERO.1, SILERO.1),
+            AsrModel::Speakers => (TITANET.1, TITANET.1),
         }
     }
 
@@ -146,15 +164,22 @@ impl AsrModel {
                     FetchLimits::DEFAULT,
                 )?;
             }
-            AsrModel::Silero => voxbridge_fetch::install(
-                &dir,
-                self.files(),
-                |name| format!("{RELEASE}{name}"),
-                Vec::new,
-                on_progress,
-                cancel,
-                FetchLimits::DEFAULT,
-            )?,
+            AsrModel::Silero | AsrModel::Speakers => {
+                let release = if self == AsrModel::Silero {
+                    RELEASE
+                } else {
+                    SPEAKERS_RELEASE
+                };
+                voxbridge_fetch::install(
+                    &dir,
+                    self.files(),
+                    |name| format!("{release}{name}"),
+                    Vec::new,
+                    on_progress,
+                    cancel,
+                    FetchLimits::DEFAULT,
+                )?
+            }
         }
         Ok(dir)
     }

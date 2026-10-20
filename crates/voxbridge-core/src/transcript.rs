@@ -7,6 +7,10 @@
 //! Les fins d'énoncé du moteur Gemini tombent ≈ 1,5 s après la vraie fin
 //! (spike S-i) : une détection locale de la parole donne des fins plus justes
 //! ([`Transcript::speech`]), retenues pour borner les segments.
+//!
+//! Plusieurs interlocuteurs dans le son de l'application (option) : des
+//! plages de parole reçoivent une voix ([`Transcript::speaker_span`]) ; un
+//! segment prend la voix qui en couvre le plus ([`Transcript::label`]).
 
 use crate::stt::SttEvent;
 
@@ -75,6 +79,23 @@ const KEPT_ENDS: usize = 64;
 /// moteur (Gemini : ≈ 1,5 s de retard mesuré, marge comprise).
 const END_LAG_MAX: f64 = 3.0;
 
+/// Plage de parole attribuée à une voix (numéro interne du regroupement).
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    start: f64,
+    end: f64,
+    cluster: u32,
+}
+
+/// Voix d'un segment, parmi plusieurs interlocuteurs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speaker {
+    /// Voix confirmée : numéro d'affichage (1, 2…).
+    Number(usize),
+    /// Voix pas encore confirmée (moins de 5 s de parole).
+    Unknown,
+}
+
 #[derive(Debug, Default)]
 struct Lane {
     /// Début du flux de la voie sur l'horloge de la session.
@@ -82,6 +103,38 @@ struct Lane {
     partial: Option<Partial>,
     speaking_since: Option<f64>,
     ends: Vec<f64>,
+    /// Plages de parole et leur voix, dans l'ordre (plusieurs interlocuteurs).
+    spans: Vec<Span>,
+    /// Voix confirmées, dans l'ordre de confirmation (numéro = rang + 1).
+    confirmed: Vec<u32>,
+}
+
+impl Lane {
+    fn number(&self, cluster: u32) -> Speaker {
+        self.confirmed
+            .iter()
+            .position(|c| *c == cluster)
+            .map_or(Speaker::Unknown, |i| Speaker::Number(i + 1))
+    }
+
+    /// Voix qui couvre le plus de `start..end`.
+    fn speaker_in(&self, start: f64, end: f64) -> Option<Speaker> {
+        let first = self.spans.partition_point(|s| s.end <= start);
+        let mut cover: Vec<(u32, f64)> = Vec::new();
+        for s in self.spans[first..].iter().take_while(|s| s.start < end) {
+            let d = s.end.min(end) - s.start.max(start);
+            if d > 0.0 {
+                match cover.iter_mut().find(|(c, _)| *c == s.cluster) {
+                    Some(c) => c.1 += d,
+                    None => cover.push((s.cluster, d)),
+                }
+            }
+        }
+        cover
+            .into_iter()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(c, _)| self.number(c))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -152,6 +205,66 @@ impl Transcript {
         }
     }
 
+    /// Plage de parole de `voice` (horloge de la session) attribuée à la voix
+    /// `cluster` du regroupement ; les plages arrivent dans l'ordre.
+    pub fn speaker_span(&mut self, voice: Voice, start: f64, end: f64, cluster: u32) {
+        self.lanes[voice.index()].spans.push(Span {
+            start,
+            end,
+            cluster,
+        });
+    }
+
+    /// La voix `cluster` de `voice` est confirmée : elle reçoit le numéro suivant.
+    pub fn confirm_speaker(&mut self, voice: Voice, cluster: u32) {
+        let lane = &mut self.lanes[voice.index()];
+        if !lane.confirmed.contains(&cluster) {
+            lane.confirmed.push(cluster);
+        }
+    }
+
+    /// Voix confirmées de `voice`.
+    pub fn speakers(&self, voice: Voice) -> usize {
+        self.lanes[voice.index()].confirmed.len()
+    }
+
+    /// Voix du segment, si les voix de sa voie sont distinguées.
+    pub fn speaker(&self, e: &Entry) -> Option<Speaker> {
+        let lane = &self.lanes[e.voice.index()];
+        if lane.spans.is_empty() {
+            return None;
+        }
+        let end = e.end.unwrap_or(e.arrived);
+        let start = e.start.unwrap_or(end - 2.0);
+        lane.speaker_in(start, end).or(Some(Speaker::Unknown))
+    }
+
+    /// Nom affiché d'un segment : « Moi », « Interlocuteur », ou
+    /// « Interlocuteur 2 » / « Interlocuteur ? » dès que deux voix sont
+    /// confirmées.
+    pub fn label(&self, e: &Entry) -> String {
+        Self::name(e.voice, self.speaker(e), self.speakers(e.voice))
+    }
+
+    /// Voix de la phrase en cours de `voice` : celle de la dernière plage.
+    pub fn partial_speaker(&self, voice: Voice) -> Option<Speaker> {
+        let lane = &self.lanes[voice.index()];
+        lane.spans.last().map(|s| lane.number(s.cluster))
+    }
+
+    /// Nom affiché de la phrase en cours de `voice`.
+    pub fn partial_label(&self, voice: Voice) -> String {
+        Self::name(voice, self.partial_speaker(voice), self.speakers(voice))
+    }
+
+    fn name(voice: Voice, speaker: Option<Speaker>, confirmed: usize) -> String {
+        match speaker {
+            Some(Speaker::Number(n)) if confirmed >= 2 => format!("{} {n}", voice.label()),
+            Some(Speaker::Unknown) if confirmed >= 2 => format!("{} ?", voice.label()),
+            _ => voice.label().to_owned(),
+        }
+    }
+
     /// `voice` parle en ce moment (détection locale) : depuis quand.
     pub fn speaking(&self, voice: Voice) -> Option<f64> {
         self.lanes[voice.index()].speaking_since
@@ -205,7 +318,7 @@ impl Transcript {
                 n + 1,
                 srt_time(start),
                 srt_time(end),
-                e.voice.label(),
+                self.label(e),
                 e.text
             ));
         }
@@ -217,7 +330,7 @@ impl Transcript {
         self.entries
             .iter()
             .filter(|e| !e.text.is_empty())
-            .map(|e| format!("[{}] {} : {}\n", clock(e.at()), e.voice.label(), e.text))
+            .map(|e| format!("[{}] {} : {}\n", clock(e.at()), self.label(e), e.text))
             .collect()
     }
 }
@@ -330,6 +443,50 @@ mod tests {
         // Fin de parole sans début connu : ignorée.
         t.speech(Voice::Me, false, 3.0);
         assert_eq!(t.last_speech_end(Voice::Me), None);
+    }
+
+    #[test]
+    fn several_speakers_are_numbered_once_two_are_confirmed() {
+        let mut t = Transcript::new();
+        t.apply(Voice::Them, &fin(0, "Bonjour.", 0.0, 2.0), 2.5);
+        t.apply(Voice::Them, &fin(1, "Salut.", 2.2, 3.0), 3.5);
+        t.apply(Voice::Them, &fin(2, "Et moi.", 3.2, 4.0), 4.5);
+        // Sans plages : une seule voie, nom simple.
+        assert_eq!(t.label(&t.entries()[0]), "Interlocuteur");
+        t.speaker_span(Voice::Them, 0.0, 2.0, 0);
+        t.speaker_span(Voice::Them, 2.2, 3.0, 1);
+        t.speaker_span(Voice::Them, 3.2, 4.0, 2);
+        t.confirm_speaker(Voice::Them, 0);
+        // Une seule voix confirmée : pas de numéro.
+        assert_eq!(t.label(&t.entries()[0]), "Interlocuteur");
+        assert_eq!(t.label(&t.entries()[1]), "Interlocuteur");
+        t.confirm_speaker(Voice::Them, 1);
+        t.confirm_speaker(Voice::Them, 1);
+        assert_eq!(t.speakers(Voice::Them), 2);
+        let labels: Vec<String> = t.entries().iter().map(|e| t.label(e)).collect();
+        assert_eq!(
+            labels,
+            ["Interlocuteur 1", "Interlocuteur 2", "Interlocuteur ?"]
+        );
+        assert_eq!(t.partial_label(Voice::Them), "Interlocuteur ?");
+        // Ma voie n'est pas concernée.
+        t.apply(Voice::Me, &fin(0, "Oui.", 5.0, 5.5), 6.0);
+        assert_eq!(t.label(&t.entries()[3]), "Moi");
+        assert!(t.to_text().contains("[00:00:02] Interlocuteur 2 : Salut."));
+    }
+
+    #[test]
+    fn a_segment_takes_the_voice_covering_most_of_it() {
+        let mut t = Transcript::new();
+        t.speaker_span(Voice::Them, 0.0, 0.6, 1);
+        t.speaker_span(Voice::Them, 0.8, 3.0, 0);
+        t.confirm_speaker(Voice::Them, 0);
+        t.confirm_speaker(Voice::Them, 1);
+        t.apply(Voice::Them, &fin(0, "phrase", 0.0, 3.0), 3.5);
+        assert_eq!(t.speaker(&t.entries()[0]), Some(Speaker::Number(1)));
+        // Segment hors de toute plage : voix inconnue.
+        t.apply(Voice::Them, &fin(1, "ailleurs", 10.0, 11.0), 11.5);
+        assert_eq!(t.speaker(&t.entries()[1]), Some(Speaker::Unknown));
     }
 
     #[test]

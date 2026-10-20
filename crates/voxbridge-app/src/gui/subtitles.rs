@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, FontId, Margin, RichText, TextFormat};
 use voxbridge_core::config::{Lang, SubtitleEngine};
-use voxbridge_core::transcript::{Entry, Partial, Transcript, Voice};
+use voxbridge_core::transcript::{Entry, Partial, Speaker, Transcript, Voice};
 use voxbridge_gemini::models::Family;
 use voxbridge_sherpa::asr::AsrModel;
 
@@ -35,6 +35,16 @@ const HISTORY_MIN_HEIGHT: f32 = 160.0;
 const BELOW_HISTORY: f32 = 110.0;
 /// Code de la détection automatique de la langue.
 const AUTO: &str = "auto";
+/// Couleurs des interlocuteurs quand plusieurs voix sont distinguées (le
+/// vert reste à « Moi »).
+const SPEAKER_COLORS: [Color32; 6] = [
+    theme::ACCENT,
+    Color32::from_rgb(0xb1, 0x8c, 0xff),
+    Color32::from_rgb(0xf0, 0xa0, 0x50),
+    Color32::from_rgb(0xe8, 0x7b, 0xb0),
+    Color32::from_rgb(0x4f, 0xd1, 0xc5),
+    Color32::from_rgb(0xe8, 0xd0, 0x6a),
+];
 
 enum Session {
     Idle,
@@ -238,8 +248,26 @@ fn save(transcript: &Transcript, stem: &str, ext: &str) -> Result<PathBuf, Strin
     save_new(&dir, stem, ext, &content)
 }
 
+/// Couleur du nom d'un segment : par voie, et par voix quand plusieurs
+/// interlocuteurs sont distingués (voix pas encore confirmée : grisée).
+fn speaker_color(t: &Transcript, voice: Voice, speaker: Option<Speaker>) -> Color32 {
+    match speaker {
+        _ if voice == Voice::Me || t.speakers(voice) < 2 => voice_color(voice),
+        Some(Speaker::Number(n)) => SPEAKER_COLORS[(n - 1) % SPEAKER_COLORS.len()],
+        _ => theme::TEXT_SUB,
+    }
+}
+
+/// Une phrase de l'historique, avec le nom et la couleur de sa voix.
+struct Line {
+    entry: Entry,
+    label: String,
+    color: Color32,
+}
+
 /// Une phrase de l'historique : heure, voie, texte.
-fn entry_line(ui: &mut egui::Ui, e: &Entry) {
+fn entry_line(ui: &mut egui::Ui, line: &Line) {
+    let e = &line.entry;
     let mut job = egui::text::LayoutJob::default();
     job.append(
         &clock(e.at()),
@@ -247,9 +275,9 @@ fn entry_line(ui: &mut egui::Ui, e: &Entry) {
         TextFormat::simple(FontId::monospace(11.0), theme::TEXT_FAINT),
     );
     job.append(
-        e.voice.label(),
+        &line.label,
         8.0,
-        TextFormat::simple(theme::semibold(13.0), voice_color(e.voice)),
+        TextFormat::simple(theme::semibold(13.0), line.color),
     );
     // Texte provisoire (hybride) : plus pâle jusqu'à sa réécriture.
     let color = if e.provisional {
@@ -266,18 +294,14 @@ fn entry_line(ui: &mut egui::Ui, e: &Entry) {
 }
 
 /// Phrase en cours d'une voie, en italique.
-fn partial_line(ui: &mut egui::Ui, voice: Voice, p: &Partial) {
+fn partial_line(ui: &mut egui::Ui, label: &str, color: Color32, p: &Partial) {
     let mut job = egui::text::LayoutJob::default();
     job.append(
         "en cours",
         0.0,
         TextFormat::simple(FontId::monospace(11.0), theme::TEXT_FAINT),
     );
-    job.append(
-        voice.label(),
-        8.0,
-        TextFormat::simple(theme::semibold(13.0), voice_color(voice)),
-    );
+    job.append(label, 8.0, TextFormat::simple(theme::semibold(13.0), color));
     job.append(
         &format!("{}…", p.text),
         8.0,
@@ -466,6 +490,30 @@ impl VoxApp {
                     lang_combo(ui, "sous_titres_langue_appli", &mut s.app_language, !hybrid);
                 });
                 ui.end_row();
+                ui.label("");
+                ui.add_enabled_ui(s.app.is_some(), |ui| {
+                    ui.vertical(|ui| {
+                        ui.checkbox(&mut s.speakers, "Plusieurs interlocuteurs")
+                            .on_hover_text(
+                                "Visio à plusieurs : les voix sont distinguées (« Interlocuteur 1 », \
+                                 « Interlocuteur 2 »…) par leur empreinte, calculée sur ton \
+                                 ordinateur. Une voix apparaît après 5 s de parole.",
+                            );
+                        // Limite mesurée (spike S-j) : une phrase = une voix.
+                        if s.speakers && s.app.is_some() {
+                            ui.set_max_width(theme::field_width(ui));
+                            ui.add(
+                                egui::Label::new(theme::hint(
+                                    "Juste quand chacun parle à son tour. Une réponse brève sans \
+                                     pause, ou dite pendant qu'un autre parle, va souvent à la \
+                                     mauvaise personne.",
+                                ))
+                                .wrap(),
+                            );
+                        }
+                    });
+                });
+                ui.end_row();
 
                 ui.checkbox(&mut s.mic_enabled, theme::sub("Moi"))
                     .on_hover_text("sous-titrer aussi ce que je dis au micro");
@@ -606,6 +654,10 @@ impl VoxApp {
         if engine == SubtitleEngine::Hybrid {
             models.push(AsrModel::Cohere);
         }
+        let speakers = self.cfg.subtitles.speakers && self.cfg.subtitles.app.is_some();
+        if speakers {
+            models.push(AsrModel::Speakers);
+        }
         egui::Grid::new("sous_titres_modeles")
             .num_columns(2)
             .spacing([16.0, 6.0])
@@ -616,11 +668,18 @@ impl VoxApp {
                         AsrModel::Nemotron if fallback => "Nemotron (relais)",
                         AsrModel::Nemotron => "Nemotron",
                         AsrModel::Cohere => "Cohere",
+                        AsrModel::Speakers => "TitaNet (voix)",
                     }));
                     self.local_model_row(ui, LocalModel::Asr(m));
                     ui.end_row();
                 }
             });
+        if speakers && AsrModel::Speakers.local_dir().is_none() {
+            ui.label(
+                theme::hint("Sans TitaNet, les voix des interlocuteurs ne sont pas distinguées.")
+                    .color(theme::WARNING),
+            );
+        }
         if engine == SubtitleEngine::Gemini && AsrModel::Silero.local_dir().is_none() {
             ui.label(
                 theme::hint(
@@ -679,6 +738,18 @@ impl VoxApp {
                 for (voice, source) in &s.voices {
                     let state = &s.states[slot(*voice)];
                     let what = match source {
+                        Source::App(app) if self.cfg.subtitles.speakers => {
+                            let n = s
+                                .transcript
+                                .as_ref()
+                                .map_or(0, |t| lock_transcript(t).speakers(Voice::Them));
+                            let voices = match n {
+                                0 => "aucune voix reconnue pour l'instant".to_owned(),
+                                1 => "1 voix reconnue".to_owned(),
+                                n => format!("{n} voix reconnues"),
+                            };
+                            format!("« {app} » · {voices}")
+                        }
                         Source::App(app) => format!("« {app} »"),
                         Source::Mic(Some(mic)) => self
                             .nodes
@@ -738,19 +809,33 @@ impl VoxApp {
 
     fn subtitle_history(&mut self, ui: &mut egui::Ui) {
         let running = matches!(self.subtitles.session, Session::Running(_));
-        // Copie des dernières phrases, verrou relâché avant l'affichage.
-        let (entries, partials, total) = match &self.subtitles.transcript {
+        // Copie des dernières phrases avec le nom de leur voix (il change
+        // quand une voix est confirmée), verrou relâché avant l'affichage.
+        let (lines, partials, total) = match &self.subtitles.transcript {
             Some(t) => {
                 let t = lock_transcript(t);
                 let all = t.entries();
                 let from = all.len().saturating_sub(SHOWN);
-                let partials: Vec<(Voice, Partial)> = Voice::ALL
+                let lines: Vec<Line> = all[from..]
                     .iter()
-                    .filter_map(|v| t.partial(*v).map(|p| (*v, p.clone())))
+                    .filter(|e| !e.text.is_empty())
+                    .map(|e| Line {
+                        entry: e.clone(),
+                        label: t.label(e),
+                        color: speaker_color(&t, e.voice, t.speaker(e)),
+                    })
+                    .collect();
+                let partials: Vec<(String, Color32, Partial)> = Voice::ALL
+                    .iter()
                     .filter(|_| running)
+                    .filter_map(|v| {
+                        let p = t.partial(*v)?.clone();
+                        let color = speaker_color(&t, *v, t.partial_speaker(*v));
+                        Some((t.partial_label(*v), color, p))
+                    })
                     .collect();
                 let total = all.iter().filter(|e| !e.text.is_empty()).count();
-                (all[from..].to_vec(), partials, total)
+                (lines, partials, total)
             }
             None => (Vec::new(), Vec::new(), 0),
         };
@@ -770,14 +855,14 @@ impl VoxApp {
                             total - SHOWN
                         )));
                     }
-                    if entries.is_empty() && partials.is_empty() {
+                    if lines.is_empty() && partials.is_empty() {
                         ui.label(theme::hint("(les phrases s'écrivent ici)"));
                     }
-                    for e in entries.iter().filter(|e| !e.text.is_empty()) {
-                        entry_line(ui, e);
+                    for line in &lines {
+                        entry_line(ui, line);
                     }
-                    for (voice, p) in &partials {
-                        partial_line(ui, *voice, p);
+                    for (label, color, p) in &partials {
+                        partial_line(ui, label, *color, p);
                     }
                 });
         });
@@ -850,6 +935,7 @@ impl VoxApp {
             AsrModel::Silero => true,
             AsrModel::Nemotron => s.engine != SubtitleEngine::Gemini || s.fallback,
             AsrModel::Cohere => s.engine == SubtitleEngine::Hybrid,
+            AsrModel::Speakers => s.speakers && s.app.is_some(),
         }
     }
 }

@@ -28,5 +28,9 @@ Téléchargés à la demande, absents de l'AppImage :
     https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
   - Cohere Transcribe 03-2026 : Apache-2.0  https://huggingface.co/CohereLabs/cohere-transcribe-03-2026
   - Silero VAD : MIT  https://github.com/snakers4/silero-vad
+- empreinte de voix (export sherpa-onnx, release speaker-recongition-models), vérifié le 2026-10-19 :
+  - NeMo TitaNet small (NVIDIA) : licence de NeMo Toolkit, Apache-2.0
+    https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small
+    https://github.com/NVIDIA-NeMo/Speech
 
 Bibliothèques CUDA d'exécution : voir LICENCE-CUDA.txt.

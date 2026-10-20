@@ -402,6 +402,9 @@ pub enum SubtitleEngine {
 pub struct SubtitlesConfig {
     /// Voie « Interlocuteur » : `application.name` (aucune : voie coupée).
     pub app: Option<String>,
+    /// Plusieurs interlocuteurs dans le son de l'application (visio à
+    /// plusieurs) : voix distinguées par leur empreinte (« Interlocuteur 2 »).
+    pub speakers: bool,
     /// Voie « Moi » active.
     pub mic_enabled: bool,
     /// `node.name` du micro (défaut : source par défaut).
@@ -419,6 +422,7 @@ impl Default for SubtitlesConfig {
     fn default() -> Self {
         Self {
             app: None,
+            speakers: false,
             mic_enabled: true,
             mic: None,
             engine: SubtitleEngine::Gemini,

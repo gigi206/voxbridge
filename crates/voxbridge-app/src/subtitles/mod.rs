@@ -15,20 +15,29 @@
 //!   tard (spike S-i). Sans Silero, Gemini découpe lui-même.
 //! - Quand Gemini échoue, Nemotron prend le relais (s'il est installé), avec
 //!   des identifiants de segments décalés pour ne rien écraser.
+//! - Plusieurs interlocuteurs (option, voie Interlocuteur) : chaque phrase
+//!   découpée par Silero reçoit une empreinte de voix (TitaNet), regroupée
+//!   avec les voix déjà rencontrées ([`Clusters`]) ; Silero coupe alors aux
+//!   pauses de 0,15 s, et les tours de Gemini aussi, pour qu'un tour ne
+//!   mêle pas deux voix (spike S-j).
 
 pub mod cli;
 
+use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use voxbridge_core::config::{AppConfig, Lang, SubtitleEngine};
+use voxbridge_core::speakers::{Assignment, Clusters};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_core::transcript::{Transcript, Voice};
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_gemini::turns::GeminiTurns;
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, Vad, VadEvent};
+use voxbridge_sherpa::speakers::VoicePrint;
 use voxbridge_sherpa::stt::{self as local, LocalSubtitles};
 
 use voxbridge_audio_pw::AppCaptureStats;
@@ -57,6 +66,16 @@ const SPEECH_MAX: f32 = 15.0;
 /// détection) et après sa fin : mots entiers.
 const TURN_PRE_ROLL: f64 = 0.75;
 const TURN_POST_ROLL: f64 = 0.2;
+/// Plusieurs interlocuteurs : pause qui termine une phrase (et un tour) ;
+/// à 0,3 s, des répliques serrées étaient mêlées (spike S-j : 73-84 % de
+/// parole bien attribuée, contre 97-98 % à 0,15 s).
+const SPEAKER_SILENCE: f32 = 0.15;
+/// Son gardé après la fin d'un tour quand on coupe à 0,15 s : moins que la
+/// pause, sinon le tour mord sur la réplique suivante (dont le début serait
+/// perdu, comme « Oui, » en D4a).
+const SPEAKER_POST_ROLL: f64 = SPEAKER_SILENCE as f64 / 2.0;
+/// Son récent gardé pour l'empreinte d'une phrase (plus que la plus longue).
+const VOICE_HISTORY: f32 = SPEECH_MAX + 5.0;
 /// Délai de détection d'un début de parole par Silero (parole minimale).
 const SPEECH_DETECT_LAG: f64 = 0.25;
 const NEMOTRON_THREADS: i32 = 4;
@@ -78,6 +97,8 @@ pub enum Source {
 #[derive(Debug, Clone)]
 pub struct SubtitleSettings {
     pub voices: Vec<(Voice, Source, Lang)>,
+    /// Distinguer plusieurs interlocuteurs dans le son de l'application.
+    pub speakers: bool,
     pub engine: SubtitleEngine,
     /// Nemotron prend le relais quand Gemini échoue.
     pub fallback: bool,
@@ -105,6 +126,7 @@ impl SubtitleSettings {
         }
         Self {
             voices,
+            speakers: s.speakers,
             engine: s.engine,
             fallback: s.fallback,
             transcribe_model: cfg.gemini.transcribe_model.clone(),
@@ -209,6 +231,7 @@ impl Subtitles {
                 stop: stop.clone(),
                 levels: session.levels.clone(),
                 t0,
+                speakers: settings.speakers && *voice == Voice::Them,
                 engine: settings.engine,
                 fallback: settings.fallback,
                 model: settings.transcribe_model.clone(),
@@ -303,6 +326,8 @@ struct VoiceWorker {
     stop: Arc<AtomicBool>,
     levels: Levels,
     t0: Instant,
+    /// Distinguer plusieurs voix (voie Interlocuteur, option).
+    speakers: bool,
     engine: SubtitleEngine,
     fallback: bool,
     model: String,
@@ -324,6 +349,7 @@ fn installed(model: AsrModel) -> Result<std::path::PathBuf, String> {
             AsrModel::Nemotron => "Nemotron",
             AsrModel::Cohere => "Cohere",
             AsrModel::Silero => "le détecteur de parole Silero",
+            AsrModel::Speakers => "le modèle d'empreinte de voix TitaNet",
         };
         format!("{name} n'est pas installé (onglet Sous-titres, « Télécharger »)")
     })
@@ -386,6 +412,12 @@ impl VoiceWorker {
         ))
     }
 
+    /// Empreinte de voix (plusieurs interlocuteurs) ; Silero découpe les phrases.
+    fn voice_prints(&self) -> Result<VoicePrint, String> {
+        installed(AsrModel::Silero)?;
+        VoicePrint::load(&installed(AsrModel::Speakers)?)
+    }
+
     /// Moteur choisi, sinon le relais local.
     fn first_engine(&self) -> Result<Engine, String> {
         let primary = match self.engine {
@@ -423,9 +455,32 @@ impl VoiceWorker {
             voice: self.voice,
             engine: engine.name(),
         });
+        let prints = if self.speakers {
+            match self.voice_prints() {
+                Ok(prints) => Some(prints),
+                Err(e) => {
+                    self.send(SubtitleEvent::Notice {
+                        voice: self.voice,
+                        message: format!("{e} : interlocuteurs non distingués"),
+                    });
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let (silence, post_roll) = if prints.is_some() {
+            (SPEAKER_SILENCE, SPEAKER_POST_ROLL)
+        } else {
+            (SPEECH_SILENCE, TURN_POST_ROLL)
+        };
         let mut speech = installed(AsrModel::Silero)
-            .and_then(|dir| Vad::load(&dir.join(asr::SILERO.0), SPEECH_SILENCE, SPEECH_MAX))
+            .and_then(|dir| Vad::load(&dir.join(asr::SILERO.0), silence, SPEECH_MAX))
             .ok();
+        let mut clusters = Clusters::new();
+        // Son récent de la voie (empreintes) et échantillon de son début.
+        let mut history: VecDeque<f32> = VecDeque::new();
+        let mut history_start = 0usize;
         let mut last_input = Instant::now();
         let mut pending: Vec<f32> = Vec::with_capacity(RATE);
         let mut origin: Option<f64> = None;
@@ -470,9 +525,14 @@ impl VoiceWorker {
             let mut out = Vec::new();
             // Prises de parole : (début ?, échantillon du flux de la voie).
             let mut marks: Vec<(bool, usize)> = Vec::new();
+            // Phrases terminées, pour leur empreinte de voix.
+            let mut phrases: Vec<Range<usize>> = Vec::new();
             let blocks = pending.len() / BLOCK;
             for block in pending.chunks(BLOCK).take(blocks) {
                 let first = marks.len();
+                if prints.is_some() {
+                    history.extend(block);
+                }
                 if let Some(vad) = speech.as_mut() {
                     vad.accept(block, |_, events| {
                         for event in events {
@@ -480,7 +540,10 @@ impl VoiceWorker {
                                 VadEvent::Started(at) => {
                                     (true, at.saturating_sub(seconds(SPEECH_DETECT_LAG)))
                                 }
-                                VadEvent::Segment(r) => (false, r.end),
+                                VadEvent::Segment(r) => {
+                                    phrases.push(r.clone());
+                                    (false, r.end)
+                                }
                             });
                         }
                     });
@@ -493,7 +556,7 @@ impl VoiceWorker {
                                 let from = at.saturating_sub(seconds(TURN_PRE_ROLL)).max(turn_end);
                                 turns.start(from);
                             } else {
-                                turn_end = at + seconds(TURN_POST_ROLL);
+                                turn_end = at + seconds(post_roll);
                                 turns.end(turn_end);
                             }
                         }
@@ -504,6 +567,28 @@ impl VoiceWorker {
                 fed += BLOCK;
             }
             pending.drain(..blocks * BLOCK);
+            // Voix de chaque phrase terminée (≈ 15 ms de calcul par phrase).
+            let mut voices: Vec<(Range<usize>, Assignment)> = Vec::new();
+            if let Some(prints) = &prints {
+                for r in phrases {
+                    let from = r.start.max(history_start) - history_start;
+                    let to = r.end.min(history_start + history.len()) - history_start;
+                    if to <= from {
+                        continue;
+                    }
+                    let samples: Vec<f32> = history.range(from..to).copied().collect();
+                    if let Some(e) = prints.embed(&samples) {
+                        let at = clusters.assign(&e, r.len() as f64 / RATE as f64);
+                        voices.push((r, at));
+                    }
+                }
+                let keep = seconds(f64::from(VOICE_HISTORY));
+                if history.len() > keep {
+                    let extra = history.len() - keep;
+                    history.drain(..extra);
+                    history_start += extra;
+                }
+            }
             if let Engine::Turns(_, rx) | Engine::Gemini(_, rx) = &engine {
                 out.extend(rx.try_iter());
             }
@@ -511,12 +596,19 @@ impl VoiceWorker {
                 .into_iter()
                 .map(|(started, at)| (started, origin + at as f64 / RATE as f64))
                 .collect();
-            let mut changed = !marks.is_empty();
+            let mut changed = !marks.is_empty() || !voices.is_empty();
             let mut failed = None;
             {
                 let mut transcript = lock_transcript(&self.transcript);
                 for (started, at) in marks {
                     transcript.speech(self.voice, started, at);
+                }
+                let clock = |at: usize| origin + at as f64 / RATE as f64;
+                for (r, at) in voices {
+                    transcript.speaker_span(self.voice, clock(r.start), clock(r.end), at.cluster);
+                    if at.confirmed_now {
+                        transcript.confirm_speaker(self.voice, at.cluster);
+                    }
                 }
                 let at = self.t0.elapsed().as_secs_f64();
                 for event in out {
