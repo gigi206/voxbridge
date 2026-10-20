@@ -33,7 +33,8 @@ use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 use crate::protocol::{self, ServerMessage};
 use crate::session::{WsStream, redact};
 use crate::stt::{
-    Incoming, Mode, TranscribeConfig, activity_message, incoming, message_text, open, setup_message,
+    Incoming, Mode, OpenError, TranscribeConfig, activity_message, incoming, message_text, open,
+    setup_message,
 };
 
 const RATE: usize = STT_RATE as usize;
@@ -322,7 +323,7 @@ impl Drop for GeminiTurns {
     }
 }
 
-type Connecting = Pin<Box<dyn Future<Output = Result<WsStream, String>>>>;
+type Connecting = Pin<Box<dyn Future<Output = Result<WsStream, OpenError>>>>;
 
 struct Conn {
     ws: WsStream,
@@ -339,6 +340,8 @@ struct Driver {
     conn: Option<Conn>,
     connecting: Option<Connecting>,
     retry_delay: Duration,
+    /// Refus définitif de Google : plus aucune connexion.
+    refused: bool,
     recent: VecDeque<f32>,
     recent_start: usize,
     idle_since: Instant,
@@ -361,6 +364,7 @@ impl Driver {
             conn: None,
             connecting: None,
             retry_delay: Duration::from_secs(1),
+            refused: false,
             recent: VecDeque::new(),
             recent_start: 0,
             idle_since: Instant::now(),
@@ -440,13 +444,20 @@ impl Driver {
         self.turns.tick(now)
     }
 
-    fn on_connected(&mut self, result: Result<WsStream, String>) -> Vec<Action> {
+    fn on_connected(&mut self, result: Result<WsStream, OpenError>) -> Vec<Action> {
         let now = Instant::now();
         match result {
             Ok(ws) => {
                 self.retry_delay = Duration::from_secs(1);
                 self.conn = Some(Conn { ws, opened: now });
                 self.turns.connected(now)
+            }
+            Err(e) if e.permanent => {
+                // Refus définitif (clé invalide…) : échec, le relais prend la suite.
+                self.refused = true;
+                self.emit(SttEvent::Failed(format!("Gemini : {e}")));
+                self.turns.connect_failed(now + RETRY_MAX);
+                Vec::new()
             }
             Err(e) => {
                 self.emit(SttEvent::Notice(format!(
@@ -507,7 +518,7 @@ impl Driver {
         for action in actions {
             let ok = match action {
                 Action::Connect => {
-                    if self.connecting.is_none() {
+                    if self.connecting.is_none() && !self.refused {
                         self.connecting =
                             Some(Box::pin(open(self.key.clone(), self.setup.clone())));
                     }
@@ -557,7 +568,7 @@ impl Driver {
     }
 }
 
-async fn poll_connecting(connecting: &mut Option<Connecting>) -> Result<WsStream, String> {
+async fn poll_connecting(connecting: &mut Option<Connecting>) -> Result<WsStream, OpenError> {
     match connecting {
         Some(future) => future.await,
         None => std::future::pending().await,

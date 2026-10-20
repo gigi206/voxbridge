@@ -23,8 +23,9 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 
+use crate::protocol::WS_ENDPOINT;
 use crate::protocol::{self, ServerMessage};
-use crate::session::{self, WsStream, redact};
+use crate::session::{self, ConnectError, WsStream, is_permanent_http, is_refusal_close, redact};
 
 /// Bloc envoyé : 100 ms.
 const BLOCK: usize = STT_RATE as usize / 10;
@@ -162,16 +163,50 @@ impl Drop for GeminiStt {
     }
 }
 
-type Connecting = Pin<Box<dyn Future<Output = Result<WsStream, String>>>>;
+type Connecting = Pin<Box<dyn Future<Output = Result<WsStream, OpenError>>>>;
+
+/// Échec d'ouverture d'une connexion. `permanent` : refus définitif de
+/// Google (clé invalide, setup refusé, HTTP 4xx hors délai, conflit et
+/// limite de débit) ; réessayer ne servirait à rien.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OpenError {
+    pub(crate) message: String,
+    pub(crate) permanent: bool,
+}
+
+impl OpenError {
+    fn passing(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            permanent: false,
+        }
+    }
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
 
 /// Connexion et setup ; `Ok` au `setupComplete`.
-pub(crate) async fn open(api_key: String, setup: String) -> Result<WsStream, String> {
-    let mut ws = session::connect(&api_key)
+pub(crate) async fn open(api_key: String, setup: String) -> Result<WsStream, OpenError> {
+    open_to(WS_ENDPOINT, api_key, setup).await
+}
+
+async fn open_to(url: &str, api_key: String, setup: String) -> Result<WsStream, OpenError> {
+    let mut ws = session::connect_to(url, &api_key)
         .await
-        .map_err(|e| e.to_string())?;
-    ws.send(Message::text(setup))
-        .await
-        .map_err(|e| format!("envoi du setup : {}", redact(&e.to_string(), &api_key)))?;
+        .map_err(|e| OpenError {
+            permanent: matches!(e, ConnectError::Http { status, .. } if is_permanent_http(status)),
+            message: e.to_string(),
+        })?;
+    ws.send(Message::text(setup)).await.map_err(|e| {
+        OpenError::passing(format!(
+            "envoi du setup : {}",
+            redact(&e.to_string(), &api_key)
+        ))
+    })?;
     let answer = tokio::time::timeout(SETUP_TIMEOUT, async {
         while let Some(message) = ws.next().await {
             match message {
@@ -183,21 +218,24 @@ pub(crate) async fn open(api_key: String, setup: String) -> Result<WsStream, Str
                     }
                 }
                 Ok(Message::Close(frame)) => {
-                    return Err(frame.map_or("connexion fermée".to_owned(), |f| {
-                        format!("refus {} : {}", f.code, f.reason)
+                    return Err(frame.map_or(OpenError::passing("connexion fermée"), |f| {
+                        OpenError {
+                            permanent: is_refusal_close(&format!("{} {}", f.code, f.reason)),
+                            message: format!("refus {} : {}", f.code, f.reason),
+                        }
                     }));
                 }
                 Ok(_) => {}
-                Err(e) => return Err(redact(&e.to_string(), &api_key)),
+                Err(e) => return Err(OpenError::passing(redact(&e.to_string(), &api_key))),
             }
         }
-        Err("connexion fermée avant le setup".to_owned())
+        Err(OpenError::passing("connexion fermée avant le setup"))
     })
     .await;
     match answer {
         Ok(Ok(())) => Ok(ws),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err("pas de réponse au setup en 10 s".to_owned()),
+        Err(_) => Err(OpenError::passing("pas de réponse au setup en 10 s")),
     }
 }
 
@@ -266,6 +304,8 @@ struct Worker {
     connecting: Option<Connecting>,
     retry_at: Option<Instant>,
     retry_delay: Duration,
+    /// Sous-titres : refus définitif de Google, plus aucune connexion.
+    refused: bool,
     /// Échantillons reçus depuis le début (temps du flux).
     fed: usize,
     /// Audio récent : `recent[0]` est l'échantillon `recent_start` du flux.
@@ -307,6 +347,7 @@ impl Worker {
             connecting: None,
             retry_at: None,
             retry_delay: Duration::from_secs(1),
+            refused: false,
             fed: 0,
             recent: VecDeque::new(),
             recent_start: 0,
@@ -329,7 +370,7 @@ impl Worker {
     }
 
     fn connect(&mut self) {
-        if self.connecting.is_none() {
+        if self.connecting.is_none() && !self.refused {
             let setup = setup_message(&self.config, self.mode);
             self.connecting = Some(Box::pin(open(self.key.clone(), setup)));
         }
@@ -522,7 +563,7 @@ impl Worker {
         }
     }
 
-    async fn on_connected(&mut self, result: Result<WsStream, String>) {
+    async fn on_connected(&mut self, result: Result<WsStream, OpenError>) {
         match result {
             Ok(ws) => {
                 self.retry_delay = Duration::from_secs(1);
@@ -549,6 +590,10 @@ impl Worker {
                     if self.utterance.take().is_some() {
                         self.emit(SttEvent::Failed(format!("Gemini : {e}")));
                     }
+                } else if e.permanent {
+                    // Refus définitif (clé invalide…) : échec, le relais prend la suite.
+                    self.refused = true;
+                    self.emit(SttEvent::Failed(format!("Gemini : {e}")));
                 } else {
                     self.emit(SttEvent::Notice(format!(
                         "Gemini : {e} ; nouvel essai dans {} s",
@@ -768,7 +813,7 @@ pub(crate) fn message_text(message: &Message) -> String {
     }
 }
 
-async fn poll_connecting(connecting: &mut Option<Connecting>) -> Result<WsStream, String> {
+async fn poll_connecting(connecting: &mut Option<Connecting>) -> Result<WsStream, OpenError> {
     match connecting {
         Some(future) => future.await,
         None => std::future::pending().await,
@@ -792,7 +837,31 @@ async fn sleep_until(deadline: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::tests::serve_setup;
     use serde_json::Value;
+
+    #[tokio::test]
+    async fn only_a_refused_key_or_setup_is_permanent() {
+        let refused = open_to_owned(serve_setup(Err((1007, "API key not valid."))).await)
+            .await
+            .unwrap_err();
+        assert!(refused.permanent, "{refused}");
+        assert_eq!(refused.message, "refus 1007 : API key not valid.");
+        // Erreur interne de Google : passagère, nouvel essai.
+        let internal = open_to_owned(serve_setup(Err((1011, "Internal error"))).await)
+            .await
+            .unwrap_err();
+        assert!(!internal.permanent, "{internal}");
+        assert!(
+            open_to_owned(serve_setup(Ok(r#"{"setupComplete": {}}"#)).await)
+                .await
+                .is_ok()
+        );
+    }
+
+    async fn open_to_owned(url: String) -> Result<WsStream, OpenError> {
+        open_to(&url, "cle-de-test".into(), r#"{"setup": {}}"#.into()).await
+    }
 
     fn config() -> TranscribeConfig {
         TranscribeConfig {

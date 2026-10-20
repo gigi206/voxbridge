@@ -46,13 +46,24 @@ pub fn redact(text: &str, secret: &str) -> String {
     }
 }
 
+/// Fermeture qui refuse une connexion avant son setup : 1007 (clé API
+/// invalide, setup refusé ; vérifié avec une clé bidon).
+pub(crate) fn is_refusal_close(reason: &str) -> bool {
+    reason == "1007" || reason.starts_with("1007 ")
+}
+
+/// Refus HTTP définitif à l'ouverture (hors délai, conflit et limite de débit).
+pub(crate) fn is_permanent_http(status: u16) -> bool {
+    (400..500).contains(&status) && !matches!(status, 408 | 409 | 429)
+}
+
 /// Ouvre la connexion ; le message `setup` reste à envoyer. La clé passe
 /// dans l'en-tête `x-goog-api-key` (vérifié au spike S-a), jamais dans l'URL.
 pub async fn connect(api_key: &str) -> Result<WsStream, ConnectError> {
     connect_to(WS_ENDPOINT, api_key).await
 }
 
-async fn connect_to(url: &str, api_key: &str) -> Result<WsStream, ConnectError> {
+pub(crate) async fn connect_to(url: &str, api_key: &str) -> Result<WsStream, ConnectError> {
     let mut request = url
         .into_client_request()
         .map_err(|e| ConnectError::Request(e.to_string()))?;
@@ -128,8 +139,21 @@ async fn check_key_at(url: &str, api_key: &str, model: &str) -> Result<(), Strin
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn permanent_refusals() {
+        assert!(is_refusal_close(
+            "1007 API key not valid. Please pass a valid API key."
+        ));
+        assert!(is_refusal_close("1007"));
+        assert!(!is_refusal_close("10070 autre"));
+        assert!(!is_refusal_close("1008 Connection aborted"));
+        assert!(!is_refusal_close("1000 "));
+        assert!([400, 401, 403, 404].into_iter().all(is_permanent_http));
+        assert!(![408, 409, 429, 500, 503].into_iter().any(is_permanent_http));
+    }
 
     /// Serveur WebSocket local qui envoie ces messages texte à la connexion.
     async fn serve(messages: Vec<String>) -> String {
@@ -161,7 +185,7 @@ mod tests {
 
     /// Serveur local qui lit le setup puis répond par `reply` (texte, ou
     /// fermeture avec ce code et ce motif).
-    async fn serve_setup(reply: Result<&'static str, (u16, &'static str)>) -> String {
+    pub(crate) async fn serve_setup(reply: Result<&'static str, (u16, &'static str)>) -> String {
         use tokio_tungstenite::tungstenite::protocol::CloseFrame;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());

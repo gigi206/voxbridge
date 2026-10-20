@@ -26,7 +26,7 @@ use crate::protocol::{self, Compression, ServerContent, ServerMessage, SetupPara
 use crate::reconnect::{
     Action, ConnId, DrainEnd, Event, ReconnectConfig, Reconnector, RotationReport,
 };
-use crate::session::{self, ConnectError};
+use crate::session::{self, ConnectError, is_permanent_http, is_refusal_close};
 
 const INPUT_RATE: u32 = 16_000;
 const OUTPUT_RATE: u32 = 24_000;
@@ -296,17 +296,6 @@ fn trim_queue(queue: &mut VecDeque<Vec<f32>>, queued: &mut usize, max: usize) ->
         dropped += block.len();
     }
     dropped
-}
-
-/// Fermeture qui refuse une connexion avant son setup : 1007 (clé API
-/// invalide, setup refusé ; vérifié avec une clé bidon).
-fn is_refusal_close(reason: &str) -> bool {
-    reason == "1007" || reason.starts_with("1007 ")
-}
-
-/// Refus HTTP définitif à l'ouverture (hors délai, conflit et limite de débit).
-fn is_permanent_http(status: u16) -> bool {
-    (400..500).contains(&status) && !matches!(status, 408 | 409 | 429)
 }
 
 impl Driver {
@@ -1072,18 +1061,5 @@ mod tests {
         assert_eq!(trim_queue(&mut queue, &mut queued, 25), 30);
         assert_eq!(queued, 20);
         assert_eq!(queue.front().unwrap()[0], 3.0);
-    }
-
-    #[test]
-    fn permanent_refusals() {
-        assert!(is_refusal_close(
-            "1007 API key not valid. Please pass a valid API key."
-        ));
-        assert!(is_refusal_close("1007"));
-        assert!(!is_refusal_close("10070 autre"));
-        assert!(!is_refusal_close("1008 Connection aborted"));
-        assert!(!is_refusal_close("1000 "));
-        assert!([400, 401, 403, 404].into_iter().all(is_permanent_http));
-        assert!(![408, 409, 429, 500, 503].into_iter().any(is_permanent_http));
     }
 }
