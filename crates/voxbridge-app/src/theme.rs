@@ -263,22 +263,77 @@ pub fn callout(ui: &mut egui::Ui, color: Color32, text: &str) {
         });
 }
 
-/// Bouton principal plein, couleur d'accent.
-pub fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).font(semibold(14.5)).color(ON_ACCENT))
-        .fill(ACCENT)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(8))
-        .min_size(vec2(140.0, 34.0))
+/// `color` éclairci vers le blanc (`amount` de 0 à 1).
+fn lighten(color: Color32, amount: f32) -> Color32 {
+    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * amount).round() as u8;
+    Color32::from_rgb(mix(color.r()), mix(color.g()), mix(color.b()))
 }
 
-/// Bouton d'arrêt, discret mais rouge.
-pub fn danger_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).font(semibold(14.5)).color(ERROR))
-        .fill(tint(ERROR, 0.12))
-        .stroke(Stroke::new(1.0, tint(ERROR, 0.45)))
-        .corner_radius(CornerRadius::same(8))
-        .min_size(vec2(140.0, 34.0))
+/// `color` assombri vers le noir (`amount` de 0 à 1).
+fn darken(color: Color32, amount: f32) -> Color32 {
+    let mix = |c: u8| (c as f32 * (1.0 - amount)).round() as u8;
+    Color32::from_rgb(mix(color.r()), mix(color.g()), mix(color.b()))
+}
+
+/// Bouton d'action : fond et bord selon l'état (au repos, survolé,
+/// appuyé ; désactivé : comme au repos, estompé par egui). Une couleur
+/// fixe (`Button::fill`) annulerait l'effet de survol.
+fn action_button(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    text: &str,
+    color: Color32,
+    fills: [Color32; 3],
+    strokes: [Stroke; 3],
+) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for (state, fill, stroke) in [
+            (&mut w.noninteractive, fills[0], strokes[0]),
+            (&mut w.inactive, fills[0], strokes[0]),
+            (&mut w.hovered, fills[1], strokes[1]),
+            (&mut w.active, fills[2], strokes[2]),
+        ] {
+            state.weak_bg_fill = fill;
+            state.bg_stroke = stroke;
+            state.corner_radius = CornerRadius::same(8);
+            state.expansion = 0.0;
+        }
+        ui.add_enabled(
+            enabled,
+            egui::Button::new(RichText::new(text).font(semibold(14.5)).color(color))
+                .min_size(vec2(140.0, 34.0)),
+        )
+    })
+    .inner
+}
+
+/// Bouton principal plein, couleur d'accent ; plus clair au survol.
+pub fn primary_button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
+    action_button(
+        ui,
+        enabled,
+        text,
+        ON_ACCENT,
+        [ACCENT, lighten(ACCENT, 0.2), darken(ACCENT, 0.15)],
+        [Stroke::NONE; 3],
+    )
+}
+
+/// Bouton d'arrêt, discret mais rouge ; plus marqué au survol.
+pub fn danger_button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
+    action_button(
+        ui,
+        enabled,
+        text,
+        ERROR,
+        [tint(ERROR, 0.12), tint(ERROR, 0.22), tint(ERROR, 0.32)],
+        [
+            Stroke::new(1.0, tint(ERROR, 0.45)),
+            Stroke::new(1.0, tint(ERROR, 0.75)),
+            Stroke::new(1.0, tint(ERROR, 0.75)),
+        ],
+    )
 }
 
 /// Sélecteur segmenté (choix exclusifs côte à côte) ; bulle d'aide facultative.

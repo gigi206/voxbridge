@@ -293,8 +293,7 @@ impl VoxApp {
                     }
                 } else if present {
                     theme::pill(ui, theme::SUCCESS, "présent");
-                    let button = ui
-                        .add_enabled(in_use.is_none(), theme::danger_button("Supprimer"))
+                    let button = theme::danger_button(ui, in_use.is_none(), "Supprimer")
                         .on_hover_text(format!("libère {} sur le disque", human_size(removable)))
                         .on_disabled_hover_text(in_use.unwrap_or_default());
                     if button.clicked() {
@@ -359,7 +358,7 @@ impl VoxApp {
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let delete = ui.add(theme::danger_button("Supprimer")).clicked();
+                let delete = theme::danger_button(ui, true, "Supprimer").clicked();
                 let cancel = ui.button("Annuler").clicked();
                 (delete, cancel)
             })

@@ -1095,10 +1095,7 @@ impl VoxApp {
         let typed = !self.key_input.trim().is_empty();
         let testing = matches!(self.key_check, Some(KeyCheck::Running(_)));
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(typed, theme::primary_button("Enregistrer"))
-                .clicked()
-            {
+            if theme::primary_button(ui, typed, "Enregistrer").clicked() {
                 self.key_message = secrets::save_gemini_api_key(&self.key_input).err();
                 if self.key_message.is_none() {
                     self.key_input.clear();
@@ -1120,8 +1117,7 @@ impl VoxApp {
             // bouton grisé, avec la raison.
             if let Some(source) = self.key {
                 let stored = source == KeySource::Keyring;
-                let button = ui
-                    .add_enabled(stored, theme::danger_button("Supprimer"))
+                let button = theme::danger_button(ui, stored, "Supprimer")
                     .on_hover_text("retirer la clé du trousseau système")
                     .on_disabled_hover_text(
                         "clé fournie par la variable d'environnement GEMINI_API_KEY, pas \
@@ -1179,7 +1175,7 @@ impl VoxApp {
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let delete = ui.add(theme::danger_button("Supprimer")).clicked();
+                let delete = theme::danger_button(ui, true, "Supprimer").clicked();
                 let cancel = ui.button("Annuler").clicked();
                 (delete, cancel)
             })
@@ -1296,16 +1292,13 @@ impl VoxApp {
         let (running, stopping) = (flow.running(), flow.stopping);
         ui.horizontal(|ui| {
             if running {
-                if ui.add(theme::danger_button("⏹  Arrêter")).clicked() {
+                if theme::danger_button(ui, true, "⏹  Arrêter").clicked() {
                     self.flow_mut(side).restart_pending = false;
                     self.stop(side);
                 }
             } else {
                 let enabled = !blocked && !stopping;
-                if ui
-                    .add_enabled(enabled, theme::primary_button("▶  Démarrer"))
-                    .clicked()
-                {
+                if theme::primary_button(ui, enabled, "▶  Démarrer").clicked() {
                     self.start(side, ctx);
                 }
             }

@@ -702,22 +702,21 @@ impl VoxApp {
         let (start, stop) = ui
             .horizontal(|ui| match &self.subtitles.session {
                 Session::Idle => {
-                    let start = ui
-                        .add_enabled(has_source, theme::primary_button("Démarrer"))
+                    let start = theme::primary_button(ui, has_source, "Démarrer")
                         .on_disabled_hover_text("choisir une application ou le micro");
                     (start.clicked(), false)
                 }
                 Session::Starting(_) => {
-                    ui.add_enabled(false, theme::primary_button("Démarrage…"));
+                    theme::primary_button(ui, false, "Démarrage…");
                     (false, false)
                 }
                 Session::Running(_) => {
-                    let stop = ui.add(theme::danger_button("Arrêter")).clicked();
+                    let stop = theme::danger_button(ui, true, "Arrêter").clicked();
                     ui.label(theme::hint("réglages modifiables après l'arrêt"));
                     (false, stop)
                 }
                 Session::Stopping(_) => {
-                    ui.add_enabled(false, theme::danger_button("Arrêt…"));
+                    theme::danger_button(ui, false, "Arrêt…");
                     (false, false)
                 }
             })

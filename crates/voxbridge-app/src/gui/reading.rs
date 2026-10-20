@@ -408,7 +408,7 @@ impl VoxApp {
 
         ui.horizontal(|ui| {
             if running {
-                if ui.add(theme::danger_button("⏹  Arrêter")).clicked() {
+                if theme::danger_button(ui, true, "⏹  Arrêter").clicked() {
                     self.reading.stop();
                 }
             } else {
@@ -417,10 +417,7 @@ impl VoxApp {
                     ReaderEngine::Local => siwis,
                 };
                 let enabled = ready && !self.reading.text.trim().is_empty();
-                if ui
-                    .add_enabled(enabled, theme::primary_button("▶  Lire"))
-                    .clicked()
-                {
+                if theme::primary_button(ui, enabled, "▶  Lire").clicked() {
                     let text = self.reading.text.clone();
                     self.start_reading(&text, false, ctx);
                 }
