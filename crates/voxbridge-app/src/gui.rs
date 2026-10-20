@@ -1225,7 +1225,6 @@ impl VoxApp {
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
-        let (weights, present) = self.hibiki_present;
         // Toute la barre (marges comprises) déplace la fenêtre.
         theme::title_bar_drag(ui, ui.max_rect().expand2(egui::vec2(20.0, 10.0)));
         ui.horizontal(|ui| {
@@ -1243,24 +1242,12 @@ impl VoxApp {
             ui.add_space(12.0);
             ui.label(theme::hint("traduction vocale en temps réel"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // De droite à gauche : boutons de la fenêtre, poids Hibiki, clé Gemini.
+                // De droite à gauche : boutons de la fenêtre, clé Gemini (les
+                // poids d'Hibiki sont dans l'onglet Traduction, avec Hibiki).
                 ui.spacing_mut().item_spacing.x = 2.0;
                 theme::window_buttons(ui);
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.add_space(10.0);
-                if present {
-                    theme::pill(
-                        ui,
-                        theme::SUCCESS,
-                        &format!("{} : poids présents", weights.label()),
-                    );
-                } else {
-                    theme::pill(
-                        ui,
-                        theme::WARNING,
-                        &format!("{} : poids absents", weights.label()),
-                    );
-                }
                 self.key_button(ui);
             });
         });
