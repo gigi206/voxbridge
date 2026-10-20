@@ -140,7 +140,9 @@ pub struct ReconnectConfig {
     /// Silence de sortie de l'ancienne connexion qui termine le drainage.
     pub drain_quiet: Duration,
     pub drain_max: Duration,
-    /// Délai maximal entre l'ouverture et le `setupComplete`.
+    /// Délai maximal entre l'ouverture et le `setupComplete` : 0,25 à 0,56 s
+    /// d'habitude, mais 2 setups sur 10 sans réponse et 1 en 5,3 s le
+    /// 2026-10-20 ; un nouvel essai aboutit alors en général tout de suite.
     pub setup_timeout: Duration,
     /// Délai sans `serverContent` malgré de l'audio envoyé avant de reconnecter,
     /// une fois que la connexion a répondu (le serveur répond en continu,
@@ -164,7 +166,7 @@ impl Default for ReconnectConfig {
             quiet_input: Duration::from_millis(400),
             drain_quiet: Duration::from_millis(800),
             drain_max: Duration::from_secs(8),
-            setup_timeout: Duration::from_secs(10),
+            setup_timeout: Duration::from_secs(4),
             watchdog: Duration::from_secs(3),
             watchdog_startup: Duration::from_secs(8),
             backoff_base: Duration::from_secs(1),
@@ -984,16 +986,17 @@ mod tests {
         let t0 = Instant::now();
         let mut r = ready(t0);
         r.handle(Event::Closed { conn: 0 }, t0);
-        assert_eq!(r.handle(Event::Tick, t0 + ms(9_900)), vec![]);
+        let limit = ReconnectConfig::default().setup_timeout;
+        assert_eq!(r.handle(Event::Tick, t0 + limit - ms(100)), vec![]);
         assert_eq!(
-            r.handle(Event::Tick, t0 + secs(10)),
+            r.handle(Event::Tick, t0 + limit),
             vec![
                 Action::Close { conn: 1 },
                 Action::Status(EngineStatus::Reconnecting { attempt: 1 }),
             ]
         );
         assert_eq!(
-            r.handle(Event::Tick, t0 + secs(11)),
+            r.handle(Event::Tick, t0 + limit + secs(1)),
             vec![Action::Open {
                 conn: 2,
                 resume_handle: None

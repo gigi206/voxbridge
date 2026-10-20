@@ -17,7 +17,6 @@
 
 use std::collections::VecDeque;
 use std::sync::mpsc;
-use std::time::Duration;
 
 use voxbridge_core::config::{EngineKind, Lang, Side};
 use voxbridge_core::engine::{
@@ -26,7 +25,6 @@ use voxbridge_core::engine::{
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::GeminiEngine;
-use voxbridge_gemini::reconnect::ReconnectConfig;
 
 use crate::flows;
 
@@ -50,10 +48,6 @@ const END_WINDOW: (f64, f64) = (3.0, 1.0);
 const TEXT_LAG: f64 = 2.0;
 /// Débuts et fins de parole gardés.
 const KEPT_MARKS: usize = 64;
-/// Attente du `setupComplete` avant un nouvel essai : 0,25 à 0,56 s d'habitude,
-/// mais 2 setups sur 10 sans réponse et 1 en 5,3 s (2026-10-20) ; le texte de
-/// l'audio reçu entre-temps n'est pas perdu (`keep_early_audio`).
-const SETUP_TIMEOUT: Duration = Duration::from_secs(4);
 /// Audio en attente vers le moteur, et audio traduit avant d'être jeté : 2 s.
 const INPUT_RING: usize = STT_RATE as usize * 2;
 const OUTPUT_RING: usize = 48_000;
@@ -250,10 +244,7 @@ impl Translation {
             context_window_compression: Some(
                 flows::gemini_compression().map_err(|e| e.to_string())?,
             ),
-            reconnect: ReconnectConfig {
-                setup_timeout: SETUP_TIMEOUT,
-                ..flows::gemini_reconnect_config().map_err(|e| e.to_string())?
-            },
+            reconnect: flows::gemini_reconnect_config().map_err(|e| e.to_string())?,
             fault: flows::gemini_fault().map_err(|e| e.to_string())?,
             keep_early_audio: true,
         });
