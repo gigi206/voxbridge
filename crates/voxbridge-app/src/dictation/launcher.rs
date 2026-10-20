@@ -21,8 +21,32 @@ pub fn desktop_path() -> Option<PathBuf> {
     Some(data_home()?.join(format!("applications/{APP_ID}.desktop")))
 }
 
+fn icon_theme() -> Option<PathBuf> {
+    Some(data_home()?.join("icons/hicolor"))
+}
+
 fn icon_path() -> Option<PathBuf> {
-    Some(data_home()?.join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg")))
+    Some(icon_theme()?.join(format!("scalable/apps/{APP_ID}.svg")))
+}
+
+/// Icône ajoutée ou retirée : si le thème a un cache (`icon-theme.cache`,
+/// écrit par d'autres applications), la date du dossier du thème est mise
+/// à jour. GTK et GNOME Shell tiennent un cache pour périmé quand le dossier
+/// est plus récent, et relisent alors les icônes ; sinon l'icône reste
+/// introuvable (vu le 2026-10-20 : cache du 29 septembre sans voxbridge,
+/// icône absente du menu des applications).
+fn refresh_icon_theme() {
+    if let Some(theme) = icon_theme() {
+        refresh_theme_dir(&theme);
+    }
+}
+
+fn refresh_theme_dir(theme: &Path) {
+    if theme.join("icon-theme.cache").is_file()
+        && let Ok(dir) = std::fs::File::open(theme)
+    {
+        let _ = dir.set_modified(std::time::SystemTime::now());
+    }
 }
 
 pub fn installed() -> bool {
@@ -105,6 +129,7 @@ pub fn install() -> Result<PathBuf, String> {
         }
         std::fs::write(path, content).map_err(|e| format!("{} : {e}", path.display()))?;
     }
+    refresh_icon_theme();
     Ok(desktop)
 }
 
@@ -117,6 +142,7 @@ pub fn remove() -> Result<(), String> {
             Err(e) => return Err(format!("{} : {e}", path.display())),
         }
     }
+    refresh_icon_theme();
     Ok(())
 }
 
@@ -152,6 +178,35 @@ mod tests {
         assert!(spaced.contains("\nExec=\"/home/g/Mes Applis/voxbridge\"\n"));
         assert!(desktop_entry(Path::new("/tmp/100%/voxbridge")).is_err());
         assert!(desktop_entry(Path::new("/tmp/$HOME/voxbridge")).is_err());
+    }
+
+    #[test]
+    fn a_theme_with_a_cache_is_marked_newer_than_its_cache() {
+        use std::time::{Duration, SystemTime};
+        let theme = std::env::temp_dir().join(format!("voxbridge-icones-{}", std::process::id()));
+        std::fs::create_dir_all(&theme).unwrap();
+        let cache = theme.join("icon-theme.cache");
+        std::fs::write(&cache, b"").unwrap();
+        // Cache et dossier du même âge (comme chez l'utilisateur) : cache cru à jour.
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        for path in [&cache, &theme] {
+            std::fs::File::open(path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        refresh_theme_dir(&theme);
+        let modified = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        assert!(modified(&theme) > modified(&cache) + Duration::from_secs(60));
+        // Sans cache : rien n'est touché.
+        std::fs::remove_file(&cache).unwrap();
+        std::fs::File::open(&theme)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        refresh_theme_dir(&theme);
+        assert_eq!(modified(&theme), old);
+        std::fs::remove_dir_all(&theme).unwrap();
     }
 
     #[test]
