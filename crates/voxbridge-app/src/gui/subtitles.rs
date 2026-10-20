@@ -152,6 +152,15 @@ impl SubtitlesUi {
     }
 }
 
+/// Superposition : réglage modifiable aussi pendant la session.
+fn overlay_checkbox(ui: &mut egui::Ui, overlay: &mut bool) {
+    ui.checkbox(overlay, "Aussi en bas de l'écran, par-dessus les fenêtres")
+        .on_hover_text(
+            "Les deux dernières phrases, même par-dessus une vidéo en plein écran ; \
+             les clics passent au travers. Modifiable pendant la session.",
+        );
+}
+
 /// Heure de la session : 00:01:23.
 fn clock(t: f64) -> String {
     let s = t.max(0.0) as u64;
@@ -296,6 +305,7 @@ fn partial_line(ui: &mut egui::Ui, label: &str, color: Color32, p: &Partial) {
 impl VoxApp {
     /// Ouverture, arrêt et événements de la session (appelé à chaque image).
     pub(super) fn drain_subtitles(&mut self) {
+        let overlay = self.cfg.subtitles.overlay;
         let s = &mut self.subtitles;
         match &s.session {
             Session::Starting(rx) => match rx.try_recv() {
@@ -321,6 +331,17 @@ impl VoxApp {
             let events: Vec<SubtitleEvent> = rx.try_iter().collect();
             for event in events {
                 s.on_event(event);
+            }
+        }
+        // La case de la superposition reste modifiable pendant la session.
+        if let Session::Running(session) = &mut s.session
+            && session.overlay() != overlay
+        {
+            if overlay {
+                s.overlay = None;
+            }
+            if let Err(e) = session.set_overlay(overlay) {
+                s.overlay = Some(e);
             }
         }
         if let Session::Running(session) = &s.session {
@@ -414,6 +435,7 @@ impl VoxApp {
         if matches!(self.subtitles.session, Session::Running(_)) {
             theme::section(ui, "En direct");
             self.subtitle_live(ui);
+            overlay_checkbox(ui, &mut self.cfg.subtitles.overlay);
             if let Some(m) = &self.subtitles.overlay {
                 ui.label(theme::hint(m).color(theme::WARNING));
             }
@@ -553,14 +575,7 @@ impl VoxApp {
             "Le son de l'application est lu sans changer sa sortie. On peut sous-titrer \
              pendant une traduction ou une dictée.",
         ));
-        ui.checkbox(
-            &mut self.cfg.subtitles.overlay,
-            "Aussi en bas de l'écran, par-dessus les fenêtres",
-        )
-        .on_hover_text(
-            "Les deux dernières phrases, même par-dessus une vidéo en plein écran ; \
-             les clics passent au travers.",
-        );
+        overlay_checkbox(ui, &mut self.cfg.subtitles.overlay);
     }
 
     fn subtitle_engine(&mut self, ui: &mut egui::Ui) {

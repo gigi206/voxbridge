@@ -177,6 +177,10 @@ pub struct Subtitles {
     captures: Vec<Source>,
     app_stats: Option<Arc<AppCaptureStats>>,
     levels: Levels,
+    /// Superposition en cours : son drapeau d'arrêt et son fil.
+    overlay: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    two_voices: bool,
+    events: mpsc::Sender<SubtitleEvent>,
 }
 
 impl Subtitles {
@@ -202,6 +206,9 @@ impl Subtitles {
             captures: Vec::new(),
             app_stats: None,
             levels: Arc::default(),
+            overlay: None,
+            two_voices: settings.voices.len() == 2,
+            events: events.clone(),
         };
         let t0 = Instant::now();
         for (voice, source, lang) in &settings.voices {
@@ -249,21 +256,41 @@ impl Subtitles {
                 .map_err(|e| e.to_string())?;
             session.workers.push(join);
         }
-        if settings.overlay {
-            let feed = overlay::spawn_feed(
-                transcript.clone(),
-                stop.clone(),
-                settings.voices.len() == 2,
-                events.clone(),
-            )
-            .map_err(|e| e.to_string())?;
-            session.workers.push(feed);
-        }
+        session.set_overlay(settings.overlay)?;
         Ok(session)
     }
 
     pub fn transcript(&self) -> SharedTranscript {
         self.transcript.clone()
+    }
+
+    /// Superposition demandée (lancée, ou en échec signalé).
+    pub fn overlay(&self) -> bool {
+        self.overlay.is_some()
+    }
+
+    /// Affiche ou cache la superposition pendant la session. L'arrêt
+    /// n'attend pas : le fil (fermeture du processus comprise) est rejoint à
+    /// la fin de la session.
+    pub fn set_overlay(&mut self, on: bool) -> Result<(), String> {
+        if on == self.overlay.is_some() {
+            return Ok(());
+        }
+        if let Some((stop, join)) = self.overlay.take() {
+            stop.store(true, Ordering::Relaxed);
+            self.workers.push(join);
+            return Ok(());
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let join = overlay::spawn_feed(
+            self.transcript.clone(),
+            stop.clone(),
+            self.two_voices,
+            self.events.clone(),
+        )
+        .map_err(|e| e.to_string())?;
+        self.overlay = Some((stop, join));
+        Ok(())
     }
 
     /// Crête du son reçu sur `voice` au dernier passage (0 à 1).
@@ -283,6 +310,7 @@ impl Subtitles {
 impl Drop for Subtitles {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        let _ = self.set_overlay(false);
         for join in self.workers.drain(..) {
             let _ = join.join();
         }
