@@ -633,7 +633,11 @@ impl VoxApp {
                 }
                 ui.checkbox(
                     &mut self.cfg.subtitles.fallback,
-                    "Si Gemini échoue, Nemotron (local) prend le relais",
+                    "Si Gemini échoue, le moteur local prend le relais",
+                )
+                .on_hover_text(
+                    "Hybride (Nemotron puis Cohere, presque aussi juste que Gemini) si Cohere \
+                     est installé et la langue précise ; sinon Nemotron seul, moins juste.",
                 );
                 if self.key.is_none() {
                     theme::callout(
@@ -656,7 +660,7 @@ impl VoxApp {
         if engine != SubtitleEngine::Gemini || fallback {
             models.push(AsrModel::Nemotron);
         }
-        if engine == SubtitleEngine::Hybrid {
+        if engine == SubtitleEngine::Hybrid || fallback {
             models.push(AsrModel::Cohere);
         }
         let speakers = self.cfg.subtitles.speakers && self.cfg.subtitles.app.is_some();
@@ -672,6 +676,7 @@ impl VoxApp {
                         AsrModel::Silero => "Silero (découpage)",
                         AsrModel::Nemotron if fallback => "Nemotron (relais)",
                         AsrModel::Nemotron => "Nemotron",
+                        AsrModel::Cohere if fallback => "Cohere (relais, facultatif)",
                         AsrModel::Cohere => "Cohere",
                         AsrModel::Speakers => "TitaNet (voix)",
                     }));
@@ -938,7 +943,10 @@ impl VoxApp {
         match model {
             AsrModel::Silero => true,
             AsrModel::Nemotron => s.engine != SubtitleEngine::Gemini || s.fallback,
-            AsrModel::Cohere => s.engine == SubtitleEngine::Hybrid,
+            AsrModel::Cohere => {
+                s.engine == SubtitleEngine::Hybrid
+                    || (s.engine == SubtitleEngine::Gemini && s.fallback)
+            }
             AsrModel::Speakers => s.speakers && s.app.is_some(),
         }
     }

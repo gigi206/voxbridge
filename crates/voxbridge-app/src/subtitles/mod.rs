@@ -333,6 +333,14 @@ enum Engine {
     Local(Box<LocalSubtitles>, &'static str),
 }
 
+/// Relais nommé dans les messages.
+fn relay_name(engine: &Engine) -> &'static str {
+    match engine.name() {
+        "hybride" => "le moteur hybride (Nemotron et Cohere)",
+        _ => "Nemotron",
+    }
+}
+
 impl Engine {
     fn name(&self) -> &'static str {
         match self {
@@ -456,6 +464,19 @@ impl VoiceWorker {
         ))
     }
 
+    /// Relais de Gemini : hybride si Cohere est installé et la langue précise
+    /// (sous-titres : 3,5 % d'erreurs contre 12,9 % pour Nemotron seul, S-h
+    /// §13 ; Cohere : ≈ 4,5 s de chargement, 3,7 Go), sinon Nemotron seul.
+    fn relay(&self) -> Result<Engine, String> {
+        if installed(AsrModel::Cohere).is_ok()
+            && self.lang.as_str() != "auto"
+            && let Ok(engine) = self.local(true)
+        {
+            return Ok(engine);
+        }
+        self.local(false)
+    }
+
     /// Empreinte de voix (plusieurs interlocuteurs) ; Silero découpe les phrases.
     fn voice_prints(&self) -> Result<VoicePrint, String> {
         installed(AsrModel::Silero)?;
@@ -471,12 +492,13 @@ impl VoiceWorker {
         };
         match primary {
             Err(e) if self.engine == SubtitleEngine::Gemini && self.fallback => {
-                let engine = self
-                    .local(false)
-                    .map_err(|l| format!("{e} ; relais : {l}"))?;
+                let engine = self.relay().map_err(|l| format!("{e} ; relais : {l}"))?;
                 self.send(SubtitleEvent::Notice {
                     voice: self.voice,
-                    message: format!("Gemini indisponible ({e}) : Nemotron prend le relais"),
+                    message: format!(
+                        "Gemini indisponible ({e}) : {} prend le relais",
+                        relay_name(&engine)
+                    ),
                 });
                 Ok(engine)
             }
@@ -683,7 +705,7 @@ impl VoiceWorker {
                 // Gemini arrêté : relais local, segments numérotés à la suite.
                 let relay = (matches!(engine, Engine::Turns(..) | Engine::Gemini(..))
                     && self.fallback)
-                    .then(|| self.local(false));
+                    .then(|| self.relay());
                 match relay {
                     Some(Ok(local)) => {
                         engine = local;
@@ -691,7 +713,10 @@ impl VoiceWorker {
                         id_base = next_id;
                         self.send(SubtitleEvent::Notice {
                             voice: self.voice,
-                            message: format!("Gemini arrêté ({error}) : Nemotron prend le relais"),
+                            message: format!(
+                                "Gemini arrêté ({error}) : {} prend le relais",
+                                relay_name(&engine)
+                            ),
                         });
                     }
                     Some(Err(relay_error)) => {
