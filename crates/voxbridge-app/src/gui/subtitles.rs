@@ -1,0 +1,890 @@
+//! Onglet « Sous-titres » : ce que disent l'interlocuteur (son d'une
+//! application) et moi (micro), écrit au fil de la conversation. La session
+//! tourne dans ses propres fils (la fenêtre peut être cachée) ; l'onglet en
+//! montre l'état et l'historique, et l'enregistre dans le dossier Documents.
+//! La transcription reste en mémoire jusqu'au démarrage suivant.
+
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
+use std::time::Instant;
+
+use eframe::egui::{self, Color32, FontId, Margin, RichText, TextFormat};
+use voxbridge_core::config::{Lang, SubtitleEngine};
+use voxbridge_core::transcript::{Entry, Partial, Transcript, Voice};
+use voxbridge_gemini::models::Family;
+use voxbridge_sherpa::asr::AsrModel;
+
+use super::VoxApp;
+use super::dictation::LANGUAGES;
+use super::local_models::LocalModel;
+use super::models::model_combo;
+use crate::subtitles::{
+    SOUND_HOLD, SOUND_PEAK, SharedTranscript, Source, SubtitleEvent, SubtitleSettings, Subtitles,
+    lock_transcript,
+};
+use crate::{secrets, theme};
+
+/// Phrases affichées au plus (l'enregistrement reprend tout).
+const SHOWN: usize = 200;
+/// Hauteur de l'historique : la place visible restante, au moins ceci.
+const HISTORY_MIN_HEIGHT: f32 = 160.0;
+/// Place gardée sous l'historique (boutons, indications, marges).
+const BELOW_HISTORY: f32 = 110.0;
+/// Code de la détection automatique de la langue.
+const AUTO: &str = "auto";
+
+enum Session {
+    Idle,
+    /// Captures en cours d'ouverture (hors du fil de la fenêtre : le fil
+    /// PipeWire peut être occupé par l'arrêt d'une traduction).
+    Starting(mpsc::Receiver<Result<Subtitles, String>>),
+    Running(Subtitles),
+    /// Arrêt en arrière-plan : fils des voies rejoints, captures fermées,
+    /// derniers segments du moteur local écrits.
+    Stopping(JoinHandle<()>),
+}
+
+/// État affiché d'une voie.
+#[derive(Default)]
+struct VoiceState {
+    engine: Option<&'static str>,
+    notice: Option<String>,
+    failed: Option<String>,
+    /// Dernière crête au-dessus de [`SOUND_PEAK`].
+    heard: Option<Instant>,
+}
+
+pub(super) struct SubtitlesUi {
+    session: Session,
+    events: Option<mpsc::Receiver<SubtitleEvent>>,
+    /// Transcription de la dernière session, gardée après l'arrêt.
+    transcript: Option<SharedTranscript>,
+    /// Voies de la session et leur source.
+    voices: Vec<(Voice, Source)>,
+    states: [VoiceState; 2],
+    error: Option<String>,
+    saved: Option<Result<PathBuf, String>>,
+    /// Démarrage de la session (heure locale) : nom des enregistrements.
+    started: Option<chrono::DateTime<chrono::Local>>,
+}
+
+impl Default for SubtitlesUi {
+    fn default() -> Self {
+        Self {
+            session: Session::Idle,
+            events: None,
+            transcript: None,
+            voices: Vec::new(),
+            states: Default::default(),
+            error: None,
+            saved: None,
+            started: None,
+        }
+    }
+}
+
+fn slot(voice: Voice) -> usize {
+    match voice {
+        Voice::Them => 0,
+        Voice::Me => 1,
+    }
+}
+
+fn voice_color(voice: Voice) -> Color32 {
+    match voice {
+        Voice::Them => theme::ACCENT,
+        Voice::Me => theme::SUCCESS,
+    }
+}
+
+impl SubtitlesUi {
+    /// Session ouverte, en cours d'ouverture ou d'arrêt.
+    pub(super) fn busy(&self) -> bool {
+        !matches!(self.session, Session::Idle)
+    }
+
+    /// Arrêt immédiat (fermeture de voxbridge) : attend la fin des captures.
+    pub(super) fn shutdown(&mut self) {
+        match std::mem::replace(&mut self.session, Session::Idle) {
+            Session::Idle => {}
+            Session::Starting(rx) => {
+                if let Ok(Ok(session)) = rx.recv() {
+                    drop(session);
+                }
+            }
+            Session::Running(session) => drop(session),
+            Session::Stopping(join) => {
+                let _ = join.join();
+            }
+        }
+    }
+
+    /// Arrêt en arrière-plan : la fenêtre ne se fige pas.
+    fn stop(&mut self) {
+        let join = match std::mem::replace(&mut self.session, Session::Idle) {
+            Session::Running(session) => std::thread::spawn(move || drop(session)),
+            Session::Starting(rx) => std::thread::spawn(move || {
+                if let Ok(Ok(session)) = rx.recv() {
+                    drop(session);
+                }
+            }),
+            other => {
+                self.session = other;
+                return;
+            }
+        };
+        self.session = Session::Stopping(join);
+    }
+
+    fn on_event(&mut self, event: SubtitleEvent) {
+        match event {
+            SubtitleEvent::Ready { voice, engine } => {
+                self.states[slot(voice)].engine = Some(engine);
+            }
+            SubtitleEvent::Notice { voice, message } => {
+                self.states[slot(voice)].notice = Some(message);
+            }
+            SubtitleEvent::Failed { voice, message } => {
+                self.states[slot(voice)].failed = Some(message);
+            }
+        }
+    }
+}
+
+/// Heure de la session : 00:01:23.
+fn clock(t: f64) -> String {
+    let s = t.max(0.0) as u64;
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// Langue d'une voie ; « automatique » si `auto` est permis.
+fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut Lang, auto: bool) {
+    let current = if value.as_str() == AUTO {
+        "automatique".to_owned()
+    } else {
+        LANGUAGES
+            .iter()
+            .find(|(c, _)| *c == value.as_str())
+            .map_or_else(|| value.to_string(), |(_, n)| (*n).to_owned())
+    };
+    egui::ComboBox::from_id_salt(id)
+        .width(theme::field_width(ui))
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            for (code, name) in LANGUAGES {
+                ui.selectable_value(value, Lang::new(*code), *name);
+            }
+            if auto {
+                ui.selectable_value(value, Lang::new(AUTO), "automatique");
+            }
+        });
+}
+
+/// Dossier des enregistrements : Documents, sinon le dossier personnel.
+fn export_dir() -> Option<PathBuf> {
+    let dirs = directories::UserDirs::new()?;
+    Some(
+        dirs.document_dir()
+            .filter(|d| d.is_dir())
+            .unwrap_or(dirs.home_dir())
+            .to_path_buf(),
+    )
+}
+
+/// Nom d'un enregistrement : date et heure du démarrage de la session.
+fn file_stem(started: Option<chrono::DateTime<chrono::Local>>) -> String {
+    started.map_or_else(
+        || "sous-titres".to_owned(),
+        |t| format!("sous-titres-{}", t.format("%Y-%m-%d-%Hh%M")),
+    )
+}
+
+/// Écrit `content` dans `dir` sous un nom libre (`stem`.srt, `stem`-2.srt…) :
+/// jamais par-dessus un fichier existant.
+fn save_new(dir: &Path, stem: &str, ext: &str, content: &str) -> Result<PathBuf, String> {
+    for n in 1..1000 {
+        let name = if n == 1 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem}-{n}.{ext}")
+        };
+        let path = dir.join(name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                return file
+                    .write_all(content.as_bytes())
+                    .map(|()| path.clone())
+                    .map_err(|e| format!("{} : {e}", path.display()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{} : {e}", path.display())),
+        }
+    }
+    Err(format!(
+        "trop de fichiers « sous-titres » dans {}",
+        dir.display()
+    ))
+}
+
+fn save(transcript: &Transcript, stem: &str, ext: &str) -> Result<PathBuf, String> {
+    let dir = export_dir().ok_or("dossier personnel introuvable")?;
+    let content = match ext {
+        "srt" => transcript.to_srt(),
+        _ => transcript.to_text(),
+    };
+    save_new(&dir, stem, ext, &content)
+}
+
+/// Une phrase de l'historique : heure, voie, texte.
+fn entry_line(ui: &mut egui::Ui, e: &Entry) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &clock(e.at()),
+        0.0,
+        TextFormat::simple(FontId::monospace(11.0), theme::TEXT_FAINT),
+    );
+    job.append(
+        e.voice.label(),
+        8.0,
+        TextFormat::simple(theme::semibold(13.0), voice_color(e.voice)),
+    );
+    // Texte provisoire (hybride) : plus pâle jusqu'à sa réécriture.
+    let color = if e.provisional {
+        theme::TEXT_SUB
+    } else {
+        theme::TEXT
+    };
+    job.append(
+        &e.text,
+        8.0,
+        TextFormat::simple(FontId::proportional(14.0), color),
+    );
+    ui.add(egui::Label::new(job).wrap());
+}
+
+/// Phrase en cours d'une voie, en italique.
+fn partial_line(ui: &mut egui::Ui, voice: Voice, p: &Partial) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        "en cours",
+        0.0,
+        TextFormat::simple(FontId::monospace(11.0), theme::TEXT_FAINT),
+    );
+    job.append(
+        voice.label(),
+        8.0,
+        TextFormat::simple(theme::semibold(13.0), voice_color(voice)),
+    );
+    job.append(
+        &format!("{}…", p.text),
+        8.0,
+        TextFormat {
+            font_id: FontId::proportional(14.0),
+            color: theme::TEXT_SUB,
+            italics: true,
+            ..Default::default()
+        },
+    );
+    ui.add(egui::Label::new(job).wrap());
+}
+
+impl VoxApp {
+    /// Ouverture, arrêt et événements de la session (appelé à chaque image).
+    pub(super) fn drain_subtitles(&mut self) {
+        let s = &mut self.subtitles;
+        match &s.session {
+            Session::Starting(rx) => match rx.try_recv() {
+                Ok(Ok(session)) => {
+                    s.transcript = Some(session.transcript());
+                    s.session = Session::Running(session);
+                }
+                Ok(Err(e)) => {
+                    s.error = Some(e);
+                    s.session = Session::Idle;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => s.session = Session::Idle,
+                Err(mpsc::TryRecvError::Empty) => {}
+            },
+            Session::Stopping(join) if join.is_finished() => {
+                if let Session::Stopping(join) = std::mem::replace(&mut s.session, Session::Idle) {
+                    let _ = join.join();
+                }
+            }
+            _ => {}
+        }
+        if let Some(rx) = &s.events {
+            let events: Vec<SubtitleEvent> = rx.try_iter().collect();
+            for event in events {
+                s.on_event(event);
+            }
+        }
+        if let Session::Running(session) = &s.session {
+            for (voice, _) in &s.voices {
+                if session.level(*voice) > SOUND_PEAK {
+                    s.states[slot(*voice)].heard = Some(Instant::now());
+                }
+            }
+            // Toutes les voies arrêtées sur une erreur : rien ne viendra plus.
+            if !s.voices.is_empty()
+                && s.voices
+                    .iter()
+                    .all(|(v, _)| s.states[slot(*v)].failed.is_some())
+            {
+                s.stop();
+            }
+        }
+    }
+
+    pub(super) fn start_subtitles(&mut self, ctx: &egui::Context) {
+        let settings = SubtitleSettings::from_config(&self.cfg);
+        let s = &mut self.subtitles;
+        s.voices = settings
+            .voices
+            .iter()
+            .map(|(voice, source, _)| (*voice, source.clone()))
+            .collect();
+        s.states = Default::default();
+        s.error = None;
+        s.saved = None;
+        s.started = Some(chrono::Local::now());
+        s.transcript = None;
+        let (events, rx) = mpsc::channel();
+        let (done, started) = mpsc::channel();
+        let pw = self.pw.clone();
+        let ctx = ctx.clone();
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
+        std::thread::spawn(move || {
+            let key = secrets::gemini_api_key().map(|(key, _)| key);
+            let session = Subtitles::start(pw, settings, key, events, notify.clone());
+            let _ = done.send(session);
+            notify();
+        });
+        s.events = Some(rx);
+        s.session = Session::Starting(started);
+    }
+
+    pub(super) fn subtitles_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let failed = self
+            .subtitles
+            .voices
+            .iter()
+            .any(|(v, _)| self.subtitles.states[slot(*v)].failed.is_some());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Sous-titres")
+                    .font(theme::semibold(17.0))
+                    .color(theme::TEXT),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (color, text) = match &self.subtitles.session {
+                    Session::Idle => (theme::TEXT_FAINT, "arrêtés"),
+                    Session::Starting(_) => (theme::WARNING, "démarrage…"),
+                    Session::Running(_) if failed => (theme::WARNING, "en partie arrêtés"),
+                    Session::Running(_) => (theme::SUCCESS, "en cours"),
+                    Session::Stopping(_) => (theme::WARNING, "arrêt…"),
+                };
+                theme::pill(ui, color, text);
+            });
+        });
+        ui.label(theme::hint(
+            "Ce que disent ton interlocuteur (le son d'une application) et toi (ton micro), \
+             écrit au fil de la conversation.",
+        ));
+        ui.add_space(2.0);
+
+        // Pendant la session, les réglages (figés) laissent la place à
+        // l'historique.
+        if !self.subtitles.busy() {
+            theme::section(ui, "Sources");
+            self.subtitle_sources(ui);
+            theme::section(ui, "Moteur");
+            self.subtitle_engine(ui);
+            ui.add_space(4.0);
+        }
+        self.subtitle_start_stop(ui, ctx);
+        if let Some(e) = &self.subtitles.error {
+            theme::callout(ui, theme::ERROR, e);
+        }
+        if matches!(self.subtitles.session, Session::Running(_)) {
+            theme::section(ui, "En direct");
+            self.subtitle_live(ui);
+        } else {
+            // Session arrêtée (par l'utilisateur, ou toutes les voies en
+            // échec) : pourquoi une voie s'est arrêtée.
+            let s = &self.subtitles;
+            for (voice, _) in &s.voices {
+                if let Some(e) = &s.states[slot(*voice)].failed {
+                    theme::callout(ui, theme::ERROR, &format!("{} : {e}", voice.label()));
+                }
+            }
+        }
+        theme::section(ui, "Historique");
+        self.subtitle_history(ui);
+    }
+
+    fn subtitle_sources(&mut self, ui: &mut egui::Ui) {
+        let mut apps: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|n| n.is_foreign_app_stream())
+            .map(|n| n.app.clone())
+            .collect();
+        apps.sort();
+        apps.dedup();
+        let (mics, default_label) = self.mic_choices();
+        let hybrid = self.cfg.subtitles.engine == SubtitleEngine::Hybrid;
+        let s = &mut self.cfg.subtitles;
+        egui::Grid::new("sous_titres_sources")
+            .num_columns(2)
+            .spacing([16.0, 10.0])
+            .show(ui, |ui| {
+                ui.label(theme::sub("Interlocuteur"));
+                let current = s.app.clone();
+                egui::ComboBox::from_id_salt("sous_titres_appli")
+                    .width(theme::field_width(ui))
+                    .selected_text(current.clone().unwrap_or_else(|| "aucune".to_owned()))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut s.app, None, "aucune");
+                        if apps.is_empty() {
+                            ui.label("aucune appli ne joue de son");
+                        }
+                        if let Some(app) = &current
+                            && !apps.contains(app)
+                        {
+                            ui.label(format!("{app} (silencieuse)"));
+                        }
+                        for app in &apps {
+                            ui.selectable_value(&mut s.app, Some(app.clone()), app);
+                        }
+                    });
+                ui.end_row();
+                ui.label(theme::sub("Sa langue"));
+                ui.add_enabled_ui(s.app.is_some(), |ui| {
+                    lang_combo(ui, "sous_titres_langue_appli", &mut s.app_language, !hybrid);
+                });
+                ui.end_row();
+
+                ui.checkbox(&mut s.mic_enabled, theme::sub("Moi"))
+                    .on_hover_text("sous-titrer aussi ce que je dis au micro");
+                ui.add_enabled_ui(s.mic_enabled, |ui| {
+                    let selected = s
+                        .mic
+                        .as_ref()
+                        .and_then(|m| mics.iter().find(|(n, _)| n == m))
+                        .map_or(default_label.clone(), |(_, desc)| desc.clone());
+                    egui::ComboBox::from_id_salt("sous_titres_micro")
+                        .width(theme::field_width(ui))
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut s.mic, None, default_label.clone());
+                            for (name, desc) in &mics {
+                                ui.selectable_value(&mut s.mic, Some(name.clone()), desc);
+                            }
+                        });
+                });
+                ui.end_row();
+                ui.label(theme::sub("Ma langue"));
+                ui.add_enabled_ui(s.mic_enabled, |ui| {
+                    lang_combo(ui, "sous_titres_langue_micro", &mut s.mic_language, !hybrid);
+                });
+                ui.end_row();
+            });
+        let s = &self.cfg.subtitles;
+        if s.app.is_none() && !s.mic_enabled {
+            ui.label(theme::hint(
+                "Choisir une application, le micro, ou les deux.",
+            ));
+        }
+        if s.app.is_some() && s.mic_enabled {
+            ui.label(
+                theme::hint(
+                    "Casque nécessaire avec le micro : sinon il entend aussi l'interlocuteur, \
+                     dont les phrases s'écrivent en double sous « Moi ».",
+                )
+                .color(theme::WARNING),
+            );
+        }
+        let auto = |l: &Lang| l.as_str() == AUTO;
+        if hybrid
+            && ((s.app.is_some() && auto(&s.app_language))
+                || (s.mic_enabled && auto(&s.mic_language)))
+        {
+            ui.label(
+                theme::hint(
+                    "Le moteur hybride a besoin d'une langue précise (pas « automatique »).",
+                )
+                .color(theme::WARNING),
+            );
+        }
+        ui.label(theme::hint(
+            "Le son de l'application est lu sans changer sa sortie. On peut sous-titrer \
+             pendant une traduction ou une dictée.",
+        ));
+    }
+
+    fn subtitle_engine(&mut self, ui: &mut egui::Ui) {
+        theme::segmented(
+            ui,
+            &mut self.cfg.subtitles.engine,
+            &[
+                (
+                    SubtitleEngine::Gemini,
+                    "Gemini · cloud",
+                    Some("Le plus juste aux essais ; l'audio est envoyé à Google."),
+                ),
+                (
+                    SubtitleEngine::Nemotron,
+                    "Nemotron · local",
+                    Some("Rapide et léger, un peu moins juste ; rien n'est envoyé."),
+                ),
+                (
+                    SubtitleEngine::Hybrid,
+                    "hybride · local",
+                    Some(
+                        "Nemotron en direct, réécrit par Cohere à la fin de chaque phrase ; \
+                         3,7 Go de mémoire pendant les sous-titres.",
+                    ),
+                ),
+            ],
+        );
+        let engine = self.cfg.subtitles.engine;
+        match engine {
+            SubtitleEngine::Gemini => {
+                ui.label(theme::hint(
+                    "Gratuit et sans limite de requêtes ; chaque phrase s'écrit ≈ 1 s après \
+                     sa fin.",
+                ));
+                egui::Grid::new("sous_titres_gemini")
+                    .num_columns(2)
+                    .spacing([16.0, 10.0])
+                    .show(ui, |ui| {
+                        ui.label(theme::sub("Modèle"));
+                        model_combo(
+                            ui,
+                            "sous_titres_modele",
+                            Family::Transcribe,
+                            &mut self.cfg.gemini.transcribe_model,
+                            &self.models,
+                            None,
+                        );
+                        ui.end_row();
+                    });
+                if let Some(note) = self
+                    .models
+                    .missing_note(Family::Transcribe, &self.cfg.gemini.transcribe_model)
+                {
+                    ui.label(theme::hint(note).color(theme::WARNING));
+                }
+                ui.checkbox(
+                    &mut self.cfg.subtitles.fallback,
+                    "Si Gemini échoue, Nemotron (local) prend le relais",
+                );
+                if self.key.is_none() {
+                    theme::callout(
+                        ui,
+                        theme::WARNING,
+                        "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut \
+                         (sinon, sous-titres avec le relais local)",
+                    );
+                }
+            }
+            SubtitleEngine::Nemotron | SubtitleEngine::Hybrid => {
+                ui.label(theme::hint(
+                    "Sur ton ordinateur : rien n'est envoyé. Le texte s'écrit pendant que \
+                     la personne parle.",
+                ));
+            }
+        }
+        let fallback = engine == SubtitleEngine::Gemini && self.cfg.subtitles.fallback;
+        let mut models = vec![AsrModel::Silero];
+        if engine != SubtitleEngine::Gemini || fallback {
+            models.push(AsrModel::Nemotron);
+        }
+        if engine == SubtitleEngine::Hybrid {
+            models.push(AsrModel::Cohere);
+        }
+        egui::Grid::new("sous_titres_modeles")
+            .num_columns(2)
+            .spacing([16.0, 6.0])
+            .show(ui, |ui| {
+                for m in models {
+                    ui.label(theme::sub(match m {
+                        AsrModel::Silero => "Silero (découpage)",
+                        AsrModel::Nemotron if fallback => "Nemotron (relais)",
+                        AsrModel::Nemotron => "Nemotron",
+                        AsrModel::Cohere => "Cohere",
+                    }));
+                    self.local_model_row(ui, LocalModel::Asr(m));
+                    ui.end_row();
+                }
+            });
+        if engine == SubtitleEngine::Gemini && AsrModel::Silero.local_dir().is_none() {
+            ui.label(
+                theme::hint(
+                    "Sans Silero, Gemini découpe lui-même la parole et peut ne rien écrire \
+                     quand on parle longtemps sans pause.",
+                )
+                .color(theme::WARNING),
+            );
+        }
+    }
+
+    fn subtitle_start_stop(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let s = &self.cfg.subtitles;
+        let has_source = s.app.is_some() || s.mic_enabled;
+        let (start, stop) = ui
+            .horizontal(|ui| match &self.subtitles.session {
+                Session::Idle => {
+                    let start = ui
+                        .add_enabled(has_source, theme::primary_button("Démarrer"))
+                        .on_disabled_hover_text("choisir une application ou le micro");
+                    (start.clicked(), false)
+                }
+                Session::Starting(_) => {
+                    ui.add_enabled(false, theme::primary_button("Démarrage…"));
+                    (false, false)
+                }
+                Session::Running(_) => {
+                    let stop = ui.add(theme::danger_button("Arrêter")).clicked();
+                    ui.label(theme::hint("réglages modifiables après l'arrêt"));
+                    (false, stop)
+                }
+                Session::Stopping(_) => {
+                    ui.add_enabled(false, theme::danger_button("Arrêt…"));
+                    (false, false)
+                }
+            })
+            .inner;
+        if start {
+            self.start_subtitles(ctx);
+        }
+        if stop {
+            self.subtitles.stop();
+        }
+    }
+
+    fn subtitle_live(&mut self, ui: &mut egui::Ui) {
+        let s = &self.subtitles;
+        let Session::Running(session) = &s.session else {
+            return;
+        };
+        // Une ligne par voie, niveaux alignés ; indications sous le niveau.
+        egui::Grid::new("sous_titres_direct")
+            .num_columns(3)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                for (voice, source) in &s.voices {
+                    let state = &s.states[slot(*voice)];
+                    let what = match source {
+                        Source::App(app) => format!("« {app} »"),
+                        Source::Mic(Some(mic)) => self
+                            .nodes
+                            .iter()
+                            .find(|n| &n.name == mic)
+                            .map_or_else(|| mic.clone(), |n| n.description.clone()),
+                        Source::Mic(None) => "micro par défaut".to_owned(),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(voice.label())
+                                .font(theme::semibold(13.5))
+                                .color(voice_color(*voice)),
+                        );
+                        ui.label(theme::sub(what));
+                    });
+                    let (color, text) = match (&state.failed, state.engine) {
+                        (Some(_), _) => (theme::ERROR, "arrêtée"),
+                        (None, Some(engine)) => (theme::SUCCESS, engine),
+                        (None, None) => (theme::WARNING, "chargement…"),
+                    };
+                    theme::pill(ui, color, text);
+                    let peak = session.level(*voice);
+                    let db = if peak > 0.0 {
+                        20.0 * peak.log10()
+                    } else {
+                        -200.0
+                    };
+                    theme::meter(ui, "son", db);
+                    ui.end_row();
+                    let mut hints: Vec<RichText> = Vec::new();
+                    if let Some(e) = &state.failed {
+                        hints.push(theme::hint(e).color(theme::ERROR));
+                    } else if *voice == Voice::Them && session.app_streams() == Some(0) {
+                        hints.push(
+                            theme::hint(
+                                "aucun son de cette application pour l'instant (lecture \
+                                 arrêtée, ou application fermée)",
+                            )
+                            .color(theme::WARNING),
+                        );
+                    } else if state.heard.is_none_or(|t| t.elapsed() >= SOUND_HOLD) {
+                        hints.push(theme::hint("silence"));
+                    }
+                    if let Some(notice) = &state.notice {
+                        hints.push(theme::hint(notice));
+                    }
+                    for hint in hints {
+                        ui.label("");
+                        ui.label("");
+                        ui.add(egui::Label::new(hint).wrap());
+                        ui.end_row();
+                    }
+                }
+            });
+    }
+
+    fn subtitle_history(&mut self, ui: &mut egui::Ui) {
+        let running = matches!(self.subtitles.session, Session::Running(_));
+        // Copie des dernières phrases, verrou relâché avant l'affichage.
+        let (entries, partials, total) = match &self.subtitles.transcript {
+            Some(t) => {
+                let t = lock_transcript(t);
+                let all = t.entries();
+                let from = all.len().saturating_sub(SHOWN);
+                let partials: Vec<(Voice, Partial)> = Voice::ALL
+                    .iter()
+                    .filter_map(|v| t.partial(*v).map(|p| (*v, p.clone())))
+                    .filter(|_| running)
+                    .collect();
+                let total = all.iter().filter(|e| !e.text.is_empty()).count();
+                (all[from..].to_vec(), partials, total)
+            }
+            None => (Vec::new(), Vec::new(), 0),
+        };
+        // Dernières phrases toujours visibles sans faire défiler la fenêtre :
+        // l'historique s'arrête au bas de la partie visible.
+        let room = ui.clip_rect().bottom() - ui.cursor().top() - BELOW_HISTORY;
+        theme::sunken(ui, Margin::same(10), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("sous_titres_historique")
+                .max_height(room.max(HISTORY_MIN_HEIGHT))
+                .stick_to_bottom(true)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if total > SHOWN {
+                        ui.label(theme::hint(format!(
+                            "{} phrases plus anciennes : dans l'enregistrement",
+                            total - SHOWN
+                        )));
+                    }
+                    if entries.is_empty() && partials.is_empty() {
+                        ui.label(theme::hint("(les phrases s'écrivent ici)"));
+                    }
+                    for e in entries.iter().filter(|e| !e.text.is_empty()) {
+                        entry_line(ui, e);
+                    }
+                    for (voice, p) in &partials {
+                        partial_line(ui, *voice, p);
+                    }
+                });
+        });
+        let s = &mut self.subtitles;
+        // Pendant l'ouverture ou l'arrêt, la transcription n'est pas complète.
+        let can_save = total > 0 && matches!(s.session, Session::Idle | Session::Running(_));
+        let mut wanted = None;
+        ui.horizontal(|ui| {
+            for (ext, label) in [
+                ("srt", "Enregistrer en .srt"),
+                ("txt", "Enregistrer en .txt"),
+            ] {
+                let help = if ext == "srt" {
+                    "sous-titres horodatés (lecteurs vidéo), dans le dossier Documents"
+                } else {
+                    "texte brut, une ligne par phrase, dans le dossier Documents"
+                };
+                if ui
+                    .add_enabled(can_save, egui::Button::new(label))
+                    .on_hover_text(help)
+                    .clicked()
+                {
+                    wanted = Some(ext);
+                }
+            }
+            match total {
+                0 => {}
+                1 => {
+                    ui.label(theme::hint("1 phrase"));
+                }
+                n => {
+                    ui.label(theme::hint(format!("{n} phrases")));
+                }
+            }
+        });
+        if let (Some(ext), Some(t)) = (wanted, &s.transcript) {
+            s.saved = Some(save(&lock_transcript(t), &file_stem(s.started), ext));
+        }
+        match &s.saved {
+            Some(Ok(path)) => {
+                ui.label(theme::hint(format!("enregistré : {}", path.display())));
+            }
+            Some(Err(e)) => theme::callout(ui, theme::ERROR, e),
+            None => {}
+        }
+        if !running && total > 0 {
+            ui.label(theme::hint(
+                "Sous-titres gardés en mémoire jusqu'au prochain démarrage ; rien n'est écrit \
+                 sur le disque sans « Enregistrer ».",
+            ));
+        }
+    }
+
+    /// Pied de page de l'onglet.
+    pub(super) fn subtitles_footer(&self) -> &'static str {
+        match self.cfg.subtitles.engine {
+            SubtitleEngine::Gemini => "Avec Gemini, le son des sources est envoyé à Google.",
+            _ => "Moteur local : rien n'est envoyé.",
+        }
+    }
+
+    /// Le modèle local sert aux sous-titres en cours (arrêt compris : le
+    /// moteur local écrit ses dernières phrases).
+    pub(super) fn subtitles_use(&self, model: AsrModel) -> bool {
+        if !self.subtitles.busy() {
+            return false;
+        }
+        let s = &self.cfg.subtitles;
+        match model {
+            AsrModel::Silero => true,
+            AsrModel::Nemotron => s.engine != SubtitleEngine::Gemini || s.fallback,
+            AsrModel::Cohere => s.engine == SubtitleEngine::Hybrid,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_never_overwrites_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-st-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = save_new(&dir, "sous-titres", "srt", "un").unwrap();
+        let second = save_new(&dir, "sous-titres", "srt", "deux").unwrap();
+        assert_eq!(first.file_name().unwrap(), "sous-titres.srt");
+        assert_eq!(second.file_name().unwrap(), "sous-titres-2.srt");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "un");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "deux");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_names_carry_the_session_start() {
+        use chrono::TimeZone as _;
+        let t = chrono::Local
+            .with_ymd_and_hms(2026, 10, 19, 23, 5, 0)
+            .unwrap();
+        assert_eq!(file_stem(Some(t)), "sous-titres-2026-10-19-23h05");
+        assert_eq!(file_stem(None), "sous-titres");
+    }
+
+    #[test]
+    fn session_clock_is_hours_minutes_seconds() {
+        assert_eq!(clock(83.7), "00:01:23");
+        assert_eq!(clock(3725.0), "01:02:05");
+        assert_eq!(clock(-1.0), "00:00:00");
+    }
+}

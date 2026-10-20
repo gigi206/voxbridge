@@ -14,13 +14,10 @@ use voxbridge_audio_pw::PwThread;
 use voxbridge_core::config::{Lang, SubtitleEngine};
 use voxbridge_core::transcript::{Transcript, Voice};
 
-use super::{Source, SubtitleEvent, SubtitleSettings, Subtitles, lock_transcript};
+use super::{
+    SOUND_HOLD, SOUND_PEAK, Source, SubtitleEvent, SubtitleSettings, Subtitles, lock_transcript,
+};
 use crate::{monitor, secrets, settings};
-
-/// Crête au-delà de laquelle une voie reçoit du son (≈ −50 dBFS), et durée
-/// pendant laquelle on le considère présent après la dernière crête.
-const SOUND_PEAK: f32 = 0.003;
-const SOUND_HOLD: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum EngineArg {

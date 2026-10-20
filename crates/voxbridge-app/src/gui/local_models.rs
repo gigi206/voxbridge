@@ -236,8 +236,12 @@ impl VoxApp {
                     || (m == AsrModel::Silero
                         && (engine == Some(AsrModel::Cohere)
                             || fallback == Some(AsrModel::Cohere)));
-                (self.dictation.running() && used)
-                    .then_some("la dictée s'en sert : la désactiver d'abord")
+                if self.dictation.running() && used {
+                    Some("la dictée s'en sert : la désactiver d'abord")
+                } else {
+                    self.subtitles_use(m)
+                        .then_some("les sous-titres s'en servent : les arrêter d'abord")
+                }
             }
         }
     }

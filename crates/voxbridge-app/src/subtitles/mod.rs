@@ -60,6 +60,10 @@ const TURN_POST_ROLL: f64 = 0.2;
 /// Délai de détection d'un début de parole par Silero (parole minimale).
 const SPEECH_DETECT_LAG: f64 = 0.25;
 const NEMOTRON_THREADS: i32 = 4;
+/// Crête au-delà de laquelle une voie reçoit du son (≈ −50 dBFS), et durée
+/// pendant laquelle on le considère présent après la dernière crête.
+pub const SOUND_PEAK: f32 = 0.003;
+pub const SOUND_HOLD: Duration = Duration::from_secs(8);
 
 /// Source d'une voie.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,7 +325,7 @@ fn installed(model: AsrModel) -> Result<std::path::PathBuf, String> {
             AsrModel::Cohere => "Cohere",
             AsrModel::Silero => "le détecteur de parole Silero",
         };
-        format!("{name} n'est pas installé (onglet Dictée, « Télécharger »)")
+        format!("{name} n'est pas installé (onglet Sous-titres, « Télécharger »)")
     })
 }
 

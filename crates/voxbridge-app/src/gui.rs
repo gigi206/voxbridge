@@ -29,6 +29,7 @@ mod dictation;
 mod local_models;
 mod models;
 mod reading;
+mod subtitles;
 
 use local_models::{LocalModel, LocalModels};
 use models::ModelList;
@@ -254,6 +255,7 @@ enum Tab {
     Translation,
     Reading,
     Dictation,
+    Subtitles,
 }
 
 struct VoxApp {
@@ -299,6 +301,7 @@ struct VoxApp {
     /// Modèles locaux : téléchargements et suppressions.
     local_models: LocalModels,
     dictation: dictation::DictationUi,
+    subtitles: subtitles::SubtitlesUi,
     /// Icône de la barre du haut ; sans elle, la croix ferme voxbridge.
     tray: Option<tray::Tray>,
     tray_rx: mpsc::Receiver<TrayOrder>,
@@ -380,12 +383,14 @@ impl VoxApp {
             tab: match std::env::var("VOXBRIDGE_TAB").as_deref() {
                 Ok("lecture") => Tab::Reading,
                 Ok("dictee") => Tab::Dictation,
+                Ok("sous-titres") => Tab::Subtitles,
                 _ => Tab::Translation,
             },
             reading: ReadingUi::default(),
             models: ModelList::default(),
             local_models: LocalModels::default(),
             dictation: dictation::DictationUi::default(),
+            subtitles: subtitles::SubtitlesUi::default(),
             tray: None,
             tray_rx,
             quit,
@@ -400,11 +405,13 @@ impl VoxApp {
         }
         app.refresh_key();
         app.key_panel_first = app.key.is_none();
-        // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming. Ici plutôt que
-        // dans `logic` : la création a lieu même quand la fenêtre est masquée.
+        // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming|sous-titres. Ici
+        // plutôt que dans `logic` : la création a lieu même quand la fenêtre
+        // est masquée.
         match app.autostart.take().as_deref() {
             Some("outgoing") => app.start(Side::Outgoing, &cc.egui_ctx),
             Some("incoming") => app.start(Side::Incoming, &cc.egui_ctx),
+            Some("sous-titres") => app.start_subtitles(&cc.egui_ctx),
             _ => {}
         }
         Ok(app)
@@ -644,8 +651,10 @@ impl Drop for VoxApp {
     fn drop(&mut self) {
         self.local_models.cancel_all();
         self.reading.shutdown();
-        // Avant PipeWire : la dictée a peut-être un micro ouvert.
+        // Avant PipeWire : la dictée a peut-être un micro ouvert, les
+        // sous-titres une capture.
         self.dictation.shutdown();
+        self.subtitles.shutdown();
         // Arrête proprement les flux (rend aux applis leur routage) avant
         // PipeWire, arrêts déjà lancés compris.
         Slots::stop_all(&self.slots);
@@ -665,6 +674,7 @@ impl eframe::App for VoxApp {
         self.drain_reading();
         self.drain_models(ctx);
         self.drain_dictation(ctx);
+        self.drain_subtitles();
         self.refresh_hibiki_present(false);
         self.refresh_nodes();
         self.autosave();
@@ -678,6 +688,7 @@ impl eframe::App for VoxApp {
             || self.local_models.downloading()
             || self.reading.running()
             || self.dictation.busy()
+            || self.subtitles.busy()
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else {
@@ -716,6 +727,7 @@ impl eframe::App for VoxApp {
                 ReaderEngine::Local => "Voix locale : rien n'est envoyé.",
             },
             Tab::Dictation => self.dictation_footer(),
+            Tab::Subtitles => self.subtitles_footer(),
         };
         egui::Panel::bottom("pied")
             .frame(bar(8, bottom))
@@ -743,11 +755,14 @@ impl eframe::App for VoxApp {
                                 (Tab::Translation, "Traduction", None),
                                 (Tab::Reading, "Lecture à voix haute", None),
                                 (Tab::Dictation, "Dictée", None),
+                                (Tab::Subtitles, "Sous-titres", None),
                             ],
                         );
                         ui.add_space(12.0);
                         if self.tab == Tab::Dictation {
                             theme::card(ui, |ui| self.dictation_card(ui));
+                        } else if self.tab == Tab::Subtitles {
+                            theme::card(ui, |ui| self.subtitles_card(ui, &ctx));
                         } else if self.tab == Tab::Reading {
                             theme::card(ui, |ui| self.reading_card(ui, &ctx));
                         } else if ui.available_width() >= TWO_COLUMNS_MIN_WIDTH {

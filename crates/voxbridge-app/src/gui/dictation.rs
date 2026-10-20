@@ -21,7 +21,7 @@ use crate::dictation::{CorrectionResult, DictationEvent, DictationSettings, Outc
 use crate::{secrets, theme};
 
 /// Langues proposées (codes BCP-47 de la transcription Gemini).
-const LANGUAGES: &[(&str, &str)] = &[
+pub(super) const LANGUAGES: &[(&str, &str)] = &[
     ("fr-FR", "français"),
     ("en-US", "anglais"),
     ("es-ES", "espagnol"),
@@ -606,7 +606,9 @@ impl VoxApp {
         }
     }
 
-    fn mic_and_language_rows(&mut self, ui: &mut egui::Ui) {
+    /// Micros proposés (`node.name`, description) et intitulé du choix
+    /// « par défaut ».
+    pub(super) fn mic_choices(&self) -> (Vec<(String, String)>, String) {
         let mics: Vec<(String, String)> = self
             .nodes
             .iter()
@@ -624,6 +626,11 @@ impl VoxApp {
             .map_or("micro par défaut".to_owned(), |(_, desc)| {
                 format!("par défaut : {desc}")
             });
+        (mics, default_label)
+    }
+
+    fn mic_and_language_rows(&mut self, ui: &mut egui::Ui) {
+        let (mics, default_label) = self.mic_choices();
         let d = &mut self.cfg.dictation;
         egui::Grid::new("dictee_micro")
             .num_columns(2)
