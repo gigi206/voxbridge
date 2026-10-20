@@ -57,6 +57,12 @@ pub struct SubtitlesArgs {
     /// Modèle Gemini de transcription (défaut : configuration ; voir `voxbridge models`).
     #[arg(long)]
     model: Option<String>,
+    /// Interlocuteur traduit dans cette langue (BCP-47 ; moteur Gemini).
+    #[arg(long)]
+    traduire: Option<String>,
+    /// Modèle Gemini de traduction (défaut : configuration ; voir `voxbridge models`).
+    #[arg(long)]
+    translate_model: Option<String>,
     /// Dernières phrases aussi en bas de l'écran, par-dessus les fenêtres.
     #[arg(long)]
     superposition: bool,
@@ -107,6 +113,13 @@ fn settings_from(args: &SubtitlesArgs) -> SubtitleSettings {
     if let Some(model) = &args.model {
         cfg.gemini.transcribe_model = model.clone();
     }
+    if let Some(lang) = &args.traduire {
+        cfg.subtitles.translate = true;
+        cfg.subtitles.translate_language = Lang::new(lang.clone());
+    }
+    if let Some(model) = &args.translate_model {
+        cfg.gemini.model = model.clone();
+    }
     // Le terminal affiche les sous-titres : superposition sur demande seulement.
     cfg.subtitles.overlay = args.superposition;
     SubtitleSettings::from_config(&cfg)
@@ -147,6 +160,13 @@ pub fn run(args: SubtitlesArgs) -> Result<()> {
     }
     if settings.speakers && app.is_some() {
         eprintln!("Interlocuteur : plusieurs voix distinguées");
+    }
+    if let Some(lang) = settings.translate.as_ref().filter(|_| app.is_some()) {
+        eprintln!(
+            "Interlocuteur : traduit en {} ({})",
+            lang.as_str(),
+            settings.translate_model
+        );
     }
     let settings_voices = settings.voices.clone();
     let stop = monitor::stop_flag()?;

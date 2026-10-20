@@ -320,13 +320,8 @@ fn build_engine(
             echo_target_language: mix::echo_target_language(side, &cfg.incoming.original_mix),
             context_window_compression: Some(gemini_compression()?),
             reconnect: gemini_reconnect_config()?,
-            fault: dev_env("VOXBRIDGE_GEMINI_FAULT")
-                .map(|spec| {
-                    Fault::parse(&spec).with_context(|| {
-                        format!("VOXBRIDGE_GEMINI_FAULT={spec} : attendu stall:<s>, drop:<s> ou freeze:<s>")
-                    })
-                })
-                .transpose()?,
+            fault: gemini_fault()?,
+            keep_early_audio: false,
         }),
         EngineKind::Hibiki => hibiki_engine(cfg)?,
     })
@@ -337,11 +332,24 @@ fn dev_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
+/// Panne simulée sur la première connexion ; développement :
+/// `VOXBRIDGE_GEMINI_FAULT=stall:<s>|drop:<s>|freeze:<s>` (`stall:0` : setup
+/// sans réponse).
+pub(crate) fn gemini_fault() -> Result<Option<Fault>> {
+    dev_env("VOXBRIDGE_GEMINI_FAULT")
+        .map(|spec| {
+            Fault::parse(&spec).with_context(|| {
+                format!("VOXBRIDGE_GEMINI_FAULT={spec} : attendu stall:<s>, drop:<s> ou freeze:<s>")
+            })
+        })
+        .transpose()
+}
+
 /// Compression du contexte ; développement :
 /// `VOXBRIDGE_GEMINI_COMPRESSION_TRIGGER=<jetons>` abaisse son seuil (défaut
 /// du serveur : ≈ 105 000 jetons, atteint après 35 min ou plus) pour
 /// l'éprouver en quelques minutes.
-fn gemini_compression() -> Result<Compression> {
+pub(crate) fn gemini_compression() -> Result<Compression> {
     let trigger_tokens = dev_env("VOXBRIDGE_GEMINI_COMPRESSION_TRIGGER")
         .map(|n| {
             n.parse::<u64>().with_context(|| {
@@ -355,7 +363,7 @@ fn gemini_compression() -> Result<Compression> {
 /// Réglages de rotation ; développement : `VOXBRIDGE_GEMINI_ROTATE_S=<s>`
 /// avance la rotation (essais sans attendre 8 min) et ramène l'attente d'une
 /// pause à la moitié de ce délai.
-fn gemini_reconnect_config() -> Result<ReconnectConfig> {
+pub(crate) fn gemini_reconnect_config() -> Result<ReconnectConfig> {
     let mut cfg = ReconnectConfig::default();
     if let Some(secs) = dev_env("VOXBRIDGE_GEMINI_ROTATE_S") {
         let secs: u64 = secs

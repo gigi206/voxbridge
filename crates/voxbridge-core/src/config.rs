@@ -418,6 +418,10 @@ pub struct SubtitlesConfig {
     pub mic_language: Lang,
     /// Dernières phrases en bas de l'écran, par-dessus les fenêtres.
     pub overlay: bool,
+    /// Voie « Interlocuteur » traduite (moteur Gemini).
+    pub translate: bool,
+    /// Langue de la traduction (BCP-47).
+    pub translate_language: Lang,
 }
 
 impl Default for SubtitlesConfig {
@@ -432,6 +436,8 @@ impl Default for SubtitlesConfig {
             app_language: Lang::new("fr-FR"),
             mic_language: Lang::new("fr-FR"),
             overlay: true,
+            translate: false,
+            translate_language: Lang::new("fr"),
         }
     }
 }

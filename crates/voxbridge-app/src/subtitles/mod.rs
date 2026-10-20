@@ -20,9 +20,13 @@
 //!   avec les voix déjà rencontrées ([`Clusters`]) ; Silero coupe alors aux
 //!   pauses de 0,15 s, et les tours de Gemini aussi, pour qu'un tour ne
 //!   mêle pas deux voix (spike S-j).
+//! - Sous-titres traduits (option, voie Interlocuteur) : la traduction en
+//!   direct de Gemini remplace la transcription ([`translated`]) ; son relais
+//!   local écrit sans traduire.
 
 pub mod cli;
 pub mod overlay;
+mod translated;
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -43,6 +47,7 @@ use voxbridge_sherpa::stt::{self as local, LocalSubtitles};
 
 use voxbridge_audio_pw::AppCaptureStats;
 
+use self::translated::Translation;
 use crate::flows::{SharedPw, lock};
 
 const RATE: usize = STT_RATE as usize;
@@ -105,6 +110,11 @@ pub struct SubtitleSettings {
     pub fallback: bool,
     /// Modèle Gemini de transcription (liste « transcription »).
     pub transcribe_model: String,
+    /// Voie Interlocuteur traduite dans cette langue (moteur Gemini).
+    pub translate: Option<Lang>,
+    /// Modèle Gemini de traduction (liste « traduction », commun à la
+    /// traduction entrante et sortante).
+    pub translate_model: String,
     /// Sous-titres en superposition (bas de l'écran).
     pub overlay: bool,
 }
@@ -133,6 +143,9 @@ impl SubtitleSettings {
             engine: s.engine,
             fallback: s.fallback,
             transcribe_model: cfg.gemini.transcribe_model.clone(),
+            translate: (s.translate && s.engine == SubtitleEngine::Gemini)
+                .then(|| s.translate_language.clone()),
+            translate_model: cfg.gemini.model.clone(),
             overlay: s.overlay,
         }
     }
@@ -248,6 +261,8 @@ impl Subtitles {
                 engine: settings.engine,
                 fallback: settings.fallback,
                 model: settings.transcribe_model.clone(),
+                translate: settings.translate.clone().filter(|_| *voice == Voice::Them),
+                translate_model: settings.translate_model.clone(),
                 key: key.clone(),
             };
             let join = std::thread::Builder::new()
@@ -331,6 +346,8 @@ enum Engine {
     /// Découpage par Gemini (Silero absent).
     Gemini(GeminiStt, mpsc::Receiver<SttEvent>),
     Local(Box<LocalSubtitles>, &'static str),
+    /// Traduction en direct (texte de la traduction).
+    Translate(Box<Translation>),
 }
 
 /// Relais nommé dans les messages.
@@ -345,6 +362,7 @@ impl Engine {
     fn name(&self) -> &'static str {
         match self {
             Engine::Turns(..) | Engine::Gemini(..) => "Gemini",
+            Engine::Translate(_) => "Gemini (traduction)",
             Engine::Local(_, name) => name,
         }
     }
@@ -383,6 +401,8 @@ struct VoiceWorker {
     engine: SubtitleEngine,
     fallback: bool,
     model: String,
+    translate: Option<Lang>,
+    translate_model: String,
     key: Option<String>,
 }
 
@@ -415,6 +435,10 @@ impl VoiceWorker {
 
     fn gemini(&self) -> Result<Engine, String> {
         let key = self.key.clone().ok_or("clé Gemini absente")?;
+        if let Some(target) = &self.translate {
+            return Translation::start(key, &self.translate_model, target)
+                .map(|t| Engine::Translate(Box::new(t)));
+        }
         let config = TranscribeConfig {
             model: self.model.clone(),
             languages: if self.lang.as_str() == "auto" {
@@ -483,6 +507,15 @@ impl VoiceWorker {
         VoicePrint::load(&installed(AsrModel::Speakers)?)
     }
 
+    /// Le relais local ne traduit pas : précisé dans ses messages.
+    fn untranslated(&self) -> &'static str {
+        if self.translate.is_some() {
+            ", sans traduction"
+        } else {
+            ""
+        }
+    }
+
     /// Moteur choisi, sinon le relais local.
     fn first_engine(&self) -> Result<Engine, String> {
         let primary = match self.engine {
@@ -496,8 +529,9 @@ impl VoiceWorker {
                 self.send(SubtitleEvent::Notice {
                     voice: self.voice,
                     message: format!(
-                        "Gemini indisponible ({e}) : {} prend le relais",
-                        relay_name(&engine)
+                        "Gemini indisponible ({e}) : {} prend le relais{}",
+                        relay_name(&engine),
+                        self.untranslated()
                     ),
                 });
                 Ok(engine)
@@ -629,6 +663,12 @@ impl VoiceWorker {
                     }
                     Engine::Gemini(stt, _) => stt.audio(block),
                     Engine::Local(pipeline, _) => out.extend(pipeline.push(block)),
+                    Engine::Translate(translation) => {
+                        translation.audio(block);
+                        for &(started, at) in &marks[first..] {
+                            translation.speech(started, at as f64 / RATE as f64);
+                        }
+                    }
                 }
                 fed += BLOCK;
             }
@@ -655,8 +695,12 @@ impl VoiceWorker {
                     history_start += extra;
                 }
             }
-            if let Engine::Turns(_, rx) | Engine::Gemini(_, rx) = &engine {
-                out.extend(rx.try_iter());
+            match &mut engine {
+                Engine::Turns(_, rx) | Engine::Gemini(_, rx) => out.extend(rx.try_iter()),
+                Engine::Translate(translation) => {
+                    out.extend(translation.poll(fed as f64 / RATE as f64));
+                }
+                Engine::Local(..) => {}
             }
             let marks: Vec<(bool, f64)> = marks
                 .into_iter()
@@ -703,8 +747,10 @@ impl VoiceWorker {
             }
             if let Some(error) = failed {
                 // Gemini arrêté : relais local, segments numérotés à la suite.
-                let relay = (matches!(engine, Engine::Turns(..) | Engine::Gemini(..))
-                    && self.fallback)
+                let relay = (matches!(
+                    engine,
+                    Engine::Turns(..) | Engine::Gemini(..) | Engine::Translate(_)
+                ) && self.fallback)
                     .then(|| self.relay());
                 match relay {
                     Some(Ok(local)) => {
@@ -714,8 +760,9 @@ impl VoiceWorker {
                         self.send(SubtitleEvent::Notice {
                             voice: self.voice,
                             message: format!(
-                                "Gemini arrêté ({error}) : {} prend le relais",
-                                relay_name(&engine)
+                                "Gemini arrêté ({error}) : {} prend le relais{}",
+                                relay_name(&engine),
+                                self.untranslated()
                             ),
                         });
                     }
@@ -736,11 +783,16 @@ impl VoiceWorker {
                 }
             }
         }
-        // Arrêt : derniers segments du moteur local.
-        if let Engine::Local(mut pipeline, _) = engine {
+        // Arrêt : derniers segments du moteur local, phrase traduite en cours.
+        let last = match &mut engine {
+            Engine::Local(pipeline, _) => pipeline.finish(),
+            Engine::Translate(translation) => translation.finish().into_iter().collect(),
+            Engine::Turns(..) | Engine::Gemini(..) => Vec::new(),
+        };
+        if !last.is_empty() {
             let at = self.t0.elapsed().as_secs_f64();
             let mut transcript = lock_transcript(&self.transcript);
-            for event in pipeline.finish() {
+            for event in last {
                 let event = shift(event, id_base, (engine_from as f64) / RATE as f64);
                 transcript.apply(self.voice, &event, at);
             }
@@ -843,6 +895,17 @@ mod tests {
             ]
         );
         assert_eq!(s.transcribe_model, cfg.gemini.transcribe_model);
+        assert_eq!(s.translate, None);
+        cfg.subtitles.translate = true;
+        let s = SubtitleSettings::from_config(&cfg);
+        assert_eq!(s.translate, Some(Lang::new("fr")));
+        assert_eq!(s.translate_model, cfg.gemini.model);
+        cfg.subtitles.engine = SubtitleEngine::Nemotron;
+        assert_eq!(
+            SubtitleSettings::from_config(&cfg).translate,
+            None,
+            "traduction : Gemini seulement"
+        );
         assert_eq!(local_lang(&Lang::new("en-US")), "en");
         assert_eq!(local_lang(&Lang::new("auto")), "auto");
     }

@@ -183,6 +183,10 @@ pub struct GeminiEngine {
     pub context_window_compression: Option<Compression>,
     pub reconnect: ReconnectConfig,
     pub fault: Option<Fault>,
+    /// L'audio reçu avant la première connexion lui est envoyé (sous-titres :
+    /// texte en retard plutôt que perdu quand le setup tarde, ≈ 1 fois sur 5
+    /// le 2026-10-20) ; sinon il est jeté (traduction jouée : périmée).
+    pub keep_early_audio: bool,
 }
 
 impl TranslationEngine for GeminiEngine {
@@ -365,9 +369,12 @@ impl Driver {
                 Action::RouteAudio { conn } => {
                     self.route = Some(conn);
                     if !self.connected_once {
-                        // Audio accumulé avant la première connexion : périmé.
+                        // Audio accumulé avant la première connexion : périmé
+                        // pour une traduction jouée.
                         self.connected_once = true;
-                        self.backlog.clear();
+                        if !self.engine.keep_early_audio {
+                            self.backlog.clear();
+                        }
                     }
                     // Après une coupure, l'audio gardé est envoyé pour ne rien perdre.
                     while let Some(msg) = self.backlog.pop_front() {

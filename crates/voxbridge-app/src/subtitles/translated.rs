@@ -1,0 +1,496 @@
+//! Sous-titres traduits (D4d) : la traduction en direct de Gemini, son audio
+//! jeté. Son texte arrive en fragments continus (≈ 1 par seconde, ponctués),
+//! sans aucune fin de tour (essais du 2026-10-20) ; les phrases sont
+//! découpées ici ([`Phrases`]) :
+//!
+//! - quand un fragment commence une nouvelle phrase (majuscule après `. ? !`) ;
+//!   « 99. » suivi de « 99 % », ou « week. » suivi de « and », restent dans la
+//!   même phrase ;
+//! - sur un silence de la traduction (sans ponctuation finale, seulement si
+//!   l'interlocuteur s'est tu, d'après la détection locale Silero) ;
+//! - de force au-delà d'une longueur maximale.
+//!
+//! Le texte traduit arrive après la parole : les bornes d'une phrase sont
+//! estimées d'après l'arrivée de son texte, puis recalées sur un début et une
+//! fin de parole de Silero tombés dans les fenêtres de retard mesurées.
+//! Temps en secondes du flux de la voie.
+
+use std::collections::VecDeque;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use voxbridge_core::config::{EngineKind, Lang, Side};
+use voxbridge_core::engine::{
+    EngineEvent, EngineIo, EngineStatus, SessionControl, TranscriptKind, TranslationEngine,
+};
+use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
+use voxbridge_core::voice::OutputSink;
+use voxbridge_gemini::engine::GeminiEngine;
+use voxbridge_gemini::reconnect::ReconnectConfig;
+
+use crate::flows;
+
+/// Phrase plus courte : gardée avec la suivante (« Great. By the way… »).
+const MIN_SENTENCE: usize = 12;
+/// Phrase sans fin coupée de force à cette longueur.
+const MAX_CHARS: usize = 250;
+/// Traduction muette depuis ce délai : phrase finie (sans ponctuation finale,
+/// seulement si l'interlocuteur s'est tu).
+const QUIET: f64 = 2.0;
+/// Même chose pour une phrase finie par sa ponctuation, l'interlocuteur s'étant
+/// tu ; plus que l'écart entre deux fragments (≈ 0,7 à 1 s), pour que « week. »
+/// suivi de « and the client project » reste une seule phrase.
+const SENTENCE_QUIET: f64 = 1.2;
+/// Premier mot traduit 1,8 à 4,4 s après le début de la parole (mesuré) :
+/// début de parole cherché dans cette fenêtre avant son arrivée, sinon estimé.
+const START_WINDOW: (f64, f64) = (4.5, 1.5);
+const FIRST_LAG: f64 = 3.0;
+/// Dernier mot traduit 1,3 à 2,8 s après la fin de la parole (mesuré).
+const END_WINDOW: (f64, f64) = (3.0, 1.0);
+const TEXT_LAG: f64 = 2.0;
+/// Débuts et fins de parole gardés.
+const KEPT_MARKS: usize = 64;
+/// Attente du `setupComplete` avant un nouvel essai : 0,25 à 0,56 s d'habitude,
+/// mais 2 setups sur 10 sans réponse et 1 en 5,3 s (2026-10-20) ; le texte de
+/// l'audio reçu entre-temps n'est pas perdu (`keep_early_audio`).
+const SETUP_TIMEOUT: Duration = Duration::from_secs(4);
+/// Audio en attente vers le moteur, et audio traduit avant d'être jeté : 2 s.
+const INPUT_RING: usize = STT_RATE as usize * 2;
+const OUTPUT_RING: usize = 48_000;
+
+/// Découpage en phrases du texte traduit.
+#[derive(Debug, Default)]
+pub struct Phrases {
+    id: u64,
+    text: String,
+    /// Arrivée du premier et du dernier fragment de la phrase en cours.
+    first_at: f64,
+    last_at: f64,
+    /// Débuts et fins de parole récents (Silero).
+    starts: VecDeque<f64>,
+    ends: VecDeque<f64>,
+    speaking: bool,
+    /// Fin de la phrase précédente.
+    prev_end: f64,
+}
+
+impl Phrases {
+    /// Début (`true`) ou fin de parole détectés à `at`.
+    pub fn speech(&mut self, started: bool, at: f64) {
+        self.speaking = started;
+        let marks = if started {
+            &mut self.starts
+        } else {
+            &mut self.ends
+        };
+        marks.push_back(at);
+        if marks.len() > KEPT_MARKS {
+            marks.pop_front();
+        }
+    }
+
+    /// Fragment traduit arrivé à `now` : la phrase précédente finie s'il en
+    /// commence une nouvelle, puis le texte provisoire.
+    pub fn text(&mut self, fragment: &str, now: f64) -> Vec<SttEvent> {
+        let mut out = Vec::new();
+        if ends_sentence(&self.text)
+            && self.text.trim().chars().count() >= MIN_SENTENCE
+            && starts_sentence(fragment)
+        {
+            out.extend(self.close());
+        }
+        if self.text.trim().is_empty() {
+            self.text.clear();
+            self.first_at = now;
+        }
+        append(&mut self.text, fragment);
+        self.last_at = now;
+        if self.text.chars().count() >= MAX_CHARS {
+            out.extend(self.close());
+        } else {
+            let text = dictation_text(&self.text);
+            if !text.is_empty() {
+                out.push(SttEvent::Partial { id: self.id, text });
+            }
+        }
+        out
+    }
+
+    /// Phrase finie par le silence de la traduction.
+    pub fn tick(&mut self, now: f64) -> Option<SttEvent> {
+        let wait = match (ends_sentence(&self.text), self.speaking) {
+            (true, false) => SENTENCE_QUIET,
+            (true, true) | (false, false) => QUIET,
+            (false, true) => return None,
+        };
+        if now - self.last_at < wait {
+            return None;
+        }
+        self.close()
+    }
+
+    /// Phrase en cours terminée (arrêt, relais).
+    pub fn finish(&mut self) -> Option<SttEvent> {
+        self.close()
+    }
+
+    fn close(&mut self) -> Option<SttEvent> {
+        let text = dictation_text(&self.text);
+        self.text.clear();
+        if text.is_empty() {
+            return None;
+        }
+        let (start, end) = self.bounds();
+        self.prev_end = end;
+        let id = self.id;
+        self.id += 1;
+        Some(SttEvent::Final {
+            id,
+            text,
+            start: Some(start),
+            end: Some(end),
+            provisional: false,
+        })
+    }
+
+    /// Bornes de la phrase : estimées d'après l'arrivée de son texte, puis
+    /// recalées sur un début et une fin de parole dans les fenêtres de retard.
+    fn bounds(&self) -> (f64, f64) {
+        let from = self.prev_end;
+        let (early, late) = (
+            self.first_at - START_WINDOW.0,
+            self.first_at - START_WINDOW.1,
+        );
+        let start = self
+            .starts
+            .iter()
+            .copied()
+            .find(|&s| s >= from && (early..=late).contains(&s))
+            .unwrap_or(self.first_at - FIRST_LAG)
+            .max(from);
+        let (early, late) = (self.last_at - END_WINDOW.0, self.last_at - END_WINDOW.1);
+        let end = self
+            .ends
+            .iter()
+            .rev()
+            .copied()
+            .find(|&e| e > start && (early..=late).contains(&e))
+            .unwrap_or(self.last_at - TEXT_LAG)
+            .max(start);
+        (start, end)
+    }
+}
+
+/// Fin de phrase, guillemets ou parenthèse fermants mis à part.
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end()
+        .trim_end_matches(['"', '»', '”', ')', '\''])
+        .trim_end()
+        .ends_with(['.', '?', '!', '…', '。', '？', '！'])
+}
+
+/// Début de phrase : première lettre majuscule (ou d'une écriture sans
+/// casse) ; un chiffre ou une minuscule continuent la phrase.
+fn starts_sentence(fragment: &str) -> bool {
+    fragment
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .is_some_and(|c| c.is_alphabetic() && !c.is_lowercase())
+}
+
+/// Ajoute un fragment. Il commence d'ordinaire par une espace ; sinon (vu une
+/// fois sur ≈ 200 : « daughters' » puis « displeasure ») l'espace est remise
+/// entre deux mots, sauf après une élision (« l' », « qu' »).
+fn append(text: &mut String, fragment: &str) {
+    if !text.is_empty()
+        && !text.ends_with(char::is_whitespace)
+        && fragment.starts_with(char::is_alphanumeric)
+        && !elided(text)
+    {
+        text.push(' ');
+    }
+    text.push_str(fragment);
+}
+
+fn elided(text: &str) -> bool {
+    let Some(stem) = text.strip_suffix(['\'', '’']) else {
+        return false;
+    };
+    let word = stem
+        .rsplit(|c: char| !c.is_alphabetic())
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    word.chars().count() == 1 || word.ends_with("qu")
+}
+
+/// Traduction en cours d'une voie : moteur de la traduction entrante
+/// (rotation, reprise, chien de garde, refus définitifs), audio jeté.
+pub struct Translation {
+    session: Option<Box<dyn SessionControl>>,
+    input: rtrb::Producer<f32>,
+    output: rtrb::Consumer<f32>,
+    events: mpsc::Receiver<EngineEvent>,
+    phrases: Phrases,
+    reconnecting: bool,
+    /// Développement : `VOXBRIDGE_SUBTITLES_DIAG=1` fait suivre les relevés
+    /// du moteur (connexion figée, serveur muet…) comme messages de la voie.
+    diag: bool,
+}
+
+impl Translation {
+    /// Traduction vers `target` ; le texte d'une parole déjà dans cette
+    /// langue est répété (sinon aucun sous-titre, essai du 2026-10-20).
+    pub fn start(key: String, model: &str, target: &Lang) -> Result<Self, String> {
+        let engine = Box::new(GeminiEngine {
+            api_key: key,
+            model: model.to_owned(),
+            target_language: target.to_string(),
+            echo_target_language: true,
+            context_window_compression: Some(
+                flows::gemini_compression().map_err(|e| e.to_string())?,
+            ),
+            reconnect: ReconnectConfig {
+                setup_timeout: SETUP_TIMEOUT,
+                ..flows::gemini_reconnect_config().map_err(|e| e.to_string())?
+            },
+            fault: flows::gemini_fault().map_err(|e| e.to_string())?,
+            keep_early_audio: true,
+        });
+        let (input, engine_input) = rtrb::RingBuffer::new(INPUT_RING);
+        let (engine_output, output) = rtrb::RingBuffer::new(OUTPUT_RING);
+        let (tx, events) = mpsc::channel();
+        let io = EngineIo {
+            side: Side::Incoming,
+            input: engine_input,
+            output: OutputSink::new(engine_output, EngineKind::Gemini.caps().output_rate),
+        };
+        let session = engine.start(io, tx).map_err(|e| e.to_string())?;
+        Ok(Self {
+            session: Some(session),
+            input,
+            output,
+            events,
+            phrases: Phrases::default(),
+            reconnecting: false,
+            diag: std::env::var_os("VOXBRIDGE_SUBTITLES_DIAG").is_some(),
+        })
+    }
+
+    pub fn audio(&mut self, block: &[f32]) {
+        for &s in block {
+            if self.input.push(s).is_err() {
+                break;
+            }
+        }
+    }
+
+    pub fn speech(&mut self, started: bool, at: f64) {
+        self.phrases.speech(started, at);
+    }
+
+    /// Texte traduit et état du moteur depuis le dernier passage ; `now` :
+    /// position du flux de la voie.
+    pub fn poll(&mut self, now: f64) -> Vec<SttEvent> {
+        let heard = self.output.slots();
+        if let Ok(chunk) = self.output.read_chunk(heard) {
+            chunk.commit_all();
+        }
+        let mut out = Vec::new();
+        for event in self.events.try_iter() {
+            match event {
+                EngineEvent::Transcript {
+                    kind: TranscriptKind::Translation,
+                    text,
+                    ..
+                } => out.extend(self.phrases.text(&text, now)),
+                EngineEvent::Status { status, .. } => match status {
+                    EngineStatus::Reconnecting { attempt } => {
+                        self.reconnecting = true;
+                        out.push(SttEvent::Notice(format!(
+                            "Gemini : reconnexion (essai {attempt})"
+                        )));
+                    }
+                    EngineStatus::Ready if self.reconnecting => {
+                        self.reconnecting = false;
+                        out.push(SttEvent::Notice("Gemini : reconnecté".into()));
+                    }
+                    _ => {}
+                },
+                EngineEvent::Error {
+                    message,
+                    fatal: true,
+                    ..
+                } => {
+                    out.extend(self.phrases.finish());
+                    out.push(SttEvent::Failed(message));
+                }
+                EngineEvent::Error { message, .. } => {
+                    out.push(SttEvent::Notice(format!("Gemini : {message}")));
+                }
+                EngineEvent::Notice { message, .. } if self.diag => {
+                    out.push(SttEvent::Notice(format!("Gemini : {message}")));
+                }
+                _ => {}
+            }
+        }
+        out.extend(self.phrases.tick(now));
+        out
+    }
+
+    pub fn finish(&mut self) -> Option<SttEvent> {
+        self.phrases.finish()
+    }
+}
+
+impl Drop for Translation {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            session.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn closed(events: &[SttEvent]) -> Vec<(String, f64, f64)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SttEvent::Final {
+                    text,
+                    start: Some(s),
+                    end: Some(e),
+                    ..
+                } => Some((text.clone(), *s, *e)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn feed(p: &mut Phrases, fragments: &[(&str, f64)]) -> Vec<SttEvent> {
+        fragments
+            .iter()
+            .flat_map(|(f, at)| p.text(f, *at))
+            .collect()
+    }
+
+    #[test]
+    fn a_new_sentence_closes_the_previous_one() {
+        let mut p = Phrases::default();
+        // Réplique 22,1 → 29,3 s, traduite de 25 à 31 s (dialogue du 2026-10-20).
+        p.speech(true, 22.1);
+        let events = feed(
+            &mut p,
+            &[("Great.", 25.0), (" By the way, did you know?", 28.0)],
+        );
+        assert!(
+            closed(&events).is_empty(),
+            "« Great. » trop courte : gardée"
+        );
+        assert!(matches!(
+            events.last(),
+            Some(SttEvent::Partial { id: 0, text }) if text == "Great. By the way, did you know?"
+        ));
+        p.speech(false, 29.3);
+        let events = p.text(" My son told me yesterday.", 31.0);
+        // Début recalé sur la parole, fin estimée (aucune fin dans la fenêtre).
+        assert_eq!(
+            closed(&events),
+            [("Great. By the way, did you know?".to_owned(), 22.1, 26.0)]
+        );
+        assert!(matches!(
+            events.last(),
+            Some(SttEvent::Partial { id: 1, .. })
+        ));
+        assert_eq!(p.tick(32.0), None, "silence trop court");
+        // Fin de la réplique : fin de parole recalée ; début estimé.
+        let last = p.tick(32.3).map(|e| closed(&[e]));
+        assert_eq!(
+            last,
+            Some(vec![("My son told me yesterday.".to_owned(), 28.0, 29.3)])
+        );
+    }
+
+    #[test]
+    fn numbers_and_lowercase_words_continue_the_sentence() {
+        let mut p = Phrases::default();
+        let events = feed(
+            &mut p,
+            &[
+                ("Their provider guarantees 99.", 3.0),
+                (" 99% availability.", 4.0),
+                (" Does that represent", 5.0),
+                ("I checked next week.", 6.0),
+                (" and the client project", 7.0),
+            ],
+        );
+        let texts: Vec<String> = closed(&events).into_iter().map(|c| c.0).collect();
+        assert_eq!(
+            texts,
+            ["Their provider guarantees 99. 99% availability."],
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn without_final_punctuation_the_speaker_must_be_silent() {
+        let mut p = Phrases::default();
+        p.speech(true, 1.0);
+        p.speech(false, 3.5);
+        feed(&mut p, &[("and the client project", 4.5)]);
+        assert_eq!(p.tick(6.0), None);
+        let last = p.tick(6.5).map(|e| closed(&[e]));
+        assert_eq!(
+            last,
+            Some(vec![("and the client project".to_owned(), 1.0, 3.5)])
+        );
+        p.speech(true, 7.0);
+        feed(&mut p, &[("but", 9.0)]);
+        assert_eq!(
+            p.tick(12.0),
+            None,
+            "interlocuteur toujours en train de parler"
+        );
+        feed(&mut p, &[(" it works.", 12.5)]);
+        assert_eq!(p.tick(14.0), None, "fin de phrase, mais il parle encore");
+        assert!(p.tick(14.5).is_some());
+        feed(&mut p, &[("but", 15.0)]);
+        assert!(p.finish().is_some(), "arrêt : phrase en cours gardée");
+        assert_eq!(p.finish(), None);
+    }
+
+    #[test]
+    fn without_voice_detection_bounds_are_estimated_in_order() {
+        let mut p = Phrases::default();
+        let events = feed(&mut p, &[("Hello there.", 5.0), ("Again it works.", 5.5)]);
+        assert_eq!(closed(&events), [("Hello there.".to_owned(), 2.0, 3.0)]);
+        let (_, start, end) = closed(&[p.finish().unwrap()])[0].clone();
+        assert_eq!((start, end), (3.0, 3.5), "pas avant la phrase précédente");
+        let long = "word ".repeat(60);
+        assert_eq!(closed(&p.text(&long, 8.0)).len(), 1, "coupée de force");
+    }
+
+    #[test]
+    fn fragments_are_joined_with_one_space() {
+        let mut t = String::new();
+        for f in ["his other daughters'", "displeasure", " against", ","] {
+            append(&mut t, f);
+        }
+        assert_eq!(t, "his other daughters' displeasure against,");
+        let mut t = "tout l'".to_owned();
+        append(&mut t, "argent, jusqu'");
+        append(&mut t, "ici");
+        assert_eq!(t, "tout l'argent, jusqu'ici");
+        assert!(ends_sentence("Il a dit « oui. »"));
+        assert!(ends_sentence("(Really?) "));
+        assert!(ends_sentence("今日は。"));
+        assert!(!ends_sentence("the sons of"));
+        assert!(starts_sentence(" « Bonjour"));
+        assert!(starts_sentence("今日"));
+        assert!(!starts_sentence(" 99%"));
+        assert!(!starts_sentence(" and"));
+    }
+}

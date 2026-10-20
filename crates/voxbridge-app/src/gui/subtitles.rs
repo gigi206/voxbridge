@@ -161,6 +161,39 @@ fn overlay_checkbox(ui: &mut egui::Ui, overlay: &mut bool) {
         );
 }
 
+/// Langue de la traduction (langues cibles de l'onglet Traduction), ou
+/// « pas de traduction ».
+fn translation_combo(ui: &mut egui::Ui, on: &mut bool, lang: &mut Lang) {
+    let selected = if *on {
+        super::lang_label(lang)
+    } else {
+        "pas de traduction".to_owned()
+    };
+    egui::ComboBox::from_id_salt("sous_titres_traduction")
+        .width(theme::field_width(ui))
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(!*on, "pas de traduction").clicked() {
+                *on = false;
+            }
+            for (code, name) in super::LANGUAGES {
+                let chosen = *on && lang.as_str() == *code;
+                if ui
+                    .selectable_label(chosen, format!("{name} ({code})"))
+                    .clicked()
+                {
+                    *on = true;
+                    *lang = Lang::new(*code);
+                }
+            }
+        })
+        .response
+        .on_hover_text(
+            "Sous-titres de l'interlocuteur traduits par Gemini. S'il parle déjà cette \
+             langue, ses phrases sont écrites telles quelles.",
+        );
+}
+
 /// Heure de la session : 00:01:23.
 fn clock(t: f64) -> String {
     let s = t.max(0.0) as u64;
@@ -464,6 +497,7 @@ impl VoxApp {
         apps.dedup();
         let (mics, default_label) = self.mic_choices();
         let hybrid = self.cfg.subtitles.engine == SubtitleEngine::Hybrid;
+        let gemini = self.cfg.subtitles.engine == SubtitleEngine::Gemini;
         let s = &mut self.cfg.subtitles;
         egui::Grid::new("sous_titres_sources")
             .num_columns(2)
@@ -494,6 +528,17 @@ impl VoxApp {
                     lang_combo(ui, "sous_titres_langue_appli", &mut s.app_language, !hybrid);
                 });
                 ui.end_row();
+                ui.label(theme::sub("Traduire en"));
+                // Gemini seulement : avec un moteur local, « pas de traduction »
+                // grisé ; le choix revient avec Gemini.
+                ui.add_enabled_ui(s.app.is_some() && gemini, |ui| {
+                    let mut on = s.translate && gemini;
+                    translation_combo(ui, &mut on, &mut s.translate_language);
+                    if gemini {
+                        s.translate = on;
+                    }
+                });
+                ui.end_row();
                 ui.label("");
                 ui.add_enabled_ui(s.app.is_some(), |ui| {
                     ui.vertical(|ui| {
@@ -503,17 +548,24 @@ impl VoxApp {
                                  « Interlocuteur 2 »…) par leur empreinte, calculée sur ton \
                                  ordinateur. Une voix apparaît après 5 s de parole.",
                             );
-                        // Limite mesurée (spike S-j) : une phrase = une voix.
+                        // Limite mesurée (spike S-j) : une phrase = une voix ; avec la
+                        // traduction, 21 phrases sur 29 mêlaient deux voix (D4d).
                         if s.speakers && s.app.is_some() {
                             ui.set_max_width(theme::field_width(ui));
-                            ui.add(
-                                egui::Label::new(theme::hint(
+                            let note = if s.translate && gemini {
+                                theme::hint(
+                                    "Avec la traduction, les répliques de plusieurs personnes \
+                                     sont souvent réunies en une phrase, sous un seul nom.",
+                                )
+                                .color(theme::WARNING)
+                            } else {
+                                theme::hint(
                                     "Juste quand chacun parle à son tour. Une réponse brève sans \
                                      pause, ou dite pendant qu'un autre parle, va souvent à la \
                                      mauvaise personne.",
-                                ))
-                                .wrap(),
-                            );
+                                )
+                            };
+                            ui.add(egui::Label::new(note).wrap());
                         }
                     });
                 });
@@ -545,6 +597,22 @@ impl VoxApp {
                 ui.end_row();
             });
         let s = &self.cfg.subtitles;
+        if s.app.is_some() && s.translate {
+            if gemini {
+                let relay = if s.fallback {
+                    " Si Gemini échoue, le relais local écrit sans traduire."
+                } else {
+                    ""
+                };
+                ui.label(theme::hint(format!(
+                    "Traduction ≈ 2 s après la fin de chaque phrase.{relay}"
+                )));
+            } else {
+                ui.label(theme::hint(
+                    "La traduction ne marche qu'avec le moteur Gemini (ci-dessous).",
+                ));
+            }
+        }
         if s.app.is_none() && !s.mic_enabled {
             ui.label(theme::hint(
                 "Choisir une application, le micro, ou les deux.",
@@ -604,12 +672,18 @@ impl VoxApp {
             ],
         );
         let engine = self.cfg.subtitles.engine;
+        let translating = self.cfg.subtitles.translate && self.cfg.subtitles.app.is_some();
         match engine {
             SubtitleEngine::Gemini => {
-                ui.label(theme::hint(
+                ui.label(theme::hint(if translating {
+                    // Page des tarifs (2026-10-19) : niveau gratuit ; tarif payant
+                    // 0,0053 $/min en entrée et 0,0315 $/min de son en sortie.
+                    "Niveau gratuit de Google : gratuit. Au tarif payant, la traduction coûte \
+                     ≈ 2,2 $ de l'heure (l'audio qu'elle renvoie est facturé, même jeté)."
+                } else {
                     "Gratuit et sans limite de requêtes ; chaque phrase s'écrit ≈ 1 s après \
-                     sa fin.",
-                ));
+                     sa fin."
+                }));
                 egui::Grid::new("sous_titres_gemini")
                     .num_columns(2)
                     .spacing([16.0, 10.0])
@@ -624,11 +698,32 @@ impl VoxApp {
                             None,
                         );
                         ui.end_row();
+                        if translating {
+                            ui.label(theme::sub("Traduction")).on_hover_text(
+                                "Même modèle que la traduction entrante et sortante.",
+                            );
+                            model_combo(
+                                ui,
+                                "sous_titres_modele_traduction",
+                                Family::Translate,
+                                &mut self.cfg.gemini.model,
+                                &self.models,
+                                None,
+                            );
+                            ui.end_row();
+                        }
                     });
-                if let Some(note) = self
-                    .models
-                    .missing_note(Family::Transcribe, &self.cfg.gemini.transcribe_model)
-                {
+                let mut notes = vec![
+                    self.models
+                        .missing_note(Family::Transcribe, &self.cfg.gemini.transcribe_model),
+                ];
+                if translating {
+                    notes.push(
+                        self.models
+                            .missing_note(Family::Translate, &self.cfg.gemini.model),
+                    );
+                }
+                for note in notes.into_iter().flatten() {
                     ui.label(theme::hint(note).color(theme::WARNING));
                 }
                 ui.checkbox(

@@ -280,9 +280,23 @@ async fn run_session(
                     );
                 }
             }
-            if content.interrupted {
-                println!("[{id}] interrupted");
+            for (on, label) in [
+                (content.interrupted, "interrupted"),
+                (content.generation_complete, "generationComplete"),
+                (content.turn_complete, "turnComplete"),
+            ] {
+                if on {
+                    println!("[{id}] {:>5.1} s {label}", start.elapsed().as_secs_f32());
+                }
             }
+        }
+        if let Some(v) = &msg.voice_activity {
+            println!(
+                "[{id}] {:>5.1} s voiceActivity {} {}",
+                start.elapsed().as_secs_f32(),
+                v.kind.as_deref().unwrap_or("?"),
+                v.audio_offset.as_deref().unwrap_or("")
+            );
         }
         if let Some(u) = &msg.session_resumption_update
             && let Some(h) = u.new_handle.as_ref().filter(|_| u.resumable)
