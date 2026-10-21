@@ -15,6 +15,7 @@ mod overlay;
 mod reader;
 mod secrets;
 mod settings;
+mod shortcuts;
 mod subtitles;
 mod theme;
 mod transcribe;

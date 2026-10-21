@@ -19,6 +19,7 @@ use crate::assistant::runner::{
 };
 use crate::assistant::screen::kind_label;
 use crate::assistant::{AssistantSettings, Source};
+use crate::dictation::launcher;
 use crate::overlay::{Answer, AnswerState};
 use crate::theme;
 
@@ -33,6 +34,8 @@ pub(super) struct AssistantUi {
     /// Démarrage demandé : attend que les sous-titres tournent.
     pending: bool,
     error: Option<String>,
+    /// Ouverture des Paramètres de GNOME ratée.
+    settings_error: Option<String>,
 }
 
 impl AssistantUi {
@@ -44,6 +47,16 @@ impl AssistantUi {
 
     pub(super) fn busy(&self) -> bool {
         self.pending || self.runner.is_some()
+    }
+
+    /// Démarré ou en démarrage : le raccourci doit être déclaré.
+    pub(super) fn wants_shortcut(&self) -> bool {
+        self.busy()
+    }
+
+    /// Où le raccourci envoie ses appuis (assistant en marche).
+    pub(super) fn presses(&self) -> Option<std::sync::mpsc::Sender<()>> {
+        self.runner.as_ref().map(AssistantRunner::presses)
     }
 
     /// Arrêt en arrière-plan (l'arrêt du fil attend la fin de ses demandes
@@ -177,6 +190,10 @@ impl VoxApp {
         for e in self.assistant.error.iter().chain(view.error.iter()) {
             theme::callout(ui, theme::ERROR, e);
         }
+        if self.cfg.assistant.solicited {
+            theme::section(ui, "Raccourci");
+            self.assistant_shortcut(ui);
+        }
         if let Some(answer) = view.answer.as_ref().or(view.last.as_ref()) {
             theme::section(ui, "Réponse");
             answer_rows(ui, answer, view.answer.is_none());
@@ -260,6 +277,61 @@ impl VoxApp {
         ui.label(theme::hint(
             "Secours : pris quand le modèle choisi refuse (quota, serveur saturé, délai dépassé).",
         ));
+    }
+
+    /// Touches du raccourci, ou pourquoi il manque ; où les changer.
+    fn assistant_shortcut(&mut self, ui: &mut egui::Ui) {
+        let state = self.shortcut_state();
+        let keys = state
+            .triggers
+            .as_ref()
+            .and_then(|t| t.assistant.clone())
+            .filter(|k| !k.is_empty());
+        let warning = |ui: &mut egui::Ui, text: &str| {
+            ui.label(theme::hint(text).color(theme::WARNING));
+        };
+        if !launcher::installed() {
+            warning(
+                ui,
+                "GNOME ne transmet le raccourci qu'à une appli lancée depuis son lanceur : \
+                 « Installer le lanceur » dans l'onglet Dictée.",
+            );
+        } else if !launcher::in_app_scope() {
+            warning(
+                ui,
+                "voxbridge n'a pas été ouvert depuis le menu des applications : le raccourci \
+                 n'y serait pas transmis. Le fermer et le rouvrir depuis le menu.",
+            );
+        } else if let Some(e) = &state.error {
+            warning(ui, e);
+        } else if let Some(keys) = &keys {
+            ui.label(theme::hint(format!(
+                "{keys} : même effet que « Demander », depuis n'importe quelle fenêtre."
+            )));
+        } else if state.triggers.is_some() {
+            warning(ui, "raccourci de l'assistant refusé");
+        } else {
+            ui.label(theme::hint(
+                "Ctrl+Alt+A par défaut, actif pendant que l'assistant tourne (GNOME demande \
+                 l'accord la première fois).",
+            ));
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::hint(
+                "Touches à changer dans Paramètres → Applications → voxbridge → Raccourcis \
+                 globaux.",
+            ));
+            if ui.small_button("Ouvrir les Paramètres").clicked() {
+                self.assistant.settings_error = std::process::Command::new("gnome-control-center")
+                    .arg("applications")
+                    .spawn()
+                    .err()
+                    .map(|e| format!("Paramètres de GNOME : {e}"));
+            }
+        });
+        if let Some(e) = &self.assistant.settings_error {
+            warning(ui, e);
+        }
     }
 
     /// Réglages des sous-titres que lit l'assistant (les mêmes que dans leur

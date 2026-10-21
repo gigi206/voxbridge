@@ -16,7 +16,7 @@ use super::local_models::LocalModel;
 use super::models::model_combo;
 use crate::dictation::launcher;
 use crate::dictation::portal::{self, PortalEvent};
-use crate::dictation::service::{DictationService, ServiceEvent};
+use crate::dictation::service::{DictationService, ServiceEvent, ShortcutSink};
 use crate::dictation::{CorrectionResult, DictationEvent, DictationSettings, Outcome};
 use crate::{secrets, theme};
 
@@ -51,7 +51,6 @@ pub(super) struct DictationUi {
     phase: Phase,
     engine: Option<String>,
     level: f32,
-    shortcut: Option<Result<String, String>>,
     last: Option<Outcome>,
     typed: Option<String>,
     notice: Option<String>,
@@ -72,7 +71,6 @@ impl Default for DictationUi {
             phase: Phase::Loading,
             engine: None,
             level: 0.0,
-            shortcut: None,
             last: None,
             typed: None,
             notice: None,
@@ -88,6 +86,11 @@ impl Default for DictationUi {
 impl DictationUi {
     pub(super) fn running(&self) -> bool {
         self.service.is_some()
+    }
+
+    /// Où le raccourci envoie ses appuis (service en marche).
+    pub(super) fn shortcut_sink(&self) -> Option<ShortcutSink> {
+        self.service.as_ref().map(DictationService::shortcut_sink)
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -136,8 +139,12 @@ impl DictationUi {
                 }
             },
             ServiceEvent::Portal(event) => match event {
-                PortalEvent::ShortcutReady(trigger) => self.shortcut = Some(Ok(trigger)),
-                PortalEvent::ShortcutUnavailable(e) => self.shortcut = Some(Err(e)),
+                // Portail de la frappe : ses propres échecs seulement (les
+                // raccourcis sont déclarés par `crate::shortcuts`).
+                PortalEvent::ShortcutUnavailable(e) => self.error = Some(e),
+                PortalEvent::ShortcutsReady(_)
+                | PortalEvent::ShortcutsChanged(_)
+                | PortalEvent::AssistantPressed => {}
                 PortalEvent::Typed {
                     keys,
                     missing,
@@ -214,7 +221,6 @@ impl VoxApp {
                 d.applied = Some((settings, tail));
                 d.phase = Phase::Loading;
                 d.engine = None;
-                d.shortcut = None;
                 d.error = None;
                 d.notice = None;
             }
@@ -257,10 +263,12 @@ impl VoxApp {
     pub(super) fn dictation_card(&mut self, ui: &mut egui::Ui) {
         let d = &self.dictation;
         let enabled = self.cfg.dictation.enabled;
-        let trigger = match &d.shortcut {
-            Some(Ok(t)) if !t.is_empty() => t.clone(),
-            _ => "Ctrl+Alt+Espace".to_owned(),
-        };
+        let trigger = self
+            .shortcut_state()
+            .triggers
+            .and_then(|t| t.dictation)
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "Ctrl+Alt+Espace".to_owned());
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Dictée")
@@ -349,7 +357,17 @@ impl VoxApp {
                     }));
                 }
             }
-            match (&self.dictation.shortcut, launcher::in_app_scope()) {
+            let state = self.shortcut_state();
+            let shortcut = match (&state.error, &state.triggers) {
+                (Some(e), _) => Some(Err(e.clone())),
+                (None, Some(t)) => Some(
+                    t.dictation
+                        .clone()
+                        .ok_or_else(|| "raccourci de la dictée refusé".to_owned()),
+                ),
+                (None, None) => None,
+            };
+            match (&shortcut, launcher::in_app_scope()) {
                 (_, false) => {
                     ui.label(
                         theme::hint(

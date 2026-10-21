@@ -1,6 +1,15 @@
 //! Portails du bureau (xdg-desktop-portal, GNOME 50 vérifié au spike S-h §3
-//! et §7) : raccourci global de la dictée (GlobalShortcuts) et frappe du
-//! texte (RemoteDesktop, clavier seul, autorisation mémorisée par jeton).
+//! et §7) : raccourcis globaux de la dictée et de l'assistant
+//! (GlobalShortcuts) et frappe du texte (RemoteDesktop, clavier seul,
+//! autorisation mémorisée par jeton).
+//!
+//! Les deux raccourcis sont toujours déclarés ensemble : à chaque
+//! déclaration, les Paramètres de GNOME récrivent la liste des raccourcis de
+//! l'appli avec ceux de cette déclaration seulement
+//! (`cc_keyboard_manager_store_global_shortcuts`, gnome-control-center, lu le
+//! 2026-10-21) ; en déclarer un seul effacerait l'autre, touches choisies par
+//! l'utilisateur comprises. Les raccourcis déjà connus sont repris sans
+//! fenêtre de GNOME ; un nouveau en ouvre une.
 //!
 //! Le raccourci n'est transmis qu'à un processus lancé depuis son lanceur
 //! (`io.github.voxbridge.desktop`, scope systemd `app-…io.github.voxbridge…`) ;
@@ -30,6 +39,10 @@ const SHORTCUT_ID: &str = "dictee-espace";
 const SHORTCUT_DESCRIPTION: &str = "Dictée voxbridge (maintenir pour parler)";
 /// Ctrl+Alt+D est pris par « afficher le bureau » d'Ubuntu (spike S-h §7).
 const PREFERRED_TRIGGER: &str = "CTRL+ALT+space";
+/// Raccourci de l'assistant : un appui montre ce que je peux répondre.
+const ASSISTANT_ID: &str = "assistant";
+const ASSISTANT_DESCRIPTION: &str = "Assistant voxbridge (ce que je peux répondre)";
+const ASSISTANT_TRIGGER: &str = "CTRL+ALT+a";
 /// Pause après chaque touche relâchée pendant la frappe.
 const KEY_GAP: Duration = Duration::from_millis(2);
 /// Attente minimale entre le relâchement du raccourci et la première touche
@@ -148,14 +161,42 @@ impl Trigger {
     }
 }
 
+/// Touches des raccourcis, décrites par GNOME (« Ctrl+Alt+Espace ») ;
+/// `None` : raccourci refusé.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Triggers {
+    pub dictation: Option<String>,
+    pub assistant: Option<String>,
+}
+
+impl Triggers {
+    fn of(shortcuts: &[ashpd::desktop::global_shortcuts::Shortcut]) -> Self {
+        let find = |id: &str| {
+            shortcuts
+                .iter()
+                .find(|s| s.id() == id)
+                .map(|s| s.trigger_description().to_owned())
+        };
+        Self {
+            dictation: find(SHORTCUT_ID),
+            assistant: find(ASSISTANT_ID),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PortalEvent {
-    /// Raccourci prêt : description du déclencheur (« Ctrl+Alt+Espace »).
-    ShortcutReady(String),
-    /// Raccourci indisponible, et pourquoi.
+    /// Raccourcis déclarés, et leurs touches.
+    ShortcutsReady(Triggers),
+    /// Touches changées dans les Paramètres de GNOME.
+    ShortcutsChanged(Triggers),
+    /// Raccourcis indisponibles, et pourquoi.
     ShortcutUnavailable(String),
+    /// Raccourci de la dictée enfoncé, relâché.
     Pressed,
     Released,
+    /// Appui sur le raccourci de l'assistant.
+    AssistantPressed,
     /// Texte tapé ; `missing` : caractères absents de la disposition.
     Typed {
         keys: usize,
@@ -182,7 +223,9 @@ pub struct Portal {
 }
 
 impl Portal {
-    /// `shortcut` : enregistre le raccourci de dictée et en suit les appuis.
+    /// `shortcut` : déclare les raccourcis (dictée et assistant) et en suit
+    /// les appuis ; une seule session à la fois par processus (les touches
+    /// ne se partagent pas).
     pub fn spawn(
         shortcut: bool,
         events: mpsc::Sender<PortalEvent>,
@@ -268,22 +311,29 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
             "enregistrement de l'appli : {e}"
         )));
     }
-    let (mut activated, mut deactivated, _session) = if shortcut {
-        match bind_shortcut().await {
-            Ok((trigger, activated, deactivated, session)) => {
-                send(PortalEvent::ShortcutReady(trigger));
-                (Some(activated), Some(deactivated), Some(session))
+    let (mut activated, mut deactivated, mut changed, _session) = if shortcut {
+        match bind_shortcuts().await {
+            Ok((triggers, activated, deactivated, changed, session)) => {
+                send(PortalEvent::ShortcutsReady(triggers));
+                (
+                    Some(activated),
+                    Some(deactivated),
+                    Some(changed),
+                    Some(session),
+                )
             }
             Err(e) => {
                 send(PortalEvent::ShortcutUnavailable(e));
-                (None, None, None)
+                (None, None, None, None)
             }
         }
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
     let repeat = KeyRepeat::from_gnome();
     let mut trigger = Trigger::default();
+    // Raccourci de l'assistant : seul l'appui compte (répétitions ignorées).
+    let mut assistant = Trigger::default();
     let mut released_at: Option<Instant> = None;
     let edge = |e: Option<Edge>, released_at: &mut Option<Instant>| match e {
         Some(Edge::Press) => send(PortalEvent::Pressed),
@@ -294,7 +344,7 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
         None => {}
     };
     loop {
-        let pressed = trigger.is_pressed();
+        let pressed = trigger.is_pressed() || assistant.is_pressed();
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 Some(Cmd::Authorize) => {
@@ -317,28 +367,38 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
             Some(a) = next(&mut activated) => {
                 if a == SHORTCUT_ID {
                     edge(trigger.activated(Instant::now()), &mut released_at);
+                } else if a == ASSISTANT_ID
+                    && assistant.activated(Instant::now()) == Some(Edge::Press)
+                {
+                    send(PortalEvent::AssistantPressed);
                 }
             }
             Some(d) = next(&mut deactivated) => {
                 if d == SHORTCUT_ID {
                     edge(trigger.deactivated(), &mut released_at);
+                } else if d == ASSISTANT_ID {
+                    assistant.deactivated();
                 }
             }
+            Some(t) = next(&mut changed) => send(PortalEvent::ShortcutsChanged(t)),
             () = tokio::time::sleep(TICK), if pressed => {
-                edge(trigger.tick(Instant::now(), &repeat), &mut released_at);
+                let now = Instant::now();
+                edge(trigger.tick(now, &repeat), &mut released_at);
+                assistant.tick(now, &repeat);
             }
         }
     }
 }
 
 type Bound = (
-    String,
+    Triggers,
     Signals<String>,
     Signals<String>,
+    Signals<Triggers>,
     ashpd::desktop::Session<GlobalShortcuts>,
 );
 
-async fn bind_shortcut() -> Result<Bound, String> {
+async fn bind_shortcuts() -> Result<Bound, String> {
     if !launcher::installed() {
         return Err("lanceur absent : « Installer le lanceur » dans l'onglet Dictée".into());
     }
@@ -352,8 +412,10 @@ async fn bind_shortcut() -> Result<Bound, String> {
     let e = |e: ashpd::Error| format!("raccourci global : {e}");
     let proxy = GlobalShortcuts::new().await.map_err(e)?;
     let session = proxy.create_session(Default::default()).await.map_err(e)?;
+    // Toujours les deux (voir l'en-tête du module).
     let wanted = [
-        NewShortcut::new(SHORTCUT_ID, SHORTCUT_DESCRIPTION).preferred_trigger(PREFERRED_TRIGGER)
+        NewShortcut::new(SHORTCUT_ID, SHORTCUT_DESCRIPTION).preferred_trigger(PREFERRED_TRIGGER),
+        NewShortcut::new(ASSISTANT_ID, ASSISTANT_DESCRIPTION).preferred_trigger(ASSISTANT_TRIGGER),
     ];
     let bound = proxy
         .bind_shortcuts(&session, &wanted, None, Default::default())
@@ -361,12 +423,10 @@ async fn bind_shortcut() -> Result<Bound, String> {
         .map_err(e)?
         .response()
         .map_err(e)?;
-    let trigger = bound
-        .shortcuts()
-        .iter()
-        .find(|s| s.id() == SHORTCUT_ID)
-        .map(|s| s.trigger_description().to_owned())
-        .ok_or("raccourci refusé")?;
+    let triggers = Triggers::of(bound.shortcuts());
+    if triggers.dictation.is_none() && triggers.assistant.is_none() {
+        return Err("raccourcis refusés".into());
+    }
     let activated = proxy
         .receive_activated()
         .await
@@ -377,7 +437,18 @@ async fn bind_shortcut() -> Result<Bound, String> {
         .await
         .map_err(e)?
         .map(|d| d.shortcut_id().to_owned());
-    Ok((trigger, Box::pin(activated), Box::pin(deactivated), session))
+    let changed = proxy
+        .receive_shortcuts_changed()
+        .await
+        .map_err(e)?
+        .map(|c| Triggers::of(c.shortcuts()));
+    Ok((
+        triggers,
+        Box::pin(activated),
+        Box::pin(deactivated),
+        Box::pin(changed),
+        session,
+    ))
 }
 
 /// Jeton de l'autorisation de frappe (renouvelé à chaque session).

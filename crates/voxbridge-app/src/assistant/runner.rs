@@ -95,6 +95,11 @@ impl AssistantRunner {
         let _ = self.presses.send(());
     }
 
+    /// Émetteur d'appuis, pour un autre fil (raccourci global).
+    pub fn presses(&self) -> mpsc::Sender<()> {
+        self.presses.clone()
+    }
+
     pub fn view(&self) -> SharedView {
         self.view.clone()
     }

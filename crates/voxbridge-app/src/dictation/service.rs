@@ -1,7 +1,8 @@
-//! Service de dictée : raccourci, reconnaissance, frappe et bulle reliés dans
-//! un thread à part. La fenêtre n'est plus redessinée quand elle est réduite
-//! ou cachée sous Wayland : la dictée ne doit pas dépendre d'elle, qui ne
-//! fait qu'afficher les événements.
+//! Service de dictée : reconnaissance, frappe et bulle reliées dans un thread
+//! à part ; les appuis du raccourci lui arrivent de la session des raccourcis
+//! de l'appli ([`ShortcutSink`], `crate::shortcuts`). La fenêtre n'est plus
+//! redessinée quand elle est réduite ou cachée sous Wayland : la dictée ne
+//! doit pas dépendre d'elle, qui ne fait qu'afficher les événements.
 
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
@@ -38,8 +39,23 @@ pub struct DictationService {
     join: Option<JoinHandle<()>>,
 }
 
+/// Appuis du raccourci de la dictée, donnés au service depuis un autre fil :
+/// le texte dicté ainsi est tapé dans la fenêtre active.
+#[derive(Clone)]
+pub struct ShortcutSink(mpsc::Sender<Msg>);
+
+impl ShortcutSink {
+    pub fn press(&self) {
+        let _ = self.0.send(Msg::Portal(PortalEvent::Pressed));
+    }
+
+    pub fn release(&self) {
+        let _ = self.0.send(Msg::Portal(PortalEvent::Released));
+    }
+}
+
 impl DictationService {
-    /// Démarre la dictée (chargement du moteur), le raccourci et la bulle.
+    /// Démarre la dictée (chargement du moteur), la frappe et la bulle.
     pub fn spawn(
         pw: SharedPw,
         settings: DictationSettings,
@@ -57,6 +73,11 @@ impl DictationService {
             tx,
             join: Some(join),
         }
+    }
+
+    /// Où envoyer les appuis du raccourci.
+    pub fn shortcut_sink(&self) -> ShortcutSink {
+        ShortcutSink(self.tx.clone())
     }
 
     pub fn trial_press(&self) {
@@ -139,7 +160,8 @@ fn run(
     let dictation = start_dictation(&pw, settings, key, tx);
     let (ptx, prx) = mpsc::channel();
     forward(prx, tx.clone(), Msg::Portal);
-    let portal = Portal::spawn(true, ptx, Arc::new(|| {}));
+    // Frappe seulement : le raccourci est déclaré par l'appli (`crate::shortcuts`).
+    let portal = Portal::spawn(false, ptx, Arc::new(|| {}));
     let mut bubble = match BubbleProcess::spawn() {
         Ok(bubble) => Some(bubble),
         Err(e) => {

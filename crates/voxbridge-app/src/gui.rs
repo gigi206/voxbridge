@@ -21,6 +21,7 @@ use voxbridge_gemini::models::Family;
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
 use crate::instance;
 use crate::secrets::{self, KeySource};
+use crate::shortcuts::{self, ShortcutState};
 use crate::tray::{self, TrayOrder};
 use crate::weights_dl;
 use crate::{monitor, settings, theme};
@@ -305,6 +306,9 @@ struct VoxApp {
     dictation: dictation::DictationUi,
     subtitles: subtitles::SubtitlesUi,
     assistant: assistant::AssistantUi,
+    /// Raccourcis globaux (dictée, assistant) : ouverts tant que l'une des
+    /// deux fonctions tourne.
+    shortcuts: Option<shortcuts::Shortcuts>,
     /// Icône de la barre du haut ; sans elle, la croix ferme voxbridge.
     tray: Option<tray::Tray>,
     tray_rx: mpsc::Receiver<TrayOrder>,
@@ -396,6 +400,7 @@ impl VoxApp {
             dictation: dictation::DictationUi::default(),
             subtitles: subtitles::SubtitlesUi::default(),
             assistant: assistant::AssistantUi::default(),
+            shortcuts: None,
             tray: None,
             tray_rx,
             quit,
@@ -652,6 +657,7 @@ impl Drop for VoxApp {
     fn drop(&mut self) {
         self.local_models.cancel_all();
         self.reading.shutdown();
+        drop(self.shortcuts.take());
         // Avant PipeWire : la dictée a peut-être un micro ouvert, les
         // sous-titres une capture.
         self.dictation.shutdown();
@@ -679,6 +685,7 @@ impl eframe::App for VoxApp {
         self.drain_dictation(ctx);
         self.drain_subtitles();
         self.drain_assistant(ctx);
+        self.drain_shortcuts(ctx);
         self.refresh_hibiki_present(false);
         self.refresh_nodes();
         self.autosave();
@@ -797,6 +804,41 @@ impl eframe::App for VoxApp {
     /// Fenêtre transparente hors des panneaux : coins arrondis.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
+    }
+}
+
+impl VoxApp {
+    /// Raccourcis globaux : ouverts tant que la dictée est activée ou
+    /// l'assistant démarré, appuis donnés aux services en marche (appelé à
+    /// chaque image ; les appuis eux-mêmes ne passent pas par ici).
+    fn drain_shortcuts(&mut self, ctx: &egui::Context) {
+        let wanted = self.cfg.dictation.enabled || self.assistant.wants_shortcut();
+        match (&self.shortcuts, wanted) {
+            (None, true) => {
+                let ctx = ctx.clone();
+                self.shortcuts = Some(shortcuts::Shortcuts::spawn(Arc::new(move || {
+                    ctx.request_repaint()
+                })));
+            }
+            (Some(_), false) => {
+                // Fermeture du portail (jusqu'à 1 s) hors du fil de la fenêtre.
+                if let Some(s) = self.shortcuts.take() {
+                    std::thread::spawn(move || drop(s));
+                }
+            }
+            _ => {}
+        }
+        if let Some(s) = &self.shortcuts {
+            s.set_targets(self.dictation.shortcut_sink(), self.assistant.presses());
+        }
+    }
+
+    /// État des raccourcis globaux (rien tant qu'ils ne sont pas ouverts).
+    pub(super) fn shortcut_state(&self) -> ShortcutState {
+        self.shortcuts
+            .as_ref()
+            .map(shortcuts::Shortcuts::state)
+            .unwrap_or_default()
     }
 }
 
