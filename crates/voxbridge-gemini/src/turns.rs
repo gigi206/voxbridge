@@ -48,6 +48,14 @@ const IDLE_CLOSE: Duration = Duration::from_secs(50);
 const ROTATE_AFTER: Duration = Duration::from_secs(8 * 60);
 /// Audio gardé (tours en attente, renvoi après une coupure).
 const KEEP_SECONDS: usize = 90;
+const KEEP: usize = KEEP_SECONDS * RATE;
+/// Connexion figée : tour ouvert sans aucun message du serveur. Google répond
+/// à chaque `activityStart` en 10 ms (`voiceActivity`), bruit sans texte
+/// compris (sonde du 2026-10-21) ; le tour repart sur une nouvelle connexion.
+const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// Envoi d'un message : au-delà, connexion tenue pour perdue (un envoi bloqué
+/// sur une connexion morte empêcherait aussi le chien de garde).
+const SEND_TIMEOUT: Duration = Duration::from_secs(3);
 /// Reconnexion après une coupure : 1 s, puis doublé jusqu'à 30 s.
 const RETRY_MAX: Duration = Duration::from_secs(30);
 
@@ -60,6 +68,11 @@ pub(crate) enum Action {
     /// Audio du flux à envoyer (échantillons).
     Audio(Range<usize>),
     Emit(SttEvent),
+    /// Connexion figée : à lâcher ; le tour est renvoyé sur la suivante,
+    /// ouverte tout de suite (`Connect`) ou après `wait` (figées de suite).
+    Stalled {
+        wait: Option<Duration>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +93,10 @@ struct Turn {
     phase: Phase,
     texts: Vec<String>,
     ended_at: Option<Instant>,
+    /// `activityStart` envoyé à cet instant sur la connexion actuelle.
+    opened_at: Option<Instant>,
+    /// Un message du serveur est arrivé depuis.
+    heard: bool,
 }
 
 /// File des tours : logique pure, sans réseau (testée seule).
@@ -95,6 +112,8 @@ pub(crate) struct Turns {
     connecting: bool,
     /// Pas de connexion avant cet instant (attente après un échec).
     retry_at: Option<Instant>,
+    /// Connexions figées de suite (remis à zéro au premier message du serveur).
+    stalls: u32,
 }
 
 impl Turns {
@@ -117,6 +136,8 @@ impl Turns {
             phase: Phase::Waiting,
             texts: Vec::new(),
             ended_at: None,
+            opened_at: None,
+            heard: false,
         });
         self.next_id += 1;
         self.pump(now)
@@ -157,6 +178,18 @@ impl Turns {
             front.phase = Phase::Waiting;
             front.texts.clear();
             front.ended_at = None;
+            front.opened_at = None;
+            front.heard = false;
+        }
+    }
+
+    /// Message du serveur, quel qu'il soit : la connexion répond.
+    pub(crate) fn heard(&mut self) {
+        self.stalls = 0;
+        if let Some(front) = self.turns.front_mut()
+            && front.phase != Phase::Waiting
+        {
+            front.heard = true;
         }
     }
 
@@ -179,8 +212,22 @@ impl Turns {
         out
     }
 
-    /// Texte d'un tour jamais venu : le tour est clos avec ce qui est arrivé.
+    /// Connexion figée : abandonnée, le tour repart sur une nouvelle. Texte
+    /// d'un tour jamais venu (connexion qui répond) : le tour est clos avec ce
+    /// qui est arrivé.
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Action> {
+        if self.stall_due().is_some_and(|d| d <= now) {
+            // Une connexion figée : nouvel essai aussitôt ; Google muet sur
+            // plusieurs de suite : 1 s, puis doublé jusqu'à 30 s.
+            self.stalls = self.stalls.saturating_add(1);
+            let wait = (self.stalls > 1).then(|| {
+                (Duration::from_secs(1) * 2u32.pow((self.stalls - 2).min(5))).min(RETRY_MAX)
+            });
+            self.lost(wait.map(|w| now + w));
+            let mut out = vec![Action::Stalled { wait }];
+            out.extend(self.pump(now));
+            return out;
+        }
         let late = self.turns.front().is_some_and(|t| {
             t.phase == Phase::Ended && t.ended_at.is_some_and(|e| e + FINAL_TIMEOUT <= now)
         });
@@ -199,7 +246,18 @@ impl Turns {
             .filter(|t| t.phase == Phase::Ended)
             .and_then(|t| t.ended_at)
             .map(|e| e + FINAL_TIMEOUT);
-        [final_due, self.retry_at].into_iter().flatten().min()
+        [final_due, self.stall_due(), self.retry_at]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    fn stall_due(&self) -> Option<Instant> {
+        self.turns
+            .front()
+            .filter(|t| !t.heard)
+            .and_then(|t| t.opened_at)
+            .map(|o| o + STALL_TIMEOUT)
     }
 
     /// Aucun tour ouvert ni en attente de texte chez Google.
@@ -223,9 +281,34 @@ impl Turns {
         })
     }
 
+    /// Tours en attente sans son à envoyer (son plus gardé après une longue
+    /// coupure, ou tour vide) : clos sans texte, sans passer par Google, qui
+    /// ferme la connexion (1007 « Precondition check failed ») après un tour
+    /// sans son (vu le 2026-10-20, une fois par tour).
+    fn drop_soundless(&mut self) -> Vec<Action> {
+        let kept = self.fed.saturating_sub(KEEP);
+        let mut lost = 0;
+        let mut out = Vec::new();
+        while let Some(front) = self.turns.front()
+            && front.phase == Phase::Waiting
+            && let Some(end) = front.end
+            && end <= front.start.max(kept)
+        {
+            lost += end - front.start;
+            out.push(self.finish());
+        }
+        if lost > 0 {
+            out.push(Action::Emit(SttEvent::Notice(format!(
+                "Gemini : {:.0} s de parole perdus (coupure trop longue)",
+                lost as f64 / RATE as f64
+            ))));
+        }
+        out
+    }
+
     /// Fait avancer le tour de tête : ouverture, audio, fermeture.
     fn pump(&mut self, now: Instant) -> Vec<Action> {
-        let mut out = Vec::new();
+        let mut out = self.drop_soundless();
         if self.turns.is_empty() {
             return out;
         }
@@ -241,7 +324,9 @@ impl Turns {
         if front.phase == Phase::Waiting {
             out.push(Action::Start);
             front.phase = Phase::Open;
-            self.sent = front.start;
+            front.opened_at = Some(now);
+            // Son plus gardé : envoi depuis le plus ancien encore là.
+            self.sent = front.start.max(self.fed.saturating_sub(KEEP));
         }
         if front.phase == Phase::Open {
             let limit = front.end.unwrap_or(self.fed).min(self.fed);
@@ -374,7 +459,11 @@ impl Driver {
     async fn run(mut self, mut rx: tmpsc::UnboundedReceiver<Cmd>) {
         loop {
             let deadline = self.next_deadline();
+            // Dans l'ordre : un message déjà arrivé (écho d'un `activityStart`
+            // resté en attente pendant un long envoi) passe avant l'échéance du
+            // chien de garde.
             let actions = tokio::select! {
+                biased;
                 cmd = rx.recv() => match cmd {
                     Some(Cmd::Audio(samples)) => {
                         let n = samples.len();
@@ -406,9 +495,8 @@ impl Driver {
 
     fn keep(&mut self, samples: Vec<f32>) {
         self.recent.extend(samples);
-        let keep = KEEP_SECONDS * RATE;
-        if self.recent.len() > keep {
-            let extra = self.recent.len() - keep;
+        if self.recent.len() > KEEP {
+            let extra = self.recent.len() - KEEP;
             self.recent.drain(..extra);
             self.recent_start += extra;
         }
@@ -474,7 +562,10 @@ impl Driver {
     fn on_message(&mut self, message: Option<Result<Message, String>>) -> Vec<Action> {
         let now = Instant::now();
         let text = match message {
-            Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => message_text(&message),
+            Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
+                self.turns.heard();
+                message_text(&message)
+            }
             Some(Ok(Message::Close(frame))) => {
                 let reason = frame.map_or("fermée par Google".to_owned(), |f| {
                     format!("fermée par Google ({} {})", f.code, f.reason)
@@ -531,6 +622,19 @@ impl Driver {
                     self.emit(event);
                     true
                 }
+                Action::Stalled { wait } => {
+                    // Lâchée sans fermeture propre (qui pourrait bloquer).
+                    self.conn = None;
+                    self.emit(SttEvent::Notice(format!(
+                        "Gemini : aucune réponse {} s après le début du tour ; {}",
+                        STALL_TIMEOUT.as_secs(),
+                        wait.map_or("reconnexion".to_owned(), |w| format!(
+                            "nouvel essai dans {} s",
+                            w.as_secs()
+                        ))
+                    )));
+                    true
+                }
             };
             if !ok {
                 // Connexion perdue pendant l'envoi : la file reprend le tour.
@@ -564,7 +668,10 @@ impl Driver {
         let Some(conn) = &mut self.conn else {
             return false;
         };
-        conn.ws.send(Message::text(text)).await.is_ok()
+        matches!(
+            tokio::time::timeout(SEND_TIMEOUT, conn.ws.send(Message::text(text))).await,
+            Ok(Ok(()))
+        )
     }
 }
 
@@ -697,6 +804,8 @@ mod tests {
         let now = Instant::now();
         let mut t = Turns::default();
         connect(&mut t, now);
+        // Bruit sans texte : Google confirme le tour (`voiceActivity`), rien de plus.
+        t.heard();
         t.audio(s(1.0), now);
         t.end(s(1.0), now);
         assert_eq!(t.next_deadline(), Some(now + FINAL_TIMEOUT));
@@ -711,5 +820,115 @@ mod tests {
         u.connect_failed(now + Duration::from_secs(2));
         assert!(u.audio(10, now + Duration::from_secs(1)).is_empty());
         assert_eq!(u.tick(now + Duration::from_secs(2)), vec![Action::Connect]);
+    }
+
+    #[test]
+    fn a_silent_connection_is_dropped_and_the_turn_resent() {
+        let now = Instant::now();
+        let mut t = Turns::default();
+        connect(&mut t, now);
+        t.audio(s(1.0), now);
+        // Rien du serveur, pas même l'écho de l'`activityStart`.
+        assert_eq!(t.next_deadline(), Some(now + STALL_TIMEOUT));
+        assert!(t.tick(now + Duration::from_secs(2)).is_empty());
+        let later = now + STALL_TIMEOUT;
+        assert_eq!(
+            t.tick(later),
+            vec![Action::Stalled { wait: None }, Action::Connect]
+        );
+        assert!(t.audio(s(0.5), later).is_empty());
+        assert_eq!(
+            t.connected(later),
+            vec![Action::Start, Action::Audio(0..s(1.5))]
+        );
+        // La nouvelle connexion répond : plus d'échéance.
+        t.heard();
+        assert_eq!(t.next_deadline(), None);
+    }
+
+    #[test]
+    fn turns_without_sound_left_are_closed_without_google() {
+        let now = Instant::now();
+        let mut t = Turns::default();
+        assert_eq!(t.start(0, now), vec![Action::Connect]);
+        // Coupure longue : la connexion ne revient pas avant 2 min.
+        let back = now + Duration::from_secs(120);
+        t.connect_failed(back);
+        t.audio(s(5.0), now);
+        t.end(s(5.0), now);
+        // Tour vide (début et fin au même échantillon).
+        t.start(s(6.0), now);
+        t.end(s(6.0), now);
+        t.audio(s(7.0), now);
+        t.start(s(8.0), now);
+        t.end(s(12.0), now);
+        // 100 s reçues, 90 gardées : le 1er tour n'a plus de son.
+        let out = t.audio(s(88.0), now);
+        assert!(
+            matches!(
+                &out[..],
+                [
+                    Action::Emit(SttEvent::Final { id: 0, text: a, .. }),
+                    Action::Emit(SttEvent::Final { id: 1, text: b, .. }),
+                    Action::Emit(SttEvent::Notice(m)),
+                ] if a.is_empty() && b.is_empty()
+                    && m == "Gemini : 5 s de parole perdus (coupure trop longue)"
+            ),
+            "{out:?}"
+        );
+        // Le 3e tour part depuis le plus ancien son gardé.
+        assert_eq!(t.tick(back), vec![Action::Connect]);
+        assert_eq!(
+            t.connected(back),
+            vec![Action::Start, Action::Audio(s(10.0)..s(12.0)), Action::End]
+        );
+    }
+
+    #[test]
+    fn a_server_silent_on_every_connection_is_retried_less_and_less_often() {
+        let now = Instant::now();
+        let mut t = Turns::default();
+        connect(&mut t, now);
+        t.audio(s(1.0), now);
+        let mut at = now + STALL_TIMEOUT;
+        assert_eq!(
+            t.tick(at),
+            vec![Action::Stalled { wait: None }, Action::Connect]
+        );
+        // Setup accepté puis rien, à chaque connexion (panne du 2026-10-20).
+        for wait in [1, 2, 4] {
+            t.connected(at);
+            at += STALL_TIMEOUT;
+            let wait = Duration::from_secs(wait);
+            assert_eq!(t.tick(at), vec![Action::Stalled { wait: Some(wait) }]);
+            assert_eq!(t.next_deadline(), Some(at + wait));
+            at += wait;
+            assert_eq!(t.tick(at), vec![Action::Connect]);
+        }
+        // Longue panne : 30 s au plus, sans dépassement.
+        for _ in 0..40 {
+            t.connected(at);
+            at += STALL_TIMEOUT;
+            let out = t.tick(at);
+            assert!(
+                matches!(out[..], [Action::Stalled { wait: Some(w) }] if w <= RETRY_MAX),
+                "{out:?}"
+            );
+            at += RETRY_MAX;
+            t.tick(at);
+        }
+        assert_eq!(t.stalls, 44);
+        // Google répond de nouveau : la série repart de zéro.
+        t.connected(at);
+        t.heard();
+        t.end(s(1.0), at);
+        t.message(Incoming::Complete, at);
+        t.start(s(2.0), at);
+        t.audio(s(1.0), at);
+        at += STALL_TIMEOUT;
+        assert_eq!(
+            t.tick(at),
+            vec![Action::Stalled { wait: None }, Action::Connect]
+        );
     }
 }

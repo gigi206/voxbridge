@@ -41,8 +41,11 @@ const ROTATE_FORCE: Duration = Duration::from_secs(9 * 60 + 40);
 /// Audio gardé pour renvoyer l'énoncé en cours à une nouvelle session
 /// (rotation forcée, coupure) : 30 s en perdait le début (énoncé de 40 s).
 const KEEP_SECONDS: usize = 90;
-/// Attente du `setupComplete`.
-const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Ouverture entière : connexion (TLS, montée en WebSocket) et `setupComplete`,
+/// 0,25 à 0,56 s d'habitude (mesuré pour la traduction, même délai qu'elle).
+/// Le 2026-10-20, connexions TLS restées sans réponse 14 à 82 s (alors sans
+/// limite) : voie muette, sans erreur ; un nouvel essai aboutit en général.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(4);
 /// Dictée : appui sans son audible (crête sous −50 dBFS) : texte vide tout
 /// de suite (Gemini ne répond rien à du silence, vérifié).
 const SILENT_PEAK: f32 = 0.003;
@@ -189,25 +192,38 @@ impl std::fmt::Display for OpenError {
     }
 }
 
-/// Connexion et setup ; `Ok` au `setupComplete`.
+/// Connexion et setup ; `Ok` au `setupComplete`, échec passé [`OPEN_TIMEOUT`].
 pub(crate) async fn open(api_key: String, setup: String) -> Result<WsStream, OpenError> {
-    open_to(WS_ENDPOINT, api_key, setup).await
+    open_to(WS_ENDPOINT, api_key, setup, OPEN_TIMEOUT).await
 }
 
-async fn open_to(url: &str, api_key: String, setup: String) -> Result<WsStream, OpenError> {
-    let mut ws = session::connect_to(url, &api_key)
+async fn open_to(
+    url: &str,
+    api_key: String,
+    setup: String,
+    limit: Duration,
+) -> Result<WsStream, OpenError> {
+    let deadline = Instant::now() + limit;
+    let silent = |stage: &str| {
+        OpenError::passing(format!(
+            "pas de réponse {stage} en {} s",
+            limit.as_secs_f64()
+        ))
+    };
+    let mut ws = tokio::time::timeout_at(deadline, session::connect_to(url, &api_key))
         .await
+        .map_err(|_| silent("à la connexion"))?
         .map_err(|e| OpenError {
             permanent: matches!(e, ConnectError::Http { status, .. } if is_permanent_http(status)),
             message: e.to_string(),
         })?;
-    ws.send(Message::text(setup)).await.map_err(|e| {
-        OpenError::passing(format!(
-            "envoi du setup : {}",
-            redact(&e.to_string(), &api_key)
-        ))
-    })?;
-    let answer = tokio::time::timeout(SETUP_TIMEOUT, async {
+    let answer = tokio::time::timeout_at(deadline, async {
+        ws.send(Message::text(setup)).await.map_err(|e| {
+            OpenError::passing(format!(
+                "envoi du setup : {}",
+                redact(&e.to_string(), &api_key)
+            ))
+        })?;
         while let Some(message) = ws.next().await {
             match message {
                 // Le serveur envoie ses messages en trames binaires (JSON).
@@ -235,7 +251,7 @@ async fn open_to(url: &str, api_key: String, setup: String) -> Result<WsStream, 
     match answer {
         Ok(Ok(())) => Ok(ws),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err(OpenError::passing("pas de réponse au setup en 10 s")),
+        Err(_) => Err(silent("au setup")),
     }
 }
 
@@ -550,7 +566,7 @@ impl Worker {
             self.end_activity().await;
         } else {
             // Connexion en cours : `activityEnd` part après l'audio gardé.
-            u.deadline = Some(Instant::now() + FINAL_TIMEOUT + SETUP_TIMEOUT);
+            u.deadline = Some(Instant::now() + FINAL_TIMEOUT + OPEN_TIMEOUT);
         }
     }
 
@@ -860,7 +876,45 @@ mod tests {
     }
 
     async fn open_to_owned(url: String) -> Result<WsStream, OpenError> {
-        open_to(&url, "cle-de-test".into(), r#"{"setup": {}}"#.into()).await
+        open_to(
+            &url,
+            "cle-de-test".into(),
+            r#"{"setup": {}}"#.into(),
+            OPEN_TIMEOUT,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_silent_server_fails_the_opening_in_time() {
+        let limit = Duration::from_millis(200);
+        let open = |url: String| async move {
+            let t = std::time::Instant::now();
+            let e = open_to(&url, "cle-de-test".into(), r#"{"setup": {}}"#.into(), limit)
+                .await
+                .unwrap_err();
+            assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+            assert!(!e.permanent, "{e}");
+            e.message
+        };
+        // Connexion TCP acceptée, puis plus rien (pas de montée en WebSocket).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        assert_eq!(open(url).await, "pas de réponse à la connexion en 0.2 s");
+        // WebSocket ouvert, setup reçu, jamais de `setupComplete`.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let _setup = ws.next().await;
+            std::future::pending::<()>().await;
+        });
+        assert_eq!(open(url).await, "pas de réponse au setup en 0.2 s");
     }
 
     fn config() -> TranscribeConfig {
