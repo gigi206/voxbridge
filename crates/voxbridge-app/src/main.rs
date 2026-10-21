@@ -1,6 +1,7 @@
 //! voxbridge : traduction vocale temps réel. Sans sous-commande : interface
 //! graphique ; sous-commandes : ligne de commande.
 
+mod assistant;
 mod bubble;
 mod dictate;
 mod dictation;
@@ -61,6 +62,9 @@ enum Cmd {
     /// Sous-titres d'une conversation dans le terminal : l'interlocuteur
     /// (son d'une application) et/ou toi (micro).
     Subtitles(subtitles::cli::SubtitlesArgs),
+    /// Assistant en direct dans le terminal, sur les sous-titres : fiches
+    /// (mode auto) et réponse à dire sur appui (Entrée), calculée d'avance.
+    Assistant(assistant::cli::AssistantArgs),
     /// Essai de la dictée sans raccourci ni frappe : Entrée pour parler,
     /// Entrée pour finir ; le texte est affiché.
     Dictate(dictate::DictateArgs),
@@ -236,6 +240,7 @@ fn main() -> Result<()> {
         Some(Cmd::Models) => list_models(),
         Some(Cmd::Transcribe(args)) => transcribe::run(args),
         Some(Cmd::Subtitles(args)) => subtitles::cli::run(args),
+        Some(Cmd::Assistant(args)) => assistant::cli::run(args),
         Some(Cmd::Dictate(args)) => dictate::run(args),
         Some(Cmd::Bubble) => bubble::run(),
         Some(Cmd::Overlay) => overlay::run(),

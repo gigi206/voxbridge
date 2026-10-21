@@ -1,6 +1,7 @@
 //! Cœur de voxbridge : configuration, validation, interfaces des moteurs de
 //! traduction et traitements audio sans dépendance système (testables partout).
 
+pub mod assistant;
 pub mod config;
 pub mod engine;
 pub mod gapfill;

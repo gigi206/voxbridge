@@ -380,6 +380,41 @@ pub struct AppConfig {
     pub reader: ReaderConfig,
     pub dictation: DictationConfig,
     pub subtitles: SubtitlesConfig,
+    pub assistant: AssistantConfig,
+}
+
+/// Assistant en direct (lit la transcription des sous-titres).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssistantConfig {
+    /// Fiches après chaque réplique (questions, affirmations fausses, termes).
+    /// Coche à part : ≈ 50 min par jour au niveau gratuit.
+    pub auto: bool,
+    /// Réponse « à dire » sur appui, calculée d'avance.
+    pub solicited: bool,
+    /// Modèle texte (liste « texte » ; même quota que la correction de la
+    /// dictée s'il est le même).
+    pub model: String,
+    /// Modèle de secours (quota, serveur saturé, délai dépassé).
+    pub backup_model: Option<String>,
+    /// Appui avant que la réponse d'avance soit prête : réponse immédiate sur
+    /// le texte du moment, au lieu de l'attendre (choix de l'utilisateur : attendre).
+    pub immediate_press: bool,
+    /// Contexte en texte libre envoyé avec chaque demande.
+    pub context: String,
+}
+
+impl Default for AssistantConfig {
+    fn default() -> Self {
+        Self {
+            auto: false,
+            solicited: true,
+            model: DEFAULT_TEXT_MODEL.to_owned(),
+            backup_model: None,
+            immediate_press: false,
+            context: String::new(),
+        }
+    }
 }
 
 /// Moteur de reconnaissance des sous-titres.
@@ -477,6 +512,10 @@ mod tests {
         assert_eq!(cfg.dictation.engine, DictationEngine::Gemini);
         assert_eq!(cfg.dictation.language, Lang::new("fr-FR"));
         assert!(!cfg.dictation.smart && !cfg.dictation.correction && !cfg.dictation.enabled);
+        // Assistant (décisions du 2026-10-20) : sollicité seul, l'appui attend la réponse d'avance.
+        assert!(cfg.assistant.solicited && !cfg.assistant.auto);
+        assert!(!cfg.assistant.immediate_press);
+        assert_eq!(cfg.assistant.model, "gemini-3.5-flash-lite");
     }
 
     #[test]

@@ -141,7 +141,21 @@ fn tsv(t: &Transcript) -> String {
     out
 }
 
+/// Service branché sur la session (assistant) : appelé à chaque passage de
+/// la boucle (≈ 100 ms), puis arrêté avant la fin de la session.
+pub(crate) trait Companion {
+    fn tick(&mut self, session: &Subtitles);
+    fn stop(&mut self);
+}
+
 pub fn run(args: SubtitlesArgs) -> Result<()> {
+    run_with(args, None)
+}
+
+pub(crate) fn run_with(
+    args: SubtitlesArgs,
+    mut companion: Option<&mut dyn Companion>,
+) -> Result<()> {
     let settings = settings_from(&args);
     let app = settings
         .voices
@@ -260,6 +274,13 @@ pub fn run(args: SubtitlesArgs) -> Result<()> {
                 }
             }
         }
+        drop(t);
+        if let Some(c) = &mut companion {
+            c.tick(&session);
+        }
+    }
+    if let Some(c) = &mut companion {
+        c.stop();
     }
     // Arrêt : captures fermées, derniers segments du moteur local.
     drop(session);

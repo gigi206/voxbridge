@@ -4847,6 +4847,7 @@ dependencies = [
  "png",
  "rtrb",
  "serde",
+ "serde_json",
  "tokio",
  "toml",
  "voxbridge-audio-pw",

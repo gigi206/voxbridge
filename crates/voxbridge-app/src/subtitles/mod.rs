@@ -194,6 +194,10 @@ pub struct Subtitles {
     overlay: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
     two_voices: bool,
     events: mpsc::Sender<SubtitleEvent>,
+    /// Origine de l'horloge de la session (celle de la transcription).
+    t0: Instant,
+    /// Voie Interlocuteur traduite.
+    translated: bool,
 }
 
 impl Subtitles {
@@ -211,6 +215,11 @@ impl Subtitles {
         }
         let transcript: SharedTranscript = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
+        let t0 = Instant::now();
+        let has_app = settings
+            .voices
+            .iter()
+            .any(|(_, source, _)| matches!(source, Source::App(_)));
         let mut session = Self {
             pw: pw.clone(),
             transcript: transcript.clone(),
@@ -222,8 +231,9 @@ impl Subtitles {
             overlay: None,
             two_voices: settings.voices.len() == 2,
             events: events.clone(),
+            t0,
+            translated: settings.translate.is_some() && has_app,
         };
-        let t0 = Instant::now();
         for (voice, source, lang) in &settings.voices {
             let (producer, consumer) = rtrb::RingBuffer::new(RING);
             match source {
@@ -273,6 +283,16 @@ impl Subtitles {
         }
         session.set_overlay(settings.overlay)?;
         Ok(session)
+    }
+
+    /// Origine de l'horloge de la transcription (secondes depuis cet instant).
+    pub fn started(&self) -> Instant {
+        self.t0
+    }
+
+    /// Voie Interlocuteur traduite : son texte suit la parole de plusieurs secondes.
+    pub fn them_translated(&self) -> bool {
+        self.translated
     }
 
     pub fn transcript(&self) -> SharedTranscript {

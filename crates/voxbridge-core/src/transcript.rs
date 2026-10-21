@@ -275,6 +275,11 @@ impl Transcript {
         self.lanes[voice.index()].ends.last().copied()
     }
 
+    /// Fins de parole récentes de `voice` (détection locale), dans l'ordre.
+    pub fn speech_ends(&self, voice: Voice) -> &[f64] {
+        &self.lanes[voice.index()].ends
+    }
+
     pub fn partial(&self, voice: Voice) -> Option<&Partial> {
         self.lanes[voice.index()].partial.as_ref()
     }

@@ -1,0 +1,1313 @@
+//! Assistant en direct (D5), logique pure : la transcription partagée des
+//! sous-titres ([`Transcript`]) devient des répliques numérotées (segments
+//! consécutifs d'une même voix), puis les textes envoyés au modèle :
+//!
+//! - mode auto : une demande de fiches par réplique terminée ([`Auto`]) ;
+//!   une demande en échec garde ses répliques pour la suivante, avec une
+//!   attente croissante entre deux essais ;
+//! - mode sollicité : réponse « à dire » calculée d'avance après chaque fin
+//!   de parole de l'interlocuteur, montrée à l'appui si elle est encore
+//!   valable ([`Anticipation`]) ;
+//! - appels du jour de quota de Google (minuit, heure du Pacifique), par
+//!   modèle ([`DailyCalls`]).
+//!
+//! Les textes envoyés reprennent mot pour mot ceux des mesures (spike S-i,
+//! `spike_assistant`). Mesures : `docs/spikes/S-i-assistant.md`.
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::transcript::{Transcript, Voice};
+
+/// Segment de la transcription : voie et identifiant donné par son moteur.
+pub type SegmentKey = (Voice, u64);
+
+/// Répliques envoyées au plus (contexte) ; la numérotation reste celle de
+/// toute la conversation. Au-delà des 20 répliques du dialogue d'essai, qui
+/// est donc envoyé tel que mesuré.
+pub const MAX_REPLIES: usize = 60;
+
+/// Deux phrases d'une même voix séparées d'un silence plus long forment deux
+/// répliques (sinon, l'autre voie muette, tout ce que dit une voix serait
+/// une seule réplique, réanalysée en entier à chaque phrase : essai de bout
+/// en bout du 2026-10-20, même fiche 4 fois). Provisoire, non mesuré.
+pub const REPLY_GAP: f64 = 2.0;
+
+/// Mode auto : une réplique encore en cours est analysée quand même si son
+/// plus vieux texte non analysé attend depuis ce délai (monologue). Provisoire.
+pub const AUTO_MAX_WAIT: f64 = 8.0;
+
+/// Le dernier segment d'une voix couvre sa dernière fin de parole locale
+/// s'il finit au plus tant avant (les fins des moteurs sont recalées sur
+/// Silero, [`Transcript`]).
+const END_TOLERANCE: f64 = 0.3;
+
+/// Attente après une demande en échec, doublée à chaque nouvel échec.
+const RETRY_FIRST: f64 = 5.0;
+const RETRY_MAX: f64 = 60.0;
+
+/// Calcul d'avance : délai après la fin de parole de l'interlocuteur. La
+/// détection locale date cette fin à l'instant où la parole s'arrête (la
+/// pause qui la confirme retarde seulement le moment où elle est connue).
+/// E1 (deux essais, 16 réponses par instant) : à 0,3 s, 9 justes (texte
+/// incomplet, réponses parfois hors sujet) ; à 1 s, 16 ; à 2 s, 14 (texte
+/// définitif mal reconnu). Premiers mots en ≈ 0,5 s : réponse prête ≈ 1,5 s
+/// après la fin.
+pub const ANTICIPATION_DELAY: f64 = 1.0;
+
+/// Appui « attendre » : au plus tant, puis demande avec le texte du moment
+/// (une fin de parole peut ne jamais recevoir de texte). Provisoire.
+pub const WAIT_MAX: f64 = 3.0;
+
+const HEADER: &str = "Transcription (répliques numérotées) :\n";
+const ASK_SUFFIX: &str =
+    "\n\nMoi demande de l'aide maintenant pour répondre à la dernière réplique.";
+
+/// Réplique : segments consécutifs d'une même voix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    /// Numéro (à partir de 1) dans l'instantané qui l'a produite : il change
+    /// si un segment arrivé en retard s'insère plus haut.
+    pub number: usize,
+    pub voice: Voice,
+    /// Nom affiché (« Interlocuteur », « Interlocuteur 2 », « Moi »).
+    pub name: String,
+    pub text: String,
+    /// Segments définitifs qui la composent.
+    pub segments: Vec<SegmentKey>,
+    /// Se termine par le texte provisoire de la phrase en cours.
+    pub in_progress: bool,
+    /// Un de ses segments attend un texte plus juste (hybride local).
+    pub provisional: bool,
+    /// Fin de son dernier segment, si elle est connue.
+    pub end: Option<f64>,
+}
+
+/// Répliques de la transcription, avec la phrase en cours de l'interlocuteur
+/// (celle de Moi n'est jamais envoyée).
+pub fn replies(t: &Transcript) -> Vec<Reply> {
+    replies_with(t, true)
+}
+
+fn replies_with(t: &Transcript, partial: bool) -> Vec<Reply> {
+    let mut out: Vec<Reply> = Vec::new();
+    for e in t.entries().iter().filter(|e| !e.text.trim().is_empty()) {
+        push_text(
+            &mut out,
+            e.voice,
+            t.label(e),
+            &e.text,
+            Some((e.voice, e.id)),
+            e.provisional,
+            (e.start, e.end),
+        );
+    }
+    if partial && let Some(p) = t.partial(Voice::Them).filter(|p| !p.text.trim().is_empty()) {
+        push_text(
+            &mut out,
+            Voice::Them,
+            t.partial_label(Voice::Them),
+            &p.text,
+            None,
+            false,
+            (None, None),
+        );
+        if let Some(r) = out.last_mut() {
+            r.in_progress = true;
+        }
+    }
+    out
+}
+
+fn push_text(
+    out: &mut Vec<Reply>,
+    voice: Voice,
+    name: String,
+    text: &str,
+    segment: Option<SegmentKey>,
+    provisional: bool,
+    (start, end): (Option<f64>, Option<f64>),
+) {
+    let text = text.trim();
+    let gap = |r: &Reply| start.zip(r.end).map_or(0.0, |(s, e)| s - e);
+    match out.last_mut() {
+        Some(r) if r.voice == voice && r.name == name && gap(r) <= REPLY_GAP => {
+            r.text = format!("{} {text}", r.text);
+            r.segments.extend(segment);
+            r.provisional |= provisional;
+            r.end = end.or(r.end);
+        }
+        _ => out.push(Reply {
+            number: out.len() + 1,
+            voice,
+            name,
+            text: text.to_owned(),
+            segments: segment.into_iter().collect(),
+            in_progress: false,
+            provisional,
+            end,
+        }),
+    }
+}
+
+/// Fenêtre envoyée : au plus [`MAX_REPLIES`] répliques finissant par `upto`
+/// (indice), et l'indice de son début.
+fn window(all: &[Reply], upto: usize) -> (usize, &[Reply]) {
+    let start = (upto + 1).saturating_sub(MAX_REPLIES);
+    (start, &all[start..=upto])
+}
+
+fn render(replies: &[Reply]) -> String {
+    let mut s = String::from(HEADER);
+    for r in replies {
+        s.push_str(&format!("[{}] {} : {}\n", r.number, r.name, r.text));
+    }
+    s
+}
+
+/// Demande de fiches : répliques jusqu'à `upto`, nouvelles de `from` à `upto`.
+fn cards_prompt(replies: &[Reply], from: usize, upto: usize) -> String {
+    format!(
+        "{}\nNouvelles répliques à analyser : de {from} à {upto}.",
+        render(replies)
+    )
+}
+
+/// Demande « à dire » : répliques jusqu'à la dernière de l'interlocuteur.
+pub fn ask_prompt(all: &[Reply]) -> String {
+    let shown = match all.iter().rposition(|r| r.voice == Voice::Them) {
+        Some(last) => window(all, last).1,
+        None => window_tail(all),
+    };
+    let mut s = render(shown);
+    if s.ends_with('\n') && !shown.is_empty() {
+        s.pop();
+    }
+    s.push_str(ASK_SUFFIX);
+    s
+}
+
+fn window_tail(all: &[Reply]) -> &[Reply] {
+    match all.len() {
+        0 => all,
+        n => window(all, n - 1).1,
+    }
+}
+
+/// Contexte en texte libre donné par l'utilisateur, en tête de la demande.
+pub fn with_context(context: &str, prompt: &str) -> String {
+    match context.trim() {
+        "" => prompt.to_owned(),
+        c => format!("Contexte donné par Moi : {c}\n\n{prompt}"),
+    }
+}
+
+// ---------- mode auto ----------
+
+/// Nature d'une fiche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardKind {
+    /// Question de connaissance ou de calcul : réponse que Moi peut dire.
+    Question,
+    /// Affirmation fausse ou douteuse : correction.
+    Verification,
+    /// Terme technique ou sigle : définition.
+    Term,
+}
+
+impl CardKind {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "question" => Some(Self::Question),
+            "verification" => Some(Self::Verification),
+            "terme" => Some(Self::Term),
+            _ => None,
+        }
+    }
+}
+
+/// Fiche telle que le modèle la renvoie (JSON imposé).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RawCard {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(rename = "replique")]
+    pub reply: i64,
+    #[serde(rename = "texte")]
+    pub text: String,
+}
+
+/// Fiche retenue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Card {
+    pub kind: CardKind,
+    /// Réplique visée, dans l'instantané envoyé.
+    pub reply: usize,
+    pub voice: Voice,
+    pub name: String,
+    pub text: String,
+}
+
+/// Demande de fiches à envoyer.
+#[derive(Debug, Clone)]
+pub struct CardsRequest {
+    pub prompt: String,
+    pub from: usize,
+    pub upto: usize,
+    /// Répliques envoyées : les numéros des fiches s'y rapportent, pas à la
+    /// transcription du moment (sa numérotation peut changer).
+    sent: Vec<Reply>,
+    /// Segments couverts : analysés si la demande aboutit.
+    segments: Vec<SegmentKey>,
+}
+
+/// Mode auto : quand demander des fiches, et lesquelles garder.
+#[derive(Debug, Default)]
+pub struct Auto {
+    analysed: HashSet<SegmentKey>,
+    in_flight: bool,
+    failures: u32,
+    retry_at: f64,
+    given: Vec<Card>,
+}
+
+impl Auto {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Demande à envoyer à `now`, s'il y en a une : une réplique terminée
+    /// (sa voix ne parle plus, plus de texte provisoire) contient du texte
+    /// pas encore analysé, ou ce texte attend depuis [`AUTO_MAX_WAIT`].
+    pub fn next(&mut self, t: &Transcript, now: f64) -> Option<CardsRequest> {
+        if self.in_flight || now < self.retry_at {
+            return None;
+        }
+        let oldest = t
+            .entries()
+            .iter()
+            .filter(|e| !e.text.trim().is_empty() && !self.analysed.contains(&(e.voice, e.id)))
+            .map(|e| e.arrived)
+            .reduce(f64::min)?;
+        let all = replies_with(t, false);
+        let new = |r: &Reply| r.segments.iter().any(|k| !self.analysed.contains(k));
+        let first = all.iter().position(new)?;
+        let last = all.iter().rposition(new)?;
+        let open = &all[last];
+        let finished = settled(t, open.voice) && !all[first..=last].iter().any(|r| r.provisional);
+        if !finished && now - oldest < AUTO_MAX_WAIT {
+            return None;
+        }
+        let (start, sent) = window(&all, last);
+        let from = all[first.max(start)].number;
+        let upto = open.number;
+        // Les répliques trop anciennes pour la fenêtre sont abandonnées.
+        let segments = all[first..=last]
+            .iter()
+            .flat_map(|r| r.segments.iter().copied())
+            .collect();
+        self.in_flight = true;
+        Some(CardsRequest {
+            prompt: cards_prompt(sent, from, upto),
+            from,
+            upto,
+            sent: sent.to_vec(),
+            segments,
+        })
+    }
+
+    /// Réponse reçue : fiches nouvelles retenues (réplique dans la plage
+    /// demandée, nature connue, texte non vide, pas déjà donnée mot pour mot).
+    /// Les doublons reformulés ne sont pas filtrés : à mesurer (E4).
+    pub fn succeeded(&mut self, req: &CardsRequest, cards: Vec<RawCard>) -> Vec<Card> {
+        self.in_flight = false;
+        self.failures = 0;
+        self.analysed.extend(req.segments.iter().copied());
+        let mut kept = Vec::new();
+        for raw in cards {
+            let Some(kind) = CardKind::parse(raw.kind.trim()) else {
+                continue;
+            };
+            let text = raw.text.trim();
+            let Ok(number) = usize::try_from(raw.reply) else {
+                continue;
+            };
+            let Some(reply) = req.sent.iter().find(|r| r.number == number) else {
+                continue;
+            };
+            if text.is_empty() || !(req.from..=req.upto).contains(&number) {
+                continue;
+            }
+            let card = Card {
+                kind,
+                reply: number,
+                voice: reply.voice,
+                name: reply.name.clone(),
+                text: text.to_owned(),
+            };
+            let key = normalized(text);
+            if self
+                .given
+                .iter()
+                .any(|g| g.kind == kind && normalized(&g.text) == key)
+            {
+                continue;
+            }
+            self.given.push(card.clone());
+            kept.push(card);
+        }
+        kept
+    }
+
+    /// Demande en échec à `now` : ses répliques restent à analyser ; nouvel
+    /// essai après 5 s, puis 10, 20, 40 et 60 s au plus.
+    pub fn failed(&mut self, now: f64) {
+        self.in_flight = false;
+        self.failures += 1;
+        let wait = RETRY_FIRST * 2f64.powi(self.failures as i32 - 1);
+        self.retry_at = now + wait.min(RETRY_MAX);
+    }
+
+    /// Fiches déjà données.
+    pub fn given(&self) -> &[Card] {
+        &self.given
+    }
+}
+
+/// La transcription de `voice` est à jour : elle ne parle pas, pas de texte
+/// provisoire, et son dernier segment va jusqu'à sa dernière fin de parole.
+/// Juste après la fin, le partiel du dernier segment peut ne pas être encore
+/// là (1 à 2 s de retard en E1) : l'absence de partiel ne suffit pas.
+fn settled(t: &Transcript, voice: Voice) -> bool {
+    if t.speaking(voice).is_some() || t.partial(voice).is_some() {
+        return false;
+    }
+    let Some(end) = t.last_speech_end(voice) else {
+        // Sans détection locale de la parole : rien de plus à vérifier.
+        return true;
+    };
+    t.entries()
+        .iter()
+        .rev()
+        .find(|e| e.voice == voice)
+        .is_some_and(|e| e.end.map_or(e.arrived >= end, |x| x >= end - END_TOLERANCE))
+}
+
+/// La dernière prise de parole de l'interlocuteur a du texte. Les fins de
+/// parole locales que son dernier segment ne couvre pas (segments vides
+/// compris : toux, bruit) attendent leur transcription. S'il n'y en a
+/// qu'une, plus éventuellement la parole en cours (le texte provisoire suit
+/// la parole de 1 à 2 s, E1), le texte provisoire en tient lieu ; s'il y en
+/// a davantage, la transcription a du retard et son texte provisoire est
+/// celui d'une prise de parole plus ancienne (essai de bout en bout du
+/// 2026-10-20 : Gemini muet 80 s, puis tous les textes d'un coup).
+fn current_text(t: &Transcript) -> bool {
+    let covered = t
+        .entries()
+        .iter()
+        .rev()
+        .find(|e| e.voice == Voice::Them)
+        .map_or(f64::NEG_INFINITY, |e| e.end.unwrap_or(e.arrived));
+    let uncovered = t
+        .speech_ends(Voice::Them)
+        .iter()
+        .filter(|&&end| end > covered + END_TOLERANCE)
+        .count();
+    let speaking = t.speaking(Voice::Them).is_some();
+    match (uncovered, speaking) {
+        (0, false) => true,
+        (0 | 1, _) => t
+            .partial(Voice::Them)
+            .is_some_and(|p| !p.text.trim().is_empty()),
+        _ => false,
+    }
+}
+
+/// Minuscules, lettres et chiffres seulement, mots séparés d'une espace.
+fn normalized(text: &str) -> String {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// ---------- mode sollicité ----------
+
+/// Quand le texte de la dernière réplique de l'interlocuteur est assez sûr
+/// pour calculer la réponse d'avance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Readiness {
+    /// Texte du moment (partiel compris), `delay` s après la fin de parole
+    /// locale ([`ANTICIPATION_DELAY`]).
+    AfterEnd { delay: f64 },
+    /// Texte terminé ([`settled`]) : sous-titres traduits, dont le texte suit
+    /// la parole de plusieurs secondes ; ou calcul sur le seul définitif.
+    Settled,
+}
+
+/// Appui avant que la réponse d'avance soit calculée (l'interlocuteur parle
+/// encore, ou le délai n'est pas écoulé).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EarlyPress {
+    /// Demande immédiate, avec le texte du moment (E1 : 9 justes sur 16).
+    AskNow,
+    /// Attendre la réponse d'avance, au plus [`WAIT_MAX`] (E1 : ≈ 1 s de
+    /// plus, 16 justes sur 16). Choix de l'utilisateur après E1.
+    #[default]
+    Wait,
+}
+
+/// Demande « à dire » à envoyer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AskRequest {
+    /// Croissant ; la réponse de la dernière demande est celle que montre
+    /// l'appui suivant ([`Action::Show`]).
+    pub id: u64,
+    pub prompt: String,
+    /// Voulue par l'utilisateur : à l'écran dès qu'elle arrive. Une demande
+    /// non voulue (calcul d'avance) est gardée pour l'appui suivant et ne
+    /// remplace jamais ce qui est à l'écran.
+    pub wanted: bool,
+}
+
+/// Ce que l'appli doit faire.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// Mettre à l'écran la réponse de cette demande (reçue ou en cours).
+    Show(u64),
+    /// Envoyer cette demande.
+    Ask(AskRequest),
+    /// Rien encore : la réponse viendra d'un prochain [`Anticipation::poll`].
+    Wait,
+    /// La dernière prise de parole de l'interlocuteur n'est pas encore
+    /// transcrite : rien de juste à montrer (une réponse à une réplique
+    /// précédente passerait pour celle-ci).
+    NoText,
+}
+
+/// Mode sollicité : réponse calculée d'avance à chaque fin de parole de
+/// l'interlocuteur. Une reprise de parole avant le délai annule le calcul ;
+/// une reprise après rend la réponse périmée, sauf si rien de nouveau n'a été
+/// transcrit (toux, bruit). Une demande en échec est refaite, avec une
+/// attente croissante entre deux calculs d'avance.
+#[derive(Debug)]
+pub struct Anticipation {
+    readiness: Readiness,
+    early: EarlyPress,
+    /// Fin de parole couverte par la dernière demande.
+    done_for: Option<f64>,
+    /// Dernière demande sans échec connu, et son texte.
+    latest: Option<(u64, String)>,
+    next_id: u64,
+    /// Appui « attendre » en cours, depuis.
+    waiting_since: Option<f64>,
+    failures: u32,
+    retry_at: f64,
+}
+
+impl Anticipation {
+    pub fn new(readiness: Readiness, early: EarlyPress) -> Self {
+        Self {
+            readiness,
+            early,
+            done_for: None,
+            latest: None,
+            next_id: 0,
+            waiting_since: None,
+            failures: 0,
+            retry_at: f64::NEG_INFINITY,
+        }
+    }
+
+    /// À appeler régulièrement : calcul d'avance ou fin d'une attente.
+    pub fn poll(&mut self, t: &Transcript, now: f64) -> Option<Action> {
+        let quiet = t.speaking(Voice::Them).is_none();
+        if let Some(since) = self.waiting_since
+            && now - since >= WAIT_MAX
+        {
+            self.waiting_since = None;
+            let action = self.ask(t, true);
+            if quiet && action != Action::NoText {
+                self.done_for = t.last_speech_end(Voice::Them);
+            }
+            return Some(action);
+        }
+        if !quiet || now < self.retry_at {
+            return None;
+        }
+        let end = t.last_speech_end(Voice::Them)?;
+        if self.done_for == Some(end) || !self.ready(t, end, now) {
+            return None;
+        }
+        self.done_for = Some(end);
+        let wanted = self.waiting_since.take().is_some();
+        match self.ask(t, wanted) {
+            // Rien de nouveau, personne n'attend : la réponse reste celle-là.
+            Action::Show(_) if !wanted => None,
+            action => Some(action),
+        }
+    }
+
+    fn ready(&self, t: &Transcript, end: f64, now: f64) -> bool {
+        match self.readiness {
+            Readiness::AfterEnd { delay } => now >= end + delay && current_text(t),
+            Readiness::Settled => settled(t, Voice::Them),
+        }
+    }
+
+    /// Appui de l'utilisateur à `now`.
+    pub fn press(&mut self, t: &Transcript, now: f64) -> Action {
+        let quiet = t.speaking(Voice::Them).is_none();
+        let end = t.last_speech_end(Voice::Them);
+        if quiet
+            && end.is_some()
+            && self.done_for == end
+            && let Some((id, _)) = &self.latest
+        {
+            return Action::Show(*id);
+        }
+        // Rien de nouveau depuis la dernière réponse : elle reste valable.
+        let prompt = ask_prompt(&replies(t));
+        if current_text(t)
+            && (quiet || self.early == EarlyPress::AskNow)
+            && let Some((id, p)) = &self.latest
+            && *p == prompt
+        {
+            if quiet {
+                self.done_for = end;
+            }
+            return Action::Show(*id);
+        }
+        let coming = !quiet || (end.is_some() && self.done_for != end);
+        if self.early == EarlyPress::Wait && coming {
+            self.waiting_since = Some(now);
+            return Action::Wait;
+        }
+        let action = self.ask(t, true);
+        if quiet && action != Action::NoText {
+            self.done_for = end;
+        }
+        action
+    }
+
+    /// Réponse de la demande `id` reçue.
+    pub fn answered(&mut self, id: u64) {
+        if self.latest.as_ref().is_some_and(|(l, _)| *l == id) {
+            self.failures = 0;
+        }
+    }
+
+    /// Demande `id` en échec à `now` : un appui ne la montrera pas, et le
+    /// calcul d'avance la refait après 5 s, puis 10, 20, 40 et 60 s au plus.
+    pub fn failed(&mut self, id: u64, now: f64) {
+        if self.latest.as_ref().is_some_and(|(l, _)| *l == id) {
+            self.latest = None;
+            self.done_for = None;
+            self.failures += 1;
+            let wait = RETRY_FIRST * 2f64.powi(self.failures as i32 - 1);
+            self.retry_at = now + wait.min(RETRY_MAX);
+        }
+    }
+
+    /// Demande dont la réponse montrerait l'appui suivant.
+    pub fn latest(&self) -> Option<u64> {
+        self.latest.as_ref().map(|(id, _)| *id)
+    }
+
+    /// Nouvelle demande, sauf si son texte est celui de la dernière, ou si la
+    /// dernière prise de parole n'est pas encore transcrite.
+    fn ask(&mut self, t: &Transcript, wanted: bool) -> Action {
+        if !current_text(t) {
+            return Action::NoText;
+        }
+        let prompt = ask_prompt(&replies(t));
+        if let Some((id, p)) = &self.latest
+            && *p == prompt
+        {
+            return Action::Show(*id);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.latest = Some((id, prompt.clone()));
+        Action::Ask(AskRequest { id, prompt, wanted })
+    }
+}
+
+// ---------- quota du jour ----------
+
+const DAY: i64 = 86_400;
+
+/// Jour de quota de Google : date à l'heure du Pacifique (jours depuis le
+/// 1ᵉʳ janvier 1970), les quotas par jour repartant à minuit, heure du
+/// Pacifique (9 h à Paris, 8 h quand un seul des deux pays est à l'heure d'été).
+pub fn quota_day(unix: i64) -> i64 {
+    (unix + pacific_offset(unix)).div_euclid(DAY)
+}
+
+/// Date (année, mois, jour) à l'heure du Pacifique.
+pub fn pacific_date(unix: i64) -> (i64, u32, u32) {
+    civil_from_days(quota_day(unix))
+}
+
+/// Décalage de l'heure du Pacifique sur UTC (s). Heure d'été (règle des
+/// États-Unis depuis 2007) : du 2ᵉ dimanche de mars, 2 h PST (10 h UTC), au
+/// 1ᵉʳ dimanche de novembre, 2 h PDT (9 h UTC).
+fn pacific_offset(unix: i64) -> i64 {
+    let (year, _, _) = civil_from_days(unix.div_euclid(DAY));
+    let start = nth_sunday(year, 3, 2) * DAY + 10 * 3600;
+    let end = nth_sunday(year, 11, 1) * DAY + 9 * 3600;
+    if (start..end).contains(&unix) {
+        -7 * 3600
+    } else {
+        -8 * 3600
+    }
+}
+
+/// `n`ᵉ dimanche du mois (jours depuis 1970).
+fn nth_sunday(year: i64, month: u32, n: i64) -> i64 {
+    let first = days_from_civil(year, month, 1);
+    // Le 1ᵉʳ janvier 1970 était un jeudi (dimanche = 0).
+    let weekday = (first + 4).rem_euclid(7);
+    first + (7 - weekday) % 7 + 7 * (n - 1)
+}
+
+/// Jours depuis 1970 d'une date du calendrier grégorien (H. Hinnant).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let (m, d) = (i64::from(month), i64::from(day));
+    let y = if m <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// Appels du jour de quota, par modèle (le quota gratuit est compté par
+/// modèle). Les appels en échec comptent aussi : on ignore si Google les
+/// décompte. À partager avec la correction de la dictée si elle utilise le
+/// même modèle.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyCalls {
+    day: i64,
+    counts: BTreeMap<String, u32>,
+}
+
+impl DailyCalls {
+    /// Un appel à `model` à `unix` (secondes UTC).
+    pub fn record(&mut self, model: &str, unix: i64) {
+        let day = quota_day(unix);
+        if day != self.day {
+            self.day = day;
+            self.counts.clear();
+        }
+        *self.counts.entry(model.to_owned()).or_default() += 1;
+    }
+
+    /// Appels à `model` le jour de quota de `unix`.
+    pub fn count(&self, model: &str, unix: i64) -> u32 {
+        if quota_day(unix) != self.day {
+            return 0;
+        }
+        self.counts.get(model).copied().unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stt::SttEvent;
+
+    fn fin(id: u64, text: &str, start: f64, end: f64) -> SttEvent {
+        SttEvent::Final {
+            id,
+            text: text.into(),
+            start: Some(start),
+            end: Some(end),
+            provisional: false,
+        }
+    }
+
+    fn partial(id: u64, text: &str) -> SttEvent {
+        SttEvent::Partial {
+            id,
+            text: text.into(),
+        }
+    }
+
+    fn card(kind: &str, reply: i64, text: &str) -> RawCard {
+        RawCard {
+            kind: kind.into(),
+            reply,
+            text: text.into(),
+        }
+    }
+
+    /// Trois répliques ; la 3ᵉ de l'interlocuteur en deux segments.
+    fn dialogue() -> Transcript {
+        let mut t = Transcript::new();
+        t.apply(
+            Voice::Them,
+            &fin(0, "Salut, tu as cinq minutes ?", 0.5, 2.0),
+            3.5,
+        );
+        t.apply(Voice::Me, &fin(0, "Oui, vas-y.", 2.6, 3.4), 4.0);
+        t.apply(Voice::Them, &fin(1, "Tu sais quoi ?", 4.0, 5.0), 6.5);
+        t.apply(
+            Voice::Them,
+            &fin(2, "La tour Eiffel mesure 500 mètres.", 5.2, 7.5),
+            9.4,
+        );
+        t
+    }
+
+    #[test]
+    fn consecutive_segments_form_one_reply_and_the_partial_extends_it() {
+        let mut t = dialogue();
+        let r = replies(&t);
+        assert_eq!(r.len(), 3);
+        assert_eq!(
+            r[2].text,
+            "Tu sais quoi ? La tour Eiffel mesure 500 mètres."
+        );
+        assert_eq!(r[2].segments, [(Voice::Them, 1), (Voice::Them, 2)]);
+        assert_eq!((r[1].number, r[1].name.as_str()), (2, "Moi"));
+        // Phrase en cours de l'interlocuteur : ajoutée à sa réplique.
+        t.apply(Voice::Them, &partial(3, "C'est bien ça"), 10.0);
+        let r = replies(&t);
+        assert_eq!(r.len(), 3);
+        assert!(r[2].text.ends_with("500 mètres. C'est bien ça"));
+        assert!(r[2].in_progress);
+        // La phrase en cours de Moi n'est jamais envoyée.
+        t.apply(Voice::Me, &partial(1, "Euh"), 10.5);
+        assert!(!replies(&t).iter().any(|r| r.text.contains("Euh")));
+    }
+
+    #[test]
+    fn a_long_silence_starts_a_new_reply() {
+        let mut t = Transcript::new();
+        // Voie de l'interlocuteur muette : Moi seul.
+        t.apply(Voice::Me, &fin(0, "Oui.", 0.0, 1.0), 1.5);
+        t.apply(Voice::Me, &fin(1, "Bien sûr.", 1.2, 2.0), 2.5);
+        t.apply(
+            Voice::Me,
+            &fin(2, "Le matin, c'est parfait.", 9.0, 11.0),
+            11.6,
+        );
+        let r = replies(&t);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].text, "Oui. Bien sûr.");
+        assert_eq!(
+            (r[1].number, r[1].text.as_str()),
+            (2, "Le matin, c'est parfait.")
+        );
+    }
+
+    #[test]
+    fn prompts_match_the_measured_wording() {
+        let mut t = dialogue();
+        let mut auto = Auto::new();
+        let req = auto.next(&t, 10.0).expect("demande");
+        assert_eq!(
+            req.prompt,
+            "Transcription (répliques numérotées) :\n\
+             [1] Interlocuteur : Salut, tu as cinq minutes ?\n\
+             [2] Moi : Oui, vas-y.\n\
+             [3] Interlocuteur : Tu sais quoi ? La tour Eiffel mesure 500 mètres.\n\
+             \n\
+             Nouvelles répliques à analyser : de 1 à 3."
+        );
+        t.apply(Voice::Me, &fin(1, "Ah bon ?", 9.6, 10.2), 10.8);
+        t.apply(Voice::Them, &partial(3, "Oui, sans les"), 11.5);
+        assert_eq!(
+            ask_prompt(&replies(&t)),
+            "Transcription (répliques numérotées) :\n\
+             [1] Interlocuteur : Salut, tu as cinq minutes ?\n\
+             [2] Moi : Oui, vas-y.\n\
+             [3] Interlocuteur : Tu sais quoi ? La tour Eiffel mesure 500 mètres.\n\
+             [4] Moi : Ah bon ?\n\
+             [5] Interlocuteur : Oui, sans les\n\
+             \n\
+             Moi demande de l'aide maintenant pour répondre à la dernière réplique."
+        );
+        assert_eq!(
+            with_context(" visite d'un client ", "X"),
+            "Contexte donné par Moi : visite d'un client\n\nX"
+        );
+        assert_eq!(with_context("  ", "X"), "X");
+    }
+
+    #[test]
+    fn the_ask_prompt_stops_at_the_last_reply_of_the_other_person() {
+        let mut t = dialogue();
+        t.apply(Voice::Me, &fin(1, "Attends, je regarde.", 9.6, 10.6), 11.2);
+        let p = ask_prompt(&replies(&t));
+        assert!(!p.contains("Attends"));
+        assert!(p.contains(
+            "[3] Interlocuteur : Tu sais quoi ? La tour Eiffel mesure 500 mètres.\n\nMoi demande"
+        ));
+    }
+
+    #[test]
+    fn the_window_keeps_absolute_numbers() {
+        let mut t = Transcript::new();
+        for i in 0..70u64 {
+            let voice = if i % 2 == 0 { Voice::Them } else { Voice::Me };
+            let at = i as f64 * 2.0;
+            t.apply(
+                voice,
+                &fin(i, &format!("phrase {i}"), at, at + 1.5),
+                at + 1.8,
+            );
+        }
+        let mut auto = Auto::new();
+        let req = auto.next(&t, 200.0).expect("demande");
+        assert!(req.prompt.starts_with(
+            "Transcription (répliques numérotées) :\n[11] Interlocuteur : phrase 10\n"
+        ));
+        assert!(req.prompt.ends_with("de 11 à 70."));
+        // Les répliques hors de la fenêtre ne sont pas redemandées.
+        auto.succeeded(&req, Vec::new());
+        assert!(auto.next(&t, 201.0).is_none());
+    }
+
+    /// Une réplique de l'interlocuteur en trois segments, interrogée toutes les 100 ms.
+    #[test]
+    fn auto_sends_one_request_per_reply_not_per_segment() {
+        let mut t = Transcript::new();
+        let mut auto = Auto::new();
+        let mut sent = Vec::new();
+        for step in 0..150 {
+            let now = step as f64 / 10.0;
+            match step {
+                5 => t.speech(Voice::Them, true, now),
+                10 => t.apply(Voice::Them, &partial(0, "Pour l'hébergement"), now),
+                40 => t.apply(Voice::Them, &fin(0, "Pour l'hébergement,", 0.5, 3.0), now),
+                45 => t.apply(Voice::Them, &partial(1, "leur prestataire"), now),
+                70 => t.apply(
+                    Voice::Them,
+                    &fin(1, "leur prestataire garantit 99,99 %.", 3.2, 6.0),
+                    now,
+                ),
+                83 => t.speech(Voice::Them, false, now),
+                85 => t.apply(Voice::Them, &partial(2, "Ça représente"), now),
+                89 => t.speech(Voice::Me, true, now),
+                102 => t.apply(
+                    Voice::Them,
+                    &fin(2, "Ça représente combien ?", 6.2, 8.3),
+                    now,
+                ),
+                _ => {}
+            }
+            if let Some(req) = auto.next(&t, now) {
+                sent.push((now, req.from, req.upto));
+                auto.succeeded(&req, Vec::new());
+            }
+        }
+        // Une seule demande, dès le dernier segment arrivé, alors que Moi parle.
+        assert_eq!(sent, [(10.2, 1, 1)]);
+    }
+
+    #[test]
+    fn a_monologue_is_analysed_after_the_maximum_wait() {
+        let mut t = Transcript::new();
+        let mut auto = Auto::new();
+        t.speech(Voice::Them, true, 0.0);
+        t.apply(Voice::Them, &fin(0, "Première partie.", 0.0, 3.0), 4.0);
+        assert!(auto.next(&t, 11.9).is_none());
+        let req = auto.next(&t, 12.0).expect("attente maximale");
+        assert_eq!((req.from, req.upto), (1, 1));
+    }
+
+    #[test]
+    fn provisional_text_waits_for_the_better_one() {
+        let mut t = Transcript::new();
+        let mut auto = Auto::new();
+        t.apply(
+            Voice::Them,
+            &SttEvent::Final {
+                id: 0,
+                text: "la tour est fait".into(),
+                start: Some(0.0),
+                end: Some(2.0),
+                provisional: true,
+            },
+            2.5,
+        );
+        assert!(auto.next(&t, 3.0).is_none());
+        t.apply(Voice::Them, &fin(0, "la tour Eiffel", 0.0, 2.0), 3.4);
+        assert!(
+            auto.next(&t, 3.5)
+                .unwrap()
+                .prompt
+                .contains("la tour Eiffel")
+        );
+    }
+
+    #[test]
+    fn failed_replies_are_carried_over_and_retries_are_spaced() {
+        let mut t = dialogue();
+        let mut auto = Auto::new();
+        let req = auto.next(&t, 10.0).expect("demande");
+        assert!(auto.next(&t, 10.1).is_none(), "une seule demande à la fois");
+        auto.failed(10.4);
+        assert!(auto.next(&t, 15.35).is_none());
+        // Une nouvelle réplique est arrivée entre-temps : la reprise couvre tout.
+        t.apply(Voice::Me, &fin(1, "Ah bon ?", 9.6, 10.2), 10.8);
+        let again = auto.next(&t, 15.45).expect("reprise");
+        assert_eq!((req.from, again.from, again.upto), (1, 1, 4));
+        auto.failed(15.5);
+        // Échecs continus pendant une minute : demandes espacées.
+        let mut count = 0;
+        for step in 0..600 {
+            let now = 15.5 + step as f64 / 10.0;
+            if auto.next(&t, now).is_some() {
+                count += 1;
+                auto.failed(now);
+            }
+        }
+        // 10, 20 puis 40 s d'attente : 25,5 / 45,5 s (la suivante à 85,5 s).
+        assert_eq!(count, 2);
+        let req = auto.next(&t, 86.0).expect("après 40 s");
+        auto.succeeded(&req, Vec::new());
+        assert!(auto.next(&t, 87.0).is_none());
+        // Un succès remet l'attente à zéro.
+        t.apply(Voice::Them, &fin(3, "Oui.", 11.0, 11.5), 88.0);
+        let req = auto.next(&t, 88.1).expect("nouvelle réplique");
+        auto.failed(88.2);
+        assert!(auto.next(&t, 93.15).is_none());
+        assert_eq!(auto.next(&t, 93.25).map(|r| r.from), Some(req.from));
+    }
+
+    #[test]
+    fn cards_refer_to_the_snapshot_that_was_sent() {
+        let mut t = dialogue();
+        let mut auto = Auto::new();
+        let req = auto.next(&t, 10.0).expect("demande");
+        // Un segment de Moi arrivé en retard, commencé entre les deux segments
+        // de la 3ᵉ réplique : la numérotation de la transcription change.
+        t.apply(Voice::Me, &fin(1, "Hum.", 5.05, 5.15), 10.5);
+        assert_eq!(replies(&t)[2].text, "Tu sais quoi ?");
+        assert_eq!(replies(&t)[3].voice, Voice::Me);
+        let kept = auto.succeeded(
+            &req,
+            vec![
+                card("verification", 3, "Elle mesure environ 330 mètres."),
+                card(
+                    "question",
+                    4,
+                    "hors plage (la 4 de l'instantané n'existe pas)",
+                ),
+                card("opinion", 3, "nature inconnue"),
+                card("terme", 3, "  "),
+                card("verification", 3, "Elle mesure environ 330 mètres !"),
+            ],
+        );
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].kind, CardKind::Verification);
+        assert_eq!((kept[0].reply, kept[0].voice), (3, Voice::Them));
+        // Déjà donnée, mot pour mot : écartée.
+        let req = auto.next(&t, 11.0).expect("segment en retard");
+        let kept = auto.succeeded(
+            &req,
+            vec![card(
+                "verification",
+                req.upto as i64,
+                "elle mesure environ 330 MÈTRES",
+            )],
+        );
+        assert!(kept.is_empty());
+        assert_eq!(auto.given().len(), 1);
+        let parsed: RawCard =
+            serde_json::from_str(r#"{"type":"terme","replique":2,"texte":"Définition."}"#).unwrap();
+        assert_eq!(parsed, card("terme", 2, "Définition."));
+    }
+
+    fn them_speaks(t: &mut Transcript, id: u64, text: &str, start: f64, end: f64) {
+        t.speech(Voice::Them, true, start);
+        t.apply(Voice::Them, &partial(id, text), start + 1.0);
+        t.speech(Voice::Them, false, end);
+    }
+
+    fn asked(action: Option<Action>) -> AskRequest {
+        match action {
+            Some(Action::Ask(req)) => req,
+            other => panic!("demande attendue : {other:?}"),
+        }
+    }
+
+    #[test]
+    fn anticipation_waits_for_the_delay_and_is_cancelled_by_new_speech() {
+        let mut t = Transcript::new();
+        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        them_speaks(&mut t, 0, "Quelle est la différence entre TCP", 0.0, 3.0);
+        assert!(a.poll(&t, 3.6).is_none());
+        // Reprise avant le délai : rien ne part.
+        t.speech(Voice::Them, true, 3.65);
+        assert!(a.poll(&t, 3.7).is_none());
+        t.apply(
+            Voice::Them,
+            &fin(0, "Quelle est la différence entre TCP", 0.0, 3.0),
+            4.5,
+        );
+        t.apply(Voice::Them, &partial(1, "et UDP ?"), 4.6);
+        t.speech(Voice::Them, false, 5.0);
+        assert!(a.poll(&t, 5.65).is_none());
+        let req = asked(a.poll(&t, 5.75));
+        assert!(!req.wanted);
+        assert!(req.prompt.contains("TCP et UDP ?\n\nMoi demande"));
+        // Une seule demande par fin de parole.
+        assert!(a.poll(&t, 6.0).is_none());
+        assert_eq!(a.press(&t, 6.5), Action::Show(req.id));
+        // Reprise après coup, avec du texte nouveau : la réponse est périmée.
+        t.apply(Voice::Them, &fin(1, "et UDP ?", 3.65, 5.0), 6.6);
+        them_speaks(&mut t, 2, "Et en pratique", 7.0, 8.0);
+        t.speech(Voice::Them, true, 8.4);
+        let Action::Ask(now) = a.press(&t, 8.5) else {
+            panic!("demande attendue")
+        };
+        assert!(now.wanted && now.id > req.id);
+        assert_eq!(a.latest(), Some(now.id));
+    }
+
+    #[test]
+    fn anticipation_needs_some_text() {
+        let mut t = Transcript::new();
+        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        t.speech(Voice::Them, true, 0.0);
+        t.speech(Voice::Them, false, 2.0);
+        assert!(a.poll(&t, 3.0).is_none(), "pas encore de texte");
+        t.apply(Voice::Them, &fin(0, "Ça te va ?", 0.0, 2.0), 3.4);
+        asked(a.poll(&t, 3.5));
+    }
+
+    #[test]
+    fn settled_readiness_waits_for_the_final_text() {
+        let mut t = Transcript::new();
+        let mut a = Anticipation::new(Readiness::Settled, EarlyPress::AskNow);
+        t.speech(Voice::Them, true, 0.0);
+        t.speech(Voice::Them, false, 3.0);
+        // Traduction : le texte suit la parole de plusieurs secondes.
+        t.apply(Voice::Them, &partial(0, "Good question."), 4.0);
+        assert!(a.poll(&t, 5.0).is_none());
+        // 1ʳᵉ phrase finie après la fin de parole, la 2ᵉ pas encore commencée.
+        t.apply(Voice::Them, &fin(0, "Good question.", 0.0, 1.2), 5.5);
+        assert!(a.poll(&t, 5.6).is_none());
+        t.apply(
+            Voice::Them,
+            &fin(1, "What is the difference?", 1.4, 3.0),
+            6.2,
+        );
+        assert!(asked(a.poll(&t, 6.3)).prompt.contains("difference?"));
+    }
+
+    #[test]
+    fn an_early_press_asks_now_or_waits() {
+        let mut t = Transcript::new();
+        them_speaks(&mut t, 0, "Le RGPD est entré en application en", 0.0, 3.0);
+        // Appui à +0,3 s, avant le délai.
+        let mut now = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        let Action::Ask(req) = now.press(&t, 3.3) else {
+            panic!("demande attendue")
+        };
+        assert!(req.wanted);
+        // La fin de parole est couverte : pas de 2ᵉ demande d'avance.
+        assert!(now.poll(&t, 3.75).is_none());
+        assert_eq!(now.press(&t, 4.0), Action::Show(req.id));
+
+        let mut wait = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::Wait);
+        assert_eq!(wait.press(&t, 3.3), Action::Wait);
+        assert!(wait.poll(&t, 3.65).is_none());
+        assert!(asked(wait.poll(&t, 3.75)).wanted);
+        // Rien à attendre (l'interlocuteur n'a pas parlé) : demande immédiate.
+        let mut idle = Anticipation::new(Readiness::Settled, EarlyPress::Wait);
+        assert!(matches!(
+            idle.press(&Transcript::new(), 1.0),
+            Action::Ask(_)
+        ));
+    }
+
+    #[test]
+    fn waiting_is_bounded() {
+        let mut t = Transcript::new();
+        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::Wait);
+        t.speech(Voice::Them, true, 0.0);
+        t.apply(Voice::Them, &partial(0, "Et donc, pour le budget"), 1.0);
+        // Il parle toujours : l'appui attend, au plus 3 s.
+        assert_eq!(a.press(&t, 10.0), Action::Wait);
+        assert!(a.poll(&t, 12.9).is_none());
+        let req = asked(a.poll(&t, 13.0));
+        assert!(req.wanted && req.prompt.contains("pour le budget"));
+        assert!(a.poll(&t, 20.0).is_none());
+    }
+
+    #[test]
+    fn a_noise_without_text_keeps_the_answer() {
+        for early in [EarlyPress::AskNow, EarlyPress::Wait] {
+            let mut t = Transcript::new();
+            let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, early);
+            them_speaks(&mut t, 0, "Tu crois que c'est bon ?", 0.0, 3.0);
+            let req = asked(a.poll(&t, 4.0));
+            t.apply(
+                Voice::Them,
+                &fin(0, "Tu crois que c'est bon ?", 0.0, 3.0),
+                4.8,
+            );
+            // Toux : une fin de parole, transcrite sans texte.
+            t.speech(Voice::Them, true, 5.0);
+            t.speech(Voice::Them, false, 5.4);
+            t.apply(Voice::Them, &fin(1, "", 5.0, 5.4), 6.5);
+            assert!(a.poll(&t, 7.0).is_none());
+            assert_eq!(a.press(&t, 7.5), Action::Show(req.id), "{early:?}");
+        }
+    }
+
+    #[test]
+    fn a_lagging_transcription_never_answers_an_older_reply() {
+        for early in [EarlyPress::AskNow, EarlyPress::Wait] {
+            let mut t = Transcript::new();
+            let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, early);
+            them_speaks(&mut t, 0, "Quelle heure est-il ?", 0.0, 2.0);
+            t.apply(Voice::Them, &fin(0, "Quelle heure est-il ?", 0.0, 2.0), 3.0);
+            asked(a.poll(&t, 3.1));
+            // Réplique suivante : la transcription reste muette (Gemini bloqué).
+            t.speech(Voice::Them, true, 5.0);
+            t.speech(Voice::Them, false, 8.0);
+            assert!(a.poll(&t, 9.0).is_none());
+            match early {
+                EarlyPress::AskNow => assert_eq!(a.press(&t, 9.5), Action::NoText),
+                EarlyPress::Wait => {
+                    assert_eq!(a.press(&t, 9.5), Action::Wait);
+                    assert_eq!(a.poll(&t, 12.5), Some(Action::NoText));
+                }
+            }
+            // Encore une prise de parole : le texte provisoire qui arrive est
+            // celui d'une plus ancienne, il ne compte pas.
+            t.speech(Voice::Them, true, 13.0);
+            t.speech(Voice::Them, false, 15.0);
+            t.apply(Voice::Them, &partial(1, "Et le budget"), 15.5);
+            assert!(a.poll(&t, 16.5).is_none());
+            // Les textes arrivent : réponse d'avance pour la dernière réplique.
+            t.apply(Voice::Them, &fin(1, "Et le budget ?", 5.0, 8.0), 17.0);
+            t.apply(
+                Voice::Them,
+                &fin(2, "On en parle demain ?", 13.0, 15.0),
+                17.5,
+            );
+            let req = asked(a.poll(&t, 17.6));
+            assert!(
+                req.prompt.contains("On en parle demain ?\n\nMoi demande"),
+                "{early:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_anticipation_is_never_shown_and_is_retried() {
+        let mut t = Transcript::new();
+        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        them_speaks(&mut t, 0, "Combien de temps de panne par an ?", 0.0, 3.0);
+        let first = asked(a.poll(&t, 3.75));
+        a.failed(first.id, 4.0);
+        assert_eq!(a.latest(), None);
+        // Nouvel essai d'avance après 5 s, pas avant.
+        assert!(a.poll(&t, 8.95).is_none());
+        let second = asked(a.poll(&t, 9.05));
+        assert!(second.id > first.id);
+        a.failed(second.id, 9.5);
+        // Appui : jamais la réponse ratée, une nouvelle demande.
+        let Action::Ask(third) = a.press(&t, 10.0) else {
+            panic!("demande attendue")
+        };
+        assert!(third.wanted);
+        // Un échec d'une demande dépassée ne change rien.
+        a.failed(first.id, 10.5);
+        assert_eq!(a.latest(), Some(third.id));
+        a.answered(third.id);
+        assert_eq!(a.press(&t, 11.0), Action::Show(third.id));
+    }
+
+    #[test]
+    fn an_anticipation_never_replaces_what_is_on_screen() {
+        let mut t = Transcript::new();
+        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        t.speech(Voice::Them, true, 0.0);
+        t.apply(Voice::Them, &partial(0, "Le RGPD est entré"), 1.0);
+        // Appui pendant qu'il parle : demande voulue, à l'écran.
+        let Action::Ask(shown) = a.press(&t, 2.0) else {
+            panic!("demande attendue")
+        };
+        assert!(shown.wanted);
+        t.apply(
+            Voice::Them,
+            &partial(0, "Le RGPD est entré en application en 2020, non ?"),
+            3.0,
+        );
+        t.speech(Voice::Them, false, 3.5);
+        // Le calcul d'avance qui suit n'est pas voulu : gardé pour l'appui suivant.
+        let later = asked(a.poll(&t, 4.25));
+        assert!(!later.wanted);
+        assert_eq!(a.press(&t, 6.0), Action::Show(later.id));
+    }
+
+    /// Vecteurs : `TZ=America/Los_Angeles date -d @…` (tzdata du système).
+    #[test]
+    fn quota_days_follow_pacific_time() {
+        let cases = [
+            (1_772_956_799, (2026, 3, 7)),   // 7 mars 23:59:59 PST
+            (1_772_956_800, (2026, 3, 8)),   // 8 mars 00:00 PST
+            (1_772_963_999, (2026, 3, 8)),   // 01:59:59 PST
+            (1_772_964_000, (2026, 3, 8)),   // 03:00 PDT (passage à l'heure d'été)
+            (1_773_039_599, (2026, 3, 8)),   // 23:59:59 PDT
+            (1_773_039_600, (2026, 3, 9)),   // 9 mars 00:00 PDT = 8 h à Paris
+            (1_792_565_999, (2026, 10, 20)), // 21 oct. 8:59:59 à Paris
+            (1_792_566_000, (2026, 10, 21)), // 21 oct. 9 h à Paris
+            (1_792_997_999, (2026, 10, 25)),
+            (1_792_998_000, (2026, 10, 26)), // 26 oct. 8 h à Paris
+            (1_793_516_399, (2026, 10, 31)),
+            (1_793_516_400, (2026, 11, 1)), // 1ᵉʳ nov. 00:00 PDT
+            (1_793_523_599, (2026, 11, 1)), // 01:59:59 PDT
+            (1_793_523_600, (2026, 11, 1)), // 01:00 PST (retour à l'heure d'hiver)
+            (1_793_606_399, (2026, 11, 1)), // 23:59:59 PST
+            (1_793_606_400, (2026, 11, 2)), // 2 nov. 00:00 PST = 9 h à Paris
+            (1_798_790_399, (2026, 12, 31)),
+            (1_798_790_400, (2027, 1, 1)),
+            (1_835_424_000, (2028, 2, 29)),
+        ];
+        for (unix, date) in cases {
+            assert_eq!(pacific_date(unix), date, "{unix}");
+        }
+        assert_eq!(quota_day(1_792_566_000) - quota_day(1_792_565_999), 1);
+    }
+
+    #[test]
+    fn daily_calls_are_counted_per_model_and_reset_at_pacific_midnight() {
+        let mut calls = DailyCalls::default();
+        let before = 1_792_565_999; // 21 oct. 8:59:59 à Paris
+        calls.record("gemini-3.5-flash-lite", before - 3600);
+        calls.record("gemini-3.5-flash-lite", before);
+        calls.record("gemini-3.1-flash-lite", before);
+        assert_eq!(calls.count("gemini-3.5-flash-lite", before), 2);
+        assert_eq!(calls.count("gemini-3.1-flash-lite", before), 1);
+        assert_eq!(calls.count("gemini-3.5-flash-lite", before + 1), 0);
+        let json = serde_json::to_string(&calls).unwrap();
+        assert_eq!(serde_json::from_str::<DailyCalls>(&json).unwrap(), calls);
+        calls.record("gemini-3.5-flash-lite", before + 1);
+        assert_eq!(calls.count("gemini-3.5-flash-lite", before + 1), 1);
+        assert_eq!(calls.count("gemini-3.1-flash-lite", before + 1), 0);
+    }
+}

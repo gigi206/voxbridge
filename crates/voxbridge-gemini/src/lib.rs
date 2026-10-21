@@ -1,5 +1,5 @@
-//! Client Gemini : traduction vocale en direct (`gemini-3.5-live-translate-preview`)
-//! et lecture à voix haute (Gemini TTS).
+//! Client Gemini : traduction vocale en direct (`gemini-3.5-live-translate-preview`),
+//! lecture à voix haute (Gemini TTS) et assistant en direct (modèle texte).
 
 /// Version de l'API Gemini, la même pour la WebSocket et les requêtes HTTP.
 /// `v1` ne propose ni le direct, ni la voix, ni la transcription (vérifié le
@@ -19,6 +19,7 @@ macro_rules! rest_base {
 
 pub const API_VERSION: &str = api_version!();
 
+pub mod assist;
 pub mod engine;
 pub mod models;
 pub mod protocol;

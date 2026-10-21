@@ -1,0 +1,329 @@
+//! `voxbridge assistant` : sous-titres dans le terminal (comme `voxbridge
+//! subtitles`) et assistant en direct branché sur leur transcription. Entrée =
+//! appui sur le raccourci ; `--appui-apres` simule les appuis pour les essais ;
+//! `--journal` garde chaque événement (une ligne JSON) pour la notation.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+use voxbridge_core::assistant::CardKind;
+use voxbridge_core::transcript::Voice;
+
+use super::{Assistant, AssistantEvent, AssistantSettings};
+use crate::subtitles::cli::{Companion, SubtitlesArgs, run_with};
+use crate::subtitles::{Subtitles, lock_transcript};
+use crate::{secrets, settings};
+
+#[derive(Debug, clap::Args)]
+pub struct AssistantArgs {
+    #[command(flatten)]
+    subtitles: SubtitlesArgs,
+    /// Fiches après chaque réplique (mode auto ; ≈ 600 appels par heure).
+    #[arg(long)]
+    auto: bool,
+    /// Sans le mode sollicité (ni appui, ni calcul d'avance).
+    #[arg(long)]
+    sans_sollicite: bool,
+    /// Modèle texte de l'assistant (défaut : configuration ; voir `voxbridge models`).
+    #[arg(long)]
+    assistant_model: Option<String>,
+    /// Modèle de secours (quota, serveur saturé, délai dépassé).
+    #[arg(long)]
+    secours: Option<String>,
+    /// Appui avant que la réponse d'avance soit prête : réponse immédiate sur
+    /// le texte du moment, au lieu de l'attendre.
+    #[arg(long)]
+    appui_immediat: bool,
+    /// Contexte en texte libre, envoyé avec chaque demande.
+    #[arg(long)]
+    contexte: Option<String>,
+    /// Essais : appui simulé ce nombre de secondes après chaque fin de parole
+    /// de l'interlocuteur (détection locale ; la réponse d'avance part 1 s
+    /// après).
+    #[arg(long)]
+    appui_apres: Option<f64>,
+    /// Journal des événements de l'assistant (une ligne JSON chacun).
+    #[arg(long)]
+    journal: Option<PathBuf>,
+}
+
+pub fn run(args: AssistantArgs) -> Result<()> {
+    let mut cfg = settings::peek().assistant;
+    cfg.auto |= args.auto;
+    cfg.solicited &= !args.sans_sollicite;
+    if let Some(model) = &args.assistant_model {
+        cfg.model = model.clone();
+    }
+    if let Some(model) = &args.secours {
+        cfg.backup_model = Some(model.clone());
+    }
+    cfg.immediate_press |= args.appui_immediat;
+    if let Some(context) = &args.contexte {
+        cfg.context = context.clone();
+    }
+    if !cfg.auto && !cfg.solicited {
+        bail!("ni mode auto, ni mode sollicité : rien à faire");
+    }
+    let Some((key, _)) = secrets::gemini_api_key() else {
+        bail!("clé Gemini absente (à enregistrer dans l'interface)");
+    };
+    let settings = AssistantSettings::from_config(&cfg);
+    let modes: Vec<&str> = [(settings.auto, "auto"), (settings.solicited, "sollicité")]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+    eprintln!(
+        "Assistant : mode {} ; modèle {}{}{}",
+        modes.join(" + "),
+        settings.model,
+        settings
+            .backup
+            .as_ref()
+            .map_or(String::new(), |b| format!(", secours {b}")),
+        if settings.solicited {
+            if cfg.immediate_press {
+                " ; appui : réponse immédiate"
+            } else {
+                " ; appui : attend la réponse d'avance (Entrée pour appuyer)"
+            }
+        } else {
+            ""
+        }
+    );
+    let journal = args.journal.as_ref().map(File::create).transpose()?;
+    let (press_tx, presses) = mpsc::channel();
+    if settings.solicited {
+        // Entrée = appui ; l'entrée fermée (script) ne fait rien.
+        std::thread::spawn(move || {
+            for _ in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if press_tx.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let mut companion = AssistantCli {
+        settings: Some(settings),
+        key,
+        assistant: None,
+        events: None,
+        presses,
+        press_after: args.appui_apres,
+        last_end: None,
+        due: Vec::new(),
+        journal,
+        answers: BTreeMap::new(),
+        waiting: None,
+        calls: None,
+    };
+    run_with(args.subtitles, Some(&mut companion))
+}
+
+/// Réponse suivie : texte reçu, premiers mots, appui qui l'attend.
+#[derive(Default)]
+struct Answer {
+    text: String,
+    first: Option<f64>,
+    done: bool,
+    /// Appui (instant) qui la met à l'écran, s'il y en a un.
+    pressed: Option<f64>,
+}
+
+struct AssistantCli {
+    settings: Option<AssistantSettings>,
+    key: String,
+    assistant: Option<Assistant>,
+    events: Option<mpsc::Receiver<AssistantEvent>>,
+    presses: mpsc::Receiver<()>,
+    press_after: Option<f64>,
+    last_end: Option<f64>,
+    /// Appuis simulés à venir (horloge de la transcription).
+    due: Vec<f64>,
+    journal: Option<File>,
+    answers: BTreeMap<u64, Answer>,
+    /// Appui en attente de la réponse d'avance : son instant.
+    waiting: Option<f64>,
+    calls: Option<(String, u32)>,
+}
+
+impl AssistantCli {
+    fn log(&mut self, value: Value) {
+        if let Some(f) = &mut self.journal {
+            let _ = writeln!(f, "{value}");
+        }
+    }
+
+    fn press(&mut self, at: f64, source: &str) {
+        if self.assistant.is_none() {
+            return;
+        }
+        println!("[{at:7.2}] Assistant        appui ({source})");
+        self.log(json!({"t": at, "evt": "appui", "source": source}));
+        if let Some(a) = &self.assistant {
+            a.press();
+        }
+    }
+
+    /// Une réponse voulue s'affiche : ses premiers mots, puis le texte entier.
+    fn show(&mut self, id: u64, pressed: f64) {
+        let answer = self.answers.entry(id).or_default();
+        answer.pressed.get_or_insert(pressed);
+        if answer.done {
+            let wait = answer.first.map_or(0.0, |f| (f - pressed).max(0.0));
+            println!(
+                "[{pressed:7.2}] Assistant        réponse #{id} (à l'écran après {wait:.2} s) : {}",
+                answer.text
+            );
+        }
+    }
+
+    fn handle(&mut self, event: AssistantEvent) {
+        match &event {
+            AssistantEvent::Card { card, at } => {
+                let kind = match card.kind {
+                    CardKind::Question => "question",
+                    CardKind::Verification => "vérification",
+                    CardKind::Term => "terme",
+                };
+                println!(
+                    "[{at:7.2}] Assistant        fiche ({kind}, réplique {} de {}) : {}",
+                    card.reply, card.name, card.text
+                );
+                self.log(
+                    json!({"t": at, "evt": "fiche", "type": kind, "replique": card.reply,
+                    "voie": card.name, "texte": card.text}),
+                );
+            }
+            AssistantEvent::CardsFailed { message, at } => {
+                println!("[{at:7.2}] Assistant        fiches : ÉCHEC {message}");
+                self.log(json!({"t": at, "evt": "echec_fiches", "message": message}));
+            }
+            AssistantEvent::Asked { id, wanted, at } => {
+                let what = if *wanted {
+                    "demande"
+                } else {
+                    "calcul d'avance"
+                };
+                println!("[{at:7.2}] Assistant        {what} #{id}");
+                self.log(json!({"t": at, "evt": "demande", "id": id, "voulue": wanted}));
+                if *wanted {
+                    let pressed = self.waiting.take().unwrap_or(*at);
+                    self.answers
+                        .entry(*id)
+                        .or_default()
+                        .pressed
+                        .get_or_insert(pressed);
+                }
+            }
+            AssistantEvent::Piece { id, piece, at } => {
+                let answer = self.answers.entry(*id).or_default();
+                answer.first.get_or_insert(*at);
+                answer.text.push_str(piece);
+                let first = answer.text.len() == piece.len();
+                if first {
+                    self.log(json!({"t": at, "evt": "premiers_mots", "id": id}));
+                }
+            }
+            AssistantEvent::Answered { id, text, at } => {
+                let answer = self.answers.entry(*id).or_default();
+                answer.text = text.clone();
+                answer.done = true;
+                let pressed = answer.pressed;
+                self.log(json!({"t": at, "evt": "reponse", "id": id, "texte": text}));
+                match pressed {
+                    Some(p) => self.show(*id, p),
+                    None => println!("[{at:7.2}] Assistant        réponse d'avance #{id} prête"),
+                }
+            }
+            AssistantEvent::AnswerFailed { id, message, at } => {
+                println!("[{at:7.2}] Assistant        réponse #{id} : ÉCHEC {message}");
+                self.log(json!({"t": at, "evt": "echec_reponse", "id": id, "message": message}));
+            }
+            AssistantEvent::Show { id, at } => {
+                self.log(json!({"t": at, "evt": "montre", "id": id}));
+                if !self.answers.get(id).is_some_and(|a| a.done) {
+                    println!("[{at:7.2}] Assistant        appui → réponse #{id} (en cours)");
+                }
+                self.show(*id, *at);
+            }
+            AssistantEvent::Waiting { at } => {
+                println!("[{at:7.2}] Assistant        appui → attente de la réponse d'avance");
+                self.log(json!({"t": at, "evt": "attente"}));
+                self.waiting = Some(*at);
+            }
+            AssistantEvent::NoText { at } => {
+                println!(
+                    "[{at:7.2}] Assistant        appui → dernière réplique pas encore transcrite"
+                );
+                self.log(json!({"t": at, "evt": "pas_de_texte"}));
+                self.waiting = None;
+            }
+            AssistantEvent::Calls { model, today } => {
+                self.calls = Some((model.clone(), *today));
+            }
+        }
+    }
+}
+
+impl Companion for AssistantCli {
+    fn tick(&mut self, session: &Subtitles) {
+        if let Some(settings) = self.settings.take() {
+            let (tx, rx) = mpsc::channel();
+            match Assistant::start(session, settings, self.key.clone(), tx) {
+                Ok(a) => {
+                    self.assistant = Some(a);
+                    self.events = Some(rx);
+                }
+                Err(e) => eprintln!("Assistant : ÉCHEC du démarrage ({e})"),
+            }
+        }
+        let at = session.started().elapsed().as_secs_f64();
+        while self.presses.try_recv().is_ok() {
+            self.press(at, "Entrée");
+        }
+        if let Some(after) = self.press_after {
+            let end = lock_transcript(&session.transcript()).last_speech_end(Voice::Them);
+            if end.is_some() && end != self.last_end {
+                self.last_end = end;
+                self.due.extend(end.map(|e| e + after));
+            }
+            let (now, later): (Vec<f64>, Vec<f64>) = self.due.iter().partition(|&&d| d <= at);
+            self.due = later;
+            for _ in now {
+                self.press(at, "simulé");
+            }
+        }
+        let events: Vec<AssistantEvent> = self
+            .events
+            .as_ref()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default();
+        for event in events {
+            self.handle(event);
+        }
+    }
+
+    fn stop(&mut self) {
+        // Arrêt du fil (les demandes en cours sont annulées), derniers événements.
+        drop(self.assistant.take());
+        let events: Vec<AssistantEvent> = self
+            .events
+            .take()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default();
+        for event in events {
+            self.handle(event);
+        }
+        if let Some((model, today)) = &self.calls {
+            eprintln!("Assistant : {today} appels à {model} aujourd'hui (jour de quota de Google)");
+        }
+        if let Some(f) = &mut self.journal {
+            let _ = f.flush();
+        }
+    }
+}

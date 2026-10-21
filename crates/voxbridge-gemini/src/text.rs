@@ -27,8 +27,31 @@ const INSTRUCTION_FR: &str = "Tu corriges le texte d'une dictée vocale en fran�
 /// Modèles qui ont refusé `thinkingLevel` (réglage retiré pour eux).
 static NO_THINKING_LEVEL: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Mutex::default);
 
+/// `model` accepte `thinkingLevel` (jusqu'à preuve du contraire).
+pub(crate) fn thinking_allowed(model: &str) -> bool {
+    !NO_THINKING_LEVEL
+        .lock()
+        .expect("verrou des modèles")
+        .contains(model)
+}
+
+/// Refus de `thinkingLevel` (HTTP 400 qui le cite) : retenu pour `model`.
+pub(crate) fn refuses_thinking(model: &str, e: &TextError) -> bool {
+    let refused = matches!(e, TextError::Http { status: 400, message }
+        if message.to_ascii_lowercase().contains("thinking"));
+    if refused {
+        NO_THINKING_LEVEL
+            .lock()
+            .expect("verrou des modèles")
+            .insert(model.to_owned());
+    }
+    refused
+}
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum TextError {
+    #[error("demande annulée")]
+    Cancelled,
     #[error("pas de réponse en {0:.1} s")]
     Timeout(f32),
     #[error("quota Gemini atteint : {message}")]
@@ -102,20 +125,10 @@ pub fn correct(
     timeout: Duration,
 ) -> Result<String, TextError> {
     let deadline = Instant::now() + timeout;
-    let minimal = !NO_THINKING_LEVEL
-        .lock()
-        .expect("verrou des modèles")
-        .contains(model);
+    let minimal = thinking_allowed(model);
     match request(api_key, model, text, lang, minimal, deadline) {
         // Modèle sans réglage de réflexion (Gemma…) : nouvel essai sans.
-        Err(TextError::Http {
-            status: 400,
-            message,
-        }) if minimal && message.to_ascii_lowercase().contains("thinking") => {
-            NO_THINKING_LEVEL
-                .lock()
-                .expect("verrou des modèles")
-                .insert(model.to_owned());
+        Err(e) if minimal && refuses_thinking(model, &e) => {
             request(api_key, model, text, lang, false, deadline)
         }
         other => other,
@@ -156,14 +169,14 @@ fn request(
     parse_response(&body)
 }
 
-fn network_error(e: ureq::Error, timeout: Duration, api_key: &str) -> TextError {
+pub(crate) fn network_error(e: ureq::Error, timeout: Duration, api_key: &str) -> TextError {
     match e {
         ureq::Error::Timeout(_) => TextError::Timeout(timeout.as_secs_f32()),
         other => TextError::Network(redact(&other.to_string(), api_key)),
     }
 }
 
-fn http_error(status: u16, body: &str) -> TextError {
+pub(crate) fn http_error(status: u16, body: &str) -> TextError {
     let message = serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .map(|v| error_message(&v["error"]))
