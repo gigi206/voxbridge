@@ -83,6 +83,9 @@ pub enum AssistantEvent {
     /// Appui (ou fin d'attente) : la dernière réplique de l'interlocuteur
     /// n'est pas encore transcrite, rien de juste à montrer.
     NoText { at: f64 },
+    /// Appui : toujours pas de texte au bout de 3 s (sous-titres traduits) ;
+    /// message à l'écran, remplacé par la réponse dès qu'elle arrive.
+    TextPending { at: f64 },
     /// Appels du jour au modèle principal (échecs compris).
     Calls { model: String, today: u32 },
 }
@@ -249,6 +252,7 @@ impl Worker {
             Action::Show(id) => self.emit(AssistantEvent::Show { id, at }),
             Action::Wait => self.emit(AssistantEvent::Waiting { at }),
             Action::NoText => self.emit(AssistantEvent::NoText { at }),
+            Action::TextPending => self.emit(AssistantEvent::TextPending { at }),
             Action::Ask(req) => self.send_ask(req, done),
         }
     }

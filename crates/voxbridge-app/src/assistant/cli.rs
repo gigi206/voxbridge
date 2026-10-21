@@ -278,6 +278,12 @@ impl AssistantCli {
                 self.log(json!({"t": at, "evt": "pas_de_texte"}));
                 self.waiting = None;
             }
+            AssistantEvent::TextPending { at } => {
+                println!(
+                    "[{at:7.2}] Assistant        appui → texte pas encore arrivé, réponse en attente"
+                );
+                self.log(json!({"t": at, "evt": "attente_texte"}));
+            }
             AssistantEvent::Calls { model, today } => {
                 self.calls = Some((model.clone(), *today));
             }

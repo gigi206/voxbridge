@@ -60,6 +60,12 @@ pub const ANTICIPATION_DELAY: f64 = 1.0;
 /// (une fin de parole peut ne jamais recevoir de texte). Provisoire.
 pub const WAIT_MAX: f64 = 3.0;
 
+/// Sous-titres traduits : un appui dont la réplique n'a encore aucun texte
+/// l'attend au plus tant (texte ≈ 3,1 s après la fin de parole en médiane,
+/// 4,3 s au plus, essais du 2026-10-21 ; avant, appui perdu au bout de
+/// [`WAIT_MAX`]). Provisoire.
+pub const TEXT_WAIT_MAX: f64 = 10.0;
+
 const HEADER: &str = "Transcription (répliques numérotées) :\n";
 const ASK_SUFFIX: &str =
     "\n\nMoi demande de l'aide maintenant pour répondre à la dernière réplique.";
@@ -454,7 +460,8 @@ pub enum EarlyPress {
     /// Demande immédiate, avec le texte du moment (E1 : 9 justes sur 16).
     AskNow,
     /// Attendre la réponse d'avance, au plus [`WAIT_MAX`] (E1 : ≈ 1 s de
-    /// plus, 16 justes sur 16). Choix de l'utilisateur après E1.
+    /// plus, 16 justes sur 16), ou [`TEXT_WAIT_MAX`] en sous-titres traduits
+    /// tant que la réplique n'a aucun texte. Choix de l'utilisateur après E1.
     #[default]
     Wait,
 }
@@ -488,6 +495,10 @@ pub enum Action {
     /// transcrite : rien de juste à montrer (une réponse à une réplique
     /// précédente passerait pour celle-ci).
     NoText,
+    /// Toujours rien au bout de [`WAIT_MAX`] : la dernière prise de parole n'a
+    /// pas encore de texte (sous-titres traduits) ; la réponse suivra son
+    /// arrivée, au plus tard [`TEXT_WAIT_MAX`] après l'appui.
+    TextPending,
 }
 
 /// Mode sollicité : réponse calculée d'avance à chaque fin de parole de
@@ -509,6 +520,8 @@ pub struct Anticipation {
     next_id: u64,
     /// Appui « attendre » en cours, depuis.
     waiting_since: Option<f64>,
+    /// [`Action::TextPending`] déjà donnée pour cet appui.
+    text_pending: bool,
     failures: u32,
     retry_at: f64,
 }
@@ -523,6 +536,7 @@ impl Anticipation {
             latest: None,
             next_id: 0,
             waiting_since: None,
+            text_pending: false,
             failures: 0,
             retry_at: f64::NEG_INFINITY,
         }
@@ -531,8 +545,19 @@ impl Anticipation {
     /// À appeler régulièrement : calcul d'avance ou fin d'une attente.
     pub fn poll(&mut self, t: &Transcript, now: f64) -> Option<Action> {
         let quiet = t.speaking(Voice::Them).is_none();
+        // Sous-titres traduits sans texte encore : l'appui attend le texte,
+        // et le dit au bout de WAIT_MAX.
+        let text_wait = self.readiness == Readiness::Settled && !current_text(t);
         if let Some(since) = self.waiting_since
+            && text_wait
             && now - since >= WAIT_MAX
+            && !self.text_pending
+        {
+            self.text_pending = true;
+            return Some(Action::TextPending);
+        }
+        if let Some(since) = self.waiting_since
+            && now - since >= if text_wait { TEXT_WAIT_MAX } else { WAIT_MAX }
         {
             self.waiting_since = None;
             let action = self.ask(t, true);
@@ -609,6 +634,7 @@ impl Anticipation {
         let coming = !quiet || (end.is_some() && self.done_for != end);
         if self.early == EarlyPress::Wait && coming {
             self.waiting_since = Some(now);
+            self.text_pending = false;
             return Action::Wait;
         }
         let action = self.ask(t, true);
@@ -1246,6 +1272,36 @@ mod tests {
         let req = asked(a.poll(&t, 13.0));
         assert!(req.wanted && req.prompt.contains("pour le budget"));
         assert!(a.poll(&t, 20.0).is_none());
+    }
+
+    #[test]
+    fn a_translated_press_waits_for_the_text() {
+        // Essai du 2026-10-21 : appui 2 s après la fin, texte traduit arrivé
+        // plus de 3 s après l'appui ; avant, « pas encore transcrite » et appui
+        // perdu.
+        let mut t = Transcript::new();
+        let mut a = Anticipation::new(Readiness::Settled, EarlyPress::Wait);
+        t.speech(Voice::Them, true, 0.0);
+        t.speech(Voice::Them, false, 2.0);
+        assert_eq!(a.press(&t, 4.0), Action::Wait);
+        assert!(a.poll(&t, 6.9).is_none());
+        // Pas de texte au bout de 3 s : l'appui attend, et le dit une fois.
+        assert_eq!(a.poll(&t, 7.0), Some(Action::TextPending));
+        assert!(a.poll(&t, 7.1).is_none());
+        t.apply(
+            Voice::Them,
+            &fin(0, "Do you know what that means?", 0.0, 2.0),
+            7.5,
+        );
+        let req = asked(a.poll(&t, 7.6));
+        assert!(req.wanted && !req.update);
+        // Aucun texte du tout : fin de l'attente au bout de TEXT_WAIT_MAX.
+        t.speech(Voice::Them, true, 10.0);
+        t.speech(Voice::Them, false, 11.0);
+        assert_eq!(a.press(&t, 12.0), Action::Wait);
+        assert_eq!(a.poll(&t, 15.0), Some(Action::TextPending));
+        assert!(a.poll(&t, 21.9).is_none());
+        assert_eq!(a.poll(&t, 22.0), Some(Action::NoText));
     }
 
     #[test]

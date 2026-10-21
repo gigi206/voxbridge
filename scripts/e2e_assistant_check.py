@@ -109,7 +109,7 @@ def main():
             if f["evt"] == "montre":
                 shown, how = f["id"], "prête" if f["id"] in answers and first_words.get(f["id"], 1e9) <= e["t"] else "en cours"
                 break
-            if f["evt"] == "attente":
+            if f["evt"] in ("attente", "attente_texte"):
                 how = "attendue"
             if f["evt"] == "pas_de_texte":
                 how = "sans texte"
