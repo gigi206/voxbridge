@@ -61,8 +61,15 @@ pub enum AssistantEvent {
     Card { card: Card, at: f64 },
     /// Demande de fiches en échec (ses répliques seront redemandées).
     CardsFailed { message: String, at: f64 },
-    /// Demande « à dire » envoyée ; `wanted` : à l'écran dès qu'elle arrive.
-    Asked { id: u64, wanted: bool, at: f64 },
+    /// Demande « à dire » envoyée ; `wanted` : à l'écran dès qu'elle arrive ;
+    /// `update` : elle remplace la réponse à l'écran (même prise de parole,
+    /// texte devenu définitif).
+    Asked {
+        id: u64,
+        wanted: bool,
+        update: bool,
+        at: f64,
+    },
     /// Morceau de la réponse `id`.
     Piece { id: u64, piece: String, at: f64 },
     /// Réponse `id` complète.
@@ -269,6 +276,7 @@ impl Worker {
         self.emit(AssistantEvent::Asked {
             id: req.id,
             wanted: req.wanted,
+            update: req.update,
             at: self.now(),
         });
         let client = self.client.clone();

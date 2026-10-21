@@ -7,7 +7,9 @@ texte et la grille attendu.json (fixée avant les essais).
 - appuis : chacun rattaché à la dernière réplique de l'interlocuteur finie
   avant lui ; réponse montrée (prête, en cours, attendue ou demandée), attente
   entre l'appui et ses premiers mots, justesse selon la grille (un mot de
-  chaque groupe de « faits », minuscules, sans accents) ;
+  chaque groupe de « faits », minuscules, sans accents) ; une mise à jour
+  (texte devenu définitif) remplace la réponse du dernier appui et est notée
+  à sa place ;
 - fiches du mode auto : éléments touchés, délai après la fin de la réplique,
   fiches hors grille (à relire).
 
@@ -84,7 +86,8 @@ def main():
     failures = {e["id"]: e["message"] for e in events if e["evt"] == "echec_reponse"}
     asked = [e for e in events if e["evt"] == "demande"]
     print(f"demandes « à dire » : {len(asked)} ({sum(not e['voulue'] for e in asked)} d'avance, "
-          f"{sum(e['voulue'] for e in asked)} sur appui)")
+          f"{sum(e['voulue'] and not e.get('maj') for e in asked)} sur appui, "
+          f"{sum(bool(e.get('maj')) for e in asked)} mises à jour)")
 
     them = [l for l in lines if l["qui"] == "autre"]
     rows = []
@@ -123,19 +126,39 @@ def main():
         element = by_line.get(line["n"])
         right = bool(element is not None and element["nature"] in ("question", "verification")
                      and text and matches(text, element["faits"]))
-        rows.append({"n": line["n"], "apres": t - line["fin"], "id": shown, "how": how, "wait": wait,
+        rows.append({"i": i, "t": e["t"], "n": line["n"], "apres": t - line["fin"], "id": shown,
+                     "how": how, "wait": wait,
                      "right": right, "during": during and during["n"],
                      "graded": during is None and element is not None
                      and element["nature"] in ("question", "verification"),
                      "text": text or failures.get(shown, "(rien)")})
 
-    print("\nréplique  appui après la fin  réponse      attente  juste  texte   (pdt N : appui pendant la réplique N, non noté)")
+    # Mise à jour : remplace la réponse à l'écran, celle du dernier appui.
+    for j, e in enumerate(events):
+        if e["evt"] != "demande" or not e.get("maj"):
+            continue
+        row = next((r for r in reversed(rows) if r["i"] < j), None)
+        if row is None:
+            continue
+        first = first_words.get(e["id"])
+        row["maj"] = (e["id"], None if first is None else first - row["t"])
+        row["text"] = answers.get(e["id"], failures.get(e["id"], "(rien)"))
+        element = by_line.get(row["n"])
+        row["right"] = bool(element is not None and element["nature"] in ("question", "verification")
+                            and matches(row["text"], element["faits"]))
+
+    print("\nréplique  appui après la fin  réponse      attente  juste  texte   (pdt N : appui pendant la réplique N, non noté ;"
+          " [maj #N à X s] : remplacée par une mise à jour, X s après l'appui)")
     for r in rows:
         wait = "   -  " if r["wait"] is None else f"{r['wait']:5.2f} s"
         mark = ("✓" if r["right"] else "✗") if r["graded"] else " "
         ident = "-" if r["id"] is None else f"#{r['id']}"
         where = f"{r['n']:>8}" if r["during"] is None else f"(pdt {r['during']:>2})"
-        print(f"{where}  {r['apres']:+17.2f} s  {ident:>4} {r['how']:8} {wait}  {mark:^5}  {r['text']}")
+        maj = ""
+        if r.get("maj"):
+            mid, mwait = r["maj"]
+            maj = f"[maj #{mid}" + ("" if mwait is None else f" à {mwait:.2f} s") + "] "
+        print(f"{where}  {r['apres']:+17.2f} s  {ident:>4} {r['how']:8} {wait}  {mark:^5}  {maj}{r['text']}")
     graded = [r for r in rows if r["graded"]]
     waits = [r["wait"] for r in rows if r["during"] is None and r["wait"] is not None]
     if graded:

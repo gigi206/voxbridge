@@ -132,6 +132,8 @@ struct Answer {
     done: bool,
     /// Appui (instant) qui la met à l'écran, s'il y en a un.
     pressed: Option<f64>,
+    /// Remplace la réponse à l'écran (texte devenu définitif).
+    update: bool,
 }
 
 struct AssistantCli {
@@ -175,8 +177,9 @@ impl AssistantCli {
         answer.pressed.get_or_insert(pressed);
         if answer.done {
             let wait = answer.first.map_or(0.0, |f| (f - pressed).max(0.0));
+            let what = if answer.update { "mise à jour, " } else { "" };
             println!(
-                "[{pressed:7.2}] Assistant        réponse #{id} (à l'écran après {wait:.2} s) : {}",
+                "[{pressed:7.2}] Assistant        réponse #{id} ({what}à l'écran après {wait:.2} s) : {}",
                 answer.text
             );
         }
@@ -203,21 +206,33 @@ impl AssistantCli {
                 println!("[{at:7.2}] Assistant        fiches : ÉCHEC {message}");
                 self.log(json!({"t": at, "evt": "echec_fiches", "message": message}));
             }
-            AssistantEvent::Asked { id, wanted, at } => {
-                let what = if *wanted {
+            AssistantEvent::Asked {
+                id,
+                wanted,
+                update,
+                at,
+            } => {
+                let what = if *update {
+                    "mise à jour (texte définitif)"
+                } else if *wanted {
                     "demande"
                 } else {
                     "calcul d'avance"
                 };
                 println!("[{at:7.2}] Assistant        {what} #{id}");
-                self.log(json!({"t": at, "evt": "demande", "id": id, "voulue": wanted}));
+                self.log(
+                    json!({"t": at, "evt": "demande", "id": id, "voulue": wanted, "maj": update}),
+                );
                 if *wanted {
-                    let pressed = self.waiting.take().unwrap_or(*at);
-                    self.answers
-                        .entry(*id)
-                        .or_default()
-                        .pressed
-                        .get_or_insert(pressed);
+                    // Une mise à jour ne répond à aucun appui en attente.
+                    let pressed = if *update {
+                        *at
+                    } else {
+                        self.waiting.take().unwrap_or(*at)
+                    };
+                    let answer = self.answers.entry(*id).or_default();
+                    answer.pressed.get_or_insert(pressed);
+                    answer.update = *update;
                 }
             }
             AssistantEvent::Piece { id, piece, at } => {

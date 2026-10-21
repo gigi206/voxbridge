@@ -470,6 +470,9 @@ pub struct AskRequest {
     /// non voulue (calcul d'avance) est gardée pour l'appui suivant et ne
     /// remplace jamais ce qui est à l'écran.
     pub wanted: bool,
+    /// Mise à jour de la réponse à l'écran (voulue aussi) : même prise de
+    /// parole, son texte est devenu définitif (sous-titres traduits).
+    pub update: bool,
 }
 
 /// Ce que l'appli doit faire.
@@ -498,6 +501,9 @@ pub struct Anticipation {
     early: EarlyPress,
     /// Fin de parole couverte par la dernière demande.
     done_for: Option<f64>,
+    /// Fin de parole dont la réponse à l'écran vient d'un texte provisoire
+    /// (sous-titres traduits) : le texte définitif la met à jour.
+    provisional_for: Option<f64>,
     /// Dernière demande sans échec connu, et son texte.
     latest: Option<(u64, String)>,
     next_id: u64,
@@ -513,6 +519,7 @@ impl Anticipation {
             readiness,
             early,
             done_for: None,
+            provisional_for: None,
             latest: None,
             next_id: 0,
             waiting_since: None,
@@ -530,7 +537,7 @@ impl Anticipation {
             self.waiting_since = None;
             let action = self.ask(t, true);
             if quiet && action != Action::NoText {
-                self.done_for = t.last_speech_end(Voice::Them);
+                self.cover(t, t.last_speech_end(Voice::Them));
             }
             return Some(action);
         }
@@ -542,11 +549,29 @@ impl Anticipation {
             return None;
         }
         self.done_for = Some(end);
+        let update = self.provisional_for.take() == Some(end);
         let wanted = self.waiting_since.take().is_some();
-        match self.ask(t, wanted) {
+        match self.ask(t, wanted || update) {
             // Rien de nouveau, personne n'attend : la réponse reste celle-là.
             Action::Show(_) if !wanted => None,
+            Action::Ask(mut req) => {
+                req.update = update && !wanted;
+                Some(Action::Ask(req))
+            }
             action => Some(action),
+        }
+    }
+
+    /// La réponse à l'écran couvre la fin de parole `end`. Sous-titres
+    /// traduits : seulement si son texte est définitif ; sinon, le texte
+    /// définitif la mettra à jour (essai du 2026-10-21 : appui pendant la
+    /// réplique, demande sur le texte provisoire au bout de [`WAIT_MAX`],
+    /// définitif arrivé 2,3 s après sans nouvelle demande).
+    fn cover(&mut self, t: &Transcript, end: Option<f64>) {
+        if self.readiness == Readiness::Settled && !settled(t, Voice::Them) {
+            self.provisional_for = end;
+        } else {
+            self.done_for = end;
         }
     }
 
@@ -575,10 +600,11 @@ impl Anticipation {
             && let Some((id, p)) = &self.latest
             && *p == prompt
         {
+            let id = *id;
             if quiet {
-                self.done_for = end;
+                self.cover(t, end);
             }
-            return Action::Show(*id);
+            return Action::Show(id);
         }
         let coming = !quiet || (end.is_some() && self.done_for != end);
         if self.early == EarlyPress::Wait && coming {
@@ -587,7 +613,7 @@ impl Anticipation {
         }
         let action = self.ask(t, true);
         if quiet && action != Action::NoText {
-            self.done_for = end;
+            self.cover(t, end);
         }
         action
     }
@@ -631,7 +657,12 @@ impl Anticipation {
         let id = self.next_id;
         self.next_id += 1;
         self.latest = Some((id, prompt.clone()));
-        Action::Ask(AskRequest { id, prompt, wanted })
+        Action::Ask(AskRequest {
+            id,
+            prompt,
+            wanted,
+            update: false,
+        })
     }
 }
 
@@ -1113,6 +1144,68 @@ mod tests {
             6.2,
         );
         assert!(asked(a.poll(&t, 6.3)).prompt.contains("difference?"));
+    }
+
+    /// Essai du 2026-10-21 (traduit) : appui pendant la 2ᵉ phrase, demande
+    /// sur le texte provisoire au bout de [`WAIT_MAX`], définitif plus tard.
+    fn answer_on_provisional_text() -> (Transcript, Anticipation, AskRequest) {
+        let mut t = Transcript::new();
+        let mut a = Anticipation::new(Readiness::Settled, EarlyPress::Wait);
+        t.speech(Voice::Them, true, 0.0);
+        t.speech(Voice::Them, false, 2.0);
+        t.speech(Voice::Them, true, 2.3);
+        assert_eq!(a.press(&t, 4.0), Action::Wait);
+        t.apply(
+            Voice::Them,
+            &fin(0, "The client wants us to respect the budget.", 0.0, 2.0),
+            5.0,
+        );
+        t.speech(Voice::Them, false, 5.0);
+        t.apply(Voice::Them, &partial(1, "By the way, the budget came"), 6.0);
+        let shown = asked(a.poll(&t, 7.0));
+        assert!(shown.wanted && !shown.update);
+        assert!(shown.prompt.contains("the budget came\n\nMoi demande"));
+        assert!(a.poll(&t, 7.5).is_none(), "définitif attendu");
+        // Nouvel appui : la même réponse, toujours sur le texte provisoire.
+        assert_eq!(a.press(&t, 7.8), Action::Show(shown.id));
+        (t, a, shown)
+    }
+
+    #[test]
+    fn an_answer_on_provisional_translated_text_is_updated() {
+        let (mut t, mut a, shown) = answer_on_provisional_text();
+        t.apply(
+            Voice::Them,
+            &fin(
+                1,
+                "By the way, the budget came into effect in 2020, right?",
+                2.3,
+                5.0,
+            ),
+            8.3,
+        );
+        let update = asked(a.poll(&t, 8.4));
+        assert!(update.wanted && update.update && update.id > shown.id);
+        assert!(update.prompt.contains("2020, right?\n\nMoi demande"));
+        assert!(a.poll(&t, 9.0).is_none(), "une seule mise à jour");
+        assert_eq!(a.press(&t, 9.5), Action::Show(update.id));
+    }
+
+    #[test]
+    fn an_unchanged_final_text_keeps_the_answer() {
+        let (mut t, mut a, shown) = answer_on_provisional_text();
+        t.apply(
+            Voice::Them,
+            &fin(1, "By the way, the budget came", 2.3, 5.0),
+            8.3,
+        );
+        assert!(a.poll(&t, 8.4).is_none());
+        assert_eq!(a.press(&t, 9.5), Action::Show(shown.id));
+        // Le calcul suivant (nouvelle réplique) n'est pas une mise à jour.
+        them_speaks(&mut t, 2, "Right?", 10.0, 11.0);
+        t.apply(Voice::Them, &fin(2, "Right?", 10.0, 11.0), 13.0);
+        let next = asked(a.poll(&t, 13.1));
+        assert!(!next.wanted && !next.update);
     }
 
     #[test]
