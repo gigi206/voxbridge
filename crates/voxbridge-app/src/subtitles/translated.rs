@@ -43,8 +43,10 @@ const SENTENCE_QUIET: f64 = 1.2;
 /// début de parole cherché dans cette fenêtre avant son arrivée, sinon estimé.
 const START_WINDOW: (f64, f64) = (4.5, 1.5);
 const FIRST_LAG: f64 = 3.0;
-/// Dernier mot traduit 1,3 à 2,8 s après la fin de la parole (mesuré).
-const END_WINDOW: (f64, f64) = (3.0, 1.0);
+/// Dernier mot traduit 0,86 à 3,07 s après la fin de la parole (30 fins de
+/// réplique, essais du 2026-10-21 ; 1,3 à 2,8 s mesurés avant) : hors de la
+/// fenêtre, la fin de phrase est estimée ≈ 1,2 s trop tôt.
+const END_WINDOW: (f64, f64) = (3.5, 0.5);
 const TEXT_LAG: f64 = 2.0;
 /// Débuts et fins de parole gardés.
 const KEPT_MARKS: usize = 64;
@@ -402,6 +404,27 @@ mod tests {
         assert_eq!(
             last,
             Some(vec![("My son told me yesterday.".to_owned(), 28.0, 29.3)])
+        );
+    }
+
+    #[test]
+    fn a_quick_translation_still_ends_on_the_speech_end() {
+        // Essai du 2026-10-21 (réplique 11) : dernier mot traduit 0,86 s après
+        // la fin de parole ; avec une fenêtre de 1 à 3 s, fin estimée 1,1 s
+        // trop tôt (67,73 s) et réplique tenue pour non transcrite.
+        let mut p = Phrases::default();
+        p.speech(true, 66.4);
+        feed(&mut p, &[("Do you know", 68.4)]);
+        p.speech(false, 68.87);
+        feed(&mut p, &[(" what that means exactly?", 69.73)]);
+        let last = p.tick(70.93).map(|e| closed(&[e]));
+        assert_eq!(
+            last,
+            Some(vec![(
+                "Do you know what that means exactly?".to_owned(),
+                66.4,
+                68.87
+            )])
         );
     }
 
