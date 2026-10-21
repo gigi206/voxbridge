@@ -103,6 +103,14 @@ impl SubtitlesUi {
         !matches!(self.session, Session::Idle)
     }
 
+    /// Session en cours (ouverte, pas en arrêt).
+    pub(super) fn session(&self) -> Option<&Subtitles> {
+        match &self.session {
+            Session::Running(session) => Some(session),
+            _ => None,
+        }
+    }
+
     /// Arrêt immédiat (fermeture de voxbridge) : attend la fin des captures.
     pub(super) fn shutdown(&mut self) {
         match std::mem::replace(&mut self.session, Session::Idle) {
@@ -153,7 +161,7 @@ impl SubtitlesUi {
 }
 
 /// Superposition : réglage modifiable aussi pendant la session.
-fn overlay_checkbox(ui: &mut egui::Ui, overlay: &mut bool) {
+pub(super) fn overlay_checkbox(ui: &mut egui::Ui, overlay: &mut bool) {
     ui.checkbox(overlay, "Aussi en bas de l'écran, par-dessus les fenêtres")
         .on_hover_text(
             "Les deux dernières phrases, même par-dessus une vidéo en plein écran ; \
@@ -486,7 +494,7 @@ impl VoxApp {
         self.subtitle_history(ui);
     }
 
-    fn subtitle_sources(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn subtitle_sources(&mut self, ui: &mut egui::Ui) {
         let mut apps: Vec<String> = self
             .nodes
             .iter()
@@ -646,7 +654,7 @@ impl VoxApp {
         overlay_checkbox(ui, &mut self.cfg.subtitles.overlay);
     }
 
-    fn subtitle_engine(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn subtitle_engine(&mut self, ui: &mut egui::Ui) {
         theme::segmented(
             ui,
             &mut self.cfg.subtitles.engine,

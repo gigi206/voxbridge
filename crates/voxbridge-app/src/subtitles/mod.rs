@@ -49,6 +49,7 @@ use voxbridge_audio_pw::AppCaptureStats;
 
 use self::translated::Translation;
 use crate::flows::{SharedPw, lock};
+use crate::overlay::SharedOverlay;
 
 const RATE: usize = STT_RATE as usize;
 /// Bloc donné aux moteurs : 100 ms.
@@ -190,8 +191,10 @@ pub struct Subtitles {
     captures: Vec<Source>,
     app_stats: Option<Arc<AppCaptureStats>>,
     levels: Levels,
-    /// Superposition en cours : son drapeau d'arrêt et son fil.
+    /// Sous-titres en superposition : drapeau d'arrêt et fil.
     overlay: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    /// Superposition de la session (sous-titres et réponse de l'assistant).
+    window: SharedOverlay,
     two_voices: bool,
     events: mpsc::Sender<SubtitleEvent>,
     /// Origine de l'horloge de la session (celle de la transcription).
@@ -229,6 +232,7 @@ impl Subtitles {
             app_stats: None,
             levels: Arc::default(),
             overlay: None,
+            window: SharedOverlay::default(),
             two_voices: settings.voices.len() == 2,
             events: events.clone(),
             t0,
@@ -299,14 +303,18 @@ impl Subtitles {
         self.transcript.clone()
     }
 
-    /// Superposition demandée (lancée, ou en échec signalé).
+    /// Sous-titres en superposition demandés (lancés, ou en échec signalé).
     pub fn overlay(&self) -> bool {
         self.overlay.is_some()
     }
 
-    /// Affiche ou cache la superposition pendant la session. L'arrêt
-    /// n'attend pas : le fil (fermeture du processus comprise) est rejoint à
-    /// la fin de la session.
+    /// Superposition de la session, pour la réponse de l'assistant.
+    pub fn overlay_window(&self) -> SharedOverlay {
+        self.window.clone()
+    }
+
+    /// Affiche ou cache les sous-titres en superposition pendant la session.
+    /// L'arrêt n'attend pas : le fil est rejoint à la fin de la session.
     pub fn set_overlay(&mut self, on: bool) -> Result<(), String> {
         if on == self.overlay.is_some() {
             return Ok(());
@@ -316,9 +324,12 @@ impl Subtitles {
             self.workers.push(join);
             return Ok(());
         }
+        // Superposition arrêtée plus tôt dans la session : relancée.
+        self.window.retry();
         let stop = Arc::new(AtomicBool::new(false));
         let join = overlay::spawn_feed(
             self.transcript.clone(),
+            self.window.clone(),
             stop.clone(),
             self.two_voices,
             self.events.clone(),
@@ -349,6 +360,7 @@ impl Drop for Subtitles {
         for join in self.workers.drain(..) {
             let _ = join.join();
         }
+        self.window.close();
         let pw = lock(&self.pw);
         for source in &self.captures {
             let _ = match source {

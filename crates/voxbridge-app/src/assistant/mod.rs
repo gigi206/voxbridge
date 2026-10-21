@@ -5,6 +5,8 @@
 //! Logique : `voxbridge_core::assistant` ; client : `voxbridge_gemini::assist`.
 
 pub mod cli;
+pub mod runner;
+pub mod screen;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -21,6 +23,7 @@ use voxbridge_core::config::AssistantConfig;
 use voxbridge_gemini::assist::Client;
 use voxbridge_gemini::text::TextError;
 
+use crate::overlay::SharedOverlay;
 use crate::subtitles::{SharedTranscript, Subtitles, lock_transcript};
 
 /// Passage du fil de l'assistant.
@@ -30,6 +33,8 @@ const TICK: Duration = Duration::from_millis(100);
 #[derive(Debug, Clone)]
 pub struct AssistantSettings {
     pub auto: bool,
+    /// Fiches du mode auto aussi à l'écran.
+    pub cards_on_screen: bool,
     pub solicited: bool,
     pub model: String,
     pub backup: Option<String>,
@@ -41,6 +46,7 @@ impl AssistantSettings {
     pub fn from_config(cfg: &AssistantConfig) -> Self {
         Self {
             auto: cfg.auto,
+            cards_on_screen: cfg.auto && cfg.cards_on_screen,
             solicited: cfg.solicited,
             model: cfg.model.clone(),
             backup: cfg.backup_model.clone().filter(|m| *m != cfg.model),
@@ -106,6 +112,29 @@ enum Done {
     },
 }
 
+/// Ce que l'assistant lit d'une session de sous-titres.
+#[derive(Clone)]
+pub struct Source {
+    pub transcript: SharedTranscript,
+    /// Origine de l'horloge de la transcription.
+    pub t0: Instant,
+    /// Voie Interlocuteur traduite.
+    pub translated: bool,
+    /// Superposition de la session (réponse à l'écran).
+    pub overlay: SharedOverlay,
+}
+
+impl Source {
+    pub fn of(session: &Subtitles) -> Self {
+        Self {
+            transcript: session.transcript(),
+            t0: session.started(),
+            translated: session.them_translated(),
+            overlay: session.overlay_window(),
+        }
+    }
+}
+
 /// Assistant en cours : son fil.
 pub struct Assistant {
     commands: mpsc::Sender<Command>,
@@ -114,14 +143,14 @@ pub struct Assistant {
 }
 
 impl Assistant {
-    /// Branche l'assistant sur la transcription de `session`.
+    /// Branche l'assistant sur la transcription de `source`.
     pub fn start(
-        session: &Subtitles,
+        source: &Source,
         settings: AssistantSettings,
         key: String,
         events: mpsc::Sender<AssistantEvent>,
     ) -> Result<Self, String> {
-        let readiness = if session.them_translated() {
+        let readiness = if source.translated {
             Readiness::Settled
         } else {
             Readiness::AfterEnd {
@@ -138,8 +167,8 @@ impl Assistant {
         let (commands, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let worker = Worker {
-            transcript: session.transcript(),
-            t0: session.started(),
+            transcript: source.transcript.clone(),
+            t0: source.t0,
             auto: settings.auto.then(Auto::new),
             anticipation: settings
                 .solicited
@@ -400,11 +429,15 @@ mod tests {
         let mut cfg = AssistantConfig::default();
         let s = AssistantSettings::from_config(&cfg);
         assert!(s.solicited && !s.auto);
+        // Sans mode auto, pas de fiche à montrer.
+        assert!(!s.cards_on_screen);
         assert_eq!(s.early, EarlyPress::Wait);
         assert_eq!(s.backup, None);
         cfg.immediate_press = true;
         cfg.backup_model = Some(cfg.model.clone());
+        cfg.auto = true;
         let s = AssistantSettings::from_config(&cfg);
+        assert!(s.cards_on_screen);
         assert_eq!(s.early, EarlyPress::AskNow);
         // Un secours identique au modèle choisi n'en est pas un.
         assert_eq!(s.backup, None);

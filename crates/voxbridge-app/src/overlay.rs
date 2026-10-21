@@ -1,28 +1,31 @@
-//! Sous-titres en superposition : deux lignes au plus, en bas au centre de
-//! l'écran, par-dessus les fenêtres (vidéo en plein écran comprise : essai
-//! D0.3), sous la bulle de dictée.
+//! Superposition d'une session : sous-titres (deux lignes au plus, en bas au
+//! centre de l'écran) et, juste au-dessus, réponse de l'assistant (quatre
+//! lignes au plus), par-dessus les fenêtres (vidéo en plein écran comprise :
+//! essai D0.3).
 //!
 //! Processus à part (`voxbridge overlay`), en X11 par XWayland comme la
 //! bulle : fenêtre `override_redirect`, transparente, clics traversants,
 //! jamais active. Il lit ses ordres sur l'entrée standard (lancé par
-//! [`OverlayProcess`]) et s'arrête quand elle se ferme. La plus récente
+//! [`SharedOverlay`]) et s'arrête quand elle se ferme. La plus récente
 //! phrase prend jusqu'à deux lignes (sa fin est gardée) ; la précédente
 //! occupe la première ligne s'il reste de la place. Sans texte nouveau
-//! pendant [`HIDE_AFTER`], la superposition se cache.
+//! pendant [`HIDE_AFTER`], les sous-titres se cachent ; la réponse reste
+//! jusqu'à ce que l'appli la retire.
 //!
 //! Essais : `VOXBRIDGE_OVERLAY_SCREENSHOT=fichier.ppm` (capture de la fenêtre
 //! après `VOXBRIDGE_OVERLAY_SCREENSHOT_DELAY` s, 1,5 par défaut) ;
 //! `VOXBRIDGE_OVERLAY_LOG=fichier` (ordres reçus, datés).
 
 use std::io::{BufRead as _, Write as _};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::viewport::X11WindowType;
 use eframe::egui::{
-    self, Color32, CornerRadius, FontId, Galley, Pos2, Rect, TextFormat, Vec2, ViewportCommand,
+    self, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Stroke, StrokeKind, TextFormat, Vec2,
+    ViewportCommand,
 };
 
 use crate::theme;
@@ -33,8 +36,17 @@ const FONT: f32 = 22.0;
 const PAD: Vec2 = Vec2::new(16.0, 8.0);
 /// Deux lignes de texte et la marge.
 const H: f32 = 76.0;
+/// Réponse de l'assistant : titre, quatre lignes et la marge.
+const ANSWER_H: f32 = 150.0;
+const ANSWER_ROWS: usize = 4;
+const LABEL_FONT: f32 = 16.0;
+/// Écart entre la réponse et les sous-titres.
+const GAP: f32 = 8.0;
+/// Hauteur de la fenêtre : réponse en haut, sous-titres en bas.
+const WIN_H: f32 = ANSWER_H + GAP + H;
 /// Marge au-dessus du bas de l'écran ; la bulle de dictée commence 90 px
-/// au-dessus du bas.
+/// au-dessus du bas (la réponse peut la chevaucher : dicter en lisant une
+/// réponse).
 const BOTTOM: f32 = 12.0;
 const MAX_ROWS: usize = 2;
 /// Sans texte nouveau pendant ce temps, la superposition se cache.
@@ -52,12 +64,98 @@ pub struct Line {
     pub text: String,
 }
 
+/// Où en est la réponse de l'assistant à l'écran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerState {
+    /// Appui en attente de la réponse calculée d'avance.
+    Waiting,
+    /// Toujours pas de texte pour la dernière réplique (sous-titres traduits).
+    TextPending,
+    /// Dernière réplique pas encore transcrite : rien de juste à montrer.
+    NoText,
+    /// Réponse qui s'écrit.
+    Streaming,
+    Done,
+    /// Réponse coupée en cours de route : son début.
+    Incomplete,
+    /// Réponse en échec, sans texte : le message.
+    Failed,
+    /// Fiche du mode auto (son type dans le titre).
+    Card,
+}
+
+impl AnswerState {
+    const ALL: [AnswerState; 8] = [
+        AnswerState::Waiting,
+        AnswerState::TextPending,
+        AnswerState::NoText,
+        AnswerState::Streaming,
+        AnswerState::Done,
+        AnswerState::Incomplete,
+        AnswerState::Failed,
+        AnswerState::Card,
+    ];
+
+    fn code(self) -> &'static str {
+        match self {
+            AnswerState::Waiting => "attente",
+            AnswerState::TextPending => "texte-attendu",
+            AnswerState::NoText => "sans-texte",
+            AnswerState::Streaming => "en-cours",
+            AnswerState::Done => "finie",
+            AnswerState::Incomplete => "incomplete",
+            AnswerState::Failed => "echec",
+            AnswerState::Card => "fiche",
+        }
+    }
+
+    /// Ce que dit le titre de la réponse après « Assistant ».
+    pub fn status(self, update: bool) -> Option<&'static str> {
+        match self {
+            AnswerState::Waiting => Some("réponse en attente…"),
+            AnswerState::TextPending => Some("texte pas encore arrivé, réponse en attente…"),
+            AnswerState::NoText => Some("dernière réplique pas encore transcrite"),
+            AnswerState::Streaming | AnswerState::Done if update => Some("mise à jour"),
+            AnswerState::Streaming | AnswerState::Done => None,
+            AnswerState::Incomplete => Some("réponse incomplète (coupée)"),
+            AnswerState::Failed => Some("échec"),
+            AnswerState::Card => Some("fiche"),
+        }
+    }
+}
+
+/// Réponse de l'assistant (ou fiche) à l'écran.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    pub state: AnswerState,
+    /// Remplace une réponse donnée sur un texte provisoire.
+    pub update: bool,
+    /// Titre après « Assistant » ; vide : celui de l'état.
+    pub title: String,
+    pub text: String,
+}
+
+impl Answer {
+    /// Ce que dit le titre après « Assistant ».
+    pub fn status(&self) -> Option<String> {
+        if self.title.is_empty() {
+            self.state.status(self.update).map(str::to_owned)
+        } else {
+            Some(self.title.clone())
+        }
+    }
+}
+
 /// Ordre envoyé à la superposition (une ligne de texte).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Order {
     /// Phrases à afficher, la plus récente en dernier.
     Lines(Vec<Line>),
     Hide,
+    /// Réponse de l'assistant (remplace la précédente).
+    Answer(Answer),
+    /// Plus de réponse à l'écran.
+    NoAnswer,
 }
 
 /// Texte sans saut de ligne ni séparateur (un ordre par ligne).
@@ -83,6 +181,14 @@ impl Order {
                 format!("lignes {}", items.join(&LINE_SEP.to_string()))
             }
             Order::Hide => "cacher".into(),
+            Order::Answer(a) => format!(
+                "reponse {}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}",
+                a.state.code(),
+                u8::from(a.update),
+                clean(&a.title),
+                clean(&a.text)
+            ),
+            Order::NoAnswer => "sans-reponse".into(),
         }
     }
 
@@ -113,24 +219,111 @@ impl Order {
                     .collect::<Option<Vec<_>>>()?,
             ),
             "cacher" => Order::Hide,
+            "reponse" => {
+                let mut f = rest.splitn(4, FIELD_SEP);
+                let code = f.next()?;
+                let state = AnswerState::ALL.into_iter().find(|s| s.code() == code)?;
+                let update = match f.next()? {
+                    "0" => false,
+                    "1" => true,
+                    _ => return None,
+                };
+                Order::Answer(Answer {
+                    state,
+                    update,
+                    title: f.next()?.to_owned(),
+                    text: f.next()?.to_owned(),
+                })
+            }
+            "sans-reponse" => Order::NoAnswer,
             _ => return None,
         })
     }
 }
 
-/// Superposition lancée par une session de sous-titres ; arrêtée quand elle
-/// est lâchée.
-pub struct OverlayProcess(X11Child);
+/// Processus de la superposition ; arrêté quand il est lâché.
+struct OverlayProcess(X11Child);
 
 impl OverlayProcess {
     /// Lance `voxbridge overlay` ; sans XWayland (`DISPLAY`), rien.
-    pub fn spawn() -> Result<Self, String> {
-        X11Child::spawn("overlay", "les sous-titres en superposition").map(Self)
+    fn spawn() -> Result<Self, String> {
+        X11Child::spawn("overlay", "la superposition").map(Self)
     }
 
     /// Envoie un ordre ; faux si la superposition s'est arrêtée.
-    pub fn send(&mut self, order: &Order) -> bool {
+    fn send(&mut self, order: &Order) -> bool {
         self.0.send_line(&order.line())
+    }
+}
+
+/// Superposition d'une session, partagée par le fil des sous-titres et
+/// l'assistant : lancée au premier ordre, fermée à la fin de la session
+/// ([`SharedOverlay::close`]). Un lancement raté ou une fenêtre arrêtée ne
+/// sont pas relancés d'eux-mêmes (le fil des sous-titres envoie toutes les
+/// 150 ms) ; [`SharedOverlay::retry`] le permet de nouveau.
+#[derive(Clone, Default)]
+pub struct SharedOverlay(Arc<Mutex<OverlayWindow>>);
+
+#[derive(Default)]
+struct OverlayWindow {
+    process: Option<OverlayProcess>,
+    failed: Option<String>,
+    closed: bool,
+}
+
+/// Envoi impossible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverlayError {
+    /// Session terminée, superposition fermée : rien à signaler.
+    Closed,
+    /// Pas de superposition (pas de XWayland), ou elle s'est arrêtée.
+    Failed(String),
+}
+
+impl SharedOverlay {
+    /// Envoie un ordre, en lançant la superposition au besoin.
+    pub fn send(&self, order: &Order) -> Result<(), OverlayError> {
+        let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if w.closed {
+            return Err(OverlayError::Closed);
+        }
+        if let Some(e) = &w.failed {
+            return Err(OverlayError::Failed(e.clone()));
+        }
+        let process = match &mut w.process {
+            Some(p) => p,
+            None => match OverlayProcess::spawn() {
+                Ok(p) => w.process.insert(p),
+                Err(e) => {
+                    w.failed = Some(e.clone());
+                    return Err(OverlayError::Failed(e));
+                }
+            },
+        };
+        if !process.send(order) {
+            w.process = None;
+            let e = "la superposition s'est arrêtée".to_owned();
+            w.failed = Some(e.clone());
+            return Err(OverlayError::Failed(e));
+        }
+        Ok(())
+    }
+
+    /// Nouvel essai permis après un échec (case de la superposition
+    /// recochée, assistant redémarré) : une fenêtre arrêtée est relancée.
+    pub fn retry(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).failed = None;
+    }
+
+    /// Fin de la session : superposition fermée, plus aucun ordre.
+    pub fn close(&self) {
+        let process = {
+            let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            w.closed = true;
+            w.process.take()
+        };
+        // Arrêt (jusqu'à 0,5 s) hors du verrou.
+        drop(process);
     }
 }
 
@@ -140,8 +333,9 @@ const AWAY: Pos2 = Pos2::new(-4000.0, -4000.0);
 struct Overlay {
     rx: mpsc::Receiver<Option<Order>>,
     lines: Vec<Line>,
-    /// Dernier changement du texte affiché.
+    /// Dernier changement des sous-titres.
     changed: Instant,
+    answer: Option<Answer>,
     /// Position à l'écran (bas, au centre), connue à la première image.
     home: Option<Pos2>,
     shown: bool,
@@ -169,6 +363,33 @@ fn job(line: &Line, text: &str, width: f32) -> LayoutJob {
     job
 }
 
+/// Réponse tenue en `rows` lignes au plus : les derniers mots sont retirés
+/// (« … » à la fin) ; une réponse se lit depuis le début.
+fn fit_start(painter: &egui::Painter, text: &str, width: f32, rows: usize) -> Arc<Galley> {
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    let mut cut = false;
+    loop {
+        let shown = if cut {
+            format!("{}…", words.join(" "))
+        } else {
+            words.join(" ")
+        };
+        let mut job = LayoutJob::default();
+        job.append(
+            &shown,
+            0.0,
+            TextFormat::simple(FontId::proportional(FONT), theme::TEXT),
+        );
+        job.wrap.max_width = width;
+        let galley = painter.layout_job(job);
+        if galley.rows.len() <= rows || words.len() <= 1 {
+            return galley;
+        }
+        words.pop();
+        cut = true;
+    }
+}
+
 /// Phrase tenue en `rows` lignes au plus : les premiers mots sont retirés
 /// (« … » au début) jusqu'à ce qu'elle tienne ; la fin reste lisible.
 fn fit(painter: &egui::Painter, line: &Line, width: f32, rows: usize) -> Arc<Galley> {
@@ -194,6 +415,14 @@ impl Overlay {
         let lines = match order {
             Order::Lines(lines) => lines,
             Order::Hide => Vec::new(),
+            Order::Answer(answer) => {
+                self.answer = Some(answer);
+                return;
+            }
+            Order::NoAnswer => {
+                self.answer = None;
+                return;
+            }
         };
         if lines != self.lines {
             self.lines = lines;
@@ -201,11 +430,75 @@ impl Overlay {
         }
     }
 
-    fn visible(&self) -> bool {
+    fn lines_visible(&self) -> bool {
         !self.lines.is_empty() && self.changed.elapsed() < HIDE_AFTER
     }
 
+    fn visible(&self) -> bool {
+        self.lines_visible() || self.answer.is_some()
+    }
+
     fn draw(&self, ui: &egui::Ui) {
+        if self.lines_visible() {
+            self.draw_lines(ui);
+        }
+        if let Some(answer) = &self.answer {
+            self.draw_answer(ui, answer);
+        }
+    }
+
+    /// Réponse de l'assistant, au-dessus de la place des sous-titres : titre
+    /// « Assistant » et son état, puis le texte.
+    fn draw_answer(&self, ui: &egui::Ui, answer: &Answer) {
+        let painter = ui.painter();
+        let width = self.width - 2.0 * PAD.x;
+        let mut title = LayoutJob::default();
+        title.append(
+            "Assistant",
+            0.0,
+            TextFormat::simple(theme::semibold(LABEL_FONT), theme::ACCENT),
+        );
+        if let Some(status) = answer.status() {
+            title.append(
+                &format!(" · {status}"),
+                0.0,
+                TextFormat::simple(FontId::proportional(LABEL_FONT), theme::TEXT_SUB),
+            );
+        }
+        title.wrap.max_width = width;
+        let title = painter.layout_job(title);
+        let body = (!answer.text.trim().is_empty())
+            .then(|| fit_start(painter, &answer.text, width, ANSWER_ROWS));
+        let between = 4.0;
+        let text = Vec2::new(
+            body.as_ref()
+                .map_or(0.0, |b| b.size().x)
+                .max(title.size().x),
+            title.size().y + body.as_ref().map_or(0.0, |b| between + b.size().y),
+        );
+        let size = text + 2.0 * PAD;
+        let bottom = WIN_H - H - GAP;
+        let frame = Rect::from_min_size(
+            Pos2::new((self.width - size.x) / 2.0, bottom - size.y),
+            size,
+        );
+        painter.rect(
+            frame,
+            CornerRadius::same(10),
+            Color32::from_rgba_unmultiplied(12, 12, 14, 230),
+            Stroke::new(1.5, theme::ACCENT),
+            StrokeKind::Inside,
+        );
+        let x = frame.left() + PAD.x;
+        let y = frame.top() + PAD.y;
+        let title_h = title.size().y;
+        painter.galley(Pos2::new(x, y), title, theme::TEXT);
+        if let Some(body) = body {
+            painter.galley(Pos2::new(x, y + title_h + between), body, theme::TEXT);
+        }
+    }
+
+    fn draw_lines(&self, ui: &egui::Ui) {
         let painter = ui.painter();
         let width = self.width - 2.0 * PAD.x;
         let Some((newest, older)) = self.lines.split_last() else {
@@ -233,7 +526,8 @@ impl Overlay {
         );
         // Cadre posé en bas de la fenêtre, centré, à la taille du texte.
         let size = text + 2.0 * PAD;
-        let frame = Rect::from_min_size(Pos2::new((self.width - size.x) / 2.0, H - size.y), size);
+        let frame =
+            Rect::from_min_size(Pos2::new((self.width - size.x) / 2.0, WIN_H - size.y), size);
         painter.rect_filled(
             frame,
             CornerRadius::same(10),
@@ -299,9 +593,9 @@ impl eframe::App for Overlay {
             // Écran plus étroit que la fenêtre : elle est rétrécie.
             if m.x < W + 40.0 {
                 self.width = (m.x - 40.0).max(200.0);
-                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(self.width, H)));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(self.width, WIN_H)));
             }
-            self.home = Some(Pos2::new((m.x - self.width) / 2.0, m.y - H - BOTTOM));
+            self.home = Some(Pos2::new((m.x - self.width) / 2.0, m.y - WIN_H - BOTTOM));
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(AWAY));
         }
         let visible = self.visible();
@@ -314,7 +608,10 @@ impl eframe::App for Overlay {
         }
         if visible {
             self.draw(ui);
-            // Se cacher à temps sans nouvel ordre.
+        }
+        if self.lines_visible() {
+            // Sous-titres effacés à temps sans nouvel ordre (réponse affichée
+            // ou non).
             ctx.request_repaint_after(HIDE_AFTER.saturating_sub(self.changed.elapsed()));
         }
         self.handle_screenshot(&ctx);
@@ -329,7 +626,7 @@ pub fn run() -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("voxbridge-sous-titres")
-            .with_inner_size([W, H])
+            .with_inner_size([W, WIN_H])
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(false)
@@ -387,6 +684,7 @@ pub fn run() -> Result<()> {
                 rx,
                 lines: Vec::new(),
                 changed: Instant::now(),
+                answer: None,
                 home: None,
                 shown: false,
                 width: W,
@@ -415,9 +713,49 @@ mod tests {
                 text: "Oui, d'accord".into(),
             },
         ];
-        for order in [Order::Lines(lines), Order::Lines(Vec::new()), Order::Hide] {
-            assert_eq!(Order::parse(&order.line()), Some(order));
+        let mut orders = vec![
+            Order::Lines(lines),
+            Order::Lines(Vec::new()),
+            Order::Hide,
+            Order::NoAnswer,
+        ];
+        for state in AnswerState::ALL {
+            for update in [false, true] {
+                orders.push(Order::Answer(Answer {
+                    state,
+                    update,
+                    title: String::new(),
+                    text: "Le RGPD s'applique depuis mai 2018 · « oui ».".into(),
+                }));
+            }
         }
+        orders.push(Order::Answer(Answer {
+            state: AnswerState::Waiting,
+            update: false,
+            title: String::new(),
+            text: String::new(),
+        }));
+        orders.push(Order::Answer(Answer {
+            state: AnswerState::Card,
+            update: false,
+            title: "vérification (Interlocuteur)".into(),
+            text: "Elle mesure 330 m.".into(),
+        }));
+        // Comme à la lecture de l'entrée : fin de ligne retirée (une réponse
+        // vide finit par un séparateur, qui n'est pas une espace).
+        for order in orders {
+            assert_eq!(Order::parse(order.line().trim_end()), Some(order));
+        }
+        // Réponse sur plusieurs lignes : une seule ligne d'ordre.
+        let answer = Order::Answer(Answer {
+            state: AnswerState::Done,
+            update: false,
+            title: "a\nb".into(),
+            text: "un\ndeux\u{1f}trois".into(),
+        });
+        assert!(!answer.line().contains('\n'));
+        assert_eq!(Order::parse("reponse inconnu\u{1f}0\u{1f}x"), None);
+        assert_eq!(Order::parse("reponse finie\u{1f}2\u{1f}x"), None);
         // Sauts de ligne et séparateurs retirés : un ordre reste une ligne.
         let dirty = Order::Lines(vec![Line {
             label: Some("a\u{1f}b".into()),

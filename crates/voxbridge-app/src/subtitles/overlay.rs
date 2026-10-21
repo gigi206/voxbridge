@@ -1,8 +1,8 @@
 //! Sous-titres en superposition pendant une session : un fil lit la
-//! transcription à intervalles courts et envoie les dernières phrases à
-//! [`OverlayProcess`]. Indépendant de la fenêtre de voxbridge (cachée dans
-//! la barre du haut, elle n'est plus redessinée) et utilisable par la
-//! commande.
+//! transcription à intervalles courts et envoie les dernières phrases à la
+//! superposition de la session ([`SharedOverlay`], partagée avec la réponse
+//! de l'assistant). Indépendant de la fenêtre de voxbridge (cachée dans la
+//! barre du haut, elle n'est plus redessinée) et utilisable par la commande.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +14,7 @@ use eframe::egui::Color32;
 use voxbridge_core::transcript::{Speaker, Transcript, Voice};
 
 use super::{SharedTranscript, SubtitleEvent, lock_transcript};
-use crate::overlay::{Line, Order, OverlayProcess};
+use crate::overlay::{Line, Order, OverlayError, SharedOverlay};
 use crate::theme;
 
 /// Lecture de la transcription.
@@ -97,11 +97,13 @@ pub fn select(t: &Transcript, two_voices: bool) -> Vec<Line> {
     last.into_iter().map(|(_, l)| l).collect()
 }
 
-/// Fil de la superposition : lancée, puis nourrie jusqu'à `stop`. Un échec
-/// (pas de XWayland, processus arrêté) est signalé une fois ; les
-/// sous-titres continuent sans elle.
+/// Fil des sous-titres en superposition : nourrit `overlay` jusqu'à
+/// `stop`, puis efface les sous-titres (la réponse de l'assistant peut
+/// rester). Un échec (pas de XWayland, processus arrêté) est signalé une
+/// fois ; les sous-titres continuent sans elle.
 pub fn spawn_feed(
     transcript: SharedTranscript,
+    overlay: SharedOverlay,
     stop: Arc<AtomicBool>,
     two_voices: bool,
     events: mpsc::Sender<SubtitleEvent>,
@@ -109,28 +111,25 @@ pub fn spawn_feed(
     std::thread::Builder::new()
         .name("sous-titres-superposition".into())
         .spawn(move || {
-            let mut overlay = match OverlayProcess::spawn() {
-                Ok(o) => o,
-                Err(e) => {
-                    let _ = events.send(SubtitleEvent::Overlay(e));
-                    return;
-                }
-            };
             let mut shown: Option<Vec<Line>> = None;
             while !stop.load(Ordering::Relaxed) {
                 let lines = select(&lock_transcript(&transcript), two_voices);
                 if shown.as_ref() != Some(&lines) {
-                    if !overlay.send(&Order::Lines(lines.clone())) {
-                        let _ = events.send(SubtitleEvent::Overlay(
-                            "les sous-titres en superposition se sont arrêtés".into(),
-                        ));
-                        return;
+                    match overlay.send(&Order::Lines(lines.clone())) {
+                        Ok(()) => {}
+                        Err(OverlayError::Closed) => return,
+                        Err(OverlayError::Failed(e)) => {
+                            let _ = events.send(SubtitleEvent::Overlay(format!(
+                                "sous-titres en superposition : {e}"
+                            )));
+                            return;
+                        }
                     }
                     shown = Some(lines);
                 }
                 std::thread::sleep(PERIOD);
             }
-            // `overlay` lâché : son entrée se ferme, il s'arrête.
+            let _ = overlay.send(&Order::Hide);
         })
 }
 

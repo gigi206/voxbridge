@@ -7,14 +7,15 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
-use voxbridge_core::assistant::CardKind;
 use voxbridge_core::transcript::Voice;
 
-use super::{Assistant, AssistantEvent, AssistantSettings};
+use super::runner::{AssistantRunner, RunnerOptions, lock_view};
+use super::screen::kind_label;
+use super::{AssistantEvent, AssistantSettings, Source};
 use crate::subtitles::cli::{Companion, SubtitlesArgs, run_with};
 use crate::subtitles::{Subtitles, lock_transcript};
 use crate::{secrets, settings};
@@ -110,8 +111,10 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     let mut companion = AssistantCli {
         settings: Some(settings),
         key,
-        assistant: None,
+        screen: args.subtitles.superposition(),
+        runner: None,
         events: None,
+        error_shown: false,
         presses,
         press_after: args.appui_apres,
         last_end: None,
@@ -139,8 +142,11 @@ struct Answer {
 struct AssistantCli {
     settings: Option<AssistantSettings>,
     key: String,
-    assistant: Option<Assistant>,
+    /// Réponse aussi dans la superposition (`--superposition`).
+    screen: bool,
+    runner: Option<AssistantRunner>,
     events: Option<mpsc::Receiver<AssistantEvent>>,
+    error_shown: bool,
     presses: mpsc::Receiver<()>,
     press_after: Option<f64>,
     last_end: Option<f64>,
@@ -161,13 +167,13 @@ impl AssistantCli {
     }
 
     fn press(&mut self, at: f64, source: &str) {
-        if self.assistant.is_none() {
+        if self.runner.is_none() {
             return;
         }
         println!("[{at:7.2}] Assistant        appui ({source})");
         self.log(json!({"t": at, "evt": "appui", "source": source}));
-        if let Some(a) = &self.assistant {
-            a.press();
+        if let Some(r) = &self.runner {
+            r.press();
         }
     }
 
@@ -188,11 +194,7 @@ impl AssistantCli {
     fn handle(&mut self, event: AssistantEvent) {
         match &event {
             AssistantEvent::Card { card, at } => {
-                let kind = match card.kind {
-                    CardKind::Question => "question",
-                    CardKind::Verification => "vérification",
-                    CardKind::Term => "terme",
-                };
+                let kind = kind_label(card.kind);
                 println!(
                     "[{at:7.2}] Assistant        fiche ({kind}, réplique {} de {}) : {}",
                     card.reply, card.name, card.text
@@ -295,13 +297,28 @@ impl Companion for AssistantCli {
     fn tick(&mut self, session: &Subtitles) {
         if let Some(settings) = self.settings.take() {
             let (tx, rx) = mpsc::channel();
-            match Assistant::start(session, settings, self.key.clone(), tx) {
-                Ok(a) => {
-                    self.assistant = Some(a);
+            let options = RunnerOptions {
+                key: Some(self.key.clone()),
+                screen: self.screen,
+                forward: Some(tx),
+                notify: Arc::new(|| {}),
+            };
+            match AssistantRunner::start(Source::of(session), settings, options) {
+                Ok(r) => {
+                    self.runner = Some(r);
                     self.events = Some(rx);
                 }
                 Err(e) => eprintln!("Assistant : ÉCHEC du démarrage ({e})"),
             }
+        }
+        if !self.error_shown
+            && let Some(e) = self
+                .runner
+                .as_ref()
+                .and_then(|r| lock_view(&r.view()).error.clone())
+        {
+            eprintln!("Assistant : ÉCHEC {e}");
+            self.error_shown = true;
         }
         let at = session.started().elapsed().as_secs_f64();
         while self.presses.try_recv().is_ok() {
@@ -331,7 +348,7 @@ impl Companion for AssistantCli {
 
     fn stop(&mut self) {
         // Arrêt du fil (les demandes en cours sont annulées), derniers événements.
-        drop(self.assistant.take());
+        drop(self.runner.take());
         let events: Vec<AssistantEvent> = self
             .events
             .take()

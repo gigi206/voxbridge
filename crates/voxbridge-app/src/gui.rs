@@ -25,6 +25,7 @@ use crate::tray::{self, TrayOrder};
 use crate::weights_dl;
 use crate::{monitor, settings, theme};
 
+mod assistant;
 mod dictation;
 mod local_models;
 mod models;
@@ -256,6 +257,7 @@ enum Tab {
     Reading,
     Dictation,
     Subtitles,
+    Assistant,
 }
 
 struct VoxApp {
@@ -302,6 +304,7 @@ struct VoxApp {
     local_models: LocalModels,
     dictation: dictation::DictationUi,
     subtitles: subtitles::SubtitlesUi,
+    assistant: assistant::AssistantUi,
     /// Icône de la barre du haut ; sans elle, la croix ferme voxbridge.
     tray: Option<tray::Tray>,
     tray_rx: mpsc::Receiver<TrayOrder>,
@@ -384,6 +387,7 @@ impl VoxApp {
                 Ok("lecture") => Tab::Reading,
                 Ok("dictee") => Tab::Dictation,
                 Ok("sous-titres") => Tab::Subtitles,
+                Ok("assistant") => Tab::Assistant,
                 _ => Tab::Translation,
             },
             reading: ReadingUi::default(),
@@ -391,6 +395,7 @@ impl VoxApp {
             local_models: LocalModels::default(),
             dictation: dictation::DictationUi::default(),
             subtitles: subtitles::SubtitlesUi::default(),
+            assistant: assistant::AssistantUi::default(),
             tray: None,
             tray_rx,
             quit,
@@ -405,13 +410,14 @@ impl VoxApp {
         }
         app.refresh_key();
         app.key_panel_first = app.key.is_none();
-        // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming|sous-titres. Ici
+        // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming|sous-titres|assistant. Ici
         // plutôt que dans `logic` : la création a lieu même quand la fenêtre
         // est masquée.
         match app.autostart.take().as_deref() {
             Some("outgoing") => app.start(Side::Outgoing, &cc.egui_ctx),
             Some("incoming") => app.start(Side::Incoming, &cc.egui_ctx),
             Some("sous-titres") => app.start_subtitles(&cc.egui_ctx),
+            Some("assistant") => app.start_assistant(&cc.egui_ctx),
             _ => {}
         }
         Ok(app)
@@ -649,6 +655,8 @@ impl Drop for VoxApp {
         // Avant PipeWire : la dictée a peut-être un micro ouvert, les
         // sous-titres une capture.
         self.dictation.shutdown();
+        // L'assistant lit les sous-titres : arrêté avant eux.
+        self.assistant.shutdown();
         self.subtitles.shutdown();
         // Arrête proprement les flux (rend aux applis leur routage) avant
         // PipeWire, arrêts déjà lancés compris.
@@ -670,6 +678,7 @@ impl eframe::App for VoxApp {
         self.drain_models(ctx);
         self.drain_dictation(ctx);
         self.drain_subtitles();
+        self.drain_assistant(ctx);
         self.refresh_hibiki_present(false);
         self.refresh_nodes();
         self.autosave();
@@ -684,6 +693,7 @@ impl eframe::App for VoxApp {
             || self.reading.running()
             || self.dictation.busy()
             || self.subtitles.busy()
+            || self.assistant.busy()
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else {
@@ -723,6 +733,7 @@ impl eframe::App for VoxApp {
             },
             Tab::Dictation => self.dictation_footer(),
             Tab::Subtitles => self.subtitles_footer(),
+            Tab::Assistant => self.assistant_footer(),
         };
         egui::Panel::bottom("pied")
             .frame(bar(8, bottom))
@@ -751,6 +762,7 @@ impl eframe::App for VoxApp {
                                 (Tab::Reading, "Lecture à voix haute", None),
                                 (Tab::Dictation, "Dictée", None),
                                 (Tab::Subtitles, "Sous-titres", None),
+                                (Tab::Assistant, "Assistant", None),
                             ],
                         );
                         ui.add_space(12.0);
@@ -758,6 +770,8 @@ impl eframe::App for VoxApp {
                             theme::card(ui, |ui| self.dictation_card(ui));
                         } else if self.tab == Tab::Subtitles {
                             theme::card(ui, |ui| self.subtitles_card(ui, &ctx));
+                        } else if self.tab == Tab::Assistant {
+                            theme::card(ui, |ui| self.assistant_card(ui, &ctx));
                         } else if self.tab == Tab::Reading {
                             theme::card(ui, |ui| self.reading_card(ui, &ctx));
                         } else if ui.available_width() >= TWO_COLUMNS_MIN_WIDTH {

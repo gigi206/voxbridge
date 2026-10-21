@@ -1,0 +1,222 @@
+//! Assistant d'une session, hors de la fenêtre de voxbridge : un fil reçoit
+//! les appuis (bouton de l'onglet, raccourci, commande), tient la réponse à
+//! l'écran ([`AnswerScreen`]) dans la superposition de la session et publie
+//! un état pour l'onglet. Rien ne dépend du redessin de la fenêtre (cachée
+//! dans la barre du haut, elle n'est plus redessinée).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use voxbridge_core::assistant::Card;
+
+use super::screen::AnswerScreen;
+use super::{Assistant, AssistantEvent, AssistantSettings, Source};
+use crate::overlay::{Answer, Order, OverlayError};
+use crate::secrets;
+
+/// Attente d'un appui entre deux passages : une réponse prête est à l'écran
+/// au plus tant après l'appui (plus le passage du fil de l'assistant).
+const TICK: Duration = Duration::from_millis(50);
+/// Fiches gardées pour l'onglet.
+const MAX_CARDS: usize = 100;
+
+/// État de l'assistant pour l'onglet.
+#[derive(Debug, Clone, Default)]
+pub struct AssistantView {
+    /// Démarré : clé trouvée, fil de l'assistant lancé.
+    pub running: bool,
+    /// Réponse à l'écran.
+    pub answer: Option<Answer>,
+    /// Dernière réponse montrée, gardée une fois cachée.
+    pub last: Option<Answer>,
+    /// Fiches du mode auto, la plus récente en dernier.
+    pub cards: Vec<Card>,
+    /// Appels du jour au modèle principal.
+    pub calls: Option<(String, u32)>,
+    /// Échec du démarrage, ou de la réponse à l'écran.
+    pub error: Option<String>,
+    /// Dernière demande de fiches en échec (ses répliques sont redemandées).
+    pub cards_error: Option<String>,
+}
+
+pub type SharedView = Arc<Mutex<AssistantView>>;
+
+pub fn lock_view(view: &SharedView) -> MutexGuard<'_, AssistantView> {
+    view.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub struct RunnerOptions {
+    /// Clé Gemini ; `None` : lue dans le fil (le trousseau peut faire
+    /// attendre).
+    pub key: Option<String>,
+    /// Réponse dans la superposition de la session.
+    pub screen: bool,
+    /// Copie de chaque événement (commande : affichage et journal).
+    pub forward: Option<mpsc::Sender<AssistantEvent>>,
+    /// Appelé à chaque changement de l'état.
+    pub notify: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Assistant en cours et son fil ; arrêtés quand il est lâché (demandes en
+/// cours annulées, réponse retirée de l'écran).
+pub struct AssistantRunner {
+    presses: mpsc::Sender<()>,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+    view: SharedView,
+}
+
+impl AssistantRunner {
+    pub fn start(
+        source: Source,
+        settings: AssistantSettings,
+        options: RunnerOptions,
+    ) -> Result<Self, String> {
+        let (presses, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let view = SharedView::default();
+        let (flag, shared) = (stop.clone(), view.clone());
+        let join = std::thread::Builder::new()
+            .name("assistant-ecran".into())
+            .spawn(move || run(source, settings, options, &rx, &flag, &shared))
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            presses,
+            stop,
+            join: Some(join),
+            view,
+        })
+    }
+
+    /// Appui (bouton, raccourci).
+    pub fn press(&self) {
+        let _ = self.presses.send(());
+    }
+
+    pub fn view(&self) -> SharedView {
+        self.view.clone()
+    }
+}
+
+impl Drop for AssistantRunner {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+/// Événement de l'assistant reporté dans l'état de l'onglet (hors réponse).
+fn note(view: &mut AssistantView, event: &AssistantEvent) {
+    match event {
+        AssistantEvent::Card { card, .. } => {
+            view.cards.push(card.clone());
+            let extra = view.cards.len().saturating_sub(MAX_CARDS);
+            view.cards.drain(..extra);
+            view.cards_error = None;
+        }
+        AssistantEvent::CardsFailed { message, .. } => view.cards_error = Some(message.clone()),
+        AssistantEvent::Calls { model, today } => view.calls = Some((model.clone(), *today)),
+        _ => {}
+    }
+}
+
+fn run(
+    source: Source,
+    settings: AssistantSettings,
+    options: RunnerOptions,
+    presses: &mpsc::Receiver<()>,
+    stop: &AtomicBool,
+    view: &SharedView,
+) {
+    let notify = options.notify.clone();
+    let fail = |message: String| {
+        lock_view(view).error = Some(message);
+        notify();
+    };
+    let Some(key) = options
+        .key
+        .or_else(|| secrets::gemini_api_key().map(|(key, _)| key))
+    else {
+        fail("clé Gemini absente (à enregistrer dans l'interface)".into());
+        return;
+    };
+    let (tx, events) = mpsc::channel();
+    let cards_on_screen = settings.cards_on_screen;
+    let assistant = match Assistant::start(&source, settings, key, tx) {
+        Ok(a) => a,
+        Err(e) => {
+            fail(format!("démarrage impossible : {e}"));
+            return;
+        }
+    };
+    lock_view(view).running = true;
+    notify();
+    let mut screen = AnswerScreen::new(cards_on_screen);
+    let mut on_screen = options.screen;
+    if on_screen {
+        // Superposition arrêtée plus tôt dans la session : relancée.
+        source.overlay.retry();
+    }
+    let forward = |event: AssistantEvent| {
+        if let Some(f) = &options.forward {
+            let _ = f.send(event);
+        }
+    };
+    while !stop.load(Ordering::Relaxed) {
+        match presses.recv_timeout(TICK) {
+            Ok(()) => assistant.press(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        let mut changed = false;
+        let mut screen_changed = false;
+        for event in events.try_iter() {
+            screen_changed |= screen.on_event(&event);
+            note(&mut lock_view(view), &event);
+            changed = true;
+            forward(event);
+        }
+        screen_changed |= screen.tick(source.t0.elapsed().as_secs_f64());
+        if screen_changed {
+            let answer = screen.view().cloned();
+            if on_screen {
+                let order = answer.clone().map_or(Order::NoAnswer, Order::Answer);
+                match source.overlay.send(&order) {
+                    Ok(()) => {}
+                    // Session finie juste avant l'arrêt de l'assistant.
+                    Err(OverlayError::Closed) => on_screen = false,
+                    Err(OverlayError::Failed(e)) => {
+                        lock_view(view).error = Some(format!("réponse à l'écran : {e}"));
+                        on_screen = false;
+                    }
+                }
+            }
+            let mut v = lock_view(view);
+            if answer.is_some() {
+                v.last.clone_from(&answer);
+            }
+            v.answer = answer;
+        }
+        if changed || screen_changed {
+            notify();
+        }
+    }
+    // Demandes en cours annulées, derniers événements transmis.
+    drop(assistant);
+    for event in events.try_iter() {
+        note(&mut lock_view(view), &event);
+        forward(event);
+    }
+    if on_screen && screen.view().is_some() {
+        let _ = source.overlay.send(&Order::NoAnswer);
+    }
+    let mut v = lock_view(view);
+    v.running = false;
+    v.answer = None;
+    drop(v);
+    notify();
+}

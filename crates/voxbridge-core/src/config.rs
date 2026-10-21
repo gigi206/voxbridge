@@ -390,6 +390,9 @@ pub struct AssistantConfig {
     /// Fiches après chaque réplique (questions, affirmations fausses, termes).
     /// Coche à part : ≈ 50 min par jour au niveau gratuit.
     pub auto: bool,
+    /// Fiches du mode auto aussi à l'écran (superposition), pas seulement
+    /// dans l'onglet.
+    pub cards_on_screen: bool,
     /// Réponse « à dire » sur appui, calculée d'avance.
     pub solicited: bool,
     /// Modèle texte (liste « texte » ; même quota que la correction de la
@@ -408,6 +411,7 @@ impl Default for AssistantConfig {
     fn default() -> Self {
         Self {
             auto: false,
+            cards_on_screen: true,
             solicited: true,
             model: DEFAULT_TEXT_MODEL.to_owned(),
             backup_model: None,
@@ -515,6 +519,7 @@ mod tests {
         // Assistant (décisions du 2026-10-20) : sollicité seul, l'appui attend la réponse d'avance.
         assert!(cfg.assistant.solicited && !cfg.assistant.auto);
         assert!(!cfg.assistant.immediate_press);
+        assert!(cfg.assistant.cards_on_screen);
         assert_eq!(cfg.assistant.model, "gemini-3.5-flash-lite");
     }
 

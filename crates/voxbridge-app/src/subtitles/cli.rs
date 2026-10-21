@@ -83,6 +83,13 @@ pub struct SubtitlesArgs {
     tsv: Option<PathBuf>,
 }
 
+impl SubtitlesArgs {
+    /// Superposition demandée (`--superposition`).
+    pub(crate) fn superposition(&self) -> bool {
+        self.superposition
+    }
+}
+
 fn engine(arg: EngineArg) -> SubtitleEngine {
     match arg {
         EngineArg::Gemini => SubtitleEngine::Gemini,
