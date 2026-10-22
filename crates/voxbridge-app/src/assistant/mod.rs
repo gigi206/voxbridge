@@ -405,7 +405,7 @@ impl Assistant {
             client,
             calls,
             events,
-            in_flight: BTreeMap::new(),
+            in_flight: InFlight::default(),
         };
         let flag = stop.clone();
         let join = std::thread::Builder::new()
@@ -445,9 +445,44 @@ struct Worker {
     client: Arc<Client>,
     calls: Arc<Mutex<DailyCalls>>,
     events: mpsc::Sender<AssistantEvent>,
-    /// Réponses en cours : annulées quand une demande plus récente, non
-    /// voulue, les rend inutiles.
-    in_flight: BTreeMap<u64, (bool, Arc<AtomicBool>)>,
+    in_flight: InFlight,
+}
+
+/// Réponses « à dire » en cours. Une demande d'avance plus récente annule
+/// celles que personne n'attend ; une réponse voulue, ou montrée par un appui
+/// avant d'arriver, va jusqu'au bout (sinon l'écran resterait « en cours »).
+#[derive(Default)]
+struct InFlight(BTreeMap<u64, (bool, Arc<AtomicBool>)>);
+
+impl InFlight {
+    /// Demande `id` envoyée ; son drapeau d'annulation.
+    fn asked(&mut self, id: u64, wanted: bool) -> Arc<AtomicBool> {
+        for (awaited, cancel) in self.0.values() {
+            if !awaited {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.0.insert(id, (wanted, cancel.clone()));
+        cancel
+    }
+
+    /// Appui : la réponse `id` est à l'écran.
+    fn shown(&mut self, id: u64) {
+        if let Some((wanted, _)) = self.0.get_mut(&id) {
+            *wanted = true;
+        }
+    }
+
+    fn done(&mut self, id: u64) {
+        self.0.remove(&id);
+    }
+
+    fn cancel_all(&mut self) {
+        for (_, (_, cancel)) in std::mem::take(&mut self.0) {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Worker {
@@ -473,9 +508,7 @@ impl Worker {
             }
             self.tick(&done_tx);
         }
-        for (_, (_, cancel)) in std::mem::take(&mut self.in_flight) {
-            cancel.store(true, Ordering::Relaxed);
-        }
+        self.in_flight.cancel_all();
     }
 
     fn tick(&mut self, done: &mpsc::Sender<Done>) {
@@ -576,7 +609,10 @@ impl Worker {
     fn act(&mut self, action: Action, done: &mpsc::Sender<Done>) {
         let at = self.now();
         match action {
-            Action::Show(id) => self.emit(AssistantEvent::Show { id, at }),
+            Action::Show(id) => {
+                self.in_flight.shown(id);
+                self.emit(AssistantEvent::Show { id, at });
+            }
             Action::Wait => self.emit(AssistantEvent::Waiting { at }),
             Action::NoText => self.emit(AssistantEvent::NoText { at }),
             Action::TextPending => self.emit(AssistantEvent::TextPending { at }),
@@ -595,15 +631,7 @@ impl Worker {
     }
 
     fn send_ask(&mut self, req: AskRequest, done: &mpsc::Sender<Done>) {
-        // Une demande d'avance plus récente rend inutiles les précédentes que
-        // personne n'attend.
-        for (wanted, cancel) in self.in_flight.values() {
-            if !wanted {
-                cancel.store(true, Ordering::Relaxed);
-            }
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.in_flight.insert(req.id, (req.wanted, cancel.clone()));
+        let cancel = self.in_flight.asked(req.id, req.wanted);
         self.emit(AssistantEvent::Asked {
             id: req.id,
             wanted: req.wanted,
@@ -652,7 +680,7 @@ impl Worker {
                 }
             }
             Done::Ask { id, result } => {
-                self.in_flight.remove(&id);
+                self.in_flight.done(id);
                 if let Some(a) = self.anticipation.as_mut() {
                     match result {
                         Ok(text) => {
@@ -896,5 +924,24 @@ mod tests {
         assert_eq!(j.failures, 0);
         ready.store(true, Ordering::Relaxed);
         assert!(j.open(0.0));
+    }
+
+    #[test]
+    fn an_answer_shown_before_it_arrives_is_not_cancelled() {
+        let mut f = InFlight::default();
+        // Calcul d'avance, puis appui avant la réponse : elle est à l'écran.
+        let shown = f.asked(0, false);
+        f.shown(0);
+        // L'interlocuteur reparle : nouveau calcul d'avance.
+        let next = f.asked(1, false);
+        assert!(!shown.load(Ordering::Relaxed));
+        // Celui-là, personne ne l'attend : le suivant l'annule.
+        let last = f.asked(2, false);
+        assert!(next.load(Ordering::Relaxed));
+        assert!(!shown.load(Ordering::Relaxed));
+        // Réponse arrivée : sortie de la liste ; l'arrêt annule le reste.
+        f.done(0);
+        f.cancel_all();
+        assert!(!shown.load(Ordering::Relaxed) && last.load(Ordering::Relaxed));
     }
 }
