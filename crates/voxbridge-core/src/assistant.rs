@@ -473,6 +473,9 @@ pub struct AskRequest {
     /// l'appui suivant ([`Action::Show`]).
     pub id: u64,
     pub prompt: String,
+    /// Réplique à laquelle répondre, telle qu'envoyée (la dernière de
+    /// l'interlocuteur, sinon la dernière) : citée dans l'historique.
+    pub about: Option<Reply>,
     /// Voulue par l'utilisateur : à l'écran dès qu'elle arrive. Une demande
     /// non voulue (calcul d'avance) est gardée pour l'appui suivant et ne
     /// remplace jamais ce qui est à l'écran.
@@ -674,7 +677,8 @@ impl Anticipation {
         if !current_text(t) {
             return Action::NoText;
         }
-        let prompt = ask_prompt(&replies(t));
+        let all = replies(t);
+        let prompt = ask_prompt(&all);
         if let Some((id, p)) = &self.latest
             && *p == prompt
         {
@@ -683,9 +687,15 @@ impl Anticipation {
         let id = self.next_id;
         self.next_id += 1;
         self.latest = Some((id, prompt.clone()));
+        let about = all
+            .iter()
+            .rposition(|r| r.voice == Voice::Them)
+            .or(all.len().checked_sub(1))
+            .map(|i| all[i].clone());
         Action::Ask(AskRequest {
             id,
             prompt,
+            about,
             wanted,
             update: false,
         })
@@ -1105,6 +1115,22 @@ mod tests {
             Some(Action::Ask(req)) => req,
             other => panic!("demande attendue : {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_request_quotes_the_reply_it_answers() {
+        let mut t = Transcript::new();
+        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        them_speaks(&mut t, 0, "Tu sais ce que ça veut dire ?", 0.0, 2.0);
+        // Moi a parlé ensuite : la demande répond quand même à l'interlocuteur.
+        t.speech(Voice::Me, true, 2.5);
+        t.apply(Voice::Me, &partial(0, "Euh"), 3.0);
+        t.speech(Voice::Me, false, 3.2);
+        let about = asked(Some(a.press(&t, 4.0))).about.expect("réplique citée");
+        assert_eq!(
+            (about.voice, about.text.as_str()),
+            (Voice::Them, "Tu sais ce que ça veut dire ?")
+        );
     }
 
     #[test]

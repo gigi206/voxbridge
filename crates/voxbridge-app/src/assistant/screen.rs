@@ -11,10 +11,12 @@
 //! - Fiches du mode auto (si elles vont à l'écran) : montrées quand aucune
 //!   réponse n'y est (une réponse demandée passe avant), celles d'une même
 //!   demande réunies, cachées comme une réponse.
+//! - Chaque réponse montrée est gardée pour l'onglet ([`Given`]), cachée ou
+//!   non ; sa mise à jour, une fois à l'écran, la remplace.
 
 use std::collections::BTreeMap;
 
-use voxbridge_core::assistant::{Card, CardKind};
+use voxbridge_core::assistant::{Card, CardKind, Reply};
 
 use super::AssistantEvent;
 use crate::overlay::{Answer, AnswerState};
@@ -26,6 +28,8 @@ pub const NOTICE_HIDE_AFTER: f64 = 6.0;
 /// Fiches arrivées à moins de tant de la première à l'écran : même demande,
 /// réunies.
 const CARD_BATCH: f64 = 1.0;
+/// Réponses montrées gardées au plus (les plus anciennes partent).
+const MAX_GIVEN: usize = 100;
 
 pub fn kind_label(kind: CardKind) -> &'static str {
     match kind {
@@ -38,9 +42,24 @@ pub fn kind_label(kind: CardKind) -> &'static str {
 /// Texte reçu pour une demande.
 #[derive(Debug, Default)]
 struct Received {
+    about: Option<Reply>,
     text: String,
     done: bool,
     failed: Option<String>,
+}
+
+/// Réponse montrée pendant la session (historique de l'onglet).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Given {
+    /// Demande dont c'est la réponse (sa mise à jour, s'il y en a eu une).
+    id: u64,
+    /// Réplique à laquelle elle répond.
+    pub about: Option<Reply>,
+    /// Dans son dernier état montré.
+    pub answer: Answer,
+    /// Première fois à l'écran (horloge de la session) ; une mise à jour
+    /// garde cet instant.
+    pub at: f64,
 }
 
 #[derive(Debug, Default)]
@@ -57,6 +76,8 @@ pub struct AnswerScreen {
     cards: bool,
     /// Arrivée de la première fiche à l'écran.
     card_at: Option<f64>,
+    /// Réponses montrées, la plus récente en dernier.
+    given: Vec<Given>,
 }
 
 impl AnswerScreen {
@@ -70,6 +91,16 @@ impl AnswerScreen {
     /// Ce qui est à l'écran (`None` : rien).
     pub fn view(&self) -> Option<&Answer> {
         self.view.as_ref()
+    }
+
+    /// Réponses montrées pendant la session, la plus récente en dernier.
+    pub fn given(&self) -> &[Given] {
+        &self.given
+    }
+
+    /// Cette réponse est à l'écran en ce moment.
+    pub fn on_screen(&self, given: &Given) -> bool {
+        self.view.is_some() && self.shown.map(|(id, _)| id) == Some(given.id)
     }
 
     /// Événement de l'assistant ; vrai si l'écran change.
@@ -102,9 +133,10 @@ impl AnswerScreen {
                 id,
                 wanted,
                 update,
+                about,
                 at,
             } => {
-                self.answers.entry(*id).or_default();
+                self.answers.entry(*id).or_default().about.clone_from(about);
                 if *update {
                     // Réponse cachée entre-temps : la mise à jour ne la ramène pas.
                     if self.shown.is_some() {
@@ -205,8 +237,32 @@ impl AnswerScreen {
     fn take_update(&mut self, id: u64) {
         if self.update == Some(id) {
             self.update = None;
+            // Même prise de parole : la mise à jour prend la place de la
+            // réponse dans l'historique.
+            if let Some((old, _)) = self.shown
+                && let Some(g) = self.given.iter_mut().find(|g| g.id == old)
+            {
+                g.id = id;
+                g.about = self.answers.get(&id).and_then(|r| r.about.clone());
+            }
             self.shown = Some((id, true));
         }
+    }
+
+    /// Réponse montrée à `at` : ajoutée à l'historique, ou mise à jour.
+    fn keep(&mut self, id: u64, answer: &Answer, at: f64) {
+        if let Some(g) = self.given.iter_mut().find(|g| g.id == id) {
+            g.answer.clone_from(answer);
+            return;
+        }
+        self.given.push(Given {
+            id,
+            about: self.answers.get(&id).and_then(|r| r.about.clone()),
+            answer: answer.clone(),
+            at,
+        });
+        let extra = self.given.len().saturating_sub(MAX_GIVEN);
+        self.given.drain(..extra);
     }
 
     fn refresh_if_shown(&mut self, id: u64, at: f64) {
@@ -233,12 +289,17 @@ impl AnswerScreen {
             AnswerState::Done | AnswerState::Incomplete | AnswerState::Failed
         );
         self.hide = finished.then_some((at, ANSWER_HIDE_AFTER));
-        self.view = Some(Answer {
+        let answer = Answer {
             state,
             update,
             title: String::new(),
             text,
-        });
+        };
+        // Pas encore de texte : rien à garder.
+        if state != AnswerState::Waiting {
+            self.keep(id, &answer, at);
+        }
+        self.view = Some(answer);
     }
 }
 
@@ -269,8 +330,43 @@ mod tests {
             id,
             wanted,
             update,
+            about: None,
             at,
         }
+    }
+
+    fn asked_about(id: u64, wanted: bool, update: bool, text: &str, at: f64) -> AssistantEvent {
+        AssistantEvent::Asked {
+            id,
+            wanted,
+            update,
+            about: Some(Reply {
+                number: 7,
+                voice: Voice::Them,
+                name: "Interlocuteur".into(),
+                text: text.into(),
+                segments: Vec::new(),
+                in_progress: false,
+                provisional: false,
+                end: None,
+            }),
+            at,
+        }
+    }
+
+    /// Historique : texte de la réplique citée, état, texte, à l'écran.
+    fn history(s: &AnswerScreen) -> Vec<(Option<&str>, AnswerState, &str, bool)> {
+        s.given()
+            .iter()
+            .map(|g| {
+                (
+                    g.about.as_ref().map(|r| r.text.as_str()),
+                    g.answer.state,
+                    g.answer.text.as_str(),
+                    s.on_screen(g),
+                )
+            })
+            .collect()
     }
 
     fn state(s: &AnswerScreen) -> Option<(AnswerState, bool, &str)> {
@@ -449,6 +545,116 @@ mod tests {
         assert_eq!(titled(&s).map(|t| t.0), Some(AnswerState::Card));
         assert!(!s.tick(14.0 + ANSWER_HIDE_AFTER - 0.1));
         assert!(s.tick(14.0 + ANSWER_HIDE_AFTER));
+    }
+
+    #[test]
+    fn shown_answers_are_kept_once_even_when_hidden() {
+        let mut s = AnswerScreen::default();
+        // Calcul d'avance jamais montré : rien de gardé.
+        s.on_event(&asked_about(0, false, false, "Et TCP ?", 1.0));
+        s.on_event(&answered(0, "Fiable.", 1.5));
+        assert!(s.given().is_empty());
+        // Appui pendant l'attente : rien de gardé tant qu'aucun texte n'arrive.
+        s.on_event(&AssistantEvent::Waiting { at: 5.0 });
+        s.on_event(&asked_about(1, true, false, "Et UDP ?", 5.1));
+        assert!(s.given().is_empty());
+        s.on_event(&piece(1, "Rapide", 5.5));
+        assert_eq!(
+            history(&s),
+            [(Some("Et UDP ?"), AnswerState::Streaming, "Rapide", true)]
+        );
+        s.on_event(&answered(1, "Rapide, sans garantie.", 6.0));
+        // 2ᵉ appui : cachée, mais gardée ; remontrée : pas de doublon.
+        s.on_event(&AssistantEvent::Show { id: 1, at: 7.0 });
+        let kept = (
+            Some("Et UDP ?"),
+            AnswerState::Done,
+            "Rapide, sans garantie.",
+        );
+        assert_eq!(history(&s), [(kept.0, kept.1, kept.2, false)]);
+        s.on_event(&AssistantEvent::Show { id: 1, at: 8.0 });
+        assert_eq!(history(&s), [(kept.0, kept.1, kept.2, true)]);
+        // Heure : premier affichage avec du texte, gardée ensuite.
+        assert_eq!(s.given()[0].at, 5.5);
+        // Le calcul d'avance montré par un appui s'ajoute après.
+        s.on_event(&AssistantEvent::Show { id: 0, at: 9.0 });
+        assert_eq!(history(&s).len(), 2);
+        assert_eq!(
+            history(&s)[1],
+            (Some("Et TCP ?"), AnswerState::Done, "Fiable.", true)
+        );
+        assert!(!history(&s)[0].3);
+        assert_eq!(s.given()[1].at, 9.0);
+        // Cachée à son heure : gardée.
+        assert!(s.tick(9.0 + ANSWER_HIDE_AFTER));
+        assert_eq!(history(&s).len(), 2);
+    }
+
+    #[test]
+    fn an_update_on_screen_replaces_its_answer_in_the_history() {
+        let mut s = AnswerScreen::default();
+        s.on_event(&asked_about(3, true, false, "Le RGP ?", 1.0));
+        s.on_event(&answered(3, "Le budget ?", 2.0));
+        s.on_event(&asked_about(4, true, true, "Le RGPD ?", 3.0));
+        // Avant son premier morceau, l'ancienne reste.
+        assert_eq!(
+            history(&s),
+            [(Some("Le RGP ?"), AnswerState::Done, "Le budget ?", true)]
+        );
+        s.on_event(&answered(4, "En mai 2018.", 4.0));
+        assert_eq!(
+            history(&s),
+            [(Some("Le RGPD ?"), AnswerState::Done, "En mai 2018.", true)]
+        );
+        assert!(s.given()[0].answer.update);
+        // La mise à jour garde l'heure de la réponse qu'elle remplace.
+        assert_eq!(s.given()[0].at, 2.0);
+        // Réponse cachée avant sa mise à jour : l'historique ne change pas.
+        s.on_event(&asked_about(5, true, false, "Et TCP ?", 10.0));
+        s.on_event(&answered(5, "Fiable.", 11.0));
+        s.on_event(&asked_about(6, true, true, "Et TCP/IP ?", 12.0));
+        s.on_event(&AssistantEvent::Show { id: 5, at: 12.5 });
+        s.on_event(&answered(6, "Autre.", 13.0));
+        assert_eq!(
+            history(&s)[1],
+            (Some("Et TCP ?"), AnswerState::Done, "Fiable.", false)
+        );
+        // Mise à jour en échec : l'ancienne reste.
+        s.on_event(&AssistantEvent::Show { id: 5, at: 14.0 });
+        s.on_event(&asked_about(7, true, true, "Et TCP/IP ?", 15.0));
+        s.on_event(&AssistantEvent::AnswerFailed {
+            id: 7,
+            message: "délai dépassé".into(),
+            at: 16.0,
+        });
+        assert_eq!(history(&s).len(), 2);
+        assert_eq!(history(&s)[1].2, "Fiable.");
+    }
+
+    #[test]
+    fn failures_are_kept_and_the_oldest_answers_go() {
+        let mut s = AnswerScreen::default();
+        s.on_event(&asked(0, true, false, 1.0));
+        s.on_event(&AssistantEvent::AnswerFailed {
+            id: 0,
+            message: "quota atteint".into(),
+            at: 2.0,
+        });
+        assert_eq!(
+            history(&s),
+            [(None, AnswerState::Failed, "quota atteint", true)]
+        );
+        for id in 1..=MAX_GIVEN as u64 {
+            let at = 10.0 * id as f64;
+            s.on_event(&asked(id, true, false, at));
+            s.on_event(&answered(id, &format!("réponse {id}"), at + 1.0));
+        }
+        assert_eq!(s.given().len(), MAX_GIVEN);
+        assert_eq!(s.given()[0].answer.text, "réponse 1");
+        assert_eq!(
+            s.given().last().map(|g| g.answer.text.as_str()),
+            Some(format!("réponse {MAX_GIVEN}").as_str())
+        );
     }
 
     #[test]

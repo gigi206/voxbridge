@@ -213,6 +213,7 @@ impl AssistantCli {
                 wanted,
                 update,
                 at,
+                ..
             } => {
                 let what = if *update {
                     "mise à jour (texte définitif)"

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use voxbridge_core::assistant::{
     ANTICIPATION_DELAY, Action, Anticipation, AskRequest, Auto, Card, CardsRequest, DailyCalls,
-    EarlyPress, RawCard, Readiness, with_context,
+    EarlyPress, RawCard, Readiness, Reply, with_context,
 };
 use voxbridge_core::config::AssistantConfig;
 use voxbridge_gemini::assist::Client;
@@ -74,6 +74,8 @@ pub enum AssistantEvent {
         id: u64,
         wanted: bool,
         update: bool,
+        /// Réplique à laquelle elle répond.
+        about: Option<Reply>,
         at: f64,
     },
     /// Morceau de la réponse `id`.
@@ -310,6 +312,7 @@ impl Worker {
             id: req.id,
             wanted: req.wanted,
             update: req.update,
+            about: req.about.clone(),
             at: self.now(),
         });
         let client = self.client.clone();

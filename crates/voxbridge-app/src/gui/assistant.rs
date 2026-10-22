@@ -6,6 +6,7 @@
 //! (`crate::assistant::runner`) : la fenêtre peut être cachée.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use voxbridge_core::config::SubtitleEngine;
@@ -25,6 +26,10 @@ use crate::theme;
 
 /// Fiches affichées au plus, les plus récentes d'abord.
 const SHOWN_CARDS: usize = 30;
+/// Réponses affichées au plus, les plus récentes d'abord.
+const SHOWN_ANSWERS: usize = 30;
+/// Fin de la réplique citée au-dessus d'une réponse, en caractères.
+const QUOTE_CHARS: usize = 90;
 
 #[derive(Default)]
 pub(super) struct AssistantUi {
@@ -76,16 +81,64 @@ impl AssistantUi {
     }
 }
 
-/// Réponse telle qu'à l'écran : état, puis texte.
-fn answer_rows(ui: &mut egui::Ui, answer: &Answer, hidden: bool) {
-    let mut status = answer.status();
-    if hidden {
-        status = Some(match status {
-            Some(s) => format!("{s} · plus à l'écran"),
-            None => "plus à l'écran".into(),
-        });
+/// Fin d'une réplique (la question y est le plus souvent), à un mot près.
+fn quote_tail(text: &str) -> String {
+    let text = text.trim();
+    let n = text.chars().count();
+    if n <= QUOTE_CHARS {
+        return text.to_owned();
     }
-    if let Some(status) = status {
+    let tail: String = text.chars().skip(n - QUOTE_CHARS).collect();
+    let tail = tail.split_once(' ').map_or(tail.as_str(), |(_, rest)| rest);
+    format!("…{tail}")
+}
+
+/// Réponses de la session, la plus récente d'abord ; avant elles, l'attente
+/// en cours à l'écran.
+fn answers(ui: &mut egui::Ui, view: &AssistantView) {
+    if let Some(a) = &view.answer
+        && matches!(
+            a.state,
+            AnswerState::Waiting | AnswerState::TextPending | AnswerState::NoText
+        )
+    {
+        answer_rows(ui, a);
+        ui.add_space(4.0);
+    }
+    if view.given.is_empty() {
+        ui.label(theme::hint("aucune réponse pour l'instant"));
+    }
+    for (i, given) in view.given.iter().enumerate().rev().take(SHOWN_ANSWERS) {
+        ui.horizontal_wrapped(|ui| {
+            if view.given_on_screen == Some(i) {
+                theme::pill(ui, theme::SUCCESS, "à l'écran");
+            }
+            let mut head: Vec<String> = view
+                .clock
+                .zip(chrono::TimeDelta::from_std(Duration::from_secs_f64(given.at.max(0.0))).ok())
+                .map(|(clock, at)| (clock + at).format("%H:%M:%S").to_string())
+                .into_iter()
+                .collect();
+            if let Some(r) = &given.about {
+                head.push(format!(
+                    "réplique {} de {} : « {} »",
+                    r.number,
+                    r.name,
+                    quote_tail(&r.text)
+                ));
+            }
+            if !head.is_empty() {
+                ui.label(theme::hint(head.join(" · ")));
+            }
+        });
+        answer_rows(ui, &given.answer);
+        ui.add_space(4.0);
+    }
+}
+
+/// Réponse telle qu'à l'écran : état, puis texte.
+fn answer_rows(ui: &mut egui::Ui, answer: &Answer) {
+    if let Some(status) = answer.status() {
         let color = match answer.state {
             AnswerState::Failed | AnswerState::Incomplete => theme::WARNING,
             _ => theme::TEXT_SUB,
@@ -194,9 +247,9 @@ impl VoxApp {
             theme::section(ui, "Raccourci");
             self.assistant_shortcut(ui);
         }
-        if let Some(answer) = view.answer.as_ref().or(view.last.as_ref()) {
-            theme::section(ui, "Réponse");
-            answer_rows(ui, answer, view.answer.is_none());
+        if self.cfg.assistant.solicited || !view.given.is_empty() {
+            theme::section(ui, "Réponses");
+            answers(ui, &view);
         }
         if self.cfg.assistant.auto || !view.cards.is_empty() {
             theme::section(ui, "Fiches");
@@ -407,5 +460,25 @@ impl VoxApp {
             }
             _ => "Transcription locale ; l'assistant envoie la transcription à Google.",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_reply_is_quoted_by_its_end_at_a_word() {
+        assert_eq!(quote_tail("  Et UDP ? "), "Et UDP ?");
+        let long = format!(
+            "{} Tu sais ce que ça veut dire exactement ?",
+            "é".repeat(100)
+        );
+        let quoted = quote_tail(&long);
+        assert_eq!(quoted, "…Tu sais ce que ça veut dire exactement ?");
+        let words = "mot ".repeat(40) + "écrit à la fin ?";
+        let quoted = quote_tail(&words);
+        assert!(quoted.starts_with("…mot ") && quoted.ends_with("écrit à la fin ?"));
+        assert!(quoted.chars().count() <= QUOTE_CHARS + 1);
     }
 }

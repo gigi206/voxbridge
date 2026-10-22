@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use voxbridge_core::assistant::Card;
 
-use super::screen::AnswerScreen;
+use super::screen::{AnswerScreen, Given};
 use super::{Assistant, AssistantEvent, AssistantSettings, Source};
 use crate::overlay::{Answer, Order, OverlayError};
 use crate::secrets;
@@ -27,10 +27,15 @@ const MAX_CARDS: usize = 100;
 pub struct AssistantView {
     /// Démarré : clé trouvée, fil de l'assistant lancé.
     pub running: bool,
-    /// Réponse à l'écran.
+    /// Ce qui est à l'écran (réponse, attente, fiche).
     pub answer: Option<Answer>,
-    /// Dernière réponse montrée, gardée une fois cachée.
-    pub last: Option<Answer>,
+    /// Réponses montrées pendant la session, la plus récente en dernier ;
+    /// gardées après l'arrêt.
+    pub given: Vec<Given>,
+    /// Celle de `given` à l'écran.
+    pub given_on_screen: Option<usize>,
+    /// Heure locale de l'instant 0 de la session (heure des réponses).
+    pub clock: Option<chrono::DateTime<chrono::Local>>,
     /// Fiches du mode auto, la plus récente en dernier.
     pub cards: Vec<Card>,
     /// Appels du jour au modèle principal.
@@ -158,7 +163,13 @@ fn run(
             return;
         }
     };
-    lock_view(view).running = true;
+    {
+        let mut v = lock_view(view);
+        v.running = true;
+        v.clock = chrono::TimeDelta::from_std(source.t0.elapsed())
+            .ok()
+            .map(|since| chrono::Local::now() - since);
+    }
     notify();
     let mut screen = AnswerScreen::new(cards_on_screen);
     let mut on_screen = options.screen;
@@ -201,10 +212,9 @@ fn run(
                 }
             }
             let mut v = lock_view(view);
-            if answer.is_some() {
-                v.last.clone_from(&answer);
-            }
             v.answer = answer;
+            v.given = screen.given().to_vec();
+            v.given_on_screen = screen.given().iter().rposition(|g| screen.on_screen(g));
         }
         if changed || screen_changed {
             notify();
@@ -222,6 +232,7 @@ fn run(
     let mut v = lock_view(view);
     v.running = false;
     v.answer = None;
+    v.given_on_screen = None;
     drop(v);
     notify();
 }
