@@ -178,10 +178,99 @@ fn arrange<'a>(
     groups
 }
 
+/// Choix de la liste, dans son ordre : « aucun » (modèle vide), puis les
+/// modèles, sans les refusés.
+#[derive(Debug, PartialEq)]
+struct Choice<'a> {
+    model: &'a str,
+    service: Option<&'a str>,
+    aliases: &'a [String],
+}
+
+impl Choice<'_> {
+    /// C'est le choix actuel.
+    fn is(&self, model: &str, service: Option<&String>) -> bool {
+        if self.model.is_empty() {
+            return model.trim().is_empty();
+        }
+        service.map(String::as_str) == self.service
+            && (model == self.model || self.aliases.iter().any(|a| a == model))
+    }
+}
+
+/// `none` : l'entrée « aucun » est montrée (en tête).
+fn choices<'a>(groups: &[Group<'a>], none: bool) -> Vec<Choice<'a>> {
+    let none = none.then_some(Choice {
+        model: "",
+        service: None,
+        aliases: &[],
+    });
+    none.into_iter()
+        .chain(groups.iter().flat_map(|g| {
+            g.entries.iter().filter(|e| !e.refused).map(|e| Choice {
+                model: e.id,
+                service: g.service.map(|s| s.id.as_str()),
+                aliases: e.aliases,
+            })
+        }))
+        .collect()
+}
+
+/// Ligne en surbrillance au départ : le choix actuel, ou le premier
+/// résultat d'une recherche.
+fn start(all: &[Choice], model: &str, service: Option<&String>, searching: bool) -> usize {
+    if searching {
+        return 0;
+    }
+    all.iter().position(|c| c.is(model, service)).unwrap_or(0)
+}
+
+/// Surbrillance après `down` appuis sur ↓ et `up` sur ↑, sans boucler.
+fn step(cursor: usize, len: usize, down: usize, up: usize) -> usize {
+    (cursor + down)
+        .saturating_sub(up)
+        .min(len.saturating_sub(1))
+}
+
+/// Texte cherché et ligne en surbrillance, tant que la liste est ouverte.
+#[derive(Clone, Default)]
+struct Search {
+    query: String,
+    /// Aucune : à placer ([`start`]).
+    cursor: Option<usize>,
+}
+
+/// Lignes choisissables, numérotées dans l'ordre de [`choices`].
+struct Rows {
+    next: usize,
+    cursor: usize,
+    /// Amener la ligne en surbrillance dans la partie visible.
+    scroll: bool,
+    clicked: Option<usize>,
+}
+
+impl Rows {
+    fn row(&mut self, ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, hover: Option<&str>) {
+        let i = self.next;
+        self.next += 1;
+        let mut r = ui.selectable_label(i == self.cursor, text);
+        if let Some(hover) = hover {
+            r = r.on_hover_text(hover);
+        }
+        if i == self.cursor && self.scroll {
+            r.scroll_to_me(Some(egui::Align::Center));
+        }
+        if r.clicked() {
+            self.clicked = Some(i);
+        }
+    }
+}
+
 /// Liste des modèles de texte, groupés par fournisseur, avec un champ de
-/// recherche ; choisir écrit `model` et `service` ensemble. `none` : libellé
-/// d'une entrée « aucun » (valeur vide), pour le secours. Vrai si « Gérer les
-/// services et les modèles… » a été cliqué.
+/// recherche ; ↑ et ↓ passent d'un modèle à l'autre, Entrée ou un clic
+/// choisit, ce qui écrit `model` et `service` ensemble. `none` : libellé
+/// d'une entrée « aucun » (valeur vide), pour le secours, cachée pendant une
+/// recherche. Vrai si « Gérer les services et les modèles… » a été cliqué.
 pub(super) fn text_model_combo(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -199,7 +288,6 @@ pub(super) fn text_model_combo(
             None => format!("{model} · service retiré"),
         },
     };
-    // Texte cherché, tant que la liste est ouverte.
     let search_id = ui.make_persistent_id((id_salt, "recherche"));
     let width = theme::field_width(ui);
     let mut manage = false;
@@ -211,49 +299,76 @@ pub(super) fn text_model_combo(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .selected_text(selected)
         .show_ui(ui, |ui| {
-            let mut query = ui.data(|d| d.get_temp::<String>(search_id));
-            let opening = query.is_none();
-            let query = query.get_or_insert_default();
+            let mut search = ui.data(|d| d.get_temp::<Search>(search_id));
+            let opening = search.is_none();
+            let search = search.get_or_insert_default();
+            // Avant le champ : il garderait les flèches pour son curseur, et
+            // perdrait le focus sur Entrée.
+            let (down, up, enter) = ui.input_mut(|i| {
+                (
+                    i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                )
+            });
             let field = ui.add(
-                theme::field(query)
+                theme::field(&mut search.query)
                     .hint_text("rechercher un modèle, un fournisseur")
                     .desired_width(width),
             );
             if opening {
                 field.request_focus();
             }
-            ui.data_mut(|d| d.insert_temp(search_id, query.clone()));
-            if let Some(label) = none
-                && ui
-                    .selectable_label(model.trim().is_empty(), label)
-                    .clicked()
-            {
-                model.clear();
-                *service = None;
-                ui.close();
+            if field.changed() {
+                search.cursor = None;
             }
+            let searching = !search.query.trim().is_empty();
             let google = list
                 .of(Family::Text)
                 .into_iter()
                 .map(|m| (m.id.as_str(), list.name(&m.id)))
                 .collect();
-            let groups = arrange(google, services, query);
+            let groups = arrange(google, services, &search.query);
+            let all = choices(&groups, none.is_some() && !searching);
+            let cursor = search
+                .cursor
+                .unwrap_or_else(|| start(&all, model, service.as_ref(), searching));
+            let cursor = step(cursor, all.len(), down, up);
+            search.cursor = Some(cursor);
+            ui.data_mut(|d| d.insert_temp(search_id, search.clone()));
+            let mut rows = Rows {
+                next: 0,
+                cursor,
+                scroll: opening || field.changed() || down + up > 0,
+                clicked: None,
+            };
+            if let Some(label) = none
+                && !searching
+            {
+                rows.row(ui, label, None);
+            }
             egui::ScrollArea::vertical()
                 .max_height(LIST_HEIGHT)
                 .show(ui, |ui| {
                     if groups.is_empty() {
                         ui.label(theme::hint(format!(
                             "aucun modèle ne correspond à « {} »",
-                            query.trim()
+                            search.query.trim()
                         )));
                     }
                     for g in &groups {
                         match g.service {
-                            None => google_group(ui, g, model, service),
-                            Some(s) => service_group(ui, s, g, model, service),
+                            None => google_group(ui, g, &mut rows),
+                            Some(s) => service_group(ui, s, g, &mut rows),
                         }
                     }
                 });
+            let picked = rows.clicked.or(enter.then_some(cursor));
+            if let Some(c) = picked.and_then(|i| all.get(i)) {
+                *model = c.model.to_owned();
+                *service = c.service.map(str::to_owned);
+                ui.close();
+            }
             ui.separator();
             if ui.link("Gérer les services et les modèles…").clicked() {
                 manage = true;
@@ -261,12 +376,12 @@ pub(super) fn text_model_combo(
             }
         });
     if open.inner.is_none() {
-        ui.data_mut(|d| d.remove::<String>(search_id));
+        ui.data_mut(|d| d.remove::<Search>(search_id));
     }
     manage
 }
 
-fn google_group(ui: &mut egui::Ui, g: &Group, model: &mut String, service: &mut Option<String>) {
+fn google_group(ui: &mut egui::Ui, g: &Group, rows: &mut Rows) {
     group(ui, "Google Gemini");
     if g.entries.is_empty() {
         ui.label(theme::hint("liste des modèles de Google indisponible"));
@@ -276,26 +391,12 @@ fn google_group(ui: &mut egui::Ui, g: &Group, model: &mut String, service: &mut 
         if Family::Text.recommended().contains(&e.id) {
             text.push_str(" · conseillé");
         }
-        let current = service.is_none() && *model == e.id;
-        if ui
-            .selectable_label(current, text)
-            .on_hover_text(format!("{}\nle texte part chez {GOOGLE}", e.id))
-            .clicked()
-        {
-            *model = e.id.to_owned();
-            *service = None;
-            ui.close();
-        }
+        let hover = format!("{}\nle texte part chez {GOOGLE}", e.id);
+        rows.row(ui, text, Some(&hover));
     }
 }
 
-fn service_group(
-    ui: &mut egui::Ui,
-    s: &ServiceConfig,
-    g: &Group,
-    model: &mut String,
-    service: &mut Option<String>,
-) {
+fn service_group(ui: &mut egui::Ui, s: &ServiceConfig, g: &Group, rows: &mut Rows) {
     group(ui, &format!("{} · ajouté par toi", s.name));
     if g.entries.is_empty() {
         ui.label(theme::hint(
@@ -307,11 +408,6 @@ fn service_group(
         _ => "cette machine".to_owned(),
     };
     for e in &g.entries {
-        let mut hover = Vec::new();
-        if !e.aliases.is_empty() {
-            hover.push(format!("alias {}", e.aliases.join(", ")));
-        }
-        hover.push(format!("le texte part chez {} ({host})", s.name));
         if e.refused {
             ui.add_enabled(
                 false,
@@ -323,17 +419,12 @@ fn service_group(
             ));
             continue;
         }
-        let current =
-            service.as_ref() == Some(&s.id) && (*model == e.id || e.aliases.contains(model));
-        if ui
-            .selectable_label(current, e.id)
-            .on_hover_text(hover.join("\n"))
-            .clicked()
-        {
-            *model = e.id.to_owned();
-            *service = Some(s.id.clone());
-            ui.close();
+        let mut hover = Vec::new();
+        if !e.aliases.is_empty() {
+            hover.push(format!("alias {}", e.aliases.join(", ")));
         }
+        hover.push(format!("le texte part chez {} ({host})", s.name));
+        rows.row(ui, e.id, Some(&hover.join("\n")));
     }
 }
 
@@ -565,6 +656,46 @@ mod tests {
         // Groupes vides cachés ; rien ne correspond.
         assert!(found("introuvable").is_empty());
         assert_eq!(found("  "), found(""));
+    }
+
+    #[test]
+    fn arrows_go_from_model_to_model() {
+        let services = services();
+        let groups = arrange(google(), &services, "");
+        let all = choices(&groups, true);
+        let names: Vec<_> = all.iter().map(|c| c.model).collect();
+        // « aucun » en tête ; le refusé (mistral-large) sauté.
+        assert_eq!(
+            names,
+            [
+                "",
+                "brise-1",
+                "gemini-2.5-pro",
+                "gemini-3.5-flash-lite",
+                "gemma-4-31b-it",
+                "ministral-3b-2512",
+                "ministral-8b-2512",
+                "ministral-14b-2512"
+            ]
+        );
+        assert_eq!(all[7].service, Some("m1"));
+        // Départ : le choix actuel (par un alias aussi), sinon le premier.
+        let m1 = Some("m1".to_owned());
+        assert_eq!(start(&all, "ministral-14b-latest", m1.as_ref(), false), 7);
+        assert_eq!(start(&all, "gemini-2.5-pro", None, false), 2);
+        // Même nom chez un autre fournisseur : pas le choix actuel.
+        assert_eq!(start(&all, "gemini-2.5-pro", m1.as_ref(), false), 0);
+        assert_eq!(start(&all, "", None, false), 0);
+        assert_eq!(start(&all, "inconnu", None, true), 0);
+        // Une recherche cache « aucun ».
+        let found = choices(&arrange(google(), &services, "ministral"), false);
+        assert_eq!(found[0].model, "ministral-3b-2512");
+        // Butées, sans boucler ; liste raccourcie par la recherche.
+        assert_eq!(step(0, 8, 3, 0), 3);
+        assert_eq!(step(6, 8, 5, 0), 7);
+        assert_eq!(step(1, 8, 0, 4), 0);
+        assert_eq!(step(7, 3, 0, 0), 2);
+        assert_eq!(step(0, 0, 1, 0), 0);
     }
 
     #[test]
