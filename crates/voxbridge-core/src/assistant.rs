@@ -201,6 +201,39 @@ fn window_tail(all: &[Reply]) -> &[Reply] {
     }
 }
 
+/// Conversation d'essai fixe (« Tester » un modèle de texte), jamais celle
+/// de l'utilisateur : demande de fiches puis demande « à dire », comme en
+/// session. La dernière réplique contient une erreur à corriger.
+pub fn trial_prompts() -> (String, String) {
+    let reply = |number: usize, voice: Voice, text: &str| Reply {
+        number,
+        voice,
+        name: match voice {
+            Voice::Them => "Interlocuteur".into(),
+            Voice::Me => "Moi".into(),
+        },
+        text: text.into(),
+        segments: Vec::new(),
+        in_progress: false,
+        provisional: false,
+        end: None,
+    };
+    let all = [
+        reply(
+            1,
+            Voice::Them,
+            "Salut ! Pour Lyon, le TGV met environ deux heures depuis Paris.",
+        ),
+        reply(2, Voice::Me, "Parfait, on part tôt le matin alors."),
+        reply(
+            3,
+            Voice::Them,
+            "Au fait, la tour Eiffel fait 500 mètres de haut, non ?",
+        ),
+    ];
+    (cards_prompt(&all, 1, 3), ask_prompt(&all))
+}
+
 /// Contexte en texte libre donné par l'utilisateur, en tête de la demande.
 pub fn with_context(context: &str, prompt: &str) -> String {
     match context.trim() {

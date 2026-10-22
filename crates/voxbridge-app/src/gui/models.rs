@@ -38,14 +38,14 @@ impl ModelList {
         self.requested = false;
     }
 
-    fn of(&self, family: Family) -> Vec<&ModelInfo> {
+    pub(super) fn of(&self, family: Family) -> Vec<&ModelInfo> {
         self.cache
             .as_ref()
             .map_or_else(Vec::new, |c| models::of_family(&c.models, family))
     }
 
     /// Nom affiché d'un modèle : celui de Google s'il est connu.
-    fn name(&self, id: &str) -> String {
+    pub(super) fn name(&self, id: &str) -> String {
         self.cache
             .as_ref()
             .and_then(|c| c.models.iter().find(|m| m.id == id))

@@ -13,23 +13,24 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, RichText};
 use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{
-    Capability, DecisionEndpoint, DecisionRef, SubtitleEngine, TriageConfig, TriageProtocol,
+    AssistantConfig, Capability, DecisionEndpoint, DecisionRef, TriageConfig, TriageProtocol,
+    text_endpoint,
 };
 use voxbridge_core::local_decision;
-use voxbridge_core::offers::{self, Probe, State};
-use voxbridge_core::usages::Sink;
+use voxbridge_core::offers::{self, Offer, Probe, State};
+use voxbridge_core::usages::{self, Sink};
 use voxbridge_gemini::models::Family;
 
-use super::VoxApp;
-use super::models::model_combo;
 use super::subtitles::overlay_checkbox;
+use super::text_models::{TextChoice, TrialRun, text_model_combo};
+use super::{Tab, VoxApp};
 use crate::assistant::local_server;
 use crate::assistant::runner::{
     AssistantRunner, AssistantView, RunnerOptions, SharedView, lock_view,
 };
 use crate::assistant::screen::kind_label;
 use crate::assistant::triage::{self, TriageClient};
-use crate::assistant::{AssistantSettings, Source};
+use crate::assistant::{AssistantSettings, Source, TextAccess};
 use crate::dictation::launcher;
 use crate::overlay::{Answer, AnswerState};
 use crate::secrets;
@@ -73,6 +74,8 @@ pub(super) struct AssistantUi {
     /// d3-mini et llama.cpp trouvés sur cette machine (relu au plus toutes
     /// les 30 s).
     local_startable: Option<(Instant, bool)>,
+    /// Essai du modèle de texte, en cours ou fini.
+    trial: Option<TrialRun>,
 }
 
 impl AssistantUi {
@@ -428,17 +431,22 @@ impl VoxApp {
              chaque réplique (question, erreur, terme).",
         ));
         ui.add_space(2.0);
+        let mut explained = false;
         if !self.assistant.busy() {
-            self.assistant_settings(ui);
+            explained = self.assistant_settings(ui);
             self.assistant_subtitles(ui);
             ui.add_space(4.0);
         }
-        self.assistant_start_stop(ui, ctx, &view);
+        self.assistant_start_stop(ui, ctx, &view, explained);
         if self.subtitles.session().is_some() {
             overlay_checkbox(ui, &mut self.cfg.subtitles.overlay);
         }
         for e in self.assistant.error.iter().chain(view.error.iter()) {
             theme::callout(ui, theme::ERROR, e);
+        }
+        // Modèles écartés au lancement (sans clé, service retiré).
+        for n in &view.notices {
+            theme::callout(ui, theme::WARNING, n);
         }
         if self.cfg.assistant.solicited {
             theme::section(ui, "Raccourci");
@@ -487,11 +495,16 @@ impl VoxApp {
         }
         if let Some((model, today)) = &view.calls {
             ui.add_space(4.0);
-            ui.label(theme::hint(format!("{today} appels aujourd'hui à {model}")));
+            ui.label(theme::hint(format!(
+                "{today} appel{} aujourd'hui à {model}",
+                if *today > 1 { "s" } else { "" }
+            )));
         }
     }
 
-    fn assistant_settings(&mut self, ui: &mut egui::Ui) {
+    /// Modes et modèles ; vrai si un avertissement dit ce qui arrive à un
+    /// modèle choisi.
+    fn assistant_settings(&mut self, ui: &mut egui::Ui) -> bool {
         theme::section(ui, "Modes");
         let a = &mut self.cfg.assistant;
         ui.checkbox(
@@ -525,52 +538,215 @@ impl VoxApp {
                 ui.indent("assistant_tri", |ui| self.triage_settings(ui));
             }
         }
-        theme::section(ui, "Modèle");
+        self.text_settings(ui)
+    }
+
+    /// Clé trouvée pour chaque service des Options (trousseau lu une fois).
+    fn service_keys(&mut self) -> HashMap<String, bool> {
+        let ids: Vec<String> = self.cfg.services.iter().map(|s| s.id.clone()).collect();
+        ids.into_iter()
+            .map(|id| {
+                let found = self.key_present(&KeyRef::Service(id.clone()));
+                (id, found)
+            })
+            .collect()
+    }
+
+    /// Pourquoi l'assistant ne démarrerait pas, décidé comme au lancement
+    /// (`TextAccess::resolve`, clés d'après leur présence seulement).
+    fn text_blocked(&mut self) -> Option<String> {
+        let keys = self.service_keys();
+        let settings = AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
+        TextAccess::resolve(&settings, self.key.is_some().then_some(""), |id| {
+            keys.get(id).copied().unwrap_or(false).then(String::new)
+        })
+        .err()
+    }
+
+    /// Modèles de texte : un seul, ou un par mode ; secours ; essai. Vrai si
+    /// un avertissement dit ce qui arrive à un modèle choisi.
+    fn text_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        let keys = self.service_keys();
         let listed = self.models.ids(Family::Text);
-        let key = self.key.is_some();
-        let offer = |model: &str| offers::gemini_text(model, key, listed.as_deref());
-        let mut choice = offer(&self.cfg.assistant.model);
+        let gemini_key = self.key.is_some();
+        let trial_running = self.assistant.trial.as_ref().is_some_and(TrialRun::running);
+        let services = &self.cfg.services;
+        let offer = |model: &str, service: Option<&String>| {
+            let key = service.map_or(gemini_key, |id| keys.get(id).copied().unwrap_or(false));
+            offers::text(model, service, services, key, listed.as_deref())
+        };
+        let a = &mut self.cfg.assistant;
+        let list = &self.models;
+        theme::section(ui, if a.per_mode { "Modèles" } else { "Modèle" });
+        // Modèle de chaque mode affiché, et si son mode est coché.
+        let mut mains: Vec<(bool, Offer)> = Vec::new();
         let mut backup_offer = None;
+        let mut manage = false;
+        let mut test = false;
+        let mut unsupported = None;
+        let ask_choice = |a: &AssistantConfig| -> TextChoice {
+            if a.per_mode {
+                (a.ask_model.clone(), a.ask_service.clone())
+            } else {
+                (a.model.clone(), a.service.clone())
+            }
+        };
         egui::Grid::new("assistant_modeles")
             .num_columns(3)
             .spacing([16.0, 10.0])
             .show(ui, |ui| {
-                ui.label(theme::sub("Modèle"));
-                model_combo(
+                if a.per_mode {
+                    ui.label(theme::sub("« À dire » (sur demande)"));
+                    manage |= text_model_combo(
+                        ui,
+                        "assistant_a_dire",
+                        &mut a.ask_model,
+                        &mut a.ask_service,
+                        list,
+                        services,
+                        None,
+                    );
+                    let o = offer(&a.ask_model, a.ask_service.as_ref());
+                    state_label(ui, &o.state);
+                    mains.push((a.solicited, o));
+                    ui.end_row();
+                }
+                ui.label(theme::sub(if a.per_mode {
+                    "Fiches (auto)"
+                } else {
+                    "Modèle"
+                }));
+                manage |= text_model_combo(
                     ui,
                     "assistant_modele",
-                    Family::Text,
-                    &mut self.cfg.assistant.model,
-                    &self.models,
+                    &mut a.model,
+                    &mut a.service,
+                    list,
+                    services,
                     None,
                 );
-                choice = offer(&self.cfg.assistant.model);
-                state_label(ui, &choice.state);
+                let o = offer(&a.model, a.service.as_ref());
+                state_label(ui, &o.state);
+                mains.push((
+                    if a.per_mode {
+                        a.auto
+                    } else {
+                        a.auto || a.solicited
+                    },
+                    o,
+                ));
                 ui.end_row();
                 ui.label(theme::sub("Secours"));
-                let mut backup = self.cfg.assistant.backup_model.clone().unwrap_or_default();
-                model_combo(
+                let mut backup = a.backup_model.clone().unwrap_or_default();
+                manage |= text_model_combo(
                     ui,
                     "assistant_secours",
-                    Family::Text,
                     &mut backup,
-                    &self.models,
+                    &mut a.backup_service,
+                    list,
+                    services,
                     Some("aucun"),
                 );
-                if !backup.is_empty() {
-                    let b = offer(&backup);
+                if backup.trim().is_empty() {
+                    a.backup_service = None;
+                } else {
+                    let b = offer(&backup, a.backup_service.as_ref());
                     state_label(ui, &b.state);
                     backup_offer = Some(b);
                 }
-                self.cfg.assistant.backup_model = (!backup.is_empty()).then_some(backup);
+                a.backup_model = (!backup.trim().is_empty()).then_some(backup);
+                ui.end_row();
+                ui.label(theme::sub("Essai"));
+                // Un modèle sans clé ou sans service ne s'essaie pas.
+                let testable = mains.iter().all(|(_, o)| {
+                    !matches!(
+                        o.state,
+                        State::NoKey | State::ServiceGone | State::Incomplete
+                    )
+                });
+                test = ui
+                    .add_enabled(
+                        testable && !trial_running,
+                        egui::Button::new("Tester").small(),
+                    )
+                    .on_hover_text(
+                        "Une conversation d'essai fixe, jamais la tienne : une demande de \
+                         fiches et une demande « à dire », comptées dans les appels du jour.",
+                    )
+                    .on_disabled_hover_text(if trial_running {
+                        "essai en cours"
+                    } else {
+                        "modèle sans clé ou service retiré"
+                    })
+                    .clicked();
+                // Résultat dans la colonne des états : les listes gardent leur largeur.
+                ui.horizontal(|ui| {
+                    let current = ((a.model.clone(), a.service.clone()), ask_choice(a));
+                    if let Some(run) = &self.assistant.trial {
+                        unsupported = run.show(ui, &current);
+                    }
+                });
                 ui.end_row();
             });
-        if let Some(note) = offers::text_consequence(&choice, backup_offer.as_ref()) {
-            theme::callout(ui, theme::WARNING, &note);
+        let mut explained = false;
+        // Un modèle par mode identique aux deux : un seul avertissement.
+        mains.dedup_by(|x, y| x.1 == y.1);
+        let any_active = mains.iter().any(|(active, _)| *active);
+        for (_, o) in mains.iter().filter(|(active, _)| *active || !any_active) {
+            if let Some(note) = offers::text_consequence(o, backup_offer.as_ref()) {
+                theme::callout(ui, theme::WARNING, &note);
+                explained = true;
+            }
         }
+        if let (Some((_, main)), Some(b)) = (mains.first(), &backup_offer)
+            && let Some(note) = offers::text_backup_note(main, b)
+        {
+            ui.label(theme::hint(note).color(theme::WARNING));
+        }
+        if let Some(why) = unsupported {
+            theme::callout(
+                ui,
+                theme::WARNING,
+                &format!(
+                    "Ce modèle ne sait pas faire les fiches ({why}) : en mode auto, elles sont \
+                     demandées au secours ; sans secours, elles échouent (le message s'affiche \
+                     ici)."
+                ),
+            );
+        }
+        ui.label(theme::hint(if a.per_mode {
+            "Un seul secours, pour les deux modes : pris quand le modèle du mode refuse (quota, \
+             serveur saturé, délai dépassé). Il peut être chez un autre service."
+        } else {
+            "Secours : pris quand le modèle choisi refuse (quota, serveur saturé, délai \
+             dépassé). Il peut être chez un autre service."
+        }));
         ui.label(theme::hint(
-            "Secours : pris quand le modèle choisi refuse (quota, serveur saturé, délai dépassé).",
+            "Les modèles de Google, et ceux que « Tester et découvrir » a reconnus comme modèles \
+             de texte chez tes services.",
         ));
+        let was = a.per_mode;
+        ui.checkbox(&mut a.per_mode, "Un modèle par mode")
+            .on_hover_text("Décoché : un seul modèle pour les deux modes.");
+        // Premier passage : « à dire » part du modèle actuel (un choix
+        // précédent est gardé).
+        if a.per_mode && !was && a.ask_model.trim().is_empty() {
+            a.ask_model = a.model.clone();
+            a.ask_service = a.service.clone();
+        }
+        if test {
+            let cards = text_endpoint(&a.model, a.service.as_ref(), services);
+            let ask = ask_choice(a);
+            let ask_ep = text_endpoint(&ask.0, ask.1.as_ref(), services);
+            if let (Ok(cards_ep), Ok(ask_ep)) = (cards, ask_ep) {
+                let tried = ((a.model.clone(), a.service.clone()), ask);
+                self.assistant.trial = Some(TrialRun::start(cards_ep, ask_ep, tried, ui.ctx()));
+            }
+        }
+        if manage {
+            self.tab = Tab::Options;
+        }
+        explained
     }
 
     /// Dernier résultat de la sonde de `base_url` ; une nouvelle part si la
@@ -1097,15 +1273,31 @@ impl VoxApp {
         overlay_checkbox(ui, &mut self.cfg.subtitles.overlay);
     }
 
+    /// `explained` : un avertissement des modèles dit déjà pourquoi il ne
+    /// démarrerait pas.
     fn assistant_start_stop(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         view: &AssistantView,
+        explained: bool,
     ) {
+        let blocked = if self.assistant.busy() {
+            None
+        } else {
+            self.text_blocked()
+        };
+        // L'essai et l'assistant écrivent tous deux les appels du jour.
+        let trial_running = self.assistant.trial.as_ref().is_some_and(TrialRun::running);
         let a = &self.cfg.assistant;
         let s = &self.cfg.subtitles;
-        let can_start = (a.solicited || a.auto) && (s.app.is_some() || s.mic_enabled);
+        let sources = (a.solicited || a.auto) && (s.app.is_some() || s.mic_enabled);
+        let can_start = sources && blocked.is_none() && !trial_running;
+        let why_not = match &blocked {
+            _ if !sources => "choisir un mode, et une source dans l'onglet Sous-titres".to_owned(),
+            Some(e) => format!("l'assistant ne peut pas démarrer : {e}"),
+            None => "essai du modèle en cours".to_owned(),
+        };
         let solicited = a.solicited;
         let (start, stop, ask) = ui
             .horizontal(|ui| {
@@ -1119,9 +1311,7 @@ impl VoxApp {
                     (false, stop, ask)
                 } else {
                     let start = theme::primary_button(ui, can_start, "Démarrer")
-                        .on_disabled_hover_text(
-                            "choisir un mode, et une source dans l'onglet Sous-titres",
-                        )
+                        .on_disabled_hover_text(&why_not)
                         .clicked();
                     if !self.subtitles.busy() {
                         ui.label(theme::hint("démarre aussi les sous-titres"));
@@ -1130,6 +1320,16 @@ impl VoxApp {
                 }
             })
             .inner;
+        if let Some(e) = &blocked
+            && sources
+            && !explained
+        {
+            theme::callout(
+                ui,
+                theme::ERROR,
+                &format!("L'assistant ne peut pas démarrer : {e}."),
+            );
+        }
         if start {
             self.start_assistant(ctx);
         }
@@ -1141,14 +1341,13 @@ impl VoxApp {
         }
     }
 
-    pub(super) fn assistant_footer(&self) -> &'static str {
-        match self.cfg.subtitles.engine {
-            SubtitleEngine::Gemini => {
-                "Le son des sources (transcription Gemini) et la transcription (assistant) \
-                 sont envoyés à Google."
-            }
-            _ => "Transcription locale ; l'assistant envoie la transcription à Google.",
-        }
+    pub(super) fn assistant_footer(&mut self) -> String {
+        let keys = self.service_keys();
+        let gemini = self.key.is_some();
+        usages::assistant_footer(&self.cfg, |e| match &e.service {
+            Some(id) => keys.get(id).copied().unwrap_or(false),
+            None => e.sink != Sink::Google || gemini,
+        })
     }
 }
 

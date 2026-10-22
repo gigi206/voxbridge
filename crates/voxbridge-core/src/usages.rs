@@ -9,6 +9,14 @@ use crate::config::{
     TriageConfig,
 };
 
+/// Noms des usages de l'assistant : texte (un seul modèle, ou un par mode)
+/// et tri.
+pub const ASSISTANT_TEXT: &str = "Assistant · texte";
+pub const ASSISTANT_CARDS: &str = "Assistant · fiches";
+pub const ASSISTANT_ASK: &str = "Assistant · à dire";
+pub const ASSISTANT_TRIAGE: &str = "Assistant · tri";
+const SUBTITLES: &str = "Sous-titres";
+
 /// Modèle à télécharger, sur cette machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LocalPart {
@@ -305,9 +313,9 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
     let assistant = a.auto || a.solicited;
     let cards = a.cards_chain(&cfg.services);
     let text = if a.per_mode {
-        text_usage("Assistant · fiches", a.auto, &cards)
+        text_usage(ASSISTANT_CARDS, a.auto, &cards)
     } else {
-        text_usage("Assistant · texte", assistant, &cards)
+        text_usage(ASSISTANT_TEXT, assistant, &cards)
     };
     let mut list = vec![
         Usage {
@@ -341,7 +349,7 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
             backups: Vec::new(),
         },
         Usage {
-            name: "Sous-titres",
+            name: SUBTITLES,
             active: true,
             choice: subtitles_choice,
             backups: subtitles_backups,
@@ -360,7 +368,7 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
         },
         text,
         Usage {
-            name: "Assistant · tri",
+            name: ASSISTANT_TRIAGE,
             active: a.auto && a.triage.enabled,
             choice: triage_engine(&a.triage, &cfg.services),
             backups: a
@@ -379,14 +387,147 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
         let at = list.len() - 1;
         list.insert(
             at,
-            text_usage(
-                "Assistant · à dire",
-                a.solicited,
-                &a.ask_chain(&cfg.services),
-            ),
+            text_usage(ASSISTANT_ASK, a.solicited, &a.ask_chain(&cfg.services)),
         );
     }
     list
+}
+
+/// Où part un moteur, dans une phrase : « Google », « Mistral
+/// (api.mistral.ai) », « cette machine » ; rien s'il n'est pas configuré.
+fn destination(e: &Engine, services: &[ServiceConfig]) -> Option<String> {
+    match &e.sink {
+        Sink::Google => Some("Google".into()),
+        Sink::Local => Some("cette machine".into()),
+        Sink::Remote(host) => Some(
+            match e
+                .service
+                .as_ref()
+                .and_then(|id| services.iter().find(|s| &s.id == id))
+            {
+                Some(s) => format!("{} ({host})", s.name),
+                None => host.clone(),
+            },
+        ),
+        Sink::Nowhere => None,
+    }
+}
+
+/// Qui sert un moteur, en court : « Google », « Mistral », un hôte.
+fn provider(e: &Engine, services: &[ServiceConfig]) -> Option<String> {
+    match (&e.sink, e.service.as_ref()) {
+        (Sink::Remote(_), Some(id)) => services
+            .iter()
+            .find(|s| &s.id == id)
+            .map(|s| s.name.clone())
+            .or_else(|| destination(e, services)),
+        _ => destination(e, services),
+    }
+}
+
+/// Pied de l'onglet Assistant : où partent le son (transcription), le
+/// texte de la conversation (modèles choisis, puis secours) et le tri,
+/// d'après [`usages`]. `has_key` : la clé d'un modèle de texte est trouvée
+/// (sans elle, il est écarté au lancement et rien ne lui part).
+pub fn assistant_footer(cfg: &AppConfig, has_key: impl Fn(&Engine) -> bool) -> String {
+    let list = usages(cfg);
+    let services = &cfg.services;
+    let find = |name: &str| list.iter().find(|u| u.name == name);
+    let mut out = Vec::new();
+    if find(SUBTITLES).is_some_and(|u| u.choice.sink == Sink::Google) {
+        out.push("Le son des sources part chez Google (transcription).".to_owned());
+    } else {
+        out.push("Transcription locale.".to_owned());
+    }
+    // Un modèle par mode : les deux, sauf si un seul mode est coché.
+    let modes: Vec<(&str, &Usage)> = match (
+        find(ASSISTANT_TEXT),
+        find(ASSISTANT_ASK),
+        find(ASSISTANT_CARDS),
+    ) {
+        (Some(t), ..) => vec![("", t)],
+        (None, Some(ask), Some(cards)) => {
+            let both = ask.active == cards.active;
+            [("« à dire »", ask), ("fiches", cards)]
+                .into_iter()
+                .filter(|(_, u)| both || u.active)
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    let mains: Vec<(&str, String, String)> = modes
+        .iter()
+        .filter(|(_, u)| has_key(&u.choice))
+        .filter_map(|(mode, u)| {
+            Some((
+                *mode,
+                destination(&u.choice, services)?,
+                provider(&u.choice, services)?,
+            ))
+        })
+        .collect();
+    let backup = modes
+        .first()
+        .and_then(|(_, u)| u.backups.first())
+        .filter(|b| has_key(b))
+        .and_then(|b| Some((destination(b, services)?, provider(b, services)?)));
+    let mut text = match mains.as_slice() {
+        [] => String::new(),
+        [(_, d, _)] if modes.len() == 1 && modes[0].0.is_empty() => {
+            format!("Le texte de la conversation part chez {d}")
+        }
+        [(mode, d, _)] => format!("Les demandes {} partent chez {d}", mode_name(mode)),
+        [(_, d1, _), (_, d2, _)] if d1 == d2 => {
+            format!("Les demandes « à dire » et les fiches partent chez {d1}")
+        }
+        [(_, d1, _), (_, d2, _), ..] => {
+            format!("Les demandes « à dire » partent chez {d1}, les fiches chez {d2}")
+        }
+    };
+    match (&backup, text.is_empty()) {
+        (Some((d, _)), true) => {
+            text = format!("Le texte de la conversation part chez {d} (secours)")
+        }
+        (Some((d, who)), false) if !mains.iter().any(|(_, m, _)| m == d) => {
+            let mut others: Vec<&str> = mains
+                .iter()
+                .map(|(_, _, p)| p.as_str())
+                .filter(|p| p != who)
+                .collect();
+            others.dedup();
+            if !others.is_empty() {
+                text.push_str(&format!(
+                    " ; chez {d} seulement si {} ne répond pas",
+                    others.join(" ou ")
+                ));
+            }
+        }
+        _ => {}
+    }
+    if !text.is_empty() {
+        out.push(format!("{text}."));
+    }
+    if let Some(t) = find(ASSISTANT_TRIAGE).filter(|t| t.active) {
+        match &t.choice.sink {
+            Sink::Local => out.push("Le tri se fait sur cette machine.".into()),
+            Sink::Nowhere => {}
+            _ => {
+                if let Some(d) = destination(&t.choice, services) {
+                    out.push(format!("Le tri part chez {d}."));
+                }
+            }
+        }
+    }
+    out.join(" ")
+}
+
+/// « fiches » → « de fiches » ; « « à dire » » tel quel.
+fn mode_name(mode: &str) -> String {
+    if mode == "fiches" {
+        "de fiches".into()
+    } else {
+        mode.into()
+    }
 }
 
 #[cfg(test)]
@@ -580,6 +721,71 @@ mod tests {
         cfg.services.clear();
         let u = usages(&cfg);
         assert_eq!(find(&u, "Assistant · fiches").choice.sink, Sink::Nowhere);
+    }
+
+    #[test]
+    fn the_assistant_footer_says_where_the_conversation_goes() {
+        let mut cfg = AppConfig::default();
+        cfg.subtitles.engine = SubtitleEngine::Nemotron;
+        assert_eq!(
+            assistant_footer(&cfg, |_| true),
+            "Transcription locale. Le texte de la conversation part chez Google."
+        );
+        cfg.services.push(ServiceConfig {
+            id: "m1".into(),
+            name: "Mistral".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "https://api.mistral.ai/v1".into(),
+            ..ServiceConfig::default()
+        });
+        cfg.assistant.model = "ministral-14b-2512".into();
+        cfg.assistant.service = Some("m1".into());
+        cfg.assistant.backup_model = Some("gemini-3.5-flash-lite".into());
+        cfg.assistant.auto = true;
+        cfg.assistant.triage = TriageConfig {
+            enabled: true,
+            ..TriageConfig::local()
+        };
+        assert_eq!(
+            assistant_footer(&cfg, |_| true),
+            "Transcription locale. Le texte de la conversation part chez Mistral \
+             (api.mistral.ai) ; chez Google seulement si Mistral ne répond pas. Le tri se fait \
+             sur cette machine."
+        );
+        // Un modèle par mode, secours déjà servi pour les fiches : pas de « seulement si ».
+        cfg.assistant.per_mode = true;
+        cfg.assistant.ask_model = "ministral-14b-2512".into();
+        cfg.assistant.ask_service = Some("m1".into());
+        cfg.assistant.model = "gemini-3.5-flash-lite".into();
+        cfg.assistant.service = None;
+        cfg.assistant.backup_model = Some("gemini-3.1-flash-lite".into());
+        cfg.assistant.triage.enabled = false;
+        assert_eq!(
+            assistant_footer(&cfg, |_| true),
+            "Transcription locale. Les demandes « à dire » partent chez Mistral \
+             (api.mistral.ai), les fiches chez Google."
+        );
+        // Un seul mode coché : seul le sien est dit.
+        cfg.assistant.auto = false;
+        assert_eq!(
+            assistant_footer(&cfg, |_| true),
+            "Transcription locale. Les demandes « à dire » partent chez Mistral \
+             (api.mistral.ai) ; chez Google seulement si Mistral ne répond pas."
+        );
+        // Clé de Mistral absente : rien n'y part, le secours sert.
+        let no_mistral = |e: &Engine| e.service.is_none();
+        assert_eq!(
+            assistant_footer(&cfg, no_mistral),
+            "Transcription locale. Le texte de la conversation part chez Google (secours)."
+        );
+        // Service retiré : le secours seul.
+        cfg.services.clear();
+        cfg.subtitles.engine = SubtitleEngine::Gemini;
+        assert_eq!(
+            assistant_footer(&cfg, |_| true),
+            "Le son des sources part chez Google (transcription). Le texte de la conversation \
+             part chez Google (secours)."
+        );
     }
 
     #[test]

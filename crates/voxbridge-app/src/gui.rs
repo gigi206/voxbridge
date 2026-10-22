@@ -33,6 +33,7 @@ mod models;
 mod options;
 mod reading;
 mod subtitles;
+mod text_models;
 
 use local_models::{LocalModel, LocalModels};
 use models::ModelList;
@@ -738,15 +739,20 @@ impl eframe::App for VoxApp {
             .frame(bar(10, top))
             .show(ui, |ui| self.header(ui));
         let footer = match self.tab {
-            Tab::Translation => "Casque obligatoire. Avec Gemini, l'audio est envoyé à Google.",
+            Tab::Translation => {
+                "Casque obligatoire. Avec Gemini, l'audio est envoyé à Google.".to_owned()
+            }
             Tab::Reading => match self.cfg.reader.engine {
-                ReaderEngine::Gemini => "Avec Gemini, le texte est envoyé à Google.",
-                ReaderEngine::Local => "Voix locale : rien n'est envoyé.",
+                ReaderEngine::Gemini => "Avec Gemini, le texte est envoyé à Google.".to_owned(),
+                ReaderEngine::Local => "Voix locale : rien n'est envoyé.".to_owned(),
             },
-            Tab::Dictation => self.dictation_footer(),
-            Tab::Subtitles => self.subtitles_footer(),
+            Tab::Dictation => self.dictation_footer().to_owned(),
+            Tab::Subtitles => self.subtitles_footer().to_owned(),
+            // Où part la conversation dépend des modèles choisis.
             Tab::Assistant => self.assistant_footer(),
-            Tab::Options => "Les clés restent dans le trousseau système, jamais dans un fichier.",
+            Tab::Options => {
+                "Les clés restent dans le trousseau système, jamais dans un fichier.".to_owned()
+            }
         };
         egui::Panel::bottom("pied")
             .frame(bar(8, bottom))

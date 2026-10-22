@@ -492,7 +492,8 @@ pub struct DecisionRef {
 pub enum Capability {
     /// Répond au format System One (une probabilité) : tri.
     Decision,
-    /// Répond en texte libre (pas encore utilisé).
+    /// Répond en texte libre : modèle de texte de l'assistant (fiches,
+    /// « à dire »).
     Text,
     /// Pas essayé, ou réponse inattendue.
     #[default]

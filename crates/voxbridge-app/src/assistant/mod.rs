@@ -10,6 +10,7 @@ pub mod local_server;
 pub mod runner;
 pub mod screen;
 pub mod triage;
+pub mod trial;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -115,23 +116,9 @@ impl TextAccess {
         let mut target = |r: &Result<TextEndpoint, EndpointError>| {
             let why = match r {
                 Err(e) => format!("modèle de texte écarté : {e}"),
-                Ok(ep) => match &ep.service {
-                    None => match gemini_key {
-                        Some(key) => return Some(Target::gemini(&ep.model, key)),
-                        None => format!("{} écarté : clé Gemini absente", ep.model),
-                    },
-                    Some(s) => match service_key(&s.id) {
-                        Some(key) => {
-                            return Some(Target {
-                                model: ep.model.clone(),
-                                backend: Backend::OpenAi {
-                                    base_url: s.base_url.clone(),
-                                    key,
-                                },
-                            });
-                        }
-                        None => format!("{} écarté : aucune clé pour {}", ep.model, s.name),
-                    },
+                Ok(ep) => match Self::target(ep, gemini_key, &service_key) {
+                    Ok(t) => return Some(t),
+                    Err(why) => why,
                 },
             };
             if !notes.contains(&why) {
@@ -158,6 +145,31 @@ impl TextAccess {
             return Err(empty("« à dire »"));
         }
         Ok((Self { cards, ask }, notes))
+    }
+
+    /// `ep` avec sa clé (celle de Gemini, ou celle de son service), ou
+    /// pourquoi il est écarté.
+    pub fn target(
+        ep: &TextEndpoint,
+        gemini_key: Option<&str>,
+        service_key: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Target, String> {
+        match &ep.service {
+            None => match gemini_key {
+                Some(key) => Ok(Target::gemini(&ep.model, key)),
+                None => Err(format!("{} écarté : clé Gemini absente", ep.model)),
+            },
+            Some(s) => match service_key(&s.id) {
+                Some(key) => Ok(Target {
+                    model: ep.model.clone(),
+                    backend: Backend::OpenAi {
+                        base_url: s.base_url.clone(),
+                        key,
+                    },
+                }),
+                None => Err(format!("{} écarté : aucune clé pour {}", ep.model, s.name)),
+            },
+        }
     }
 }
 
@@ -195,7 +207,8 @@ pub enum AssistantEvent {
     /// Appui : toujours pas de texte au bout de 3 s (sous-titres traduits) ;
     /// message à l'écran, remplacé par la réponse dès qu'elle arrive.
     TextPending { at: f64 },
-    /// Appels du jour au modèle principal (échecs compris).
+    /// Appels du jour au modèle principal (échecs compris) ; `model` : son
+    /// nom affiché, avec son service s'il n'est pas Gemini.
     Calls { model: String, today: u32 },
     /// Verdict du tri sur une réplique ; `relayed` : donné par le secours.
     Triaged {
@@ -664,15 +677,18 @@ impl Worker {
     }
 
     fn emit_calls(&self) {
-        let Some(model) = self.settings.main_model().map(|m| m.model.clone()) else {
+        let Some(main) = self.settings.main_model() else {
             return;
         };
         let today = self
             .calls
             .lock()
             .expect("appels du jour")
-            .count(&model, unix_now());
-        self.emit(AssistantEvent::Calls { model, today });
+            .count(&main.model, unix_now());
+        self.emit(AssistantEvent::Calls {
+            model: main.label(),
+            today,
+        });
     }
 }
 
@@ -690,14 +706,14 @@ fn calls_path() -> Option<PathBuf> {
     Some(base.join("voxbridge/assistant-calls.json"))
 }
 
-fn load_calls() -> DailyCalls {
+pub(crate) fn load_calls() -> DailyCalls {
     calls_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
 }
 
-fn save_calls(calls: &DailyCalls) {
+pub(crate) fn save_calls(calls: &DailyCalls) {
     let (Some(path), Ok(text)) = (calls_path(), serde_json::to_string(calls)) else {
         return;
     };

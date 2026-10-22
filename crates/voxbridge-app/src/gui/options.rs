@@ -113,7 +113,7 @@ fn capability_label(m: &ServiceModel) -> (&'static str, egui::Color32) {
     }
     match m.capability {
         Capability::Decision => ("décision", theme::SUCCESS),
-        Capability::Text => ("texte : pas encore utilisé", theme::TEXT_FAINT),
+        Capability::Text => ("texte", theme::SUCCESS),
         Capability::Unknown => ("pas essayé", theme::TEXT_FAINT),
     }
 }
@@ -577,7 +577,16 @@ impl VoxApp {
             theme::callout(
                 ui,
                 theme::WARNING,
-                "Ce que ce service recevra : le texte de chaque réplique jugée.",
+                match d.protocol {
+                    TriageProtocol::SystemOne => {
+                        "Ce que ce service recevra : le texte de chaque réplique jugée (tri)."
+                    }
+                    TriageProtocol::Chat => {
+                        "Ce que ce service recevra : le texte de chaque réplique jugée (tri), et \
+                         s'il sert l'assistant, le texte de la conversation de chaque demande \
+                         (fiches, réponse « à dire »)."
+                    }
+                },
             );
             let unchanged = d
                 .original
@@ -654,8 +663,9 @@ impl VoxApp {
         format!("s{n:x}")
     }
 
-    /// « Retirer le service ? » : sa clé quitte le trousseau ; le tri qui s'en
-    /// sert garde son choix et dit pourquoi il ne peut plus servir.
+    /// « Retirer le service ? » : sa clé quitte le trousseau ; le tri et
+    /// l'assistant qui s'en servent gardent leur choix et disent pourquoi il
+    /// ne peut plus servir.
     fn service_remove_modal(&mut self, ctx: &egui::Context) {
         let Some(id) = self.services_ui.remove.clone() else {
             return;
@@ -670,12 +680,13 @@ impl VoxApp {
             self.services_ui.remove = None;
             return;
         };
-        let triage = &self.cfg.assistant.triage;
-        let used = triage.service.as_deref() == Some(id.as_str())
-            || triage
-                .backup
-                .as_ref()
-                .is_some_and(|b| b.service.as_deref() == Some(id.as_str()));
+        let a = &self.cfg.assistant;
+        let is = |s: Option<&String>| s.map(String::as_str) == Some(id.as_str());
+        let used = is(a.triage.service.as_ref())
+            || is(a.triage.backup.as_ref().and_then(|b| b.service.as_ref()));
+        let text_used = is(a.service.as_ref())
+            || is(a.backup_service.as_ref())
+            || (a.per_mode && is(a.ask_service.as_ref()));
         let response = egui::Modal::new(egui::Id::new("retirer-service")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -690,6 +701,16 @@ impl VoxApp {
                     theme::hint(
                         "Le tri s'en sert : ton choix restera, et ce serveur ne répondra plus \
                          jusqu'à ce que tu en choisisses un autre.",
+                    )
+                    .color(theme::WARNING),
+                );
+            }
+            if text_used {
+                ui.label(
+                    theme::hint(
+                        "L'assistant s'en sert pour le texte : ton choix restera ; le secours \
+                         prendra le relais s'il y en a un, sinon l'assistant ne démarrera pas \
+                         jusqu'à ce que tu choisisses un autre modèle.",
                     )
                     .color(theme::WARNING),
                 );
