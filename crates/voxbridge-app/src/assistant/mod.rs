@@ -66,7 +66,8 @@ impl AssistantSettings {
                 EarlyPress::Wait
             },
             context: cfg.context.clone(),
-            triage: (cfg.auto && cfg.triage.enabled).then(|| cfg.triage.clone()),
+            triage: (cfg.auto && cfg.triage.enabled && cfg.triage.is_complete())
+                .then(|| cfg.triage.clone()),
         }
     }
 }

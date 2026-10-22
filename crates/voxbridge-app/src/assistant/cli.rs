@@ -48,9 +48,10 @@ pub struct AssistantArgs {
     /// configuration ; serveur local d3-mini).
     #[arg(long)]
     tri: bool,
-    /// Tri par la passerelle (Nox-4B ; clé : trousseau, sinon
-    /// VOXBRIDGE_TRIAGE_API_KEY) au lieu du serveur local.
-    #[arg(long)]
+    /// Tri par une passerelle compatible OpenAI (avec --tri-adresse et
+    /// --tri-modele ; clé : trousseau, sinon VOXBRIDGE_TRIAGE_API_KEY) au
+    /// lieu du serveur local.
+    #[arg(long, requires_all = ["tri_adresse", "tri_modele"])]
     tri_passerelle: bool,
     /// Adresse du modèle de décision (sans /systemone ni /chat/completions).
     #[arg(long)]

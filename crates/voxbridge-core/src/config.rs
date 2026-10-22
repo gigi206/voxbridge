@@ -448,7 +448,7 @@ pub struct TriageConfig {
     pub base_url: String,
     pub model: String,
     /// Seuil en centièmes : au-dessous, la réplique n'est pas envoyée seule.
-    /// Propre à chaque modèle (d3-mini 30, validé ; Nox-4B 20, provisoire).
+    /// Propre à chaque modèle (d3-mini 30, validé ; un autre : à régler).
     pub threshold: u8,
 }
 
@@ -464,15 +464,21 @@ impl TriageConfig {
         }
     }
 
-    /// Passerelle : Nox-4B (clé requise ; le texte part chez elle).
+    /// Passerelle : rien de pré-rempli (adresse, modèle et clé viennent de
+    /// l'utilisateur ; seuil à régler pour son modèle).
     pub fn gateway() -> Self {
         Self {
             enabled: false,
             protocol: TriageProtocol::Chat,
-            base_url: "https://passerelle.exemple/v1".into(),
-            model: "nox-4b".into(),
-            threshold: 20,
+            base_url: String::new(),
+            model: String::new(),
+            threshold: 30,
         }
+    }
+
+    /// Adresse et modèle renseignés.
+    pub fn is_complete(&self) -> bool {
+        !self.base_url.trim().is_empty() && !self.model.trim().is_empty()
     }
 }
 
@@ -586,6 +592,9 @@ mod tests {
         assert!(!cfg.assistant.triage.enabled);
         assert_eq!(cfg.assistant.triage, TriageConfig::local());
         assert_eq!(cfg.assistant.triage.threshold, 30);
+        // Passerelle : aucun service pré-rempli.
+        assert!(!TriageConfig::gateway().is_complete());
+        assert!(TriageConfig::local().is_complete());
         let partial = r#"{"assistant":{"triage":{"enabled":true,"protocol":"chat"}}}"#;
         let cfg: AppConfig = serde_json::from_str(partial).unwrap();
         assert!(cfg.assistant.triage.enabled);

@@ -397,10 +397,18 @@ impl VoxApp {
                     });
                 ui.end_row();
                 ui.label(theme::sub("Adresse"));
-                ui.add(egui::TextEdit::singleline(&mut t.base_url).desired_width(260.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut t.base_url)
+                        .hint_text("https://…/v1")
+                        .desired_width(260.0),
+                );
                 ui.end_row();
                 ui.label(theme::sub("Modèle"));
-                ui.add(egui::TextEdit::singleline(&mut t.model).desired_width(260.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut t.model)
+                        .hint_text("nom du modèle de décision")
+                        .desired_width(260.0),
+                );
                 ui.end_row();
                 ui.label(theme::sub("Seuil"));
                 ui.add(
@@ -409,7 +417,7 @@ impl VoxApp {
                 )
                 .on_hover_text(
                     "Au-dessous, la réplique n'est pas envoyée seule. Propre à chaque modèle : \
-                     0,30 pour d3-mini (validé), 0,20 pour Nox-4B (provisoire).",
+                     0,30 pour d3-mini (validé) ; pour un autre, à régler par des essais.",
                 );
                 ui.end_row();
             });
@@ -425,11 +433,18 @@ impl VoxApp {
             self.assistant.triage_check = None;
         }
         let gateway = t.protocol == TriageProtocol::Chat;
+        let complete = t.is_complete();
         ui.label(theme::hint(if gateway {
             "Le texte de chaque réplique part vers cette passerelle."
         } else {
             "llama-server avec d3-mini, sur cette machine (≈ 3,6 Go de mémoire graphique)."
         }));
+        if !complete {
+            ui.label(
+                theme::hint("Adresse et modèle à renseigner : sans eux, pas de tri.")
+                    .color(theme::WARNING),
+            );
+        }
         if gateway {
             self.triage_key(ui);
         }
@@ -440,7 +455,7 @@ impl VoxApp {
             .is_some_and(|c| c.lock().map(|r| r.is_none()).unwrap_or(false));
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!running, egui::Button::new("Tester"))
+                .add_enabled(!running && complete, egui::Button::new("Tester"))
                 .on_hover_text("envoie une phrase d'essai au modèle de décision")
                 .clicked()
             {

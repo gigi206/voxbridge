@@ -291,6 +291,7 @@ mod tests {
         );
         let cfg = TriageConfig {
             base_url: url,
+            model: "modele".into(),
             ..TriageConfig::gateway()
         };
         let e = TriageClient::new(&cfg, Some("sk-essai".into()))
