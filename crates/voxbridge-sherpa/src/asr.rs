@@ -19,6 +19,8 @@ use sherpa_onnx::{
 use voxbridge_core::stt::STT_RATE;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
+use crate::gate;
+
 const RELEASE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/";
 
 pub const NEMOTRON: PinnedArchive = PinnedArchive {
@@ -226,6 +228,7 @@ impl Nemotron {
         // Les fins d'énoncé viennent du détecteur de parole ou du relâchement :
         // celles de Nemotron coupent au milieu des phrases (spike S-h §13).
         config.enable_endpoint = false;
+        let _busy = gate::enter();
         OnlineRecognizer::create(&config)
             .map(|recognizer| Arc::new(Self { recognizer }))
             .ok_or_else(|| format!("Nemotron illisible dans {}", dir.display()))
@@ -242,6 +245,7 @@ pub struct NemotronStream {
 impl NemotronStream {
     /// `lang` : « fr », ou « auto » pour la détection.
     pub fn new(model: Arc<Nemotron>, lang: &str) -> Self {
+        let _busy = gate::enter();
         let stream = model.recognizer.create_stream();
         stream.set_option("language", lang);
         Self {
@@ -253,6 +257,11 @@ impl NemotronStream {
 
     /// Ajoute de l'audio (16 kHz) ; renvoie le texte s'il a changé.
     pub fn accept(&mut self, samples: &[f32]) -> Option<&str> {
+        let _busy = gate::enter();
+        self.feed(samples)
+    }
+
+    fn feed(&mut self, samples: &[f32]) -> Option<&str> {
         let r = &self.model.recognizer;
         self.stream.accept_waveform(STT_RATE as i32, samples);
         while r.is_ready(&self.stream) {
@@ -269,7 +278,8 @@ impl NemotronStream {
 
     /// Fin de l'énoncé : 0,5 s de silence vide le dernier bloc (0,07 s mesuré).
     pub fn finish(mut self) -> String {
-        self.accept(&[0.0; STT_RATE as usize / 2]);
+        let _busy = gate::enter();
+        self.feed(&[0.0; STT_RATE as usize / 2]);
         let r = &self.model.recognizer;
         self.stream.input_finished();
         while r.is_ready(&self.stream) {
@@ -298,6 +308,7 @@ impl Cohere {
         };
         config.model_config.tokens = path_str(dir, "tokens.txt");
         config.model_config.num_threads = threads;
+        let _busy = gate::enter();
         OfflineRecognizer::create(&config)
             .map(|recognizer| Self { recognizer })
             .ok_or_else(|| format!("Cohere illisible dans {}", dir.display()))
@@ -305,6 +316,7 @@ impl Cohere {
 
     /// `lang` : code de langue (« fr ») ; Cohere n'a pas de détection.
     pub fn transcribe(&self, samples: &[f32], lang: &str) -> String {
+        let _busy = gate::enter();
         let stream = self.recognizer.create_stream();
         stream.set_option("language", lang);
         // 0,3 s de silence de chaque côté, comme à l'essai.
@@ -448,6 +460,7 @@ impl Vad {
             num_threads: 1,
             ..Default::default()
         };
+        let _busy = gate::enter();
         let vad = VoiceActivityDetector::create(&config, 60.0)
             .ok_or_else(|| format!("détecteur de parole illisible : {}", model.display()))?;
         Ok(Self {
@@ -465,11 +478,15 @@ impl Vad {
         self.pending.extend_from_slice(samples);
         let mut offset = 0;
         while self.pending.len() - offset >= VAD_WINDOW {
-            self.vad
-                .accept_waveform(&self.pending[offset..offset + VAD_WINDOW]);
-            offset += VAD_WINDOW;
-            self.fed += VAD_WINDOW;
-            let events = self.events();
+            // Le rappel hors de la garde : il peut entrer lui-même.
+            let events = {
+                let _busy = gate::enter();
+                self.vad
+                    .accept_waveform(&self.pending[offset..offset + VAD_WINDOW]);
+                offset += VAD_WINDOW;
+                self.fed += VAD_WINDOW;
+                self.events()
+            };
             on_window(self.fed, &events);
         }
         self.pending.drain(..offset);
@@ -494,6 +511,7 @@ impl Vad {
 
     /// Fin du flux : le segment en cours est terminé.
     pub fn flush(&mut self) -> Vec<VadEvent> {
+        let _busy = gate::enter();
         self.vad.flush();
         self.speaking = false;
         let mut events = Vec::new();

@@ -9,6 +9,7 @@ use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
 use voxbridge_core::stt::STT_RATE;
 
 use crate::asr::TITANET;
+use crate::gate;
 
 const THREADS: i32 = 2;
 
@@ -20,6 +21,7 @@ impl VoicePrint {
     /// `dir` : dossier installé de [`crate::asr::AsrModel::Speakers`].
     pub fn load(dir: &Path) -> Result<Self, String> {
         let model = dir.join(TITANET.0);
+        let _busy = gate::enter();
         let extractor = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
             model: Some(model.to_string_lossy().into_owned()),
             num_threads: THREADS,
@@ -32,6 +34,7 @@ impl VoicePrint {
     /// Empreinte normalisée (norme 1) d'une phrase 16 kHz ; `None` si elle
     /// est trop courte.
     pub fn embed(&self, samples: &[f32]) -> Option<Vec<f32>> {
+        let _busy = gate::enter();
         let stream = self.extractor.create_stream()?;
         stream.accept_waveform(STT_RATE as i32, samples);
         stream.input_finished();

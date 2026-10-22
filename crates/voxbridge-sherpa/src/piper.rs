@@ -13,6 +13,8 @@ use sherpa_onnx::{
 };
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive};
 
+use crate::gate;
+
 /// Étape d'extraction signalée par la progression du téléchargement.
 pub use voxbridge_fetch::EXTRACTING;
 
@@ -108,6 +110,7 @@ impl PiperVoice {
             max_num_sentences: 1,
             ..Default::default()
         };
+        let _busy = gate::enter();
         OfflineTts::create(&config)
             .map(|tts| Self { tts })
             .ok_or_else(|| format!("voix locale illisible dans {}", dir.display()))
@@ -128,6 +131,7 @@ impl PiperVoice {
         let mut on_audio = on_audio;
         // Un caractère nul ferait échouer la conversion en chaîne C.
         let text = text.replace('\0', " ");
+        let _busy = gate::enter();
         self.tts
             .generate_with_config(
                 &text,

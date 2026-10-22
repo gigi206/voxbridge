@@ -23,9 +23,24 @@ mod tray;
 mod weights_dl;
 mod x11_child;
 
+use std::time::Duration;
+
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use voxbridge_core::config::{HibikiWeights, ReaderEngine};
+
+/// Attente des modèles locaux à la sortie : Cohere se charge en ≈ 4,5 s,
+/// davantage lu à froid depuis le disque.
+const ONNX_EXIT_WAIT: Duration = Duration::from_secs(20);
+
+/// Avant toute sortie du processus : plus aucun fil dans onnxruntime, dont
+/// les destructeurs de sortie font planter un chargement en cours (fermeture
+/// pendant celui de Cohere : SIGSEGV).
+pub(crate) fn before_exit() {
+    if !voxbridge_sherpa::quiesce(ONNX_EXIT_WAIT) {
+        eprintln!("voxbridge : un modèle local tourne encore, sortie quand même");
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(name = "voxbridge", about = "Traduction vocale temps réel")]
@@ -207,7 +222,7 @@ fn main() -> Result<()> {
     // dépend pas des fonctionnalités que les dépendances activent.
     voxbridge_gemini::session::install_crypto_provider();
     let cli = Cli::parse();
-    match cli.cmd {
+    let result = match cli.cmd {
         None | Some(Cmd::Gui) => gui::run(),
         Some(Cmd::Mics) => outgoing::list_mics(),
         Some(Cmd::DownloadWeights { weights }) => download_weights(weights.into()),
@@ -253,7 +268,9 @@ fn main() -> Result<()> {
             };
             reader::list_voices_cli(languages)
         }
-    }
+    };
+    before_exit();
+    result
 }
 
 /// Modèles Gemini par usage : « ← choisi » (configuration), « conseillé »

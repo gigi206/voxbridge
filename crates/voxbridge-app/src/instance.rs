@@ -10,6 +10,9 @@
 use std::io::{Read as _, Write as _};
 use std::os::linux::net::SocketAddrExt as _;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::settings;
@@ -57,12 +60,44 @@ pub fn claim() -> Claim {
     }
 }
 
+/// Écoute des lancements suivants, fermée (nom libéré) à sa destruction :
+/// le processus peut encore durer quelques secondes après la fenêtre (modèle
+/// local en chargement), un nouveau lancement ne doit pas tomber sur lui.
+pub struct Serving {
+    stop: Arc<AtomicBool>,
+    addr: SocketAddr,
+    join: Option<JoinHandle<()>>,
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Réveille l'attente de connexion.
+        let _ = UnixStream::connect_addr(&self.addr);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
 /// Écoute les lancements suivants ; `show` à chaque demande.
-pub fn serve(listener: UnixListener, show: impl Fn() + Send + 'static) {
+pub fn serve(listener: UnixListener, show: impl Fn() + Send + 'static) -> Option<Serving> {
+    let addr = match listener.local_addr() {
+        Ok(addr) => addr,
+        Err(e) => {
+            eprintln!("voxbridge : lancements suivants non écoutés ({e})");
+            return None;
+        }
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
     let spawned = std::thread::Builder::new()
         .name("instance".into())
         .spawn(move || {
             for stream in listener.incoming() {
+                if stopped.load(Ordering::SeqCst) {
+                    return;
+                }
                 let Ok(mut stream) = stream else { continue };
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
                 let mut buf = [0u8; 16];
@@ -74,8 +109,16 @@ pub fn serve(listener: UnixListener, show: impl Fn() + Send + 'static) {
                 }
             }
         });
-    if let Err(e) = spawned {
-        eprintln!("voxbridge : lancements suivants non écoutés ({e})");
+    match spawned {
+        Ok(join) => Some(Serving {
+            stop,
+            addr,
+            join: Some(join),
+        }),
+        Err(e) => {
+            eprintln!("voxbridge : lancements suivants non écoutés ({e})");
+            None
+        }
     }
 }
 
@@ -89,5 +132,23 @@ mod tests {
         assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
         // Bien sous la limite de 108 octets des adresses Unix.
         assert!(name().len() < 64);
+    }
+    #[test]
+    fn the_name_is_free_again_once_serving_ends() {
+        let addr = SocketAddr::from_abstract_name(b"voxbridge-essai-instance").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let serving = serve(UnixListener::bind_addr(&addr).unwrap(), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        UnixStream::connect_addr(&addr)
+            .unwrap()
+            .write_all(SHOW)
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Tant qu'il écoute, le nom est pris.
+        assert!(UnixListener::bind_addr(&addr).is_err());
+        drop(serving);
+        assert!(UnixListener::bind_addr(&addr).is_ok());
     }
 }

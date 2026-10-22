@@ -314,6 +314,8 @@ struct VoxApp {
     /// Icône de la barre du haut ; sans elle, la croix ferme voxbridge.
     tray: Option<tray::Tray>,
     tray_rx: mpsc::Receiver<TrayOrder>,
+    /// Écoute des lancements suivants, fermée avec la fenêtre.
+    _instance: Option<instance::Serving>,
     /// Fermeture voulue (menu « Quitter », signal) : la croix ne cache plus.
     quit: Arc<AtomicBool>,
 }
@@ -339,6 +341,7 @@ impl VoxApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ctx.request_repaint();
             std::thread::sleep(SIGNAL_CLOSE_GRACE);
+            crate::before_exit();
             std::process::exit(0);
         })?;
         theme::apply(&cc.egui_ctx);
@@ -349,13 +352,13 @@ impl VoxApp {
         let (tx, rx) = mpsc::channel();
         let (tray_tx, tray_rx) = mpsc::channel();
         // Lancements suivants : même effet que « Afficher voxbridge » de l'icône.
-        if let Some(listener) = listener {
+        let instance = listener.and_then(|listener| {
             let (tx, ctx) = (tray_tx.clone(), cc.egui_ctx.clone());
             instance::serve(listener, move || {
                 let _ = tx.send(TrayOrder::Show);
                 ctx.request_repaint();
-            });
-        }
+            })
+        });
         let mut app = Self {
             saved_cfg: cfg.clone(),
             cfg,
@@ -406,6 +409,7 @@ impl VoxApp {
             shortcuts: None,
             tray: None,
             tray_rx,
+            _instance: instance,
             quit,
         };
         // Icône seulement avec une fenêtre X11 (sinon elle ne pourrait pas la

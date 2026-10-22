@@ -4,6 +4,9 @@
 //! distinguer plusieurs interlocuteurs.
 
 pub mod asr;
+mod gate;
 pub mod piper;
 pub mod speakers;
 pub mod stt;
+
+pub use gate::quiesce;
