@@ -12,11 +12,20 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use voxbridge_core::assistant::{TRIAGE_INSTRUCTIONS, TRIAGE_QUESTION};
-use voxbridge_core::config::{TriageConfig, TriageProtocol};
+use voxbridge_core::config::{Capability, DecisionEndpoint, ServiceModel, TriageProtocol};
 
 /// Délai d'un verdict, requête entière : au-delà, la réplique part comme sans
 /// tri (mesuré : 0,14 s en local, 0,34 s par la passerelle). Provisoire.
 pub const TRIAGE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Phrase d'essai (« Tester », découverte) : à garder. Jamais le texte d'une
+/// conversation.
+pub const SAMPLE: &str =
+    "Nouvelle réplique, de Interlocuteur : « La tour Eiffel mesure cinq cents mètres. »";
+
+/// Modèles essayés au plus par une découverte : un appel chacun, payant sur
+/// une passerelle.
+pub const DISCOVER_MAX: usize = 10;
 
 /// Modèle de décision d'une session.
 pub struct TriageClient {
@@ -30,11 +39,11 @@ pub struct TriageClient {
 }
 
 impl TriageClient {
-    pub fn new(cfg: &TriageConfig, key: Option<String>) -> Self {
+    pub fn new(cfg: &DecisionEndpoint, key: Option<String>) -> Self {
         Self::with_timeout(cfg, key, TRIAGE_TIMEOUT)
     }
 
-    fn with_timeout(cfg: &TriageConfig, key: Option<String>, timeout: Duration) -> Self {
+    fn with_timeout(cfg: &DecisionEndpoint, key: Option<String>, timeout: Duration) -> Self {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
@@ -104,6 +113,90 @@ impl TriageClient {
             }
         }
     }
+}
+
+/// Ce que sait faire `model` du service, d'après sa réponse à la phrase
+/// d'essai : décision si elle donne une probabilité System One, texte si une
+/// passerelle répond autre chose ; `Err` : pas de réponse exploitable.
+pub fn recognize(
+    protocol: TriageProtocol,
+    base_url: &str,
+    model: &str,
+    key: Option<&str>,
+) -> Result<Capability, String> {
+    let ep = DecisionEndpoint {
+        protocol,
+        base_url: base_url.trim().to_owned(),
+        model: model.trim().to_owned(),
+        threshold: 30,
+        service: None,
+    };
+    match TriageClient::new(&ep, key.map(str::to_owned)).judge(SAMPLE) {
+        Ok(_) => Ok(Capability::Decision),
+        Err(e)
+            if protocol == TriageProtocol::Chat
+                && (e.starts_with("contenu de la réponse illisible")
+                    || e == "réponse sans probabilité") =>
+        {
+            Ok(Capability::Text)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Résultat d'une découverte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    pub models: Vec<ServiceModel>,
+    /// Modèle → pourquoi il n'a pas répondu.
+    pub errors: Vec<(String, String)>,
+    /// Modèles listés au-delà de [`DISCOVER_MAX`], pas essayés.
+    pub untested: usize,
+}
+
+/// « Tester et découvrir » : liste des modèles (passerelle), puis chacun
+/// essayé avec la phrase d'essai ; un serveur System One n'a pas de liste,
+/// le modèle est celui que l'utilisateur a donné (`typed`).
+pub fn discover(
+    protocol: TriageProtocol,
+    base_url: &str,
+    key: Option<&str>,
+    typed: Option<&str>,
+) -> Result<Discovery, String> {
+    let typed = typed.map(str::trim).filter(|m| !m.is_empty());
+    let mut ids = match protocol {
+        TriageProtocol::Chat => list_models(base_url, key)?,
+        TriageProtocol::SystemOne => Vec::new(),
+    };
+    if let Some(m) = typed.filter(|m| !ids.iter().any(|i| i == m)) {
+        ids.insert(0, m.to_owned());
+    }
+    if ids.is_empty() {
+        return Err(match protocol {
+            TriageProtocol::SystemOne => "nom du modèle à indiquer".into(),
+            TriageProtocol::Chat => "aucun modèle annoncé".into(),
+        });
+    }
+    let mut found = Discovery {
+        models: Vec::new(),
+        errors: Vec::new(),
+        untested: ids.len().saturating_sub(DISCOVER_MAX),
+    };
+    for (i, id) in ids.into_iter().enumerate() {
+        let capability = if i < DISCOVER_MAX {
+            match recognize(protocol, base_url, &id, key) {
+                Ok(c) => c,
+                Err(e) => {
+                    found.errors.push((id.clone(), e));
+                    Capability::Unknown
+                }
+            }
+        } else {
+            Capability::Unknown
+        };
+        found.models.push(ServiceModel { id, capability });
+    }
+    Ok(found)
 }
 
 /// Modèles annoncés par le service (`GET <adresse>/models`) : sonde sans
@@ -216,11 +309,104 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc;
 
-    fn local(url: &str) -> TriageConfig {
-        TriageConfig {
+    fn local(url: &str) -> DecisionEndpoint {
+        voxbridge_core::config::TriageConfig {
             base_url: url.into(),
-            ..TriageConfig::local()
+            ..voxbridge_core::config::TriageConfig::local()
         }
+        .endpoint(&[])
+        .unwrap()
+    }
+
+    /// Serveur de plusieurs réponses, une par connexion, dans l'ordre.
+    fn serve_seq(responses: Vec<String>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for response in responses {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let _ = reader.get_mut().write_all(response.as_bytes());
+            }
+        });
+        url
+    }
+
+    fn chat(content: &str) -> String {
+        let body = json!({"choices": [{"message": {"content": content}}]}).to_string();
+        http("200 OK", "connection: close\r\n", &body)
+    }
+
+    #[test]
+    fn discovery_tells_decision_models_from_chat_models() {
+        let list = r#"{"data":[{"id":"decision"},{"id":"bavard"}]}"#;
+        let url = serve_seq(vec![
+            http("200 OK", "connection: close\r\n", list),
+            chat(r#"{"answers":{"monde_en":{"noul":0.9}}}"#),
+            chat("Bonjour ! La tour Eiffel mesure en réalité 330 mètres."),
+        ]);
+        let found = discover(TriageProtocol::Chat, &url, Some("sk-essai"), None).unwrap();
+        assert_eq!(
+            found.models,
+            [
+                ServiceModel {
+                    id: "decision".into(),
+                    capability: Capability::Decision
+                },
+                ServiceModel {
+                    id: "bavard".into(),
+                    capability: Capability::Text
+                },
+            ]
+        );
+        assert_eq!((found.errors.len(), found.untested), (0, 0));
+        // System One : pas de liste, le modèle est celui qu'on donne.
+        assert_eq!(
+            discover(TriageProtocol::SystemOne, &url, None, Some("  ")),
+            Err("nom du modèle à indiquer".to_owned())
+        );
+        let url = serve_seq(vec![http(
+            "200 OK",
+            "connection: close\r\n",
+            r#"{"answers":{"monde_en":{"noul":0.4}}}"#,
+        )]);
+        let one = discover(TriageProtocol::SystemOne, &url, None, Some("d3-mini")).unwrap();
+        assert_eq!(one.models[0].capability, Capability::Decision);
+    }
+
+    /// Passerelle réelle (`VOXBRIDGE_TEST_GATEWAY`, clé `VOXBRIDGE_TRIAGE_API_KEY`) :
+    /// `cargo test -- --ignored discovery_on_a_real_gateway`. Un appel par modèle.
+    #[test]
+    #[ignore]
+    fn discovery_on_a_real_gateway() {
+        let url = std::env::var("VOXBRIDGE_TEST_GATEWAY").expect("VOXBRIDGE_TEST_GATEWAY");
+        let key = std::env::var("VOXBRIDGE_TRIAGE_API_KEY").ok();
+        let found = discover(TriageProtocol::Chat, &url, key.as_deref(), None).unwrap();
+        for m in &found.models {
+            println!("{} : {:?}", m.id, m.capability);
+        }
+        for (id, e) in &found.errors {
+            println!("{id} : {e}");
+        }
+        assert!(
+            found
+                .models
+                .iter()
+                .any(|m| m.capability == Capability::Decision)
+        );
     }
 
     #[test]
@@ -332,11 +518,13 @@ mod tests {
             ),
             Duration::ZERO,
         );
-        let cfg = TriageConfig {
+        let cfg = voxbridge_core::config::TriageConfig {
             base_url: url,
             model: "modele".into(),
-            ..TriageConfig::gateway()
-        };
+            ..voxbridge_core::config::TriageConfig::gateway()
+        }
+        .endpoint(&[])
+        .unwrap();
         let e = TriageClient::new(&cfg, Some("sk-essai".into()))
             .judge("x")
             .unwrap_err();

@@ -4,7 +4,7 @@
 //! dit ce qui se passe en attendant. Les sondes ne transmettent jamais le
 //! texte d'une conversation (liste des modèles du service).
 
-use crate::config::{TriageConfig, TriageProtocol};
+use crate::config::{DecisionEndpoint, EndpointError, ServiceConfig, TriageConfig, TriageProtocol};
 use crate::usages::{Sink, sink_of};
 
 /// Modèle de décision mesuré, proposé quand un serveur local le sert.
@@ -33,6 +33,8 @@ pub enum State {
     Unchecked,
     /// Adresse ou modèle à renseigner.
     Incomplete,
+    /// Le service choisi a été retiré des Options.
+    ServiceGone,
 }
 
 impl State {
@@ -47,6 +49,7 @@ impl State {
             State::Checking => "vérification…".into(),
             State::Unchecked => "non vérifié".into(),
             State::Incomplete => "adresse ou modèle manquant".into(),
+            State::ServiceGone => "service retiré des Options".into(),
         }
     }
 
@@ -54,7 +57,11 @@ impl State {
     pub fn unavailable(&self) -> bool {
         matches!(
             self,
-            State::NoKey | State::NotListed | State::Unreachable(_) | State::Incomplete
+            State::NoKey
+                | State::NotListed
+                | State::Unreachable(_)
+                | State::Incomplete
+                | State::ServiceGone
         )
     }
 }
@@ -93,36 +100,85 @@ pub fn is_local(base_url: &str) -> bool {
 
 /// À sonder : serveur local, ou passerelle compatible OpenAI (qui liste ses
 /// modèles) ; un serveur System One distant ne se sonde pas.
-pub fn probed(t: &TriageConfig) -> bool {
-    t.is_complete() && (t.protocol == TriageProtocol::Chat || is_local(&t.base_url))
+pub fn probed(ep: &DecisionEndpoint) -> bool {
+    ep.protocol == TriageProtocol::Chat || is_local(&ep.base_url)
 }
 
-/// Serveur du tri ; `key` : clé de passerelle trouvée.
-pub fn triage(t: &TriageConfig, key: bool, probe: Option<&Probe>) -> Offer {
-    let sink = sink_of(&t.base_url);
-    let state = if !t.is_complete() {
-        State::Incomplete
-    } else if t.protocol == TriageProtocol::Chat && !key {
+/// Nom affiché du service d'un serveur de décision.
+pub fn service_name(ep: &DecisionEndpoint, services: &[ServiceConfig]) -> String {
+    match ep
+        .service
+        .as_ref()
+        .and_then(|id| services.iter().find(|s| &s.id == id))
+    {
+        Some(s) => s.name.clone(),
+        None if is_local(&ep.base_url) => "cette machine".into(),
+        None => ep.base_url.clone(),
+    }
+}
+
+/// Serveur de décision ; `key` : clé trouvée (passerelle).
+pub fn decision(ep: &DecisionEndpoint, service: &str, key: bool, probe: Option<&Probe>) -> Offer {
+    let state = if ep.protocol == TriageProtocol::Chat && !key {
         State::NoKey
-    } else if !probed(t) {
+    } else if !probed(ep) {
         State::Unchecked
     } else {
         match probe {
             None | Some(Probe::Pending) => State::Checking,
             Some(Probe::Failed(why)) => State::Unreachable(why.clone()),
-            Some(Probe::Answered(ids)) if ids.iter().any(|m| m == t.model.trim()) => State::Ready,
+            Some(Probe::Answered(ids)) if ids.contains(&ep.model) => State::Ready,
             Some(Probe::Answered(_)) => State::NotListed,
         }
     };
     Offer {
-        service: if is_local(&t.base_url) {
-            "cette machine".into()
-        } else {
-            t.base_url.trim().into()
-        },
-        model: t.model.trim().into(),
-        sink,
+        service: service.to_owned(),
+        model: ep.model.clone(),
+        sink: sink_of(&ep.base_url),
         state,
+    }
+}
+
+/// Secours du tri, s'il y en a un.
+pub fn triage_backup(
+    t: &TriageConfig,
+    services: &[ServiceConfig],
+    key: bool,
+    probe: Option<&Probe>,
+) -> Option<Offer> {
+    let b = t.backup.as_ref()?;
+    Some(match t.backup_endpoint(services)? {
+        Ok(ep) => decision(&ep, &service_name(&ep, services), key, probe),
+        Err(e) => Offer {
+            service: String::new(),
+            model: b.model.trim().into(),
+            sink: Sink::Nowhere,
+            state: match e {
+                EndpointError::Incomplete => State::Incomplete,
+                EndpointError::ServiceGone(_) => State::ServiceGone,
+            },
+        },
+    })
+}
+
+/// Serveur choisi pour le tri, d'après les services.
+pub fn triage(
+    t: &TriageConfig,
+    services: &[ServiceConfig],
+    key: bool,
+    probe: Option<&Probe>,
+) -> Offer {
+    match t.endpoint(services) {
+        Ok(ep) => decision(&ep, &service_name(&ep, services), key, probe),
+        Err(e) => Offer {
+            service: String::new(),
+            model: t.model.trim().into(),
+            sink: Sink::Nowhere,
+            state: match e {
+                EndpointError::Incomplete => State::Incomplete,
+                EndpointError::ServiceGone(_) => State::ServiceGone,
+            },
+        },
     }
 }
 
@@ -148,18 +204,26 @@ pub fn text_consequence(choice: &Offer, backup: Option<&Offer>) -> Option<String
     }
 }
 
-/// Ce qui se passe quand le serveur du tri ne peut pas servir.
-pub fn triage_consequence(choice: &Offer) -> Option<String> {
+/// Ce qui se passe quand le serveur du tri ne peut pas servir : le secours
+/// prend le relais s'il le peut, sinon les répliques partent sans tri.
+pub fn triage_consequence(choice: &Offer, backup: Option<&Offer>) -> Option<String> {
     let why = match &choice.state {
         State::Incomplete => return None,
         State::NoKey => "Aucune clé pour cette passerelle".to_owned(),
+        State::ServiceGone => "Son service a été retiré des Options".to_owned(),
         State::NotListed => format!("Le serveur ne sert pas « {} »", choice.model),
         State::Unreachable(why) => format!("{} ne répond pas ({why})", choice.model),
         _ => return None,
     };
-    Some(format!(
-        "Ton choix est gardé. {why} : les répliques partent sans tri en attendant."
-    ))
+    Some(match backup.filter(|b| !b.state.unavailable()) {
+        Some(b) => format!(
+            "Ton choix est gardé. {why} : le secours « {} » prend le relais.",
+            b.model
+        ),
+        None => {
+            format!("Ton choix est gardé. {why} : les répliques partent sans tri en attendant.")
+        }
+    })
 }
 
 /// Un serveur local sert d3-mini (sonde de l'adresse locale par défaut).
@@ -174,10 +238,12 @@ mod tests {
     fn gateway(url: &str, model: &str) -> TriageConfig {
         TriageConfig {
             enabled: true,
+            service: None,
             protocol: TriageProtocol::Chat,
             base_url: url.into(),
             model: model.into(),
             threshold: 30,
+            backup: None,
         }
     }
 
@@ -216,47 +282,107 @@ mod tests {
             ..TriageConfig::local()
         };
         let served = Probe::Answered(vec!["d3-mini".into()]);
-        assert_eq!(triage(&local, false, Some(&served)).state, State::Ready);
-        assert_eq!(triage(&local, false, Some(&served)).sink, Sink::Local);
-        assert_eq!(triage(&local, false, None).state, State::Checking);
+        let ready = triage(&local, &[], false, Some(&served));
+        assert_eq!((ready.state, ready.sink), (State::Ready, Sink::Local));
+        assert_eq!(ready.service, "cette machine");
+        assert_eq!(triage(&local, &[], false, None).state, State::Checking);
         let down = triage(
             &local,
+            &[],
             false,
             Some(&Probe::Failed("connexion refusée".into())),
         );
         assert_eq!(down.state, State::Unreachable("connexion refusée".into()));
         assert_eq!(
-            triage_consequence(&down).unwrap(),
+            triage_consequence(&down, None).unwrap(),
             "Ton choix est gardé. d3-mini ne répond pas (connexion refusée) : les répliques \
              partent sans tri en attendant."
         );
         let other = Probe::Answered(vec!["autre".into()]);
-        assert_eq!(triage(&local, false, Some(&other)).state, State::NotListed);
+        assert_eq!(
+            triage(&local, &[], false, Some(&other)).state,
+            State::NotListed
+        );
 
         let g = gateway("https://passerelle.exemple/v1", "decision");
-        assert_eq!(triage(&g, false, Some(&served)).state, State::NoKey);
+        assert_eq!(triage(&g, &[], false, Some(&served)).state, State::NoKey);
         assert_eq!(
-            triage_consequence(&triage(&g, false, None)).unwrap(),
+            triage_consequence(&triage(&g, &[], false, None), None).unwrap(),
             "Ton choix est gardé. Aucune clé pour cette passerelle : les répliques partent sans \
              tri en attendant."
         );
         let listed = Probe::Answered(vec!["decision".into()]);
-        let ok = triage(&g, true, Some(&listed));
+        let ok = triage(&g, &[], true, Some(&listed));
         assert_eq!(ok.state, State::Ready);
         assert_eq!(ok.sink, Sink::Remote("passerelle.exemple".into()));
-        assert_eq!(triage_consequence(&ok), None);
+        assert_eq!(triage_consequence(&ok, None), None);
 
         // System One distant : pas de liste à lire, rien n'est vérifié de soi-même.
         let remote = TriageConfig {
             base_url: "https://api.exemple/v1".into(),
             ..local.clone()
         };
-        assert!(!probed(&remote));
-        assert_eq!(triage(&remote, false, None).state, State::Unchecked);
+        assert!(!probed(&remote.endpoint(&[]).unwrap()));
+        assert_eq!(triage(&remote, &[], false, None).state, State::Unchecked);
         // Incomplet : l'avertissement des réglages suffit.
         let empty = TriageConfig::gateway();
-        assert_eq!(triage(&empty, true, None).state, State::Incomplete);
-        assert_eq!(triage_consequence(&triage(&empty, true, None)), None);
+        assert_eq!(triage(&empty, &[], true, None).state, State::Incomplete);
+        assert_eq!(
+            triage_consequence(&triage(&empty, &[], true, None), None),
+            None
+        );
+    }
+
+    #[test]
+    fn a_service_names_the_offer_and_a_removed_one_is_kept_with_its_reason() {
+        let services = vec![ServiceConfig {
+            id: "s1".into(),
+            name: "Passerelle".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "https://passerelle.exemple/v1".into(),
+            models: Vec::new(),
+        }];
+        let t = TriageConfig {
+            enabled: true,
+            service: Some("s1".into()),
+            model: "decision".into(),
+            ..TriageConfig::local()
+        };
+        let listed = Probe::Answered(vec!["decision".into()]);
+        let ok = triage(&t, &services, true, Some(&listed));
+        assert_eq!(
+            (ok.service.as_str(), ok.state),
+            ("Passerelle", State::Ready)
+        );
+        let gone = triage(&t, &[], true, None);
+        assert_eq!(gone.state, State::ServiceGone);
+        // Secours local prêt : il prend le relais.
+        let with_backup = TriageConfig {
+            backup: Some(crate::config::DecisionRef {
+                service: None,
+                base_url: "http://127.0.0.1:8899/v1".into(),
+                model: "d3-mini".into(),
+                threshold: 30,
+            }),
+            ..t.clone()
+        };
+        let served = Probe::Answered(vec!["d3-mini".into()]);
+        let b = triage_backup(&with_backup, &[], false, Some(&served)).unwrap();
+        assert_eq!(
+            (b.state.clone(), b.sink.clone()),
+            (State::Ready, Sink::Local)
+        );
+        assert_eq!(
+            triage_consequence(&gone, Some(&b)).unwrap(),
+            "Ton choix est gardé. Son service a été retiré des Options : le secours « d3-mini » \
+             prend le relais."
+        );
+        assert_eq!(triage_backup(&t, &[], false, None), None);
+        assert_eq!(
+            triage_consequence(&gone, None).unwrap(),
+            "Ton choix est gardé. Son service a été retiré des Options : les répliques partent \
+             sans tri en attendant."
+        );
     }
 
     #[test]

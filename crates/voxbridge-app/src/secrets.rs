@@ -63,8 +63,23 @@ pub fn delete_gemini_api_key() -> Result<(), String> {
     delete(USER)
 }
 
-pub fn save_triage_api_key(key: &str) -> Result<(), String> {
-    save(TRIAGE_USER, key)
+/// Entrée du trousseau d'un service des Options (par identifiant, jamais par
+/// nom : un renommage garde la clé).
+fn service_user(id: &str) -> String {
+    format!("service-{id}")
+}
+
+/// Clé d'un service des Options (trousseau seulement).
+pub fn service_key(id: &str) -> Option<String> {
+    keyring_key(&service_user(id))
+}
+
+pub fn save_service_key(id: &str, key: &str) -> Result<(), String> {
+    save(&service_user(id), key)
+}
+
+pub fn delete_service_key(id: &str) -> Result<(), String> {
+    delete(&service_user(id))
 }
 
 fn save(user: &str, key: &str) -> Result<(), String> {

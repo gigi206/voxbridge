@@ -10,8 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
-use voxbridge_core::config::{SubtitleEngine, TriageConfig, TriageProtocol};
+use voxbridge_core::config::{
+    Capability, DecisionEndpoint, DecisionRef, SubtitleEngine, TriageConfig, TriageProtocol,
+};
 use voxbridge_core::offers::{self, Probe, State};
+use voxbridge_core::usages::Sink;
 use voxbridge_gemini::models::Family;
 
 use super::VoxApp;
@@ -25,7 +28,7 @@ use crate::assistant::triage::{self, TriageClient};
 use crate::assistant::{AssistantSettings, Source};
 use crate::dictation::launcher;
 use crate::overlay::{Answer, AnswerState};
-use crate::secrets::{self, KeySource};
+use crate::secrets;
 use crate::theme;
 
 /// Fiches affichées au plus, les plus récentes d'abord.
@@ -34,10 +37,6 @@ const SHOWN_CARDS: usize = 30;
 const SHOWN_ANSWERS: usize = 30;
 /// Fin de la réplique citée au-dessus d'une réponse, en caractères.
 const QUOTE_CHARS: usize = 90;
-/// Phrase d'essai du tri (« Tester ») : à garder.
-const TRIAGE_SAMPLE: &str =
-    "Nouvelle réplique, de Interlocuteur : « La tour Eiffel mesure cinq cents mètres. »";
-
 /// Sonde d'un serveur du tri (liste de ses modèles), refaite au plus toutes
 /// les 30 s, seulement quand l'onglet est affiché.
 const PROBE_EVERY: Duration = Duration::from_secs(30);
@@ -59,13 +58,21 @@ pub(super) struct AssistantUi {
     error: Option<String>,
     /// Ouverture des Paramètres de GNOME ratée.
     settings_error: Option<String>,
-    /// Clé de la passerelle du tri (origine, 4 derniers caractères), lue une fois.
-    triage_key: Option<Option<(KeySource, String)>>,
-    triage_key_input: String,
-    triage_key_message: Option<String>,
     triage_check: Option<TriageCheck>,
     /// Sondes des serveurs du tri, par adresse.
     probes: HashMap<String, ProbeSlot>,
+    /// Clé trouvée, par serveur (trousseau lu une fois ; oublié quand une clé
+    /// change dans les Options).
+    keys: HashMap<String, bool>,
+}
+
+impl AssistantUi {
+    /// Une clé a changé (Options) : relire le trousseau, sonder de nouveau.
+    pub(super) fn keys_changed(&mut self) {
+        self.keys.clear();
+        self.probes.clear();
+        self.triage_check = None;
+    }
 }
 
 impl AssistantUi {
@@ -106,6 +113,68 @@ impl AssistantUi {
     }
 }
 
+/// Où trouver la clé d'un serveur de décision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum KeyRef {
+    None,
+    /// Service des Options (trousseau).
+    Service(String),
+    /// Passerelle donnée à la main (trousseau du tri, sinon variable).
+    Typed,
+}
+
+impl KeyRef {
+    fn of(ep: &DecisionEndpoint) -> Self {
+        match (&ep.service, ep.protocol) {
+            (Some(id), _) => KeyRef::Service(id.clone()),
+            (None, TriageProtocol::Chat) => KeyRef::Typed,
+            (None, TriageProtocol::SystemOne) => KeyRef::None,
+        }
+    }
+
+    /// La clé (trousseau : à lire hors du fil de la fenêtre si possible).
+    fn resolve(&self) -> Option<String> {
+        match self {
+            KeyRef::None => None,
+            KeyRef::Service(id) => secrets::service_key(id),
+            KeyRef::Typed => secrets::triage_api_key().map(|(k, _)| k),
+        }
+    }
+}
+
+/// Modèle de décision proposé pour le tri.
+struct DecisionOffer {
+    label: String,
+    service: Option<String>,
+    /// Serveur local : son adresse.
+    base_url: String,
+    model: String,
+}
+
+impl DecisionOffer {
+    /// Ce modèle comme secours (seuil 0,30 de départ, à régler).
+    fn as_ref(&self) -> DecisionRef {
+        DecisionRef {
+            service: self.service.clone(),
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            threshold: 30,
+        }
+    }
+
+    fn matches_ref(&self, r: &DecisionRef) -> bool {
+        r.model.trim() == self.model && r.service == self.service
+    }
+
+    fn matches(&self, t: &TriageConfig) -> bool {
+        t.model.trim() == self.model
+            && match &self.service {
+                Some(id) => t.service.as_ref() == Some(id),
+                None => t.service.is_none() && t.protocol == TriageProtocol::SystemOne,
+            }
+    }
+}
+
 /// Point et libellé de l'état d'une offre.
 fn state_label(ui: &mut egui::Ui, state: &State) {
     let color = match state {
@@ -118,13 +187,6 @@ fn state_label(ui: &mut egui::Ui, state: &State) {
             .size(12.5)
             .color(color),
     );
-}
-
-fn protocol_label(p: TriageProtocol) -> &'static str {
-    match p {
-        TriageProtocol::SystemOne => "local (System One)",
-        TriageProtocol::Chat => "passerelle (compatible OpenAI)",
-    }
 }
 
 /// Fin d'une réplique (la question y est le plus souvent), à un mot près.
@@ -218,7 +280,8 @@ impl VoxApp {
                     forward: None,
                     notify: Arc::new(move || ctx.request_repaint()),
                 };
-                let settings = AssistantSettings::from_config(&self.cfg.assistant);
+                let settings =
+                    AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
                 match AssistantRunner::start(Source::of(session), settings, options) {
                     Ok(runner) => {
                         a.view = Some(runner.view());
@@ -420,8 +483,8 @@ impl VoxApp {
     }
 
     /// Dernier résultat de la sonde de `base_url` ; une nouvelle part si la
-    /// précédente a plus de 30 s (clé de la passerelle lue dans son fil).
-    fn probe(&mut self, base_url: &str, with_key: bool, ctx: &egui::Context) -> Probe {
+    /// précédente a plus de 30 s (clé lue dans son fil).
+    fn probe(&mut self, base_url: &str, key: KeyRef, ctx: &egui::Context) -> Probe {
         let slot = self
             .assistant
             .probes
@@ -434,10 +497,7 @@ impl VoxApp {
             state.2 = true;
             let (out, ctx, url) = (slot.clone(), ctx.clone(), base_url.trim().to_owned());
             std::thread::spawn(move || {
-                let key = with_key
-                    .then(|| secrets::triage_api_key().map(|(k, _)| k))
-                    .flatten();
-                let result = match triage::list_models(&url, key.as_deref()) {
+                let result = match triage::list_models(&url, key.resolve().as_deref()) {
                     Ok(ids) => Probe::Answered(ids),
                     Err(e) => Probe::Failed(e),
                 };
@@ -450,87 +510,129 @@ impl VoxApp {
         state.1.clone()
     }
 
-    /// État du serveur du tri, ce qui se passe s'il ne peut pas servir, et un
-    /// d3-mini local qui répond, s'il y en a un et qu'il n'est pas déjà choisi.
-    fn triage_state(&mut self, ui: &mut egui::Ui) {
-        let t = self.cfg.assistant.triage.clone();
-        let ctx = ui.ctx().clone();
-        let gateway = t.protocol == TriageProtocol::Chat;
-        let key = gateway && self.triage_key_found().is_some();
-        let probe = offers::probed(&t).then(|| self.probe(&t.base_url, gateway, &ctx));
-        let offer = offers::triage(&t, key, probe.as_ref());
-        if offer.state != State::Incomplete {
-            ui.horizontal(|ui| {
-                ui.label(theme::sub("État"));
-                state_label(ui, &offer.state);
+    /// Une clé existe pour ce serveur (trousseau lu une fois par clé).
+    fn key_present(&mut self, key: &KeyRef) -> bool {
+        let id = match key {
+            KeyRef::None => return true,
+            KeyRef::Service(id) => format!("service-{id}"),
+            KeyRef::Typed => "tri".to_owned(),
+        };
+        *self
+            .assistant
+            .keys
+            .entry(id)
+            .or_insert_with(|| key.resolve().is_some())
+    }
+
+    /// Modèles de décision proposés : d3-mini local s'il répond (ou s'il est
+    /// déjà choisi), puis ceux des services des Options.
+    fn decision_offers(&mut self, ctx: &egui::Context) -> Vec<DecisionOffer> {
+        let mut offers = Vec::new();
+        let t = &self.cfg.assistant.triage;
+        let local = TriageConfig::local();
+        let current_local = t.service.is_none() && t.protocol == TriageProtocol::SystemOne;
+        let found = self.probe(&local.base_url, KeyRef::None, ctx);
+        if current_local || offers::local_decision_found(Some(&found)) {
+            let t = &self.cfg.assistant.triage;
+            offers.push(DecisionOffer {
+                label: format!("{} — cette machine", local.model),
+                service: None,
+                base_url: if current_local {
+                    t.base_url.clone()
+                } else {
+                    local.base_url.clone()
+                },
+                model: local.model.clone(),
             });
         }
-        if let Some(note) = offers::triage_consequence(&offer) {
-            theme::callout(ui, theme::WARNING, &note);
-        }
-        let local = TriageConfig::local();
-        let already = !gateway && t.base_url.trim() == local.base_url;
-        if !already {
-            let found = self.probe(&local.base_url, false, &ctx);
-            if offers::local_decision_found(Some(&found)) {
-                ui.horizontal(|ui| {
-                    ui.label(theme::hint(format!(
-                        "{} répond sur cette machine ({}).",
-                        offers::LOCAL_DECISION_MODEL,
-                        local.base_url
-                    )));
-                    if ui.button("Utiliser").clicked() {
-                        self.cfg.assistant.triage = TriageConfig {
-                            enabled: true,
-                            ..local
-                        };
-                        self.assistant.triage_check = None;
-                    }
-                });
+        for service in &self.cfg.services {
+            for m in &service.models {
+                if m.capability == Capability::Decision {
+                    offers.push(DecisionOffer {
+                        label: format!("{} — {}", m.id, service.name),
+                        service: Some(service.id.clone()),
+                        base_url: String::new(),
+                        model: m.id.clone(),
+                    });
+                }
             }
         }
+        offers
     }
 
-    /// Clé de la passerelle (origine, 4 derniers caractères), lue une fois.
-    fn triage_key_found(&mut self) -> Option<(KeySource, String)> {
-        self.assistant
-            .triage_key
-            .get_or_insert_with(|| {
-                secrets::triage_api_key().map(|(key, source)| (source, secrets::key_tail(&key)))
-            })
-            .clone()
-    }
-
-    /// Serveur du tri, seuil, clé de la passerelle, essai.
+    /// Modèle de décision, seuil, état, essai.
     fn triage_settings(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let offers = self.decision_offers(&ctx);
+        let services = self.cfg.services.clone();
+        let t = self.cfg.assistant.triage.clone();
+        let current = offers.iter().position(|o| o.matches(&t));
+        let selected = match current {
+            Some(i) => offers[i].label.clone(),
+            None => match &t.service {
+                Some(id) => match services.iter().find(|s| &s.id == id) {
+                    Some(s) => format!("{} — {}", t.model.trim(), s.name),
+                    None => format!("{} — service retiré", t.model.trim()),
+                },
+                None if t.model.trim().is_empty() => "aucun".to_owned(),
+                None => format!("{} — {}", t.model.trim(), t.base_url.trim()),
+            },
+        };
+        let endpoint = t.endpoint(&services).ok();
+        let key = endpoint.as_ref().map_or(KeyRef::None, KeyRef::of);
+        let key_ok = self.key_present(&key);
+        let probe = endpoint
+            .as_ref()
+            .filter(|ep| offers::probed(ep))
+            .map(|ep| self.probe(&ep.base_url, key.clone(), &ctx));
+        let offer = offers::triage(&t, &services, key_ok, probe.as_ref());
+        // Secours : autre modèle, essayé quand le premier ne répond pas.
+        let backup_ep = t.backup_endpoint(&services).and_then(Result::ok);
+        let backup_key = backup_ep.as_ref().map_or(KeyRef::None, KeyRef::of);
+        let backup_key_ok = self.key_present(&backup_key);
+        let backup_probe = backup_ep
+            .as_ref()
+            .filter(|ep| offers::probed(ep))
+            .map(|ep| self.probe(&ep.base_url, backup_key, &ctx));
+        let backup_offer =
+            offers::triage_backup(&t, &services, backup_key_ok, backup_probe.as_ref());
+        let backup_current = t
+            .backup
+            .as_ref()
+            .and_then(|b| offers.iter().position(|o| o.matches_ref(b)));
+        let backup_selected = match (&t.backup, backup_current) {
+            (None, _) => "aucun".to_owned(),
+            (Some(_), Some(i)) => offers[i].label.clone(),
+            (Some(b), None) => match &b.service {
+                Some(id) => match services.iter().find(|s| &s.id == id) {
+                    Some(s) => format!("{} — {}", b.model.trim(), s.name),
+                    None => format!("{} — service retiré", b.model.trim()),
+                },
+                None => format!("{} — {}", b.model.trim(), b.base_url.trim()),
+            },
+        };
+        let mut picked = None;
+        let mut backup_picked: Option<Option<usize>> = None;
         let t = &mut self.cfg.assistant.triage;
-        let before = t.protocol;
         egui::Grid::new("assistant_tri_grille")
-            .num_columns(2)
+            .num_columns(3)
             .spacing([16.0, 8.0])
             .show(ui, |ui| {
-                ui.label(theme::sub("Serveur"));
-                egui::ComboBox::from_id_salt("assistant_tri_serveur")
-                    .selected_text(protocol_label(t.protocol))
+                ui.label(theme::sub("Modèle"));
+                egui::ComboBox::from_id_salt("assistant_tri_modele")
+                    .width(theme::field_width(ui))
+                    .selected_text(selected)
                     .show_ui(ui, |ui| {
-                        for p in [TriageProtocol::SystemOne, TriageProtocol::Chat] {
-                            ui.selectable_value(&mut t.protocol, p, protocol_label(p));
+                        if offers.is_empty() {
+                            ui.label(theme::hint("aucun modèle de décision configuré"));
+                        }
+                        for (i, o) in offers.iter().enumerate() {
+                            if ui.selectable_label(current == Some(i), &o.label).clicked() {
+                                picked = Some(i);
+                            }
                         }
                     });
-                ui.end_row();
-                ui.label(theme::sub("Adresse"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut t.base_url)
-                        .hint_text("https://…/v1")
-                        .desired_width(260.0),
-                );
-                ui.end_row();
-                ui.label(theme::sub("Modèle"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut t.model)
-                        .hint_text("nom du modèle de décision")
-                        .desired_width(260.0),
-                );
+                state_label(ui, &offer.state);
                 ui.end_row();
                 ui.label(theme::sub("Seuil"));
                 ui.add(
@@ -542,35 +644,82 @@ impl VoxApp {
                      0,30 pour d3-mini (validé) ; pour un autre, à régler par des essais.",
                 );
                 ui.end_row();
+                if t.service.is_none() && t.protocol == TriageProtocol::SystemOne {
+                    ui.label(theme::sub("Adresse"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut t.base_url)
+                            .hint_text("http://127.0.0.1:8899/v1")
+                            .desired_width(260.0),
+                    );
+                    ui.end_row();
+                }
+                ui.label(theme::sub("Secours"));
+                egui::ComboBox::from_id_salt("assistant_tri_secours")
+                    .width(theme::field_width(ui))
+                    .selected_text(backup_selected)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(t.backup.is_none(), "aucun").clicked() {
+                            backup_picked = Some(None);
+                        }
+                        for (i, o) in offers.iter().enumerate() {
+                            // Le choix lui-même n'est pas son propre secours.
+                            if Some(i) == current {
+                                continue;
+                            }
+                            if ui
+                                .selectable_label(backup_current == Some(i), &o.label)
+                                .clicked()
+                            {
+                                backup_picked = Some(Some(i));
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("essayé quand le premier ne répond pas ; aucun d'office");
+                if let Some(b) = &backup_offer {
+                    state_label(ui, &b.state);
+                }
+                ui.end_row();
+                if let Some(b) = t.backup.as_mut() {
+                    ui.label(theme::sub("Seuil du secours"));
+                    ui.add(
+                        egui::Slider::new(&mut b.threshold, 5..=90)
+                            .custom_formatter(|v, _| format!("{:.2}", v / 100.0)),
+                    )
+                    .on_hover_text("propre au modèle du secours");
+                    ui.end_row();
+                }
             });
-        // Autre serveur : ses réglages d'origine.
-        if t.protocol != before {
+        if let Some(choice) = backup_picked {
+            t.backup = choice.map(|i| offers[i].as_ref());
+            self.assistant.triage_check = None;
+        }
+        // Autre modèle : son seuil est à régler (0,30 de départ ; validé pour d3-mini).
+        if let Some(i) = picked.filter(|&i| Some(i) != current) {
+            let o = &offers[i];
             *t = TriageConfig {
                 enabled: true,
-                ..match t.protocol {
-                    TriageProtocol::SystemOne => TriageConfig::local(),
-                    TriageProtocol::Chat => TriageConfig::gateway(),
-                }
+                service: o.service.clone(),
+                protocol: TriageProtocol::SystemOne,
+                base_url: o.base_url.clone(),
+                model: o.model.clone(),
+                threshold: 30,
+                // Le secours reste, sauf s'il devient le choix lui-même.
+                backup: t.backup.take().filter(|b| !o.matches_ref(b)),
             };
             self.assistant.triage_check = None;
         }
-        let gateway = t.protocol == TriageProtocol::Chat;
-        let complete = t.is_complete();
-        ui.label(theme::hint(if gateway {
-            "Le texte de chaque réplique part vers cette passerelle."
-        } else {
-            "llama-server avec d3-mini, sur cette machine (≈ 3,6 Go de mémoire graphique)."
+        ui.label(theme::hint(match &offer.sink {
+            Sink::Local => "Le tri se fait sur cette machine.".to_owned(),
+            Sink::Remote(host) => format!("Le texte de chaque réplique jugée part vers {host}."),
+            _ => "Ajoute un service dans Options, ou lance un serveur local d3-mini.".to_owned(),
         }));
-        if !complete {
-            ui.label(
-                theme::hint("Adresse et modèle à renseigner : sans eux, pas de tri.")
-                    .color(theme::WARNING),
-            );
+        if let Some(note) = offers::triage_consequence(&offer, backup_offer.as_ref()) {
+            theme::callout(ui, theme::WARNING, &note);
         }
-        if gateway {
-            self.triage_key(ui);
+        if ui.link("Gérer les services (Options)").clicked() {
+            self.tab = super::Tab::Options;
         }
-        self.triage_state(ui);
         let ui_state = &mut self.assistant;
         let running = ui_state
             .triage_check
@@ -578,21 +727,18 @@ impl VoxApp {
             .is_some_and(|c| c.lock().map(|r| r.is_none()).unwrap_or(false));
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!running && complete, egui::Button::new("Tester"))
+                .add_enabled(!running && endpoint.is_some(), egui::Button::new("Tester"))
                 .on_hover_text("envoie une phrase d'essai au modèle de décision")
                 .clicked()
+                && let Some(ep) = endpoint.clone()
             {
-                let cfg = self.cfg.assistant.triage.clone();
                 let slot = TriageCheck::default();
                 let (out, ctx) = (slot.clone(), ui.ctx().clone());
                 std::thread::spawn(move || {
-                    let key = (cfg.protocol == TriageProtocol::Chat)
-                        .then(|| secrets::triage_api_key().map(|(k, _)| k))
-                        .flatten();
-                    let client = TriageClient::new(&cfg, key);
+                    let client = TriageClient::new(&ep, KeyRef::of(&ep).resolve());
                     let started = Instant::now();
                     let result = client
-                        .judge(TRIAGE_SAMPLE)
+                        .judge(triage::SAMPLE)
                         .map(|p| (p, started.elapsed(), client.keeps(p)));
                     if let Ok(mut r) = out.lock() {
                         *r = Some(result);
@@ -636,45 +782,6 @@ impl VoxApp {
         ui.label(theme::hint(
             "Si le modèle ne répond pas, la réplique est envoyée comme sans tri.",
         ));
-    }
-
-    /// Clé de la passerelle : origine, saisie.
-    fn triage_key(&mut self, ui: &mut egui::Ui) {
-        let a = &mut self.assistant;
-        let found = a.triage_key.get_or_insert_with(|| {
-            secrets::triage_api_key().map(|(key, source)| (source, secrets::key_tail(&key)))
-        });
-        ui.label(theme::sub(match found {
-            Some((KeySource::Keyring, tail)) => {
-                format!("Clé : trousseau système, se termine par « {tail} ».")
-            }
-            Some((KeySource::Environment, tail)) => {
-                format!("Clé : variable VOXBRIDGE_TRIAGE_API_KEY, se termine par « {tail} ».")
-            }
-            None => "Aucune clé : colle celle de la passerelle.".to_owned(),
-        }));
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut a.triage_key_input)
-                    .password(true)
-                    .hint_text("coller la clé")
-                    .desired_width(220.0),
-            );
-            let typed = !a.triage_key_input.trim().is_empty();
-            if theme::primary_button(ui, typed, "Enregistrer").clicked() {
-                a.triage_key_message = secrets::save_triage_api_key(&a.triage_key_input).err();
-                if a.triage_key_message.is_none() {
-                    a.triage_key_input.clear();
-                }
-                a.triage_key = None;
-                a.triage_check = None;
-                // Nouvelle clé : la passerelle est sondée de nouveau tout de suite.
-                a.probes.clear();
-            }
-        });
-        if let Some(message) = &a.triage_key_message {
-            theme::callout(ui, theme::ERROR, &format!("trousseau : {message}"));
-        }
     }
 
     /// Touches du raccourci, ou pourquoi il manque ; où les changer.

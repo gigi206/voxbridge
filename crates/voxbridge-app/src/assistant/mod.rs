@@ -21,7 +21,7 @@ use voxbridge_core::assistant::{
     ANTICIPATION_DELAY, Action, Anticipation, AskRequest, Auto, AutoStep, Card, CardsRequest,
     DailyCalls, EarlyPress, RawCard, Readiness, Reply, TriageItem, with_context,
 };
-use voxbridge_core::config::{AssistantConfig, TriageConfig};
+use voxbridge_core::config::{AssistantConfig, DecisionEndpoint, ServiceConfig};
 use voxbridge_gemini::assist::Client;
 use voxbridge_gemini::text::TextError;
 
@@ -48,12 +48,14 @@ pub struct AssistantSettings {
     pub backup: Option<String>,
     pub early: EarlyPress,
     pub context: String,
-    /// Tri du mode auto, s'il est actif.
-    pub triage: Option<TriageConfig>,
+    /// Serveurs du tri du mode auto, dans l'ordre (choix, secours) ; aucun :
+    /// pas de tri.
+    pub triage: Vec<DecisionEndpoint>,
 }
 
 impl AssistantSettings {
-    pub fn from_config(cfg: &AssistantConfig) -> Self {
+    /// `services` : ceux des Options (serveur du tri).
+    pub fn from_config(cfg: &AssistantConfig, services: &[ServiceConfig]) -> Self {
         Self {
             auto: cfg.auto,
             cards_on_screen: cfg.auto && cfg.cards_on_screen,
@@ -66,8 +68,11 @@ impl AssistantSettings {
                 EarlyPress::Wait
             },
             context: cfg.context.clone(),
-            triage: (cfg.auto && cfg.triage.enabled && cfg.triage.is_complete())
-                .then(|| cfg.triage.clone()),
+            triage: if cfg.auto && cfg.triage.enabled {
+                cfg.triage.chain(services)
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -108,15 +113,18 @@ pub enum AssistantEvent {
     TextPending { at: f64 },
     /// Appels du jour au modèle principal (échecs compris).
     Calls { model: String, today: u32 },
-    /// Verdict du tri sur une réplique.
-    Triaged { keep: bool, p: f64, at: f64 },
-    /// Tri en échec : la réplique est gardée ; `paused` : tri suspendu
-    /// [`TRIAGE_PAUSE`] s après trop d'échecs de suite.
-    TriageFailed {
-        message: String,
-        paused: bool,
+    /// Verdict du tri sur une réplique ; `relayed` : donné par le secours.
+    Triaged {
+        keep: bool,
+        p: f64,
+        relayed: bool,
         at: f64,
     },
+    /// Aucun serveur du tri n'a répondu : la réplique est gardée.
+    TriageFailed { message: String, at: f64 },
+    /// Un serveur du tri est sauté [`TRIAGE_PAUSE`] s après
+    /// [`TRIAGE_FAILURES`] échecs de suite.
+    TriagePaused { model: String, at: f64 },
 }
 
 enum Command {
@@ -135,8 +143,62 @@ enum Done {
     },
     Triage {
         key: String,
-        result: Result<f64, String>,
+        outcome: ChainOutcome,
     },
+}
+
+/// Serveur de décision et sa pause : après [`TRIAGE_FAILURES`] échecs de
+/// suite, il est sauté [`TRIAGE_PAUSE`] s (le suivant de la chaîne répond).
+struct Judge {
+    client: Arc<TriageClient>,
+    model: String,
+    failures: u32,
+    paused_until: f64,
+}
+
+impl Judge {
+    fn open(&self, now: f64) -> bool {
+        now >= self.paused_until
+    }
+
+    /// Échec à `now` : vrai s'il passe en pause.
+    fn failed(&mut self, now: f64) -> bool {
+        self.failures += 1;
+        if self.failures < TRIAGE_FAILURES {
+            return false;
+        }
+        self.failures = 0;
+        self.paused_until = now + TRIAGE_PAUSE;
+        true
+    }
+}
+
+/// Une réplique jugée par la chaîne : le serveur qui a répondu (indice,
+/// probabilité) et ceux qui ont échoué avant lui.
+#[derive(Debug, Clone, PartialEq)]
+struct ChainOutcome {
+    answered: Option<(usize, f64)>,
+    failures: Vec<(usize, String)>,
+}
+
+/// Essaie les serveurs `order` dans l'ordre, jusqu'au premier qui répond.
+fn run_chain(order: &[usize], ask: impl Fn(usize) -> Result<f64, String>) -> ChainOutcome {
+    let mut failures = Vec::new();
+    for &i in order {
+        match ask(i) {
+            Ok(p) => {
+                return ChainOutcome {
+                    answered: Some((i, p)),
+                    failures,
+                };
+            }
+            Err(e) => failures.push((i, e)),
+        }
+    }
+    ChainOutcome {
+        answered: None,
+        failures,
+    }
 }
 
 /// Ce que l'assistant lit d'une session de sous-titres.
@@ -171,12 +233,12 @@ pub struct Assistant {
 
 impl Assistant {
     /// Branche l'assistant sur la transcription de `source`.
-    /// `triage_key` : clé de la passerelle du tri, s'il en faut une.
+    /// `triage_keys` : clé de chaque serveur du tri, dans l'ordre.
     pub fn start(
         source: &Source,
         settings: AssistantSettings,
         key: String,
-        triage_key: Option<String>,
+        triage_keys: Vec<Option<String>>,
         events: mpsc::Sender<AssistantEvent>,
     ) -> Result<Self, String> {
         let readiness = if source.translated {
@@ -193,25 +255,31 @@ impl Assistant {
             settings.backup.clone(),
             calls.clone(),
         ));
-        let triage = settings
+        let judges: Vec<Judge> = settings
             .triage
-            .as_ref()
-            .map(|cfg| Arc::new(TriageClient::new(cfg, triage_key)));
+            .iter()
+            .zip(triage_keys.into_iter().chain(std::iter::repeat(None)))
+            .map(|(ep, key)| Judge {
+                client: Arc::new(TriageClient::new(ep, key)),
+                // Nom et adresse : le choix et le secours peuvent avoir le même modèle.
+                model: format!("{} ({})", ep.model, ep.base_url),
+                failures: 0,
+                paused_until: f64::NEG_INFINITY,
+            })
+            .collect();
         let (commands, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let worker = Worker {
             transcript: source.transcript.clone(),
             t0: source.t0,
             auto: settings.auto.then(|| {
-                if triage.is_some() {
+                if !judges.is_empty() {
                     Auto::with_triage()
                 } else {
                     Auto::new()
                 }
             }),
-            triage,
-            triage_failures: 0,
-            triage_paused_until: f64::NEG_INFINITY,
+            judges,
             anticipation: settings
                 .solicited
                 .then(|| Anticipation::new(readiness, settings.early)),
@@ -252,9 +320,8 @@ struct Worker {
     transcript: SharedTranscript,
     t0: Instant,
     auto: Option<Auto>,
-    triage: Option<Arc<TriageClient>>,
-    triage_failures: u32,
-    triage_paused_until: f64,
+    /// Serveurs du tri, dans l'ordre (choix, secours).
+    judges: Vec<Judge>,
     anticipation: Option<Anticipation>,
     settings: AssistantSettings,
     client: Arc<Client>,
@@ -311,54 +378,64 @@ impl Worker {
         }
     }
 
-    /// Chaque réplique jugée dans son fil ; tri en pause : gardée tout de suite.
+    /// Chaque réplique jugée dans son fil, par les serveurs ouverts dans
+    /// l'ordre ; aucun ouvert : gardée tout de suite.
     fn judge(&mut self, items: Vec<TriageItem>, now: f64, done: &mpsc::Sender<Done>) {
-        let client = self
-            .triage
-            .clone()
-            .filter(|_| now >= self.triage_paused_until);
+        let open: Vec<(usize, Arc<TriageClient>)> = self
+            .judges
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| j.open(now))
+            .map(|(i, j)| (i, j.client.clone()))
+            .collect();
         for item in items {
-            match &client {
-                Some(client) => {
-                    let (client, done) = (client.clone(), done.clone());
-                    std::thread::spawn(move || {
-                        let result = client.judge(&item.state);
-                        let _ = done.send(Done::Triage {
-                            key: item.key,
-                            result,
-                        });
-                    });
+            if open.is_empty() {
+                if let Some(auto) = self.auto.as_mut() {
+                    auto.verdict(&item.key, true);
                 }
-                None => {
-                    if let Some(auto) = self.auto.as_mut() {
-                        auto.verdict(&item.key, true);
-                    }
-                }
+                continue;
             }
+            let (open, done) = (open.clone(), done.clone());
+            std::thread::spawn(move || {
+                let order: Vec<usize> = open.iter().map(|(i, _)| *i).collect();
+                let outcome = run_chain(&order, |i| {
+                    let client = &open.iter().find(|(j, _)| *j == i).expect("serveur").1;
+                    client.judge(&item.state)
+                });
+                let _ = done.send(Done::Triage {
+                    key: item.key,
+                    outcome,
+                });
+            });
         }
     }
 
-    fn triaged(&mut self, key: &str, result: Result<f64, String>, at: f64) {
-        let keep = match (result, &self.triage) {
-            (Ok(p), Some(client)) => {
-                self.triage_failures = 0;
-                let keep = client.keeps(p);
-                self.emit(AssistantEvent::Triaged { keep, p, at });
-                keep
+    fn triaged(&mut self, key: &str, outcome: ChainOutcome, at: f64) {
+        for (i, _) in &outcome.failures {
+            if self.judges[*i].failed(at) {
+                let model = self.judges[*i].model.clone();
+                self.emit(AssistantEvent::TriagePaused { model, at });
             }
-            (Ok(_), None) => true,
-            (Err(message), _) => {
-                self.triage_failures += 1;
-                let paused = self.triage_failures >= TRIAGE_FAILURES;
-                if paused {
-                    self.triage_failures = 0;
-                    self.triage_paused_until = at + TRIAGE_PAUSE;
-                }
-                self.emit(AssistantEvent::TriageFailed {
-                    message,
-                    paused,
+        }
+        let keep = match outcome.answered {
+            Some((i, p)) => {
+                self.judges[i].failures = 0;
+                let keep = self.judges[i].client.keeps(p);
+                let relayed = i > 0;
+                self.emit(AssistantEvent::Triaged {
+                    keep,
+                    p,
+                    relayed,
                     at,
                 });
+                keep
+            }
+            None => {
+                let message = outcome
+                    .failures
+                    .last()
+                    .map_or_else(|| "aucun serveur".to_owned(), |(_, e)| e.clone());
+                self.emit(AssistantEvent::TriageFailed { message, at });
                 true
             }
         };
@@ -434,8 +511,8 @@ impl Worker {
     fn finish(&mut self, done: Done) {
         let at = self.now();
         match done {
-            Done::Triage { key, result } => {
-                self.triaged(&key, result, at);
+            Done::Triage { key, outcome } => {
+                self.triaged(&key, outcome, at);
                 return;
             }
             Done::Cards { req, result } => {
@@ -535,7 +612,7 @@ mod tests {
     #[test]
     fn settings_follow_the_configuration() {
         let mut cfg = AssistantConfig::default();
-        let s = AssistantSettings::from_config(&cfg);
+        let s = AssistantSettings::from_config(&cfg, &[]);
         assert!(s.solicited && !s.auto);
         // Sans mode auto, pas de fiche à montrer.
         assert!(!s.cards_on_screen);
@@ -544,10 +621,77 @@ mod tests {
         cfg.immediate_press = true;
         cfg.backup_model = Some(cfg.model.clone());
         cfg.auto = true;
-        let s = AssistantSettings::from_config(&cfg);
+        let s = AssistantSettings::from_config(&cfg, &[]);
         assert!(s.cards_on_screen);
         assert_eq!(s.early, EarlyPress::AskNow);
         // Un secours identique au modèle choisi n'en est pas un.
         assert_eq!(s.backup, None);
+        // Tri : serveur d'un service ; service retiré ou tri éteint, pas de tri.
+        cfg.triage.enabled = true;
+        cfg.triage.service = Some("s1".into());
+        cfg.triage.model = "decision".into();
+        let services = [ServiceConfig {
+            id: "s1".into(),
+            base_url: "https://passerelle.exemple/v1".into(),
+            protocol: voxbridge_core::config::TriageProtocol::Chat,
+            ..ServiceConfig::default()
+        }];
+        let chain = AssistantSettings::from_config(&cfg, &services).triage;
+        assert_eq!(chain[0].base_url, "https://passerelle.exemple/v1");
+        assert!(AssistantSettings::from_config(&cfg, &[]).triage.is_empty());
+        cfg.auto = false;
+        assert!(
+            AssistantSettings::from_config(&cfg, &services)
+                .triage
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_chain_stops_at_the_first_server_that_answers() {
+        let primary_down = |i: usize| {
+            if i == 0 {
+                Err("connexion refusée".to_owned())
+            } else {
+                Ok(0.8)
+            }
+        };
+        assert_eq!(
+            run_chain(&[0, 1], |_| Ok(0.4)),
+            ChainOutcome {
+                answered: Some((0, 0.4)),
+                failures: Vec::new()
+            }
+        );
+        assert_eq!(
+            run_chain(&[0, 1], primary_down),
+            ChainOutcome {
+                answered: Some((1, 0.8)),
+                failures: vec![(0, "connexion refusée".to_owned())]
+            }
+        );
+        // Premier en pause : seul le secours est essayé.
+        assert_eq!(run_chain(&[1], primary_down).answered, Some((1, 0.8)));
+        let none = run_chain(&[0, 1], |_| Err("pas de réponse en 2 s".to_owned()));
+        assert_eq!((none.answered, none.failures.len()), (None, 2));
+    }
+
+    #[test]
+    fn a_server_is_skipped_for_a_minute_after_three_failures() {
+        let ep = voxbridge_core::config::TriageConfig::local()
+            .endpoint(&[])
+            .unwrap();
+        let mut j = Judge {
+            client: Arc::new(TriageClient::new(&ep, None)),
+            model: ep.model.clone(),
+            failures: 0,
+            paused_until: f64::NEG_INFINITY,
+        };
+        assert!(j.open(0.0));
+        assert!(!j.failed(1.0) && !j.failed(2.0));
+        assert!(j.failed(3.0));
+        assert!(!j.open(62.9) && j.open(63.0));
+        // Le compte repart de zéro après la pause.
+        assert!(!j.failed(64.0));
     }
 }

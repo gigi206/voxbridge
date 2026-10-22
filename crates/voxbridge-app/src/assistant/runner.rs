@@ -54,6 +54,8 @@ pub struct AssistantView {
 pub struct TriageView {
     pub kept: u32,
     pub skipped: u32,
+    /// Verdicts donnés par le secours.
+    pub relayed: u32,
     /// Dernier échec (réplique gardée), effacé au verdict suivant.
     pub error: Option<String>,
 }
@@ -142,25 +144,26 @@ fn note(view: &mut AssistantView, event: &AssistantEvent) {
         }
         AssistantEvent::CardsFailed { message, .. } => view.cards_error = Some(message.clone()),
         AssistantEvent::Calls { model, today } => view.calls = Some((model.clone(), *today)),
-        AssistantEvent::Triaged { keep, .. } => {
+        AssistantEvent::Triaged { keep, relayed, .. } => {
             let t = view.triage.get_or_insert_default();
             if *keep {
                 t.kept += 1;
             } else {
                 t.skipped += 1;
             }
-            t.error = None;
+            t.relayed += u32::from(*relayed);
+            if !relayed {
+                t.error = None;
+            }
         }
-        AssistantEvent::TriageFailed {
-            message, paused, ..
-        } => {
+        AssistantEvent::TriageFailed { message, .. } => {
             let t = view.triage.get_or_insert_default();
             t.kept += 1;
-            t.error = Some(if *paused {
-                format!("{message} ; tri suspendu 1 min, tout est envoyé")
-            } else {
-                message.clone()
-            });
+            t.error = Some(message.clone());
+        }
+        AssistantEvent::TriagePaused { model, .. } => {
+            view.triage.get_or_insert_default().error =
+                Some(format!("{model} sauté 1 min après 3 échecs de suite"));
         }
         _ => {}
     }
@@ -186,16 +189,30 @@ fn run(
         fail("clé Gemini absente (à enregistrer dans l'interface)".into());
         return;
     };
-    // Passerelle : sa clé (trousseau, sinon variable d'environnement).
-    let triage_key = settings
-        .triage
-        .as_ref()
-        .filter(|t| t.protocol == TriageProtocol::Chat)
-        .and_then(|_| secrets::triage_api_key().map(|(key, _)| key));
-    let triage_on = settings.triage.is_some();
+    // Clé de chaque serveur du tri : celle de son service ; une passerelle
+    // donnée à la main (commande) prend celle du trousseau, sinon de la
+    // variable. Une passerelle sans clé est écartée : elle refuserait, et le
+    // texte des répliques ne lui est pas envoyé pour rien.
+    let mut settings = settings;
+    let (chain, triage_keys): (Vec<_>, Vec<_>) = std::mem::take(&mut settings.triage)
+        .into_iter()
+        .map(|t| {
+            let key = match &t.service {
+                Some(id) => secrets::service_key(id),
+                None if t.protocol == TriageProtocol::Chat => {
+                    secrets::triage_api_key().map(|(key, _)| key)
+                }
+                None => None,
+            };
+            (t, key)
+        })
+        .filter(|(t, key)| t.protocol != TriageProtocol::Chat || key.is_some())
+        .unzip();
+    settings.triage = chain;
+    let triage_on = !settings.triage.is_empty();
     let (tx, events) = mpsc::channel();
     let cards_on_screen = settings.cards_on_screen;
-    let assistant = match Assistant::start(&source, settings, key, triage_key, tx) {
+    let assistant = match Assistant::start(&source, settings, key, triage_keys, tx) {
         Ok(a) => a,
         Err(e) => {
             fail(format!("démarrage impossible : {e}"));

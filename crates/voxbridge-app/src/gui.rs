@@ -303,6 +303,7 @@ struct VoxApp {
     models: ModelList,
     /// Modèles locaux : téléchargements et suppressions.
     local_models: LocalModels,
+    services_ui: options::ServicesUi,
     dictation: dictation::DictationUi,
     subtitles: subtitles::SubtitlesUi,
     assistant: assistant::AssistantUi,
@@ -397,6 +398,7 @@ impl VoxApp {
             reading: ReadingUi::default(),
             models: ModelList::default(),
             local_models: LocalModels::default(),
+            services_ui: options::ServicesUi::default(),
             dictation: dictation::DictationUi::default(),
             subtitles: subtitles::SubtitlesUi::default(),
             assistant: assistant::AssistantUi::default(),

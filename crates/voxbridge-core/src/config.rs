@@ -381,6 +381,8 @@ pub struct AppConfig {
     pub dictation: DictationConfig,
     pub subtitles: SubtitlesConfig,
     pub assistant: AssistantConfig,
+    /// Services en ligne ajoutés par l'utilisateur (aucun par défaut).
+    pub services: Vec<ServiceConfig>,
 }
 
 /// Assistant en direct (lit la transcription des sous-titres).
@@ -443,13 +445,95 @@ pub enum TriageProtocol {
 #[serde(default)]
 pub struct TriageConfig {
     pub enabled: bool,
+    /// Service des Options qui sert `model` ; aucun : serveur à `base_url`
+    /// (`protocol`), d'ordinaire le serveur local.
+    pub service: Option<String>,
     pub protocol: TriageProtocol,
-    /// Adresse versionnée, sans le chemin final.
+    /// Adresse versionnée, sans le chemin final (sans service).
     pub base_url: String,
     pub model: String,
     /// Seuil en centièmes : au-dessous, la réplique n'est pas envoyée seule.
     /// Propre à chaque modèle (d3-mini 30, validé ; un autre : à régler).
     pub threshold: u8,
+    /// Secours : autre modèle de décision, essayé quand le premier ne répond
+    /// pas (aucun d'office).
+    pub backup: Option<DecisionRef>,
+}
+
+/// Un modèle de décision choisi : service des Options, ou serveur local
+/// System One (`base_url`) ; seuil propre.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DecisionRef {
+    pub service: Option<String>,
+    pub base_url: String,
+    pub model: String,
+    pub threshold: u8,
+}
+
+/// Ce que sait faire un modèle d'un service (reconnu par « Tester et
+/// découvrir »).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Capability {
+    /// Répond au format System One (une probabilité) : tri.
+    Decision,
+    /// Répond en texte libre (pas encore utilisé).
+    Text,
+    /// Pas essayé, ou réponse inattendue.
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceModel {
+    pub id: String,
+    pub capability: Capability,
+}
+
+/// Service en ligne ajouté par l'utilisateur (Gemini a sa propre section) :
+/// rien n'est pré-rempli. Sa clé est dans le trousseau, sous son identifiant.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceConfig {
+    /// Donné à la création, jamais tiré du nom (un renommage garde la clé).
+    pub id: String,
+    pub name: String,
+    pub protocol: TriageProtocol,
+    /// Adresse versionnée, sans le chemin final.
+    pub base_url: String,
+    /// Modèles trouvés au dernier essai.
+    pub models: Vec<ServiceModel>,
+}
+
+/// Serveur de décision prêt à interroger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionEndpoint {
+    pub protocol: TriageProtocol,
+    pub base_url: String,
+    pub model: String,
+    pub threshold: u8,
+    /// Service dont la clé sert (aucun : adresse donnée directement).
+    pub service: Option<String>,
+}
+
+/// Pourquoi le serveur de décision choisi ne peut pas servir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndpointError {
+    /// Adresse ou modèle manquant.
+    Incomplete,
+    /// Le service choisi a été retiré des Options (son identifiant).
+    ServiceGone(String),
+}
+
+impl std::fmt::Display for EndpointError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EndpointError::Incomplete => f.write_str("adresse ou modèle manquant"),
+            EndpointError::ServiceGone(id) => write!(f, "service {id} retiré des Options"),
+        }
+    }
 }
 
 impl TriageConfig {
@@ -457,10 +541,12 @@ impl TriageConfig {
     pub fn local() -> Self {
         Self {
             enabled: false,
+            service: None,
             protocol: TriageProtocol::SystemOne,
             base_url: "http://127.0.0.1:8899/v1".into(),
             model: "d3-mini".into(),
             threshold: 30,
+            backup: None,
         }
     }
 
@@ -469,10 +555,12 @@ impl TriageConfig {
     pub fn gateway() -> Self {
         Self {
             enabled: false,
+            service: None,
             protocol: TriageProtocol::Chat,
             base_url: String::new(),
             model: String::new(),
             threshold: 30,
+            backup: None,
         }
     }
 
@@ -480,6 +568,76 @@ impl TriageConfig {
     pub fn is_complete(&self) -> bool {
         !self.base_url.trim().is_empty() && !self.model.trim().is_empty()
     }
+
+    /// Serveur choisi, d'après les services des Options.
+    pub fn endpoint(&self, services: &[ServiceConfig]) -> Result<DecisionEndpoint, EndpointError> {
+        resolve(
+            self.service.as_ref(),
+            self.protocol,
+            &self.base_url,
+            &self.model,
+            self.threshold,
+            services,
+        )
+    }
+
+    /// Secours, s'il y en a un.
+    pub fn backup_endpoint(
+        &self,
+        services: &[ServiceConfig],
+    ) -> Option<Result<DecisionEndpoint, EndpointError>> {
+        self.backup.as_ref().map(|b| {
+            resolve(
+                b.service.as_ref(),
+                TriageProtocol::SystemOne,
+                &b.base_url,
+                &b.model,
+                b.threshold,
+                services,
+            )
+        })
+    }
+
+    /// Serveurs à essayer dans l'ordre : le choix, puis le secours (ceux qui
+    /// peuvent servir).
+    pub fn chain(&self, services: &[ServiceConfig]) -> Vec<DecisionEndpoint> {
+        std::iter::once(self.endpoint(services))
+            .chain(self.backup_endpoint(services))
+            .filter_map(Result::ok)
+            .collect()
+    }
+}
+
+/// Serveur d'un modèle de décision : celui de son service, sinon `base_url`.
+fn resolve(
+    service: Option<&String>,
+    protocol: TriageProtocol,
+    base_url: &str,
+    model: &str,
+    threshold: u8,
+    services: &[ServiceConfig],
+) -> Result<DecisionEndpoint, EndpointError> {
+    let model = model.trim();
+    let (protocol, base_url) = match service {
+        Some(id) => {
+            let s = services
+                .iter()
+                .find(|s| &s.id == id)
+                .ok_or_else(|| EndpointError::ServiceGone(id.clone()))?;
+            (s.protocol, s.base_url.trim())
+        }
+        None => (protocol, base_url.trim()),
+    };
+    if model.is_empty() || base_url.is_empty() {
+        return Err(EndpointError::Incomplete);
+    }
+    Ok(DecisionEndpoint {
+        protocol,
+        base_url: base_url.to_owned(),
+        model: model.to_owned(),
+        threshold,
+        service: service.cloned(),
+    })
 }
 
 impl Default for TriageConfig {
@@ -595,11 +753,107 @@ mod tests {
         // Passerelle : aucun service pré-rempli.
         assert!(!TriageConfig::gateway().is_complete());
         assert!(TriageConfig::local().is_complete());
+        assert!(cfg.services.is_empty());
         let partial = r#"{"assistant":{"triage":{"enabled":true,"protocol":"chat"}}}"#;
         let cfg: AppConfig = serde_json::from_str(partial).unwrap();
         assert!(cfg.assistant.triage.enabled);
         assert_eq!(cfg.assistant.triage.protocol, TriageProtocol::Chat);
         assert_eq!(cfg.assistant.triage.model, "d3-mini");
+    }
+
+    /// Bloc `[assistant.triage]` du fichier de l'utilisateur (2026-10-22), mot pour mot.
+    #[test]
+    fn the_user_triage_block_still_reads_and_points_at_the_local_server() {
+        let text = "[assistant]\nauto = true\n\n[assistant.triage]\nenabled = true\n\
+                    protocol = \"systemone\"\nbase_url = \"http://127.0.0.1:8899/v1\"\n\
+                    model = \"d3-mini\"\nthreshold = 30\n";
+        let cfg: AppConfig = toml::from_str(text).unwrap();
+        let t = &cfg.assistant.triage;
+        assert!(t.enabled && t.service.is_none());
+        assert_eq!(
+            t.endpoint(&cfg.services),
+            Ok(DecisionEndpoint {
+                protocol: TriageProtocol::SystemOne,
+                base_url: "http://127.0.0.1:8899/v1".into(),
+                model: "d3-mini".into(),
+                threshold: 30,
+                service: None,
+            })
+        );
+        // Aller-retour : rien ne se perd, et les services s'écrivent.
+        let mut cfg = cfg;
+        cfg.services.push(ServiceConfig {
+            id: "s1".into(),
+            name: "Passerelle".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "https://passerelle.exemple/v1".into(),
+            models: vec![ServiceModel {
+                id: "decision".into(),
+                capability: Capability::Decision,
+            }],
+        });
+        let back: AppConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn a_triage_on_a_service_uses_its_address_and_keeps_a_removed_one() {
+        let services = vec![ServiceConfig {
+            id: "s1".into(),
+            name: "Passerelle".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "https://passerelle.exemple/v1".into(),
+            models: Vec::new(),
+        }];
+        let t = TriageConfig {
+            enabled: true,
+            service: Some("s1".into()),
+            model: "decision".into(),
+            threshold: 20,
+            ..TriageConfig::local()
+        };
+        let ep = t.endpoint(&services).unwrap();
+        assert_eq!(
+            (ep.protocol, ep.base_url.as_str(), ep.service.as_deref()),
+            (
+                TriageProtocol::Chat,
+                "https://passerelle.exemple/v1",
+                Some("s1")
+            )
+        );
+        assert_eq!(
+            t.endpoint(&[]),
+            Err(EndpointError::ServiceGone("s1".into()))
+        );
+        let no_model = TriageConfig {
+            model: " ".into(),
+            ..t.clone()
+        };
+        assert_eq!(no_model.endpoint(&services), Err(EndpointError::Incomplete));
+        assert_eq!(
+            TriageConfig::gateway().endpoint(&[]),
+            Err(EndpointError::Incomplete)
+        );
+        // Secours : le serveur local ; chaîne dans l'ordre, sans ce qui ne peut pas servir.
+        let with_backup = TriageConfig {
+            model: "decision".into(),
+            backup: Some(DecisionRef {
+                service: None,
+                base_url: "http://127.0.0.1:8899/v1".into(),
+                model: "d3-mini".into(),
+                threshold: 30,
+            }),
+            ..t
+        };
+        let chain = with_backup.chain(&services);
+        assert_eq!(
+            chain.iter().map(|e| e.model.as_str()).collect::<Vec<_>>(),
+            ["decision", "d3-mini"]
+        );
+        assert_eq!(chain[1].protocol, TriageProtocol::SystemOne);
+        assert_eq!((chain[0].threshold, chain[1].threshold), (20, 30));
+        // Service du choix retiré : le secours seul.
+        assert_eq!(with_backup.chain(&[]).len(), 1);
     }
 
     #[test]

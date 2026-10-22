@@ -11,7 +11,7 @@ use std::sync::{Arc, mpsc};
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
-use voxbridge_core::config::TriageConfig;
+use voxbridge_core::config::{DecisionRef, TriageConfig};
 use voxbridge_core::transcript::Voice;
 
 use super::runner::{AssistantRunner, RunnerOptions, lock_view};
@@ -59,6 +59,20 @@ pub struct AssistantArgs {
     /// Nom du modèle de décision.
     #[arg(long)]
     tri_modele: Option<String>,
+    /// Tri par un service des Options (nom ou identifiant), avec --tri-modele.
+    #[arg(long, conflicts_with = "tri_passerelle", requires = "tri_modele")]
+    tri_service: Option<String>,
+    /// Secours du tri : modèle d'un serveur local System One (adresse par
+    /// --tri-secours-adresse, sinon celle du serveur local) ou d'un service
+    /// (--tri-secours-service) ; seuil 0,30.
+    #[arg(long)]
+    tri_secours: Option<String>,
+    /// Adresse du serveur local du secours (System One).
+    #[arg(long, requires = "tri_secours")]
+    tri_secours_adresse: Option<String>,
+    /// Service des Options qui sert le secours (nom ou identifiant).
+    #[arg(long, requires = "tri_secours", conflicts_with = "tri_secours_adresse")]
+    tri_secours_service: Option<String>,
     /// Seuil du tri, en centièmes (propre au modèle).
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..100))]
     tri_seuil: Option<u8>,
@@ -73,7 +87,8 @@ pub struct AssistantArgs {
 }
 
 pub fn run(args: AssistantArgs) -> Result<()> {
-    let mut cfg = settings::peek().assistant;
+    let app = settings::peek();
+    let mut cfg = app.assistant;
     cfg.auto |= args.auto;
     cfg.solicited &= !args.sans_sollicite;
     if let Some(model) = &args.assistant_model {
@@ -89,7 +104,39 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     if args.tri_passerelle {
         cfg.triage = TriageConfig::gateway();
     }
-    cfg.triage.enabled |= args.tri || args.tri_passerelle;
+    if let Some(name) = &args.tri_service {
+        let Some(service) = app
+            .services
+            .iter()
+            .find(|s| s.name == *name || s.id == *name)
+        else {
+            bail!("aucun service « {name} » dans les Options");
+        };
+        cfg.triage.service = Some(service.id.clone());
+    }
+    if let Some(model) = &args.tri_secours {
+        let service = match &args.tri_secours_service {
+            Some(name) => match app
+                .services
+                .iter()
+                .find(|s| s.name == *name || s.id == *name)
+            {
+                Some(s) => Some(s.id.clone()),
+                None => bail!("aucun service « {name} » dans les Options"),
+            },
+            None => None,
+        };
+        cfg.triage.backup = Some(DecisionRef {
+            service,
+            base_url: args
+                .tri_secours_adresse
+                .clone()
+                .unwrap_or_else(|| TriageConfig::local().base_url),
+            model: model.clone(),
+            threshold: 30,
+        });
+    }
+    cfg.triage.enabled |= args.tri || args.tri_passerelle || args.tri_service.is_some();
     if let Some(url) = &args.tri_adresse {
         cfg.triage.base_url = url.clone();
     }
@@ -105,7 +152,13 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     let Some((key, _)) = secrets::gemini_api_key() else {
         bail!("clé Gemini absente (à enregistrer dans l'interface)");
     };
-    let settings = AssistantSettings::from_config(&cfg);
+    if cfg.auto
+        && cfg.triage.enabled
+        && let Err(e) = cfg.triage.endpoint(&app.services)
+    {
+        eprintln!("Assistant : tri impossible ({e}) : les répliques partent sans tri");
+    }
+    let settings = AssistantSettings::from_config(&cfg, &app.services);
     let modes: Vec<&str> = [(settings.auto, "auto"), (settings.solicited, "sollicité")]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -128,9 +181,10 @@ pub fn run(args: AssistantArgs) -> Result<()> {
             ""
         }
     );
-    if let Some(t) = &settings.triage {
+    for (i, t) in settings.triage.iter().enumerate() {
         eprintln!(
-            "Assistant : tri par {} ({}), seuil {:.2}",
+            "Assistant : {} par {} ({}), seuil {:.2}",
+            if i == 0 { "tri" } else { "secours du tri" },
             t.model,
             t.base_url,
             f64::from(t.threshold) / 100.0
@@ -330,21 +384,26 @@ impl AssistantCli {
             AssistantEvent::Calls { model, today } => {
                 self.calls = Some((model.clone(), *today));
             }
-            AssistantEvent::Triaged { keep, p, at } => {
-                let what = if *keep { "gardée" } else { "écartée" };
-                println!("[{at:7.2}] Assistant        tri : réplique {what} ({p:.2})");
-                self.log(json!({"t": at, "evt": "tri", "garde": keep, "p": p}));
-            }
-            AssistantEvent::TriageFailed {
-                message,
-                paused,
+            AssistantEvent::Triaged {
+                keep,
+                p,
+                relayed,
                 at,
             } => {
-                let pause = if *paused { " ; tri suspendu 1 min" } else { "" };
+                let what = if *keep { "gardée" } else { "écartée" };
+                let by = if *relayed { ", par le secours" } else { "" };
+                println!("[{at:7.2}] Assistant        tri : réplique {what} ({p:.2}{by})");
+                self.log(json!({"t": at, "evt": "tri", "garde": keep, "p": p, "secours": relayed}));
+            }
+            AssistantEvent::TriageFailed { message, at } => {
+                println!("[{at:7.2}] Assistant        tri : ÉCHEC {message} (réplique gardée)");
+                self.log(json!({"t": at, "evt": "echec_tri", "message": message}));
+            }
+            AssistantEvent::TriagePaused { model, at } => {
                 println!(
-                    "[{at:7.2}] Assistant        tri : ÉCHEC {message} (réplique gardée{pause})"
+                    "[{at:7.2}] Assistant        tri : {model} sauté 1 min (3 échecs de suite)"
                 );
-                self.log(json!({"t": at, "evt": "echec_tri", "message": message, "pause": paused}));
+                self.log(json!({"t": at, "evt": "pause_tri", "modele": model}));
             }
         }
     }

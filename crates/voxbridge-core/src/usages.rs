@@ -4,8 +4,8 @@
 //! configuration utilise » (onglets et page Options).
 
 use crate::config::{
-    AppConfig, DictationConfig, EngineKind, HibikiWeights, LocalAsr, ReaderEngine, SubtitleEngine,
-    SubtitlesConfig, TriageConfig,
+    AppConfig, DecisionEndpoint, DictationConfig, EndpointError, EngineKind, HibikiWeights,
+    LocalAsr, ReaderEngine, ServiceConfig, SubtitleEngine, SubtitlesConfig, TriageConfig,
 };
 
 /// Modèle à télécharger, sur cette machine.
@@ -39,6 +39,8 @@ pub struct Engine {
     pub label: String,
     pub sink: Sink,
     pub parts: Vec<LocalPart>,
+    /// Service des Options qui le sert (identifiant).
+    pub service: Option<String>,
 }
 
 /// Une fonction de voxbridge et ce qui la fait tourner.
@@ -63,6 +65,7 @@ fn gemini(model: &str) -> Engine {
         label: format!("Gemini · {model}"),
         sink: Sink::Google,
         parts: Vec::new(),
+        service: None,
     }
 }
 
@@ -71,6 +74,7 @@ fn local(label: &str, parts: &[LocalPart]) -> Engine {
         label: label.to_owned(),
         sink: Sink::Local,
         parts: parts.to_vec(),
+        service: None,
     }
 }
 
@@ -105,19 +109,37 @@ pub fn sink_of(base_url: &str) -> Sink {
     }
 }
 
-fn triage_engine(t: &TriageConfig) -> Engine {
-    if !t.is_complete() {
-        return Engine {
-            label: "adresse ou modèle manquant".into(),
-            sink: Sink::Nowhere,
-            parts: Vec::new(),
-        };
-    }
-    let sink = sink_of(&t.base_url);
-    Engine {
-        label: format!("{} · seuil {}", t.model.trim(), hundredths(t.threshold)),
-        sink,
+fn triage_engine(t: &TriageConfig, services: &[ServiceConfig]) -> Engine {
+    decision_engine(t.endpoint(services), t.service.as_ref(), services)
+}
+
+fn decision_engine(
+    resolved: Result<DecisionEndpoint, EndpointError>,
+    service: Option<&String>,
+    services: &[ServiceConfig],
+) -> Engine {
+    let missing = |label: &str| Engine {
+        label: label.to_owned(),
+        sink: Sink::Nowhere,
         parts: Vec::new(),
+        service: service.cloned(),
+    };
+    match resolved {
+        Err(EndpointError::Incomplete) => missing("adresse ou modèle manquant"),
+        Err(EndpointError::ServiceGone(_)) => missing("service retiré des Options"),
+        Ok(ep) => {
+            let name = ep
+                .service
+                .as_ref()
+                .and_then(|id| services.iter().find(|s| &s.id == id))
+                .map_or(String::new(), |s| format!(" · {}", s.name));
+            Engine {
+                label: format!("{}{name} · seuil {}", ep.model, hundredths(ep.threshold)),
+                sink: sink_of(&ep.base_url),
+                parts: Vec::new(),
+                service: ep.service,
+            }
+        }
     }
 }
 
@@ -291,8 +313,16 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
         Usage {
             name: "Assistant · tri",
             active: a.auto && a.triage.enabled,
-            choice: triage_engine(&a.triage),
-            backups: Vec::new(),
+            choice: triage_engine(&a.triage, &cfg.services),
+            backups: a
+                .triage
+                .backup_endpoint(&cfg.services)
+                .map(|r| {
+                    let service = a.triage.backup.as_ref().and_then(|b| b.service.as_ref());
+                    decision_engine(r, service, &cfg.services)
+                })
+                .into_iter()
+                .collect(),
         },
     ]
 }
@@ -452,16 +482,64 @@ mod tests {
     fn a_gateway_sends_to_its_host_and_an_incomplete_one_nowhere() {
         let t = TriageConfig {
             enabled: true,
+            service: None,
             protocol: TriageProtocol::Chat,
             base_url: "https://passerelle.exemple:8443/v1".into(),
             model: "decision".into(),
             threshold: 25,
+            backup: None,
         };
-        let e = triage_engine(&t);
+        let e = triage_engine(&t, &[]);
         assert_eq!(e.sink, Sink::Remote("passerelle.exemple".into()));
         assert_eq!(e.label, "decision · seuil 0,25");
-        assert_eq!(triage_engine(&TriageConfig::gateway()).sink, Sink::Nowhere);
+        assert_eq!(
+            triage_engine(&TriageConfig::gateway(), &[]).sink,
+            Sink::Nowhere
+        );
         assert_eq!(host("http://[::1]:8899/v1"), "::1");
         assert_eq!(host("http://localhost:8899"), "localhost");
+        // Par un service des Options : son adresse, son nom ; retiré, rien ne part.
+        let services = vec![ServiceConfig {
+            id: "s1".into(),
+            name: "Passerelle".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "https://autre.exemple/v1".into(),
+            models: Vec::new(),
+        }];
+        let via = TriageConfig {
+            service: Some("s1".into()),
+            ..t
+        };
+        let e = triage_engine(&via, &services);
+        assert_eq!(e.label, "decision · Passerelle · seuil 0,25");
+        assert_eq!(e.sink, Sink::Remote("autre.exemple".into()));
+        assert_eq!(e.service.as_deref(), Some("s1"));
+        // Secours : listé après le choix, avec sa destination.
+        let mut cfg = AppConfig {
+            services: services.clone(),
+            ..AppConfig::default()
+        };
+        cfg.assistant.auto = true;
+        cfg.assistant.triage = TriageConfig {
+            backup: Some(crate::config::DecisionRef {
+                service: None,
+                base_url: "http://127.0.0.1:8899/v1".into(),
+                model: "d3-mini".into(),
+                threshold: 30,
+            }),
+            ..via.clone()
+        };
+        let u = usages(&cfg);
+        let tri = find(&u, "Assistant · tri");
+        assert_eq!(tri.backups.len(), 1);
+        assert_eq!(
+            (tri.backups[0].label.as_str(), &tri.backups[0].sink),
+            ("d3-mini · seuil 0,30", &Sink::Local)
+        );
+        let gone = triage_engine(&via, &[]);
+        assert_eq!(
+            (gone.label.as_str(), gone.sink),
+            ("service retiré des Options", Sink::Nowhere)
+        );
     }
 }
