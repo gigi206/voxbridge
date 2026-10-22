@@ -14,7 +14,7 @@
 //! Les textes envoyés reprennent mot pour mot ceux des mesures (spike S-i,
 //! `spike_assistant`). Mesures : `docs/spikes/S-i-assistant.md`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -268,6 +268,42 @@ pub struct CardsRequest {
     segments: Vec<SegmentKey>,
 }
 
+/// Tri du mode auto par un modèle de décision (API System One, E5b-E7) :
+/// une question oui/non par réplique, avec les 2 précédentes en contexte. La
+/// seule des questions essayées qui garde toutes les erreurs du dialogue
+/// d'essai tout en écartant l'échange courant (`samples/assistant/`).
+pub const TRIAGE_QUESTION: &str = "monde_en";
+pub const TRIAGE_INSTRUCTIONS: &str = "Does the new line say something about the world in general, \
+     not only about the speakers' own lives, that someone could look up?";
+const TRIAGE_CONTEXT: usize = 2;
+
+/// Réplique à faire juger par le modèle de décision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TriageItem {
+    /// À rendre avec le verdict ([`Auto::verdict`]).
+    pub key: String,
+    /// Texte envoyé (`state` de System One), tel que mesuré.
+    pub state: String,
+    /// Segments de la réplique jugée.
+    pub segments: Vec<SegmentKey>,
+}
+
+/// Ce que le mode auto demande à `now`.
+#[derive(Debug)]
+pub enum AutoStep {
+    Wait,
+    /// Répliques à juger avant de décider.
+    Triage(Vec<TriageItem>),
+    Send(CardsRequest),
+}
+
+#[derive(Debug, Default)]
+struct Verdicts {
+    /// Réplique (nom et texte) → gardée.
+    given: HashMap<String, bool>,
+    asked: HashSet<String>,
+}
+
 /// Mode auto : quand demander des fiches, et lesquelles garder.
 #[derive(Debug, Default)]
 pub struct Auto {
@@ -276,6 +312,33 @@ pub struct Auto {
     failures: u32,
     retry_at: f64,
     given: Vec<Card>,
+    /// Tri actif : une réplique écartée ne déclenche jamais de demande, elle
+    /// part avec la suivante gardée.
+    triage: Option<Verdicts>,
+}
+
+fn triage_key(r: &Reply) -> String {
+    format!("{}\u{1f}{}", r.name, r.text)
+}
+
+/// Texte jugé pour la réplique `i` : les 2 précédentes, puis elle.
+fn triage_state(all: &[Reply], i: usize) -> String {
+    let context: Vec<String> = all[i.saturating_sub(TRIAGE_CONTEXT)..i]
+        .iter()
+        .map(|r| format!("{} : {}", r.name, r.text))
+        .collect();
+    let head = if context.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Conversation en cours (transcription automatique) :\n{}\n\n",
+            context.join("\n")
+        )
+    };
+    format!(
+        "{head}Nouvelle réplique, de {} : « {} »",
+        all[i].name, all[i].text
+    )
 }
 
 impl Auto {
@@ -283,44 +346,131 @@ impl Auto {
         Self::default()
     }
 
-    /// Demande à envoyer à `now`, s'il y en a une : une réplique terminée
-    /// (sa voix ne parle plus, plus de texte provisoire) contient du texte
-    /// pas encore analysé, ou ce texte attend depuis [`AUTO_MAX_WAIT`].
-    pub fn next(&mut self, t: &Transcript, now: f64) -> Option<CardsRequest> {
-        if self.in_flight || now < self.retry_at {
-            return None;
+    /// Avec tri : à piloter par [`Auto::step`].
+    pub fn with_triage() -> Self {
+        Self {
+            triage: Some(Verdicts::default()),
+            ..Self::default()
         }
-        let oldest = t
+    }
+
+    /// Sans tri : la demande à envoyer à `now`, s'il y en a une.
+    pub fn next(&mut self, t: &Transcript, now: f64) -> Option<CardsRequest> {
+        debug_assert!(self.triage.is_none(), "avec tri, passer par step");
+        match self.step(t, now) {
+            AutoStep::Send(req) => Some(req),
+            _ => None,
+        }
+    }
+
+    /// Verdict du modèle de décision pour [`TriageItem::key`] (gardée aussi
+    /// quand le tri échoue : la réplique part comme sans tri).
+    pub fn verdict(&mut self, key: &str, keep: bool) {
+        if let Some(v) = self.triage.as_mut() {
+            v.asked.remove(key);
+            v.given.insert(key.to_owned(), keep);
+        }
+    }
+
+    /// Ce qu'il faut faire à `now`. Une demande part quand une réplique
+    /// terminée (sa voix ne parle plus, plus de texte provisoire) contient du
+    /// texte pas encore analysé, ou que ce texte attend depuis
+    /// [`AUTO_MAX_WAIT`]. Avec tri, il faut en plus qu'une des répliques non
+    /// analysées soit gardée ; les écartées ne comptent pas pour l'attente
+    /// maximale (sinon une réplique écartée ancienne ferait partir les
+    /// suivantes inachevées). Une réplique est jugée dès qu'elle est complète
+    /// (suivie d'une autre, ou terminée) ou qu'elle attend depuis
+    /// [`AUTO_MAX_WAIT`], sur son texte définitif ; un texte qui s'allonge est
+    /// rejugé.
+    pub fn step(&mut self, t: &Transcript, now: f64) -> AutoStep {
+        let analysed = &self.analysed;
+        let all = replies_with(t, false);
+        let new = |r: &Reply| r.segments.iter().any(|k| !analysed.contains(k));
+        let (Some(first), Some(last)) = (all.iter().position(new), all.iter().rposition(new))
+        else {
+            return AutoStep::Wait;
+        };
+        let arrived: HashMap<SegmentKey, f64> = t
             .entries()
             .iter()
-            .filter(|e| !e.text.trim().is_empty() && !self.analysed.contains(&(e.voice, e.id)))
-            .map(|e| e.arrived)
-            .reduce(f64::min)?;
-        let all = replies_with(t, false);
-        let new = |r: &Reply| r.segments.iter().any(|k| !self.analysed.contains(k));
-        let first = all.iter().position(new)?;
-        let last = all.iter().rposition(new)?;
-        let open = &all[last];
-        let finished = settled(t, open.voice) && !all[first..=last].iter().any(|r| r.provisional);
-        if !finished && now - oldest < AUTO_MAX_WAIT {
-            return None;
+            .map(|e| ((e.voice, e.id), e.arrived))
+            .collect();
+        // Plus vieux texte non analysé d'une réplique.
+        let oldest = |r: &Reply| {
+            r.segments
+                .iter()
+                .filter(|k| !analysed.contains(k))
+                .filter_map(|k| arrived.get(k).copied())
+                .reduce(f64::min)
+        };
+        let pending = &all[first..=last];
+        let finished = settled(t, all[last].voice) && !pending.iter().any(|r| r.provisional);
+        let mut items = Vec::new();
+        if let Some(v) = self.triage.as_ref() {
+            for (i, r) in all.iter().enumerate().take(last + 1).skip(first) {
+                let complete = i < last || finished;
+                let overdue = oldest(r).is_some_and(|o| now - o >= AUTO_MAX_WAIT);
+                let key = triage_key(r);
+                if new(r)
+                    && !r.provisional
+                    && (complete || overdue)
+                    && !v.given.contains_key(&key)
+                    && !v.asked.contains(&key)
+                {
+                    items.push(TriageItem {
+                        key,
+                        state: triage_state(&all, i),
+                        segments: r.segments.clone(),
+                    });
+                }
+            }
         }
+        if !items.is_empty() {
+            let v = self.triage.as_mut().expect("tri actif");
+            v.asked.extend(items.iter().map(|i| i.key.clone()));
+            return AutoStep::Triage(items);
+        }
+        if self.in_flight || now < self.retry_at {
+            return AutoStep::Wait;
+        }
+        let verdict = |r: &Reply| {
+            self.triage
+                .as_ref()
+                .and_then(|v| v.given.get(&triage_key(r)).copied())
+        };
+        let Some(oldest) = pending
+            .iter()
+            .filter(|r| verdict(r) != Some(false))
+            .filter_map(oldest)
+            .reduce(f64::min)
+        else {
+            // Tout est écarté : la prochaine réplique gardée les emmènera.
+            return AutoStep::Wait;
+        };
+        if !finished && now - oldest < AUTO_MAX_WAIT {
+            return AutoStep::Wait;
+        }
+        if self.triage.is_some() && !pending.iter().any(|r| verdict(r) == Some(true)) {
+            return AutoStep::Wait;
+        }
+        let open = &all[last];
         let (start, sent) = window(&all, last);
         let from = all[first.max(start)].number;
         let upto = open.number;
         // Les répliques trop anciennes pour la fenêtre sont abandonnées.
-        let segments = all[first..=last]
+        let segments = pending
             .iter()
             .flat_map(|r| r.segments.iter().copied())
             .collect();
-        self.in_flight = true;
-        Some(CardsRequest {
+        let req = CardsRequest {
             prompt: cards_prompt(sent, from, upto),
             from,
             upto,
             sent: sent.to_vec(),
             segments,
-        })
+        };
+        self.in_flight = true;
+        AutoStep::Send(req)
     }
 
     /// Réponse reçue : fiches nouvelles retenues (réplique dans la plage
@@ -998,6 +1148,154 @@ mod tests {
         assert!(auto.next(&t, 11.9).is_none());
         let req = auto.next(&t, 12.0).expect("attente maximale");
         assert_eq!((req.from, req.upto), (1, 1));
+    }
+
+    fn judged(step: AutoStep) -> Vec<TriageItem> {
+        match step {
+            AutoStep::Triage(items) => items,
+            other => panic!("tri attendu : {other:?}"),
+        }
+    }
+
+    fn sent(step: AutoStep) -> CardsRequest {
+        match step {
+            AutoStep::Send(req) => req,
+            other => panic!("demande attendue : {other:?}"),
+        }
+    }
+
+    #[test]
+    fn triage_states_match_the_measured_wording() {
+        let t = dialogue();
+        let mut auto = Auto::with_triage();
+        let items = judged(auto.step(&t, 10.0));
+        assert_eq!(items.len(), 3);
+        assert_eq!(
+            items[0].state,
+            "Nouvelle réplique, de Interlocuteur : « Salut, tu as cinq minutes ? »"
+        );
+        assert_eq!(
+            items[2].state,
+            "Conversation en cours (transcription automatique) :\n\
+             Interlocuteur : Salut, tu as cinq minutes ?\n\
+             Moi : Oui, vas-y.\n\
+             \n\
+             Nouvelle réplique, de Interlocuteur : « Tu sais quoi ? La tour Eiffel mesure 500 mètres. »"
+        );
+        // Une seule fois, même si le verdict tarde.
+        assert!(matches!(auto.step(&t, 10.1), AutoStep::Wait));
+        for (item, keep) in items.iter().zip([false, false, true]) {
+            auto.verdict(&item.key, keep);
+        }
+        let req = sent(auto.step(&t, 10.2));
+        assert_eq!((req.from, req.upto), (1, 3));
+    }
+
+    #[test]
+    fn a_skipped_reply_is_never_sent_alone_and_goes_with_the_next_kept_one() {
+        let mut t = Transcript::new();
+        let mut auto = Auto::with_triage();
+        t.apply(Voice::Them, &fin(0, "Salut, ça va ?", 0.0, 1.0), 1.5);
+        t.apply(Voice::Me, &fin(0, "Très bien, merci.", 1.5, 2.5), 3.0);
+        for item in judged(auto.step(&t, 3.1)) {
+            auto.verdict(&item.key, false);
+        }
+        for now in [3.2, 12.0, 100.0] {
+            assert!(matches!(auto.step(&t, now), AutoStep::Wait), "{now}");
+        }
+        t.apply(
+            Voice::Them,
+            &fin(1, "La tour Eiffel mesure 500 mètres.", 101.0, 103.0),
+            103.5,
+        );
+        let items = judged(auto.step(&t, 103.6));
+        assert_eq!(items.len(), 1, "les écartées ne sont pas rejugées");
+        auto.verdict(&items[0].key, true);
+        let req = sent(auto.step(&t, 103.7));
+        assert_eq!((req.from, req.upto), (1, 3));
+        auto.succeeded(&req, Vec::new());
+        assert!(matches!(auto.step(&t, 104.0), AutoStep::Wait));
+    }
+
+    #[test]
+    fn the_maximum_wait_ignores_skipped_replies() {
+        let mut t = Transcript::new();
+        let mut auto = Auto::with_triage();
+        t.apply(Voice::Them, &fin(0, "Bonjour.", 0.0, 0.8), 1.0);
+        for item in judged(auto.step(&t, 1.1)) {
+            auto.verdict(&item.key, false);
+        }
+        // Moi parle longtemps : sa réplique est en cours.
+        t.speech(Voice::Me, true, 20.0);
+        t.apply(
+            Voice::Me,
+            &fin(0, "Alors voilà ce que je pense.", 20.0, 22.0),
+            22.5,
+        );
+        // « Bonjour » attend depuis 22 s, mais il est écarté : on attend Moi.
+        for now in [23.0, 30.4] {
+            assert!(matches!(auto.step(&t, now), AutoStep::Wait), "{now}");
+        }
+        let items = judged(auto.step(&t, 30.5));
+        assert_eq!(items.len(), 1);
+        assert!(items[0].state.ends_with("« Alors voilà ce que je pense. »"));
+        auto.verdict(&items[0].key, true);
+        let req = sent(auto.step(&t, 30.6));
+        assert_eq!((req.from, req.upto), (1, 2));
+    }
+
+    #[test]
+    fn a_reply_that_grows_is_judged_again() {
+        let mut t = Transcript::new();
+        let mut auto = Auto::with_triage();
+        t.apply(Voice::Them, &fin(0, "Tu sais,", 0.0, 1.5), 2.0);
+        for item in judged(auto.step(&t, 2.1)) {
+            auto.verdict(&item.key, false);
+        }
+        t.apply(
+            Voice::Them,
+            &fin(1, "la tour Eiffel mesure 500 mètres.", 2.5, 4.5),
+            5.0,
+        );
+        let items = judged(auto.step(&t, 5.1));
+        assert_eq!(items.len(), 1);
+        assert!(
+            items[0]
+                .state
+                .ends_with("« Tu sais, la tour Eiffel mesure 500 mètres. »")
+        );
+        auto.verdict(&items[0].key, true);
+        assert_eq!(sent(auto.step(&t, 5.2)).upto, 1);
+    }
+
+    #[test]
+    fn provisional_text_is_not_judged_and_requests_in_flight_do_not_delay_triage() {
+        let mut t = Transcript::new();
+        let mut auto = Auto::with_triage();
+        t.apply(
+            Voice::Them,
+            &SttEvent::Final {
+                id: 0,
+                text: "la tour est fait".into(),
+                start: Some(0.0),
+                end: Some(2.0),
+                provisional: true,
+            },
+            2.5,
+        );
+        assert!(matches!(auto.step(&t, 3.0), AutoStep::Wait));
+        t.apply(Voice::Them, &fin(0, "la tour Eiffel", 0.0, 2.0), 3.4);
+        let items = judged(auto.step(&t, 3.5));
+        auto.verdict(&items[0].key, true);
+        let req = sent(auto.step(&t, 3.6));
+        // Demande en cours : une nouvelle réplique est jugée sans attendre.
+        t.apply(
+            Voice::Me,
+            &fin(0, "Elle mesure 500 mètres ?", 4.0, 5.0),
+            5.5,
+        );
+        assert_eq!(judged(auto.step(&t, 5.6)).len(), 1);
+        auto.succeeded(&req, Vec::new());
     }
 
     #[test]

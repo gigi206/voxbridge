@@ -169,7 +169,10 @@ impl AnswerScreen {
                 self.refresh_if_shown(*id, *at);
             }
             AssistantEvent::Card { card, at } => self.show_card(card, *at),
-            AssistantEvent::CardsFailed { .. } | AssistantEvent::Calls { .. } => {}
+            AssistantEvent::CardsFailed { .. }
+            | AssistantEvent::Calls { .. }
+            | AssistantEvent::Triaged { .. }
+            | AssistantEvent::TriageFailed { .. } => {}
         }
         self.view != before
     }

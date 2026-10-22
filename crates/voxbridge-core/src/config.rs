@@ -405,6 +405,8 @@ pub struct AssistantConfig {
     pub immediate_press: bool,
     /// Contexte en texte libre envoyé avec chaque demande.
     pub context: String,
+    /// Mode auto : tri des répliques par un modèle de décision.
+    pub triage: TriageConfig,
 }
 
 impl Default for AssistantConfig {
@@ -417,7 +419,66 @@ impl Default for AssistantConfig {
             backup_model: None,
             immediate_press: false,
             context: String::new(),
+            triage: TriageConfig::default(),
         }
+    }
+}
+
+/// Protocole du modèle de décision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TriageProtocol {
+    /// API System One directe (`llama-server` : `POST <adresse>/systemone`).
+    #[default]
+    SystemOne,
+    /// Passerelle compatible OpenAI (`POST <adresse>/chat/completions`, la
+    /// requête System One en JSON dans le message).
+    Chat,
+}
+
+/// Tri du mode auto : seules les répliques que le modèle de décision juge
+/// utiles déclenchent une demande de fiches (les autres partent avec la
+/// suivante gardée). Essais E5-E7 : ≈ 45 à 70 % d'appels en moins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TriageConfig {
+    pub enabled: bool,
+    pub protocol: TriageProtocol,
+    /// Adresse versionnée, sans le chemin final.
+    pub base_url: String,
+    pub model: String,
+    /// Seuil en centièmes : au-dessous, la réplique n'est pas envoyée seule.
+    /// Propre à chaque modèle (d3-mini 30, validé ; Nox-4B 20, provisoire).
+    pub threshold: u8,
+}
+
+impl TriageConfig {
+    /// Serveur local : d3-mini (`llama-server`, 3,6 Go de mémoire graphique).
+    pub fn local() -> Self {
+        Self {
+            enabled: false,
+            protocol: TriageProtocol::SystemOne,
+            base_url: "http://127.0.0.1:8899/v1".into(),
+            model: "d3-mini".into(),
+            threshold: 30,
+        }
+    }
+
+    /// Passerelle : Nox-4B (clé requise ; le texte part chez elle).
+    pub fn gateway() -> Self {
+        Self {
+            enabled: false,
+            protocol: TriageProtocol::Chat,
+            base_url: "https://passerelle.exemple/v1".into(),
+            model: "nox-4b".into(),
+            threshold: 20,
+        }
+    }
+}
+
+impl Default for TriageConfig {
+    fn default() -> Self {
+        Self::local()
     }
 }
 
@@ -521,6 +582,15 @@ mod tests {
         assert!(!cfg.assistant.immediate_press);
         assert!(cfg.assistant.cards_on_screen);
         assert_eq!(cfg.assistant.model, "gemini-3.5-flash-lite");
+        // Tri du mode auto (2026-10-22) : désactivé ; serveur local d3-mini au seuil validé.
+        assert!(!cfg.assistant.triage.enabled);
+        assert_eq!(cfg.assistant.triage, TriageConfig::local());
+        assert_eq!(cfg.assistant.triage.threshold, 30);
+        let partial = r#"{"assistant":{"triage":{"enabled":true,"protocol":"chat"}}}"#;
+        let cfg: AppConfig = serde_json::from_str(partial).unwrap();
+        assert!(cfg.assistant.triage.enabled);
+        assert_eq!(cfg.assistant.triage.protocol, TriageProtocol::Chat);
+        assert_eq!(cfg.assistant.triage.model, "d3-mini");
     }
 
     #[test]

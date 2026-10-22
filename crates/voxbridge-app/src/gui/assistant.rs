@@ -5,11 +5,11 @@
 //! leur onglet) ; les arrêter l'arrête. L'assistant tourne dans son propre fil
 //! (`crate::assistant::runner`) : la fenêtre peut être cachée.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
-use voxbridge_core::config::SubtitleEngine;
+use voxbridge_core::config::{SubtitleEngine, TriageConfig, TriageProtocol};
 use voxbridge_gemini::models::Family;
 
 use super::VoxApp;
@@ -19,9 +19,11 @@ use crate::assistant::runner::{
     AssistantRunner, AssistantView, RunnerOptions, SharedView, lock_view,
 };
 use crate::assistant::screen::kind_label;
+use crate::assistant::triage::TriageClient;
 use crate::assistant::{AssistantSettings, Source};
 use crate::dictation::launcher;
 use crate::overlay::{Answer, AnswerState};
+use crate::secrets::{self, KeySource};
 use crate::theme;
 
 /// Fiches affichées au plus, les plus récentes d'abord.
@@ -30,6 +32,13 @@ const SHOWN_CARDS: usize = 30;
 const SHOWN_ANSWERS: usize = 30;
 /// Fin de la réplique citée au-dessus d'une réponse, en caractères.
 const QUOTE_CHARS: usize = 90;
+/// Phrase d'essai du tri (« Tester ») : à garder.
+const TRIAGE_SAMPLE: &str =
+    "Nouvelle réplique, de Interlocuteur : « La tour Eiffel mesure cinq cents mètres. »";
+
+/// Essai du modèle de décision : probabilité et durée, ou l'erreur ; vide
+/// tant qu'il tourne.
+type TriageCheck = Arc<Mutex<Option<Result<(f64, Duration, bool), String>>>>;
 
 #[derive(Default)]
 pub(super) struct AssistantUi {
@@ -41,6 +50,11 @@ pub(super) struct AssistantUi {
     error: Option<String>,
     /// Ouverture des Paramètres de GNOME ratée.
     settings_error: Option<String>,
+    /// Clé de la passerelle du tri (origine, 4 derniers caractères), lue une fois.
+    triage_key: Option<Option<(KeySource, String)>>,
+    triage_key_input: String,
+    triage_key_message: Option<String>,
+    triage_check: Option<TriageCheck>,
 }
 
 impl AssistantUi {
@@ -78,6 +92,13 @@ impl AssistantUi {
             .as_ref()
             .map(|v| lock_view(v).clone())
             .unwrap_or_default()
+    }
+}
+
+fn protocol_label(p: TriageProtocol) -> &'static str {
+    match p {
+        TriageProtocol::SystemOne => "local (System One)",
+        TriageProtocol::Chat => "passerelle (compatible OpenAI)",
     }
 }
 
@@ -258,6 +279,18 @@ impl VoxApp {
                     theme::hint(format!("dernière demande en échec : {e}")).color(theme::WARNING),
                 );
             }
+            if let Some(t) = &view.triage {
+                ui.label(theme::hint(format!(
+                    "tri : {} répliques gardées, {} écartées",
+                    t.kept, t.skipped
+                )));
+                if let Some(e) = &t.error {
+                    ui.label(
+                        theme::hint(format!("tri en échec, réplique envoyée : {e}"))
+                            .color(theme::WARNING),
+                    );
+                }
+            }
             if view.cards.is_empty() {
                 ui.label(theme::hint("aucune fiche pour l'instant"));
             }
@@ -294,10 +327,24 @@ impl VoxApp {
                     "Fiches aussi à l'écran, au-dessus des sous-titres",
                 )
                 .on_hover_text("Une réponse demandée passe avant : une fiche ne la remplace pas.");
-                ui.label(theme::hint(
-                    "Une demande par réplique, soit ≈ 600 appels par heure de conversation.",
-                ));
+                ui.checkbox(
+                    &mut a.triage.enabled,
+                    "Tri : n'envoyer que les répliques utiles",
+                )
+                .on_hover_text(
+                    "Un modèle de décision juge chaque réplique ; celles qu'il écarte \
+                     partent avec la suivante gardée, jamais seules.",
+                );
+                ui.label(theme::hint(if a.triage.enabled {
+                    "Sans tri, ≈ 600 appels par heure de conversation ; avec, 45 à 70 % de \
+                     moins dans les essais."
+                } else {
+                    "Une demande par réplique, soit ≈ 600 appels par heure de conversation."
+                }));
             });
+            if self.cfg.assistant.triage.enabled {
+                ui.indent("assistant_tri", |ui| self.triage_settings(ui));
+            }
         }
         theme::section(ui, "Modèle");
         egui::Grid::new("assistant_modeles")
@@ -330,6 +377,164 @@ impl VoxApp {
         ui.label(theme::hint(
             "Secours : pris quand le modèle choisi refuse (quota, serveur saturé, délai dépassé).",
         ));
+    }
+
+    /// Serveur du tri, seuil, clé de la passerelle, essai.
+    fn triage_settings(&mut self, ui: &mut egui::Ui) {
+        let t = &mut self.cfg.assistant.triage;
+        let before = t.protocol;
+        egui::Grid::new("assistant_tri_grille")
+            .num_columns(2)
+            .spacing([16.0, 8.0])
+            .show(ui, |ui| {
+                ui.label(theme::sub("Serveur"));
+                egui::ComboBox::from_id_salt("assistant_tri_serveur")
+                    .selected_text(protocol_label(t.protocol))
+                    .show_ui(ui, |ui| {
+                        for p in [TriageProtocol::SystemOne, TriageProtocol::Chat] {
+                            ui.selectable_value(&mut t.protocol, p, protocol_label(p));
+                        }
+                    });
+                ui.end_row();
+                ui.label(theme::sub("Adresse"));
+                ui.add(egui::TextEdit::singleline(&mut t.base_url).desired_width(260.0));
+                ui.end_row();
+                ui.label(theme::sub("Modèle"));
+                ui.add(egui::TextEdit::singleline(&mut t.model).desired_width(260.0));
+                ui.end_row();
+                ui.label(theme::sub("Seuil"));
+                ui.add(
+                    egui::Slider::new(&mut t.threshold, 5..=90)
+                        .custom_formatter(|v, _| format!("{:.2}", v / 100.0)),
+                )
+                .on_hover_text(
+                    "Au-dessous, la réplique n'est pas envoyée seule. Propre à chaque modèle : \
+                     0,30 pour d3-mini (validé), 0,20 pour Nox-4B (provisoire).",
+                );
+                ui.end_row();
+            });
+        // Autre serveur : ses réglages d'origine.
+        if t.protocol != before {
+            *t = TriageConfig {
+                enabled: true,
+                ..match t.protocol {
+                    TriageProtocol::SystemOne => TriageConfig::local(),
+                    TriageProtocol::Chat => TriageConfig::gateway(),
+                }
+            };
+            self.assistant.triage_check = None;
+        }
+        let gateway = t.protocol == TriageProtocol::Chat;
+        ui.label(theme::hint(if gateway {
+            "Le texte de chaque réplique part vers cette passerelle."
+        } else {
+            "llama-server avec d3-mini, sur cette machine (≈ 3,6 Go de mémoire graphique)."
+        }));
+        if gateway {
+            self.triage_key(ui);
+        }
+        let ui_state = &mut self.assistant;
+        let running = ui_state
+            .triage_check
+            .as_ref()
+            .is_some_and(|c| c.lock().map(|r| r.is_none()).unwrap_or(false));
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!running, egui::Button::new("Tester"))
+                .on_hover_text("envoie une phrase d'essai au modèle de décision")
+                .clicked()
+            {
+                let cfg = self.cfg.assistant.triage.clone();
+                let slot = TriageCheck::default();
+                let (out, ctx) = (slot.clone(), ui.ctx().clone());
+                std::thread::spawn(move || {
+                    let key = (cfg.protocol == TriageProtocol::Chat)
+                        .then(|| secrets::triage_api_key().map(|(k, _)| k))
+                        .flatten();
+                    let client = TriageClient::new(&cfg, key);
+                    let started = Instant::now();
+                    let result = client
+                        .judge(TRIAGE_SAMPLE)
+                        .map(|p| (p, started.elapsed(), client.keeps(p)));
+                    if let Ok(mut r) = out.lock() {
+                        *r = Some(result);
+                    }
+                    ctx.request_repaint();
+                });
+                ui_state.triage_check = Some(slot);
+            }
+            let result = ui_state
+                .triage_check
+                .as_ref()
+                .and_then(|c| c.lock().ok().map(|r| r.clone()));
+            match result {
+                Some(None) => {
+                    ui.spinner();
+                }
+                Some(Some(Ok((p, took, keep)))) => {
+                    let verdict = if keep {
+                        "gardée"
+                    } else {
+                        "écartée : seuil trop haut ?"
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "✓ réponse en {:.2} s, phrase d'essai {verdict} ({p:.2})",
+                            took.as_secs_f32()
+                        ))
+                        .color(if keep {
+                            theme::SUCCESS
+                        } else {
+                            theme::WARNING
+                        }),
+                    );
+                }
+                Some(Some(Err(e))) => {
+                    ui.label(RichText::new(format!("échec : {e}")).color(theme::ERROR));
+                }
+                None => {}
+            }
+        });
+        ui.label(theme::hint(
+            "Si le modèle ne répond pas, la réplique est envoyée comme sans tri.",
+        ));
+    }
+
+    /// Clé de la passerelle : origine, saisie.
+    fn triage_key(&mut self, ui: &mut egui::Ui) {
+        let a = &mut self.assistant;
+        let found = a.triage_key.get_or_insert_with(|| {
+            secrets::triage_api_key().map(|(key, source)| (source, secrets::key_tail(&key)))
+        });
+        ui.label(theme::sub(match found {
+            Some((KeySource::Keyring, tail)) => {
+                format!("Clé : trousseau système, se termine par « {tail} ».")
+            }
+            Some((KeySource::Environment, tail)) => {
+                format!("Clé : variable VOXBRIDGE_TRIAGE_API_KEY, se termine par « {tail} ».")
+            }
+            None => "Aucune clé : colle celle de la passerelle.".to_owned(),
+        }));
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut a.triage_key_input)
+                    .password(true)
+                    .hint_text("coller la clé")
+                    .desired_width(220.0),
+            );
+            let typed = !a.triage_key_input.trim().is_empty();
+            if theme::primary_button(ui, typed, "Enregistrer").clicked() {
+                a.triage_key_message = secrets::save_triage_api_key(&a.triage_key_input).err();
+                if a.triage_key_message.is_none() {
+                    a.triage_key_input.clear();
+                }
+                a.triage_key = None;
+                a.triage_check = None;
+            }
+        });
+        if let Some(message) = &a.triage_key_message {
+            theme::callout(ui, theme::ERROR, &format!("trousseau : {message}"));
+        }
     }
 
     /// Touches du raccourci, ou pourquoi il manque ; où les changer.

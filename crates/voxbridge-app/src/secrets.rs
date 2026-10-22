@@ -1,10 +1,13 @@
-//! Clé API Gemini : trousseau système (Secret Service) en priorité, c'est la
-//! clé saisie dans l'interface ; sinon variable d'environnement
-//! `GEMINI_API_KEY` (développement avec mise). Jamais écrite dans un fichier.
+//! Clés API (Gemini ; passerelle du tri de l'assistant) : trousseau système
+//! (Secret Service) en priorité, c'est la clé saisie dans l'interface ; sinon
+//! variable d'environnement (`GEMINI_API_KEY`, développement avec mise ;
+//! `VOXBRIDGE_TRIAGE_API_KEY`). Jamais écrites dans un fichier.
 
 const SERVICE: &str = "voxbridge";
 const USER: &str = "gemini-api-key";
 const ENV: &str = "GEMINI_API_KEY";
+const TRIAGE_USER: &str = "triage-api-key";
+const TRIAGE_ENV: &str = "VOXBRIDGE_TRIAGE_API_KEY";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySource {
@@ -14,25 +17,34 @@ pub enum KeySource {
 
 /// La clé et son origine, s'il y en a une.
 pub fn gemini_api_key() -> Option<(String, KeySource)> {
-    keyring_key()
-        .map(|k| (k, KeySource::Keyring))
-        .or_else(|| env_key().map(|k| (k, KeySource::Environment)))
+    key(USER, ENV)
 }
 
 /// Une clé est aussi définie dans la variable d'environnement.
 pub fn env_key_present() -> bool {
-    env_key().is_some()
+    env_key(ENV).is_some()
 }
 
-fn keyring_key() -> Option<String> {
-    keyring::Entry::new(SERVICE, USER)
+/// Clé de la passerelle du tri (modèle de décision), et son origine.
+pub fn triage_api_key() -> Option<(String, KeySource)> {
+    key(TRIAGE_USER, TRIAGE_ENV)
+}
+
+fn key(user: &str, env: &str) -> Option<(String, KeySource)> {
+    keyring_key(user)
+        .map(|k| (k, KeySource::Keyring))
+        .or_else(|| env_key(env).map(|k| (k, KeySource::Environment)))
+}
+
+fn keyring_key(user: &str) -> Option<String> {
+    keyring::Entry::new(SERVICE, user)
         .and_then(|e| e.get_password())
         .ok()
         .filter(|k| !k.trim().is_empty())
 }
 
-fn env_key() -> Option<String> {
-    std::env::var(ENV).ok().filter(|k| !k.trim().is_empty())
+fn env_key(env: &str) -> Option<String> {
+    std::env::var(env).ok().filter(|k| !k.trim().is_empty())
 }
 
 /// Les 4 derniers caractères : reconnaître une clé sans l'afficher.
@@ -43,14 +55,26 @@ pub fn key_tail(key: &str) -> String {
 
 /// Enregistre la clé dans le trousseau système.
 pub fn save_gemini_api_key(key: &str) -> Result<(), String> {
-    keyring::Entry::new(SERVICE, USER)
-        .and_then(|e| e.set_password(key.trim()))
-        .map_err(|e| e.to_string())
+    save(USER, key)
 }
 
 /// Retire la clé du trousseau (sans effet si elle n'y est pas).
 pub fn delete_gemini_api_key() -> Result<(), String> {
-    match keyring::Entry::new(SERVICE, USER).and_then(|e| e.delete_credential()) {
+    delete(USER)
+}
+
+pub fn save_triage_api_key(key: &str) -> Result<(), String> {
+    save(TRIAGE_USER, key)
+}
+
+fn save(user: &str, key: &str) -> Result<(), String> {
+    keyring::Entry::new(SERVICE, user)
+        .and_then(|e| e.set_password(key.trim()))
+        .map_err(|e| e.to_string())
+}
+
+fn delete(user: &str) -> Result<(), String> {
+    match keyring::Entry::new(SERVICE, user).and_then(|e| e.delete_credential()) {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),
     }

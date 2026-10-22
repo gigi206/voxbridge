@@ -1,12 +1,14 @@
 //! Assistant en direct (D5) : un fil lit la transcription des sous-titres
 //! toutes les 100 ms, envoie les demandes (fiches du mode auto, réponse « à
 //! dire » du mode sollicité, calculée d'avance) et publie des événements.
-//! Chaque demande part dans son propre fil (jusqu'à 20 s d'attente).
+//! Chaque demande part dans son propre fil (jusqu'à 20 s d'attente). Le tri
+//! du mode auto juge chaque réplique avant la demande de fiches ([`triage`]).
 //! Logique : `voxbridge_core::assistant` ; client : `voxbridge_gemini::assist`.
 
 pub mod cli;
 pub mod runner;
 pub mod screen;
+pub mod triage;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -16,18 +18,24 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use voxbridge_core::assistant::{
-    ANTICIPATION_DELAY, Action, Anticipation, AskRequest, Auto, Card, CardsRequest, DailyCalls,
-    EarlyPress, RawCard, Readiness, Reply, with_context,
+    ANTICIPATION_DELAY, Action, Anticipation, AskRequest, Auto, AutoStep, Card, CardsRequest,
+    DailyCalls, EarlyPress, RawCard, Readiness, Reply, TriageItem, with_context,
 };
-use voxbridge_core::config::AssistantConfig;
+use voxbridge_core::config::{AssistantConfig, TriageConfig};
 use voxbridge_gemini::assist::Client;
 use voxbridge_gemini::text::TextError;
 
 use crate::overlay::SharedOverlay;
 use crate::subtitles::{SharedTranscript, Subtitles, lock_transcript};
+use triage::TriageClient;
 
 /// Passage du fil de l'assistant.
 const TICK: Duration = Duration::from_millis(100);
+
+/// Tri : échecs de suite avant une pause, et sa durée ; pendant la pause,
+/// toutes les répliques sont gardées (comme sans tri). Provisoire.
+const TRIAGE_FAILURES: u32 = 3;
+const TRIAGE_PAUSE: f64 = 60.0;
 
 /// Réglages d'une session de l'assistant.
 #[derive(Debug, Clone)]
@@ -40,6 +48,8 @@ pub struct AssistantSettings {
     pub backup: Option<String>,
     pub early: EarlyPress,
     pub context: String,
+    /// Tri du mode auto, s'il est actif.
+    pub triage: Option<TriageConfig>,
 }
 
 impl AssistantSettings {
@@ -56,6 +66,7 @@ impl AssistantSettings {
                 EarlyPress::Wait
             },
             context: cfg.context.clone(),
+            triage: (cfg.auto && cfg.triage.enabled).then(|| cfg.triage.clone()),
         }
     }
 }
@@ -96,6 +107,15 @@ pub enum AssistantEvent {
     TextPending { at: f64 },
     /// Appels du jour au modèle principal (échecs compris).
     Calls { model: String, today: u32 },
+    /// Verdict du tri sur une réplique.
+    Triaged { keep: bool, p: f64, at: f64 },
+    /// Tri en échec : la réplique est gardée ; `paused` : tri suspendu
+    /// [`TRIAGE_PAUSE`] s après trop d'échecs de suite.
+    TriageFailed {
+        message: String,
+        paused: bool,
+        at: f64,
+    },
 }
 
 enum Command {
@@ -111,6 +131,10 @@ enum Done {
     Ask {
         id: u64,
         result: Result<String, TextError>,
+    },
+    Triage {
+        key: String,
+        result: Result<f64, String>,
     },
 }
 
@@ -146,10 +170,12 @@ pub struct Assistant {
 
 impl Assistant {
     /// Branche l'assistant sur la transcription de `source`.
+    /// `triage_key` : clé de la passerelle du tri, s'il en faut une.
     pub fn start(
         source: &Source,
         settings: AssistantSettings,
         key: String,
+        triage_key: Option<String>,
         events: mpsc::Sender<AssistantEvent>,
     ) -> Result<Self, String> {
         let readiness = if source.translated {
@@ -166,12 +192,25 @@ impl Assistant {
             settings.backup.clone(),
             calls.clone(),
         ));
+        let triage = settings
+            .triage
+            .as_ref()
+            .map(|cfg| Arc::new(TriageClient::new(cfg, triage_key)));
         let (commands, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let worker = Worker {
             transcript: source.transcript.clone(),
             t0: source.t0,
-            auto: settings.auto.then(Auto::new),
+            auto: settings.auto.then(|| {
+                if triage.is_some() {
+                    Auto::with_triage()
+                } else {
+                    Auto::new()
+                }
+            }),
+            triage,
+            triage_failures: 0,
+            triage_paused_until: f64::NEG_INFINITY,
             anticipation: settings
                 .solicited
                 .then(|| Anticipation::new(readiness, settings.early)),
@@ -212,6 +251,9 @@ struct Worker {
     transcript: SharedTranscript,
     t0: Instant,
     auto: Option<Auto>,
+    triage: Option<Arc<TriageClient>>,
+    triage_failures: u32,
+    triage_paused_until: f64,
     anticipation: Option<Anticipation>,
     settings: AssistantSettings,
     client: Arc<Client>,
@@ -252,17 +294,75 @@ impl Worker {
 
     fn tick(&mut self, done: &mpsc::Sender<Done>) {
         let now = self.now();
-        let (cards, action) = {
+        let (step, action) = {
             let t = lock_transcript(&self.transcript);
-            let cards = self.auto.as_mut().and_then(|a| a.next(&t, now));
+            let step = self.auto.as_mut().map(|a| a.step(&t, now));
             let action = self.anticipation.as_mut().and_then(|a| a.poll(&t, now));
-            (cards, action)
+            (step, action)
         };
-        if let Some(req) = cards {
-            self.send_cards(req, done);
+        match step {
+            Some(AutoStep::Send(req)) => self.send_cards(req, done),
+            Some(AutoStep::Triage(items)) => self.judge(items, now, done),
+            Some(AutoStep::Wait) | None => {}
         }
         if let Some(action) = action {
             self.act(action, done);
+        }
+    }
+
+    /// Chaque réplique jugée dans son fil ; tri en pause : gardée tout de suite.
+    fn judge(&mut self, items: Vec<TriageItem>, now: f64, done: &mpsc::Sender<Done>) {
+        let client = self
+            .triage
+            .clone()
+            .filter(|_| now >= self.triage_paused_until);
+        for item in items {
+            match &client {
+                Some(client) => {
+                    let (client, done) = (client.clone(), done.clone());
+                    std::thread::spawn(move || {
+                        let result = client.judge(&item.state);
+                        let _ = done.send(Done::Triage {
+                            key: item.key,
+                            result,
+                        });
+                    });
+                }
+                None => {
+                    if let Some(auto) = self.auto.as_mut() {
+                        auto.verdict(&item.key, true);
+                    }
+                }
+            }
+        }
+    }
+
+    fn triaged(&mut self, key: &str, result: Result<f64, String>, at: f64) {
+        let keep = match (result, &self.triage) {
+            (Ok(p), Some(client)) => {
+                self.triage_failures = 0;
+                let keep = client.keeps(p);
+                self.emit(AssistantEvent::Triaged { keep, p, at });
+                keep
+            }
+            (Ok(_), None) => true,
+            (Err(message), _) => {
+                self.triage_failures += 1;
+                let paused = self.triage_failures >= TRIAGE_FAILURES;
+                if paused {
+                    self.triage_failures = 0;
+                    self.triage_paused_until = at + TRIAGE_PAUSE;
+                }
+                self.emit(AssistantEvent::TriageFailed {
+                    message,
+                    paused,
+                    at,
+                });
+                true
+            }
+        };
+        if let Some(auto) = self.auto.as_mut() {
+            auto.verdict(key, keep);
         }
     }
 
@@ -333,6 +433,10 @@ impl Worker {
     fn finish(&mut self, done: Done) {
         let at = self.now();
         match done {
+            Done::Triage { key, result } => {
+                self.triaged(&key, result, at);
+                return;
+            }
             Done::Cards { req, result } => {
                 if let Some(auto) = self.auto.as_mut() {
                     match result {

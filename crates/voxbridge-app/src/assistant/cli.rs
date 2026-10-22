@@ -11,6 +11,7 @@ use std::sync::{Arc, mpsc};
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
+use voxbridge_core::config::TriageConfig;
 use voxbridge_core::transcript::Voice;
 
 use super::runner::{AssistantRunner, RunnerOptions, lock_view};
@@ -43,6 +44,23 @@ pub struct AssistantArgs {
     /// Contexte en texte libre, envoyé avec chaque demande.
     #[arg(long)]
     contexte: Option<String>,
+    /// Mode auto : tri des répliques par un modèle de décision (défaut :
+    /// configuration ; serveur local d3-mini).
+    #[arg(long)]
+    tri: bool,
+    /// Tri par la passerelle (Nox-4B ; clé : trousseau, sinon
+    /// VOXBRIDGE_TRIAGE_API_KEY) au lieu du serveur local.
+    #[arg(long)]
+    tri_passerelle: bool,
+    /// Adresse du modèle de décision (sans /systemone ni /chat/completions).
+    #[arg(long)]
+    tri_adresse: Option<String>,
+    /// Nom du modèle de décision.
+    #[arg(long)]
+    tri_modele: Option<String>,
+    /// Seuil du tri, en centièmes (propre au modèle).
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..100))]
+    tri_seuil: Option<u8>,
     /// Essais : appui simulé ce nombre de secondes après chaque fin de parole
     /// de l'interlocuteur (détection locale ; la réponse d'avance part 1 s
     /// après).
@@ -66,6 +84,19 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     cfg.immediate_press |= args.appui_immediat;
     if let Some(context) = &args.contexte {
         cfg.context = context.clone();
+    }
+    if args.tri_passerelle {
+        cfg.triage = TriageConfig::gateway();
+    }
+    cfg.triage.enabled |= args.tri || args.tri_passerelle;
+    if let Some(url) = &args.tri_adresse {
+        cfg.triage.base_url = url.clone();
+    }
+    if let Some(model) = &args.tri_modele {
+        cfg.triage.model = model.clone();
+    }
+    if let Some(threshold) = args.tri_seuil {
+        cfg.triage.threshold = threshold;
     }
     if !cfg.auto && !cfg.solicited {
         bail!("ni mode auto, ni mode sollicité : rien à faire");
@@ -96,6 +127,14 @@ pub fn run(args: AssistantArgs) -> Result<()> {
             ""
         }
     );
+    if let Some(t) = &settings.triage {
+        eprintln!(
+            "Assistant : tri par {} ({}), seuil {:.2}",
+            t.model,
+            t.base_url,
+            f64::from(t.threshold) / 100.0
+        );
+    }
     let journal = args.journal.as_ref().map(File::create).transpose()?;
     let (press_tx, presses) = mpsc::channel();
     if settings.solicited {
@@ -289,6 +328,22 @@ impl AssistantCli {
             }
             AssistantEvent::Calls { model, today } => {
                 self.calls = Some((model.clone(), *today));
+            }
+            AssistantEvent::Triaged { keep, p, at } => {
+                let what = if *keep { "gardée" } else { "écartée" };
+                println!("[{at:7.2}] Assistant        tri : réplique {what} ({p:.2})");
+                self.log(json!({"t": at, "evt": "tri", "garde": keep, "p": p}));
+            }
+            AssistantEvent::TriageFailed {
+                message,
+                paused,
+                at,
+            } => {
+                let pause = if *paused { " ; tri suspendu 1 min" } else { "" };
+                println!(
+                    "[{at:7.2}] Assistant        tri : ÉCHEC {message} (réplique gardée{pause})"
+                );
+                self.log(json!({"t": at, "evt": "echec_tri", "message": message, "pause": paused}));
             }
         }
     }

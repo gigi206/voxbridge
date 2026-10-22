@@ -4850,6 +4850,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "toml",
+ "ureq 3.4.2",
  "voxbridge-audio-pw",
  "voxbridge-core",
  "voxbridge-fetch",

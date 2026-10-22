@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use voxbridge_core::assistant::Card;
+use voxbridge_core::config::TriageProtocol;
 
 use super::screen::{AnswerScreen, Given};
 use super::{Assistant, AssistantEvent, AssistantSettings, Source};
@@ -44,6 +45,17 @@ pub struct AssistantView {
     pub error: Option<String>,
     /// Dernière demande de fiches en échec (ses répliques sont redemandées).
     pub cards_error: Option<String>,
+    /// Tri du mode auto, s'il est actif.
+    pub triage: Option<TriageView>,
+}
+
+/// Tri du mode auto pendant la session.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TriageView {
+    pub kept: u32,
+    pub skipped: u32,
+    /// Dernier échec (réplique gardée), effacé au verdict suivant.
+    pub error: Option<String>,
 }
 
 pub type SharedView = Arc<Mutex<AssistantView>>;
@@ -130,6 +142,26 @@ fn note(view: &mut AssistantView, event: &AssistantEvent) {
         }
         AssistantEvent::CardsFailed { message, .. } => view.cards_error = Some(message.clone()),
         AssistantEvent::Calls { model, today } => view.calls = Some((model.clone(), *today)),
+        AssistantEvent::Triaged { keep, .. } => {
+            let t = view.triage.get_or_insert_default();
+            if *keep {
+                t.kept += 1;
+            } else {
+                t.skipped += 1;
+            }
+            t.error = None;
+        }
+        AssistantEvent::TriageFailed {
+            message, paused, ..
+        } => {
+            let t = view.triage.get_or_insert_default();
+            t.kept += 1;
+            t.error = Some(if *paused {
+                format!("{message} ; tri suspendu 1 min, tout est envoyé")
+            } else {
+                message.clone()
+            });
+        }
         _ => {}
     }
 }
@@ -154,9 +186,16 @@ fn run(
         fail("clé Gemini absente (à enregistrer dans l'interface)".into());
         return;
     };
+    // Passerelle : sa clé (trousseau, sinon variable d'environnement).
+    let triage_key = settings
+        .triage
+        .as_ref()
+        .filter(|t| t.protocol == TriageProtocol::Chat)
+        .and_then(|_| secrets::triage_api_key().map(|(key, _)| key));
+    let triage_on = settings.triage.is_some();
     let (tx, events) = mpsc::channel();
     let cards_on_screen = settings.cards_on_screen;
-    let assistant = match Assistant::start(&source, settings, key, tx) {
+    let assistant = match Assistant::start(&source, settings, key, triage_key, tx) {
         Ok(a) => a,
         Err(e) => {
             fail(format!("démarrage impossible : {e}"));
@@ -166,6 +205,7 @@ fn run(
     {
         let mut v = lock_view(view);
         v.running = true;
+        v.triage = triage_on.then(TriageView::default);
         v.clock = chrono::TimeDelta::from_std(source.t0.elapsed())
             .ok()
             .map(|since| chrono::Local::now() - since);
