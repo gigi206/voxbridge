@@ -490,6 +490,13 @@ pub enum Capability {
 pub struct ServiceModel {
     pub id: String,
     pub capability: Capability,
+    /// Autres noms du même modèle dans la liste du service (Mistral les
+    /// donne).
+    pub aliases: Vec<String>,
+    /// Le service refuse ce modèle avec cette clé (limite annoncée : 0
+    /// requête par minute). Champ à part, pas une variante de
+    /// [`Capability`] : un binaire plus ancien relit la configuration.
+    pub refused: bool,
 }
 
 /// Service en ligne ajouté par l'utilisateur (Gemini a sa propre section) :
@@ -787,13 +794,34 @@ mod tests {
             name: "Passerelle".into(),
             protocol: TriageProtocol::Chat,
             base_url: "https://passerelle.exemple/v1".into(),
-            models: vec![ServiceModel {
-                id: "decision".into(),
-                capability: Capability::Decision,
-            }],
+            models: vec![
+                ServiceModel {
+                    id: "decision".into(),
+                    capability: Capability::Decision,
+                    ..ServiceModel::default()
+                },
+                ServiceModel {
+                    id: "texte-2512".into(),
+                    capability: Capability::Text,
+                    aliases: vec!["texte-latest".into()],
+                    refused: false,
+                },
+                ServiceModel {
+                    id: "grand-2604".into(),
+                    refused: true,
+                    ..ServiceModel::default()
+                },
+            ],
         });
         let back: AppConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(back, cfg);
+        // Un champ inconnu (écrit par une version plus récente) est ignoré.
+        let newer: ServiceModel =
+            toml::from_str("id = \"m\"\ncapability = \"text\"\nplus_tard = 1\n").unwrap();
+        assert_eq!(
+            (newer.id.as_str(), newer.capability),
+            ("m", Capability::Text)
+        );
     }
 
     #[test]

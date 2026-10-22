@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
-use voxbridge_core::config::{Capability, HibikiWeights, ServiceConfig, TriageProtocol};
+use voxbridge_core::config::{
+    Capability, HibikiWeights, ServiceConfig, ServiceModel, TriageProtocol,
+};
 use voxbridge_core::usages::{self, Sink, Usage, sink_of};
 use voxbridge_fetch::human_size;
 use voxbridge_sherpa::asr::AsrModel;
@@ -105,12 +107,35 @@ fn spawn_discovery(
     slot
 }
 
-fn capability_label(c: Capability) -> (&'static str, egui::Color32) {
-    match c {
+fn capability_label(m: &ServiceModel) -> (&'static str, egui::Color32) {
+    if m.refused {
+        return ("refusé pour cette clé", theme::ERROR);
+    }
+    match m.capability {
         Capability::Decision => ("décision", theme::SUCCESS),
         Capability::Text => ("texte : pas encore utilisé", theme::TEXT_FAINT),
         Capability::Unknown => ("pas essayé", theme::TEXT_FAINT),
     }
+}
+
+/// Nom d'un modèle et ses alias (le premier, les autres au survol).
+fn model_name(ui: &mut egui::Ui, m: &ServiceModel) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(&m.id).monospace().color(theme::TEXT));
+        match m.aliases.as_slice() {
+            [] => {}
+            [one] => {
+                ui.label(theme::hint(format!("alias {one}")));
+            }
+            [first, rest @ ..] => {
+                ui.label(theme::hint(format!(
+                    "alias {first} et {} autres",
+                    rest.len()
+                )))
+                .on_hover_text(m.aliases.join("\n"));
+            }
+        }
+    });
 }
 
 fn protocol_label(p: TriageProtocol) -> &'static str {
@@ -127,12 +152,17 @@ fn discovery_view(ui: &mut egui::Ui, d: &Discovery) {
         .spacing([16.0, 6.0])
         .show(ui, |ui| {
             for m in &d.models {
-                ui.label(RichText::new(&m.id).monospace().color(theme::TEXT));
-                match d.errors.iter().find(|(id, _)| *id == m.id) {
-                    Some((_, e)) => ui.label(theme::hint(format!("pas de réponse : {e}"))),
+                model_name(ui, m);
+                let error = d.errors.iter().find(|(id, _)| *id == m.id).map(|(_, e)| e);
+                match error.filter(|_| !m.refused) {
+                    Some(e) => ui.label(theme::hint(format!("pas de réponse : {e}"))),
                     None => {
-                        let (text, color) = capability_label(m.capability);
-                        ui.label(RichText::new(text).size(12.5).color(color))
+                        let (text, color) = capability_label(m);
+                        let label = ui.label(RichText::new(text).size(12.5).color(color));
+                        match error {
+                            Some(why) => label.on_hover_text(why),
+                            None => label,
+                        }
                     }
                 };
                 ui.end_row();
@@ -142,6 +172,13 @@ fn discovery_view(ui: &mut egui::Ui, d: &Discovery) {
         ui.label(theme::hint(format!(
             "{} modèles de plus, pas essayés (au plus {DISCOVER_MAX} par essai : chacun est un appel).",
             d.untested
+        )));
+    }
+    if d.without_chat > 0 {
+        ui.label(theme::hint(format!(
+            "{} sans conversation d'après le service (plongements, OCR, transcription, voix…) : \
+             pas essayés.",
+            d.without_chat
         )));
     }
 }
@@ -328,11 +365,14 @@ impl VoxApp {
         list: &[Usage],
         ctx: &egui::Context,
     ) {
-        let decision = service
-            .models
-            .iter()
-            .filter(|m| m.capability == Capability::Decision)
-            .count();
+        let usable = |c: Capability| {
+            service
+                .models
+                .iter()
+                .filter(|m| !m.refused && m.capability == c)
+                .count()
+        };
+        let (decision, text) = (usable(Capability::Decision), usable(Capability::Text));
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(&service.name)
@@ -340,13 +380,19 @@ impl VoxApp {
                     .color(theme::TEXT),
             );
             chip(ui, protocol_label(service.protocol), theme::TEXT_SUB);
-            match (service.models.is_empty(), decision) {
-                (true, _) => theme::pill(ui, theme::TEXT_FAINT, "pas encore essayé"),
-                (false, 0) => theme::pill(ui, theme::WARNING, "aucun modèle de décision"),
-                (false, n) => theme::pill(
+            let plural = |n: usize| if n > 1 { "s" } else { "" };
+            match (service.models.is_empty(), decision, text) {
+                (true, ..) => theme::pill(ui, theme::TEXT_FAINT, "pas encore essayé"),
+                (false, 0, 0) => theme::pill(ui, theme::WARNING, "aucun modèle utilisable"),
+                (false, 0, t) => theme::pill(
+                    ui,
+                    theme::TEXT_SUB,
+                    &format!("{t} modèle{} de texte", plural(t)),
+                ),
+                (false, n, _) => theme::pill(
                     ui,
                     theme::SUCCESS,
-                    &format!("{n} modèle{} de décision", if n > 1 { "s" } else { "" }),
+                    &format!("{n} modèle{} de décision", plural(n)),
                 ),
             };
         });
@@ -373,8 +419,8 @@ impl VoxApp {
                 .spacing([16.0, 6.0])
                 .show(ui, |ui| {
                     for m in &service.models {
-                        ui.label(RichText::new(&m.id).monospace().color(theme::TEXT));
-                        let (text, color) = capability_label(m.capability);
+                        model_name(ui, m);
+                        let (text, color) = capability_label(m);
                         ui.label(RichText::new(text).size(12.5).color(color));
                         ui.end_row();
                     }

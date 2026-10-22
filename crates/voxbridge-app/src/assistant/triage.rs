@@ -29,6 +29,45 @@ pub const SAMPLE: &str =
 /// une passerelle.
 pub const DISCOVER_MAX: usize = 10;
 
+/// Délai d'un essai de la découverte : un modèle de texte répond longuement à
+/// la phrase d'essai (ministral : plus de 2 s, vu le 2026-10-22), le délai du
+/// tri le ferait passer pour muet.
+const DISCOVER_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Longueur maximale de la réponse à la phrase d'essai : la réponse System
+/// One tient en quelques dizaines de jetons ; un modèle de texte peut ne
+/// plus s'arrêter (ministral-8b : plus de 15 s sans limite).
+const DISCOVER_MAX_TOKENS: u32 = 256;
+
+/// Limite par minute annoncée par Mistral pour ce modèle et cette clé ; 0
+/// avec un refus HTTP 429 : modèle refusé pour la clé (vu le 2026-10-22 sur
+/// mistral-small et mistral-medium ; un modèle permis annonce 188).
+const LIMIT_HEADER: &str = "x-ratelimit-limit-req-minute";
+
+/// Échec d'une demande de verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// Le service refuse ce modèle avec cette clé : [`LIMIT_HEADER`] à 0, ou
+    /// HTTP 403 (Mistral : modèle « Labs » à activer dans l'organisation) ;
+    /// la raison est dans le texte.
+    Refused(String),
+    Other(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Refused(why) | Failure::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(why: String) -> Self {
+        Failure::Other(why)
+    }
+}
+
 /// Modèle de décision d'une session.
 pub struct TriageClient {
     agent: ureq::Agent,
@@ -38,6 +77,8 @@ pub struct TriageClient {
     key: Option<String>,
     threshold: f64,
     timeout: Duration,
+    /// Longueur maximale de la réponse d'une passerelle (découverte).
+    max_tokens: Option<u32>,
 }
 
 impl TriageClient {
@@ -65,6 +106,7 @@ impl TriageClient {
             key: key.filter(|k| !k.trim().is_empty()),
             threshold: f64::from(cfg.threshold) / 100.0,
             timeout,
+            max_tokens: None,
         }
     }
 
@@ -76,6 +118,10 @@ impl TriageClient {
     /// Probabilité que la réplique (`state`, texte de
     /// [`voxbridge_core::assistant::TriageItem`]) mérite une demande.
     pub fn judge(&self, state: &str) -> Result<f64, String> {
+        self.verdict(state).map_err(|e| e.to_string())
+    }
+
+    fn verdict(&self, state: &str) -> Result<f64, Failure> {
         let mut req = self
             .agent
             .post(&self.url)
@@ -83,22 +129,41 @@ impl TriageClient {
         if let Some(key) = &self.key {
             req = req.header("authorization", format!("Bearer {}", key.trim()));
         }
-        let body = request_body(self.protocol, &self.model, state).to_string();
+        let mut body = request_body(self.protocol, &self.model, state);
+        if let Some(n) = self
+            .max_tokens
+            .filter(|_| self.protocol == TriageProtocol::Chat)
+        {
+            body["max_tokens"] = json!(n);
+        }
+        let body = body.to_string();
         let response = req.send(body).map_err(|e| self.network(e))?;
         let status = response.status().as_u16();
         if (300..400).contains(&status) {
             return Err(format!(
                 "HTTP {status} : redirection refusée (l'adresse doit répondre directement)"
+            )
+            .into());
+        }
+        if status == 429 && refused(response.headers()) {
+            return Err(Failure::Refused(
+                "refusé pour cette clé (0 requête par minute permise)".into(),
             ));
         }
         let text = response
             .into_body()
             .read_to_string()
             .map_err(|e| self.network(e))?;
-        if status != 200 {
-            return Err(format!("HTTP {status} : {}", error_message(&text)));
+        if status == 403 {
+            return Err(Failure::Refused(format!(
+                "refusé pour cette clé : {}",
+                error_message(&text)
+            )));
         }
-        parse(self.protocol, &text)
+        if status != 200 {
+            return Err(format!("HTTP {status} : {}", error_message(&text)).into());
+        }
+        Ok(parse(self.protocol, &text)?)
     }
 
     fn network(&self, e: ureq::Error) -> String {
@@ -119,13 +184,14 @@ impl TriageClient {
 
 /// Ce que sait faire `model` du service, d'après sa réponse à la phrase
 /// d'essai : décision si elle donne une probabilité System One, texte si une
-/// passerelle répond autre chose ; `Err` : pas de réponse exploitable.
+/// passerelle répond autre chose ([`DISCOVER_TIMEOUT`]) ; `Err` : pas de
+/// réponse exploitable, ou modèle refusé pour la clé.
 pub fn recognize(
     protocol: TriageProtocol,
     base_url: &str,
     model: &str,
     key: Option<&str>,
-) -> Result<Capability, String> {
+) -> Result<Capability, Failure> {
     let ep = DecisionEndpoint {
         protocol,
         base_url: base_url.trim().to_owned(),
@@ -133,9 +199,13 @@ pub fn recognize(
         threshold: 30,
         service: None,
     };
-    match TriageClient::new(&ep, key.map(str::to_owned)).judge(SAMPLE) {
+    let client = TriageClient {
+        max_tokens: Some(DISCOVER_MAX_TOKENS),
+        ..TriageClient::with_timeout(&ep, key.map(str::to_owned), DISCOVER_TIMEOUT)
+    };
+    match client.verdict(SAMPLE) {
         Ok(_) => Ok(Capability::Decision),
-        Err(e)
+        Err(Failure::Other(e))
             if protocol == TriageProtocol::Chat
                 && (e.starts_with("contenu de la réponse illisible")
                     || e == "réponse sans probabilité") =>
@@ -144,6 +214,14 @@ pub fn recognize(
         }
         Err(e) => Err(e),
     }
+}
+
+/// Refus HTTP 429 qui annonce une limite de 0 requête par minute.
+fn refused(headers: &ureq::http::HeaderMap) -> bool {
+    headers
+        .get(LIMIT_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "0")
 }
 
 /// Réglage automatique du seuil (`voxbridge_core::calibration`) : le jeu
@@ -179,11 +257,15 @@ pub struct Discovery {
     pub errors: Vec<(String, String)>,
     /// Modèles listés au-delà de [`DISCOVER_MAX`], pas essayés.
     pub untested: usize,
+    /// Modèles que le service dit sans conversation (plongements, OCR,
+    /// transcription…), pas essayés ni gardés.
+    pub without_chat: usize,
 }
 
-/// « Tester et découvrir » : liste des modèles (passerelle), puis chacun
-/// essayé avec la phrase d'essai ; un serveur System One n'a pas de liste,
-/// le modèle est celui que l'utilisateur a donné (`typed`).
+/// « Tester et découvrir » : liste des modèles (passerelle), alias regroupés
+/// et modèles sans conversation écartés quand le service les décrit, puis
+/// chacun essayé avec la phrase d'essai ; un serveur System One n'a pas de
+/// liste, le modèle est celui que l'utilisateur a donné (`typed`).
 pub fn discover(
     protocol: TriageProtocol,
     base_url: &str,
@@ -191,44 +273,140 @@ pub fn discover(
     typed: Option<&str>,
 ) -> Result<Discovery, String> {
     let typed = typed.map(str::trim).filter(|m| !m.is_empty());
-    let mut ids = match protocol {
-        TriageProtocol::Chat => list_models(base_url, key)?,
-        TriageProtocol::SystemOne => Vec::new(),
+    let (mut models, without_chat) = match protocol {
+        TriageProtocol::Chat => group(catalog(base_url, key)?),
+        TriageProtocol::SystemOne => (Vec::new(), 0),
     };
-    if let Some(m) = typed.filter(|m| !ids.iter().any(|i| i == m)) {
-        ids.insert(0, m.to_owned());
+    if let Some(m) = typed.filter(|m| {
+        !models
+            .iter()
+            .any(|s| s.id == *m || s.aliases.iter().any(|a| a == m))
+    }) {
+        models.insert(
+            0,
+            ServiceModel {
+                id: m.to_owned(),
+                ..ServiceModel::default()
+            },
+        );
     }
-    if ids.is_empty() {
+    if models.is_empty() {
         return Err(match protocol {
             TriageProtocol::SystemOne => "nom du modèle à indiquer".into(),
+            TriageProtocol::Chat if without_chat > 0 => {
+                "aucun modèle de conversation annoncé".into()
+            }
             TriageProtocol::Chat => "aucun modèle annoncé".into(),
         });
     }
     let mut found = Discovery {
         models: Vec::new(),
         errors: Vec::new(),
-        untested: ids.len().saturating_sub(DISCOVER_MAX),
+        untested: models.len().saturating_sub(DISCOVER_MAX),
+        without_chat,
     };
-    for (i, id) in ids.into_iter().enumerate() {
-        let capability = if i < DISCOVER_MAX {
-            match recognize(protocol, base_url, &id, key) {
-                Ok(c) => c,
-                Err(e) => {
-                    found.errors.push((id.clone(), e));
-                    Capability::Unknown
+    for (i, mut m) in models.into_iter().enumerate() {
+        if i < DISCOVER_MAX {
+            match recognize(protocol, base_url, &m.id, key) {
+                Ok(c) => m.capability = c,
+                Err(Failure::Refused(why)) => {
+                    m.refused = true;
+                    found.errors.push((m.id.clone(), why));
                 }
+                Err(Failure::Other(e)) => found.errors.push((m.id.clone(), e)),
             }
-        } else {
-            Capability::Unknown
-        };
-        found.models.push(ServiceModel { id, capability });
+        }
+        found.models.push(m);
     }
     Ok(found)
+}
+
+/// Modèle annoncé par `GET <adresse>/models` ; `aliases` et `chat` seulement
+/// quand le service les décrit (Mistral : `aliases`,
+/// `capabilities.completion_chat`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Listed {
+    id: String,
+    aliases: Vec<String>,
+    chat: Option<bool>,
+}
+
+/// Un nom daté (`ministral-14b-2512`) : il désigne toujours la même version,
+/// contrairement à `-latest`.
+fn dated(id: &str) -> bool {
+    id.rsplit('-')
+        .next()
+        .is_some_and(|tail| tail.len() == 4 && tail.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Liste regroupée par alias (un groupe = un modèle), nom daté gardé s'il y
+/// en a un ; renvoie aussi le nombre de groupes sans conversation, écartés.
+/// Sans alias ni capacités annoncés, chaque nom reste un modèle à essayer.
+fn group(listed: Vec<Listed>) -> (Vec<ServiceModel>, usize) {
+    struct Group {
+        /// Noms listés, dans l'ordre de la liste.
+        ids: Vec<String>,
+        /// Tous les noms (listés et alias), dans l'ordre d'arrivée.
+        names: Vec<String>,
+        chat: Option<bool>,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    for m in listed {
+        let names: Vec<String> = std::iter::once(m.id.clone()).chain(m.aliases).collect();
+        match groups
+            .iter_mut()
+            .find(|g| g.names.iter().any(|n| names.contains(n)))
+        {
+            Some(g) => {
+                if !g.ids.contains(&m.id) {
+                    g.ids.push(m.id);
+                }
+                for n in names {
+                    if !g.names.contains(&n) {
+                        g.names.push(n);
+                    }
+                }
+                g.chat = match (g.chat, m.chat) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                };
+            }
+            None => groups.push(Group {
+                ids: vec![m.id],
+                names,
+                chat: m.chat,
+            }),
+        }
+    }
+    let without_chat = groups.iter().filter(|g| g.chat == Some(false)).count();
+    let models = groups
+        .into_iter()
+        .filter(|g| g.chat != Some(false))
+        .map(|g| {
+            let id = g
+                .ids
+                .iter()
+                .find(|id| dated(id))
+                .unwrap_or(&g.ids[0])
+                .clone();
+            ServiceModel {
+                aliases: g.names.into_iter().filter(|n| *n != id).collect(),
+                id,
+                ..ServiceModel::default()
+            }
+        })
+        .collect();
+    (models, without_chat)
 }
 
 /// Modèles annoncés par le service (`GET <adresse>/models`) : sonde sans
 /// texte de conversation, redirection refusée, réponse en 2 s au plus.
 pub fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
+    Ok(catalog(base_url, key)?.into_iter().map(|m| m.id).collect())
+}
+
+fn catalog(base_url: &str, key: Option<&str>) -> Result<Vec<Listed>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TRIAGE_TIMEOUT))
         .http_status_as_error(false)
@@ -265,7 +443,20 @@ pub fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, Str
         .ok_or_else(|| "réponse sans liste de modèles".to_owned())?;
     Ok(models
         .iter()
-        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .filter_map(|m| {
+            Some(Listed {
+                id: m["id"].as_str()?.to_owned(),
+                aliases: m["aliases"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|n| n.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                chat: m["capabilities"]["completion_chat"].as_bool(),
+            })
+        })
         .collect())
 }
 
@@ -316,13 +507,17 @@ fn parse(protocol: TriageProtocol, text: &str) -> Result<f64, String> {
         .ok_or_else(|| "réponse sans probabilité".into())
 }
 
-/// Message court d'une erreur (`{error: {message}}` d'OpenAI et LiteLLM, ou texte).
+/// Message court d'une erreur (`{error: {message}}` d'OpenAI et LiteLLM,
+/// `{message}` de Mistral, ou texte).
 fn error_message(text: &str) -> String {
     let message = serde_json::from_str::<Value>(text)
         .ok()
         .and_then(|v| match &v["error"] {
             Value::String(s) => Some(s.clone()),
-            e => e["message"].as_str().map(str::to_owned),
+            e => e["message"]
+                .as_str()
+                .or_else(|| v["message"].as_str())
+                .map(str::to_owned),
         })
         .unwrap_or_else(|| text.to_owned());
     let short: String = message.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -391,15 +586,20 @@ mod tests {
             [
                 ServiceModel {
                     id: "decision".into(),
-                    capability: Capability::Decision
+                    capability: Capability::Decision,
+                    ..ServiceModel::default()
                 },
                 ServiceModel {
                     id: "bavard".into(),
-                    capability: Capability::Text
+                    capability: Capability::Text,
+                    ..ServiceModel::default()
                 },
             ]
         );
-        assert_eq!((found.errors.len(), found.untested), (0, 0));
+        assert_eq!(
+            (found.errors.len(), found.untested, found.without_chat),
+            (0, 0, 0)
+        );
         // System One : pas de liste, le modèle est celui qu'on donne.
         assert_eq!(
             discover(TriageProtocol::SystemOne, &url, None, Some("  ")),
@@ -414,6 +614,151 @@ mod tests {
         assert_eq!(one.models[0].capability, Capability::Decision);
     }
 
+    #[test]
+    fn aliases_are_grouped_and_models_without_chat_skipped() {
+        // Extrait de la liste de Mistral (2026-10-22), dans son ordre.
+        let list = json!({"data": [
+            {"id": "codestral-2508", "aliases": ["codestral-latest", "mistral-code-latest"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "codestral-latest", "aliases": ["codestral-2508", "mistral-code-latest"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "mistral-code-latest", "aliases": ["codestral-2508", "codestral-latest"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "mistral-medium-latest", "aliases": ["mistral-medium", "mistral-medium-2604"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "mistral-medium", "aliases": ["mistral-medium-latest", "mistral-medium-2604"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "mistral-medium-2604", "aliases": ["mistral-medium-latest", "mistral-medium"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "mistral-embed-2312", "aliases": ["mistral-embed"],
+             "capabilities": {"completion_chat": false}},
+            {"id": "mistral-embed", "aliases": ["mistral-embed-2312"],
+             "capabilities": {"completion_chat": false}},
+            {"id": "mistral-moderation-2603", "aliases": [],
+             "capabilities": {"completion_chat": false}},
+        ]})
+        .to_string();
+        let refused = http(
+            "429 Too Many Requests",
+            "connection: close\r\nx-ratelimit-limit-req-minute: 0\r\n",
+            r#"{"object":"error","message":"Rate limit exceeded","type":"rate_limited"}"#,
+        );
+        let url = serve_seq(vec![
+            http("200 OK", "connection: close\r\n", &list),
+            chat("Je ne suis pas un modèle de décision."),
+            refused,
+        ]);
+        let found = discover(TriageProtocol::Chat, &url, Some("sk-essai"), None).unwrap();
+        // Deux modèles essayés (deux appels) : le nom daté est gardé.
+        assert_eq!(
+            found.models,
+            [
+                ServiceModel {
+                    id: "codestral-2508".into(),
+                    capability: Capability::Text,
+                    aliases: vec!["codestral-latest".into(), "mistral-code-latest".into()],
+                    refused: false,
+                },
+                ServiceModel {
+                    id: "mistral-medium-2604".into(),
+                    capability: Capability::Unknown,
+                    aliases: vec!["mistral-medium-latest".into(), "mistral-medium".into()],
+                    refused: true,
+                },
+            ]
+        );
+        assert_eq!((found.untested, found.without_chat), (0, 2));
+        assert_eq!(
+            found.errors,
+            [(
+                "mistral-medium-2604".to_owned(),
+                "refusé pour cette clé (0 requête par minute permise)".to_owned()
+            )]
+        );
+        // HTTP 403 (modèle « Labs » non activé) : refusé aussi, raison gardée.
+        let url = serve_seq(vec![
+            http(
+                "200 OK",
+                "connection: close\r\n",
+                r#"{"data":[{"id":"labs-1"}]}"#,
+            ),
+            http(
+                "403 Forbidden",
+                "connection: close\r\n",
+                r#"{"message":"Model labs-1 is a Labs model.","type":"invalid_request"}"#,
+            ),
+        ]);
+        let labs = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        assert!(labs.models[0].refused);
+        assert_eq!(
+            labs.errors[0].1,
+            "refusé pour cette clé : Model labs-1 is a Labs model."
+        );
+        // Un 429 passager (sans limite à 0) n'est pas un refus.
+        let url = serve_seq(vec![
+            http(
+                "200 OK",
+                "connection: close\r\n",
+                r#"{"data":[{"id":"sature"}]}"#,
+            ),
+            http(
+                "429 Too Many Requests",
+                "connection: close\r\nx-ratelimit-limit-req-minute: 188\r\n",
+                r#"{"message":"Rate limit exceeded"}"#,
+            ),
+        ]);
+        let busy = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        assert!(!busy.models[0].refused);
+        assert_eq!(busy.errors[0].1, "HTTP 429 : Rate limit exceeded");
+        // Rien que des modèles sans conversation.
+        let url = serve_seq(vec![http(
+            "200 OK",
+            "connection: close\r\n",
+            r#"{"data":[{"id":"e","capabilities":{"completion_chat":false}}]}"#,
+        )]);
+        assert_eq!(
+            discover(TriageProtocol::Chat, &url, None, None),
+            Err("aucun modèle de conversation annoncé".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_sample_answer_is_capped_only_during_discovery() {
+        let answer = || chat("Bonjour ! Une longue réponse…");
+        let (url, rx) = serve(answer(), Duration::ZERO);
+        assert_eq!(
+            recognize(TriageProtocol::Chat, &url, "bavard", None),
+            Ok(Capability::Text)
+        );
+        let sent = rx.recv().unwrap();
+        let body: Value = serde_json::from_str(sent.split_once("\n\n").unwrap().1).unwrap();
+        assert_eq!(body["max_tokens"], 256);
+        // Le tri lui-même n'en met pas (mesures faites ainsi).
+        let ep = DecisionEndpoint {
+            protocol: TriageProtocol::Chat,
+            ..local(&url)
+        };
+        let (url, rx) = serve(answer(), Duration::ZERO);
+        let client = TriageClient::new(
+            &DecisionEndpoint {
+                base_url: url,
+                ..ep
+            },
+            None,
+        );
+        assert!(client.judge("x").is_err());
+        let sent = rx.recv().unwrap();
+        let body: Value = serde_json::from_str(sent.split_once("\n\n").unwrap().1).unwrap();
+        assert!(body.get("max_tokens").is_none());
+    }
+
+    #[test]
+    fn dated_names_are_recognized() {
+        assert!(dated("ministral-14b-2512") && dated("mistral-medium-2604"));
+        assert!(!dated("ministral-14b-latest") && !dated("labs-leanstral-1-5-1"));
+        assert!(!dated("mistral-medium-3.5") && !dated("gpt-4o"));
+    }
+
     /// Passerelle réelle (`VOXBRIDGE_TEST_GATEWAY`, clé `VOXBRIDGE_TRIAGE_API_KEY`) :
     /// `cargo test -- --ignored discovery_on_a_real_gateway`. Un appel par modèle.
     #[test]
@@ -423,17 +768,31 @@ mod tests {
         let key = std::env::var("VOXBRIDGE_TRIAGE_API_KEY").ok();
         let found = discover(TriageProtocol::Chat, &url, key.as_deref(), None).unwrap();
         for m in &found.models {
-            println!("{} : {:?}", m.id, m.capability);
+            println!(
+                "{} : {:?}{} ; alias {:?}",
+                m.id,
+                m.capability,
+                if m.refused { ", refusé" } else { "" },
+                m.aliases
+            );
         }
         for (id, e) in &found.errors {
             println!("{id} : {e}");
         }
-        assert!(
-            found
-                .models
-                .iter()
-                .any(|m| m.capability == Capability::Decision)
+        println!(
+            "{} pas essayés, {} sans conversation",
+            found.untested, found.without_chat
         );
+        // Service sans modèle de décision (Mistral) : VOXBRIDGE_TEST_TEXT_ONLY=1.
+        if std::env::var_os("VOXBRIDGE_TEST_TEXT_ONLY").is_none() {
+            assert!(
+                found
+                    .models
+                    .iter()
+                    .any(|m| m.capability == Capability::Decision)
+            );
+        }
+        assert!(!found.models.is_empty());
     }
 
     #[test]
