@@ -11,12 +11,12 @@ use std::sync::{Arc, mpsc};
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
-use voxbridge_core::config::{DecisionRef, TriageConfig};
+use voxbridge_core::config::{DecisionRef, EndpointError, TextEndpoint, TriageConfig};
 use voxbridge_core::transcript::Voice;
 
 use super::runner::{AssistantRunner, RunnerOptions, lock_view};
 use super::screen::kind_label;
-use super::{AssistantEvent, AssistantSettings, Source};
+use super::{AssistantEvent, AssistantSettings, Source, TextAccess};
 use crate::subtitles::cli::{Companion, SubtitlesArgs, run_with};
 use crate::subtitles::{Subtitles, lock_transcript};
 use crate::{secrets, settings};
@@ -34,9 +34,23 @@ pub struct AssistantArgs {
     /// Modèle texte de l'assistant (défaut : configuration ; voir `voxbridge models`).
     #[arg(long)]
     assistant_model: Option<String>,
+    /// Service des Options (nom ou identifiant) qui sert --assistant-model ;
+    /// sans : Gemini.
+    #[arg(long, requires = "assistant_model")]
+    assistant_service: Option<String>,
     /// Modèle de secours (quota, serveur saturé, délai dépassé).
     #[arg(long)]
     secours: Option<String>,
+    /// Service des Options qui sert --secours ; sans : Gemini.
+    #[arg(long, requires = "secours")]
+    secours_service: Option<String>,
+    /// Un modèle à part pour « à dire » (mode sollicité) ; les fiches gardent
+    /// --assistant-model.
+    #[arg(long)]
+    modele_a_dire: Option<String>,
+    /// Service des Options qui sert --modele-a-dire ; sans : Gemini.
+    #[arg(long, requires = "modele_a_dire")]
+    service_a_dire: Option<String>,
     /// Appui avant que la réponse d'avance soit prête : réponse immédiate sur
     /// le texte du moment, au lieu de l'attendre.
     #[arg(long)]
@@ -89,13 +103,33 @@ pub struct AssistantArgs {
 pub fn run(args: AssistantArgs) -> Result<()> {
     let app = settings::peek();
     let mut cfg = app.assistant;
+    let service_id = |name: &Option<String>| -> Result<Option<String>> {
+        match name {
+            None => Ok(None),
+            Some(name) => match app
+                .services
+                .iter()
+                .find(|s| s.name == *name || s.id == *name)
+            {
+                Some(s) => Ok(Some(s.id.clone())),
+                None => bail!("aucun service « {name} » dans les Options"),
+            },
+        }
+    };
     cfg.auto |= args.auto;
     cfg.solicited &= !args.sans_sollicite;
     if let Some(model) = &args.assistant_model {
         cfg.model = model.clone();
+        cfg.service = service_id(&args.assistant_service)?;
     }
     if let Some(model) = &args.secours {
         cfg.backup_model = Some(model.clone());
+        cfg.backup_service = service_id(&args.secours_service)?;
+    }
+    if let Some(model) = &args.modele_a_dire {
+        cfg.per_mode = true;
+        cfg.ask_model = model.clone();
+        cfg.ask_service = service_id(&args.service_a_dire)?;
     }
     cfg.immediate_press |= args.appui_immediat;
     if let Some(context) = &args.contexte {
@@ -149,9 +183,6 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     if !cfg.auto && !cfg.solicited {
         bail!("ni mode auto, ni mode sollicité : rien à faire");
     }
-    let Some((key, _)) = secrets::gemini_api_key() else {
-        bail!("clé Gemini absente (à enregistrer dans l'interface)");
-    };
     if cfg.auto
         && cfg.triage.enabled
         && let Err(e) = cfg.triage.endpoint(&app.services)
@@ -163,14 +194,25 @@ pub fn run(args: AssistantArgs) -> Result<()> {
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
         .collect();
+    // Clés des modèles de texte : vérifiées avant de lancer les sous-titres.
+    let key = secrets::gemini_api_key().map(|(key, _)| key);
+    let (_, notes) = TextAccess::resolve(&settings, key.as_deref(), secrets::service_key)
+        .map_err(anyhow::Error::msg)?;
+    for note in &notes {
+        eprintln!("Assistant : {note}");
+    }
+    let models = if cfg.per_mode {
+        format!(
+            "fiches {} ; « à dire » {}",
+            chain_label(&settings.cards),
+            chain_label(&settings.ask)
+        )
+    } else {
+        format!("modèle {}", chain_label(&settings.cards))
+    };
     eprintln!(
-        "Assistant : mode {} ; modèle {}{}{}",
+        "Assistant : mode {} ; {models}{}",
         modes.join(" + "),
-        settings.model,
-        settings
-            .backup
-            .as_ref()
-            .map_or(String::new(), |b| format!(", secours {b}")),
         if settings.solicited {
             if cfg.immediate_press {
                 " ; appui : réponse immédiate"
@@ -203,6 +245,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
         });
     }
     let mut companion = AssistantCli {
+        google_day: settings.main_model().is_some_and(|m| m.service.is_none()),
         settings: Some(settings),
         key,
         screen: args.subtitles.superposition(),
@@ -233,9 +276,26 @@ struct Answer {
     update: bool,
 }
 
+/// « modèle (service), secours modèle » ; un modèle qui ne peut pas servir
+/// est donné avec sa raison.
+fn chain_label(chain: &[Result<TextEndpoint, EndpointError>]) -> String {
+    chain
+        .iter()
+        .map(|r| match r {
+            Ok(ep) => ep.label(),
+            Err(e) => format!("[{e}]"),
+        })
+        .collect::<Vec<_>>()
+        .join(", secours ")
+}
+
 struct AssistantCli {
     settings: Option<AssistantSettings>,
-    key: String,
+    /// Le modèle principal est chez Google : ses appels se comptent par jour
+    /// de quota de Google.
+    google_day: bool,
+    /// Clé Gemini (aucune : seuls des modèles de services servent).
+    key: Option<String>,
     /// Réponse aussi dans la superposition (`--superposition`).
     screen: bool,
     runner: Option<AssistantRunner>,
@@ -409,6 +469,10 @@ impl AssistantCli {
                 println!("[{at:7.2}] Assistant        tri : {message}");
                 self.log(json!({"t": at, "evt": "serveur_tri", "message": message}));
             }
+            AssistantEvent::Notice { message, at } => {
+                println!("[{at:7.2}] Assistant        {message}");
+                self.log(json!({"t": at, "evt": "remarque", "message": message}));
+            }
         }
     }
 }
@@ -418,7 +482,7 @@ impl Companion for AssistantCli {
         if let Some(settings) = self.settings.take() {
             let (tx, rx) = mpsc::channel();
             let options = RunnerOptions {
-                key: Some(self.key.clone()),
+                key: self.key.clone(),
                 screen: self.screen,
                 forward: Some(tx),
                 notify: Arc::new(|| {}),
@@ -478,7 +542,15 @@ impl Companion for AssistantCli {
             self.handle(event);
         }
         if let Some((model, today)) = &self.calls {
-            eprintln!("Assistant : {today} appels à {model} aujourd'hui (jour de quota de Google)");
+            eprintln!(
+                "Assistant : {today} appel{} à {model} aujourd'hui{}",
+                if *today > 1 { "s" } else { "" },
+                if self.google_day {
+                    " (jour de quota de Google)"
+                } else {
+                    ""
+                }
+            );
         }
         if let Some(f) = &mut self.journal {
             let _ = f.flush();

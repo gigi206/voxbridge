@@ -1,9 +1,13 @@
-//! Assistant en direct (D5) : demandes au modèle texte Gemini.
+//! Assistant en direct (D5) : demandes au modèle texte, Gemini ou d'un
+//! service compatible OpenAI (Mistral).
 //!
 //! - Fiches du mode auto : `generateContent`, réponse JSON imposée
-//!   (`responseJsonSchema`, accepté par tous les modèles essayés en S-i).
+//!   (`responseJsonSchema`, accepté par tous les modèles essayés en S-i) ;
+//!   chez un service, `chat/completions` avec `response_format` en
+//!   `json_schema` strict (essai E9).
 //! - Réponse « à dire » du mode sollicité : `streamGenerateContent?alt=sse`,
-//!   passée morceau par morceau (le flux réduit surtout le pire cas, S-i).
+//!   passée morceau par morceau (le flux réduit surtout le pire cas, S-i) ;
+//!   chez un service, `chat/completions` en flux (`stream`, E9).
 //!
 //! Consignes et corps de requête de `spike_assistant` (mesures S-i),
 //! réflexion minimale quand le modèle l'accepte, délai de 20 s, connexion
@@ -23,7 +27,7 @@ use serde_json::{Value, json};
 use voxbridge_core::assistant::{DailyCalls, RawCard, quota_day};
 
 use crate::session::redact;
-use crate::text::{TextError, http_error, network_error, refuses_thinking, thinking_allowed};
+use crate::text::{TextError, http_error, refuses_thinking, thinking_allowed};
 use crate::tts::{Pacer, error_message};
 
 const MODELS_BASE: &str = concat!(rest_base!(), "/models/");
@@ -94,6 +98,46 @@ pub fn cards_body(prompt: &str, minimal_thinking: bool) -> String {
     .to_string()
 }
 
+/// Schéma des fiches en mode strict : propriétés en plus refusées à chaque
+/// niveau (essai E9 avec Mistral).
+fn strict_cards_schema() -> Value {
+    let mut schema = cards_schema();
+    schema["additionalProperties"] = json!(false);
+    schema["properties"]["fiches"]["items"]["additionalProperties"] = json!(false);
+    schema
+}
+
+/// Corps de la demande de fiches à un service compatible OpenAI (E9).
+pub fn chat_cards_body(model: &str, prompt: &str) -> String {
+    json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": CARDS_SYSTEM},
+            {"role": "user", "content": prompt},
+        ],
+        "response_format": {"type": "json_schema", "json_schema": {
+            "name": "fiches",
+            "schema": strict_cards_schema(),
+            "strict": true,
+        }},
+    })
+    .to_string()
+}
+
+/// Corps de la demande « à dire » à un service compatible OpenAI (E9).
+pub fn chat_ask_body(model: &str, prompt: &str) -> String {
+    json!({
+        "model": model,
+        "stream": true,
+        "max_tokens": ASK_MAX_TOKENS,
+        "messages": [
+            {"role": "system", "content": ASK_SYSTEM},
+            {"role": "user", "content": prompt},
+        ],
+    })
+    .to_string()
+}
+
 /// Corps de la demande « à dire ».
 pub fn ask_body(prompt: &str, minimal_thinking: bool) -> String {
     let mut generation = json!({"maxOutputTokens": ASK_MAX_TOKENS});
@@ -127,13 +171,23 @@ fn answer_text(v: &Value) -> String {
 pub fn parse_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
     let value: Value =
         serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
-    let text = answer_text(&value);
+    cards_from_text(&answer_text(&value))
+}
+
+/// Fiches d'une réponse `chat/completions` (service compatible OpenAI).
+pub fn parse_chat_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
+    cards_from_text(&chat_content(&value["choices"][0]["message"]["content"]))
+}
+
+fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
     let cards = text
         .find('{')
         .zip(text.rfind('}'))
         .and_then(|(a, b)| serde_json::from_str::<Value>(&text[a..=b]).ok())
         .and_then(|v| v.get("fiches").and_then(Value::as_array).cloned())
-        .ok_or_else(|| TextError::Protocol(format!("fiches illisibles : {}", short(&text))))?;
+        .ok_or_else(|| TextError::Protocol(format!("fiches illisibles : {}", short(text))))?;
     Ok(cards
         .into_iter()
         .filter_map(|c| serde_json::from_value(c).ok())
@@ -150,6 +204,31 @@ pub fn stream_text(data: &str) -> Result<String, TextError> {
     Ok(answer_text(&value))
 }
 
+/// Texte d'un morceau du flux `chat/completions` ; un morceau sans choix
+/// (fin, usage) n'en a pas.
+pub fn chat_stream_text(data: &str) -> Result<String, TextError> {
+    let value: Value =
+        serde_json::from_str(data).map_err(|e| TextError::Protocol(format!("événement : {e}")))?;
+    if value.get("error").is_some() || value["object"] == "error" {
+        return Err(TextError::Protocol(chat_error_message(data)));
+    }
+    Ok(chat_content(&value["choices"][0]["delta"]["content"]))
+}
+
+/// Contenu d'un message : texte, ou parts `{type: "text", text}` (la
+/// réflexion d'un modèle qui raisonne est écartée).
+fn chat_content(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|p| p["type"] == "text")
+            .filter_map(|p| p["text"].as_str())
+            .collect(),
+        _ => String::new(),
+    }
+}
+
 fn short(text: &str) -> String {
     text.chars().take(200).collect()
 }
@@ -157,27 +236,100 @@ fn short(text: &str) -> String {
 /// L'erreur justifie d'essayer le modèle de secours.
 fn relay(e: &TextError) -> bool {
     match e {
-        TextError::RateLimited { .. } | TextError::Timeout(_) | TextError::Network(_) => true,
+        TextError::RateLimited { .. }
+        | TextError::Timeout(_)
+        | TextError::Network(_)
+        | TextError::Refused(_)
+        | TextError::Unsupported(_) => true,
         TextError::Http { status, .. } => *status >= 500,
         TextError::Cancelled | TextError::Protocol(_) => false,
     }
 }
 
+/// Texte d'un événement `data:` du flux, selon le service.
+type StreamParser = fn(&str) -> Result<String, TextError>;
+
+/// Limite par minute annoncée par Mistral pour un modèle et une clé ; à 0
+/// avec un refus HTTP 429 : modèle refusé pour la clé (vu le 2026-10-22 sur
+/// mistral-small et mistral-medium ; un modèle permis annonce 188).
+pub const RATE_LIMIT_HEADER: &str = "x-ratelimit-limit-req-minute";
+
+/// Refus HTTP 429 qui annonce une limite de 0 requête par minute.
+pub fn refused_for_key(headers: &ureq::http::HeaderMap) -> bool {
+    headers
+        .get(RATE_LIMIT_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "0")
+}
+
+/// Service qui répond à un modèle de texte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Backend {
+    /// API Gemini (`generateContent`, clé dans `x-goog-api-key`).
+    Gemini { key: String },
+    /// Service compatible OpenAI (`<adresse>/chat/completions`, clé en
+    /// `Bearer`), comme Mistral.
+    OpenAi { base_url: String, key: String },
+}
+
+/// Modèle de texte et le service qui le sert.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub model: String,
+    pub backend: Backend,
+}
+
+impl Target {
+    pub fn gemini(model: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            model: model.into(),
+            backend: Backend::Gemini { key: key.into() },
+        }
+    }
+
+    fn key(&self) -> &str {
+        match &self.backend {
+            Backend::Gemini { key } | Backend::OpenAi { key, .. } => key,
+        }
+    }
+
+    /// Même modèle chez le même service.
+    fn same_model(&self, other: &Target) -> bool {
+        self.model == other.model
+            && match (&self.backend, &other.backend) {
+                (Backend::Gemini { .. }, Backend::Gemini { .. }) => true,
+                (Backend::OpenAi { base_url: a, .. }, Backend::OpenAi { base_url: b, .. }) => {
+                    a == b
+                }
+                _ => false,
+            }
+    }
+}
+
 /// Modèle et son état : régulateur (le quota par minute est propre à chaque
-/// modèle) et jour de quota où il a refusé pour la journée.
+/// modèle), jour de quota où il a refusé pour la journée, refus pour la clé
+/// et refus du format des fiches (pour la session).
 struct Slot {
-    model: String,
+    target: Target,
     pacer: Mutex<Pacer>,
     exhausted: Mutex<Option<i64>>,
+    refused: AtomicBool,
+    no_schema: AtomicBool,
 }
 
 impl Slot {
-    fn new(model: String) -> Self {
+    fn new(target: Target) -> Self {
         Self {
-            model,
+            target,
             pacer: Mutex::default(),
             exhausted: Mutex::new(None),
+            refused: AtomicBool::new(false),
+            no_schema: AtomicBool::new(false),
         }
+    }
+
+    fn model(&self) -> &str {
+        &self.target.model
     }
 
     fn exhausted_today(&self) -> bool {
@@ -198,32 +350,52 @@ fn unix_now() -> i64 {
 /// Client de l'assistant, partagé entre les demandes (`Arc`).
 pub struct Client {
     agent: ureq::Agent,
+    /// Adresse des modèles Gemini.
     base: String,
-    key: String,
-    /// Modèle choisi, puis modèle de secours éventuel.
+    /// Modèles des deux modes, chacun une fois : un secours commun garde un
+    /// seul régulateur et un seul état de quota.
     models: Vec<Slot>,
+    /// Fiches, puis « à dire » : indices dans `models`, choix puis secours.
+    cards_chain: Vec<usize>,
+    ask_chain: Vec<usize>,
     calls: Arc<Mutex<DailyCalls>>,
     timeout: Duration,
 }
 
 impl Client {
+    /// Gemini seul, le même modèle (et le même secours) pour les deux modes.
     pub fn new(
         key: String,
         model: String,
         backup: Option<String>,
         calls: Arc<Mutex<DailyCalls>>,
     ) -> Self {
+        let chain: Vec<Target> = std::iter::once(model)
+            .chain(backup)
+            .map(|m| Target::gemini(m, key.clone()))
+            .collect();
+        Self::with_chains(chain.clone(), chain, calls)
+    }
+
+    /// `cards`, `ask` : pour chaque mode, le modèle choisi puis son secours.
+    pub fn with_chains(
+        cards: Vec<Target>,
+        ask: Vec<Target>,
+        calls: Arc<Mutex<DailyCalls>>,
+    ) -> Self {
+        let mut models = Vec::new();
+        let cards_chain = cards.into_iter().map(|t| slot_of(&mut models, t)).collect();
+        let ask_chain = ask.into_iter().map(|t| slot_of(&mut models, t)).collect();
         Self {
             agent: ureq::Agent::config_builder()
                 .http_status_as_error(false)
+                .max_redirects(0)
                 .build()
                 .into(),
             base: MODELS_BASE.to_owned(),
-            key,
-            models: std::iter::once(model)
-                .chain(backup)
-                .map(Slot::new)
-                .collect(),
+            models,
+            cards_chain,
+            ask_chain,
             calls,
             timeout: TIMEOUT,
         }
@@ -231,9 +403,20 @@ impl Client {
 
     /// Fiches pour `prompt` (texte de `voxbridge_core::assistant`).
     pub fn cards(&self, prompt: &str) -> Result<Vec<RawCard>, TextError> {
-        self.run(None, |model, minimal| {
-            let mut body = self.post(model, "generateContent", cards_body(prompt, minimal))?;
-            parse_cards(&body.read_to_string().map_err(|e| self.network(e))?)
+        self.run(&self.cards_chain, true, None, |slot, minimal| {
+            match &slot.target.backend {
+                Backend::Gemini { .. } => {
+                    let mut body =
+                        self.post_gemini(slot, "generateContent", cards_body(prompt, minimal))?;
+                    parse_cards(&body.read_to_string().map_err(|e| self.network(e))?)
+                }
+                Backend::OpenAi { .. } => {
+                    let mut body = self
+                        .post_chat(slot, chat_cards_body(slot.model(), prompt))
+                        .map_err(|e| schema_refusal(slot.model(), e))?;
+                    parse_chat_cards(&body.read_to_string().map_err(|e| self.network(e))?)
+                }
+            }
         })
     }
 
@@ -247,13 +430,22 @@ impl Client {
         cancel: &AtomicBool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<String, TextError> {
-        self.run(Some(cancel), |model, minimal| {
-            let body = self.post(
-                model,
-                "streamGenerateContent?alt=sse",
-                ask_body(prompt, minimal),
-            )?;
-            let (text, error) = self.read_stream(body, cancel, on_text);
+        self.run(&self.ask_chain, false, Some(cancel), |slot, minimal| {
+            let (body, parse): (_, StreamParser) = match &slot.target.backend {
+                Backend::Gemini { .. } => (
+                    self.post_gemini(
+                        slot,
+                        "streamGenerateContent?alt=sse",
+                        ask_body(prompt, minimal),
+                    )?,
+                    stream_text,
+                ),
+                Backend::OpenAi { .. } => (
+                    self.post_chat(slot, chat_ask_body(slot.model(), prompt))?,
+                    chat_stream_text,
+                ),
+            };
+            let (text, error) = self.read_stream(body, cancel, parse, on_text);
             match error {
                 Some(TextError::Cancelled) => Err(TextError::Cancelled),
                 Some(e) if !text.is_empty() => Err(TextError::Protocol(format!(
@@ -271,6 +463,7 @@ impl Client {
         &self,
         body: ureq::Body,
         cancel: &AtomicBool,
+        parse: StreamParser,
         on_text: &mut dyn FnMut(&str),
     ) -> (String, Option<TextError>) {
         let mut text = String::new();
@@ -280,17 +473,16 @@ impl Client {
             }
             let line = match line {
                 Ok(line) => line,
-                Err(e) => {
-                    return (
-                        text,
-                        Some(TextError::Network(redact(&e.to_string(), &self.key))),
-                    );
-                }
+                Err(e) => return (text, Some(TextError::Network(self.redact(&e.to_string())))),
             };
-            let Some(data) = line.strip_prefix("data:") else {
+            let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                 continue;
             };
-            match stream_text(data.trim()) {
+            // Fin du flux d'un service compatible OpenAI.
+            if data == "[DONE]" {
+                break;
+            }
+            match parse(data) {
                 Ok(piece) if !piece.is_empty() => {
                     on_text(&piece);
                     text.push_str(&piece);
@@ -304,23 +496,38 @@ impl Client {
 
     /// Essaie le modèle choisi puis, si l'erreur le justifie, le modèle de
     /// secours ; celui-ci passe d'abord quand le modèle choisi a atteint son
-    /// quota du jour, ou doit attendre pour son quota par minute. Sans
-    /// réglage de réflexion pour un modèle qui le refuse.
+    /// quota du jour, est refusé pour la clé, refuse le format des fiches
+    /// (`cards`), ou doit attendre pour son quota par minute. Sans réglage de
+    /// réflexion pour un modèle Gemini qui le refuse.
     fn run<T>(
         &self,
+        chain: &[usize],
+        cards: bool,
         cancel: Option<&AtomicBool>,
-        mut call: impl FnMut(&str, bool) -> Result<T, TextError>,
+        mut call: impl FnMut(&Slot, bool) -> Result<T, TextError>,
     ) -> Result<T, TextError> {
         let mut result = Err(TextError::Protocol("aucun modèle".into()));
-        for (i, slot) in self.models.iter().enumerate() {
-            let model = slot.model.as_str();
-            let backup_left = i + 1 < self.models.len();
-            if slot.exhausted_today() {
-                result = Err(TextError::RateLimited {
+        for (i, &at) in chain.iter().enumerate() {
+            let slot = &self.models[at];
+            let model = slot.model();
+            let backup_left = i + 1 < chain.len();
+            let unusable = if slot.refused.load(Ordering::Relaxed) {
+                Some(TextError::Refused(format!("{model} refusé pour cette clé")))
+            } else if cards && slot.no_schema.load(Ordering::Relaxed) {
+                Some(TextError::Unsupported(format!(
+                    "{model} refuse le format des fiches"
+                )))
+            } else if slot.exhausted_today() {
+                Some(TextError::RateLimited {
                     retry_after: None,
                     daily: true,
                     message: format!("quota du jour de {model} déjà atteint"),
-                });
+                })
+            } else {
+                None
+            };
+            if let Some(e) = unusable {
+                result = Err(e);
                 if backup_left {
                     continue;
                 }
@@ -332,16 +539,17 @@ impl Client {
                 );
                 continue;
             }
-            let mut minimal = thinking_allowed(model);
+            let gemini = matches!(slot.target.backend, Backend::Gemini { .. });
+            let mut minimal = gemini && thinking_allowed(model);
             self.wait_turn(slot, cancel)?;
-            result = call(model, minimal);
+            result = call(slot, minimal);
             if let Err(e) = &result
                 && minimal
                 && refuses_thinking(model, e)
             {
                 minimal = false;
                 self.wait_turn(slot, cancel)?;
-                result = call(model, minimal);
+                result = call(slot, minimal);
             }
             // Coupure avant la réponse (2 sur 51 appels en E1, serveur sain) :
             // un nouvel essai sur le même modèle (choix de l'utilisateur). Pas
@@ -349,7 +557,7 @@ impl Client {
             if matches!(result, Err(TextError::Network(_))) {
                 tracing::info!("assistant : coupure réseau avec {model}, nouvel essai");
                 self.wait_turn(slot, cancel)?;
-                result = call(model, minimal);
+                result = call(slot, minimal);
             }
             match &result {
                 Ok(_) => return result,
@@ -359,6 +567,10 @@ impl Client {
                         *slot.exhausted.lock().expect("quota du jour") =
                             Some(quota_day(unix_now()));
                     }
+                }
+                Err(TextError::Refused(_)) => slot.refused.store(true, Ordering::Relaxed),
+                Err(TextError::Unsupported(_)) if cards => {
+                    slot.no_schema.store(true, Ordering::Relaxed);
                 }
                 Err(_) => {}
             }
@@ -394,18 +606,27 @@ impl Client {
         Ok(())
     }
 
-    fn post(&self, model: &str, method: &str, body: String) -> Result<ureq::Body, TextError> {
+    fn record(&self, model: &str) {
         self.calls
             .lock()
             .expect("appels du jour")
             .record(model, unix_now());
+    }
+
+    fn post_gemini(
+        &self,
+        slot: &Slot,
+        method: &str,
+        body: String,
+    ) -> Result<ureq::Body, TextError> {
+        self.record(slot.model());
         let response = self
             .agent
-            .post(format!("{}{model}:{method}", self.base))
+            .post(format!("{}{}:{method}", self.base, slot.model()))
             .config()
             .timeout_global(Some(self.timeout))
             .build()
-            .header("x-goog-api-key", &self.key)
+            .header("x-goog-api-key", slot.target.key())
             .header("content-type", "application/json")
             .send(body)
             .map_err(|e| self.network(e))?;
@@ -413,13 +634,117 @@ impl Client {
         let mut body = response.into_body();
         if status != 200 {
             let text = body.read_to_string().unwrap_or_default();
-            return Err(http_error(status, &redact(&text, &self.key)));
+            return Err(http_error(status, &self.redact(&text)));
+        }
+        Ok(body)
+    }
+
+    /// Demande à un service compatible OpenAI (`<adresse>/chat/completions`).
+    fn post_chat(&self, slot: &Slot, body: String) -> Result<ureq::Body, TextError> {
+        let Backend::OpenAi { base_url, key } = &slot.target.backend else {
+            return Err(TextError::Protocol(
+                "modèle Gemini adressé à un service".into(),
+            ));
+        };
+        self.record(slot.model());
+        let response = self
+            .agent
+            .post(format!(
+                "{}/chat/completions",
+                base_url.trim().trim_end_matches('/')
+            ))
+            .config()
+            .timeout_global(Some(self.timeout))
+            .build()
+            .header("authorization", format!("Bearer {}", key.trim()))
+            .header("content-type", "application/json")
+            .send(body)
+            .map_err(|e| self.network(e))?;
+        let status = response.status().as_u16();
+        if status == 429 && refused_for_key(response.headers()) {
+            return Err(TextError::Refused(format!(
+                "{} refusé pour cette clé (0 requête par minute permise)",
+                slot.model()
+            )));
+        }
+        let mut body = response.into_body();
+        if status != 200 {
+            let text = body.read_to_string().unwrap_or_default();
+            return Err(chat_error(status, &self.redact(&text)));
         }
         Ok(body)
     }
 
     fn network(&self, e: ureq::Error) -> TextError {
-        network_error(e, self.timeout, &self.key)
+        match e {
+            ureq::Error::Timeout(_) => TextError::Timeout(self.timeout.as_secs_f32()),
+            other => TextError::Network(self.redact(&other.to_string())),
+        }
+    }
+
+    /// `text` sans aucune des clés du client.
+    fn redact(&self, text: &str) -> String {
+        self.models
+            .iter()
+            .fold(text.to_owned(), |t, s| redact(&t, s.target.key().trim()))
+    }
+}
+
+/// Indice de `target` dans `models`, ajouté s'il n'y est pas encore.
+fn slot_of(models: &mut Vec<Slot>, target: Target) -> usize {
+    match models.iter().position(|s| s.target.same_model(&target)) {
+        Some(i) => i,
+        None => {
+            models.push(Slot::new(target));
+            models.len() - 1
+        }
+    }
+}
+
+/// Erreur d'un service compatible OpenAI : `{error: {message}}` (OpenAI,
+/// LiteLLM), `{message}` (Mistral), ou texte.
+fn chat_error(status: u16, body: &str) -> TextError {
+    let message = chat_error_message(body);
+    if status == 429 {
+        TextError::RateLimited {
+            retry_after: None,
+            daily: false,
+            message,
+        }
+    } else {
+        TextError::Http { status, message }
+    }
+}
+
+fn chat_error_message(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| match &v["error"] {
+            Value::String(s) => Some(s.clone()),
+            e => e["message"]
+                .as_str()
+                .or_else(|| v["message"].as_str())
+                .map(str::to_owned),
+        })
+        .unwrap_or_else(|| body.chars().take(300).collect())
+}
+
+/// Refus du format JSON imposé (fiches) : ses fiches iront au secours.
+fn schema_refusal(model: &str, e: TextError) -> TextError {
+    match e {
+        TextError::Http {
+            status: 400 | 422,
+            message,
+        } if {
+            let m = message.to_ascii_lowercase();
+            m.contains("response_format") || m.contains("json_schema")
+        } =>
+        {
+            TextError::Unsupported(format!(
+                "{model} refuse le format JSON imposé des fiches ({message})"
+            ))
+        }
+        other => other,
     }
 }
 
@@ -485,6 +810,8 @@ mod tests {
     /// Réponse du faux serveur à une connexion.
     enum Reply {
         Http(u16, &'static str, String),
+        /// Réponse JSON avec des en-têtes en plus (`nom: valeur\r\n`).
+        With(u16, &'static str, String),
         /// Ne répond jamais (délai dépassé côté client).
         Hang,
         /// Connexion fermée sans réponse.
@@ -515,6 +842,14 @@ mod tests {
                     Reply::Http(status, kind, body) => {
                         let head = format!(
                             "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        stream.write_all(head.as_bytes()).unwrap();
+                        stream.write_all(body.as_bytes()).unwrap();
+                    }
+                    Reply::With(status, headers, body) => {
+                        let head = format!(
+                            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n",
                             body.len()
                         );
                         stream.write_all(head.as_bytes()).unwrap();
@@ -557,11 +892,12 @@ mod tests {
         let mut body = vec![0u8; header("content-length").parse().unwrap()];
         stream.read_exact(&mut body).unwrap();
         let line = head.lines().next().unwrap().to_owned();
-        (
-            line,
-            header("x-goog-api-key"),
-            serde_json::from_slice(&body).unwrap(),
-        )
+        // Clé Gemini, sinon celle d'un service (`Bearer`).
+        let key = match header("x-goog-api-key") {
+            k if k.is_empty() => header("authorization"),
+            k => k,
+        };
+        (line, key, serde_json::from_slice(&body).unwrap())
     }
 
     fn client(fake: &Fake, backup: Option<&str>) -> (Client, Arc<Mutex<DailyCalls>>) {
@@ -884,6 +1220,207 @@ mod tests {
             pacer.lock().unwrap().record(now);
         }
         assert!(!pacer.lock().unwrap().delay(now).is_zero());
+    }
+
+    /// Modèle d'un service compatible OpenAI servi par le faux serveur ; clé
+    /// en ASCII comme les vraies (ureq n'envoie pas un `Bearer` accentué).
+    fn chat_target(fake: &Fake, model: &str) -> Target {
+        Target {
+            model: model.into(),
+            backend: Backend::OpenAi {
+                base_url: fake.base.replace("/v1beta/models/", "/v1/"),
+                key: "cle-mistral".into(),
+            },
+        }
+    }
+
+    fn mixed(
+        fake: &Fake,
+        cards: Vec<Target>,
+        ask: Vec<Target>,
+    ) -> (Client, Arc<Mutex<DailyCalls>>) {
+        let calls = Arc::new(Mutex::new(DailyCalls::default()));
+        let mut c = Client::with_chains(cards, ask, calls.clone());
+        c.base = fake.base.clone();
+        c.timeout = Duration::from_millis(400);
+        (c, calls)
+    }
+
+    fn chat_answer(content: Value) -> String {
+        json!({"choices": [{"message": {"role": "assistant", "content": content}}]}).to_string()
+    }
+
+    fn chat_sse(chunks: &[Value]) -> String {
+        chunks
+            .iter()
+            .map(|c| format!("data: {c}\r\n\r\n"))
+            .chain(["data: [DONE]\r\n\r\n".to_owned()])
+            .collect()
+    }
+
+    fn paths(fake: &Fake) -> Vec<String> {
+        fake.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.0.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_service_gets_the_measured_requests() {
+        let cards = r#"{"fiches":[{"type":"terme","replique":2,"texte":"Self Heal : Argo CD remet l'état voulu."}]}"#;
+        let fake = fake(vec![
+            Reply::Http(200, "application/json", chat_answer(json!(cards))),
+            Reply::Http(
+                200,
+                "text/event-stream",
+                chat_sse(&[
+                    json!({"choices": [{"delta": {"role": "assistant", "content": ""}}]}),
+                    json!({"choices": [{"delta": {"content": "Self Heal "}}]}),
+                    json!({"choices": [], "usage": {"total_tokens": 9}}),
+                    json!({"choices": [{"delta": {"content": [
+                        {"type": "thinking", "thinking": "ignoré"},
+                        {"type": "text", "text": "remet l'état voulu."}]}}]}),
+                ]),
+            ),
+        ]);
+        let mistral = chat_target(&fake, "ministral-14b-2512");
+        let (c, calls) = mixed(&fake, vec![mistral.clone()], vec![mistral]);
+        let got = c.cards("[2] Interlocuteur : le Self Heal ?").unwrap();
+        assert_eq!(got[0].text, "Self Heal : Argo CD remet l'état voulu.");
+        let mut pieces = Vec::new();
+        let text = c
+            .ask("p", &AtomicBool::new(false), &mut |p| {
+                pieces.push(p.to_owned())
+            })
+            .unwrap();
+        assert_eq!(pieces, ["Self Heal ", "remet l'état voulu."]);
+        assert_eq!(text, "Self Heal remet l'état voulu.");
+        let seen = fake.seen.lock().unwrap();
+        assert_eq!(seen[0].0, "POST /v1/chat/completions HTTP/1.1");
+        assert_eq!(seen[0].1, "Bearer cle-mistral");
+        let body = &seen[0].2;
+        assert_eq!(body["model"], "ministral-14b-2512");
+        assert_eq!(body["messages"][0]["content"], CARDS_SYSTEM);
+        assert_eq!(
+            body["messages"][1]["content"],
+            "[2] Interlocuteur : le Self Heal ?"
+        );
+        let format = &body["response_format"]["json_schema"];
+        assert_eq!(format["strict"], true);
+        assert_eq!(format["schema"]["additionalProperties"], false);
+        assert_eq!(
+            format["schema"]["properties"]["fiches"]["items"]["additionalProperties"],
+            false
+        );
+        assert_eq!(seen[1].2["stream"], true);
+        assert_eq!(seen[1].2["max_tokens"], 200);
+        assert_eq!(seen[1].2["messages"][0]["content"], ASK_SYSTEM);
+        assert_eq!(today(&calls, "ministral-14b-2512"), 2);
+    }
+
+    #[test]
+    fn a_model_refused_for_the_key_hands_over_for_the_session() {
+        let fake = fake(vec![
+            Reply::With(
+                429,
+                "x-ratelimit-limit-req-minute: 0\r\n",
+                r#"{"object":"error","message":"Rate limit exceeded","type":"rate_limited"}"#
+                    .into(),
+            ),
+            Reply::Http(200, "application/json", answer(r#"{"fiches":[]}"#)),
+            Reply::Http(200, "application/json", answer(r#"{"fiches":[]}"#)),
+        ]);
+        let chain = vec![
+            chat_target(&fake, "mistral-small-2603"),
+            Target::gemini("secours", "clé-secrète"),
+        ];
+        let (c, calls) = mixed(&fake, chain.clone(), chain);
+        assert!(c.cards("p").unwrap().is_empty());
+        assert!(c.cards("p").unwrap().is_empty());
+        let seen = paths(&fake);
+        assert_eq!(seen[0], "POST /v1/chat/completions HTTP/1.1");
+        assert!(seen[1].contains("/secours:") && seen[2].contains("/secours:"));
+        assert_eq!(today(&calls, "mistral-small-2603"), 1);
+        // Seul : l'erreur le dit, sans nouvel appel.
+        let alone = vec![chat_target(&fake, "mistral-small-2603")];
+        let (c, _) = mixed(&fake, alone.clone(), alone);
+        c.models[0].refused.store(true, Ordering::Relaxed);
+        assert_eq!(
+            c.cards("p"),
+            Err(TextError::Refused(
+                "mistral-small-2603 refusé pour cette clé".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_refused_response_format_sends_only_the_cards_to_the_backup() {
+        let fake = fake(vec![
+            Reply::Http(
+                400,
+                "application/json",
+                r#"{"error":{"message":"response_format json_schema is not supported"}}"#.into(),
+            ),
+            Reply::Http(200, "application/json", answer(r#"{"fiches":[]}"#)),
+            Reply::Http(200, "application/json", answer(r#"{"fiches":[]}"#)),
+            Reply::Http(
+                200,
+                "text/event-stream",
+                chat_sse(&[json!({"choices": [{"delta": {"content": "Oui."}}]})]),
+            ),
+        ]);
+        let chain = vec![
+            chat_target(&fake, "petit"),
+            Target::gemini("secours", "clé-secrète"),
+        ];
+        let (c, _) = mixed(&fake, chain.clone(), chain);
+        assert!(c.cards("p").unwrap().is_empty());
+        assert!(c.cards("p").unwrap().is_empty());
+        assert_eq!(
+            c.ask("p", &AtomicBool::new(false), &mut |_| {}).unwrap(),
+            "Oui."
+        );
+        let seen = paths(&fake);
+        assert!(seen[0].contains("/v1/chat/completions"));
+        assert!(seen[1].contains("/secours:") && seen[2].contains("/secours:"));
+        // « À dire » reste au modèle choisi.
+        assert!(seen[3].contains("/v1/chat/completions"));
+    }
+
+    #[test]
+    fn both_modes_share_their_backup_and_every_key_stays_secret() {
+        let fake = fake(vec![Reply::Http(
+            500,
+            "application/json",
+            r#"{"message":"panne avec cle-mistral et clé-secrète"}"#.into(),
+        )]);
+        let backup = Target::gemini("secours", "clé-secrète");
+        let (c, _) = mixed(
+            &fake,
+            vec![chat_target(&fake, "fiches"), backup.clone()],
+            vec![chat_target(&fake, "a-dire"), backup],
+        );
+        assert_eq!(c.models.len(), 3);
+        assert_eq!(
+            (c.cards_chain.as_slice(), c.ask_chain.as_slice()),
+            (&[0, 1][..], &[2, 1][..])
+        );
+        let alone = [
+            chat_target(&fake, "fiches"),
+            Target::gemini("autre", "clé-secrète"),
+        ];
+        let (c, _) = mixed(&fake, alone[..1].to_vec(), alone[1..].to_vec());
+        match c.cards("p") {
+            Err(TextError::Http {
+                status: 500,
+                message,
+            }) => {
+                assert_eq!(message, "panne avec *** et ***");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

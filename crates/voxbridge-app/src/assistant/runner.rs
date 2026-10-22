@@ -15,7 +15,7 @@ use voxbridge_core::local_decision;
 
 use super::local_server::{self, Start};
 use super::screen::{AnswerScreen, Given};
-use super::{Assistant, AssistantEvent, AssistantSettings, Source, TriageAccess};
+use super::{Assistant, AssistantEvent, AssistantSettings, Source, TextAccess, TriageAccess};
 use crate::overlay::{Answer, Order, OverlayError};
 use crate::secrets;
 
@@ -49,6 +49,8 @@ pub struct AssistantView {
     pub cards_error: Option<String>,
     /// Tri du mode auto, s'il est actif.
     pub triage: Option<TriageView>,
+    /// Modèles de texte écartés au démarrage (un autre sert).
+    pub notices: Vec<String>,
 }
 
 /// Tri du mode auto pendant la session.
@@ -172,6 +174,7 @@ fn note(view: &mut AssistantView, event: &AssistantEvent) {
         AssistantEvent::TriageServer { message, .. } => {
             view.triage.get_or_insert_default().server = Some(message.clone());
         }
+        AssistantEvent::Notice { message, .. } => view.notices.push(message.clone()),
         _ => {}
     }
 }
@@ -189,13 +192,27 @@ fn run(
         lock_view(view).error = Some(message);
         notify();
     };
-    let Some(key) = options
-        .key
-        .or_else(|| secrets::gemini_api_key().map(|(key, _)| key))
-    else {
-        fail("clé Gemini absente (à enregistrer dans l'interface)".into());
-        return;
-    };
+    // Clé de chaque modèle de texte : Gemini (lue seulement s'il en sert un),
+    // ou celle de son service. Un modèle sans clé est écarté, le suivant sert.
+    let wants_gemini = settings
+        .cards
+        .iter()
+        .chain(&settings.ask)
+        .any(|r| matches!(r, Ok(ep) if ep.service.is_none()));
+    let gemini_key = options.key.clone().or_else(|| {
+        wants_gemini
+            .then(secrets::gemini_api_key)
+            .flatten()
+            .map(|(key, _)| key)
+    });
+    let (text, text_notes) =
+        match TextAccess::resolve(&settings, gemini_key.as_deref(), secrets::service_key) {
+            Ok(found) => found,
+            Err(e) => {
+                fail(e);
+                return;
+            }
+        };
     // Clé de chaque serveur du tri : celle de son service ; une passerelle
     // donnée à la main (commande) prend celle du trousseau, sinon de la
     // variable. Une passerelle sans clé est écartée : elle refuserait, et le
@@ -244,7 +261,7 @@ fn run(
     let triage_on = !settings.triage.is_empty();
     let (tx, events) = mpsc::channel();
     let cards_on_screen = settings.cards_on_screen;
-    let assistant = match Assistant::start(&source, settings, key, triage, tx) {
+    let assistant = match Assistant::start(&source, settings, text, triage, tx) {
         Ok(a) => a,
         Err(e) => {
             fail(format!("démarrage impossible : {e}"));
@@ -274,6 +291,14 @@ fn run(
     };
     for message in server_notes {
         server_event(message);
+    }
+    for message in text_notes {
+        let event = AssistantEvent::Notice {
+            message,
+            at: source.t0.elapsed().as_secs_f64(),
+        };
+        note(&mut lock_view(view), &event);
+        forward(event);
     }
     notify();
     let mut screen = AnswerScreen::new(cards_on_screen);

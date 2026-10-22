@@ -22,8 +22,10 @@ use voxbridge_core::assistant::{
     ANTICIPATION_DELAY, Action, Anticipation, AskRequest, Auto, AutoStep, Card, CardsRequest,
     DailyCalls, EarlyPress, RawCard, Readiness, Reply, TriageItem, with_context,
 };
-use voxbridge_core::config::{AssistantConfig, DecisionEndpoint, ServiceConfig};
-use voxbridge_gemini::assist::Client;
+use voxbridge_core::config::{
+    AssistantConfig, DecisionEndpoint, EndpointError, ServiceConfig, TextEndpoint,
+};
+use voxbridge_gemini::assist::{Backend, Client, Target};
 use voxbridge_gemini::text::TextError;
 
 use crate::overlay::SharedOverlay;
@@ -45,8 +47,10 @@ pub struct AssistantSettings {
     /// Fiches du mode auto aussi à l'écran.
     pub cards_on_screen: bool,
     pub solicited: bool,
-    pub model: String,
-    pub backup: Option<String>,
+    /// Modèles de texte des fiches et de « à dire » : choix, puis secours
+    /// (un modèle qui ne peut pas servir y est gardé avec sa raison).
+    pub cards: Vec<Result<TextEndpoint, EndpointError>>,
+    pub ask: Vec<Result<TextEndpoint, EndpointError>>,
     pub early: EarlyPress,
     pub context: String,
     /// Serveurs du tri du mode auto, dans l'ordre (choix, secours) ; aucun :
@@ -61,8 +65,8 @@ impl AssistantSettings {
             auto: cfg.auto,
             cards_on_screen: cfg.auto && cfg.cards_on_screen,
             solicited: cfg.solicited,
-            model: cfg.model.clone(),
-            backup: cfg.backup_model.clone().filter(|m| *m != cfg.model),
+            cards: cfg.cards_chain(services),
+            ask: cfg.ask_chain(services),
             early: if cfg.immediate_press {
                 EarlyPress::AskNow
             } else {
@@ -75,6 +79,85 @@ impl AssistantSettings {
                 Vec::new()
             },
         }
+    }
+}
+
+impl AssistantSettings {
+    /// Modèle dont on compte les appels du jour : celui de « à dire » en
+    /// mode sollicité, sinon celui des fiches.
+    pub fn main_model(&self) -> Option<&TextEndpoint> {
+        let chain = if self.solicited {
+            &self.ask
+        } else {
+            &self.cards
+        };
+        chain.first().and_then(|r| r.as_ref().ok())
+    }
+}
+
+/// Modèles de texte d'une session, clés comprises (choix puis secours).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextAccess {
+    pub cards: Vec<Target>,
+    pub ask: Vec<Target>,
+}
+
+impl TextAccess {
+    /// Clé de chaque modèle : celle de Gemini, ou celle de son service. Un
+    /// modèle sans clé ou qui ne peut pas servir est écarté (remarques en
+    /// second) ; `Err` quand un mode actif n'a plus aucun modèle.
+    pub fn resolve(
+        settings: &AssistantSettings,
+        gemini_key: Option<&str>,
+        service_key: impl Fn(&str) -> Option<String>,
+    ) -> Result<(Self, Vec<String>), String> {
+        let mut notes: Vec<String> = Vec::new();
+        let mut target = |r: &Result<TextEndpoint, EndpointError>| {
+            let why = match r {
+                Err(e) => format!("modèle de texte écarté : {e}"),
+                Ok(ep) => match &ep.service {
+                    None => match gemini_key {
+                        Some(key) => return Some(Target::gemini(&ep.model, key)),
+                        None => format!("{} écarté : clé Gemini absente", ep.model),
+                    },
+                    Some(s) => match service_key(&s.id) {
+                        Some(key) => {
+                            return Some(Target {
+                                model: ep.model.clone(),
+                                backend: Backend::OpenAi {
+                                    base_url: s.base_url.clone(),
+                                    key,
+                                },
+                            });
+                        }
+                        None => format!("{} écarté : aucune clé pour {}", ep.model, s.name),
+                    },
+                },
+            };
+            if !notes.contains(&why) {
+                notes.push(why);
+            }
+            None
+        };
+        let cards: Vec<Target> = settings.cards.iter().filter_map(&mut target).collect();
+        let ask: Vec<Target> = settings.ask.iter().filter_map(&mut target).collect();
+        let empty = |mode: &str| {
+            format!(
+                "aucun modèle de texte pour {mode} ({})",
+                if notes.is_empty() {
+                    "aucun choisi".to_owned()
+                } else {
+                    notes.join(" ; ")
+                }
+            )
+        };
+        if settings.auto && cards.is_empty() {
+            return Err(empty("les fiches"));
+        }
+        if settings.solicited && ask.is_empty() {
+            return Err(empty("« à dire »"));
+        }
+        Ok((Self { cards, ask }, notes))
     }
 }
 
@@ -129,6 +212,9 @@ pub enum AssistantEvent {
     /// d3-mini sur cette machine : lancé, prêt, arrêté, ou impossible à
     /// lancer (`local_server`, émis par le fil de l'assistant de la session).
     TriageServer { message: String, at: f64 },
+    /// Au démarrage : modèle de texte écarté (clé absente, service retiré),
+    /// un autre de la chaîne sert.
+    Notice { message: String, at: f64 },
 }
 
 enum Command {
@@ -250,12 +336,13 @@ pub struct Assistant {
 }
 
 impl Assistant {
-    /// Branche l'assistant sur la transcription de `source`.
-    /// `triage` : accès à chaque serveur du tri, dans l'ordre.
+    /// Branche l'assistant sur la transcription de `source`. `text` :
+    /// modèles de texte et leurs clés ; `triage` : accès à chaque serveur du
+    /// tri, dans l'ordre.
     pub fn start(
         source: &Source,
         settings: AssistantSettings,
-        key: String,
+        text: TextAccess,
         triage: Vec<TriageAccess>,
         events: mpsc::Sender<AssistantEvent>,
     ) -> Result<Self, String> {
@@ -267,12 +354,7 @@ impl Assistant {
             }
         };
         let calls = Arc::new(Mutex::new(load_calls()));
-        let client = Arc::new(Client::new(
-            key,
-            settings.model.clone(),
-            settings.backup.clone(),
-            calls.clone(),
-        ));
+        let client = Arc::new(Client::with_chains(text.cards, text.ask, calls.clone()));
         let judges: Vec<Judge> = settings
             .triage
             .iter()
@@ -582,15 +664,15 @@ impl Worker {
     }
 
     fn emit_calls(&self) {
+        let Some(model) = self.settings.main_model().map(|m| m.model.clone()) else {
+            return;
+        };
         let today = self
             .calls
             .lock()
             .expect("appels du jour")
-            .count(&self.settings.model, unix_now());
-        self.emit(AssistantEvent::Calls {
-            model: self.settings.model.clone(),
-            today,
-        });
+            .count(&model, unix_now());
+        self.emit(AssistantEvent::Calls { model, today });
     }
 }
 
@@ -633,6 +715,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn text_models_get_their_keys_or_are_dropped() {
+        let services = [ServiceConfig {
+            id: "m1".into(),
+            name: "Mistral".into(),
+            base_url: "https://api.mistral.ai/v1".into(),
+            protocol: voxbridge_core::config::TriageProtocol::Chat,
+            ..ServiceConfig::default()
+        }];
+        let mut cfg = AssistantConfig {
+            model: "ministral-14b-2512".into(),
+            service: Some("m1".into()),
+            backup_model: Some("gemini-3.5-flash-lite".into()),
+            ..AssistantConfig::default()
+        };
+        let mistral = |id: &str| (id == "m1").then(|| "cle-m".to_owned());
+        let s = AssistantSettings::from_config(&cfg, &services);
+        // Sans clé Gemini : Mistral seul, le secours écarté.
+        let (text, notes) = TextAccess::resolve(&s, None, mistral).unwrap();
+        assert_eq!(
+            text.ask,
+            [Target {
+                model: "ministral-14b-2512".into(),
+                backend: Backend::OpenAi {
+                    base_url: "https://api.mistral.ai/v1".into(),
+                    key: "cle-m".into()
+                }
+            }]
+        );
+        assert_eq!(text.cards, text.ask);
+        // Une seule remarque, pas une par mode.
+        assert_eq!(notes, ["gemini-3.5-flash-lite écarté : clé Gemini absente"]);
+        // Clé du service absente : Gemini prend sa place.
+        let (text, notes) = TextAccess::resolve(&s, Some("cle-g"), |_| None).unwrap();
+        assert_eq!(text.ask, [Target::gemini("gemini-3.5-flash-lite", "cle-g")]);
+        assert_eq!(
+            notes,
+            ["ministral-14b-2512 écarté : aucune clé pour Mistral"]
+        );
+        // Plus rien pour un mode actif : pas de démarrage.
+        assert_eq!(
+            TextAccess::resolve(&s, None, |_| None),
+            Err(
+                "aucun modèle de texte pour « à dire » (ministral-14b-2512 écarté : aucune \
+                 clé pour Mistral ; gemini-3.5-flash-lite écarté : clé Gemini absente)"
+                    .into()
+            )
+        );
+        // Service retiré, sans secours.
+        cfg.backup_model = None;
+        let s = AssistantSettings::from_config(&cfg, &[]);
+        assert_eq!(
+            TextAccess::resolve(&s, Some("cle-g"), mistral),
+            Err(
+                "aucun modèle de texte pour « à dire » (modèle de texte écarté : service m1 \
+                 retiré des Options)"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
     fn settings_follow_the_configuration() {
         let mut cfg = AssistantConfig::default();
         let s = AssistantSettings::from_config(&cfg, &[]);
@@ -640,7 +783,8 @@ mod tests {
         // Sans mode auto, pas de fiche à montrer.
         assert!(!s.cards_on_screen);
         assert_eq!(s.early, EarlyPress::Wait);
-        assert_eq!(s.backup, None);
+        assert_eq!(s.cards.len(), 1);
+        assert_eq!(s.main_model().unwrap().model, "gemini-3.5-flash-lite");
         cfg.immediate_press = true;
         cfg.backup_model = Some(cfg.model.clone());
         cfg.auto = true;
@@ -648,7 +792,7 @@ mod tests {
         assert!(s.cards_on_screen);
         assert_eq!(s.early, EarlyPress::AskNow);
         // Un secours identique au modèle choisi n'en est pas un.
-        assert_eq!(s.backup, None);
+        assert_eq!((s.cards.len(), s.ask.len()), (1, 1));
         // Tri : serveur d'un service ; service retiré ou tri éteint, pas de tri.
         cfg.triage.enabled = true;
         cfg.triage.service = Some("s1".into());

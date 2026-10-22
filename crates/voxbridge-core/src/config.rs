@@ -400,8 +400,17 @@ pub struct AssistantConfig {
     /// Modèle texte (liste « texte » ; même quota que la correction de la
     /// dictée s'il est le même).
     pub model: String,
+    /// Service des Options qui sert `model` ; aucun : Gemini.
+    pub service: Option<String>,
     /// Modèle de secours (quota, serveur saturé, délai dépassé).
     pub backup_model: Option<String>,
+    /// Service du secours ; aucun : Gemini.
+    pub backup_service: Option<String>,
+    /// Un modèle à part pour « à dire » (`ask_model`) ; sinon `model` sert
+    /// aux deux modes.
+    pub per_mode: bool,
+    pub ask_model: String,
+    pub ask_service: Option<String>,
     /// Appui avant que la réponse d'avance soit prête : réponse immédiate sur
     /// le texte du moment, au lieu de l'attendre (choix de l'utilisateur : attendre).
     pub immediate_press: bool,
@@ -418,7 +427,12 @@ impl Default for AssistantConfig {
             cards_on_screen: true,
             solicited: true,
             model: DEFAULT_TEXT_MODEL.to_owned(),
+            service: None,
             backup_model: None,
+            backup_service: None,
+            per_mode: false,
+            ask_model: String::new(),
+            ask_service: None,
             immediate_press: false,
             context: String::new(),
             triage: TriageConfig::default(),
@@ -525,13 +539,16 @@ pub struct DecisionEndpoint {
     pub service: Option<String>,
 }
 
-/// Pourquoi le serveur de décision choisi ne peut pas servir.
+/// Pourquoi le serveur choisi (décision ou texte) ne peut pas servir.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndpointError {
     /// Adresse ou modèle manquant.
     Incomplete,
     /// Le service choisi a été retiré des Options (son identifiant).
     ServiceGone(String),
+    /// Modèle de texte d'un service System One (son nom) : il ne répond
+    /// qu'au format de décision.
+    NotText(String),
 }
 
 impl std::fmt::Display for EndpointError {
@@ -539,7 +556,114 @@ impl std::fmt::Display for EndpointError {
         match self {
             EndpointError::Incomplete => f.write_str("adresse ou modèle manquant"),
             EndpointError::ServiceGone(id) => write!(f, "service {id} retiré des Options"),
+            EndpointError::NotText(name) => {
+                write!(f, "{name} est un serveur System One, sans modèle de texte")
+            }
         }
+    }
+}
+
+/// Service compatible OpenAI qui sert un modèle de texte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextService {
+    pub id: String,
+    pub name: String,
+    /// Adresse versionnée, sans le chemin final.
+    pub base_url: String,
+}
+
+/// Modèle de texte de l'assistant prêt à interroger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextEndpoint {
+    pub model: String,
+    /// Aucun : Gemini.
+    pub service: Option<TextService>,
+}
+
+impl TextEndpoint {
+    /// Nom affiché : le modèle, et son service s'il n'est pas Gemini.
+    pub fn label(&self) -> String {
+        match &self.service {
+            Some(s) => format!("{} ({})", self.model, s.name),
+            None => self.model.clone(),
+        }
+    }
+}
+
+/// Modèle de texte `model` de `service` (aucun : Gemini).
+pub fn text_endpoint(
+    model: &str,
+    service: Option<&String>,
+    services: &[ServiceConfig],
+) -> Result<TextEndpoint, EndpointError> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Err(EndpointError::Incomplete);
+    }
+    let service = match service {
+        None => None,
+        Some(id) => {
+            let s = services
+                .iter()
+                .find(|s| &s.id == id)
+                .ok_or_else(|| EndpointError::ServiceGone(id.clone()))?;
+            if s.protocol != TriageProtocol::Chat {
+                return Err(EndpointError::NotText(s.name.clone()));
+            }
+            Some(TextService {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                base_url: s.base_url.trim().to_owned(),
+            })
+        }
+    };
+    Ok(TextEndpoint {
+        model: model.to_owned(),
+        service,
+    })
+}
+
+impl AssistantConfig {
+    /// Modèle des fiches, puis secours (un secours identique au modèle
+    /// n'en est pas un).
+    pub fn cards_chain(
+        &self,
+        services: &[ServiceConfig],
+    ) -> Vec<Result<TextEndpoint, EndpointError>> {
+        self.chain(&self.model, self.service.as_ref(), services)
+    }
+
+    /// Modèle de « à dire » (le même que les fiches, sauf un modèle par
+    /// mode), puis secours.
+    pub fn ask_chain(
+        &self,
+        services: &[ServiceConfig],
+    ) -> Vec<Result<TextEndpoint, EndpointError>> {
+        if self.per_mode {
+            self.chain(&self.ask_model, self.ask_service.as_ref(), services)
+        } else {
+            self.cards_chain(services)
+        }
+    }
+
+    fn chain(
+        &self,
+        model: &str,
+        service: Option<&String>,
+        services: &[ServiceConfig],
+    ) -> Vec<Result<TextEndpoint, EndpointError>> {
+        let mut chain = vec![text_endpoint(model, service, services)];
+        if let Some(backup) = &self.backup_model {
+            let same = backup.trim() == model.trim() && self.backup_service.as_ref() == service;
+            if !same {
+                chain.push(text_endpoint(
+                    backup,
+                    self.backup_service.as_ref(),
+                    services,
+                ));
+            }
+        }
+        chain
     }
 }
 
@@ -821,6 +945,99 @@ mod tests {
         assert_eq!(
             (newer.id.as_str(), newer.capability),
             ("m", Capability::Text)
+        );
+    }
+
+    #[test]
+    fn text_chains_mix_gemini_and_services() {
+        let services = vec![
+            ServiceConfig {
+                id: "m1".into(),
+                name: "Mistral".into(),
+                protocol: TriageProtocol::Chat,
+                base_url: " https://api.mistral.ai/v1 ".into(),
+                ..ServiceConfig::default()
+            },
+            ServiceConfig {
+                id: "d1".into(),
+                name: "Local".into(),
+                protocol: TriageProtocol::SystemOne,
+                ..ServiceConfig::default()
+            },
+        ];
+        let gemini = |m: &str| {
+            Ok(TextEndpoint {
+                model: m.into(),
+                service: None,
+            })
+        };
+        let mistral = |m: &str| {
+            Ok(TextEndpoint {
+                model: m.into(),
+                service: Some(TextService {
+                    id: "m1".into(),
+                    name: "Mistral".into(),
+                    base_url: "https://api.mistral.ai/v1".into(),
+                }),
+            })
+        };
+        // Par défaut : Gemini seul, le même pour les deux modes.
+        let mut a = AssistantConfig::default();
+        assert_eq!(a.cards_chain(&services), [gemini("gemini-3.5-flash-lite")]);
+        assert_eq!(a.ask_chain(&services), a.cards_chain(&services));
+        // Mistral, secours chez Google.
+        a.model = "ministral-14b-2512".into();
+        a.service = Some("m1".into());
+        a.backup_model = Some("gemini-3.5-flash-lite".into());
+        assert_eq!(
+            a.cards_chain(&services),
+            [
+                mistral("ministral-14b-2512"),
+                gemini("gemini-3.5-flash-lite")
+            ]
+        );
+        assert_eq!(
+            a.cards_chain(&services)[0].as_ref().unwrap().label(),
+            "ministral-14b-2512 (Mistral)"
+        );
+        // Même nom chez Google : un autre modèle, gardé comme secours.
+        a.backup_model = Some("ministral-14b-2512".into());
+        assert_eq!(a.cards_chain(&services).len(), 2);
+        a.backup_service = Some("m1".into());
+        assert_eq!(a.cards_chain(&services), [mistral("ministral-14b-2512")]);
+        // Un modèle par mode : « à dire » à part, même secours.
+        a.backup_model = Some("gemini-3.5-flash-lite".into());
+        a.backup_service = None;
+        a.per_mode = true;
+        a.ask_model = "ministral-8b-2512".into();
+        a.ask_service = Some("m1".into());
+        assert_eq!(
+            a.ask_chain(&services),
+            [
+                mistral("ministral-8b-2512"),
+                gemini("gemini-3.5-flash-lite")
+            ]
+        );
+        assert_eq!(a.cards_chain(&services)[0], mistral("ministral-14b-2512"));
+        // Service retiré, serveur System One, modèle vide.
+        assert_eq!(
+            text_endpoint("x", Some(&"parti".into()), &services),
+            Err(EndpointError::ServiceGone("parti".into()))
+        );
+        assert_eq!(
+            text_endpoint("x", Some(&"d1".into()), &services),
+            Err(EndpointError::NotText("Local".into()))
+        );
+        assert_eq!(
+            text_endpoint(" ", None, &services),
+            Err(EndpointError::Incomplete)
+        );
+        // Ancienne configuration (sans les nouveaux champs) : rien ne change.
+        let old: AssistantConfig =
+            toml::from_str("model = \"gemini-3.5-flash-lite\"\nbackup_model = \"g2\"\n").unwrap();
+        assert_eq!(
+            old.cards_chain(&[]),
+            [gemini("gemini-3.5-flash-lite"), gemini("g2")]
         );
     }
 

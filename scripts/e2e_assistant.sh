@@ -15,7 +15,9 @@
 # Dialogue : DIALOGUE (autre.wav, moi.wav, chronologie.tsv), TEXTE
 # (dialogue.txt) et ATTENDU (grille), par défaut dans samples/assistant.
 # VB_HOME : dossier personnel donné à voxbridge seul (modèles locaux) ;
-# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge) ; VB_CONFIG :
+# configuration copiée dans le dossier temporaire (services des Options, pour
+# --assistant-service ; les clés restent dans le trousseau).
 set -euo pipefail
 
 OUT=${1:?dossier de sortie}
@@ -45,6 +47,10 @@ cleanup() {
     [[ $after == "$BEFORE" ]] && echo "défauts inchangés : $after" || echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
 }
 trap cleanup EXIT
+if [[ -n ${VB_CONFIG:-} ]]; then
+    mkdir -p "$TMP/config/voxbridge"
+    cp "$VB_CONFIG" "$TMP/config/voxbridge/config.toml"
+fi
 
 MODULES+=("$(pactl load-module module-null-sink sink_name=voxtest_app_out sink_properties=device.description=voxtest_app_out)")
 setsid pw-loopback -n voxtest-mic \

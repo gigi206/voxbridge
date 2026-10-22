@@ -158,7 +158,7 @@ pub fn triage_backup(
             model: b.model.trim().into(),
             sink: Sink::Nowhere,
             state: match e {
-                EndpointError::Incomplete => State::Incomplete,
+                EndpointError::Incomplete | EndpointError::NotText(_) => State::Incomplete,
                 EndpointError::ServiceGone(_) => State::ServiceGone,
             },
         },
@@ -179,7 +179,7 @@ pub fn triage(
             model: t.model.trim().into(),
             sink: Sink::Nowhere,
             state: match e {
-                EndpointError::Incomplete => State::Incomplete,
+                EndpointError::Incomplete | EndpointError::NotText(_) => State::Incomplete,
                 EndpointError::ServiceGone(_) => State::ServiceGone,
             },
         },

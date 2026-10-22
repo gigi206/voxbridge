@@ -54,7 +54,7 @@ pub enum TextError {
     Cancelled,
     #[error("pas de réponse en {0:.1} s")]
     Timeout(f32),
-    #[error("quota Gemini atteint : {message}")]
+    #[error("quota atteint : {message}")]
     RateLimited {
         retry_after: Option<Duration>,
         /// Quota du jour (et non de la minute).
@@ -67,6 +67,13 @@ pub enum TextError {
     Network(String),
     #[error("réponse inattendue : {0}")]
     Protocol(String),
+    /// Le service refuse ce modèle avec cette clé (limite annoncée : 0
+    /// requête par minute) ; le texte dit lequel.
+    #[error("{0}")]
+    Refused(String),
+    /// Le modèle refuse le format de réponse imposé (fiches).
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 /// Consigne pour la langue `lang` (BCP-47) : celle du spike pour le français,

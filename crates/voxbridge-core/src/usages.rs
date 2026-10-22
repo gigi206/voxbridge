@@ -5,7 +5,8 @@
 
 use crate::config::{
     AppConfig, DecisionEndpoint, DictationConfig, EndpointError, EngineKind, HibikiWeights,
-    LocalAsr, ReaderEngine, ServiceConfig, SubtitleEngine, SubtitlesConfig, TriageConfig,
+    LocalAsr, ReaderEngine, ServiceConfig, SubtitleEngine, SubtitlesConfig, TextEndpoint,
+    TriageConfig,
 };
 
 /// Modèle à télécharger, sur cette machine.
@@ -129,6 +130,7 @@ fn decision_engine(
     match resolved {
         Err(EndpointError::Incomplete) => missing("adresse ou modèle manquant"),
         Err(EndpointError::ServiceGone(_)) => missing("service retiré des Options"),
+        Err(e @ EndpointError::NotText(_)) => missing(&e.to_string()),
         Ok(ep) => {
             let name = ep
                 .service
@@ -148,6 +150,49 @@ fn decision_engine(
                 service: ep.service,
             }
         }
+    }
+}
+
+/// Modèle de texte de l'assistant : Gemini, ou modèle d'un service.
+fn text_engine(resolved: &Result<TextEndpoint, EndpointError>) -> Engine {
+    match resolved {
+        Ok(TextEndpoint {
+            model,
+            service: None,
+        }) => gemini(model),
+        Ok(TextEndpoint {
+            model,
+            service: Some(s),
+        }) => Engine {
+            label: format!("{model} · {}", s.name),
+            sink: sink_of(&s.base_url),
+            parts: Vec::new(),
+            service: Some(s.id.clone()),
+        },
+        Err(e) => Engine {
+            label: match e {
+                EndpointError::ServiceGone(_) => "service retiré des Options".to_owned(),
+                other => other.to_string(),
+            },
+            sink: Sink::Nowhere,
+            parts: Vec::new(),
+            service: None,
+        },
+    }
+}
+
+/// Usage du texte de l'assistant : choix, puis secours.
+fn text_usage(
+    name: &'static str,
+    active: bool,
+    chain: &[Result<TextEndpoint, EndpointError>],
+) -> Usage {
+    let mut engines = chain.iter().map(text_engine);
+    Usage {
+        name,
+        active,
+        choice: engines.next().unwrap_or_else(|| gemini("")),
+        backups: engines.collect(),
     }
 }
 
@@ -258,7 +303,13 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
     let (subtitles_choice, subtitles_backups) = subtitles(s, &g.transcribe_model);
     let a = &cfg.assistant;
     let assistant = a.auto || a.solicited;
-    vec![
+    let cards = a.cards_chain(&cfg.services);
+    let text = if a.per_mode {
+        text_usage("Assistant · fiches", a.auto, &cards)
+    } else {
+        text_usage("Assistant · texte", assistant, &cards)
+    };
+    let mut list = vec![
         Usage {
             name: "Traduction entrante",
             active: cfg.incoming.flow.enabled,
@@ -307,17 +358,7 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
             choice: local("TitaNet small", &[LocalPart::Speakers]),
             backups: Vec::new(),
         },
-        Usage {
-            name: "Assistant · texte",
-            active: assistant,
-            choice: gemini(&a.model),
-            backups: a
-                .backup_model
-                .iter()
-                .filter(|m| **m != a.model)
-                .map(|m| gemini(m))
-                .collect(),
-        },
+        text,
         Usage {
             name: "Assistant · tri",
             active: a.auto && a.triage.enabled,
@@ -332,7 +373,20 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
                 .into_iter()
                 .collect(),
         },
-    ]
+    ];
+    if a.per_mode {
+        // Juste après les fiches, avant le tri.
+        let at = list.len() - 1;
+        list.insert(
+            at,
+            text_usage(
+                "Assistant · à dire",
+                a.solicited,
+                &a.ask_chain(&cfg.services),
+            ),
+        );
+    }
+    list
 }
 
 #[cfg(test)]
@@ -485,6 +539,47 @@ mod tests {
             !u.iter()
                 .any(|u| u.uses(LocalPart::Hibiki(HibikiWeights::Q8)))
         );
+    }
+
+    #[test]
+    fn a_service_text_model_sends_to_its_host() {
+        let mut cfg = AppConfig::default();
+        cfg.services.push(ServiceConfig {
+            id: "m1".into(),
+            name: "Mistral".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "https://api.mistral.ai/v1".into(),
+            ..ServiceConfig::default()
+        });
+        cfg.assistant.model = "ministral-14b-2512".into();
+        cfg.assistant.service = Some("m1".into());
+        cfg.assistant.backup_model = Some("gemini-3.5-flash-lite".into());
+        let u = usages(&cfg);
+        let text = find(&u, "Assistant · texte");
+        assert_eq!(text.choice.label, "ministral-14b-2512 · Mistral");
+        assert_eq!(text.choice.sink, Sink::Remote("api.mistral.ai".into()));
+        assert_eq!(text.choice.service.as_deref(), Some("m1"));
+        assert_eq!(text.backups[0].sink, Sink::Google);
+        assert!(!u.iter().any(|u| u.name == "Assistant · à dire"));
+        // Un modèle par mode : deux lignes, chacune active avec son mode.
+        cfg.assistant.per_mode = true;
+        cfg.assistant.ask_model = "gemini-3.5-flash-lite".into();
+        let u = usages(&cfg);
+        let names: Vec<&str> = u.iter().map(|u| u.name).collect();
+        let at = names
+            .iter()
+            .position(|n| *n == "Assistant · fiches")
+            .unwrap();
+        assert_eq!(
+            names[at + 1..at + 3],
+            ["Assistant · à dire", "Assistant · tri"]
+        );
+        assert!(!u[at].active && u[at + 1].active);
+        assert_eq!(u[at + 1].choice.sink, Sink::Google);
+        // Service retiré : rien ne part.
+        cfg.services.clear();
+        let u = usages(&cfg);
+        assert_eq!(find(&u, "Assistant · fiches").choice.sink, Sink::Nowhere);
     }
 
     #[test]

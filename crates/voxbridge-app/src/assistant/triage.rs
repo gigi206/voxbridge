@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use voxbridge_core::assistant::{TRIAGE_INSTRUCTIONS, TRIAGE_QUESTION};
 use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{Capability, DecisionEndpoint, ServiceModel, TriageProtocol};
+use voxbridge_gemini::assist::refused_for_key;
 
 /// Délai d'un verdict, requête entière : au-delà, la réplique part comme sans
 /// tri (mesuré : 0,14 s en local, 0,34 s par la passerelle). Provisoire.
@@ -39,15 +40,11 @@ const DISCOVER_TIMEOUT: Duration = Duration::from_secs(15);
 /// plus s'arrêter (ministral-8b : plus de 15 s sans limite).
 const DISCOVER_MAX_TOKENS: u32 = 256;
 
-/// Limite par minute annoncée par Mistral pour ce modèle et cette clé ; 0
-/// avec un refus HTTP 429 : modèle refusé pour la clé (vu le 2026-10-22 sur
-/// mistral-small et mistral-medium ; un modèle permis annonce 188).
-const LIMIT_HEADER: &str = "x-ratelimit-limit-req-minute";
-
 /// Échec d'une demande de verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
-    /// Le service refuse ce modèle avec cette clé : [`LIMIT_HEADER`] à 0, ou
+    /// Le service refuse ce modèle avec cette clé : limite par minute à 0
+    /// ([`refused_for_key`]), ou
     /// HTTP 403 (Mistral : modèle « Labs » à activer dans l'organisation) ;
     /// la raison est dans le texte.
     Refused(String),
@@ -145,7 +142,7 @@ impl TriageClient {
             )
             .into());
         }
-        if status == 429 && refused(response.headers()) {
+        if status == 429 && refused_for_key(response.headers()) {
             return Err(Failure::Refused(
                 "refusé pour cette clé (0 requête par minute permise)".into(),
             ));
@@ -214,14 +211,6 @@ pub fn recognize(
         }
         Err(e) => Err(e),
     }
-}
-
-/// Refus HTTP 429 qui annonce une limite de 0 requête par minute.
-fn refused(headers: &ureq::http::HeaderMap) -> bool {
-    headers
-        .get(LIMIT_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim() == "0")
 }
 
 /// Réglage automatique du seuil (`voxbridge_core::calibration`) : le jeu
