@@ -11,9 +11,11 @@ use std::time::Duration;
 
 use voxbridge_core::assistant::Card;
 use voxbridge_core::config::TriageProtocol;
+use voxbridge_core::local_decision;
 
+use super::local_server::{self, Start};
 use super::screen::{AnswerScreen, Given};
-use super::{Assistant, AssistantEvent, AssistantSettings, Source};
+use super::{Assistant, AssistantEvent, AssistantSettings, Source, TriageAccess};
 use crate::overlay::{Answer, Order, OverlayError};
 use crate::secrets;
 
@@ -58,6 +60,8 @@ pub struct TriageView {
     pub relayed: u32,
     /// Dernier échec (réplique gardée), effacé au verdict suivant.
     pub error: Option<String>,
+    /// d3-mini sur cette machine : dernier état (lancé, prêt, arrêté…).
+    pub server: Option<String>,
 }
 
 pub type SharedView = Arc<Mutex<AssistantView>>;
@@ -165,6 +169,9 @@ fn note(view: &mut AssistantView, event: &AssistantEvent) {
             view.triage.get_or_insert_default().error =
                 Some(format!("{model} sauté 1 min après 3 échecs de suite"));
         }
+        AssistantEvent::TriageServer { message, .. } => {
+            view.triage.get_or_insert_default().server = Some(message.clone());
+        }
         _ => {}
     }
 }
@@ -209,10 +216,35 @@ fn run(
         .filter(|(t, key)| t.protocol != TriageProtocol::Chat || key.is_some())
         .unzip();
     settings.triage = chain;
+    // d3-mini sur cette machine : lancé ici s'il ne répond pas. Ce fil vit
+    // autant que l'assistant ; le serveur meurt avec lui.
+    let mut servers = Vec::new();
+    let mut server_notes = Vec::new();
+    let triage: Vec<TriageAccess> = settings
+        .triage
+        .iter()
+        .zip(triage_keys)
+        .map(|(ep, key)| {
+            let ready = match local_decision::managed_port(ep).map(local_server::start) {
+                Some(Start::Running(server)) => {
+                    server_notes.push("d3-mini : chargement sur la carte graphique…".to_owned());
+                    let ready = server.ready();
+                    servers.push(server);
+                    Some(ready)
+                }
+                Some(Start::Failed(why)) => {
+                    server_notes.push(format!("d3-mini ne peut pas être lancé : {why}"));
+                    None
+                }
+                Some(Start::Answering) | None => None,
+            };
+            TriageAccess { key, ready }
+        })
+        .collect();
     let triage_on = !settings.triage.is_empty();
     let (tx, events) = mpsc::channel();
     let cards_on_screen = settings.cards_on_screen;
-    let assistant = match Assistant::start(&source, settings, key, triage_keys, tx) {
+    let assistant = match Assistant::start(&source, settings, key, triage, tx) {
         Ok(a) => a,
         Err(e) => {
             fail(format!("démarrage impossible : {e}"));
@@ -227,6 +259,22 @@ fn run(
             .ok()
             .map(|since| chrono::Local::now() - since);
     }
+    let forward = |event: AssistantEvent| {
+        if let Some(f) = &options.forward {
+            let _ = f.send(event);
+        }
+    };
+    let server_event = |message: String| {
+        let event = AssistantEvent::TriageServer {
+            message,
+            at: source.t0.elapsed().as_secs_f64(),
+        };
+        note(&mut lock_view(view), &event);
+        forward(event);
+    };
+    for message in server_notes {
+        server_event(message);
+    }
     notify();
     let mut screen = AnswerScreen::new(cards_on_screen);
     let mut on_screen = options.screen;
@@ -234,11 +282,6 @@ fn run(
         // Superposition arrêtée plus tôt dans la session : relancée.
         source.overlay.retry();
     }
-    let forward = |event: AssistantEvent| {
-        if let Some(f) = &options.forward {
-            let _ = f.send(event);
-        }
-    };
     while !stop.load(Ordering::Relaxed) {
         match presses.recv_timeout(TICK) {
             Ok(()) => assistant.press(),
@@ -252,6 +295,12 @@ fn run(
             note(&mut lock_view(view), &event);
             changed = true;
             forward(event);
+        }
+        for server in &mut servers {
+            if let Some(message) = server.poll() {
+                server_event(message);
+                changed = true;
+            }
         }
         screen_changed |= screen.tick(source.t0.elapsed().as_secs_f64());
         if screen_changed {
@@ -277,8 +326,10 @@ fn run(
             notify();
         }
     }
-    // Demandes en cours annulées, derniers événements transmis.
+    // Demandes en cours annulées, derniers événements transmis ; d3-mini
+    // lancé ici arrêté.
     drop(assistant);
+    drop(servers);
     for event in events.try_iter() {
         note(&mut lock_view(view), &event);
         forward(event);

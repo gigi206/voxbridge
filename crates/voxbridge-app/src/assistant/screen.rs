@@ -173,7 +173,8 @@ impl AnswerScreen {
             | AssistantEvent::Calls { .. }
             | AssistantEvent::Triaged { .. }
             | AssistantEvent::TriageFailed { .. }
-            | AssistantEvent::TriagePaused { .. } => {}
+            | AssistantEvent::TriagePaused { .. }
+            | AssistantEvent::TriageServer { .. } => {}
         }
         self.view != before
     }

@@ -19,6 +19,8 @@ pub enum LocalPart {
     Silero,
     /// Empreinte de voix (plusieurs interlocuteurs).
     Speakers,
+    /// Modèle de décision du tri, lancé par voxbridge (`crate::local_decision`).
+    D3Mini,
 }
 
 /// Où partent les données d'un moteur.
@@ -133,10 +135,16 @@ fn decision_engine(
                 .as_ref()
                 .and_then(|id| services.iter().find(|s| &s.id == id))
                 .map_or(String::new(), |s| format!(" · {}", s.name));
+            // d3-mini que voxbridge lance lui-même : un modèle local de plus.
+            let parts = if crate::local_decision::managed_port(&ep).is_some() {
+                vec![LocalPart::D3Mini]
+            } else {
+                Vec::new()
+            };
             Engine {
                 label: format!("{}{name} · seuil {}", ep.model, hundredths(ep.threshold)),
                 sink: sink_of(&ep.base_url),
-                parts: Vec::new(),
+                parts,
                 service: ep.service,
             }
         }
@@ -434,6 +442,7 @@ mod tests {
         assert!(!triage.active);
         assert_eq!(triage.choice.label, "d3-mini · seuil 0,30");
         assert_eq!(triage.choice.sink, Sink::Local);
+        assert!(triage.uses(LocalPart::D3Mini));
     }
 
     /// Configuration de l'utilisateur du 2026-10-22 (relue dans son fichier).

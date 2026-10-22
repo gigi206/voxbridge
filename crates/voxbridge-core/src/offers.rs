@@ -35,6 +35,9 @@ pub enum State {
     Incomplete,
     /// Le service choisi a été retiré des Options.
     ServiceGone,
+    /// Rien ne répond, mais voxbridge lance le serveur avec l'assistant
+    /// (`crate::local_decision`).
+    OnDemand,
 }
 
 impl State {
@@ -50,6 +53,7 @@ impl State {
             State::Unchecked => "non vérifié".into(),
             State::Incomplete => "adresse ou modèle manquant".into(),
             State::ServiceGone => "service retiré des Options".into(),
+            State::OnDemand => "lancé avec l'assistant".into(),
         }
     }
 
@@ -226,6 +230,18 @@ pub fn triage_consequence(choice: &Offer, backup: Option<&Offer>) -> Option<Stri
     })
 }
 
+/// Serveur local injoignable que voxbridge lance avec l'assistant
+/// (`startable` : modèle et llama.cpp trouvés sur cette machine).
+pub fn on_demand(mut offer: Offer, ep: &DecisionEndpoint, startable: bool) -> Offer {
+    if startable
+        && matches!(offer.state, State::Unreachable(_))
+        && crate::local_decision::managed_port(ep).is_some()
+    {
+        offer.state = State::OnDemand;
+    }
+    offer
+}
+
 /// Un serveur local sert d3-mini (sonde de l'adresse locale par défaut).
 pub fn local_decision_found(probe: Option<&Probe>) -> bool {
     matches!(probe, Some(Probe::Answered(ids)) if ids.iter().any(|m| m == LOCAL_DECISION_MODEL))
@@ -396,5 +412,26 @@ mod tests {
         assert!(!local_decision_found(Some(&Probe::Failed("refus".into()))));
         assert!(!local_decision_found(None));
         assert!(is_local("http://[::1]:8899/v1") && !is_local("https://exemple.org/v1"));
+    }
+
+    #[test]
+    fn a_silent_local_d3_mini_is_started_with_the_assistant_when_it_can_be() {
+        let ep = TriageConfig::local().endpoint(&[]).unwrap();
+        let refused = Probe::Failed("connexion refusée".into());
+        let silent = decision(&ep, "cette machine", true, Some(&refused));
+        assert_eq!(on_demand(silent.clone(), &ep, true).state, State::OnDemand);
+        assert!(!State::OnDemand.unavailable());
+        // Fichiers absents : injoignable, comme avant.
+        assert_eq!(on_demand(silent.clone(), &ep, false), silent);
+        // Il répond : prêt, rien à lancer.
+        let answered = Probe::Answered(vec!["d3-mini".into()]);
+        let ready = decision(&ep, "cette machine", true, Some(&answered));
+        assert_eq!(on_demand(ready, &ep, true).state, State::Ready);
+        // Une passerelle muette n'est jamais lancée par voxbridge.
+        let far = gateway("http://127.0.0.1:9000/v1", "nox-4b")
+            .endpoint(&[])
+            .unwrap();
+        let far_offer = decision(&far, "x", true, Some(&refused));
+        assert_eq!(on_demand(far_offer.clone(), &far, true), far_offer);
     }
 }

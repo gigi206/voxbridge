@@ -405,6 +405,10 @@ impl AssistantCli {
                 );
                 self.log(json!({"t": at, "evt": "pause_tri", "modele": model}));
             }
+            AssistantEvent::TriageServer { message, at } => {
+                println!("[{at:7.2}] Assistant        tri : {message}");
+                self.log(json!({"t": at, "evt": "serveur_tri", "message": message}));
+            }
         }
     }
 }

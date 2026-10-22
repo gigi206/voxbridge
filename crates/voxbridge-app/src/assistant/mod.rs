@@ -6,6 +6,7 @@
 //! Logique : `voxbridge_core::assistant` ; client : `voxbridge_gemini::assist`.
 
 pub mod cli;
+pub mod local_server;
 pub mod runner;
 pub mod screen;
 pub mod triage;
@@ -125,6 +126,9 @@ pub enum AssistantEvent {
     /// Un serveur du tri est sauté [`TRIAGE_PAUSE`] s après
     /// [`TRIAGE_FAILURES`] échecs de suite.
     TriagePaused { model: String, at: f64 },
+    /// d3-mini sur cette machine : lancé, prêt, arrêté, ou impossible à
+    /// lancer (`local_server`, émis par le fil de l'assistant de la session).
+    TriageServer { message: String, at: f64 },
 }
 
 enum Command {
@@ -147,6 +151,14 @@ enum Done {
     },
 }
 
+/// Accès à un serveur du tri : sa clé, et ce qui dit qu'il est prêt
+/// (d3-mini lancé par voxbridge : sauté tant qu'il charge).
+#[derive(Debug, Clone, Default)]
+pub struct TriageAccess {
+    pub key: Option<String>,
+    pub ready: Option<Arc<AtomicBool>>,
+}
+
 /// Serveur de décision et sa pause : après [`TRIAGE_FAILURES`] échecs de
 /// suite, il est sauté [`TRIAGE_PAUSE`] s (le suivant de la chaîne répond).
 struct Judge {
@@ -154,11 +166,17 @@ struct Judge {
     model: String,
     failures: u32,
     paused_until: f64,
+    /// `None` : prêt d'office.
+    ready: Option<Arc<AtomicBool>>,
 }
 
 impl Judge {
     fn open(&self, now: f64) -> bool {
         now >= self.paused_until
+            && self
+                .ready
+                .as_ref()
+                .is_none_or(|r| r.load(Ordering::Relaxed))
     }
 
     /// Échec à `now` : vrai s'il passe en pause.
@@ -233,12 +251,12 @@ pub struct Assistant {
 
 impl Assistant {
     /// Branche l'assistant sur la transcription de `source`.
-    /// `triage_keys` : clé de chaque serveur du tri, dans l'ordre.
+    /// `triage` : accès à chaque serveur du tri, dans l'ordre.
     pub fn start(
         source: &Source,
         settings: AssistantSettings,
         key: String,
-        triage_keys: Vec<Option<String>>,
+        triage: Vec<TriageAccess>,
         events: mpsc::Sender<AssistantEvent>,
     ) -> Result<Self, String> {
         let readiness = if source.translated {
@@ -258,13 +276,18 @@ impl Assistant {
         let judges: Vec<Judge> = settings
             .triage
             .iter()
-            .zip(triage_keys.into_iter().chain(std::iter::repeat(None)))
-            .map(|(ep, key)| Judge {
-                client: Arc::new(TriageClient::new(ep, key)),
+            .zip(
+                triage
+                    .into_iter()
+                    .chain(std::iter::repeat_with(Default::default)),
+            )
+            .map(|(ep, access)| Judge {
+                client: Arc::new(TriageClient::new(ep, access.key)),
                 // Nom et adresse : le choix et le secours peuvent avoir le même modèle.
                 model: format!("{} ({})", ep.model, ep.base_url),
                 failures: 0,
                 paused_until: f64::NEG_INFINITY,
+                ready: access.ready,
             })
             .collect();
         let (commands, rx) = mpsc::channel();
@@ -686,6 +709,7 @@ mod tests {
             model: ep.model.clone(),
             failures: 0,
             paused_until: f64::NEG_INFINITY,
+            ready: None,
         };
         assert!(j.open(0.0));
         assert!(!j.failed(1.0) && !j.failed(2.0));
@@ -693,5 +717,24 @@ mod tests {
         assert!(!j.open(62.9) && j.open(63.0));
         // Le compte repart de zéro après la pause.
         assert!(!j.failed(64.0));
+    }
+
+    #[test]
+    fn a_loading_server_is_skipped_without_counting_failures() {
+        let ep = voxbridge_core::config::TriageConfig::local()
+            .endpoint(&[])
+            .unwrap();
+        let ready = Arc::new(AtomicBool::new(false));
+        let j = Judge {
+            client: Arc::new(TriageClient::new(&ep, None)),
+            model: ep.model.clone(),
+            failures: 0,
+            paused_until: f64::NEG_INFINITY,
+            ready: Some(ready.clone()),
+        };
+        assert!(!j.open(0.0));
+        assert_eq!(j.failures, 0);
+        ready.store(true, Ordering::Relaxed);
+        assert!(j.open(0.0));
     }
 }

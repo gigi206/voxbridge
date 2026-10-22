@@ -15,6 +15,7 @@ use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{
     Capability, DecisionEndpoint, DecisionRef, SubtitleEngine, TriageConfig, TriageProtocol,
 };
+use voxbridge_core::local_decision;
 use voxbridge_core::offers::{self, Probe, State};
 use voxbridge_core::usages::Sink;
 use voxbridge_gemini::models::Family;
@@ -22,6 +23,7 @@ use voxbridge_gemini::models::Family;
 use super::VoxApp;
 use super::models::model_combo;
 use super::subtitles::overlay_checkbox;
+use crate::assistant::local_server;
 use crate::assistant::runner::{
     AssistantRunner, AssistantView, RunnerOptions, SharedView, lock_view,
 };
@@ -68,6 +70,9 @@ pub(super) struct AssistantUi {
     keys: HashMap<String, bool>,
     /// Réglage automatique du seuil, en cours ou fini.
     calibration: Option<CalibrationRun>,
+    /// d3-mini et llama.cpp trouvés sur cette machine (relu au plus toutes
+    /// les 30 s).
+    local_startable: Option<(Instant, bool)>,
 }
 
 impl AssistantUi {
@@ -147,16 +152,25 @@ impl KeyRef {
 }
 
 /// « Régler » : seuil choisi automatiquement par le jeu d'essai.
-fn calibrate_button(ui: &mut egui::Ui, enabled: bool) -> bool {
-    ui.add_enabled(enabled, egui::Button::new("Régler").small())
+fn calibrate_button(ui: &mut egui::Ui, enabled: bool, on_demand: bool) -> bool {
+    let button = ui
+        .add_enabled(enabled && !on_demand, egui::Button::new("Régler").small())
         .on_hover_text(format!(
             "envoie au modèle {} phrases d'essai (jamais une conversation) et choisit le seuil \
              le plus haut qui garde toutes celles à garder, avec une marge ; sur une passerelle, \
              ce sont autant d'appels",
             calibration::samples().len()
-        ))
-        .clicked()
+        ));
+    if on_demand {
+        button.on_disabled_hover_text(NOT_STARTED).clicked()
+    } else {
+        button.clicked()
+    }
 }
+
+/// Tester ou Régler un d3-mini que voxbridge n'a pas encore lancé.
+const NOT_STARTED: &str = "d3-mini n'est lancé qu'avec l'assistant : à essayer pendant qu'il \
+                           tourne (seuil validé : 0,30)";
 
 /// Avancement d'un réglage du seuil (fil à part).
 #[derive(Debug, Clone, Default)]
@@ -441,6 +455,9 @@ impl VoxApp {
                     "tri : {} répliques gardées, {} écartées",
                     t.kept, t.skipped
                 )));
+                if let Some(server) = &t.server {
+                    ui.label(theme::hint(server));
+                }
                 if let Some(e) = &t.error {
                     ui.label(
                         theme::hint(format!("tri en échec, réplique envoyée : {e}"))
@@ -668,15 +685,29 @@ impl VoxApp {
             .or_insert_with(|| key.resolve().is_some())
     }
 
-    /// Modèles de décision proposés : d3-mini local s'il répond (ou s'il est
-    /// déjà choisi), puis ceux des services des Options.
+    /// voxbridge peut lancer d3-mini lui-même (modèle et llama.cpp trouvés).
+    fn local_startable(&mut self) -> bool {
+        match self.assistant.local_startable {
+            Some((at, startable)) if at.elapsed() < PROBE_EVERY => startable,
+            _ => {
+                let startable = local_server::startable();
+                self.assistant.local_startable = Some((Instant::now(), startable));
+                startable
+            }
+        }
+    }
+
+    /// Modèles de décision proposés : d3-mini local s'il répond, si voxbridge
+    /// peut le lancer, ou s'il est déjà choisi ; puis ceux des services des
+    /// Options.
     fn decision_offers(&mut self, ctx: &egui::Context) -> Vec<DecisionOffer> {
         let mut offers = Vec::new();
+        let startable = self.local_startable();
         let t = &self.cfg.assistant.triage;
         let local = TriageConfig::local();
         let current_local = t.service.is_none() && t.protocol == TriageProtocol::SystemOne;
         let found = self.probe(&local.base_url, KeyRef::None, ctx);
-        if current_local || offers::local_decision_found(Some(&found)) {
+        if current_local || startable || offers::local_decision_found(Some(&found)) {
             let t = &self.cfg.assistant.triage;
             offers.push(DecisionOffer {
                 label: format!("{} — cette machine", local.model),
@@ -729,7 +760,12 @@ impl VoxApp {
             .as_ref()
             .filter(|ep| offers::probed(ep))
             .map(|ep| self.probe(&ep.base_url, key.clone(), &ctx));
+        let startable = self.local_startable();
         let offer = offers::triage(&t, &services, key_ok, probe.as_ref());
+        let offer = match &endpoint {
+            Some(ep) => offers::on_demand(offer, ep, startable),
+            None => offer,
+        };
         // Secours : autre modèle, essayé quand le premier ne répond pas.
         let backup_ep = t.backup_endpoint(&services).and_then(Result::ok);
         let backup_key = backup_ep.as_ref().map_or(KeyRef::None, KeyRef::of);
@@ -739,7 +775,12 @@ impl VoxApp {
             .filter(|ep| offers::probed(ep))
             .map(|ep| self.probe(&ep.base_url, backup_key, &ctx));
         let backup_offer =
-            offers::triage_backup(&t, &services, backup_key_ok, backup_probe.as_ref());
+            offers::triage_backup(&t, &services, backup_key_ok, backup_probe.as_ref()).map(|o| {
+                match &backup_ep {
+                    Some(ep) => offers::on_demand(o, ep, startable),
+                    None => o,
+                }
+            });
         let backup_current = t
             .backup
             .as_ref()
@@ -793,7 +834,11 @@ impl VoxApp {
                     "Au-dessous, la réplique n'est pas envoyée seule. Propre à chaque modèle : \
                      0,30 pour d3-mini (validé) ; pour un autre, « Régler ».",
                 );
-                if calibrate_button(ui, can_calibrate && endpoint.is_some()) {
+                if calibrate_button(
+                    ui,
+                    can_calibrate && endpoint.is_some(),
+                    offer.state == State::OnDemand,
+                ) {
                     calibrate = Some(false);
                 }
                 ui.end_row();
@@ -840,7 +885,13 @@ impl VoxApp {
                             .custom_formatter(|v, _| format!("{:.2}", v / 100.0)),
                     )
                     .on_hover_text("propre au modèle du secours");
-                    if calibrate_button(ui, can_calibrate && backup_ep.is_some()) {
+                    if calibrate_button(
+                        ui,
+                        can_calibrate && backup_ep.is_some(),
+                        backup_offer
+                            .as_ref()
+                            .is_some_and(|b| b.state == State::OnDemand),
+                    ) {
                         calibrate = Some(true);
                     }
                     ui.end_row();
@@ -865,7 +916,16 @@ impl VoxApp {
             };
             self.assistant.triage_check = None;
         }
+        let managed = endpoint
+            .as_ref()
+            .is_some_and(|ep| local_decision::managed_port(ep).is_some());
         ui.label(theme::hint(match &offer.sink {
+            Sink::Local if managed => "Le tri se fait sur cette machine. Si rien ne répond à \
+                                       cette adresse, voxbridge lance d3-mini avec l'assistant \
+                                       et l'arrête avec lui : 3,6 Go de la carte graphique \
+                                       pendant ce temps (Hibiki ne peut pas traduire en même \
+                                       temps)."
+                .to_owned(),
             Sink::Local => "Le tri se fait sur cette machine.".to_owned(),
             Sink::Remote(host) => format!("Le texte de chaque réplique jugée part vers {host}."),
             _ => "Ajoute un service dans Options, ou lance un serveur local d3-mini.".to_owned(),
@@ -892,10 +952,15 @@ impl VoxApp {
             .triage_check
             .as_ref()
             .is_some_and(|c| c.lock().map(|r| r.is_none()).unwrap_or(false));
+        let on_demand = offer.state == State::OnDemand;
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!running && endpoint.is_some(), egui::Button::new("Tester"))
+                .add_enabled(
+                    !running && endpoint.is_some() && !on_demand,
+                    egui::Button::new("Tester"),
+                )
                 .on_hover_text("envoie une phrase d'essai au modèle de décision")
+                .on_disabled_hover_text(if on_demand { NOT_STARTED } else { "" })
                 .clicked()
                 && let Some(ep) = endpoint.clone()
             {
