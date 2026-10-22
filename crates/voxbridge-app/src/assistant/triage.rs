@@ -8,10 +8,12 @@
 //! Une redirection est refusée : une passerelle mal adressée renvoie sa page
 //! de connexion (vu le 2026-10-22).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use voxbridge_core::assistant::{TRIAGE_INSTRUCTIONS, TRIAGE_QUESTION};
+use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{Capability, DecisionEndpoint, ServiceModel, TriageProtocol};
 
 /// Délai d'un verdict, requête entière : au-delà, la réplique part comme sans
@@ -142,6 +144,31 @@ pub fn recognize(
         }
         Err(e) => Err(e),
     }
+}
+
+/// Réglage automatique du seuil (`voxbridge_core::calibration`) : le jeu
+/// d'essai jugé par le modèle, un appel par réplique ; `progress(faites,
+/// total)` après chacune. Le premier échec arrête tout.
+pub fn calibrate(
+    ep: &DecisionEndpoint,
+    key: Option<String>,
+    progress: &mut dyn FnMut(usize, usize),
+    cancel: &AtomicBool,
+) -> Result<Calibration, String> {
+    let samples = calibration::samples();
+    let client = TriageClient::new(ep, key);
+    let mut scores = Vec::with_capacity(samples.len());
+    for (i, sample) in samples.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("réglage interrompu".into());
+        }
+        let p = client
+            .judge(&sample.state)
+            .map_err(|e| format!("phrase d'essai {} : {e}", i + 1))?;
+        scores.push(p);
+        progress(i + 1, samples.len());
+    }
+    Ok(calibration::calibrate(&samples, &scores))
 }
 
 /// Résultat d'une découverte.
@@ -406,6 +433,61 @@ mod tests {
                 .models
                 .iter()
                 .any(|m| m.capability == Capability::Decision)
+        );
+    }
+
+    #[test]
+    fn calibration_asks_every_sample_and_stops_at_the_first_failure() {
+        let n = calibration::samples().len();
+        let answer = http(
+            "200 OK",
+            "connection: close\r\n",
+            r#"{"answers":{"monde_en":{"noul":0.5}}}"#,
+        );
+        let url = serve_seq(vec![answer.clone(); n]);
+        let ep = local(&url);
+        let mut seen = 0;
+        let c = calibrate(
+            &ep,
+            None,
+            &mut |done, _| seen = done,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        // Tout à 0,5 : seuil 0,35, aucune courante écartée.
+        assert_eq!((seen, c.threshold, c.ordinary_skipped), (n, 35, 0));
+        assert!(c.weak());
+        let url = serve_seq(vec![answer, http("500 Internal Server Error", "", "panne")]);
+        let e = calibrate(&local(&url), None, &mut |_, _| {}, &AtomicBool::new(false)).unwrap_err();
+        assert!(e.starts_with("phrase d'essai 2 : HTTP 500"), "{e}");
+        assert_eq!(
+            calibrate(&ep, None, &mut |_, _| {}, &AtomicBool::new(true)),
+            Err("réglage interrompu".to_owned())
+        );
+    }
+
+    /// Serveur réel (`VOXBRIDGE_TEST_DECISION_URL`, `VOXBRIDGE_TEST_DECISION_MODEL`,
+    /// `VOXBRIDGE_TEST_DECISION_CHAT=1` pour une passerelle, clé
+    /// `VOXBRIDGE_TRIAGE_API_KEY`) : `cargo test -- --ignored calibration_on_a_real_server`.
+    #[test]
+    #[ignore]
+    fn calibration_on_a_real_server() {
+        let ep = DecisionEndpoint {
+            protocol: if std::env::var("VOXBRIDGE_TEST_DECISION_CHAT").is_ok() {
+                TriageProtocol::Chat
+            } else {
+                TriageProtocol::SystemOne
+            },
+            base_url: std::env::var("VOXBRIDGE_TEST_DECISION_URL").expect("adresse"),
+            model: std::env::var("VOXBRIDGE_TEST_DECISION_MODEL").expect("modèle"),
+            threshold: 30,
+            service: None,
+        };
+        let key = std::env::var("VOXBRIDGE_TRIAGE_API_KEY").ok();
+        let c = calibrate(&ep, key, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
+        println!(
+            "{} : seuil sûr {:.2} → {} ; courantes écartées {}/{} ; perdues {} ; plus basse « {} »",
+            ep.model, c.safe, c.threshold, c.ordinary_skipped, c.ordinary, c.lost, c.lowest
         );
     }
 

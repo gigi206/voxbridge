@@ -6,10 +6,12 @@
 //! (`crate::assistant::runner`) : la fenêtre peut être cachée.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
+use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{
     Capability, DecisionEndpoint, DecisionRef, SubtitleEngine, TriageConfig, TriageProtocol,
 };
@@ -64,6 +66,8 @@ pub(super) struct AssistantUi {
     /// Clé trouvée, par serveur (trousseau lu une fois ; oublié quand une clé
     /// change dans les Options).
     keys: HashMap<String, bool>,
+    /// Réglage automatique du seuil, en cours ou fini.
+    calibration: Option<CalibrationRun>,
 }
 
 impl AssistantUi {
@@ -139,6 +143,71 @@ impl KeyRef {
             KeyRef::Service(id) => secrets::service_key(id),
             KeyRef::Typed => secrets::triage_api_key().map(|(k, _)| k),
         }
+    }
+}
+
+/// « Régler » : seuil choisi automatiquement par le jeu d'essai.
+fn calibrate_button(ui: &mut egui::Ui, enabled: bool) -> bool {
+    ui.add_enabled(enabled, egui::Button::new("Régler").small())
+        .on_hover_text(format!(
+            "envoie au modèle {} phrases d'essai (jamais une conversation) et choisit le seuil \
+             le plus haut qui garde toutes celles à garder, avec une marge ; sur une passerelle, \
+             ce sont autant d'appels",
+            calibration::samples().len()
+        ))
+        .clicked()
+}
+
+/// Avancement d'un réglage du seuil (fil à part).
+#[derive(Debug, Clone, Default)]
+struct CalibrationState {
+    done: usize,
+    total: usize,
+    result: Option<Result<Calibration, String>>,
+}
+
+/// Réglage du seuil du choix (`backup` faux) ou du secours, pour un modèle.
+pub(super) struct CalibrationRun {
+    backup: bool,
+    model: String,
+    service: Option<String>,
+    slot: Arc<Mutex<CalibrationState>>,
+    cancel: Arc<AtomicBool>,
+    applied: bool,
+}
+
+impl CalibrationRun {
+    fn start(backup: bool, ep: DecisionEndpoint, ctx: &egui::Context) -> Self {
+        let slot = Arc::new(Mutex::new(CalibrationState::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let run = Self {
+            backup,
+            model: ep.model.clone(),
+            service: ep.service.clone(),
+            slot: slot.clone(),
+            cancel: cancel.clone(),
+            applied: false,
+        };
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let key = KeyRef::of(&ep).resolve();
+            let mut progress = |done, total| {
+                if let Ok(mut s) = slot.lock() {
+                    (s.done, s.total) = (done, total);
+                }
+                ctx.request_repaint();
+            };
+            let result = triage::calibrate(&ep, key, &mut progress, &cancel);
+            if let Ok(mut s) = slot.lock() {
+                s.result = Some(result);
+            }
+            ctx.request_repaint();
+        });
+        run
+    }
+
+    fn running(&self) -> bool {
+        self.slot.lock().is_ok_and(|s| s.result.is_none())
     }
 }
 
@@ -510,6 +579,81 @@ impl VoxApp {
         state.1.clone()
     }
 
+    /// Avancement ou résultat du réglage du seuil ; un résultat sûr est
+    /// appliqué une fois, au modèle réglé s'il est toujours choisi.
+    fn calibration_line(&mut self, ui: &mut egui::Ui) {
+        let Some(run) = self.assistant.calibration.as_mut() else {
+            return;
+        };
+        let state = run.slot.lock().map(|s| s.clone()).unwrap_or_default();
+        let which = if run.backup { " du secours" } else { "" };
+        match &state.result {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(theme::sub(format!(
+                        "réglage du seuil{which} : {} / {} phrases d'essai",
+                        state.done, state.total
+                    )));
+                    if ui.small_button("arrêter").clicked() {
+                        run.cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+            }
+            Some(Err(e)) => {
+                ui.label(theme::hint(format!("réglage impossible : {e}")).color(theme::WARNING));
+            }
+            Some(Ok(c)) => {
+                if !run.applied && c.lost == 0 {
+                    run.applied = true;
+                    let t = &mut self.cfg.assistant.triage;
+                    let target = if run.backup {
+                        t.backup
+                            .as_mut()
+                            .filter(|b| b.model.trim() == run.model && b.service == run.service)
+                            .map(|b| &mut b.threshold)
+                    } else {
+                        (t.model.trim() == run.model && t.service == run.service)
+                            .then_some(&mut t.threshold)
+                    };
+                    if let Some(threshold) = target {
+                        *threshold = c.threshold;
+                    }
+                }
+                let lowest: String = c.lowest.chars().take(60).collect();
+                let decimal = |v: f64| format!("{v:.2}").replace('.', ",");
+                let text = format!(
+                    "Seuil{which} réglé : {} (la plus basse des répliques à garder : {}, \
+                     « {lowest}… ») ; répliques courantes écartées : {} sur {}.",
+                    decimal(f64::from(c.threshold) / 100.0),
+                    decimal(c.safe),
+                    c.ordinary_skipped,
+                    c.ordinary
+                );
+                ui.label(theme::hint(text).color(theme::SUCCESS));
+                if c.lost > 0 {
+                    ui.label(
+                        theme::hint(format!(
+                            "Ce modèle sépare mal : même au plus bas, le seuil perdrait {} \
+                             répliques à garder. Seuil non appliqué ; ce modèle n'est pas fait \
+                             pour le tri.",
+                            c.lost
+                        ))
+                        .color(theme::WARNING),
+                    );
+                } else if c.weak() {
+                    ui.label(
+                        theme::hint(
+                            "Ce modèle écarte moins de la moitié des répliques courantes : le tri \
+                             économisera peu.",
+                        )
+                        .color(theme::WARNING),
+                    );
+                }
+            }
+        }
+    }
+
     /// Une clé existe pour ce serveur (trousseau lu une fois par clé).
     fn key_present(&mut self, key: &KeyRef) -> bool {
         let id = match key {
@@ -613,6 +757,12 @@ impl VoxApp {
         };
         let mut picked = None;
         let mut backup_picked: Option<Option<usize>> = None;
+        let mut calibrate: Option<bool> = None;
+        let can_calibrate = !self
+            .assistant
+            .calibration
+            .as_ref()
+            .is_some_and(|c| c.running());
         let t = &mut self.cfg.assistant.triage;
         egui::Grid::new("assistant_tri_grille")
             .num_columns(3)
@@ -641,8 +791,11 @@ impl VoxApp {
                 )
                 .on_hover_text(
                     "Au-dessous, la réplique n'est pas envoyée seule. Propre à chaque modèle : \
-                     0,30 pour d3-mini (validé) ; pour un autre, à régler par des essais.",
+                     0,30 pour d3-mini (validé) ; pour un autre, « Régler ».",
                 );
+                if calibrate_button(ui, can_calibrate && endpoint.is_some()) {
+                    calibrate = Some(false);
+                }
                 ui.end_row();
                 if t.service.is_none() && t.protocol == TriageProtocol::SystemOne {
                     ui.label(theme::sub("Adresse"));
@@ -687,6 +840,9 @@ impl VoxApp {
                             .custom_formatter(|v, _| format!("{:.2}", v / 100.0)),
                     )
                     .on_hover_text("propre au modèle du secours");
+                    if calibrate_button(ui, can_calibrate && backup_ep.is_some()) {
+                        calibrate = Some(true);
+                    }
                     ui.end_row();
                 }
             });
@@ -717,6 +873,17 @@ impl VoxApp {
         if let Some(note) = offers::triage_consequence(&offer, backup_offer.as_ref()) {
             theme::callout(ui, theme::WARNING, &note);
         }
+        if let Some(backup) = calibrate {
+            let ep = if backup {
+                backup_ep.clone()
+            } else {
+                endpoint.clone()
+            };
+            if let Some(ep) = ep {
+                self.assistant.calibration = Some(CalibrationRun::start(backup, ep, &ctx));
+            }
+        }
+        self.calibration_line(ui);
         if ui.link("Gérer les services (Options)").clicked() {
             self.tab = super::Tab::Options;
         }

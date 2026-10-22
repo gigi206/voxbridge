@@ -2,6 +2,7 @@
 //! traduction et traitements audio sans dépendance système (testables partout).
 
 pub mod assistant;
+pub mod calibration;
 pub mod config;
 pub mod engine;
 pub mod gapfill;

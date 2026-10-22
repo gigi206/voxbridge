@@ -323,22 +323,26 @@ fn triage_key(r: &Reply) -> String {
 
 /// Texte jugé pour la réplique `i` : les 2 précédentes, puis elle.
 fn triage_state(all: &[Reply], i: usize) -> String {
-    let context: Vec<String> = all[i.saturating_sub(TRIAGE_CONTEXT)..i]
+    let context: Vec<(&str, &str)> = all[i.saturating_sub(TRIAGE_CONTEXT)..i]
         .iter()
-        .map(|r| format!("{} : {}", r.name, r.text))
+        .map(|r| (r.name.as_str(), r.text.as_str()))
         .collect();
+    triage_text(&context, &all[i].name, &all[i].text)
+}
+
+/// Texte jugé par le tri (et par le réglage du seuil) : les répliques
+/// précédentes (voix, texte), puis la nouvelle, tel que mesuré.
+pub fn triage_text(context: &[(&str, &str)], name: &str, text: &str) -> String {
     let head = if context.is_empty() {
         String::new()
     } else {
+        let lines: Vec<String> = context.iter().map(|(n, t)| format!("{n} : {t}")).collect();
         format!(
             "Conversation en cours (transcription automatique) :\n{}\n\n",
-            context.join("\n")
+            lines.join("\n")
         )
     };
-    format!(
-        "{head}Nouvelle réplique, de {} : « {} »",
-        all[i].name, all[i].text
-    )
+    format!("{head}Nouvelle réplique, de {name} : « {text} »")
 }
 
 impl Auto {
