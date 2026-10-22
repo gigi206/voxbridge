@@ -96,6 +96,15 @@ fn host(url: &str) -> String {
     }
 }
 
+/// Où part ce qui est envoyé à `base_url`.
+pub fn sink_of(base_url: &str) -> Sink {
+    let h = host(base_url);
+    match h.as_str() {
+        "localhost" | "127.0.0.1" | "::1" => Sink::Local,
+        _ => Sink::Remote(h),
+    }
+}
+
 fn triage_engine(t: &TriageConfig) -> Engine {
     if !t.is_complete() {
         return Engine {
@@ -104,11 +113,7 @@ fn triage_engine(t: &TriageConfig) -> Engine {
             parts: Vec::new(),
         };
     }
-    let h = host(&t.base_url);
-    let sink = match h.as_str() {
-        "localhost" | "127.0.0.1" | "::1" => Sink::Local,
-        _ => Sink::Remote(h),
-    };
+    let sink = sink_of(&t.base_url);
     Engine {
         label: format!("{} · seuil {}", t.model.trim(), hundredths(t.threshold)),
         sink,

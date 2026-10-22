@@ -106,6 +106,49 @@ impl TriageClient {
     }
 }
 
+/// Modèles annoncés par le service (`GET <adresse>/models`) : sonde sans
+/// texte de conversation, redirection refusée, réponse en 2 s au plus.
+pub fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(TRIAGE_TIMEOUT))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .into();
+    let url = format!("{}/models", base_url.trim().trim_end_matches('/'));
+    let mut req = agent.get(&url);
+    if let Some(key) = key.filter(|k| !k.trim().is_empty()) {
+        req = req.header("authorization", format!("Bearer {}", key.trim()));
+    }
+    let hide = |message: String| match key {
+        Some(k) if !k.trim().is_empty() => message.replace(k.trim(), "…"),
+        _ => message,
+    };
+    let response = req.call().map_err(|e| match e {
+        ureq::Error::Timeout(_) => format!("pas de réponse en {} s", TRIAGE_TIMEOUT.as_secs()),
+        other => hide(other.to_string()),
+    })?;
+    let status = response.status().as_u16();
+    if (300..400).contains(&status) {
+        return Err(format!("HTTP {status} : redirection refusée"));
+    }
+    let text = response
+        .into_body()
+        .read_to_string()
+        .map_err(|e| hide(e.to_string()))?;
+    if status != 200 {
+        return Err(format!("HTTP {status} : {}", error_message(&text)));
+    }
+    let body: Value = serde_json::from_str(&text).map_err(|_| "réponse illisible".to_owned())?;
+    let models = body["data"]
+        .as_array()
+        .ok_or_else(|| "réponse sans liste de modèles".to_owned())?;
+    Ok(models
+        .iter()
+        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .collect())
+}
+
 fn request_body(protocol: TriageProtocol, model: &str, state: &str) -> Value {
     let mut questions = Map::new();
     questions.insert(
@@ -307,6 +350,42 @@ mod tests {
             request
                 .to_lowercase()
                 .contains("authorization: bearer sk-essai")
+        );
+    }
+
+    #[test]
+    fn models_are_listed_without_following_redirects() {
+        let (url, rx) = serve(
+            http(
+                "200 OK",
+                "",
+                r#"{"object":"list","data":[{"id":"d3-mini","object":"model"}]}"#,
+            ),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            list_models(&url, Some("sk-essai")),
+            Ok(vec!["d3-mini".to_owned()])
+        );
+        let request = rx.recv().unwrap();
+        assert!(request.starts_with("GET /v1/models HTTP/1.1"), "{request}");
+        assert!(
+            request
+                .to_lowercase()
+                .contains("authorization: bearer sk-essai")
+        );
+        let (url, _rx) = serve(
+            http(
+                "307 Temporary Redirect",
+                "location: https://exemple.invalid/\r\n",
+                "",
+            ),
+            Duration::ZERO,
+        );
+        assert!(
+            list_models(&url, None)
+                .unwrap_err()
+                .contains("redirection refusée")
         );
     }
 

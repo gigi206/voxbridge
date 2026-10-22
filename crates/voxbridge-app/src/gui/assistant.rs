@@ -5,11 +5,13 @@
 //! leur onglet) ; les arrêter l'arrête. L'assistant tourne dans son propre fil
 //! (`crate::assistant::runner`) : la fenêtre peut être cachée.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 use voxbridge_core::config::{SubtitleEngine, TriageConfig, TriageProtocol};
+use voxbridge_core::offers::{self, Probe, State};
 use voxbridge_gemini::models::Family;
 
 use super::VoxApp;
@@ -19,7 +21,7 @@ use crate::assistant::runner::{
     AssistantRunner, AssistantView, RunnerOptions, SharedView, lock_view,
 };
 use crate::assistant::screen::kind_label;
-use crate::assistant::triage::TriageClient;
+use crate::assistant::triage::{self, TriageClient};
 use crate::assistant::{AssistantSettings, Source};
 use crate::dictation::launcher;
 use crate::overlay::{Answer, AnswerState};
@@ -35,6 +37,13 @@ const QUOTE_CHARS: usize = 90;
 /// Phrase d'essai du tri (« Tester ») : à garder.
 const TRIAGE_SAMPLE: &str =
     "Nouvelle réplique, de Interlocuteur : « La tour Eiffel mesure cinq cents mètres. »";
+
+/// Sonde d'un serveur du tri (liste de ses modèles), refaite au plus toutes
+/// les 30 s, seulement quand l'onglet est affiché.
+const PROBE_EVERY: Duration = Duration::from_secs(30);
+
+/// Dernière sonde d'une adresse : lancée à, résultat, en cours.
+type ProbeSlot = Arc<Mutex<(Option<Instant>, Probe, bool)>>;
 
 /// Essai du modèle de décision : probabilité et durée, ou l'erreur ; vide
 /// tant qu'il tourne.
@@ -55,6 +64,8 @@ pub(super) struct AssistantUi {
     triage_key_input: String,
     triage_key_message: Option<String>,
     triage_check: Option<TriageCheck>,
+    /// Sondes des serveurs du tri, par adresse.
+    probes: HashMap<String, ProbeSlot>,
 }
 
 impl AssistantUi {
@@ -93,6 +104,20 @@ impl AssistantUi {
             .map(|v| lock_view(v).clone())
             .unwrap_or_default()
     }
+}
+
+/// Point et libellé de l'état d'une offre.
+fn state_label(ui: &mut egui::Ui, state: &State) {
+    let color = match state {
+        State::Ready => theme::SUCCESS,
+        s if s.unavailable() => theme::WARNING,
+        _ => theme::TEXT_FAINT,
+    };
+    ui.label(
+        RichText::new(format!("● {}", state.label()))
+            .size(12.5)
+            .color(color),
+    );
 }
 
 fn protocol_label(p: TriageProtocol) -> &'static str {
@@ -347,8 +372,13 @@ impl VoxApp {
             }
         }
         theme::section(ui, "Modèle");
+        let listed = self.models.ids(Family::Text);
+        let key = self.key.is_some();
+        let offer = |model: &str| offers::gemini_text(model, key, listed.as_deref());
+        let mut choice = offer(&self.cfg.assistant.model);
+        let mut backup_offer = None;
         egui::Grid::new("assistant_modeles")
-            .num_columns(2)
+            .num_columns(3)
             .spacing([16.0, 10.0])
             .show(ui, |ui| {
                 ui.label(theme::sub("Modèle"));
@@ -360,6 +390,8 @@ impl VoxApp {
                     &self.models,
                     None,
                 );
+                choice = offer(&self.cfg.assistant.model);
+                state_label(ui, &choice.state);
                 ui.end_row();
                 ui.label(theme::sub("Secours"));
                 let mut backup = self.cfg.assistant.backup_model.clone().unwrap_or_default();
@@ -371,12 +403,102 @@ impl VoxApp {
                     &self.models,
                     Some("aucun"),
                 );
+                if !backup.is_empty() {
+                    let b = offer(&backup);
+                    state_label(ui, &b.state);
+                    backup_offer = Some(b);
+                }
                 self.cfg.assistant.backup_model = (!backup.is_empty()).then_some(backup);
                 ui.end_row();
             });
+        if let Some(note) = offers::text_consequence(&choice, backup_offer.as_ref()) {
+            theme::callout(ui, theme::WARNING, &note);
+        }
         ui.label(theme::hint(
             "Secours : pris quand le modèle choisi refuse (quota, serveur saturé, délai dépassé).",
         ));
+    }
+
+    /// Dernier résultat de la sonde de `base_url` ; une nouvelle part si la
+    /// précédente a plus de 30 s (clé de la passerelle lue dans son fil).
+    fn probe(&mut self, base_url: &str, with_key: bool, ctx: &egui::Context) -> Probe {
+        let slot = self
+            .assistant
+            .probes
+            .entry(base_url.trim().to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new((None, Probe::Pending, false))))
+            .clone();
+        let mut state = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.2 && state.0.is_none_or(|at| at.elapsed() >= PROBE_EVERY) {
+            state.0 = Some(Instant::now());
+            state.2 = true;
+            let (out, ctx, url) = (slot.clone(), ctx.clone(), base_url.trim().to_owned());
+            std::thread::spawn(move || {
+                let key = with_key
+                    .then(|| secrets::triage_api_key().map(|(k, _)| k))
+                    .flatten();
+                let result = match triage::list_models(&url, key.as_deref()) {
+                    Ok(ids) => Probe::Answered(ids),
+                    Err(e) => Probe::Failed(e),
+                };
+                let mut s = out.lock().unwrap_or_else(|e| e.into_inner());
+                s.1 = result;
+                s.2 = false;
+                ctx.request_repaint();
+            });
+        }
+        state.1.clone()
+    }
+
+    /// État du serveur du tri, ce qui se passe s'il ne peut pas servir, et un
+    /// d3-mini local qui répond, s'il y en a un et qu'il n'est pas déjà choisi.
+    fn triage_state(&mut self, ui: &mut egui::Ui) {
+        let t = self.cfg.assistant.triage.clone();
+        let ctx = ui.ctx().clone();
+        let gateway = t.protocol == TriageProtocol::Chat;
+        let key = gateway && self.triage_key_found().is_some();
+        let probe = offers::probed(&t).then(|| self.probe(&t.base_url, gateway, &ctx));
+        let offer = offers::triage(&t, key, probe.as_ref());
+        if offer.state != State::Incomplete {
+            ui.horizontal(|ui| {
+                ui.label(theme::sub("État"));
+                state_label(ui, &offer.state);
+            });
+        }
+        if let Some(note) = offers::triage_consequence(&offer) {
+            theme::callout(ui, theme::WARNING, &note);
+        }
+        let local = TriageConfig::local();
+        let already = !gateway && t.base_url.trim() == local.base_url;
+        if !already {
+            let found = self.probe(&local.base_url, false, &ctx);
+            if offers::local_decision_found(Some(&found)) {
+                ui.horizontal(|ui| {
+                    ui.label(theme::hint(format!(
+                        "{} répond sur cette machine ({}).",
+                        offers::LOCAL_DECISION_MODEL,
+                        local.base_url
+                    )));
+                    if ui.button("Utiliser").clicked() {
+                        self.cfg.assistant.triage = TriageConfig {
+                            enabled: true,
+                            ..local
+                        };
+                        self.assistant.triage_check = None;
+                    }
+                });
+            }
+        }
+    }
+
+    /// Clé de la passerelle (origine, 4 derniers caractères), lue une fois.
+    fn triage_key_found(&mut self) -> Option<(KeySource, String)> {
+        self.assistant
+            .triage_key
+            .get_or_insert_with(|| {
+                secrets::triage_api_key().map(|(key, source)| (source, secrets::key_tail(&key)))
+            })
+            .clone()
     }
 
     /// Serveur du tri, seuil, clé de la passerelle, essai.
@@ -448,6 +570,7 @@ impl VoxApp {
         if gateway {
             self.triage_key(ui);
         }
+        self.triage_state(ui);
         let ui_state = &mut self.assistant;
         let running = ui_state
             .triage_check
@@ -545,6 +668,8 @@ impl VoxApp {
                 }
                 a.triage_key = None;
                 a.triage_check = None;
+                // Nouvelle clé : la passerelle est sondée de nouveau tout de suite.
+                a.probes.clear();
             }
         });
         if let Some(message) = &a.triage_key_message {

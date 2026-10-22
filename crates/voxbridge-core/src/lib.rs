@@ -7,6 +7,7 @@ pub mod engine;
 pub mod gapfill;
 pub mod latency;
 pub mod mix;
+pub mod offers;
 pub mod pcm;
 pub mod playout;
 pub mod speakers;
