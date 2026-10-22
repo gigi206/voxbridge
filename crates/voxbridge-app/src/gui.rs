@@ -1146,7 +1146,7 @@ impl VoxApp {
             "coller la clé"
         };
         ui.add(
-            egui::TextEdit::singleline(&mut self.key_input)
+            theme::field(&mut self.key_input)
                 .password(true)
                 .hint_text(hint)
                 .desired_width(f32::INFINITY),

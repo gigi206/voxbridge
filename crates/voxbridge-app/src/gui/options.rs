@@ -507,21 +507,21 @@ impl VoxApp {
                 .show(ui, |ui| {
                     ui.label(theme::sub("Nom"));
                     ui.add(
-                        egui::TextEdit::singleline(&mut d.name)
+                        theme::field(&mut d.name)
                             .hint_text("nom affiché")
                             .desired_width(300.0),
                     );
                     ui.end_row();
                     ui.label(theme::sub("Adresse"));
                     ui.add(
-                        egui::TextEdit::singleline(&mut d.base_url)
+                        theme::field(&mut d.base_url)
                             .hint_text("https://…/v1")
                             .desired_width(300.0),
                     );
                     ui.end_row();
                     ui.label(theme::sub("Clé API"));
                     ui.add(
-                        egui::TextEdit::singleline(&mut d.key)
+                        theme::field(&mut d.key)
                             .password(true)
                             .hint_text(if d.editing.is_some() {
                                 "vide : la clé enregistrée reste"
@@ -534,7 +534,7 @@ impl VoxApp {
                     if d.protocol == TriageProtocol::SystemOne {
                         ui.label(theme::sub("Modèle"));
                         ui.add(
-                            egui::TextEdit::singleline(&mut d.model)
+                            theme::field(&mut d.model)
                                 .hint_text("nom du modèle")
                                 .desired_width(300.0),
                         );

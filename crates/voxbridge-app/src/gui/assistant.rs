@@ -1026,7 +1026,7 @@ impl VoxApp {
                 if t.service.is_none() && t.protocol == TriageProtocol::SystemOne {
                     ui.label(theme::sub("Adresse"));
                     ui.add(
-                        egui::TextEdit::singleline(&mut t.base_url)
+                        theme::field(&mut t.base_url)
                             .hint_text("http://127.0.0.1:8899/v1")
                             .desired_width(260.0),
                     );

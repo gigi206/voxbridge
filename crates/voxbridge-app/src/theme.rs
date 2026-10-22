@@ -393,6 +393,12 @@ pub fn meter(ui: &mut egui::Ui, label: &str, dbfs: f32) {
 
 /// Largeur des listes et curseurs dans la colonne de droite d'une grille de
 /// réglages : la place restante, dans des bornes raisonnables.
+/// Champ d'une ligne, de la hauteur des boutons et des listes : la marge
+/// d'egui (4 × 2) le laisse plus bas qu'eux.
+pub fn field(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).margin(Margin::symmetric(10, 5))
+}
+
 pub fn field_width(ui: &egui::Ui) -> f32 {
     ui.available_width().clamp(140.0, 300.0)
 }
