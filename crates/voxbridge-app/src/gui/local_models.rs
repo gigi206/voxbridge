@@ -1,18 +1,18 @@
 //! Modèles locaux (poids Hibiki, voix siwis, reconnaissance vocale, d3-mini
-//! du tri) : présence, Télécharger ou
+//! du tri et son serveur llama.cpp) : présence, Télécharger ou
 //! Supprimer à côté de leur choix. La suppression demande confirmation et
 //! n'est pas proposée pendant que le modèle sert ; la place libérée ne compte
 //! pas les fichiers partagés avec une autre variante (liens physiques).
-//! d3-mini est celui d'un autre programme, réutilisé tel quel : ni
-//! téléchargé ni supprimé ici.
+//! d3-mini ou llama.cpp d'un autre programme est réutilisé tel quel (rien à
+//! télécharger, jamais supprimé ici).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
 use voxbridge_core::config::{EngineKind, HibikiWeights};
-use voxbridge_core::local_decision::GGUF_SIZE;
 use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_fetch::{DownloadProgress, EXTRACTING, human_size};
 use voxbridge_sherpa::asr::AsrModel;
@@ -29,8 +29,10 @@ pub(super) enum LocalModel {
     Siwis,
     /// Reconnaissance vocale (dictée) : Nemotron, Cohere, détecteur Silero.
     Asr(AsrModel),
-    /// Modèle de décision du tri de l'assistant, trouvé sur cette machine.
+    /// Modèle de décision du tri de l'assistant.
     D3Mini,
+    /// Serveur de d3-mini.
+    LlamaCpp,
 }
 
 impl LocalModel {
@@ -43,6 +45,7 @@ impl LocalModel {
             LocalModel::Asr(AsrModel::Silero) => "détecteur de parole Silero".to_owned(),
             LocalModel::Asr(AsrModel::Speakers) => "modèle d'empreinte de voix TitaNet".to_owned(),
             LocalModel::D3Mini => "modèle d3-mini".to_owned(),
+            LocalModel::LlamaCpp => "serveur llama.cpp".to_owned(),
         }
     }
 
@@ -51,7 +54,7 @@ impl LocalModel {
         match self {
             LocalModel::Hibiki(_) => ("les", "les"),
             LocalModel::Siwis => ("la", "la"),
-            LocalModel::Asr(_) | LocalModel::D3Mini => ("le", "le"),
+            LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp => ("le", "le"),
         }
     }
 
@@ -60,7 +63,7 @@ impl LocalModel {
         match self {
             LocalModel::Hibiki(_) => "supprimés",
             LocalModel::Siwis => "supprimée",
-            LocalModel::Asr(_) | LocalModel::D3Mini => "supprimé",
+            LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp => "supprimé",
         }
     }
 
@@ -73,7 +76,8 @@ impl LocalModel {
             LocalModel::Asr(AsrModel::Cohere) => LocalPart::Cohere,
             LocalModel::Asr(AsrModel::Silero) => LocalPart::Silero,
             LocalModel::Asr(AsrModel::Speakers) => LocalPart::Speakers,
-            LocalModel::D3Mini => LocalPart::D3Mini,
+            // Le serveur sert au même usage que son modèle.
+            LocalModel::D3Mini | LocalModel::LlamaCpp => LocalPart::D3Mini,
         }
     }
 
@@ -82,7 +86,9 @@ impl LocalModel {
             LocalModel::Hibiki(w) => flows::hibiki_weights_present(w),
             LocalModel::Siwis => piper::local_dir().is_some(),
             LocalModel::Asr(m) => m.local_dir().is_some(),
-            LocalModel::D3Mini => local_server::find_gguf().is_some(),
+            // Copies de voxbridge ; celles d'un autre programme : `foreign`.
+            LocalModel::D3Mini => local_server::own_gguf().is_some(),
+            LocalModel::LlamaCpp => local_server::own_server().is_some(),
         }
     }
 
@@ -93,13 +99,41 @@ impl LocalModel {
             LocalModel::Hibiki(w) => weights_dl::download_size(w).map(|s| (s, s)),
             LocalModel::Siwis => Some((piper::DOWNLOAD_SIZE, piper::DISK_SIZE)),
             LocalModel::Asr(m) => Some(m.sizes()),
-            LocalModel::D3Mini => Some((GGUF_SIZE, GGUF_SIZE)),
+            LocalModel::D3Mini => Some(local_server::GGUF_SIZES),
+            LocalModel::LlamaCpp => Some(local_server::SERVER_SIZES),
         }
     }
 
-    /// Fichiers à voxbridge (comptés sur son disque, supprimables).
-    pub(super) fn owned(self) -> bool {
-        self != LocalModel::D3Mini
+    /// Ce qui empêche de s'en servir sur cette machine (rien à télécharger
+    /// pour rien).
+    fn unusable(self) -> Option<String> {
+        match self {
+            LocalModel::D3Mini | LocalModel::LlamaCpp => local_server::card_fits().err(),
+            _ => None,
+        }
+    }
+
+    /// D'où vient le téléchargement, quand ce n'est pas dit ailleurs.
+    fn source(self) -> Option<&'static str> {
+        match self {
+            LocalModel::D3Mini => Some("Hugging Face, ggml-org/vllm-d3-mini-GGUF (Apache-2.0)"),
+            LocalModel::LlamaCpp => Some("GitHub, llama.cpp officiel b11815, version Vulkan (MIT)"),
+            _ => None,
+        }
+    }
+
+    /// Fichier d'un autre programme réutilisé tel quel, quand voxbridge n'a
+    /// pas le sien.
+    fn foreign(self) -> Option<PathBuf> {
+        match self {
+            LocalModel::D3Mini if local_server::own_gguf().is_none() => {
+                local_server::foreign_gguf()
+            }
+            LocalModel::LlamaCpp if local_server::own_server().is_none() => {
+                local_server::foreign_servers().into_iter().next()
+            }
+            _ => None,
+        }
     }
 
     fn removable(self) -> u64 {
@@ -107,7 +141,12 @@ impl LocalModel {
             LocalModel::Hibiki(w) => weights_dl::removable_size(w),
             LocalModel::Siwis => piper::removable_size(),
             LocalModel::Asr(m) => m.removable_size(),
-            LocalModel::D3Mini => 0,
+            LocalModel::D3Mini => {
+                local_server::own_gguf_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
+            }
+            LocalModel::LlamaCpp => {
+                local_server::own_server_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
+            }
         }
     }
 
@@ -116,9 +155,12 @@ impl LocalModel {
             LocalModel::Hibiki(w) => weights_dl::remove(w),
             LocalModel::Siwis => piper::remove(),
             LocalModel::Asr(m) => m.remove(),
-            LocalModel::D3Mini => {
-                Err("fichier d'un autre programme : voxbridge ne le supprime pas".into())
-            }
+            LocalModel::D3Mini => local_server::own_gguf_dir()
+                .ok_or_else(|| "dossier personnel introuvable".to_owned())
+                .and_then(|d| voxbridge_fetch::remove_install(&d)),
+            LocalModel::LlamaCpp => local_server::own_server_dir()
+                .ok_or_else(|| "dossier personnel introuvable".to_owned())
+                .and_then(|d| voxbridge_fetch::remove_install(&d)),
         }
     }
 
@@ -136,8 +178,11 @@ impl LocalModel {
             LocalModel::Asr(m) => spawn_fetch(tx, cancel, notify, move |progress, cancel| {
                 m.download(progress, cancel).map(|_| ())
             }),
-            LocalModel::D3Mini => spawn_fetch(tx, cancel, notify, |_, _| {
-                Err("téléchargement de d3-mini pas encore proposé".into())
+            LocalModel::D3Mini => spawn_fetch(tx, cancel, notify, |progress, cancel| {
+                local_server::download_gguf(progress, cancel)
+            }),
+            LocalModel::LlamaCpp => spawn_fetch(tx, cancel, notify, |progress, cancel| {
+                local_server::download_server(progress, cancel)
             }),
         }
     }
@@ -239,8 +284,11 @@ impl VoxApp {
 
     fn local_model_changed(&mut self, model: LocalModel) {
         self.local_models.status.remove(&model);
-        if let LocalModel::Hibiki(_) = model {
-            self.refresh_hibiki_present(true);
+        match model {
+            LocalModel::Hibiki(_) => self.refresh_hibiki_present(true),
+            // L'onglet Assistant relit ce que voxbridge peut lancer.
+            LocalModel::D3Mini | LocalModel::LlamaCpp => self.assistant.local_files_changed(),
+            _ => {}
         }
     }
 
@@ -265,7 +313,11 @@ impl VoxApp {
                         .then_some("les sous-titres s'en servent : les arrêter d'abord")
                 }
             }
-            LocalModel::D3Mini => None,
+            // Le tri peut s'en servir tant que l'assistant tourne.
+            LocalModel::D3Mini | LocalModel::LlamaCpp => self
+                .assistant
+                .busy()
+                .then_some("l'assistant tourne et peut s'en servir : l'arrêter d'abord"),
         }
     }
 
@@ -288,8 +340,8 @@ impl VoxApp {
 
     /// Ligne d'un modèle local : état, Télécharger (tailles) ou Supprimer.
     pub(super) fn local_model_row(&mut self, ui: &mut egui::Ui, model: LocalModel) {
-        if model == LocalModel::D3Mini {
-            d3_mini_row(ui);
+        if let Some(path) = model.foreign() {
+            foreign_row(ui, &path);
             return;
         }
         let (present, removable) = self.local_models.status(model);
@@ -335,10 +387,24 @@ impl VoxApp {
                         ),
                         None => "Télécharger".to_owned(),
                     };
+                    let unusable = model.unusable();
                     let button = ui
-                        .add_enabled(model.sizes().is_some(), egui::Button::new(label))
-                        .on_hover_text("téléchargement vérifié (SHA-256), place libre contrôlée")
-                        .on_disabled_hover_text("voxbridge a été compilé sans Hibiki");
+                        .add_enabled(
+                            model.sizes().is_some() && unusable.is_none(),
+                            egui::Button::new(label),
+                        )
+                        .on_hover_text(match model.source() {
+                            Some(source) => format!(
+                                "{source} ; téléchargement vérifié (SHA-256), place libre contrôlée"
+                            ),
+                            None => {
+                                "téléchargement vérifié (SHA-256), place libre contrôlée".into()
+                            }
+                        })
+                        .on_disabled_hover_text(
+                            unusable
+                                .unwrap_or_else(|| "voxbridge a été compilé sans Hibiki".into()),
+                        );
                     if button.clicked() {
                         self.start_local_download(model, ui.ctx());
                     }
@@ -423,40 +489,27 @@ impl VoxApp {
     }
 }
 
-/// d3-mini : fichier d'un autre programme réutilisé tel quel, et le
-/// llama.cpp qui le sert.
-fn d3_mini_row(ui: &mut egui::Ui) {
-    // Relus à chaque image (quelques `stat`) : l'autre programme peut
-    // ajouter ou retirer ses fichiers à tout moment.
-    let server = local_server::find_servers().into_iter().next();
-    ui.vertical(|ui| {
-        ui.horizontal(|ui| match local_server::find_gguf() {
-            Some(path) => {
-                theme::pill(ui, theme::SUCCESS, "trouvé");
-                ui.label(theme::hint("réutilisé tel quel, jamais supprimé ici"))
-                    .on_hover_text(home_relative(&path));
-            }
-            None => {
-                theme::pill(ui, theme::WARNING, "absent");
-                ui.label(theme::hint("le tri local ne peut pas démarrer"))
-                    .on_hover_text(
-                        "cherché dans le dossier du garde d'opencode \
-                             (~/.local/share/opencode-guard)",
-                    );
-            }
-        });
-        match server {
-            Some(bin) => {
-                ui.label(theme::hint(format!(
-                    "servi par llama.cpp : {}",
-                    home_relative(&bin)
-                )));
-            }
-            None => {
-                ui.label(theme::hint("llama.cpp (llama-server) introuvable").color(theme::WARNING));
-            }
-        }
+/// Fichier d'un autre programme : réutilisé tel quel, jamais supprimé ici.
+fn foreign_row(ui: &mut egui::Ui, path: &std::path::Path) {
+    ui.horizontal(|ui| {
+        theme::pill(ui, theme::SUCCESS, "trouvé");
+        ui.label(theme::hint(short_path(path)))
+            .on_hover_text(format!(
+                "{} : fichier d'un autre programme, réutilisé tel quel, jamais supprimé ici",
+                home_relative(path)
+            ));
     });
+}
+
+/// Chemin court pour le tableau : au-delà de 48 caractères, les quatre
+/// premiers éléments et le nom du fichier.
+fn short_path(path: &std::path::Path) -> String {
+    let full = home_relative(path);
+    let parts: Vec<&str> = full.split('/').collect();
+    if full.chars().count() <= 48 || parts.len() <= 5 {
+        return full;
+    }
+    format!("{}/…/{}", parts[..4].join("/"), parts[parts.len() - 1])
 }
 
 /// `~/…` pour un chemin du dossier personnel.
@@ -464,5 +517,27 @@ fn home_relative(path: &std::path::Path) -> String {
     match std::env::var_os("HOME").and_then(|h| path.strip_prefix(h).ok().map(|p| p.to_owned())) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_paths_keep_their_program_and_file_name() {
+        let home = std::env::var("HOME").unwrap();
+        let gguf = format!(
+            "{home}/.local/share/opencode-guard/models/ggml-org/d3-mini/vllm-d3-mini-Q4_K_M.gguf"
+        );
+        assert_eq!(
+            short_path(std::path::Path::new(&gguf)),
+            "~/.local/share/opencode-guard/…/vllm-d3-mini-Q4_K_M.gguf"
+        );
+        let server = format!("{home}/llama.cpp/build-cuda/bin/llama-server");
+        assert_eq!(
+            short_path(std::path::Path::new(&server)),
+            "~/llama.cpp/build-cuda/bin/llama-server"
+        );
     }
 }

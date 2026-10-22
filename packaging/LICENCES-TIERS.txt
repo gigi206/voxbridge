@@ -32,5 +32,10 @@ Téléchargés à la demande, absents de l'AppImage :
   - NeMo TitaNet small (NVIDIA) : licence de NeMo Toolkit, Apache-2.0
     https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small
     https://github.com/NVIDIA-NeMo/Speech
+- tri de l'assistant, vérifié le 2026-10-22 :
+  - d3-mini (vllm-sr, dérivé de Qwen3.5-4B), GGUF Q4_K_M de ggml-org : Apache-2.0
+    https://huggingface.co/ggml-org/vllm-d3-mini-GGUF
+  - llama.cpp b11815, version Vulkan officielle (ggml-org) : MIT
+    https://github.com/ggml-org/llama.cpp
 
 Bibliothèques CUDA d'exécution : voir LICENCE-CUDA.txt.

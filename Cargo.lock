@@ -4891,6 +4891,7 @@ name = "voxbridge-fetch"
 version = "0.1.0"
 dependencies = [
  "bzip2",
+ "flate2",
  "rustix 1.1.5",
  "sha2",
  "tar",

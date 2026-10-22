@@ -1,7 +1,8 @@
 //! Téléchargement vérifié de fichiers épinglés (nom, taille, SHA-256) : lecture
 //! par tranches (`Range`) avec reprise, dossier `.partial` renommé une fois
 //! complet, un seul téléchargement à la fois par dossier. Les archives
-//! `.tar.bz2` épinglées sont vérifiées puis extraites (chemins contrôlés).
+//! `.tar.bz2` et `.tar.gz` épinglées sont vérifiées puis extraites (chemins
+//! contrôlés).
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -239,7 +240,8 @@ pub fn install(
         .map_err(|e| e.to_string())
 }
 
-/// Archive `.tar.bz2` épinglée, extraite dans un dossier.
+/// Archive `.tar.bz2` (ou `.tar.gz`, d'après son nom) épinglée, extraite
+/// dans un dossier.
 #[derive(Debug, Clone, Copy)]
 pub struct PinnedArchive {
     /// Nom du fichier, taille et SHA-256 de l'archive.
@@ -339,10 +341,16 @@ pub fn install_archive(
 }
 
 /// Extrait le contenu du dossier `root` de l'archive dans `dest`. Seuls les
-/// dossiers et fichiers ordinaires sont acceptés, sous `root` et sans `..`.
+/// dossiers, fichiers ordinaires et liens vers un fichier du même dossier
+/// sont acceptés, sous `root` et sans `..` ; un fichier exécutable dans
+/// l'archive le reste.
 fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), String> {
-    let file = File::open(archive).map_err(|e| e.to_string())?;
-    let decoder = bzip2::read::BzDecoder::new(io::BufReader::new(file));
+    let file = io::BufReader::new(File::open(archive).map_err(|e| e.to_string())?);
+    let decoder: Box<dyn Read> = if archive.to_string_lossy().ends_with(".tar.gz") {
+        Box::new(flate2::read::GzDecoder::new(file))
+    } else {
+        Box::new(bzip2::read::BzDecoder::new(file))
+    };
     let mut tar = tar::Archive::new(decoder);
     let entries = tar.entries().map_err(|e| e.to_string())?;
     for entry in entries {
@@ -367,6 +375,26 @@ fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Resu
             }
             let mut out = File::create(&target).map_err(|e| e.to_string())?;
             io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            if entry.header().mode().is_ok_and(|m| m & 0o111 != 0) {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| e.to_string())?;
+            }
+        } else if kind.is_symlink() {
+            // `libllama.so.0` → `libllama.so.0.7.0` : jamais hors du dossier.
+            let link = entry
+                .link_name()
+                .map_err(|e| e.to_string())?
+                .filter(|l| plain_name(l))
+                .ok_or_else(|| format!("{} : lien refusé dans l'archive", path.display()))?
+                .into_owned();
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            if target.symlink_metadata().is_ok() {
+                std::fs::remove_file(&target).map_err(|e| e.to_string())?;
+            }
+            std::os::unix::fs::symlink(&link, &target).map_err(|e| e.to_string())?;
         } else {
             return Err(format!(
                 "{} : type d'entrée refusé dans l'archive ({kind:?})",
@@ -375,6 +403,15 @@ fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Resu
         }
     }
     Ok(())
+}
+
+/// Simple nom de fichier : ni dossier, ni `..`, ni chemin absolu.
+fn plain_name(path: &Path) -> bool {
+    let mut components = path.components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    )
 }
 
 /// Chemin relatif à `root` d'une entrée d'archive ; `None` pour `root` lui-même.
@@ -1086,6 +1123,77 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("fichier corrompu"), "{error}");
         assert!(!other.exists());
+        std::fs::remove_dir_all(root_dir).unwrap();
+    }
+
+    /// Archive `.tar.gz` de test sous `root/` : un programme (exécutable) et
+    /// un lien `name` → `target` (cible écrite telle quelle, même refusable).
+    fn tar_gz_with_link(root: &str, name: &str, target: &str) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(5);
+        header.set_mode(0o755);
+        builder
+            .append_data(&mut header, format!("{root}/prog.so.1.0"), &b"\x7fELF!"[..])
+            .unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        header.set_mode(0o777);
+        header.set_link_name_literal(target).unwrap();
+        builder
+            .append_data(&mut header, format!("{root}/{name}"), io::empty())
+            .unwrap();
+        let tar = builder.into_inner().unwrap();
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&tar).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn gzip_archives_keep_programs_and_links_inside_their_folder() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root_dir = test_dir("archive-gz");
+        let install = |data: Vec<u8>, dir: &Path| {
+            let sha: &'static str = Box::leak(hex(&Sha256::digest(&data)).into_boxed_str());
+            let archive = PinnedArchive {
+                file: ("llama.tar.gz", data.len() as u64, sha),
+                root: "llama",
+                check: &[("prog.so.1.0", 5, "")],
+                installed: 100,
+            };
+            let server = serve(vec![("llama.tar.gz", data)], Serve::Ranges);
+            install_archive(
+                dir,
+                &archive,
+                &format!("{}/llama.tar.gz", server.base),
+                |_| {},
+                &AtomicBool::new(false),
+                TEST_LIMITS,
+            )
+        };
+        let dir = root_dir.join("llama");
+        install(tar_gz_with_link("llama", "prog.so.1", "prog.so.1.0"), &dir).unwrap();
+        let program = dir.join("prog.so.1.0");
+        assert_eq!(std::fs::read(&program).unwrap(), b"\x7fELF!");
+        assert_eq!(
+            program.metadata().unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let link = dir.join("prog.so.1");
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            PathBuf::from("prog.so.1.0")
+        );
+        assert_eq!(std::fs::read(&link).unwrap(), b"\x7fELF!");
+        // Lien qui sortirait du dossier : refusé, rien d'installé.
+        for target in ["../x", "/etc/passwd", "a/b"] {
+            let other = root_dir.join("refus");
+            let error = install(tar_gz_with_link("llama", "lien", target), &other).unwrap_err();
+            assert!(error.contains("lien refusé"), "{target} : {error}");
+            assert!(!other.exists(), "{target}");
+        }
         std::fs::remove_dir_all(root_dir).unwrap();
     }
 

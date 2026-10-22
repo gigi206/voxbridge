@@ -76,6 +76,11 @@ pub(super) struct AssistantUi {
 }
 
 impl AssistantUi {
+    /// d3-mini ou llama.cpp téléchargé ou supprimé (Options).
+    pub(super) fn local_files_changed(&mut self) {
+        self.local_startable = None;
+    }
+
     /// Une clé a changé (Options) : relire le trousseau, sonder de nouveau.
     pub(super) fn keys_changed(&mut self) {
         self.keys.clear();

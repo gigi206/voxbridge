@@ -147,7 +147,7 @@ fn discovery_view(ui: &mut egui::Ui, d: &Discovery) {
 }
 
 /// Modèles locaux, dans l'ordre de la page.
-const LOCAL_MODELS: [LocalModel; 8] = [
+const LOCAL_MODELS: [LocalModel; 9] = [
     LocalModel::Asr(AsrModel::Cohere),
     LocalModel::Asr(AsrModel::Nemotron),
     LocalModel::Siwis,
@@ -156,6 +156,7 @@ const LOCAL_MODELS: [LocalModel; 8] = [
     LocalModel::Hibiki(HibikiWeights::Q8),
     LocalModel::Hibiki(HibikiWeights::Q6k),
     LocalModel::D3Mini,
+    LocalModel::LlamaCpp,
 ];
 
 /// Nom court, pour le tableau.
@@ -168,6 +169,7 @@ fn title(model: LocalModel) -> String {
         LocalModel::Asr(AsrModel::Silero) => "Silero (détection de la parole)".into(),
         LocalModel::Asr(AsrModel::Speakers) => "TitaNet small (empreinte de voix)".into(),
         LocalModel::D3Mini => "d3-mini (tri de l'assistant)".into(),
+        LocalModel::LlamaCpp => "llama.cpp (serveur de d3-mini)".into(),
     }
 }
 
@@ -671,10 +673,10 @@ impl VoxApp {
     }
 
     fn local_models_table(&mut self, ui: &mut egui::Ui, list: &[Usage]) {
-        // Fichiers de voxbridge seulement (d3-mini est à un autre programme).
+        // Fichiers de voxbridge seulement (pas ceux d'un autre programme).
         let total: u64 = LOCAL_MODELS
             .iter()
-            .filter(|&&m| m.owned() && self.local_models.present(m))
+            .filter(|&&m| self.local_models.present(m))
             .filter_map(|m| m.sizes().map(|(_, disk)| disk))
             .sum();
         ui.label(theme::hint(format!(

@@ -1,8 +1,11 @@
 //! d3-mini sur cette machine pour le tri (`voxbridge_core::local_decision`) :
 //! lancé avec l'assistant quand rien ne répond à son adresse, arrêté avec
-//! lui. Les fichiers déjà là servent tels quels (GGUF du garde d'opencode,
-//! llama.cpp compilé dans `~/llama.cpp`) : jamais copiés, déplacés ni
-//! supprimés. Un seul d3-mini à la fois : même port que le garde, et rien
+//! lui. Les fichiers d'un autre programme servent tels quels (GGUF du garde
+//! d'opencode, llama.cpp compilé dans `~/llama.cpp`) : jamais copiés,
+//! déplacés ni supprimés. Sinon, voxbridge télécharge les siens (versions
+//! épinglées, SHA-256 vérifié) : le modèle et llama.cpp officiel en version
+//! Vulkan (35 Mo, sans CUDA ; 0,19 s par réplique mesurées contre 0,15 s
+//! pour CUDA, mêmes décisions). Un seul d3-mini à la fois : même port que le garde, et rien
 //! n'est lancé si quelque chose y répond. Le serveur meurt avec le fil qui
 //! l'a lancé (`setpriv --pdeathsig`), même si voxbridge est tué : ce fil est
 //! celui de l'assistant, qui vit autant que lui.
@@ -13,13 +16,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use voxbridge_core::local_decision::{
-    self, GGUF_NAME, GGUF_SIZE, VRAM_NEEDED_MIB, free_vram_mib, has_gpu_device,
+    self, GGUF_NAME, GGUF_SHA256, GGUF_SIZE, KNOWN_GGUF_SIZES, VRAM_NEEDED_MIB, gpu_device,
+    vram_mib,
 };
+use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
 /// Attente de `/health` avant de le dire en retard (chargement mesuré :
 /// quelques secondes).
@@ -27,9 +32,105 @@ const READY_LATE: Duration = Duration::from_secs(180);
 /// Intervalle entre deux questions à `/health` pendant le chargement.
 const READY_POLL: Duration = Duration::from_millis(500);
 
-/// GGUF de d3-mini déjà sur cette machine (dossier du garde d'opencode,
-/// `D3_HOME` compris), à la bonne taille.
-pub fn find_gguf() -> Option<PathBuf> {
+/// Modèle téléchargé par voxbridge.
+const GGUF_FILES: [PinnedFile; 1] = [(GGUF_NAME, GGUF_SIZE, GGUF_SHA256)];
+
+/// llama.cpp officiel, version Vulkan, épinglé (publication b11815 du
+/// 2026-10-22 ; les anciennes restent publiées, b9500 de juin vérifiée).
+const SERVER_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b11815/\
+                          llama-b11815-bin-ubuntu-vulkan-x64.tar.gz";
+const SERVER_ARCHIVE: PinnedArchive = PinnedArchive {
+    file: (
+        "llama-b11815-bin-ubuntu-vulkan-x64.tar.gz",
+        34_975_728,
+        "ee639c847dd321f40fec446e9c067e707637c509b5ad1848e32979ac277682c0",
+    ),
+    root: "llama-b11815",
+    // Le serveur, les bibliothèques qu'il charge et la licence.
+    check: &[
+        ("llama-server", 17_864, ""),
+        ("libllama-server-impl.so", 7_823_016, ""),
+        ("libllama-common.so.0.7.0", 6_650_904, ""),
+        ("libllama.so.0.7.0", 5_180_648, ""),
+        ("libmtmd.so.0.7.0", 2_006_688, ""),
+        ("libggml.so.0.27.0", 51_040, ""),
+        ("libggml-base.so.0.27.0", 906_024, ""),
+        ("libggml-vulkan.so", 40_666_336, ""),
+        ("libggml-cpu-x64.so", 954_768, ""),
+        ("LICENSE", 1_078, ""),
+    ],
+    installed: 97_208_766,
+};
+
+/// `~/.cache/voxbridge/<sous-dossier>`.
+fn cache(sub: &str) -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/voxbridge").join(sub))
+}
+
+/// Dossier du modèle téléchargé par voxbridge.
+pub fn own_gguf_dir() -> Option<PathBuf> {
+    cache("models/d3-mini")
+}
+
+/// Dossier de llama.cpp téléchargé par voxbridge.
+pub fn own_server_dir() -> Option<PathBuf> {
+    cache("llama.cpp/b11815-vulkan")
+}
+
+/// Modèle téléchargé par voxbridge, complet.
+pub fn own_gguf() -> Option<PathBuf> {
+    own_gguf_dir()
+        .filter(|d| voxbridge_fetch::is_complete(d, &GGUF_FILES))
+        .map(|d| d.join(GGUF_NAME))
+}
+
+/// llama.cpp téléchargé par voxbridge, complet.
+pub fn own_server() -> Option<PathBuf> {
+    own_server_dir()
+        .filter(|d| voxbridge_fetch::is_complete(d, SERVER_ARCHIVE.check))
+        .map(|d| d.join("llama-server"))
+}
+
+/// Tailles du modèle et de llama.cpp : à télécharger, puis sur le disque.
+pub const GGUF_SIZES: (u64, u64) = (GGUF_SIZE, GGUF_SIZE);
+pub const SERVER_SIZES: (u64, u64) = (SERVER_ARCHIVE.file.1, SERVER_ARCHIVE.installed);
+
+/// Télécharge le modèle (version épinglée, SHA-256 vérifié).
+pub fn download_gguf(
+    progress: &mut dyn FnMut(&DownloadProgress),
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let dir = own_gguf_dir().ok_or("dossier personnel introuvable")?;
+    voxbridge_fetch::install(
+        &dir,
+        &GGUF_FILES,
+        |_| local_decision::gguf_url(),
+        Vec::new,
+        progress,
+        cancel,
+        FetchLimits::DEFAULT,
+    )
+}
+
+/// Télécharge llama.cpp (archive épinglée, SHA-256 vérifié, extraite).
+pub fn download_server(
+    progress: &mut dyn FnMut(&DownloadProgress),
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let dir = own_server_dir().ok_or("dossier personnel introuvable")?;
+    voxbridge_fetch::install_archive(
+        &dir,
+        &SERVER_ARCHIVE,
+        SERVER_URL,
+        progress,
+        cancel,
+        FetchLimits::DEFAULT,
+    )
+}
+
+/// GGUF de d3-mini d'un autre programme (dossier du garde d'opencode,
+/// `D3_HOME` compris), à la taille d'une version publiée.
+pub fn foreign_gguf() -> Option<PathBuf> {
     let mut homes = Vec::new();
     if let Some(home) = std::env::var_os("D3_HOME") {
         homes.push(PathBuf::from(home));
@@ -45,8 +146,14 @@ pub fn find_gguf() -> Option<PathBuf> {
         .map(|h| h.join("models/ggml-org/d3-mini").join(GGUF_NAME))
         .find(|p| {
             p.metadata()
-                .is_ok_and(|m| m.is_file() && m.len() == GGUF_SIZE)
+                .is_ok_and(|m| m.is_file() && KNOWN_GGUF_SIZES.contains(&m.len()))
         })
+}
+
+/// GGUF de d3-mini servi : celui de voxbridge, sinon celui d'un autre
+/// programme.
+pub fn find_gguf() -> Option<PathBuf> {
+    own_gguf().or_else(foreign_gguf)
 }
 
 fn executable(path: &Path) -> bool {
@@ -61,9 +168,9 @@ fn in_path(name: &str) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// `llama-server` trouvés, dans l'ordre essayé : `PATH`, puis la version
-/// CUDA compilée dans `~/llama.cpp` (même ordre que le garde d'opencode).
-pub fn find_servers() -> Vec<PathBuf> {
+/// `llama-server` d'autres programmes : `PATH`, puis la version CUDA
+/// compilée dans `~/llama.cpp` (même ordre que le garde d'opencode).
+pub fn foreign_servers() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     let mut candidates = in_path("llama-server");
     if let Some(home) = std::env::var_os("HOME") {
@@ -77,9 +184,17 @@ pub fn find_servers() -> Vec<PathBuf> {
     found
 }
 
-/// Modèle et llama.cpp présents : voxbridge peut lancer d3-mini.
+/// `llama-server` dans l'ordre essayé : ceux d'autres programmes (une
+/// version CUDA y est plus rapide), puis celui de voxbridge.
+pub fn find_servers() -> Vec<PathBuf> {
+    let mut found = foreign_servers();
+    found.extend(own_server());
+    found
+}
+
+/// Carte, modèle et llama.cpp présents : voxbridge peut lancer d3-mini.
 pub fn startable() -> bool {
-    find_gguf().is_some() && !find_servers().is_empty()
+    card_fits().is_ok() && find_gguf().is_some() && !find_servers().is_empty()
 }
 
 /// Quelque chose écoute déjà sur ce port.
@@ -88,10 +203,14 @@ fn answering(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
-/// Mémoire graphique libre (Mio), lue par `nvidia-smi`.
-fn free_vram() -> Result<u64, String> {
+/// Mémoire graphique (Mio) lue par `nvidia-smi` : `memory.free` ou
+/// `memory.total`.
+fn nvidia_smi(query: &str) -> Result<u64, String> {
     let out = Command::new("nvidia-smi")
-        .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
+        .args([
+            &format!("--query-gpu={query}"),
+            "--format=csv,noheader,nounits",
+        ])
         .stdin(Stdio::null())
         .output()
         .map_err(|e| match e.kind() {
@@ -100,21 +219,38 @@ fn free_vram() -> Result<u64, String> {
             }
             _ => format!("nvidia-smi : {e}"),
         })?;
-    free_vram_mib(&String::from_utf8_lossy(&out.stdout))
+    vram_mib(&String::from_utf8_lossy(&out.stdout))
         .ok_or_else(|| "mémoire graphique illisible (nvidia-smi)".to_owned())
 }
 
-/// Ce `llama-server` voit une carte graphique (pas la version pour le
-/// processeur seul).
-fn sees_gpu(server: &Path) -> bool {
-    Command::new(server)
+/// Mémoire graphique libre (Mio).
+fn free_vram() -> Result<u64, String> {
+    nvidia_smi("memory.free")
+}
+
+/// Une carte NVIDIA peut accueillir d3-mini (mémoire totale lue une fois) :
+/// sinon, rien à télécharger ni à lancer.
+pub fn card_fits() -> Result<(), String> {
+    static TOTAL: OnceLock<Result<u64, String>> = OnceLock::new();
+    match TOTAL.get_or_init(|| nvidia_smi("memory.total")) {
+        Err(why) => Err(format!("carte NVIDIA d'au moins 4 Go nécessaire ; {why}")),
+        Ok(total) if *total < VRAM_NEEDED_MIB => Err(format!(
+            "carte NVIDIA d'au moins 4 Go nécessaire ({} Mio vus)",
+            grouped(*total)
+        )),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// Carte NVIDIA vue par ce `llama-server` (`CUDA0`, `Vulkan1`…).
+fn nvidia_device(server: &Path) -> Option<String> {
+    let out = Command::new(server)
         .arg("--list-devices")
         .stdin(Stdio::null())
         .output()
-        .is_ok_and(|o| {
-            has_gpu_device(&String::from_utf8_lossy(&o.stdout))
-                || has_gpu_device(&String::from_utf8_lossy(&o.stderr))
-        })
+        .ok()?;
+    gpu_device(&String::from_utf8_lossy(&out.stdout))
+        .or_else(|| gpu_device(&String::from_utf8_lossy(&out.stderr)))
 }
 
 /// 3670 → « 3 670 ».
@@ -178,10 +314,13 @@ pub fn start(port: u16) -> Start {
         }
         Ok(_) => {}
     }
-    let Some(server) = servers.into_iter().find(|s| sees_gpu(s)) else {
+    let Some((server, device)) = servers
+        .into_iter()
+        .find_map(|s| nvidia_device(&s).map(|d| (s, d)))
+    else {
         return Start::Failed(
-            "llama-server ne voit aucune carte graphique (version pour le processeur seul, \
-             trop lente pour le tri)"
+            "llama-server ne voit pas la carte NVIDIA (version pour le processeur seul, trop \
+             lente pour le tri)"
                 .into(),
         );
     };
@@ -205,7 +344,7 @@ pub fn start(port: u16) -> Start {
         None => Command::new(&server),
     };
     let child = cmd
-        .args(local_decision::server_args(&gguf, port))
+        .args(local_decision::server_args(&gguf, port, &device))
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
@@ -358,6 +497,52 @@ mod tests {
             [grouped(146), grouped(3670), grouped(12_345_678)],
             ["146", "3 670", "12 345 678"]
         );
+    }
+
+    /// Essai réel des boutons Télécharger : `VOXBRIDGE_TEST_D3_DOWNLOAD=
+    /// modele,serveur` (ou l'un des deux).
+    #[test]
+    #[ignore = "télécharge d3-mini (3,7 Go) et llama.cpp (35 Mo) dans ~/.cache/voxbridge"]
+    fn download_on_this_machine() {
+        let what = std::env::var("VOXBRIDGE_TEST_D3_DOWNLOAD").expect("modele,serveur");
+        let cancel = AtomicBool::new(false);
+        for item in what.split(',') {
+            let t0 = Instant::now();
+            let mut tenth = u64::MAX;
+            let mut progress = |p: &DownloadProgress| {
+                let percent = p.done * 100 / p.total.max(1);
+                if percent / 10 != tenth {
+                    tenth = percent / 10;
+                    println!("{item} : {percent} % ({})", p.file);
+                }
+            };
+            let result = match item {
+                "modele" => download_gguf(&mut progress, &cancel),
+                "serveur" => download_server(&mut progress, &cancel),
+                other => panic!("{other} : modele ou serveur"),
+            };
+            println!("{item} : {result:?} en {:.0} s", t0.elapsed().as_secs_f64());
+            result.unwrap();
+        }
+        println!("modèle : {:?}\nserveur : {:?}", own_gguf(), own_server());
+    }
+
+    /// Essai réel de Supprimer (même appel que le bouton) : copies de
+    /// voxbridge retirées, fichiers d'autres programmes intacts.
+    #[test]
+    #[ignore = "supprime d3-mini et llama.cpp de ~/.cache/voxbridge"]
+    fn remove_on_this_machine() {
+        // Demandé explicitement : `cargo test -- --ignored` ne supprime rien.
+        if std::env::var("VOXBRIDGE_TEST_D3_REMOVE").as_deref() != Ok("1") {
+            return println!("VOXBRIDGE_TEST_D3_REMOVE=1 pour supprimer");
+        }
+        let foreign = foreign_gguf();
+        for dir in [own_gguf_dir(), own_server_dir()].into_iter().flatten() {
+            let freed = voxbridge_fetch::remove_install(&dir).unwrap();
+            println!("{} : {freed} octets libérés", dir.display());
+        }
+        assert!(own_gguf().is_none() && own_server().is_none());
+        assert_eq!(foreign_gguf(), foreign);
     }
 
     /// Essai réel : `VOXBRIDGE_TEST_D3_PORT=8899` (garde en marche : « répond
