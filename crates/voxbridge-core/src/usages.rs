@@ -1,0 +1,462 @@
+//! Usages de voxbridge d'après la configuration : pour chaque fonction, le
+//! moteur choisi, ses secours, où partent les données et les modèles locaux
+//! qu'il lui faut. Source unique de « quels modèles locaux cette
+//! configuration utilise » (onglets et page Options).
+
+use crate::config::{
+    AppConfig, DictationConfig, EngineKind, HibikiWeights, LocalAsr, ReaderEngine, SubtitleEngine,
+    SubtitlesConfig, TriageConfig,
+};
+
+/// Modèle à télécharger, sur cette machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocalPart {
+    Hibiki(HibikiWeights),
+    Siwis,
+    Nemotron,
+    Cohere,
+    /// Détection de la parole.
+    Silero,
+    /// Empreinte de voix (plusieurs interlocuteurs).
+    Speakers,
+}
+
+/// Où partent les données d'un moteur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sink {
+    Google,
+    /// Rien ne sort de cette machine.
+    Local,
+    /// Hôte d'un service en ligne.
+    Remote(String),
+    /// Pas encore configuré.
+    Nowhere,
+}
+
+/// Moteur d'un usage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Engine {
+    pub label: String,
+    pub sink: Sink,
+    pub parts: Vec<LocalPart>,
+}
+
+/// Une fonction de voxbridge et ce qui la fait tourner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Usage {
+    pub name: &'static str,
+    /// Activée dans la configuration.
+    pub active: bool,
+    pub choice: Engine,
+    /// Secours, dans l'ordre où ils prennent le relais.
+    pub backups: Vec<Engine>,
+}
+
+impl Usage {
+    pub fn uses(&self, part: LocalPart) -> bool {
+        self.choice.parts.contains(&part) || self.backups.iter().any(|b| b.parts.contains(&part))
+    }
+}
+
+fn gemini(model: &str) -> Engine {
+    Engine {
+        label: format!("Gemini · {model}"),
+        sink: Sink::Google,
+        parts: Vec::new(),
+    }
+}
+
+fn local(label: &str, parts: &[LocalPart]) -> Engine {
+    Engine {
+        label: label.to_owned(),
+        sink: Sink::Local,
+        parts: parts.to_vec(),
+    }
+}
+
+fn hibiki(w: HibikiWeights) -> Engine {
+    local(w.label(), &[LocalPart::Hibiki(w)])
+}
+
+fn local_asr(asr: LocalAsr) -> Engine {
+    match asr {
+        // Cohere attend la fin de la phrase : il lui faut Silero.
+        LocalAsr::Cohere => local("Cohere Transcribe", &[LocalPart::Cohere, LocalPart::Silero]),
+        LocalAsr::Nemotron => local("Nemotron", &[LocalPart::Nemotron]),
+    }
+}
+
+/// Hôte de `url` (`https://hôte:port/chemin` → `hôte`).
+fn host(url: &str) -> String {
+    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
+    let authority = rest.split('/').next().unwrap_or_default();
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default().to_owned(),
+        None => authority.split(':').next().unwrap_or_default().to_owned(),
+    }
+}
+
+fn triage_engine(t: &TriageConfig) -> Engine {
+    if !t.is_complete() {
+        return Engine {
+            label: "adresse ou modèle manquant".into(),
+            sink: Sink::Nowhere,
+            parts: Vec::new(),
+        };
+    }
+    let h = host(&t.base_url);
+    let sink = match h.as_str() {
+        "localhost" | "127.0.0.1" | "::1" => Sink::Local,
+        _ => Sink::Remote(h),
+    };
+    Engine {
+        label: format!("{} · seuil {}", t.model.trim(), hundredths(t.threshold)),
+        sink,
+        parts: Vec::new(),
+    }
+}
+
+/// 30 → « 0,30 ».
+fn hundredths(v: u8) -> String {
+    format!("{:.2}", f64::from(v) / 100.0).replace('.', ",")
+}
+
+/// Dictée : moteur choisi, puis le local qui prend le relais quand Gemini
+/// échoue (seulement avec Gemini).
+fn dictation(d: &DictationConfig, transcribe_model: &str) -> (Engine, Vec<Engine>) {
+    match d.engine.local() {
+        Some(asr) => (local_asr(asr), Vec::new()),
+        None => (
+            gemini(transcribe_model),
+            d.fallback.map(local_asr).into_iter().collect(),
+        ),
+    }
+}
+
+/// Sous-titres : Silero sert toujours (fins de parole) ; le relais de
+/// Gemini est local (Nemotron, réécrit par Cohere).
+fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine>) {
+    match s.engine {
+        SubtitleEngine::Gemini => (
+            Engine {
+                parts: vec![LocalPart::Silero],
+                ..gemini(transcribe_model)
+            },
+            if s.fallback {
+                vec![local(
+                    "relais local · Nemotron puis Cohere",
+                    &[LocalPart::Nemotron, LocalPart::Cohere],
+                )]
+            } else {
+                Vec::new()
+            },
+        ),
+        SubtitleEngine::Nemotron => (
+            local("Nemotron", &[LocalPart::Nemotron, LocalPart::Silero]),
+            Vec::new(),
+        ),
+        SubtitleEngine::Hybrid => (
+            local(
+                "Hybride · Nemotron puis Cohere",
+                &[LocalPart::Nemotron, LocalPart::Cohere, LocalPart::Silero],
+            ),
+            Vec::new(),
+        ),
+    }
+}
+
+/// Modèles locaux de la dictée (choix et relais).
+pub fn dictation_parts(d: &DictationConfig) -> Vec<LocalPart> {
+    let (choice, backups) = dictation(d, "");
+    parts_of(&choice, &backups)
+}
+
+/// Modèles locaux des sous-titres (moteur, relais, empreinte de voix).
+pub fn subtitles_parts(s: &SubtitlesConfig) -> Vec<LocalPart> {
+    let (choice, backups) = subtitles(s, "");
+    let mut parts = parts_of(&choice, &backups);
+    if s.speakers && s.app.is_some() {
+        parts.push(LocalPart::Speakers);
+    }
+    parts
+}
+
+fn parts_of(choice: &Engine, backups: &[Engine]) -> Vec<LocalPart> {
+    let mut parts = Vec::new();
+    for p in choice
+        .parts
+        .iter()
+        .chain(backups.iter().flat_map(|b| &b.parts))
+    {
+        if !parts.contains(p) {
+            parts.push(*p);
+        }
+    }
+    parts
+}
+
+/// Tous les usages, dans l'ordre des onglets.
+pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
+    let g = &cfg.gemini;
+    let flow = |engine: EngineKind| match engine {
+        EngineKind::Gemini => gemini(&g.model),
+        EngineKind::Hibiki => hibiki(cfg.hibiki.weights),
+    };
+    let reading = match cfg.reader.engine {
+        ReaderEngine::Gemini => {
+            let mut models = g.tts_models.iter();
+            let choice = models.next().map_or_else(
+                || Engine {
+                    label: "aucun modèle de voix".into(),
+                    ..gemini("")
+                },
+                |m| gemini(m),
+            );
+            let mut backups: Vec<Engine> = models.map(|m| gemini(m)).collect();
+            backups.push(local("Voix siwis", &[LocalPart::Siwis]));
+            (choice, backups)
+        }
+        ReaderEngine::Local => (local("Voix siwis", &[LocalPart::Siwis]), Vec::new()),
+    };
+    let (dictation_choice, dictation_backups) = dictation(&cfg.dictation, &g.transcribe_model);
+    let s = &cfg.subtitles;
+    let (subtitles_choice, subtitles_backups) = subtitles(s, &g.transcribe_model);
+    let a = &cfg.assistant;
+    let assistant = a.auto || a.solicited;
+    vec![
+        Usage {
+            name: "Traduction entrante",
+            active: cfg.incoming.flow.enabled,
+            choice: flow(cfg.incoming.flow.engine),
+            backups: Vec::new(),
+        },
+        Usage {
+            name: "Traduction sortante",
+            active: cfg.outgoing.flow.enabled,
+            choice: flow(cfg.outgoing.flow.engine),
+            backups: Vec::new(),
+        },
+        Usage {
+            name: "Lecture à voix haute",
+            active: true,
+            choice: reading.0,
+            backups: reading.1,
+        },
+        Usage {
+            name: "Dictée",
+            active: cfg.dictation.enabled,
+            choice: dictation_choice,
+            backups: dictation_backups,
+        },
+        Usage {
+            name: "Correction de la dictée",
+            active: cfg.dictation.enabled && cfg.dictation.correction,
+            choice: gemini(&g.text_model),
+            backups: Vec::new(),
+        },
+        Usage {
+            name: "Sous-titres",
+            active: true,
+            choice: subtitles_choice,
+            backups: subtitles_backups,
+        },
+        Usage {
+            name: "Sous-titres traduits",
+            active: s.translate,
+            choice: gemini(&g.model),
+            backups: Vec::new(),
+        },
+        Usage {
+            name: "Plusieurs interlocuteurs",
+            active: s.speakers && s.app.is_some(),
+            choice: local("TitaNet small", &[LocalPart::Speakers]),
+            backups: Vec::new(),
+        },
+        Usage {
+            name: "Assistant · texte",
+            active: assistant,
+            choice: gemini(&a.model),
+            backups: a
+                .backup_model
+                .iter()
+                .filter(|m| **m != a.model)
+                .map(|m| gemini(m))
+                .collect(),
+        },
+        Usage {
+            name: "Assistant · tri",
+            active: a.auto && a.triage.enabled,
+            choice: triage_engine(&a.triage),
+            backups: Vec::new(),
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AssistantConfig, DictationEngine, TriageProtocol};
+
+    /// Logique d'avant (onglets), gardée comme référence.
+    fn old_dictation(d: &DictationConfig, m: LocalPart) -> bool {
+        let to = |k: LocalAsr| match k {
+            LocalAsr::Cohere => LocalPart::Cohere,
+            LocalAsr::Nemotron => LocalPart::Nemotron,
+        };
+        let engine = d.engine.local().map(to);
+        let fallback = d
+            .fallback
+            .map(to)
+            .filter(|_| d.engine == DictationEngine::Gemini);
+        engine == Some(m)
+            || fallback == Some(m)
+            || (m == LocalPart::Silero
+                && (engine == Some(LocalPart::Cohere) || fallback == Some(LocalPart::Cohere)))
+    }
+
+    fn old_subtitles(s: &SubtitlesConfig, m: LocalPart) -> bool {
+        match m {
+            LocalPart::Silero => true,
+            LocalPart::Nemotron => s.engine != SubtitleEngine::Gemini || s.fallback,
+            LocalPart::Cohere => {
+                s.engine == SubtitleEngine::Hybrid
+                    || (s.engine == SubtitleEngine::Gemini && s.fallback)
+            }
+            LocalPart::Speakers => s.speakers && s.app.is_some(),
+            _ => false,
+        }
+    }
+
+    const ASR_PARTS: [LocalPart; 4] = [
+        LocalPart::Nemotron,
+        LocalPart::Cohere,
+        LocalPart::Silero,
+        LocalPart::Speakers,
+    ];
+
+    #[test]
+    fn local_parts_match_the_former_tab_logic() {
+        for engine in [
+            DictationEngine::Gemini,
+            DictationEngine::Cohere,
+            DictationEngine::Nemotron,
+        ] {
+            for fallback in [None, Some(LocalAsr::Cohere), Some(LocalAsr::Nemotron)] {
+                let d = DictationConfig {
+                    engine,
+                    fallback,
+                    ..DictationConfig::default()
+                };
+                let parts = dictation_parts(&d);
+                for m in ASR_PARTS {
+                    assert_eq!(parts.contains(&m), old_dictation(&d, m), "{d:?} {m:?}");
+                }
+            }
+        }
+        for engine in [
+            SubtitleEngine::Gemini,
+            SubtitleEngine::Nemotron,
+            SubtitleEngine::Hybrid,
+        ] {
+            for fallback in [false, true] {
+                for speakers in [false, true] {
+                    for app in [None, Some("Firefox".to_owned())] {
+                        let s = SubtitlesConfig {
+                            engine,
+                            fallback,
+                            speakers,
+                            app,
+                            ..SubtitlesConfig::default()
+                        };
+                        let parts = subtitles_parts(&s);
+                        for m in ASR_PARTS {
+                            assert_eq!(parts.contains(&m), old_subtitles(&s, m), "{s:?} {m:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn find<'a>(u: &'a [Usage], name: &str) -> &'a Usage {
+        u.iter().find(|u| u.name == name).expect(name)
+    }
+
+    #[test]
+    fn defaults_go_to_google_with_local_relays() {
+        let u = usages(&AppConfig::default());
+        let reading = find(&u, "Lecture à voix haute");
+        assert_eq!(reading.choice.sink, Sink::Google);
+        assert_eq!(reading.backups.last().unwrap().label, "Voix siwis");
+        let dictation = find(&u, "Dictée");
+        assert!(!dictation.active);
+        assert_eq!(
+            dictation.choice.label,
+            "Gemini · gemini-3.5-transcribe-live"
+        );
+        assert_eq!(dictation.backups[0].label, "Nemotron");
+        let triage = find(&u, "Assistant · tri");
+        assert!(!triage.active);
+        assert_eq!(triage.choice.label, "d3-mini · seuil 0,30");
+        assert_eq!(triage.choice.sink, Sink::Local);
+    }
+
+    /// Configuration de l'utilisateur du 2026-10-22 (relue dans son fichier).
+    #[test]
+    fn the_user_configuration_reads_as_expected() {
+        let mut cfg = AppConfig::default();
+        cfg.incoming.flow.enabled = true;
+        cfg.outgoing.flow.enabled = true;
+        cfg.reader.engine = ReaderEngine::Local;
+        cfg.dictation.enabled = true;
+        cfg.dictation.engine = DictationEngine::Cohere;
+        cfg.dictation.fallback = Some(LocalAsr::Nemotron);
+        cfg.subtitles.engine = SubtitleEngine::Hybrid;
+        cfg.subtitles.fallback = true;
+        cfg.subtitles.translate = true;
+        cfg.assistant = AssistantConfig {
+            auto: true,
+            backup_model: Some("gemini-3.1-flash-lite".into()),
+            triage: TriageConfig {
+                enabled: true,
+                ..TriageConfig::local()
+            },
+            ..AssistantConfig::default()
+        };
+        let u = usages(&cfg);
+        // Le relais de la dictée ne vaut qu'avec Gemini : aucun ici.
+        let dictation = find(&u, "Dictée");
+        assert_eq!(dictation.choice.label, "Cohere Transcribe");
+        assert!(dictation.backups.is_empty());
+        assert!(dictation.uses(LocalPart::Silero));
+        let subtitles = find(&u, "Sous-titres");
+        assert_eq!(subtitles.choice.sink, Sink::Local);
+        assert!(subtitles.backups.is_empty());
+        assert!(find(&u, "Sous-titres traduits").active);
+        assert_eq!(find(&u, "Lecture à voix haute").choice.label, "Voix siwis");
+        let text = find(&u, "Assistant · texte");
+        assert_eq!(text.backups[0].label, "Gemini · gemini-3.1-flash-lite");
+        assert!(find(&u, "Assistant · tri").active);
+        assert!(
+            !u.iter()
+                .any(|u| u.uses(LocalPart::Hibiki(HibikiWeights::Q8)))
+        );
+    }
+
+    #[test]
+    fn a_gateway_sends_to_its_host_and_an_incomplete_one_nowhere() {
+        let t = TriageConfig {
+            enabled: true,
+            protocol: TriageProtocol::Chat,
+            base_url: "https://passerelle.exemple:8443/v1".into(),
+            model: "decision".into(),
+            threshold: 25,
+        };
+        let e = triage_engine(&t);
+        assert_eq!(e.sink, Sink::Remote("passerelle.exemple".into()));
+        assert_eq!(e.label, "decision · seuil 0,25");
+        assert_eq!(triage_engine(&TriageConfig::gateway()).sink, Sink::Nowhere);
+        assert_eq!(host("http://[::1]:8899/v1"), "::1");
+        assert_eq!(host("http://localhost:8899"), "localhost");
+    }
+}

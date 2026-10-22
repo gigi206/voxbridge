@@ -1039,19 +1039,9 @@ impl VoxApp {
     /// Le modèle local sert aux sous-titres en cours (arrêt compris : le
     /// moteur local écrit ses dernières phrases).
     pub(super) fn subtitles_use(&self, model: AsrModel) -> bool {
-        if !self.subtitles.busy() {
-            return false;
-        }
-        let s = &self.cfg.subtitles;
-        match model {
-            AsrModel::Silero => true,
-            AsrModel::Nemotron => s.engine != SubtitleEngine::Gemini || s.fallback,
-            AsrModel::Cohere => {
-                s.engine == SubtitleEngine::Hybrid
-                    || (s.engine == SubtitleEngine::Gemini && s.fallback)
-            }
-            AsrModel::Speakers => s.speakers && s.app.is_some(),
-        }
+        self.subtitles.busy()
+            && voxbridge_core::usages::subtitles_parts(&self.cfg.subtitles)
+                .contains(&LocalModel::Asr(model).part())
     }
 }
 

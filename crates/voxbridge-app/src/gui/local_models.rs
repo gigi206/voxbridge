@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
-use voxbridge_core::config::{DictationEngine, EngineKind, HibikiWeights, LocalAsr};
+use voxbridge_core::config::{EngineKind, HibikiWeights};
+use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_fetch::{DownloadProgress, EXTRACTING, human_size};
 use voxbridge_sherpa::asr::AsrModel;
 use voxbridge_sherpa::piper;
@@ -27,7 +28,7 @@ pub(super) enum LocalModel {
 }
 
 impl LocalModel {
-    fn name(self) -> String {
+    pub(super) fn name(self) -> String {
         match self {
             LocalModel::Hibiki(w) => format!("poids Hibiki {}", w.label()),
             LocalModel::Siwis => "voix siwis".to_owned(),
@@ -56,6 +57,18 @@ impl LocalModel {
         }
     }
 
+    /// Le même modèle, vu des usages (`voxbridge_core::usages`).
+    pub(super) fn part(self) -> LocalPart {
+        match self {
+            LocalModel::Hibiki(w) => LocalPart::Hibiki(w),
+            LocalModel::Siwis => LocalPart::Siwis,
+            LocalModel::Asr(AsrModel::Nemotron) => LocalPart::Nemotron,
+            LocalModel::Asr(AsrModel::Cohere) => LocalPart::Cohere,
+            LocalModel::Asr(AsrModel::Silero) => LocalPart::Silero,
+            LocalModel::Asr(AsrModel::Speakers) => LocalPart::Speakers,
+        }
+    }
+
     fn present(self) -> bool {
         match self {
             LocalModel::Hibiki(w) => flows::hibiki_weights_present(w),
@@ -65,7 +78,7 @@ impl LocalModel {
     }
 
     /// À télécharger, puis occupé sur le disque une fois installé (octets).
-    fn sizes(self) -> Option<(u64, u64)> {
+    pub(super) fn sizes(self) -> Option<(u64, u64)> {
         match self {
             // Fichiers posés tels quels : même taille sur le disque.
             LocalModel::Hibiki(w) => weights_dl::download_size(w).map(|s| (s, s)),
@@ -222,21 +235,7 @@ impl VoxApp {
                 .running()
                 .then_some("une lecture est en cours : l'arrêter d'abord"),
             LocalModel::Asr(m) => {
-                let d = &self.cfg.dictation;
-                let local = |kind: LocalAsr| match kind {
-                    LocalAsr::Cohere => AsrModel::Cohere,
-                    LocalAsr::Nemotron => AsrModel::Nemotron,
-                };
-                let engine = d.engine.local().map(local);
-                let fallback = d
-                    .fallback
-                    .map(local)
-                    .filter(|_| d.engine == DictationEngine::Gemini);
-                let used = engine == Some(m)
-                    || fallback == Some(m)
-                    || (m == AsrModel::Silero
-                        && (engine == Some(AsrModel::Cohere)
-                            || fallback == Some(AsrModel::Cohere)));
+                let used = usages::dictation_parts(&self.cfg.dictation).contains(&model.part());
                 if self.dictation.running() && used {
                     Some("la dictée s'en sert : la désactiver d'abord")
                 } else {

@@ -12,6 +12,7 @@ pub mod playout;
 pub mod speakers;
 pub mod stt;
 pub mod transcript;
+pub mod usages;
 pub mod vad;
 pub mod validate;
 pub mod voice;

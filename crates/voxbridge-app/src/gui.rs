@@ -30,6 +30,7 @@ mod assistant;
 mod dictation;
 mod local_models;
 mod models;
+mod options;
 mod reading;
 mod subtitles;
 
@@ -259,6 +260,7 @@ enum Tab {
     Dictation,
     Subtitles,
     Assistant,
+    Options,
 }
 
 struct VoxApp {
@@ -287,8 +289,6 @@ struct VoxApp {
     key_input: String,
     key_message: Option<String>,
     key_check: Option<KeyCheck>,
-    /// Panneau de la clé à ouvrir à la première image (aucune clé trouvée).
-    key_panel_first: bool,
     /// Confirmation de la suppression de la clé affichée.
     key_delete_confirm: bool,
     /// Poids Hibiki choisis et leur présence, recalculée quand le choix change.
@@ -376,7 +376,6 @@ impl VoxApp {
             key_input: String::new(),
             key_message: None,
             key_check: None,
-            key_panel_first: false,
             key_delete_confirm: false,
             hibiki_present: (weights, flows::hibiki_weights_present(weights)),
             // Capture d'écran de développement : VOXBRIDGE_SCREENSHOT=fichier.ppm
@@ -392,6 +391,7 @@ impl VoxApp {
                 Ok("dictee") => Tab::Dictation,
                 Ok("sous-titres") => Tab::Subtitles,
                 Ok("assistant") => Tab::Assistant,
+                Ok("options") => Tab::Options,
                 _ => Tab::Translation,
             },
             reading: ReadingUi::default(),
@@ -414,7 +414,10 @@ impl VoxApp {
             }
         }
         app.refresh_key();
-        app.key_panel_first = app.key.is_none();
+        // Aucune clé au lancement : la page où la saisir.
+        if app.key.is_none() {
+            app.tab = Tab::Options;
+        }
         // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming|sous-titres|assistant. Ici
         // plutôt que dans `logic` : la création a lieu même quand la fenêtre
         // est masquée.
@@ -741,6 +744,7 @@ impl eframe::App for VoxApp {
             Tab::Dictation => self.dictation_footer(),
             Tab::Subtitles => self.subtitles_footer(),
             Tab::Assistant => self.assistant_footer(),
+            Tab::Options => "Les clés restent dans le trousseau système, jamais dans un fichier.",
         };
         egui::Panel::bottom("pied")
             .frame(bar(8, bottom))
@@ -770,6 +774,7 @@ impl eframe::App for VoxApp {
                                 (Tab::Dictation, "Dictée", None),
                                 (Tab::Subtitles, "Sous-titres", None),
                                 (Tab::Assistant, "Assistant", None),
+                                (Tab::Options, "Options", None),
                             ],
                         );
                         ui.add_space(12.0);
@@ -781,6 +786,8 @@ impl eframe::App for VoxApp {
                             theme::card(ui, |ui| self.assistant_card(ui, &ctx));
                         } else if self.tab == Tab::Reading {
                             theme::card(ui, |ui| self.reading_card(ui, &ctx));
+                        } else if self.tab == Tab::Options {
+                            theme::card(ui, |ui| self.options_card(ui));
                         } else if ui.available_width() >= TWO_COLUMNS_MIN_WIDTH {
                             ui.spacing_mut().item_spacing.x = 16.0;
                             ui.columns(2, |cols| {
@@ -1083,36 +1090,24 @@ impl VoxApp {
         self.key_env = secrets::env_key_present();
     }
 
-    /// Pastille de la clé Gemini : ouvre le panneau de gestion de la clé.
+    /// Pastille de la clé Gemini : ouvre l'onglet Options, où elle se gère.
     fn key_button(&mut self, ui: &mut egui::Ui) {
         let (color, text) = match self.key {
-            Some(KeySource::Keyring) => (theme::SUCCESS, "clé Gemini : trousseau ⏷"),
-            Some(KeySource::Environment) => (theme::SUCCESS, "clé Gemini : variable ⏷"),
-            None => (theme::ERROR, "clé Gemini absente ⏷"),
+            Some(KeySource::Keyring) => (theme::SUCCESS, "clé Gemini : trousseau"),
+            Some(KeySource::Environment) => (theme::SUCCESS, "clé Gemini : variable"),
+            None => (theme::ERROR, "clé Gemini absente"),
         };
         let pill = theme::pill(ui, color, text)
             .interact(egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("gérer la clé API Gemini");
-        let mut popup = egui::Popup::from_toggle_button_response(&pill)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .align(egui::RectAlign::BOTTOM_END)
-            .gap(6.0)
-            .width(340.0);
-        // Aucune clé au lancement : le panneau s'ouvre de lui-même.
-        if std::mem::take(&mut self.key_panel_first) {
-            popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
+            .on_hover_text("gérer les clés et les modèles (onglet Options)");
+        if pill.clicked() {
+            self.tab = Tab::Options;
         }
-        popup.show(|ui| self.key_panel(ui));
     }
 
+    /// Clé Gemini (onglet Options) : origine, saisie, essai, suppression.
     fn key_panel(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing.y = 8.0;
-        ui.label(
-            RichText::new("Clé API Gemini")
-                .font(theme::semibold(15.0))
-                .color(theme::TEXT),
-        );
         let origin = match (self.key, &self.key_tail) {
             (Some(KeySource::Keyring), Some(tail)) => {
                 format!("Trousseau système, se termine par « {tail} ».")
