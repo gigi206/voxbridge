@@ -315,7 +315,7 @@ fn build_engine(
     Ok(match flow.engine {
         EngineKind::Gemini => Box::new(GeminiEngine {
             api_key: api_key.context("clé API Gemini absente")?,
-            model: cfg.gemini.model.clone(),
+            model: cfg.translate_model(side).to_owned(),
             target_language: flow.target_lang.to_string(),
             echo_target_language: mix::echo_target_language(side, &cfg.incoming.original_mix),
             context_window_compression: Some(gemini_compression()?),

@@ -25,15 +25,21 @@ pub fn load() -> (AppConfig, Option<String>) {
 pub fn peek() -> AppConfig {
     config_path()
         .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| toml::from_str(&text).ok())
+        .and_then(|text| parse(&text).ok())
         .unwrap_or_default()
+}
+
+fn parse(text: &str) -> Result<AppConfig, toml::de::Error> {
+    let mut cfg: AppConfig = toml::from_str(text)?;
+    cfg.split_languages();
+    Ok(cfg)
 }
 
 fn load_from(path: &Path) -> (AppConfig, Option<String>) {
     let problem = match std::fs::read_to_string(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return (AppConfig::default(), None),
         Err(e) => e.to_string(),
-        Ok(text) => match toml::from_str(&text) {
+        Ok(text) => match parse(&text) {
             Ok(cfg) => return (cfg, None),
             Err(e) => e.message().to_owned(),
         },

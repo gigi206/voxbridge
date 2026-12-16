@@ -125,7 +125,7 @@ fn settings_from(args: &SubtitlesArgs) -> SubtitleSettings {
         cfg.subtitles.translate_language = Lang::new(lang.clone());
     }
     if let Some(model) = &args.translate_model {
-        cfg.gemini.model = model.clone();
+        cfg.gemini.subtitles_model = model.clone();
     }
     // Le terminal affiche les sous-titres : superposition sur demande seulement.
     cfg.subtitles.overlay = args.superposition;

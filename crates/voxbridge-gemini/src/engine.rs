@@ -26,7 +26,9 @@ use crate::protocol::{self, Compression, ServerContent, ServerMessage, SetupPara
 use crate::reconnect::{
     Action, ConnId, DrainEnd, Event, ReconnectConfig, Reconnector, RotationReport,
 };
-use crate::session::{self, ConnectError, is_permanent_http, is_refusal_close};
+use crate::session::{
+    self, ConnectError, is_language_refusal, is_permanent_http, is_refusal_close,
+};
 
 const INPUT_RATE: u32 = 16_000;
 const OUTPUT_RATE: u32 = 24_000;
@@ -674,7 +676,13 @@ impl Driver {
                 if self.route == Some(conn) {
                     self.route = None;
                 }
-                if opening && is_refusal_close(&reason) {
+                if is_language_refusal(&reason) {
+                    self.refusal = Some(format!(
+                        "langue « {} » non prise en charge",
+                        self.engine.target_language
+                    ));
+                    self.handle(Event::Refused { conn });
+                } else if opening && is_refusal_close(&reason) {
                     self.refusal = Some(reason);
                     self.handle(Event::Refused { conn });
                 } else {
@@ -1068,5 +1076,53 @@ mod tests {
         assert_eq!(trim_queue(&mut queue, &mut queued, 25), 30);
         assert_eq!(queued, 20);
         assert_eq!(queue.front().unwrap()[0], 3.0);
+    }
+
+    /// Contre le vrai serveur : un code de langue inconnu arrête la session
+    /// au lieu de la reconnecter sans fin.
+    /// `GEMINI_API_KEY=… cargo test -p voxbridge-gemini --lib -- --ignored unknown_language`
+    #[test]
+    #[ignore = "accès réseau à Google, clé réelle"]
+    fn unknown_language_stops_the_session() {
+        session::install_crypto_provider();
+        let engine = Box::new(GeminiEngine {
+            api_key: std::env::var("GEMINI_API_KEY").expect("GEMINI_API_KEY absente"),
+            model: "gemini-3.5-live-translate-preview".into(),
+            target_language: "xx".into(),
+            echo_target_language: false,
+            context_window_compression: None,
+            reconnect: ReconnectConfig::default(),
+            fault: None,
+            keep_early_audio: true,
+        });
+        let (mut input, engine_input) = rtrb::RingBuffer::new(64_000);
+        let (engine_output, _output) = rtrb::RingBuffer::new(48_000);
+        let (tx, events) = std::sync::mpsc::channel();
+        let io = EngineIo {
+            side: Side::Incoming,
+            input: engine_input,
+            output: voxbridge_core::voice::OutputSink::new(engine_output, OUTPUT_RATE),
+        };
+        for _ in 0..32_000 {
+            let _ = input.push(0.0);
+        }
+        let session = engine.start(io, tx).unwrap();
+        std::thread::sleep(Duration::from_secs(12));
+        session.stop();
+        let events: Vec<EngineEvent> = events.try_iter().collect();
+        let fatal = events.iter().filter(|e| {
+            matches!(e, EngineEvent::Error { message, fatal: true, .. } if message.contains("« xx »"))
+        });
+        assert_eq!(fatal.count(), 1, "{events:?}");
+        let reconnected = events.iter().any(|e| {
+            matches!(
+                e,
+                EngineEvent::Status {
+                    status: voxbridge_core::engine::EngineStatus::Reconnecting { .. },
+                    ..
+                }
+            )
+        });
+        assert!(!reconnected, "{events:?}");
     }
 }

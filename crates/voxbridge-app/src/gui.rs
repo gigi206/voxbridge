@@ -28,6 +28,7 @@ use crate::{monitor, settings, theme};
 
 mod assistant;
 mod dictation;
+mod languages;
 mod local_models;
 mod models;
 mod options;
@@ -35,27 +36,11 @@ mod reading;
 mod subtitles;
 mod text_models;
 
+use languages::{lang_combo, optional_lang_combo};
 use local_models::{LocalModel, LocalModels};
 use models::ModelList;
 use reading::ReadingUi;
 
-/// Langues proposées (codes BCP-47) ; Gemini en accepte plus de 70.
-const LANGUAGES: &[(&str, &str)] = &[
-    ("fr", "français"),
-    ("en", "anglais"),
-    ("es", "espagnol"),
-    ("de", "allemand"),
-    ("it", "italien"),
-    ("pt", "portugais"),
-    ("nl", "néerlandais"),
-    ("pl", "polonais"),
-    ("ru", "russe"),
-    ("ar", "arabe"),
-    ("zh", "chinois"),
-    ("ja", "japonais"),
-    ("ko", "coréen"),
-    ("hi", "hindi"),
-];
 const REFRESH_PERIOD: Duration = Duration::from_secs(2);
 /// Réglage modifié pendant la traduction : redémarrage après ce délai sans
 /// nouveau changement (on ne redémarre pas à chaque clic).
@@ -895,41 +880,6 @@ fn card_header(ui: &mut egui::Ui, title: &str, subtitle: &str, flow: &FlowUi) {
     ui.add_space(2.0);
 }
 
-fn lang_label(value: &Lang) -> String {
-    LANGUAGES
-        .iter()
-        .find(|(c, _)| *c == value.as_str())
-        .map_or_else(|| value.to_string(), |(c, l)| format!("{l} ({c})"))
-}
-
-/// Langue parlée : détection automatique (`None`) ou langue imposée.
-fn source_lang_combo(ui: &mut egui::Ui, id: &str, value: &mut Option<Lang>) {
-    let label = value
-        .as_ref()
-        .map_or("détection automatique".to_owned(), lang_label);
-    egui::ComboBox::from_id_salt(id)
-        .width(theme::field_width(ui))
-        .selected_text(label)
-        .show_ui(ui, |ui| {
-            ui.selectable_value(value, None, "détection automatique");
-            for (code, name) in LANGUAGES {
-                ui.selectable_value(value, Some(Lang::new(*code)), format!("{name} ({code})"));
-            }
-        });
-}
-
-fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut Lang) {
-    let label = lang_label(value);
-    egui::ComboBox::from_id_salt(id)
-        .width(theme::field_width(ui))
-        .selected_text(label)
-        .show_ui(ui, |ui| {
-            for (code, name) in LANGUAGES {
-                ui.selectable_value(value, Lang::new(*code), format!("{name} ({code})"));
-            }
-        });
-}
-
 /// Explication des modes du son original (bulle et ligne sous les réglages).
 const MODE_HELP: [&str; 3] = [
     "Baissé : le son de l'appli baisse quand la traduction parle (niveau réglable en direct), \
@@ -944,7 +894,7 @@ const MODE_HELP: [&str; 3] = [
 /// niveau de l'original (mode Baissé) n'en fait pas partie : réglé en direct.
 /// Des modèles Gemini, seul celui de la traduction compte.
 fn restart_key(cfg: &AppConfig, side: Side) -> String {
-    let model = &cfg.gemini.model;
+    let model = cfg.translate_model(side);
     match side {
         Side::Incoming => {
             let mut inc = cfg.incoming.clone();
@@ -957,8 +907,8 @@ fn restart_key(cfg: &AppConfig, side: Side) -> String {
     }
 }
 
-/// Lignes « Modèle » d'une grille de réglages de traduction (modèle commun
-/// aux deux sens), avec l'avertissement s'il n'est plus proposé.
+/// Lignes « Modèle » d'une grille de réglages de traduction, avec
+/// l'avertissement s'il n'est plus proposé.
 fn translate_model_rows(ui: &mut egui::Ui, id_salt: &str, model: &mut String, list: &ModelList) {
     ui.label(theme::sub("Modèle"));
     models::model_combo(ui, id_salt, Family::Translate, model, list, None);
@@ -1442,7 +1392,12 @@ impl VoxApp {
                         out.flow.target_lang = Lang::new("en");
                         ui.label("français");
                     } else {
-                        source_lang_combo(ui, "langue_parlee", &mut out.flow.source_lang);
+                        optional_lang_combo(
+                            ui,
+                            "langue_parlee",
+                            &mut out.flow.source_lang,
+                            "détection automatique",
+                        );
                     }
                     ui.end_row();
 
@@ -1458,7 +1413,7 @@ impl VoxApp {
                         translate_model_rows(
                             ui,
                             "modele_sortant",
-                            &mut self.cfg.gemini.model,
+                            &mut self.cfg.gemini.outgoing_model,
                             &self.models,
                         );
                     }
@@ -1696,12 +1651,20 @@ mod tests {
         assert_ne!(key(&cfg, Side::Outgoing), key(&base, Side::Outgoing));
         assert_eq!(key(&cfg, Side::Incoming), key(&base, Side::Incoming));
 
-        // Modèle de traduction : les deux flux redémarrent ; modèles de la
-        // lecture à voix haute : aucun.
+        // Modèle de traduction : le flux de son sens redémarre, pas l'autre ;
+        // modèles de la lecture à voix haute et des sous-titres : aucun.
         let mut model = base.clone();
         model.gemini.model = "gemini-9.9-live-translate".into();
         assert_ne!(key(&model, Side::Incoming), key(&base, Side::Incoming));
+        assert_eq!(key(&model, Side::Outgoing), key(&base, Side::Outgoing));
+        let mut model = base.clone();
+        model.gemini.outgoing_model = "gemini-9.9-live-translate".into();
+        assert_eq!(key(&model, Side::Incoming), key(&base, Side::Incoming));
         assert_ne!(key(&model, Side::Outgoing), key(&base, Side::Outgoing));
+        let mut model = base.clone();
+        model.gemini.subtitles_model = "gemini-9.9-live-translate".into();
+        assert_eq!(key(&model, Side::Incoming), key(&base, Side::Incoming));
+        assert_eq!(key(&model, Side::Outgoing), key(&base, Side::Outgoing));
         let mut tts = base.clone();
         tts.gemini.tts_models = vec!["gemini-9.9-flash-tts".into()];
         assert_eq!(key(&tts, Side::Incoming), key(&base, Side::Incoming));

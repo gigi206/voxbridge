@@ -52,6 +52,12 @@ pub(crate) fn is_refusal_close(reason: &str) -> bool {
     reason == "1007" || reason.starts_with("1007 ")
 }
 
+/// Langue cible refusée : fermeture 1007 qui n'arrive qu'après
+/// `setupComplete`, au premier audio (essai du 2026-12-16, Gemini 3.5 et 4).
+pub(crate) fn is_language_refusal(reason: &str) -> bool {
+    is_refusal_close(reason) && reason.contains("target_language_code")
+}
+
 /// Refus HTTP définitif à l'ouverture (hors délai, conflit et limite de débit).
 pub(crate) fn is_permanent_http(status: u16) -> bool {
     (400..500).contains(&status) && !matches!(status, 408 | 409 | 429)
@@ -144,6 +150,11 @@ pub(crate) mod tests {
 
     #[test]
     fn permanent_refusals() {
+        assert!(is_language_refusal(
+            "1007 target_language_code is not a valid BCP-47 language code. Use a supported \
+             code such as \"es\" or \"en-US\"."
+        ));
+        assert!(!is_language_refusal("1007 API key not valid"));
         assert!(is_refusal_close(
             "1007 API key not valid. Please pass a valid API key."
         ));

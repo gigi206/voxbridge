@@ -65,7 +65,7 @@ impl Group<'_> {
 }
 
 /// Minuscules sans accents, pour trier et chercher.
-fn fold(text: &str) -> String {
+pub(super) fn fold(text: &str) -> String {
     text.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {
@@ -226,7 +226,7 @@ fn start(all: &[Choice], model: &str, service: Option<&String>, searching: bool)
 }
 
 /// Surbrillance après `down` appuis sur ↓ et `up` sur ↑, sans boucler.
-fn step(cursor: usize, len: usize, down: usize, up: usize) -> usize {
+pub(super) fn step(cursor: usize, len: usize, down: usize, up: usize) -> usize {
     (cursor + down)
         .saturating_sub(up)
         .min(len.saturating_sub(1))
@@ -240,8 +240,8 @@ struct Search {
     cursor: Option<usize>,
 }
 
-/// Lignes choisissables, numérotées dans l'ordre de [`choices`].
-struct Rows {
+/// Lignes choisissables, numérotées dans leur ordre d'affichage.
+pub(super) struct Rows {
     next: usize,
     cursor: usize,
     /// Amener la ligne en surbrillance dans la partie visible.
@@ -250,7 +250,26 @@ struct Rows {
 }
 
 impl Rows {
-    fn row(&mut self, ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, hover: Option<&str>) {
+    /// `scroll` : amener la ligne en surbrillance dans la partie visible.
+    pub(super) fn new(cursor: usize, scroll: bool) -> Self {
+        Self {
+            next: 0,
+            cursor,
+            scroll,
+            clicked: None,
+        }
+    }
+
+    pub(super) fn clicked(&self) -> Option<usize> {
+        self.clicked
+    }
+
+    pub(super) fn row(
+        &mut self,
+        ui: &mut egui::Ui,
+        text: impl Into<egui::WidgetText>,
+        hover: Option<&str>,
+    ) {
         let i = self.next;
         self.next += 1;
         let mut r = ui.selectable_label(i == self.cursor, text);
@@ -336,12 +355,7 @@ pub(super) fn text_model_combo(
             let cursor = step(cursor, all.len(), down, up);
             search.cursor = Some(cursor);
             ui.data_mut(|d| d.insert_temp(search_id, search.clone()));
-            let mut rows = Rows {
-                next: 0,
-                cursor,
-                scroll: opening || field.changed() || down + up > 0,
-                clicked: None,
-            };
+            let mut rows = Rows::new(cursor, opening || field.changed() || down + up > 0);
             if let Some(label) = none
                 && !searching
             {

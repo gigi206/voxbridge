@@ -61,7 +61,9 @@ pub enum Event {
     },
     /// Refus définitif de la connexion en cours d'ouverture : clé API
     /// invalide ou setup refusé (fermeture 1007 avant `setupComplete`,
-    /// vérifié avec une clé bidon), ou refus HTTP 4xx.
+    /// vérifié avec une clé bidon), ou refus HTTP 4xx. Ou refus de la
+    /// connexion active (langue cible inconnue, dite au premier audio) : une
+    /// reconnexion serait refusée de même.
     Refused {
         conn: ConnId,
     },
@@ -358,6 +360,13 @@ impl Reconnector {
             Event::Refused { conn } if self.opening_conn() == Some(conn) => {
                 self.refused(now, &mut actions)
             }
+            Event::Refused { conn } if self.is_active(conn) => {
+                self.active = None;
+                if let Some(p) = self.pending.take() {
+                    actions.push(Action::Close { conn: p.conn.id });
+                }
+                self.give_up(&mut actions);
+            }
             Event::Tick => self.tick(now, &mut actions),
             _ => {}
         }
@@ -451,14 +460,19 @@ impl Reconnector {
             // fermeture ; pas de nouvel essai d'ici là.
             self.pending = None;
         } else {
-            self.running = false;
             self.pending = None;
-            if let Some(d) = self.draining.take() {
-                actions.push(Action::Close { conn: d.conn });
-            }
-            actions.push(Action::Fatal);
-            actions.push(Action::Status(EngineStatus::Stopped));
+            self.give_up(actions);
         }
+    }
+
+    /// Plus aucune connexion ne peut fonctionner : la session s'arrête.
+    fn give_up(&mut self, actions: &mut Vec<Action>) {
+        self.running = false;
+        if let Some(d) = self.draining.take() {
+            actions.push(Action::Close { conn: d.conn });
+        }
+        actions.push(Action::Fatal);
+        actions.push(Action::Status(EngineStatus::Stopped));
     }
 
     /// La connexion en attente (prête) devient active ; l'ancienne est drainée.
@@ -1218,6 +1232,17 @@ mod tests {
         let t0 = Instant::now();
         let mut r = Reconnector::new(ReconnectConfig::default());
         r.handle(Event::Start, t0);
+        assert_eq!(
+            r.handle(Event::Refused { conn: 0 }, t0),
+            vec![Action::Fatal, Action::Status(EngineStatus::Stopped)]
+        );
+        assert_eq!(r.handle(Event::Tick, t0 + secs(60)), vec![]);
+    }
+
+    #[test]
+    fn refusal_of_the_active_connection_is_fatal() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
         assert_eq!(
             r.handle(Event::Refused { conn: 0 }, t0),
             vec![Action::Fatal, Action::Status(EngineStatus::Stopped)]

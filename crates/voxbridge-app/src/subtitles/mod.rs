@@ -146,7 +146,7 @@ impl SubtitleSettings {
             transcribe_model: cfg.gemini.transcribe_model.clone(),
             translate: (s.translate && s.engine == SubtitleEngine::Gemini)
                 .then(|| s.translate_language.clone()),
-            translate_model: cfg.gemini.model.clone(),
+            translate_model: cfg.gemini.subtitles_model.clone(),
             overlay: s.overlay,
         }
     }
@@ -931,7 +931,7 @@ mod tests {
         cfg.subtitles.translate = true;
         let s = SubtitleSettings::from_config(&cfg);
         assert_eq!(s.translate, Some(Lang::new("fr")));
-        assert_eq!(s.translate_model, cfg.gemini.model);
+        assert_eq!(s.translate_model, cfg.gemini.subtitles_model);
         cfg.subtitles.engine = SubtitleEngine::Nemotron;
         assert_eq!(
             SubtitleSettings::from_config(&cfg).translate,

@@ -243,10 +243,14 @@ pub const DEFAULT_TRANSCRIBE_MODEL: &str = "gemini-3.5-transcribe-live";
 pub const DEFAULT_TEXT_MODEL: &str = "gemini-3.5-flash-lite";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "GeminiFile")]
 pub struct GeminiConfig {
-    /// Traduction vocale en direct (nom historique du champ).
+    /// Traduction entrante (nom historique du champ).
     pub model: String,
+    /// Traduction sortante.
+    pub outgoing_model: String,
+    /// Traduction des sous-titres.
+    pub subtitles_model: String,
     /// Lecture à voix haute : le suivant prend le relais quand le quota du
     /// jour du précédent est épuisé.
     pub tts_models: Vec<String>,
@@ -260,9 +264,38 @@ impl Default for GeminiConfig {
     fn default() -> Self {
         Self {
             model: DEFAULT_TRANSLATE_MODEL.to_owned(),
+            outgoing_model: DEFAULT_TRANSLATE_MODEL.to_owned(),
+            subtitles_model: DEFAULT_TRANSLATE_MODEL.to_owned(),
             tts_models: DEFAULT_TTS_MODELS.map(str::to_owned).to_vec(),
             transcribe_model: DEFAULT_TRANSCRIBE_MODEL.to_owned(),
             text_model: DEFAULT_TEXT_MODEL.to_owned(),
+        }
+    }
+}
+
+/// [`GeminiConfig`] telle qu'enregistrée : champs absents complétés, et
+/// `model`, d'abord commun à toutes les traductions, repris pour chacune.
+#[derive(Deserialize)]
+struct GeminiFile {
+    model: Option<String>,
+    outgoing_model: Option<String>,
+    subtitles_model: Option<String>,
+    tts_models: Option<Vec<String>>,
+    transcribe_model: Option<String>,
+    text_model: Option<String>,
+}
+
+impl From<GeminiFile> for GeminiConfig {
+    fn from(file: GeminiFile) -> Self {
+        let default = Self::default();
+        let model = file.model.unwrap_or(default.model);
+        Self {
+            outgoing_model: file.outgoing_model.unwrap_or_else(|| model.clone()),
+            subtitles_model: file.subtitles_model.unwrap_or_else(|| model.clone()),
+            model,
+            tts_models: file.tts_models.unwrap_or(default.tts_models),
+            transcribe_model: file.transcribe_model.unwrap_or(default.transcribe_model),
+            text_model: file.text_model.unwrap_or(default.text_model),
         }
     }
 }
@@ -839,6 +872,34 @@ impl Default for SubtitlesConfig {
 }
 
 impl AppConfig {
+    /// Anciens réglages de traduction : `zh` et `pt` n'ont plus d'entrée dans
+    /// la liste, leur variante dépendant du modèle (essai du 2026-12-16) ; ils
+    /// gardent celle que donnait Gemini 3.5 (simplifié, Brésil).
+    pub fn split_languages(&mut self) {
+        let langs = [
+            self.incoming.flow.source_lang.as_mut(),
+            self.outgoing.flow.source_lang.as_mut(),
+            Some(&mut self.incoming.flow.target_lang),
+            Some(&mut self.outgoing.flow.target_lang),
+            Some(&mut self.subtitles.translate_language),
+        ];
+        for lang in langs.into_iter().flatten() {
+            match lang.as_str() {
+                "zh" => *lang = Lang::new("zh-Hans"),
+                "pt" => *lang = Lang::new("pt-BR"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Modèle Gemini de la traduction d'un sens.
+    pub fn translate_model(&self, side: Side) -> &str {
+        match side {
+            Side::Incoming => &self.gemini.model,
+            Side::Outgoing => &self.gemini.outgoing_model,
+        }
+    }
+
     pub fn flow(&self, side: Side) -> &FlowConfig {
         match side {
             Side::Incoming => &self.incoming.flow,
@@ -850,6 +911,20 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_chinese_and_portuguese_get_their_variant() {
+        let mut cfg = AppConfig::default();
+        cfg.incoming.flow.target_lang = Lang::new("zh");
+        cfg.outgoing.flow.source_lang = Some(Lang::new("pt"));
+        cfg.outgoing.flow.target_lang = Lang::new("pt-PT");
+        cfg.subtitles.translate_language = Lang::new("pt");
+        cfg.split_languages();
+        assert_eq!(cfg.incoming.flow.target_lang, Lang::new("zh-Hans"));
+        assert_eq!(cfg.outgoing.flow.source_lang, Some(Lang::new("pt-BR")));
+        assert_eq!(cfg.outgoing.flow.target_lang, Lang::new("pt-PT"));
+        assert_eq!(cfg.subtitles.translate_language, Lang::new("pt-BR"));
+    }
 
     #[test]
     fn defaults_match_validated_choices() {
@@ -1108,7 +1183,27 @@ mod tests {
         let old = r#"{"gemini":{"model":"gemini-9.9-live-translate"}}"#;
         let cfg: AppConfig = serde_json::from_str(old).unwrap();
         assert_eq!(cfg.gemini.model, "gemini-9.9-live-translate");
+        // Le modèle, alors commun, est repris par chaque traduction.
+        assert_eq!(cfg.gemini.outgoing_model, "gemini-9.9-live-translate");
+        assert_eq!(cfg.gemini.subtitles_model, "gemini-9.9-live-translate");
         assert_eq!(cfg.gemini.tts_models, GeminiConfig::default().tts_models);
+    }
+
+    #[test]
+    fn each_translation_keeps_its_own_model() {
+        let mut cfg = AppConfig::default();
+        cfg.gemini.outgoing_model = "gemini-4-live-translate".into();
+        cfg.gemini.subtitles_model = "gemini-9.9-live-translate".into();
+        let back: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back, cfg);
+        assert_eq!(
+            back.translate_model(Side::Incoming),
+            DEFAULT_TRANSLATE_MODEL
+        );
+        assert_eq!(
+            back.translate_model(Side::Outgoing),
+            "gemini-4-live-translate"
+        );
     }
 
     #[test]

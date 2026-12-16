@@ -23,6 +23,7 @@ base64.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 hound.workspace = true
+rtrb.workspace = true
 tracing-subscriber.workspace = true
 
 [lints]

@@ -283,8 +283,13 @@ fn list_models() -> Result<()> {
     })?;
     let all = models::list_models(&key).map_err(anyhow::Error::msg)?;
     let cfg = settings::peek().gemini;
+    let translate = [
+        (&cfg.model, "← entrant"),
+        (&cfg.outgoing_model, "← sortant"),
+        (&cfg.subtitles_model, "← sous-titres"),
+    ];
     let families = [
-        (Family::Translate, "Traduction en direct", vec![cfg.model]),
+        (Family::Translate, "Traduction en direct", vec![]),
         (Family::Transcribe, "Transcription en direct", vec![]),
         (Family::Speech, "Lecture à voix haute", cfg.tts_models),
         (Family::Text, "Texte (correction)", vec![]),
@@ -295,6 +300,9 @@ fn list_models() -> Result<()> {
             let mut marks = Vec::new();
             if let Some(i) = chosen.iter().position(|c| *c == m.id) {
                 marks.push(if i == 0 { "← choisi" } else { "← relais" });
+            }
+            if family == Family::Translate {
+                marks.extend(translate.iter().filter(|(c, _)| **c == m.id).map(|t| t.1));
             }
             if family.recommended().contains(&m.id.as_str()) {
                 marks.push("conseillé");

@@ -172,34 +172,21 @@ pub(super) fn overlay_checkbox(ui: &mut egui::Ui, overlay: &mut bool) {
 /// Langue de la traduction (langues cibles de l'onglet Traduction), ou
 /// « pas de traduction ».
 fn translation_combo(ui: &mut egui::Ui, on: &mut bool, lang: &mut Lang) {
-    let selected = if *on {
-        super::lang_label(lang)
-    } else {
-        "pas de traduction".to_owned()
-    };
-    egui::ComboBox::from_id_salt("sous_titres_traduction")
-        .width(theme::field_width(ui))
-        .selected_text(selected)
-        .show_ui(ui, |ui| {
-            if ui.selectable_label(!*on, "pas de traduction").clicked() {
-                *on = false;
-            }
-            for (code, name) in super::LANGUAGES {
-                let chosen = *on && lang.as_str() == *code;
-                if ui
-                    .selectable_label(chosen, format!("{name} ({code})"))
-                    .clicked()
-                {
-                    *on = true;
-                    *lang = Lang::new(*code);
-                }
-            }
-        })
-        .response
-        .on_hover_text(
-            "Sous-titres de l'interlocuteur traduits par Gemini. S'il parle déjà cette \
-             langue, ses phrases sont écrites telles quelles.",
-        );
+    let mut choice = on.then(|| lang.clone());
+    super::languages::optional_lang_combo(
+        ui,
+        "sous_titres_traduction",
+        &mut choice,
+        "pas de traduction",
+    )
+    .on_hover_text(
+        "Sous-titres de l'interlocuteur traduits par Gemini. S'il parle déjà cette \
+         langue, ses phrases sont écrites telles quelles.",
+    );
+    *on = choice.is_some();
+    if let Some(choice) = choice {
+        *lang = choice;
+    }
 }
 
 /// Heure de la session : 00:01:23.
@@ -707,14 +694,12 @@ impl VoxApp {
                         );
                         ui.end_row();
                         if translating {
-                            ui.label(theme::sub("Traduction")).on_hover_text(
-                                "Même modèle que la traduction entrante et sortante.",
-                            );
+                            ui.label(theme::sub("Traduction"));
                             model_combo(
                                 ui,
                                 "sous_titres_modele_traduction",
                                 Family::Translate,
-                                &mut self.cfg.gemini.model,
+                                &mut self.cfg.gemini.subtitles_model,
                                 &self.models,
                                 None,
                             );
@@ -728,7 +713,7 @@ impl VoxApp {
                 if translating {
                     notes.push(
                         self.models
-                            .missing_note(Family::Translate, &self.cfg.gemini.model),
+                            .missing_note(Family::Translate, &self.cfg.gemini.subtitles_model),
                     );
                 }
                 for note in notes.into_iter().flatten() {
