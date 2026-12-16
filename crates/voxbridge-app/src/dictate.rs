@@ -44,7 +44,7 @@ pub struct DictateArgs {
     /// Micro (`node.name` ; défaut : configuration, puis source par défaut).
     #[arg(long)]
     mic: Option<String>,
-    /// Langue parlée (BCP-47).
+    /// Langue parlée (BCP-47), ou « auto » (Gemini, Nemotron).
     #[arg(long)]
     lang: Option<String>,
     /// Gemini : mise en forme (SMART).

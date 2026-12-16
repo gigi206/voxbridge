@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use voxbridge_core::config::LocalAsr;
+use voxbridge_core::config::{Lang, LocalAsr};
 use voxbridge_core::stt::STT_RATE;
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, NemotronStream, Vad};
 use voxbridge_sherpa::stt::{self as local, CohereDictation};
@@ -48,14 +48,19 @@ impl LocalEngine {
     }
 
     pub(crate) fn name(&self) -> &'static str {
+        self.kind().name()
+    }
+
+    fn kind(&self) -> LocalAsr {
         match self {
-            LocalEngine::Nemotron(_) => "Nemotron",
-            LocalEngine::Cohere { .. } => "Cohere",
+            LocalEngine::Nemotron(_) => LocalAsr::Nemotron,
+            LocalEngine::Cohere { .. } => LocalAsr::Cohere,
         }
     }
 
-    /// Nouvel énoncé ; `lang` : code court (« fr »).
-    pub(crate) fn start(&self, lang: &str) -> Result<LocalUtterance, String> {
+    /// Nouvel énoncé.
+    pub(crate) fn start(&self, lang: &Lang) -> Result<LocalUtterance, String> {
+        let lang = &language(self.kind(), lang)?;
         Ok(match self {
             LocalEngine::Nemotron(model) => {
                 LocalUtterance::Nemotron(NemotronStream::new(model.clone(), lang))
@@ -72,7 +77,7 @@ impl LocalEngine {
     }
 
     /// Transcrit un énoncé déjà capturé (relais de Gemini).
-    pub(crate) fn transcribe(&self, samples: &[f32], lang: &str) -> Result<String, String> {
+    pub(crate) fn transcribe(&self, samples: &[f32], lang: &Lang) -> Result<String, String> {
         let mut utterance = self.start(lang)?;
         for chunk in samples.chunks(STT_RATE as usize / 10) {
             utterance.push(chunk);
@@ -87,6 +92,18 @@ impl Drop for LocalEngine {
             worker.stop();
         }
     }
+}
+
+/// Code de `lang` pour ce moteur, ou pourquoi il ne peut pas la transcrire.
+pub(crate) fn language(kind: LocalAsr, lang: &Lang) -> Result<String, String> {
+    kind.language(lang).ok_or_else(|| {
+        let name = kind.name();
+        if lang.is_auto() {
+            format!("{name} ne détecte pas la langue : en choisir une")
+        } else {
+            format!("{name} ne connaît pas la langue choisie ({lang})")
+        }
+    })
 }
 
 fn installed(model: AsrModel) -> Result<PathBuf, String> {

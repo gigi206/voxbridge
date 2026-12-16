@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use voxbridge_core::config::{AppConfig, Lang, SubtitleEngine};
+use voxbridge_core::config::{AppConfig, Lang, LocalAsr, SubtitleEngine};
 use voxbridge_core::speakers::{Assignment, Clusters};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_core::transcript::{Transcript, Voice};
@@ -48,6 +48,7 @@ use voxbridge_sherpa::stt::{self as local, LocalSubtitles};
 use voxbridge_audio_pw::AppCaptureStats;
 
 use self::translated::Translation;
+use crate::dictation::{gemini_languages, local::language};
 use crate::flows::{SharedPw, lock};
 use crate::overlay::SharedOverlay;
 
@@ -438,15 +439,6 @@ struct VoiceWorker {
     key: Option<String>,
 }
 
-/// Langue d'un moteur local : code court, ou « auto » (Nemotron seul).
-fn local_lang(lang: &Lang) -> String {
-    if lang.as_str() == "auto" {
-        "auto".into()
-    } else {
-        lang.primary()
-    }
-}
-
 fn installed(model: AsrModel) -> Result<std::path::PathBuf, String> {
     model.local_dir().ok_or_else(|| {
         let name = match model {
@@ -473,11 +465,7 @@ impl VoiceWorker {
         }
         let config = TranscribeConfig {
             model: self.model.clone(),
-            languages: if self.lang.as_str() == "auto" {
-                Vec::new()
-            } else {
-                vec![self.lang.as_str().to_owned()]
-            },
+            languages: gemini_languages(&self.lang),
             smart: false,
         };
         let (tx, rx) = mpsc::channel();
@@ -498,12 +486,15 @@ impl VoiceWorker {
     }
 
     fn local(&self, hybrid: bool) -> Result<Engine, String> {
+        let live = language(LocalAsr::Nemotron, &self.lang)?;
+        let last = if hybrid {
+            language(LocalAsr::Cohere, &self.lang)?
+        } else {
+            live.clone()
+        };
         let nemotron = Nemotron::load(&installed(AsrModel::Nemotron)?, NEMOTRON_THREADS)?;
         let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
         let cohere = if hybrid {
-            if self.lang.as_str() == "auto" {
-                return Err("Cohere a besoin d'une langue précise (pas « auto »)".into());
-            }
             Some(
                 CohereWorker::spawn(installed(AsrModel::Cohere)?, asr::cohere_threads())
                     .map_err(|e| e.to_string())?,
@@ -512,20 +503,19 @@ impl VoiceWorker {
             None
         };
         let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)?;
-        let lang = local_lang(&self.lang);
         let name = if hybrid { "hybride" } else { "Nemotron" };
         Ok(Engine::Local(
-            Box::new(LocalSubtitles::new(nemotron, cohere, vad, &lang, &lang)),
+            Box::new(LocalSubtitles::new(nemotron, cohere, vad, &live, &last)),
             name,
         ))
     }
 
-    /// Relais de Gemini : hybride si Cohere est installé et la langue précise
+    /// Relais de Gemini : hybride si Cohere est installé et la langue connue de lui
     /// (sous-titres : 3,5 % d'erreurs contre 12,9 % pour Nemotron seul, S-h
     /// §13 ; Cohere : ≈ 4,5 s de chargement, 3,7 Go), sinon Nemotron seul.
     fn relay(&self) -> Result<Engine, String> {
         if installed(AsrModel::Cohere).is_ok()
-            && self.lang.as_str() != "auto"
+            && LocalAsr::Cohere.language(&self.lang).is_some()
             && let Ok(engine) = self.local(true)
         {
             return Ok(engine);
@@ -938,7 +928,5 @@ mod tests {
             None,
             "traduction : Gemini seulement"
         );
-        assert_eq!(local_lang(&Lang::new("en-US")), "en");
-        assert_eq!(local_lang(&Lang::new("auto")), "auto");
     }
 }

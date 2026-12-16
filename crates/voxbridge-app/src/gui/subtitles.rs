@@ -12,13 +12,13 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, FontId, Margin, RichText, TextFormat};
-use voxbridge_core::config::{Lang, SubtitleEngine};
+use voxbridge_core::config::{Lang, LocalAsr, SubtitleEngine};
 use voxbridge_core::transcript::{Entry, Partial, Transcript, Voice};
 use voxbridge_gemini::models::Family;
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
-use super::dictation::LANGUAGES;
+use super::languages::{speech_lang_combo, speech_lang_note};
 use super::local_models::LocalModel;
 use super::models::model_combo;
 use crate::subtitles::overlay::{speaker_color, voice_color};
@@ -34,8 +34,6 @@ const SHOWN: usize = 200;
 const HISTORY_MIN_HEIGHT: f32 = 160.0;
 /// Place gardée sous l'historique (boutons, indications, marges).
 const BELOW_HISTORY: f32 = 110.0;
-/// Code de la détection automatique de la langue.
-const AUTO: &str = "auto";
 
 enum Session {
     Idle,
@@ -193,29 +191,6 @@ fn translation_combo(ui: &mut egui::Ui, on: &mut bool, lang: &mut Lang) {
 fn clock(t: f64) -> String {
     let s = t.max(0.0) as u64;
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
-/// Langue d'une voie ; « automatique » si `auto` est permis.
-fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut Lang, auto: bool) {
-    let current = if value.as_str() == AUTO {
-        "automatique".to_owned()
-    } else {
-        LANGUAGES
-            .iter()
-            .find(|(c, _)| *c == value.as_str())
-            .map_or_else(|| value.to_string(), |(_, n)| (*n).to_owned())
-    };
-    egui::ComboBox::from_id_salt(id)
-        .width(theme::field_width(ui))
-        .selected_text(current)
-        .show_ui(ui, |ui| {
-            for (code, name) in LANGUAGES {
-                ui.selectable_value(value, Lang::new(*code), *name);
-            }
-            if auto {
-                ui.selectable_value(value, Lang::new(AUTO), "automatique");
-            }
-        });
 }
 
 /// Dossier des enregistrements : Documents, sinon le dossier personnel.
@@ -491,7 +466,7 @@ impl VoxApp {
         apps.sort();
         apps.dedup();
         let (mics, default_label) = self.mic_choices();
-        let hybrid = self.cfg.subtitles.engine == SubtitleEngine::Hybrid;
+        let engines = self.cfg.subtitles.engine.local();
         let gemini = self.cfg.subtitles.engine == SubtitleEngine::Gemini;
         let s = &mut self.cfg.subtitles;
         egui::Grid::new("sous_titres_sources")
@@ -520,7 +495,7 @@ impl VoxApp {
                 ui.end_row();
                 ui.label(theme::sub("Sa langue"));
                 ui.add_enabled_ui(s.app.is_some(), |ui| {
-                    lang_combo(ui, "sous_titres_langue_appli", &mut s.app_language, !hybrid);
+                    speech_lang_combo(ui, "sous_titres_langue_appli", &mut s.app_language, engines);
                 });
                 ui.end_row();
                 ui.label(theme::sub("Traduire en"));
@@ -587,7 +562,7 @@ impl VoxApp {
                 ui.end_row();
                 ui.label(theme::sub("Ma langue"));
                 ui.add_enabled_ui(s.mic_enabled, |ui| {
-                    lang_combo(ui, "sous_titres_langue_micro", &mut s.mic_language, !hybrid);
+                    speech_lang_combo(ui, "sous_titres_langue_micro", &mut s.mic_language, engines);
                 });
                 ui.end_row();
             });
@@ -622,17 +597,16 @@ impl VoxApp {
                 .color(theme::WARNING),
             );
         }
-        let auto = |l: &Lang| l.as_str() == AUTO;
-        if hybrid
-            && ((s.app.is_some() && auto(&s.app_language))
-                || (s.mic_enabled && auto(&s.mic_language)))
-        {
-            ui.label(
-                theme::hint(
-                    "Le moteur hybride a besoin d'une langue précise (pas « automatique »).",
-                )
-                .color(theme::WARNING),
-            );
+        let relay = (gemini && s.fallback).then_some(LocalAsr::Nemotron);
+        let mut spoken = Vec::new();
+        if s.app.is_some() {
+            spoken.push(&s.app_language);
+        }
+        if s.mic_enabled && !spoken.contains(&&s.mic_language) {
+            spoken.push(&s.mic_language);
+        }
+        for lang in spoken {
+            speech_lang_note(ui, lang, engines, relay);
         }
         ui.label(theme::hint(
             "Le son de l'application est lu sans changer sa sortie. On peut sous-titrer \

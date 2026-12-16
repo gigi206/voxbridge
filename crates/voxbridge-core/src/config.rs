@@ -20,8 +20,15 @@ impl Lang {
         Self(code.into())
     }
 
+    /// Langue parlée à détecter (dictée, sous-titres).
+    pub const AUTO: &str = "auto";
+
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn is_auto(&self) -> bool {
+        self.0 == Self::AUTO
     }
 
     /// Sous-étiquette primaire en minuscules : `pt-BR` → `pt`.
@@ -390,6 +397,51 @@ pub enum LocalAsr {
     Nemotron,
 }
 
+impl LocalAsr {
+    pub fn name(self) -> &'static str {
+        match self {
+            LocalAsr::Cohere => "Cohere",
+            LocalAsr::Nemotron => "Nemotron",
+        }
+    }
+
+    /// Code que ce moteur attend pour `lang` ; `None` s'il ne la transcrit
+    /// pas (Cohere rendrait un texte vide, Nemotron une autre langue) ou,
+    /// pour Cohere, s'il faudrait la détecter.
+    pub fn language(self, lang: &Lang) -> Option<String> {
+        // Fiches des modèles ; Nemotron : langues transcrites sans réglage
+        // supplémentaire (le grec, par exemple, en demanderait un).
+        const COHERE: &[&str] = &[
+            "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+        ];
+        const NEMOTRON: &[&str] = &[
+            "ar", "bg", "cs", "da", "de", "en", "es", "et", "fi", "fr", "hi", "hr", "hu", "it",
+            "ja", "ko", "nb", "nl", "pl", "pt", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh",
+        ];
+        if lang.is_auto() {
+            return (self == LocalAsr::Nemotron).then(|| Lang::AUTO.to_owned());
+        }
+        // Mandarin : `cmn` chez Google, `zh` ici.
+        let code = match lang.primary().as_str() {
+            "cmn" => "zh".to_owned(),
+            other => other.to_owned(),
+        };
+        let known = match self {
+            LocalAsr::Cohere => COHERE,
+            LocalAsr::Nemotron => NEMOTRON,
+        };
+        if !known.contains(&code.as_str()) {
+            return None;
+        }
+        // Variantes que Nemotron distingue : le code court vaudrait en-US,
+        // es-US et pt-PT (dictionnaire du modèle).
+        if self == LocalAsr::Nemotron && ["en-GB", "es-ES", "pt-BR"].contains(&lang.as_str()) {
+            return Some(lang.to_string());
+        }
+        Some(code)
+    }
+}
+
 /// Dictée : maintenir le raccourci, parler, relâcher ; le texte est tapé
 /// dans la fenêtre active.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -401,7 +453,7 @@ pub struct DictationConfig {
     /// Moteur local qui prend le relais quand Gemini échoue (réseau, refus),
     /// s'il est installé.
     pub fallback: Option<LocalAsr>,
-    /// Langue parlée (BCP-47).
+    /// Langue parlée (BCP-47, ou « auto »).
     pub language: Lang,
     /// Gemini : mise en forme (SMART) au lieu du mot à mot (VERBATIM).
     pub smart: bool,
@@ -849,6 +901,17 @@ pub enum SubtitleEngine {
     Hybrid,
 }
 
+impl SubtitleEngine {
+    /// Moteurs locaux dont il se sert (aucun pour Gemini).
+    pub fn local(self) -> &'static [LocalAsr] {
+        match self {
+            SubtitleEngine::Gemini => &[],
+            SubtitleEngine::Nemotron => &[LocalAsr::Nemotron],
+            SubtitleEngine::Hybrid => &[LocalAsr::Nemotron, LocalAsr::Cohere],
+        }
+    }
+}
+
 /// Sous-titres d'une conversation : l'interlocuteur (son d'une application)
 /// et moi (micro), chacun transcrit à part.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -936,6 +999,26 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_engines_know_some_languages_only() {
+        let code = |asr: LocalAsr, lang: &str| asr.language(&Lang::new(lang));
+        let (cohere, nemotron) = (LocalAsr::Cohere, LocalAsr::Nemotron);
+        assert_eq!(code(cohere, "fr-FR").as_deref(), Some("fr"));
+        assert_eq!(code(cohere, "cmn-Hans-CN").as_deref(), Some("zh"));
+        assert_eq!(code(cohere, "pt-BR").as_deref(), Some("pt"));
+        assert_eq!(code(nemotron, "pt-BR").as_deref(), Some("pt-BR"));
+        assert_eq!(code(nemotron, "en-US").as_deref(), Some("en"));
+        assert_eq!(code(nemotron, "en-GB").as_deref(), Some("en-GB"));
+        assert_eq!(code(nemotron, "es-ES").as_deref(), Some("es-ES"));
+        assert_eq!(code(nemotron, "es-419").as_deref(), Some("es"));
+        assert_eq!(code(nemotron, "uk-UA").as_deref(), Some("uk"));
+        assert_eq!(code(cohere, "uk-UA"), None);
+        assert_eq!(code(nemotron, "el-GR"), None);
+        assert_eq!(code(nemotron, "yue-Hant-HK"), None);
+        assert_eq!(code(nemotron, "auto").as_deref(), Some("auto"));
+        assert_eq!(code(cohere, "auto"), None);
+    }
 
     #[test]
     fn old_chinese_and_portuguese_get_their_variant() {

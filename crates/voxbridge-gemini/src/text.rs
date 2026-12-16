@@ -77,11 +77,13 @@ pub enum TextError {
 }
 
 /// Consigne pour la langue `lang` (BCP-47) : celle du spike pour le français,
-/// sinon la même, la langue désignée par son code.
+/// sinon la même, la langue désignée par son code (« auto » : celle du texte).
 pub fn instruction(lang: &str) -> String {
     let primary = lang.split('-').next().unwrap_or(lang).to_ascii_lowercase();
     if primary == "fr" {
         INSTRUCTION_FR.to_owned()
+    } else if primary == "auto" {
+        INSTRUCTION_FR.replace("en français", "(garde sa langue, sans traduire)")
     } else {
         INSTRUCTION_FR.replace("en français", &format!("dans la langue de code « {lang} »"))
     }
@@ -228,6 +230,8 @@ mod tests {
         let en = instruction("en-US");
         assert!(en.contains("dans la langue de code « en-US »"));
         assert!(!en.contains("en français"));
+        let auto = instruction("auto");
+        assert!(auto.contains("garde sa langue") && !auto.contains("« auto »"));
     }
 
     #[test]

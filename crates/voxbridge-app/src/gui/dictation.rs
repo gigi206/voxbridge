@@ -5,13 +5,12 @@
 use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
-use voxbridge_core::config::{
-    DictationEngine, Lang, LocalAsr, OWN_APP_NAME, VIRTUAL_MIC_NODE_NAME,
-};
+use voxbridge_core::config::{DictationEngine, LocalAsr, OWN_APP_NAME, VIRTUAL_MIC_NODE_NAME};
 use voxbridge_gemini::models::Family;
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
+use super::languages::{speech_lang_combo, speech_lang_note};
 use super::local_models::LocalModel;
 use super::models::model_combo;
 use crate::dictation::launcher;
@@ -20,16 +19,6 @@ use crate::dictation::service::{DictationService, ServiceEvent, ShortcutSink};
 use crate::dictation::{CorrectionResult, DictationEvent, DictationSettings, Outcome};
 use crate::{secrets, theme};
 
-/// Langues proposées (codes BCP-47 de la transcription Gemini).
-pub(super) const LANGUAGES: &[(&str, &str)] = &[
-    ("fr-FR", "français"),
-    ("en-US", "anglais"),
-    ("es-ES", "espagnol"),
-    ("de-DE", "allemand"),
-    ("it-IT", "italien"),
-    ("pt-PT", "portugais"),
-    ("nl-NL", "néerlandais"),
-];
 /// Bornes de l'attente de la correction (s).
 const CORRECTION_TIMEOUT: std::ops::RangeInclusive<f32> = 1.0..=15.0;
 
@@ -651,6 +640,8 @@ impl VoxApp {
     fn mic_and_language_rows(&mut self, ui: &mut egui::Ui) {
         let (mics, default_label) = self.mic_choices();
         let d = &mut self.cfg.dictation;
+        let local = d.engine.local();
+        let engines = local.as_slice();
         egui::Grid::new("dictee_micro")
             .num_columns(2)
             .spacing([16.0, 10.0])
@@ -672,20 +663,11 @@ impl VoxApp {
                     });
                 ui.end_row();
                 ui.label(theme::sub("Je parle"));
-                let current = LANGUAGES
-                    .iter()
-                    .find(|(c, _)| *c == d.language.as_str())
-                    .map_or_else(|| d.language.to_string(), |(_, n)| (*n).to_owned());
-                egui::ComboBox::from_id_salt("dictee_langue")
-                    .width(theme::field_width(ui))
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for (code, name) in LANGUAGES {
-                            ui.selectable_value(&mut d.language, Lang::new(*code), *name);
-                        }
-                    });
+                speech_lang_combo(ui, "dictee_langue", &mut d.language, engines);
                 ui.end_row();
             });
+        let relay = d.fallback.filter(|_| local.is_none());
+        speech_lang_note(ui, &d.language, engines, relay);
         ui.label(theme::hint(
             "Le micro n'est ouvert que pendant l'appui. On peut dicter pendant une traduction.",
         ));

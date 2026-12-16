@@ -11,12 +11,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
+use voxbridge_core::config::{Lang, LocalAsr};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_gemini::models::Family;
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, NemotronStream, Vad};
 use voxbridge_sherpa::stt::{self as local, CohereDictation, LocalSubtitles};
 
+use crate::dictation::{gemini_languages, local::language};
 use crate::secrets;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -94,9 +96,9 @@ fn clip_name(path: &Path) -> String {
     stem.strip_suffix("_16k").unwrap_or(&stem).to_owned()
 }
 
-/// « fr-FR » → « fr » (Nemotron, Cohere) ; « auto » gardé.
-fn primary(lang: &str) -> String {
-    lang.split('-').next().unwrap_or(lang).to_ascii_lowercase()
+/// Code de `--lang` pour un moteur local.
+fn local_lang(args: &TranscribeArgs, kind: LocalAsr) -> Result<String> {
+    language(kind, &Lang::new(args.lang.clone())).map_err(anyhow::Error::msg)
 }
 
 fn model_dir(args: &TranscribeArgs, model: AsrModel) -> Result<PathBuf> {
@@ -120,11 +122,7 @@ fn gemini(args: &TranscribeArgs, mode: Mode) -> Result<(GeminiStt, mpsc::Receive
             .model
             .clone()
             .unwrap_or_else(|| Family::Transcribe.default_model().to_owned()),
-        languages: if args.lang == "auto" {
-            Vec::new()
-        } else {
-            vec![args.lang.clone()]
-        },
+        languages: gemini_languages(&Lang::new(args.lang.clone())),
         smart: args.smart,
     };
     let (tx, rx) = mpsc::channel();
@@ -133,14 +131,12 @@ fn gemini(args: &TranscribeArgs, mode: Mode) -> Result<(GeminiStt, mpsc::Receive
 }
 
 fn cohere(args: &TranscribeArgs) -> Result<(CohereWorker, PathBuf)> {
-    if args.lang == "auto" {
-        bail!("Cohere n'a pas de détection de langue : préciser --lang");
-    }
+    let lang = local_lang(args, LocalAsr::Cohere)?;
     let worker = CohereWorker::spawn(model_dir(args, AsrModel::Cohere)?, asr::cohere_threads())?;
     // Chargement (≈ 4,5 s) avant le premier essai, hors des délais mesurés.
     let t = Instant::now();
     worker
-        .submit(vec![0.0; STT_RATE as usize], &primary(&args.lang), true)
+        .submit(vec![0.0; STT_RATE as usize], &lang, true)
         .recv()
         .context("Cohere arrêté")?
         .map_err(anyhow::Error::msg)?;
@@ -203,7 +199,7 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
             }
             EngineArg::Nemotron => {
                 let model = nemotron.as_ref().expect("Nemotron chargé").clone();
-                let mut stream = NemotronStream::new(model, &primary(&args.lang));
+                let mut stream = NemotronStream::new(model, &local_lang(args, LocalAsr::Nemotron)?);
                 paced(&samples, |chunk| {
                     stream.accept(chunk);
                 });
@@ -215,7 +211,8 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
                 let (worker, silero) = cohere_worker.as_ref().expect("Cohere chargé");
                 let vad = Vad::load(silero, args.vad_silence, args.vad_max)
                     .map_err(anyhow::Error::msg)?;
-                let mut dictation = CohereDictation::new(worker.clone(), vad, &primary(&args.lang));
+                let mut dictation =
+                    CohereDictation::new(worker.clone(), vad, &local_lang(args, LocalAsr::Cohere)?);
                 paced(&samples, |chunk| dictation.push(chunk));
                 let t = Instant::now();
                 let text = dictation.finish().map_err(anyhow::Error::msg)?;
@@ -288,9 +285,13 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
             };
             let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)
                 .map_err(anyhow::Error::msg)?;
-            let lang = primary(&args.lang);
+            let live = local_lang(args, LocalAsr::Nemotron)?;
+            let last = match worker {
+                Some(_) => local_lang(args, LocalAsr::Cohere)?,
+                None => live.clone(),
+            };
             Runner::Local(Box::new(LocalSubtitles::new(
-                nemotron, worker, vad, &lang, &lang,
+                nemotron, worker, vad, &live, &last,
             )))
         }
         EngineArg::Cohere => bail!("Cohere seul ne fait pas de sous-titres : moteur hybride"),

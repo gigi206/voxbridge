@@ -5,7 +5,7 @@
 
 pub mod keymap;
 pub mod launcher;
-mod local;
+pub(crate) mod local;
 pub mod portal;
 pub mod service;
 
@@ -216,6 +216,15 @@ pub(crate) fn join_within(join: JoinHandle<()>, limit: Duration) {
     let _ = join.join();
 }
 
+/// Langues annoncées à Gemini : aucune pour la détection automatique.
+pub(crate) fn gemini_languages(lang: &Lang) -> Vec<String> {
+    if lang.is_auto() {
+        Vec::new()
+    } else {
+        vec![lang.as_str().to_owned()]
+    }
+}
+
 /// Moteur principal.
 enum Primary {
     Gemini(GeminiStt, mpsc::Receiver<SttEvent>),
@@ -259,17 +268,13 @@ impl Worker {
         (self.notify)();
     }
 
-    fn lang_short(&self) -> String {
-        self.settings.language.primary()
-    }
-
     fn load(&mut self) {
         let local = match (self.settings.engine.local(), &self.key) {
             (Some(kind), _) => kind,
             (None, Some(key)) => {
                 let config = TranscribeConfig {
                     model: self.settings.transcribe_model.clone(),
-                    languages: vec![self.settings.language.as_str().to_owned()],
+                    languages: gemini_languages(&self.settings.language),
                     smart: self.settings.smart,
                 };
                 let (tx, rx) = mpsc::channel();
@@ -433,7 +438,7 @@ impl Worker {
                 return None;
             }
         };
-        let lang = self.lang_short();
+        let lang = self.settings.language.clone();
         let mut local = None;
         match &self.primary {
             // La connexion s'ouvre pendant que le micro démarre.
@@ -521,7 +526,7 @@ impl Worker {
         let released = l.released_at.unwrap_or_else(Instant::now);
         self.send(DictationEvent::Transcribing);
         let silent = l.peak < SILENT_PEAK;
-        let lang = self.lang_short();
+        let lang = self.settings.language.clone();
         let got = match (&self.primary, l.local.take()) {
             (Primary::Local(engine), Some(utterance)) => {
                 let text = if silent {
@@ -573,11 +578,17 @@ impl Worker {
         &mut self,
         error: String,
         kept: &[f32],
-        lang: &str,
+        lang: &Lang,
     ) -> (Result<String, String>, String) {
         let Some(kind) = self.settings.fallback else {
             return (Err(error), "Gemini".to_owned());
         };
+        if let Err(e) = local::language(kind, lang) {
+            return (
+                Err(format!("{error} ; relais impossible : {e}")),
+                "Gemini".to_owned(),
+            );
+        }
         if self.fallback.is_none() {
             self.send(DictationEvent::Notice(format!(
                 "{error} ; chargement du moteur local de relais"
