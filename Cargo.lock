@@ -4941,6 +4941,7 @@ dependencies = [
 name = "voxbridge-sherpa"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "sherpa-onnx",
  "voxbridge-core",
  "voxbridge-fetch",

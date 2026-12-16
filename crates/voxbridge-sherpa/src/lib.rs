@@ -7,6 +7,7 @@ pub mod asr;
 mod gate;
 pub mod piper;
 pub mod speakers;
+mod spoken;
 pub mod stt;
 
 pub use gate::quiesce;

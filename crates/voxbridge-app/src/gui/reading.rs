@@ -168,7 +168,7 @@ impl VoxApp {
             }
             ReaderEngine::Local => {
                 "Sur ton ordinateur : sans limite, sans connexion, rien n'est envoyé. \
-                 Voix SIWIS (données CC-BY 4.0)."
+                 Voix SIWIS (données SIWIS et Hi-Fi TTS, CC-BY 4.0)."
             }
         }));
     }

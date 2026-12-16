@@ -69,7 +69,7 @@ enum Cmd {
     Incoming(IncomingArgs),
     /// Lit un texte à voix haute (Gemini TTS ou voix locale).
     Read(ReadArgs),
-    /// Télécharge la voix locale siwis (67 Mo, SHA-256 vérifié).
+    /// Télécharge la voix locale siwis (70 Mo, SHA-256 vérifié).
     DownloadVoice,
     /// Liste les modèles Gemini que ta clé peut utiliser, par usage.
     Models,

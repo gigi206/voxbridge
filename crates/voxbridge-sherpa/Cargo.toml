@@ -10,6 +10,7 @@ publish.workspace = true
 voxbridge-core.workspace = true
 voxbridge-fetch.workspace = true
 sherpa-onnx = "=1.13.8"
+regex.workspace = true
 
 [lints]
 workspace = true

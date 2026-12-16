@@ -283,7 +283,7 @@ pub fn start(
     })
 }
 
-const LOCAL_MISSING: &str = "voix locale siwis absente : la télécharger (67 Mo)";
+const LOCAL_MISSING: &str = "voix locale siwis absente : la télécharger (70 Mo)";
 
 /// Audio d'avance (file + ring), en durée (à la fréquence de Gemini, la plus
 /// haute : l'avance de la voix locale est un peu sous-estimée).

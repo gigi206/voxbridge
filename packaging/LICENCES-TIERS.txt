@@ -22,6 +22,8 @@ Téléchargés à la demande, absents de l'AppImage :
 
 - voix Piper fr_FR « siwis » (medium) : données SIWIS, CC-BY 4.0
   https://datashare.is.ed.ac.uk/handle/10283/2353
+  entraînée par Piper à partir d'une voix Hi-Fi TTS, CC-BY 4.0  https://www.openslr.org/109/
+  https://huggingface.co/rhasspy/piper-voices (modèle converti au format de sherpa-onnx)
 - poids Hibiki (Kyutai) : CC-BY 4.0  https://huggingface.co/kyutai/hibiki-1b-rs-q8
 - reconnaissance vocale (exports sherpa-onnx, release asr-models), vérifié le 2026-10-16 :
   - Nemotron 3.5 ASR streaming 0.6B (NVIDIA) : OpenMDW-1.1  https://openmdw.ai/license/1-1/

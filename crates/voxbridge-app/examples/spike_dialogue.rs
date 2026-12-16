@@ -73,7 +73,7 @@ fn main() -> Result<()> {
     let voice_dir = match args.voice {
         Some(dir) => dir,
         None => PathBuf::from(std::env::var("HOME")?)
-            .join(".cache/voxbridge/models/sherpa/vits-piper-fr_FR-siwis-medium"),
+            .join(".cache/voxbridge/models/sherpa/piper-fr_FR-siwis-medium-2026-11"),
     };
     let voice = PiperVoice::load(&voice_dir).map_err(anyhow::Error::msg)?;
     let native = f64::from(voice.sample_rate());

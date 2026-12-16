@@ -268,9 +268,33 @@ pub fn install_archive(
     dir: &Path,
     archive: &PinnedArchive,
     url: &str,
+    on_progress: impl FnMut(&DownloadProgress),
+    cancel: &AtomicBool,
+    limits: FetchLimits,
+) -> Result<(), String> {
+    install_archive_with(
+        dir,
+        archive,
+        url,
+        on_progress,
+        cancel,
+        limits,
+        |_, _| Ok(()),
+    )
+}
+
+/// Comme [`install_archive`], avec une étape `finish` après l'extraction : elle
+/// complète le dossier partiel reçu (autre fichier à télécharger, conversion)
+/// avant que `archive.check` soit contrôlé et le dossier mis en place.
+/// `archive.installed` compte aussi ce qu'elle écrit.
+pub fn install_archive_with(
+    dir: &Path,
+    archive: &PinnedArchive,
+    url: &str,
     mut on_progress: impl FnMut(&DownloadProgress),
     cancel: &AtomicBool,
     limits: FetchLimits,
+    finish: impl FnOnce(&Path, &mut dyn FnMut(&DownloadProgress)) -> Result<(), String>,
 ) -> Result<(), String> {
     if is_complete(dir, archive.check) {
         return Ok(());
@@ -328,6 +352,7 @@ pub fn install_archive(
         total: size,
     });
     extract(&archive_path, archive.root, &partial, cancel)?;
+    finish(&partial, &mut on_progress)?;
     std::fs::remove_file(&archive_path).map_err(|e| e.to_string())?;
     if !is_complete(&partial, archive.check) {
         return Err(format!(
@@ -472,7 +497,9 @@ enum RangeError {
     Transient(String),
 }
 
-fn fetch(
+/// Télécharge `url` dans `path` (remplacé), taille et SHA-256 vérifiés ;
+/// `on_bytes` reçoit le nombre d'octets déjà écrits.
+pub fn fetch(
     url: &str,
     path: &Path,
     size: u64,
@@ -1123,6 +1150,44 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("fichier corrompu"), "{error}");
         assert!(!other.exists());
+        std::fs::remove_dir_all(root_dir).unwrap();
+    }
+
+    #[test]
+    fn finishing_step_completes_the_folder_or_leaves_it_absent() {
+        let root_dir = test_dir("finish");
+        let data = tar_bz2("voix", &[("fr_dict", b"bonjour")]);
+        let sha: &'static str = Box::leak(hex(&Sha256::digest(&data)).into_boxed_str());
+        let archive = PinnedArchive {
+            file: ("voix.tar.bz2", data.len() as u64, sha),
+            root: "voix",
+            check: &[("fr_dict", 7, ""), ("model.onnx", 3, "")],
+            installed: 10,
+        };
+        let server = serve(vec![("voix.tar.bz2", data)], Serve::Ranges);
+        let url = format!("{}/voix.tar.bz2", server.base);
+        let dir = root_dir.join("voix");
+        let run = |finish: &dyn Fn(&Path) -> Result<(), String>| {
+            install_archive_with(
+                &dir,
+                &archive,
+                &url,
+                |_| {},
+                &AtomicBool::new(false),
+                TEST_LIMITS,
+                |partial, _| finish(partial),
+            )
+        };
+        assert_eq!(run(&|_| Err("coupure".into())), Err("coupure".into()));
+        assert!(!dir.exists());
+        // Étape oubliée : dossier refusé.
+        assert!(run(&|_| Ok(())).is_err());
+        assert!(!dir.exists());
+        run(&|partial| {
+            std::fs::write(partial.join("model.onnx"), b"abc").map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert!(is_complete(&dir, archive.check));
         std::fs::remove_dir_all(root_dir).unwrap();
     }
 
