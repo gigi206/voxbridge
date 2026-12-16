@@ -315,20 +315,65 @@ impl Cohere {
     }
 
     /// `lang` : code de langue (« fr ») ; Cohere n'a pas de détection.
+    ///
+    /// Texte arrêté au plafond de jetons ([`token_cap`]) : repris avec plus de
+    /// silence à la fin, qui relève le plafond à 9 puis 12 jetons par seconde.
+    /// Pas de long silence d'office : il ralentit chaque énoncé et fait plus
+    /// souvent écrire les nombres en toutes lettres.
     pub fn transcribe(&self, samples: &[f32], lang: &str) -> String {
         let _busy = gate::enter();
+        let total = COHERE_PAD + samples.len() + COHERE_PAD;
+        let (tokens, text) = self.decode(samples, COHERE_PAD, lang);
+        if tokens < token_cap(total) {
+            return text;
+        }
+        for extra in [total / 2, total] {
+            let (tokens, retry) = self.decode(samples, COHERE_PAD + extra, lang);
+            if tokens < token_cap(total + extra) && !stops_earlier(&retry, &text) {
+                return retry;
+            }
+        }
+        text
+    }
+
+    /// Nombre de jetons et texte, avec `tail` échantillons de silence à la fin.
+    fn decode(&self, samples: &[f32], tail: usize, lang: &str) -> (usize, String) {
         let stream = self.recognizer.create_stream();
         stream.set_option("language", lang);
-        // 0,3 s de silence de chaque côté, comme à l'essai.
-        let pad = [0.0f32; STT_RATE as usize * 3 / 10];
-        stream.accept_waveform(STT_RATE as i32, &pad);
+        stream.accept_waveform(STT_RATE as i32, &[0.0; COHERE_PAD]);
         stream.accept_waveform(STT_RATE as i32, samples);
-        stream.accept_waveform(STT_RATE as i32, &pad);
+        stream.accept_waveform(STT_RATE as i32, &vec![0.0; tail]);
         self.recognizer.decode(&stream);
-        stream
-            .get_result()
-            .map_or_else(String::new, |r| r.text.trim().to_owned())
+        stream.get_result().map_or_else(Default::default, |r| {
+            (r.tokens.len(), r.text.trim().to_owned())
+        })
     }
+}
+
+/// Silence ajouté de chaque côté de l'audio donné à Cohere (0,3 s).
+const COHERE_PAD: usize = STT_RATE as usize * 3 / 10;
+
+/// Jetons que sherpa-onnx laisse écrire à Cohere pour `samples` échantillons :
+/// 6 par seconde (trames de 10 ms, arrondies), puis il s'arrête, même au
+/// milieu d'un mot. Non réglable, relevé dans
+/// `offline-cohere-transcribe-greedy-search-decoder.cc` (1.13.8) et mesuré.
+fn token_cap(samples: usize) -> usize {
+    const FRAME: usize = STT_RATE as usize / 100;
+    let frames = (samples + FRAME / 2) / FRAME;
+    (frames as f64 / 100.0 * 6.0) as usize
+}
+
+/// `retry` n'est que le début de `text` : le silence ajouté arrête parfois
+/// Cohere après quelques mots.
+fn stops_earlier(retry: &str, text: &str) -> bool {
+    let letters = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let (retry, text) = (letters(retry), letters(text));
+    retry.len() < text.len() && text.starts_with(&retry)
 }
 
 /// Fils de Cohere : la moitié des cœurs (8 sur 16 était le plus rapide, 16
@@ -525,5 +570,59 @@ impl Vad {
 
     pub fn speaking(&self) -> bool {
         self.speaking
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plafonds relevés en faisant varier la durée d'une phrase coupée.
+    #[test]
+    fn token_cap_matches_sherpa() {
+        for (samples, cap) in [
+            (47_520, 17),
+            (47_919, 17),
+            (47_920, 18),
+            (50_639, 18),
+            (50_640, 19),
+            (53_359, 19),
+            (53_360, 20),
+        ] {
+            assert_eq!(token_cap(samples), cap, "{samples} échantillons");
+        }
+    }
+
+    #[test]
+    fn retry_that_stops_earlier_is_rejected() {
+        let text = "Mon numéro est le zéro six quarante-deux trente-et-";
+        assert!(stops_earlier("Mon numéro est le zéro", text));
+        assert!(stops_earlier("", text));
+        assert!(!stops_earlier(
+            "Mon numéro est le zéro six, quarante-deux, trente et un.",
+            text
+        ));
+        assert!(!stops_earlier("Mon numéro est le 06 42 31.", text));
+        // Phrase complète, pile au plafond : même texte.
+        assert!(!stops_earlier("Oui, bien sûr.", "Oui bien sûr"));
+    }
+
+    /// `VOXBRIDGE_COHERE_WAV` : phrase dite trop vite pour 6 jetons par
+    /// seconde ; `VOXBRIDGE_COHERE_FIN` : ses derniers mots.
+    #[test]
+    #[ignore = "modèle Cohere téléchargé et enregistrement requis"]
+    fn dense_sentence_keeps_its_end() {
+        let var = |name| std::env::var(name).unwrap_or_else(|_| panic!("{name} absente"));
+        let samples = read_wav_16k(Path::new(&var("VOXBRIDGE_COHERE_WAV"))).expect("WAV");
+        let dir = AsrModel::Cohere.local_dir().expect("Cohere installé");
+        let cohere = Cohere::load(&dir, cohere_threads()).expect("Cohere");
+        let (tokens, _) = cohere.decode(&samples, COHERE_PAD, "fr");
+        assert_eq!(tokens, token_cap(samples.len() + 2 * COHERE_PAD));
+        let text = cohere.transcribe(&samples, "fr");
+        let end = var("VOXBRIDGE_COHERE_FIN");
+        assert!(
+            text.trim_end_matches([' ', '.', '?', '!']).ends_with(&end),
+            "{text}"
+        );
     }
 }
