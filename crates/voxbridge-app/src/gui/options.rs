@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 use voxbridge_core::config::{
-    Capability, HibikiWeights, ServiceConfig, ServiceModel, TriageProtocol,
+    Capability, HibikiWeights, LocalVoice, ServiceConfig, ServiceModel, TriageProtocol,
 };
 use voxbridge_core::usages::{self, Sink, Usage, sink_of};
 use voxbridge_fetch::human_size;
@@ -184,10 +184,11 @@ fn discovery_view(ui: &mut egui::Ui, d: &Discovery) {
 }
 
 /// Modèles locaux, dans l'ordre de la page.
-const LOCAL_MODELS: [LocalModel; 9] = [
+const LOCAL_MODELS: [LocalModel; 10] = [
     LocalModel::Asr(AsrModel::Cohere),
     LocalModel::Asr(AsrModel::Nemotron),
-    LocalModel::Siwis,
+    LocalModel::Voice(LocalVoice::Pocket),
+    LocalModel::Voice(LocalVoice::Siwis),
     LocalModel::Asr(AsrModel::Speakers),
     LocalModel::Asr(AsrModel::Silero),
     LocalModel::Hibiki(HibikiWeights::Q8),
@@ -200,7 +201,7 @@ const LOCAL_MODELS: [LocalModel; 9] = [
 fn title(model: LocalModel) -> String {
     match model {
         LocalModel::Hibiki(w) => w.label().to_owned(),
-        LocalModel::Siwis => "Voix siwis".into(),
+        LocalModel::Voice(v) => format!("Voix {}", v.label()),
         LocalModel::Asr(AsrModel::Nemotron) => "Nemotron 3.5".into(),
         LocalModel::Asr(AsrModel::Cohere) => "Cohere Transcribe".into(),
         LocalModel::Asr(AsrModel::Silero) => "Silero (détection de la parole)".into(),

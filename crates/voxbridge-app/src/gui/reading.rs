@@ -1,10 +1,10 @@
 //! Onglet « Lecture » : lecture à voix haute d'un texte collé (Gemini TTS, ou
-//! voix locale siwis, qui prend aussi le relais de Gemini).
+//! voix locale, qui prend aussi le relais de Gemini).
 
 use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
-use voxbridge_core::config::ReaderEngine;
+use voxbridge_core::config::{LocalVoice, ReaderEngine};
 use voxbridge_gemini::models::Family;
 use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
 
@@ -12,7 +12,7 @@ use super::VoxApp;
 use super::local_models::LocalModel;
 use super::models::model_combo;
 use crate::reader::{self, ReadSettings, ReaderEvent, ReaderHandle};
-use crate::{secrets, theme};
+use crate::{local_voice, secrets, theme};
 
 /// Phrase lue par « Écouter ».
 const PREVIEW_TEXT: &str = "Bonjour ! Voici ma voix pour la lecture à voix haute.";
@@ -158,19 +158,58 @@ impl VoxApp {
         self.reading.voices = VoiceList::Loading(rx);
     }
 
-    /// Voix locale : présence, Télécharger ou Supprimer.
-    fn local_voice_row(&mut self, ui: &mut egui::Ui) {
-        let engine = self.cfg.reader.engine;
-        self.local_model_row(ui, LocalModel::Siwis);
-        ui.label(theme::hint(match engine {
+    /// Voix locale : choix, présence, Télécharger ou Supprimer.
+    fn local_voice_row(&mut self, ui: &mut egui::Ui, running: bool) {
+        ui.add_enabled_ui(!running, |ui| {
+            theme::segmented(
+                ui,
+                &mut self.cfg.reader.local_voice,
+                &[
+                    (
+                        LocalVoice::Pocket,
+                        "Pocket · naturelle",
+                        Some("Voix Estelle : intonation bien plus naturelle."),
+                    ),
+                    (
+                        LocalVoice::Siwis,
+                        "siwis · légère",
+                        Some("Plus petite et moins gourmande, plus mécanique."),
+                    ),
+                ],
+            );
+        });
+        let chosen = self.cfg.reader.local_voice;
+        self.local_model_row(ui, LocalModel::Voice(chosen));
+        let used = self.local_voice_used();
+        if let Some(other) = used.filter(|v| *v != chosen) {
+            ui.label(theme::hint(format!(
+                "En attendant, la voix {} (déjà téléchargée) sert à sa place.",
+                other.label()
+            )));
+        }
+        let role = match self.cfg.reader.engine {
             ReaderEngine::Gemini => {
                 "Prend le relais quand les quotas Gemini du jour sont épuisés ou sans réseau."
             }
             ReaderEngine::Local => {
-                "Sur ton ordinateur : sans limite, sans connexion, rien n'est envoyé. \
-                 Voix SIWIS (données SIWIS et Hi-Fi TTS, CC-BY 4.0)."
+                "Sur ton ordinateur : sans limite, sans connexion, rien n'est envoyé."
             }
-        }));
+        };
+        let credit = match chosen {
+            LocalVoice::Pocket => {
+                "Voix Estelle, en français (modèle Pocket TTS de Kyutai, CC-BY 4.0)."
+            }
+            LocalVoice::Siwis => "Voix SIWIS (données SIWIS et Hi-Fi TTS, CC-BY 4.0).",
+        };
+        ui.label(theme::hint(format!("{role} {credit}")));
+    }
+
+    /// Voix locale qui lirait maintenant (même règle que
+    /// [`local_voice::installed`], sans relire le disque à chaque image).
+    fn local_voice_used(&mut self) -> Option<LocalVoice> {
+        std::iter::once(self.cfg.reader.local_voice)
+            .chain(LocalVoice::ALL)
+            .find(|v| self.local_models.present(LocalModel::Voice(*v)))
     }
 
     /// Voix Gemini : liste (lue chez Google), essai, description.
@@ -305,7 +344,7 @@ impl VoxApp {
             local_voice: if preview {
                 None
             } else {
-                voxbridge_sherpa::piper::local_dir()
+                local_voice::installed(self.cfg.reader.local_voice)
             },
             output: None,
             chunk_chars: MAX_CHUNK_CHARS,
@@ -354,7 +393,7 @@ impl VoxApp {
                  jour (10 lectures pour les modèles 3.8) ; le relais prend la suite, puis la \
                  voix locale."
             }
-            ReaderEngine::Local => "Voix locale siwis : rien n'est envoyé.",
+            ReaderEngine::Local => "Voix locale : rien n'est envoyé.",
         }));
         ui.add_space(2.0);
 
@@ -371,7 +410,7 @@ impl VoxApp {
                     ),
                     (
                         ReaderEngine::Local,
-                        "siwis · local",
+                        "Voix locale",
                         Some("Sur ton ordinateur, sans limite ni connexion."),
                     ),
                 ],
@@ -379,14 +418,14 @@ impl VoxApp {
         });
 
         theme::section(ui, "Voix locale");
-        self.local_voice_row(ui);
+        self.local_voice_row(ui, running);
 
         if engine == ReaderEngine::Gemini {
             self.gemini_voice_row(ui, ctx, running);
             self.gemini_model_rows(ui, running);
         }
 
-        let siwis = self.local_models.present(LocalModel::Siwis);
+        let local_ready = self.local_voice_used().is_some();
         theme::section(ui, "Texte");
         let chars = self.reading.text.chars().count();
         theme::sunken(ui, egui::Margin::same(8), |ui| {
@@ -413,8 +452,8 @@ impl VoxApp {
                 }
             } else {
                 let ready = match engine {
-                    ReaderEngine::Gemini => self.key.is_some() || siwis,
-                    ReaderEngine::Local => siwis,
+                    ReaderEngine::Gemini => self.key.is_some() || local_ready,
+                    ReaderEngine::Local => local_ready,
                 };
                 let enabled = ready && !self.reading.text.trim().is_empty();
                 if theme::primary_button(ui, enabled, "▶  Lire").clicked() {
@@ -438,7 +477,7 @@ impl VoxApp {
                 "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut (sinon, \
                  lecture avec la voix locale)",
             ),
-            ReaderEngine::Local if !siwis => theme::callout(
+            ReaderEngine::Local if !local_ready => theme::callout(
                 ui,
                 theme::WARNING,
                 "voix locale absente : la télécharger ci-dessus",

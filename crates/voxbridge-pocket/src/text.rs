@@ -1,0 +1,319 @@
+//! Texte quelconque → morceaux que le modèle lit bien. Son vocabulaire ne
+//! contient ni chiffre, ni guillemet, ni parenthèse, ni tiret long : nombres
+//! en toutes lettres ([`crate::letters`]), le reste remplacé ou retiré. Les
+//! lettres rares (K, W, ï, Ê…) et « ! » n'y sont pas non plus, mais il les
+//! prononce bien (essayé le 2026-12-16, retranscrit par deux moteurs).
+
+use crate::letters;
+
+/// Morceaux d'au plus `max` jetons (comptés par `count`), à lire l'un après
+/// l'autre : phrases entières si possible, sinon coupées aux virgules, puis
+/// entre deux mots.
+pub(crate) fn pieces(text: &str, max: usize, count: impl Fn(&str) -> usize) -> Vec<String> {
+    let text = readable(text);
+    let mut segments: Vec<&str> = Vec::new();
+    for sentence in split_after(&text, &['.', '!', '?']) {
+        if count(sentence) <= max {
+            segments.push(sentence);
+            continue;
+        }
+        for clause in split_after(sentence, &[',']) {
+            if count(clause) <= max {
+                segments.push(clause);
+            } else {
+                segments.extend(clause.split(' '));
+            }
+        }
+    }
+    let mut pieces: Vec<String> = Vec::new();
+    for segment in segments {
+        if let Some(last) = pieces.last_mut() {
+            let joined = format!("{last} {segment}");
+            if count(&joined) <= max {
+                *last = joined;
+                continue;
+            }
+        }
+        pieces.push(segment.to_owned());
+    }
+    pieces.iter().filter_map(|p| finish(p)).collect()
+}
+
+/// Coupe après chacun de `marks` suivi d'une espace.
+fn split_after<'a>(text: &'a str, marks: &[char]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, _) in text.match_indices(' ') {
+        if text[start..i].ends_with(marks) {
+            out.push(&text[start..i]);
+            start = i + 1;
+        }
+    }
+    out.push(&text[start..]);
+    out.retain(|s| !s.is_empty());
+    out
+}
+
+/// Majuscule au début et ponctuation de fin, comme dans ses données
+/// d'entraînement ; rien s'il n'y a rien à dire.
+fn finish(piece: &str) -> Option<String> {
+    let piece = piece.trim_matches([' ', ',', '-', '\'']);
+    let piece = piece.trim_start_matches(['.', '!', '?', ' ']);
+    let first = piece.chars().next()?;
+    let rest = &piece[first.len_utf8()..];
+    let end = if piece.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    Some(format!("{}{rest}{end}", first.to_uppercase()))
+}
+
+/// Texte sur une ligne, sans chiffre ni signe inconnu du modèle.
+fn readable(text: &str) -> String {
+    let mut out = String::new();
+    for line in lines(text) {
+        let line = letters::spell_out(&capitals(&line));
+        out.extend(line.chars().map(character));
+        out.push(' ');
+    }
+    tidy(&out)
+}
+
+/// En dessous, une ligne suivie d'une majuscule est un titre (caractères).
+const SHORT_LINE: usize = 45;
+
+/// Lignes du texte, sans puce ni marque de titre. Une fin de ligne qui
+/// termine un titre, un élément de liste ou un paragraphe reçoit un point ;
+/// un simple retour à la ligne au milieu d'une phrase, non : avant une
+/// majuscule, seule une ligne courte compte comme un titre (la ligne longue
+/// d'un texte coupé à largeur fixe peut s'arrêter avant un nom propre).
+fn lines(text: &str) -> Vec<String> {
+    let bullets = ['•', '·', '▪', '◦', '‣', '*', '#', '>', '–', '—'];
+    let raw: Vec<&str> = text.lines().map(str::trim).collect();
+    let item = |l: &str| l.starts_with(bullets) || l.starts_with("- ");
+    let mut out = Vec::new();
+    for (i, line) in raw.iter().enumerate() {
+        let body = line
+            .trim_start_matches(bullets)
+            .trim_start()
+            .trim_start_matches("- ")
+            .trim_end_matches(['*', '#', ' ']);
+        if body.is_empty() {
+            continue;
+        }
+        let next = raw.get(i + 1).copied().unwrap_or_default();
+        let ends = next.is_empty()
+            || item(next)
+            || body.chars().count() < SHORT_LINE
+                && next.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit());
+        let open = body.ends_with(|c: char| c.is_alphanumeric() || ")»\"%€".contains(c));
+        out.push(format!("{body}{}", if ends && open { "." } else { "" }));
+    }
+    out
+}
+
+/// Majuscules : lues lettre par lettre ou de travers par le modèle. Une ligne
+/// tout en majuscules et les mots longs passent en minuscules ; les sigles
+/// sans voyelle (« SNCF ») sont épelés.
+fn capitals(line: &str) -> String {
+    let words = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count();
+    let shout = !line.chars().any(char::is_lowercase)
+        && line.split(' ').filter(|w| words(w) > 1).count() > 1;
+    let mut out = String::with_capacity(line.len());
+    let mut word = String::new();
+    // Une espace finale vide le dernier mot.
+    for c in line.chars().chain([' ']) {
+        if c.is_alphanumeric() {
+            word.push(c);
+            continue;
+        }
+        out.push_str(&capital_word(&std::mem::take(&mut word), shout));
+        out.push(c);
+    }
+    out.pop();
+    out
+}
+
+fn capital_word(word: &str, shout: bool) -> String {
+    let len = word.chars().count();
+    if len < 2 || !word.chars().all(char::is_uppercase) {
+        return word.to_owned();
+    }
+    // Chiffres romains : laissés à la conversion des nombres.
+    let roman = word.chars().all(|c| "IVXLCDM".contains(c));
+    let vowel = |c: char| "AEIOUYÀÂÉÈÊËÎÏÔÖÙÛÜŒÆ".contains(c);
+    if !roman && len <= 5 && !word.chars().any(vowel) {
+        letters::spell(word)
+    } else if !roman && (shout || len > 5) {
+        word.to_lowercase()
+    } else {
+        word.to_owned()
+    }
+}
+
+/// Signe absent du vocabulaire → ce qui se lit à la place.
+fn character(c: char) -> char {
+    match c {
+        '’' | '‘' | 'ʼ' | '´' => '\'',
+        ';' | ':' | '–' | '—' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => ',',
+        '‑' | '‐' => '-',
+        '…' => '.',
+        '.' | ',' | '!' | '?' | '\'' | '-' => c,
+        // Lettres latines, accents étrangers compris.
+        c if c.is_alphabetic() && c < '\u{250}' => c,
+        // Guillemets retirés avec les espaces en trop ; émojis et autres
+        // écritures : rien à dire.
+        _ => ' ',
+    }
+}
+
+/// Espaces et virgules en double retirés, pas d'espace avant la ponctuation
+/// basse ; la ponctuation de fin de phrase l'emporte sur la virgule.
+fn tidy(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut space = false;
+    for c in text.chars() {
+        match c {
+            ' ' => space = !out.is_empty(),
+            ',' if out.is_empty() || out.ends_with([',', '.', '!', '?']) => {}
+            ',' | '.' | '!' | '?' => {
+                if out.ends_with(',') {
+                    out.pop();
+                }
+                // Points de suspension gardés ; « ?. » et « !. » non.
+                if c != '.' || !out.ends_with(['!', '?']) {
+                    out.push(c);
+                }
+                // Signe collé au mot suivant (« fin.Puis ») : deux phrases.
+                space = false;
+            }
+            _ => {
+                if space || out.ends_with([',', '.', '!', '?']) {
+                    out.push(' ');
+                }
+                out.push(c);
+                space = false;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un jeton par mot.
+    fn words(text: &str) -> usize {
+        text.split_whitespace().count()
+    }
+
+    fn one(text: &str) -> String {
+        pieces(text, 1000, words).join(" | ")
+    }
+
+    #[test]
+    fn unknown_signs_become_readable() {
+        for (text, read) in [
+            ("bonjour", "Bonjour."),
+            ("Il a dit : « Oui » (enfin).", "Il a dit, Oui, enfin."),
+            (
+                "Le prix — très élevé — surprend…",
+                "Le prix, très élevé, surprend.",
+            ),
+            ("Vraiment ?! Ah !", "Vraiment?! Ah!"),
+            ("L’été, c’est “bien”.", "L'été, c'est bien."),
+            ("Bravo 🎉🎉 !", "Bravo!"),
+            ("et/ou snake_case `code`", "Et ou snake case code."),
+            (
+                "Kévin, Zoé et Noël à WhatsApp.",
+                "Kévin, Zoé et Noël à WhatsApp.",
+            ),
+            ("Fin.Puis suite", "Fin. Puis suite."),
+            ("Il est 14 h 35.", "Il est quatorze heures trente-cinq."),
+        ] {
+            assert_eq!(one(text), read, "{text:?}");
+        }
+        for empty in ["", "  \n ", "***", "🎉", "—", "...", "日本語"] {
+            assert!(pieces(empty, 50, words).is_empty(), "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn line_breaks_end_titles_and_items_only() {
+        assert_eq!(
+            one(
+                "# Courses\n\n- du pain\n- 2 œufs\n• du lait\n\nUne phrase coupée\nen deux lignes."
+            ),
+            "Courses. Du pain. Deux œufs. Du lait. Une phrase coupée en deux lignes."
+                .replace("Du pain", "du pain")
+                .replace("Deux", "deux")
+                .replace("Du lait", "du lait")
+        );
+    }
+
+    #[test]
+    fn a_wrapped_sentence_keeps_its_proper_noun() {
+        assert_eq!(
+            one("Titre court\nCette ligne est coupée à largeur fixe juste avant\nParis."),
+            "Titre court. Cette ligne est coupée à largeur fixe juste avant Paris."
+        );
+    }
+
+    #[test]
+    fn capitals_are_spelled_or_lowered() {
+        assert_eq!(one("La SNCF et l'ONU."), "La esse-enne-cé-effe et l'ONU.");
+        assert_eq!(one("ATTENTION AUX MARCHES"), "Attention aux marches.");
+        assert_eq!(one("Attention DANGER ici"), "Attention danger ici.");
+        assert_eq!(
+            one("Louis XIV et le XXe siècle"),
+            "Louis quatorze et le vingtième siècle."
+        );
+        assert_eq!(one("OK"), "OK.");
+    }
+
+    #[test]
+    fn pieces_stay_under_the_limit() {
+        assert_eq!(
+            pieces("Un deux. Trois quatre cinq. Six.", 4, words),
+            ["Un deux.", "Trois quatre cinq. Six."]
+        );
+        assert_eq!(
+            pieces("Un deux, trois quatre cinq, six.", 4, words),
+            ["Un deux.", "Trois quatre cinq, six."]
+        );
+        let long = "mot ".repeat(100);
+        let cut = pieces(&long, 30, words);
+        assert_eq!(cut.iter().map(|p| words(p)).sum::<usize>(), 100);
+        assert!(
+            cut.iter().all(|p| words(p) <= 30 && p.ends_with('.')),
+            "{cut:?}"
+        );
+    }
+
+    /// Quel que soit le texte : jamais de chiffre ni de signe inconnu.
+    #[test]
+    fn nothing_unreadable_is_left() {
+        let alphabet: Vec<char> =
+            "01234567899,.:;/-–—() hke€%°MXIVSNnm$+x\u{a0}²½٣\n\t«»!?…_*#&@'é🎉日"
+                .chars()
+                .collect();
+        let mut seed = 12_345u64;
+        for _ in 0..20_000 {
+            let text: String = (0..16)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    alphabet[(seed % alphabet.len() as u64) as usize]
+                })
+                .collect();
+            for piece in pieces(&text, 50, words) {
+                let known = |c: char| c.is_alphabetic() && c < '\u{250}' || " .,!?'-".contains(c);
+                assert!(piece.chars().all(known), "{text:?} → {piece:?}");
+                assert!(piece.ends_with(['.', '!', '?']), "{text:?} → {piece:?}");
+            }
+        }
+    }
+}

@@ -1,4 +1,4 @@
-//! Modèles locaux (poids Hibiki, voix siwis, reconnaissance vocale, d3-mini
+//! Modèles locaux (poids Hibiki, voix, reconnaissance vocale, d3-mini
 //! du tri et son serveur llama.cpp) : présence, Télécharger ou
 //! Supprimer à côté de leur choix. La suppression demande confirmation et
 //! n'est pas proposée pendant que le modèle sert ; la place libérée ne compte
@@ -12,21 +12,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
-use voxbridge_core::config::{EngineKind, HibikiWeights};
+use voxbridge_core::config::{EngineKind, HibikiWeights, LocalVoice};
 use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_fetch::{DownloadProgress, EXTRACTING, human_size};
 use voxbridge_sherpa::asr::AsrModel;
-use voxbridge_sherpa::piper;
 
 use super::VoxApp;
 use crate::assistant::local_server;
 use crate::weights_dl::{self, DownloadMsg};
-use crate::{flows, theme};
+use crate::{flows, local_voice, theme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum LocalModel {
     Hibiki(HibikiWeights),
-    Siwis,
+    /// Lecture à voix haute.
+    Voice(LocalVoice),
     /// Reconnaissance vocale (dictée) : Nemotron, Cohere, détecteur Silero.
     Asr(AsrModel),
     /// Modèle de décision du tri de l'assistant.
@@ -39,7 +39,7 @@ impl LocalModel {
     pub(super) fn name(self) -> String {
         match self {
             LocalModel::Hibiki(w) => format!("poids Hibiki {}", w.label()),
-            LocalModel::Siwis => "voix siwis".to_owned(),
+            LocalModel::Voice(v) => format!("voix {}", v.label()),
             LocalModel::Asr(AsrModel::Nemotron) => "modèle Nemotron".to_owned(),
             LocalModel::Asr(AsrModel::Cohere) => "modèle Cohere Transcribe".to_owned(),
             LocalModel::Asr(AsrModel::Silero) => "détecteur de parole Silero".to_owned(),
@@ -53,7 +53,7 @@ impl LocalModel {
     fn the(self) -> (&'static str, &'static str) {
         match self {
             LocalModel::Hibiki(_) => ("les", "les"),
-            LocalModel::Siwis => ("la", "la"),
+            LocalModel::Voice(_) => ("la", "la"),
             LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp => ("le", "le"),
         }
     }
@@ -62,7 +62,7 @@ impl LocalModel {
     fn removed(self) -> &'static str {
         match self {
             LocalModel::Hibiki(_) => "supprimés",
-            LocalModel::Siwis => "supprimée",
+            LocalModel::Voice(_) => "supprimée",
             LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp => "supprimé",
         }
     }
@@ -71,7 +71,7 @@ impl LocalModel {
     pub(super) fn part(self) -> LocalPart {
         match self {
             LocalModel::Hibiki(w) => LocalPart::Hibiki(w),
-            LocalModel::Siwis => LocalPart::Siwis,
+            LocalModel::Voice(v) => LocalPart::Voice(v),
             LocalModel::Asr(AsrModel::Nemotron) => LocalPart::Nemotron,
             LocalModel::Asr(AsrModel::Cohere) => LocalPart::Cohere,
             LocalModel::Asr(AsrModel::Silero) => LocalPart::Silero,
@@ -84,7 +84,7 @@ impl LocalModel {
     fn present(self) -> bool {
         match self {
             LocalModel::Hibiki(w) => flows::hibiki_weights_present(w),
-            LocalModel::Siwis => piper::local_dir().is_some(),
+            LocalModel::Voice(v) => local_voice::dir(v).is_some(),
             LocalModel::Asr(m) => m.local_dir().is_some(),
             // Copies de voxbridge ; celles d'un autre programme : `foreign`.
             LocalModel::D3Mini => local_server::own_gguf().is_some(),
@@ -97,7 +97,7 @@ impl LocalModel {
         match self {
             // Fichiers posés tels quels : même taille sur le disque.
             LocalModel::Hibiki(w) => weights_dl::download_size(w).map(|s| (s, s)),
-            LocalModel::Siwis => Some((piper::DOWNLOAD_SIZE, piper::DISK_SIZE)),
+            LocalModel::Voice(v) => Some(local_voice::sizes(v)),
             LocalModel::Asr(m) => Some(m.sizes()),
             LocalModel::D3Mini => Some(local_server::GGUF_SIZES),
             LocalModel::LlamaCpp => Some(local_server::SERVER_SIZES),
@@ -139,7 +139,7 @@ impl LocalModel {
     fn removable(self) -> u64 {
         match self {
             LocalModel::Hibiki(w) => weights_dl::removable_size(w),
-            LocalModel::Siwis => piper::removable_size(),
+            LocalModel::Voice(v) => local_voice::removable_size(v),
             LocalModel::Asr(m) => m.removable_size(),
             LocalModel::D3Mini => {
                 local_server::own_gguf_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
@@ -153,7 +153,7 @@ impl LocalModel {
     fn remove(self) -> Result<u64, String> {
         match self {
             LocalModel::Hibiki(w) => weights_dl::remove(w),
-            LocalModel::Siwis => piper::remove(),
+            LocalModel::Voice(v) => local_voice::remove(v),
             LocalModel::Asr(m) => m.remove(),
             LocalModel::D3Mini => local_server::own_gguf_dir()
                 .ok_or_else(|| "dossier personnel introuvable".to_owned())
@@ -172,8 +172,8 @@ impl LocalModel {
     ) {
         match self {
             LocalModel::Hibiki(w) => weights_dl::spawn(w, tx, cancel, notify),
-            LocalModel::Siwis => spawn_fetch(tx, cancel, notify, |progress, cancel| {
-                piper::download(progress, cancel).map(|_| ())
+            LocalModel::Voice(v) => spawn_fetch(tx, cancel, notify, move |progress, cancel| {
+                local_voice::download(v, progress, cancel).map(|_| ())
             }),
             LocalModel::Asr(m) => spawn_fetch(tx, cancel, notify, move |progress, cancel| {
                 m.download(progress, cancel).map(|_| ())
@@ -300,7 +300,7 @@ impl VoxApp {
             LocalModel::Hibiki(_) => (self.outgoing.running()
                 && self.cfg.outgoing.flow.engine == EngineKind::Hibiki)
                 .then_some("Hibiki traduit en ce moment : l'arrêter d'abord"),
-            LocalModel::Siwis => self
+            LocalModel::Voice(_) => self
                 .reading
                 .running()
                 .then_some("une lecture est en cours : l'arrêter d'abord"),

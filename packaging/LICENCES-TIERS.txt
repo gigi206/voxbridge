@@ -1,7 +1,7 @@
 Composants tiers des binaires voxbridge
 =======================================
 
-Voix locale (lecture à voix haute) : sherpa-onnx v1.13.8, bibliothèque statique
+Voix locale siwis et reconnaissance vocale : sherpa-onnx v1.13.8, bibliothèque statique
 https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8
 Elle embarque (licences relevées sur les dépôts le 2026-10-16) :
 
@@ -18,7 +18,18 @@ Elle embarque (licences relevées sur les dépôts le 2026-10-16) :
 espeak-ng et piper-phonemize sont sous GPL-3.0 : qui distribue ces binaires
 doit respecter la GPL-3.0 (code source correspondant, mêmes droits).
 
+Voix locale Pocket (licences relevées sur les dépôts le 2026-12-16) :
+
+- ptts, xn (Gradium) ..... MIT ou Apache-2.0  https://github.com/gradium-ai/xn-ptts
+- tokenizers ............. Apache-2.0    https://github.com/huggingface/tokenizers
+- configuration et boucle de génération reprises de pocket-tts v4.0.1 (Kyutai) :
+  MIT  https://github.com/kyutai-labs/pocket-tts
+
 Téléchargés à la demande, absents de l'AppImage :
+
+- Pocket TTS (Kyutai), petit modèle français : dépôt sous CC-BY 4.0 ; l'origine de
+  l'enregistrement de sa voix « Estelle » n'y est pas précisée
+  https://huggingface.co/kyutai/pocket-tts-without-voice-cloning
 
 - voix Piper fr_FR « siwis » (medium) : données SIWIS, CC-BY 4.0
   https://datashare.is.ed.ac.uk/handle/10283/2353

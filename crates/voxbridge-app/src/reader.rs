@@ -1,5 +1,5 @@
 //! Lecture à voix haute : texte découpé en morceaux, synthèse (Gemini en flux,
-//! ou voix locale siwis phrase par phrase), lecture PipeWire. La synthèse va
+//! ou voix locale au fil de l'eau), lecture PipeWire. La synthèse va
 //! plus vite que la lecture : son audio attend dans une file, que le thread
 //! d'alimentation verse dans le ring du flux PipeWire au rythme de la lecture.
 //! Le morceau suivant n'est demandé qu'une fois l'attente redescendue sous
@@ -11,7 +11,7 @@
 //! mémorisé sur le disque jusqu'au retour annoncé par Google. Ensuite (ou si
 //! Google est injoignable), la voix locale prend le relais si elle est
 //! téléchargée. Le flux PipeWire suit la fréquence de chaque moteur (Gemini
-//! 24 kHz, siwis 22,05 kHz) : il est rouvert quand elle change.
+//! et Pocket 24 kHz, siwis 22,05 kHz) : il est rouvert quand elle change.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -22,12 +22,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use voxbridge_audio_pw::SpeechStats;
-use voxbridge_core::config::ReaderEngine;
+use voxbridge_core::config::{LocalVoice, ReaderEngine};
 use voxbridge_gemini::models;
 use voxbridge_gemini::tts::{self, Pacer, QuotaPeriod, TTS_RATE, TtsError};
-use voxbridge_sherpa::piper::PiperVoice;
 
 use crate::flows::SharedPw;
+use crate::local_voice::{self, Voice};
 
 /// Ring du flux PipeWire : 10 s.
 const RING_SECONDS: usize = 10;
@@ -119,9 +119,9 @@ pub struct ReadSettings {
     pub models: Vec<String>,
     /// Voix Gemini.
     pub voice: String,
-    /// Dossier de la voix locale, si elle est téléchargée : moteur local, ou
+    /// Voix locale téléchargée (`local_voice::installed`) : moteur local, ou
     /// relais de Gemini.
-    pub local_voice: Option<PathBuf>,
+    pub local_voice: Option<(LocalVoice, PathBuf)>,
     /// `node.name` de la sortie (défaut : sortie par défaut).
     pub output: Option<String>,
     /// Taille maximale d'un morceau (caractères).
@@ -283,7 +283,7 @@ pub fn start(
     })
 }
 
-const LOCAL_MISSING: &str = "voix locale siwis absente : la télécharger (70 Mo)";
+const LOCAL_MISSING: &str = "voix locale absente : la télécharger";
 
 /// Audio d'avance (file + ring), en durée (à la fréquence de Gemini, la plus
 /// haute : l'avance de la voix locale est un peu sous-estimée).
@@ -323,13 +323,14 @@ fn synthesize(
     send: &impl Fn(ReaderEvent),
 ) -> Result<(), String> {
     let mut exhausted = Exhausted::load();
-    let mut local: Option<PiperVoice> = None;
+    let mut local: Option<Voice> = None;
+    let local_name = settings.local_voice.as_ref().map_or("", |(v, _)| v.label());
     let mut use_local = settings.engine == ReaderEngine::Local;
     if !use_local && api_key.is_none() {
         use_local = true;
-        send(ReaderEvent::Notice(
-            "clé Gemini absente : lecture avec la voix locale siwis".into(),
-        ));
+        send(ReaderEvent::Notice(format!(
+            "clé Gemini absente : lecture avec la voix locale {local_name}"
+        )));
     }
     for (i, chunk) in chunks.iter().enumerate() {
         while ahead(shared) > AHEAD {
@@ -348,19 +349,19 @@ fn synthesize(
                 Gemini::Unavailable(reason) if settings.local_voice.is_some() => {
                     use_local = true;
                     send(ReaderEvent::Notice(format!(
-                        "{reason} : la voix locale siwis prend le relais"
+                        "{reason} : la voix locale {local_name} prend le relais"
                     )));
                 }
                 Gemini::Unavailable(reason) => {
-                    return Err(format!("{reason} (voix locale siwis non téléchargée)"));
+                    return Err(format!("{reason} (voix locale non téléchargée)"));
                 }
             }
         }
         if local.is_none() {
-            let dir = settings.local_voice.as_ref().ok_or(LOCAL_MISSING)?;
-            local = Some(PiperVoice::load(dir)?);
+            let (voice, dir) = settings.local_voice.as_ref().ok_or(LOCAL_MISSING)?;
+            local = Some(Voice::load(*voice, dir)?);
         }
-        let voice = local.as_ref().expect("voix chargée juste avant");
+        let voice = local.as_mut().expect("voix chargée juste avant");
         let rate = voice.sample_rate();
         let (shared_cb, blocks_cb) = (shared.clone(), blocks.clone());
         voice.speak(chunk, move |samples| {
@@ -666,14 +667,16 @@ fn describe(event: &ReaderEvent) -> String {
     }
 }
 
-/// `voxbridge download-voice` : télécharge la voix locale siwis.
-pub fn download_voice_cli() -> Result<()> {
-    if let Some(dir) = voxbridge_sherpa::piper::local_dir() {
-        println!("voix locale siwis déjà présente : {}", dir.display());
+/// `voxbridge download-voice` : télécharge une voix locale.
+pub fn download_voice_cli(voice: LocalVoice) -> Result<()> {
+    let name = voice.label();
+    if let Some(dir) = local_voice::dir(voice) {
+        println!("voix locale {name} déjà présente : {}", dir.display());
         return Ok(());
     }
     let mut last = None;
-    let dir = voxbridge_sherpa::piper::download(
+    let dir = local_voice::download(
+        voice,
         |p| {
             let step = (p.file.clone(), p.done * 20 / p.total.max(1));
             if last.as_ref() != Some(&step) {
@@ -684,7 +687,7 @@ pub fn download_voice_cli() -> Result<()> {
         &AtomicBool::new(false),
     )
     .map_err(anyhow::Error::msg)?;
-    println!("voix locale siwis prête : {}", dir.display());
+    println!("voix locale {name} prête : {}", dir.display());
     Ok(())
 }
 
@@ -821,7 +824,7 @@ mod tests {
     /// de l'annulation et la réception) : il réussit aussi sans ce correctif.
     /// `cargo test -p voxbridge-app -- --ignored stop_before`
     #[test]
-    #[ignore = "voix siwis téléchargée et session PipeWire requises"]
+    #[ignore = "voix locale téléchargée et session PipeWire requises"]
     fn stop_before_the_first_sound_opens_no_stream() {
         use std::process::Command;
 
@@ -840,7 +843,7 @@ mod tests {
             engine: ReaderEngine::Local,
             models: Vec::new(),
             voice: String::new(),
-            local_voice: Some(voxbridge_sherpa::piper::local_dir().expect("voix absente")),
+            local_voice: Some(local_voice::installed(LocalVoice::Pocket).expect("voix absente")),
             output: Some("voxtest_stop".into()),
             chunk_chars: tts::MAX_CHUNK_CHARS,
         };

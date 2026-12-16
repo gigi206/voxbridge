@@ -5,8 +5,8 @@
 
 use crate::config::{
     AppConfig, DecisionEndpoint, DictationConfig, EndpointError, EngineKind, HibikiWeights,
-    LocalAsr, ReaderEngine, ServiceConfig, SubtitleEngine, SubtitlesConfig, TextEndpoint,
-    TriageConfig,
+    LocalAsr, LocalVoice, ReaderEngine, ServiceConfig, SubtitleEngine, SubtitlesConfig,
+    TextEndpoint, TriageConfig,
 };
 
 /// Noms des usages de l'assistant : texte (un seul modèle, ou un par mode)
@@ -21,7 +21,8 @@ const SUBTITLES: &str = "Sous-titres";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LocalPart {
     Hibiki(HibikiWeights),
-    Siwis,
+    /// Voix locale de la lecture.
+    Voice(LocalVoice),
     Nemotron,
     Cohere,
     /// Détection de la parole.
@@ -283,6 +284,13 @@ fn parts_of(choice: &Engine, backups: &[Engine]) -> Vec<LocalPart> {
     parts
 }
 
+fn local_voice(voice: LocalVoice) -> Engine {
+    local(
+        &format!("Voix {}", voice.label()),
+        &[LocalPart::Voice(voice)],
+    )
+}
+
 /// Tous les usages, dans l'ordre des onglets.
 pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
     let g = &cfg.gemini;
@@ -301,10 +309,10 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
                 |m| gemini(m),
             );
             let mut backups: Vec<Engine> = models.map(|m| gemini(m)).collect();
-            backups.push(local("Voix siwis", &[LocalPart::Siwis]));
+            backups.push(local_voice(cfg.reader.local_voice));
             (choice, backups)
         }
-        ReaderEngine::Local => (local("Voix siwis", &[LocalPart::Siwis]), Vec::new()),
+        ReaderEngine::Local => (local_voice(cfg.reader.local_voice), Vec::new()),
     };
     let (dictation_choice, dictation_backups) = dictation(&cfg.dictation, &g.transcribe_model);
     let s = &cfg.subtitles;
@@ -625,7 +633,7 @@ mod tests {
         let u = usages(&AppConfig::default());
         let reading = find(&u, "Lecture à voix haute");
         assert_eq!(reading.choice.sink, Sink::Google);
-        assert_eq!(reading.backups.last().unwrap().label, "Voix siwis");
+        assert_eq!(reading.backups.last().unwrap().label, "Voix Pocket");
         let dictation = find(&u, "Dictée");
         assert!(!dictation.active);
         assert_eq!(
@@ -672,7 +680,7 @@ mod tests {
         assert_eq!(subtitles.choice.sink, Sink::Local);
         assert!(subtitles.backups.is_empty());
         assert!(find(&u, "Sous-titres traduits").active);
-        assert_eq!(find(&u, "Lecture à voix haute").choice.label, "Voix siwis");
+        assert_eq!(find(&u, "Lecture à voix haute").choice.label, "Voix Pocket");
         let text = find(&u, "Assistant · texte");
         assert_eq!(text.backups[0].label, "Gemini · gemini-3.1-flash-lite");
         assert!(find(&u, "Assistant · tri").active);

@@ -9,6 +9,7 @@ mod flows;
 mod gui;
 mod incoming;
 mod instance;
+mod local_voice;
 mod monitor;
 mod outgoing;
 mod overlay;
@@ -27,7 +28,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
-use voxbridge_core::config::{HibikiWeights, ReaderEngine};
+use voxbridge_core::config::{HibikiWeights, LocalVoice, ReaderEngine};
 
 /// Attente des modèles locaux à la sortie : Cohere se charge en ≈ 4,5 s,
 /// davantage lu à froid depuis le disque.
@@ -69,8 +70,12 @@ enum Cmd {
     Incoming(IncomingArgs),
     /// Lit un texte à voix haute (Gemini TTS ou voix locale).
     Read(ReadArgs),
-    /// Télécharge la voix locale siwis (70 Mo, SHA-256 vérifié).
-    DownloadVoice,
+    /// Télécharge une voix locale : pocket (227 Mo) ou siwis (70 Mo), SHA-256
+    /// vérifiés.
+    DownloadVoice {
+        #[arg(long, value_enum, default_value_t = LocalVoiceArg::Pocket)]
+        voice: LocalVoiceArg,
+    },
     /// Liste les modèles Gemini que ta clé peut utiliser, par usage.
     Models,
     /// Essai de la reconnaissance vocale (dictée, sous-titres) sur des WAV.
@@ -190,11 +195,30 @@ enum ReaderArg {
     Local,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum LocalVoiceArg {
+    Pocket,
+    Siwis,
+}
+
+impl From<LocalVoiceArg> for LocalVoice {
+    fn from(voice: LocalVoiceArg) -> Self {
+        match voice {
+            LocalVoiceArg::Pocket => LocalVoice::Pocket,
+            LocalVoiceArg::Siwis => LocalVoice::Siwis,
+        }
+    }
+}
+
 #[derive(Debug, clap::Args)]
 struct ReadArgs {
     /// Moteur : gemini (voix locale en relais si elle est téléchargée) ou local.
     #[arg(long, value_enum, default_value_t = ReaderArg::Gemini)]
     engine: ReaderArg,
+    /// Voix locale (défaut : celle de la configuration ; l'autre sert si elle
+    /// seule est téléchargée).
+    #[arg(long, value_enum)]
+    local_voice: Option<LocalVoiceArg>,
     /// Texte à lire (sinon `--file`).
     #[arg(required_unless_present = "file", conflicts_with = "file")]
     text: Vec<String>,
@@ -241,7 +265,10 @@ fn main() -> Result<()> {
                         ReaderArg::Gemini => ReaderEngine::Gemini,
                         ReaderArg::Local => ReaderEngine::Local,
                     },
-                    local_voice: voxbridge_sherpa::piper::local_dir(),
+                    local_voice: local_voice::installed(match args.local_voice {
+                        Some(voice) => voice.into(),
+                        None => settings::peek().reader.local_voice,
+                    }),
                     models: match args.model {
                         Some(model) => vec![model],
                         None => settings::peek().gemini.tts_models,
@@ -252,7 +279,7 @@ fn main() -> Result<()> {
                 },
             )
         }
-        Some(Cmd::DownloadVoice) => reader::download_voice_cli(),
+        Some(Cmd::DownloadVoice { voice }) => reader::download_voice_cli(voice.into()),
         Some(Cmd::Models) => list_models(),
         Some(Cmd::Transcribe(args)) => transcribe::run(args),
         Some(Cmd::Subtitles(args)) => subtitles::cli::run(args),

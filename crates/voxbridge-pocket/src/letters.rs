@@ -1,0 +1,633 @@
+//! Nombres, heures, dates, prix, unités et abréviations → toutes lettres :
+//! un chiffre laissé au modèle devient du charabia. L'ordre des règles compte
+//! (une date est reconnue avant une fraction, un prix avant un nombre).
+
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+
+const UNITS: [&str; 20] = [
+    "zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze",
+    "douze", "treize", "quatorze", "quinze", "seize", "dix-sept", "dix-huit", "dix-neuf",
+];
+const TENS: [&str; 10] = [
+    "",
+    "dix",
+    "vingt",
+    "trente",
+    "quarante",
+    "cinquante",
+    "soixante",
+    "soixante",
+    "quatre-vingt",
+    "quatre-vingt",
+];
+
+/// Moins de 100 ; `last` : rien ne suit (« quatre-vingts »).
+fn below_100(n: u64, last: bool) -> String {
+    if n < 20 {
+        return UNITS[n as usize].into();
+    }
+    let (t, u) = ((n / 10) as usize, n % 10);
+    let rest = if t == 7 || t == 9 { u + 10 } else { u };
+    match (t, rest) {
+        (8, 0) if last => "quatre-vingts".into(),
+        (_, 0) => TENS[t].into(),
+        (2..=6, 1) => format!("{} et un", TENS[t]),
+        (7, 11) => "soixante et onze".into(),
+        _ => format!("{}-{}", TENS[t], UNITS[rest as usize]),
+    }
+}
+fn below_1000(n: u64, last: bool) -> String {
+    let (h, r) = (n / 100, n % 100);
+    match (h, r) {
+        (0, _) => below_100(r, last),
+        (1, 0) => "cent".into(),
+        (1, _) => format!("cent {}", below_100(r, last)),
+        (_, 0) => format!("{} cent{}", UNITS[h as usize], if last { "s" } else { "" }),
+        _ => format!("{} cent {}", UNITS[h as usize], below_100(r, last)),
+    }
+}
+fn cardinal(n: u64) -> String {
+    let mut parts = vec![];
+    let mut rest = n;
+    for (size, name) in [
+        (1_000_000_000_000, "billion"),
+        (1_000_000_000, "milliard"),
+        (1_000_000, "million"),
+    ] {
+        let q = rest / size;
+        if q > 0 {
+            parts.push(format!(
+                "{} {name}{}",
+                cardinal(q),
+                if q > 1 { "s" } else { "" }
+            ));
+        }
+        rest %= size;
+    }
+    match rest / 1000 {
+        0 => {}
+        1 => parts.push("mille".into()),
+        q => parts.push(format!("{} mille", below_1000(q, false))),
+    }
+    if n == 0 || !rest.is_multiple_of(1000) {
+        parts.push(below_1000(rest % 1000, true));
+    }
+    parts.join(" ")
+}
+fn digits_one_by_one(s: &str) -> String {
+    s.bytes()
+        .map(|b| UNITS[(b - b'0') as usize])
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+/// Suite de chiffres : zéros de tête dits (« 007 »), trop long chiffre à chiffre.
+fn integer(s: &str) -> String {
+    if s.len() > 15 {
+        return digits_one_by_one(s);
+    }
+    let zeros = s.len() - s.trim_start_matches('0').len();
+    if zeros == s.len() {
+        return vec!["zéro"; zeros].join(" ");
+    }
+    let n = cardinal(s.parse().unwrap());
+    if zeros == 0 {
+        n
+    } else {
+        format!("{} {n}", vec!["zéro"; zeros].join(" "))
+    }
+}
+/// « 3,5 », « 1 248 », « 12 ».
+fn number(s: &str) -> String {
+    match s.split_once(',') {
+        Some((a, b)) => format!("{} virgule {}", integer(a), integer(b)),
+        None => integer(s),
+    }
+}
+fn is_one(s: &str) -> bool {
+    s.split(',').next().is_some_and(|a| a == "0" || a == "1")
+}
+fn ordinal(n: u64) -> String {
+    if n == 1 {
+        return "premier".into();
+    }
+    let c = cardinal(n);
+    let c = c
+        .strip_suffix('s')
+        .filter(|_| {
+            c.ends_with("vingts")
+                || c.ends_with("cents")
+                || c.ends_with("lions")
+                || c.ends_with("liards")
+        })
+        .unwrap_or(&c)
+        .to_owned();
+    if let Some(x) = c.strip_suffix("cinq") {
+        format!("{x}cinquième")
+    } else if let Some(x) = c.strip_suffix("neuf") {
+        format!("{x}neuvième")
+    } else if let Some(x) = c.strip_suffix('e') {
+        format!("{x}ième")
+    } else {
+        format!("{c}ième")
+    }
+}
+fn roman(s: &str) -> Option<u64> {
+    let v: Vec<u64> = s
+        .chars()
+        .map(|c| match c {
+            'I' => 1,
+            'V' => 5,
+            'X' => 10,
+            'L' => 50,
+            'C' => 100,
+            _ => 0,
+        })
+        .collect();
+    if v.contains(&0) {
+        return None;
+    }
+    let total = v
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            if v.get(i + 1).is_some_and(|&y| y > x) {
+                -(x as i64)
+            } else {
+                x as i64
+            }
+        })
+        .sum::<i64>();
+    u64::try_from(total).ok()
+}
+const MONTHS: [&str; 12] = [
+    "janvier",
+    "février",
+    "mars",
+    "avril",
+    "mai",
+    "juin",
+    "juillet",
+    "août",
+    "septembre",
+    "octobre",
+    "novembre",
+    "décembre",
+];
+
+/// Épelle un sigle : « SNCF » → « esse-enne-cé-effe ».
+pub(crate) fn spell(word: &str) -> String {
+    let names: Vec<&str> = word
+        .chars()
+        .filter_map(|c| {
+            Some(match c.to_ascii_uppercase() {
+                'A' => "a",
+                'B' => "bé",
+                'C' => "cé",
+                'D' => "dé",
+                'E' => "e",
+                'F' => "effe",
+                'G' => "gé",
+                'H' => "hache",
+                'I' => "i",
+                'J' => "ji",
+                'K' => "ka",
+                'L' => "elle",
+                'M' => "emme",
+                'N' => "enne",
+                'O' => "o",
+                'P' => "pé",
+                'Q' => "ku",
+                'R' => "erre",
+                'S' => "esse",
+                'T' => "té",
+                'U' => "u",
+                'V' => "vé",
+                'W' => "double-vé",
+                'X' => "ixe",
+                'Y' => "i-grec",
+                'Z' => "zède",
+                _ => return None,
+            })
+        })
+        .collect();
+    names.join("-")
+}
+
+type Rule = (Regex, Box<dyn Fn(&Captures) -> String + Send + Sync>);
+fn rule(p: &str, f: impl Fn(&Captures) -> String + Send + Sync + 'static) -> Rule {
+    // ~ : espace facultative (insécable comprise) ; N : nombre, décimales comprises.
+    (
+        Regex::new(
+            &p.replace('~', r"[^\S\r\n]?")
+                .replace("<N>", r"(\d+(?:,\d+)?)")
+                // Sinon `\d` accepte les chiffres des autres écritures.
+                .replace(r"\d", "[0-9]"),
+        )
+        .unwrap(),
+        Box::new(f),
+    )
+}
+fn date(d: &str, m: &str, y: &str) -> Option<String> {
+    let (d, m): (u64, usize) = (d.parse().ok()?, m.parse().ok()?);
+    (1..=31).contains(&d).then_some(())?;
+    let month = MONTHS.get(m.checked_sub(1)?)?;
+    let day = if d == 1 {
+        "premier".into()
+    } else {
+        cardinal(d)
+    };
+    Some(format!("{day} {month} {}", integer(y)))
+}
+fn unit(p: &'static str, one: &'static str, many: &'static str) -> Rule {
+    rule(&format!(r"<N>~{p}"), move |c| {
+        let female = ["tonne", "seconde", "livre", "calorie", "minute", "heure"]
+            .iter()
+            .any(|f| one.starts_with(f));
+        format!(
+            "{} {}",
+            gender(&c[1], female),
+            if is_one(&c[1]) { one } else { many }
+        )
+    })
+}
+fn gender(s: &str, female: bool) -> String {
+    let n = number(s);
+    if female && !s.contains(',') && n.ends_with("un") {
+        format!("{n}e")
+    } else {
+        n
+    }
+}
+
+static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+    let mut r = vec![
+        // Adresses.
+        rule(r"https?://(?:www\.)?", |_| String::new()),
+        rule(r"\bwww\.", |_| String::new()),
+        rule(r"([\w-])@([\w-])", |c| {
+            format!("{} arobase {}", &c[1], &c[2])
+        }),
+        rule(
+            r"(\p{L}[\w-]*)\.(fr|com|org|net|eu|io|ai|dev|be|ch|ca)\b",
+            |c| {
+                format!(
+                    "{} point {}",
+                    &c[1],
+                    if c[2].len() == 2 {
+                        spell(&c[2])
+                    } else {
+                        c[2].into()
+                    }
+                )
+            },
+        ),
+        // Téléphone : groupes de deux.
+        rule(
+            r"(?:\+33~|\b0)([1-9])((?:[ .\u{a0}\u{202f}-]?\d\d){4})\b",
+            |c| {
+                let rest: String = c[2].chars().filter(char::is_ascii_digit).collect();
+                let start = if c[0].starts_with('+') {
+                    format!("plus trente-trois, {}", integer(&c[1]))
+                } else {
+                    format!("zéro {}", integer(&c[1]))
+                };
+                let pairs: Vec<String> = (0..4).map(|i| integer(&rest[2 * i..2 * i + 2])).collect();
+                format!("{start}, {}", pairs.join(", "))
+            },
+        ),
+        rule(r"\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\b", |c| {
+            date(&c[1], &c[2], &c[3]).unwrap_or_else(|| c[0].into())
+        }),
+        rule(r"\b(\d{4})-(\d\d)-(\d\d)\b", |c| {
+            date(&c[3], &c[2], &c[1]).unwrap_or_else(|| c[0].into())
+        }),
+        rule(r"\b(\d{1,2}):(\d\d)(?::\d\d)?\b", |c| {
+            format!("{} h {}", &c[1], &c[2])
+        }),
+        rule(r"\b0(\d{3})[ .\u{a0}](\d{3})[ .\u{a0}](\d{3})\b", |c| {
+            format!(
+                "zéro {}, {}, {}",
+                integer(&c[1]),
+                integer(&c[2]),
+                integer(&c[3])
+            )
+        }),
+        rule(r"(^|[\s(])[-−–](\d)", |c| {
+            format!("{}moins {}", &c[1], &c[2])
+        }),
+        rule("~½", |_| " un demi".into()),
+        rule(r"\b([1-3])/([234])\b", |c| match (&c[1], &c[2]) {
+            ("1", "2") => "un demi".into(),
+            ("1", "3") => "un tiers".into(),
+            ("2", "3") => "deux tiers".into(),
+            ("1", "4") => "un quart".into(),
+            ("3", "4") => "trois quarts".into(),
+            _ => c[0].into(),
+        }),
+        rule(r"\b(\d+),([1-9]\d)~m\b", |c| {
+            format!(
+                "{} mètre{} {}",
+                integer(&c[1]),
+                if is_one(&c[1]) { "" } else { "s" },
+                integer(&c[2])
+            )
+        }),
+        // Milliers : « 1 248 ».
+        rule(r"\b\d{1,3}(?:[ \u{a0}\u{202f}]\d{3})+\b", |c| {
+            c[0].chars().filter(char::is_ascii_digit).collect()
+        }),
+        rule(r"\b[vV]\.?~(\d+(?:\.\d+)*)\b", |c| {
+            format!("version {}", &c[1])
+        }),
+        // Versions : « 1.100.1 » ; puis décimale à l'anglaise.
+        rule(r"\b\d+(?:\.\d+)+\b", |c| {
+            c[0].split('.')
+                .map(integer)
+                .collect::<Vec<_>>()
+                .join(" point ")
+        }),
+        // Heures (féminin, zéro de tête muet).
+        rule(r"\b24~h~/~24\b", |_| {
+            "vingt-quatre heures sur vingt-quatre".into()
+        }),
+        rule(r"\b7~j~/~7\b", |_| "sept jours sur sept".into()),
+        rule(r"\b<N>~[hH](?:~([0-5]\d)(?:~min)?)?\b", |c| {
+            let h = c[1].trim_start_matches('0');
+            let h = if h.is_empty() || h.starts_with(',') {
+                &c[1]
+            } else {
+                h
+            };
+            let head = format!(
+                "{} heure{}",
+                gender(h, true),
+                if is_one(h) { "" } else { "s" }
+            );
+            match c.get(2).map(|m| m.as_str()) {
+                None | Some("00") => head,
+                Some(m) => format!("{head} {}", gender(m.trim_start_matches('0'), true)),
+            }
+        }),
+        rule(r"~Mbits?/s\b", |_| " mégabits par seconde".into()),
+        rule(r"~Gbits?/s\b", |_| " gigabits par seconde".into()),
+        // « 10 €/mois », « 5 m/s ».
+        rule(
+            r"(\d~(?:€|\$|m|g|kg|l|L|Mo|Go))/(s\b|h\b|\p{Ll}{2})",
+            |c| {
+                let per = match &c[2] {
+                    "s" => "seconde",
+                    "h" => "heure",
+                    other => other,
+                };
+                format!("{} par {per}", &c[1])
+            },
+        ),
+        rule(r"\bkm/h\b", |_| "kilomètres-heure".into()),
+        // Monnaies.
+        rule(r"\b<N>~([kMG])~€", |c| {
+            let w = match &c[2] {
+                "k" => "mille",
+                "M" => {
+                    if is_one(&c[1]) {
+                        "million"
+                    } else {
+                        "millions"
+                    }
+                }
+                _ => {
+                    if is_one(&c[1]) {
+                        "milliard"
+                    } else {
+                        "milliards"
+                    }
+                }
+            };
+            format!(
+                "{} {w}{}",
+                number(&c[1]),
+                if w == "mille" { " euros" } else { " d'euros" }
+            )
+        }),
+        rule(r"([$£€])~<N>\b", |c| format!("{} {}", &c[2], &c[1])),
+        rule(r"\b<N>(~(?:millions?|milliards?))?~([€$£])", |c| {
+            let (one, many) = match &c[3] {
+                "€" => ("euro", "euros"),
+                "$" => ("dollar", "dollars"),
+                _ => ("livre", "livres"),
+            };
+            let female = one == "livre";
+            if let Some(scale) = c.get(2) {
+                return format!(
+                    "{} {} {}{many}",
+                    number(&c[1]),
+                    scale.as_str().trim(),
+                    if one == "euro" { "d'" } else { "de " }
+                );
+            }
+            let (whole, cents) = c[1].split_once(',').unwrap_or((&c[1], ""));
+            let head = format!(
+                "{} {}",
+                gender(whole, female),
+                if is_one(whole) { one } else { many }
+            );
+            match cents.len() {
+                1 => format!("{head} {}", integer(&format!("{cents}0"))),
+                2 if cents != "00" => format!("{head} {}", integer(cents.trim_start_matches('0'))),
+                0 | 2 => head,
+                _ => format!("{} {many}", number(&c[1])),
+            }
+        }),
+        rule(r"~%", |_| " pour cent".into()),
+        rule(r"~‰", |_| " pour mille".into()),
+    ];
+    for (p, one, many) in [
+        ("°~C\\b", "degré", "degrés"),
+        ("°~F\\b", "degré Fahrenheit", "degrés Fahrenheit"),
+        ("°", "degré", "degrés"),
+        ("km²", "kilomètre carré", "kilomètres carrés"),
+        ("m²", "mètre carré", "mètres carrés"),
+        ("m³", "mètre cube", "mètres cubes"),
+        ("km\\b", "kilomètre", "kilomètres"),
+        ("cm\\b", "centimètre", "centimètres"),
+        ("mm\\b", "millimètre", "millimètres"),
+        ("m\\b", "mètre", "mètres"),
+        ("kg\\b", "kilo", "kilos"),
+        ("mg\\b", "milligramme", "milligrammes"),
+        ("g\\b", "gramme", "grammes"),
+        ("t\\b", "tonne", "tonnes"),
+        ("cl\\b", "centilitre", "centilitres"),
+        ("ml\\b", "millilitre", "millilitres"),
+        ("[lL]\\b", "litre", "litres"),
+        ("min\\b", "minute", "minutes"),
+        ("ms\\b", "milliseconde", "millisecondes"),
+        ("s\\b", "seconde", "secondes"),
+        ("j\\b", "jour", "jours"),
+        ("[kK]o\\b", "kilooctet", "kilooctets"),
+        ("Mo\\b", "mégaoctet", "mégaoctets"),
+        ("Go\\b", "gigaoctet", "gigaoctets"),
+        ("To\\b", "téraoctet", "téraoctets"),
+        ("kWh\\b", "kilowattheure", "kilowattheures"),
+        ("kW\\b", "kilowatt", "kilowatts"),
+        ("W\\b", "watt", "watts"),
+        ("V\\b", "volt", "volts"),
+        ("GHz\\b", "gigahertz", "gigahertz"),
+        ("MHz\\b", "mégahertz", "mégahertz"),
+        ("kHz\\b", "kilohertz", "kilohertz"),
+        ("Hz\\b", "hertz", "hertz"),
+        ("heures?\\b", "heure", "heures"),
+        ("minutes?\\b", "minute", "minutes"),
+        ("secondes?\\b", "seconde", "secondes"),
+        ("tonnes?\\b", "tonne", "tonnes"),
+    ] {
+        r.push(unit(p, one, many));
+    }
+    r.extend([
+        // Ordinaux, siècles, souverains.
+        rule(r"\b1(?:re|ère)\b", |_| "première".into()),
+        rule(r"\b1er\b", |_| "premier".into()),
+        rule(r"\b(\d+)(?:e|è|ème|ième)\b", |c| ordinal(c[1].parse().unwrap_or(0))),
+        rule(r"\b([IVX]+)(?:e|è|ème)\b", |c| roman(&c[1]).map_or(c[0].into(), ordinal)),
+        rule(r"\b(Louis|Henri|Charles|François|Philippe|Napoléon|Jean-Paul|Benoît|Léon|Pie|Élisabeth|chapitre|tome|partie|Chapitre|Tome|Partie) ([IVXLC]+)\b",
+            |c| roman(&c[2]).map_or(c[0].into(), |n| format!("{} {}", &c[1], match n { 1 if !c[1].to_lowercase().starts_with(['c', 't', 'p']) || &c[1] == "Charles" || &c[1] == "Philippe" || &c[1] == "Pie" => "premier".into(), _ => cardinal(n) }))),
+        // Abréviations.
+        rule(r"\bM\.([^\S\r\n]+\p{Lu})", |c| format!("Monsieur{}", &c[1])),
+        rule(r"\bMM\.", |_| "Messieurs".into()), rule(r"\bMme\b", |_| "Madame".into()), rule(r"\bMlle\b", |_| "Mademoiselle".into()),
+        rule(r"\b(?:Dr|Pr)\b\.?", |c| if c[0].starts_with('D') { "Docteur".into() } else { "Professeur".into() }),
+        rule(r"\b[nN][°º]~", |_| "numéro ".into()), rule(r"\betc\.", |_| "et cetera.".into()),
+        // Signes entre nombres.
+        rule(r"(\d)~[-–](\d)", |c| format!("{} à {}", &c[1], &c[2])),
+        rule(r"(\d)~/~(\d)", |c| format!("{} sur {}", &c[1], &c[2])),
+        rule(r"(\d)~[×x*]~(\d)", |c| format!("{} fois {}", &c[1], &c[2])),
+        rule(r"~\+~", |_| " plus ".into()), rule(r"~=~", |_| " égale ".into()), rule(r"~&~", |_| " et ".into()),
+        // « 81 tables » : féminin des noms les plus courants.
+        rule(r"\b(\d*1)~(années?|fois|pages?|personnes?|places?|semaines?|voix|femmes?|filles?|chaises?|tables?|lignes?|photos?|questions?|réponses?|chambres?|voitures?|villes?|langues?|phrases?)\b",
+            |c| format!("{} {}", gender(&c[1], true), &c[2])),
+        // Ce qui reste : nombres, même collés à des lettres (« MP3 », « GPT-5 »).
+        rule(r"(\p{L}-?)?(\d+(?:,\d+)?)(\p{L})?", |c| {
+            let before = c.get(1).map_or(String::new(), |m| format!("{} ", m.as_str().trim_end_matches('-')));
+            let after = c.get(3).map_or(String::new(), |m| format!(" {}", m.as_str()));
+            format!("{before}{}{after}", number(&c[2]))
+        }),
+    ]);
+    r
+});
+
+/// Écrit en toutes lettres tout ce qui contient un chiffre, et les
+/// abréviations courantes.
+pub(crate) fn spell_out(text: &str) -> String {
+    let mut t = text.to_owned();
+    for (re, f) in RULES.iter() {
+        if re.is_match(&t) {
+            t = re.replace_all(&t, |c: &Captures| f(c)).into_owned();
+        }
+    }
+    // Chiffres qu'une règle aurait laissés côte à côte.
+    let last = &RULES.last().unwrap();
+    while last.0.is_match(&t) {
+        t = last
+            .0
+            .replace_all(&t, |c: &Captures| (last.1)(c))
+            .into_owned();
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn numbers() {
+        for (n, s) in [
+            (0, "zéro"),
+            (21, "vingt et un"),
+            (71, "soixante et onze"),
+            (80, "quatre-vingts"),
+            (81, "quatre-vingt-un"),
+            (91, "quatre-vingt-onze"),
+            (99, "quatre-vingt-dix-neuf"),
+            (100, "cent"),
+            (200, "deux cents"),
+            (201, "deux cent un"),
+            (1000, "mille"),
+            (1999, "mille neuf cent quatre-vingt-dix-neuf"),
+            (80_000, "quatre-vingt mille"),
+            (200_000, "deux cent mille"),
+            (2_000_000, "deux millions"),
+            (1_248, "mille deux cent quarante-huit"),
+        ] {
+            assert_eq!(cardinal(n), s);
+        }
+        for (n, s) in [
+            (1, "premier"),
+            (2, "deuxième"),
+            (4, "quatrième"),
+            (5, "cinquième"),
+            (9, "neuvième"),
+            (20, "vingtième"),
+            (21, "vingt et unième"),
+            (80, "quatre-vingtième"),
+            (100, "centième"),
+        ] {
+            assert_eq!(ordinal(n), s);
+        }
+    }
+    #[test]
+    fn words_are_kept() {
+        for s in [
+            "Le",
+            "Ce",
+            "De",
+            "Les",
+            "Il vit là-bas.",
+            "La vie, c'est-à-dire tout.",
+            "MM",
+            "Xavier",
+            "mix",
+        ] {
+            assert_eq!(spell_out(s), s);
+        }
+        assert_eq!(spell_out("-5 °C"), "moins cinq degrés");
+        assert_eq!(
+            spell_out("81 tables et 11 pages"),
+            "quatre-vingt-une tables et onze pages"
+        );
+        assert_eq!(
+            spell_out("10 €/mois, 300 Mbit/s, 5 m/s, 130 km/h"),
+            "dix euros par mois, trois cents mégabits par seconde, cinq mètres par seconde, cent trente kilomètres-heure"
+        );
+        assert_eq!(
+            spell_out("la v2.1 et la V3"),
+            "la version deux point un et la version trois"
+        );
+        assert_eq!(
+            spell_out("a@exemple.fr"),
+            "a arobase exemple point effe-erre"
+        );
+        assert_eq!(
+            spell_out("au Ve, XIXe et XXIe siècle"),
+            "au cinquième, dix-neuvième et vingt et unième siècle"
+        );
+    }
+    #[test]
+    fn no_digit_is_left() {
+        // Mélanges pseudo-aléatoires de chiffres, signes et lettres.
+        let alphabet: Vec<char> = "0123456789012345,.:/- hke€%°MXIVnm$+x\u{a0}²"
+            .chars()
+            .collect();
+        let mut x = 12345u64;
+        for _ in 0..20_000 {
+            let s: String = (0..14)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    alphabet[(x % alphabet.len() as u64) as usize]
+                })
+                .collect();
+            let t = spell_out(&s);
+            assert!(!t.contains(|c: char| c.is_ascii_digit()), "{s:?} → {t:?}");
+        }
+    }
+}

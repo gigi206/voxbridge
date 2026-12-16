@@ -311,8 +311,30 @@ pub enum ReaderEngine {
     /// épuisés ou si Google est injoignable.
     #[default]
     Gemini,
-    /// Voix locale (Piper siwis), sans limite ni connexion.
+    /// Voix locale ([`LocalVoice`]), sans limite ni connexion.
     Local,
+}
+
+/// Voix locale de la lecture, qui prend aussi le relais de Gemini.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalVoice {
+    /// Pocket TTS, voix Estelle : bien plus naturelle (choisie à l'écoute).
+    #[default]
+    Pocket,
+    /// Piper siwis : plus légère et plus rapide.
+    Siwis,
+}
+
+impl LocalVoice {
+    pub const ALL: [Self; 2] = [Self::Pocket, Self::Siwis];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pocket => "Pocket",
+            Self::Siwis => "siwis",
+        }
+    }
 }
 
 /// Lecture à voix haute.
@@ -320,6 +342,8 @@ pub enum ReaderEngine {
 #[serde(default)]
 pub struct ReaderConfig {
     pub engine: ReaderEngine,
+    /// Voix locale préférée ; l'autre sert si elle seule est téléchargée.
+    pub local_voice: LocalVoice,
     /// Voix de la bibliothèque Gemini TTS (`voxbridge voices`).
     pub gemini_voice: String,
 }
@@ -328,6 +352,7 @@ impl Default for ReaderConfig {
     fn default() -> Self {
         Self {
             engine: ReaderEngine::Gemini,
+            local_voice: LocalVoice::default(),
             gemini_voice: DEFAULT_GEMINI_VOICE.to_owned(),
         }
     }
@@ -938,6 +963,10 @@ mod tests {
         assert_eq!(cfg.hibiki.weights.hf_repo(), "kyutai/hibiki-1b-rs-q8");
         assert_eq!(cfg.reader.gemini_voice, "fr-fr-advisor-1");
         assert_eq!(cfg.reader.engine, ReaderEngine::Gemini);
+        // Fichier d'avant le choix de la voix locale.
+        let old: ReaderConfig = toml::from_str("engine = \"local\"").unwrap();
+        assert_eq!(old.engine, ReaderEngine::Local);
+        assert_eq!(old.local_voice, LocalVoice::Pocket);
         assert_eq!(cfg.gemini.model, "gemini-3.5-live-translate-preview");
         assert_eq!(
             cfg.gemini.tts_models,
