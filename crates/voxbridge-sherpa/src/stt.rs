@@ -1,7 +1,7 @@
 //! Chaînes de reconnaissance locales (spike S-h §12-13 et §17) :
-//! - sous-titres : Silero découpe la parole, Nemotron (en flux) ou Cohere Nano
-//!   (segment retranscrit toutes les 0,5 s) l'affiche en direct, Cohere
-//!   (facultatif avec Nemotron) réécrit chaque segment terminé ;
+//! - sous-titres : Silero découpe la parole, puis Nemotron (en flux) l'écrit
+//!   seul, ou Cohere Nano l'affiche en direct (segment retranscrit toutes les
+//!   0,5 s) et Cohere réécrit chaque segment terminé ;
 //! - dictée Cohere : morceaux coupés aux pauses (12 s au plus), transcrits
 //!   pendant l'appui, recollés au relâchement. La dictée Nemotron n'a besoin que de [`NemotronStream`].
 //!   Cohere perd parfois la ponctuation d'un morceau, sans régularité.
@@ -88,12 +88,15 @@ struct Pending {
     reply: mpsc::Receiver<Result<String, String>>,
 }
 
-/// Moteur qui écrit pendant la parole.
-pub enum Live {
+/// Modèles des sous-titres locaux.
+pub enum SubtitleModels {
     Nemotron(Arc<Nemotron>),
-    /// Cohere Nano, qui ne connaît pas le flux : le segment en cours est
-    /// retranscrit en entier à chaque fois.
-    Nano(CohereWorker),
+    /// `nano` ne connaît pas le flux : le segment en cours est retranscrit en
+    /// entier à chaque fois. `last` réécrit les segments terminés.
+    Cohere {
+        nano: CohereWorker,
+        last: CohereWorker,
+    },
 }
 
 /// Segment en cours.
@@ -149,14 +152,12 @@ fn unfinished(text: &str) -> &str {
     text.trim_end_matches(|c: char| ".…,;:".contains(c) || c.is_whitespace())
 }
 
-/// Sous-titres locaux : moteur en direct seul, ou réécrit par Cohere.
+/// Sous-titres locaux.
 pub struct LocalSubtitles {
-    live: Live,
-    cohere: Option<CohereWorker>,
+    models: SubtitleModels,
     vad: Vad,
-    /// Langue du direct (« fr », ou « auto » pour Nemotron) et de Cohere (« fr »).
-    live_lang: String,
-    cohere_lang: String,
+    /// « fr », ou « auto » pour Nemotron.
+    lang: String,
     recent: Recent,
     stream: Option<(u64, LiveSegment, usize)>,
     next_id: u64,
@@ -165,19 +166,11 @@ pub struct LocalSubtitles {
 
 impl LocalSubtitles {
     /// `vad` : réglé avec [`SUBTITLE_SILENCE`] et [`SUBTITLE_MAX_SPEECH`].
-    pub fn new(
-        live: Live,
-        cohere: Option<CohereWorker>,
-        vad: Vad,
-        live_lang: &str,
-        cohere_lang: &str,
-    ) -> Self {
+    pub fn new(models: SubtitleModels, vad: Vad, lang: &str) -> Self {
         Self {
-            live,
-            cohere,
+            models,
             vad,
-            live_lang: live_lang.to_owned(),
-            cohere_lang: cohere_lang.to_owned(),
+            lang: lang.to_owned(),
             recent: Recent {
                 keep: Some(KEEP),
                 ..Recent::default()
@@ -227,9 +220,9 @@ impl LocalSubtitles {
                 VadEvent::Started(at) => {
                     let id = self.next_id;
                     self.next_id += 1;
-                    let segment = match &self.live {
-                        Live::Nemotron(model) => {
-                            let mut stream = NemotronStream::new(model.clone(), &self.live_lang);
+                    let segment = match &self.models {
+                        SubtitleModels::Nemotron(model) => {
+                            let mut stream = NemotronStream::new(model.clone(), &self.lang);
                             if let Some(text) =
                                 stream.accept(&self.recent.range(at.saturating_sub(PRE_ROLL)..*at))
                             {
@@ -240,11 +233,11 @@ impl LocalSubtitles {
                             }
                             LiveSegment::Nemotron(stream)
                         }
-                        Live::Nano(worker) => {
+                        SubtitleModels::Cohere { nano, .. } => {
                             let start = at.saturating_sub(NANO_PRE_ROLL);
                             let mut segment = Redecoded {
-                                worker: worker.clone(),
-                                lang: self.live_lang.clone(),
+                                worker: nano.clone(),
+                                lang: self.lang.clone(),
                                 start,
                                 asked: start,
                                 reply: None,
@@ -273,14 +266,18 @@ impl LocalSubtitles {
             }
         };
         let (start, end) = (seconds(range.start), seconds(range.end));
+        let last = match &self.models {
+            SubtitleModels::Nemotron(_) => None,
+            SubtitleModels::Cohere { last, .. } => Some(last),
+        };
         out.push(SttEvent::Final {
             id,
             text: text.clone(),
             start: Some(start),
             end: Some(end),
-            provisional: self.cohere.is_some(),
+            provisional: last.is_some(),
         });
-        if let Some(cohere) = &self.cohere {
+        if let Some(last) = last {
             let audio = self
                 .recent
                 .range(range.start.saturating_sub(MARGIN_BEFORE)..range.end + MARGIN_AFTER);
@@ -289,7 +286,7 @@ impl LocalSubtitles {
                 start,
                 end,
                 fallback: text,
-                reply: cohere.submit(audio, &self.cohere_lang, false),
+                reply: last.submit(audio, &self.lang, false),
             });
         }
     }
@@ -336,11 +333,9 @@ impl LocalSubtitles {
 /// garderaient leur mémoire après les sous-titres.
 impl Drop for LocalSubtitles {
     fn drop(&mut self) {
-        if let Live::Nano(worker) = &self.live {
-            worker.stop();
-        }
-        if let Some(cohere) = &self.cohere {
-            cohere.stop();
+        if let SubtitleModels::Cohere { nano, last } = &self.models {
+            nano.stop();
+            last.stop();
         }
     }
 }

@@ -13,7 +13,7 @@ pub enum SttEvent {
     Partial { id: u64, text: String },
     /// Texte d'un segment terminé, bornes en secondes depuis le début du
     /// flux si elles sont connues. `provisional` : un texte plus juste suivra
-    /// sous le même `id` (hybride local : Nemotron, puis Cohere).
+    /// sous le même `id` (Cohere local : Nano, puis 2B).
     Final {
         id: u64,
         text: String,

@@ -84,7 +84,7 @@ pub struct Reply {
     pub segments: Vec<SegmentKey>,
     /// Se termine par le texte provisoire de la phrase en cours.
     pub in_progress: bool,
-    /// Un de ses segments attend un texte plus juste (hybride local).
+    /// Un de ses segments attend un texte plus juste (Cohere local).
     pub provisional: bool,
     /// Fin de son dernier segment, si elle est connue.
     pub end: Option<f64>,

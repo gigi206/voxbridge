@@ -225,7 +225,7 @@ fn dictation(d: &DictationConfig, transcribe_model: &str) -> (Engine, Vec<Engine
 }
 
 /// Sous-titres : Silero sert toujours (fins de parole) ; le relais de
-/// Gemini est local (Nemotron, réécrit par Cohere).
+/// Gemini est local (Cohere, ou Nemotron pour les langues que Cohere ignore).
 fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine>) {
     match s.engine {
         SubtitleEngine::Gemini => (
@@ -235,8 +235,12 @@ fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine
             },
             if s.fallback {
                 vec![local(
-                    "relais local · Nemotron puis Cohere",
-                    &[LocalPart::Nemotron, LocalPart::Cohere],
+                    "relais local · Cohere ou Nemotron",
+                    &[
+                        LocalPart::CohereNano,
+                        LocalPart::Cohere,
+                        LocalPart::Nemotron,
+                    ],
                 )]
             } else {
                 Vec::new()
@@ -244,13 +248,6 @@ fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine
         ),
         SubtitleEngine::Nemotron => (
             local("Nemotron", &[LocalPart::Nemotron, LocalPart::Silero]),
-            Vec::new(),
-        ),
-        SubtitleEngine::Hybrid => (
-            local(
-                "Hybride · Nemotron puis Cohere",
-                &[LocalPart::Nemotron, LocalPart::Cohere, LocalPart::Silero],
-            ),
             Vec::new(),
         ),
         SubtitleEngine::Cohere => (
@@ -576,9 +573,8 @@ mod tests {
                 SubtitleEngine::Gemini => s.fallback,
                 engine => engine != SubtitleEngine::Cohere,
             },
-            LocalPart::CohereNano => s.engine == SubtitleEngine::Cohere,
-            LocalPart::Cohere => {
-                matches!(s.engine, SubtitleEngine::Hybrid | SubtitleEngine::Cohere)
+            LocalPart::CohereNano | LocalPart::Cohere => {
+                s.engine == SubtitleEngine::Cohere
                     || (s.engine == SubtitleEngine::Gemini && s.fallback)
             }
             LocalPart::Speakers => s.speakers && s.app.is_some(),
@@ -616,7 +612,6 @@ mod tests {
         for engine in [
             SubtitleEngine::Gemini,
             SubtitleEngine::Nemotron,
-            SubtitleEngine::Hybrid,
             SubtitleEngine::Cohere,
         ] {
             for fallback in [false, true] {
@@ -673,7 +668,7 @@ mod tests {
         cfg.dictation.enabled = true;
         cfg.dictation.engine = DictationEngine::Cohere;
         cfg.dictation.fallback = Some(LocalAsr::Nemotron);
-        cfg.subtitles.engine = SubtitleEngine::Hybrid;
+        cfg.subtitles.engine = SubtitleEngine::Cohere;
         cfg.subtitles.fallback = true;
         cfg.subtitles.translate = true;
         cfg.assistant = AssistantConfig {

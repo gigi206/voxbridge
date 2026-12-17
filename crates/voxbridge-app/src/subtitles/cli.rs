@@ -23,8 +23,6 @@ use crate::{monitor, secrets, settings};
 pub enum EngineArg {
     Gemini,
     Nemotron,
-    /// Nemotron en direct, réécrit par Cohere à la fin de chaque phrase.
-    Hybride,
     /// Cohere Nano en direct, réécrit par Cohere à la fin de chaque phrase.
     Cohere,
 }
@@ -96,7 +94,6 @@ fn engine(arg: EngineArg) -> SubtitleEngine {
     match arg {
         EngineArg::Gemini => SubtitleEngine::Gemini,
         EngineArg::Nemotron => SubtitleEngine::Nemotron,
-        EngineArg::Hybride => SubtitleEngine::Hybrid,
         EngineArg::Cohere => SubtitleEngine::Cohere,
     }
 }

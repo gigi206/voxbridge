@@ -13,7 +13,7 @@
 //!   détection de Gemini décroche sur une parole continue (rien, ou ≈ 10 s
 //!   perdues ; essai du 2026-10-19) et ses fins d'énoncé arrivent ≈ 1,5 s trop
 //!   tard (spike S-i). Sans Silero, Gemini découpe lui-même.
-//! - Quand Gemini échoue, Nemotron prend le relais (s'il est installé), avec
+//! - Quand Gemini échoue, Cohere ou Nemotron prend le relais (installé), avec
 //!   des identifiants de segments décalés pour ne rien écraser.
 //! - Plusieurs interlocuteurs (option, voie Interlocuteur) : chaque phrase
 //!   découpée par Silero reçoit une empreinte de voix (TitaNet), regroupée
@@ -43,7 +43,7 @@ use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_gemini::turns::GeminiTurns;
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, Vad, VadEvent};
 use voxbridge_sherpa::speakers::VoicePrint;
-use voxbridge_sherpa::stt::{self as local, Live, LocalSubtitles};
+use voxbridge_sherpa::stt::{self as local, LocalSubtitles, SubtitleModels};
 
 use voxbridge_audio_pw::AppCaptureStats;
 
@@ -382,14 +382,6 @@ enum Engine {
     Translate(Box<Translation>),
 }
 
-/// Relais nommé dans les messages.
-fn relay_name(engine: &Engine) -> &'static str {
-    match engine.name() {
-        "hybride" => "le moteur hybride (Nemotron et Cohere)",
-        _ => "Nemotron",
-    }
-}
-
 impl Engine {
     fn name(&self) -> &'static str {
         match self {
@@ -456,11 +448,6 @@ fn subtitle_vad() -> Result<Vad, String> {
     Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)
 }
 
-fn cohere_worker() -> Result<CohereWorker, String> {
-    let file = installed(AsrModel::Cohere)?.join(asr::COHERE.0);
-    CohereWorker::spawn(file, asr::cohere_threads()).map_err(|e| e.to_string())
-}
-
 impl VoiceWorker {
     fn send(&self, event: SubtitleEvent) {
         let _ = self.events.send(event);
@@ -495,27 +482,13 @@ impl VoiceWorker {
         Ok(Engine::Gemini(stt, rx))
     }
 
-    /// Nemotron en direct, réécrit par Cohere si `hybrid`.
-    fn local(&self, hybrid: bool) -> Result<Engine, String> {
-        let live = language(LocalAsr::Nemotron, &self.lang)?;
-        let last = if hybrid {
-            language(LocalAsr::Cohere, &self.lang)?
-        } else {
-            live.clone()
-        };
+    fn nemotron(&self) -> Result<Engine, String> {
+        let lang = language(LocalAsr::Nemotron, &self.lang)?;
         let nemotron = Nemotron::load(&installed(AsrModel::Nemotron)?, NEMOTRON_THREADS)?;
-        let vad = subtitle_vad()?;
-        let cohere = hybrid.then(cohere_worker).transpose()?;
-        let name = if hybrid { "hybride" } else { "Nemotron" };
+        let models = SubtitleModels::Nemotron(nemotron);
         Ok(Engine::Local(
-            Box::new(LocalSubtitles::new(
-                Live::Nemotron(nemotron),
-                cohere,
-                vad,
-                &live,
-                &last,
-            )),
-            name,
+            Box::new(LocalSubtitles::new(models, subtitle_vad()?, &lang)),
+            "Nemotron",
         ))
     }
 
@@ -523,32 +496,27 @@ impl VoiceWorker {
     fn cohere(&self) -> Result<Engine, String> {
         let lang = language(LocalAsr::Cohere, &self.lang)?;
         let nano = installed(AsrModel::CohereNano)?.join(asr::COHERE_NANO.0);
+        let last = installed(AsrModel::Cohere)?.join(asr::COHERE.0);
         let vad = subtitle_vad()?;
-        let cohere = cohere_worker()?;
-        let nano = CohereWorker::spawn(nano, asr::NANO_THREADS).map_err(|e| e.to_string())?;
+        let spawn = |file, threads| CohereWorker::spawn(file, threads).map_err(|e| e.to_string());
+        let models = SubtitleModels::Cohere {
+            nano: spawn(nano, asr::NANO_THREADS)?,
+            last: spawn(last, asr::cohere_threads())?,
+        };
         Ok(Engine::Local(
-            Box::new(LocalSubtitles::new(
-                Live::Nano(nano),
-                Some(cohere),
-                vad,
-                &lang,
-                &lang,
-            )),
+            Box::new(LocalSubtitles::new(models, vad, &lang)),
             "Cohere",
         ))
     }
 
-    /// Relais de Gemini : hybride si Cohere est installé et la langue connue de lui
-    /// (sous-titres : 3,5 % d'erreurs contre 12,9 % pour Nemotron seul, S-h
-    /// §13, avec Cohere 03-2026 ; 2.0 fait aussi bien), sinon Nemotron seul.
+    /// Relais de Gemini : Cohere si ses modèles sont installés et la langue
+    /// connue de lui (2 mots faux sur 428, contre 49 pour Nemotron), sinon
+    /// Nemotron.
     fn relay(&self) -> Result<Engine, String> {
-        if installed(AsrModel::Cohere).is_ok()
-            && LocalAsr::Cohere.language(&self.lang).is_some()
-            && let Ok(engine) = self.local(true)
-        {
-            return Ok(engine);
-        }
-        self.local(false)
+        self.cohere().or_else(|cohere| {
+            self.nemotron()
+                .map_err(|nemotron| format!("{cohere} ; {nemotron}"))
+        })
     }
 
     /// Empreinte de voix (plusieurs interlocuteurs) ; Silero découpe les phrases.
@@ -570,8 +538,7 @@ impl VoiceWorker {
     fn first_engine(&self) -> Result<Engine, String> {
         let primary = match self.engine {
             SubtitleEngine::Gemini => self.gemini(),
-            SubtitleEngine::Nemotron => self.local(false),
-            SubtitleEngine::Hybrid => self.local(true),
+            SubtitleEngine::Nemotron => self.nemotron(),
             SubtitleEngine::Cohere => self.cohere(),
         };
         match primary {
@@ -581,7 +548,7 @@ impl VoiceWorker {
                     voice: self.voice,
                     message: format!(
                         "Gemini indisponible ({e}) : {} prend le relais{}",
-                        relay_name(&engine),
+                        engine.name(),
                         self.untranslated()
                     ),
                 });
@@ -812,7 +779,7 @@ impl VoiceWorker {
                             voice: self.voice,
                             message: format!(
                                 "Gemini arrêté ({error}) : {} prend le relais{}",
-                                relay_name(&engine),
+                                engine.name(),
                                 self.untranslated()
                             ),
                         });

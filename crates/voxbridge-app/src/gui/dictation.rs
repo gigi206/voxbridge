@@ -668,7 +668,7 @@ impl VoxApp {
                 ui.end_row();
             });
         let relay = d.fallback.filter(|_| local.is_none());
-        speech_lang_note(ui, &d.language, engines, relay);
+        speech_lang_note(ui, &d.language, engines, relay.as_slice());
         ui.label(theme::hint(
             "Le micro n'est ouvert que pendant l'appui. On peut dicter pendant une traduction.",
         ));

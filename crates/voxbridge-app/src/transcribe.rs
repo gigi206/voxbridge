@@ -16,7 +16,7 @@ use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_gemini::models::Family;
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, NemotronStream, Vad};
-use voxbridge_sherpa::stt::{self as local, CohereDictation, Live, LocalSubtitles};
+use voxbridge_sherpa::stt::{self as local, CohereDictation, LocalSubtitles, SubtitleModels};
 
 use crate::dictation::{gemini_languages, local::language};
 use crate::secrets;
@@ -27,8 +27,6 @@ pub enum EngineArg {
     Nemotron,
     /// En sous-titres : Cohere Nano en direct, Cohere pour le texte définitif.
     Cohere,
-    /// Sous-titres : Nemotron en direct, Cohere pour le texte définitif.
-    Hybride,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -159,9 +157,6 @@ pub fn run(args: TranscribeArgs) -> Result<()> {
 }
 
 fn dictation(args: &TranscribeArgs) -> Result<()> {
-    if args.engine == EngineArg::Hybride {
-        bail!("le moteur hybride ne sert qu'aux sous-titres");
-    }
     let mut report = String::new();
     let mut lags = Vec::new();
     let mut gemini_stt = None;
@@ -176,7 +171,6 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
             )
         }
         EngineArg::Cohere => cohere_worker = Some(cohere(args)?),
-        EngineArg::Hybride => unreachable!(),
     }
     for path in &args.files {
         let samples = asr::read_wav_16k(path).map_err(anyhow::Error::msg)?;
@@ -222,7 +216,6 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
                 let text = dictation.finish().map_err(anyhow::Error::msg)?;
                 (text, t.elapsed())
             }
-            EngineArg::Hybride => unreachable!(),
         };
         let name = clip_name(path);
         let line = format!(
@@ -278,33 +271,21 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
             let (stt, rx) = gemini(args, Mode::Subtitles)?;
             Runner::Gemini(stt, rx)
         }
-        EngineArg::Nemotron | EngineArg::Hybride => {
+        EngineArg::Nemotron => {
             let nemotron = Nemotron::load(&model_dir(args, AsrModel::Nemotron)?, 4)
                 .map_err(anyhow::Error::msg)?;
-            let (worker, silero) = if args.engine == EngineArg::Hybride {
-                let (worker, silero) = cohere(args)?;
-                (Some(worker), silero)
-            } else {
-                (None, model_dir(args, AsrModel::Silero)?.join(asr::SILERO.0))
-            };
+            let silero = model_dir(args, AsrModel::Silero)?.join(asr::SILERO.0);
             let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)
                 .map_err(anyhow::Error::msg)?;
-            let live = local_lang(args, LocalAsr::Nemotron)?;
-            let last = match worker {
-                Some(_) => local_lang(args, LocalAsr::Cohere)?,
-                None => live.clone(),
-            };
             Runner::Local(Box::new(LocalSubtitles::new(
-                Live::Nemotron(nemotron),
-                worker,
+                SubtitleModels::Nemotron(nemotron),
                 vad,
-                &live,
-                &last,
+                &local_lang(args, LocalAsr::Nemotron)?,
             )))
         }
         EngineArg::Cohere => {
             let lang = local_lang(args, LocalAsr::Cohere)?;
-            let (worker, silero) = cohere(args)?;
+            let (last, silero) = cohere(args)?;
             let nano = model_dir(args, AsrModel::CohereNano)?.join(asr::COHERE_NANO.0);
             let nano = CohereWorker::spawn(nano, asr::NANO_THREADS)?;
             // Fichier lu hors des délais mesurés.
@@ -315,10 +296,8 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
             let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)
                 .map_err(anyhow::Error::msg)?;
             Runner::Local(Box::new(LocalSubtitles::new(
-                Live::Nano(nano),
-                Some(worker),
+                SubtitleModels::Cohere { nano, last },
                 vad,
-                &lang,
                 &lang,
             )))
         }

@@ -897,9 +897,9 @@ pub enum SubtitleEngine {
     Gemini,
     /// Nemotron en local (texte en direct, le plus rapide).
     Nemotron,
-    /// Nemotron en direct, réécrit par Cohere à la fin de chaque phrase.
-    Hybrid,
     /// Cohere Nano en direct, réécrit par Cohere à la fin de chaque phrase.
+    /// Remplace l'ancien moteur hybride (Nemotron puis Cohere).
+    #[serde(alias = "hybrid")]
     Cohere,
 }
 
@@ -909,7 +909,6 @@ impl SubtitleEngine {
         match self {
             SubtitleEngine::Gemini => &[],
             SubtitleEngine::Nemotron => &[LocalAsr::Nemotron],
-            SubtitleEngine::Hybrid => &[LocalAsr::Nemotron, LocalAsr::Cohere],
             SubtitleEngine::Cohere => &[LocalAsr::Cohere],
         }
     }
@@ -930,7 +929,7 @@ pub struct SubtitlesConfig {
     /// `node.name` du micro (défaut : source par défaut).
     pub mic: Option<String>,
     pub engine: SubtitleEngine,
-    /// Nemotron prend le relais quand Gemini échoue, s'il est installé.
+    /// Cohere, ou Nemotron, prend le relais quand Gemini échoue, s'il est installé.
     pub fallback: bool,
     /// Langue parlée par l'interlocuteur (BCP-47, ou « auto »).
     pub app_language: Lang,
@@ -1345,6 +1344,15 @@ mod tests {
 
         let back: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn former_hybrid_subtitles_use_cohere() {
+        let old = r#"{"subtitles":{"engine":"hybrid"}}"#;
+        let cfg: AppConfig = serde_json::from_str(old).unwrap();
+        assert_eq!(cfg.subtitles.engine, SubtitleEngine::Cohere);
+        let back = serde_json::to_string(&cfg.subtitles).unwrap();
+        assert!(back.contains(r#""engine":"cohere""#), "{back}");
     }
 
     #[test]

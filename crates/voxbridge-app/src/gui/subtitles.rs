@@ -269,7 +269,7 @@ fn entry_line(ui: &mut egui::Ui, line: &Line) {
         8.0,
         TextFormat::simple(theme::semibold(13.0), line.color),
     );
-    // Texte provisoire (hybride) : plus pâle jusqu'à sa réécriture.
+    // Texte provisoire (Cohere) : plus pâle jusqu'à sa réécriture.
     let color = if e.provisional {
         theme::TEXT_SUB
     } else {
@@ -597,7 +597,11 @@ impl VoxApp {
                 .color(theme::WARNING),
             );
         }
-        let relay = (gemini && s.fallback).then_some(LocalAsr::Nemotron);
+        let relay: &[LocalAsr] = if gemini && s.fallback {
+            &[LocalAsr::Cohere, LocalAsr::Nemotron]
+        } else {
+            &[]
+        };
         let mut spoken = Vec::new();
         if s.app.is_some() {
             spoken.push(&s.app_language);
@@ -629,14 +633,6 @@ impl VoxApp {
                     SubtitleEngine::Nemotron,
                     "Nemotron · local",
                     Some("Rapide et léger, un peu moins juste ; rien n'est envoyé."),
-                ),
-                (
-                    SubtitleEngine::Hybrid,
-                    "hybride · local",
-                    Some(
-                        "Nemotron en direct, réécrit par Cohere à la fin de chaque phrase ; \
-                         2,4 Go de mémoire pendant les sous-titres.",
-                    ),
                 ),
                 (
                     SubtitleEngine::Cohere,
@@ -707,8 +703,8 @@ impl VoxApp {
                     "Si Gemini échoue, le moteur local prend le relais",
                 )
                 .on_hover_text(
-                    "Hybride (Nemotron puis Cohere, presque aussi juste que Gemini) si Cohere \
-                     est installé et la langue précise ; sinon Nemotron seul, moins juste.",
+                    "Cohere (presque aussi juste que Gemini) si ses deux modèles sont installés \
+                     et qu'il connaît la langue ; sinon Nemotron, moins juste.",
                 );
                 if self.key.is_none() {
                     theme::callout(
@@ -719,7 +715,7 @@ impl VoxApp {
                     );
                 }
             }
-            SubtitleEngine::Nemotron | SubtitleEngine::Hybrid | SubtitleEngine::Cohere => {
+            SubtitleEngine::Nemotron | SubtitleEngine::Cohere => {
                 ui.label(theme::hint(
                     "Sur ton ordinateur : rien n'est envoyé. Le texte s'écrit pendant que \
                      la personne parle.",
@@ -728,14 +724,11 @@ impl VoxApp {
         }
         let fallback = engine == SubtitleEngine::Gemini && self.cfg.subtitles.fallback;
         let mut models = vec![AsrModel::Silero];
-        let nano = engine == SubtitleEngine::Cohere;
-        if nano {
-            models.push(AsrModel::CohereNano);
-        } else if engine != SubtitleEngine::Gemini || fallback {
-            models.push(AsrModel::Nemotron);
+        if engine == SubtitleEngine::Cohere || fallback {
+            models.extend([AsrModel::CohereNano, AsrModel::Cohere]);
         }
-        if nano || engine == SubtitleEngine::Hybrid || fallback {
-            models.push(AsrModel::Cohere);
+        if engine == SubtitleEngine::Nemotron || fallback {
+            models.push(AsrModel::Nemotron);
         }
         let speakers = self.cfg.subtitles.speakers && self.cfg.subtitles.app.is_some();
         if speakers {
@@ -748,10 +741,11 @@ impl VoxApp {
                 for m in models {
                     ui.label(theme::sub(match m {
                         AsrModel::Silero => "Silero (découpage)",
-                        AsrModel::Nemotron if fallback => "Nemotron (relais)",
+                        AsrModel::Nemotron if fallback => "Nemotron (relais, autres langues)",
                         AsrModel::Nemotron => "Nemotron",
-                        AsrModel::Cohere if fallback => "Cohere (relais, facultatif)",
+                        AsrModel::Cohere if fallback => "Cohere (relais)",
                         AsrModel::Cohere => "Cohere",
+                        AsrModel::CohereNano if fallback => "Cohere Nano (relais, direct)",
                         AsrModel::CohereNano => "Cohere Nano (direct)",
                         AsrModel::Speakers => "TitaNet (voix)",
                     }));

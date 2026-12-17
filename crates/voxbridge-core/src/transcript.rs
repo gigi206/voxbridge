@@ -51,7 +51,7 @@ pub struct Entry {
     pub start: Option<f64>,
     pub end: Option<f64>,
     pub text: String,
-    /// Un texte plus juste suivra (hybride local : Nemotron puis Cohere).
+    /// Un texte plus juste suivra (Cohere local : Nano puis 2B).
     pub provisional: bool,
     /// Arrivée du dernier texte (horloge de la session).
     pub arrived: f64,

@@ -401,13 +401,17 @@ pub(super) fn speech_lang_note(
     ui: &mut egui::Ui,
     lang: &Lang,
     engines: &[LocalAsr],
-    relay: Option<LocalAsr>,
+    relays: &[LocalAsr],
 ) {
     let refused = |e: &LocalAsr| crate::dictation::local::language(*e, lang).err();
     let note = match engines.iter().find_map(refused) {
         Some(e) => Some(format!("{e}.")),
-        None => relay
-            .and_then(|r| refused(&r))
+        // Un seul relais qui connaît la langue suffit.
+        None => relays
+            .iter()
+            .map(refused)
+            .collect::<Option<Vec<_>>>()
+            .and_then(|mut refusals| refusals.pop())
             .map(|e| format!("Pas de relais si Gemini échoue : {e}.")),
     };
     if let Some(note) = note {
@@ -450,9 +454,6 @@ mod tests {
         assert!(cohere.contains(&"cmn-Hans-CN") && cohere.contains(&"el-GR"));
         assert!(!cohere.contains(&"uk-UA") && !cohere.contains(&"yue-Hant-HK"));
         assert!(codes(&[LocalAsr::Nemotron]).contains(&"uk-UA"));
-        // Hybride : les langues communes aux deux.
-        let both = codes(&[LocalAsr::Nemotron, LocalAsr::Cohere]);
-        assert!(both.contains(&"fr-FR") && !both.contains(&"el-GR") && !both.contains(&"uk-UA"));
     }
 
     #[test]
