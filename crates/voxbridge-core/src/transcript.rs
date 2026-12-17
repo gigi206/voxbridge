@@ -91,6 +91,13 @@ fn finished(text: &str) -> bool {
     !text.ends_with("..") && text.ends_with(['.', '!', '?'])
 }
 
+/// Fin de la dernière phrase finie du texte, s'il continue après.
+fn sentence_end(text: &str) -> Option<usize> {
+    text.rmatch_indices([' '])
+        .map(|(i, _)| i)
+        .find(|&i| finished(&text[..i]))
+}
+
 /// Plage de parole attribuée à une voix (numéro interne du regroupement).
 #[derive(Debug, Clone, Copy)]
 struct Span {
@@ -409,14 +416,29 @@ impl Transcript {
                 && !last.provisional
                 && !e.provisional
                 && !finished(&last.text)
-                && last.text.len() + e.text.len() < PHRASE_MAX
                 && let (Some(end), Some(start)) = (last.end, e.start)
                 && start - end <= RESUME_GAP
             {
-                last.text = format!("{} {}", last.text.trim_end(), e.text.trim_start());
-                last.end = e.end;
-                last.arrived = last.arrived.max(e.arrived);
-                continue;
+                if last.text.len() + e.text.len() < PHRASE_MAX {
+                    last.text = format!("{} {}", last.text.trim_end(), e.text.trim_start());
+                    last.end = e.end;
+                    last.arrived = last.arrived.max(e.arrived);
+                    continue;
+                }
+                // Trop long : la phrase commencée passe entière à la ligne.
+                if let Some(at) = sentence_end(&last.text) {
+                    // Heure de la coupe : au prorata du texte.
+                    let part = at as f64 / last.text.len() as f64;
+                    let from = last.start.unwrap_or(end);
+                    let cut = from + (end - from) * part;
+                    let begun = last.text.split_off(at);
+                    last.end = Some(cut);
+                    let mut next = e.clone();
+                    next.start = Some(cut);
+                    next.text = format!("{} {}", begun.trim(), e.text.trim_start());
+                    out.push((next, speaker));
+                    continue;
+                }
             }
             out.push((e.clone(), speaker));
         }
@@ -656,6 +678,26 @@ mod tests {
         assert_eq!(t.phrases().len(), 6);
         t.apply(Voice::Them, &fin(6, "on verra", 10.3, 11.0), 11.5);
         assert_eq!(t.phrases()[4].text, "et après on verra");
+    }
+
+    #[test]
+    fn a_long_paragraph_breaks_between_sentences() {
+        let mut t = Transcript::new();
+        let long = "mot ".repeat(95);
+        t.apply(
+            Voice::Them,
+            &fin(0, &format!("{long}fini. C'est un fan de"), 0.0, 12.0),
+            12.5,
+        );
+        t.apply(Voice::Them, &fin(1, "course automobile.", 12.0, 14.0), 14.5);
+        let phrases = t.phrases();
+        assert!(phrases[0].text.ends_with("fini."));
+        assert_eq!(phrases[1].text, "C'est un fan de course automobile.");
+        // La fin commencée avant la coupe compte dans l'heure.
+        let start = phrases[1].start.expect("début");
+        assert!((11.0..12.0).contains(&start), "{start}");
+        assert_eq!(phrases[0].end, Some(start));
+        assert_eq!(sentence_end("Et voilà... donc"), None);
     }
 
     #[test]

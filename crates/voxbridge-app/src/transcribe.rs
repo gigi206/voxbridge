@@ -275,7 +275,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
             let nemotron = Nemotron::load(&model_dir(args, AsrModel::Nemotron)?, 4)
                 .map_err(anyhow::Error::msg)?;
             let silero = model_dir(args, AsrModel::Silero)?.join(asr::SILERO.0);
-            let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)
+            let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)
                 .map_err(anyhow::Error::msg)?;
             Runner::Local(Box::new(LocalSubtitles::new(
                 SubtitleModels::Nemotron(nemotron),
@@ -293,7 +293,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
                 .recv()
                 .context("Cohere Nano arrêté")?
                 .map_err(anyhow::Error::msg)?;
-            let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)
+            let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)
                 .map_err(anyhow::Error::msg)?;
             Runner::Local(Box::new(LocalSubtitles::new(
                 SubtitleModels::Cohere { nano, last },

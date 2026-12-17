@@ -25,12 +25,23 @@ const PRE_ROLL: usize = RATE * 3 / 4;
 /// le début des mots (6,1 % d'erreurs sans marge, 3,5 % avec ; Cohere 03-2026).
 const MARGIN_BEFORE: usize = RATE * 4 / 10;
 const MARGIN_AFTER: usize = RATE / 5;
-/// Audio gardé pour les marges et l'avance (un segment fait 12 s au plus).
-const KEEP: usize = RATE * 30;
+/// Audio gardé : une phrase entière, l'attente de ses voix et les marges.
+const KEEP: usize = RATE * 60;
+/// Phrase sans pause franche : coupée au meilleur endroit dès `LONG`, au plus
+/// calme à `LONGEST`. Les morceaux font au moins `SHORTEST`.
+const LONG: usize = RATE * 12;
+const LONGEST: usize = RATE * 20;
+const SHORTEST: usize = RATE * 5;
+/// Pause cherchée, et son niveau sous celui de la parole (puissance).
+const PAUSE: usize = RATE / 4;
+const PAUSE_POWER: f32 = 0.02;
 
 /// Détecteur pour les sous-titres : segments courts.
 pub const SUBTITLE_SILENCE: f32 = 0.5;
-pub const SUBTITLE_MAX_SPEECH: f32 = 12.0;
+/// Limite de secours : [`LocalSubtitles`] coupe lui-même les longues phrases.
+/// passé sa limite, Silero coupe à la première micro-pause (0,1 s), au milieu
+/// des phrases, et peut attendre 40 s si elle ne vient pas.
+pub const LIVE_MAX_SPEECH: f32 = 45.0;
 /// Détecteur pour la dictée Cohere : coupure aux pauses d'au moins 0,5 s,
 /// morceaux de 12 s au plus. Mesuré avec Cohere 03-2026 sur 8 extraits de 20 s (spike S-h §17) :
 /// 3,3 % d'erreurs et 0,75 s après le relâchement, contre 3,8 % et 2,6 s
@@ -245,7 +256,7 @@ pub struct LocalSubtitles {
 }
 
 impl LocalSubtitles {
-    /// `vad` : réglé avec [`SUBTITLE_SILENCE`] et [`SUBTITLE_MAX_SPEECH`].
+    /// `vad` : réglé avec [`SUBTITLE_SILENCE`] et [`LIVE_MAX_SPEECH`].
     pub fn new(models: SubtitleModels, vad: Vad, lang: &str) -> Self {
         Self {
             models,
@@ -286,6 +297,7 @@ impl LocalSubtitles {
         }
         let mut out = self.cut_ended(voices);
         while self.cut_live(voices, &mut out) {}
+        self.cut_long(voices.heard, &mut out);
         out
     }
 
@@ -332,6 +344,51 @@ impl LocalSubtitles {
         if ranges.len() < 2 || live.upto < at + SETTLED {
             return false;
         }
+        self.split_live(at, out);
+        true
+    }
+
+    /// Coupe la phrase en cours si elle est longue : entre deux phrases de
+    /// Nemotron, sinon à la pause la plus franche. Ce qui précède `heard` n'a
+    /// qu'une voix.
+    fn cut_long(&mut self, heard: usize, out: &mut Vec<SttEvent>) {
+        let Some(live) = &self.stream else {
+            return;
+        };
+        let len = live.upto.saturating_sub(live.start);
+        if len < LONG {
+            return;
+        }
+        let late = len >= LONGEST + VOICES_LATE;
+        let to = if late {
+            live.upto - SETTLED
+        } else {
+            (live.upto - SETTLED).min(heard)
+        };
+        let from = live.start + SHORTEST;
+        if to <= from + PAUSE {
+            return;
+        }
+        let sentence = match &live.segment {
+            LiveSegment::Nemotron(stream) => sentence_start(
+                stream.text(),
+                &stream_words(stream.words(), live.origin),
+                from..to,
+            ),
+            LiveSegment::Nano(_) => None,
+        };
+        let at = sentence.or_else(|| {
+            let samples = self.recent.range(from..to);
+            let (at, power) = quietest(&samples)?;
+            (power < PAUSE_POWER || len >= LONGEST).then_some(from + at)
+        });
+        if let Some(at) = at {
+            self.split_live(at, out);
+        }
+    }
+
+    /// Termine la phrase en cours à `at` ; la suite en commence une autre.
+    fn split_live(&mut self, at: usize, out: &mut Vec<SttEvent>) {
         let next = self.new_id();
         let live = self.stream.as_mut().expect("phrase en cours");
         let range = live.start..at;
@@ -357,7 +414,7 @@ impl LocalSubtitles {
                 });
             }
             LiveSegment::Nano(segment) => {
-                // Le texte du direct déborde sur la nouvelle voix, jusqu'à
+                // Le texte du direct déborde sur la suite, jusqu'à
                 // celui de Cohere (≈ 1 s).
                 let text = std::mem::take(&mut segment.text);
                 segment.start = at;
@@ -375,7 +432,6 @@ impl LocalSubtitles {
                 self.submit(ended, vec![range]);
             }
         }
-        true
     }
 
     fn submit(&mut self, segment: Ended, ranges: Vec<Range<usize>>) {
@@ -421,6 +477,9 @@ impl LocalSubtitles {
         let mut out = Vec::new();
         for (fed, events) in windows {
             self.window(fed, &events, &mut out);
+        }
+        if !self.by_voice {
+            self.cut_long(usize::MAX, &mut out);
         }
         out.extend(self.poll());
         out
@@ -587,6 +646,41 @@ impl LocalSubtitles {
             .as_ref()
             .map_or(self.recent.end(), |live| live.upto)
     }
+}
+
+/// Dernier début de phrase de Nemotron dans `within`, là où couper.
+fn sentence_start(text: &str, words: &[(usize, usize)], within: Range<usize>) -> Option<usize> {
+    words
+        .iter()
+        .rev()
+        .filter(|(byte, _)| text[..*byte].trim_end().ends_with(['.', '?', '!']))
+        .map(|(_, time)| time.saturating_sub(WORD_LAG))
+        .find(|at| within.contains(at))
+}
+
+/// Milieu du passage le plus calme, long de [`PAUSE`], et sa puissance
+/// rapportée à la moyenne.
+fn quietest(samples: &[f32]) -> Option<(usize, f32)> {
+    const STEP: usize = RATE / 50;
+    let powers: Vec<f32> = samples
+        .as_chunks::<STEP>()
+        .0
+        .iter()
+        .map(|c| c.iter().map(|s| s * s).sum::<f32>())
+        .collect();
+    let mean = powers.iter().sum::<f32>() / powers.len().max(1) as f32;
+    let wide = PAUSE / STEP;
+    let (i, sum) = powers
+        .windows(wide)
+        .map(|w| w.iter().sum::<f32>())
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    let ratio = if mean > 0.0 {
+        sum / wide as f32 / mean
+    } else {
+        0.0
+    };
+    Some((i * STEP + PAUSE / 2, ratio))
 }
 
 /// Mots de Nemotron, en échantillons du flux (`origin` : début de l'énoncé).
@@ -821,6 +915,33 @@ mod tests {
             parts: vec![part(4, 0..RATE, Ok("Ça va ?")), waiting],
         };
         assert!(!p.ready(false));
+    }
+
+    #[test]
+    fn long_speech_is_cut_at_the_widest_pause() {
+        let mut samples = vec![0.3f32; RATE * 8];
+        // Micro-pause, puis vraie pause.
+        samples[RATE * 2..RATE * 2 + RATE / 10].fill(0.0);
+        samples[RATE * 5..RATE * 5 + RATE / 2].fill(0.001);
+        let (at, power) = quietest(&samples).expect("pause");
+        assert!((RATE * 5..RATE * 5 + RATE / 2).contains(&at), "{at}");
+        assert!(power < PAUSE_POWER);
+        assert!(quietest(&vec![0.3; RATE]).expect("son").1 > PAUSE_POWER);
+        assert_eq!(quietest(&[0.0; 10]), None);
+
+        let text = "On revient.  Et donc on part. Voilà";
+        let words = [
+            (0, 0),
+            (3, 10),
+            (13, 5 * RATE),
+            (16, 6 * RATE),
+            (30, 9 * RATE),
+        ];
+        assert_eq!(
+            sentence_start(text, &words, RATE..8 * RATE),
+            Some(5 * RATE - WORD_LAG)
+        );
+        assert_eq!(sentence_start(text, &words, RATE..4 * RATE), None);
     }
 
     #[test]

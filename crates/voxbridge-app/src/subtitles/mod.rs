@@ -515,7 +515,7 @@ fn heard(news: Vec<Heard>, turns: &mut Turns) -> (Attributed, Vec<String>, bool)
 
 fn subtitle_vad() -> Result<Vad, String> {
     let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
-    Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)
+    Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)
 }
 
 impl VoiceWorker {
