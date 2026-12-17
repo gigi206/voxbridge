@@ -4,7 +4,6 @@
 //! requêtes) et comptées dans les appels du jour.
 
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use voxbridge_core::assistant::trial_prompts;
@@ -12,7 +11,7 @@ use voxbridge_core::config::TextEndpoint;
 use voxbridge_gemini::assist::Client;
 use voxbridge_gemini::text::TextError;
 
-use super::{TextAccess, load_calls, save_calls};
+use super::{TextAccess, save_calls, shared_calls};
 use crate::secrets;
 
 /// Résultat d'un essai.
@@ -30,7 +29,7 @@ pub struct Trial {
 pub fn run(cards: &TextEndpoint, ask: &TextEndpoint) -> Result<Trial, String> {
     let gemini = secrets::gemini_api_key().map(|(k, _)| k);
     let target = |ep| TextAccess::target(ep, gemini.as_deref(), &secrets::service_key);
-    let calls = Arc::new(Mutex::new(load_calls()));
+    let calls = shared_calls();
     let client = Client::with_chains(vec![target(cards)?], vec![target(ask)?], calls.clone());
     let (cards_prompt, ask_prompt) = trial_prompts();
     let t0 = Instant::now();

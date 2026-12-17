@@ -33,6 +33,7 @@ mod local_models;
 mod models;
 mod options;
 mod reading;
+mod recap;
 mod subtitles;
 mod text_models;
 
@@ -736,7 +737,7 @@ impl eframe::App for VoxApp {
                 ReaderEngine::Local => "Voix locale : rien n'est envoyé.".to_owned(),
             },
             Tab::Dictation => self.dictation_footer().to_owned(),
-            Tab::Subtitles => self.subtitles_footer().to_owned(),
+            Tab::Subtitles => self.subtitles_footer(),
             // Où part la conversation dépend des modèles choisis.
             Tab::Assistant => self.assistant_footer(),
             Tab::Options => {
@@ -769,7 +770,7 @@ impl eframe::App for VoxApp {
                                 (Tab::Translation, "Traduction", None),
                                 (Tab::Reading, "Lecture à voix haute", None),
                                 (Tab::Dictation, "Dictée", None),
-                                (Tab::Subtitles, "Sous-titres", None),
+                                (Tab::Subtitles, "Conversation", None),
                                 (Tab::Assistant, "Assistant", None),
                                 (Tab::Options, "Options", None),
                             ],

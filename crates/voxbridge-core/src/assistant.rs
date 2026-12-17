@@ -972,6 +972,19 @@ impl DailyCalls {
         *self.counts.entry(model.to_owned()).or_default() += 1;
     }
 
+    /// Reprend les comptes de `other` (un autre voxbridge peut en avoir
+    /// écrit) : le jour le plus récent, et pour chaque modèle le plus grand.
+    pub fn merge(&mut self, other: &DailyCalls) {
+        if other.day > self.day {
+            *self = other.clone();
+        } else if other.day == self.day {
+            for (model, n) in &other.counts {
+                let count = self.counts.entry(model.clone()).or_default();
+                *count = (*count).max(*n);
+            }
+        }
+    }
+
     /// Appels à `model` le jour de quota de `unix`.
     pub fn count(&self, model: &str, unix: i64) -> u32 {
         if quota_day(unix) != self.day {
@@ -1819,5 +1832,23 @@ mod tests {
         calls.record("gemini-3.5-flash-lite", before + 1);
         assert_eq!(calls.count("gemini-3.5-flash-lite", before + 1), 1);
         assert_eq!(calls.count("gemini-3.1-flash-lite", before + 1), 0);
+    }
+
+    #[test]
+    fn merging_daily_calls_never_loses_any() {
+        let now = 1_790_000_000;
+        let mut a = DailyCalls::default();
+        a.record("m", now);
+        let mut b = a.clone();
+        b.record("m", now);
+        b.record("n", now);
+        a.merge(&b);
+        assert_eq!((a.count("m", now), a.count("n", now)), (2, 1));
+        a.merge(&DailyCalls::default());
+        assert_eq!(a.count("m", now), 2);
+        let mut tomorrow = DailyCalls::default();
+        tomorrow.record("m", now + 86_400);
+        a.merge(&tomorrow);
+        assert_eq!(a.count("m", now + 86_400), 1);
     }
 }

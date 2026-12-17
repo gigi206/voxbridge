@@ -384,7 +384,8 @@ impl VoxApp {
             // Sous-titres pas démarrés (raison dans leur onglet).
             None if !self.subtitles.busy() => {
                 a.pending = false;
-                a.error = Some("les sous-titres n'ont pas démarré (voir leur onglet)".into());
+                a.error =
+                    Some("les sous-titres n'ont pas démarré (voir l'onglet Conversation)".into());
             }
             None => {}
         }
@@ -542,7 +543,7 @@ impl VoxApp {
     }
 
     /// Clé trouvée pour chaque service des Options (trousseau lu une fois).
-    fn service_keys(&mut self) -> HashMap<String, bool> {
+    pub(super) fn service_keys(&mut self) -> HashMap<String, bool> {
         let ids: Vec<String> = self.cfg.services.iter().map(|s| s.id.clone()).collect();
         ids.into_iter()
             .map(|id| {
@@ -1265,7 +1266,8 @@ impl VoxApp {
         }
         theme::section(ui, "Sources");
         ui.label(theme::hint(
-            "Ce que l'assistant écoute : réglages des sous-titres, communs avec leur onglet.",
+            "Ce que l'assistant écoute : réglages des sous-titres, communs avec l'onglet \
+             Conversation.",
         ));
         self.subtitle_sources(ui);
         theme::section(ui, "Transcription");
@@ -1294,7 +1296,7 @@ impl VoxApp {
         let sources = (a.solicited || a.auto) && (s.app.is_some() || s.mic_enabled);
         let can_start = sources && blocked.is_none() && !trial_running;
         let why_not = match &blocked {
-            _ if !sources => "choisir un mode, et une source dans l'onglet Sous-titres".to_owned(),
+            _ if !sources => "choisir un mode, et une source dans l'onglet Conversation".to_owned(),
             Some(e) => format!("l'assistant ne peut pas démarrer : {e}"),
             None => "essai du modèle en cours".to_owned(),
         };

@@ -14,6 +14,7 @@ mod monitor;
 mod outgoing;
 mod overlay;
 mod reader;
+mod recap;
 mod secrets;
 mod settings;
 mod shortcuts;

@@ -1,4 +1,4 @@
-//! Onglet « Sous-titres » : ce que disent l'interlocuteur (son d'une
+//! Onglet « Conversation » (sous-titres) : ce que disent l'interlocuteur (son d'une
 //! application) et moi (micro), écrit au fil de la conversation. La session
 //! tourne dans ses propres fils (la fenêtre peut être cachée) ; l'onglet en
 //! montre l'état et l'historique, et l'enregistre dans le dossier Documents.
@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, FontId, Margin, RichText, TextFormat};
 use voxbridge_core::config::{Lang, LocalAsr, SpeakerEngine, SubtitleEngine};
+use voxbridge_core::recap;
 use voxbridge_core::transcript::{Entry, Partial, Transcript, Voice};
 use voxbridge_gemini::models::Family;
 use voxbridge_sherpa::asr::AsrModel;
@@ -22,6 +23,7 @@ use super::VoxApp;
 use super::languages::{speech_lang_combo, speech_lang_note};
 use super::local_models::LocalModel;
 use super::models::model_combo;
+use super::recap::RecapUi;
 use crate::subtitles::overlay::{SPEAKER_COLORS, speaker_color, voice_color};
 use crate::subtitles::{
     SOUND_HOLD, SOUND_PEAK, SharedTranscript, Source, SubtitleEvent, SubtitleSettings, Subtitles,
@@ -33,6 +35,8 @@ use crate::{secrets, theme};
 const SHOWN: usize = 200;
 /// Hauteur de l'historique : la place visible restante, au moins ceci.
 const HISTORY_MIN_HEIGHT: f32 = 160.0;
+/// Phrases gardées au-dessus d'un passage cité.
+const ABOVE_CITED: usize = 20;
 /// Place gardée sous l'historique (boutons, indications, marges).
 const BELOW_HISTORY: f32 = 110.0;
 
@@ -61,7 +65,11 @@ pub(super) struct SubtitlesUi {
     session: Session,
     events: Option<mpsc::Receiver<SubtitleEvent>>,
     /// Transcription de la dernière session, gardée après l'arrêt.
-    transcript: Option<SharedTranscript>,
+    pub(super) transcript: Option<SharedTranscript>,
+    /// Résumés et questions sur cette transcription.
+    pub(super) recap: RecapUi,
+    /// Passage cité montré dans l'historique, au lieu des dernières phrases.
+    cited: Option<recap::Line>,
     /// Voies de la session et leur source.
     voices: Vec<(Voice, Source)>,
     states: [VoiceState; 2],
@@ -79,6 +87,8 @@ impl Default for SubtitlesUi {
             session: Session::Idle,
             events: None,
             transcript: None,
+            recap: RecapUi::default(),
+            cited: None,
             voices: Vec::new(),
             states: Default::default(),
             error: None,
@@ -189,7 +199,7 @@ fn translation_combo(ui: &mut egui::Ui, on: &mut bool, lang: &mut Lang) {
 }
 
 /// Heure de la session : 00:01:23.
-fn clock(t: f64) -> String {
+pub(super) fn clock(t: f64) -> String {
     let s = t.max(0.0) as u64;
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
@@ -254,12 +264,19 @@ struct Line {
     entry: Entry,
     label: String,
     color: Color32,
+    /// Passage cité à montrer.
+    cited: bool,
 }
 
 /// Une phrase de l'historique : heure, voie, texte.
-fn entry_line(ui: &mut egui::Ui, line: &Line) {
+fn entry_line(ui: &mut egui::Ui, line: &Line) -> egui::Response {
     let e = &line.entry;
     let mut job = egui::text::LayoutJob::default();
+    let background = if line.cited {
+        theme::tint(theme::WARNING, 0.22)
+    } else {
+        Color32::TRANSPARENT
+    };
     job.append(
         &clock(e.at()),
         0.0,
@@ -279,9 +296,12 @@ fn entry_line(ui: &mut egui::Ui, line: &Line) {
     job.append(
         &e.text,
         8.0,
-        TextFormat::simple(FontId::proportional(14.0), color),
+        TextFormat {
+            background,
+            ..TextFormat::simple(FontId::proportional(14.0), color)
+        },
     );
-    ui.add(egui::Label::new(job).wrap());
+    ui.add(egui::Label::new(job).wrap())
 }
 
 /// Phrase en cours d'une voie, en italique.
@@ -439,6 +459,8 @@ impl VoxApp {
         s.saved = None;
         s.started = Some(chrono::Local::now());
         s.transcript = None;
+        s.recap = RecapUi::default();
+        s.cited = None;
         let (events, rx) = mpsc::channel();
         let (done, started) = mpsc::channel();
         let pw = self.pw.clone();
@@ -462,15 +484,15 @@ impl VoxApp {
             .any(|(v, _)| self.subtitles.states[slot(*v)].failed.is_some());
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Sous-titres")
+                RichText::new("Conversation")
                     .font(theme::semibold(17.0))
                     .color(theme::TEXT),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match &self.subtitles.session {
-                    Session::Idle => (theme::TEXT_FAINT, "arrêtés"),
+                    Session::Idle => (theme::TEXT_FAINT, "arrêtée"),
                     Session::Starting(_) => (theme::WARNING, "démarrage…"),
-                    Session::Running(_) if failed => (theme::WARNING, "en partie arrêtés"),
+                    Session::Running(_) if failed => (theme::WARNING, "en partie arrêtée"),
                     Session::Running(_) => (theme::SUCCESS, "en cours"),
                     Session::Stopping(_) => (theme::WARNING, "arrêt…"),
                 };
@@ -513,9 +535,11 @@ impl VoxApp {
                 }
             }
         }
+        let ready = matches!(self.subtitles.session, Session::Idle | Session::Running(_));
+        let clicked = self.recap_panel(ui, ready);
         theme::section(ui, "Historique");
         self.speaker_names(ui);
-        self.subtitle_history(ui);
+        self.subtitle_history(ui, clicked);
     }
 
     pub(super) fn subtitle_sources(&mut self, ui: &mut egui::Ui) {
@@ -705,7 +729,7 @@ impl VoxApp {
                 (
                     SubtitleEngine::Nemotron,
                     "Nemotron · local",
-                    Some("Rapide et léger, un peu moins juste ; rien n'est envoyé."),
+                    Some("Rapide et léger, un peu moins juste ; le son n'est pas envoyé."),
                 ),
                 (
                     SubtitleEngine::Cohere,
@@ -790,7 +814,7 @@ impl VoxApp {
             }
             SubtitleEngine::Nemotron | SubtitleEngine::Cohere => {
                 ui.label(theme::hint(
-                    "Sur ton ordinateur : rien n'est envoyé. Le texte s'écrit pendant que \
+                    "Sur ton ordinateur : le son n'est pas envoyé. Le texte s'écrit pendant que \
                      la personne parle.",
                 ));
             }
@@ -1009,18 +1033,38 @@ impl VoxApp {
         });
     }
 
-    fn subtitle_history(&mut self, ui: &mut egui::Ui) {
+    /// `clicked` : passage cité à montrer, choisi à l'instant.
+    fn subtitle_history(&mut self, ui: &mut egui::Ui, clicked: Option<recap::Line>) {
+        if clicked.is_some() {
+            self.subtitles.cited = clicked;
+        }
+        let mut back = false;
+        if self.subtitles.cited.is_some() {
+            ui.horizontal(|ui| {
+                ui.label(theme::hint("Passage cité."));
+                back = ui.small_button("Revenir aux dernières phrases").clicked();
+            });
+            if back {
+                self.subtitles.cited = None;
+            }
+        }
+        let cited = self.subtitles.cited;
         let running = matches!(self.subtitles.session, Session::Running(_));
         // Copie des dernières phrases avec le nom de leur voix (il change
         // quand une voix est confirmée), verrou relâché avant l'affichage.
-        let (lines, partials, total) = match &self.subtitles.transcript {
+        let (lines, partials, before, total) = match &self.subtitles.transcript {
             Some(t) => {
                 let t = lock_transcript(t);
                 let all = t.phrases();
-                let from = all.len().saturating_sub(SHOWN);
-                let lines: Vec<Line> = all[from..]
+                let at = cited.and_then(|c| c.find(&all));
+                let last = all.len().saturating_sub(SHOWN);
+                let from = at.map_or(last, |i| last.min(i.saturating_sub(ABOVE_CITED)));
+                let to = all.len().min(from + SHOWN);
+                let lines: Vec<Line> = all[from..to]
                     .iter()
-                    .map(|e| Line {
+                    .enumerate()
+                    .map(|(i, e)| Line {
+                        cited: at == Some(from + i),
                         entry: e.clone(),
                         label: t.label(e),
                         color: speaker_color(&t, e.voice, t.speaker(e)),
@@ -1028,7 +1072,7 @@ impl VoxApp {
                     .collect();
                 let partials: Vec<(String, Color32, Partial)> = Voice::ALL
                     .iter()
-                    .filter(|_| running)
+                    .filter(|_| running && to == all.len())
                     .filter_map(|v| {
                         let p = t.partial(*v)?.clone();
                         let color = speaker_color(&t, *v, t.partial_speaker(*v));
@@ -1036,37 +1080,53 @@ impl VoxApp {
                     })
                     .collect();
                 let total = all.len();
-                (lines, partials, total)
+                (lines, partials, from, total)
             }
-            None => (Vec::new(), Vec::new(), 0),
+            None => (Vec::new(), Vec::new(), 0, 0),
         };
         // Dernières phrases toujours visibles sans faire défiler la fenêtre :
         // l'historique s'arrête au bas de la partie visible.
+        let top = ui.cursor().top();
         let room = ui.clip_rect().bottom() - ui.cursor().top() - BELOW_HISTORY;
         theme::sunken(ui, Margin::same(10), |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("sous_titres_historique")
                 .max_height(room.max(HISTORY_MIN_HEIGHT))
-                .stick_to_bottom(true)
+                .stick_to_bottom(cited.is_none())
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    if total > SHOWN {
+                    if before > 0 {
                         ui.label(theme::hint(format!(
-                            "{} phrases plus anciennes : dans l'enregistrement",
-                            total - SHOWN
+                            "{before} phrases plus anciennes : dans l'enregistrement"
                         )));
                     }
                     if lines.is_empty() && partials.is_empty() {
                         ui.label(theme::hint("(les phrases s'écrivent ici)"));
                     }
                     for line in &lines {
-                        entry_line(ui, line);
+                        let shown = entry_line(ui, line);
+                        if line.cited && clicked.is_some() {
+                            shown.scroll_to_me(Some(egui::Align::Center));
+                        }
+                    }
+                    let after = total - before - lines.len();
+                    if after > 0 {
+                        ui.label(theme::hint(format!("{after} phrases plus récentes")));
                     }
                     for (label, color, p) in &partials {
                         partial_line(ui, label, *color, p);
                     }
+                    if back {
+                        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                    }
                 });
         });
+        if clicked.is_some() {
+            // La page aussi se déplace : l'historique peut être plus bas.
+            let mut shown = ui.min_rect();
+            shown.min.y = top;
+            ui.scroll_to_rect(shown, None);
+        }
         let s = &mut self.subtitles;
         // Pendant l'ouverture ou l'arrêt, la transcription n'est pas complète.
         let can_save = total > 0 && matches!(s.session, Session::Idle | Session::Running(_));
@@ -1118,10 +1178,16 @@ impl VoxApp {
     }
 
     /// Pied de page de l'onglet.
-    pub(super) fn subtitles_footer(&self) -> &'static str {
-        match self.cfg.subtitles.engine {
+    pub(super) fn subtitles_footer(&mut self) -> String {
+        let sound = match self.cfg.subtitles.engine {
             SubtitleEngine::Gemini => "Avec Gemini, le son des sources est envoyé à Google.",
-            _ => "Moteur local : rien n'est envoyé.",
+            _ => "Moteur local : le son n'est pas envoyé.",
+        };
+        match self.recap_destination() {
+            Some(d) => {
+                format!("{sound} « Résumer » et les questions envoient le texte chez {d}.")
+            }
+            None => sound.to_owned(),
         }
     }
 

@@ -15,6 +15,8 @@ pub const ASSISTANT_TEXT: &str = "Assistant · texte";
 pub const ASSISTANT_CARDS: &str = "Assistant · fiches";
 pub const ASSISTANT_ASK: &str = "Assistant · à dire";
 pub const ASSISTANT_TRIAGE: &str = "Assistant · tri";
+/// Résumé de la conversation et questions dessus (`crate::recap`).
+pub const RECAP: &str = "Résumé et questions";
 const SUBTITLES: &str = "Sous-titres";
 
 /// Modèle à télécharger, sur cette machine.
@@ -414,7 +416,27 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
             text_usage(ASSISTANT_ASK, a.solicited, &a.ask_chain(&cfg.services)),
         );
     }
+    // Modèle de « à dire », même si l'assistant ne sert pas.
+    list.push(text_usage(RECAP, true, &a.ask_chain(&cfg.services)));
     list
+}
+
+/// Où part le texte d'un résumé ou d'une question : modèle choisi, et secours
+/// s'il est ailleurs ; rien si aucun n'a sa clé (`has_key`).
+pub fn recap_destination(cfg: &AppConfig, has_key: impl Fn(&Engine) -> bool) -> Option<String> {
+    let list = usages(cfg);
+    let u = list.iter().find(|u| u.name == RECAP)?;
+    let mut places: Vec<String> = std::iter::once(&u.choice)
+        .chain(&u.backups)
+        .filter(|e| has_key(e))
+        .filter_map(|e| destination(e, &cfg.services))
+        .collect();
+    places.dedup();
+    match places.as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        [first, rest @ ..] => Some(format!("{first}, ou {} en secours", rest.join(" ou "))),
+    }
 }
 
 /// Où part un moteur, dans une phrase : « Google », « Mistral
@@ -892,5 +914,12 @@ mod tests {
             (gone.label.as_str(), gone.sink),
             ("service retiré des Options", Sink::Nowhere)
         );
+    }
+
+    #[test]
+    fn a_recap_says_where_the_text_goes() {
+        let cfg = AppConfig::default();
+        assert_eq!(recap_destination(&cfg, |_| true).as_deref(), Some("Google"));
+        assert_eq!(recap_destination(&cfg, |_| false), None);
     }
 }

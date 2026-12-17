@@ -41,6 +41,15 @@ const PACE_STEP: Duration = Duration::from_millis(100);
 /// Longueur maximale de la réponse « à dire » (jetons).
 const ASK_MAX_TOKENS: u32 = 200;
 
+/// Longueur maximale d'un résumé ou d'une réponse sur la conversation
+/// (jetons, réflexion comprise chez les modèles qui la comptent ici) : 300 à
+/// 550 dans l'essai.
+const RECAP_MAX_TOKENS: u32 = 8192;
+
+/// Délai d'un résumé, lecture du flux comprise : 8 s dans l'essai avec
+/// Gemini 3.5 Flash Lite, 70 s avec 3.8 Flash.
+pub const RECAP_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Consigne du mode auto.
 pub const CARDS_SYSTEM: &str = "Tu assistes discrètement « Moi » pendant une conversation orale en \
 direct avec « Interlocuteur ». Tu reçois la transcription automatique de la conversation : elle peut \
@@ -126,12 +135,16 @@ pub fn chat_cards_body(model: &str, prompt: &str) -> String {
 
 /// Corps de la demande « à dire » à un service compatible OpenAI (E9).
 pub fn chat_ask_body(model: &str, prompt: &str) -> String {
+    chat_text_body(model, ASK_SYSTEM, ASK_MAX_TOKENS, prompt)
+}
+
+fn chat_text_body(model: &str, system: &str, max_tokens: u32, prompt: &str) -> String {
     json!({
         "model": model,
         "stream": true,
-        "max_tokens": ASK_MAX_TOKENS,
+        "max_tokens": max_tokens,
         "messages": [
-            {"role": "system", "content": ASK_SYSTEM},
+            {"role": "system", "content": system},
             {"role": "user", "content": prompt},
         ],
     })
@@ -140,12 +153,16 @@ pub fn chat_ask_body(model: &str, prompt: &str) -> String {
 
 /// Corps de la demande « à dire ».
 pub fn ask_body(prompt: &str, minimal_thinking: bool) -> String {
-    let mut generation = json!({"maxOutputTokens": ASK_MAX_TOKENS});
+    text_body(ASK_SYSTEM, ASK_MAX_TOKENS, prompt, minimal_thinking)
+}
+
+fn text_body(system: &str, max_tokens: u32, prompt: &str, minimal_thinking: bool) -> String {
+    let mut generation = json!({"maxOutputTokens": max_tokens});
     if minimal_thinking {
         generation["thinkingConfig"] = json!({"thinkingLevel": "minimal"});
     }
     json!({
-        "systemInstruction": {"parts": [{"text": ASK_SYSTEM}]},
+        "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": generation,
     })
@@ -213,6 +230,15 @@ pub fn chat_stream_text(data: &str) -> Result<String, TextError> {
         return Err(TextError::Protocol(chat_error_message(data)));
     }
     Ok(chat_content(&value["choices"][0]["delta"]["content"]))
+}
+
+/// L'événement dit que la réponse s'arrête faute de place (limite de jetons).
+fn cut_short(data: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(data) else {
+        return false;
+    };
+    v["candidates"][0]["finishReason"] == "MAX_TOKENS"
+        || v["choices"][0]["finish_reason"] == "length"
 }
 
 /// Contenu d'un message : texte, ou parts `{type: "text", text}` (la
@@ -401,6 +427,15 @@ impl Client {
         }
     }
 
+    /// Pour les résumés et les questions seulement : les modèles `chain`, et
+    /// le délai d'une longue réponse.
+    pub fn for_recap(chain: Vec<Target>, calls: Arc<Mutex<DailyCalls>>) -> Self {
+        Self {
+            timeout: RECAP_TIMEOUT,
+            ..Self::with_chains(Vec::new(), chain, calls)
+        }
+    }
+
     /// Fiches pour `prompt` (texte de `voxbridge_core::assistant`).
     pub fn cards(&self, prompt: &str) -> Result<Vec<RawCard>, TextError> {
         self.run(&self.cards_chain, true, None, |slot, minimal| {
@@ -430,22 +465,51 @@ impl Client {
         cancel: &AtomicBool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<String, TextError> {
+        self.stream(ASK_SYSTEM, ASK_MAX_TOKENS, prompt, cancel, on_text)
+            .map(|(text, _)| text)
+    }
+
+    /// Résumé ou réponse sur une conversation (`voxbridge_core::recap`), en
+    /// flux comme [`Self::ask`]. En second : la réponse est coupée, elle a
+    /// atteint sa longueur maximale.
+    pub fn recap(
+        &self,
+        system: &str,
+        prompt: &str,
+        cancel: &AtomicBool,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<(String, bool), TextError> {
+        self.stream(system, RECAP_MAX_TOKENS, prompt, cancel, on_text)
+    }
+
+    fn stream(
+        &self,
+        system: &str,
+        max_tokens: u32,
+        prompt: &str,
+        cancel: &AtomicBool,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<(String, bool), TextError> {
         self.run(&self.ask_chain, false, Some(cancel), |slot, minimal| {
             let (body, parse): (_, StreamParser) = match &slot.target.backend {
                 Backend::Gemini { .. } => (
                     self.post_gemini(
                         slot,
                         "streamGenerateContent?alt=sse",
-                        ask_body(prompt, minimal),
+                        text_body(system, max_tokens, prompt, minimal),
                     )?,
                     stream_text,
                 ),
                 Backend::OpenAi { .. } => (
-                    self.post_chat(slot, chat_ask_body(slot.model(), prompt))?,
+                    self.post_chat(
+                        slot,
+                        chat_text_body(slot.model(), system, max_tokens, prompt),
+                    )?,
                     chat_stream_text,
                 ),
             };
-            let (text, error) = self.read_stream(body, cancel, parse, on_text);
+            let mut cut = false;
+            let (text, error) = self.read_stream(body, cancel, parse, &mut cut, on_text);
             match error {
                 Some(TextError::Cancelled) => Err(TextError::Cancelled),
                 Some(e) if !text.is_empty() => Err(TextError::Protocol(format!(
@@ -453,17 +517,19 @@ impl Client {
                 ))),
                 Some(e) => Err(e),
                 None if text.trim().is_empty() => Err(TextError::Protocol("réponse vide".into())),
-                None => Ok(text.trim().to_owned()),
+                None => Ok((text.trim().to_owned(), cut)),
             }
         })
     }
 
-    /// Lit le flux : texte passé à `on_text`, et l'erreur qui l'a arrêté.
+    /// Lit le flux : texte passé à `on_text`, et l'erreur qui l'a arrêté ;
+    /// `cut` : limite de longueur atteinte.
     fn read_stream(
         &self,
         body: ureq::Body,
         cancel: &AtomicBool,
         parse: StreamParser,
+        cut: &mut bool,
         on_text: &mut dyn FnMut(&str),
     ) -> (String, Option<TextError>) {
         let mut text = String::new();
@@ -482,6 +548,7 @@ impl Client {
             if data == "[DONE]" {
                 break;
             }
+            *cut |= cut_short(data);
             match parse(data) {
                 Ok(piece) if !piece.is_empty() => {
                     on_text(&piece);
@@ -1440,5 +1507,38 @@ mod tests {
             c.ask("p", &AtomicBool::new(false), &mut |_| {}),
             Err(TextError::Protocol("réponse vide".into()))
         );
+    }
+
+    #[test]
+    fn a_recap_has_its_own_instruction_and_says_when_it_is_cut() {
+        let cut = json!({"candidates": [{
+            "content": {"parts": [{"text": " fin"}]}, "finishReason": "MAX_TOKENS",
+        }]});
+        let fake = fake(vec![
+            Reply::Http(
+                200,
+                "text/event-stream",
+                format!("{}data: {cut}\r\n\r\n", sse(&["Début"])),
+            ),
+            Reply::Http(200, "text/event-stream", sse(&["Tout"])),
+        ]);
+        let (c, calls) = client(&fake, None);
+        let go = || c.recap("Résume.", "texte", &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(go(), Ok(("Début fin".into(), true)));
+        assert_eq!(go(), Ok(("Tout".into(), false)));
+        assert_eq!(today(&calls, "principal"), 2);
+        let seen = fake.seen.lock().unwrap();
+        let body = &seen[0].2;
+        assert_eq!(body["systemInstruction"]["parts"][0]["text"], "Résume.");
+        assert_eq!(
+            body["generationConfig"]["maxOutputTokens"],
+            RECAP_MAX_TOKENS
+        );
+        assert!(cut_short(
+            r#"{"choices":[{"finish_reason":"length","delta":{}}]}"#
+        ));
+        assert!(!cut_short(
+            r#"{"choices":[{"finish_reason":"stop","delta":{}}]}"#
+        ));
     }
 }

@@ -15,7 +15,7 @@ pub mod trial;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -366,7 +366,7 @@ impl Assistant {
                 delay: ANTICIPATION_DELAY,
             }
         };
-        let calls = Arc::new(Mutex::new(load_calls()));
+        let calls = shared_calls();
         let client = Arc::new(Client::with_chains(text.cards, text.ask, calls.clone()));
         let judges: Vec<Judge> = settings
             .triage
@@ -736,7 +736,16 @@ fn calls_path() -> Option<PathBuf> {
     Some(base.join("voxbridge/assistant-calls.json"))
 }
 
-pub(crate) fn load_calls() -> DailyCalls {
+/// Compte commun à toute l'application (assistant, « Tester », résumés) :
+/// chacun l'enregistre sans effacer les appels des autres.
+pub(crate) fn shared_calls() -> Arc<Mutex<DailyCalls>> {
+    static CALLS: OnceLock<Arc<Mutex<DailyCalls>>> = OnceLock::new();
+    let calls = CALLS.get_or_init(Default::default).clone();
+    calls.lock().expect("appels du jour").merge(&load_calls());
+    calls
+}
+
+fn load_calls() -> DailyCalls {
     calls_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
