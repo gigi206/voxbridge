@@ -91,6 +91,39 @@ fn finished(text: &str) -> bool {
     !text.ends_with("..") && text.ends_with(['.', '!', '?'])
 }
 
+/// Deux morceaux d'une parole coupée sans pause se touchent à ce délai près.
+const CUT_GAP: f64 = 0.15;
+/// Mots répétés cherchés de part et d'autre d'une coupe.
+const REPEATED_WORDS: usize = 4;
+
+/// Longueur de `last` sans les mots par lesquels `next` recommence ; rien s'il
+/// n'y en a pas, ou si `last` n'a que ceux-là.
+fn repeated(last: &str, next: &str) -> Option<usize> {
+    let word = |w: &str| {
+        w.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let words = |text: &str| -> Vec<(usize, String)> {
+        text.split_whitespace()
+            .map(|w| (w.as_ptr() as usize - text.as_ptr() as usize, word(w)))
+            .filter(|(_, w)| !w.is_empty())
+            .collect()
+    };
+    let (last_words, next_words) = (words(last), words(next));
+    let most = REPEATED_WORDS
+        .min(last_words.len().saturating_sub(1))
+        .min(next_words.len());
+    (1..=most)
+        .rev()
+        .find(|&n| {
+            last_words[last_words.len() - n..]
+                .iter()
+                .map(|(_, w)| w)
+                .eq(next_words[..n].iter().map(|(_, w)| w))
+        })
+        .map(|n| last[..last_words[last_words.len() - n].0].trim_end().len())
+}
+
 /// Fin de la dernière phrase finie du texte, s'il continue après.
 fn sentence_end(text: &str) -> Option<usize> {
     text.rmatch_indices([' '])
@@ -230,7 +263,8 @@ impl Transcript {
                     provisional: *provisional,
                     arrived: now,
                 };
-                self.upsert(entry);
+                let at = self.upsert(entry);
+                self.drop_repeat(at);
             }
             SttEvent::Notice(_) | SttEvent::Failed(_) => {}
         }
@@ -450,7 +484,7 @@ impl Transcript {
     }
 
     /// Remplace le segment de même voie et même id, ou l'insère à son rang.
-    fn upsert(&mut self, entry: Entry) {
+    fn upsert(&mut self, entry: Entry) -> usize {
         if let Some(i) = self
             .entries
             .iter()
@@ -461,6 +495,36 @@ impl Transcript {
         let at = entry.at();
         let i = self.entries.partition_point(|e| e.at() <= at);
         self.entries.insert(i, entry);
+        i
+    }
+
+    /// Une longue phrase peut être coupée au milieu d'un mot, que le moteur
+    /// devine alors des deux côtés : il est retiré avant la coupe. Seulement
+    /// entre deux textes définitifs qui se touchent, de la même voix.
+    fn drop_repeat(&mut self, at: usize) {
+        let next = &self.entries[at];
+        let Some((i, last)) = self.entries[..at]
+            .iter()
+            .enumerate()
+            .rfind(|(_, e)| e.voice == next.voice)
+        else {
+            return;
+        };
+        let (Some(end), Some(start)) = (last.end, next.start) else {
+            return;
+        };
+        let heard = self.heard(next);
+        if (start - end).abs() > CUT_GAP
+            || last.provisional
+            || next.provisional
+            || heard == Some(Speaker::Unknown)
+            || self.heard(last) != heard
+        {
+            return;
+        }
+        if let Some(keep) = repeated(&last.text, &next.text) {
+            self.entries[i].text.truncate(keep);
+        }
     }
 
     /// Sous-titres au format SubRip : un par segment, pour rester courts.
@@ -698,6 +762,40 @@ mod tests {
         assert!((11.0..12.0).contains(&start), "{start}");
         assert_eq!(phrases[0].end, Some(start));
         assert_eq!(sentence_end("Et voilà... donc"), None);
+    }
+
+    #[test]
+    fn a_word_cut_in_two_is_written_once() {
+        let mut t = Transcript::new();
+        t.speaker_span(Voice::Them, 0.0, 20.0, 0);
+        t.speaker_span(Voice::Them, 20.0, 30.0, 1);
+        t.confirm_speaker(Voice::Them, 0);
+        let pieces = [
+            (0, "Il est malin. De.", 0.0, 5.0),
+            (1, "De ce fait, il part. Oui", 5.07, 10.0),
+            // Une pause : vraie répétition.
+            (2, "oui, et c'est pas une.", 10.6, 15.0),
+            (3, "C'est pas une blague très", 15.0, 20.0),
+            // Une autre voix.
+            (4, "très drôle", 20.0, 22.0),
+        ];
+        for (id, text, start, end) in pieces {
+            t.apply(Voice::Them, &fin(id, text, start, end), end + 1.0);
+        }
+        let texts: Vec<&str> = t.entries().iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Il est malin.",
+                "De ce fait, il part. Oui",
+                "oui, et",
+                "C'est pas une blague très",
+                "très drôle"
+            ]
+        );
+        // Un morceau réduit au mot répété reste.
+        assert_eq!(repeated("Oui.", "oui, oui"), None);
+        assert_eq!(repeated("", "oui"), None);
     }
 
     #[test]
