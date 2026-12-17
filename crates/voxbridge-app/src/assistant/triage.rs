@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use voxbridge_core::assistant::{TRIAGE_INSTRUCTIONS, TRIAGE_QUESTION};
 use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{Capability, DecisionEndpoint, ServiceModel, TriageProtocol};
-use voxbridge_gemini::assist::{NEEDS_PAYMENT, refused_for_key};
+use voxbridge_gemini::assist::{ANTHROPIC_VERSION, NEEDS_PAYMENT, refused_for_key};
 
 /// Délai d'un verdict, requête entière : au-delà, la réplique part comme sans
 /// tri (mesuré : 0,14 s en local, 0,34 s par la passerelle). Provisoire.
@@ -26,8 +26,9 @@ pub const TRIAGE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const SAMPLE: &str =
     "Nouvelle réplique, de Interlocuteur : « La tour Eiffel mesure cinq cents mètres. »";
 
-/// Modèles essayés au plus par une découverte : un appel chacun, payant sur
-/// une passerelle.
+/// Modèles essayés d'office par une découverte : un appel chacun, payant sur
+/// une passerelle. Un service qui en annonce davantage (OpenRouter : 385) est
+/// seulement listé ; l'utilisateur choisit ceux à essayer ([`try_model`]).
 pub const DISCOVER_MAX: usize = 10;
 
 /// Délai d'un essai de la découverte : un modèle de texte répond longuement à
@@ -93,6 +94,7 @@ impl TriageClient {
         let url = match cfg.protocol {
             TriageProtocol::SystemOne => format!("{base}/systemone"),
             TriageProtocol::Chat => format!("{base}/chat/completions"),
+            TriageProtocol::Anthropic => format!("{base}/messages"),
         };
         Self {
             agent,
@@ -122,13 +124,13 @@ impl TriageClient {
             .agent
             .post(&self.url)
             .header("content-type", "application/json");
-        if let Some(key) = &self.key {
-            req = req.header("authorization", format!("Bearer {}", key.trim()));
+        for (name, value) in auth(self.protocol, self.key.as_deref()) {
+            req = req.header(name, value);
         }
         let mut body = request_body(self.protocol, &self.model, state);
         if let Some(n) = self
             .max_tokens
-            .filter(|_| self.protocol == TriageProtocol::Chat)
+            .filter(|_| self.protocol != TriageProtocol::SystemOne)
         {
             body["max_tokens"] = json!(n);
         }
@@ -208,13 +210,54 @@ pub fn recognize(
     match client.verdict(SAMPLE) {
         Ok(_) => Ok(Capability::Decision),
         Err(Failure::Other(e))
-            if protocol == TriageProtocol::Chat
+            if protocol != TriageProtocol::SystemOne
                 && (e.starts_with("contenu de la réponse illisible")
                     || e == "réponse sans probabilité") =>
         {
             Ok(Capability::Text)
         }
         Err(e) => Err(e),
+    }
+}
+
+/// Essaie `m` (un appel) et note ce qu'il sait faire, ou pourquoi il n'a pas
+/// répondu.
+pub fn try_model(
+    protocol: TriageProtocol,
+    base_url: &str,
+    key: Option<&str>,
+    m: &ServiceModel,
+) -> ServiceModel {
+    let mut m = ServiceModel {
+        capability: Capability::Unknown,
+        refused: false,
+        error: String::new(),
+        ..m.clone()
+    };
+    match recognize(protocol, base_url, &m.id, key) {
+        Ok(c) => m.capability = c,
+        Err(Failure::Refused(why)) => {
+            m.refused = true;
+            m.error = why;
+        }
+        Err(Failure::Other(e)) => m.error = e,
+    }
+    m
+}
+
+/// Reprend dans `found` les essais déjà faits (`known`) des modèles qu'une
+/// nouvelle liste n'a pas réessayés. `same_key` faux : la clé a changé, seuls
+/// les essais réussis sont repris.
+pub fn keep_trials(found: &mut [ServiceModel], known: &[ServiceModel], same_key: bool) {
+    for m in found.iter_mut().filter(|m| !m.tried()) {
+        if let Some(old) = known
+            .iter()
+            .find(|k| k.tried() && k.id == m.id && (same_key || k.error.is_empty() && !k.refused))
+        {
+            m.capability = old.capability;
+            m.refused = old.refused;
+            m.error = old.error.clone();
+        }
     }
 }
 
@@ -249,7 +292,7 @@ pub struct Discovery {
     pub models: Vec<ServiceModel>,
     /// Modèle → pourquoi il n'a pas répondu.
     pub errors: Vec<(String, String)>,
-    /// Modèles listés au-delà de [`DISCOVER_MAX`], pas essayés.
+    /// Modèles listés mais pas essayés (plus de [`DISCOVER_MAX`]).
     pub untested: usize,
     /// Modèles que le service dit sans conversation (plongements, OCR,
     /// transcription…), pas essayés ni gardés.
@@ -258,7 +301,8 @@ pub struct Discovery {
 
 /// « Tester et découvrir » : liste des modèles (passerelle), alias regroupés
 /// et modèles sans conversation écartés quand le service les décrit, puis
-/// chacun essayé avec la phrase d'essai ; un serveur System One n'a pas de
+/// chacun essayé avec la phrase d'essai s'il y en a au plus
+/// [`DISCOVER_MAX`] ; un serveur System One n'a pas de
 /// liste, le modèle est celui que l'utilisateur a donné (`typed`).
 pub fn discover(
     protocol: TriageProtocol,
@@ -268,7 +312,9 @@ pub fn discover(
 ) -> Result<Discovery, String> {
     let typed = typed.map(str::trim).filter(|m| !m.is_empty());
     let (mut models, without_chat) = match protocol {
-        TriageProtocol::Chat => group(catalog(base_url, key)?),
+        TriageProtocol::Chat | TriageProtocol::Anthropic => {
+            group(catalog(protocol, base_url, key, DISCOVER_TIMEOUT)?)
+        }
         TriageProtocol::SystemOne => (Vec::new(), 0),
     };
     if let Some(m) = typed.filter(|m| {
@@ -287,29 +333,23 @@ pub fn discover(
     if models.is_empty() {
         return Err(match protocol {
             TriageProtocol::SystemOne => "nom du modèle à indiquer".into(),
-            TriageProtocol::Chat if without_chat > 0 => {
-                "aucun modèle de conversation annoncé".into()
-            }
-            TriageProtocol::Chat => "aucun modèle annoncé".into(),
+            _ if without_chat > 0 => "aucun modèle de conversation annoncé".into(),
+            _ => "aucun modèle annoncé".into(),
         });
     }
     let mut found = Discovery {
         models: Vec::new(),
         errors: Vec::new(),
-        untested: models.len().saturating_sub(DISCOVER_MAX),
+        untested: 0,
         without_chat,
     };
-    for (i, mut m) in models.into_iter().enumerate() {
-        if i < DISCOVER_MAX {
-            match recognize(protocol, base_url, &m.id, key) {
-                Ok(c) => m.capability = c,
-                Err(Failure::Refused(why)) => {
-                    m.refused = true;
-                    m.error = why;
-                }
-                Err(Failure::Other(e)) => m.error = e,
-            }
-        }
+    if models.len() > DISCOVER_MAX {
+        found.untested = models.len();
+        found.models = models;
+        return Ok(found);
+    }
+    for m in models {
+        let m = try_model(protocol, base_url, key, &m);
         if !m.error.is_empty() {
             found.errors.push((m.id.clone(), m.error.clone()));
         }
@@ -320,12 +360,49 @@ pub fn discover(
 
 /// Modèle annoncé par `GET <adresse>/models` ; `aliases` et `chat` seulement
 /// quand le service les décrit (Mistral : `aliases`,
-/// `capabilities.completion_chat`).
+/// `capabilities.completion_chat` ; OpenRouter : [`talks`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Listed {
     id: String,
     aliases: Vec<String>,
     chat: Option<bool>,
+}
+
+/// Le modèle converse-t-il en direct, d'après `endpoints` (chemins servis :
+/// les `:batch` d'OpenRouter n'ont que `/api/v1/batches`) et
+/// `architecture.output_modalities` ; `None` : pas dit.
+fn talks(protocol: TriageProtocol, m: &Value) -> Option<bool> {
+    if let Some(chat) = m["capabilities"]["completion_chat"].as_bool() {
+        return Some(chat);
+    }
+    let path = match protocol {
+        TriageProtocol::Anthropic => "/messages",
+        _ => "/chat/completions",
+    };
+    let has = |list: &Value, ok: &dyn Fn(&str) -> bool| {
+        list.as_array()
+            .filter(|l| !l.is_empty())
+            .map(|l| l.iter().filter_map(Value::as_str).any(ok))
+    };
+    let served = has(&m["endpoints"], &|e| e.ends_with(path));
+    let text = has(&m["architecture"]["output_modalities"], &|o| o == "text");
+    (served == Some(false) || text == Some(false)).then_some(false)
+}
+
+/// En-têtes de la clé, selon le service.
+fn auth(protocol: TriageProtocol, key: Option<&str>) -> Vec<(&'static str, String)> {
+    let key = key.map(str::trim).filter(|k| !k.is_empty());
+    match protocol {
+        TriageProtocol::Anthropic => key
+            .map(|k| ("x-api-key", k.to_owned()))
+            .into_iter()
+            .chain([("anthropic-version", ANTHROPIC_VERSION.to_owned())])
+            .collect(),
+        _ => key
+            .map(|k| ("authorization", format!("Bearer {k}")))
+            .into_iter()
+            .collect(),
+    }
 }
 
 /// Un nom daté (`ministral-14b-2512`) : il désigne toujours la même version,
@@ -400,27 +477,37 @@ fn group(listed: Vec<Listed>) -> (Vec<ServiceModel>, usize) {
 /// Modèles annoncés par le service (`GET <adresse>/models`) : sonde sans
 /// texte de conversation, redirection refusée, réponse en 2 s au plus.
 pub fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
-    Ok(catalog(base_url, key)?.into_iter().map(|m| m.id).collect())
+    let listed = catalog(TriageProtocol::Chat, base_url, key, TRIAGE_TIMEOUT)?;
+    Ok(listed.into_iter().map(|m| m.id).collect())
 }
 
-fn catalog(base_url: &str, key: Option<&str>) -> Result<Vec<Listed>, String> {
+fn catalog(
+    protocol: TriageProtocol,
+    base_url: &str,
+    key: Option<&str>,
+    timeout: Duration,
+) -> Result<Vec<Listed>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TRIAGE_TIMEOUT))
+        .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(0)
         .build()
         .into();
-    let url = format!("{}/models", base_url.trim().trim_end_matches('/'));
+    let mut url = format!("{}/models", base_url.trim().trim_end_matches('/'));
+    if protocol == TriageProtocol::Anthropic {
+        // Liste par pages de 20 sinon.
+        url.push_str("?limit=1000");
+    }
     let mut req = agent.get(&url);
-    if let Some(key) = key.filter(|k| !k.trim().is_empty()) {
-        req = req.header("authorization", format!("Bearer {}", key.trim()));
+    for (name, value) in auth(protocol, key) {
+        req = req.header(name, value);
     }
     let hide = |message: String| match key {
         Some(k) if !k.trim().is_empty() => message.replace(k.trim(), "…"),
         _ => message,
     };
     let response = req.call().map_err(|e| match e {
-        ureq::Error::Timeout(_) => format!("pas de réponse en {} s", TRIAGE_TIMEOUT.as_secs()),
+        ureq::Error::Timeout(_) => format!("pas de réponse en {} s", timeout.as_secs()),
         other => hide(other.to_string()),
     })?;
     let status = response.status().as_u16();
@@ -451,7 +538,7 @@ fn catalog(base_url: &str, key: Option<&str>) -> Result<Vec<Listed>, String> {
                             .collect()
                     })
                     .unwrap_or_default(),
-                chat: m["capabilities"]["completion_chat"].as_bool(),
+                chat: talks(protocol, m),
             })
         })
         .collect())
@@ -471,6 +558,12 @@ fn request_body(protocol: TriageProtocol, model: &str, state: &str) -> Value {
             let payload = json!({"state": state, "questions": questions});
             json!({"model": model, "messages": [{"role": "user", "content": payload.to_string()}]})
         }
+        // Modèles de texte seulement : la phrase d'essai, sans question.
+        TriageProtocol::Anthropic => json!({
+            "model": model,
+            "max_tokens": DISCOVER_MAX_TOKENS,
+            "messages": [{"role": "user", "content": state}],
+        }),
     }
 }
 
@@ -488,11 +581,17 @@ fn parse(protocol: TriageProtocol, text: &str) -> Result<f64, String> {
                     .filter(|p| p["type"] == "text")
                     .filter_map(|p| p["text"].as_str())
                     .collect(),
+                // Modèle qui a tout dépensé en réflexion : il a répondu.
+                Value::Null if body["choices"][0]["message"].is_object() => String::new(),
                 _ => return Err("réponse sans choices[0].message.content".into()),
             };
             serde_json::from_str(&content)
                 .map_err(|_| "contenu de la réponse illisible (pas du JSON)".to_owned())?
         }
+        TriageProtocol::Anthropic if body["content"].is_array() => {
+            return Err("contenu de la réponse illisible (modèle de texte)".into());
+        }
+        TriageProtocol::Anthropic => return Err("réponse sans contenu".into()),
     };
     let answer = &answers["answers"][TRIAGE_QUESTION];
     if let Some(e) = answer.get("error").filter(|e| !e.is_null()) {
@@ -609,6 +708,100 @@ mod tests {
         )]);
         let one = discover(TriageProtocol::SystemOne, &url, None, Some("d3-mini")).unwrap();
         assert_eq!(one.models[0].capability, Capability::Decision);
+    }
+
+    #[test]
+    fn a_long_catalog_is_listed_without_any_call() {
+        let direct = json!(["/api/v1/chat/completions", "/api/v1/messages"]);
+        let mut data: Vec<Value> = (0..12)
+            .map(|i| json!({"id": format!("m{i}"), "endpoints": direct}))
+            .collect();
+        data.push(json!({"id": "m0:batch", "endpoints": ["/api/v1/batches"]}));
+        data.push(json!({"id": "image", "architecture": {"output_modalities": ["image"]}}));
+        let list = json!({"data": data}).to_string();
+        // Une seule réponse : un essai échouerait.
+        let url = serve_seq(vec![http("200 OK", "connection: close\r\n", &list)]);
+        let mut found = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        assert_eq!((found.models.len(), found.untested), (12, 12));
+        assert_eq!(found.without_chat, 2);
+        assert!(found.errors.is_empty() && found.models.iter().all(|m| !m.tried()));
+        // Essais déjà faits : repris ; un refus ne l'est pas avec une autre clé.
+        let known = [
+            ServiceModel {
+                id: "m1".into(),
+                capability: Capability::Text,
+                ..ServiceModel::default()
+            },
+            ServiceModel {
+                id: "m2".into(),
+                refused: true,
+                error: "refusé".into(),
+                ..ServiceModel::default()
+            },
+        ];
+        keep_trials(&mut found.models, &known, false);
+        assert_eq!(found.models[1], known[0]);
+        assert!(!found.models[2].refused);
+        keep_trials(&mut found.models, &known, true);
+        assert_eq!(found.models[2], known[1]);
+    }
+
+    #[test]
+    fn an_anthropic_service_is_tried_in_its_own_format() {
+        let (url, rx) = serve(
+            http(
+                "200 OK",
+                "",
+                r#"{"data":[{"id":"claude","type":"model"}],"has_more":false}"#,
+            ),
+            Duration::ZERO,
+        );
+        let listed = catalog(
+            TriageProtocol::Anthropic,
+            &url,
+            Some("sk-essai"),
+            TRIAGE_TIMEOUT,
+        );
+        assert_eq!(listed.unwrap()[0].id, "claude");
+        let request = rx.recv().unwrap().to_lowercase();
+        assert!(
+            request.starts_with("get /v1/models?limit=1000 "),
+            "{request}"
+        );
+        assert!(request.contains("x-api-key: sk-essai") && !request.contains("authorization"));
+        // Réponse faite de réflexion seule : c'est bien un modèle de texte.
+        let (url, rx) = serve(
+            http(
+                "200 OK",
+                "",
+                r#"{"type":"message","content":[],"stop_reason":"max_tokens"}"#,
+            ),
+            Duration::ZERO,
+        );
+        let m = ServiceModel {
+            id: "claude".into(),
+            ..ServiceModel::default()
+        };
+        let tried = try_model(TriageProtocol::Anthropic, &url, Some("sk-essai"), &m);
+        assert_eq!(
+            (tried.capability, tried.error.as_str()),
+            (Capability::Text, "")
+        );
+        let request = rx.recv().unwrap();
+        assert!(request.starts_with("POST /v1/messages "), "{request}");
+        assert!(request.contains("anthropic-version: 2023-06-01"));
+        assert!(request.contains("\"max_tokens\":256"));
+        let (url, _rx) = serve(
+            http(
+                "401 Unauthorized",
+                "",
+                r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+            ),
+            Duration::ZERO,
+        );
+        let tried = try_model(TriageProtocol::Anthropic, &url, Some("sk-essai"), &m);
+        assert_eq!(tried.capability, Capability::Unknown);
+        assert!(tried.error.contains("invalid x-api-key"), "{}", tried.error);
     }
 
     #[test]

@@ -176,7 +176,7 @@ pub fn is_local(base_url: &str) -> bool {
 /// À sonder : serveur local, ou passerelle compatible OpenAI (qui liste ses
 /// modèles) ; un serveur System One distant ne se sonde pas.
 pub fn probed(ep: &DecisionEndpoint) -> bool {
-    ep.protocol == TriageProtocol::Chat || is_local(&ep.base_url)
+    ep.protocol != TriageProtocol::SystemOne || is_local(&ep.base_url)
 }
 
 /// Nom affiché du service d'un serveur de décision.
@@ -194,7 +194,7 @@ pub fn service_name(ep: &DecisionEndpoint, services: &[ServiceConfig]) -> String
 
 /// Serveur de décision ; `key` : clé trouvée (passerelle).
 pub fn decision(ep: &DecisionEndpoint, service: &str, key: bool, probe: Option<&Probe>) -> Offer {
-    let state = if ep.protocol == TriageProtocol::Chat && !key {
+    let state = if ep.protocol != TriageProtocol::SystemOne && !key {
         State::NoKey
     } else if !probed(ep) {
         State::Unchecked

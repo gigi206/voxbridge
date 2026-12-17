@@ -144,7 +144,7 @@ impl KeyRef {
     fn of(ep: &DecisionEndpoint) -> Self {
         match (&ep.service, ep.protocol) {
             (Some(id), _) => KeyRef::Service(id.clone()),
-            (None, TriageProtocol::Chat) => KeyRef::Typed,
+            (None, TriageProtocol::Chat | TriageProtocol::Anthropic) => KeyRef::Typed,
             (None, TriageProtocol::SystemOne) => KeyRef::None,
         }
     }

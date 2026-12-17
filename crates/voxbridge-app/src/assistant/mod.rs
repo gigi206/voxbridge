@@ -24,7 +24,7 @@ use voxbridge_core::assistant::{
     DailyCalls, EarlyPress, RawCard, Readiness, Reply, TriageItem, with_context,
 };
 use voxbridge_core::config::{
-    AssistantConfig, DecisionEndpoint, EndpointError, ServiceConfig, TextEndpoint,
+    AssistantConfig, DecisionEndpoint, EndpointError, ServiceConfig, TextEndpoint, TriageProtocol,
 };
 use voxbridge_gemini::assist::{Backend, Client, Target};
 use voxbridge_gemini::text::TextError;
@@ -162,9 +162,16 @@ impl TextAccess {
             Some(s) => match service_key(&s.id) {
                 Some(key) => Ok(Target {
                     model: ep.model.clone(),
-                    backend: Backend::OpenAi {
-                        base_url: s.base_url.clone(),
-                        key,
+                    backend: if s.protocol == TriageProtocol::Anthropic {
+                        Backend::Anthropic {
+                            base_url: s.base_url.clone(),
+                            key,
+                        }
+                    } else {
+                        Backend::OpenAi {
+                            base_url: s.base_url.clone(),
+                            key,
+                        }
                     },
                 }),
                 None => Err(format!("{} écarté : aucune clé pour {}", ep.model, s.name)),

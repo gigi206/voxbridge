@@ -151,6 +151,40 @@ fn chat_text_body(model: &str, system: &str, max_tokens: u32, prompt: &str) -> S
     .to_string()
 }
 
+/// Version de l'API Anthropic demandée : la plus répandue chez les services
+/// compatibles, toujours acceptée par Anthropic.
+pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// Place laissée à la réflexion d'un modèle qui la compte dans la longueur
+/// maximale (jetons) : sans elle, 200 jetons peuvent y passer en entier.
+const THINKING_ROOM: u32 = 4096;
+
+/// Corps de la demande de fiches à un service compatible Anthropic.
+pub fn anthropic_cards_body(model: &str, prompt: &str) -> String {
+    json!({
+        "model": model,
+        "max_tokens": RECAP_MAX_TOKENS,
+        "system": CARDS_SYSTEM,
+        "messages": [{"role": "user", "content": prompt}],
+        "output_config": {"format": {
+            "type": "json_schema",
+            "schema": strict_cards_schema(),
+        }},
+    })
+    .to_string()
+}
+
+fn anthropic_text_body(model: &str, system: &str, max_tokens: u32, prompt: &str) -> String {
+    json!({
+        "model": model,
+        "stream": true,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": [{"role": "user", "content": prompt}],
+    })
+    .to_string()
+}
+
 /// Corps de la demande « à dire ».
 pub fn ask_body(prompt: &str, minimal_thinking: bool) -> String {
     text_body(ASK_SYSTEM, ASK_MAX_TOKENS, prompt, minimal_thinking)
@@ -198,6 +232,21 @@ pub fn parse_chat_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
     cards_from_text(&chat_content(&value["choices"][0]["message"]["content"]))
 }
 
+/// Fiches d'une réponse `messages` (service compatible Anthropic).
+pub fn parse_anthropic_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
+    if value["stop_reason"] == "refusal" {
+        return Err(declined());
+    }
+    cards_from_text(&chat_content(&value["content"]))
+}
+
+/// Le modèle refuse de répondre à cette demande (`stop_reason: refusal`).
+fn declined() -> TextError {
+    TextError::Protocol("le modèle a refusé de répondre à cette demande".into())
+}
+
 fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
     let cards = text
         .find('{')
@@ -232,6 +281,22 @@ pub fn chat_stream_text(data: &str) -> Result<String, TextError> {
     Ok(chat_content(&value["choices"][0]["delta"]["content"]))
 }
 
+/// Texte d'un événement du flux `messages` (Anthropic) ; la réflexion et les
+/// événements de service n'en ont pas.
+pub fn anthropic_stream_text(data: &str) -> Result<String, TextError> {
+    let value: Value =
+        serde_json::from_str(data).map_err(|e| TextError::Protocol(format!("événement : {e}")))?;
+    let delta = &value["delta"];
+    match value["type"].as_str() {
+        Some("error") => Err(TextError::Protocol(chat_error_message(data))),
+        Some("message_delta") if delta["stop_reason"] == "refusal" => Err(declined()),
+        Some("content_block_delta") if delta["type"] == "text_delta" => {
+            Ok(delta["text"].as_str().unwrap_or_default().to_owned())
+        }
+        _ => Ok(String::new()),
+    }
+}
+
 /// L'événement dit que la réponse s'arrête faute de place (limite de jetons).
 fn cut_short(data: &str) -> bool {
     let Ok(v) = serde_json::from_str::<Value>(data) else {
@@ -239,6 +304,7 @@ fn cut_short(data: &str) -> bool {
     };
     v["candidates"][0]["finishReason"] == "MAX_TOKENS"
         || v["choices"][0]["finish_reason"] == "length"
+        || v["delta"]["stop_reason"] == "max_tokens"
 }
 
 /// Contenu d'un message : texte, ou parts `{type: "text", text}` (la
@@ -299,6 +365,9 @@ pub enum Backend {
     /// Service compatible OpenAI (`<adresse>/chat/completions`, clé en
     /// `Bearer`), comme Mistral.
     OpenAi { base_url: String, key: String },
+    /// Service compatible Anthropic (`<adresse>/messages`, clé dans
+    /// `x-api-key`).
+    Anthropic { base_url: String, key: String },
 }
 
 /// Modèle de texte et le service qui le sert.
@@ -318,7 +387,9 @@ impl Target {
 
     fn key(&self) -> &str {
         match &self.backend {
-            Backend::Gemini { key } | Backend::OpenAi { key, .. } => key,
+            Backend::Gemini { key }
+            | Backend::OpenAi { key, .. }
+            | Backend::Anthropic { key, .. } => key,
         }
     }
 
@@ -327,9 +398,11 @@ impl Target {
         self.model == other.model
             && match (&self.backend, &other.backend) {
                 (Backend::Gemini { .. }, Backend::Gemini { .. }) => true,
-                (Backend::OpenAi { base_url: a, .. }, Backend::OpenAi { base_url: b, .. }) => {
-                    a == b
-                }
+                (Backend::OpenAi { base_url: a, .. }, Backend::OpenAi { base_url: b, .. })
+                | (
+                    Backend::Anthropic { base_url: a, .. },
+                    Backend::Anthropic { base_url: b, .. },
+                ) => a == b,
                 _ => false,
             }
     }
@@ -344,6 +417,8 @@ struct Slot {
     exhausted: Mutex<Option<i64>>,
     refused: AtomicBool,
     no_schema: AtomicBool,
+    /// Sa réflexion a pris toute la longueur permise ([`THINKING_ROOM`]).
+    thinks: AtomicBool,
 }
 
 impl Slot {
@@ -354,6 +429,7 @@ impl Slot {
             exhausted: Mutex::new(None),
             refused: AtomicBool::new(false),
             no_schema: AtomicBool::new(false),
+            thinks: AtomicBool::new(false),
         }
     }
 
@@ -450,9 +526,15 @@ impl Client {
                 }
                 Backend::OpenAi { .. } => {
                     let mut body = self
-                        .post_chat(slot, chat_cards_body(slot.model(), prompt))
+                        .post_service(slot, chat_cards_body(slot.model(), prompt))
                         .map_err(|e| schema_refusal(slot.model(), e))?;
                     parse_chat_cards(&body.read_to_string().map_err(|e| self.network(e))?)
+                }
+                Backend::Anthropic { .. } => {
+                    let mut body = self
+                        .post_service(slot, anthropic_cards_body(slot.model(), prompt))
+                        .map_err(|e| schema_refusal(slot.model(), e))?;
+                    parse_anthropic_cards(&body.read_to_string().map_err(|e| self.network(e))?)
                 }
             }
         })
@@ -494,35 +576,74 @@ impl Client {
         on_text: &mut dyn FnMut(&str),
     ) -> Result<(String, bool), TextError> {
         self.run(&self.ask_chain, false, Some(cancel), |slot, minimal| {
-            let (body, parse): (_, StreamParser) = match &slot.target.backend {
-                Backend::Gemini { .. } => (
-                    self.post_gemini(
-                        slot,
-                        "streamGenerateContent?alt=sse",
-                        text_body(system, max_tokens, prompt, minimal),
-                    )?,
-                    stream_text,
-                ),
-                Backend::OpenAi { .. } => (
-                    self.post_chat(
-                        slot,
-                        chat_text_body(slot.model(), system, max_tokens, prompt),
-                    )?,
-                    chat_stream_text,
-                ),
-            };
-            let mut cut = false;
-            let (text, error) = self.read_stream(body, cancel, parse, &mut cut, on_text);
-            match error {
-                Some(TextError::Cancelled) => Err(TextError::Cancelled),
-                Some(e) if !text.is_empty() => Err(TextError::Protocol(format!(
-                    "flux interrompu après le début de la réponse ({e})"
-                ))),
-                Some(e) => Err(e),
-                None if text.trim().is_empty() => Err(TextError::Protocol("réponse vide".into())),
-                None => Ok((text.trim().to_owned(), cut)),
+            let first =
+                self.stream_once(slot, minimal, system, max_tokens, prompt, cancel, on_text);
+            // Service compatible OpenAI, rien que de la réflexion : une seconde
+            // demande, avec plus de place ; les suivantes l'ont d'office.
+            if !matches!(slot.target.backend, Backend::OpenAi { .. })
+                || !matches!(&first, Ok((text, true)) if text.is_empty())
+                || slot.thinks.swap(true, Ordering::Relaxed)
+            {
+                return first.and_then(not_empty);
             }
+            self.wait_turn(slot, Some(cancel))?;
+            self.stream_once(slot, minimal, system, max_tokens, prompt, cancel, on_text)
+                .and_then(not_empty)
         })
+    }
+
+    /// Une demande en flux ; le texte peut être vide.
+    #[allow(clippy::too_many_arguments)]
+    fn stream_once(
+        &self,
+        slot: &Slot,
+        minimal: bool,
+        system: &str,
+        max_tokens: u32,
+        prompt: &str,
+        cancel: &AtomicBool,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<(String, bool), TextError> {
+        let anthropic = matches!(slot.target.backend, Backend::Anthropic { .. });
+        let max_tokens = if anthropic || slot.thinks.load(Ordering::Relaxed) {
+            max_tokens + THINKING_ROOM
+        } else {
+            max_tokens
+        };
+        let (body, parse): (_, StreamParser) = match &slot.target.backend {
+            Backend::Gemini { .. } => (
+                self.post_gemini(
+                    slot,
+                    "streamGenerateContent?alt=sse",
+                    text_body(system, max_tokens, prompt, minimal),
+                )?,
+                stream_text,
+            ),
+            Backend::OpenAi { .. } => (
+                self.post_service(
+                    slot,
+                    chat_text_body(slot.model(), system, max_tokens, prompt),
+                )?,
+                chat_stream_text,
+            ),
+            Backend::Anthropic { .. } => (
+                self.post_service(
+                    slot,
+                    anthropic_text_body(slot.model(), system, max_tokens, prompt),
+                )?,
+                anthropic_stream_text,
+            ),
+        };
+        let mut cut = false;
+        let (text, error) = self.read_stream(body, cancel, parse, &mut cut, on_text);
+        match error {
+            Some(TextError::Cancelled) => Err(TextError::Cancelled),
+            Some(e) if !text.is_empty() => Err(TextError::Protocol(format!(
+                "flux interrompu après le début de la réponse ({e})"
+            ))),
+            Some(e) => Err(e),
+            None => Ok((text.trim().to_owned(), cut)),
+        }
     }
 
     /// Lit le flux : texte passé à `on_text`, et l'erreur qui l'a arrêté ;
@@ -709,24 +830,33 @@ impl Client {
         Ok(body)
     }
 
-    /// Demande à un service compatible OpenAI (`<adresse>/chat/completions`).
-    fn post_chat(&self, slot: &Slot, body: String) -> Result<ureq::Body, TextError> {
-        let Backend::OpenAi { base_url, key } = &slot.target.backend else {
-            return Err(TextError::Protocol(
-                "modèle Gemini adressé à un service".into(),
-            ));
+    /// Demande à un service compatible OpenAI (`<adresse>/chat/completions`)
+    /// ou Anthropic (`<adresse>/messages`).
+    fn post_service(&self, slot: &Slot, body: String) -> Result<ureq::Body, TextError> {
+        let (base_url, path) = match &slot.target.backend {
+            Backend::OpenAi { base_url, .. } => (base_url, "chat/completions"),
+            Backend::Anthropic { base_url, .. } => (base_url, "messages"),
+            Backend::Gemini { .. } => {
+                return Err(TextError::Protocol(
+                    "modèle Gemini adressé à un service".into(),
+                ));
+            }
         };
+        let key = slot.target.key().trim();
         self.record(slot.model());
-        let response = self
+        let request = self
             .agent
-            .post(format!(
-                "{}/chat/completions",
-                base_url.trim().trim_end_matches('/')
-            ))
+            .post(format!("{}/{path}", base_url.trim().trim_end_matches('/')))
             .config()
             .timeout_global(Some(self.timeout))
-            .build()
-            .header("authorization", format!("Bearer {}", key.trim()))
+            .build();
+        let request = match &slot.target.backend {
+            Backend::Anthropic { .. } => request
+                .header("x-api-key", key)
+                .header("anthropic-version", ANTHROPIC_VERSION),
+            _ => request.header("authorization", format!("Bearer {key}")),
+        };
+        let response = request
             .header("content-type", "application/json")
             .send(body)
             .map_err(|e| self.network(e))?;
@@ -766,6 +896,13 @@ impl Client {
             .iter()
             .fold(text.to_owned(), |t, s| redact(&t, s.target.key().trim()))
     }
+}
+
+fn not_empty((text, cut): (String, bool)) -> Result<(String, bool), TextError> {
+    if text.is_empty() {
+        return Err(TextError::Protocol("réponse vide".into()));
+    }
+    Ok((text, cut))
 }
 
 /// Indice de `target` dans `models`, ajouté s'il n'y est pas encore.
@@ -815,7 +952,14 @@ fn schema_refusal(model: &str, e: TextError) -> TextError {
             message,
         } if {
             let m = message.to_ascii_lowercase();
-            m.contains("response_format") || m.contains("json_schema")
+            [
+                "response_format",
+                "json_schema",
+                "output_config",
+                "output_format",
+            ]
+            .iter()
+            .any(|word| m.contains(word))
         } =>
         {
             TextError::Unsupported(format!(
@@ -971,10 +1115,11 @@ mod tests {
         stream.read_exact(&mut body).unwrap();
         let line = head.lines().next().unwrap().to_owned();
         // Clé Gemini, sinon celle d'un service (`Bearer`).
-        let key = match header("x-goog-api-key") {
-            k if k.is_empty() => header("authorization"),
-            k => k,
-        };
+        let key = ["x-goog-api-key", "x-api-key", "authorization"]
+            .map(&header)
+            .into_iter()
+            .find(|k| !k.is_empty())
+            .unwrap_or_default();
         (line, key, serde_json::from_slice(&body).unwrap())
     }
 
@@ -1396,6 +1541,109 @@ mod tests {
         assert_eq!(seen[1].2["max_tokens"], 200);
         assert_eq!(seen[1].2["messages"][0]["content"], ASK_SYSTEM);
         assert_eq!(today(&calls, "ministral-14b-2512"), 2);
+    }
+
+    fn anthropic_sse(events: &[Value]) -> String {
+        events
+            .iter()
+            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn an_anthropic_service_gets_its_own_format() {
+        let cards = r#"{"fiches":[{"type":"terme","replique":2,"texte":"Définition."}]}"#;
+        let fake = fake(vec![
+            Reply::Http(
+                200,
+                "application/json",
+                json!({"type": "message", "stop_reason": "end_turn", "content": [
+                    {"type": "thinking", "thinking": ""},
+                    {"type": "text", "text": cards}]})
+                .to_string(),
+            ),
+            Reply::Http(
+                200,
+                "text/event-stream",
+                anthropic_sse(&[
+                    json!({"type": "message_start", "message": {"content": []}}),
+                    json!({"type": "ping"}),
+                    json!({"type": "content_block_delta", "index": 0,
+                           "delta": {"type": "thinking_delta", "thinking": "ignoré"}}),
+                    json!({"type": "content_block_delta", "index": 1,
+                           "delta": {"type": "text_delta", "text": "Elle mesure "}}),
+                    json!({"type": "content_block_delta", "index": 1,
+                           "delta": {"type": "text_delta", "text": "330 m."}}),
+                    json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}}),
+                    json!({"type": "message_stop"}),
+                ]),
+            ),
+            Reply::Http(
+                200,
+                "text/event-stream",
+                anthropic_sse(&[
+                    json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+                ]),
+            ),
+            Reply::Http(
+                200,
+                "text/event-stream",
+                anthropic_sse(&[
+                    json!({"type": "message_delta", "delta": {"stop_reason": "refusal"}}),
+                ]),
+            ),
+        ]);
+        let target = Target {
+            model: "claude".into(),
+            backend: Backend::Anthropic {
+                base_url: fake.base.replace("/v1beta/models/", "/v1/"),
+                key: "cle-anthropic".into(),
+            },
+        };
+        let (c, _) = mixed(&fake, vec![target.clone()], vec![target]);
+        assert_eq!(c.cards("p").unwrap()[0].text, "Définition.");
+        let go = AtomicBool::new(false);
+        assert_eq!(
+            c.recap("consigne", "p", &go, &mut |_| {}),
+            Ok(("Elle mesure 330 m.".into(), true))
+        );
+        let failed = |r: Result<String, TextError>| r.unwrap_err().to_string();
+        assert!(failed(c.ask("p", &go, &mut |_| {})).contains("Overloaded"));
+        assert!(failed(c.ask("p", &go, &mut |_| {})).contains("refusé de répondre"));
+        let seen = fake.seen.lock().unwrap();
+        assert_eq!(seen[0].0, "POST /v1/messages HTTP/1.1");
+        assert_eq!(seen[0].1, "cle-anthropic");
+        assert_eq!(seen[0].2["system"], CARDS_SYSTEM);
+        let format = &seen[0].2["output_config"]["format"];
+        assert_eq!(format["type"], "json_schema");
+        assert_eq!(format["schema"]["additionalProperties"], false);
+        assert_eq!(seen[1].2["system"], "consigne");
+        assert_eq!(
+            seen[1].2["messages"],
+            json!([{"role": "user", "content": "p"}])
+        );
+        assert_eq!(seen[2].2["max_tokens"], ASK_MAX_TOKENS + THINKING_ROOM);
+    }
+
+    #[test]
+    fn a_model_that_only_thinks_gets_more_room() {
+        let only_thinks = chat_sse(&[
+            json!({"choices": [{"delta": {"reasoning": "…"}}]}),
+            json!({"choices": [{"delta": {}, "finish_reason": "length"}]}),
+        ]);
+        let answers = chat_sse(&[json!({"choices": [{"delta": {"content": "Oui."}}]})]);
+        let fake = fake(vec![
+            Reply::Http(200, "text/event-stream", only_thinks),
+            Reply::Http(200, "text/event-stream", answers.clone()),
+            Reply::Http(200, "text/event-stream", answers),
+        ]);
+        let (c, _) = mixed(&fake, vec![], vec![chat_target(&fake, "penseur")]);
+        let go = AtomicBool::new(false);
+        assert_eq!(c.ask("p", &go, &mut |_| {}), Ok("Oui.".into()));
+        assert_eq!(c.ask("p", &go, &mut |_| {}), Ok("Oui.".into()));
+        let seen = fake.seen.lock().unwrap();
+        let caps: Vec<_> = seen.iter().map(|s| s.2["max_tokens"].clone()).collect();
+        assert_eq!(caps, [200, 4296, 4296]);
     }
 
     #[test]

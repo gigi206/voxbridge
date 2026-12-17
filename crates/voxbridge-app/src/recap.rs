@@ -134,6 +134,7 @@ mod tests {
             service: Some(TextService {
                 id: "m1".into(),
                 name: "Mistral".into(),
+                protocol: voxbridge_core::config::TriageProtocol::Chat,
                 base_url: "https://exemple.test/v1".into(),
             }),
         };
@@ -208,6 +209,7 @@ mod tests {
             service: (!id.is_empty()).then(|| TextService {
                 id: (*id).into(),
                 name: "essai".into(),
+                protocol: voxbridge_core::config::TriageProtocol::Chat,
                 base_url: (*base_url).into(),
             }),
         };

@@ -140,7 +140,7 @@ fn arrange<'a>(
     groups.extend(
         services
             .iter()
-            .filter(|s| s.protocol == TriageProtocol::Chat)
+            .filter(|s| s.protocol != TriageProtocol::SystemOne)
             .map(|s| Group {
                 service: Some(s),
                 entries: s

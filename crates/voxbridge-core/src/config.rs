@@ -566,6 +566,11 @@ pub enum TriageProtocol {
     /// Passerelle compatible OpenAI (`POST <adresse>/chat/completions`, la
     /// requête System One en JSON dans le message).
     Chat,
+    /// Service compatible Anthropic (`POST <adresse>/messages`) : modèles de
+    /// texte seulement. Jamais écrit tel quel : un binaire plus ancien
+    /// jugerait toute la configuration illisible ([`ServiceFile`]).
+    #[serde(skip)]
+    Anthropic,
 }
 
 /// Tri du mode auto : seules les répliques que le modèle de décision juge
@@ -635,6 +640,11 @@ pub struct ServiceModel {
 }
 
 impl ServiceModel {
+    /// Essayé : il a répondu, ou dit pourquoi non.
+    pub fn tried(&self) -> bool {
+        self.refused || self.capability != Capability::Unknown || !self.error.is_empty()
+    }
+
     /// [`Self::error`] sans le détail donné par le service.
     pub fn short_error(&self) -> &str {
         self.error.split(" : ").next().unwrap_or_default()
@@ -644,7 +654,7 @@ impl ServiceModel {
 /// Service en ligne ajouté par l'utilisateur (Gemini a sa propre section) :
 /// rien n'est pré-rempli. Sa clé est dans le trousseau, sous son identifiant.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "ServiceFile", into = "ServiceFile")]
 pub struct ServiceConfig {
     /// Donné à la création, jamais tiré du nom (un renommage garde la clé).
     pub id: String,
@@ -654,6 +664,55 @@ pub struct ServiceConfig {
     pub base_url: String,
     /// Modèles trouvés au dernier essai.
     pub models: Vec<ServiceModel>,
+}
+
+/// [`ServiceConfig`] dans le fichier : un service compatible Anthropic y est
+/// `protocol = "chat"` et `anthropic = true`, champ qu'un binaire plus ancien
+/// ignore.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct ServiceFile {
+    id: String,
+    name: String,
+    protocol: TriageProtocol,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    anthropic: bool,
+    base_url: String,
+    models: Vec<ServiceModel>,
+}
+
+impl From<ServiceFile> for ServiceConfig {
+    fn from(f: ServiceFile) -> Self {
+        Self {
+            id: f.id,
+            name: f.name,
+            protocol: if f.anthropic {
+                TriageProtocol::Anthropic
+            } else {
+                f.protocol
+            },
+            base_url: f.base_url,
+            models: f.models,
+        }
+    }
+}
+
+impl From<ServiceConfig> for ServiceFile {
+    fn from(s: ServiceConfig) -> Self {
+        let anthropic = s.protocol == TriageProtocol::Anthropic;
+        Self {
+            id: s.id,
+            name: s.name,
+            protocol: if anthropic {
+                TriageProtocol::Chat
+            } else {
+                s.protocol
+            },
+            anthropic,
+            base_url: s.base_url,
+            models: s.models,
+        }
+    }
 }
 
 /// Serveur de décision prêt à interroger.
@@ -691,11 +750,13 @@ impl std::fmt::Display for EndpointError {
     }
 }
 
-/// Service compatible OpenAI qui sert un modèle de texte.
+/// Service compatible OpenAI ou Anthropic qui sert un modèle de texte.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextService {
     pub id: String,
     pub name: String,
+    /// `Chat` ou `Anthropic`.
+    pub protocol: TriageProtocol,
     /// Adresse versionnée, sans le chemin final.
     pub base_url: String,
 }
@@ -735,12 +796,13 @@ pub fn text_endpoint(
                 .iter()
                 .find(|s| &s.id == id)
                 .ok_or_else(|| EndpointError::ServiceGone(id.clone()))?;
-            if s.protocol != TriageProtocol::Chat {
+            if s.protocol == TriageProtocol::SystemOne {
                 return Err(EndpointError::NotText(s.name.clone()));
             }
             Some(TextService {
                 id: s.id.clone(),
                 name: s.name.clone(),
+                protocol: s.protocol,
                 base_url: s.base_url.trim().to_owned(),
             })
         }
@@ -1188,6 +1250,27 @@ mod tests {
     }
 
     #[test]
+    fn an_anthropic_service_stays_readable_by_older_versions() {
+        let s = ServiceConfig {
+            id: "a1".into(),
+            name: "Claude".into(),
+            protocol: TriageProtocol::Anthropic,
+            base_url: "https://exemple.test/v1".into(),
+            models: Vec::new(),
+        };
+        let text = toml::to_string(&s).unwrap();
+        assert!(text.contains("protocol = \"chat\"") && text.contains("anthropic = true"));
+        assert_eq!(toml::from_str::<ServiceConfig>(&text).unwrap(), s);
+        let ep = text_endpoint("m", Some(&s.id), std::slice::from_ref(&s)).unwrap();
+        assert_eq!(ep.service.unwrap().protocol, TriageProtocol::Anthropic);
+        let chat = ServiceConfig {
+            protocol: TriageProtocol::Chat,
+            ..s
+        };
+        assert!(!toml::to_string(&chat).unwrap().contains("anthropic"));
+    }
+
+    #[test]
     fn text_chains_mix_gemini_and_services() {
         let services = vec![
             ServiceConfig {
@@ -1216,6 +1299,7 @@ mod tests {
                 service: Some(TextService {
                     id: "m1".into(),
                     name: "Mistral".into(),
+                    protocol: TriageProtocol::Chat,
                     base_url: "https://api.mistral.ai/v1".into(),
                 }),
             })

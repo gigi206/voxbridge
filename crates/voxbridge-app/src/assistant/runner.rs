@@ -223,14 +223,14 @@ fn run(
         .map(|t| {
             let key = match &t.service {
                 Some(id) => secrets::service_key(id),
-                None if t.protocol == TriageProtocol::Chat => {
+                None if t.protocol != TriageProtocol::SystemOne => {
                     secrets::triage_api_key().map(|(key, _)| key)
                 }
                 None => None,
             };
             (t, key)
         })
-        .filter(|(t, key)| t.protocol != TriageProtocol::Chat || key.is_some())
+        .filter(|(t, key)| t.protocol == TriageProtocol::SystemOne || key.is_some())
         .unzip();
     settings.triage = chain;
     // d3-mini sur cette machine : lancé ici s'il ne répond pas. Ce fil vit

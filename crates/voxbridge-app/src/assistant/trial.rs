@@ -67,6 +67,7 @@ mod tests {
             service: Some(TextService {
                 id: id.into(),
                 name: "essai".into(),
+                protocol: voxbridge_core::config::TriageProtocol::Chat,
                 base_url: base_url.into(),
             }),
         };
