@@ -986,12 +986,22 @@ impl VoxApp {
                  réunit. Les noms valent pour cette conversation.",
             );
             for (i, name) in names.iter_mut().enumerate() {
+                // Couleur de la voix dans l'historique, nom donné ou non.
+                let color = SPEAKER_COLORS[i % SPEAKER_COLORS.len()];
+                // egui dessine l'indication dans cette couleur, quoi qu'elle demande.
+                let visuals = ui.visuals_mut();
+                visuals.weak_text_color = Some(color);
+                // Cadre du champ : survolé, cliqué, puis pendant la saisie.
+                visuals.widgets.hovered.bg_stroke.color = color;
+                visuals.widgets.active.bg_stroke.color = color;
+                visuals.selection.stroke.color = color;
+                visuals.selection.bg_fill = theme::tint(color, 0.22);
                 let field = egui::TextEdit::singleline(name)
                     .id_salt(("sous_titres_nom", i))
                     .hint_text(format!("Interlocuteur {}", i + 1))
                     .char_limit(40)
                     .desired_width(130.0)
-                    .text_color(SPEAKER_COLORS[i % SPEAKER_COLORS.len()]);
+                    .text_color(color);
                 if ui.add(field).changed() {
                     lock_transcript(t).name_speaker(Voice::Them, i + 1, name);
                 }
