@@ -17,11 +17,10 @@ use crate::asr::{CohereWorker, Nemotron, NemotronStream, Vad, VadEvent};
 const RATE: usize = STT_RATE as usize;
 /// Son nouveau avant que le Nano ne retranscrive le segment en cours.
 const REDECODE: usize = RATE / 2;
-/// Avance donnée au moteur en direct avant la détection de la parole.
-const PRE_ROLL: usize = RATE / 2;
-/// Le Nano perd plus facilement le premier mot : même marge que Cohere, en
-/// plus du retard de la détection.
-const NANO_PRE_ROLL: usize = RATE * 3 / 4;
+/// Avance donnée au moteur en direct avant la détection de la parole : avec
+/// 0,5 s, des débuts de phrase sont perdus (Nemotron, 428 mots : 49 erreurs,
+/// contre 32 avec 0,75 s et 35 à 38 au-delà).
+const PRE_ROLL: usize = RATE * 3 / 4;
 /// Marges de l'audio donné à Cohere autour d'un segment : le détecteur rogne
 /// le début des mots (6,1 % d'erreurs sans marge, 3,5 % avec ; Cohere 03-2026).
 const MARGIN_BEFORE: usize = RATE * 4 / 10;
@@ -234,7 +233,7 @@ impl LocalSubtitles {
                             LiveSegment::Nemotron(stream)
                         }
                         SubtitleModels::Cohere { nano, .. } => {
-                            let start = at.saturating_sub(NANO_PRE_ROLL);
+                            let start = at.saturating_sub(PRE_ROLL);
                             let mut segment = Redecoded {
                                 worker: nano.clone(),
                                 lang: self.lang.clone(),
