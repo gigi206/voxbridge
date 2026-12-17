@@ -529,7 +529,6 @@ impl VoxApp {
         apps.dedup();
         let (mics, default_label) = self.mic_choices();
         let engines = self.cfg.subtitles.engine.local();
-        let cohere = self.cfg.subtitles.engine == SubtitleEngine::Cohere;
         let gemini = self.cfg.subtitles.engine == SubtitleEngine::Gemini;
         let s = &mut self.cfg.subtitles;
         egui::Grid::new("sous_titres_sources")
@@ -592,7 +591,7 @@ impl VoxApp {
                                      sont souvent réunies en une phrase, sous un seul nom.",
                                 )
                                 .color(theme::WARNING)
-                            } else if precise && cohere {
+                            } else if precise && !gemini {
                                 theme::hint(
                                     "Le texte est coupé là où la voix change, ≈ 1 s plus tard. \
                                      8 voix au plus.",
@@ -600,7 +599,7 @@ impl VoxApp {
                             } else if precise {
                                 theme::hint(
                                     "Une phrase garde une seule voix : le texte n'est coupé aux \
-                                     changements de voix qu'avec le moteur « Cohere · local ».",
+                                     changements de voix qu'avec les moteurs locaux.",
                                 )
                             } else {
                                 theme::hint(
@@ -1007,11 +1006,10 @@ impl VoxApp {
         let (lines, partials, total) = match &self.subtitles.transcript {
             Some(t) => {
                 let t = lock_transcript(t);
-                let all = t.entries();
+                let all = t.phrases();
                 let from = all.len().saturating_sub(SHOWN);
                 let lines: Vec<Line> = all[from..]
                     .iter()
-                    .filter(|e| !e.text.is_empty())
                     .map(|e| Line {
                         entry: e.clone(),
                         label: t.label(e),
@@ -1027,7 +1025,7 @@ impl VoxApp {
                         Some((t.partial_label(*v), color, p))
                     })
                     .collect();
-                let total = all.iter().filter(|e| !e.text.is_empty()).count();
+                let total = all.len();
                 (lines, partials, total)
             }
             None => (Vec::new(), Vec::new(), 0),

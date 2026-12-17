@@ -376,7 +376,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
                     handle(event);
                 }
             });
-            for event in pipeline.finish(&|_| None) {
+            for event in pipeline.finish(None) {
                 handle(event);
             }
         }

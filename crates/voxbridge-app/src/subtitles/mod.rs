@@ -21,8 +21,8 @@
 //!   pauses de 0,15 s, et les tours de Gemini aussi, pour qu'un tour ne
 //!   mêle pas deux voix (spike S-j).
 //!   Distinction « précise » (au choix) : Nemotron 3 Diarization suit les voix
-//!   en continu, ≈ 1 s en retard ([`Diarizer`], [`Turns`]) ; avec Cohere, le
-//!   texte d'une phrase est en plus coupé là où la voix change.
+//!   en continu, ≈ 1 s en retard ([`Diarizer`], [`Turns`]) ; avec un
+//!   moteur local, le texte est en plus coupé là où la voix change.
 //! - Sous-titres traduits (option, voie Interlocuteur) : la traduction en
 //!   direct de Gemini remplace la transcription ([`translated`]) ; son relais
 //!   local écrit sans traduire.
@@ -47,7 +47,7 @@ use voxbridge_gemini::turns::GeminiTurns;
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, Vad, VadEvent};
 use voxbridge_sherpa::diarize::{Diarizer, GPU_BUILD, Heard};
 use voxbridge_sherpa::speakers::VoicePrint;
-use voxbridge_sherpa::stt::{self as local, LocalSubtitles, SubtitleModels};
+use voxbridge_sherpa::stt::{self as local, LocalSubtitles, SubtitleModels, Voices};
 
 use voxbridge_audio_pw::AppCaptureStats;
 
@@ -87,9 +87,7 @@ const SPEAKER_SILENCE: f32 = 0.15;
 const SPEAKER_POST_ROLL: f64 = SPEAKER_SILENCE as f64 / 2.0;
 /// Son récent gardé pour l'empreinte d'une phrase (plus que la plus longue).
 const VOICE_HISTORY: f32 = SPEECH_MAX + 5.0;
-/// Suivi des voix : retard (≈ 1 s attendu) au-delà duquel une phrase est
-/// écrite sans attendre ses voix, et celui qui est signalé.
-const VOICES_LATE: f64 = 4.0;
+/// Suivi des voix : retard signalé (≈ 1 s attendu).
 const VOICES_TOO_LATE: f64 = 10.0;
 /// Attente des dernières voix à l'arrêt.
 const VOICES_FINISH: Duration = Duration::from_secs(3);
@@ -475,20 +473,22 @@ enum VoiceSplit {
 }
 
 impl VoiceSplit {
-    /// Coupe aux changements de voix une phrase du moteur local, qui a
-    /// commencé à l'échantillon `from` de la voie ; `fed` : son reçu.
-    fn cut(&self, range: &Range<usize>, from: usize, fed: usize) -> Option<Vec<Range<usize>>> {
+    /// Voix connues du moteur local, qui a commencé à l'échantillon `from` de
+    /// la voie ; rien avec une empreinte par phrase.
+    fn voices<T>(&self, from: usize, then: impl FnOnce(&Voices) -> T) -> Option<T> {
         let VoiceSplit::Tracked { turns, .. } = self else {
-            return Some(vec![range.clone()]);
+            return None;
         };
-        let end = range.end + from;
-        (turns.heard() >= end || fed >= end + seconds(VOICES_LATE)).then(|| {
-            turns
-                .cut(range.start + from..end)
-                .into_iter()
-                .map(|r| r.start - from..r.end - from)
-                .collect()
-        })
+        Some(then(&Voices {
+            heard: turns.heard().saturating_sub(from),
+            cut: &|range| {
+                turns
+                    .cut(range.start + from..range.end + from)
+                    .into_iter()
+                    .map(|r| r.start - from..r.end - from)
+                    .collect()
+            },
+        }))
     }
 }
 
@@ -805,11 +805,15 @@ impl VoiceWorker {
             if lost {
                 split = None;
                 if let Engine::Local(pipeline, _) = &mut engine {
-                    pipeline.set_by_voice(false);
+                    out.extend(pipeline.set_by_voice(false));
                 }
             }
             if let (Some(split), Engine::Local(pipeline, _)) = (&split, &mut engine) {
-                pipeline.cut(&|range| split.cut(range, engine_from, fed));
+                out.extend(
+                    split
+                        .voices(engine_from, |v| pipeline.cut(v))
+                        .unwrap_or_default(),
+                );
             }
             if let Some(VoiceSplit::Prints(prints, clusters)) = &mut split {
                 for r in phrases {
@@ -931,7 +935,15 @@ impl VoiceWorker {
         }
         let last = match &mut engine {
             Engine::Local(pipeline, _) => {
-                pipeline.finish(&|range| split.as_ref()?.cut(range, engine_from, usize::MAX))
+                match split
+                    .as_ref()
+                    .filter(|s| matches!(s, VoiceSplit::Tracked { .. }))
+                {
+                    Some(split) => split
+                        .voices(engine_from, |v| pipeline.finish(Some(v)))
+                        .unwrap_or_default(),
+                    None => pipeline.finish(None),
+                }
             }
             Engine::Translate(translation) => translation.finish().into_iter().collect(),
             Engine::Turns(..) | Engine::Gemini(..) => Vec::new(),

@@ -77,12 +77,43 @@ fn seconds(sample: usize) -> f64 {
     sample as f64 / RATE as f64
 }
 
-/// Segment terminé, avant Cohere.
+/// Segment terminé, en attente de ses voix ou de Cohere.
 struct Ended {
     id: u64,
     range: Range<usize>,
-    /// Texte du direct, gardé si Cohere échoue.
-    fallback: String,
+    /// Texte du direct ; avec Cohere, gardé si Cohere échoue.
+    text: String,
+    /// Nemotron : début des mots de `text` (octet, échantillon du flux).
+    words: Vec<(usize, usize)>,
+    /// Une autre voix parle juste avant, juste après : pas de marge.
+    cut_before: bool,
+    cut_after: bool,
+}
+
+/// Voix connues jusqu'à `heard` (échantillons du flux) ; `cut` coupe une
+/// étendue là où la voix change.
+pub struct Voices<'a> {
+    pub heard: usize,
+    pub cut: &'a dyn Fn(&Range<usize>) -> Vec<Range<usize>>,
+}
+
+/// Retard des voix (≈ 1 s attendu) au-delà duquel une phrase terminée est
+/// écrite sans les attendre.
+const VOICES_LATE: usize = RATE * 4;
+/// Son reçu après un changement de voix avant de couper la phrase en cours :
+/// Nemotron a alors écrit tous les mots d'avant.
+const SETTLED: usize = RATE;
+/// Nemotron date un mot un peu après son début.
+const WORD_LAG: usize = RATE / 10;
+/// Avance d'un début de parole sur sa détection.
+const DETECT_LAG: usize = RATE / 4;
+
+/// Octet de `text` où commence la voix arrivée à `at`.
+fn cut_at(text: &str, words: &[(usize, usize)], at: usize) -> usize {
+    words
+        .iter()
+        .find(|(_, time)| *time >= at + WORD_LAG)
+        .map_or(text.len(), |(byte, _)| *byte)
 }
 
 /// Segment en attente de Cohere, en autant de parties que de voix.
@@ -119,10 +150,6 @@ impl Pending {
     }
 }
 
-/// Coupe une phrase (échantillons du flux) là où la voix change ; rien tant
-/// que les voix n'y sont pas connues.
-pub type CutByVoice<'a> = &'a dyn Fn(&Range<usize>) -> Option<Vec<Range<usize>>>;
-
 /// Modèles des sous-titres locaux.
 pub enum SubtitleModels {
     Nemotron(Arc<Nemotron>),
@@ -138,6 +165,21 @@ pub enum SubtitleModels {
 enum LiveSegment {
     Nemotron(NemotronStream),
     Nano(Redecoded),
+}
+
+/// Phrase en cours ; après un changement de voix, ce qu'en dit la nouvelle.
+struct Live {
+    id: u64,
+    segment: LiveSegment,
+    /// Son donné au moteur en direct.
+    upto: usize,
+    /// Début de la parole de cette voix.
+    start: usize,
+    /// Nemotron : début du flux du moteur, et octets déjà écrits.
+    origin: usize,
+    written: usize,
+    /// Une autre voix vient de parler.
+    cut_before: bool,
 }
 
 struct Redecoded {
@@ -194,7 +236,7 @@ pub struct LocalSubtitles {
     /// « fr », ou « auto » pour Nemotron.
     lang: String,
     recent: Recent,
-    stream: Option<(u64, LiveSegment, usize)>,
+    stream: Option<Live>,
     next_id: u64,
     /// Segments gardés jusqu'à ce que leurs voix soient connues.
     by_voice: bool,
@@ -221,25 +263,119 @@ impl LocalSubtitles {
         }
     }
 
-    /// Cohere transcrira à part chaque voix d'une phrase : il faut alors
-    /// appeler [`Self::cut`] régulièrement. Sans effet avec Nemotron, qui
-    /// écrit au fil de l'eau.
-    pub fn set_by_voice(&mut self, on: bool) {
-        self.by_voice = on && matches!(self.models, SubtitleModels::Cohere { .. });
-        if !self.by_voice {
-            self.cut(&|range| Some(vec![range.clone()]));
-        }
+    /// Sépare le texte de chaque voix : il faut alors appeler [`Self::cut`]
+    /// régulièrement.
+    pub fn set_by_voice(&mut self, on: bool) -> Vec<SttEvent> {
+        self.by_voice = on;
+        if on { Vec::new() } else { self.write_whole() }
     }
 
-    /// Envoie à Cohere les phrases terminées dont les voix sont connues.
-    pub fn cut(&mut self, cut: CutByVoice) {
-        while let Some(segment) = self.uncut.front() {
-            let Some(ranges) = cut(&segment.range) else {
-                return;
-            };
-            let segment = self.uncut.pop_front().expect("segment en tête");
-            self.submit(segment, ranges);
+    /// Phrases terminées écrites sans leurs voix.
+    fn write_whole(&mut self) -> Vec<SttEvent> {
+        self.cut_ended(&Voices {
+            heard: usize::MAX,
+            cut: &|range| vec![range.clone()],
+        })
+    }
+
+    /// Coupe là où la voix change : la phrase en cours, puis les phrases
+    /// terminées dont les voix sont connues.
+    pub fn cut(&mut self, voices: &Voices) -> Vec<SttEvent> {
+        if !self.by_voice {
+            return Vec::new();
         }
+        let mut out = self.cut_ended(voices);
+        while self.cut_live(voices, &mut out) {}
+        out
+    }
+
+    fn cut_ended(&mut self, voices: &Voices) -> Vec<SttEvent> {
+        let mut out = Vec::new();
+        while let Some(segment) = self.uncut.front() {
+            let end = segment.range.end;
+            if voices.heard < end && self.recent.end() < end + VOICES_LATE {
+                break;
+            }
+            let segment = self.uncut.pop_front().expect("segment en tête");
+            let ranges = (voices.cut)(&segment.range);
+            match &self.models {
+                SubtitleModels::Cohere { .. } => self.submit(segment, ranges),
+                SubtitleModels::Nemotron(_) => {
+                    let parts = split_text(&segment, &ranges);
+                    for (i, (range, text)) in parts.into_iter().enumerate() {
+                        let id = if i == 0 { segment.id } else { self.new_id() };
+                        out.push(written(id, text, &range, false));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn new_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
+    /// Termine la phrase en cours au premier changement de voix établi ; la
+    /// nouvelle voix commence une autre phrase.
+    fn cut_live(&mut self, voices: &Voices, out: &mut Vec<SttEvent>) -> bool {
+        let Some(live) = &self.stream else {
+            return false;
+        };
+        let known = voices.heard.min(live.upto);
+        if known <= live.start {
+            return false;
+        }
+        let ranges = (voices.cut)(&(live.start..known));
+        let at = ranges[0].end;
+        if ranges.len() < 2 || live.upto < at + SETTLED {
+            return false;
+        }
+        let next = self.new_id();
+        let live = self.stream.as_mut().expect("phrase en cours");
+        let range = live.start..at;
+        let (id, cut_before) = (live.id, live.cut_before);
+        live.id = next;
+        live.start = at;
+        live.cut_before = true;
+        match &mut live.segment {
+            LiveSegment::Nemotron(stream) => {
+                let words = stream_words(stream.words(), live.origin);
+                let text = stream.text();
+                let to = cut_at(text, &words, at).max(live.written);
+                out.push(written(
+                    id,
+                    part_text(text.get(live.written..to).unwrap_or("")).to_owned(),
+                    &range,
+                    false,
+                ));
+                live.written = to;
+                out.push(SttEvent::Partial {
+                    id: next,
+                    text: part_text(text.get(to..).unwrap_or("")).to_owned(),
+                });
+            }
+            LiveSegment::Nano(segment) => {
+                // Le texte du direct déborde sur la nouvelle voix, jusqu'à
+                // celui de Cohere (≈ 1 s).
+                let text = std::mem::take(&mut segment.text);
+                segment.start = at;
+                segment.asked = at;
+                segment.reply = None;
+                out.push(written(id, text.clone(), &range, true));
+                let ended = Ended {
+                    id,
+                    range: range.clone(),
+                    text,
+                    words: Vec::new(),
+                    cut_before,
+                    cut_after: true,
+                };
+                self.submit(ended, vec![range]);
+            }
+        }
+        true
     }
 
     fn submit(&mut self, segment: Ended, ranges: Vec<Range<usize>>) {
@@ -250,12 +386,12 @@ impl LocalSubtitles {
         for (i, range) in ranges.into_iter().enumerate() {
             // Marges dans le silence autour de la phrase, jamais dans la
             // réplique d'une autre voix.
-            let from = if range.start == segment.range.start {
+            let from = if range.start == segment.range.start && !segment.cut_before {
                 range.start.saturating_sub(MARGIN_BEFORE)
             } else {
                 range.start
             };
-            let to = if range.end == segment.range.end {
+            let to = if range.end == segment.range.end && !segment.cut_after {
                 range.end + MARGIN_AFTER
             } else {
                 range.end
@@ -292,20 +428,20 @@ impl LocalSubtitles {
 
     fn window(&mut self, fed: usize, events: &[VadEvent], out: &mut Vec<SttEvent>) {
         // Le segment en cours suit la parole fenêtre par fenêtre.
-        if let Some((id, stream, upto)) = &mut self.stream {
-            let text = match stream {
+        if let Some(live) = &mut self.stream {
+            let text = match &mut live.segment {
                 LiveSegment::Nemotron(stream) => Ok(stream
-                    .accept(&self.recent.range(*upto..fed))
-                    .map(str::to_owned)),
+                    .accept(&self.recent.range(live.upto..fed))
+                    .map(|text| part_text(text.get(live.written..).unwrap_or("")).to_owned())),
                 LiveSegment::Nano(segment) => {
                     let text = segment.poll().transpose().map(|t| t.map(str::to_owned));
                     segment.ask(&self.recent, fed);
                     text
                 }
             };
-            *upto = fed;
+            live.upto = fed;
             match text {
-                Ok(Some(text)) => out.push(SttEvent::Partial { id: *id, text }),
+                Ok(Some(text)) => out.push(SttEvent::Partial { id: live.id, text }),
                 Ok(None) => {}
                 Err(e) => out.push(SttEvent::Notice(format!("Cohere Nano : {e}"))),
             }
@@ -342,7 +478,15 @@ impl LocalSubtitles {
                             LiveSegment::Nano(segment)
                         }
                     };
-                    self.stream = Some((id, segment, *at));
+                    self.stream = Some(Live {
+                        id,
+                        segment,
+                        upto: *at,
+                        start: at.saturating_sub(DETECT_LAG),
+                        origin: at.saturating_sub(PRE_ROLL),
+                        written: 0,
+                        cut_before: false,
+                    });
                 }
                 VadEvent::Segment(range) => self.end_segment(range.clone(), out),
             }
@@ -350,36 +494,60 @@ impl LocalSubtitles {
     }
 
     fn end_segment(&mut self, range: Range<usize>, out: &mut Vec<SttEvent>) {
-        let (id, text) = match self.stream.take() {
-            Some((id, LiveSegment::Nemotron(stream), _)) => (id, stream.finish()),
-            // Derniers mots peut-être absents : Cohere suit.
-            Some((id, LiveSegment::Nano(segment), _)) => (id, segment.text),
-            None => {
-                let id = self.next_id;
-                self.next_id += 1;
-                (id, String::new())
+        let mut ended = match self.stream.take() {
+            Some(live) => {
+                let (text, words) = match live.segment {
+                    LiveSegment::Nemotron(stream) => {
+                        let (text, words) = stream.finish_words();
+                        // Seulement ce que dit la voix en cours.
+                        let from = live.written.min(text.len());
+                        let words = stream_words(words, live.origin)
+                            .into_iter()
+                            .filter(|(byte, _)| *byte >= from)
+                            .map(|(byte, time)| (byte - from, time))
+                            .collect();
+                        (text.get(from..).unwrap_or("").to_owned(), words)
+                    }
+                    // Derniers mots peut-être absents : Cohere suit.
+                    LiveSegment::Nano(segment) => (segment.text, Vec::new()),
+                };
+                let start = if live.cut_before {
+                    live.start.min(range.end)
+                } else {
+                    range.start
+                };
+                Ended {
+                    id: live.id,
+                    range: start..range.end,
+                    text,
+                    words,
+                    cut_before: live.cut_before,
+                    cut_after: false,
+                }
             }
+            None => Ended {
+                id: self.new_id(),
+                range,
+                text: String::new(),
+                words: Vec::new(),
+                cut_before: false,
+                cut_after: false,
+            },
         };
-        let (start, end) = (seconds(range.start), seconds(range.end));
         let rewritten = matches!(self.models, SubtitleModels::Cohere { .. });
-        out.push(SttEvent::Final {
-            id,
-            text: text.clone(),
-            start: Some(start),
-            end: Some(end),
-            provisional: rewritten,
-        });
-        if rewritten {
-            let segment = Ended {
-                id,
-                range: range.clone(),
-                fallback: text,
-            };
-            if self.by_voice {
-                self.uncut.push_back(segment);
-            } else {
-                self.submit(segment, vec![range]);
-            }
+        let shown = part_text(&ended.text).to_owned();
+        out.push(written(
+            ended.id,
+            shown.clone(),
+            &ended.range,
+            rewritten || self.by_voice,
+        ));
+        if self.by_voice {
+            self.uncut.push_back(ended);
+        } else if rewritten {
+            ended.text = shown;
+            let range = ended.range.clone();
+            self.submit(ended, vec![range]);
         }
     }
 
@@ -393,14 +561,20 @@ impl LocalSubtitles {
         out
     }
 
-    /// Fin du flux : dernier segment, puis textes de Cohere attendus. `cut` :
-    /// coupe par voix ; une phrase aux voix inconnues reste entière.
-    pub fn finish(&mut self, cut: CutByVoice) -> Vec<SttEvent> {
+    /// Fin du flux : dernier segment, puis textes de Cohere attendus.
+    /// `voices` : coupe par voix, même aux voix encore inconnues.
+    pub fn finish(&mut self, voices: Option<&Voices>) -> Vec<SttEvent> {
         let mut out = Vec::new();
         let fed = self.vad_fed();
         let events = self.vad.flush();
         self.window(fed, &events, &mut out);
-        self.cut(&|range| Some(cut(range).unwrap_or_else(|| vec![range.clone()])));
+        out.extend(match voices {
+            Some(voices) => self.cut_ended(&Voices {
+                heard: usize::MAX,
+                cut: voices.cut,
+            }),
+            None => self.write_whole(),
+        });
         while let Some(mut p) = self.pending.pop_front() {
             p.ready(true);
             out.extend(definitive(p));
@@ -411,7 +585,54 @@ impl LocalSubtitles {
     fn vad_fed(&self) -> usize {
         self.stream
             .as_ref()
-            .map_or(self.recent.end(), |(_, _, upto)| *upto)
+            .map_or(self.recent.end(), |live| live.upto)
+    }
+}
+
+/// Mots de Nemotron, en échantillons du flux (`origin` : début de l'énoncé).
+fn stream_words(words: Vec<(usize, f32)>, origin: usize) -> Vec<(usize, usize)> {
+    words
+        .into_iter()
+        .map(|(byte, time)| (byte, origin + (time.max(0.0) * RATE as f32) as usize))
+        .collect()
+}
+
+/// Texte d'une voix, sans la ponctuation de la voix d'avant, que Nemotron
+/// n'écrit parfois qu'après la coupe.
+fn part_text(text: &str) -> &str {
+    text.trim()
+        .trim_start_matches(|c: char| ".,;:?!…".contains(c) || c.is_whitespace())
+}
+
+/// Texte de chaque voix, dans l'ordre ; une voix sans aucun mot n'y est pas.
+fn split_text(segment: &Ended, ranges: &[Range<usize>]) -> Vec<(Range<usize>, String)> {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for (i, range) in ranges.iter().enumerate() {
+        let to = if i + 1 == ranges.len() {
+            segment.text.len()
+        } else {
+            cut_at(&segment.text, &segment.words, range.end).max(from)
+        };
+        let text = part_text(&segment.text[from..to]);
+        if !text.is_empty() {
+            parts.push((range.clone(), text.to_owned()));
+        }
+        from = to;
+    }
+    if parts.is_empty() {
+        parts.push((segment.range.clone(), String::new()));
+    }
+    parts
+}
+
+fn written(id: u64, text: String, range: &Range<usize>, provisional: bool) -> SttEvent {
+    SttEvent::Final {
+        id,
+        text,
+        start: Some(seconds(range.start)),
+        end: Some(seconds(range.end)),
+        provisional,
     }
 }
 
@@ -443,7 +664,7 @@ fn definitive(p: Pending) -> Vec<SttEvent> {
             Some(Err(e)) => {
                 return vec![
                     SttEvent::Notice(format!("Cohere : {e}")),
-                    last(p.segment.id, p.segment.fallback, &p.segment.range),
+                    last(p.segment.id, p.segment.text, &p.segment.range),
                 ];
             }
             None => {}
@@ -567,7 +788,10 @@ mod tests {
         let segment = || Ended {
             id: 4,
             range: 0..3 * RATE,
-            fallback: "ça va oui".into(),
+            text: "ça va oui".into(),
+            words: Vec::new(),
+            cut_before: false,
+            cut_after: false,
         };
         let mut p = Pending {
             segment: segment(),
@@ -597,6 +821,46 @@ mod tests {
             parts: vec![part(4, 0..RATE, Ok("Ça va ?")), waiting],
         };
         assert!(!p.ready(false));
+    }
+
+    #[test]
+    fn nemotron_text_is_split_between_the_words() {
+        let text = "mais donc quid et bah oui";
+        let at = |s: f64| (s * RATE as f64) as usize;
+        let segment = Ended {
+            id: 3,
+            range: at(10.0)..at(14.0),
+            text: text.into(),
+            words: vec![
+                (0, at(10.3)),
+                (4, at(10.6)),
+                (9, at(11.0)),
+                (14, at(12.4)),
+                (17, at(12.6)),
+                (21, at(13.0)),
+            ],
+            cut_before: false,
+            cut_after: false,
+        };
+        let parts = |ranges: &[Range<usize>]| -> Vec<String> {
+            split_text(&segment, ranges)
+                .into_iter()
+                .map(|p| p.1)
+                .collect()
+        };
+        let (a, b, c) = (at(10.0), at(12.0), at(14.0));
+        assert_eq!(parts(&[a..b, b..c]), ["mais donc quid", "et bah oui"]);
+        assert_eq!(part_text("?  Jamais ?"), "Jamais ?");
+        // Dernière voix sans aucun mot : rien à écrire pour elle.
+        assert_eq!(parts(&[a..at(13.5), at(13.5)..c]), [text]);
+        // Heures inconnues : tout à la première voix, rien de perdu.
+        let unknown = Ended {
+            words: Vec::new(),
+            ..segment
+        };
+        let whole = split_text(&unknown, &[a..b, b..c]);
+        assert_eq!(whole.len(), 1);
+        assert_eq!(whole[0].1, text);
     }
 
     #[test]

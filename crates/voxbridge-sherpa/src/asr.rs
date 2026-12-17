@@ -299,8 +299,41 @@ impl NemotronStream {
         })
     }
 
+    /// Texte reçu jusqu'ici.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Début de chaque mot du texte reçu : octet, et secondes depuis le début
+    /// de l'énoncé (≈ 0,1 s après le mot prononcé). Vide si inconnus.
+    pub fn words(&self) -> Vec<(usize, f32)> {
+        let _busy = gate::enter();
+        self.model
+            .recognizer
+            .get_result(&self.stream)
+            .map_or_else(Vec::new, |r| {
+                word_starts(
+                    &self.text,
+                    &r.tokens,
+                    r.timestamps.as_deref().unwrap_or(&[]),
+                )
+            })
+    }
+
     /// Fin de l'énoncé : 0,5 s de silence vide le dernier bloc (0,07 s mesuré).
     pub fn finish(mut self) -> String {
+        self.end();
+        self.text
+    }
+
+    /// Comme [`Self::finish`], avec le début des mots.
+    pub fn finish_words(mut self) -> (String, Vec<(usize, f32)>) {
+        self.end();
+        let words = self.words();
+        (self.text, words)
+    }
+
+    fn end(&mut self) {
         let _busy = gate::enter();
         self.feed(&[0.0; STT_RATE as usize / 2]);
         let r = &self.model.recognizer;
@@ -308,9 +341,35 @@ impl NemotronStream {
         while r.is_ready(&self.stream) {
             r.decode(&self.stream);
         }
-        r.get_result(&self.stream)
-            .map_or(self.text, |r| r.text.trim().to_owned())
+        if let Some(r) = r.get_result(&self.stream) {
+            self.text = r.text.trim().to_owned();
+        }
     }
+}
+
+/// Début des mots de `text` (octet, instant) d'après les morceaux du modèle :
+/// un mot commence à un morceau précédé d'une espace. Vide si les morceaux ne
+/// redonnent pas exactement le texte.
+fn word_starts(text: &str, tokens: &[String], times: &[f32]) -> Vec<(usize, f32)> {
+    let joined = tokens.concat();
+    if joined.trim() != text || tokens.len() != times.len() {
+        return Vec::new();
+    }
+    let lead = joined.len() - joined.trim_start().len();
+    let mut out: Vec<(usize, f32)> = Vec::new();
+    let mut at = 0;
+    for (token, time) in tokens.iter().zip(times) {
+        let first = out.is_empty() && !token.trim().is_empty();
+        if (first || token.starts_with(char::is_whitespace)) && at.max(lead) - lead < text.len() {
+            let byte = if first { 0 } else { at.max(lead) - lead };
+            match out.last_mut() {
+                Some(last) if last.0 == byte => last.1 = *time,
+                _ => out.push((byte, *time)),
+            }
+        }
+        at += token.len();
+    }
+    out
 }
 
 /// Cohere Transcribe 2.0 (2B ou Nano) : un énoncé entier à la fois.
@@ -588,6 +647,20 @@ impl Vad {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_start_where_a_space_precedes_them() {
+        let tokens = [" ", " On", " ", "n", "'", "a", " ja", "mais", ","].map(str::to_owned);
+        let times = [0.0, 0.1, 0.2, 0.3, 0.3, 0.3, 0.5, 0.6, 0.7];
+        let text = "On n'a jamais,";
+        // « On » après deux espaces : le texte, rogné, commence à lui.
+        let words = word_starts(text, &tokens, &times);
+        let at: Vec<&str> = words.iter().map(|(b, _)| text[*b..].trim_start()).collect();
+        assert_eq!(at, ["On n'a jamais,", "n'a jamais,", "jamais,"]);
+        assert_eq!(words[2].1, 0.5);
+        // Texte différent des morceaux : on ne coupe pas.
+        assert!(word_starts("On n’a jamais,", &tokens, &times).is_empty());
+    }
 
     /// `VOXBRIDGE_COHERE_WAV` : phrase dite vite ; `VOXBRIDGE_COHERE_FIN` : ses
     /// derniers mots.

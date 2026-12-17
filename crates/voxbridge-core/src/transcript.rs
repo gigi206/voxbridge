@@ -79,6 +79,18 @@ const KEPT_ENDS: usize = 64;
 /// moteur (Gemini : ≈ 1,5 s de retard mesuré, marge comprise).
 const END_LAG_MAX: f64 = 3.0;
 
+/// Une phrase coupée par une pause continue si la même personne reprend dans
+/// ce délai, jusqu'à cette longueur (caractères).
+const RESUME_GAP: f64 = 2.0;
+const PHRASE_MAX: usize = 400;
+
+/// Phrase finie : point, point d'exclamation ou d'interrogation, mais pas des
+/// points de suspension (hésitation, ou phrase coupée).
+fn finished(text: &str) -> bool {
+    let text = text.trim_end_matches(|c: char| c.is_whitespace() || "»\"”)".contains(c));
+    !text.ends_with("..") && text.ends_with(['.', '!', '?'])
+}
+
 /// Plage de parole attribuée à une voix (numéro interne du regroupement).
 #[derive(Debug, Clone, Copy)]
 struct Span {
@@ -383,6 +395,34 @@ impl Transcript {
         &self.entries
     }
 
+    /// Segments à lire : les morceaux d'une même phrase (même personne, pause
+    /// courte, rien d'un autre entre eux) réunis sous l'identifiant du premier.
+    /// Un texte provisoire reste à part : sa ponctuation n'est pas sûre.
+    pub fn phrases(&self) -> Vec<Entry> {
+        let mut out: Vec<(Entry, Option<Speaker>)> = Vec::new();
+        for e in self.entries.iter().filter(|e| !e.text.trim().is_empty()) {
+            let speaker = self.speaker(e);
+            if let Some((last, voice)) = out.last_mut()
+                && last.voice == e.voice
+                && *voice == speaker
+                && speaker != Some(Speaker::Unknown)
+                && !last.provisional
+                && !e.provisional
+                && !finished(&last.text)
+                && last.text.len() + e.text.len() < PHRASE_MAX
+                && let (Some(end), Some(start)) = (last.end, e.start)
+                && start - end <= RESUME_GAP
+            {
+                last.text = format!("{} {}", last.text.trim_end(), e.text.trim_start());
+                last.end = e.end;
+                last.arrived = last.arrived.max(e.arrived);
+                continue;
+            }
+            out.push((e.clone(), speaker));
+        }
+        out.into_iter().map(|(e, _)| e).collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.lanes.iter().all(|l| l.partial.is_none())
     }
@@ -401,7 +441,7 @@ impl Transcript {
         self.entries.insert(i, entry);
     }
 
-    /// Sous-titres au format SubRip.
+    /// Sous-titres au format SubRip : un par segment, pour rester courts.
     pub fn to_srt(&self) -> String {
         let mut out = String::new();
         for (n, e) in self
@@ -424,11 +464,10 @@ impl Transcript {
         out
     }
 
-    /// Texte brut : une ligne par segment, heure de la session en tête.
+    /// Texte brut : une ligne par phrase, heure de la session en tête.
     pub fn to_text(&self) -> String {
-        self.entries
+        self.phrases()
             .iter()
-            .filter(|e| !e.text.is_empty())
             .map(|e| format!("[{}] {} : {}\n", clock(e.at()), self.label(e), e.text))
             .collect()
     }
@@ -572,6 +611,51 @@ mod tests {
         t.apply(Voice::Me, &fin(0, "Oui.", 5.0, 5.5), 6.0);
         assert_eq!(t.label(&t.entries()[3]), "Moi");
         assert!(t.to_text().contains("[00:00:02] Interlocuteur 2 : Salut."));
+    }
+
+    #[test]
+    fn the_pieces_of_a_sentence_are_read_together() {
+        let mut t = Transcript::new();
+        for (id, text, start, end) in [
+            (0, "Et franchement...", 0.0, 1.0),
+            (1, "On n'a jamais été entraîné à ça.", 1.7, 3.0),
+            // Phrase finie avant : nouvelle ligne.
+            (2, "Il y a des gens", 3.5, 5.0),
+            // Un autre parle.
+            (3, "mais donc là", 5.1, 6.0),
+            (4, "sur ton caractère", 6.1, 7.0),
+            // Longue pause.
+            (5, "et après", 9.5, 10.0),
+        ] {
+            t.apply(Voice::Them, &fin(id, text, start, end), end + 0.5);
+            t.speaker_span(Voice::Them, start, end, u32::from(id == 3));
+        }
+        t.confirm_speaker(Voice::Them, 0);
+        t.confirm_speaker(Voice::Them, 1);
+        let phrases = t.phrases();
+        let texts: Vec<&str> = phrases.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Et franchement... On n'a jamais été entraîné à ça.",
+                "Il y a des gens",
+                "mais donc là",
+                "sur ton caractère",
+                "et après"
+            ]
+        );
+        assert_eq!((phrases[0].start, phrases[0].end), (Some(0.0), Some(3.0)));
+        assert_eq!(t.entries().len(), 6);
+        // Suite provisoire : réunie seulement une fois définitive.
+        let mut next = fin(6, "on verra", 10.3, 11.0);
+        if let SttEvent::Final { provisional, .. } = &mut next {
+            *provisional = true;
+        }
+        t.apply(Voice::Them, &next, 11.2);
+        t.speaker_span(Voice::Them, 10.3, 11.0, 0);
+        assert_eq!(t.phrases().len(), 6);
+        t.apply(Voice::Them, &fin(6, "on verra", 10.3, 11.0), 11.5);
+        assert_eq!(t.phrases()[4].text, "et après on verra");
     }
 
     #[test]
