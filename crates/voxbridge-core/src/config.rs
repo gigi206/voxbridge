@@ -899,6 +899,8 @@ pub enum SubtitleEngine {
     Nemotron,
     /// Nemotron en direct, réécrit par Cohere à la fin de chaque phrase.
     Hybrid,
+    /// Cohere Nano en direct, réécrit par Cohere à la fin de chaque phrase.
+    Cohere,
 }
 
 impl SubtitleEngine {
@@ -908,6 +910,7 @@ impl SubtitleEngine {
             SubtitleEngine::Gemini => &[],
             SubtitleEngine::Nemotron => &[LocalAsr::Nemotron],
             SubtitleEngine::Hybrid => &[LocalAsr::Nemotron, LocalAsr::Cohere],
+            SubtitleEngine::Cohere => &[LocalAsr::Cohere],
         }
     }
 }

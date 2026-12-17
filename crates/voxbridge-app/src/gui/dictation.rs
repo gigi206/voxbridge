@@ -559,6 +559,7 @@ impl VoxApp {
                 ui.label(theme::sub(match m {
                     AsrModel::Nemotron => "Nemotron",
                     AsrModel::Cohere => "Cohere",
+                    AsrModel::CohereNano => "Cohere Nano",
                     AsrModel::Silero => "Silero (découpage)",
                     AsrModel::Speakers => "TitaNet (voix)",
                 }));

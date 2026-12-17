@@ -1,6 +1,7 @@
 //! Chaînes de reconnaissance locales (spike S-h §12-13 et §17) :
-//! - sous-titres : Silero découpe la parole, Nemotron affiche le segment en
-//!   direct, Cohere (facultatif) réécrit chaque segment terminé ;
+//! - sous-titres : Silero découpe la parole, Nemotron (en flux) ou Cohere Nano
+//!   (segment retranscrit toutes les 0,5 s) l'affiche en direct, Cohere
+//!   (facultatif avec Nemotron) réécrit chaque segment terminé ;
 //! - dictée Cohere : morceaux coupés aux pauses (12 s au plus), transcrits
 //!   pendant l'appui, recollés au relâchement. La dictée Nemotron n'a besoin que de [`NemotronStream`].
 //!   Cohere perd parfois la ponctuation d'un morceau, sans régularité.
@@ -14,8 +15,13 @@ use voxbridge_core::stt::{STT_RATE, SttEvent, join_segments};
 use crate::asr::{CohereWorker, Nemotron, NemotronStream, Vad, VadEvent};
 
 const RATE: usize = STT_RATE as usize;
-/// Avance donnée à Nemotron avant la détection de la parole.
+/// Son nouveau avant que le Nano ne retranscrive le segment en cours.
+const REDECODE: usize = RATE / 2;
+/// Avance donnée au moteur en direct avant la détection de la parole.
 const PRE_ROLL: usize = RATE / 2;
+/// Le Nano perd plus facilement le premier mot : même marge que Cohere, en
+/// plus du retard de la détection.
+const NANO_PRE_ROLL: usize = RATE * 3 / 4;
 /// Marges de l'audio donné à Cohere autour d'un segment : le détecteur rogne
 /// le début des mots (6,1 % d'erreurs sans marge, 3,5 % avec ; Cohere 03-2026).
 const MARGIN_BEFORE: usize = RATE * 4 / 10;
@@ -77,21 +83,82 @@ struct Pending {
     id: u64,
     start: f64,
     end: f64,
-    /// Texte de Nemotron, gardé si Cohere échoue.
+    /// Texte du direct, gardé si Cohere échoue.
     fallback: String,
     reply: mpsc::Receiver<Result<String, String>>,
 }
 
-/// Sous-titres locaux : Nemotron seul, ou hybride avec Cohere.
+/// Moteur qui écrit pendant la parole.
+pub enum Live {
+    Nemotron(Arc<Nemotron>),
+    /// Cohere Nano, qui ne connaît pas le flux : le segment en cours est
+    /// retranscrit en entier à chaque fois.
+    Nano(CohereWorker),
+}
+
+/// Segment en cours.
+enum LiveSegment {
+    Nemotron(NemotronStream),
+    Nano(Redecoded),
+}
+
+struct Redecoded {
+    worker: CohereWorker,
+    lang: String,
+    /// Début du segment, fin du dernier son donné (échantillons du flux).
+    start: usize,
+    asked: usize,
+    /// Une seule transcription à la fois : un processeur lent en fait moins.
+    reply: Option<mpsc::Receiver<Result<String, String>>>,
+    text: String,
+}
+
+impl Redecoded {
+    /// Texte arrivé, s'il a changé.
+    fn poll(&mut self) -> Option<Result<&str, String>> {
+        let result = match self.reply.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err("arrêté".to_owned()),
+        };
+        self.reply = None;
+        match result.as_deref().map(unfinished) {
+            Ok(text) if text == self.text => None,
+            Ok(text) => {
+                self.text = text.to_owned();
+                Some(Ok(&self.text))
+            }
+            Err(e) => Some(Err(e.clone())),
+        }
+    }
+
+    /// Nouvelle transcription si la précédente est rendue et qu'assez de son
+    /// est arrivé.
+    fn ask(&mut self, recent: &Recent, fed: usize) {
+        if self.reply.is_none() && fed >= self.asked + REDECODE {
+            self.asked = fed;
+            let audio = recent.range(self.start..fed);
+            self.reply = Some(self.worker.submit(audio, &self.lang, false));
+        }
+    }
+}
+
+/// Texte d'une phrase en cours, sans la ponctuation que Cohere met au bout de
+/// chaque essai et retire au suivant.
+fn unfinished(text: &str) -> &str {
+    text.trim_end_matches(|c: char| ".…,;:".contains(c) || c.is_whitespace())
+}
+
+/// Sous-titres locaux : moteur en direct seul, ou réécrit par Cohere.
 pub struct LocalSubtitles {
-    nemotron: Arc<Nemotron>,
+    live: Live,
     cohere: Option<CohereWorker>,
     vad: Vad,
-    /// Langue de Nemotron (« fr », « auto ») et de Cohere (« fr »).
-    nemotron_lang: String,
+    /// Langue du direct (« fr », ou « auto » pour Nemotron) et de Cohere (« fr »).
+    live_lang: String,
     cohere_lang: String,
     recent: Recent,
-    stream: Option<(u64, NemotronStream, usize)>,
+    stream: Option<(u64, LiveSegment, usize)>,
     next_id: u64,
     pending: VecDeque<Pending>,
 }
@@ -99,17 +166,17 @@ pub struct LocalSubtitles {
 impl LocalSubtitles {
     /// `vad` : réglé avec [`SUBTITLE_SILENCE`] et [`SUBTITLE_MAX_SPEECH`].
     pub fn new(
-        nemotron: Arc<Nemotron>,
+        live: Live,
         cohere: Option<CohereWorker>,
         vad: Vad,
-        nemotron_lang: &str,
+        live_lang: &str,
         cohere_lang: &str,
     ) -> Self {
         Self {
-            nemotron,
+            live,
             cohere,
             vad,
-            nemotron_lang: nemotron_lang.to_owned(),
+            live_lang: live_lang.to_owned(),
             cohere_lang: cohere_lang.to_owned(),
             recent: Recent {
                 keep: Some(KEEP),
@@ -121,7 +188,7 @@ impl LocalSubtitles {
         }
     }
 
-    /// Audio du flux (16 kHz) ; renvoie partiels et finals de Nemotron.
+    /// Audio du flux (16 kHz) ; renvoie partiels et finals.
     pub fn push(&mut self, samples: &[f32]) -> Vec<SttEvent> {
         self.recent.push(samples);
         let mut windows = Vec::new();
@@ -138,13 +205,21 @@ impl LocalSubtitles {
     fn window(&mut self, fed: usize, events: &[VadEvent], out: &mut Vec<SttEvent>) {
         // Le segment en cours suit la parole fenêtre par fenêtre.
         if let Some((id, stream, upto)) = &mut self.stream {
-            let chunk = self.recent.range(*upto..fed);
+            let text = match stream {
+                LiveSegment::Nemotron(stream) => Ok(stream
+                    .accept(&self.recent.range(*upto..fed))
+                    .map(str::to_owned)),
+                LiveSegment::Nano(segment) => {
+                    let text = segment.poll().transpose().map(|t| t.map(str::to_owned));
+                    segment.ask(&self.recent, fed);
+                    text
+                }
+            };
             *upto = fed;
-            if let Some(text) = stream.accept(&chunk) {
-                out.push(SttEvent::Partial {
-                    id: *id,
-                    text: text.to_owned(),
-                });
+            match text {
+                Ok(Some(text)) => out.push(SttEvent::Partial { id: *id, text }),
+                Ok(None) => {}
+                Err(e) => out.push(SttEvent::Notice(format!("Cohere Nano : {e}"))),
             }
         }
         for event in events {
@@ -152,16 +227,34 @@ impl LocalSubtitles {
                 VadEvent::Started(at) => {
                     let id = self.next_id;
                     self.next_id += 1;
-                    let mut stream =
-                        NemotronStream::new(self.nemotron.clone(), &self.nemotron_lang);
-                    let lead = self.recent.range(at.saturating_sub(PRE_ROLL)..*at);
-                    if let Some(text) = stream.accept(&lead) {
-                        out.push(SttEvent::Partial {
-                            id,
-                            text: text.to_owned(),
-                        });
-                    }
-                    self.stream = Some((id, stream, *at));
+                    let segment = match &self.live {
+                        Live::Nemotron(model) => {
+                            let mut stream = NemotronStream::new(model.clone(), &self.live_lang);
+                            if let Some(text) =
+                                stream.accept(&self.recent.range(at.saturating_sub(PRE_ROLL)..*at))
+                            {
+                                out.push(SttEvent::Partial {
+                                    id,
+                                    text: text.to_owned(),
+                                });
+                            }
+                            LiveSegment::Nemotron(stream)
+                        }
+                        Live::Nano(worker) => {
+                            let start = at.saturating_sub(NANO_PRE_ROLL);
+                            let mut segment = Redecoded {
+                                worker: worker.clone(),
+                                lang: self.live_lang.clone(),
+                                start,
+                                asked: start,
+                                reply: None,
+                                text: String::new(),
+                            };
+                            segment.ask(&self.recent, *at);
+                            LiveSegment::Nano(segment)
+                        }
+                    };
+                    self.stream = Some((id, segment, *at));
                 }
                 VadEvent::Segment(range) => self.end_segment(range.clone(), out),
             }
@@ -170,7 +263,9 @@ impl LocalSubtitles {
 
     fn end_segment(&mut self, range: Range<usize>, out: &mut Vec<SttEvent>) {
         let (id, text) = match self.stream.take() {
-            Some((id, stream, _)) => (id, stream.finish()),
+            Some((id, LiveSegment::Nemotron(stream), _)) => (id, stream.finish()),
+            // Derniers mots peut-être absents : Cohere suit.
+            Some((id, LiveSegment::Nano(segment), _)) => (id, segment.text),
             None => {
                 let id = self.next_id;
                 self.next_id += 1;
@@ -237,7 +332,20 @@ impl LocalSubtitles {
     }
 }
 
-/// Texte définitif d'un segment (Cohere, ou Nemotron si Cohere échoue).
+/// Les modèles Cohere vivent dans leur thread : sans cet arrêt, ils
+/// garderaient leur mémoire après les sous-titres.
+impl Drop for LocalSubtitles {
+    fn drop(&mut self) {
+        if let Live::Nano(worker) = &self.live {
+            worker.stop();
+        }
+        if let Some(cohere) = &self.cohere {
+            cohere.stop();
+        }
+    }
+}
+
+/// Texte définitif d'un segment (Cohere, ou le direct si Cohere échoue).
 fn definitive(p: Pending, result: Result<String, String>) -> Vec<SttEvent> {
     let mut out = Vec::new();
     let text = match result {
@@ -336,6 +444,14 @@ impl CohereDictation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_text_has_no_final_punctuation() {
+        assert_eq!(unfinished("Le feu prit du..."), "Le feu prit du");
+        assert_eq!(unfinished("les livres de 3,5 …"), "les livres de 3,5");
+        assert_eq!(unfinished("Vraiment ?"), "Vraiment ?");
+        assert_eq!(unfinished("..."), "");
+    }
 
     #[test]
     fn recent_audio_is_bounded_and_ranges_are_clamped() {

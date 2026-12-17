@@ -51,6 +51,9 @@ Téléchargés à la demande, absents de l'AppImage :
 - Cohere Transcribe 2.0, GGUF Q4_K_M de l'auteur de transcribe.cpp, vérifié le 2026-12-17 :
   Apache-2.0  https://huggingface.co/CohereLabs/cohere-transcribe-2.0
   https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf
+- Cohere Transcribe 2.0 Nano, GGUF Q8_0 du même auteur, vérifié le 2026-12-17 :
+  Apache-2.0  https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+  https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf
 - empreinte de voix (export sherpa-onnx, release speaker-recongition-models), vérifié le 2026-10-19 :
   - NeMo TitaNet small (NVIDIA) : licence de NeMo Toolkit, Apache-2.0
     https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small

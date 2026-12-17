@@ -16,7 +16,7 @@ use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_gemini::models::Family;
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, NemotronStream, Vad};
-use voxbridge_sherpa::stt::{self as local, CohereDictation, LocalSubtitles};
+use voxbridge_sherpa::stt::{self as local, CohereDictation, Live, LocalSubtitles};
 
 use crate::dictation::{gemini_languages, local::language};
 use crate::secrets;
@@ -25,6 +25,7 @@ use crate::secrets;
 pub enum EngineArg {
     Gemini,
     Nemotron,
+    /// En sous-titres : Cohere Nano en direct, Cohere pour le texte définitif.
     Cohere,
     /// Sous-titres : Nemotron en direct, Cohere pour le texte définitif.
     Hybride,
@@ -132,7 +133,10 @@ fn gemini(args: &TranscribeArgs, mode: Mode) -> Result<(GeminiStt, mpsc::Receive
 
 fn cohere(args: &TranscribeArgs) -> Result<(CohereWorker, PathBuf)> {
     let lang = local_lang(args, LocalAsr::Cohere)?;
-    let worker = CohereWorker::spawn(model_dir(args, AsrModel::Cohere)?, asr::cohere_threads())?;
+    let worker = CohereWorker::spawn(
+        model_dir(args, AsrModel::Cohere)?.join(asr::COHERE.0),
+        asr::cohere_threads(),
+    )?;
     // Chargement avant le premier essai, hors des délais mesurés.
     let t = Instant::now();
     worker
@@ -291,10 +295,33 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
                 None => live.clone(),
             };
             Runner::Local(Box::new(LocalSubtitles::new(
-                nemotron, worker, vad, &live, &last,
+                Live::Nemotron(nemotron),
+                worker,
+                vad,
+                &live,
+                &last,
             )))
         }
-        EngineArg::Cohere => bail!("Cohere seul ne fait pas de sous-titres : moteur hybride"),
+        EngineArg::Cohere => {
+            let lang = local_lang(args, LocalAsr::Cohere)?;
+            let (worker, silero) = cohere(args)?;
+            let nano = model_dir(args, AsrModel::CohereNano)?.join(asr::COHERE_NANO.0);
+            let nano = CohereWorker::spawn(nano, asr::NANO_THREADS)?;
+            // Fichier lu hors des délais mesurés.
+            nano.submit(vec![0.0; STT_RATE as usize], &lang, true)
+                .recv()
+                .context("Cohere Nano arrêté")?
+                .map_err(anyhow::Error::msg)?;
+            let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)
+                .map_err(anyhow::Error::msg)?;
+            Runner::Local(Box::new(LocalSubtitles::new(
+                Live::Nano(nano),
+                Some(worker),
+                vad,
+                &lang,
+                &lang,
+            )))
+        }
     };
     let mut shown: BTreeMap<u64, Shown> = BTreeMap::new();
     let mut partials = 0usize;

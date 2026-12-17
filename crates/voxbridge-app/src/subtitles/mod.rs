@@ -43,7 +43,7 @@ use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_gemini::turns::GeminiTurns;
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, Vad, VadEvent};
 use voxbridge_sherpa::speakers::VoicePrint;
-use voxbridge_sherpa::stt::{self as local, LocalSubtitles};
+use voxbridge_sherpa::stt::{self as local, Live, LocalSubtitles};
 
 use voxbridge_audio_pw::AppCaptureStats;
 
@@ -443,11 +443,22 @@ fn installed(model: AsrModel) -> Result<std::path::PathBuf, String> {
         let name = match model {
             AsrModel::Nemotron => "Nemotron",
             AsrModel::Cohere => "Cohere",
+            AsrModel::CohereNano => "Cohere Nano",
             AsrModel::Silero => "le détecteur de parole Silero",
             AsrModel::Speakers => "le modèle d'empreinte de voix TitaNet",
         };
         format!("{name} n'est pas installé (onglet Sous-titres, « Télécharger »)")
     })
+}
+
+fn subtitle_vad() -> Result<Vad, String> {
+    let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
+    Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)
+}
+
+fn cohere_worker() -> Result<CohereWorker, String> {
+    let file = installed(AsrModel::Cohere)?.join(asr::COHERE.0);
+    CohereWorker::spawn(file, asr::cohere_threads()).map_err(|e| e.to_string())
 }
 
 impl VoiceWorker {
@@ -484,6 +495,7 @@ impl VoiceWorker {
         Ok(Engine::Gemini(stt, rx))
     }
 
+    /// Nemotron en direct, réécrit par Cohere si `hybrid`.
     fn local(&self, hybrid: bool) -> Result<Engine, String> {
         let live = language(LocalAsr::Nemotron, &self.lang)?;
         let last = if hybrid {
@@ -492,20 +504,37 @@ impl VoiceWorker {
             live.clone()
         };
         let nemotron = Nemotron::load(&installed(AsrModel::Nemotron)?, NEMOTRON_THREADS)?;
-        let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
-        let cohere = if hybrid {
-            Some(
-                CohereWorker::spawn(installed(AsrModel::Cohere)?, asr::cohere_threads())
-                    .map_err(|e| e.to_string())?,
-            )
-        } else {
-            None
-        };
-        let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::SUBTITLE_MAX_SPEECH)?;
+        let vad = subtitle_vad()?;
+        let cohere = hybrid.then(cohere_worker).transpose()?;
         let name = if hybrid { "hybride" } else { "Nemotron" };
         Ok(Engine::Local(
-            Box::new(LocalSubtitles::new(nemotron, cohere, vad, &live, &last)),
+            Box::new(LocalSubtitles::new(
+                Live::Nemotron(nemotron),
+                cohere,
+                vad,
+                &live,
+                &last,
+            )),
             name,
+        ))
+    }
+
+    /// Cohere Nano en direct, réécrit par Cohere.
+    fn cohere(&self) -> Result<Engine, String> {
+        let lang = language(LocalAsr::Cohere, &self.lang)?;
+        let nano = installed(AsrModel::CohereNano)?.join(asr::COHERE_NANO.0);
+        let vad = subtitle_vad()?;
+        let cohere = cohere_worker()?;
+        let nano = CohereWorker::spawn(nano, asr::NANO_THREADS).map_err(|e| e.to_string())?;
+        Ok(Engine::Local(
+            Box::new(LocalSubtitles::new(
+                Live::Nano(nano),
+                Some(cohere),
+                vad,
+                &lang,
+                &lang,
+            )),
+            "Cohere",
         ))
     }
 
@@ -543,6 +572,7 @@ impl VoiceWorker {
             SubtitleEngine::Gemini => self.gemini(),
             SubtitleEngine::Nemotron => self.local(false),
             SubtitleEngine::Hybrid => self.local(true),
+            SubtitleEngine::Cohere => self.cohere(),
         };
         match primary {
             Err(e) if self.engine == SubtitleEngine::Gemini && self.fallback => {

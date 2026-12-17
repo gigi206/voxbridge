@@ -638,6 +638,15 @@ impl VoxApp {
                          2,4 Go de mémoire pendant les sous-titres.",
                     ),
                 ),
+                (
+                    SubtitleEngine::Cohere,
+                    "Cohere · local",
+                    Some(
+                        "Le petit Cohere en direct, réécrit par le grand à la fin de chaque \
+                         phrase. Texte plus rapide et plus juste qu'avec Nemotron, mais qui \
+                         change davantage pendant la parole ; 2,2 Go de mémoire.",
+                    ),
+                ),
             ],
         );
         let engine = self.cfg.subtitles.engine;
@@ -710,7 +719,7 @@ impl VoxApp {
                     );
                 }
             }
-            SubtitleEngine::Nemotron | SubtitleEngine::Hybrid => {
+            SubtitleEngine::Nemotron | SubtitleEngine::Hybrid | SubtitleEngine::Cohere => {
                 ui.label(theme::hint(
                     "Sur ton ordinateur : rien n'est envoyé. Le texte s'écrit pendant que \
                      la personne parle.",
@@ -719,10 +728,13 @@ impl VoxApp {
         }
         let fallback = engine == SubtitleEngine::Gemini && self.cfg.subtitles.fallback;
         let mut models = vec![AsrModel::Silero];
-        if engine != SubtitleEngine::Gemini || fallback {
+        let nano = engine == SubtitleEngine::Cohere;
+        if nano {
+            models.push(AsrModel::CohereNano);
+        } else if engine != SubtitleEngine::Gemini || fallback {
             models.push(AsrModel::Nemotron);
         }
-        if engine == SubtitleEngine::Hybrid || fallback {
+        if nano || engine == SubtitleEngine::Hybrid || fallback {
             models.push(AsrModel::Cohere);
         }
         let speakers = self.cfg.subtitles.speakers && self.cfg.subtitles.app.is_some();
@@ -740,6 +752,7 @@ impl VoxApp {
                         AsrModel::Nemotron => "Nemotron",
                         AsrModel::Cohere if fallback => "Cohere (relais, facultatif)",
                         AsrModel::Cohere => "Cohere",
+                        AsrModel::CohereNano => "Cohere Nano (direct)",
                         AsrModel::Speakers => "TitaNet (voix)",
                     }));
                     self.local_model_row(ui, LocalModel::Asr(m));

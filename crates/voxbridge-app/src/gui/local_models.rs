@@ -42,6 +42,7 @@ impl LocalModel {
             LocalModel::Voice(v) => format!("voix {}", v.label()),
             LocalModel::Asr(AsrModel::Nemotron) => "modèle Nemotron".to_owned(),
             LocalModel::Asr(AsrModel::Cohere) => "modèle Cohere Transcribe 2.0".to_owned(),
+            LocalModel::Asr(AsrModel::CohereNano) => "modèle Cohere Transcribe 2.0 Nano".to_owned(),
             LocalModel::Asr(AsrModel::Silero) => "détecteur de parole Silero".to_owned(),
             LocalModel::Asr(AsrModel::Speakers) => "modèle d'empreinte de voix TitaNet".to_owned(),
             LocalModel::D3Mini => "modèle d3-mini".to_owned(),
@@ -74,6 +75,7 @@ impl LocalModel {
             LocalModel::Voice(v) => LocalPart::Voice(v),
             LocalModel::Asr(AsrModel::Nemotron) => LocalPart::Nemotron,
             LocalModel::Asr(AsrModel::Cohere) => LocalPart::Cohere,
+            LocalModel::Asr(AsrModel::CohereNano) => LocalPart::CohereNano,
             LocalModel::Asr(AsrModel::Silero) => LocalPart::Silero,
             LocalModel::Asr(AsrModel::Speakers) => LocalPart::Speakers,
             // Le serveur sert au même usage que son modèle.
@@ -118,6 +120,9 @@ impl LocalModel {
         match self {
             LocalModel::Asr(AsrModel::Cohere) => {
                 Some("Hugging Face, handy-computer/cohere-transcribe-2.0-gguf (Apache-2.0)")
+            }
+            LocalModel::Asr(AsrModel::CohereNano) => {
+                Some("Hugging Face, handy-computer/cohere-transcribe-2.0-nano-gguf (Apache-2.0)")
             }
             LocalModel::D3Mini => Some("Hugging Face, ggml-org/vllm-d3-mini-GGUF (Apache-2.0)"),
             LocalModel::LlamaCpp => Some("GitHub, llama.cpp officiel b11815, version Vulkan (MIT)"),

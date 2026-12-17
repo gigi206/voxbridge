@@ -34,9 +34,11 @@ impl LocalEngine {
             }
             LocalAsr::Cohere => {
                 let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
-                let worker =
-                    CohereWorker::spawn(installed(AsrModel::Cohere)?, asr::cohere_threads())
-                        .map_err(|e| e.to_string())?;
+                let worker = CohereWorker::spawn(
+                    installed(AsrModel::Cohere)?.join(asr::COHERE.0),
+                    asr::cohere_threads(),
+                )
+                .map_err(|e| e.to_string())?;
                 // Le modèle se charge au premier travail : une seconde de silence.
                 worker
                     .submit(vec![0.0; STT_RATE as usize], "fr", true)
@@ -112,6 +114,7 @@ fn installed(model: AsrModel) -> Result<PathBuf, String> {
         let name = match model {
             AsrModel::Nemotron => "Nemotron",
             AsrModel::Cohere => "Cohere",
+            AsrModel::CohereNano => "Cohere Nano",
             AsrModel::Silero => "le détecteur de parole Silero",
             AsrModel::Speakers => "le modèle d'empreinte de voix TitaNet",
         };

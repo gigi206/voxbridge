@@ -50,6 +50,17 @@ pub const COHERE: PinnedFile = (
 const COHERE_REPO: &str = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/";
 const COHERE_DIR: &str = "cohere-transcribe-2.0-Q4_K_M";
 
+/// Cohere Transcribe 2.0 Nano (456 M, Q8_0) : sous-titres en direct. Moins
+/// juste, et invente du texte sur un son entièrement nul : à n'utiliser que
+/// sur de la parole détectée.
+pub const COHERE_NANO: PinnedFile = (
+    "cohere-transcribe-2.0-nano-Q8_0.gguf",
+    527_797_280,
+    "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+);
+const COHERE_NANO_REPO: &str = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/";
+const COHERE_NANO_DIR: &str = "cohere-transcribe-2.0-nano-Q8_0";
+
 /// Détecteur de parole (un seul fichier ONNX).
 pub const SILERO: PinnedFile = (
     "silero_vad.onnx",
@@ -76,6 +87,7 @@ const TITANET_DIR: &str = "titanet-small";
 pub enum AsrModel {
     Nemotron,
     Cohere,
+    CohereNano,
     Silero,
     /// Empreinte de voix TitaNet (distinguer plusieurs interlocuteurs).
     Speakers,
@@ -86,6 +98,7 @@ impl AsrModel {
         match self {
             AsrModel::Nemotron => NEMOTRON.root,
             AsrModel::Cohere => COHERE_DIR,
+            AsrModel::CohereNano => COHERE_NANO_DIR,
             AsrModel::Silero => SILERO_DIR,
             AsrModel::Speakers => TITANET_DIR,
         }
@@ -101,6 +114,7 @@ impl AsrModel {
         match self {
             AsrModel::Nemotron => NEMOTRON.check,
             AsrModel::Cohere => std::slice::from_ref(&COHERE),
+            AsrModel::CohereNano => std::slice::from_ref(&COHERE_NANO),
             AsrModel::Silero => std::slice::from_ref(&SILERO),
             AsrModel::Speakers => std::slice::from_ref(&TITANET),
         }
@@ -116,6 +130,7 @@ impl AsrModel {
         match self {
             AsrModel::Nemotron => (NEMOTRON.file.1, NEMOTRON.installed),
             AsrModel::Cohere => (COHERE.1, COHERE.1),
+            AsrModel::CohereNano => (COHERE_NANO.1, COHERE_NANO.1),
             AsrModel::Silero => (SILERO.1, SILERO.1),
             AsrModel::Speakers => (TITANET.1, TITANET.1),
         }
@@ -158,6 +173,7 @@ impl AsrModel {
                 return Ok(dir);
             }
             AsrModel::Cohere => COHERE_REPO,
+            AsrModel::CohereNano => COHERE_NANO_REPO,
             AsrModel::Silero => RELEASE,
             AsrModel::Speakers => SPEAKERS_RELEASE,
         };
@@ -277,19 +293,20 @@ impl NemotronStream {
     }
 }
 
-/// Cohere Transcribe 2.0 : un énoncé entier à la fois.
+/// Cohere Transcribe 2.0 (2B ou Nano) : un énoncé entier à la fois.
 pub struct Cohere {
     session: Session,
 }
 
 impl Cohere {
-    pub fn load(dir: &Path, threads: i32) -> Result<Self, String> {
+    /// `file` : modèle GGUF.
+    pub fn load(file: &Path, threads: i32) -> Result<Self, String> {
         cpu_supported()?;
         let _busy = gate::enter();
         // Sinon transcribe.cpp écrit son journal sur stderr ; ses erreurs sont
         // rendues par les appels.
         transcribe_cpp::disable_logging();
-        Model::load(dir.join(COHERE.0))
+        Model::load(file)
             .and_then(|model| {
                 model.session_with(&SessionOptions {
                     n_threads: threads,
@@ -297,7 +314,7 @@ impl Cohere {
                 })
             })
             .map(|session| Self { session })
-            .map_err(|e| format!("Cohere illisible dans {} : {e}", dir.display()))
+            .map_err(|e| format!("Cohere illisible ({}) : {e}", file.display()))
     }
 
     /// `lang` : code de langue (« fr ») ; Cohere n'a pas de détection.
@@ -348,6 +365,9 @@ pub fn cohere_threads() -> i32 {
     std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).max(1) as i32)
 }
 
+/// Fils du Nano : il tourne en même temps que le 2B.
+pub const NANO_THREADS: i32 = 4;
+
 struct Job {
     samples: Vec<f32>,
     lang: String,
@@ -371,13 +391,13 @@ impl CohereWorker {
     /// Charge le modèle dans son thread (1,6 Go de mémoire au travail ; le
     /// fichier est lu au premier énoncé, ≈ 1 s de plus à froid) ; les travaux
     /// soumis entre-temps attendent.
-    pub fn spawn(dir: PathBuf, threads: i32) -> std::io::Result<Self> {
+    pub fn spawn(file: PathBuf, threads: i32) -> std::io::Result<Self> {
         let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         let q = queue.clone();
         std::thread::Builder::new()
             .name("cohere".into())
             .spawn(move || {
-                let mut model = Cohere::load(&dir, threads);
+                let mut model = Cohere::load(&file, threads);
                 loop {
                     let job = {
                         let (lock, wake) = &*q;
@@ -552,7 +572,7 @@ mod tests {
         let var = |name| std::env::var(name).unwrap_or_else(|_| panic!("{name} absente"));
         let samples = read_wav_16k(Path::new(&var("VOXBRIDGE_COHERE_WAV"))).expect("WAV");
         let dir = AsrModel::Cohere.local_dir().expect("Cohere installé");
-        let mut cohere = Cohere::load(&dir, cohere_threads()).expect("Cohere");
+        let mut cohere = Cohere::load(&dir.join(COHERE.0), cohere_threads()).expect("Cohere");
         let text = cohere.transcribe(&samples, "fr").expect("texte");
         let end = var("VOXBRIDGE_COHERE_FIN");
         assert!(

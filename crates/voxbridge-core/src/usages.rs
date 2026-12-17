@@ -25,6 +25,8 @@ pub enum LocalPart {
     Voice(LocalVoice),
     Nemotron,
     Cohere,
+    /// Petit Cohere, sous-titres en direct.
+    CohereNano,
     /// Détection de la parole.
     Silero,
     /// Empreinte de voix (plusieurs interlocuteurs).
@@ -248,6 +250,13 @@ fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine
             local(
                 "Hybride · Nemotron puis Cohere",
                 &[LocalPart::Nemotron, LocalPart::Cohere, LocalPart::Silero],
+            ),
+            Vec::new(),
+        ),
+        SubtitleEngine::Cohere => (
+            local(
+                "Cohere · Nano puis 2B",
+                &[LocalPart::CohereNano, LocalPart::Cohere, LocalPart::Silero],
             ),
             Vec::new(),
         ),
@@ -563,9 +572,13 @@ mod tests {
     fn old_subtitles(s: &SubtitlesConfig, m: LocalPart) -> bool {
         match m {
             LocalPart::Silero => true,
-            LocalPart::Nemotron => s.engine != SubtitleEngine::Gemini || s.fallback,
+            LocalPart::Nemotron => match s.engine {
+                SubtitleEngine::Gemini => s.fallback,
+                engine => engine != SubtitleEngine::Cohere,
+            },
+            LocalPart::CohereNano => s.engine == SubtitleEngine::Cohere,
             LocalPart::Cohere => {
-                s.engine == SubtitleEngine::Hybrid
+                matches!(s.engine, SubtitleEngine::Hybrid | SubtitleEngine::Cohere)
                     || (s.engine == SubtitleEngine::Gemini && s.fallback)
             }
             LocalPart::Speakers => s.speakers && s.app.is_some(),
@@ -573,7 +586,8 @@ mod tests {
         }
     }
 
-    const ASR_PARTS: [LocalPart; 4] = [
+    const ASR_PARTS: [LocalPart; 5] = [
+        LocalPart::CohereNano,
         LocalPart::Nemotron,
         LocalPart::Cohere,
         LocalPart::Silero,
@@ -603,6 +617,7 @@ mod tests {
             SubtitleEngine::Gemini,
             SubtitleEngine::Nemotron,
             SubtitleEngine::Hybrid,
+            SubtitleEngine::Cohere,
         ] {
             for fallback in [false, true] {
                 for speakers in [false, true] {
