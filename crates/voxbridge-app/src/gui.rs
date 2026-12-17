@@ -750,15 +750,24 @@ impl eframe::App for VoxApp {
                 ui.label(theme::hint(footer));
             });
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(Margin::same(16)),
-            )
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin {
+                right: 0,
+                ..Margin::same(16)
+            }))
             .show(ui, |ui| {
+                // La barre de la page tient dans la marge de droite, que la
+                // page défile ou non, hors du bord qui redimensionne la fenêtre.
+                let scroll = ui.spacing().scroll;
+                ui.spacing_mut().scroll.floating_allocated_width = 0.0;
+                ui.spacing_mut().scroll.bar_outer_margin = theme::RESIZE_EDGE;
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
+                    .content_margin(Margin {
+                        right: 16,
+                        ..Margin::ZERO
+                    })
                     .show(ui, |ui| {
+                        ui.spacing_mut().scroll = scroll;
                         if self.pw_lost.load(Ordering::Relaxed) {
                             theme::callout(ui, theme::ERROR, &AudioError::Lost.to_string());
                             ui.add_space(12.0);

@@ -299,7 +299,6 @@ fn model_row(ui: &mut egui::Ui, m: &ServiceModel, trying: bool) -> bool {
     let right = egui::Layout::right_to_left(egui::Align::Center);
     ui.allocate_ui_with_layout(size, right, |ui| {
         ui.set_min_height(MODEL_ROW);
-        ui.add_space(12.0);
         let mut clicked = false;
         if trying {
             ui.spinner();

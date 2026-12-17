@@ -113,6 +113,22 @@ fn style(style: &mut egui::Style) {
     spacing.combo_width = 230.0;
     spacing.slider_width = 170.0;
     spacing.menu_margin = Margin::same(6);
+    // Barre fine et grise, toujours visible quand il y a de quoi défiler, à
+    // côté du contenu et non par-dessus ; plus large et plus claire au survol.
+    spacing.scroll = egui::style::ScrollStyle {
+        bar_width: 8.0,
+        floating_width: 4.0,
+        floating_allocated_width: 12.0,
+        bar_outer_margin: 2.0,
+        handle_min_length: 36.0,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: 0.11,
+        active_handle_opacity: 0.16,
+        interact_handle_opacity: 0.3,
+        ..egui::style::ScrollStyle::floating()
+    };
 
     let v = &mut style.visuals;
     v.dark_mode = true;
@@ -419,7 +435,7 @@ pub fn metric(ui: &mut egui::Ui, label: &str, value: &str) {
 /// Rayon des coins de la fenêtre quand elle n'est ni agrandie ni en plein écran.
 pub const WINDOW_RADIUS: u8 = 10;
 /// Épaisseur des bords qui servent à redimensionner, et taille des coins.
-const RESIZE_EDGE: f32 = 6.0;
+pub const RESIZE_EDGE: f32 = 6.0;
 const RESIZE_CORNER: f32 = 14.0;
 
 pub fn is_maximized(ctx: &egui::Context) -> bool {
