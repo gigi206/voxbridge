@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{self, RichText};
-use voxbridge_core::config::{Capability, ServiceConfig, TextEndpoint, TriageProtocol};
+use voxbridge_core::config::{
+    Capability, ServiceConfig, ServiceModel, TextEndpoint, TriageProtocol,
+};
 use voxbridge_core::usages::{Sink, sink_of};
 use voxbridge_gemini::models::Family;
 use voxbridge_gemini::text::TextError;
@@ -47,7 +49,8 @@ struct Entry<'a> {
     /// Nom affiché (Google), sinon l'identifiant.
     text: String,
     aliases: &'a [String],
-    refused: bool,
+    /// Refusé par le service : pourquoi (vide : essai ancien, sans raison).
+    refused: Option<&'a ServiceModel>,
 }
 
 /// Un fournisseur et ses modèles.
@@ -130,7 +133,7 @@ fn arrange<'a>(
                 id,
                 text,
                 aliases: &[],
-                refused: false,
+                refused: None,
             })
             .collect(),
     }];
@@ -148,7 +151,7 @@ fn arrange<'a>(
                         id: &m.id,
                         text: m.id.clone(),
                         aliases: &m.aliases,
-                        refused: m.refused,
+                        refused: m.refused.then_some(m),
                     })
                     .collect(),
             }),
@@ -207,11 +210,14 @@ fn choices<'a>(groups: &[Group<'a>], none: bool) -> Vec<Choice<'a>> {
     });
     none.into_iter()
         .chain(groups.iter().flat_map(|g| {
-            g.entries.iter().filter(|e| !e.refused).map(|e| Choice {
-                model: e.id,
-                service: g.service.map(|s| s.id.as_str()),
-                aliases: e.aliases,
-            })
+            g.entries
+                .iter()
+                .filter(|e| e.refused.is_none())
+                .map(|e| Choice {
+                    model: e.id,
+                    service: g.service.map(|s| s.id.as_str()),
+                    aliases: e.aliases,
+                })
         }))
         .collect()
 }
@@ -422,15 +428,16 @@ fn service_group(ui: &mut egui::Ui, s: &ServiceConfig, g: &Group, rows: &mut Row
         _ => "cette machine".to_owned(),
     };
     for e in &g.entries {
-        if e.refused {
+        if let Some(m) = e.refused {
+            let why = match m.short_error() {
+                "" => "refusé pour cette clé",
+                why => why,
+            };
             ui.add_enabled(
                 false,
-                egui::Button::selectable(false, format!("{} · refusé pour cette clé", e.id)),
+                egui::Button::selectable(false, format!("{} · {why}", e.id)),
             )
-            .on_disabled_hover_text(format!(
-                "{} refuse ce modèle pour ta clé (0 requête par minute permise)",
-                s.name
-            ));
+            .on_disabled_hover_text(format!("{} refuse ce modèle.\n{}", s.name, m.error));
             continue;
         }
         let mut hover = Vec::new();
@@ -562,6 +569,7 @@ mod tests {
                     capability: Capability::Text,
                     aliases: aliases.iter().map(|a| (*a).into()).collect(),
                     refused: *refused,
+                    error: String::new(),
                 })
                 .collect(),
         }

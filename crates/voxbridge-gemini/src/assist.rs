@@ -280,6 +280,9 @@ type StreamParser = fn(&str) -> Result<String, TextError>;
 /// mistral-small et mistral-medium ; un modèle permis annonce 188).
 pub const RATE_LIMIT_HEADER: &str = "x-ratelimit-limit-req-minute";
 
+/// Refus HTTP 402 : compte du service sans abonnement ni crédit.
+pub const NEEDS_PAYMENT: &str = "abonnement ou crédit requis";
+
 /// Refus HTTP 429 qui annonce une limite de 0 requête par minute.
 pub fn refused_for_key(headers: &ureq::http::HeaderMap) -> bool {
     headers
@@ -735,6 +738,14 @@ impl Client {
             )));
         }
         let mut body = response.into_body();
+        if status == 402 {
+            let text = body.read_to_string().unwrap_or_default();
+            return Err(TextError::Refused(format!(
+                "{} refusé : {NEEDS_PAYMENT} ({})",
+                slot.model(),
+                chat_error_message(&self.redact(&text))
+            )));
+        }
         if status != 200 {
             let text = body.read_to_string().unwrap_or_default();
             return Err(chat_error(status, &self.redact(&text)));

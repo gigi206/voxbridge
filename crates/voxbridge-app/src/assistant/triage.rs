@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use voxbridge_core::assistant::{TRIAGE_INSTRUCTIONS, TRIAGE_QUESTION};
 use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{Capability, DecisionEndpoint, ServiceModel, TriageProtocol};
-use voxbridge_gemini::assist::refused_for_key;
+use voxbridge_gemini::assist::{NEEDS_PAYMENT, refused_for_key};
 
 /// Délai d'un verdict, requête entière : au-delà, la réplique part comme sans
 /// tri (mesuré : 0,14 s en local, 0,34 s par la passerelle). Provisoire.
@@ -44,8 +44,7 @@ const DISCOVER_MAX_TOKENS: u32 = 256;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     /// Le service refuse ce modèle avec cette clé : limite par minute à 0
-    /// ([`refused_for_key`]), ou
-    /// HTTP 403 (Mistral : modèle « Labs » à activer dans l'organisation) ;
+    /// ([`refused_for_key`]), HTTP 402 (compte sans abonnement), ou HTTP 403 (Mistral : modèle « Labs » à activer dans l'organisation) ;
     /// la raison est dans le texte.
     Refused(String),
     Other(String),
@@ -154,6 +153,12 @@ impl TriageClient {
         if status == 403 {
             return Err(Failure::Refused(format!(
                 "refusé pour cette clé : {}",
+                error_message(&text)
+            )));
+        }
+        if status == 402 {
+            return Err(Failure::Refused(format!(
+                "{NEEDS_PAYMENT} : {}",
                 error_message(&text)
             )));
         }
@@ -300,10 +305,13 @@ pub fn discover(
                 Ok(c) => m.capability = c,
                 Err(Failure::Refused(why)) => {
                     m.refused = true;
-                    found.errors.push((m.id.clone(), why));
+                    m.error = why;
                 }
-                Err(Failure::Other(e)) => found.errors.push((m.id.clone(), e)),
+                Err(Failure::Other(e)) => m.error = e,
             }
+        }
+        if !m.error.is_empty() {
+            found.errors.push((m.id.clone(), m.error.clone()));
         }
         found.models.push(m);
     }
@@ -647,12 +655,14 @@ mod tests {
                     capability: Capability::Text,
                     aliases: vec!["codestral-latest".into(), "mistral-code-latest".into()],
                     refused: false,
+                    error: String::new(),
                 },
                 ServiceModel {
                     id: "mistral-medium-2604".into(),
                     capability: Capability::Unknown,
                     aliases: vec!["mistral-medium-latest".into(), "mistral-medium".into()],
                     refused: true,
+                    error: "refusé pour cette clé (0 requête par minute permise)".into(),
                 },
             ]
         );
@@ -683,6 +693,23 @@ mod tests {
             labs.errors[0].1,
             "refusé pour cette clé : Model labs-1 is a Labs model."
         );
+        // HTTP 402 (compte Mistral sans abonnement, 2026-12-17).
+        let url = serve_seq(vec![
+            http(
+                "200 OK",
+                "connection: close\r\n",
+                r#"{"data":[{"id":"ministral-14b-2512"}]}"#,
+            ),
+            http(
+                "402 Payment Required",
+                "connection: close\r\n",
+                r#"{"message":"You need a subscription to access this API."}"#,
+            ),
+        ]);
+        let unpaid = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        assert!(unpaid.models[0].refused);
+        assert_eq!(unpaid.models[0].short_error(), NEEDS_PAYMENT);
+        assert!(unpaid.models[0].error.ends_with("access this API."));
         // Un 429 passager (sans limite à 0) n'est pas un refus.
         let url = serve_seq(vec![
             http(

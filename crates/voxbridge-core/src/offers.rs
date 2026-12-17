@@ -450,6 +450,7 @@ mod tests {
             capability,
             aliases: vec![format!("{}-latest", id.trim_end_matches("-2512"))],
             refused,
+            error: String::new(),
         };
         vec![ServiceConfig {
             id: "s1".into(),

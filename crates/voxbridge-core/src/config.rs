@@ -628,6 +628,17 @@ pub struct ServiceModel {
     /// requête par minute). Champ à part, pas une variante de
     /// [`Capability`] : un binaire plus ancien relit la configuration.
     pub refused: bool,
+    /// Pourquoi il n'a pas répondu au dernier essai ; vide : il a répondu,
+    /// ou n'a pas été essayé.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+impl ServiceModel {
+    /// [`Self::error`] sans le détail donné par le service.
+    pub fn short_error(&self) -> &str {
+        self.error.split(" : ").next().unwrap_or_default()
+    }
 }
 
 /// Service en ligne ajouté par l'utilisateur (Gemini a sa propre section) :
@@ -1155,10 +1166,12 @@ mod tests {
                     capability: Capability::Text,
                     aliases: vec!["texte-latest".into()],
                     refused: false,
+                    error: String::new(),
                 },
                 ServiceModel {
                     id: "grand-2604".into(),
                     refused: true,
+                    error: "abonnement ou crédit requis : You need a subscription".into(),
                     ..ServiceModel::default()
                 },
             ],

@@ -107,14 +107,32 @@ fn spawn_discovery(
     slot
 }
 
-fn capability_label(m: &ServiceModel) -> (&'static str, egui::Color32) {
+fn capability_label(m: &ServiceModel) -> (String, egui::Color32) {
     if m.refused {
-        return ("refusé pour cette clé", theme::ERROR);
+        let text = match m.short_error() {
+            "" => "refusé pour cette clé",
+            why => why,
+        };
+        return (text.to_owned(), theme::ERROR);
     }
     match m.capability {
-        Capability::Decision => ("décision", theme::SUCCESS),
-        Capability::Text => ("texte", theme::SUCCESS),
-        Capability::Unknown => ("pas essayé", theme::TEXT_FAINT),
+        Capability::Decision => ("décision".into(), theme::SUCCESS),
+        Capability::Text => ("texte".into(), theme::SUCCESS),
+        Capability::Unknown if !m.error.is_empty() => (
+            format!("pas de réponse : {}", m.short_error()),
+            theme::WARNING,
+        ),
+        Capability::Unknown => ("pas essayé".into(), theme::TEXT_FAINT),
+    }
+}
+
+/// Ce que sait faire un modèle, ou pourquoi il n'a pas répondu (détail au
+/// survol).
+fn capability_cell(ui: &mut egui::Ui, m: &ServiceModel) {
+    let (text, color) = capability_label(m);
+    let label = ui.label(RichText::new(text).size(12.5).color(color));
+    if !m.error.is_empty() {
+        label.on_hover_text(&m.error);
     }
 }
 
@@ -153,18 +171,7 @@ fn discovery_view(ui: &mut egui::Ui, d: &Discovery) {
         .show(ui, |ui| {
             for m in &d.models {
                 model_name(ui, m);
-                let error = d.errors.iter().find(|(id, _)| *id == m.id).map(|(_, e)| e);
-                match error.filter(|_| !m.refused) {
-                    Some(e) => ui.label(theme::hint(format!("pas de réponse : {e}"))),
-                    None => {
-                        let (text, color) = capability_label(m);
-                        let label = ui.label(RichText::new(text).size(12.5).color(color));
-                        match error {
-                            Some(why) => label.on_hover_text(why),
-                            None => label,
-                        }
-                    }
-                };
+                capability_cell(ui, m);
                 ui.end_row();
             }
         });
@@ -425,8 +432,7 @@ impl VoxApp {
                 .show(ui, |ui| {
                     for m in &service.models {
                         model_name(ui, m);
-                        let (text, color) = capability_label(m);
-                        ui.label(RichText::new(text).size(12.5).color(color));
+                        capability_cell(ui, m);
                         ui.end_row();
                     }
                 });
