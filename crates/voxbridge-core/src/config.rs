@@ -372,7 +372,7 @@ pub enum DictationEngine {
     /// Gemini en direct (le plus juste, 1,3 % d'erreurs ; connexion requise).
     #[default]
     Gemini,
-    /// Cohere Transcribe en local (3,3 %, 3,7 Go de mémoire).
+    /// Cohere Transcribe 2.0 en local (plus juste que Nemotron, 1,5 Go de mémoire).
     Cohere,
     /// Nemotron en local (8,3 %, le plus rapide et le plus léger).
     Nemotron,

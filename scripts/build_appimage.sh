@@ -64,6 +64,15 @@ cp target/release/voxbridge "$APPDIR/usr/bin/voxbridge"
 readelf -d "$APPDIR/usr/bin/voxbridge" | grep -q 'RUNPATH.*\[\$ORIGIN/\.\./lib\]' ||
     { echo "RUNPATH absent du binaire CUDA" >&2; exit 1; }
 
+# ggml (transcribe.cpp) réglé sur cette machine planterait sur un autre
+# processeur : voir .cargo/config.toml.
+ggml=$(find target/release -path '*transcribe-cpp-sys*' -name CMakeCache.txt)
+[[ -n $ggml ]] || { echo "réglages de ggml introuvables" >&2; exit 1; }
+if xargs -d '\n' grep -l '^GGML_NATIVE:BOOL=ON' <<<"$ggml"; then
+    echo "ggml compilé pour ce seul processeur" >&2
+    exit 1
+fi
+
 # 3. Bibliothèques CUDA d'exécution, d'après ldd (dépendances indirectes
 # comprises) ; libcuda.so.1 appartient au pilote de la machine.
 ldd "$APPDIR/usr/bin/voxbridge" |

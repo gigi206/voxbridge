@@ -1,0 +1,4 @@
+# ggml (transcribe.cpp) se règle sinon sur le processeur qui compile : l'AppImage
+# planterait sur un autre (ici AVX-512). Désactivé, il vise AVX2, FMA, F16C et BMI2.
+[env]
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF"

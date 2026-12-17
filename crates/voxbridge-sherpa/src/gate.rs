@@ -76,7 +76,8 @@ impl Gate {
     }
 }
 
-/// À prendre avant chaque appel à onnxruntime (chargement, calcul), une
+/// À prendre avant chaque appel à onnxruntime ou à transcribe.cpp (ggml a
+/// aussi ses destructeurs de sortie) : chargement, calcul ; une
 /// seule fois par fonction publique : un fil arrêté sur une entrée imbriquée
 /// garderait la première comptée.
 pub(crate) fn enter() -> Busy<'static> {

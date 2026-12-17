@@ -203,7 +203,7 @@ fn title(model: LocalModel) -> String {
         LocalModel::Hibiki(w) => w.label().to_owned(),
         LocalModel::Voice(v) => format!("Voix {}", v.label()),
         LocalModel::Asr(AsrModel::Nemotron) => "Nemotron 3.5".into(),
-        LocalModel::Asr(AsrModel::Cohere) => "Cohere Transcribe".into(),
+        LocalModel::Asr(AsrModel::Cohere) => "Cohere Transcribe 2.0".into(),
         LocalModel::Asr(AsrModel::Silero) => "Silero (détection de la parole)".into(),
         LocalModel::Asr(AsrModel::Speakers) => "TitaNet small (empreinte de voix)".into(),
         LocalModel::D3Mini => "d3-mini (tri de l'assistant)".into(),

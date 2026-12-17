@@ -55,8 +55,7 @@ use crate::overlay::SharedOverlay;
 const RATE: usize = STT_RATE as usize;
 /// Bloc donné aux moteurs : 100 ms.
 const BLOCK: usize = RATE / 10;
-/// Ring de la capture : de quoi couvrir le chargement d'un moteur local
-/// (Cohere : ≈ 4,5 s).
+/// Ring de la capture : de quoi couvrir le chargement d'un moteur local.
 const RING: usize = RATE * 16;
 const TICK: Duration = Duration::from_millis(50);
 /// Entrée muette depuis ce délai : complétée par du silence.
@@ -512,7 +511,7 @@ impl VoiceWorker {
 
     /// Relais de Gemini : hybride si Cohere est installé et la langue connue de lui
     /// (sous-titres : 3,5 % d'erreurs contre 12,9 % pour Nemotron seul, S-h
-    /// §13 ; Cohere : ≈ 4,5 s de chargement, 3,7 Go), sinon Nemotron seul.
+    /// §13, avec Cohere 03-2026 ; 2.0 fait aussi bien), sinon Nemotron seul.
     fn relay(&self) -> Result<Engine, String> {
         if installed(AsrModel::Cohere).is_ok()
             && LocalAsr::Cohere.language(&self.lang).is_some()

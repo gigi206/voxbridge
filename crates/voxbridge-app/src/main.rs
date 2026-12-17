@@ -30,13 +30,13 @@ use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use voxbridge_core::config::{HibikiWeights, LocalVoice, ReaderEngine};
 
-/// Attente des modèles locaux à la sortie : Cohere se charge en ≈ 4,5 s,
-/// davantage lu à froid depuis le disque.
+/// Attente des modèles locaux à la sortie : chargement ou calcul en cours,
+/// plus long lu à froid depuis le disque.
 const ONNX_EXIT_WAIT: Duration = Duration::from_secs(20);
 
-/// Avant toute sortie du processus : plus aucun fil dans onnxruntime, dont
-/// les destructeurs de sortie font planter un chargement en cours (fermeture
-/// pendant celui de Cohere : SIGSEGV).
+/// Avant toute sortie du processus : plus aucun fil dans onnxruntime ni
+/// ggml, dont les destructeurs de sortie font planter un chargement en cours
+/// (vu avec onnxruntime : SIGSEGV).
 pub(crate) fn before_exit() {
     if !voxbridge_sherpa::quiesce(ONNX_EXIT_WAIT) {
         eprintln!("voxbridge : un modèle local tourne encore, sortie quand même");

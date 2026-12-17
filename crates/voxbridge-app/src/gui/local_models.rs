@@ -41,7 +41,7 @@ impl LocalModel {
             LocalModel::Hibiki(w) => format!("poids Hibiki {}", w.label()),
             LocalModel::Voice(v) => format!("voix {}", v.label()),
             LocalModel::Asr(AsrModel::Nemotron) => "modèle Nemotron".to_owned(),
-            LocalModel::Asr(AsrModel::Cohere) => "modèle Cohere Transcribe".to_owned(),
+            LocalModel::Asr(AsrModel::Cohere) => "modèle Cohere Transcribe 2.0".to_owned(),
             LocalModel::Asr(AsrModel::Silero) => "détecteur de parole Silero".to_owned(),
             LocalModel::Asr(AsrModel::Speakers) => "modèle d'empreinte de voix TitaNet".to_owned(),
             LocalModel::D3Mini => "modèle d3-mini".to_owned(),
@@ -116,6 +116,9 @@ impl LocalModel {
     /// D'où vient le téléchargement, quand ce n'est pas dit ailleurs.
     fn source(self) -> Option<&'static str> {
         match self {
+            LocalModel::Asr(AsrModel::Cohere) => {
+                Some("Hugging Face, handy-computer/cohere-transcribe-2.0-gguf (Apache-2.0)")
+            }
             LocalModel::D3Mini => Some("Hugging Face, ggml-org/vllm-d3-mini-GGUF (Apache-2.0)"),
             LocalModel::LlamaCpp => Some("GitHub, llama.cpp officiel b11815, version Vulkan (MIT)"),
             _ => None,

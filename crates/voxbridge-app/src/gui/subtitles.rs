@@ -635,7 +635,7 @@ impl VoxApp {
                     "hybride · local",
                     Some(
                         "Nemotron en direct, réécrit par Cohere à la fin de chaque phrase ; \
-                         3,7 Go de mémoire pendant les sous-titres.",
+                         2,4 Go de mémoire pendant les sous-titres.",
                     ),
                 ),
             ],

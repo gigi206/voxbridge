@@ -1,7 +1,8 @@
-//! Moteurs locaux sherpa-onnx (CPU, bibliothèque statique) : voix Piper pour
-//! la lecture à voix haute, reconnaissance vocale (Nemotron, Cohere, Silero)
-//! pour la dictée et les sous-titres, empreinte de voix (TitaNet) pour
-//! distinguer plusieurs interlocuteurs.
+//! Moteurs locaux (CPU, bibliothèques statiques). sherpa-onnx : voix Piper pour
+//! la lecture à voix haute, reconnaissance vocale (Nemotron, Silero) pour la
+//! dictée et les sous-titres, empreinte de voix (TitaNet) pour distinguer
+//! plusieurs interlocuteurs. transcribe.cpp : Cohere, pour la dictée et le
+//! texte définitif des sous-titres.
 
 pub mod asr;
 mod gate;

@@ -18,6 +18,14 @@ Elle embarque (licences relevées sur les dépôts le 2026-10-16) :
 espeak-ng et piper-phonemize sont sous GPL-3.0 : qui distribue ces binaires
 doit respecter la GPL-3.0 (code source correspondant, mêmes droits).
 
+Reconnaissance vocale Cohere : transcribe.cpp v0.6.0, bibliothèque statique
+(licences relevées dans le paquet le 2026-12-17) :
+
+- transcribe.cpp ......... MIT           https://github.com/handy-computer/transcribe.cpp
+- ggml ................... MIT           https://github.com/ggml-org/ggml
+- miniz .................. MIT           https://github.com/richgel999/miniz
+- Silero VAD ............. MIT           https://github.com/snakers4/silero-vad
+
 Voix locale Pocket (licences relevées sur les dépôts le 2026-12-16) :
 
 - ptts, xn (Gradium) ..... MIT ou Apache-2.0  https://github.com/gradium-ai/xn-ptts
@@ -39,8 +47,10 @@ Téléchargés à la demande, absents de l'AppImage :
 - reconnaissance vocale (exports sherpa-onnx, release asr-models), vérifié le 2026-10-16 :
   - Nemotron 3.5 ASR streaming 0.6B (NVIDIA) : OpenMDW-1.1  https://openmdw.ai/license/1-1/
     https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
-  - Cohere Transcribe 03-2026 : Apache-2.0  https://huggingface.co/CohereLabs/cohere-transcribe-03-2026
   - Silero VAD : MIT  https://github.com/snakers4/silero-vad
+- Cohere Transcribe 2.0, GGUF Q4_K_M de l'auteur de transcribe.cpp, vérifié le 2026-12-17 :
+  Apache-2.0  https://huggingface.co/CohereLabs/cohere-transcribe-2.0
+  https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf
 - empreinte de voix (export sherpa-onnx, release speaker-recongition-models), vérifié le 2026-10-19 :
   - NeMo TitaNet small (NVIDIA) : licence de NeMo Toolkit, Apache-2.0
     https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small

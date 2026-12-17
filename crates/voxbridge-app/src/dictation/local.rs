@@ -23,7 +23,8 @@ pub(crate) enum LocalEngine {
 }
 
 impl LocalEngine {
-    /// Charge le modèle installé ; Cohere est prêt au retour (≈ 4,5 s).
+    /// Charge le modèle installé ; Cohere est prêt au retour (fichier lu :
+    /// 0,2 s, ≈ 1 s à froid).
     pub(crate) fn load(kind: LocalAsr) -> Result<(Self, Duration), String> {
         let t = Instant::now();
         let engine = match kind {

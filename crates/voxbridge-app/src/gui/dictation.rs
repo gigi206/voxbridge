@@ -452,7 +452,7 @@ impl VoxApp {
                     (
                         DictationEngine::Cohere,
                         "Cohere · local",
-                        Some("3,3 % d'erreurs ; 3,7 Go de mémoire pendant que la dictée est active."),
+                        Some("Plus juste que Nemotron ; 1,5 Go de mémoire pendant que la dictée est active."),
                     ),
                     (
                         DictationEngine::Nemotron,
@@ -533,8 +533,8 @@ impl VoxApp {
             }
             DictationEngine::Cohere => {
                 ui.label(theme::hint(
-                    "Sur ton ordinateur : rien n'est envoyé. Chargement ≈ 4 s à l'activation ; \
-                     texte ≈ 0,8 s après le relâchement.",
+                    "Sur ton ordinateur : rien n'est envoyé. Texte ≈ 0,6 s après le \
+                     relâchement.",
                 ));
                 self.asr_rows(ui, LocalAsr::Cohere);
             }

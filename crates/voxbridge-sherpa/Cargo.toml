@@ -1,6 +1,6 @@
 [package]
 name = "voxbridge-sherpa"
-description = "Moteurs locaux sherpa-onnx de voxbridge (voix Piper, reconnaissance vocale)"
+description = "Moteurs locaux sherpa-onnx et transcribe.cpp de voxbridge (voix Piper, reconnaissance vocale)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,8 @@ voxbridge-core.workspace = true
 voxbridge-fetch.workspace = true
 sherpa-onnx = "=1.13.8"
 regex.workspace = true
+# Cohere Transcribe 2.0 (ggml, CPU seul) ; compilé avec cmake, voir .cargo/config.toml.
+transcribe-cpp = { version = "=0.6.0", default-features = false }
 
 [lints]
 workspace = true

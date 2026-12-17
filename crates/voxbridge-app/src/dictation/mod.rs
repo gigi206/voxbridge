@@ -144,7 +144,7 @@ pub struct Dictation {
 }
 
 impl Dictation {
-    /// Charge le moteur (Cohere : ≈ 4,5 s) puis attend les appuis. `key` :
+    /// Charge le moteur puis attend les appuis. `key` :
     /// clé Gemini (sans clé, le moteur local de relais sert de moteur).
     pub fn spawn(
         pw: SharedPw,
@@ -333,7 +333,7 @@ impl Worker {
         self.settings = settings;
         self.key = key;
         if reload {
-            // L'ancien moteur part avant que le nouveau ne charge (mémoire de Cohere).
+            // L'ancien moteur part avant que le nouveau ne charge (mémoire).
             self.primary = Primary::None("rechargement".into());
             self.fallback = None;
             self.load();

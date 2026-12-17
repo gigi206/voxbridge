@@ -1,9 +1,8 @@
 //! Chaînes de reconnaissance locales (spike S-h §12-13 et §17) :
 //! - sous-titres : Silero découpe la parole, Nemotron affiche le segment en
 //!   direct, Cohere (facultatif) réécrit chaque segment terminé ;
-//! - dictée Cohere : morceaux coupés aux pauses (12 s au plus : au-delà de
-//!   ~20 s Cohere perd la ponctuation, de ~40 s du texte), transcrits pendant l'appui, recollés
-//!   au relâchement. La dictée Nemotron n'a besoin que de [`NemotronStream`].
+//! - dictée Cohere : morceaux coupés aux pauses (12 s au plus), transcrits
+//!   pendant l'appui, recollés au relâchement. La dictée Nemotron n'a besoin que de [`NemotronStream`].
 //!   Cohere perd parfois la ponctuation d'un morceau, sans régularité.
 
 use std::collections::VecDeque;
@@ -18,7 +17,7 @@ const RATE: usize = STT_RATE as usize;
 /// Avance donnée à Nemotron avant la détection de la parole.
 const PRE_ROLL: usize = RATE / 2;
 /// Marges de l'audio donné à Cohere autour d'un segment : le détecteur rogne
-/// le début des mots (6,1 % d'erreurs sans marge, 3,5 % avec).
+/// le début des mots (6,1 % d'erreurs sans marge, 3,5 % avec ; Cohere 03-2026).
 const MARGIN_BEFORE: usize = RATE * 4 / 10;
 const MARGIN_AFTER: usize = RATE / 5;
 /// Audio gardé pour les marges et l'avance (un segment fait 12 s au plus).
@@ -28,7 +27,7 @@ const KEEP: usize = RATE * 30;
 pub const SUBTITLE_SILENCE: f32 = 0.5;
 pub const SUBTITLE_MAX_SPEECH: f32 = 12.0;
 /// Détecteur pour la dictée Cohere : coupure aux pauses d'au moins 0,5 s,
-/// morceaux de 12 s au plus. Mesuré sur 8 extraits de 20 s (spike S-h §17) :
+/// morceaux de 12 s au plus. Mesuré avec Cohere 03-2026 sur 8 extraits de 20 s (spike S-h §17) :
 /// 3,3 % d'erreurs et 0,75 s après le relâchement, contre 3,8 % et 2,6 s
 /// (pauses de 1 s, 20 s au plus : ponctuation perdue) et 5,6 % (8 s au plus).
 pub const DICTATION_SILENCE: f32 = 0.5;

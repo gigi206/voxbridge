@@ -1,9 +1,10 @@
-//! Reconnaissance vocale locale (CPU) : Nemotron 3.5 en flux, Cohere
-//! Transcribe hors ligne, détecteur de parole Silero, empreinte de voix
-//! TitaNet. Archives de la release `asr-models` de sherpa-onnx, épinglées
-//! (taille et SHA-256 du champ `digest` de l'API GitHub, relevés le
-//! 2026-10-16 ; tailles extraites mesurées). Choix et mesures : spike S-h
-//! §10-13 ; TitaNet : spike S-j.
+//! Reconnaissance vocale locale (CPU) : Nemotron 3.5 en flux, détecteur de
+//! parole Silero et empreinte de voix TitaNet par sherpa-onnx ; Cohere
+//! Transcribe 2.0 hors ligne par transcribe.cpp (ggml). Fichiers épinglés :
+//! release `asr-models` de sherpa-onnx (taille et SHA-256 du champ `digest` de
+//! l'API GitHub, relevés le 2026-10-16 ; tailles extraites mesurées) et dépôt
+//! Hugging Face de transcribe.cpp. Choix et mesures : spike S-h §10-13 ;
+//! TitaNet : spike S-j.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -12,10 +13,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 
 use sherpa_onnx::{
-    LinearResampler, OfflineCohereTranscribeModelConfig, OfflineRecognizer,
-    OfflineRecognizerConfig, OnlineRecognizer, OnlineRecognizerConfig, OnlineStream,
+    LinearResampler, OnlineRecognizer, OnlineRecognizerConfig, OnlineStream,
     OnlineTransducerModelConfig, SileroVadModelConfig, VadModelConfig, VoiceActivityDetector, Wave,
 };
+use transcribe_cpp::{Model, RunOptions, Session, SessionOptions, TimestampKind, TranscriptStyle};
 use voxbridge_core::stt::STT_RATE;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
@@ -39,21 +40,15 @@ pub const NEMOTRON: PinnedArchive = PinnedArchive {
     installed: 684_574_872,
 };
 
-pub const COHERE: PinnedArchive = PinnedArchive {
-    file: (
-        "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01.tar.bz2",
-        1_699_791_751,
-        "bd582588d50685a795dcd2807ab77e11361b8312d96c53884682def45ab4206d",
-    ),
-    root: "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01",
-    check: &[
-        ("encoder.int8.onnx", 3_090_822, ""),
-        ("encoder.int8.onnx.data", 2_731_503_072, ""),
-        ("decoder.int8.onnx", 153_250_705, ""),
-        ("tokens.txt", 207_437, ""),
-    ],
-    installed: 2_889_366_679,
-};
+/// Cohere Transcribe 2.0 (2B, Q4_K_M), converti par l'auteur de transcribe.cpp ;
+/// SHA-256 vérifiée au téléchargement le 2026-12-17.
+pub const COHERE: PinnedFile = (
+    "cohere-transcribe-2.0-Q4_K_M.gguf",
+    1_404_711_296,
+    "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
+);
+const COHERE_REPO: &str = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/";
+const COHERE_DIR: &str = "cohere-transcribe-2.0-Q4_K_M";
 
 /// Détecteur de parole (un seul fichier ONNX).
 pub const SILERO: PinnedFile = (
@@ -90,7 +85,7 @@ impl AsrModel {
     fn dir_name(self) -> &'static str {
         match self {
             AsrModel::Nemotron => NEMOTRON.root,
-            AsrModel::Cohere => COHERE.root,
+            AsrModel::Cohere => COHERE_DIR,
             AsrModel::Silero => SILERO_DIR,
             AsrModel::Speakers => TITANET_DIR,
         }
@@ -105,7 +100,7 @@ impl AsrModel {
     fn files(self) -> &'static [PinnedFile] {
         match self {
             AsrModel::Nemotron => NEMOTRON.check,
-            AsrModel::Cohere => COHERE.check,
+            AsrModel::Cohere => std::slice::from_ref(&COHERE),
             AsrModel::Silero => std::slice::from_ref(&SILERO),
             AsrModel::Speakers => std::slice::from_ref(&TITANET),
         }
@@ -120,7 +115,7 @@ impl AsrModel {
     pub fn sizes(self) -> (u64, u64) {
         match self {
             AsrModel::Nemotron => (NEMOTRON.file.1, NEMOTRON.installed),
-            AsrModel::Cohere => (COHERE.file.1, COHERE.installed),
+            AsrModel::Cohere => (COHERE.1, COHERE.1),
             AsrModel::Silero => (SILERO.1, SILERO.1),
             AsrModel::Speakers => (TITANET.1, TITANET.1),
         }
@@ -149,40 +144,32 @@ impl AsrModel {
     ) -> Result<PathBuf, String> {
         let root = default_root().ok_or("dossier personnel introuvable")?;
         let dir = self.dir_in(&root);
-        match self {
-            AsrModel::Nemotron | AsrModel::Cohere => {
-                let archive = if self == AsrModel::Nemotron {
-                    &NEMOTRON
-                } else {
-                    &COHERE
-                };
-                let url = format!("{RELEASE}{}", archive.file.0);
+        let source = match self {
+            AsrModel::Nemotron => {
+                let url = format!("{RELEASE}{}", NEMOTRON.file.0);
                 voxbridge_fetch::install_archive(
                     &dir,
-                    archive,
+                    &NEMOTRON,
                     &url,
                     on_progress,
                     cancel,
                     FetchLimits::DEFAULT,
                 )?;
+                return Ok(dir);
             }
-            AsrModel::Silero | AsrModel::Speakers => {
-                let release = if self == AsrModel::Silero {
-                    RELEASE
-                } else {
-                    SPEAKERS_RELEASE
-                };
-                voxbridge_fetch::install(
-                    &dir,
-                    self.files(),
-                    |name| format!("{release}{name}"),
-                    Vec::new,
-                    on_progress,
-                    cancel,
-                    FetchLimits::DEFAULT,
-                )?
-            }
-        }
+            AsrModel::Cohere => COHERE_REPO,
+            AsrModel::Silero => RELEASE,
+            AsrModel::Speakers => SPEAKERS_RELEASE,
+        };
+        voxbridge_fetch::install(
+            &dir,
+            self.files(),
+            |name| format!("{source}{name}"),
+            Vec::new,
+            on_progress,
+            cancel,
+            FetchLimits::DEFAULT,
+        )?;
         Ok(dir)
     }
 }
@@ -290,94 +277,73 @@ impl NemotronStream {
     }
 }
 
-/// Cohere Transcribe : un énoncé entier à la fois (ponctuation et majuscules
-/// jusqu'à ~20 s ; au-delà de ~40 s, du texte disparaît : spike S-h §17).
+/// Cohere Transcribe 2.0 : un énoncé entier à la fois.
 pub struct Cohere {
-    recognizer: OfflineRecognizer,
+    session: Session,
 }
 
 impl Cohere {
     pub fn load(dir: &Path, threads: i32) -> Result<Self, String> {
-        let mut config = OfflineRecognizerConfig::default();
-        config.model_config.cohere_transcribe = OfflineCohereTranscribeModelConfig {
-            encoder: path_str(dir, "encoder.int8.onnx"),
-            decoder: path_str(dir, "decoder.int8.onnx"),
-            use_punct: true,
-            use_itn: true,
-            ..Default::default()
-        };
-        config.model_config.tokens = path_str(dir, "tokens.txt");
-        config.model_config.num_threads = threads;
+        cpu_supported()?;
         let _busy = gate::enter();
-        OfflineRecognizer::create(&config)
-            .map(|recognizer| Self { recognizer })
-            .ok_or_else(|| format!("Cohere illisible dans {}", dir.display()))
+        // Sinon transcribe.cpp écrit son journal sur stderr ; ses erreurs sont
+        // rendues par les appels.
+        transcribe_cpp::disable_logging();
+        Model::load(dir.join(COHERE.0))
+            .and_then(|model| {
+                model.session_with(&SessionOptions {
+                    n_threads: threads,
+                    ..Default::default()
+                })
+            })
+            .map(|session| Self { session })
+            .map_err(|e| format!("Cohere illisible dans {} : {e}", dir.display()))
     }
 
     /// `lang` : code de langue (« fr ») ; Cohere n'a pas de détection.
-    ///
-    /// Texte arrêté au plafond de jetons ([`token_cap`]) : repris avec plus de
-    /// silence à la fin, qui relève le plafond à 9 puis 12 jetons par seconde.
-    /// Pas de long silence d'office : il ralentit chaque énoncé et fait plus
-    /// souvent écrire les nombres en toutes lettres.
-    pub fn transcribe(&self, samples: &[f32], lang: &str) -> String {
+    pub fn transcribe(&mut self, samples: &[f32], lang: &str) -> Result<String, String> {
+        let mut audio = vec![0.0; COHERE_PAD];
+        audio.extend_from_slice(samples);
+        audio.resize(audio.len() + COHERE_PAD, 0.0);
+        let options = RunOptions {
+            language: Some(lang.to_owned()),
+            transcript_style: TranscriptStyle::Clean,
+            timestamps: TimestampKind::None,
+            ..Default::default()
+        };
         let _busy = gate::enter();
-        let total = COHERE_PAD + samples.len() + COHERE_PAD;
-        let (tokens, text) = self.decode(samples, COHERE_PAD, lang);
-        if tokens < token_cap(total) {
-            return text;
+        match self.session.run(&audio, &options) {
+            Ok(transcript) => Ok(transcript.text.trim().to_owned()),
+            // Arrêté trop tôt (longueur, répétition) : le début vaut mieux que rien.
+            Err(e) => e
+                .partial()
+                .map(|t| t.text.trim().to_owned())
+                .ok_or_else(|| e.to_string()),
         }
-        for extra in [total / 2, total] {
-            let (tokens, retry) = self.decode(samples, COHERE_PAD + extra, lang);
-            if tokens < token_cap(total + extra) && !stops_earlier(&retry, &text) {
-                return retry;
-            }
-        }
-        text
-    }
-
-    /// Nombre de jetons et texte, avec `tail` échantillons de silence à la fin.
-    fn decode(&self, samples: &[f32], tail: usize, lang: &str) -> (usize, String) {
-        let stream = self.recognizer.create_stream();
-        stream.set_option("language", lang);
-        stream.accept_waveform(STT_RATE as i32, &[0.0; COHERE_PAD]);
-        stream.accept_waveform(STT_RATE as i32, samples);
-        stream.accept_waveform(STT_RATE as i32, &vec![0.0; tail]);
-        self.recognizer.decode(&stream);
-        stream.get_result().map_or_else(Default::default, |r| {
-            (r.tokens.len(), r.text.trim().to_owned())
-        })
     }
 }
 
-/// Silence ajouté de chaque côté de l'audio donné à Cohere (0,3 s).
-const COHERE_PAD: usize = STT_RATE as usize * 3 / 10;
-
-/// Jetons que sherpa-onnx laisse écrire à Cohere pour `samples` échantillons :
-/// 6 par seconde (trames de 10 ms, arrondies), puis il s'arrête, même au
-/// milieu d'un mot. Non réglable, relevé dans
-/// `offline-cohere-transcribe-greedy-search-decoder.cc` (1.13.8) et mesuré.
-fn token_cap(samples: usize) -> usize {
-    const FRAME: usize = STT_RATE as usize / 100;
-    let frames = (samples + FRAME / 2) / FRAME;
-    (frames as f64 / 100.0 * 6.0) as usize
+/// ggml est compilé pour AVX2, FMA, F16C et BMI2 (`.cargo/config.toml`) : sans
+/// eux, le programme s'arrêterait net sur une instruction inconnue.
+fn cpu_supported() -> Result<(), String> {
+    #[cfg(target_arch = "x86_64")]
+    if !(is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("fma")
+        && is_x86_feature_detected!("f16c")
+        && is_x86_feature_detected!("bmi2"))
+    {
+        return Err("Cohere demande un processeur avec AVX2".into());
+    }
+    Ok(())
 }
 
-/// `retry` n'est que le début de `text` : le silence ajouté arrête parfois
-/// Cohere après quelques mots.
-fn stops_earlier(retry: &str, text: &str) -> bool {
-    let letters = |s: &str| -> String {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    };
-    let (retry, text) = (letters(retry), letters(text));
-    retry.len() < text.len() && text.starts_with(&retry)
-}
+/// Silence ajouté de chaque côté de l'audio donné à Cohere : 0,1 s. Mesuré sur
+/// 8 extraits de 20 s : sans lui, un premier mot perdu ; avec 0,3 s, un mot
+/// déformé et moins de ponctuation en dictée, un mot ajouté en sous-titres.
+const COHERE_PAD: usize = STT_RATE as usize / 10;
 
-/// Fils de Cohere : la moitié des cœurs (8 sur 16 était le plus rapide, 16
-/// plus lent : spike S-h §12).
+/// Fils de Cohere : la moitié des cœurs (8 sur 16 ; avec 4, le texte définitif
+/// des sous-titres arrive 0,3 s plus tard, et 16 est bien plus lent).
 pub fn cohere_threads() -> i32 {
     std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).max(1) as i32)
 }
@@ -402,15 +368,16 @@ pub struct CohereWorker {
 }
 
 impl CohereWorker {
-    /// Charge le modèle dans son thread (≈ 4,5 s, 3,7 Go de mémoire au
-    /// travail) ; les travaux soumis entre-temps attendent.
+    /// Charge le modèle dans son thread (1,6 Go de mémoire au travail ; le
+    /// fichier est lu au premier énoncé, ≈ 1 s de plus à froid) ; les travaux
+    /// soumis entre-temps attendent.
     pub fn spawn(dir: PathBuf, threads: i32) -> std::io::Result<Self> {
         let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         let q = queue.clone();
         std::thread::Builder::new()
             .name("cohere".into())
             .spawn(move || {
-                let model = Cohere::load(&dir, threads);
+                let mut model = Cohere::load(&dir, threads);
                 loop {
                     let job = {
                         let (lock, wake) = &*q;
@@ -425,8 +392,8 @@ impl CohereWorker {
                             queue = wake.wait(queue).unwrap_or_else(|e| e.into_inner());
                         }
                     };
-                    let result = match &model {
-                        Ok(model) => Ok(model.transcribe(&job.samples, &job.lang)),
+                    let result = match &mut model {
+                        Ok(model) => model.transcribe(&job.samples, &job.lang),
                         Err(e) => Err(e.clone()),
                     };
                     let _ = job.reply.send(result);
@@ -577,48 +544,16 @@ impl Vad {
 mod tests {
     use super::*;
 
-    /// Plafonds relevés en faisant varier la durée d'une phrase coupée.
-    #[test]
-    fn token_cap_matches_sherpa() {
-        for (samples, cap) in [
-            (47_520, 17),
-            (47_919, 17),
-            (47_920, 18),
-            (50_639, 18),
-            (50_640, 19),
-            (53_359, 19),
-            (53_360, 20),
-        ] {
-            assert_eq!(token_cap(samples), cap, "{samples} échantillons");
-        }
-    }
-
-    #[test]
-    fn retry_that_stops_earlier_is_rejected() {
-        let text = "Mon numéro est le zéro six quarante-deux trente-et-";
-        assert!(stops_earlier("Mon numéro est le zéro", text));
-        assert!(stops_earlier("", text));
-        assert!(!stops_earlier(
-            "Mon numéro est le zéro six, quarante-deux, trente et un.",
-            text
-        ));
-        assert!(!stops_earlier("Mon numéro est le 06 42 31.", text));
-        // Phrase complète, pile au plafond : même texte.
-        assert!(!stops_earlier("Oui, bien sûr.", "Oui bien sûr"));
-    }
-
-    /// `VOXBRIDGE_COHERE_WAV` : phrase dite trop vite pour 6 jetons par
-    /// seconde ; `VOXBRIDGE_COHERE_FIN` : ses derniers mots.
+    /// `VOXBRIDGE_COHERE_WAV` : phrase dite vite ; `VOXBRIDGE_COHERE_FIN` : ses
+    /// derniers mots.
     #[test]
     #[ignore = "modèle Cohere téléchargé et enregistrement requis"]
     fn dense_sentence_keeps_its_end() {
         let var = |name| std::env::var(name).unwrap_or_else(|_| panic!("{name} absente"));
         let samples = read_wav_16k(Path::new(&var("VOXBRIDGE_COHERE_WAV"))).expect("WAV");
         let dir = AsrModel::Cohere.local_dir().expect("Cohere installé");
-        let cohere = Cohere::load(&dir, cohere_threads()).expect("Cohere");
-        let (tokens, _) = cohere.decode(&samples, COHERE_PAD, "fr");
-        assert_eq!(tokens, token_cap(samples.len() + 2 * COHERE_PAD));
-        let text = cohere.transcribe(&samples, "fr");
+        let mut cohere = Cohere::load(&dir, cohere_threads()).expect("Cohere");
+        let text = cohere.transcribe(&samples, "fr").expect("texte");
         let end = var("VOXBRIDGE_COHERE_FIN");
         assert!(
             text.trim_end_matches([' ', '.', '?', '!']).ends_with(&end),

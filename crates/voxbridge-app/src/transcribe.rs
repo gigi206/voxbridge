@@ -133,7 +133,7 @@ fn gemini(args: &TranscribeArgs, mode: Mode) -> Result<(GeminiStt, mpsc::Receive
 fn cohere(args: &TranscribeArgs) -> Result<(CohereWorker, PathBuf)> {
     let lang = local_lang(args, LocalAsr::Cohere)?;
     let worker = CohereWorker::spawn(model_dir(args, AsrModel::Cohere)?, asr::cohere_threads())?;
-    // Chargement (≈ 4,5 s) avant le premier essai, hors des délais mesurés.
+    // Chargement avant le premier essai, hors des délais mesurés.
     let t = Instant::now();
     worker
         .submit(vec![0.0; STT_RATE as usize], &lang, true)
