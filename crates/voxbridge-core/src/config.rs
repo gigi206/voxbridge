@@ -521,6 +521,10 @@ pub struct AssistantConfig {
     pub per_mode: bool,
     pub ask_model: String,
     pub ask_service: Option<String>,
+    /// Modèle des résumés et des questions (onglet Conversation) ; vide :
+    /// celui de « à dire ».
+    pub recap_model: String,
+    pub recap_service: Option<String>,
     /// Appui avant que la réponse d'avance soit prête : réponse immédiate sur
     /// le texte du moment, au lieu de l'attendre (choix de l'utilisateur : attendre).
     pub immediate_press: bool,
@@ -543,6 +547,8 @@ impl Default for AssistantConfig {
             per_mode: false,
             ask_model: String::new(),
             ask_service: None,
+            recap_model: String::new(),
+            recap_service: None,
             immediate_press: false,
             context: String::new(),
             triage: TriageConfig::default(),
@@ -754,6 +760,18 @@ impl AssistantConfig {
             self.chain(&self.ask_model, self.ask_service.as_ref(), services)
         } else {
             self.cards_chain(services)
+        }
+    }
+
+    /// Modèle des résumés et des questions, puis secours.
+    pub fn recap_chain(
+        &self,
+        services: &[ServiceConfig],
+    ) -> Vec<Result<TextEndpoint, EndpointError>> {
+        if self.recap_model.trim().is_empty() {
+            self.ask_chain(services)
+        } else {
+            self.chain(&self.recap_model, self.recap_service.as_ref(), services)
         }
     }
 
@@ -1227,6 +1245,13 @@ mod tests {
             ]
         );
         assert_eq!(a.cards_chain(&services)[0], mistral("ministral-14b-2512"));
+        // Résumés et questions : comme « à dire », ou un modèle à part.
+        assert_eq!(a.recap_chain(&services), a.ask_chain(&services));
+        a.recap_model = "gemini-3.8-flash".into();
+        assert_eq!(
+            a.recap_chain(&services),
+            [gemini("gemini-3.8-flash"), gemini("gemini-3.5-flash-lite")]
+        );
         // Service retiré, serveur System One, modèle vide.
         assert_eq!(
             text_endpoint("x", Some(&"parti".into()), &services),

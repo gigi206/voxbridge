@@ -1,13 +1,18 @@
-//! « Résumé et questions » de l'onglet Conversation : demandes au modèle de
-//! texte de l'assistant, réponses dont les heures mènent à la phrase citée.
+//! « Résumé et questions » de l'onglet Conversation : demandes au modèle
+//! choisi ici (sinon celui de l'assistant), réponses dont les heures mènent à la phrase citée.
 
 use eframe::egui::{self, Margin, RichText};
+use voxbridge_core::offers;
 use voxbridge_core::recap::{self, Line, Piece, Request};
 use voxbridge_core::transcript::Transcript;
 use voxbridge_core::usages::{self, Sink};
 
-use super::VoxApp;
+use voxbridge_gemini::models::Family;
+
+use super::assistant::state_label;
 use super::subtitles::clock;
+use super::text_models::text_model_combo;
+use super::{Tab, VoxApp};
 use crate::recap::{Answer, Recap, targets};
 use crate::subtitles::lock_transcript;
 use crate::theme;
@@ -88,11 +93,58 @@ impl VoxApp {
     /// Pourquoi aucune demande ne peut partir (aucun modèle avec sa clé).
     fn recap_blocked(&mut self) -> Option<String> {
         let keys = self.service_keys();
-        let chain = self.cfg.assistant.ask_chain(&self.cfg.services);
+        let chain = self.cfg.assistant.recap_chain(&self.cfg.services);
         targets(&chain, self.key.is_some().then_some(""), |id| {
             keys.get(id).copied().unwrap_or(false).then(String::new)
         })
         .err()
+    }
+
+    /// Modèle des résumés et des questions : à part, ou celui de l'assistant.
+    fn recap_model(&mut self, ui: &mut egui::Ui) {
+        let keys = self.service_keys();
+        let listed = self.models.ids(Family::Text);
+        let gemini_key = self.key.is_some();
+        let services = &self.cfg.services;
+        let a = &mut self.cfg.assistant;
+        let mut manage = false;
+        ui.horizontal(|ui| {
+            ui.label(theme::sub("Modèle"));
+            manage = text_model_combo(
+                ui,
+                "conversation_modele",
+                &mut a.recap_model,
+                &mut a.recap_service,
+                &self.models,
+                services,
+                Some("comme l'Assistant"),
+            );
+            if a.recap_model.trim().is_empty() {
+                a.recap_service = None;
+                let model = match a.recap_chain(services).first() {
+                    Some(Ok(ep)) if ep.service.is_none() => self.models.name(&ep.model),
+                    Some(Ok(ep)) => ep.label(),
+                    _ => "aucun".to_owned(),
+                };
+                ui.label(theme::hint(format!("actuellement {model}")));
+            } else {
+                let key = match &a.recap_service {
+                    Some(id) => keys.get(id).copied().unwrap_or(false),
+                    None => gemini_key,
+                };
+                let offer = offers::text(
+                    &a.recap_model,
+                    a.recap_service.as_ref(),
+                    services,
+                    key,
+                    listed.as_deref(),
+                );
+                state_label(ui, &offer.state);
+            }
+        });
+        if manage {
+            self.tab = Tab::Options;
+        }
     }
 
     /// Où part le texte d'un résumé ou d'une question.
@@ -108,11 +160,12 @@ impl VoxApp {
     /// `ready` : la transcription est complète ou en cours (ni ouverture ni
     /// arrêt). Rend la ligne citée sur laquelle on a cliqué.
     pub(super) fn recap_panel(&mut self, ui: &mut egui::Ui, ready: bool) -> Option<Line> {
-        let transcript = self.subtitles.transcript.clone()?;
-        if lock_transcript(&transcript).is_empty() {
-            return None;
-        }
+        let transcript = self.subtitles.transcript.clone();
+        let written = transcript
+            .as_ref()
+            .is_some_and(|t| !lock_transcript(t).is_empty());
         theme::section(ui, "Résumé et questions");
+        self.recap_model(ui);
         let blocked = self.recap_blocked();
         let sent = match self.recap_destination() {
             Some(d) => format!(
@@ -123,10 +176,11 @@ impl VoxApp {
         };
         let r = &mut self.subtitles.recap;
         let running = r.running();
-        let can_ask = ready && blocked.is_none() && !running;
+        let can_ask = ready && written && blocked.is_none() && !running;
         let why_not = match &blocked {
             Some(e) => e.as_str(),
             None if running => "une réponse est en cours",
+            None if !written => "rien n'est encore écrit",
             None => "la conversation démarre ou s'arrête",
         };
         // Demande à envoyer : aucune question pour un résumé.
@@ -170,6 +224,7 @@ impl VoxApp {
         if let Some(e) = &blocked {
             ui.label(theme::hint(e).color(theme::WARNING));
         }
+        let transcript = transcript?;
         if let Some(question) = wanted {
             let request: Option<Request> = {
                 let t = lock_transcript(&transcript);
@@ -179,7 +234,7 @@ impl VoxApp {
                 }
             };
             if let Some(request) = request {
-                let chain = self.cfg.assistant.ask_chain(&self.cfg.services);
+                let chain = self.cfg.assistant.recap_chain(&self.cfg.services);
                 let ctx = ui.ctx().clone();
                 let recap = Recap::start(request, chain, move || ctx.request_repaint());
                 self.subtitles

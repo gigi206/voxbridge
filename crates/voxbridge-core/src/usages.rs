@@ -416,8 +416,8 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
             text_usage(ASSISTANT_ASK, a.solicited, &a.ask_chain(&cfg.services)),
         );
     }
-    // Modèle de « à dire », même si l'assistant ne sert pas.
-    list.push(text_usage(RECAP, true, &a.ask_chain(&cfg.services)));
+    // Même si l'assistant ne sert pas.
+    list.push(text_usage(RECAP, true, &a.recap_chain(&cfg.services)));
     list
 }
 

@@ -267,7 +267,7 @@ impl DecisionOffer {
 }
 
 /// Point et libellé de l'état d'une offre.
-fn state_label(ui: &mut egui::Ui, state: &State) {
+pub(super) fn state_label(ui: &mut egui::Ui, state: &State) {
     let color = match state {
         State::Ready => theme::SUCCESS,
         s if s.unavailable() => theme::WARNING,

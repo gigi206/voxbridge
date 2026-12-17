@@ -692,6 +692,7 @@ impl VoxApp {
         let text_used = is(a.service.as_ref())
             || is(a.backup_service.as_ref())
             || (a.per_mode && is(a.ask_service.as_ref()));
+        let recap_used = is(a.recap_service.as_ref());
         let response = egui::Modal::new(egui::Id::new("retirer-service")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -716,6 +717,15 @@ impl VoxApp {
                         "L'assistant s'en sert pour le texte : ton choix restera ; le secours \
                          prendra le relais s'il y en a un, sinon l'assistant ne démarrera pas \
                          jusqu'à ce que tu choisisses un autre modèle.",
+                    )
+                    .color(theme::WARNING),
+                );
+            }
+            if recap_used {
+                ui.label(
+                    theme::hint(
+                        "Les résumés et les questions s'en servent : ton choix restera ; le \
+                         secours prendra le relais s'il y en a un.",
                     )
                     .color(theme::WARNING),
                 );
