@@ -102,7 +102,7 @@ fn replies_with(t: &Transcript, partial: bool) -> Vec<Reply> {
         push_text(
             &mut out,
             e.voice,
-            t.label(e),
+            t.neutral_label(e),
             &e.text,
             Some((e.voice, e.id)),
             e.provisional,
@@ -113,7 +113,7 @@ fn replies_with(t: &Transcript, partial: bool) -> Vec<Reply> {
         push_text(
             &mut out,
             Voice::Them,
-            t.partial_label(Voice::Them),
+            t.neutral_partial_label(Voice::Them),
             &p.text,
             None,
             false,

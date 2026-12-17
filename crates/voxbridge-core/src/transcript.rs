@@ -107,6 +107,8 @@ struct Lane {
     spans: Vec<Span>,
     /// Voix confirmées, dans l'ordre de confirmation (numéro = rang + 1).
     confirmed: Vec<u32>,
+    /// Noms donnés aux voix confirmées, par rang.
+    names: Vec<String>,
 }
 
 impl Lane {
@@ -115,6 +117,29 @@ impl Lane {
             .iter()
             .position(|c| *c == cluster)
             .map_or(Speaker::Unknown, |i| Speaker::Number(i + 1))
+    }
+
+    fn given(&self, rank: usize) -> Option<&str> {
+        self.names
+            .get(rank)
+            .map(|n| n.trim())
+            .filter(|n| !n.is_empty())
+    }
+
+    /// Première voix du même nom : une personne comptée en deux voix redevient
+    /// une seule.
+    fn same(&self, rank: usize) -> usize {
+        self.given(rank)
+            .and_then(|name| (0..rank).find(|i| self.given(*i) == Some(name)))
+            .unwrap_or(rank)
+    }
+
+    /// La voix à afficher : la première du même nom.
+    fn shown(&self, speaker: Speaker) -> Speaker {
+        match speaker {
+            Speaker::Number(n) => Speaker::Number(self.same(n - 1) + 1),
+            Speaker::Unknown => Speaker::Unknown,
+        }
     }
 
     /// Voix qui couvre le plus de `start..end`.
@@ -228,8 +253,38 @@ impl Transcript {
         self.lanes[voice.index()].confirmed.len()
     }
 
+    /// Nom donné à la voix confirmée `number` (1, 2…) ; vide : aucun.
+    pub fn speaker_name(&self, voice: Voice, number: usize) -> &str {
+        let names = &self.lanes[voice.index()].names;
+        number
+            .checked_sub(1)
+            .and_then(|i| names.get(i))
+            .map_or("", String::as_str)
+    }
+
+    /// Nomme la voix confirmée `number` (1, 2…), phrases déjà écrites
+    /// comprises ; vide : de nouveau son numéro.
+    pub fn name_speaker(&mut self, voice: Voice, number: usize, name: &str) {
+        let lane = &mut self.lanes[voice.index()];
+        if (1..=lane.confirmed.len()).contains(&number) {
+            lane.names.resize(lane.confirmed.len(), String::new());
+            lane.names[number - 1] = name.to_owned();
+        }
+    }
+
+    /// Les phrases de `voice` portent un nom ou un numéro de voix.
+    pub fn distinguished(&self, voice: Voice) -> bool {
+        let lane = &self.lanes[voice.index()];
+        lane.confirmed.len() >= 2 || lane.given(0).is_some()
+    }
+
     /// Voix du segment, si les voix de sa voie sont distinguées.
     pub fn speaker(&self, e: &Entry) -> Option<Speaker> {
+        self.heard(e).map(|s| self.lanes[e.voice.index()].shown(s))
+    }
+
+    /// Voix du segment, sans tenir compte des noms donnés.
+    fn heard(&self, e: &Entry) -> Option<Speaker> {
         let lane = &self.lanes[e.voice.index()];
         if lane.spans.is_empty() {
             return None;
@@ -239,28 +294,67 @@ impl Transcript {
         lane.speaker_in(start, end).or(Some(Speaker::Unknown))
     }
 
-    /// Nom affiché d'un segment : « Moi », « Interlocuteur », ou
+    /// Nom affiché d'un segment : « Moi », « Interlocuteur », le nom donné à
+    /// sa voix, ou
     /// « Interlocuteur 2 » / « Interlocuteur ? » dès que deux voix sont
     /// confirmées.
     pub fn label(&self, e: &Entry) -> String {
-        Self::name(e.voice, self.speaker(e), self.speakers(e.voice))
+        self.name(e.voice, self.speaker(e))
+    }
+
+    /// Comme [`Self::label`], mais toujours « Interlocuteur 2 », jamais le nom
+    /// donné : pour l'assistant (un nom partirait en ligne avec la
+    /// conversation, et le changer ferait réexaminer d'anciennes répliques).
+    pub fn neutral_label(&self, e: &Entry) -> String {
+        Self::numbered(e.voice, self.heard(e), self.speakers(e.voice) >= 2)
+    }
+
+    /// [`Self::neutral_label`] de la phrase en cours de `voice`.
+    pub fn neutral_partial_label(&self, voice: Voice) -> String {
+        let lane = &self.lanes[voice.index()];
+        let speaker = lane.spans.last().map(|s| lane.number(s.cluster));
+        Self::numbered(voice, speaker, self.speakers(voice) >= 2)
+    }
+
+    /// Nom à afficher pour un nom neutre : celui donné à la voix, sinon lui-même.
+    pub fn shown_label(&self, neutral: &str) -> String {
+        let voice = Voice::Them;
+        neutral
+            .strip_prefix(voice.label())
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            .map(|n| self.speaker_name(voice, n).trim())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(neutral)
+            .to_owned()
     }
 
     /// Voix de la phrase en cours de `voice` : celle de la dernière plage.
     pub fn partial_speaker(&self, voice: Voice) -> Option<Speaker> {
         let lane = &self.lanes[voice.index()];
-        lane.spans.last().map(|s| lane.number(s.cluster))
+        lane.spans
+            .last()
+            .map(|s| lane.shown(lane.number(s.cluster)))
     }
 
     /// Nom affiché de la phrase en cours de `voice`.
     pub fn partial_label(&self, voice: Voice) -> String {
-        Self::name(voice, self.partial_speaker(voice), self.speakers(voice))
+        self.name(voice, self.partial_speaker(voice))
     }
 
-    fn name(voice: Voice, speaker: Option<Speaker>, confirmed: usize) -> String {
+    fn name(&self, voice: Voice, speaker: Option<Speaker>) -> String {
+        let lane = &self.lanes[voice.index()];
+        if let Some(Speaker::Number(n)) = speaker
+            && let Some(name) = lane.given(n - 1)
+        {
+            return name.to_owned();
+        }
+        Self::numbered(voice, speaker, self.distinguished(voice))
+    }
+
+    fn numbered(voice: Voice, speaker: Option<Speaker>, distinguished: bool) -> String {
         match speaker {
-            Some(Speaker::Number(n)) if confirmed >= 2 => format!("{} {n}", voice.label()),
-            Some(Speaker::Unknown) if confirmed >= 2 => format!("{} ?", voice.label()),
+            Some(Speaker::Number(n)) if distinguished => format!("{} {n}", voice.label()),
+            Some(Speaker::Unknown) if distinguished => format!("{} ?", voice.label()),
             _ => voice.label().to_owned(),
         }
     }
@@ -478,6 +572,45 @@ mod tests {
         t.apply(Voice::Me, &fin(0, "Oui.", 5.0, 5.5), 6.0);
         assert_eq!(t.label(&t.entries()[3]), "Moi");
         assert!(t.to_text().contains("[00:00:02] Interlocuteur 2 : Salut."));
+    }
+
+    #[test]
+    fn a_named_voice_is_renamed_everywhere() {
+        let mut t = Transcript::new();
+        for (i, at) in [0.0, 2.0, 4.0].into_iter().enumerate() {
+            t.apply(Voice::Them, &fin(i as u64, "Oui.", at, at + 1.0), at + 1.5);
+            t.speaker_span(Voice::Them, at, at + 1.0, i as u32);
+        }
+        let labels =
+            |t: &Transcript| -> Vec<String> { t.entries().iter().map(|e| t.label(e)).collect() };
+        // Voix pas encore confirmée : rien à nommer.
+        t.name_speaker(Voice::Them, 1, "Paul");
+        assert_eq!(t.speaker_name(Voice::Them, 1), "");
+        t.confirm_speaker(Voice::Them, 0);
+        t.name_speaker(Voice::Them, 1, " Paul ");
+        assert_eq!(labels(&t), ["Paul", "Interlocuteur ?", "Interlocuteur ?"]);
+        t.confirm_speaker(Voice::Them, 1);
+        t.confirm_speaker(Voice::Them, 2);
+        t.name_speaker(Voice::Them, 3, "Paul");
+        assert_eq!(labels(&t), ["Paul", "Interlocuteur 2", "Paul"]);
+        // L'assistant garde les numéros ; l'affichage remet les noms.
+        let neutral: Vec<String> = t.entries().iter().map(|e| t.neutral_label(e)).collect();
+        assert_eq!(
+            neutral,
+            ["Interlocuteur 1", "Interlocuteur 2", "Interlocuteur 3"]
+        );
+        assert_eq!(t.shown_label("Interlocuteur 3"), "Paul");
+        assert_eq!(t.shown_label("Interlocuteur 2"), "Interlocuteur 2");
+        assert_eq!(t.shown_label("Moi"), "Moi");
+        // Même nom, même voix (même couleur).
+        assert_eq!(t.speaker(&t.entries()[2]), Some(Speaker::Number(1)));
+        assert!(t.to_text().contains("Paul : Oui."));
+        t.name_speaker(Voice::Them, 1, "");
+        t.name_speaker(Voice::Them, 3, "");
+        assert_eq!(
+            labels(&t),
+            ["Interlocuteur 1", "Interlocuteur 2", "Interlocuteur 3"]
+        );
     }
 
     #[test]

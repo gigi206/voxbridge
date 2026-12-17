@@ -22,7 +22,7 @@ use super::VoxApp;
 use super::languages::{speech_lang_combo, speech_lang_note};
 use super::local_models::LocalModel;
 use super::models::model_combo;
-use crate::subtitles::overlay::{speaker_color, voice_color};
+use crate::subtitles::overlay::{SPEAKER_COLORS, speaker_color, voice_color};
 use crate::subtitles::{
     SOUND_HOLD, SOUND_PEAK, SharedTranscript, Source, SubtitleEvent, SubtitleSettings, Subtitles,
     lock_transcript,
@@ -514,6 +514,7 @@ impl VoxApp {
             }
         }
         theme::section(ui, "Historique");
+        self.speaker_names(ui);
         self.subtitle_history(ui);
     }
 
@@ -961,6 +962,42 @@ impl VoxApp {
                     }
                 }
             });
+    }
+
+    /// Un champ par voix reconnue, pour lui donner un nom : il remplace
+    /// « Interlocuteur 1 » partout, phrases déjà écrites comprises.
+    fn speaker_names(&mut self, ui: &mut egui::Ui) {
+        let Some(t) = &self.subtitles.transcript else {
+            return;
+        };
+        let mut names: Vec<String> = {
+            let t = lock_transcript(t);
+            (1..=t.speakers(Voice::Them))
+                .map(|n| t.speaker_name(Voice::Them, n).to_owned())
+                .collect()
+        };
+        if names.is_empty() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::sub("Noms")).on_hover_text(
+                "Le nom remplace « Interlocuteur 1 » partout : ici, en bas de l'écran, dans \
+                 l'enregistrement et sur les fiches de l'assistant. Il n'est jamais envoyé \
+                 en ligne. Donner le même nom à deux voix les \
+                 réunit. Les noms valent pour cette conversation.",
+            );
+            for (i, name) in names.iter_mut().enumerate() {
+                let field = egui::TextEdit::singleline(name)
+                    .id_salt(("sous_titres_nom", i))
+                    .hint_text(format!("Interlocuteur {}", i + 1))
+                    .char_limit(40)
+                    .desired_width(130.0)
+                    .text_color(SPEAKER_COLORS[i % SPEAKER_COLORS.len()]);
+                if ui.add(field).changed() {
+                    lock_transcript(t).name_speaker(Voice::Them, i + 1, name);
+                }
+            }
+        });
     }
 
     fn subtitle_history(&mut self, ui: &mut egui::Ui) {

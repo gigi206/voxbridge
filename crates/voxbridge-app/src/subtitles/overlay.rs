@@ -28,7 +28,7 @@ const SCAN: usize = 20;
 
 /// Couleurs des interlocuteurs quand plusieurs voix sont distinguées (le
 /// vert reste à « Moi »).
-const SPEAKER_COLORS: [Color32; 6] = [
+pub const SPEAKER_COLORS: [Color32; 6] = [
     theme::ACCENT,
     Color32::from_rgb(0xb1, 0x8c, 0xff),
     Color32::from_rgb(0xf0, 0xa0, 0x50),
@@ -48,7 +48,7 @@ pub fn voice_color(voice: Voice) -> Color32 {
 /// interlocuteurs sont distingués (voix pas encore confirmée : grisée).
 pub fn speaker_color(t: &Transcript, voice: Voice, speaker: Option<Speaker>) -> Color32 {
     match speaker {
-        _ if voice == Voice::Me || t.speakers(voice) < 2 => voice_color(voice),
+        _ if voice == Voice::Me || !t.distinguished(voice) => voice_color(voice),
         Some(Speaker::Number(n)) => SPEAKER_COLORS[(n - 1) % SPEAKER_COLORS.len()],
         _ => theme::TEXT_SUB,
     }
@@ -59,7 +59,7 @@ pub fn speaker_color(t: &Transcript, voice: Voice, speaker: Option<Speaker>) -> 
 /// de la voix est donné quand la session a deux voies ou que plusieurs
 /// interlocuteurs sont distingués.
 pub fn select(t: &Transcript, two_voices: bool) -> Vec<Line> {
-    let named = two_voices || t.speakers(Voice::Them) >= 2;
+    let named = two_voices || t.distinguished(Voice::Them);
     let mut items: Vec<(f64, Line)> = Vec::new();
     for e in t.entries().iter().rev().take(SCAN) {
         if e.text.is_empty() {
