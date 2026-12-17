@@ -45,6 +45,9 @@ impl LocalModel {
             LocalModel::Asr(AsrModel::CohereNano) => "modèle Cohere Transcribe 2.0 Nano".to_owned(),
             LocalModel::Asr(AsrModel::Silero) => "détecteur de parole Silero".to_owned(),
             LocalModel::Asr(AsrModel::Speakers) => "modèle d'empreinte de voix TitaNet".to_owned(),
+            LocalModel::Asr(AsrModel::Diarizer) => {
+                "modèle de suivi des voix Nemotron 3 Diarization".to_owned()
+            }
             LocalModel::D3Mini => "modèle d3-mini".to_owned(),
             LocalModel::LlamaCpp => "serveur llama.cpp".to_owned(),
         }
@@ -78,6 +81,7 @@ impl LocalModel {
             LocalModel::Asr(AsrModel::CohereNano) => LocalPart::CohereNano,
             LocalModel::Asr(AsrModel::Silero) => LocalPart::Silero,
             LocalModel::Asr(AsrModel::Speakers) => LocalPart::Speakers,
+            LocalModel::Asr(AsrModel::Diarizer) => LocalPart::Diarizer,
             // Le serveur sert au même usage que son modèle.
             LocalModel::D3Mini | LocalModel::LlamaCpp => LocalPart::D3Mini,
         }
@@ -123,6 +127,9 @@ impl LocalModel {
             }
             LocalModel::Asr(AsrModel::CohereNano) => {
                 Some("Hugging Face, handy-computer/cohere-transcribe-2.0-nano-gguf (Apache-2.0)")
+            }
+            LocalModel::Asr(AsrModel::Diarizer) => {
+                Some("Hugging Face, handy-computer/Nemotron-3-Diarization-gguf (OpenMDW-1.1)")
             }
             LocalModel::D3Mini => Some("Hugging Face, ggml-org/vllm-d3-mini-GGUF (Apache-2.0)"),
             LocalModel::LlamaCpp => Some("GitHub, llama.cpp officiel b11815, version Vulkan (MIT)"),

@@ -1,4 +1,8 @@
 # ggml (transcribe.cpp) se règle sinon sur le processeur qui compile : l'AppImage
 # planterait sur un autre (ici AVX-512). Désactivé, il vise AVX2, FMA, F16C et BMI2.
+# Carte graphique (version CUDA seulement) : même architecture que Hibiki
+# (CUDA_COMPUTE_CAP, mise.toml) ; toutes, la compilation serait bien plus longue.
+# GGML_CUDA_FA : noyaux dont Nemotron 3 Diarization ne se sert pas sur la carte.
+# -compress-all : 85 Mo de noyaux au lieu de 160 ; sans ces deux réglages, 255.
 [env]
-TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF"
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DCMAKE_CUDA_ARCHITECTURES=86 -DGGML_CUDA_FA=OFF -DCMAKE_CUDA_FLAGS=-Xfatbin=-compress-all"

@@ -117,6 +117,7 @@ fn installed(model: AsrModel) -> Result<PathBuf, String> {
             AsrModel::CohereNano => "Cohere Nano",
             AsrModel::Silero => "le détecteur de parole Silero",
             AsrModel::Speakers => "le modèle d'empreinte de voix TitaNet",
+            AsrModel::Diarizer => "le modèle de suivi des voix Nemotron 3 Diarization",
         };
         format!("{name} n'est pas installé (onglet Dictée, « Télécharger »)")
     })

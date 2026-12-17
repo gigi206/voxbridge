@@ -16,7 +16,10 @@ use sherpa_onnx::{
     LinearResampler, OnlineRecognizer, OnlineRecognizerConfig, OnlineStream,
     OnlineTransducerModelConfig, SileroVadModelConfig, VadModelConfig, VoiceActivityDetector, Wave,
 };
-use transcribe_cpp::{Model, RunOptions, Session, SessionOptions, TimestampKind, TranscriptStyle};
+use transcribe_cpp::{
+    Backend, Model, ModelOptions, RunOptions, Session, SessionOptions, TimestampKind,
+    TranscriptStyle,
+};
 use voxbridge_core::stt::STT_RATE;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
@@ -82,6 +85,17 @@ const SPEAKERS_RELEASE: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/";
 const TITANET_DIR: &str = "titanet-small";
 
+/// Qui parle quand (Nemotron 3 Diarization, 100 M, Q8_0, 8 voix au plus) :
+/// distinction « précise » des interlocuteurs. SHA-256 vérifiée au
+/// téléchargement le 2026-12-17.
+pub const DIARIZER: PinnedFile = (
+    "Nemotron-3-Diarization-Q8_0.gguf",
+    108_664_384,
+    "8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028",
+);
+const DIARIZER_REPO: &str = "https://huggingface.co/handy-computer/Nemotron-3-Diarization-gguf/resolve/dfb4385f5adcd8a108821404b787dbf3835b4590/";
+const DIARIZER_DIR: &str = "nemotron-3-diarization-Q8_0";
+
 /// Modèle local de reconnaissance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AsrModel {
@@ -91,6 +105,8 @@ pub enum AsrModel {
     Silero,
     /// Empreinte de voix TitaNet (distinguer plusieurs interlocuteurs).
     Speakers,
+    /// Nemotron 3 Diarization (les distinguer même quand ils se coupent).
+    Diarizer,
 }
 
 impl AsrModel {
@@ -101,6 +117,7 @@ impl AsrModel {
             AsrModel::CohereNano => COHERE_NANO_DIR,
             AsrModel::Silero => SILERO_DIR,
             AsrModel::Speakers => TITANET_DIR,
+            AsrModel::Diarizer => DIARIZER_DIR,
         }
     }
 
@@ -117,6 +134,7 @@ impl AsrModel {
             AsrModel::CohereNano => std::slice::from_ref(&COHERE_NANO),
             AsrModel::Silero => std::slice::from_ref(&SILERO),
             AsrModel::Speakers => std::slice::from_ref(&TITANET),
+            AsrModel::Diarizer => std::slice::from_ref(&DIARIZER),
         }
     }
 
@@ -133,6 +151,7 @@ impl AsrModel {
             AsrModel::CohereNano => (COHERE_NANO.1, COHERE_NANO.1),
             AsrModel::Silero => (SILERO.1, SILERO.1),
             AsrModel::Speakers => (TITANET.1, TITANET.1),
+            AsrModel::Diarizer => (DIARIZER.1, DIARIZER.1),
         }
     }
 
@@ -176,6 +195,7 @@ impl AsrModel {
             AsrModel::CohereNano => COHERE_NANO_REPO,
             AsrModel::Silero => RELEASE,
             AsrModel::Speakers => SPEAKERS_RELEASE,
+            AsrModel::Diarizer => DIARIZER_REPO,
         };
         voxbridge_fetch::install(
             &dir,
@@ -306,7 +326,12 @@ impl Cohere {
         // Sinon transcribe.cpp écrit son journal sur stderr ; ses erreurs sont
         // rendues par les appels.
         transcribe_cpp::disable_logging();
-        Model::load(file)
+        // Processeur, même dans la version CUDA : la carte sert à Hibiki.
+        let options = ModelOptions {
+            backend: Backend::Cpu,
+            ..Default::default()
+        };
+        Model::load_with(file, &options)
             .and_then(|model| {
                 model.session_with(&SessionOptions {
                     n_threads: threads,
@@ -342,14 +367,14 @@ impl Cohere {
 
 /// ggml est compilé pour AVX2, FMA, F16C et BMI2 (`.cargo/config.toml`) : sans
 /// eux, le programme s'arrêterait net sur une instruction inconnue.
-fn cpu_supported() -> Result<(), String> {
+pub(crate) fn cpu_supported() -> Result<(), String> {
     #[cfg(target_arch = "x86_64")]
     if !(is_x86_feature_detected!("avx2")
         && is_x86_feature_detected!("fma")
         && is_x86_feature_detected!("f16c")
         && is_x86_feature_detected!("bmi2"))
     {
-        return Err("Cohere demande un processeur avec AVX2".into());
+        return Err("ce modèle demande un processeur avec AVX2".into());
     }
     Ok(())
 }

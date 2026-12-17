@@ -2,9 +2,11 @@
 //! la lecture à voix haute, reconnaissance vocale (Nemotron, Silero) pour la
 //! dictée et les sous-titres, empreinte de voix (TitaNet) pour distinguer
 //! plusieurs interlocuteurs. transcribe.cpp : Cohere, pour la dictée et le
-//! texte définitif des sous-titres.
+//! texte définitif des sous-titres, et Nemotron 3 Diarization (seul à pouvoir
+//! utiliser la carte graphique, fonctionnalité `cuda`).
 
 pub mod asr;
+pub mod diarize;
 mod gate;
 pub mod piper;
 pub mod speakers;

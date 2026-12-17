@@ -12,10 +12,11 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, FontId, Margin, RichText, TextFormat};
-use voxbridge_core::config::{Lang, LocalAsr, SubtitleEngine};
+use voxbridge_core::config::{Lang, LocalAsr, SpeakerEngine, SubtitleEngine};
 use voxbridge_core::transcript::{Entry, Partial, Transcript, Voice};
 use voxbridge_gemini::models::Family;
 use voxbridge_sherpa::asr::AsrModel;
+use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::VoxApp;
 use super::languages::{speech_lang_combo, speech_lang_note};
@@ -305,6 +306,66 @@ fn partial_line(ui: &mut egui::Ui, label: &str, color: Color32, p: &Partial) {
     ui.add(egui::Label::new(job).wrap());
 }
 
+/// Modèle qui distingue les interlocuteurs.
+fn speaker_model(engine: SpeakerEngine) -> AsrModel {
+    match engine {
+        SpeakerEngine::Light => AsrModel::Speakers,
+        SpeakerEngine::Precise => AsrModel::Diarizer,
+    }
+}
+
+/// Distinction des interlocuteurs et, pour la précise, où elle se calcule.
+fn speaker_engine(ui: &mut egui::Ui, engine: &mut SpeakerEngine, gpu: &mut bool) {
+    theme::segmented(
+        ui,
+        engine,
+        &[
+            (
+                SpeakerEngine::Light,
+                "Légère",
+                Some("Une voix par phrase (TitaNet) ; presque rien à calculer."),
+            ),
+            (
+                SpeakerEngine::Precise,
+                "Précise",
+                Some(
+                    "Voix suivies en continu (Nemotron 3 Diarization) : réponses brèves et \
+                     répliques qui se chevauchent.",
+                ),
+            ),
+        ],
+    );
+    if *engine != SpeakerEngine::Precise {
+        return;
+    }
+    if GPU_BUILD {
+        theme::segmented(
+            ui,
+            gpu,
+            &[
+                (false, "Processeur", None),
+                (
+                    true,
+                    "Carte graphique",
+                    Some("NVIDIA ; ≈ 250 Mo de sa mémoire."),
+                ),
+            ],
+        );
+    }
+    if !(GPU_BUILD && *gpu) {
+        ui.add(
+            egui::Label::new(
+                theme::hint(
+                    "Occupe 4 cœurs du processeur en plus de la transcription. Avec Cohere, \
+                     les textes peuvent arriver plusieurs secondes plus tard.",
+                )
+                .color(theme::WARNING),
+            )
+            .wrap(),
+        );
+    }
+}
+
 impl VoxApp {
     /// Ouverture, arrêt et événements de la session (appelé à chaque image).
     pub(super) fn drain_subtitles(&mut self) {
@@ -467,6 +528,7 @@ impl VoxApp {
         apps.dedup();
         let (mics, default_label) = self.mic_choices();
         let engines = self.cfg.subtitles.engine.local();
+        let cohere = self.cfg.subtitles.engine == SubtitleEngine::Cohere;
         let gemini = self.cfg.subtitles.engine == SubtitleEngine::Gemini;
         let s = &mut self.cfg.subtitles;
         egui::Grid::new("sous_titres_sources")
@@ -515,19 +577,30 @@ impl VoxApp {
                         ui.checkbox(&mut s.speakers, "Plusieurs interlocuteurs")
                             .on_hover_text(
                                 "Visio à plusieurs : les voix sont distinguées (« Interlocuteur 1 », \
-                                 « Interlocuteur 2 »…) par leur empreinte, calculée sur ton \
-                                 ordinateur. Une voix apparaît après 5 s de parole.",
+                                 « Interlocuteur 2 »…), sur ton ordinateur. Une voix apparaît après 5 s de parole.",
                             );
                         // Limite mesurée (spike S-j) : une phrase = une voix ; avec la
                         // traduction, 21 phrases sur 29 mêlaient deux voix (D4d).
                         if s.speakers && s.app.is_some() {
                             ui.set_max_width(theme::field_width(ui));
+                            speaker_engine(ui, &mut s.speaker_engine, &mut s.speakers_gpu);
+                            let precise = s.speaker_engine == SpeakerEngine::Precise;
                             let note = if s.translate && gemini {
                                 theme::hint(
                                     "Avec la traduction, les répliques de plusieurs personnes \
                                      sont souvent réunies en une phrase, sous un seul nom.",
                                 )
                                 .color(theme::WARNING)
+                            } else if precise && cohere {
+                                theme::hint(
+                                    "Le texte est coupé là où la voix change, ≈ 1 s plus tard. \
+                                     8 voix au plus.",
+                                )
+                            } else if precise {
+                                theme::hint(
+                                    "Une phrase garde une seule voix : le texte n'est coupé aux \
+                                     changements de voix qu'avec le moteur « Cohere · local ».",
+                                )
                             } else {
                                 theme::hint(
                                     "Juste quand chacun parle à son tour. Une réponse brève sans \
@@ -732,7 +805,7 @@ impl VoxApp {
         }
         let speakers = self.cfg.subtitles.speakers && self.cfg.subtitles.app.is_some();
         if speakers {
-            models.push(AsrModel::Speakers);
+            models.push(speaker_model(self.cfg.subtitles.speaker_engine));
         }
         egui::Grid::new("sous_titres_modeles")
             .num_columns(2)
@@ -748,14 +821,19 @@ impl VoxApp {
                         AsrModel::CohereNano if fallback => "Cohere Nano (relais, direct)",
                         AsrModel::CohereNano => "Cohere Nano (direct)",
                         AsrModel::Speakers => "TitaNet (voix)",
+                        AsrModel::Diarizer => "Nemotron 3 Diarization (voix)",
                     }));
                     self.local_model_row(ui, LocalModel::Asr(m));
                     ui.end_row();
                 }
             });
-        if speakers && AsrModel::Speakers.local_dir().is_none() {
+        if speakers
+            && speaker_model(self.cfg.subtitles.speaker_engine)
+                .local_dir()
+                .is_none()
+        {
             ui.label(
-                theme::hint("Sans TitaNet, les voix des interlocuteurs ne sont pas distinguées.")
+                theme::hint("Sans le modèle des voix, les interlocuteurs ne sont pas distingués.")
                     .color(theme::WARNING),
             );
         }

@@ -44,7 +44,7 @@ hound.workspace = true
 [features]
 default = ["hibiki"]
 hibiki = ["dep:voxbridge-hibiki"]
-cuda = ["hibiki", "voxbridge-hibiki/cuda"]
+cuda = ["hibiki", "voxbridge-hibiki/cuda", "voxbridge-sherpa/cuda"]
 
 [lints]
 workspace = true

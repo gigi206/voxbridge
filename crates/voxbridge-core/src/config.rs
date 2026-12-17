@@ -888,6 +888,18 @@ impl Default for TriageConfig {
     }
 }
 
+/// Comment distinguer plusieurs interlocuteurs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeakerEngine {
+    /// Une empreinte de voix par phrase (TitaNet) : presque rien à calculer.
+    #[default]
+    Light,
+    /// Suivi des voix en continu (Nemotron 3 Diarization) : réponses brèves
+    /// et répliques qui se chevauchent.
+    Precise,
+}
+
 /// Moteur de reconnaissance des sous-titres.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -924,6 +936,10 @@ pub struct SubtitlesConfig {
     /// Plusieurs interlocuteurs dans le son de l'application (visio à
     /// plusieurs) : voix distinguées par leur empreinte (« Interlocuteur 2 »).
     pub speakers: bool,
+    pub speaker_engine: SpeakerEngine,
+    /// Distinction précise sur la carte graphique (version CUDA), sinon sur
+    /// le processeur.
+    pub speakers_gpu: bool,
     /// Voie « Moi » active.
     pub mic_enabled: bool,
     /// `node.name` du micro (défaut : source par défaut).
@@ -948,6 +964,8 @@ impl Default for SubtitlesConfig {
         Self {
             app: None,
             speakers: false,
+            speaker_engine: SpeakerEngine::Light,
+            speakers_gpu: true,
             mic_enabled: true,
             mic: None,
             engine: SubtitleEngine::Gemini,

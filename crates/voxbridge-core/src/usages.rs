@@ -5,8 +5,8 @@
 
 use crate::config::{
     AppConfig, DecisionEndpoint, DictationConfig, EndpointError, EngineKind, HibikiWeights,
-    LocalAsr, LocalVoice, ReaderEngine, ServiceConfig, SubtitleEngine, SubtitlesConfig,
-    TextEndpoint, TriageConfig,
+    LocalAsr, LocalVoice, ReaderEngine, ServiceConfig, SpeakerEngine, SubtitleEngine,
+    SubtitlesConfig, TextEndpoint, TriageConfig,
 };
 
 /// Noms des usages de l'assistant : texte (un seul modèle, ou un par mode)
@@ -31,6 +31,8 @@ pub enum LocalPart {
     Silero,
     /// Empreinte de voix (plusieurs interlocuteurs).
     Speakers,
+    /// Suivi des voix (plusieurs interlocuteurs, distinction précise).
+    Diarizer,
     /// Modèle de décision du tri, lancé par voxbridge (`crate::local_decision`).
     D3Mini,
 }
@@ -271,9 +273,17 @@ pub fn subtitles_parts(s: &SubtitlesConfig) -> Vec<LocalPart> {
     let (choice, backups) = subtitles(s, "");
     let mut parts = parts_of(&choice, &backups);
     if s.speakers && s.app.is_some() {
-        parts.push(LocalPart::Speakers);
+        parts.extend(speakers(s).parts);
     }
     parts
+}
+
+/// Distinction des interlocuteurs.
+fn speakers(s: &SubtitlesConfig) -> Engine {
+    match s.speaker_engine {
+        SpeakerEngine::Light => local("TitaNet small", &[LocalPart::Speakers]),
+        SpeakerEngine::Precise => local("Nemotron 3 Diarization", &[LocalPart::Diarizer]),
+    }
 }
 
 fn parts_of(choice: &Engine, backups: &[Engine]) -> Vec<LocalPart> {
@@ -377,7 +387,7 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
         Usage {
             name: "Plusieurs interlocuteurs",
             active: s.speakers && s.app.is_some(),
-            choice: local("TitaNet small", &[LocalPart::Speakers]),
+            choice: speakers(s),
             backups: Vec::new(),
         },
         text,
@@ -632,6 +642,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_precise_speaker_engine_replaces_the_voice_prints() {
+        let s = SubtitlesConfig {
+            app: Some("Firefox".into()),
+            speakers: true,
+            speaker_engine: SpeakerEngine::Precise,
+            ..SubtitlesConfig::default()
+        };
+        let parts = subtitles_parts(&s);
+        assert!(parts.contains(&LocalPart::Diarizer));
+        assert!(!parts.contains(&LocalPart::Speakers));
     }
 
     fn find<'a>(u: &'a [Usage], name: &str) -> &'a Usage {

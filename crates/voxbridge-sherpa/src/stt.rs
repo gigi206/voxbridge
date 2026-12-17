@@ -77,15 +77,51 @@ fn seconds(sample: usize) -> f64 {
     sample as f64 / RATE as f64
 }
 
-/// Segment en attente de Cohere.
-struct Pending {
+/// Segment terminé, avant Cohere.
+struct Ended {
     id: u64,
-    start: f64,
-    end: f64,
+    range: Range<usize>,
     /// Texte du direct, gardé si Cohere échoue.
     fallback: String,
-    reply: mpsc::Receiver<Result<String, String>>,
 }
+
+/// Segment en attente de Cohere, en autant de parties que de voix.
+struct Pending {
+    segment: Ended,
+    parts: Vec<Part>,
+}
+
+struct Part {
+    id: u64,
+    range: Range<usize>,
+    reply: mpsc::Receiver<Result<String, String>>,
+    result: Option<Result<String, String>>,
+}
+
+impl Pending {
+    /// Toutes les parties sont rendues : elles s'affichent ensemble, sinon un
+    /// bout de la phrase disparaîtrait en attendant.
+    fn ready(&mut self, wait: bool) -> bool {
+        for part in self.parts.iter_mut().filter(|p| p.result.is_none()) {
+            part.result = if wait {
+                part.reply.recv().ok()
+            } else {
+                match part.reply.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Empty) => return false,
+                    Err(mpsc::TryRecvError::Disconnected) => None,
+                }
+            };
+            part.result
+                .get_or_insert_with(|| Err("Cohere arrêté".to_owned()));
+        }
+        true
+    }
+}
+
+/// Coupe une phrase (échantillons du flux) là où la voix change ; rien tant
+/// que les voix n'y sont pas connues.
+pub type CutByVoice<'a> = &'a dyn Fn(&Range<usize>) -> Option<Vec<Range<usize>>>;
 
 /// Modèles des sous-titres locaux.
 pub enum SubtitleModels {
@@ -160,6 +196,9 @@ pub struct LocalSubtitles {
     recent: Recent,
     stream: Option<(u64, LiveSegment, usize)>,
     next_id: u64,
+    /// Segments gardés jusqu'à ce que leurs voix soient connues.
+    by_voice: bool,
+    uncut: VecDeque<Ended>,
     pending: VecDeque<Pending>,
 }
 
@@ -176,8 +215,65 @@ impl LocalSubtitles {
             },
             stream: None,
             next_id: 0,
+            by_voice: false,
+            uncut: VecDeque::new(),
             pending: VecDeque::new(),
         }
+    }
+
+    /// Cohere transcrira à part chaque voix d'une phrase : il faut alors
+    /// appeler [`Self::cut`] régulièrement. Sans effet avec Nemotron, qui
+    /// écrit au fil de l'eau.
+    pub fn set_by_voice(&mut self, on: bool) {
+        self.by_voice = on && matches!(self.models, SubtitleModels::Cohere { .. });
+        if !self.by_voice {
+            self.cut(&|range| Some(vec![range.clone()]));
+        }
+    }
+
+    /// Envoie à Cohere les phrases terminées dont les voix sont connues.
+    pub fn cut(&mut self, cut: CutByVoice) {
+        while let Some(segment) = self.uncut.front() {
+            let Some(ranges) = cut(&segment.range) else {
+                return;
+            };
+            let segment = self.uncut.pop_front().expect("segment en tête");
+            self.submit(segment, ranges);
+        }
+    }
+
+    fn submit(&mut self, segment: Ended, ranges: Vec<Range<usize>>) {
+        let SubtitleModels::Cohere { last, .. } = &self.models else {
+            return;
+        };
+        let mut parts = Vec::with_capacity(ranges.len());
+        for (i, range) in ranges.into_iter().enumerate() {
+            // Marges dans le silence autour de la phrase, jamais dans la
+            // réplique d'une autre voix.
+            let from = if range.start == segment.range.start {
+                range.start.saturating_sub(MARGIN_BEFORE)
+            } else {
+                range.start
+            };
+            let to = if range.end == segment.range.end {
+                range.end + MARGIN_AFTER
+            } else {
+                range.end
+            };
+            let id = if i == 0 {
+                segment.id
+            } else {
+                self.next_id += 1;
+                self.next_id - 1
+            };
+            parts.push(Part {
+                id,
+                reply: last.submit(self.recent.range(from..to), &self.lang, false),
+                range,
+                result: None,
+            });
+        }
+        self.pending.push_back(Pending { segment, parts });
     }
 
     /// Audio du flux (16 kHz) ; renvoie partiels et finals.
@@ -265,58 +361,49 @@ impl LocalSubtitles {
             }
         };
         let (start, end) = (seconds(range.start), seconds(range.end));
-        let last = match &self.models {
-            SubtitleModels::Nemotron(_) => None,
-            SubtitleModels::Cohere { last, .. } => Some(last),
-        };
+        let rewritten = matches!(self.models, SubtitleModels::Cohere { .. });
         out.push(SttEvent::Final {
             id,
             text: text.clone(),
             start: Some(start),
             end: Some(end),
-            provisional: last.is_some(),
+            provisional: rewritten,
         });
-        if let Some(last) = last {
-            let audio = self
-                .recent
-                .range(range.start.saturating_sub(MARGIN_BEFORE)..range.end + MARGIN_AFTER);
-            self.pending.push_back(Pending {
+        if rewritten {
+            let segment = Ended {
                 id,
-                start,
-                end,
+                range: range.clone(),
                 fallback: text,
-                reply: last.submit(audio, &self.lang, false),
-            });
+            };
+            if self.by_voice {
+                self.uncut.push_back(segment);
+            } else {
+                self.submit(segment, vec![range]);
+            }
         }
     }
 
     /// Textes de Cohere arrivés (sans attendre).
     pub fn poll(&mut self) -> Vec<SttEvent> {
         let mut out = Vec::new();
-        while let Some(p) = self.pending.front() {
-            let result = match p.reply.try_recv() {
-                Ok(result) => result,
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => Err("Cohere arrêté".to_owned()),
-            };
+        while self.pending.front_mut().is_some_and(|p| p.ready(false)) {
             let p = self.pending.pop_front().expect("segment en tête");
-            out.extend(definitive(p, result));
+            out.extend(definitive(p));
         }
         out
     }
 
-    /// Fin du flux : dernier segment, puis textes de Cohere attendus.
-    pub fn finish(&mut self) -> Vec<SttEvent> {
+    /// Fin du flux : dernier segment, puis textes de Cohere attendus. `cut` :
+    /// coupe par voix ; une phrase aux voix inconnues reste entière.
+    pub fn finish(&mut self, cut: CutByVoice) -> Vec<SttEvent> {
         let mut out = Vec::new();
         let fed = self.vad_fed();
         let events = self.vad.flush();
         self.window(fed, &events, &mut out);
-        while let Some(p) = self.pending.pop_front() {
-            let result = p
-                .reply
-                .recv()
-                .unwrap_or_else(|_| Err("Cohere arrêté".to_owned()));
-            out.extend(definitive(p, result));
+        self.cut(&|range| Some(cut(range).unwrap_or_else(|| vec![range.clone()])));
+        while let Some(mut p) = self.pending.pop_front() {
+            p.ready(true);
+            out.extend(definitive(p));
         }
         out
     }
@@ -340,22 +427,28 @@ impl Drop for LocalSubtitles {
 }
 
 /// Texte définitif d'un segment (Cohere, ou le direct si Cohere échoue).
-fn definitive(p: Pending, result: Result<String, String>) -> Vec<SttEvent> {
-    let mut out = Vec::new();
-    let text = match result {
-        Ok(text) => text,
-        Err(e) => {
-            out.push(SttEvent::Notice(format!("Cohere : {e}")));
-            p.fallback
-        }
-    };
-    out.push(SttEvent::Final {
-        id: p.id,
+fn definitive(p: Pending) -> Vec<SttEvent> {
+    let last = |id, text, range: &Range<usize>| SttEvent::Final {
+        id,
         text,
-        start: Some(p.start),
-        end: Some(p.end),
+        start: Some(seconds(range.start)),
+        end: Some(seconds(range.end)),
         provisional: false,
-    });
+    };
+    let mut out = Vec::new();
+    for part in p.parts {
+        match part.result {
+            Some(Ok(text)) => out.push(last(part.id, text, &part.range)),
+            // Le texte du direct vaut pour la phrase entière.
+            Some(Err(e)) => {
+                return vec![
+                    SttEvent::Notice(format!("Cohere : {e}")),
+                    last(p.segment.id, p.segment.fallback, &p.segment.range),
+                ];
+            }
+            None => {}
+        }
+    }
     out
 }
 
@@ -445,6 +538,65 @@ mod tests {
         assert_eq!(unfinished("les livres de 3,5 …"), "les livres de 3,5");
         assert_eq!(unfinished("Vraiment ?"), "Vraiment ?");
         assert_eq!(unfinished("..."), "");
+    }
+
+    fn part(id: u64, range: Range<usize>, result: Result<&str, &str>) -> Part {
+        let (tx, reply) = mpsc::channel();
+        tx.send(result.map(str::to_owned).map_err(str::to_owned))
+            .expect("récepteur présent");
+        Part {
+            id,
+            range,
+            reply,
+            result: None,
+        }
+    }
+
+    fn texts(events: &[SttEvent]) -> Vec<(u64, &str)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SttEvent::Final { id, text, .. } => Some((*id, text.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_parts_of_a_sentence_come_together_or_not_at_all() {
+        let segment = || Ended {
+            id: 4,
+            range: 0..3 * RATE,
+            fallback: "ça va oui".into(),
+        };
+        let mut p = Pending {
+            segment: segment(),
+            parts: vec![
+                part(4, 0..RATE, Ok("Ça va ?")),
+                part(6, RATE..3 * RATE, Ok("Oui.")),
+            ],
+        };
+        assert!(p.ready(false));
+        assert_eq!(texts(&definitive(p)), [(4, "Ça va ?"), (6, "Oui.")]);
+        // Une partie échoue : le texte du direct, entier.
+        let mut p = Pending {
+            segment: segment(),
+            parts: vec![
+                part(4, 0..RATE, Ok("Ça va ?")),
+                part(6, RATE..3 * RATE, Err("trop court")),
+            ],
+        };
+        assert!(p.ready(true));
+        assert_eq!(texts(&definitive(p)), [(4, "ça va oui")]);
+        // Une partie manque encore : rien.
+        let (_tx, reply) = mpsc::channel();
+        let mut waiting = part(6, RATE..3 * RATE, Ok(""));
+        waiting.reply = reply;
+        let mut p = Pending {
+            segment: segment(),
+            parts: vec![part(4, 0..RATE, Ok("Ça va ?")), waiting],
+        };
+        assert!(!p.ready(false));
     }
 
     #[test]

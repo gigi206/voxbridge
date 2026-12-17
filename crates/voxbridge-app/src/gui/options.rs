@@ -184,13 +184,14 @@ fn discovery_view(ui: &mut egui::Ui, d: &Discovery) {
 }
 
 /// Modèles locaux, dans l'ordre de la page.
-const LOCAL_MODELS: [LocalModel; 11] = [
+const LOCAL_MODELS: [LocalModel; 12] = [
     LocalModel::Asr(AsrModel::Cohere),
     LocalModel::Asr(AsrModel::CohereNano),
     LocalModel::Asr(AsrModel::Nemotron),
     LocalModel::Voice(LocalVoice::Pocket),
     LocalModel::Voice(LocalVoice::Siwis),
     LocalModel::Asr(AsrModel::Speakers),
+    LocalModel::Asr(AsrModel::Diarizer),
     LocalModel::Asr(AsrModel::Silero),
     LocalModel::Hibiki(HibikiWeights::Q8),
     LocalModel::Hibiki(HibikiWeights::Q6k),
@@ -208,6 +209,7 @@ fn title(model: LocalModel) -> String {
         LocalModel::Asr(AsrModel::CohereNano) => "Cohere Transcribe 2.0 Nano (direct)".into(),
         LocalModel::Asr(AsrModel::Silero) => "Silero (détection de la parole)".into(),
         LocalModel::Asr(AsrModel::Speakers) => "TitaNet small (empreinte de voix)".into(),
+        LocalModel::Asr(AsrModel::Diarizer) => "Nemotron 3 Diarization (suivi des voix)".into(),
         LocalModel::D3Mini => "d3-mini (tri de l'assistant)".into(),
         LocalModel::LlamaCpp => "llama.cpp (serveur de d3-mini)".into(),
     }

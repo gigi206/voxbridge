@@ -562,6 +562,7 @@ impl VoxApp {
                     AsrModel::CohereNano => "Cohere Nano",
                     AsrModel::Silero => "Silero (découpage)",
                     AsrModel::Speakers => "TitaNet (voix)",
+                    AsrModel::Diarizer => "Nemotron 3 Diarization (voix)",
                 }));
                 self.local_model_row(ui, LocalModel::Asr(m));
             });

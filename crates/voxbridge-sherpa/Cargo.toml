@@ -11,8 +11,12 @@ voxbridge-core.workspace = true
 voxbridge-fetch.workspace = true
 sherpa-onnx = "=1.13.8"
 regex.workspace = true
-# Cohere Transcribe 2.0 (ggml, CPU seul) ; compilé avec cmake, voir .cargo/config.toml.
+# Cohere Transcribe 2.0 (CPU) et Nemotron 3 Diarization (ggml) ; compilé avec cmake, voir .cargo/config.toml.
 transcribe-cpp = { version = "=0.6.0", default-features = false }
+
+[features]
+# Nemotron 3 Diarization sur la carte graphique.
+cuda = ["transcribe-cpp/cuda"]
 
 [lints]
 workspace = true

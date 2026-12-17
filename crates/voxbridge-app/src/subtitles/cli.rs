@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use clap::ValueEnum;
 use voxbridge_audio_pw::PwThread;
-use voxbridge_core::config::{Lang, SubtitleEngine};
+use voxbridge_core::config::{Lang, SpeakerEngine, SubtitleEngine};
 use voxbridge_core::transcript::{Transcript, Voice};
+use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::{
     SOUND_HOLD, SOUND_PEAK, Source, SubtitleEvent, SubtitleSettings, Subtitles, lock_transcript,
@@ -27,15 +28,36 @@ pub enum EngineArg {
     Cohere,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SpeakersArg {
+    /// Une empreinte de voix par phrase (TitaNet).
+    Legere,
+    /// Voix suivies en continu (Nemotron 3 Diarization).
+    Precise,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ComputeArg {
+    Processeur,
+    Carte,
+}
+
 #[derive(Debug, clap::Args)]
 pub struct SubtitlesArgs {
     /// Voie « Interlocuteur » : `application.name` (voir `voxbridge apps`).
     #[arg(long)]
     app: Option<String>,
     /// Plusieurs interlocuteurs dans le son de l'application : voix
-    /// distinguées (« Interlocuteur 2 ») ; demande TitaNet et Silero.
+    /// distinguées (« Interlocuteur 2 »).
     #[arg(long)]
     interlocuteurs: bool,
+    /// Distinction des voix (défaut : celle de la configuration).
+    #[arg(long, value_enum, requires = "interlocuteurs")]
+    distinction: Option<SpeakersArg>,
+    /// Calcul de la distinction précise (défaut : configuration) ; `carte` :
+    /// carte graphique, version CUDA seulement.
+    #[arg(long, value_enum, requires = "interlocuteurs")]
+    calcul: Option<ComputeArg>,
     /// Voie « Moi » : `node.name` du micro (voir `voxbridge mics`).
     #[arg(long)]
     mic: Option<String>,
@@ -111,6 +133,15 @@ fn settings_from(args: &SubtitlesArgs) -> SubtitleSettings {
     }
     cfg.subtitles.fallback &= !args.no_fallback;
     cfg.subtitles.speakers |= args.interlocuteurs;
+    if let Some(arg) = args.distinction {
+        cfg.subtitles.speaker_engine = match arg {
+            SpeakersArg::Legere => SpeakerEngine::Light,
+            SpeakersArg::Precise => SpeakerEngine::Precise,
+        };
+    }
+    if let Some(arg) = args.calcul {
+        cfg.subtitles.speakers_gpu = arg == ComputeArg::Carte;
+    }
     if let Some(lang) = &args.app_lang {
         cfg.subtitles.app_language = Lang::new(lang.clone());
     }
@@ -163,6 +194,9 @@ pub(crate) fn run_with(
     args: SubtitlesArgs,
     mut companion: Option<&mut dyn Companion>,
 ) -> Result<()> {
+    if args.calcul == Some(ComputeArg::Carte) && !GPU_BUILD {
+        anyhow::bail!("--calcul carte : cette version ne sait pas utiliser la carte graphique");
+    }
     let settings = settings_from(&args);
     let app = settings
         .voices
@@ -180,7 +214,12 @@ pub(crate) fn run_with(
         eprintln!("{} : {what}, langue {}", voice.label(), lang.as_str());
     }
     if settings.speakers && app.is_some() {
-        eprintln!("Interlocuteur : plusieurs voix distinguées");
+        let how = match (settings.speaker_engine, settings.speakers_gpu) {
+            (SpeakerEngine::Light, _) => "empreinte par phrase",
+            (SpeakerEngine::Precise, true) => "suivi en continu, carte graphique",
+            (SpeakerEngine::Precise, false) => "suivi en continu, processeur",
+        };
+        eprintln!("Interlocuteur : plusieurs voix distinguées ({how})");
     }
     if let Some(lang) = settings.translate.as_ref().filter(|_| app.is_some()) {
         eprintln!(
