@@ -891,7 +891,15 @@ impl VoxApp {
             Some((at, startable)) if at.elapsed() < PROBE_EVERY => startable,
             _ => {
                 let startable = local_server::startable();
-                self.assistant.local_startable = Some((Instant::now(), startable));
+                // Pendant la vérification de llama.cpp, rien n'est gardé :
+                // la réponse vient à l'image suivante.
+                let checking = matches!(
+                    local_server::foreign_server_now(),
+                    local_server::Foreign::Checking(_)
+                );
+                if startable || !checking {
+                    self.assistant.local_startable = Some((Instant::now(), startable));
+                }
                 startable
             }
         }

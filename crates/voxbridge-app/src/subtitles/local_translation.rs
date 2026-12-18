@@ -74,10 +74,17 @@ pub fn missing(target: &voxbridge_core::config::Lang) -> Option<String> {
             "modèle de traduction Hy-MT3 absent (Options, modèles locaux, « Télécharger »)".into(),
         );
     }
-    if local_server::find_servers().is_empty() {
-        return Some("llama.cpp absent (Options, modèles locaux, « Télécharger »)".into());
+    // La carte d'abord : sans elle, « Télécharger » est grisé.
+    if let Err(why) = local_server::card_fits_for(VRAM_NEEDED_MIB) {
+        return Some(why);
     }
-    local_server::card_fits_for(VRAM_NEEDED_MIB).err()
+    if !local_server::usable_server_exists() {
+        return Some(
+            "llama.cpp absent ou sans la carte NVIDIA (Options, modèles locaux, « Télécharger »)"
+                .into(),
+        );
+    }
+    None
 }
 
 /// Traducteur d'une voie : reçoit les événements de la reconnaissance

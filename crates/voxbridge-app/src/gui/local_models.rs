@@ -163,14 +163,20 @@ impl LocalModel {
     }
 
     /// Fichier d'un autre programme réutilisé tel quel, quand voxbridge n'a
-    /// pas le sien.
-    fn foreign(self) -> Option<PathBuf> {
+    /// pas le sien ; faux : encore en vérification. Un `llama-server` qui ne
+    /// voit pas la carte NVIDIA ne compte pas : celui de voxbridge se
+    /// télécharge à sa place.
+    fn foreign(self) -> Option<(PathBuf, bool)> {
         match self {
             LocalModel::D3Mini if local_server::own_gguf().is_none() => {
-                local_server::foreign_gguf()
+                local_server::foreign_gguf().map(|p| (p, true))
             }
             LocalModel::LlamaCpp if local_server::own_server().is_none() => {
-                local_server::foreign_servers().into_iter().next()
+                match local_server::foreign_server_now() {
+                    local_server::Foreign::Usable(p) => Some((p, true)),
+                    local_server::Foreign::Checking(p) => Some((p, false)),
+                    local_server::Foreign::None => None,
+                }
             }
             _ => None,
         }
@@ -368,7 +374,14 @@ impl VoxApp {
                 .subtitles_translate_locally()
                 .then_some("les sous-titres s'en servent : les arrêter d'abord"),
             // Un llama-server d'un autre programme passe avant celui de voxbridge.
-            LocalModel::LlamaCpp if !local_server::foreign_servers().is_empty() => None,
+            LocalModel::LlamaCpp
+                if matches!(
+                    local_server::foreign_server_now(),
+                    local_server::Foreign::Usable(_)
+                ) =>
+            {
+                None
+            }
             LocalModel::LlamaCpp => {
                 if self.subtitles_translate_locally() {
                     Some("les sous-titres s'en servent : les arrêter d'abord")
@@ -406,8 +419,8 @@ impl VoxApp {
 
     /// Ligne d'un modèle local : état, Télécharger (tailles) ou Supprimer.
     pub(super) fn local_model_row(&mut self, ui: &mut egui::Ui, model: LocalModel) {
-        if let Some(path) = model.foreign() {
-            foreign_row(ui, &path);
+        if let Some((path, checked)) = model.foreign() {
+            foreign_row(ui, &path, checked);
             return;
         }
         let (present, removable) = self.local_models.status(model);
@@ -501,7 +514,10 @@ impl VoxApp {
             // Après suppression, la copie d'un autre programme sert à sa place.
             let foreign = match model {
                 LocalModel::D3Mini => local_server::foreign_gguf(),
-                LocalModel::LlamaCpp => local_server::foreign_servers().into_iter().next(),
+                LocalModel::LlamaCpp => match local_server::foreign_server_now() {
+                    local_server::Foreign::Usable(p) => Some(p),
+                    _ => None,
+                },
                 _ => None,
             };
             ui.label(theme::sub(match foreign {
@@ -565,9 +581,13 @@ impl VoxApp {
 }
 
 /// Fichier d'un autre programme : réutilisé tel quel, jamais supprimé ici.
-fn foreign_row(ui: &mut egui::Ui, path: &std::path::Path) {
+fn foreign_row(ui: &mut egui::Ui, path: &std::path::Path, checked: bool) {
     ui.horizontal(|ui| {
-        theme::pill(ui, theme::SUCCESS, "trouvé");
+        if checked {
+            theme::pill(ui, theme::SUCCESS, "trouvé");
+        } else {
+            theme::pill(ui, theme::TEXT_FAINT, "vérification…");
+        }
         ui.label(theme::hint(short_path(path)))
             .on_hover_text(format!(
                 "{} : fichier d'un autre programme, réutilisé tel quel, jamais supprimé ici",

@@ -10,6 +10,7 @@
 //! l'a lancé (`setpriv --pdeathsig`), même si voxbridge est tué : ce fil est
 //! celui de l'assistant, qui vit autant que lui.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -17,8 +18,8 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use voxbridge_core::local_decision::{
     self, GGUF_NAME, GGUF_SHA256, GGUF_SIZE, KNOWN_GGUF_SIZES, VRAM_NEEDED_MIB, gpu_device,
@@ -192,9 +193,116 @@ pub fn find_servers() -> Vec<PathBuf> {
     found
 }
 
-/// Carte, modèle et llama.cpp présents : voxbridge peut lancer d3-mini.
+/// Carte, modèle et llama.cpp utilisable présents : voxbridge peut lancer
+/// d3-mini. Sans attendre (fil de l'interface) : faux tant que le
+/// `llama-server` d'un autre programme est en cours de vérification.
 pub fn startable() -> bool {
-    card_fits().is_ok() && find_gguf().is_some() && !find_servers().is_empty()
+    card_fits().is_ok() && find_gguf().is_some() && server_ready_now()
+}
+
+/// Un `llama-server` servira, d'après ce qui est déjà su : celui de
+/// voxbridge, ou celui d'un autre programme qui voit la carte NVIDIA.
+pub fn server_ready_now() -> bool {
+    own_server().is_some() || matches!(foreign_server_now(), Foreign::Usable(_))
+}
+
+/// `llama-server` d'un autre programme, vu de l'interface.
+pub enum Foreign {
+    /// Le premier, dans l'ordre essayé, qui voit la carte NVIDIA.
+    Usable(PathBuf),
+    /// Vérification en cours (`--list-devices`, en arrière-plan).
+    Checking(PathBuf),
+    /// Aucun, ou aucun ne voit la carte NVIDIA.
+    None,
+}
+
+/// Fichier inchangé depuis la vérification : date et taille.
+type Stamp = (SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let m = path.metadata().ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+enum Seen {
+    Checking,
+    Device(Option<String>),
+}
+
+/// Carte vue par chaque `llama-server`, gardée tant que le fichier ne change
+/// pas : `--list-devices` prend de 0,3 à 1,8 s (premier appel, CUDA).
+fn seen() -> &'static Mutex<HashMap<PathBuf, (Stamp, Seen)>> {
+    static SEEN: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Seen)>>> = OnceLock::new();
+    SEEN.get_or_init(Mutex::default)
+}
+
+/// Appelé quand une vérification lancée par l'interface se termine.
+static ON_CHECKED: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Redessine l'interface après une vérification (posé une fois).
+pub fn on_checked(notify: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_CHECKED.set(Box::new(notify));
+}
+
+/// Carte NVIDIA vue par `server`, en attendant la vérification si besoin
+/// (jamais dans le fil de l'interface). `retry` : un « non » gardé est
+/// revérifié (carte pas encore prête au retour de veille, par exemple).
+fn device_of(server: &Path, retry: bool) -> Option<String> {
+    let stamp = stamp(server)?;
+    if let Some((s, Seen::Device(d))) = seen().lock().ok()?.get(server)
+        && *s == stamp
+        && (d.is_some() || !retry)
+    {
+        return d.clone();
+    }
+    let device = nvidia_device(server);
+    if let Ok(mut map) = seen().lock() {
+        map.insert(server.to_owned(), (stamp, Seen::Device(device.clone())));
+    }
+    device
+}
+
+/// `llama-server` d'un autre programme qui voit la carte, sans attendre :
+/// une vérification manquante part en arrière-plan.
+pub fn foreign_server_now() -> Foreign {
+    first_usable_now(foreign_servers())
+}
+
+fn first_usable_now(servers: Vec<PathBuf>) -> Foreign {
+    for server in servers {
+        let Some(stamp) = stamp(&server) else {
+            continue;
+        };
+        let Ok(mut map) = seen().lock() else {
+            return Foreign::None;
+        };
+        match map.get(&server) {
+            Some((s, Seen::Device(Some(_)))) if *s == stamp => return Foreign::Usable(server),
+            Some((s, Seen::Device(None))) if *s == stamp => continue,
+            Some((s, Seen::Checking)) if *s == stamp => return Foreign::Checking(server),
+            _ => {}
+        }
+        map.insert(server.clone(), (stamp, Seen::Checking));
+        drop(map);
+        let path = server.clone();
+        std::thread::spawn(move || {
+            let device = nvidia_device(&path);
+            if let Ok(mut map) = seen().lock() {
+                map.insert(path, (stamp, Seen::Device(device)));
+            }
+            if let Some(notify) = ON_CHECKED.get() {
+                notify();
+            }
+        });
+        return Foreign::Checking(server);
+    }
+    Foreign::None
+}
+
+/// Un `llama-server` voit la carte NVIDIA, en attendant la vérification si
+/// besoin (jamais dans le fil de l'interface).
+pub fn usable_server_exists() -> bool {
+    find_servers().iter().any(|s| device_of(s, false).is_some())
 }
 
 /// Quelque chose écoute déjà sur ce port.
@@ -341,7 +449,7 @@ pub fn launch(
     }
     let Some((server, device)) = servers
         .into_iter()
-        .find_map(|s| nvidia_device(&s).map(|d| (s, d)))
+        .find_map(|s| device_of(&s, true).map(|d| (s, d)))
     else {
         return Err(format!(
             "llama-server ne voit pas la carte NVIDIA (version pour le processeur seul, trop \
@@ -501,6 +609,61 @@ impl Drop for LocalServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Faux `llama-server` : écrit `devices` et compte ses appels.
+    fn fake_server(dir: &Path, name: &str, devices: &str) -> (PathBuf, PathBuf) {
+        let path = dir.join(name);
+        let calls = dir.join(format!("{name}.calls"));
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\nprintf 'Available devices:\\n{devices}'\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (path, calls)
+    }
+
+    fn calls(file: &Path) -> usize {
+        std::fs::read_to_string(file).map_or(0, |t| t.lines().count())
+    }
+
+    #[test]
+    fn a_server_blind_to_the_card_is_skipped_and_checked_once() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-srv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cpu, cpu_calls) = fake_server(&dir, "cpu", "  CPU: processeur\\n");
+        let (gpu, gpu_calls) = fake_server(
+            &dir,
+            "gpu",
+            "  Vulkan0: Intel(R) UHD\\n  Vulkan1: NVIDIA GeForce\\n",
+        );
+        let servers = vec![cpu.clone(), gpu.clone()];
+        // Premier regard : vérification en arrière-plan, sans attendre.
+        assert!(matches!(first_usable_now(servers.clone()), Foreign::Checking(p) if p == cpu));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let found = loop {
+            match first_usable_now(servers.clone()) {
+                Foreign::Checking(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                other => break other,
+            }
+        };
+        assert!(matches!(found, Foreign::Usable(p) if p == gpu));
+        assert_eq!(device_of(&gpu, true).as_deref(), Some("Vulkan1"));
+        assert_eq!(device_of(&cpu, false), None);
+        // Chaque fichier n'est lancé qu'une fois tant qu'il ne change pas.
+        assert_eq!((calls(&cpu_calls), calls(&gpu_calls)), (1, 1));
+        // Au lancement, un « non » est revérifié.
+        assert_eq!(device_of(&cpu, true), None);
+        assert_eq!(calls(&cpu_calls), 2);
+        // Seul le serveur aveugle : rien d'utilisable, le téléchargement s'offre.
+        assert!(matches!(first_usable_now(vec![cpu.clone()]), Foreign::None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_last_written_line_tells_why_it_stopped() {

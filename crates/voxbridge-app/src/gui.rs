@@ -334,6 +334,10 @@ impl VoxApp {
             std::process::exit(0);
         })?;
         theme::apply(&cc.egui_ctx);
+        // `llama-server` d'un autre programme vérifié en arrière-plan.
+        let ctx = cc.egui_ctx.clone();
+        crate::assistant::local_server::on_checked(move || ctx.request_repaint());
+        let _ = crate::assistant::local_server::foreign_server_now();
         let pw = PwThread::spawn()?;
         let stale_cleaned = pw.stale_redirects_cleaned;
         let (cfg, load_warning) = settings::load();
