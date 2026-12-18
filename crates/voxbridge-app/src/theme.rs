@@ -407,6 +407,45 @@ pub fn meter(ui: &mut egui::Ui, label: &str, dbfs: f32) {
     });
 }
 
+/// Avancement d'un téléchargement : barre fine, le texte à côté (jamais
+/// par-dessus le remplissage, où il devenait illisible). Sans fraction
+/// connue (extraction), un segment va et vient.
+pub fn progress(ui: &mut egui::Ui, fraction: Option<f32>, text: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(140.0, 6.0), Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(3), SURFACE_3);
+        match fraction {
+            Some(f) => {
+                let f = f.clamp(0.0, 1.0);
+                if f > 0.0 {
+                    let mut fill = rect;
+                    fill.set_width((rect.width() * f).max(6.0));
+                    painter.rect_filled(fill, CornerRadius::same(3), ACCENT);
+                }
+                ui.label(
+                    RichText::new(format!("{:.0}\u{202f}%", f * 100.0))
+                        .strong()
+                        .color(TEXT),
+                );
+            }
+            None => {
+                let t = ui.input(|i| i.time) as f32;
+                let span = rect.width() * 0.3;
+                let phase = (t * 0.8).fract();
+                let x = rect.left() - span + (rect.width() + span) * phase;
+                let seg = Rect::from_min_max(
+                    egui::pos2(x.max(rect.left()), rect.top()),
+                    egui::pos2((x + span).min(rect.right()), rect.bottom()),
+                );
+                painter.rect_filled(seg, CornerRadius::same(3), ACCENT);
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.label(RichText::new(text).color(TEXT_SUB));
+    });
+}
+
 /// Largeur des listes et curseurs dans la colonne de droite d'une grille de
 /// réglages : la place restante, dans des bornes raisonnables.
 /// Champ d'une ligne, de la hauteur des boutons et des listes : la marge

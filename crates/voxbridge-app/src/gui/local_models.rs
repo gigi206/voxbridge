@@ -416,22 +416,17 @@ impl VoxApp {
             ui.horizontal(|ui| {
                 if let Some(dl) = self.local_models.downloads.get(&model) {
                     let (file, done, total) = dl.progress.clone().unwrap_or_default();
-                    let fraction = if total > 0 {
-                        done as f32 / total as f32
+                    if file == EXTRACTING {
+                        theme::progress(ui, None, "extraction…");
                     } else {
-                        0.0
-                    };
-                    let text = if file == EXTRACTING {
-                        "extraction…".to_owned()
-                    } else {
-                        format!("{} / {}", human_size(done), human_size(total))
-                    };
-                    ui.add(
-                        egui::ProgressBar::new(fraction)
-                            .desired_width(220.0)
-                            .fill(theme::ACCENT)
-                            .text(text),
-                    );
+                        let fraction = (total > 0).then(|| done as f32 / total as f32);
+                        let text = if total > 0 {
+                            format!("{} / {}", human_size(done), human_size(total))
+                        } else {
+                            "connexion…".to_owned()
+                        };
+                        theme::progress(ui, fraction, &text);
+                    }
                     if ui.small_button("annuler").clicked() {
                         dl.cancel.store(true, Ordering::Relaxed);
                     }
