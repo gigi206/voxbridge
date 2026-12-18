@@ -1503,7 +1503,7 @@ impl VoxApp {
             ui,
             "Son d'une appli vers le casque",
             if local {
-                "Traduit sur cet ordinateur, phrase par phrase."
+                "Traduit par Hy-MT3, phrase par phrase."
             } else {
                 "Traduit par Gemini."
             },
@@ -1544,7 +1544,7 @@ impl VoxApp {
                             ),
                             (
                                 EngineKind::Local,
-                                "Local · cet ordinateur",
+                                "Hy-MT3 · local",
                                 Some(
                                     "Rien ne sort de l'ordinateur : Nemotron écoute, Hy-MT3 \
                                      traduit sur la carte NVIDIA, la voix Pocket lit. Vers le \
