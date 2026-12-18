@@ -84,6 +84,9 @@ impl std::fmt::Display for Side {
 pub enum EngineKind {
     Gemini,
     Hibiki,
+    /// Flux entrant sur cette machine : Nemotron écoute, Hy-MT3 traduit
+    /// chaque phrase, la voix Pocket la lit.
+    Local,
 }
 
 impl std::fmt::Display for EngineKind {
@@ -91,6 +94,7 @@ impl std::fmt::Display for EngineKind {
         f.write_str(match self {
             EngineKind::Gemini => "Gemini",
             EngineKind::Hibiki => "Hibiki",
+            EngineKind::Local => "la traduction locale",
         })
     }
 }

@@ -39,6 +39,15 @@ pub(super) enum LocalModel {
 }
 
 impl LocalModel {
+    /// Ce que demande la traduction locale du son d'une appli (sans la carte).
+    pub(super) const INCOMING_LOCAL: [LocalModel; 5] = [
+        LocalModel::Asr(AsrModel::Nemotron),
+        LocalModel::Asr(AsrModel::Silero),
+        LocalModel::LlamaCpp,
+        LocalModel::HyMt3,
+        LocalModel::Voice(LocalVoice::Pocket),
+    ];
+
     pub(super) fn name(self) -> String {
         match self {
             LocalModel::Hibiki(w) => format!("poids Hibiki {}", w.label()),
@@ -347,8 +356,19 @@ impl VoxApp {
         }
     }
 
+    /// Modèle présent (celui de voxbridge, ou d'un autre programme réutilisé).
+    pub(super) fn local_model_present(&mut self, model: LocalModel) -> bool {
+        model.foreign().is_some() || self.local_models.status(model).0
+    }
+
     /// Raison pour laquelle le modèle ne peut pas être supprimé maintenant.
     fn local_model_in_use(&self, model: LocalModel) -> Option<&'static str> {
+        if self.incoming.running()
+            && self.cfg.incoming.flow.engine == EngineKind::Local
+            && LocalModel::INCOMING_LOCAL.contains(&model)
+        {
+            return Some("le son d'une appli est traduit avec : l'arrêter d'abord");
+        }
         match model {
             // Le flux tourne avec les poids choisis à son démarrage : aucune
             // variante n'est supprimée pendant qu'Hibiki traduit.

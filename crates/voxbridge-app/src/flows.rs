@@ -22,6 +22,7 @@ use voxbridge_gemini::reconnect::ReconnectConfig;
 
 /// Durée des rings entre PipeWire et le moteur.
 const INPUT_RING_SECS: u32 = 2;
+const LOCAL_INPUT_RING_SECS: u32 = 16;
 const OUTPUT_RING_SECS: u32 = 3;
 /// Chargement d'Hibiki : 1 à 13 s mesurées ; connexion Gemini : quelques secondes.
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -138,8 +139,15 @@ fn run(
 ) -> Result<()> {
     let flow = cfg.flow(side);
     let caps = flow.engine.caps();
+    // Traduction locale : 2 s ont manqué une fois (≈ 3,6 s de son perdu, la
+    // voix et Nemotron se partageant le processeur) ; la marge des
+    // sous-titres, qui font tourner le même Nemotron.
+    let input_secs = match flow.engine {
+        EngineKind::Local => LOCAL_INPUT_RING_SECS,
+        _ => INPUT_RING_SECS,
+    };
     let (in_producer, in_consumer) =
-        rtrb::RingBuffer::new((caps.input_rate * INPUT_RING_SECS) as usize);
+        rtrb::RingBuffer::new((caps.input_rate * input_secs) as usize);
     let (out_producer, out_consumer) =
         rtrb::RingBuffer::new((caps.output_rate * OUTPUT_RING_SECS) as usize);
     let (prefill, target, max) = caps.playout_ms;
@@ -324,6 +332,10 @@ fn build_engine(
             keep_early_audio: false,
         }),
         EngineKind::Hibiki => hibiki_engine(cfg)?,
+        EngineKind::Local => Box::new(crate::incoming_local::LocalEngine {
+            source: flow.source_lang.clone(),
+            target: flow.target_lang.clone(),
+        }),
     })
 }
 

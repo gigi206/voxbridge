@@ -10,6 +10,8 @@ use crate::config::{
 pub struct ValidationContext {
     pub gemini_key_present: bool,
     pub hibiki_weights_present: bool,
+    /// Ce qui manque à la traduction locale (modèles, voix) ; rien : prête.
+    pub local_missing: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,12 @@ pub enum Issue {
     OutgoingMicIsVirtual,
     #[error("les deux flux utilisent Gemini : deux sessions facturées en parallèle")]
     BothFlowsOnGemini,
+    #[error("flux sortant : la traduction locale est réservée au son d'une appli")]
+    LocalOnOutgoing,
+    #[error("flux entrant : la traduction locale ne parle que français (voix Pocket)")]
+    LocalTargetNotFrench(Lang),
+    #[error("flux entrant : {0}")]
+    LocalMissing(String),
 }
 
 impl Issue {
@@ -87,6 +95,19 @@ pub fn validate(cfg: &AppConfig, ctx: &ValidationContext) -> Vec<Issue> {
         }
         if side == Side::Incoming && flow.engine == EngineKind::Hibiki {
             issues.push(Issue::HibikiOnIncoming);
+            continue;
+        }
+        if flow.engine == EngineKind::Local {
+            if side == Side::Outgoing {
+                issues.push(Issue::LocalOnOutgoing);
+                continue;
+            }
+            if invalid.is_empty() && flow.target_lang.primary() != "fr" {
+                issues.push(Issue::LocalTargetNotFrench(flow.target_lang.clone()));
+            }
+            if let Some(why) = &ctx.local_missing {
+                issues.push(Issue::LocalMissing(why.clone()));
+            }
             continue;
         }
         if invalid.is_empty()
@@ -158,6 +179,7 @@ mod tests {
         ValidationContext {
             gemini_key_present: true,
             hibiki_weights_present: true,
+            local_missing: None,
         }
     }
 
@@ -236,6 +258,7 @@ mod tests {
         let ctx = ValidationContext {
             gemini_key_present: false,
             hibiki_weights_present: false,
+            local_missing: None,
         };
         assert_eq!(
             validate(&valid_cfg(), &ctx),
@@ -305,5 +328,39 @@ mod tests {
             issue.to_string(),
             "flux sortant : Hibiki ne traduit pas détection automatique → en"
         );
+    }
+
+    #[test]
+    fn local_translation_is_incoming_only_towards_french_and_installed() {
+        let local = |side: Side, target: &str, missing: Option<&str>| {
+            let mut cfg = valid_cfg();
+            cfg.outgoing.flow.engine = EngineKind::Gemini;
+            cfg.incoming.flow.engine = EngineKind::Gemini;
+            let flow = match side {
+                Side::Incoming => &mut cfg.incoming.flow,
+                Side::Outgoing => &mut cfg.outgoing.flow,
+            };
+            flow.engine = EngineKind::Local;
+            flow.target_lang = Lang::new(target);
+            let ctx = ValidationContext {
+                local_missing: missing.map(str::to_owned),
+                ..ctx()
+            };
+            validate(&cfg, &ctx)
+        };
+        assert!(local(Side::Incoming, "fr", None).is_empty());
+        assert!(local(Side::Incoming, "fr-CA", None).is_empty());
+        assert!(matches!(
+            local(Side::Incoming, "en", None)[..],
+            [Issue::LocalTargetNotFrench(_)]
+        ));
+        assert!(matches!(
+            local(Side::Incoming, "fr", Some("voix Pocket absente"))[..],
+            [Issue::LocalMissing(_)]
+        ));
+        assert!(matches!(
+            local(Side::Outgoing, "fr", None)[..],
+            [Issue::LocalOnOutgoing]
+        ));
     }
 }

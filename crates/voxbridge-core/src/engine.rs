@@ -64,6 +64,17 @@ impl EngineKind {
                 // donnaient des trous pendant l'endurance J1).
                 playout_ms: (240, 240, 480),
             },
+            // Nemotron à 16 kHz, voix Pocket à 24 kHz. Langues : voir
+            // `validate` (vers le français seulement, voix installée).
+            EngineKind::Local => EngineCaps {
+                pairs: SupportedPairs::Any,
+                input_rate: 16_000,
+                output_rate: 24_000,
+                input_chunk: 1_600,
+                // Voix calculée plus vite que le temps réel et écrite à
+                // mesure : le plafond n'est jamais atteint.
+                playout_ms: (300, 300, 1_500),
+            },
         }
     }
 }

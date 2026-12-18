@@ -509,6 +509,10 @@ impl VoxApp {
             &ValidationContext {
                 gemini_key_present: self.key.is_some(),
                 hibiki_weights_present: self.hibiki_present.1,
+                local_missing: (side == Side::Incoming
+                    && self.cfg.incoming.flow.engine == EngineKind::Local)
+                    .then(crate::incoming_local::missing)
+                    .flatten(),
             },
         )
         .into_iter()
@@ -1494,10 +1498,15 @@ impl VoxApp {
     }
 
     fn incoming_column(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let local = self.cfg.incoming.flow.engine == EngineKind::Local;
         card_header(
             ui,
             "Son d'une appli vers le casque",
-            "Traduit par Gemini.",
+            if local {
+                "Traduit sur cet ordinateur, phrase par phrase."
+            } else {
+                "Traduit par Gemini."
+            },
             &self.incoming,
         );
         let locked = self.incoming.stopping || self.incoming.restart_pending;
@@ -1523,6 +1532,30 @@ impl VoxApp {
                 .spacing([16.0, 10.0])
                 .show(ui, |ui| {
                     let inc = &mut self.cfg.incoming;
+                    ui.label(theme::sub("Moteur"));
+                    theme::segmented(
+                        ui,
+                        &mut inc.flow.engine,
+                        &[
+                            (
+                                EngineKind::Gemini,
+                                "Gemini · cloud",
+                                Some("En direct, plus de 70 langues ; l'audio est envoyé à Google."),
+                            ),
+                            (
+                                EngineKind::Local,
+                                "Local · cet ordinateur",
+                                Some(
+                                    "Rien ne sort de l'ordinateur : Nemotron écoute, Hy-MT3 \
+                                     traduit sur la carte NVIDIA, la voix Pocket lit. Vers le \
+                                     français seulement, et chaque phrase est dite après sa \
+                                     fin : nettement plus tard qu'avec Gemini.",
+                                ),
+                            ),
+                        ],
+                    );
+                    ui.end_row();
+
                     ui.label(theme::sub("Application"));
                     let current = match &inc.app {
                         Some(AppSelector::Name(n)) => n.clone(),
@@ -1553,15 +1586,32 @@ impl VoxApp {
                     ui.end_row();
 
                     ui.label(theme::sub("Traduire en"));
-                    lang_combo(ui, "langue_cible_entrant", &mut inc.flow.target_lang);
+                    if inc.flow.engine == EngineKind::Local {
+                        inc.flow.target_lang = Lang::new("fr");
+                        ui.label("français");
+                    } else {
+                        lang_combo(ui, "langue_cible_entrant", &mut inc.flow.target_lang);
+                    }
                     ui.end_row();
 
-                    translate_model_rows(
-                        ui,
-                        "modele_entrant",
-                        &mut self.cfg.gemini.model,
-                        &self.models,
-                    );
+                    if inc.flow.engine == EngineKind::Local {
+                        // Seulement ce qui manque, avec « Télécharger ».
+                        for model in LocalModel::INCOMING_LOCAL {
+                            if !self.local_model_present(model) {
+                                ui.label(theme::sub("À installer"));
+                                self.local_model_row(ui, model);
+                                ui.end_row();
+                            }
+                        }
+                    } else {
+                        translate_model_rows(
+                            ui,
+                            "modele_entrant",
+                            &mut self.cfg.gemini.model,
+                            &self.models,
+                        );
+                    }
+                    let inc = &mut self.cfg.incoming;
 
                     ui.label(theme::sub("Son original"));
                     let mut mode = match inc.original_mix {
@@ -1632,12 +1682,8 @@ impl VoxApp {
         ui.separator();
         ui.add_space(2.0);
         self.start_stop(ui, Side::Incoming, ctx, &issues);
-        live_stats(
-            ui,
-            &self.incoming,
-            EngineKind::Gemini.caps().output_rate,
-            EngineKind::Gemini,
-        );
+        let engine = self.cfg.incoming.flow.engine;
+        live_stats(ui, &self.incoming, engine.caps().output_rate, engine);
         transcripts(ui, "transcriptions_entrant", &self.incoming);
     }
 }

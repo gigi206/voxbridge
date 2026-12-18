@@ -7,7 +7,8 @@
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -93,6 +94,9 @@ pub struct LocalTranslator {
     input: Option<Sender<SttEvent>>,
     output: Receiver<SttEvent>,
     join: Option<JoinHandle<()>>,
+    /// Du texte d'origine est passé sans traduction (serveur absent ou en
+    /// panne) ; mis avant l'envoi de ce texte.
+    untranslated: Arc<AtomicBool>,
 }
 
 impl LocalTranslator {
@@ -104,14 +108,17 @@ impl LocalTranslator {
         let gguf = own_gguf().ok_or("modèle de traduction Hy-MT3 absent")?;
         let (input, rx) = mpsc::channel();
         let (tx, output) = mpsc::channel();
+        let untranslated = Arc::new(AtomicBool::new(false));
+        let flag = untranslated.clone();
         let join = std::thread::Builder::new()
             .name("traduction-locale".into())
-            .spawn(move || Worker::new(name, rx, tx).run(gguf))
+            .spawn(move || Worker::new(name, rx, tx, flag).run(gguf))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             input: Some(input),
             output,
             join: Some(join),
+            untranslated,
         })
     }
 
@@ -121,6 +128,12 @@ impl LocalTranslator {
                 let _ = input.send(event);
             }
         }
+    }
+
+    /// Du texte d'origine est passé sans traduction : vrai avant que ce
+    /// texte n'arrive par [`Self::poll`].
+    pub fn untranslated(&self) -> bool {
+        self.untranslated.load(Ordering::Relaxed)
     }
 
     /// Français et avis reçus depuis le dernier appel.
@@ -157,6 +170,7 @@ struct Worker {
     output: Sender<SttEvent>,
     streaming: Streaming,
     closed: bool,
+    untranslated: Arc<AtomicBool>,
 }
 
 /// Port libre de cette machine.
@@ -168,14 +182,24 @@ fn free_port() -> Option<u16> {
 }
 
 impl Worker {
-    fn new(target: &'static str, input: Receiver<SttEvent>, output: Sender<SttEvent>) -> Self {
+    fn new(
+        target: &'static str,
+        input: Receiver<SttEvent>,
+        output: Sender<SttEvent>,
+        untranslated: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             target,
             input,
             output,
             streaming: Streaming::new(),
             closed: false,
+            untranslated,
         }
+    }
+
+    fn mark_untranslated(&self) {
+        self.untranslated.store(true, Ordering::Relaxed);
     }
 
     fn notice(&self, message: String) {
@@ -212,6 +236,7 @@ impl Worker {
 
     /// Sans traduction : tout passe tel quel jusqu'à la fin de la voie.
     fn pass_through(&mut self) {
+        self.mark_untranslated();
         while let Ok(event) = self.input.recv() {
             let _ = self.output.send(event);
         }
@@ -280,6 +305,7 @@ impl Worker {
                             ));
                         }
                         failing = true;
+                        self.mark_untranslated();
                         if let Ok(Some(_)) = child.try_wait() {
                             self.notice(
                                 "serveur de traduction arrêté : sous-titres sans traduction".into(),
@@ -306,6 +332,7 @@ impl Worker {
 
     /// Serveur perdu : le texte en attente part tel quel, puis tout le reste.
     fn drain_untranslated(&mut self) {
+        self.mark_untranslated();
         while let Some(job) = self.streaming.next_job() {
             let text = job.text.clone();
             for event in self.streaming.done(&job, text) {

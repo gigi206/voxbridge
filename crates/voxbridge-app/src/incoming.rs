@@ -1,4 +1,5 @@
-//! Flux entrant en ligne de commande : son d'une application → Gemini → casque.
+//! Flux entrant en ligne de commande : son d'une application → Gemini (ou
+//! traduction locale) → casque.
 
 use std::collections::BTreeMap;
 
@@ -7,7 +8,7 @@ use voxbridge_audio_pw::PwThread;
 use voxbridge_core::config::{AppConfig, AppSelector, EngineKind, Lang, OriginalMix, Side};
 use voxbridge_core::validate::ValidationContext;
 
-use crate::{IncomingArgs, ModeArg, monitor, secrets};
+use crate::{IncomingArgs, IncomingEngineArg, ModeArg, incoming_local, monitor, secrets};
 
 /// Applications qui produisent du son en ce moment (voxbridge exclu).
 pub fn list_apps() -> Result<()> {
@@ -35,7 +36,12 @@ pub fn run(args: IncomingArgs) -> Result<()> {
     };
     let mut cfg = AppConfig::default();
     cfg.outgoing.flow.enabled = false;
-    cfg.incoming.flow.engine = EngineKind::Gemini;
+    let engine = match args.engine {
+        IncomingEngineArg::Gemini => EngineKind::Gemini,
+        IncomingEngineArg::Local => EngineKind::Local,
+    };
+    cfg.incoming.flow.engine = engine;
+    cfg.incoming.flow.source_lang = args.source.as_deref().map(Lang::new);
     cfg.incoming.flow.target_lang = Lang::new(&args.target);
     cfg.incoming.app = Some(AppSelector::Name(args.app.clone()));
     cfg.incoming.original_mix = mode;
@@ -47,11 +53,18 @@ pub fn run(args: IncomingArgs) -> Result<()> {
         &ValidationContext {
             gemini_key_present: api_key.is_some(),
             hibiki_weights_present: false,
+            local_missing: (engine == EngineKind::Local)
+                .then(incoming_local::missing)
+                .flatten(),
         },
     )?;
     println!(
-        "« {} » → Gemini ({}) → casque, original : {}. Ctrl+C pour arrêter.",
+        "« {} » → {} ({}) → casque, original : {}. Ctrl+C pour arrêter.",
         args.app,
+        match engine {
+            EngineKind::Local => "traduction locale, phrase par phrase",
+            _ => "Gemini",
+        },
         args.target,
         match mode {
             OriginalMix::Ducked { level } => {

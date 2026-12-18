@@ -8,6 +8,7 @@ mod dictation;
 mod flows;
 mod gui;
 mod incoming;
+mod incoming_local;
 mod instance;
 mod local_voice;
 mod monitor;
@@ -165,11 +166,26 @@ enum ModeArg {
     Muted,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum IncomingEngineArg {
+    /// Gemini, dans le cloud.
+    Gemini,
+    /// Sur cette machine (Nemotron, Hy-MT3, voix Pocket) : vers le français,
+    /// phrase par phrase.
+    Local,
+}
+
 #[derive(Debug, clap::Args)]
 struct IncomingArgs {
     /// `application.name` de l'application (voir `voxbridge apps`).
     #[arg(long)]
     app: String,
+    /// Moteur de traduction.
+    #[arg(long, value_enum, default_value_t = IncomingEngineArg::Gemini)]
+    engine: IncomingEngineArg,
+    /// Langue entendue, pour le moteur local (défaut : détection automatique).
+    #[arg(long)]
+    source: Option<String>,
     /// Ce que tu entends du son original.
     #[arg(long, value_enum, default_value_t = ModeArg::Ducked)]
     mode: ModeArg,

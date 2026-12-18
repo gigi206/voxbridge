@@ -50,6 +50,7 @@ pub fn run(args: OutgoingArgs) -> Result<()> {
         &ValidationContext {
             gemini_key_present: api_key.is_some(),
             hibiki_weights_present: flows::hibiki_weights_present(cfg.hibiki.weights),
+            local_missing: None,
         },
     )?;
     if let Some(n) = args.cycles {

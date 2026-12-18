@@ -342,6 +342,15 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
     let flow = |engine: EngineKind| match engine {
         EngineKind::Gemini => gemini(&g.model),
         EngineKind::Hibiki => hibiki(cfg.hibiki.weights),
+        EngineKind::Local => local(
+            "Nemotron, Hy-MT3, voix Pocket",
+            &[
+                LocalPart::Nemotron,
+                LocalPart::Silero,
+                LocalPart::HyMt3,
+                LocalPart::Voice(LocalVoice::Pocket),
+            ],
+        ),
     };
     let reading = match cfg.reader.engine {
         ReaderEngine::Gemini => {
