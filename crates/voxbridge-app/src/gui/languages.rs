@@ -320,7 +320,7 @@ fn combo(
                         rows.row(
                             ui,
                             format!("utiliser le code « {code} »"),
-                            Some("Langue absente de la liste : Gemini peut la refuser."),
+                            Some("Langue absente de la liste : le traducteur (Gemini ou Hy-MT3) peut la refuser."),
                         );
                     }
                     if all.is_empty() {

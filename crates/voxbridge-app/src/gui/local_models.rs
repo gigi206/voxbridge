@@ -133,8 +133,11 @@ impl LocalModel {
     /// pour rien).
     fn unusable(self) -> Option<String> {
         match self {
-            LocalModel::D3Mini | LocalModel::LlamaCpp | LocalModel::HyMt3 => {
-                local_server::card_fits().err()
+            LocalModel::D3Mini => local_server::card_fits().err(),
+            // llama.cpp sert aussi Hy-MT3, le plus petit des deux.
+            LocalModel::LlamaCpp | LocalModel::HyMt3 => {
+                local_server::card_fits_for(voxbridge_core::local_translation::VRAM_NEEDED_MIB)
+                    .err()
             }
             _ => None,
         }
@@ -359,20 +362,29 @@ impl VoxApp {
                         .then_some("les sous-titres s'en servent : les arrêter d'abord")
                 }
             }
-            // Le tri peut s'en servir tant que l'assistant tourne.
-            LocalModel::D3Mini => self
-                .assistant
-                .busy()
-                .then_some("l'assistant tourne et peut s'en servir : l'arrêter d'abord"),
-            LocalModel::LlamaCpp | LocalModel::HyMt3 => {
+            LocalModel::D3Mini => (self.assistant.busy() && self.triage_runs_d3_mini())
+                .then_some("le tri de l'assistant s'en sert : l'arrêter d'abord"),
+            LocalModel::HyMt3 => self
+                .subtitles_translate_locally()
+                .then_some("les sous-titres s'en servent : les arrêter d'abord"),
+            // Un llama-server d'un autre programme passe avant celui de voxbridge.
+            LocalModel::LlamaCpp if !local_server::foreign_servers().is_empty() => None,
+            LocalModel::LlamaCpp => {
                 if self.subtitles_translate_locally() {
                     Some("les sous-titres s'en servent : les arrêter d'abord")
                 } else {
-                    (model == LocalModel::LlamaCpp && self.assistant.busy())
-                        .then_some("l'assistant tourne et peut s'en servir : l'arrêter d'abord")
+                    (self.assistant.busy() && self.triage_runs_d3_mini())
+                        .then_some("le tri de l'assistant s'en sert : l'arrêter d'abord")
                 }
             }
         }
+    }
+
+    /// Le tri de l'assistant passe par le d3-mini que voxbridge lance.
+    fn triage_runs_d3_mini(&self) -> bool {
+        usages::usages(&self.cfg)
+            .iter()
+            .any(|u| u.active && u.uses(LocalPart::D3Mini))
     }
 
     fn start_local_download(&mut self, model: LocalModel, ctx: &egui::Context) {
@@ -491,12 +503,26 @@ impl VoxApp {
             let download = model
                 .sizes()
                 .map_or(String::new(), |(d, _)| format!(" ({})", human_size(d)));
-            ui.label(theme::sub(format!(
-                "{} seront libérés sur le disque. Il faudra {} télécharger de nouveau{download} \
-                 pour s'en servir.",
-                human_size(removable),
-                model.the().1
-            )));
+            // Après suppression, la copie d'un autre programme sert à sa place.
+            let foreign = match model {
+                LocalModel::D3Mini => local_server::foreign_gguf(),
+                LocalModel::LlamaCpp => local_server::foreign_servers().into_iter().next(),
+                _ => None,
+            };
+            ui.label(theme::sub(match foreign {
+                Some(path) => format!(
+                    "{} seront libérés sur le disque ; la copie d'un autre programme ({}) \
+                     servira ensuite.",
+                    human_size(removable),
+                    path.display()
+                ),
+                None => format!(
+                    "{} seront libérés sur le disque. Il faudra {} télécharger de \
+                     nouveau{download} pour s'en servir.",
+                    human_size(removable),
+                    model.the().1
+                ),
+            }));
             if shared {
                 ui.label(theme::hint(
                     "Les fichiers partagés avec l'autre variante (Mimi, tokenizer) restent.",

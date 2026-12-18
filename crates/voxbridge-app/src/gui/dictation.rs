@@ -519,15 +519,23 @@ impl VoxApp {
                     ui.label(theme::hint(note).color(theme::WARNING));
                 }
                 if let Some(kind) = self.cfg.dictation.fallback {
-                    ui.label(theme::hint("Relais local (chargé au premier échec) :"));
+                    ui.label(theme::hint(
+                        "Relais local (chargé au premier échec, ou dès le départ sans clé \
+                         Gemini) :",
+                    ));
                     self.asr_rows(ui, kind);
                 }
                 if self.key.is_none() {
                     theme::callout(
                         ui,
                         theme::WARNING,
-                        "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut \
-                         (sinon, dictée avec le relais local)",
+                        if self.cfg.dictation.fallback.is_some() {
+                            "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut \
+                             (sinon, dictée avec le relais local)"
+                        } else {
+                            "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut, \
+                             ou choisir un relais local"
+                        },
                     );
                 }
             }

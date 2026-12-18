@@ -231,11 +231,20 @@ fn free_vram() -> Result<u64, String> {
 /// Une carte NVIDIA peut accueillir d3-mini (mémoire totale lue une fois) :
 /// sinon, rien à télécharger ni à lancer.
 pub fn card_fits() -> Result<(), String> {
+    card_fits_for(VRAM_NEEDED_MIB)
+}
+
+/// Une carte NVIDIA a au moins `needed` Mio de mémoire en tout.
+pub fn card_fits_for(needed: u64) -> Result<(), String> {
     static TOTAL: OnceLock<Result<u64, String>> = OnceLock::new();
+    // Taille annoncée des cartes : 3 670 Mio → 4 Go, 1 800 Mio → 2 Go.
+    let gb = needed.div_ceil(1024);
     match TOTAL.get_or_init(|| nvidia_smi("memory.total")) {
-        Err(why) => Err(format!("carte NVIDIA d'au moins 4 Go nécessaire ; {why}")),
-        Ok(total) if *total < VRAM_NEEDED_MIB => Err(format!(
-            "carte NVIDIA d'au moins 4 Go nécessaire ({} Mio vus)",
+        Err(why) => Err(format!(
+            "carte NVIDIA d'au moins {gb} Go nécessaire ; {why}"
+        )),
+        Ok(total) if *total < needed => Err(format!(
+            "carte NVIDIA d'au moins {gb} Go nécessaire ({} Mio vus)",
             grouped(*total)
         )),
         Ok(_) => Ok(()),
@@ -324,8 +333,8 @@ pub fn launch(
     let free = free_vram()?;
     if free < vram_needed {
         return Err(format!(
-            "carte graphique : {} Mio libres, {} nécessaires (Hibiki ou un autre programme \
-             s'en sert)",
+            "carte graphique : {} Mio libres, {} nécessaires (Hibiki, d3-mini, Hy-MT3 ou un \
+             autre programme s'en sert)",
             grouped(free),
             grouped(vram_needed)
         ));

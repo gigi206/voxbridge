@@ -173,8 +173,9 @@ impl SubtitlesUi {
 pub(super) fn overlay_checkbox(ui: &mut egui::Ui, overlay: &mut bool) {
     ui.checkbox(overlay, "Aussi en bas de l'écran, par-dessus les fenêtres")
         .on_hover_text(
-            "Les deux dernières phrases, même par-dessus une vidéo en plein écran ; \
-             les clics passent au travers. Modifiable pendant la session.",
+            "La dernière phrase, et la précédente si elle a moins de 10 s, même par-dessus \
+             une vidéo en plein écran ; les clics passent au travers. Modifiable pendant la \
+             session.",
         );
 }
 
@@ -190,8 +191,8 @@ fn translation_combo(ui: &mut egui::Ui, on: &mut bool, lang: &mut Lang) {
     )
     .on_hover_text(
         "Sous-titres de l'interlocuteur traduits : par Gemini avec lui, sur ton ordinateur \
-         (Hy-MT3) avec Nemotron ou Cohere. S'il parle déjà cette langue, ses phrases sont \
-         écrites telles quelles.",
+         (Hy-MT3, carte NVIDIA) avec Nemotron ou Cohere. S'il parle déjà cette langue, ses \
+         phrases sont écrites telles quelles.",
     );
     *on = choice.is_some();
     if let Some(choice) = choice {
@@ -368,6 +369,7 @@ fn speaker_engine(ui: &mut egui::Ui, engine: &mut SpeakerEngine, gpu: &mut bool)
                 (
                     true,
                     "Carte graphique",
+                    // Mesuré le 2026-12-18 : 230 Mio (RTX 3050 Ti, 90 s de vidéo).
                     Some("NVIDIA ; ≈ 250 Mo de sa mémoire."),
                 ),
             ],
@@ -662,13 +664,16 @@ impl VoxApp {
         let s = &self.cfg.subtitles;
         if s.app.is_some() && s.translate {
             if gemini {
+                // Mesuré le 2026-12-18 (Gemini 4, vidéo anglaise de 5 min) :
+                // phrase complète 3,2 s après la fin de la parole.
                 let relay = if s.fallback {
-                    " Si Gemini échoue, le relais local écrit sans traduire."
+                    " Si Gemini échoue, le relais local traduit sur ton ordinateur (Hy-MT3) \
+                     s'il est installé, sinon il écrit sans traduire."
                 } else {
                     ""
                 };
                 ui.label(theme::hint(format!(
-                    "Traduction ≈ 2 s après la fin de chaque phrase.{relay}"
+                    "Traduction ≈ 3 s après la fin de chaque phrase.{relay}"
                 )));
             } else if voxbridge_core::local_translation::target_name(&s.translate_language)
                 .is_none()
@@ -680,11 +685,26 @@ impl VoxApp {
                     )
                     .color(theme::WARNING),
                 );
+            } else if s.app_language.primary() == s.translate_language.primary() {
+                // Rien à traduire : la voie parle déjà la langue d'arrivée.
+            } else if s.engine == SubtitleEngine::Cohere {
+                // Mesuré le 2026-12-18 (vidéo anglaise de 5 min, RTX 3050 Ti) :
+                // médiane 5,2 s, 21 s au pire, 15 réécritures par minute contre
+                // 4 avec Nemotron (1,9 s).
+                ui.label(
+                    theme::hint(
+                        "Avec Cohere, la traduction est plus juste mais plus lente : phrase \
+                         complète ≈ 5 s après la fin de la parole (jusqu'à 20 s sur cet \
+                         ordinateur quand Cohere prend du retard), et le texte change plus \
+                         souvent pendant la parole. Nemotron : ≈ 2 s, plus stable.",
+                    )
+                    .color(theme::WARNING),
+                );
             } else {
                 ui.label(theme::hint(
-                    "Traduit sur ton ordinateur par Hy-MT3 : le texte traduit s'écrit ≈ 1 s \
-                     après la parole et se complète pendant qu'elle continue ; phrase complète \
-                     ≈ 2 s après sa fin. Plus littéral que Gemini. Essayé de l'anglais vers le \
+                    "Traduit sur ton ordinateur par Hy-MT3 (carte NVIDIA nécessaire) : le texte \
+                     traduit s'écrit ≈ 1 s après la parole et se complète pendant qu'elle \
+                     continue ; phrase complète ≈ 2 s après sa fin. Essayé de l'anglais vers le \
                      français seulement.",
                 ));
             }
@@ -740,6 +760,8 @@ impl VoxApp {
                     "Nemotron · local",
                     Some("Rapide et léger, un peu moins juste ; le son n'est pas envoyé."),
                 ),
+                // 2,2 Go : mémoire du processus mesurée le 2026-12-18 (2 242 Mio,
+                // contre 1 085 avec Nemotron).
                 (
                     SubtitleEngine::Cohere,
                     "Cohere · local",
@@ -816,8 +838,13 @@ impl VoxApp {
                     theme::callout(
                         ui,
                         theme::WARNING,
-                        "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut \
-                         (sinon, sous-titres avec le relais local)",
+                        if self.cfg.subtitles.fallback {
+                            "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut \
+                             (sinon, sous-titres avec le relais local)"
+                        } else {
+                            "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut, \
+                             cocher le relais local ou choisir un moteur local"
+                        },
                     );
                 }
             }
@@ -880,13 +907,24 @@ impl VoxApp {
             );
         }
         if engine == SubtitleEngine::Gemini && AsrModel::Silero.local_dir().is_none() {
-            ui.label(
-                theme::hint(
+            // Avec la traduction, Gemini ne découpe pas en tours (Silero ne sert
+            // qu'à finir les phrases) ; le relais local exige Silero.
+            let note = match (translating, self.cfg.subtitles.fallback) {
+                (false, true) => Some(
+                    "Sans Silero, Gemini découpe lui-même la parole et peut ne rien écrire \
+                     quand on parle longtemps sans pause ; le relais local ne marche pas sans \
+                     lui.",
+                ),
+                (false, false) => Some(
                     "Sans Silero, Gemini découpe lui-même la parole et peut ne rien écrire \
                      quand on parle longtemps sans pause.",
-                )
-                .color(theme::WARNING),
-            );
+                ),
+                (true, true) => Some("Sans Silero, le relais local ne marche pas."),
+                (true, false) => None,
+            };
+            if let Some(note) = note {
+                ui.label(theme::hint(note).color(theme::WARNING));
+            }
         }
     }
 
@@ -1155,9 +1193,11 @@ impl VoxApp {
                 ("txt", "Enregistrer en .txt"),
             ] {
                 let help = if ext == "srt" {
-                    "sous-titres horodatés (lecteurs vidéo), dans le dossier Documents"
+                    "sous-titres horodatés (lecteurs vidéo), dans Documents (sinon le dossier \
+                     personnel)"
                 } else {
-                    "texte brut, une ligne par phrase, dans le dossier Documents"
+                    "texte brut, une ligne par phrase, dans Documents (sinon le dossier \
+                     personnel)"
                 };
                 if ui
                     .add_enabled(can_save, egui::Button::new(label))

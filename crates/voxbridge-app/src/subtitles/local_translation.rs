@@ -77,7 +77,7 @@ pub fn missing(target: &voxbridge_core::config::Lang) -> Option<String> {
     if local_server::find_servers().is_empty() {
         return Some("llama.cpp absent (Options, modèles locaux, « Télécharger »)".into());
     }
-    local_server::card_fits().err()
+    local_server::card_fits_for(VRAM_NEEDED_MIB).err()
 }
 
 /// Traducteur d'une voie : reçoit les événements de la reconnaissance

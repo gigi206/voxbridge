@@ -410,7 +410,7 @@ fn discovery_notes(ui: &mut egui::Ui, d: &Discovery) {
     if d.untested > 0 {
         ui.label(theme::hint(format!(
             "{} modèles annoncés : chaque essai est un appel, aucun n'est fait d'office. Essaie \
-             ceux que tu veux utiliser ; la clé n'est vérifiée qu'à ce moment-là.",
+             ceux que tu veux utiliser ; un modèle n'est vérifié avec ta clé qu'à son essai.",
             d.untested
         )));
     }
@@ -916,7 +916,7 @@ impl VoxApp {
                     TriageProtocol::Chat => {
                         "Ce que ce service recevra : le texte de chaque réplique jugée (tri), et \
                          s'il sert l'assistant, le texte de la conversation de chaque demande \
-                         (fiches, réponse « à dire »)."
+                         (fiches, réponse « à dire », résumé, question)."
                     }
                 },
             );
@@ -1014,9 +1014,9 @@ impl VoxApp {
         let is = |s: Option<&String>| s.map(String::as_str) == Some(id.as_str());
         let used = is(a.triage.service.as_ref())
             || is(a.triage.backup.as_ref().and_then(|b| b.service.as_ref()));
-        let text_used = is(a.service.as_ref())
-            || is(a.backup_service.as_ref())
-            || (a.per_mode && is(a.ask_service.as_ref()));
+        let text_used = is(a.service.as_ref()) || (a.per_mode && is(a.ask_service.as_ref()));
+        // Seulement le secours : c'est lui qui disparaît.
+        let backup_only = !text_used && is(a.backup_service.as_ref());
         let recap_used = is(a.recap_service.as_ref());
         let response = egui::Modal::new(egui::Id::new("retirer-service")).show(ctx, |ui| {
             ui.set_width(380.0);
@@ -1042,6 +1042,15 @@ impl VoxApp {
                         "L'assistant s'en sert pour le texte : ton choix restera ; le secours \
                          prendra le relais s'il y en a un, sinon l'assistant ne démarrera pas \
                          jusqu'à ce que tu choisisses un autre modèle.",
+                    )
+                    .color(theme::WARNING),
+                );
+            }
+            if backup_only {
+                ui.label(
+                    theme::hint(
+                        "Il sert de secours à l'assistant : il n'y aura plus de secours jusqu'à \
+                         ce que tu en choisisses un autre.",
                     )
                     .color(theme::WARNING),
                 );
@@ -1081,10 +1090,19 @@ impl VoxApp {
 
     fn local_models_table(&mut self, ui: &mut egui::Ui, list: &[Usage]) {
         // Fichiers de voxbridge seulement (pas ceux d'un autre programme).
+        // Les deux variantes de Hibiki partagent des fichiers : comptés une fois.
+        let mut hibiki_seen = false;
         let total: u64 = LOCAL_MODELS
             .iter()
             .filter(|&&m| self.local_models.present(m))
-            .filter_map(|m| m.sizes().map(|(_, disk)| disk))
+            .filter_map(|&m| match m {
+                LocalModel::Hibiki(w) if hibiki_seen => Some(crate::weights_dl::removable_size(w)),
+                LocalModel::Hibiki(_) => {
+                    hibiki_seen = true;
+                    m.sizes().map(|(_, disk)| disk)
+                }
+                _ => m.sizes().map(|(_, disk)| disk),
+            })
             .sum();
         ui.label(theme::hint(format!(
             "≈ {} sur le disque · rien n'est envoyé",

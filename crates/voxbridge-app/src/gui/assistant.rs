@@ -177,8 +177,9 @@ fn calibrate_button(ui: &mut egui::Ui, enabled: bool, on_demand: bool) -> bool {
 }
 
 /// Tester ou Régler un d3-mini que voxbridge n'a pas encore lancé.
-const NOT_STARTED: &str = "d3-mini n'est lancé qu'avec l'assistant : à essayer pendant qu'il \
-                           tourne (seuil validé : 0,30)";
+const NOT_STARTED: &str = "d3-mini n'est lancé qu'avec l'assistant : impossible à essayer d'ici \
+                           tant que rien ne répond à cette adresse (seuil validé pour d3-mini : \
+                           0,30)";
 
 /// Avancement d'un réglage du seuil (fil à part).
 #[derive(Debug, Clone, Default)]
@@ -196,6 +197,8 @@ pub(super) struct CalibrationRun {
     slot: Arc<Mutex<CalibrationState>>,
     cancel: Arc<AtomicBool>,
     applied: bool,
+    /// Le seuil trouvé a été écrit dans les réglages.
+    written: bool,
 }
 
 impl CalibrationRun {
@@ -209,6 +212,7 @@ impl CalibrationRun {
             slot: slot.clone(),
             cancel: cancel.clone(),
             applied: false,
+            written: false,
         };
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -428,8 +432,9 @@ impl VoxApp {
         ui.label(theme::hint(
             "Lit les sous-titres en direct. « Demander » affiche à l'écran, au-dessus des \
              sous-titres, ce que tu peux répondre à la dernière réplique ; redemander sans \
-             que rien n'ait été dit depuis la cache. Le mode auto ajoute une fiche après \
-             chaque réplique (question, erreur, terme).",
+             que rien n'ait été dit depuis la cache. Le mode auto demande des fiches après \
+             chaque réplique (gardée, avec le tri) : question, vérification ou terme, quand le \
+             modèle en trouve.",
         ));
         ui.add_space(2.0);
         let mut explained = false;
@@ -466,7 +471,7 @@ impl VoxApp {
             }
             if let Some(t) = &view.triage {
                 ui.label(theme::hint(format!(
-                    "tri : {} répliques gardées, {} écartées",
+                    "tri : {} répliques gardées, {} écartées (hors pauses)",
                     t.kept, t.skipped
                 )));
                 if let Some(server) = &t.server {
@@ -474,8 +479,7 @@ impl VoxApp {
                 }
                 if let Some(e) = &t.error {
                     ui.label(
-                        theme::hint(format!("tri en échec, réplique envoyée : {e}"))
-                            .color(theme::WARNING),
+                        theme::hint(format!("dernier incident du tri : {e}")).color(theme::WARNING),
                     );
                 }
             }
@@ -529,8 +533,8 @@ impl VoxApp {
                      partent avec la suivante gardée, jamais seules.",
                 );
                 ui.label(theme::hint(if a.triage.enabled {
-                    "Sans tri, ≈ 600 appels par heure de conversation ; avec, 45 à 70 % de \
-                     moins dans les essais."
+                    "Sans tri, ≈ 600 appels par heure de conversation ; avec d3-mini, 45 à \
+                     70 % de moins dans les essais."
                 } else {
                     "Une demande par réplique, soit ≈ 600 appels par heure de conversation."
                 }));
@@ -677,7 +681,7 @@ impl VoxApp {
                     .on_disabled_hover_text(if trial_running {
                         "essai en cours"
                     } else {
-                        "modèle sans clé ou service retiré"
+                        "modèle sans clé, incomplet ou service retiré"
                     })
                     .clicked();
                 // Résultat dans la colonne des états : les listes gardent leur largeur.
@@ -716,11 +720,14 @@ impl VoxApp {
             );
         }
         ui.label(theme::hint(if a.per_mode {
-            "Un seul secours, pour les deux modes : pris quand le modèle du mode refuse (quota, \
-             serveur saturé, délai dépassé). Il peut être chez un autre service."
+            "Un seul secours, pour les deux modes : pris quand le modèle du mode échoue (quota, \
+             serveur saturé ou en erreur, délai dépassé, réseau, modèle ou format des fiches \
+             refusé), et à sa place s'il est sans clé ou que son service est retiré. Il peut \
+             être chez un autre service."
         } else {
-            "Secours : pris quand le modèle choisi refuse (quota, serveur saturé, délai \
-             dépassé). Il peut être chez un autre service."
+            "Secours : pris quand le modèle choisi échoue (quota, serveur saturé ou en erreur, \
+             délai dépassé, réseau, modèle ou format des fiches refusé), et à sa place s'il est \
+             sans clé ou que son service est retiré. Il peut être chez un autre service."
         }));
         ui.label(theme::hint(
             "Les modèles de Google, et ceux que « Tester et découvrir » a reconnus comme modèles \
@@ -817,19 +824,30 @@ impl VoxApp {
                     };
                     if let Some(threshold) = target {
                         *threshold = c.threshold;
+                        run.written = true;
                     }
                 }
                 let lowest: String = c.lowest.chars().take(60).collect();
                 let decimal = |v: f64| format!("{v:.2}").replace('.', ",");
+                let (found, color) = if run.written {
+                    ("réglé", theme::SUCCESS)
+                } else {
+                    ("trouvé", theme::WARNING)
+                };
+                let unapplied = match (run.written, c.lost) {
+                    (true, _) => "",
+                    (false, 0) => ", non appliqué : modèle changé pendant le réglage,",
+                    (false, _) => ", non appliqué,",
+                };
                 let text = format!(
-                    "Seuil{which} réglé : {} (la plus basse des répliques à garder : {}, \
+                    "Seuil{which} {found} : {}{unapplied} (la plus basse des répliques à garder : {}, \
                      « {lowest}… ») ; répliques courantes écartées : {} sur {}.",
                     decimal(f64::from(c.threshold) / 100.0),
                     decimal(c.safe),
                     c.ordinary_skipped,
                     c.ordinary
                 );
-                ui.label(theme::hint(text).color(theme::SUCCESS));
+                ui.label(theme::hint(text).color(color));
                 if c.lost > 0 {
                     ui.label(
                         theme::hint(format!(
@@ -1101,12 +1119,14 @@ impl VoxApp {
         let managed = endpoint
             .as_ref()
             .is_some_and(|ep| local_decision::managed_port(ep).is_some());
+        let launched = managed && self.local_startable();
         ui.label(theme::hint(match &offer.sink {
-            Sink::Local if managed => "Le tri se fait sur cette machine. Si rien ne répond à \
-                                       cette adresse, voxbridge lance d3-mini avec l'assistant \
-                                       et l'arrête avec lui : 3,6 Go de la carte graphique \
-                                       pendant ce temps (Hibiki ne peut pas traduire en même \
-                                       temps)."
+            Sink::Local if launched => "Le tri se fait sur cette machine. Si rien ne répond à \
+                                        cette adresse, voxbridge lance d3-mini avec l'assistant \
+                                        et l'arrête avec lui : 3,6 Go de la carte graphique \
+                                        pendant ce temps (sur une carte de 4 Go, ni Hibiki ni la \
+                                        traduction des sous-titres sur cette machine ne peuvent \
+                                        tourner en même temps)."
                 .to_owned(),
             Sink::Local => "Le tri se fait sur cette machine.".to_owned(),
             Sink::Remote(host) => format!("Le texte de chaque réplique jugée part vers {host}."),
@@ -1194,7 +1214,7 @@ impl VoxApp {
             }
         });
         ui.label(theme::hint(
-            "Si le modèle ne répond pas, la réplique est envoyée comme sans tri.",
+            "Si ni le modèle ni son secours ne répondent, la réplique est envoyée comme sans tri.",
         ));
     }
 
@@ -1296,7 +1316,11 @@ impl VoxApp {
         let sources = (a.solicited || a.auto) && (s.app.is_some() || s.mic_enabled);
         let can_start = sources && blocked.is_none() && !trial_running;
         let why_not = match &blocked {
-            _ if !sources => "choisir un mode, et une source dans l'onglet Conversation".to_owned(),
+            // Sources réglées plus haut, sauf sous-titres déjà en cours.
+            _ if !sources && self.subtitles.busy() => {
+                "choisir un mode, et une source dans l'onglet Conversation".to_owned()
+            }
+            _ if !sources => "choisir un mode et une source, plus haut".to_owned(),
             Some(e) => format!("l'assistant ne peut pas démarrer : {e}"),
             None => "essai du modèle en cours".to_owned(),
         };

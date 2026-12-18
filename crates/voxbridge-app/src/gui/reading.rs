@@ -314,7 +314,8 @@ impl VoxApp {
             ui.label(
                 theme::hint(
                     "Modèle non conseillé : il peut refuser les voix de la bibliothèque \
-                     (c'est le cas de la 3.1). La voix locale prend alors le relais.",
+                     (c'est le cas de la 3.1). La voix locale prend alors le relais si elle est \
+                     téléchargée (pas pour « Écouter »).",
                 )
                 .color(theme::WARNING),
             );
@@ -437,7 +438,12 @@ impl VoxApp {
                     .frame(egui::Frame::NONE),
             );
         });
-        let requests = chars.div_ceil(MAX_CHUNK_CHARS);
+        // Même découpe que la lecture : un morceau = une lecture du quota.
+        let requests = if engine == ReaderEngine::Gemini && chars > MAX_CHUNK_CHARS {
+            tts::split_text(&self.reading.text, MAX_CHUNK_CHARS).len()
+        } else {
+            1
+        };
         ui.label(theme::hint(match (engine, requests) {
             (ReaderEngine::Gemini, n) if n > 1 => {
                 format!("{chars} caractères : {n} lectures du quota Gemini")
@@ -474,8 +480,13 @@ impl VoxApp {
             ReaderEngine::Gemini if self.key.is_none() => theme::callout(
                 ui,
                 theme::WARNING,
-                "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut (sinon, \
-                 lecture avec la voix locale)",
+                if local_ready {
+                    "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut (sinon, \
+                     lecture avec la voix locale)"
+                } else {
+                    "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut, ou \
+                     télécharger une voix locale ci-dessus"
+                },
             ),
             ReaderEngine::Local if !local_ready => theme::callout(
                 ui,

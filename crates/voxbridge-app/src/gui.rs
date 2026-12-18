@@ -62,7 +62,10 @@ const SAVE_DELAY: Duration = Duration::from_millis(800);
 /// Après SIGINT/SIGTERM, délai laissé à la fenêtre pour se fermer d'elle-même.
 const SIGNAL_CLOSE_GRACE: Duration = Duration::from_secs(3);
 const TRANSCRIPT_LINES: usize = 200;
-/// Tarif payant Gemini (page pricing, vérifié S-a) : $ par million de jetons.
+/// Tarif payant Gemini Live Translate, $ par million de jetons audio (pages
+/// des modèles gemini-4-live-translate et gemini-3.5-live-translate-preview
+/// d'AI Studio, vérifiées le 2026-12-18 : 0,0053 $/min en entrée, 0,0315 $/min
+/// en sortie, 25 jetons par seconde de son).
 const PRICE_INPUT: f64 = 3.50;
 const PRICE_OUTPUT: f64 = 21.0;
 
@@ -896,7 +899,7 @@ const MODE_HELP: [&str; 3] = [
      puis revient. L'appli passe par voxbridge pendant la traduction.",
     "Inchangé : le son de l'appli n'est pas touché, la traduction s'ajoute par-dessus. \
      Le plus sûr : voxbridge ne modifie pas le routage de l'appli.",
-    "Coupé : tu n'entends que la traduction ; ce qui est déjà en français est répété. \
+    "Coupé : tu n'entends que la traduction ; ce qui est déjà dans la langue choisie est répété. \
      L'appli passe par voxbridge pendant la traduction.",
 ];
 

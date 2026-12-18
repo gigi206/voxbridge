@@ -24,8 +24,9 @@
 //!   en continu, ≈ 1 s en retard ([`Diarizer`], [`Turns`]) ; avec un
 //!   moteur local, le texte est en plus coupé là où la voix change.
 //! - Sous-titres traduits (option, voie Interlocuteur) : la traduction en
-//!   direct de Gemini remplace la transcription ([`translated`]) ; son relais
-//!   local écrit sans traduire.
+//!   direct de Gemini remplace la transcription ([`translated`]) ; avec un
+//!   moteur local, et pour le relais de Gemini, Hy-MT3 traduit sur cette
+//!   machine ([`local_translation`]) s'il est installé.
 
 pub mod cli;
 pub mod local_translation;
@@ -643,10 +644,10 @@ impl VoiceWorker {
 
     /// Le relais local ne traduit pas : précisé dans ses messages.
     fn untranslated(&self) -> &'static str {
-        if self.translate.is_some() {
-            ", sans traduction"
-        } else {
-            ""
+        match &self.translate {
+            Some(target) if local_translation::missing(target).is_some() => ", sans traduction",
+            Some(_) => ", traduit sur cette machine (Hy-MT3)",
+            None => "",
         }
     }
 
@@ -935,6 +936,11 @@ impl VoiceWorker {
                                 self.untranslated()
                             ),
                         });
+                        if translator.is_none()
+                            && let Some(target) = self.translate.clone()
+                        {
+                            translator = self.local_translator(&target);
+                        }
                     }
                     Some(Err(relay_error)) => {
                         self.send(SubtitleEvent::Failed {

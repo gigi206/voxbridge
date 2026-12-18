@@ -252,24 +252,34 @@ fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine
                 Vec::new()
             },
         ),
-        SubtitleEngine::Nemotron | SubtitleEngine::Cohere => {
-            let (label, mut parts) = if s.engine == SubtitleEngine::Nemotron {
-                ("Nemotron", vec![LocalPart::Nemotron, LocalPart::Silero])
+        SubtitleEngine::Nemotron => (
+            local("Nemotron", &[LocalPart::Nemotron, LocalPart::Silero]),
+            Vec::new(),
+        ),
+        SubtitleEngine::Cohere => (
+            local(
+                "Cohere · Nano puis 2B",
+                &[LocalPart::CohereNano, LocalPart::Cohere, LocalPart::Silero],
+            ),
+            Vec::new(),
+        ),
+    }
+}
+
+/// Sous-titres traduits : Gemini avec lui (le relais lancé au démarrage, si
+/// Gemini manque, traduit sur cette machine), Hy-MT3 avec un moteur local.
+fn subtitles_translated(s: &SubtitlesConfig, model: &str) -> (Engine, Vec<Engine>) {
+    let hy_mt3 = |label: &str| local(label, &[LocalPart::HyMt3]);
+    match s.engine {
+        SubtitleEngine::Gemini => (
+            gemini(model),
+            if s.fallback {
+                vec![hy_mt3("relais local · Hy-MT3 (Gemini absent au démarrage)")]
             } else {
-                (
-                    "Cohere · Nano puis 2B",
-                    vec![LocalPart::CohereNano, LocalPart::Cohere, LocalPart::Silero],
-                )
-            };
-            // Traduction sur cette machine.
-            let label = if s.translate && s.app.is_some() {
-                parts.push(LocalPart::HyMt3);
-                format!("{label} + Hy-MT3")
-            } else {
-                label.to_owned()
-            };
-            (local(&label, &parts), Vec::new())
-        }
+                Vec::new()
+            },
+        ),
+        SubtitleEngine::Nemotron | SubtitleEngine::Cohere => (hy_mt3("Hy-MT3"), Vec::new()),
     }
 }
 
@@ -285,6 +295,14 @@ pub fn subtitles_parts(s: &SubtitlesConfig) -> Vec<LocalPart> {
     let mut parts = parts_of(&choice, &backups);
     if s.speakers && s.app.is_some() {
         parts.extend(speakers(s).parts);
+    }
+    if s.translate && s.app.is_some() {
+        let (choice, backups) = subtitles_translated(s, "");
+        for p in parts_of(&choice, &backups) {
+            if !parts.contains(&p) {
+                parts.push(p);
+            }
+        }
     }
     parts
 }
@@ -344,6 +362,7 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
     let (dictation_choice, dictation_backups) = dictation(&cfg.dictation, &g.transcribe_model);
     let s = &cfg.subtitles;
     let (subtitles_choice, subtitles_backups) = subtitles(s, &g.transcribe_model);
+    let (translated_choice, translated_backups) = subtitles_translated(s, &g.subtitles_model);
     let a = &cfg.assistant;
     let assistant = a.auto || a.solicited;
     let cards = a.cards_chain(&cfg.services);
@@ -391,9 +410,9 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
         },
         Usage {
             name: "Sous-titres traduits",
-            active: s.translate,
-            choice: gemini(&g.model),
-            backups: Vec::new(),
+            active: s.translate && s.app.is_some(),
+            choice: translated_choice,
+            backups: translated_backups,
         },
         Usage {
             name: "Plusieurs interlocuteurs",
@@ -743,7 +762,8 @@ mod tests {
         let subtitles = find(&u, "Sous-titres");
         assert_eq!(subtitles.choice.sink, Sink::Local);
         assert!(subtitles.backups.is_empty());
-        assert!(find(&u, "Sous-titres traduits").active);
+        // Sans application, rien à traduire.
+        assert!(!find(&u, "Sous-titres traduits").active);
         assert_eq!(find(&u, "Lecture à voix haute").choice.label, "Voix Pocket");
         let text = find(&u, "Assistant · texte");
         assert_eq!(text.backups[0].label, "Gemini · gemini-3.1-flash-lite");
@@ -752,6 +772,20 @@ mod tests {
             !u.iter()
                 .any(|u| u.uses(LocalPart::Hibiki(HibikiWeights::Q8)))
         );
+        // Avec une application et un moteur local : Hy-MT3, sur cette machine.
+        cfg.subtitles.app = Some("Firefox".into());
+        let u = usages(&cfg);
+        let translated = find(&u, "Sous-titres traduits");
+        assert!(translated.active);
+        assert_eq!(translated.choice.sink, Sink::Local);
+        assert!(translated.uses(LocalPart::HyMt3));
+        assert!(subtitles_parts(&cfg.subtitles).contains(&LocalPart::HyMt3));
+        // Avec Gemini : Gemini, et Hy-MT3 pour le relais lancé au démarrage.
+        cfg.subtitles.engine = SubtitleEngine::Gemini;
+        let u = usages(&cfg);
+        let translated = find(&u, "Sous-titres traduits");
+        assert_eq!(translated.choice.sink, Sink::Google);
+        assert!(translated.uses(LocalPart::HyMt3));
     }
 
     #[test]
