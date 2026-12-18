@@ -11,9 +11,6 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use voxbridge_core::config::{
-    DEFAULT_TEXT_MODEL, DEFAULT_TRANSCRIBE_MODEL, DEFAULT_TRANSLATE_MODEL, DEFAULT_TTS_MODELS,
-};
 
 use crate::session::redact;
 
@@ -29,36 +26,8 @@ pub struct ModelInfo {
     pub methods: Vec<String>,
 }
 
-/// Usage d'un modèle dans voxbridge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Family {
-    /// Traduction vocale en direct.
-    Translate,
-    /// Transcription en direct.
-    Transcribe,
-    /// Lecture à voix haute.
-    Speech,
-    /// Texte (correction de la dictée).
-    Text,
-}
-
-impl Family {
-    /// Modèle essayé et retenu pour cet usage.
-    pub fn default_model(self) -> &'static str {
-        self.recommended()[0]
-    }
-
-    /// Modèles essayés et retenus (la voix en a deux : le second prend le
-    /// relais quand le quota du jour du premier est épuisé).
-    pub fn recommended(self) -> &'static [&'static str] {
-        match self {
-            Family::Translate => &[DEFAULT_TRANSLATE_MODEL],
-            Family::Transcribe => &[DEFAULT_TRANSCRIBE_MODEL],
-            Family::Speech => &DEFAULT_TTS_MODELS,
-            Family::Text => &[DEFAULT_TEXT_MODEL],
-        }
-    }
-}
+/// Usage d'un modèle dans voxbridge (déclaré dans le registre des moteurs).
+pub use voxbridge_core::catalog::GeminiFamily as Family;
 
 /// Mots qui écartent un modèle de la famille Texte (images, voix, agents…).
 const NOT_TEXT: &[&str] = &[
