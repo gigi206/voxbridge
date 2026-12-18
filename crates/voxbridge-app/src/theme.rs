@@ -59,9 +59,76 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
 }
 
+/// Faces Noto Sans CJK SC connues (fichier, face dans la collection) ;
+/// ailleurs, fontconfig la trouve.
+const CJK_FONTS: &[(&str, u32)] = &[
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
+    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2),
+    (
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        2,
+    ),
+];
+/// Police CJK demandée (elle le reste : remise après chaque `set_fonts`).
+static CJK_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Face lue une seule fois ; aucune : pas de police CJK sur ce système.
+static CJK_FACE: std::sync::OnceLock<Option<FontData>> = std::sync::OnceLock::new();
+
+/// Charge la police CJK (Noto Sans CJK SC : chinois, japonais, coréen ; une
+/// face, ≈ 40 Mo de mémoire, donc seulement si besoin), en secours des
+/// autres : interface en chinois, langue CJK choisie, ou texte CJK reçu.
+pub fn need_cjk(ctx: &egui::Context) {
+    if !CJK_WANTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        add_cjk(ctx);
+    }
+}
+
+/// Appelle [`need_cjk`] si `text` en a besoin.
+pub fn note_text(ctx: &egui::Context, text: &str) {
+    if !CJK_WANTED.load(std::sync::atomic::Ordering::Relaxed) && crate::i18n::has_cjk(text) {
+        need_cjk(ctx);
+    }
+}
+
+fn add_cjk(ctx: &egui::Context) {
+    let Some(data) = CJK_FACE.get_or_init(cjk_face).clone() else {
+        return;
+    };
+    let families = [FontFamily::Proportional, FontFamily::Name(SEMIBOLD.into())]
+        .into_iter()
+        .map(|family| egui::epaint::text::InsertFontFamily {
+            family,
+            priority: egui::epaint::text::FontPriority::Lowest,
+        })
+        .collect();
+    ctx.add_font(egui::epaint::text::FontInsert::new("cjk", data, families));
+}
+
+fn cjk_face() -> Option<FontData> {
+    let known = CJK_FONTS
+        .iter()
+        .find_map(|&(path, index)| Some((std::fs::read(path).ok()?, index)));
+    let (bytes, index) = known.or_else(|| {
+        let out = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}\n%{index}", "sans-serif:lang=zh-cn"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        let (file, index) = text.split_once('\n')?;
+        Some((std::fs::read(file).ok()?, index.trim().parse().ok()?))
+    })?;
+    let mut data = FontData::from_owned(bytes);
+    data.index = index;
+    Some(data)
+}
+
 /// Thème sombre imposé (même si le bureau est en clair) et polices.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
+    // `set_fonts` remplace tout : la police CJK déjà demandée revient.
+    if CJK_WANTED.load(std::sync::atomic::Ordering::Relaxed) {
+        add_cjk(ctx);
+    }
     ctx.set_theme(egui::ThemePreference::Dark);
     ctx.style_mut_of(egui::Theme::Dark, style);
 }

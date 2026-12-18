@@ -7,6 +7,7 @@ mod dictate;
 mod dictation;
 mod flows;
 mod gui;
+mod i18n;
 mod incoming;
 mod incoming_local;
 mod instance;

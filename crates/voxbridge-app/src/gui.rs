@@ -19,6 +19,7 @@ use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 use voxbridge_gemini::models::Family;
 
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
+use crate::i18n::{number, parse_number};
 use crate::instance;
 use crate::secrets::{self, KeySource};
 use crate::shortcuts::{self, ShortcutState};
@@ -47,14 +48,6 @@ const REFRESH_PERIOD: Duration = Duration::from_secs(2);
 /// nouveau changement (on ne redémarre pas à chaque clic).
 const RESTART_DEBOUNCE: Duration = Duration::from_millis(600);
 
-/// Nombre décimal à la française (virgule).
-fn fr(value: f64, decimals: usize) -> String {
-    format!("{value:.decimals$}").replace('.', ",")
-}
-/// Saisie d'un nombre à la française (virgule ou point).
-fn parse_fr(text: &str) -> Option<f64> {
-    text.trim().replace(',', ".").parse().ok()
-}
 /// En dessous de cette largeur utile, les deux cartes sont empilées : côte à
 /// côte, les réglages les plus larges (sélecteurs, curseurs) débordent.
 const TWO_COLUMNS_MIN_WIDTH: f32 = 900.0;
@@ -344,6 +337,10 @@ impl VoxApp {
         let pw = PwThread::spawn()?;
         let stale_cleaned = pw.stale_redirects_cleaned;
         let (cfg, stored, load_warning) = settings::load();
+        let ui = crate::i18n::apply(cfg.interface.language);
+        if ui == crate::i18n::Ui::Zh || crate::i18n::config_needs_cjk(&cfg) {
+            theme::need_cjk(&cc.egui_ctx);
+        }
         let weights = cfg.hibiki.weights;
         let (tx, rx) = mpsc::channel();
         let (tray_tx, tray_rx) = mpsc::channel();
@@ -465,8 +462,11 @@ impl VoxApp {
         }
     }
 
-    fn drain_messages(&mut self) {
+    fn drain_messages(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
+            if let FlowEvent::Engine(EngineEvent::Transcript { text, .. }) = &msg.event {
+                theme::note_text(ctx, text);
+            }
             if matches!(msg.event, FlowEvent::Finished) {
                 // Fin naturelle (erreur du moteur) : le thread est terminé.
                 drop(lock_slots(&self.slots).get(msg.side).take());
@@ -493,10 +493,16 @@ impl VoxApp {
         }
     }
 
-    fn autosave(&mut self) {
+    fn autosave(&mut self, ctx: &egui::Context) {
         if self.cfg != self.saved_cfg {
             match self.changed_at {
-                None => self.changed_at = Some(Instant::now()),
+                None => {
+                    // Langue CJK choisie : la police avant le premier texte.
+                    if crate::i18n::config_needs_cjk(&self.cfg) {
+                        theme::need_cjk(ctx);
+                    }
+                    self.changed_at = Some(Instant::now());
+                }
                 Some(t) if t.elapsed() >= SAVE_DELAY => {
                     self.save_error =
                         settings::save(&self.saved_cfg, &self.cfg, &mut self.stored).err();
@@ -689,7 +695,7 @@ impl Drop for VoxApp {
 impl eframe::App for VoxApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tray_orders(ctx);
-        self.drain_messages();
+        self.drain_messages(ctx);
         self.drain_local_models();
         self.drain_key_check();
         self.drain_reading();
@@ -700,7 +706,7 @@ impl eframe::App for VoxApp {
         self.drain_shortcuts(ctx);
         self.refresh_hibiki_present(false);
         self.refresh_nodes();
-        self.autosave();
+        self.autosave(ctx);
         self.apply_settings_changes(ctx);
         self.handle_screenshot(ctx);
         if self.outgoing.running()
@@ -1010,7 +1016,7 @@ fn live_stats(ui: &mut egui::Ui, flow: &FlowUi, output_rate: u32, engine: Engine
         p.as_ref()
             .and_then(|p| p.percentile(q))
             .map_or("—".to_owned(), |d| {
-                format!("{} s", fr(d.as_secs_f64(), 1))
+                format!("{} s", number(d.as_secs_f64(), 1))
             })
     };
     ui.horizontal_wrapped(|ui| {
@@ -1038,7 +1044,11 @@ fn live_stats(ui: &mut egui::Ui, flow: &FlowUi, output_rate: u32, engine: Engine
                 "jetons envoyés / reçus",
                 &format!("{} / {}", flow.tokens.0, flow.tokens.1),
             );
-            theme::metric(ui, "coût au tarif payant", &format!("≈ {} $", fr(cost, 3)));
+            theme::metric(
+                ui,
+                "coût au tarif payant",
+                &format!("≈ {} $", number(cost, 3)),
+            );
         }
     });
     if let Some(stats) = &flow.stats {
@@ -1454,7 +1464,7 @@ impl VoxApp {
                                 for w in HibikiWeights::ALL {
                                     let size = weights_dl::download_size(w)
                                         .map_or(String::new(), |s| {
-                                            format!(" — {} Go", fr(s as f64 / 1e9, 1))
+                                            format!(" — {}", crate::i18n::gigabytes(s))
                                         });
                                     let mark = if flows::hibiki_weights_present(w) {
                                         " ✔"
@@ -1479,8 +1489,8 @@ impl VoxApp {
                         ui.add(
                             egui::Slider::new(&mut self.cfg.hibiki.cfg_alpha, HIBIKI_CFG_RANGE)
                                 .step_by(0.5)
-                                .custom_formatter(|v, _| fr(v, 1))
-                                .custom_parser(parse_fr),
+                                .custom_formatter(|v, _| number(v, 1))
+                                .custom_parser(parse_number),
                         );
                         ui.end_row();
                         ui.label("");
@@ -1664,8 +1674,8 @@ impl VoxApp {
                         ui.add(
                             egui::Slider::new(&mut percent, 0.0..=100.0)
                                 .suffix(" %")
-                                .custom_formatter(|v, _| fr(v, 0))
-                                .custom_parser(parse_fr),
+                                .custom_formatter(|v, _| number(v, 0))
+                                .custom_parser(parse_number),
                         );
                         *level = percent / 100.0;
                         ui.end_row();

@@ -828,7 +828,7 @@ impl VoxApp {
                     }
                 }
                 let lowest: String = c.lowest.chars().take(60).collect();
-                let decimal = |v: f64| format!("{v:.2}").replace('.', ",");
+                let decimal = |v: f64| crate::i18n::number(v, 2);
                 let (found, color) = if run.written {
                     ("réglé", theme::SUCCESS)
                 } else {

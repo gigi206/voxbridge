@@ -539,6 +539,31 @@ pub struct AppConfig {
     pub assistant: AssistantConfig,
     /// Services en ligne ajoutés par l'utilisateur (aucun par défaut).
     pub services: Vec<ServiceConfig>,
+    /// Langue et apparence de l'interface.
+    pub interface: InterfaceConfig,
+}
+
+/// Langue et apparence de l'interface.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InterfaceConfig {
+    pub language: InterfaceLanguage,
+}
+
+/// Langue de l'interface : celle du système, ou forcée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InterfaceLanguage {
+    #[default]
+    Auto,
+    Fr,
+    En,
+    /// Chinois simplifié.
+    Zh,
+}
+
+impl InterfaceLanguage {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Fr, Self::En, Self::Zh];
 }
 
 /// Assistant en direct (lit la transcription des sous-titres).

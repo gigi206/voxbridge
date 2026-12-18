@@ -9,7 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 use voxbridge_core::config::{
-    Capability, HibikiWeights, LocalVoice, ServiceConfig, ServiceModel, TriageProtocol,
+    Capability, HibikiWeights, InterfaceLanguage, LocalVoice, ServiceConfig, ServiceModel,
+    TriageProtocol,
 };
 use voxbridge_core::usages::{self, Sink, Usage, sink_of};
 use voxbridge_fetch::human_size;
@@ -20,6 +21,7 @@ use super::VoxApp;
 use super::local_models::LocalModel;
 use super::text_models::fold;
 use crate::assistant::triage::{self, DISCOVER_MAX, Discovery};
+use crate::i18n::{self, tr};
 use crate::secrets::{self, KeySource};
 use crate::theme;
 
@@ -536,6 +538,8 @@ impl VoxApp {
             ));
         });
         let list = usages::usages(&self.cfg);
+        theme::section(ui, tr("Interface", "Interface", "界面"));
+        self.interface_language(ui);
         theme::section(ui, "Services en ligne");
         service_frame(ui, |ui| self.gemini_service(ui, &list));
         self.services_cards(ui, &list);
@@ -546,6 +550,51 @@ impl VoxApp {
         ui.label(theme::hint(
             "Les onglets gardent leurs choix ; ce tableau montre d'un coup ce qui part sur Internet.",
         ));
+    }
+
+    /// Langue de l'interface : celle du système, ou forcée.
+    fn interface_language(&mut self, ui: &mut egui::Ui) {
+        let system = i18n::resolve(InterfaceLanguage::Auto, |n| std::env::var(n).ok());
+        let label = |choice: InterfaceLanguage| match choice {
+            InterfaceLanguage::Auto => {
+                let name = system.native_name();
+                tr(
+                    format!("Celle du système ({name})"),
+                    format!("System language ({name})"),
+                    format!("跟随系统（{name}）"),
+                )
+            }
+            InterfaceLanguage::Fr => i18n::Ui::Fr.native_name().to_owned(),
+            InterfaceLanguage::En => i18n::Ui::En.native_name().to_owned(),
+            InterfaceLanguage::Zh => i18n::Ui::Zh.native_name().to_owned(),
+        };
+        let current = self.cfg.interface.language;
+        let mut chosen = current;
+        ui.horizontal(|ui| {
+            ui.label(theme::sub(tr("Langue", "Language", "语言")));
+            let combo = egui::ComboBox::from_id_salt("langue_interface")
+                .selected_text(label(current))
+                .show_ui(ui, |ui| {
+                    for choice in InterfaceLanguage::ALL {
+                        ui.selectable_value(&mut chosen, choice, label(choice));
+                    }
+                });
+            // Le nom du chinois s'écrit en chinois : la police avant la liste.
+            if combo.response.hovered() || combo.inner.is_some() {
+                theme::need_cjk(ui.ctx());
+            }
+        });
+        if chosen != current {
+            self.cfg.interface.language = chosen;
+            if i18n::apply(chosen) == i18n::Ui::Zh {
+                theme::need_cjk(ui.ctx());
+            }
+        }
+        ui.label(theme::hint(tr(
+            "Les pages refaites suivent cette langue ; les autres restent en français pour l'instant.",
+            "Redesigned pages follow this language; the others stay in French for now.",
+            "已重新设计的页面使用此语言；其他页面暂时仍为法语。",
+        )));
     }
 
     fn gemini_service(&mut self, ui: &mut egui::Ui, list: &[Usage]) {

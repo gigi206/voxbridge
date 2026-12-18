@@ -542,12 +542,7 @@ impl TrialRun {
 /// 1,52 s → « 1,5 s » ; 0,334 s → « 0,33 s ».
 fn seconds(d: Duration) -> String {
     let s = d.as_secs_f64();
-    let text = if s < 1.0 {
-        format!("{s:.2}")
-    } else {
-        format!("{s:.1}")
-    };
-    format!("{} s", text.replace('.', ","))
+    crate::i18n::seconds(s, if s < 1.0 { 2 } else { 1 })
 }
 
 #[cfg(test)]

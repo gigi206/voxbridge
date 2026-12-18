@@ -189,7 +189,7 @@ mod tests {
     use super::*;
     use crate::catalog::tests::{configs, scrubbed, service};
     use crate::catalog::{EngineId, Slot, from_config};
-    use crate::config::{EngineKind, Lang, LocalAsr, SubtitleEngine};
+    use crate::config::{EngineKind, InterfaceLanguage, Lang, LocalAsr, SubtitleEngine};
 
     fn round_trips(cfg: &AppConfig) {
         let chains = Chains::from_config(cfg);
@@ -213,6 +213,11 @@ mod tests {
             round_trips(&cfg);
         }
         round_trips(&AppConfig::default());
+        for language in InterfaceLanguage::ALL {
+            let mut cfg = AppConfig::default();
+            cfg.interface.language = language;
+            round_trips(&cfg);
+        }
     }
 
     /// Aucun champ que les chaînes possèdent ne reste dans les autres

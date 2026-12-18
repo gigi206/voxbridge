@@ -295,6 +295,10 @@ fn shown_texts(e: &Entry, view: TranslatedView) -> Option<(&str, Option<&str>)> 
 fn entry_line(ui: &mut egui::Ui, line: &Line, view: TranslatedView) -> Option<egui::Response> {
     let e = &line.entry;
     let (text, translation) = shown_texts(e, view)?;
+    theme::note_text(ui.ctx(), text);
+    if let Some(t) = translation {
+        theme::note_text(ui.ctx(), t);
+    }
     let mut job = egui::text::LayoutJob::default();
     let background = if line.cited {
         theme::tint(theme::WARNING, 0.22)
@@ -344,6 +348,10 @@ fn entry_line(ui: &mut egui::Ui, line: &Line, view: TranslatedView) -> Option<eg
 /// Phrase en cours d'une voie, en italique ; `below` : sa traduction en
 /// cours, en dessous (« Les deux »).
 fn partial_line(ui: &mut egui::Ui, label: &str, color: Color32, text: &str, below: Option<&str>) {
+    theme::note_text(ui.ctx(), text);
+    if let Some(t) = below {
+        theme::note_text(ui.ctx(), t);
+    }
     let mut job = egui::text::LayoutJob::default();
     job.append(
         "en cours",

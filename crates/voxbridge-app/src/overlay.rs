@@ -665,6 +665,7 @@ pub fn run() -> Result<()> {
                 for line in std::io::stdin().lock().lines() {
                     let Ok(line) = line else { break };
                     note(&line);
+                    theme::note_text(&ctx, &line);
                     if let Some(order) = Order::parse(line.trim_end())
                         && tx.send(Some(order)).is_err()
                     {
