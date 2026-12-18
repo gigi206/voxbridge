@@ -191,9 +191,9 @@ impl ModelList {
         self.trials.len() < before
     }
 
-    /// Affiche `models` sur `height` au plus ; renvoie le modèle à essayer.
+    /// Affiche `models` sur `height` au plus ; renvoie ce qui a été cliqué.
     /// `brief` : une longue liste ne montre que les modèles déjà essayés, tant
-    /// qu'on ne cherche rien.
+    /// qu'on ne cherche rien ; ceux-là peuvent en être retirés.
     fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -201,8 +201,9 @@ impl ModelList {
         models: &[ServiceModel],
         height: f32,
         brief: bool,
-    ) -> Option<ServiceModel> {
+    ) -> Option<RowAction> {
         let long = models.len() > DISCOVER_MAX;
+        let removable = long && brief;
         if long {
             ui.add(
                 theme::field(&mut self.query)
@@ -227,11 +228,16 @@ impl ModelList {
             egui::ScrollArea::vertical()
                 .id_salt(salt)
                 .max_height(height)
+                // Dans la page qui défile, egui la bornerait à la place encore
+                // visible (deux lignes en bas de fenêtre) : `height` au moins,
+                // réduite au contenu.
+                .min_scrolled_height(height)
                 .auto_shrink([false, true])
                 .show_rows(ui, MODEL_ROW, shown.len(), |ui, rows| {
                     for m in &shown[rows] {
-                        if model_row(ui, m, self.trials.contains_key(&m.id)) {
-                            wanted = Some((*m).clone());
+                        let trying = self.trials.contains_key(&m.id);
+                        if let Some(action) = model_row(ui, m, trying, removable) {
+                            wanted = Some(action);
                         }
                     }
                 });
@@ -292,22 +298,59 @@ fn usable(m: &ServiceModel) -> bool {
     !m.refused && m.capability != Capability::Unknown
 }
 
+/// Clic sur une ligne de la liste des modèles.
+enum RowAction {
+    Try(ServiceModel),
+    /// Oublier l'essai : le modèle quitte la liste courte et les choix des
+    /// usages ; une recherche puis « Essayer » le remet.
+    Forget(String),
+}
+
+/// Le modèle tel que listé par le service, sans essai.
+fn forgotten(m: &ServiceModel) -> ServiceModel {
+    ServiceModel {
+        id: m.id.clone(),
+        aliases: m.aliases.clone(),
+        ..ServiceModel::default()
+    }
+}
+
 /// Un modèle : nom, alias, ce qu'il sait faire ou pourquoi il n'a pas répondu
-/// (détail au survol), et « Essayer » s'il n'a pas répondu. Vrai : cliqué.
-fn model_row(ui: &mut egui::Ui, m: &ServiceModel, trying: bool) -> bool {
+/// (détail au survol), « Essayer » s'il n'a pas répondu et, `removable`,
+/// « Retirer » s'il a été essayé.
+fn model_row(
+    ui: &mut egui::Ui,
+    m: &ServiceModel,
+    trying: bool,
+    removable: bool,
+) -> Option<RowAction> {
     let size = egui::vec2(ui.available_width(), MODEL_ROW);
     let right = egui::Layout::right_to_left(egui::Align::Center);
     ui.allocate_ui_with_layout(size, right, |ui| {
         ui.set_min_height(MODEL_ROW);
-        let mut clicked = false;
+        let mut clicked = None;
         if trying {
             ui.spinner();
         } else {
-            if !usable(m) {
-                clicked = ui
+            if removable
+                && m.tried()
+                && ui
+                    .small_button("Retirer")
+                    .on_hover_text(
+                        "le retire de cette liste et des choix des usages ; \
+                         une recherche puis « Essayer » le remet",
+                    )
+                    .clicked()
+            {
+                clicked = Some(RowAction::Forget(m.id.clone()));
+            }
+            if !usable(m)
+                && ui
                     .small_button("Essayer")
                     .on_hover_text("un appel, avec une phrase d'essai")
-                    .clicked();
+                    .clicked()
+            {
+                clicked = Some(RowAction::Try(m.clone()));
             }
             let (text, color) = capability_label(m);
             let label = ui.label(RichText::new(text).size(12.5).color(color));
@@ -634,9 +677,24 @@ impl VoxApp {
                 .entry(service.id.clone())
                 .or_default();
             let salt = ("service_modeles", &service.id);
-            if let Some(m) = list.show(ui, salt, &service.models, 220.0, true) {
-                let id = Some(service.id.clone());
-                list.start(service.protocol, &service.base_url, None, id, m, ctx);
+            match list.show(ui, salt, &service.models, 220.0, true) {
+                Some(RowAction::Try(m)) => {
+                    let id = Some(service.id.clone());
+                    list.start(service.protocol, &service.base_url, None, id, m, ctx);
+                }
+                Some(RowAction::Forget(model)) => {
+                    if let Some(m) = self
+                        .cfg
+                        .services
+                        .iter_mut()
+                        .find(|s| s.id == service.id)
+                        .and_then(|s| s.models.iter_mut().find(|m| m.id == model))
+                    {
+                        *m = forgotten(m);
+                    }
+                    self.assistant.keys_changed();
+                }
+                None => {}
             }
         }
         let used = served(list, |e| e.service.as_deref() == Some(service.id.as_str()));
@@ -827,7 +885,9 @@ impl VoxApp {
                             let height =
                                 (ui.ctx().content_rect().height() - DIALOG_REST).clamp(80.0, 300.0);
                             let salt = "service_dialogue_modeles";
-                            if let Some(m) = d.list.show(ui, salt, &found.models, height, false) {
+                            if let Some(RowAction::Try(m)) =
+                                d.list.show(ui, salt, &found.models, height, false)
+                            {
                                 let (protocol, url, key) = d.access();
                                 let key = Some(key).filter(|k| !k.is_empty());
                                 d.list
@@ -1136,5 +1196,22 @@ mod tests {
         // Une recherche porte sur tous, essayés ou non.
         assert_eq!(ids("PETIT acme", true), ["acme/petit"]);
         assert!(ids("absent", false).is_empty());
+    }
+
+    #[test]
+    fn a_removed_model_is_no_longer_tried_but_keeps_its_aliases() {
+        let m = ServiceModel {
+            id: "acme/grand".into(),
+            capability: Capability::Text,
+            aliases: vec!["grand".into()],
+            refused: true,
+            error: "HTTP 429 : quota".into(),
+        };
+        let f = forgotten(&m);
+        assert!(!f.tried());
+        assert_eq!(
+            (f.id.as_str(), f.aliases.as_slice()),
+            ("acme/grand", &["grand".to_owned()][..])
+        );
     }
 }
