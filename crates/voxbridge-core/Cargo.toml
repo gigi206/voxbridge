@@ -11,10 +11,10 @@ base64.workspace = true
 rtrb.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-toml.workspace = true
 
 [lints]
 workspace = true
