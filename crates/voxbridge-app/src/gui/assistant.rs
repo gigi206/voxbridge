@@ -23,7 +23,7 @@ use voxbridge_gemini::models::Family;
 
 use super::subtitles::overlay_checkbox;
 use super::text_models::{TextChoice, TrialRun, text_model_combo};
-use super::{Tab, VoxApp};
+use super::{Page, VoxApp};
 use crate::assistant::local_server;
 use crate::assistant::runner::{
     AssistantRunner, AssistantView, RunnerOptions, SharedView, lock_view,
@@ -752,7 +752,7 @@ impl VoxApp {
             }
         }
         if manage {
-            self.tab = Tab::Options;
+            self.page = Page::Models;
         }
         explained
     }
@@ -1155,7 +1155,7 @@ impl VoxApp {
         }
         self.calibration_line(ui);
         if ui.link("Gérer les services (Options)").clicked() {
-            self.tab = super::Tab::Options;
+            self.page = super::Page::Models;
         }
         let ui_state = &mut self.assistant;
         let running = ui_state

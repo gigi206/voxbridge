@@ -126,11 +126,200 @@ fn cjk_face() -> Option<FontData> {
     Some(data)
 }
 
-/// Thème sombre imposé (même si le bureau est en clair) et polices.
+/// Polices et styles des deux thèmes ; sombre jusqu'au choix du thème
+/// ([`set_dark`]). Les fenêtres annexes (superposition, bulle) restent en
+/// sombre : elles passent sur des vidéos.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
-    ctx.set_theme(egui::ThemePreference::Dark);
     ctx.style_mut_of(egui::Theme::Dark, style);
+    ctx.style_mut_of(egui::Theme::Light, light_style);
+    set_dark(ctx, true);
+}
+
+// ------------------------------------------------------- palette nouvelle
+
+/// Couleurs de la nouvelle interface : le vert dit « sur cet ordinateur »,
+/// le violet « en ligne », le rouge « en cours ». Rien d'autre n'est en
+/// couleur.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pal {
+    pub dark: bool,
+    pub sidebar: Color32,
+    pub canvas: Color32,
+    /// Zones creusées : champs, sélecteurs segmentés.
+    pub well: Color32,
+    pub surface: Color32,
+    pub hover: Color32,
+    pub border: Color32,
+    pub border_strong: Color32,
+    pub text: Color32,
+    pub sub: Color32,
+    pub faint: Color32,
+    pub local: Color32,
+    pub cloud: Color32,
+    pub live: Color32,
+    pub warn: Color32,
+    pub primary: Color32,
+    pub on_primary: Color32,
+    pub shadow: Color32,
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+pub const DARK: Pal = Pal {
+    dark: true,
+    sidebar: rgb(0x15181E),
+    canvas: rgb(0x1B1F26),
+    well: rgb(0x14171C),
+    surface: rgb(0x232832),
+    hover: rgb(0x2B313C),
+    border: rgb(0x2E3440),
+    border_strong: rgb(0x414A5A),
+    text: rgb(0xE9ECF2),
+    sub: rgb(0xA4ACBB),
+    faint: rgb(0x8691A4),
+    local: rgb(0x52CCA3),
+    cloud: rgb(0xAA90FA),
+    live: rgb(0xFF6B5B),
+    warn: rgb(0xE9B64C),
+    primary: rgb(0xE9ECF2),
+    on_primary: rgb(0x15181E),
+    shadow: Color32::from_black_alpha(120),
+};
+
+pub const LIGHT: Pal = Pal {
+    dark: false,
+    sidebar: rgb(0xECEEF2),
+    canvas: rgb(0xF8F9FB),
+    well: rgb(0xE8EBF0),
+    surface: rgb(0xFFFFFF),
+    hover: rgb(0xE2E6EC),
+    border: rgb(0xDDE1E8),
+    border_strong: rgb(0xC3CAD5),
+    text: rgb(0x161A22),
+    sub: rgb(0x454C5A),
+    faint: rgb(0x656B76),
+    local: rgb(0x0E875F),
+    cloud: rgb(0x6A4ED5),
+    live: rgb(0xDF432E),
+    warn: rgb(0x9E6600),
+    primary: rgb(0x161A22),
+    on_primary: rgb(0xFFFFFF),
+    shadow: Color32::from_black_alpha(36),
+};
+
+static DARK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Palette du thème en service.
+pub fn pal() -> Pal {
+    if DARK_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK
+    } else {
+        LIGHT
+    }
+}
+
+/// Met en service le thème sombre ou clair (couleurs seulement : les
+/// polices ne changent pas).
+pub fn set_dark(ctx: &egui::Context, dark: bool) {
+    DARK_ON.store(dark, std::sync::atomic::Ordering::Relaxed);
+    ctx.set_theme(if dark {
+        egui::ThemePreference::Dark
+    } else {
+        egui::ThemePreference::Light
+    });
+}
+
+/// Style clair des widgets d'egui, aux couleurs de [`LIGHT`] (l'ancien
+/// style sombre sert au thème sombre).
+fn light_style(s: &mut egui::Style) {
+    style(s);
+    let p = LIGHT;
+    let mut v = egui::Visuals::light();
+    v.panel_fill = p.canvas;
+    v.window_fill = p.surface;
+    v.window_stroke = Stroke::new(1.0, p.border_strong);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(8);
+    let shadow = Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: p.shadow,
+    };
+    v.window_shadow = shadow;
+    v.popup_shadow = shadow;
+    v.extreme_bg_color = p.well;
+    v.faint_bg_color = p.well;
+    v.code_bg_color = p.well;
+    v.weak_text_color = Some(p.sub);
+    v.warn_fg_color = p.warn;
+    v.error_fg_color = p.live;
+    v.hyperlink_color = p.cloud;
+    v.selection.bg_fill = p.local.gamma_multiply(0.25);
+    v.selection.stroke = Stroke::new(1.0, p.local);
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Circle;
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
+    let radius = CornerRadius::same(6);
+    let w = &mut v.widgets;
+    for (state, fill, stroke) in [
+        (&mut w.noninteractive, p.surface, p.border),
+        (&mut w.inactive, p.well, p.border),
+        (&mut w.hovered, p.hover, p.border_strong),
+        (&mut w.active, p.hover, p.text),
+        (&mut w.open, p.hover, p.border_strong),
+    ] {
+        state.bg_fill = fill;
+        state.weak_bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0, stroke);
+        state.fg_stroke = Stroke::new(1.0, p.text);
+        state.corner_radius = radius;
+        state.expansion = 0.0;
+    }
+    s.visuals = v;
+}
+
+/// Contenu des pages pas encore refaites (couleurs fixes, faites pour le
+/// sombre) : en thème clair, sur un fond sombre à part.
+pub fn legacy<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if pal().dark {
+        return add(ui);
+    }
+    let ctx = ui.ctx().clone();
+    legacy_popups(&ctx, || {
+        let dark = ctx.style_of(egui::Theme::Dark);
+        egui::Frame::new()
+            .fill(BG)
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_style(dark);
+                ui.set_width(ui.available_width());
+                add(ui)
+            })
+            .inner
+    })
+}
+
+/// Listes, bulles d'aide et fenêtres ouvertes par `f` en sombre, même en
+/// thème clair : egui les dessine avec le style du contexte, et les pages
+/// pas encore refaites y mettent leurs couleurs fixes.
+pub fn legacy_popups<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
+    if pal().dark {
+        return f();
+    }
+    let light = ctx.style_of(egui::Theme::Light);
+    ctx.set_style_of(egui::Theme::Light, ctx.style_of(egui::Theme::Dark));
+    let result = f();
+    ctx.set_style_of(egui::Theme::Light, light);
+    result
+}
+
+pub fn regular(size: f32) -> FontId {
+    FontId::proportional(size)
 }
 
 /// Polices choisies en tête, celles d'egui derrière en secours : elles seules
@@ -146,6 +335,7 @@ fn fonts() -> FontDefinitions {
     let pair = UI_FONTS.iter().find_map(|(regular, bold)| {
         Some((std::fs::read(regular).ok()?, std::fs::read(bold).ok()?))
     });
+    let pair_loaded = pair.is_some();
     if let Some((regular, bold)) = pair {
         for (name, data) in [("ui", regular), ("ui-demi-gras", bold)] {
             fonts
@@ -157,6 +347,16 @@ fn fonts() -> FontDefinitions {
         }
         semibold.insert(0, "ui-demi-gras".into());
     }
+    // Icônes Phosphor derrière les polices de texte, avant celles d'egui
+    // (qui ont d'autres symboles dans la même zone privée).
+    fonts
+        .font_data
+        .insert("icones".into(), Arc::new(crate::icons::font()));
+    let at = usize::from(pair_loaded);
+    if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
+        family.insert(at, "icones".into());
+    }
+    semibold.insert(at, "icones".into());
     fonts
         .families
         .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
@@ -628,7 +828,7 @@ pub fn window_edges(ctx: &egui::Context) {
             .rect_stroke(
                 ctx.viewport_rect(),
                 CornerRadius::same(WINDOW_RADIUS),
-                Stroke::new(1.0, BORDER_STRONG),
+                Stroke::new(1.0, pal().border_strong),
                 StrokeKind::Inside,
             );
     }
@@ -678,19 +878,20 @@ pub fn window_buttons(ui: &mut egui::Ui) {
 }
 
 fn window_button(ui: &mut egui::Ui, icon: WindowIcon, tip: &str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 28.0), Sense::click());
     let hovered = response.hovered();
     let close = icon == WindowIcon::Close;
     let painter = ui.painter();
+    let p = pal();
     if hovered {
-        let fill = if close { ERROR } else { SURFACE_3 };
-        painter.rect_filled(rect, CornerRadius::same(6), fill);
+        let fill = if close { p.live } else { p.hover };
+        painter.rect_filled(rect, CornerRadius::same(7), fill);
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let color = match (hovered, close) {
         (true, true) => Color32::WHITE,
-        (true, false) => TEXT,
-        (false, _) => TEXT_SUB,
+        (true, false) => p.text,
+        (false, _) => p.sub,
     };
     let stroke = Stroke::new(1.2, color);
     let c = rect.center();

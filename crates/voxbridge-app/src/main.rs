@@ -1,6 +1,7 @@
 //! voxbridge : traduction vocale temps réel. Sans sous-commande : interface
 //! graphique ; sous-commandes : ligne de commande.
 
+mod appearance;
 mod assistant;
 mod bubble;
 mod dictate;
@@ -8,9 +9,11 @@ mod dictation;
 mod flows;
 mod gui;
 mod i18n;
+mod icons;
 mod incoming;
 mod incoming_local;
 mod instance;
+mod kit;
 mod local_voice;
 mod monitor;
 mod outgoing;

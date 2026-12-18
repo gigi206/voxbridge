@@ -548,6 +548,21 @@ pub struct AppConfig {
 #[serde(default)]
 pub struct InterfaceConfig {
     pub language: InterfaceLanguage,
+    pub theme: ThemeChoice,
+}
+
+/// Thème : celui du système (portail du bureau), ou forcé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Light, Self::Dark];
 }
 
 /// Langue de l'interface : celle du système, ou forcée.

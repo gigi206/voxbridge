@@ -12,7 +12,7 @@ use voxbridge_gemini::models::Family;
 use super::assistant::state_label;
 use super::subtitles::clock;
 use super::text_models::text_model_combo;
-use super::{Tab, VoxApp};
+use super::{Page, VoxApp};
 use crate::recap::{Answer, Recap, targets};
 use crate::subtitles::lock_transcript;
 use crate::theme;
@@ -143,7 +143,7 @@ impl VoxApp {
             }
         });
         if manage {
-            self.tab = Tab::Options;
+            self.page = Page::Models;
         }
     }
 

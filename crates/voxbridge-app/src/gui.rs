@@ -1,4 +1,5 @@
-//! Interface graphique (eframe/egui) : une colonne par sens de traduction.
+//! Interface graphique (eframe/egui) : une page par activité, choisie dans
+//! la barre latérale.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,13 +20,13 @@ use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 use voxbridge_gemini::models::Family;
 
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
-use crate::i18n::{number, parse_number};
+use crate::i18n::{number, parse_number, tr};
 use crate::instance;
 use crate::secrets::{self, KeySource};
 use crate::shortcuts::{self, ShortcutState};
 use crate::tray::{self, TrayOrder};
 use crate::weights_dl;
-use crate::{monitor, settings, theme};
+use crate::{appearance, kit, monitor, settings, theme};
 
 mod assistant;
 mod dictation;
@@ -35,6 +36,7 @@ mod models;
 mod options;
 mod reading;
 mod recap;
+mod shell;
 mod subtitles;
 mod text_models;
 
@@ -42,15 +44,13 @@ use languages::{lang_combo, optional_lang_combo};
 use local_models::{LocalModel, LocalModels, PocketChoice};
 use models::ModelList;
 use reading::ReadingUi;
+use shell::Page;
 
 const REFRESH_PERIOD: Duration = Duration::from_secs(2);
 /// Réglage modifié pendant la traduction : redémarrage après ce délai sans
 /// nouveau changement (on ne redémarre pas à chaque clic).
 const RESTART_DEBOUNCE: Duration = Duration::from_millis(600);
 
-/// En dessous de cette largeur utile, les deux cartes sont empilées : côte à
-/// côte, les réglages les plus larges (sélecteurs, curseurs) débordent.
-const TWO_COLUMNS_MIN_WIDTH: f32 = 900.0;
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 /// Après SIGINT/SIGTERM, délai laissé à la fenêtre pour se fermer d'elle-même.
 const SIGNAL_CLOSE_GRACE: Duration = Duration::from_secs(3);
@@ -235,17 +235,6 @@ enum KeyCheck {
     Done(Result<(), String>),
 }
 
-/// Onglets de la fenêtre.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Translation,
-    Reading,
-    Dictation,
-    Subtitles,
-    Assistant,
-    Options,
-}
-
 struct VoxApp {
     cfg: AppConfig,
     saved_cfg: AppConfig,
@@ -283,7 +272,9 @@ struct VoxApp {
     /// Développement : démarre `outgoing` ou `incoming` au lancement.
     autostart: Option<String>,
     slots: Arc<Mutex<Slots>>,
-    tab: Tab,
+    page: Page,
+    /// Thème du système (portail du bureau).
+    system_theme: appearance::System,
     reading: ReadingUi,
     /// Modèles Gemini proposés dans les réglages.
     models: ModelList,
@@ -384,14 +375,13 @@ impl VoxApp {
                 .map(|p| (p, Instant::now(), false)),
             autostart: std::env::var("VOXBRIDGE_AUTOSTART").ok(),
             slots,
-            // Développement : VOXBRIDGE_TAB=lecture ouvre l'onglet de lecture.
-            tab: match std::env::var("VOXBRIDGE_TAB").as_deref() {
-                Ok("lecture") => Tab::Reading,
-                Ok("dictee") => Tab::Dictation,
-                Ok("sous-titres") => Tab::Subtitles,
-                Ok("assistant") => Tab::Assistant,
-                Ok("options") => Tab::Options,
-                _ => Tab::Translation,
+            page: std::env::var("VOXBRIDGE_TAB")
+                .ok()
+                .and_then(|name| Page::from_env(&name))
+                .unwrap_or(Page::Voice),
+            system_theme: {
+                let ctx = cc.egui_ctx.clone();
+                appearance::System::watch(move || ctx.request_repaint())
             },
             reading: ReadingUi::default(),
             models: ModelList::default(),
@@ -417,8 +407,9 @@ impl VoxApp {
         app.refresh_key();
         // Aucune clé au lancement : la page où la saisir.
         if app.key.is_none() {
-            app.tab = Tab::Options;
+            app.page = Page::Models;
         }
+        app.follow_theme(&cc.egui_ctx);
         // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming|sous-titres|assistant. Ici
         // plutôt que dans `logic` : la création a lieu même quand la fenêtre
         // est masquée.
@@ -728,54 +719,73 @@ impl eframe::App for VoxApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Coins arrondis de la fenêtre : en haut pour la barre de titre, en bas
-        // pour le pied de page (le reste de la fenêtre est transparent).
+        self.follow_theme(&ctx);
+        let p = theme::pal();
+        // Coins arrondis de la fenêtre (le reste est transparent) : en haut
+        // pour la barre de titre, en bas pour la barre latérale et le pied.
         let radius = theme::window_radius(&ctx);
-        let bar = |margin_y, corners: CornerRadius| {
-            egui::Frame::new()
-                .fill(theme::BG)
-                .inner_margin(Margin::symmetric(20, margin_y))
-                .corner_radius(corners)
-        };
-        let top = CornerRadius {
-            nw: radius,
-            ne: radius,
-            ..CornerRadius::ZERO
-        };
-        let bottom = CornerRadius {
-            sw: radius,
-            se: radius,
-            ..CornerRadius::ZERO
-        };
-        egui::Panel::top("entete")
-            .frame(bar(10, top))
-            .show(ui, |ui| self.header(ui));
-        let footer = match self.tab {
-            Tab::Translation => {
-                "Casque obligatoire. Avec Gemini, l'audio est envoyé à Google.".to_owned()
-            }
-            Tab::Reading => match self.cfg.reader.engine {
-                ReaderEngine::Gemini => "Avec Gemini, le texte est envoyé à Google.".to_owned(),
-                ReaderEngine::Local => "Voix locale : rien n'est envoyé.".to_owned(),
-            },
-            Tab::Dictation => self.dictation_footer().to_owned(),
-            Tab::Subtitles => self.subtitles_footer(),
-            // Où part la conversation dépend des modèles choisis.
-            Tab::Assistant => self.assistant_footer(),
-            Tab::Options => {
-                "Les clés restent dans le trousseau système, jamais dans un fichier.".to_owned()
-            }
-        };
+        egui::Panel::top("titre")
+            .exact_size(46.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.sidebar)
+                    .inner_margin(Margin::symmetric(18, 0))
+                    .corner_radius(CornerRadius {
+                        nw: radius,
+                        ne: radius,
+                        ..CornerRadius::ZERO
+                    }),
+            )
+            .show(ui, |ui| self.title_bar(ui));
+        egui::Panel::left("navigation")
+            .exact_size(228.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.sidebar)
+                    .inner_margin(Margin {
+                        left: 12,
+                        right: 12,
+                        top: 6,
+                        bottom: 14,
+                    })
+                    .corner_radius(CornerRadius {
+                        sw: radius,
+                        ..CornerRadius::ZERO
+                    }),
+            )
+            .show(ui, |ui| self.sidebar(ui));
+        let footer = self.footer();
         egui::Panel::bottom("pied")
-            .frame(bar(8, bottom))
-            .show(ui, |ui| {
-                ui.label(theme::hint(footer));
-            });
+            .frame(
+                egui::Frame::new()
+                    .fill(p.canvas)
+                    .inner_margin(Margin::symmetric(34, 9))
+                    .corner_radius(CornerRadius {
+                        se: radius,
+                        ..CornerRadius::ZERO
+                    }),
+            )
+            .show(ui, |ui| kit::hint(ui, &footer));
+        // Derrière le coin arrondi du contenu : la couleur de la barre, pas
+        // le fond transparent de la fenêtre.
+        ui.painter()
+            .rect_filled(ui.available_rect_before_wrap(), 0.0, p.sidebar);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin {
-                right: 0,
-                ..Margin::same(16)
-            }))
+            .frame(
+                egui::Frame::new()
+                    .fill(p.canvas)
+                    .inner_margin(Margin {
+                        left: 34,
+                        right: 0,
+                        top: 28,
+                        bottom: 0,
+                    })
+                    .corner_radius(CornerRadius {
+                        nw: 14,
+                        ..CornerRadius::ZERO
+                    }),
+            )
             .show(ui, |ui| {
                 // La barre de la page tient dans la marge de droite, que la
                 // page défile ou non, hors du bord qui redimensionne la fenêtre.
@@ -783,57 +793,25 @@ impl eframe::App for VoxApp {
                 ui.spacing_mut().scroll.floating_allocated_width = 0.0;
                 ui.spacing_mut().scroll.bar_outer_margin = theme::RESIZE_EDGE;
                 egui::ScrollArea::vertical()
+                    .id_salt(self.page)
                     .auto_shrink([false, false])
                     .content_margin(Margin {
-                        right: 16,
+                        right: 34,
+                        bottom: 20,
                         ..Margin::ZERO
                     })
                     .show(ui, |ui| {
                         ui.spacing_mut().scroll = scroll;
-                        if self.pw_lost.load(Ordering::Relaxed) {
-                            theme::callout(ui, theme::ERROR, &AudioError::Lost.to_string());
-                            ui.add_space(12.0);
-                        }
-                        theme::segmented(
-                            ui,
-                            &mut self.tab,
-                            &[
-                                (Tab::Translation, "Traduction", None),
-                                (Tab::Reading, "Lecture à voix haute", None),
-                                (Tab::Dictation, "Dictée", None),
-                                (Tab::Subtitles, "Conversation", None),
-                                (Tab::Assistant, "Assistant", None),
-                                (Tab::Options, "Options", None),
-                            ],
-                        );
-                        ui.add_space(12.0);
-                        if self.tab == Tab::Dictation {
-                            theme::card(ui, |ui| self.dictation_card(ui));
-                        } else if self.tab == Tab::Subtitles {
-                            theme::card(ui, |ui| self.subtitles_card(ui, &ctx));
-                        } else if self.tab == Tab::Assistant {
-                            theme::card(ui, |ui| self.assistant_card(ui, &ctx));
-                        } else if self.tab == Tab::Reading {
-                            theme::card(ui, |ui| self.reading_card(ui, &ctx));
-                        } else if self.tab == Tab::Options {
-                            theme::card(ui, |ui| self.options_card(ui));
-                        } else if ui.available_width() >= TWO_COLUMNS_MIN_WIDTH {
-                            ui.spacing_mut().item_spacing.x = 16.0;
-                            ui.columns(2, |cols| {
-                                theme::card(&mut cols[0], |ui| self.outgoing_column(ui, &ctx));
-                                theme::card(&mut cols[1], |ui| self.incoming_column(ui, &ctx));
-                            });
-                        } else {
-                            ui.spacing_mut().item_spacing.y = 16.0;
-                            theme::card(ui, |ui| self.outgoing_column(ui, &ctx));
-                            theme::card(ui, |ui| self.incoming_column(ui, &ctx));
-                        }
+                        self.notices(ui);
+                        self.page_content(ui, &ctx);
                     });
             });
-        if self.key_delete_confirm {
-            self.key_delete_modal(&ctx);
-        }
-        self.local_delete_modal(&ctx);
+        theme::legacy_popups(&ctx, || {
+            if self.key_delete_confirm {
+                self.key_delete_modal(&ctx);
+            }
+            self.local_delete_modal(&ctx);
+        });
         theme::window_edges(&ctx);
     }
 
@@ -1089,21 +1067,6 @@ impl VoxApp {
     }
 
     /// Pastille de la clé Gemini : ouvre l'onglet Options, où elle se gère.
-    fn key_button(&mut self, ui: &mut egui::Ui) {
-        let (color, text) = match self.key {
-            Some(KeySource::Keyring) => (theme::SUCCESS, "clé Gemini : trousseau"),
-            Some(KeySource::Environment) => (theme::SUCCESS, "clé Gemini : variable"),
-            None => (theme::ERROR, "clé Gemini absente"),
-        };
-        let pill = theme::pill(ui, color, text)
-            .interact(egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("gérer les clés et les modèles (onglet Options)");
-        if pill.clicked() {
-            self.tab = Tab::Options;
-        }
-    }
-
     /// Clé Gemini (onglet Options) : origine, saisie, essai, suppression.
     fn key_panel(&mut self, ui: &mut egui::Ui) {
         let origin = match (self.key, &self.key_tail) {
@@ -1273,51 +1236,105 @@ impl VoxApp {
         }
     }
 
-    fn header(&mut self, ui: &mut egui::Ui) {
-        // Toute la barre (marges comprises) déplace la fenêtre.
-        theme::title_bar_drag(ui, ui.max_rect().expand2(egui::vec2(20.0, 10.0)));
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.label(
-                RichText::new("vox")
-                    .font(theme::semibold(20.0))
-                    .color(theme::TEXT),
-            );
-            ui.label(
-                RichText::new("bridge")
-                    .font(theme::semibold(20.0))
-                    .color(theme::ACCENT),
-            );
-            ui.add_space(12.0);
-            ui.label(theme::hint("traduction vocale en temps réel"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // De droite à gauche : boutons de la fenêtre, clé Gemini (les
-                // poids d'Hibiki sont dans l'onglet Traduction, avec Hibiki).
-                ui.spacing_mut().item_spacing.x = 2.0;
-                theme::window_buttons(ui);
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.add_space(10.0);
-                self.key_button(ui);
-            });
-        });
+    /// Messages de la fenêtre, en tête de chaque page.
+    fn notices(&mut self, ui: &mut egui::Ui) {
+        let p = theme::pal();
+        let before = ui.cursor().top();
+        if self.pw_lost.load(Ordering::Relaxed) {
+            kit::callout(ui, p.live, &AudioError::Lost.to_string());
+        }
         if let Some(message) = &self.key_message {
-            theme::callout(ui, theme::ERROR, &format!("trousseau : {message}"));
+            kit::callout(
+                ui,
+                p.live,
+                &tr(
+                    format!("Trousseau : {message}"),
+                    format!("Keyring: {message}"),
+                    format!("密钥环：{message}"),
+                ),
+            );
         }
         if let Some(e) = &self.save_error {
-            theme::callout(
+            kit::callout(
                 ui,
-                theme::ERROR,
-                &format!("configuration non enregistrée : {e}"),
+                p.live,
+                &tr(
+                    format!("Réglages non enregistrés : {e}"),
+                    format!("Settings not saved: {e}"),
+                    format!("设置未保存：{e}"),
+                ),
             );
         }
         if let Some(warning) = &self.load_warning {
-            theme::callout(ui, theme::WARNING, warning);
+            kit::callout(ui, p.warn, warning);
         }
         if self.stale_cleaned > 0 {
-            ui.label(theme::hint(format!(
-                "{} redirection(s) laissée(s) par un arrêt brutal précédent : effacée(s)",
-                self.stale_cleaned
-            )));
+            let n = self.stale_cleaned;
+            kit::hint(
+                ui,
+                &tr(
+                    format!(
+                        "{n} redirection(s) laissée(s) par un arrêt brutal précédent : effacée(s)"
+                    ),
+                    format!("{n} redirection(s) left by an earlier crash: removed"),
+                    format!("已清除上次异常退出留下的 {n} 个重定向"),
+                ),
+            );
+        }
+        if ui.cursor().top() > before {
+            ui.add_space(12.0);
+        }
+    }
+
+    /// Contenu de la page choisie ; les pages pas encore refaites dans leur
+    /// cadre sombre.
+    fn page_content(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        match self.page {
+            Page::Settings => self.settings_page(ui),
+            page => theme::legacy(ui, |ui| match page {
+                Page::Voice => theme::card(ui, |ui| self.outgoing_column(ui, ctx)),
+                Page::App => theme::card(ui, |ui| self.incoming_column(ui, ctx)),
+                Page::Conversation => {
+                    theme::card(ui, |ui| self.subtitles_card(ui, ctx));
+                    ui.add_space(16.0);
+                    theme::card(ui, |ui| self.assistant_card(ui, ctx));
+                }
+                Page::Dictation => theme::card(ui, |ui| self.dictation_card(ui)),
+                Page::Reading => theme::card(ui, |ui| self.reading_card(ui, ctx)),
+                Page::Models | Page::Settings => theme::card(ui, |ui| self.options_card(ui)),
+            }),
+        }
+    }
+
+    /// Pied de page : ce qui sort de l'ordinateur sur la page choisie.
+    fn footer(&mut self) -> String {
+        match self.page {
+            Page::Voice | Page::App => {
+                "Casque obligatoire. Avec Gemini, l'audio est envoyé à Google.".to_owned()
+            }
+            Page::Reading => match self.cfg.reader.engine {
+                ReaderEngine::Gemini => "Avec Gemini, le texte est envoyé à Google.".to_owned(),
+                ReaderEngine::Local => "Voix locale : rien n'est envoyé.".to_owned(),
+            },
+            Page::Dictation => self.dictation_footer().to_owned(),
+            // Où part la conversation dépend des modèles choisis.
+            Page::Conversation => {
+                let (subtitles, assistant) = (self.subtitles_footer(), self.assistant_footer());
+                if subtitles == assistant {
+                    subtitles
+                } else {
+                    format!("{subtitles} Assistant : {assistant}")
+                }
+            }
+            Page::Models => {
+                "Les clés restent dans le trousseau système, jamais dans un fichier.".to_owned()
+            }
+            Page::Settings => tr(
+                "Les réglages s'enregistrent d'eux-mêmes.",
+                "Settings are saved automatically.",
+                "设置会自动保存。",
+            )
+            .to_owned(),
         }
     }
 

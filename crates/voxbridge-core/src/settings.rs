@@ -189,7 +189,9 @@ mod tests {
     use super::*;
     use crate::catalog::tests::{configs, scrubbed, service};
     use crate::catalog::{EngineId, Slot, from_config};
-    use crate::config::{EngineKind, InterfaceLanguage, Lang, LocalAsr, SubtitleEngine};
+    use crate::config::{
+        EngineKind, InterfaceLanguage, Lang, LocalAsr, SubtitleEngine, ThemeChoice,
+    };
 
     fn round_trips(cfg: &AppConfig) {
         let chains = Chains::from_config(cfg);
@@ -213,9 +215,13 @@ mod tests {
             round_trips(&cfg);
         }
         round_trips(&AppConfig::default());
-        for language in InterfaceLanguage::ALL {
+        for (language, theme) in InterfaceLanguage::ALL
+            .into_iter()
+            .zip(ThemeChoice::ALL.into_iter().cycle())
+        {
             let mut cfg = AppConfig::default();
             cfg.interface.language = language;
+            cfg.interface.theme = theme;
             round_trips(&cfg);
         }
     }
