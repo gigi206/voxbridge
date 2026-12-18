@@ -177,9 +177,9 @@ impl PocketVoice {
         Ok(Self {
             model,
             tokenizer: open()?,
-            voice: voice_state(&dir.join(
-                voice_file(voice).ok_or_else(|| format!("voix inconnue : {voice}"))?,
-            ))?,
+            voice: voice_state(
+                &dir.join(voice_file(voice).ok_or_else(|| format!("voix inconnue : {voice}"))?),
+            )?,
             rng: NormalRng::new(TEMPERATURE, SEED).map_err(|e| e.to_string())?,
             language,
         })

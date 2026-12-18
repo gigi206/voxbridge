@@ -344,6 +344,14 @@ pub fn pocket_part(lang: &crate::config::Lang) -> LocalPart {
     }
 }
 
+/// Voix locale de la lecture, dans sa langue.
+fn reader_local_voice(reader: &crate::config::ReaderConfig) -> Engine {
+    match reader.preferred_local_voice() {
+        LocalVoice::Pocket => local("Voix Pocket", &[pocket_part(&reader.language)]),
+        voice => local_voice(voice),
+    }
+}
+
 fn local_voice(voice: LocalVoice) -> Engine {
     local(
         &format!("Voix {}", voice.label()),
@@ -378,10 +386,10 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
                 |m| gemini(m),
             );
             let mut backups: Vec<Engine> = models.map(|m| gemini(m)).collect();
-            backups.push(local_voice(cfg.reader.local_voice));
+            backups.push(reader_local_voice(&cfg.reader));
             (choice, backups)
         }
-        ReaderEngine::Local => (local_voice(cfg.reader.local_voice), Vec::new()),
+        ReaderEngine::Local => (reader_local_voice(&cfg.reader), Vec::new()),
     };
     let (dictation_choice, dictation_backups) = dictation(&cfg.dictation, &g.transcribe_model);
     let s = &cfg.subtitles;

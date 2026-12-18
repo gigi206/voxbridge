@@ -55,9 +55,9 @@ impl LocalModel {
         LocalModel::HyMt3,
     ];
 
-    /// Voix Pocket de la traduction locale vers `target` ; aucune : langue
-    /// sans voix ou voix inconnue.
-    pub(super) fn incoming_voice(target: &Lang, voice: &str) -> Option<LocalModel> {
+    /// Voix Pocket `voice` en `target` ; aucune : langue sans voix ou voix
+    /// inconnue.
+    pub(super) fn pocket_voice(target: &Lang, voice: &str) -> Option<LocalModel> {
         let language = Language::from_code(target.as_str())?;
         let voice = voxbridge_pocket::VOICES.iter().find(|&&v| v == voice)?;
         Some(LocalModel::PocketVoice(language, voice))
@@ -263,8 +263,9 @@ impl LocalModel {
                 hy_mt3::own_gguf_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
             }
             LocalModel::PocketLanguage(l) => voxbridge_pocket::language_removable_size(l),
-            LocalModel::PocketVoice(l, v) => voxbridge_pocket::installed(l, v)
-                .map_or(0, |_| voxbridge_pocket::sizes(l, v).1),
+            LocalModel::PocketVoice(l, v) => {
+                voxbridge_pocket::installed(l, v).map_or(0, |_| voxbridge_pocket::sizes(l, v).1)
+            }
         }
     }
 
@@ -406,6 +407,95 @@ impl LocalModels {
     }
 }
 
+/// Langue et voix Pocket réglées ensemble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PocketChoice {
+    /// Traduction locale du son d'une appli.
+    Incoming,
+    /// Lecture à voix haute.
+    Reader,
+}
+
+impl VoxApp {
+    fn pocket_fields(&mut self, choice: PocketChoice) -> (&mut Lang, &mut String) {
+        match choice {
+            PocketChoice::Incoming => (
+                &mut self.cfg.incoming.flow.target_lang,
+                &mut self.cfg.incoming.local_voice,
+            ),
+            PocketChoice::Reader => (
+                &mut self.cfg.reader.language,
+                &mut self.cfg.reader.pocket_voice,
+            ),
+        }
+    }
+
+    /// Voix Pocket choisie (langue et voix), si la langue en a une.
+    pub(super) fn pocket_model(&mut self, choice: PocketChoice) -> Option<LocalModel> {
+        let (lang, voice) = self.pocket_fields(choice);
+        LocalModel::pocket_voice(lang, voice)
+    }
+
+    /// Les sept langues de Pocket ; « Télécharger » juste dessous quand la
+    /// langue manque (son modèle et la voix choisie, d'un coup).
+    pub(super) fn pocket_language_cell(
+        &mut self,
+        ui: &mut egui::Ui,
+        choice: PocketChoice,
+        id: &str,
+    ) {
+        ui.vertical(|ui| {
+            let (lang, _) = self.pocket_fields(choice);
+            super::languages::lang_combo_among(
+                ui,
+                id,
+                lang,
+                &voxbridge_core::config::POCKET_LANGUAGES,
+            );
+            if let Some(model @ LocalModel::PocketVoice(language, _)) = self.pocket_model(choice)
+                && !voxbridge_pocket::language_installed(language)
+            {
+                self.local_model_row(ui, model);
+            }
+        });
+    }
+
+    /// Les 27 voix Pocket ; « Télécharger » ou « Supprimer » dessous une fois
+    /// la langue là.
+    pub(super) fn pocket_voice_cell(&mut self, ui: &mut egui::Ui, choice: PocketChoice, id: &str) {
+        ui.vertical(|ui| {
+            let (lang, chosen) = self.pocket_fields(choice);
+            let language = Language::from_code(lang.as_str());
+            egui::ComboBox::from_id_salt(id)
+                .width(theme::field_width(ui))
+                .selected_text(voxbridge_pocket::voice_label(chosen))
+                .height(320.0)
+                .show_ui(ui, |ui| {
+                    for &voice in &voxbridge_pocket::VOICES {
+                        let here = language
+                            .is_some_and(|l| voxbridge_pocket::installed(l, voice).is_some());
+                        let label = if here {
+                            format!("{} · téléchargée", voxbridge_pocket::voice_label(voice))
+                        } else {
+                            voxbridge_pocket::voice_label(voice)
+                        };
+                        ui.selectable_value(chosen, voice.to_owned(), label);
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Voix publiées par Kyutai, les mêmes noms dans chaque langue ; \
+                     chacune se télécharge à part.",
+                );
+            if let Some(model @ LocalModel::PocketVoice(language, _)) = self.pocket_model(choice)
+                && voxbridge_pocket::language_installed(language)
+            {
+                self.local_model_row(ui, model);
+            }
+        });
+    }
+}
+
 impl VoxApp {
     /// Progression et fin des téléchargements (appelé à chaque image).
     pub(super) fn drain_local_models(&mut self) {
@@ -466,10 +556,15 @@ impl VoxApp {
         {
             return Some("le son d'une appli est traduit avec : l'arrêter d'abord");
         }
-        // La lecture à voix haute lit en français, voix Estelle.
-        let reading_voice = model == LocalModel::PocketLanguage(Language::French)
-            || model
-                == LocalModel::PocketVoice(Language::French, voxbridge_pocket::DEFAULT_VOICE);
+        // Voix Pocket de la lecture à voix haute : sa langue et sa voix.
+        let reader = &self.cfg.reader;
+        let reading_voice = model.pocket_language().is_some_and(|l| {
+            Some(l) == Language::from_code(reader.language.as_str())
+                && match model {
+                    LocalModel::PocketVoice(_, v) => v == reader.pocket_voice,
+                    _ => true,
+                }
+        });
         if reading_voice && self.reading.running() {
             return Some("une lecture est en cours : l'arrêter d'abord");
         }

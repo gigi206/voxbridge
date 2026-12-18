@@ -27,7 +27,7 @@ use voxbridge_gemini::models;
 use voxbridge_gemini::tts::{self, Pacer, QuotaPeriod, TTS_RATE, TtsError};
 
 use crate::flows::SharedPw;
-use crate::local_voice::{self, Voice};
+use crate::local_voice::{self, Speaker, Voice};
 
 /// Ring du flux PipeWire : 10 s.
 const RING_SECONDS: usize = 10;
@@ -119,9 +119,9 @@ pub struct ReadSettings {
     pub models: Vec<String>,
     /// Voix Gemini.
     pub voice: String,
-    /// Voix locale téléchargée (`local_voice::installed`) : moteur local, ou
-    /// relais de Gemini.
-    pub local_voice: Option<(LocalVoice, PathBuf)>,
+    /// Voix locale téléchargée, dans la langue du texte
+    /// (`local_voice::installed`) : moteur local, ou relais de Gemini.
+    pub local_voice: Option<(Speaker, PathBuf)>,
     /// `node.name` de la sortie (défaut : sortie par défaut).
     pub output: Option<String>,
     /// Taille maximale d'un morceau (caractères).
@@ -324,7 +324,10 @@ fn synthesize(
 ) -> Result<(), String> {
     let mut exhausted = Exhausted::load();
     let mut local: Option<Voice> = None;
-    let local_name = settings.local_voice.as_ref().map_or("", |(v, _)| v.label());
+    let local_name = settings
+        .local_voice
+        .as_ref()
+        .map_or(String::new(), |(v, _)| v.label());
     let mut use_local = settings.engine == ReaderEngine::Local;
     if !use_local && api_key.is_none() {
         use_local = true;
@@ -843,7 +846,14 @@ mod tests {
             engine: ReaderEngine::Local,
             models: Vec::new(),
             voice: String::new(),
-            local_voice: Some(local_voice::installed(LocalVoice::Pocket).expect("voix absente")),
+            local_voice: Some(
+                local_voice::installed(
+                    LocalVoice::Pocket,
+                    &voxbridge_core::config::Lang::new("fr"),
+                    "estelle",
+                )
+                .expect("voix absente"),
+            ),
             output: Some("voxtest_stop".into()),
             chunk_chars: tts::MAX_CHUNK_CHARS,
         };

@@ -888,9 +888,20 @@ mod tests {
         let sha: &'static str = Box::leak(hex(&Sha256::digest(&data)).into_boxed_str());
         let voice: PinnedFile = ("voix", 100_000, sha);
         // Coupure : rien en place, le reste intact et toujours complet.
-        let server = serve(vec![("voix", data.clone())], Serve::Stall { at: 0, times: 99 });
+        let server = serve(
+            vec![("voix", data.clone())],
+            Serve::Stall { at: 0, times: 99 },
+        );
         let url = format!("{}/voix", server.base);
-        let cut = add_file(&dir, base, voice, &url, |_| {}, &AtomicBool::new(false), TEST_LIMITS);
+        let cut = add_file(
+            &dir,
+            base,
+            voice,
+            &url,
+            |_| {},
+            &AtomicBool::new(false),
+            TEST_LIMITS,
+        );
         assert!(cut.is_err());
         assert!(is_complete(&dir, base));
         assert!(!dir.join("voix").exists() && !dir.join("voix.partial").exists());
@@ -898,8 +909,16 @@ mod tests {
         let server = serve(vec![("voix", data.clone())], Serve::Ranges);
         let url = format!("{}/voix", server.base);
         let mut last = 0;
-        add_file(&dir, base, voice, &url, |p| last = p.done, &AtomicBool::new(false), TEST_LIMITS)
-            .unwrap();
+        add_file(
+            &dir,
+            base,
+            voice,
+            &url,
+            |p| last = p.done,
+            &AtomicBool::new(false),
+            TEST_LIMITS,
+        )
+        .unwrap();
         assert_eq!(last, 100_000);
         assert_eq!(std::fs::read(dir.join("voix")).unwrap(), data);
         assert_eq!(std::fs::read(dir.join("autre_voix")).unwrap(), b"xy");
@@ -909,8 +928,16 @@ mod tests {
         assert!(!dir.join("voix").exists() && dir.join("modele").exists());
         // Sans le modèle, rien n'est téléchargé.
         let empty = dir.with_file_name("vide");
-        let error = add_file(&empty, base, voice, &url, |_| {}, &AtomicBool::new(false), TEST_LIMITS)
-            .unwrap_err();
+        let error = add_file(
+            &empty,
+            base,
+            voice,
+            &url,
+            |_| {},
+            &AtomicBool::new(false),
+            TEST_LIMITS,
+        )
+        .unwrap_err();
         assert!(error.contains("incomplet"), "{error}");
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }

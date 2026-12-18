@@ -14,9 +14,9 @@ mod numbers;
 mod pins;
 mod text;
 
-use std::path::PathBuf;
 #[cfg(test)]
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 pub use model::PocketVoice;
@@ -97,7 +97,10 @@ impl Language {
     }
 
     fn files(self) -> &'static pins::LanguageFiles {
-        &pins::FILES[Self::ALL.iter().position(|&l| l == self).expect("langue connue")]
+        &pins::FILES[Self::ALL
+            .iter()
+            .position(|&l| l == self)
+            .expect("langue connue")]
     }
 
     /// Dossier local : modèle, vocabulaire et voix de la langue. Le français
@@ -331,7 +334,9 @@ mod tests {
         // `POCKET_DIR` : dossier d'une voix déjà là, à ne pas retélécharger.
         let given = std::env::var_os("POCKET_DIR").map(PathBuf::from);
         let temp = std::env::temp_dir().join(format!("voxbridge-pocket-{}", std::process::id()));
-        let dir = given.clone().unwrap_or_else(|| temp.join(READER.0.dir_name()));
+        let dir = given
+            .clone()
+            .unwrap_or_else(|| temp.join(READER.0.dir_name()));
         install(&dir, |_| {}, &AtomicBool::new(false)).unwrap();
 
         let start = std::time::Instant::now();

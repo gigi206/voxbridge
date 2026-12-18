@@ -146,8 +146,7 @@ fn run(
         EngineKind::Local => LOCAL_INPUT_RING_SECS,
         _ => INPUT_RING_SECS,
     };
-    let (in_producer, in_consumer) =
-        rtrb::RingBuffer::new((caps.input_rate * input_secs) as usize);
+    let (in_producer, in_consumer) = rtrb::RingBuffer::new((caps.input_rate * input_secs) as usize);
     let (out_producer, out_consumer) =
         rtrb::RingBuffer::new((caps.output_rate * OUTPUT_RING_SECS) as usize);
     let (prefill, target, max) = caps.playout_ms;

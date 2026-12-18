@@ -37,8 +37,8 @@ mod recap;
 mod subtitles;
 mod text_models;
 
-use languages::{lang_combo, lang_combo_among, optional_lang_combo};
-use local_models::{LocalModel, LocalModels};
+use languages::{lang_combo, optional_lang_combo};
+use local_models::{LocalModel, LocalModels, PocketChoice};
 use models::ModelList;
 use reading::ReadingUi;
 
@@ -1506,58 +1506,10 @@ impl VoxApp {
     /// « Télécharger » juste dessous quand elle manque ; une seule fois si
     /// tout manque. Termine les deux lignes de la grille.
     fn incoming_local_voice_rows(&mut self, ui: &mut egui::Ui) {
-        ui.vertical(|ui| {
-            lang_combo_among(
-                ui,
-                "langue_cible_entrant_local",
-                &mut self.cfg.incoming.flow.target_lang,
-                &voxbridge_core::config::POCKET_LANGUAGES,
-            );
-            let inc = &self.cfg.incoming;
-            if let Some(model @ LocalModel::PocketVoice(language, _)) =
-                LocalModel::incoming_voice(&inc.flow.target_lang, &inc.local_voice)
-                && !voxbridge_pocket::language_installed(language)
-            {
-                // Modèle de la langue et voix choisie, d'un coup.
-                self.local_model_row(ui, model);
-            }
-        });
+        self.pocket_language_cell(ui, PocketChoice::Incoming, "langue_cible_entrant_local");
         ui.end_row();
-
         ui.label(theme::sub("Voix"));
-        ui.vertical(|ui| {
-            let language =
-                voxbridge_pocket::Language::from_code(self.cfg.incoming.flow.target_lang.as_str());
-            let chosen = &mut self.cfg.incoming.local_voice;
-            egui::ComboBox::from_id_salt("voix_entrant_local")
-                .width(theme::field_width(ui))
-                .selected_text(voxbridge_pocket::voice_label(chosen))
-                .height(320.0)
-                .show_ui(ui, |ui| {
-                    for &voice in &voxbridge_pocket::VOICES {
-                        let here = language
-                            .is_some_and(|l| voxbridge_pocket::installed(l, voice).is_some());
-                        let label = if here {
-                            format!("{} · téléchargée", voxbridge_pocket::voice_label(voice))
-                        } else {
-                            voxbridge_pocket::voice_label(voice)
-                        };
-                        ui.selectable_value(chosen, voice.to_owned(), label);
-                    }
-                })
-                .response
-                .on_hover_text(
-                    "Voix publiées par Kyutai, les mêmes noms dans chaque langue ; \
-                     chacune se télécharge à part.",
-                );
-            let inc = &self.cfg.incoming;
-            if let Some(model @ LocalModel::PocketVoice(language, _)) =
-                LocalModel::incoming_voice(&inc.flow.target_lang, &inc.local_voice)
-                && voxbridge_pocket::language_installed(language)
-            {
-                self.local_model_row(ui, model);
-            }
-        });
+        self.pocket_voice_cell(ui, PocketChoice::Incoming, "voix_entrant_local");
         ui.end_row();
     }
 
@@ -1604,7 +1556,9 @@ impl VoxApp {
                             (
                                 EngineKind::Gemini,
                                 "Gemini · cloud",
-                                Some("En direct, plus de 70 langues ; l'audio est envoyé à Google."),
+                                Some(
+                                    "En direct, plus de 70 langues ; l'audio est envoyé à Google.",
+                                ),
                             ),
                             (
                                 EngineKind::Local,

@@ -362,10 +362,16 @@ impl LocalVoice {
 #[serde(default)]
 pub struct ReaderConfig {
     pub engine: ReaderEngine,
-    /// Voix locale préférée ; l'autre sert si elle seule est téléchargée.
+    /// Voix locale préférée ; l'autre sert si elle seule est téléchargée
+    /// (siwis : français seulement).
     pub local_voice: LocalVoice,
     /// Voix de la bibliothèque Gemini TTS (`voxbridge voices`).
     pub gemini_voice: String,
+    /// Langue du texte lu : une de [`POCKET_LANGUAGES`], variante régionale
+    /// possible (« pt-PT ») pour les voix Gemini.
+    pub language: Lang,
+    /// Voix Pocket (nom Kyutai, « estelle »).
+    pub pocket_voice: String,
 }
 
 impl Default for ReaderConfig {
@@ -374,6 +380,19 @@ impl Default for ReaderConfig {
             engine: ReaderEngine::Gemini,
             local_voice: LocalVoice::default(),
             gemini_voice: DEFAULT_GEMINI_VOICE.to_owned(),
+            language: Lang::new("fr"),
+            pocket_voice: POCKET_DEFAULT_VOICE.to_owned(),
+        }
+    }
+}
+
+impl ReaderConfig {
+    /// Voix locale préférée pour la langue choisie : siwis ne lit que le
+    /// français, Pocket la remplace ailleurs.
+    pub fn preferred_local_voice(&self) -> LocalVoice {
+        match self.local_voice {
+            LocalVoice::Siwis if self.language.primary() != "fr" => LocalVoice::Pocket,
+            voice => voice,
         }
     }
 }
@@ -1201,6 +1220,19 @@ mod tests {
         let old: ReaderConfig = toml::from_str("engine = \"local\"").unwrap();
         assert_eq!(old.engine, ReaderEngine::Local);
         assert_eq!(old.local_voice, LocalVoice::Pocket);
+        // Fichier d'avant le choix de la langue : français, Estelle.
+        assert_eq!(old.language, Lang::new("fr"));
+        assert_eq!(old.pocket_voice, POCKET_DEFAULT_VOICE);
+        let siwis = ReaderConfig {
+            local_voice: LocalVoice::Siwis,
+            ..ReaderConfig::default()
+        };
+        assert_eq!(siwis.preferred_local_voice(), LocalVoice::Siwis);
+        let german = ReaderConfig {
+            language: Lang::new("de"),
+            ..siwis
+        };
+        assert_eq!(german.preferred_local_voice(), LocalVoice::Pocket);
         assert_eq!(cfg.gemini.model, "gemini-3.5-live-translate-preview");
         assert_eq!(
             cfg.gemini.tts_models,

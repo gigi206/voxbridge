@@ -179,7 +179,10 @@ fn listen(
     }
     let heard = engine.source.unwrap_or_else(|| Lang::new(Lang::AUTO));
     let lang = language(LocalAsr::Nemotron, &heard)?;
-    let nemotron = Nemotron::load(&installed(AsrModel::Nemotron, "modèle Nemotron")?, NEMOTRON_THREADS)?;
+    let nemotron = Nemotron::load(
+        &installed(AsrModel::Nemotron, "modèle Nemotron")?,
+        NEMOTRON_THREADS,
+    )?;
     let silero = installed(AsrModel::Silero, "détecteur de parole Silero")?.join(asr::SILERO.0);
     let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
     let mut pipeline = LocalSubtitles::new(SubtitleModels::Nemotron(nemotron), vad, &lang);
@@ -377,7 +380,10 @@ mod tests {
         assert!(voxbridge_pocket::VOICES.contains(&voxbridge_core::config::POCKET_DEFAULT_VOICE));
         for code in codes {
             let lang = Lang::new(code);
-            assert!(voxbridge_core::local_translation::target_name(&lang).is_some(), "{code}");
+            assert!(
+                voxbridge_core::local_translation::target_name(&lang).is_some(),
+                "{code}"
+            );
         }
         assert!(pocket(&Lang::new("ja"), "estelle").is_err());
         assert!(pocket(&Lang::new("fr"), "personne").is_err());

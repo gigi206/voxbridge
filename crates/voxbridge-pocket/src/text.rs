@@ -263,7 +263,10 @@ mod tests {
             assert_eq!(one(text), read, "{text:?}");
         }
         for empty in ["", "  \n ", "***", "🎉", "—", "...", "日本語"] {
-            assert!(pieces(empty, Language::French, 50, words).is_empty(), "{empty:?}");
+            assert!(
+                pieces(empty, Language::French, 50, words).is_empty(),
+                "{empty:?}"
+            );
         }
     }
 
@@ -307,18 +310,31 @@ mod tests {
             en("GDP is 3.5% lower, or $1.5 billion; 1,500 jobs at 3:30 pm."),
             "GDP is 3.5% lower, or $1.5 billion, 1,500 jobs at 3:30 pm."
         );
-        assert_eq!(en("The UK and the US: €25 each."), "The UK and the US: 25 euros each.");
+        assert_eq!(
+            en("The UK and the US: €25 each."),
+            "The UK and the US: 25 euros each."
+        );
         assert_eq!(en("One.Two"), "One. Two.");
     }
 
     #[test]
     fn pieces_stay_under_the_limit() {
         assert_eq!(
-            pieces("Un deux. Trois quatre cinq. Six.", Language::French, 4, words),
+            pieces(
+                "Un deux. Trois quatre cinq. Six.",
+                Language::French,
+                4,
+                words
+            ),
             ["Un deux.", "Trois quatre cinq. Six."]
         );
         assert_eq!(
-            pieces("Un deux, trois quatre cinq, six.", Language::French, 4, words),
+            pieces(
+                "Un deux, trois quatre cinq, six.",
+                Language::French,
+                4,
+                words
+            ),
             ["Un deux.", "Trois quatre cinq, six."]
         );
         let long = "mot ".repeat(100);

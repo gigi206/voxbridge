@@ -57,8 +57,25 @@ fn tongue(language: Language) -> &'static Tongue {
 // ---------------------------------------------------------------- allemand
 
 const DE_UNITS: [&str; 20] = [
-    "null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn",
-    "elf", "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn", "achtzehn",
+    "null",
+    "eins",
+    "zwei",
+    "drei",
+    "vier",
+    "fünf",
+    "sechs",
+    "sieben",
+    "acht",
+    "neun",
+    "zehn",
+    "elf",
+    "zwölf",
+    "dreizehn",
+    "vierzehn",
+    "fünfzehn",
+    "sechzehn",
+    "siebzehn",
+    "achtzehn",
     "neunzehn",
 ];
 const DE_TENS: [&str; 10] = [
@@ -72,7 +89,11 @@ fn de_99(n: u64, prefix: bool) -> String {
         1 if prefix => "ein".into(),
         0..20 => DE_UNITS[n as usize].into(),
         _ if u == 0 => DE_TENS[t].into(),
-        _ => format!("{}und{}", if u == 1 { "ein" } else { DE_UNITS[u] }, DE_TENS[t]),
+        _ => format!(
+            "{}und{}",
+            if u == 1 { "ein" } else { DE_UNITS[u] },
+            DE_TENS[t]
+        ),
     }
 }
 fn de_999(n: u64, prefix: bool) -> String {
@@ -123,7 +144,11 @@ fn de_year(n: u64) -> String {
     match n {
         1100..2000 => {
             let r = n % 100;
-            let tail = if r > 0 { de_99(r, false) } else { String::new() };
+            let tail = if r > 0 {
+                de_99(r, false)
+            } else {
+                String::new()
+            };
             format!("{}hundert{tail}", de_99(n / 100, true))
         }
         _ => de_cardinal(n),
@@ -166,21 +191,66 @@ static GERMAN: Tongue = Tongue {
     dollar: ("Dollar", "Dollar"),
     pound: ("Pfund", "Pfund"),
     months: [
-        "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September",
-        "Oktober", "November", "Dezember",
+        "Januar",
+        "Februar",
+        "März",
+        "April",
+        "Mai",
+        "Juni",
+        "Juli",
+        "August",
+        "September",
+        "Oktober",
+        "November",
+        "Dezember",
     ],
 };
 
 // ---------------------------------------------------------------- espagnol
 
 const ES_UNITS: [&str; 30] = [
-    "cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez",
-    "once", "doce", "trece", "catorce", "quince", "dieciséis", "diecisiete", "dieciocho",
-    "diecinueve", "veinte", "veintiuno", "veintidós", "veintitrés", "veinticuatro",
-    "veinticinco", "veintiséis", "veintisiete", "veintiocho", "veintinueve",
+    "cero",
+    "uno",
+    "dos",
+    "tres",
+    "cuatro",
+    "cinco",
+    "seis",
+    "siete",
+    "ocho",
+    "nueve",
+    "diez",
+    "once",
+    "doce",
+    "trece",
+    "catorce",
+    "quince",
+    "dieciséis",
+    "diecisiete",
+    "dieciocho",
+    "diecinueve",
+    "veinte",
+    "veintiuno",
+    "veintidós",
+    "veintitrés",
+    "veinticuatro",
+    "veinticinco",
+    "veintiséis",
+    "veintisiete",
+    "veintiocho",
+    "veintinueve",
 ];
 const ES_TENS: [&str; 10] = [
-    "", "", "", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa",
+    "",
+    "",
+    "",
+    "treinta",
+    "cuarenta",
+    "cincuenta",
+    "sesenta",
+    "setenta",
+    "ochenta",
+    "noventa",
 ];
 const ES_HUNDREDS: [&str; 10] = [
     "",
@@ -301,8 +371,18 @@ static SPANISH: Tongue = Tongue {
     dollar: ("dólar", "dólares"),
     pound: ("libra", "libras"),
     months: [
-        "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
-        "octubre", "noviembre", "diciembre",
+        "enero",
+        "febrero",
+        "marzo",
+        "abril",
+        "mayo",
+        "junio",
+        "julio",
+        "agosto",
+        "septiembre",
+        "octubre",
+        "noviembre",
+        "diciembre",
     ],
 };
 
@@ -331,7 +411,15 @@ const IT_UNITS: [&str; 20] = [
     "diciannove",
 ];
 const IT_TENS: [&str; 10] = [
-    "", "", "venti", "trenta", "quaranta", "cinquanta", "sessanta", "settanta", "ottanta",
+    "",
+    "",
+    "venti",
+    "trenta",
+    "quaranta",
+    "cinquanta",
+    "sessanta",
+    "settanta",
+    "ottanta",
     "novanta",
 ];
 
@@ -494,7 +582,15 @@ const PT_UNITS: [&str; 20] = [
     "dezenove",
 ];
 const PT_TENS: [&str; 10] = [
-    "", "", "vinte", "trinta", "quarenta", "cinquenta", "sessenta", "setenta", "oitenta",
+    "",
+    "",
+    "vinte",
+    "trinta",
+    "quarenta",
+    "cinquenta",
+    "sessenta",
+    "setenta",
+    "oitenta",
     "noventa",
 ];
 const PT_HUNDREDS: [&str; 10] = [
@@ -569,8 +665,8 @@ fn pt_cardinal(n: u64) -> String {
 }
 fn pt_ordinal(n: u64, female: bool) -> String {
     const M: [&str; 10] = [
-        "primeiro", "segundo", "terceiro", "quarto", "quinto", "sexto", "sétimo", "oitavo",
-        "nono", "décimo",
+        "primeiro", "segundo", "terceiro", "quarto", "quinto", "sexto", "sétimo", "oitavo", "nono",
+        "décimo",
     ];
     match n {
         1..=10 => {
@@ -807,7 +903,10 @@ fn is_one(s: &str) -> bool {
     s == "1"
 }
 
-type Rule = (Regex, Box<dyn Fn(&Tongue, &Captures) -> String + Send + Sync>);
+type Rule = (
+    Regex,
+    Box<dyn Fn(&Tongue, &Captures) -> String + Send + Sync>,
+);
 
 fn rule(p: &str, f: impl Fn(&Tongue, &Captures) -> String + Send + Sync + 'static) -> Rule {
     // ~ : espace facultative (insécable comprise) ; N : nombre, décimales
@@ -867,19 +966,33 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"(\d)~[-–]~(\d)", |t, c| {
             format!("{} {} {}", &c[1], t.range, &c[2])
         }),
-        rule(r"<N>~%", |t, c| format!("{} {}", number(t, &c[1]), t.percent)),
+        rule(r"<N>~%", |t, c| {
+            format!("{} {}", number(t, &c[1]), t.percent)
+        }),
         rule(r"<N>~°~[CF]?\b", |t, c| {
             let (one, many) = t.degree;
-            format!("{} {}", number(t, &c[1]), if is_one(&c[1]) { one } else { many })
+            format!(
+                "{} {}",
+                number(t, &c[1]),
+                if is_one(&c[1]) { one } else { many }
+            )
         }),
         // Monnaies avant ou après le nombre.
         rule(r"([€$£])~<N>", |t, c| {
             let (one, many) = currency(t, &c[1]);
-            format!("{} {}", number(t, &c[2]), if is_one(&c[2]) { one } else { many })
+            format!(
+                "{} {}",
+                number(t, &c[2]),
+                if is_one(&c[2]) { one } else { many }
+            )
         }),
         rule(r"<N>~([€$£])", |t, c| {
             let (one, many) = currency(t, &c[2]);
-            format!("{} {}", number(t, &c[1]), if is_one(&c[1]) { one } else { many })
+            format!(
+                "{} {}",
+                number(t, &c[1]),
+                if is_one(&c[1]) { one } else { many }
+            )
         }),
         // Ordinaux « 1º », « 2ª », « 3.º ».
         rule(r"\b(\d+)\.?([ºª])", |t, c| {
@@ -891,10 +1004,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         // Nombres, même collés à des lettres (« MP3 »).
         rule(r"(\p{L}-?)?<N>(\p{L})?", |t, c| {
-            let before = c
-                .get(1)
-                .map_or(String::new(), |m| format!("{} ", m.as_str().trim_end_matches('-')));
-            let after = c.get(3).map_or(String::new(), |m| format!(" {}", m.as_str()));
+            let before = c.get(1).map_or(String::new(), |m| {
+                format!("{} ", m.as_str().trim_end_matches('-'))
+            });
+            let after = c
+                .get(3)
+                .map_or(String::new(), |m| format!(" {}", m.as_str()));
             format!("{before}{}{after}", number(t, &c[2]))
         }),
     ]
@@ -922,7 +1037,10 @@ static DAY_MONTH: LazyLock<Vec<(Language, Regex)>> = LazyLock::new(|| {
             .replace("MONTHS", &month_names(t))
             .replace('~', r"[^\S\r\n]?")
             .replace(r"\d", "[0-9]");
-        (language, Regex::new(&format!("(?i){p}")).expect("expression valide"))
+        (
+            language,
+            Regex::new(&format!("(?i){p}")).expect("expression valide"),
+        )
     })
     .collect()
 });
@@ -1099,15 +1217,27 @@ mod tests {
     #[test]
     fn sentences() {
         let de = |s| spell_out(s, Language::German);
-        assert_eq!(de("um bis zu 8% niedriger"), "um bis zu acht Prozent niedriger");
+        assert_eq!(
+            de("um bis zu 8% niedriger"),
+            "um bis zu acht Prozent niedriger"
+        );
         assert_eq!(
             de("am 31. Januar 2020 unterzeichnet"),
             "am einunddreißigsten Januar zweitausendzwanzig unterzeichnet"
         );
-        assert_eq!(de("beginnt um 15:30 Uhr"), "beginnt um fünfzehn Uhr dreißig");
-        assert_eq!(de("kostet 25 € pro Person"), "kostet fünfundzwanzig Euro pro Person");
+        assert_eq!(
+            de("beginnt um 15:30 Uhr"),
+            "beginnt um fünfzehn Uhr dreißig"
+        );
+        assert_eq!(
+            de("kostet 25 € pro Person"),
+            "kostet fünfundzwanzig Euro pro Person"
+        );
         assert_eq!(de("3,5 Millionen"), "drei Komma fünf Millionen");
-        assert_eq!(de("1.248 Menschen"), "eintausendzweihundertachtundvierzig Menschen");
+        assert_eq!(
+            de("1.248 Menschen"),
+            "eintausendzweihundertachtundvierzig Menschen"
+        );
         assert_eq!(de("im Jahr 1990"), "im Jahr neunzehnhundertneunzig");
         let es = |s| spell_out(s, Language::Spanish);
         assert_eq!(
@@ -1132,7 +1262,10 @@ mod tests {
 
     #[test]
     fn english_keeps_digits_but_names_currencies() {
-        assert_eq!(english("costs €25 and 3% more"), "costs 25 euros and 3% more");
+        assert_eq!(
+            english("costs €25 and 3% more"),
+            "costs 25 euros and 3% more"
+        );
         assert_eq!(english("10 £ or 1,500€"), "10 pounds or 1,500 euros");
         assert_eq!(english("In 2016, $5"), "In 2016, $5");
     }

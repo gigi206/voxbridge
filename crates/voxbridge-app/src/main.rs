@@ -237,9 +237,16 @@ struct ReadArgs {
     #[arg(long, value_enum, default_value_t = ReaderArg::Gemini)]
     engine: ReaderArg,
     /// Voix locale (défaut : celle de la configuration ; l'autre sert si elle
-    /// seule est téléchargée).
+    /// seule est téléchargée ; siwis : français seulement).
     #[arg(long, value_enum)]
     local_voice: Option<LocalVoiceArg>,
+    /// Langue du texte, pour la voix locale (défaut : celle de la
+    /// configuration ; en, fr, de, es, it, pt, nl).
+    #[arg(long)]
+    lang: Option<String>,
+    /// Voix Pocket (défaut : celle de la configuration ; estelle, alba…).
+    #[arg(long)]
+    pocket_voice: Option<String>,
     /// Texte à lire (sinon `--file`).
     #[arg(required_unless_present = "file", conflicts_with = "file")]
     text: Vec<String>,
@@ -286,10 +293,17 @@ fn main() -> Result<()> {
                         ReaderArg::Gemini => ReaderEngine::Gemini,
                         ReaderArg::Local => ReaderEngine::Local,
                     },
-                    local_voice: local_voice::installed(match args.local_voice {
-                        Some(voice) => voice.into(),
-                        None => settings::peek().reader.local_voice,
-                    }),
+                    local_voice: {
+                        let reader = settings::peek().reader;
+                        local_voice::installed(
+                            args.local_voice.map_or(reader.local_voice, Into::into),
+                            &args
+                                .lang
+                                .as_deref()
+                                .map_or(reader.language, voxbridge_core::config::Lang::new),
+                            args.pocket_voice.as_deref().unwrap_or(&reader.pocket_voice),
+                        )
+                    },
                     models: match args.model {
                         Some(model) => vec![model],
                         None => settings::peek().gemini.tts_models,

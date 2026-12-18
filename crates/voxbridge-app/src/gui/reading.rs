@@ -4,20 +4,46 @@
 use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
-use voxbridge_core::config::{LocalVoice, ReaderEngine};
+use voxbridge_core::config::{Lang, LocalVoice, ReaderEngine};
 use voxbridge_gemini::models::Family;
 use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
 
 use super::VoxApp;
-use super::local_models::LocalModel;
+use super::local_models::{LocalModel, PocketChoice};
 use super::models::model_combo;
+use crate::local_voice::{self, Speaker};
 use crate::reader::{self, ReadSettings, ReaderEvent, ReaderHandle};
-use crate::{local_voice, secrets, theme};
+use crate::{secrets, theme};
 
-/// Phrase lue par « Écouter ».
-const PREVIEW_TEXT: &str = "Bonjour ! Voici ma voix pour la lecture à voix haute.";
-/// Langues des voix proposées.
-const VOICE_LANGUAGES: &[&str] = &["fr-FR"];
+/// Phrase lue par « Écouter », dans la langue choisie.
+fn preview_text(lang: &Lang) -> &'static str {
+    match lang.primary().as_str() {
+        "en" => "Hello! This is my voice for reading aloud.",
+        "de" => "Hallo! Das ist meine Stimme zum Vorlesen.",
+        "es" => "¡Hola! Esta es mi voz para la lectura en voz alta.",
+        "it" => "Ciao! Questa è la mia voce per la lettura ad alta voce.",
+        "pt" => "Olá! Esta é a minha voz para a leitura em voz alta.",
+        "nl" => "Hallo! Dit is mijn stem om voor te lezen.",
+        _ => "Bonjour ! Voici ma voix pour la lecture à voix haute.",
+    }
+}
+
+/// Langues des voix Gemini demandées (celles de Pocket, variantes régionales
+/// comprises ; le français : France seulement, comme avant). Relevé le
+/// 2026-12-18 : 2 150 voix, de 22 (es-ES) à 217 (en-US) par langue.
+const VOICE_LANGUAGES: &[&str] = &[
+    "en-US", "en-GB", "en-AU", "en-CA", "en-IE", "en-IN", "en-KE", "en-NZ", "en-PH", "en-ZA",
+    "fr-FR", "de-DE", "de-CH", "es-ES", "es-419", "it-IT", "nl-NL", "pt-BR", "pt-PT",
+];
+
+/// Voix Gemini de la langue `lang` (région comprise si elle est donnée).
+fn speaks(v: &Voice, lang: &Lang) -> bool {
+    if lang.as_str().contains(['-', '_']) {
+        v.language_code.eq_ignore_ascii_case(lang.as_str())
+    } else {
+        Lang::new(&v.language_code).primary() == lang.primary()
+    }
+}
 
 /// Liste des voix, lue chez Google à la première ouverture de l'onglet.
 pub(super) enum VoiceList {
@@ -97,14 +123,21 @@ fn age(description: &str) -> Option<u32> {
     description.split_once("-year-old")?.0.trim().parse().ok()
 }
 
-/// « advisor-1 · femme, 36 ans · médium ».
-fn voice_label(v: &Voice) -> String {
-    let short = v.id.strip_prefix("fr-fr-").unwrap_or(&v.id);
+/// « advisor-1 · femme, 36 ans · médium » ; « · en-GB » si la langue en a
+/// plusieurs variantes dans la liste (`regions`).
+fn voice_label(v: &Voice, regions: bool) -> String {
+    let prefix = format!("{}-", v.language_code.to_ascii_lowercase());
+    let short = v.id.strip_prefix(&prefix).unwrap_or(&v.id);
     let who = match age(&v.description) {
         Some(age) => format!("{}, {age} ans", gender_fr(&v.gender)),
         None => gender_fr(&v.gender).to_owned(),
     };
-    format!("{short} · {who} · {}", pitch_fr(&v.pitch))
+    let label = format!("{short} · {who} · {}", pitch_fr(&v.pitch));
+    if regions {
+        format!("{label} · {}", v.language_code)
+    } else {
+        label
+    }
 }
 
 impl VoxApp {
@@ -158,30 +191,64 @@ impl VoxApp {
         self.reading.voices = VoiceList::Loading(rx);
     }
 
-    /// Voix locale : choix, présence, Télécharger ou Supprimer.
+    /// Langue du texte, puis voix locale : choix, présence, Télécharger ou
+    /// Supprimer (Pocket : langue et voix ; siwis : français seulement).
     fn local_voice_row(&mut self, ui: &mut egui::Ui, running: bool) {
+        let french = self.cfg.reader.language.primary() == "fr";
         ui.add_enabled_ui(!running, |ui| {
-            theme::segmented(
-                ui,
-                &mut self.cfg.reader.local_voice,
-                &[
-                    (
-                        LocalVoice::Pocket,
-                        "Pocket · naturelle",
-                        Some("Voix Estelle : intonation bien plus naturelle."),
-                    ),
-                    (
-                        LocalVoice::Siwis,
-                        "siwis · légère",
-                        Some("Plus petite et moins gourmande, plus mécanique."),
-                    ),
-                ],
-            );
+            egui::Grid::new("lecture_langue_voix")
+                .num_columns(2)
+                .spacing([16.0, 10.0])
+                .show(ui, |ui| {
+                    ui.label(theme::sub("Langue"));
+                    self.pocket_language_cell(ui, PocketChoice::Reader, "langue_lecture");
+                    ui.end_row();
+                    ui.label(theme::sub("Voix locale"));
+                    theme::segmented(
+                        ui,
+                        &mut self.cfg.reader.local_voice,
+                        &[
+                            (
+                                LocalVoice::Pocket,
+                                "Pocket · naturelle",
+                                Some("Sept langues, 27 voix : intonation bien plus naturelle."),
+                            ),
+                            (
+                                LocalVoice::Siwis,
+                                "siwis · légère",
+                                Some(
+                                    "Français seulement ; plus petite et moins gourmande, \
+                                     plus mécanique.",
+                                ),
+                            ),
+                        ],
+                    );
+                    ui.end_row();
+                    match self.cfg.reader.preferred_local_voice() {
+                        LocalVoice::Pocket => {
+                            ui.label(theme::sub("Voix Pocket"));
+                            self.pocket_voice_cell(ui, PocketChoice::Reader, "voix_pocket_lecture");
+                        }
+                        LocalVoice::Siwis => {
+                            ui.label("");
+                            self.local_model_row(ui, LocalModel::Voice(LocalVoice::Siwis));
+                        }
+                    }
+                    ui.end_row();
+                });
         });
-        let chosen = self.cfg.reader.local_voice;
-        self.local_model_row(ui, LocalModel::Voice(chosen));
+        if self.cfg.reader.local_voice == LocalVoice::Siwis && !french {
+            ui.label(theme::hint(
+                "siwis ne lit que le français : la voix Pocket lit à sa place.",
+            ));
+        }
+        let chosen = local_voice::Speaker::new(
+            self.cfg.reader.preferred_local_voice(),
+            &self.cfg.reader.language,
+            &self.cfg.reader.pocket_voice,
+        );
         let used = self.local_voice_used();
-        if let Some(other) = used.filter(|v| *v != chosen) {
+        if let Some(other) = used.filter(|v| Some(*v) != chosen) {
             ui.label(theme::hint(format!(
                 "En attendant, la voix {} (déjà téléchargée) sert à sa place.",
                 other.label()
@@ -196,20 +263,33 @@ impl VoxApp {
             }
         };
         let credit = match chosen {
-            LocalVoice::Pocket => {
-                "Voix Estelle, en français (modèle Pocket TTS de Kyutai, CC-BY 4.0)."
+            Some(Speaker::Siwis) => {
+                "Voix SIWIS (données SIWIS et Hi-Fi TTS, CC-BY 4.0).".to_owned()
             }
-            LocalVoice::Siwis => "Voix SIWIS (données SIWIS et Hi-Fi TTS, CC-BY 4.0).",
+            Some(Speaker::Pocket(language, voice)) => format!(
+                "Voix {}, en {} (modèle Pocket TTS de Kyutai, CC-BY 4.0).",
+                voxbridge_pocket::voice_label(voice),
+                language.label()
+            ),
+            None => String::new(),
         };
         ui.label(theme::hint(format!("{role} {credit}")));
     }
 
     /// Voix locale qui lirait maintenant (même règle que
     /// [`local_voice::installed`], sans relire le disque à chaque image).
-    fn local_voice_used(&mut self) -> Option<LocalVoice> {
-        std::iter::once(self.cfg.reader.local_voice)
+    fn local_voice_used(&mut self) -> Option<Speaker> {
+        let reader = self.cfg.reader.clone();
+        std::iter::once(reader.preferred_local_voice())
             .chain(LocalVoice::ALL)
-            .find(|v| self.local_models.present(LocalModel::Voice(*v)))
+            .filter_map(|v| Speaker::new(v, &reader.language, &reader.pocket_voice))
+            .find(|&speaker| {
+                let model = match speaker {
+                    Speaker::Pocket(language, voice) => LocalModel::PocketVoice(language, voice),
+                    Speaker::Siwis => LocalModel::Voice(LocalVoice::Siwis),
+                };
+                self.local_models.present(model)
+            })
     }
 
     /// Voix Gemini : liste (lue chez Google), essai, description.
@@ -219,20 +299,33 @@ impl VoxApp {
             let current = self.cfg.reader.gemini_voice.clone();
             match &self.reading.voices {
                 VoiceList::Ready(voices) => {
-                    let selected = voices
+                    let lang = &self.cfg.reader.language;
+                    let shown: Vec<&Voice> = voices.iter().filter(|v| speaks(v, lang)).collect();
+                    let regions = shown
+                        .iter()
+                        .any(|v| v.language_code != shown[0].language_code);
+                    // Langue changée : première voix de la nouvelle langue.
+                    if !shown.is_empty() && !shown.iter().any(|v| v.id == current) {
+                        self.cfg.reader.gemini_voice = shown[0].id.clone();
+                    }
+                    let current = self.cfg.reader.gemini_voice.clone();
+                    let selected = shown
                         .iter()
                         .find(|v| v.id == current)
-                        .map_or(current.clone(), voice_label);
+                        .map_or(current.clone(), |v| voice_label(v, regions));
                     egui::ComboBox::from_id_salt("voix_gemini")
                         .width(theme::field_width(ui))
                         .selected_text(selected)
                         .height(360.0)
                         .show_ui(ui, |ui| {
-                            for v in voices {
+                            if shown.is_empty() {
+                                ui.label("aucune voix Gemini dans cette langue");
+                            }
+                            for v in &shown {
                                 ui.selectable_value(
                                     &mut self.cfg.reader.gemini_voice,
                                     v.id.clone(),
-                                    voice_label(v),
+                                    voice_label(v, regions),
                                 )
                                 .on_hover_text(&v.description);
                             }
@@ -253,7 +346,8 @@ impl VoxApp {
                 .on_hover_text("Lit une phrase d'essai (une lecture du quota du jour).")
                 .clicked()
             {
-                self.start_reading(PREVIEW_TEXT, true, ctx);
+                let text = preview_text(&self.cfg.reader.language);
+                self.start_reading(text, true, ctx);
             }
         });
         if let VoiceList::Ready(voices) = &self.reading.voices
@@ -345,7 +439,12 @@ impl VoxApp {
             local_voice: if preview {
                 None
             } else {
-                local_voice::installed(self.cfg.reader.local_voice)
+                let reader = &self.cfg.reader;
+                local_voice::installed(
+                    reader.preferred_local_voice(),
+                    &reader.language,
+                    &reader.pocket_voice,
+                )
             },
             output: None,
             chunk_chars: MAX_CHUNK_CHARS,
@@ -418,7 +517,7 @@ impl VoxApp {
             );
         });
 
-        theme::section(ui, "Voix locale");
+        theme::section(ui, "Langue et voix locale");
         self.local_voice_row(ui, running);
 
         if engine == ReaderEngine::Gemini {
@@ -518,11 +617,21 @@ mod tests {
             pitch: "medium".into(),
             description: "36-year-old Financial Advisor from Paris. Speaks Paris French.".into(),
         };
-        assert_eq!(voice_label(&v), "advisor-1 · femme, 36 ans · médium");
+        assert_eq!(voice_label(&v, false), "advisor-1 · femme, 36 ans · médium");
         let v = Voice {
             description: "Voice is relaxed.".into(),
             ..v
         };
-        assert_eq!(voice_label(&v), "advisor-1 · femme · médium");
+        assert_eq!(voice_label(&v, false), "advisor-1 · femme · médium");
+        let gb = Voice {
+            id: "en-gb-advisor-1".into(),
+            language_code: "en-GB".into(),
+            ..v.clone()
+        };
+        assert_eq!(voice_label(&gb, true), "advisor-1 · femme · médium · en-GB");
+        assert!(speaks(&gb, &Lang::new("en")));
+        assert!(!speaks(&gb, &Lang::new("fr")));
+        assert!(!speaks(&gb, &Lang::new("en-US")));
+        assert!(speaks(&v, &Lang::new("fr")));
     }
 }
