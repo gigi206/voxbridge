@@ -58,23 +58,24 @@ impl Speaker {
     }
 }
 
-/// Voix à utiliser pour un texte en `lang` : `preferred`, sinon l'autre si
-/// elle seule est là (siwis : français seulement).
+/// Voix choisie pour un texte en `lang` (siwis hors du français : Pocket,
+/// annoncé à l'écran) ; jamais une autre à sa place.
+pub fn chosen(choice: LocalVoice, lang: &Lang, pocket_voice: &str) -> Option<Speaker> {
+    let choice = match choice {
+        LocalVoice::Siwis if lang.primary() != "fr" => LocalVoice::Pocket,
+        voice => voice,
+    };
+    Speaker::new(choice, lang, pocket_voice)
+}
+
+/// La voix choisie et son dossier, si elle est téléchargée.
 pub fn installed(
-    preferred: LocalVoice,
+    choice: LocalVoice,
     lang: &Lang,
     pocket_voice: &str,
 ) -> Option<(Speaker, PathBuf)> {
-    first_installed(preferred, |v| {
-        let speaker = Speaker::new(v, lang, pocket_voice)?;
-        Some((speaker, speaker.dir()?))
-    })
-}
-
-fn first_installed<T>(preferred: LocalVoice, found: impl Fn(LocalVoice) -> Option<T>) -> Option<T> {
-    std::iter::once(preferred)
-        .chain(LocalVoice::ALL)
-        .find_map(found)
+    let speaker = chosen(choice, lang, pocket_voice)?;
+    Some((speaker, speaker.dir()?))
 }
 
 /// À télécharger, puis occupé sur le disque (octets).
@@ -152,15 +153,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_other_voice_serves_when_the_chosen_one_is_absent() {
-        let only = |here: LocalVoice| move |v: LocalVoice| (v == here).then_some(v);
-        for preferred in LocalVoice::ALL {
-            for here in LocalVoice::ALL {
-                assert_eq!(first_installed(preferred, only(here)), Some(here));
-            }
-            assert_eq!(first_installed(preferred, |_| None::<LocalVoice>), None);
-            assert_eq!(first_installed(preferred, Some), Some(preferred));
-        }
+    fn the_chosen_voice_is_never_replaced() {
+        let fr = Lang::new("fr");
+        assert_eq!(
+            chosen(LocalVoice::Pocket, &fr, "alba"),
+            Some(Speaker::Pocket(Language::French, "alba"))
+        );
+        assert_eq!(chosen(LocalVoice::Siwis, &fr, "alba"), Some(Speaker::Siwis));
+        // siwis ne lit que le français : Pocket, annoncé à l'écran.
+        assert_eq!(
+            chosen(LocalVoice::Siwis, &Lang::new("de"), "juergen"),
+            Some(Speaker::Pocket(Language::German, "juergen"))
+        );
+        // Voix Pocket absente : rien, pas siwis à sa place.
+        assert!(installed(LocalVoice::Pocket, &fr, "personne").is_none());
     }
 
     #[test]

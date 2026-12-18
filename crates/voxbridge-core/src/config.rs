@@ -362,8 +362,8 @@ impl LocalVoice {
 #[serde(default)]
 pub struct ReaderConfig {
     pub engine: ReaderEngine,
-    /// Voix locale préférée ; l'autre sert si elle seule est téléchargée
-    /// (siwis : français seulement).
+    /// Voix locale choisie, jamais remplacée par une autre (siwis : français
+    /// seulement, Pocket lit ailleurs).
     pub local_voice: LocalVoice,
     /// Voix de la bibliothèque Gemini TTS (`voxbridge voices`).
     pub gemini_voice: String,

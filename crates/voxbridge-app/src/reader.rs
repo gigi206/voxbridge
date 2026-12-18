@@ -283,7 +283,7 @@ pub fn start(
     })
 }
 
-const LOCAL_MISSING: &str = "voix locale absente : la télécharger";
+const LOCAL_MISSING: &str = "voix locale choisie absente : la télécharger";
 
 /// Audio d'avance (file + ring), en durée (à la fréquence de Gemini, la plus
 /// haute : l'avance de la voix locale est un peu sous-estimée).

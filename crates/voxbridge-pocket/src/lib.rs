@@ -113,6 +113,36 @@ impl Language {
     }
 }
 
+/// Langue du locuteur d'origine de chaque voix (enregistrements cités par le
+/// programme officiel v4.0.1, `_ORIGINS_OF_PREDEFINED_VOICES`) : toutes
+/// parlent les sept langues, avec l'accent de leur locuteur.
+pub fn origin(voice: &str) -> Language {
+    match voice {
+        "estelle" => Language::French,
+        "daan" => Language::Dutch,
+        "juergen" => Language::German,
+        "lola" => Language::Spanish,
+        "giovanni" => Language::Italian,
+        "rafael" => Language::Portuguese,
+        _ => Language::English,
+    }
+}
+
+/// Voix par défaut de la langue dans le programme officiel
+/// (`DEFAULT_VOICE_FOR_LANGUAGE`, Alba sinon) : son locuteur la parle
+/// d'origine.
+pub fn native_voice(language: Language) -> &'static str {
+    match language {
+        Language::English => "alba",
+        Language::French => "estelle",
+        Language::German => "juergen",
+        Language::Spanish => "lola",
+        Language::Italian => "giovanni",
+        Language::Portuguese => "rafael",
+        Language::Dutch => "daan",
+    }
+}
+
 /// Nom d'une voix pour l'interface (« bill_boerst » → « Bill Boerst »).
 pub fn voice_label(voice: &str) -> String {
     voice
@@ -305,6 +335,20 @@ mod tests {
         assert!(files[1].2.starts_with("6211acff"));
         assert_eq!(files[2].0, "estelle.safetensors");
         assert!(files[2].2.starts_with("d9efd556"));
+    }
+
+    #[test]
+    fn each_voice_has_one_origin() {
+        let count = |l: Language| VOICES.iter().filter(|&&v| origin(v) == l).count();
+        assert_eq!(count(Language::English), 21);
+        for l in Language::ALL {
+            let native = native_voice(l);
+            assert!(VOICES.contains(&native), "{native}");
+            assert_eq!(origin(native), l, "{native}");
+            if l != Language::English {
+                assert_eq!(count(l), 1, "{l:?}");
+            }
+        }
     }
 
     #[test]

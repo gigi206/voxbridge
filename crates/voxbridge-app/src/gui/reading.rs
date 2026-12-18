@@ -242,18 +242,11 @@ impl VoxApp {
                 "siwis ne lit que le français : la voix Pocket lit à sa place.",
             ));
         }
-        let chosen = local_voice::Speaker::new(
-            self.cfg.reader.preferred_local_voice(),
+        let chosen = local_voice::chosen(
+            self.cfg.reader.local_voice,
             &self.cfg.reader.language,
             &self.cfg.reader.pocket_voice,
         );
-        let used = self.local_voice_used();
-        if let Some(other) = used.filter(|v| Some(*v) != chosen) {
-            ui.label(theme::hint(format!(
-                "En attendant, la voix {} (déjà téléchargée) sert à sa place.",
-                other.label()
-            )));
-        }
         let role = match self.cfg.reader.engine {
             ReaderEngine::Gemini => {
                 "Prend le relais quand les quotas Gemini du jour sont épuisés ou sans réseau."
@@ -276,20 +269,25 @@ impl VoxApp {
         ui.label(theme::hint(format!("{role} {credit}")));
     }
 
-    /// Voix locale qui lirait maintenant (même règle que
-    /// [`local_voice::installed`], sans relire le disque à chaque image).
-    fn local_voice_used(&mut self) -> Option<Speaker> {
-        let reader = self.cfg.reader.clone();
-        std::iter::once(reader.preferred_local_voice())
-            .chain(LocalVoice::ALL)
-            .filter_map(|v| Speaker::new(v, &reader.language, &reader.pocket_voice))
-            .find(|&speaker| {
-                let model = match speaker {
-                    Speaker::Pocket(language, voice) => LocalModel::PocketVoice(language, voice),
-                    Speaker::Siwis => LocalModel::Voice(LocalVoice::Siwis),
-                };
-                self.local_models.present(model)
-            })
+    /// Voix locale choisie si elle est téléchargée (même règle que
+    /// [`local_voice::installed`], sans relire le disque à chaque image) ;
+    /// sinon son nom, pour le dire.
+    fn local_voice_used(&mut self) -> Result<Speaker, String> {
+        let reader = &self.cfg.reader;
+        let Some(speaker) =
+            local_voice::chosen(reader.local_voice, &reader.language, &reader.pocket_voice)
+        else {
+            return Err("voix locale".into());
+        };
+        let model = match speaker {
+            Speaker::Pocket(language, voice) => LocalModel::PocketVoice(language, voice),
+            Speaker::Siwis => LocalModel::Voice(LocalVoice::Siwis),
+        };
+        if self.local_models.present(model) {
+            Ok(speaker)
+        } else {
+            Err(format!("voix {}", speaker.label()))
+        }
     }
 
     /// Voix Gemini : liste (lue chez Google), essai, description.
@@ -440,11 +438,7 @@ impl VoxApp {
                 None
             } else {
                 let reader = &self.cfg.reader;
-                local_voice::installed(
-                    reader.preferred_local_voice(),
-                    &reader.language,
-                    &reader.pocket_voice,
-                )
+                local_voice::installed(reader.local_voice, &reader.language, &reader.pocket_voice)
             },
             output: None,
             chunk_chars: MAX_CHUNK_CHARS,
@@ -517,7 +511,13 @@ impl VoxApp {
             );
         });
 
-        theme::section(ui, "Langue et voix locale");
+        theme::section(
+            ui,
+            match engine {
+                ReaderEngine::Gemini => "Langue et voix locale (relais de Gemini)",
+                ReaderEngine::Local => "Langue et voix locale",
+            },
+        );
         self.local_voice_row(ui, running);
 
         if engine == ReaderEngine::Gemini {
@@ -525,7 +525,9 @@ impl VoxApp {
             self.gemini_model_rows(ui, running);
         }
 
-        let local_ready = self.local_voice_used().is_some();
+        let local = self.local_voice_used();
+        let local_ready = local.is_ok();
+        let missing = local.err().unwrap_or_default();
         theme::section(ui, "Texte");
         let chars = self.reading.text.chars().count();
         theme::sunken(ui, egui::Margin::same(8), |ui| {
@@ -561,7 +563,15 @@ impl VoxApp {
                     ReaderEngine::Local => local_ready,
                 };
                 let enabled = ready && !self.reading.text.trim().is_empty();
-                if theme::primary_button(ui, enabled, "▶  Lire").clicked() {
+                let button = theme::primary_button(ui, enabled, "▶  Lire");
+                let button = if engine == ReaderEngine::Local && !local_ready {
+                    button.on_disabled_hover_text(format!(
+                        "{missing} pas encore téléchargée : « Télécharger » ci-dessus"
+                    ))
+                } else {
+                    button
+                };
+                if button.clicked() {
                     let text = self.reading.text.clone();
                     self.start_reading(&text, false, ctx);
                 }
@@ -590,8 +600,13 @@ impl VoxApp {
             ReaderEngine::Local if !local_ready => theme::callout(
                 ui,
                 theme::WARNING,
-                "voix locale absente : la télécharger ci-dessus",
+                &format!("{missing} pas encore téléchargée : « Télécharger » ci-dessus"),
             ),
+            ReaderEngine::Gemini if !local_ready => {
+                ui.label(theme::hint(format!(
+                    "Relais local indisponible tant que la {missing} n'est pas téléchargée."
+                )));
+            }
             _ => {}
         }
         if let Some(notice) = &self.reading.notice {

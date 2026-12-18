@@ -186,10 +186,10 @@ struct IncomingArgs {
     /// Langue entendue, pour le moteur local (défaut : détection automatique).
     #[arg(long)]
     source: Option<String>,
-    /// Voix Pocket du moteur local : nom Kyutai (estelle, alba, bill_boerst…,
-    /// 27 par langue).
-    #[arg(long, default_value = voxbridge_core::config::POCKET_DEFAULT_VOICE)]
-    voice: String,
+    /// Voix Pocket du moteur local : nom Kyutai (estelle, juergen, alba…,
+    /// 27 ; défaut : celle dont la langue cible est la langue d'origine).
+    #[arg(long)]
+    voice: Option<String>,
     /// Ce que tu entends du son original.
     #[arg(long, value_enum, default_value_t = ModeArg::Ducked)]
     mode: ModeArg,
@@ -236,8 +236,8 @@ struct ReadArgs {
     /// Moteur : gemini (voix locale en relais si elle est téléchargée) ou local.
     #[arg(long, value_enum, default_value_t = ReaderArg::Gemini)]
     engine: ReaderArg,
-    /// Voix locale (défaut : celle de la configuration ; l'autre sert si elle
-    /// seule est téléchargée ; siwis : français seulement).
+    /// Voix locale (défaut : celle de la configuration ; jamais remplacée par
+    /// une autre ; siwis : français seulement, Pocket lit ailleurs).
     #[arg(long, value_enum)]
     local_voice: Option<LocalVoiceArg>,
     /// Langue du texte, pour la voix locale (défaut : celle de la

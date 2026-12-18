@@ -407,6 +407,22 @@ impl LocalModels {
     }
 }
 
+/// « Juergen · allemand » : nom et langue d'origine.
+fn pocket_voice_label(voice: &str) -> String {
+    format!(
+        "{} · {}",
+        voxbridge_pocket::voice_label(voice),
+        voxbridge_pocket::origin(voice).label()
+    )
+}
+
+/// Les 27 voix : celles dont `language` est la langue d'origine d'abord.
+fn voices_for(language: Option<Language>) -> Vec<&'static str> {
+    let mut voices = voxbridge_pocket::VOICES.to_vec();
+    voices.sort_by_key(|&v| Some(voxbridge_pocket::origin(v)) != language);
+    voices
+}
+
 /// Langue et voix Pocket réglées ensemble.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PocketChoice {
@@ -437,7 +453,8 @@ impl VoxApp {
     }
 
     /// Les sept langues de Pocket ; « Télécharger » juste dessous quand la
-    /// langue manque (son modèle et la voix choisie, d'un coup).
+    /// langue manque (son modèle et la voix choisie, d'un coup). Une autre
+    /// langue choisie prend la voix dont c'est la langue d'origine.
     pub(super) fn pocket_language_cell(
         &mut self,
         ui: &mut egui::Ui,
@@ -445,13 +462,20 @@ impl VoxApp {
         id: &str,
     ) {
         ui.vertical(|ui| {
-            let (lang, _) = self.pocket_fields(choice);
+            let (lang, voice) = self.pocket_fields(choice);
+            let before = Language::from_code(lang.as_str());
             super::languages::lang_combo_among(
                 ui,
                 id,
                 lang,
                 &voxbridge_core::config::POCKET_LANGUAGES,
             );
+            let after = Language::from_code(lang.as_str());
+            if let Some(language) = after
+                && after != before
+            {
+                *voice = voxbridge_pocket::native_voice(language).to_owned();
+            }
             if let Some(model @ LocalModel::PocketVoice(language, _)) = self.pocket_model(choice)
                 && !voxbridge_pocket::language_installed(language)
             {
@@ -468,24 +492,24 @@ impl VoxApp {
             let language = Language::from_code(lang.as_str());
             egui::ComboBox::from_id_salt(id)
                 .width(theme::field_width(ui))
-                .selected_text(voxbridge_pocket::voice_label(chosen))
+                .selected_text(pocket_voice_label(chosen))
                 .height(320.0)
                 .show_ui(ui, |ui| {
-                    for &voice in &voxbridge_pocket::VOICES {
+                    for voice in voices_for(language) {
                         let here = language
                             .is_some_and(|l| voxbridge_pocket::installed(l, voice).is_some());
                         let label = if here {
-                            format!("{} · téléchargée", voxbridge_pocket::voice_label(voice))
+                            format!("{} · téléchargée", pocket_voice_label(voice))
                         } else {
-                            voxbridge_pocket::voice_label(voice)
+                            pocket_voice_label(voice)
                         };
                         ui.selectable_value(chosen, voice.to_owned(), label);
                     }
                 })
                 .response
                 .on_hover_text(
-                    "Voix publiées par Kyutai, les mêmes noms dans chaque langue ; \
-                     chacune se télécharge à part.",
+                    "Chaque voix vient d'un locuteur d'une langue (indiquée) : elle parle \
+                     les sept, avec l'accent de son locuteur. Chacune se télécharge à part.",
                 );
             if let Some(model @ LocalModel::PocketVoice(language, _)) = self.pocket_model(choice)
                 && voxbridge_pocket::language_installed(language)
