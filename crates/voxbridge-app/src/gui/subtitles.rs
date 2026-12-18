@@ -189,8 +189,9 @@ fn translation_combo(ui: &mut egui::Ui, on: &mut bool, lang: &mut Lang) {
         "pas de traduction",
     )
     .on_hover_text(
-        "Sous-titres de l'interlocuteur traduits par Gemini. S'il parle déjà cette \
-         langue, ses phrases sont écrites telles quelles.",
+        "Sous-titres de l'interlocuteur traduits : par Gemini avec lui, sur ton ordinateur \
+         (Hy-MT3) avec Nemotron ou Cohere. S'il parle déjà cette langue, ses phrases sont \
+         écrites telles quelles.",
     );
     *on = choice.is_some();
     if let Some(choice) = choice {
@@ -585,14 +586,9 @@ impl VoxApp {
                 });
                 ui.end_row();
                 ui.label(theme::sub("Traduire en"));
-                // Gemini seulement : avec un moteur local, « pas de traduction »
-                // grisé ; le choix revient avec Gemini.
-                ui.add_enabled_ui(s.app.is_some() && gemini, |ui| {
-                    let mut on = s.translate && gemini;
-                    translation_combo(ui, &mut on, &mut s.translate_language);
-                    if gemini {
-                        s.translate = on;
-                    }
+                // Gemini, ou Hy-MT3 sur cette machine avec un moteur local.
+                ui.add_enabled_ui(s.app.is_some(), |ui| {
+                    translation_combo(ui, &mut s.translate, &mut s.translate_language);
                 });
                 ui.end_row();
                 ui.label("");
@@ -674,9 +670,22 @@ impl VoxApp {
                 ui.label(theme::hint(format!(
                     "Traduction ≈ 2 s après la fin de chaque phrase.{relay}"
                 )));
+            } else if voxbridge_core::local_translation::target_name(&s.translate_language)
+                .is_none()
+            {
+                ui.label(
+                    theme::hint(
+                        "Hy-MT3 ne connaît pas cette langue : choisir Gemini (ci-dessous) ou \
+                         une autre langue.",
+                    )
+                    .color(theme::WARNING),
+                );
             } else {
                 ui.label(theme::hint(
-                    "La traduction ne marche qu'avec le moteur Gemini (ci-dessous).",
+                    "Traduit sur ton ordinateur par Hy-MT3 : le texte traduit s'écrit ≈ 1 s \
+                     après la parole et se complète pendant qu'elle continue ; phrase complète \
+                     ≈ 2 s après sa fin. Plus littéral que Gemini. Essayé de l'anglais vers le \
+                     français seulement.",
                 ));
             }
         }
@@ -831,10 +840,19 @@ impl VoxApp {
         if speakers {
             models.push(speaker_model(self.cfg.subtitles.speaker_engine));
         }
+        let local_translation = engine != SubtitleEngine::Gemini && translating;
         egui::Grid::new("sous_titres_modeles")
             .num_columns(2)
             .spacing([16.0, 6.0])
             .show(ui, |ui| {
+                if local_translation {
+                    ui.label(theme::sub("Hy-MT3 (traduction)"));
+                    self.local_model_row(ui, LocalModel::HyMt3);
+                    ui.end_row();
+                    ui.label(theme::sub("llama.cpp (serveur)"));
+                    self.local_model_row(ui, LocalModel::LlamaCpp);
+                    ui.end_row();
+                }
                 for m in models {
                     ui.label(theme::sub(match m {
                         AsrModel::Silero => "Silero (découpage)",
@@ -1193,6 +1211,13 @@ impl VoxApp {
 
     /// Le modèle local sert aux sous-titres en cours (arrêt compris : le
     /// moteur local écrit ses dernières phrases).
+    /// Les sous-titres en cours traduisent sur cette machine (Hy-MT3).
+    pub(super) fn subtitles_translate_locally(&self) -> bool {
+        self.subtitles.busy()
+            && voxbridge_core::usages::subtitles_parts(&self.cfg.subtitles)
+                .contains(&voxbridge_core::usages::LocalPart::HyMt3)
+    }
+
     pub(super) fn subtitles_use(&self, model: AsrModel) -> bool {
         self.subtitles.busy()
             && voxbridge_core::usages::subtitles_parts(&self.cfg.subtitles)

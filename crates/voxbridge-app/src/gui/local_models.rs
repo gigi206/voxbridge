@@ -19,6 +19,7 @@ use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
 use crate::assistant::local_server;
+use crate::subtitles::local_translation as hy_mt3;
 use crate::weights_dl::{self, DownloadMsg};
 use crate::{flows, local_voice, theme};
 
@@ -31,8 +32,10 @@ pub(super) enum LocalModel {
     Asr(AsrModel),
     /// Modèle de décision du tri de l'assistant.
     D3Mini,
-    /// Serveur de d3-mini.
+    /// Serveur de d3-mini et de Hy-MT3.
     LlamaCpp,
+    /// Traduction des sous-titres sur cette machine.
+    HyMt3,
 }
 
 impl LocalModel {
@@ -50,6 +53,7 @@ impl LocalModel {
             }
             LocalModel::D3Mini => "modèle d3-mini".to_owned(),
             LocalModel::LlamaCpp => "serveur llama.cpp".to_owned(),
+            LocalModel::HyMt3 => "modèle de traduction Hy-MT3".to_owned(),
         }
     }
 
@@ -58,7 +62,9 @@ impl LocalModel {
         match self {
             LocalModel::Hibiki(_) => ("les", "les"),
             LocalModel::Voice(_) => ("la", "la"),
-            LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp => ("le", "le"),
+            LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp | LocalModel::HyMt3 => {
+                ("le", "le")
+            }
         }
     }
 
@@ -67,7 +73,9 @@ impl LocalModel {
         match self {
             LocalModel::Hibiki(_) => "supprimés",
             LocalModel::Voice(_) => "supprimée",
-            LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp => "supprimé",
+            LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp | LocalModel::HyMt3 => {
+                "supprimé"
+            }
         }
     }
 
@@ -84,6 +92,15 @@ impl LocalModel {
             LocalModel::Asr(AsrModel::Diarizer) => LocalPart::Diarizer,
             // Le serveur sert au même usage que son modèle.
             LocalModel::D3Mini | LocalModel::LlamaCpp => LocalPart::D3Mini,
+            LocalModel::HyMt3 => LocalPart::HyMt3,
+        }
+    }
+
+    /// Usages servis : llama.cpp sert d3-mini et Hy-MT3.
+    pub(super) fn parts(self) -> Vec<LocalPart> {
+        match self {
+            LocalModel::LlamaCpp => vec![LocalPart::D3Mini, LocalPart::HyMt3],
+            other => vec![other.part()],
         }
     }
 
@@ -95,6 +112,7 @@ impl LocalModel {
             // Copies de voxbridge ; celles d'un autre programme : `foreign`.
             LocalModel::D3Mini => local_server::own_gguf().is_some(),
             LocalModel::LlamaCpp => local_server::own_server().is_some(),
+            LocalModel::HyMt3 => hy_mt3::own_gguf().is_some(),
         }
     }
 
@@ -107,6 +125,7 @@ impl LocalModel {
             LocalModel::Asr(m) => Some(m.sizes()),
             LocalModel::D3Mini => Some(local_server::GGUF_SIZES),
             LocalModel::LlamaCpp => Some(local_server::SERVER_SIZES),
+            LocalModel::HyMt3 => Some(hy_mt3::GGUF_SIZES),
         }
     }
 
@@ -114,7 +133,9 @@ impl LocalModel {
     /// pour rien).
     fn unusable(self) -> Option<String> {
         match self {
-            LocalModel::D3Mini | LocalModel::LlamaCpp => local_server::card_fits().err(),
+            LocalModel::D3Mini | LocalModel::LlamaCpp | LocalModel::HyMt3 => {
+                local_server::card_fits().err()
+            }
             _ => None,
         }
     }
@@ -133,6 +154,7 @@ impl LocalModel {
             }
             LocalModel::D3Mini => Some("Hugging Face, ggml-org/vllm-d3-mini-GGUF (Apache-2.0)"),
             LocalModel::LlamaCpp => Some("GitHub, llama.cpp officiel b11815, version Vulkan (MIT)"),
+            LocalModel::HyMt3 => Some("Hugging Face, tencent/Hy-MT3-1.8B-GGUF (Apache-2.0)"),
             _ => None,
         }
     }
@@ -162,6 +184,9 @@ impl LocalModel {
             LocalModel::LlamaCpp => {
                 local_server::own_server_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
             }
+            LocalModel::HyMt3 => {
+                hy_mt3::own_gguf_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
+            }
         }
     }
 
@@ -174,6 +199,9 @@ impl LocalModel {
                 .ok_or_else(|| "dossier personnel introuvable".to_owned())
                 .and_then(|d| voxbridge_fetch::remove_install(&d)),
             LocalModel::LlamaCpp => local_server::own_server_dir()
+                .ok_or_else(|| "dossier personnel introuvable".to_owned())
+                .and_then(|d| voxbridge_fetch::remove_install(&d)),
+            LocalModel::HyMt3 => hy_mt3::own_gguf_dir()
                 .ok_or_else(|| "dossier personnel introuvable".to_owned())
                 .and_then(|d| voxbridge_fetch::remove_install(&d)),
         }
@@ -198,6 +226,9 @@ impl LocalModel {
             }),
             LocalModel::LlamaCpp => spawn_fetch(tx, cancel, notify, |progress, cancel| {
                 local_server::download_server(progress, cancel)
+            }),
+            LocalModel::HyMt3 => spawn_fetch(tx, cancel, notify, |progress, cancel| {
+                hy_mt3::download_gguf(progress, cancel)
             }),
         }
     }
@@ -329,10 +360,18 @@ impl VoxApp {
                 }
             }
             // Le tri peut s'en servir tant que l'assistant tourne.
-            LocalModel::D3Mini | LocalModel::LlamaCpp => self
+            LocalModel::D3Mini => self
                 .assistant
                 .busy()
                 .then_some("l'assistant tourne et peut s'en servir : l'arrêter d'abord"),
+            LocalModel::LlamaCpp | LocalModel::HyMt3 => {
+                if self.subtitles_translate_locally() {
+                    Some("les sous-titres s'en servent : les arrêter d'abord")
+                } else {
+                    (model == LocalModel::LlamaCpp && self.assistant.busy())
+                        .then_some("l'assistant tourne et peut s'en servir : l'arrêter d'abord")
+                }
+            }
         }
     }
 

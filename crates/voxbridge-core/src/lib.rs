@@ -8,6 +8,7 @@ pub mod engine;
 pub mod gapfill;
 pub mod latency;
 pub mod local_decision;
+pub mod local_translation;
 pub mod mix;
 pub mod offers;
 pub mod pcm;

@@ -424,7 +424,7 @@ fn discovery_notes(ui: &mut egui::Ui, d: &Discovery) {
 }
 
 /// Modèles locaux, dans l'ordre de la page.
-const LOCAL_MODELS: [LocalModel; 12] = [
+const LOCAL_MODELS: [LocalModel; 13] = [
     LocalModel::Asr(AsrModel::Cohere),
     LocalModel::Asr(AsrModel::CohereNano),
     LocalModel::Asr(AsrModel::Nemotron),
@@ -435,6 +435,7 @@ const LOCAL_MODELS: [LocalModel; 12] = [
     LocalModel::Asr(AsrModel::Silero),
     LocalModel::Hibiki(HibikiWeights::Q8),
     LocalModel::Hibiki(HibikiWeights::Q6k),
+    LocalModel::HyMt3,
     LocalModel::D3Mini,
     LocalModel::LlamaCpp,
 ];
@@ -451,7 +452,8 @@ fn title(model: LocalModel) -> String {
         LocalModel::Asr(AsrModel::Speakers) => "TitaNet small (empreinte de voix)".into(),
         LocalModel::Asr(AsrModel::Diarizer) => "Nemotron 3 Diarization (suivi des voix)".into(),
         LocalModel::D3Mini => "d3-mini (tri de l'assistant)".into(),
-        LocalModel::LlamaCpp => "llama.cpp (serveur de d3-mini)".into(),
+        LocalModel::HyMt3 => "Hy-MT3 1.8B (traduction des sous-titres)".into(),
+        LocalModel::LlamaCpp => "llama.cpp (serveur de d3-mini et Hy-MT3)".into(),
     }
 }
 
@@ -1103,7 +1105,7 @@ impl VoxApp {
                             .font(theme::semibold(14.0))
                             .color(theme::TEXT),
                     );
-                    let used = served(list, |e| e.parts.contains(&model.part()));
+                    let used = served(list, |e| model.parts().iter().any(|p| e.parts.contains(p)));
                     if used.is_empty() {
                         ui.label(theme::hint("aucun usage actif"));
                     } else {

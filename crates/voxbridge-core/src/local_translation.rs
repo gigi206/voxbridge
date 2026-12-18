@@ -1,0 +1,735 @@
+//! Traduction des sous-titres sur cette machine : Hy-MT3 1.8B (Tencent,
+//! Apache-2.0) servi par `llama-server` (llama.cpp), et la façon d'afficher
+//! la traduction d'une parole encore en cours.
+//!
+//! Mesures du 2026-12-18 (vidéo anglaise de 5 min, Nemotron, RTX 3050 Ti) :
+//! 0,16 s par traduction avec CUDA, 0,18 s avec le llama.cpp Vulkan officiel,
+//! 1,6 Gio de mémoire graphique. Premier français 1,1 s après l'anglais,
+//! phrase complète 2,2 s après la fin de la parole, 1,7 réécriture par
+//! minute à l'écran (32 en retraduisant tout à chaque texte en cours).
+//! Seul l'anglais vers le français a été mesuré.
+//!
+//! [`Streaming`] : les phrases terminées sont figées (traduites une fois) ;
+//! la fin ouverte est retraduite à mesure ; la première traduction s'affiche
+//! tout de suite, ensuite seuls les mots sur lesquels deux traductions
+//! successives s'accordent ; le français affiché est imposé comme début de
+//! la traduction suivante, qui ne fait que le compléter.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
+use std::path::Path;
+
+use crate::config::Lang;
+use crate::stt::SttEvent;
+
+/// Fichier du modèle (dépôt `tencent/Hy-MT3-1.8B-GGUF`), sa taille et son
+/// SHA-256.
+pub const GGUF_NAME: &str = "Hy-MT3-1.8B-Q4_K_M.gguf";
+pub const GGUF_SIZE: u64 = 1_348_432_160;
+pub const GGUF_SHA256: &str = "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942";
+const GGUF_REVISION: &str = "02969629feae5b30a9c084179517a5de188f8862";
+
+/// Adresse de téléchargement, à la version épinglée.
+pub fn gguf_url() -> String {
+    format!("https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/{GGUF_REVISION}/{GGUF_NAME}")
+}
+
+/// Mémoire graphique libre exigée avant le lancement (Mio) : 1 633 à 1 707
+/// mesurés, plus une marge.
+pub const VRAM_NEEDED_MIB: u64 = 1_800;
+
+/// Nom du modèle servi.
+pub const MODEL_ALIAS: &str = "hy-mt3";
+
+/// Arguments de `llama-server`, sur la carte `device` (`CUDA0`, `Vulkan1`…) :
+/// tout le modèle sur la carte, un seul client.
+pub fn server_args(gguf: &Path, port: u16, device: &str) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec!["-m".into(), gguf.into(), "--device".into(), device.into()];
+    for a in [
+        "--alias",
+        MODEL_ALIAS,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &port.to_string(),
+        "-c",
+        "4096",
+        "-np",
+        "1",
+        "-ngl",
+        "99",
+        "--no-webui",
+    ] {
+        args.push(a.into());
+    }
+    args
+}
+
+/// Langues de Hy-MT3 (fiche du modèle) : code, nom anglais (celui de la
+/// consigne).
+const LANGUAGES: &[(&str, &str)] = &[
+    ("zh", "Chinese"),
+    ("zh-Hans", "Chinese"),
+    ("zh-Hant", "Traditional Chinese"),
+    ("yue", "Cantonese"),
+    ("en", "English"),
+    ("fr", "French"),
+    ("pt", "Portuguese"),
+    ("es", "Spanish"),
+    ("ja", "Japanese"),
+    ("tr", "Turkish"),
+    ("ru", "Russian"),
+    ("ar", "Arabic"),
+    ("ko", "Korean"),
+    ("th", "Thai"),
+    ("it", "Italian"),
+    ("de", "German"),
+    ("vi", "Vietnamese"),
+    ("ms", "Malay"),
+    ("id", "Indonesian"),
+    ("tl", "Filipino"),
+    ("fil", "Filipino"),
+    ("hi", "Hindi"),
+    ("pl", "Polish"),
+    ("cs", "Czech"),
+    ("nl", "Dutch"),
+    ("km", "Khmer"),
+    ("my", "Burmese"),
+    ("fa", "Persian"),
+    ("gu", "Gujarati"),
+    ("ur", "Urdu"),
+    ("te", "Telugu"),
+    ("mr", "Marathi"),
+    ("he", "Hebrew"),
+    ("bn", "Bengali"),
+    ("ta", "Tamil"),
+    ("uk", "Ukrainian"),
+    ("bo", "Tibetan"),
+    ("ug", "Uyghur"),
+    ("el", "Greek"),
+    ("cy", "Welsh"),
+    ("si", "Sinhala"),
+    ("ro", "Romanian"),
+    ("ca", "Catalan"),
+    ("pa", "Punjabi"),
+    ("hu", "Hungarian"),
+    ("gl", "Galician"),
+    ("sd", "Sindhi"),
+    ("bg", "Bulgarian"),
+    ("eu", "Basque"),
+    ("as", "Assamese"),
+    ("sr", "Serbian"),
+    ("af", "Afrikaans"),
+    ("or", "Odia"),
+    ("hr", "Croatian"),
+    ("lb", "Luxembourgish"),
+    ("kn", "Kannada"),
+    ("sk", "Slovak"),
+    ("mt", "Maltese"),
+    ("ml", "Malayalam"),
+    ("sl", "Slovenian"),
+    ("eo", "Esperanto"),
+    ("sa", "Sanskrit"),
+    ("sq", "Albanian"),
+    ("yi", "Yiddish"),
+    ("lo", "Lao"),
+    ("mk", "Macedonian"),
+    ("hy", "Armenian"),
+    ("jv", "Javanese"),
+    ("be", "Belarusian"),
+    ("ka", "Georgian"),
+    ("su", "Sundanese"),
+    ("lt", "Lithuanian"),
+    ("az", "Azerbaijani"),
+    ("ceb", "Cebuano"),
+    ("lv", "Latvian"),
+    ("uz", "Uzbek"),
+    ("war", "Waray"),
+    ("et", "Estonian"),
+    ("ky", "Kyrgyz"),
+    ("sw", "Swahili"),
+    ("fi", "Finnish"),
+    ("tk", "Turkmen"),
+    ("am", "Amharic"),
+    ("sv", "Swedish"),
+    ("tg", "Tajik"),
+    ("so", "Somali"),
+    ("da", "Danish"),
+    ("tt", "Tatar"),
+    ("mg", "Malagasy"),
+    ("nb", "Norwegian"),
+    ("no", "Norwegian"),
+    ("ba", "Bashkir"),
+    ("ht", "Haitian Creole"),
+    ("nn", "Norwegian Nynorsk"),
+    ("ku", "Kurdish"),
+    ("is", "Icelandic"),
+    ("ckb", "Central Kurdish"),
+    ("ga", "Irish"),
+    ("ps", "Pashto"),
+    ("gd", "Scottish Gaelic"),
+    ("ne", "Nepali"),
+];
+
+/// Nom anglais de la langue d'arrivée, si Hy-MT3 la connaît (code complet,
+/// puis sa sous-étiquette primaire).
+pub fn target_name(lang: &Lang) -> Option<&'static str> {
+    let code = lang.as_str();
+    let primary = lang.primary();
+    LANGUAGES
+        .iter()
+        .find(|(c, _)| c.eq_ignore_ascii_case(code))
+        .or_else(|| LANGUAGES.iter().find(|(c, _)| *c == primary))
+        .map(|(_, name)| *name)
+}
+
+/// Requête brute de `/completion` : la consigne de la fiche dans le gabarit
+/// de discussion du modèle, suivie de `prefix`, début imposé de la réponse.
+pub fn prompt(target: &str, text: &str, prefix: &str) -> String {
+    format!(
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>Translate the following text into {target}. \
+         Note that you should only output the translated result without any additional \
+         explanation:\n\n{text}<｜hy_Assistant｜>{prefix}"
+    )
+}
+
+/// Traduction complète, début imposé compris.
+pub fn completed(prefix: &str, continuation: &str) -> String {
+    if prefix.is_empty() {
+        continuation.trim().to_owned()
+    } else {
+        format!("{prefix}{continuation}").trim().to_owned()
+    }
+}
+
+/// Au-delà de ce nombre de mots sans fin de phrase, la fin ouverte est
+/// figée à sa dernière virgule (6 mots au moins).
+const COMMA_WORDS: usize = 18;
+const COMMA_MIN_WORDS: usize = 6;
+
+/// Texte à traduire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub segment: u64,
+    pub kind: JobKind,
+    /// Anglais (langue d'origine).
+    pub text: String,
+    /// Début imposé de la traduction (français déjà affiché).
+    pub prefix: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobKind {
+    /// Phrase figée numéro `n` du segment.
+    Frozen(usize),
+    /// Fin ouverte, retraduite à mesure.
+    Tail,
+    /// Reste du texte définitif.
+    Final,
+}
+
+#[derive(Debug, Default)]
+struct Segment {
+    frozen: Vec<String>,
+    frozen_tr: BTreeMap<usize, String>,
+    /// Fin ouverte demandée, et nombre de ses mots déjà traduits.
+    tail: String,
+    tail_words: usize,
+    /// Français affiché de la fin ouverte et l'anglais qu'il couvre.
+    tail_tr: String,
+    tail_src: String,
+    /// Traduction précédente de la fin ouverte et son anglais (accord).
+    prev_tr: String,
+    prev_src: String,
+    /// Texte définitif : bornes, provisoire, traduction du reste.
+    last: Option<(Option<f64>, Option<f64>, bool)>,
+    final_tr: Option<String>,
+    shown: String,
+}
+
+impl Segment {
+    fn reset_tail(&mut self) {
+        self.tail_tr.clear();
+        self.tail_src.clear();
+        self.tail_words = 0;
+        self.prev_tr.clear();
+        self.prev_src.clear();
+    }
+
+    /// Phrases figées en tête de `text`, et leur longueur.
+    fn kept(&self, text: &str) -> (usize, usize) {
+        let mut covered = String::new();
+        let mut keep = 0;
+        for sentence in &self.frozen {
+            let candidate = if covered.is_empty() {
+                sentence.clone()
+            } else {
+                format!("{covered} {sentence}")
+            };
+            if !text.starts_with(&candidate) {
+                break;
+            }
+            covered = candidate;
+            keep += 1;
+        }
+        (keep, covered.len())
+    }
+
+    /// Français à l'écran : phrases figées traduites, dans l'ordre, puis la
+    /// fin (définitive ou ouverte) quand toutes le sont.
+    fn display(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        for i in 0..self.frozen.len() {
+            match self.frozen_tr.get(&i) {
+                Some(t) => parts.push(t),
+                None => return parts.join(" ").trim().to_owned(),
+            }
+        }
+        parts.push(self.final_tr.as_deref().unwrap_or(&self.tail_tr));
+        parts
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim()
+            .to_owned()
+    }
+}
+
+/// Mots en commun en tête de `a` et `b`.
+fn common_words(a: &str, b: &str) -> usize {
+    a.split_whitespace()
+        .zip(b.split_whitespace())
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+fn ends_sentence(s: &str) -> bool {
+    s.ends_with(['.', '?', '!'])
+}
+
+/// Phrases de `rest` terminées par une ponctuation suivie d'une espace ou
+/// de la fin du texte, avec l'octet où chacune finit.
+fn sentences(rest: &str) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    let chars: Vec<(usize, char)> = rest.char_indices().collect();
+    let mut start = 0;
+    for (k, &(i, c)) in chars.iter().enumerate() {
+        if matches!(c, '.' | '?' | '!') {
+            let next = chars.get(k + 1).map(|&(_, n)| n);
+            if next.is_none() || next.is_some_and(char::is_whitespace) {
+                let end = i + c.len_utf8();
+                out.push((rest[start..end].trim().to_owned(), end));
+                start = end;
+            }
+        }
+    }
+    out.retain(|(s, _)| !s.is_empty());
+    out
+}
+
+fn normalize(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Traduction d'une voie en direct : reçoit le texte en cours et définitif
+/// de la reconnaissance vocale, donne les textes à traduire un par un, et
+/// le français à afficher.
+#[derive(Debug, Default)]
+pub struct Streaming {
+    segments: BTreeMap<u64, Segment>,
+    /// Segment ouvert (texte en cours).
+    current: Option<u64>,
+    /// Traductions obligatoires, dans l'ordre (figées, définitives).
+    jobs: VecDeque<Job>,
+    /// Dernière fin ouverte demandée, la seule traduite.
+    tail: Option<(u64, String)>,
+}
+
+impl Streaming {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Événement de la reconnaissance vocale (identifiants et bornes de la
+    /// voie) ; les autres sont rendus tels quels.
+    pub fn push(&mut self, event: SttEvent) -> Option<SttEvent> {
+        match event {
+            SttEvent::Partial { id, text } => {
+                self.partial(id, &normalize(&text));
+                None
+            }
+            SttEvent::Final {
+                id,
+                text,
+                start,
+                end,
+                provisional,
+            } => {
+                self.finish(id, &normalize(&text), (start, end, provisional));
+                None
+            }
+            other => Some(other),
+        }
+    }
+
+    /// Rien en attente de traduction.
+    pub fn idle(&self) -> bool {
+        self.jobs.is_empty() && self.tail.is_none()
+    }
+
+    fn freeze(&mut self, id: u64, sentence: String) {
+        let s = self.segments.entry(id).or_default();
+        let prefix = if !s.tail_tr.is_empty() && sentence.starts_with(&s.tail_src) {
+            s.tail_tr.clone()
+        } else {
+            String::new()
+        };
+        s.frozen.push(sentence.clone());
+        self.jobs.push_back(Job {
+            segment: id,
+            kind: JobKind::Frozen(s.frozen.len() - 1),
+            text: sentence,
+            prefix,
+        });
+        s.reset_tail();
+    }
+
+    fn partial(&mut self, id: u64, text: &str) {
+        if self.segments.get(&id).is_some_and(|s| s.last.is_some()) {
+            return;
+        }
+        self.current = Some(id);
+        let s = self.segments.entry(id).or_default();
+        let (keep, _) = s.kept(text);
+        if keep < s.frozen.len() {
+            s.frozen.truncate(keep);
+            s.frozen_tr.retain(|&i, _| i < keep);
+            s.reset_tail();
+        }
+        let (_, covered) = s.kept(text);
+        let rest = text[covered..].trim().to_owned();
+        let all = ends_sentence(&rest);
+        for (sentence, end) in sentences(&rest) {
+            // Complète si le texte continue après elle, ou s'arrête sur une
+            // fin de phrase.
+            if end < rest.len() || all {
+                self.freeze(id, sentence);
+            }
+        }
+        let s = &self.segments[&id];
+        let (_, covered) = s.kept(text);
+        let mut rest = text[covered..].trim().to_owned();
+        let words = rest.split_whitespace().count();
+        let body = rest
+            .char_indices()
+            .next_back()
+            .map_or("", |(last, _)| &rest[..last]);
+        if words > COMMA_WORDS
+            && let Some(comma) = body.rfind(',')
+        {
+            let cut = rest[..=comma].trim().to_owned();
+            if cut.split_whitespace().count() >= COMMA_MIN_WORDS {
+                rest = rest[comma + 1..].trim().to_owned();
+                self.freeze(id, cut);
+            }
+        }
+        // Le dernier mot peut être coupé : gardé seulement après une
+        // ponctuation.
+        if !rest.ends_with([',', '.', '?', '!']) {
+            let mut words: Vec<&str> = rest.split_whitespace().collect();
+            words.pop();
+            rest = words.join(" ");
+        }
+        let s = self.segments.get_mut(&id).expect("segment");
+        let words = rest.split_whitespace().count();
+        if words >= 3 && words >= s.tail_words + 2 {
+            s.tail = rest.clone();
+            self.tail = Some((id, rest));
+        }
+    }
+
+    fn finish(&mut self, id: u64, text: &str, span: (Option<f64>, Option<f64>, bool)) {
+        if self.current == Some(id) {
+            self.current = None;
+        }
+        if self.tail.as_ref().is_some_and(|(t, _)| *t == id) {
+            self.tail = None;
+        }
+        let s = self.segments.entry(id).or_default();
+        if s.last.is_some() {
+            // Texte définitif réécrit (Cohere) : tout est retraduit.
+            s.last = Some(span);
+            s.frozen.clear();
+            s.frozen_tr.clear();
+            s.final_tr = None;
+            s.reset_tail();
+            self.jobs.push_back(Job {
+                segment: id,
+                kind: JobKind::Final,
+                text: text.to_owned(),
+                prefix: String::new(),
+            });
+            return;
+        }
+        let (keep, covered) = s.kept(text);
+        s.frozen.truncate(keep);
+        s.frozen_tr.retain(|&i, _| i < keep);
+        s.last = Some(span);
+        let rest = text[covered..].trim().to_owned();
+        let prefix = if !s.tail_tr.is_empty() && rest.starts_with(&s.tail_src) {
+            s.tail_tr.clone()
+        } else {
+            String::new()
+        };
+        // Les traductions figées en attente au-delà du texte définitif ne
+        // servent plus (la suite viendra dans le segment suivant).
+        self.jobs
+            .retain(|j| !(j.segment == id && matches!(j.kind, JobKind::Frozen(n) if n >= keep)));
+        self.jobs.push_back(Job {
+            segment: id,
+            kind: JobKind::Final,
+            text: rest,
+            prefix,
+        });
+    }
+
+    /// Prochaine traduction : les obligatoires d'abord, sinon la dernière fin
+    /// ouverte.
+    pub fn next_job(&mut self) -> Option<Job> {
+        if let Some(job) = self.jobs.pop_front() {
+            return Some(job);
+        }
+        let (segment, text) = self.tail.take()?;
+        let prefix = self.segments.get(&segment)?.tail_tr.clone();
+        Some(Job {
+            segment,
+            kind: JobKind::Tail,
+            text,
+            prefix,
+        })
+    }
+
+    /// Traduction de `job` reçue (`fr` : début imposé compris) ; renvoie le
+    /// français à afficher.
+    pub fn done(&mut self, job: &Job, fr: String) -> Vec<SttEvent> {
+        let Some(s) = self.segments.get_mut(&job.segment) else {
+            return Vec::new();
+        };
+        match job.kind {
+            JobKind::Frozen(n) => {
+                if s.frozen.get(n) != Some(&job.text) {
+                    return Vec::new();
+                }
+                s.frozen_tr.insert(n, fr);
+            }
+            JobKind::Final => s.final_tr = Some(fr),
+            JobKind::Tail => {
+                if s.last.is_some() || (job.text != s.tail && !s.tail.starts_with(&job.text)) {
+                    return Vec::new();
+                }
+                if s.prev_tr.is_empty() && s.tail_tr.is_empty() {
+                    // Première traduction : affichée tout de suite.
+                    s.tail_tr = fr.clone();
+                    s.tail_src = job.text.clone();
+                } else if !s.prev_tr.is_empty() {
+                    let n = common_words(&s.prev_tr, &fr);
+                    let agreed = fr.split_whitespace().take(n).collect::<Vec<_>>().join(" ");
+                    if n > s.tail_tr.split_whitespace().count() {
+                        s.tail_tr = agreed;
+                        s.tail_src = s.prev_src.clone();
+                    }
+                }
+                s.prev_tr = fr;
+                s.prev_src = job.text.clone();
+                s.tail_words = job.text.split_whitespace().count();
+            }
+        }
+        let id = job.segment;
+        let display = s.display();
+        let complete = s.final_tr.is_some() && s.frozen.len() == s.frozen_tr.len();
+        if complete {
+            let (start, end, provisional) = s.last.expect("texte définitif");
+            s.shown = display.clone();
+            let event = SttEvent::Final {
+                id,
+                text: display,
+                start,
+                end,
+                provisional,
+            };
+            // Segment clos : son état ne sert plus qu'à une réécriture.
+            if !provisional {
+                self.segments.remove(&id);
+            }
+            return vec![event];
+        }
+        if display.is_empty() || display == s.shown {
+            return Vec::new();
+        }
+        s.shown = display.clone();
+        vec![SttEvent::Partial { id, text: display }]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn partial(id: u64, text: &str) -> SttEvent {
+        SttEvent::Partial {
+            id,
+            text: text.into(),
+        }
+    }
+
+    fn fin(id: u64, text: &str) -> SttEvent {
+        SttEvent::Final {
+            id,
+            text: text.into(),
+            start: Some(1.0),
+            end: Some(2.0),
+            provisional: false,
+        }
+    }
+
+    /// Traducteur d'essai : « FR(texte) », début imposé respecté.
+    fn run(s: &mut Streaming, tr: impl Fn(&str) -> String) -> Vec<SttEvent> {
+        let mut out = Vec::new();
+        while let Some(job) = s.next_job() {
+            let full = tr(&job.text);
+            let fr = match full.strip_prefix(job.prefix.as_str()) {
+                Some(rest) if !job.prefix.is_empty() => completed(&job.prefix, rest),
+                _ => full,
+            };
+            out.extend(s.done(&job, fr));
+        }
+        out
+    }
+
+    fn upper(t: &str) -> String {
+        t.to_uppercase()
+    }
+
+    #[test]
+    fn finished_sentences_are_translated_once_and_kept() {
+        let mut s = Streaming::new();
+        s.push(partial(0, "Hello there. How are"));
+        let jobs: Vec<Job> = std::iter::from_fn(|| s.next_job()).collect();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].text, "Hello there.");
+        assert_eq!(jobs[0].kind, JobKind::Frozen(0));
+        let out = s.done(&jobs[0], "Bonjour.".into());
+        assert_eq!(out, [partial(0, "Bonjour.")]);
+    }
+
+    #[test]
+    fn the_first_tail_shows_at_once_then_only_agreed_words() {
+        let mut s = Streaming::new();
+        s.push(partial(0, "one two three four"));
+        let job = s.next_job().unwrap();
+        assert_eq!(
+            (job.kind, job.text.as_str()),
+            (JobKind::Tail, "one two three")
+        );
+        assert_eq!(
+            s.done(&job, "un deux trois".into()),
+            [partial(0, "un deux trois")]
+        );
+        s.push(partial(0, "one two three four five six"));
+        let job = s.next_job().unwrap();
+        assert_eq!(job.prefix, "un deux trois");
+        // Désaccord sur la suite : rien de nouveau à l'écran.
+        assert!(s.done(&job, "un deux trois quatre cinq".into()).is_empty());
+        s.push(partial(0, "one two three four five six seven eight"));
+        let job = s.next_job().unwrap();
+        assert_eq!(
+            s.done(&job, "un deux trois quatre cinq six sept".into()),
+            [partial(0, "un deux trois quatre cinq")]
+        );
+    }
+
+    #[test]
+    fn the_final_text_completes_what_is_shown() {
+        let mut s = Streaming::new();
+        s.push(partial(0, "one two three four"));
+        run(&mut s, upper);
+        s.push(fin(0, "one two three four five"));
+        let job = s.next_job().unwrap();
+        assert_eq!(job.kind, JobKind::Final);
+        assert_eq!(job.prefix, "ONE TWO THREE");
+        let out = s.done(&job, "ONE TWO THREE FOUR FIVE".into());
+        assert_eq!(out, [fin(0, "ONE TWO THREE FOUR FIVE")]);
+        assert!(s.idle());
+    }
+
+    #[test]
+    fn a_final_waits_for_its_frozen_sentences() {
+        let mut s = Streaming::new();
+        s.push(partial(0, "First one. Second"));
+        s.push(fin(0, "First one. Second one."));
+        let out = run(&mut s, upper);
+        assert_eq!(out.last(), Some(&fin(0, "FIRST ONE. SECOND ONE.")));
+    }
+
+    #[test]
+    fn frozen_sentences_no_longer_heard_are_dropped() {
+        let mut s = Streaming::new();
+        s.push(partial(0, "Hello there. And"));
+        run(&mut s, upper);
+        // La reconnaissance a réécrit le début.
+        s.push(partial(0, "Hello their friends and family"));
+        let out = run(&mut s, upper);
+        assert_eq!(out, [partial(0, "HELLO THEIR FRIENDS AND")]);
+    }
+
+    #[test]
+    fn a_long_tail_is_frozen_at_its_last_comma() {
+        let mut s = Streaming::new();
+        let long = "a b c d e f g h, i j k l m n o p q r s t u";
+        s.push(partial(0, long));
+        let job = s.next_job().unwrap();
+        assert_eq!(
+            (job.kind, job.text.as_str()),
+            (JobKind::Frozen(0), "a b c d e f g h,")
+        );
+    }
+
+    #[test]
+    fn a_rewritten_final_is_translated_again_whole() {
+        let mut s = Streaming::new();
+        s.push(SttEvent::Final {
+            id: 3,
+            text: "Rough text.".into(),
+            start: None,
+            end: None,
+            provisional: true,
+        });
+        let out = run(&mut s, upper);
+        assert!(
+            matches!(&out[..], [SttEvent::Final { provisional: true, text, .. }] if text == "ROUGH TEXT.")
+        );
+        s.push(fin(3, "Good text."));
+        let job = s.next_job().unwrap();
+        assert_eq!((job.kind, job.prefix.as_str()), (JobKind::Final, ""));
+        assert_eq!(s.done(&job, "BON.".into()), [fin(3, "BON.")]);
+    }
+
+    #[test]
+    fn known_languages_have_their_english_name() {
+        assert_eq!(target_name(&Lang::new("fr")), Some("French"));
+        assert_eq!(target_name(&Lang::new("pt-BR")), Some("Portuguese"));
+        assert_eq!(
+            target_name(&Lang::new("zh-Hant")),
+            Some("Traditional Chinese")
+        );
+        assert_eq!(target_name(&Lang::new("xx")), None);
+    }
+
+    #[test]
+    fn the_prompt_ends_with_the_imposed_start() {
+        let p = prompt("French", "Hello", "Bon");
+        assert!(p.ends_with("Hello<｜hy_Assistant｜>Bon"));
+        assert_eq!(completed("Bonjour", " à tous"), "Bonjour à tous");
+    }
+}

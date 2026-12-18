@@ -37,6 +37,8 @@ pub enum LocalPart {
     Diarizer,
     /// Modèle de décision du tri, lancé par voxbridge (`crate::local_decision`).
     D3Mini,
+    /// Traduction des sous-titres sur cette machine (`crate::local_translation`).
+    HyMt3,
 }
 
 /// Où partent les données d'un moteur.
@@ -250,17 +252,24 @@ fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine
                 Vec::new()
             },
         ),
-        SubtitleEngine::Nemotron => (
-            local("Nemotron", &[LocalPart::Nemotron, LocalPart::Silero]),
-            Vec::new(),
-        ),
-        SubtitleEngine::Cohere => (
-            local(
-                "Cohere · Nano puis 2B",
-                &[LocalPart::CohereNano, LocalPart::Cohere, LocalPart::Silero],
-            ),
-            Vec::new(),
-        ),
+        SubtitleEngine::Nemotron | SubtitleEngine::Cohere => {
+            let (label, mut parts) = if s.engine == SubtitleEngine::Nemotron {
+                ("Nemotron", vec![LocalPart::Nemotron, LocalPart::Silero])
+            } else {
+                (
+                    "Cohere · Nano puis 2B",
+                    vec![LocalPart::CohereNano, LocalPart::Cohere, LocalPart::Silero],
+                )
+            };
+            // Traduction sur cette machine.
+            let label = if s.translate && s.app.is_some() {
+                parts.push(LocalPart::HyMt3);
+                format!("{label} + Hy-MT3")
+            } else {
+                label.to_owned()
+            };
+            (local(&label, &parts), Vec::new())
+        }
     }
 }
 

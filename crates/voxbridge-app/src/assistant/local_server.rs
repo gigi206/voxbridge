@@ -266,13 +266,13 @@ fn grouped(n: u64) -> String {
     out
 }
 
-/// Journal du serveur lancé, `~/.local/state/voxbridge/d3-mini.log`
+/// Journal du serveur lancé, `~/.local/state/voxbridge/<nom>.log`
 /// (remplacé à chaque lancement).
-fn log_path() -> Option<PathBuf> {
+fn log_path(name: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("voxbridge/d3-mini.log"))
+    Some(base.join(format!("voxbridge/{name}.log")))
 }
 
 /// Dernière ligne écrite par le serveur (cause d'un arrêt).
@@ -298,33 +298,48 @@ pub fn start(port: u16) -> Start {
     let Some(gguf) = find_gguf() else {
         return Start::Failed("modèle d3-mini introuvable sur cette machine".into());
     };
+    let launched = launch("d3-mini", VRAM_NEEDED_MIB, "le tri", |device| {
+        local_decision::server_args(&gguf, port, device)
+    });
+    match launched {
+        Ok((child, log)) => Start::Running(LocalServer::watch(child, port, log)),
+        Err(why) => Start::Failed(why),
+    }
+}
+
+/// Lance `llama-server` (le premier qui voit la carte NVIDIA) avec les
+/// arguments de `args(carte)`, si la carte a `vram_needed` Mio libres.
+/// Journal : `~/.local/state/voxbridge/<name>.log`. Le serveur meurt avec le
+/// fil appelant (`setpriv --pdeathsig`).
+pub fn launch(
+    name: &str,
+    vram_needed: u64,
+    purpose: &str,
+    args: impl FnOnce(&str) -> Vec<std::ffi::OsString>,
+) -> Result<(Child, Option<PathBuf>), String> {
     let servers = find_servers();
     if servers.is_empty() {
-        return Start::Failed("llama.cpp (llama-server) introuvable".into());
+        return Err("llama.cpp (llama-server) introuvable".into());
     }
-    match free_vram() {
-        Err(why) => return Start::Failed(why),
-        Ok(free) if free < VRAM_NEEDED_MIB => {
-            return Start::Failed(format!(
-                "carte graphique : {} Mio libres, {} nécessaires (Hibiki ou un autre programme \
-                 s'en sert)",
-                grouped(free),
-                grouped(VRAM_NEEDED_MIB)
-            ));
-        }
-        Ok(_) => {}
+    let free = free_vram()?;
+    if free < vram_needed {
+        return Err(format!(
+            "carte graphique : {} Mio libres, {} nécessaires (Hibiki ou un autre programme \
+             s'en sert)",
+            grouped(free),
+            grouped(vram_needed)
+        ));
     }
     let Some((server, device)) = servers
         .into_iter()
         .find_map(|s| nvidia_device(&s).map(|d| (s, d)))
     else {
-        return Start::Failed(
+        return Err(format!(
             "llama-server ne voit pas la carte NVIDIA (version pour le processeur seul, trop \
-             lente pour le tri)"
-                .into(),
-        );
+             lente pour {purpose})"
+        ));
     };
-    let log = log_path();
+    let log = log_path(name);
     let output = log.as_ref().and_then(|p| {
         std::fs::create_dir_all(p.parent()?).ok()?;
         File::create(p).ok()
@@ -343,16 +358,18 @@ pub fn start(port: u16) -> Start {
         }
         None => Command::new(&server),
     };
-    let child = cmd
-        .args(local_decision::server_args(&gguf, port, &device))
+    cmd.args(args(&device))
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
-        .spawn();
-    match child {
-        Ok(child) => Start::Running(LocalServer::watch(child, port, log)),
-        Err(e) => Start::Failed(format!("lancement de {} : {e}", server.display())),
-    }
+        .spawn()
+        .map(|child| (child, log))
+        .map_err(|e| format!("lancement de {} : {e}", server.display()))
+}
+
+/// Dernière ligne du journal d'un serveur lancé par [`launch`].
+pub fn last_line(log: Option<&Path>) -> Option<String> {
+    last_log_line(log)
 }
 
 /// d3-mini lancé par voxbridge ; arrêté quand il est lâché.

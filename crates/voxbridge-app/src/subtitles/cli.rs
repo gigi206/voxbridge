@@ -79,7 +79,8 @@ pub struct SubtitlesArgs {
     /// Modèle Gemini de transcription (défaut : configuration ; voir `voxbridge models`).
     #[arg(long)]
     model: Option<String>,
-    /// Interlocuteur traduit dans cette langue (BCP-47 ; moteur Gemini).
+    /// Interlocuteur traduit dans cette langue (BCP-47) : par Gemini avec lui,
+    /// par Hy-MT3 sur cette machine avec Nemotron ou Cohere.
     #[arg(long)]
     traduire: Option<String>,
     /// Modèle Gemini de traduction (défaut : configuration ; voir `voxbridge models`).
@@ -222,11 +223,12 @@ pub(crate) fn run_with(
         eprintln!("Interlocuteur : plusieurs voix distinguées ({how})");
     }
     if let Some(lang) = settings.translate.as_ref().filter(|_| app.is_some()) {
-        eprintln!(
-            "Interlocuteur : traduit en {} ({})",
-            lang.as_str(),
-            settings.translate_model
-        );
+        let by = if settings.engine == SubtitleEngine::Gemini {
+            settings.translate_model.clone()
+        } else {
+            "Hy-MT3, sur cette machine".to_owned()
+        };
+        eprintln!("Interlocuteur : traduit en {} ({by})", lang.as_str());
     }
     let settings_voices = settings.voices.clone();
     let stop = monitor::stop_flag()?;

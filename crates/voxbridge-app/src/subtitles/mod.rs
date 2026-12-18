@@ -28,6 +28,7 @@
 //!   local écrit sans traduire.
 
 pub mod cli;
+pub mod local_translation;
 pub mod overlay;
 mod translated;
 
@@ -51,6 +52,7 @@ use voxbridge_sherpa::stt::{self as local, LocalSubtitles, SubtitleModels, Voice
 
 use voxbridge_audio_pw::AppCaptureStats;
 
+use self::local_translation::LocalTranslator;
 use self::translated::Translation;
 use crate::dictation::{gemini_languages, local::language};
 use crate::flows::{SharedPw, lock};
@@ -91,6 +93,8 @@ const VOICE_HISTORY: f32 = SPEECH_MAX + 5.0;
 const VOICES_TOO_LATE: f64 = 10.0;
 /// Attente des dernières voix à l'arrêt.
 const VOICES_FINISH: Duration = Duration::from_secs(3);
+/// Arrêt : attente des traductions locales en cours (0,2 s chacune).
+const TRANSLATION_FINISH: Duration = Duration::from_secs(5);
 /// Délai de détection d'un début de parole par Silero (parole minimale).
 const SPEECH_DETECT_LAG: f64 = 0.25;
 const NEMOTRON_THREADS: i32 = 4;
@@ -122,7 +126,8 @@ pub struct SubtitleSettings {
     pub fallback: bool,
     /// Modèle Gemini de transcription (liste « transcription »).
     pub transcribe_model: String,
-    /// Voie Interlocuteur traduite dans cette langue (moteur Gemini).
+    /// Voie Interlocuteur traduite dans cette langue : par Gemini avec lui,
+    /// par Hy-MT3 sur cette machine avec un moteur local.
     pub translate: Option<Lang>,
     /// Modèle Gemini de traduction (liste « traduction », commun à la
     /// traduction entrante et sortante).
@@ -157,8 +162,7 @@ impl SubtitleSettings {
             engine: s.engine,
             fallback: s.fallback,
             transcribe_model: cfg.gemini.transcribe_model.clone(),
-            translate: (s.translate && s.engine == SubtitleEngine::Gemini)
-                .then(|| s.translate_language.clone()),
+            translate: s.translate.then(|| s.translate_language.clone()),
             translate_model: cfg.gemini.subtitles_model.clone(),
             overlay: s.overlay,
         }
@@ -617,6 +621,26 @@ impl VoiceWorker {
         });
     }
 
+    /// Traduction sur cette machine (moteur local) ; rien si la voie parle
+    /// déjà la langue d'arrivée, ou si elle est impossible (dit).
+    fn local_translator(&self, target: &Lang) -> Option<LocalTranslator> {
+        if !self.lang.is_auto() && self.lang.primary() == target.primary() {
+            return None;
+        }
+        let started =
+            local_translation::missing(target).map_or_else(|| LocalTranslator::start(target), Err);
+        match started {
+            Ok(translator) => {
+                self.notice("traduction locale : chargement de Hy-MT3…".into());
+                Some(translator)
+            }
+            Err(why) => {
+                self.notice(format!("{why} : sous-titres sans traduction"));
+                None
+            }
+        }
+    }
+
     /// Le relais local ne traduit pas : précisé dans ses messages.
     fn untranslated(&self) -> &'static str {
         if self.translate.is_some() {
@@ -665,6 +689,10 @@ impl VoiceWorker {
             voice: self.voice,
             engine: engine.name(),
         });
+        let mut translator = match (&engine, &self.translate) {
+            (Engine::Local(..), Some(target)) => self.local_translator(target),
+            _ => None,
+        };
         let mut split = self.speakers.and_then(|kind| {
             self.voice_split(kind)
                 .map_err(|e| self.notice(format!("{e} : interlocuteurs non distingués")))
@@ -842,6 +870,10 @@ impl VoiceWorker {
                 }
                 Engine::Local(..) => {}
             }
+            if let Some(translator) = &translator {
+                translator.feed(std::mem::take(&mut out));
+                out = translator.poll();
+            }
             let marks: Vec<(bool, f64)> = marks
                 .into_iter()
                 .map(|(started, at)| (started, origin + at as f64 / RATE as f64))
@@ -947,6 +979,17 @@ impl VoiceWorker {
             }
             Engine::Translate(translation) => translation.finish().into_iter().collect(),
             Engine::Turns(..) | Engine::Gemini(..) => Vec::new(),
+        };
+        let last = match translator.take() {
+            Some(translator) => {
+                translator.feed(last);
+                translator
+                    .finish(TRANSLATION_FINISH)
+                    .into_iter()
+                    .filter(|e| matches!(e, SttEvent::Partial { .. } | SttEvent::Final { .. }))
+                    .collect()
+            }
+            None => last,
         };
         if !last.is_empty() {
             let at = self.t0.elapsed().as_secs_f64();
@@ -1079,8 +1122,8 @@ mod tests {
         cfg.subtitles.engine = SubtitleEngine::Nemotron;
         assert_eq!(
             SubtitleSettings::from_config(&cfg).translate,
-            None,
-            "traduction : Gemini seulement"
+            Some(Lang::new("fr")),
+            "moteur local : traduit sur cette machine"
         );
     }
 }
