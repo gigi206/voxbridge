@@ -75,8 +75,9 @@ static CJK_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 static CJK_FACE: std::sync::OnceLock<Option<FontData>> = std::sync::OnceLock::new();
 
 /// Charge la police CJK (Noto Sans CJK SC : chinois, japonais, coréen ; une
-/// face, ≈ 40 Mo de mémoire, donc seulement si besoin), en secours des
-/// autres : interface en chinois, langue CJK choisie, ou texte CJK reçu.
+/// face, +57 Mo de mémoire mesurés, donc seulement si besoin), en secours
+/// des autres : interface en chinois, langue CJK choisie, ou texte CJK reçu.
+/// Une fois chargée, elle le reste jusqu'à la fermeture.
 pub fn need_cjk(ctx: &egui::Context) {
     if !CJK_WANTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         add_cjk(ctx);
@@ -90,6 +91,9 @@ pub fn note_text(ctx: &egui::Context, text: &str) {
     }
 }
 
+/// Ajout aux polices en service. Jamais juste après un `set_fonts` : egui
+/// n'ajoute pas une police que les polices en service ont déjà, et elles
+/// seraient remplacées à l'image suivante (d'où la face dans [`fonts`]).
 fn add_cjk(ctx: &egui::Context) {
     let Some(data) = CJK_FACE.get_or_init(cjk_face).clone() else {
         return;
@@ -125,10 +129,6 @@ fn cjk_face() -> Option<FontData> {
 /// Thème sombre imposé (même si le bureau est en clair) et polices.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
-    // `set_fonts` remplace tout : la police CJK déjà demandée revient.
-    if CJK_WANTED.load(std::sync::atomic::Ordering::Relaxed) {
-        add_cjk(ctx);
-    }
     ctx.set_theme(egui::ThemePreference::Dark);
     ctx.style_mut_of(egui::Theme::Dark, style);
 }
@@ -160,6 +160,17 @@ fn fonts() -> FontDefinitions {
     fonts
         .families
         .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
+    // Police CJK déjà demandée : `set_fonts` remplace tout, elle en fait partie.
+    if CJK_WANTED.load(std::sync::atomic::Ordering::Relaxed)
+        && let Some(data) = CJK_FACE.get_or_init(cjk_face).clone()
+    {
+        fonts.font_data.insert("cjk".into(), Arc::new(data));
+        for family in [FontFamily::Proportional, FontFamily::Name(SEMIBOLD.into())] {
+            if let Some(list) = fonts.families.get_mut(&family) {
+                list.push("cjk".into());
+            }
+        }
+    }
     fonts
 }
 
