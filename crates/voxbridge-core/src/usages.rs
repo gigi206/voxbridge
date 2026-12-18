@@ -23,8 +23,11 @@ const SUBTITLES: &str = "Sous-titres";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LocalPart {
     Hibiki(HibikiWeights),
-    /// Voix locale de la lecture.
+    /// Voix locale de la lecture (Pocket : le français entier).
     Voice(LocalVoice),
+    /// Voix Pocket d'une autre langue que le français (code de
+    /// [`crate::config::POCKET_LANGUAGES`]).
+    PocketLanguage(&'static str),
     Nemotron,
     Cohere,
     /// Petit Cohere, sous-titres en direct.
@@ -329,6 +332,18 @@ fn parts_of(choice: &Engine, backups: &[Engine]) -> Vec<LocalPart> {
     parts
 }
 
+/// Voix Pocket de la langue : le dossier français est celui de la lecture.
+pub fn pocket_part(lang: &crate::config::Lang) -> LocalPart {
+    let primary = lang.primary();
+    match crate::config::POCKET_LANGUAGES
+        .iter()
+        .find(|&&c| c == primary)
+    {
+        Some(&"fr") | None => LocalPart::Voice(LocalVoice::Pocket),
+        Some(code) => LocalPart::PocketLanguage(code),
+    }
+}
+
 fn local_voice(voice: LocalVoice) -> Engine {
     local(
         &format!("Voix {}", voice.label()),
@@ -348,7 +363,7 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
                 LocalPart::Nemotron,
                 LocalPart::Silero,
                 LocalPart::HyMt3,
-                LocalPart::Voice(LocalVoice::Pocket),
+                pocket_part(&cfg.incoming.flow.target_lang),
             ],
         ),
     };

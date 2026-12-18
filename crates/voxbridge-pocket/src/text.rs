@@ -1,16 +1,23 @@
-//! Texte quelconque → morceaux que le modèle lit bien. Son vocabulaire ne
-//! contient ni chiffre, ni guillemet, ni parenthèse, ni tiret long : nombres
-//! en toutes lettres ([`crate::letters`]), le reste remplacé ou retiré. Les
-//! lettres rares (K, W, ï, Ê…) et « ! » n'y sont pas non plus, mais il les
+//! Texte quelconque → morceaux que le modèle lit bien. Il ne sait lire ni
+//! guillemet, ni parenthèse, ni tiret long ; seul l'anglais lit les chiffres
+//! (essais du 2026-12-18, retranscrits par Nemotron) : nombres en toutes
+//! lettres en français ([`crate::letters`]) et dans les autres langues
+//! ([`crate::numbers`]), le reste remplacé ou retiré. Les lettres rares (K, W,
+//! ï, Ê…) et « ! » ne sont pas dans le vocabulaire français, mais il les
 //! prononce bien (essayé le 2026-12-16, retranscrit par deux moteurs).
 
-use crate::letters;
+use crate::{Language, letters, numbers};
 
 /// Morceaux d'au plus `max` jetons (comptés par `count`), à lire l'un après
 /// l'autre : phrases entières si possible, sinon coupées aux virgules, puis
 /// entre deux mots.
-pub(crate) fn pieces(text: &str, max: usize, count: impl Fn(&str) -> usize) -> Vec<String> {
-    let text = readable(text);
+pub(crate) fn pieces(
+    text: &str,
+    language: Language,
+    max: usize,
+    count: impl Fn(&str) -> usize,
+) -> Vec<String> {
+    let text = readable(text, language);
     let mut segments: Vec<&str> = Vec::new();
     for sentence in split_after(&text, &['.', '!', '?']) {
         if count(sentence) <= max {
@@ -69,12 +76,18 @@ fn finish(piece: &str) -> Option<String> {
     Some(format!("{}{rest}{end}", first.to_uppercase()))
 }
 
-/// Texte sur une ligne, sans chiffre ni signe inconnu du modèle.
-fn readable(text: &str) -> String {
+/// Texte sur une ligne, sans signe inconnu du modèle (ni chiffre, sauf en
+/// anglais).
+fn readable(text: &str, language: Language) -> String {
     let mut out = String::new();
     for line in lines(text) {
-        let line = letters::spell_out(&capitals(&line));
-        out.extend(line.chars().map(character));
+        let line = capitals(&line, language);
+        let line = match language {
+            Language::French => letters::spell_out(&line),
+            Language::English => numbers::english(&line),
+            other => numbers::spell_out(&line, other),
+        };
+        out.extend(line.chars().map(|c| character(c, language)));
         out.push(' ');
     }
     tidy(&out)
@@ -115,8 +128,9 @@ fn lines(text: &str) -> Vec<String> {
 
 /// Majuscules : lues lettre par lettre ou de travers par le modèle. Une ligne
 /// tout en majuscules et les mots longs passent en minuscules ; les sigles
-/// sans voyelle (« SNCF ») sont épelés.
-fn capitals(line: &str) -> String {
+/// sans voyelle (« SNCF ») sont épelés en français (noms des lettres
+/// français), laissés tels quels ailleurs.
+fn capitals(line: &str, language: Language) -> String {
     let words = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count();
     let shout = !line.chars().any(char::is_lowercase)
         && line.split(' ').filter(|w| words(w) > 1).count() > 1;
@@ -128,14 +142,14 @@ fn capitals(line: &str) -> String {
             word.push(c);
             continue;
         }
-        out.push_str(&capital_word(&std::mem::take(&mut word), shout));
+        out.push_str(&capital_word(&std::mem::take(&mut word), shout, language));
         out.push(c);
     }
     out.pop();
     out
 }
 
-fn capital_word(word: &str, shout: bool) -> String {
+fn capital_word(word: &str, shout: bool, language: Language) -> String {
     let len = word.chars().count();
     if len < 2 || !word.chars().all(char::is_uppercase) {
         return word.to_owned();
@@ -144,7 +158,11 @@ fn capital_word(word: &str, shout: bool) -> String {
     let roman = word.chars().all(|c| "IVXLCDM".contains(c));
     let vowel = |c: char| "AEIOUYÀÂÉÈÊËÎÏÔÖÙÛÜŒÆ".contains(c);
     if !roman && len <= 5 && !word.chars().any(vowel) {
-        letters::spell(word)
+        if language == Language::French {
+            letters::spell(word)
+        } else {
+            word.to_owned()
+        }
     } else if !roman && (shout || len > 5) {
         word.to_lowercase()
     } else {
@@ -152,9 +170,11 @@ fn capital_word(word: &str, shout: bool) -> String {
     }
 }
 
-/// Signe absent du vocabulaire → ce qui se lit à la place.
-fn character(c: char) -> char {
+/// Signe absent du vocabulaire → ce qui se lit à la place. L'anglais garde
+/// ses chiffres et les signes qu'il lit (« 8% », « 3:30 », « $5 »).
+fn character(c: char, language: Language) -> char {
     match c {
+        c if language == Language::English && (c.is_ascii_digit() || "$%:&".contains(c)) => c,
         '’' | '‘' | 'ʼ' | '´' => '\'',
         ';' | ':' | '–' | '—' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => ',',
         '‑' | '‐' => '-',
@@ -189,7 +209,14 @@ fn tidy(text: &str) -> String {
                 space = false;
             }
             _ => {
-                if space || out.ends_with([',', '.', '!', '?']) {
+                // « 3.5 », « 1,500 » (anglais, seul à garder ses chiffres) :
+                // pas d'espace entre les chiffres.
+                let mut tail = out.chars().rev();
+                let inside_number = !space
+                    && c.is_ascii_digit()
+                    && matches!(tail.next(), Some('.' | ','))
+                    && tail.next().is_some_and(|d| d.is_ascii_digit());
+                if !inside_number && (space || out.ends_with([',', '.', '!', '?'])) {
                     out.push(' ');
                 }
                 out.push(c);
@@ -210,7 +237,7 @@ mod tests {
     }
 
     fn one(text: &str) -> String {
-        pieces(text, 1000, words).join(" | ")
+        pieces(text, Language::French, 1000, words).join(" | ")
     }
 
     #[test]
@@ -236,7 +263,7 @@ mod tests {
             assert_eq!(one(text), read, "{text:?}");
         }
         for empty in ["", "  \n ", "***", "🎉", "—", "...", "日本語"] {
-            assert!(pieces(empty, 50, words).is_empty(), "{empty:?}");
+            assert!(pieces(empty, Language::French, 50, words).is_empty(), "{empty:?}");
         }
     }
 
@@ -274,17 +301,28 @@ mod tests {
     }
 
     #[test]
+    fn english_keeps_its_numbers_whole() {
+        let en = |t: &str| pieces(t, Language::English, 1000, words).join(" | ");
+        assert_eq!(
+            en("GDP is 3.5% lower, or $1.5 billion; 1,500 jobs at 3:30 pm."),
+            "GDP is 3.5% lower, or $1.5 billion, 1,500 jobs at 3:30 pm."
+        );
+        assert_eq!(en("The UK and the US: €25 each."), "The UK and the US: 25 euros each.");
+        assert_eq!(en("One.Two"), "One. Two.");
+    }
+
+    #[test]
     fn pieces_stay_under_the_limit() {
         assert_eq!(
-            pieces("Un deux. Trois quatre cinq. Six.", 4, words),
+            pieces("Un deux. Trois quatre cinq. Six.", Language::French, 4, words),
             ["Un deux.", "Trois quatre cinq. Six."]
         );
         assert_eq!(
-            pieces("Un deux, trois quatre cinq, six.", 4, words),
+            pieces("Un deux, trois quatre cinq, six.", Language::French, 4, words),
             ["Un deux.", "Trois quatre cinq, six."]
         );
         let long = "mot ".repeat(100);
-        let cut = pieces(&long, 30, words);
+        let cut = pieces(&long, Language::French, 30, words);
         assert_eq!(cut.iter().map(|p| words(p)).sum::<usize>(), 100);
         assert!(
             cut.iter().all(|p| words(p) <= 30 && p.ends_with('.')),
@@ -309,7 +347,7 @@ mod tests {
                     alphabet[(seed % alphabet.len() as u64) as usize]
                 })
                 .collect();
-            for piece in pieces(&text, 50, words) {
+            for piece in pieces(&text, Language::French, 50, words) {
                 let known = |c: char| c.is_alphabetic() && c < '\u{250}' || " .,!?'-".contains(c);
                 assert!(piece.chars().all(known), "{text:?} → {piece:?}");
                 assert!(piece.ends_with(['.', '!', '?']), "{text:?} → {piece:?}");

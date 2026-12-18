@@ -1,6 +1,6 @@
 //! Son d'une appli vers le casque, sur cette machine : Nemotron écoute,
 //! Hy-MT3 (celui des sous-titres traduits, sur la carte NVIDIA) traduit, la
-//! voix Pocket lit chaque phrase terminée. Phrase par phrase : la traduction
+//! voix Pocket de la langue cible (sept langues) lit chaque phrase terminée. Phrase par phrase : la traduction
 //! s'entend après la fin de chaque phrase, bien plus tard qu'avec Gemini.
 //!
 //! Deux fils : l'écoute (Nemotron, traduction) ne doit jamais attendre la
@@ -14,19 +14,18 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use voxbridge_core::config::{EngineKind, Lang, LocalAsr, LocalVoice, Side};
+use voxbridge_core::config::{EngineKind, Lang, LocalAsr, Side};
 use voxbridge_core::engine::{
     EngineError, EngineEvent, EngineIo, EngineStatus, SessionControl, TranscriptKind,
     TranslationEngine,
 };
 use voxbridge_core::stt::SttEvent;
 use voxbridge_core::voice::OutputSink;
-use voxbridge_pocket::PocketVoice;
+use voxbridge_pocket::{Language, PocketVoice};
 use voxbridge_sherpa::asr::{self, AsrModel, Nemotron, Vad};
 use voxbridge_sherpa::stt::{self as local, LocalSubtitles, SubtitleModels};
 
 use crate::dictation::local::language;
-use crate::local_voice;
 use crate::subtitles::local_translation::{self as hy_mt3, LocalTranslator};
 
 /// Fréquence de l'entrée (celle de Nemotron) et de la voix Pocket.
@@ -49,9 +48,34 @@ const TRANSLATOR_FINISH: Duration = Duration::from_secs(5);
 /// Tranche de voix écrite d'un coup (100 ms).
 const VOICE_SLICE: usize = VOICE_RATE as usize / 10;
 
+/// Voix Pocket de `target` : sa langue et le dossier, s'il est complet avec
+/// `voice`.
+pub fn pocket(target: &Lang, voice: &str) -> Result<(Language, PathBuf), String> {
+    let language = Language::from_code(target.as_str())
+        .ok_or_else(|| format!("pas de voix Pocket en « {} »", target.as_str()))?;
+    if !voxbridge_pocket::VOICES.contains(&voice) {
+        return Err(format!("voix Pocket inconnue : « {voice} »"));
+    }
+    let dir = voxbridge_pocket::installed(language, voice).ok_or_else(|| {
+        if voxbridge_pocket::language_installed(language) {
+            format!(
+                "voix Pocket {} absente en {} (à côté de la voix, « Télécharger »)",
+                voxbridge_pocket::voice_label(voice),
+                language.label()
+            )
+        } else {
+            format!(
+                "voix Pocket en {} absente (à côté de la langue, « Télécharger »)",
+                language.label()
+            )
+        }
+    })?;
+    Ok((language, dir))
+}
+
 /// Ce qui manque sur le disque (vérification rapide, pour l'interface) ;
 /// rien : prêt à essayer. La carte et llama.cpp sont vérifiés au démarrage.
-pub fn missing() -> Option<String> {
+pub fn missing(target: &Lang, voice: &str) -> Option<String> {
     let model = |m: AsrModel, name: &str| {
         m.local_dir()
             .is_none()
@@ -65,11 +89,7 @@ pub fn missing() -> Option<String> {
                     .to_owned()
             })
         })
-        .or_else(|| {
-            local_voice::dir(LocalVoice::Pocket).is_none().then(|| {
-                "voix Pocket absente (Options, modèles locaux, « Télécharger »)".to_owned()
-            })
-        })
+        .or_else(|| pocket(target, voice).err())
 }
 
 /// Moteur local du flux entrant.
@@ -77,6 +97,8 @@ pub struct LocalEngine {
     /// Langue entendue ; aucune : détection automatique de Nemotron.
     pub source: Option<Lang>,
     pub target: Lang,
+    /// Voix Pocket (nom Kyutai).
+    pub voice: String,
 }
 
 struct Session {
@@ -150,7 +172,9 @@ fn listen(
     let EngineIo {
         mut input, output, ..
     } = io;
-    if let Some(why) = missing().or_else(|| hy_mt3::missing(&engine.target)) {
+    if let Some(why) =
+        missing(&engine.target, &engine.voice).or_else(|| hy_mt3::missing(&engine.target))
+    {
         return Err(why);
     }
     let heard = engine.source.unwrap_or_else(|| Lang::new(Lang::AUTO));
@@ -162,7 +186,8 @@ fn listen(
     let translator = LocalTranslator::start(&engine.target)?;
 
     // La voix se charge et parle dans son propre fil.
-    let voice_dir = local_voice::dir(LocalVoice::Pocket).ok_or("voix Pocket absente")?;
+    let (language, voice_dir) = pocket(&engine.target, &engine.voice)?;
+    let voice_name = engine.voice.clone();
     let (say, said) = mpsc::channel::<String>();
     let (loaded_tx, loaded) = mpsc::channel();
     let voice_stop = Arc::new(AtomicBool::new(false));
@@ -171,7 +196,10 @@ fn listen(
         let events = events.clone();
         std::thread::Builder::new()
             .name("local-voix".into())
-            .spawn(move || speak(voice_dir, output, said, &stop, loaded_tx, &events, side))
+            .spawn(move || {
+                let voice = (voice_dir, language, voice_name);
+                speak(voice, output, said, &stop, loaded_tx, &events, side)
+            })
             .map_err(|e| e.to_string())?
     };
     let finish_voice = |voice: JoinHandle<()>| {
@@ -283,7 +311,7 @@ fn relay(
 /// Fil de la voix : charge Pocket, puis lit les phrases reçues, à mesure,
 /// sans prendre plus de [`VOICE_AHEAD`] d'avance sur la sortie.
 fn speak(
-    dir: PathBuf,
+    (dir, language, name): (PathBuf, Language, String),
     mut output: OutputSink,
     said: Receiver<String>,
     stop: &AtomicBool,
@@ -291,7 +319,7 @@ fn speak(
     events: &Sender<EngineEvent>,
     side: Side,
 ) {
-    let mut voice = match PocketVoice::load(&dir) {
+    let mut voice = match PocketVoice::load_voice(&dir, language, &name) {
         Ok(voice) if voice.sample_rate() == VOICE_RATE => voice,
         Ok(voice) => {
             let _ = loaded.send(Err(format!(
@@ -335,5 +363,23 @@ fn speak(
                 message: format!("voix Pocket : {why} ; phrase sautée"),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_and_pocket_agree_on_the_languages() {
+        let codes: Vec<&str> = Language::ALL.iter().map(|l| l.code()).collect();
+        assert_eq!(codes, voxbridge_core::config::POCKET_LANGUAGES);
+        assert!(voxbridge_pocket::VOICES.contains(&voxbridge_core::config::POCKET_DEFAULT_VOICE));
+        for code in codes {
+            let lang = Lang::new(code);
+            assert!(voxbridge_core::local_translation::target_name(&lang).is_some(), "{code}");
+        }
+        assert!(pocket(&Lang::new("ja"), "estelle").is_err());
+        assert!(pocket(&Lang::new("fr"), "personne").is_err());
     }
 }

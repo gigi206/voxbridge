@@ -46,6 +46,7 @@ pub fn run(args: IncomingArgs) -> Result<()> {
     cfg.incoming.app = Some(AppSelector::Name(args.app.clone()));
     cfg.incoming.original_mix = mode;
     cfg.incoming.output = args.output.clone();
+    cfg.incoming.local_voice = args.voice.clone();
 
     let api_key = secrets::gemini_api_key().map(|(key, _)| key);
     monitor::check_config(
@@ -54,7 +55,7 @@ pub fn run(args: IncomingArgs) -> Result<()> {
             gemini_key_present: api_key.is_some(),
             hibiki_weights_present: false,
             local_missing: (engine == EngineKind::Local)
-                .then(incoming_local::missing)
+                .then(|| incoming_local::missing(&cfg.incoming.flow.target_lang, &args.voice))
                 .flatten(),
         },
     )?;

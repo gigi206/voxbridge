@@ -13,6 +13,7 @@ use voxbridge_core::config::{
 };
 use voxbridge_core::usages::{self, Sink, Usage, sink_of};
 use voxbridge_fetch::human_size;
+use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
@@ -424,11 +425,17 @@ fn discovery_notes(ui: &mut egui::Ui, d: &Discovery) {
 }
 
 /// Modèles locaux, dans l'ordre de la page.
-const LOCAL_MODELS: [LocalModel; 13] = [
+const LOCAL_MODELS: [LocalModel; 19] = [
     LocalModel::Asr(AsrModel::Cohere),
     LocalModel::Asr(AsrModel::CohereNano),
     LocalModel::Asr(AsrModel::Nemotron),
     LocalModel::Voice(LocalVoice::Pocket),
+    LocalModel::PocketLanguage(Language::English),
+    LocalModel::PocketLanguage(Language::German),
+    LocalModel::PocketLanguage(Language::Spanish),
+    LocalModel::PocketLanguage(Language::Italian),
+    LocalModel::PocketLanguage(Language::Portuguese),
+    LocalModel::PocketLanguage(Language::Dutch),
     LocalModel::Voice(LocalVoice::Siwis),
     LocalModel::Asr(AsrModel::Speakers),
     LocalModel::Asr(AsrModel::Diarizer),
@@ -444,7 +451,14 @@ const LOCAL_MODELS: [LocalModel; 13] = [
 fn title(model: LocalModel) -> String {
     match model {
         LocalModel::Hibiki(w) => w.label().to_owned(),
+        LocalModel::Voice(LocalVoice::Pocket) => "Voix Pocket · français".into(),
         LocalModel::Voice(v) => format!("Voix {}", v.label()),
+        LocalModel::PocketLanguage(l) => format!("Voix Pocket · {}", l.label()),
+        LocalModel::PocketVoice(l, v) => format!(
+            "Voix Pocket {} · {}",
+            voxbridge_pocket::voice_label(v),
+            l.label()
+        ),
         LocalModel::Asr(AsrModel::Nemotron) => "Nemotron 3.5".into(),
         LocalModel::Asr(AsrModel::Cohere) => "Cohere Transcribe 2.0".into(),
         LocalModel::Asr(AsrModel::CohereNano) => "Cohere Transcribe 2.0 Nano (direct)".into(),
@@ -1092,15 +1106,20 @@ impl VoxApp {
         // Fichiers de voxbridge seulement (pas ceux d'un autre programme).
         // Les deux variantes de Hibiki partagent des fichiers : comptés une fois.
         let mut hibiki_seen = false;
-        let total: u64 = LOCAL_MODELS
-            .iter()
-            .filter(|&&m| self.local_models.present(m))
-            .filter_map(|&m| match m {
+        let present: Vec<LocalModel> = LOCAL_MODELS
+            .into_iter()
+            .filter(|&m| self.local_models.present(m))
+            .collect();
+        let total: u64 = present
+            .into_iter()
+            .filter_map(|m| match m {
                 LocalModel::Hibiki(w) if hibiki_seen => Some(crate::weights_dl::removable_size(w)),
                 LocalModel::Hibiki(_) => {
                     hibiki_seen = true;
                     m.sizes().map(|(_, disk)| disk)
                 }
+                // Toutes les voix téléchargées de la langue.
+                LocalModel::PocketLanguage(_) => Some(self.local_models.removable(m)),
                 _ => m.sizes().map(|(_, disk)| disk),
             })
             .sum();
@@ -1129,11 +1148,13 @@ impl VoxApp {
                     } else {
                         ui.label(theme::sub(used.join(", ")));
                     }
-                    ui.label(theme::sub(
-                        model
-                            .sizes()
-                            .map_or("—".to_owned(), |(_, disk)| human_size(disk)),
-                    ));
+                    let size = match model {
+                        LocalModel::PocketLanguage(_) if self.local_models.present(model) => {
+                            Some(self.local_models.removable(model))
+                        }
+                        _ => model.sizes().map(|(_, disk)| disk),
+                    };
+                    ui.label(theme::sub(size.map_or("—".to_owned(), human_size)));
                     self.local_model_row(ui, model);
                     ui.end_row();
                 }

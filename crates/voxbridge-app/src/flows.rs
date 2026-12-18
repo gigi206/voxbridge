@@ -335,6 +335,7 @@ fn build_engine(
         EngineKind::Local => Box::new(crate::incoming_local::LocalEngine {
             source: flow.source_lang.clone(),
             target: flow.target_lang.clone(),
+            voice: cfg.incoming.local_voice.clone(),
         }),
     })
 }

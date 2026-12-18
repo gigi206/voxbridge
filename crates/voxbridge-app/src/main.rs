@@ -186,6 +186,10 @@ struct IncomingArgs {
     /// Langue entendue, pour le moteur local (défaut : détection automatique).
     #[arg(long)]
     source: Option<String>,
+    /// Voix Pocket du moteur local : nom Kyutai (estelle, alba, bill_boerst…,
+    /// 27 par langue).
+    #[arg(long, default_value = voxbridge_core::config::POCKET_DEFAULT_VOICE)]
+    voice: String,
     /// Ce que tu entends du son original.
     #[arg(long, value_enum, default_value_t = ModeArg::Ducked)]
     mode: ModeArg,

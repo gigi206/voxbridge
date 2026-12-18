@@ -12,9 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, RichText};
-use voxbridge_core::config::{EngineKind, HibikiWeights, LocalVoice};
+use voxbridge_core::config::{EngineKind, HibikiWeights, Lang, LocalVoice};
 use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_fetch::{DownloadProgress, EXTRACTING, human_size};
+use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
@@ -36,17 +37,40 @@ pub(super) enum LocalModel {
     LlamaCpp,
     /// Traduction des sous-titres sur cette machine.
     HyMt3,
+    /// Voix Pocket d'une langue (modèle et voix ; le français est
+    /// `Voice(LocalVoice::Pocket)`) : supprimée en entier.
+    PocketLanguage(Language),
+    /// Une voix Pocket d'une langue (nom de `voxbridge_pocket::VOICES`) ;
+    /// télécharger sans le modèle de la langue l'apporte aussi.
+    PocketVoice(Language, &'static str),
 }
 
 impl LocalModel {
-    /// Ce que demande la traduction locale du son d'une appli (sans la carte).
-    pub(super) const INCOMING_LOCAL: [LocalModel; 5] = [
+    /// Ce que demande la traduction locale du son d'une appli (sans la carte),
+    /// hors voix Pocket : [`LocalModel::incoming_voice`].
+    pub(super) const INCOMING_LOCAL: [LocalModel; 4] = [
         LocalModel::Asr(AsrModel::Nemotron),
         LocalModel::Asr(AsrModel::Silero),
         LocalModel::LlamaCpp,
         LocalModel::HyMt3,
-        LocalModel::Voice(LocalVoice::Pocket),
     ];
+
+    /// Voix Pocket de la traduction locale vers `target` ; aucune : langue
+    /// sans voix ou voix inconnue.
+    pub(super) fn incoming_voice(target: &Lang, voice: &str) -> Option<LocalModel> {
+        let language = Language::from_code(target.as_str())?;
+        let voice = voxbridge_pocket::VOICES.iter().find(|&&v| v == voice)?;
+        Some(LocalModel::PocketVoice(language, voice))
+    }
+
+    /// Langue Pocket dont ce modèle fait partie (même dossier).
+    fn pocket_language(self) -> Option<Language> {
+        match self {
+            LocalModel::Voice(LocalVoice::Pocket) => Some(Language::French),
+            LocalModel::PocketLanguage(l) | LocalModel::PocketVoice(l, _) => Some(l),
+            _ => None,
+        }
+    }
 
     pub(super) fn name(self) -> String {
         match self {
@@ -63,6 +87,12 @@ impl LocalModel {
             LocalModel::D3Mini => "modèle d3-mini".to_owned(),
             LocalModel::LlamaCpp => "serveur llama.cpp".to_owned(),
             LocalModel::HyMt3 => "modèle de traduction Hy-MT3".to_owned(),
+            LocalModel::PocketLanguage(l) => format!("voix Pocket en {}", l.label()),
+            LocalModel::PocketVoice(l, v) => format!(
+                "voix Pocket {} en {}",
+                voxbridge_pocket::voice_label(v),
+                l.label()
+            ),
         }
     }
 
@@ -70,7 +100,9 @@ impl LocalModel {
     fn the(self) -> (&'static str, &'static str) {
         match self {
             LocalModel::Hibiki(_) => ("les", "les"),
-            LocalModel::Voice(_) => ("la", "la"),
+            LocalModel::Voice(_) | LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => {
+                ("la", "la")
+            }
             LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp | LocalModel::HyMt3 => {
                 ("le", "le")
             }
@@ -81,7 +113,9 @@ impl LocalModel {
     fn removed(self) -> &'static str {
         match self {
             LocalModel::Hibiki(_) => "supprimés",
-            LocalModel::Voice(_) => "supprimée",
+            LocalModel::Voice(_) | LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => {
+                "supprimée"
+            }
             LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp | LocalModel::HyMt3 => {
                 "supprimé"
             }
@@ -102,6 +136,9 @@ impl LocalModel {
             // Le serveur sert au même usage que son modèle.
             LocalModel::D3Mini | LocalModel::LlamaCpp => LocalPart::D3Mini,
             LocalModel::HyMt3 => LocalPart::HyMt3,
+            LocalModel::PocketLanguage(l) | LocalModel::PocketVoice(l, _) => {
+                usages::pocket_part(&Lang::new(l.code()))
+            }
         }
     }
 
@@ -122,6 +159,8 @@ impl LocalModel {
             LocalModel::D3Mini => local_server::own_gguf().is_some(),
             LocalModel::LlamaCpp => local_server::own_server().is_some(),
             LocalModel::HyMt3 => hy_mt3::own_gguf().is_some(),
+            LocalModel::PocketLanguage(l) => voxbridge_pocket::language_installed(l),
+            LocalModel::PocketVoice(l, v) => voxbridge_pocket::installed(l, v).is_some(),
         }
     }
 
@@ -135,6 +174,21 @@ impl LocalModel {
             LocalModel::D3Mini => Some(local_server::GGUF_SIZES),
             LocalModel::LlamaCpp => Some(local_server::SERVER_SIZES),
             LocalModel::HyMt3 => Some(hy_mt3::GGUF_SIZES),
+            // La langue : son modèle et la voix par défaut.
+            LocalModel::PocketLanguage(l) => {
+                let (all, _) = voxbridge_pocket::sizes(l, voxbridge_pocket::DEFAULT_VOICE);
+                Some((all, all))
+            }
+            // La voix seule si le modèle est là, sinon les deux.
+            LocalModel::PocketVoice(l, v) => {
+                let (all, voice) = voxbridge_pocket::sizes(l, v);
+                let size = if voxbridge_pocket::language_installed(l) {
+                    voice
+                } else {
+                    all
+                };
+                Some((size, size))
+            }
         }
     }
 
@@ -167,6 +221,9 @@ impl LocalModel {
             LocalModel::D3Mini => Some("Hugging Face, ggml-org/vllm-d3-mini-GGUF (Apache-2.0)"),
             LocalModel::LlamaCpp => Some("GitHub, llama.cpp officiel b11815, version Vulkan (MIT)"),
             LocalModel::HyMt3 => Some("Hugging Face, tencent/Hy-MT3-1.8B-GGUF (Apache-2.0)"),
+            LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => {
+                Some("Hugging Face, kyutai/pocket-tts-without-voice-cloning (CC-BY 4.0)")
+            }
             _ => None,
         }
     }
@@ -205,6 +262,9 @@ impl LocalModel {
             LocalModel::HyMt3 => {
                 hy_mt3::own_gguf_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
             }
+            LocalModel::PocketLanguage(l) => voxbridge_pocket::language_removable_size(l),
+            LocalModel::PocketVoice(l, v) => voxbridge_pocket::installed(l, v)
+                .map_or(0, |_| voxbridge_pocket::sizes(l, v).1),
         }
     }
 
@@ -222,6 +282,8 @@ impl LocalModel {
             LocalModel::HyMt3 => hy_mt3::own_gguf_dir()
                 .ok_or_else(|| "dossier personnel introuvable".to_owned())
                 .and_then(|d| voxbridge_fetch::remove_install(&d)),
+            LocalModel::PocketLanguage(l) => voxbridge_pocket::remove_language(l),
+            LocalModel::PocketVoice(l, v) => voxbridge_pocket::remove_voice(l, v),
         }
     }
 
@@ -248,6 +310,22 @@ impl LocalModel {
             LocalModel::HyMt3 => spawn_fetch(tx, cancel, notify, |progress, cancel| {
                 hy_mt3::download_gguf(progress, cancel)
             }),
+            LocalModel::PocketLanguage(l) => {
+                spawn_fetch(tx, cancel, notify, move |progress, cancel| {
+                    voxbridge_pocket::download_voice(
+                        l,
+                        voxbridge_pocket::DEFAULT_VOICE,
+                        progress,
+                        cancel,
+                    )
+                    .map(|_| ())
+                })
+            }
+            LocalModel::PocketVoice(l, v) => {
+                spawn_fetch(tx, cancel, notify, move |progress, cancel| {
+                    voxbridge_pocket::download_voice(l, v, progress, cancel).map(|_| ())
+                })
+            }
         }
     }
 }
@@ -311,6 +389,11 @@ impl LocalModels {
         self.status(model).0
     }
 
+    /// Place libérée en le supprimant.
+    pub(super) fn removable(&mut self, model: LocalModel) -> u64 {
+        self.status(model).1
+    }
+
     pub(super) fn downloading(&self) -> bool {
         !self.downloads.is_empty()
     }
@@ -348,6 +431,12 @@ impl VoxApp {
 
     fn local_model_changed(&mut self, model: LocalModel) {
         self.local_models.status.remove(&model);
+        // Même dossier : la langue, ses voix et (français) la voix de lecture.
+        if let Some(language) = model.pocket_language() {
+            self.local_models
+                .status
+                .retain(|m, _| m.pocket_language() != Some(language));
+        }
         match model {
             LocalModel::Hibiki(_) => self.refresh_hibiki_present(true),
             // L'onglet Assistant relit ce que voxbridge peut lancer.
@@ -363,11 +452,26 @@ impl VoxApp {
 
     /// Raison pour laquelle le modèle ne peut pas être supprimé maintenant.
     fn local_model_in_use(&self, model: LocalModel) -> Option<&'static str> {
-        if self.incoming.running()
-            && self.cfg.incoming.flow.engine == EngineKind::Local
-            && LocalModel::INCOMING_LOCAL.contains(&model)
+        let incoming_local =
+            self.incoming.running() && self.cfg.incoming.flow.engine == EngineKind::Local;
+        let target = Language::from_code(self.cfg.incoming.flow.target_lang.as_str());
+        let same_voice = match model {
+            LocalModel::PocketVoice(_, v) => v == self.cfg.incoming.local_voice,
+            // La langue entière (ou la lecture, en français) : toutes ses voix.
+            _ => true,
+        };
+        if incoming_local
+            && (LocalModel::INCOMING_LOCAL.contains(&model)
+                || model.pocket_language().is_some_and(|l| Some(l) == target) && same_voice)
         {
             return Some("le son d'une appli est traduit avec : l'arrêter d'abord");
+        }
+        // La lecture à voix haute lit en français, voix Estelle.
+        let reading_voice = model == LocalModel::PocketLanguage(Language::French)
+            || model
+                == LocalModel::PocketVoice(Language::French, voxbridge_pocket::DEFAULT_VOICE);
+        if reading_voice && self.reading.running() {
+            return Some("une lecture est en cours : l'arrêter d'abord");
         }
         match model {
             // Le flux tourne avec les poids choisis à son démarrage : aucune
@@ -402,6 +506,7 @@ impl VoxApp {
             {
                 None
             }
+            LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => None,
             LocalModel::LlamaCpp => {
                 if self.subtitles_translate_locally() {
                     Some("les sous-titres s'en servent : les arrêter d'abord")
@@ -481,7 +586,20 @@ impl VoxApp {
                         ),
                         None => "Télécharger".to_owned(),
                     };
-                    let unusable = model.unusable();
+                    // Un seul téléchargement à la fois par langue Pocket (même dossier).
+                    let unusable = model.unusable().or_else(|| {
+                        let language = model.pocket_language()?;
+                        self.local_models
+                            .downloads
+                            .keys()
+                            .any(|m| m.pocket_language() == Some(language))
+                            .then(|| {
+                                format!(
+                                    "un téléchargement de la voix en {} est en cours",
+                                    language.label()
+                                )
+                            })
+                    });
                     let button = ui
                         .add_enabled(
                             model.sizes().is_some() && unusable.is_none(),
@@ -519,7 +637,10 @@ impl VoxApp {
             return;
         };
         let (_, removable) = self.local_models.status(model);
-        let shared = model.sizes().is_some_and(|(_, disk)| removable < disk);
+        // Variantes de Hibiki : fichiers communs. Une langue Pocket n'en a pas
+        // (une voix plus légère qu'Estelle la rend seulement plus petite).
+        let shared = model.pocket_language().is_none()
+            && model.sizes().is_some_and(|(_, disk)| removable < disk);
         let response = egui::Modal::new(egui::Id::new("supprimer-modele-local")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.spacing_mut().item_spacing.y = 8.0;

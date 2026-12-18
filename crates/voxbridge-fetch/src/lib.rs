@@ -143,6 +143,71 @@ pub fn remove_install(dir: &Path) -> Result<u64, String> {
     Ok(freed)
 }
 
+/// Ajoute `file` à `dir`, installation déjà complète pour `base` (une voix
+/// de plus à côté d'un modèle) : téléchargé à côté (`<nom>.partial`), vérifié,
+/// puis mis en place. Contrairement à [`install`], le dossier ne repasse
+/// jamais en partiel : ce qu'il contient reste utilisable pendant le
+/// téléchargement et après une annulation.
+pub fn add_file(
+    dir: &Path,
+    base: &[PinnedFile],
+    file: PinnedFile,
+    url: &str,
+    mut on_progress: impl FnMut(&DownloadProgress),
+    cancel: &AtomicBool,
+    limits: FetchLimits,
+) -> Result<(), String> {
+    let (name, size, sha256) = file;
+    if is_complete(dir, &[file]) {
+        return Ok(());
+    }
+    if !is_complete(dir, base) {
+        return Err(format!("{} incomplet", dir.display()));
+    }
+    let lock = File::create(sibling(dir, "lock")).map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|_| "téléchargement déjà en cours dans un autre voxbridge".to_owned())?;
+    if is_complete(dir, &[file]) {
+        return Ok(());
+    }
+    check_space(dir, size)?;
+    let target = dir.join(name);
+    let partial = sibling(&target, "partial");
+    fetch(url, &partial, size, sha256, cancel, limits, |n| {
+        on_progress(&DownloadProgress {
+            file: name.to_owned(),
+            done: n,
+            total: size,
+        })
+    })
+    .inspect_err(|_| {
+        let _ = std::fs::remove_file(&partial);
+    })?;
+    std::fs::rename(&partial, &target).map_err(|e| e.to_string())?;
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| e.to_string())
+}
+
+/// Retire un fichier ajouté par [`add_file`], sous le verrou des
+/// téléchargements ; renvoie les octets libérés.
+pub fn remove_file(dir: &Path, name: &str) -> Result<u64, String> {
+    let lock = match File::create(sibling(dir, "lock")) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e.to_string()),
+    };
+    lock.try_lock()
+        .map_err(|_| "téléchargement en cours : l'annuler d'abord".to_owned())?;
+    let path = dir.join(name);
+    let size = path.metadata().map(|m| m.len()).unwrap_or(0);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(size),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadProgress {
     pub file: String,
@@ -810,6 +875,44 @@ mod tests {
             |n| last = n,
         );
         (result, t.elapsed(), last)
+    }
+
+    #[test]
+    fn added_file_never_makes_the_install_partial() {
+        let dir = test_dir("ajout").join("langue");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("modele"), b"abc").unwrap();
+        std::fs::write(dir.join("autre_voix"), b"xy").unwrap();
+        let base: &[PinnedFile] = &[("modele", 3, "")];
+        let data = pattern(100_000);
+        let sha: &'static str = Box::leak(hex(&Sha256::digest(&data)).into_boxed_str());
+        let voice: PinnedFile = ("voix", 100_000, sha);
+        // Coupure : rien en place, le reste intact et toujours complet.
+        let server = serve(vec![("voix", data.clone())], Serve::Stall { at: 0, times: 99 });
+        let url = format!("{}/voix", server.base);
+        let cut = add_file(&dir, base, voice, &url, |_| {}, &AtomicBool::new(false), TEST_LIMITS);
+        assert!(cut.is_err());
+        assert!(is_complete(&dir, base));
+        assert!(!dir.join("voix").exists() && !dir.join("voix.partial").exists());
+        // Réussite : la voix est là, les autres fichiers aussi.
+        let server = serve(vec![("voix", data.clone())], Serve::Ranges);
+        let url = format!("{}/voix", server.base);
+        let mut last = 0;
+        add_file(&dir, base, voice, &url, |p| last = p.done, &AtomicBool::new(false), TEST_LIMITS)
+            .unwrap();
+        assert_eq!(last, 100_000);
+        assert_eq!(std::fs::read(dir.join("voix")).unwrap(), data);
+        assert_eq!(std::fs::read(dir.join("autre_voix")).unwrap(), b"xy");
+        assert!(is_complete(&dir, base));
+        // Retrait : seule la voix part.
+        assert_eq!(remove_file(&dir, "voix").unwrap(), 100_000);
+        assert!(!dir.join("voix").exists() && dir.join("modele").exists());
+        // Sans le modèle, rien n'est téléchargé.
+        let empty = dir.with_file_name("vide");
+        let error = add_file(&empty, base, voice, &url, |_| {}, &AtomicBool::new(false), TEST_LIMITS)
+            .unwrap_err();
+        assert!(error.contains("incomplet"), "{error}");
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]

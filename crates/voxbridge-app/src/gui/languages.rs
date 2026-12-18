@@ -349,6 +349,22 @@ pub(super) fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut Lang) {
     }
 }
 
+/// Langue parmi celles dont le code primaire est dans `codes` (« pt » :
+/// portugais du Brésil et du Portugal).
+pub(super) fn lang_combo_among(ui: &mut egui::Ui, id: &str, value: &mut Lang, codes: &[&str]) {
+    let list: Vec<Entry> = LANGUAGES
+        .iter()
+        .filter(|(code, _)| codes.contains(&Lang::new(*code).primary().as_str()))
+        .copied()
+        .collect();
+    let mut choice = Some(value.clone());
+    let label = lang_label(value);
+    combo(ui, id, &mut choice, None, (&list, false), label);
+    if let Some(lang) = choice {
+        *value = lang;
+    }
+}
+
 /// Langue, ou l'entrée `none` (`None`).
 pub(super) fn optional_lang_combo(
     ui: &mut egui::Ui,

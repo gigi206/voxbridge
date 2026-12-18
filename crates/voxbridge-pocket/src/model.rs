@@ -13,7 +13,7 @@ use ptts::tts_model::{TTSConfig, TTSModel, TTSState};
 use xn::threadpool::PoolConfig;
 use xn::{CPU, CpuDevice, Tensor, Unquantized};
 
-use crate::{TOKENIZER, VOICE, WEIGHTS, text};
+use crate::{DEFAULT_VOICE, Language, TOKENIZER, WEIGHTS, text, voice_file};
 
 type Latent = Tensor<f32, CpuDevice>;
 type VoiceState = StreamingTransformerState<f32, CpuDevice>;
@@ -36,7 +36,8 @@ const MIN_FRAMES_BEFORE_END: usize = 6;
 /// Fondu du premier bloc (5 ms) : le décodeur neuf y met un petit clic.
 const FADE_IN: usize = SAMPLE_RATE as usize / 200;
 
-/// `french.yaml` du programme officiel, traduit comme son `Config::to_ptts`.
+/// `french.yaml` du programme officiel, traduit comme son `Config::to_ptts`
+/// (architecture identique dans les sept langues, yaml comparés le 2026-12-18).
 fn config() -> Result<TTSConfig, serde_json::Error> {
     serde_json::from_value(serde_json::json!({
         "flow_lm": {
@@ -145,11 +146,18 @@ pub struct PocketVoice {
     tokenizer: Tok,
     voice: VoiceState,
     rng: NormalRng,
+    language: Language,
 }
 
 impl PocketVoice {
-    /// Charge la voix (≈ 0,2 s).
+    /// Charge la voix de la lecture à voix haute : français, Estelle.
     pub fn load(dir: &Path) -> Result<Self, String> {
+        Self::load_voice(dir, Language::French, DEFAULT_VOICE)
+    }
+
+    /// Charge le modèle de `language` et la voix `voice` rangés dans `dir`
+    /// (≈ 0,2 s).
+    pub fn load_voice(dir: &Path, language: Language, voice: &str) -> Result<Self, String> {
         // Fils propres à ce moteur, créés une fois (ensuite sans effet) :
         // `xn::set_num_threads` changerait aussi ceux d'Hibiki.
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -169,8 +177,11 @@ impl PocketVoice {
         Ok(Self {
             model,
             tokenizer: open()?,
-            voice: voice_state(&dir.join(VOICE))?,
+            voice: voice_state(&dir.join(
+                voice_file(voice).ok_or_else(|| format!("voix inconnue : {voice}"))?,
+            ))?,
             rng: NormalRng::new(TEMPERATURE, SEED).map_err(|e| e.to_string())?,
+            language,
         })
     }
 
@@ -186,7 +197,7 @@ impl PocketVoice {
         mut on_audio: impl FnMut(&[f32]) -> bool + Send,
     ) -> Result<(), String> {
         let count = |t: &str| self.tokenizer.encode(t).map_or(usize::MAX, |v| v.len());
-        for piece in text::pieces(text, MAX_TOKENS, count) {
+        for piece in text::pieces(text, self.language, MAX_TOKENS, count) {
             if !self.speak_piece(&piece, &mut on_audio)? {
                 break;
             }

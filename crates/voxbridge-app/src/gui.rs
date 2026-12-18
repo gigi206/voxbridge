@@ -37,7 +37,7 @@ mod recap;
 mod subtitles;
 mod text_models;
 
-use languages::{lang_combo, optional_lang_combo};
+use languages::{lang_combo, lang_combo_among, optional_lang_combo};
 use local_models::{LocalModel, LocalModels};
 use models::ModelList;
 use reading::ReadingUi;
@@ -511,7 +511,12 @@ impl VoxApp {
                 hibiki_weights_present: self.hibiki_present.1,
                 local_missing: (side == Side::Incoming
                     && self.cfg.incoming.flow.engine == EngineKind::Local)
-                    .then(crate::incoming_local::missing)
+                    .then(|| {
+                        crate::incoming_local::missing(
+                            &self.cfg.incoming.flow.target_lang,
+                            &self.cfg.incoming.local_voice,
+                        )
+                    })
                     .flatten(),
             },
         )
@@ -1497,6 +1502,65 @@ impl VoxApp {
         }
     }
 
+    /// Traduction locale : langue (les sept de Pocket) et voix, chacune avec
+    /// « Télécharger » juste dessous quand elle manque ; une seule fois si
+    /// tout manque. Termine les deux lignes de la grille.
+    fn incoming_local_voice_rows(&mut self, ui: &mut egui::Ui) {
+        ui.vertical(|ui| {
+            lang_combo_among(
+                ui,
+                "langue_cible_entrant_local",
+                &mut self.cfg.incoming.flow.target_lang,
+                &voxbridge_core::config::POCKET_LANGUAGES,
+            );
+            let inc = &self.cfg.incoming;
+            if let Some(model @ LocalModel::PocketVoice(language, _)) =
+                LocalModel::incoming_voice(&inc.flow.target_lang, &inc.local_voice)
+                && !voxbridge_pocket::language_installed(language)
+            {
+                // Modèle de la langue et voix choisie, d'un coup.
+                self.local_model_row(ui, model);
+            }
+        });
+        ui.end_row();
+
+        ui.label(theme::sub("Voix"));
+        ui.vertical(|ui| {
+            let language =
+                voxbridge_pocket::Language::from_code(self.cfg.incoming.flow.target_lang.as_str());
+            let chosen = &mut self.cfg.incoming.local_voice;
+            egui::ComboBox::from_id_salt("voix_entrant_local")
+                .width(theme::field_width(ui))
+                .selected_text(voxbridge_pocket::voice_label(chosen))
+                .height(320.0)
+                .show_ui(ui, |ui| {
+                    for &voice in &voxbridge_pocket::VOICES {
+                        let here = language
+                            .is_some_and(|l| voxbridge_pocket::installed(l, voice).is_some());
+                        let label = if here {
+                            format!("{} · téléchargée", voxbridge_pocket::voice_label(voice))
+                        } else {
+                            voxbridge_pocket::voice_label(voice)
+                        };
+                        ui.selectable_value(chosen, voice.to_owned(), label);
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Voix publiées par Kyutai, les mêmes noms dans chaque langue ; \
+                     chacune se télécharge à part.",
+                );
+            let inc = &self.cfg.incoming;
+            if let Some(model @ LocalModel::PocketVoice(language, _)) =
+                LocalModel::incoming_voice(&inc.flow.target_lang, &inc.local_voice)
+                && voxbridge_pocket::language_installed(language)
+            {
+                self.local_model_row(ui, model);
+            }
+        });
+        ui.end_row();
+    }
+
     fn incoming_column(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let local = self.cfg.incoming.flow.engine == EngineKind::Local;
         card_header(
@@ -1547,9 +1611,10 @@ impl VoxApp {
                                 "Hy-MT3 · local",
                                 Some(
                                     "Rien ne sort de l'ordinateur : Nemotron écoute, Hy-MT3 \
-                                     traduit sur la carte NVIDIA, la voix Pocket lit. Vers le \
-                                     français seulement, et chaque phrase est dite après sa \
-                                     fin : nettement plus tard qu'avec Gemini.",
+                                     traduit sur la carte NVIDIA, la voix Pocket lit. Vers \
+                                     sept langues (anglais, français, allemand, espagnol, \
+                                     italien, portugais, néerlandais), et chaque phrase est \
+                                     dite après sa fin : nettement plus tard qu'avec Gemini.",
                                 ),
                             ),
                         ],
@@ -1587,14 +1652,13 @@ impl VoxApp {
 
                     ui.label(theme::sub("Traduire en"));
                     if inc.flow.engine == EngineKind::Local {
-                        inc.flow.target_lang = Lang::new("fr");
-                        ui.label("français");
+                        self.incoming_local_voice_rows(ui);
                     } else {
                         lang_combo(ui, "langue_cible_entrant", &mut inc.flow.target_lang);
+                        ui.end_row();
                     }
-                    ui.end_row();
 
-                    if inc.flow.engine == EngineKind::Local {
+                    if self.cfg.incoming.flow.engine == EngineKind::Local {
                         // Seulement ce qui manque, avec « Télécharger ».
                         for model in LocalModel::INCOMING_LOCAL {
                             if !self.local_model_present(model) {

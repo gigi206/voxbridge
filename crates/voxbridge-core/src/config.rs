@@ -151,7 +151,15 @@ pub struct IncomingConfig {
     pub original_mix: OriginalMix,
     /// `node.name` de la sortie (casque) ; `None` = sortie par défaut.
     pub output: Option<String>,
+    /// Voix Pocket de la traduction locale (nom Kyutai, « estelle »).
+    pub local_voice: String,
 }
+
+/// Langues de la voix Pocket, donc cibles possibles de la traduction locale
+/// (mêmes que `voxbridge_pocket::Language::ALL`, vérifié par un test).
+pub const POCKET_LANGUAGES: [&str; 7] = ["en", "fr", "de", "es", "it", "pt", "nl"];
+/// Voix Pocket par défaut (celle de la lecture à voix haute).
+pub const POCKET_DEFAULT_VOICE: &str = "estelle";
 
 impl Default for IncomingConfig {
     fn default() -> Self {
@@ -165,6 +173,7 @@ impl Default for IncomingConfig {
             app: None,
             original_mix: OriginalMix::default(),
             output: None,
+            local_voice: POCKET_DEFAULT_VOICE.to_owned(),
         }
     }
 }
@@ -1167,6 +1176,13 @@ mod tests {
         assert_eq!(cfg.outgoing.flow.source_lang, Some(Lang::new("pt-BR")));
         assert_eq!(cfg.outgoing.flow.target_lang, Lang::new("pt-PT"));
         assert_eq!(cfg.subtitles.translate_language, Lang::new("pt-BR"));
+    }
+
+    #[test]
+    fn incoming_without_voice_keeps_estelle() {
+        let old: IncomingConfig = toml::from_str("output = \"casque\"").unwrap();
+        assert_eq!(old.local_voice, POCKET_DEFAULT_VOICE);
+        assert_eq!(old.output.as_deref(), Some("casque"));
     }
 
     #[test]
