@@ -52,7 +52,7 @@ fn answer(ui: &mut egui::Ui, t: &Transcript, exchange: &Exchange, a: &Answer) ->
             for piece in line {
                 match piece {
                     Piece::Text(text) => {
-                        ui.label(RichText::new(text).size(14.0).color(theme::TEXT));
+                        ui.label(RichText::new(text).size(14.0).color(theme::col::text()));
                     }
                     Piece::Cited(lines) => {
                         for (i, line) in lines.iter().enumerate() {
@@ -80,9 +80,9 @@ fn answer(ui: &mut egui::Ui, t: &Transcript, exchange: &Exchange, a: &Answer) ->
                 ui.label(theme::hint("réponse en cours…"));
             });
         }
-        Some(Err(e)) => theme::callout(ui, theme::ERROR, e),
+        Some(Err(e)) => theme::callout(ui, theme::col::error(), e),
         Some(Ok(true)) => {
-            ui.label(theme::hint("réponse coupée : trop longue").color(theme::WARNING));
+            ui.label(theme::hint("réponse coupée : trop longue").color(theme::col::warning()));
         }
         Some(Ok(false)) => {}
     }
@@ -147,14 +147,20 @@ impl VoxApp {
         }
     }
 
-    /// Où part le texte d'un résumé ou d'une question.
+    /// Où part en ligne le texte d'un résumé ou d'une question (rien s'il
+    /// reste sur cette machine).
     pub(super) fn recap_destination(&mut self) -> Option<String> {
         let keys = self.service_keys();
         let gemini = self.key.is_some();
-        usages::recap_destination(&self.cfg, |e| match &e.service {
+        let online = usages::online(&self.cfg, &[usages::RECAP], |e| match &e.service {
             Some(id) => keys.get(id).copied().unwrap_or(false),
             None => e.sink != Sink::Google || gemini,
-        })
+        });
+        match (online.main.join(", "), online.backup.join(" ou ")) {
+            (main, _) if main.is_empty() => None,
+            (main, backup) if backup.is_empty() => Some(main),
+            (main, backup) => Some(format!("{main}, ou {backup} en secours")),
+        }
     }
 
     /// `ready` : la transcription est complète ou en cours (ni ouverture ni
@@ -222,7 +228,7 @@ impl VoxApp {
             });
         });
         if let Some(e) = &blocked {
-            ui.label(theme::hint(e).color(theme::WARNING));
+            ui.label(theme::hint(e).color(theme::col::warning()));
         }
         let transcript = transcript?;
         if let Some(question) = wanted {
@@ -296,7 +302,7 @@ impl VoxApp {
                                                     egui::Label::new(
                                                         RichText::new(title)
                                                             .font(theme::semibold(14.0))
-                                                            .color(theme::TEXT),
+                                                            .color(theme::col::text()),
                                                     )
                                                     .wrap(),
                                                 );

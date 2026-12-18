@@ -7,7 +7,6 @@ use voxbridge_core::config::{InterfaceLanguage, ThemeChoice};
 
 use super::VoxApp;
 use crate::i18n::{self, tr};
-use crate::secrets::KeySource;
 use crate::{appearance, icons, kit, theme};
 
 /// Pages de la barre latérale.
@@ -45,7 +44,7 @@ impl Page {
 }
 
 impl VoxApp {
-    /// Barre de titre : logo, clé Gemini, boutons de la fenêtre.
+    /// Barre de titre : logo et boutons de la fenêtre.
     pub(super) fn title_bar(&mut self, ui: &mut egui::Ui) {
         let p = theme::pal();
         theme::title_bar_drag(ui, ui.max_rect());
@@ -64,37 +63,6 @@ impl VoxApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 theme::window_buttons(ui);
-                ui.add_space(12.0);
-                let (dot, text) = match self.key {
-                    Some(KeySource::Keyring) => (
-                        p.cloud,
-                        tr(
-                            "Clé Gemini enregistrée",
-                            "Gemini key saved",
-                            "已保存 Gemini 密钥",
-                        ),
-                    ),
-                    Some(KeySource::Environment) => (
-                        p.cloud,
-                        tr(
-                            "Clé Gemini de la variable",
-                            "Gemini key from the variable",
-                            "来自环境变量的 Gemini 密钥",
-                        ),
-                    ),
-                    None => (
-                        p.warn,
-                        tr("Aucune clé Gemini", "No Gemini key", "没有 Gemini 密钥"),
-                    ),
-                };
-                let chip = kit::chip(ui, dot, text).on_hover_text(tr(
-                    "Gérer les clés et les modèles",
-                    "Manage keys and models",
-                    "管理密钥和模型",
-                ));
-                if chip.clicked() {
-                    self.page = Page::Models;
-                }
             });
         });
     }

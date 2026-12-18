@@ -262,17 +262,17 @@ impl VoxApp {
             ui.label(
                 RichText::new("Dictée")
                     .font(theme::semibold(17.0))
-                    .color(theme::TEXT),
+                    .color(theme::col::text()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match (enabled, d.phase) {
-                    (false, _) => (theme::TEXT_FAINT, "désactivée"),
-                    (true, Phase::Loading) => (theme::WARNING, "chargement…"),
-                    (true, Phase::Ready) => (theme::SUCCESS, "prête"),
-                    (true, Phase::Listening) => (theme::ERROR, "écoute"),
-                    (true, Phase::Transcribing) => (theme::ACCENT, "transcription…"),
-                    (true, Phase::Correcting) => (theme::ACCENT, "correction…"),
-                    (true, Phase::Unavailable) => (theme::ERROR, "indisponible"),
+                    (false, _) => (theme::col::text_faint(), "désactivée"),
+                    (true, Phase::Loading) => (theme::col::warning(), "chargement…"),
+                    (true, Phase::Ready) => (theme::col::success(), "prête"),
+                    (true, Phase::Listening) => (theme::col::error(), "écoute"),
+                    (true, Phase::Transcribing) => (theme::col::accent(), "transcription…"),
+                    (true, Phase::Correcting) => (theme::col::accent(), "correction…"),
+                    (true, Phase::Unavailable) => (theme::col::error(), "indisponible"),
                 };
                 theme::pill(ui, color, text);
             });
@@ -303,10 +303,10 @@ impl VoxApp {
 
         let d = &self.dictation;
         if let Some(notice) = &d.notice {
-            theme::callout(ui, theme::WARNING, notice);
+            theme::callout(ui, theme::col::warning(), notice);
         }
         if let Some(e) = &d.error {
-            theme::callout(ui, theme::ERROR, e);
+            theme::callout(ui, theme::col::error(), e);
         }
     }
 
@@ -334,7 +334,7 @@ impl VoxApp {
                         "Le lanceur n'ouvre pas ce programme-ci (autre emplacement, \
                          programme recompilé depuis) ou son icône a changé : le mettre à jour.",
                     )
-                    .color(theme::WARNING),
+                    .color(theme::col::warning()),
                 );
                 if ui.button("Mettre à jour le lanceur").clicked() {
                     self.dictation.launcher_message = Some(launcher::install().map(|path| {
@@ -364,14 +364,14 @@ impl VoxApp {
                              le raccourci n'y serait pas transmis. Le fermer et le rouvrir \
                              depuis le menu.",
                         )
-                        .color(theme::WARNING),
+                        .color(theme::col::warning()),
                     );
                 }
                 (Some(Ok(trigger)), true) => {
                     ui.label(theme::hint(format!("raccourci prêt : {trigger}")));
                 }
                 (Some(Err(e)), true) => {
-                    ui.label(theme::hint(e).color(theme::WARNING));
+                    ui.label(theme::hint(e).color(theme::col::warning()));
                 }
                 (None, true) => {}
             }
@@ -389,7 +389,7 @@ impl VoxApp {
             Some(Ok(m)) => {
                 ui.label(theme::hint(m));
             }
-            Some(Err(e)) => theme::callout(ui, theme::ERROR, e),
+            Some(Err(e)) => theme::callout(ui, theme::col::error(), e),
             None => {}
         }
     }
@@ -401,9 +401,9 @@ impl VoxApp {
         ui.horizontal(|ui| {
             let granted = portal::authorized();
             if granted {
-                theme::pill(ui, theme::SUCCESS, "frappe autorisée");
+                theme::pill(ui, theme::col::success(), "frappe autorisée");
             } else {
-                theme::pill(ui, theme::WARNING, "frappe pas encore autorisée");
+                theme::pill(ui, theme::col::warning(), "frappe pas encore autorisée");
             }
             let label = if granted {
                 "Autoriser de nouveau"
@@ -433,7 +433,7 @@ impl VoxApp {
             }
         });
         if let Some(Err(e)) = &d.authorization {
-            ui.label(theme::hint(e).color(theme::WARNING));
+            ui.label(theme::hint(e).color(theme::col::warning()));
         }
     }
 
@@ -520,7 +520,7 @@ impl VoxApp {
                     .models
                     .missing_note(Family::Transcribe, &self.cfg.gemini.transcribe_model)
                 {
-                    ui.label(theme::hint(note).color(theme::WARNING));
+                    ui.label(theme::hint(note).color(theme::col::warning()));
                 }
                 if let Some(kind) = self.cfg.dictation.fallback {
                     ui.label(theme::hint(
@@ -532,7 +532,7 @@ impl VoxApp {
                 if self.key.is_none() {
                     theme::callout(
                         ui,
-                        theme::WARNING,
+                        theme::col::warning(),
                         if self.cfg.dictation.fallback.is_some() {
                             "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut \
                              (sinon, dictée avec le relais local)"
@@ -627,7 +627,9 @@ impl VoxApp {
              être remplacé par un autre mot plausible : à relire.",
         ));
         if self.key.is_none() {
-            ui.label(theme::hint("clé Gemini absente : pas de correction").color(theme::WARNING));
+            ui.label(
+                theme::hint("clé Gemini absente : pas de correction").color(theme::col::warning()),
+            );
         }
     }
 
@@ -717,7 +719,7 @@ impl VoxApp {
                 ui.add(
                     egui::ProgressBar::new(d.level)
                         .desired_width(120.0)
-                        .fill(theme::ACCENT),
+                        .fill(theme::col::accent()),
                 );
             }
         });
@@ -732,7 +734,7 @@ impl VoxApp {
                 } else {
                     o.text.clone()
                 };
-                ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT)).wrap());
+                ui.add(egui::Label::new(RichText::new(text).color(theme::col::text())).wrap());
             });
             ui.label(theme::hint(outcome_details(o)));
             if let CorrectionResult::Applied { raw, .. } = &o.correction {
@@ -747,17 +749,6 @@ impl VoxApp {
             && self.cfg.dictation.enabled
         {
             ui.label(theme::hint(format!("moteur en marche : {engine}")));
-        }
-    }
-
-    /// Pied de page de l'onglet.
-    pub(super) fn dictation_footer(&self) -> &'static str {
-        match self.cfg.dictation.engine {
-            DictationEngine::Gemini => "Avec Gemini, l'audio de la dictée est envoyé à Google.",
-            _ if self.cfg.dictation.correction => {
-                "Moteur local ; la correction envoie le texte à Google."
-            }
-            _ => "Moteur local : rien n'est envoyé.",
         }
     }
 }

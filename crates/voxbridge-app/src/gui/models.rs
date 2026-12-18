@@ -196,7 +196,11 @@ impl VoxApp {
             }
         });
         if let Some(e) = &self.models.error {
-            theme::callout(ui, theme::WARNING, &format!("liste des modèles : {e}"));
+            theme::callout(
+                ui,
+                theme::col::warning(),
+                &format!("liste des modèles : {e}"),
+            );
         }
     }
 }

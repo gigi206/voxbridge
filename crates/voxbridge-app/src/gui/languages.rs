@@ -431,7 +431,7 @@ pub(super) fn speech_lang_note(
             .map(|e| format!("Pas de relais si Gemini échoue : {e}.")),
     };
     if let Some(note) = note {
-        ui.label(theme::hint(note).color(theme::WARNING));
+        ui.label(theme::hint(note).color(theme::col::warning()));
     }
 }
 

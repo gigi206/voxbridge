@@ -147,16 +147,16 @@ fn capability_label(m: &ServiceModel) -> (String, egui::Color32) {
             "" => "refusé pour cette clé",
             why => why,
         };
-        return (text.to_owned(), theme::ERROR);
+        return (text.to_owned(), theme::col::error());
     }
     match m.capability {
-        Capability::Decision => ("décision".into(), theme::SUCCESS),
-        Capability::Text => ("texte".into(), theme::SUCCESS),
+        Capability::Decision => ("décision".into(), theme::col::success()),
+        Capability::Text => ("texte".into(), theme::col::success()),
         Capability::Unknown if !m.error.is_empty() => (
             format!("pas de réponse : {}", m.short_error()),
-            theme::WARNING,
+            theme::col::warning(),
         ),
-        Capability::Unknown => ("pas essayé".into(), theme::TEXT_FAINT),
+        Capability::Unknown => ("pas essayé".into(), theme::col::text_faint()),
     }
 }
 
@@ -360,7 +360,7 @@ fn model_row(
             }
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let name = RichText::new(&m.id).monospace().color(theme::TEXT);
+            let name = RichText::new(&m.id).monospace().color(theme::col::text());
             ui.add(egui::Label::new(name).truncate());
             let alias = match m.aliases.as_slice() {
                 [] => return,
@@ -474,8 +474,8 @@ fn title(model: LocalModel) -> String {
 /// Encadré d'un service.
 fn service_frame(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(theme::SURFACE_2)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .fill(theme::col::surface_2())
+        .stroke(Stroke::new(1.0, theme::col::border()))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
@@ -488,7 +488,7 @@ fn service_frame(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 /// Petite étiquette (type de service, usage).
 fn chip(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     egui::Frame::new()
-        .fill(theme::SURFACE_3)
+        .fill(theme::col::surface_3())
         .corner_radius(CornerRadius::same(255))
         .inner_margin(Margin::symmetric(9, 3))
         .show(ui, |ui| {
@@ -514,27 +514,27 @@ fn served(list: &[Usage], matches: impl Fn(&usages::Engine) -> bool) -> Vec<Stri
 
 fn sink_text(sink: &Sink) -> (String, egui::Color32) {
     match sink {
-        Sink::Google => ("Google".into(), theme::WARNING),
-        Sink::Local => ("cette machine".into(), theme::SUCCESS),
-        Sink::Remote(host) => (host.clone(), theme::WARNING),
-        Sink::Nowhere => ("—".into(), theme::TEXT_FAINT),
+        Sink::Google => ("Google".into(), theme::col::warning()),
+        Sink::Local => ("cette machine".into(), theme::col::success()),
+        Sink::Remote(host) => (host.clone(), theme::col::warning()),
+        Sink::Nowhere => ("—".into(), theme::col::text_faint()),
     }
 }
 
 impl VoxApp {
     pub(super) fn options_card(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Options")
-                    .font(theme::semibold(17.0))
-                    .color(theme::TEXT),
-            );
-            ui.add_space(8.0);
-            ui.label(theme::sub(
+        ui.label(
+            RichText::new("Options")
+                .font(theme::semibold(17.0))
+                .color(theme::col::text()),
+        );
+        ui.add(
+            egui::Label::new(theme::sub(
                 "Ce qui fait tourner voxbridge : services en ligne, modèles sur cette machine, \
                  et ce qui sert à quoi.",
-            ));
-        });
+            ))
+            .wrap(),
+        );
         let list = usages::usages(&self.cfg);
         theme::section(ui, "Services en ligne");
         service_frame(ui, |ui| self.gemini_service(ui, &list));
@@ -553,15 +553,17 @@ impl VoxApp {
             ui.label(
                 RichText::new("Gemini")
                     .font(theme::semibold(15.0))
-                    .color(theme::TEXT),
+                    .color(theme::col::text()),
             );
-            chip(ui, "API Gemini · Google", theme::TEXT_SUB);
+            chip(ui, "API Gemini · Google", theme::col::text_sub());
             match self.key {
-                Some(KeySource::Keyring) => theme::pill(ui, theme::SUCCESS, "clé enregistrée"),
-                Some(KeySource::Environment) => {
-                    theme::pill(ui, theme::SUCCESS, "clé de la variable")
+                Some(KeySource::Keyring) => {
+                    theme::pill(ui, theme::col::success(), "clé enregistrée")
                 }
-                None => theme::pill(ui, theme::ERROR, "clé absente"),
+                Some(KeySource::Environment) => {
+                    theme::pill(ui, theme::col::success(), "clé de la variable")
+                }
+                None => theme::pill(ui, theme::col::error(), "clé absente"),
             };
         });
         self.key_panel(ui);
@@ -572,7 +574,7 @@ impl VoxApp {
                 ui.label(theme::hint("aucun usage actif"));
             }
             for name in &used {
-                chip(ui, name, theme::TEXT);
+                chip(ui, name, theme::col::text());
             }
         });
         ui.label(theme::hint(
@@ -615,7 +617,7 @@ impl VoxApp {
             service_frame(ui, |ui| self.service_card(ui, &service, list, &ctx));
         }
         if let Some(m) = &self.services_ui.message {
-            theme::callout(ui, theme::WARNING, m);
+            theme::callout(ui, theme::col::warning(), m);
         }
         if ui
             .button("+ Ajouter un service")
@@ -647,24 +649,24 @@ impl VoxApp {
             ui.label(
                 RichText::new(&service.name)
                     .font(theme::semibold(15.0))
-                    .color(theme::TEXT),
+                    .color(theme::col::text()),
             );
-            chip(ui, protocol_label(service.protocol), theme::TEXT_SUB);
+            chip(ui, protocol_label(service.protocol), theme::col::text_sub());
             let plural = |n: usize| if n > 1 { "s" } else { "" };
             match (service.models.is_empty(), decision, text) {
-                (true, ..) => theme::pill(ui, theme::TEXT_FAINT, "pas encore essayé"),
+                (true, ..) => theme::pill(ui, theme::col::text_faint(), "pas encore essayé"),
                 (false, 0, 0) if !service.models.iter().any(ServiceModel::tried) => {
-                    theme::pill(ui, theme::WARNING, "modèles à essayer")
+                    theme::pill(ui, theme::col::warning(), "modèles à essayer")
                 }
-                (false, 0, 0) => theme::pill(ui, theme::WARNING, "aucun modèle utilisable"),
+                (false, 0, 0) => theme::pill(ui, theme::col::warning(), "aucun modèle utilisable"),
                 (false, 0, t) => theme::pill(
                     ui,
-                    theme::TEXT_SUB,
+                    theme::col::text_sub(),
                     &format!("{t} modèle{} de texte", plural(t)),
                 ),
                 (false, n, _) => theme::pill(
                     ui,
-                    theme::SUCCESS,
+                    theme::col::success(),
                     &format!("{n} modèle{} de décision", plural(n)),
                 ),
             };
@@ -679,7 +681,7 @@ impl VoxApp {
             ui.label(
                 RichText::new(&service.base_url)
                     .monospace()
-                    .color(theme::TEXT),
+                    .color(theme::col::text()),
             );
             ui.label(theme::sub(match &tail {
                 Some(t) => format!("· clé : trousseau, se termine par « {t} »"),
@@ -720,7 +722,7 @@ impl VoxApp {
                 ui.label(theme::hint("aucun usage actif"));
             }
             for name in &used {
-                chip(ui, name, theme::TEXT);
+                chip(ui, name, theme::col::text());
             }
         });
         if let Sink::Remote(host) = sink_of(&service.base_url) {
@@ -781,7 +783,7 @@ impl VoxApp {
                     "Ajouter un service"
                 })
                 .font(theme::semibold(16.0))
-                .color(theme::TEXT),
+                .color(theme::col::text()),
             );
             // Petite fenêtre : le contenu défile, les boutons restent visibles.
             let room = ui.ctx().content_rect().height() - 220.0;
@@ -911,13 +913,13 @@ impl VoxApp {
                             }
                             discovery_notes(ui, found);
                         }
-                        Some(Err(e)) => theme::callout(ui, theme::ERROR, e),
+                        Some(Err(e)) => theme::callout(ui, theme::col::error(), e),
                         None => {}
                     }
                 });
             theme::callout(
                 ui,
-                theme::WARNING,
+                theme::col::warning(),
                 match d.protocol {
                     TriageProtocol::SystemOne => {
                         "Ce que ce service recevra : le texte de chaque réplique jugée (tri)."
@@ -1038,7 +1040,7 @@ impl VoxApp {
             ui.label(
                 RichText::new(format!("Retirer « {name} » ?"))
                     .font(theme::semibold(16.0))
-                    .color(theme::TEXT),
+                    .color(theme::col::text()),
             );
             ui.label(theme::sub("Sa clé sera retirée du trousseau système."));
             if used {
@@ -1047,7 +1049,7 @@ impl VoxApp {
                         "Le tri s'en sert : ton choix restera, et ce serveur ne répondra plus \
                          jusqu'à ce que tu en choisisses un autre.",
                     )
-                    .color(theme::WARNING),
+                    .color(theme::col::warning()),
                 );
             }
             if text_used {
@@ -1057,7 +1059,7 @@ impl VoxApp {
                          prendra le relais s'il y en a un, sinon l'assistant ne démarrera pas \
                          jusqu'à ce que tu choisisses un autre modèle.",
                     )
-                    .color(theme::WARNING),
+                    .color(theme::col::warning()),
                 );
             }
             if backup_only {
@@ -1066,7 +1068,7 @@ impl VoxApp {
                         "Il sert de secours à l'assistant : il n'y aura plus de secours jusqu'à \
                          ce que tu en choisisses un autre.",
                     )
-                    .color(theme::WARNING),
+                    .color(theme::col::warning()),
                 );
             }
             if recap_used {
@@ -1075,7 +1077,7 @@ impl VoxApp {
                         "Les résumés et les questions s'en servent : ton choix restera ; le \
                          secours prendra le relais s'il y en a un.",
                     )
-                    .color(theme::WARNING),
+                    .color(theme::col::warning()),
                 );
             }
             ui.horizontal(|ui| {
@@ -1140,7 +1142,7 @@ impl VoxApp {
                     ui.label(
                         RichText::new(title(model))
                             .font(theme::semibold(14.0))
-                            .color(theme::TEXT),
+                            .color(theme::col::text()),
                     );
                     let used = served(list, |e| model.parts().iter().any(|p| e.parts.contains(p)));
                     if used.is_empty() {
@@ -1175,9 +1177,9 @@ fn usages_table(ui: &mut egui::Ui, list: &[Usage]) {
             for u in list {
                 let dim = |text: String| {
                     if u.active {
-                        RichText::new(text).color(theme::TEXT)
+                        RichText::new(text).color(theme::col::text())
                     } else {
-                        RichText::new(text).color(theme::TEXT_FAINT)
+                        RichText::new(text).color(theme::col::text_faint())
                     }
                 };
                 let name = if u.active {
@@ -1186,9 +1188,9 @@ fn usages_table(ui: &mut egui::Ui, list: &[Usage]) {
                     format!("{} (désactivé)", u.name)
                 };
                 ui.label(dim(name).color(if u.active {
-                    theme::TEXT_SUB
+                    theme::col::text_sub()
                 } else {
-                    theme::TEXT_FAINT
+                    theme::col::text_faint()
                 }));
                 ui.label(dim(u.choice.label.clone()));
                 let backups: Vec<&str> = u.backups.iter().map(|b| b.label.as_str()).collect();
@@ -1198,7 +1200,11 @@ fn usages_table(ui: &mut egui::Ui, list: &[Usage]) {
                     backups.join(", puis ")
                 }));
                 let (text, color) = sink_text(&u.choice.sink);
-                let color = if u.active { color } else { theme::TEXT_FAINT };
+                let color = if u.active {
+                    color
+                } else {
+                    theme::col::text_faint()
+                };
                 ui.label(RichText::new(text).color(color));
                 ui.end_row();
             }

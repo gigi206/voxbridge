@@ -394,7 +394,7 @@ impl VoxApp {
         });
         for id in [&main, &relay] {
             if let Some(note) = self.models.missing_note(Family::Speech, id) {
-                ui.label(theme::hint(note).color(theme::WARNING));
+                ui.label(theme::hint(note).color(theme::col::warning()));
             }
         }
         // Vérifié le 2026-10-16 : `gemini-3.1-flash-tts-preview` refuse les voix
@@ -409,7 +409,7 @@ impl VoxApp {
                      (c'est le cas de la 3.1). La voix locale prend alors le relais si elle est \
                      téléchargée (pas pour « Écouter »).",
                 )
-                .color(theme::WARNING),
+                .color(theme::col::warning()),
             );
         }
         let mut updated = vec![main];
@@ -470,13 +470,13 @@ impl VoxApp {
             ui.label(
                 RichText::new("Lecture à voix haute")
                     .font(theme::semibold(17.0))
-                    .color(theme::TEXT),
+                    .color(theme::col::text()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if running {
-                    theme::pill(ui, theme::SUCCESS, "lecture");
+                    theme::pill(ui, theme::col::success(), "lecture");
                 } else {
-                    theme::pill(ui, theme::TEXT_FAINT, "prêt");
+                    theme::pill(ui, theme::col::text_faint(), "prêt");
                 }
             });
         });
@@ -588,7 +588,7 @@ impl VoxApp {
         match engine {
             ReaderEngine::Gemini if self.key.is_none() => theme::callout(
                 ui,
-                theme::WARNING,
+                theme::col::warning(),
                 if local_ready {
                     "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut (sinon, \
                      lecture avec la voix locale)"
@@ -599,7 +599,7 @@ impl VoxApp {
             ),
             ReaderEngine::Local if !local_ready => theme::callout(
                 ui,
-                theme::WARNING,
+                theme::col::warning(),
                 &format!("{missing} pas encore téléchargée : « Télécharger » ci-dessus"),
             ),
             ReaderEngine::Gemini if !local_ready => {
@@ -610,10 +610,10 @@ impl VoxApp {
             _ => {}
         }
         if let Some(notice) = &self.reading.notice {
-            theme::callout(ui, theme::WARNING, notice);
+            theme::callout(ui, theme::col::warning(), notice);
         }
         if let Some(e) = &self.reading.error {
-            theme::callout(ui, theme::ERROR, e);
+            theme::callout(ui, theme::col::error(), e);
         }
     }
 }

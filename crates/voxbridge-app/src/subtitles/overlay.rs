@@ -15,7 +15,7 @@ use voxbridge_core::transcript::{Speaker, Transcript, Voice};
 
 use super::{SharedTranscript, SubtitleEvent, lock_transcript};
 use crate::overlay::{Line, Order, OverlayError, SharedOverlay};
-use crate::theme;
+use crate::theme::{self, Pal};
 
 /// Lecture de la transcription.
 const PERIOD: Duration = Duration::from_millis(150);
@@ -27,30 +27,47 @@ const RECENT: f64 = 10.0;
 const SCAN: usize = 20;
 
 /// Couleurs des interlocuteurs quand plusieurs voix sont distinguées (le
-/// vert reste à « Moi »).
-pub const SPEAKER_COLORS: [Color32; 6] = [
-    theme::ACCENT,
-    Color32::from_rgb(0xb1, 0x8c, 0xff),
-    Color32::from_rgb(0xf0, 0xa0, 0x50),
-    Color32::from_rgb(0xe8, 0x7b, 0xb0),
-    Color32::from_rgb(0x4f, 0xd1, 0xc5),
-    Color32::from_rgb(0xe8, 0xd0, 0x6a),
-];
+/// vert reste à « Moi »), lisibles sur les fonds de la palette `p`.
+pub fn speaker_colors(p: Pal) -> [Color32; 6] {
+    let rgb = |h: u32| Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8);
+    if p.dark {
+        [
+            theme::col::accent_of(p),
+            rgb(0xB18CFF),
+            rgb(0xF0A050),
+            rgb(0xE87BB0),
+            rgb(0x4FD1C5),
+            rgb(0xE8D06A),
+        ]
+    } else {
+        [
+            theme::col::accent_of(p),
+            rgb(0x6A4ED5),
+            rgb(0x9C5200),
+            rgb(0xB8326F),
+            rgb(0x0B6E67),
+            rgb(0x7A6000),
+        ]
+    }
+}
 
-pub fn voice_color(voice: Voice) -> Color32 {
+pub fn voice_color(voice: Voice, p: Pal) -> Color32 {
     match voice {
-        Voice::Them => theme::ACCENT,
-        Voice::Me => theme::SUCCESS,
+        Voice::Them => theme::col::accent_of(p),
+        Voice::Me => p.local,
     }
 }
 
 /// Couleur du nom d'un segment : par voie, et par voix quand plusieurs
 /// interlocuteurs sont distingués (voix pas encore confirmée : grisée).
-pub fn speaker_color(t: &Transcript, voice: Voice, speaker: Option<Speaker>) -> Color32 {
+pub fn speaker_color(t: &Transcript, voice: Voice, speaker: Option<Speaker>, p: Pal) -> Color32 {
     match speaker {
-        _ if voice == Voice::Me || !t.distinguished(voice) => voice_color(voice),
-        Some(Speaker::Number(n)) => SPEAKER_COLORS[(n - 1) % SPEAKER_COLORS.len()],
-        _ => theme::TEXT_SUB,
+        _ if voice == Voice::Me || !t.distinguished(voice) => voice_color(voice, p),
+        Some(Speaker::Number(n)) => {
+            let colors = speaker_colors(p);
+            colors[(n - 1) % colors.len()]
+        }
+        _ => p.sub,
     }
 }
 
@@ -59,6 +76,8 @@ pub fn speaker_color(t: &Transcript, voice: Voice, speaker: Option<Speaker>) -> 
 /// de la voix est donné quand la session a deux voies ou que plusieurs
 /// interlocuteurs sont distingués.
 pub fn select(t: &Transcript, two_voices: bool) -> Vec<Line> {
+    // La superposition reste sombre, quel que soit le thème de la fenêtre.
+    let dark = theme::col::overlay();
     let named = two_voices || t.distinguished(Voice::Them);
     let mut items: Vec<(f64, Line)> = Vec::new();
     for e in t.entries().iter().rev().take(SCAN) {
@@ -69,7 +88,7 @@ pub fn select(t: &Transcript, two_voices: bool) -> Vec<Line> {
             e.arrived,
             Line {
                 label: named.then(|| t.label(e)),
-                color: speaker_color(t, e.voice, t.speaker(e)),
+                color: speaker_color(t, e.voice, t.speaker(e), dark),
                 text: e.text.clone(),
             },
         ));
@@ -82,7 +101,7 @@ pub fn select(t: &Transcript, two_voices: bool) -> Vec<Line> {
                 p.arrived,
                 Line {
                     label: named.then(|| t.partial_label(voice)),
-                    color: speaker_color(t, voice, t.partial_speaker(voice)),
+                    color: speaker_color(t, voice, t.partial_speaker(voice), dark),
                     text: p.text.clone(),
                 },
             ));
@@ -173,7 +192,7 @@ mod tests {
         // Deux voies : noms donnés.
         assert_eq!(lines[0].label.as_deref(), Some("Interlocuteur"));
         assert_eq!(lines[1].label.as_deref(), Some("Moi"));
-        assert_eq!(lines[1].color, voice_color(Voice::Me));
+        assert_eq!(lines[1].color, voice_color(Voice::Me, theme::DARK));
         // Une voie : pas de nom.
         assert_eq!(select(&t, false)[0].label, None);
     }

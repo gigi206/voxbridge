@@ -221,32 +221,6 @@ pub fn callout(ui: &mut Ui, color: Color32, text: &str) {
         });
 }
 
-/// Pastille cliquable de la barre de titre.
-pub fn chip(ui: &mut Ui, dot: Color32, text: &str) -> Response {
-    let p = pal();
-    let font = regular(12.8);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, p.sub);
-    let size = vec2(galley.size().x + 32.0, 26.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fill = if resp.hovered() { p.hover } else { p.sidebar };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(13),
-        fill,
-        Stroke::new(1.0, p.border),
-        StrokeKind::Inside,
-    );
-    ui.painter()
-        .circle_filled(rect.left_center() + vec2(13.0, 0.0), 3.5, dot);
-    ui.painter().galley(
-        pos2(rect.left() + 23.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        p.sub,
-    );
-    resp
-}
-
 /// Petit texte d'aide, couleur estompée.
 pub fn hint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(pal().faint)).wrap());
@@ -295,6 +269,23 @@ mod tests {
                 }
             }
             assert!(contrast(p.on_primary, p.primary) >= 4.5);
+        }
+    }
+
+    /// Accent et noms des interlocuteurs : du texte, donc 4,5 sur le fond
+    /// des pages et des cartes, dans les deux palettes.
+    #[test]
+    fn accent_and_speaker_names_stay_readable() {
+        use crate::subtitles::overlay::speaker_colors;
+        use crate::theme::col::{accent_of, on_accent_of};
+        for p in [DARK, LIGHT] {
+            for bg in [p.canvas, p.surface] {
+                assert!(contrast(accent_of(p), bg) >= 4.5, "accent, dark={}", p.dark);
+                for (i, c) in speaker_colors(p).into_iter().enumerate() {
+                    assert!(contrast(c, bg) >= 4.5, "interlocuteur {i}, dark={}", p.dark);
+                }
+            }
+            assert!(contrast(on_accent_of(p), accent_of(p)) >= 4.5);
         }
     }
 }

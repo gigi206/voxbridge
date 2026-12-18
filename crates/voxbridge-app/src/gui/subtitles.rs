@@ -24,7 +24,7 @@ use super::languages::{speech_lang_combo, speech_lang_note};
 use super::local_models::LocalModel;
 use super::models::model_combo;
 use super::recap::RecapUi;
-use crate::subtitles::overlay::{SPEAKER_COLORS, speaker_color, voice_color};
+use crate::subtitles::overlay::{speaker_color, speaker_colors, voice_color};
 use crate::subtitles::{
     SOUND_HOLD, SOUND_PEAK, SharedTranscript, Source, SubtitleEvent, SubtitleSettings, Subtitles,
     lock_transcript,
@@ -301,14 +301,14 @@ fn entry_line(ui: &mut egui::Ui, line: &Line, view: TranslatedView) -> Option<eg
     }
     let mut job = egui::text::LayoutJob::default();
     let background = if line.cited {
-        theme::tint(theme::WARNING, 0.22)
+        theme::tint(theme::col::warning(), 0.22)
     } else {
         Color32::TRANSPARENT
     };
     job.append(
         &clock(e.at()),
         0.0,
-        TextFormat::simple(FontId::monospace(11.0), theme::TEXT_FAINT),
+        TextFormat::simple(FontId::monospace(11.0), theme::col::text_faint()),
     );
     job.append(
         &line.label,
@@ -317,9 +317,9 @@ fn entry_line(ui: &mut egui::Ui, line: &Line, view: TranslatedView) -> Option<eg
     );
     // Texte provisoire (Cohere) : plus pâle jusqu'à sa réécriture.
     let color = if e.provisional {
-        theme::TEXT_SUB
+        theme::col::text_sub()
     } else {
-        theme::TEXT
+        theme::col::text()
     };
     job.append(
         text,
@@ -339,7 +339,7 @@ fn entry_line(ui: &mut egui::Ui, line: &Line, view: TranslatedView) -> Option<eg
         job.append(
             &format!("{before}{translation}"),
             space,
-            TextFormat::simple(FontId::proportional(13.0), theme::ACCENT),
+            TextFormat::simple(FontId::proportional(13.0), theme::col::accent()),
         );
     }
     Some(ui.add(egui::Label::new(job).wrap()))
@@ -356,7 +356,7 @@ fn partial_line(ui: &mut egui::Ui, label: &str, color: Color32, text: &str, belo
     job.append(
         "en cours",
         0.0,
-        TextFormat::simple(FontId::monospace(11.0), theme::TEXT_FAINT),
+        TextFormat::simple(FontId::monospace(11.0), theme::col::text_faint()),
     );
     job.append(label, 8.0, TextFormat::simple(theme::semibold(13.0), color));
     let italic = |size: f32, color: Color32| TextFormat {
@@ -365,9 +365,17 @@ fn partial_line(ui: &mut egui::Ui, label: &str, color: Color32, text: &str, belo
         italics: true,
         ..Default::default()
     };
-    job.append(&format!("{text}…"), 8.0, italic(14.0, theme::TEXT_SUB));
+    job.append(
+        &format!("{text}…"),
+        8.0,
+        italic(14.0, theme::col::text_sub()),
+    );
     if let Some(below) = below {
-        job.append(&format!("\n{below}…"), 0.0, italic(13.0, theme::ACCENT));
+        job.append(
+            &format!("\n{below}…"),
+            0.0,
+            italic(13.0, theme::col::accent()),
+        );
     }
     ui.add(egui::Label::new(job).wrap());
 }
@@ -447,7 +455,7 @@ fn speaker_engine(ui: &mut egui::Ui, engine: &mut SpeakerEngine, gpu: &mut bool)
                     "Occupe 4 cœurs du processeur en plus de la transcription. Avec Cohere, \
                      les textes peuvent arriver plusieurs secondes plus tard.",
                 )
-                .color(theme::WARNING),
+                .color(theme::col::warning()),
             )
             .wrap(),
         );
@@ -554,15 +562,15 @@ impl VoxApp {
             ui.label(
                 RichText::new("Conversation")
                     .font(theme::semibold(17.0))
-                    .color(theme::TEXT),
+                    .color(theme::col::text()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match &self.subtitles.session {
-                    Session::Idle => (theme::TEXT_FAINT, "arrêtée"),
-                    Session::Starting(_) => (theme::WARNING, "démarrage…"),
-                    Session::Running(_) if failed => (theme::WARNING, "en partie arrêtée"),
-                    Session::Running(_) => (theme::SUCCESS, "en cours"),
-                    Session::Stopping(_) => (theme::WARNING, "arrêt…"),
+                    Session::Idle => (theme::col::text_faint(), "arrêtée"),
+                    Session::Starting(_) => (theme::col::warning(), "démarrage…"),
+                    Session::Running(_) if failed => (theme::col::warning(), "en partie arrêtée"),
+                    Session::Running(_) => (theme::col::success(), "en cours"),
+                    Session::Stopping(_) => (theme::col::warning(), "arrêt…"),
                 };
                 theme::pill(ui, color, text);
             });
@@ -584,14 +592,14 @@ impl VoxApp {
         }
         self.subtitle_start_stop(ui, ctx);
         if let Some(e) = &self.subtitles.error {
-            theme::callout(ui, theme::ERROR, e);
+            theme::callout(ui, theme::col::error(), e);
         }
         if matches!(self.subtitles.session, Session::Running(_)) {
             theme::section(ui, "En direct");
             self.subtitle_live(ui);
             overlay_checkbox(ui, &mut self.cfg.subtitles.overlay);
             if let Some(m) = &self.subtitles.overlay {
-                ui.label(theme::hint(m).color(theme::WARNING));
+                ui.label(theme::hint(m).color(theme::col::warning()));
             }
         } else {
             // Session arrêtée (par l'utilisateur, ou toutes les voies en
@@ -599,7 +607,7 @@ impl VoxApp {
             let s = &self.subtitles;
             for (voice, _) in &s.voices {
                 if let Some(e) = &s.states[slot(*voice)].failed {
-                    theme::callout(ui, theme::ERROR, &format!("{} : {e}", voice.label()));
+                    theme::callout(ui, theme::col::error(), &format!("{} : {e}", voice.label()));
                 }
             }
         }
@@ -677,7 +685,7 @@ impl VoxApp {
                                     "Avec la traduction, les répliques de plusieurs personnes \
                                      sont souvent réunies en une phrase, sous un seul nom.",
                                 )
-                                .color(theme::WARNING)
+                                .color(theme::col::warning())
                             } else if precise && !gemini {
                                 theme::hint(
                                     "Le texte est coupé là où la voix change, ≈ 1 s plus tard. \
@@ -748,7 +756,7 @@ impl VoxApp {
                         "Hy-MT3 ne connaît pas cette langue : choisir Gemini (ci-dessous) ou \
                          une autre langue.",
                     )
-                    .color(theme::WARNING),
+                    .color(theme::col::warning()),
                 );
             } else if s.app_language.primary() == s.translate_language.primary() {
                 // Rien à traduire : la voie parle déjà la langue d'arrivée.
@@ -766,7 +774,7 @@ impl VoxApp {
                          pendant la parole. Cohere demande aussi deux fois plus de mémoire. \
                          Nemotron est plus rapide, plus stable et plus léger.",
                     )
-                    .color(theme::WARNING),
+                    .color(theme::col::warning()),
                 );
             } else {
                 ui.label(theme::hint(
@@ -790,7 +798,7 @@ impl VoxApp {
                     "Casque nécessaire avec le micro : sinon il entend aussi l'interlocuteur, \
                      dont les phrases s'écrivent en double sous « Moi ».",
                 )
-                .color(theme::WARNING),
+                .color(theme::col::warning()),
             );
         }
         let relay: &[LocalAsr] = if gemini && s.fallback {
@@ -895,7 +903,7 @@ impl VoxApp {
                     );
                 }
                 for note in notes.into_iter().flatten() {
-                    ui.label(theme::hint(note).color(theme::WARNING));
+                    ui.label(theme::hint(note).color(theme::col::warning()));
                 }
                 ui.checkbox(
                     &mut self.cfg.subtitles.fallback,
@@ -908,7 +916,7 @@ impl VoxApp {
                 if self.key.is_none() {
                     theme::callout(
                         ui,
-                        theme::WARNING,
+                        theme::col::warning(),
                         if self.cfg.subtitles.fallback {
                             "clé Gemini absente : l'ajouter avec le bouton de la clé, en haut \
                              (sinon, sous-titres avec le relais local)"
@@ -974,7 +982,7 @@ impl VoxApp {
         {
             ui.label(
                 theme::hint("Sans le modèle des voix, les interlocuteurs ne sont pas distingués.")
-                    .color(theme::WARNING),
+                    .color(theme::col::warning()),
             );
         }
         if engine == SubtitleEngine::Gemini && AsrModel::Silero.local_dir().is_none() {
@@ -994,7 +1002,7 @@ impl VoxApp {
                 (true, false) => None,
             };
             if let Some(note) = note {
-                ui.label(theme::hint(note).color(theme::WARNING));
+                ui.label(theme::hint(note).color(theme::col::warning()));
             }
         }
     }
@@ -1069,14 +1077,14 @@ impl VoxApp {
                         ui.label(
                             RichText::new(voice.label())
                                 .font(theme::semibold(13.5))
-                                .color(voice_color(*voice)),
+                                .color(voice_color(*voice, theme::pal())),
                         );
                         ui.label(theme::sub(what));
                     });
                     let (color, text) = match (&state.failed, state.engine) {
-                        (Some(_), _) => (theme::ERROR, "arrêtée"),
-                        (None, Some(engine)) => (theme::SUCCESS, engine),
-                        (None, None) => (theme::WARNING, "chargement…"),
+                        (Some(_), _) => (theme::col::error(), "arrêtée"),
+                        (None, Some(engine)) => (theme::col::success(), engine),
+                        (None, None) => (theme::col::warning(), "chargement…"),
                     };
                     theme::pill(ui, color, text);
                     let peak = session.level(*voice);
@@ -1089,14 +1097,14 @@ impl VoxApp {
                     ui.end_row();
                     let mut hints: Vec<RichText> = Vec::new();
                     if let Some(e) = &state.failed {
-                        hints.push(theme::hint(e).color(theme::ERROR));
+                        hints.push(theme::hint(e).color(theme::col::error()));
                     } else if *voice == Voice::Them && session.app_streams() == Some(0) {
                         hints.push(
                             theme::hint(
                                 "aucun son de cette application pour l'instant (lecture \
                                  arrêtée, ou application fermée)",
                             )
-                            .color(theme::WARNING),
+                            .color(theme::col::warning()),
                         );
                     } else if state.heard.is_none_or(|t| t.elapsed() >= SOUND_HOLD) {
                         hints.push(theme::hint("silence"));
@@ -1138,7 +1146,8 @@ impl VoxApp {
             );
             for (i, name) in names.iter_mut().enumerate() {
                 // Couleur de la voix dans l'historique, nom donné ou non.
-                let color = SPEAKER_COLORS[i % SPEAKER_COLORS.len()];
+                let colors = speaker_colors(theme::pal());
+                let color = colors[i % colors.len()];
                 // egui dessine l'indication dans cette couleur, quoi qu'elle demande.
                 let visuals = ui.visuals_mut();
                 visuals.weak_text_color = Some(color);
@@ -1196,7 +1205,7 @@ impl VoxApp {
                         cited: at == Some(from + i),
                         entry: e.clone(),
                         label: t.label(e),
-                        color: speaker_color(&t, e.voice, t.speaker(e)),
+                        color: speaker_color(&t, e.voice, t.speaker(e), theme::pal()),
                     })
                     .collect();
                 let partials: Vec<(String, Color32, String, Option<String>)> = Voice::ALL
@@ -1206,7 +1215,7 @@ impl VoxApp {
                         let original = t.original_partial(*v);
                         let (text, below) =
                             partial_texts(t.partial(*v), original, view, t.translated(*v))?;
-                        let color = speaker_color(&t, *v, t.partial_speaker(*v));
+                        let color = speaker_color(&t, *v, t.partial_speaker(*v), theme::pal());
                         Some((t.partial_label(*v), color, text, below))
                     })
                     .collect();
@@ -1352,7 +1361,7 @@ impl VoxApp {
             Some(Ok(path)) => {
                 ui.label(theme::hint(format!("enregistré : {}", path.display())));
             }
-            Some(Err(e)) => theme::callout(ui, theme::ERROR, e),
+            Some(Err(e)) => theme::callout(ui, theme::col::error(), e),
             None => {}
         }
         if !running && total > 0 {
@@ -1360,20 +1369,6 @@ impl VoxApp {
                 "Sous-titres gardés en mémoire jusqu'au prochain démarrage ; rien n'est écrit \
                  sur le disque sans « Enregistrer ».",
             ));
-        }
-    }
-
-    /// Pied de page de l'onglet.
-    pub(super) fn subtitles_footer(&mut self) -> String {
-        let sound = match self.cfg.subtitles.engine {
-            SubtitleEngine::Gemini => "Avec Gemini, le son des sources est envoyé à Google.",
-            _ => "Moteur local : le son n'est pas envoyé.",
-        };
-        match self.recap_destination() {
-            Some(d) => {
-                format!("{sound} « Résumer » et les questions envoient le texte chez {d}.")
-            }
-            None => sound.to_owned(),
         }
     }
 

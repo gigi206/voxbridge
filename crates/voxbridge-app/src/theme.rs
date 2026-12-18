@@ -11,24 +11,85 @@ use eframe::egui::{
     ViewportCommand, vec2, viewport::ResizeDirection,
 };
 
-pub const BG: Color32 = Color32::from_rgb(0x07, 0x07, 0x08);
-pub const SURFACE: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
-pub const SURFACE_2: Color32 = Color32::from_rgb(0x1b, 0x1b, 0x1f);
-pub const SURFACE_3: Color32 = Color32::from_rgb(0x26, 0x26, 0x2b);
-/// Fond des zones « creusées » : champs, transcriptions, sélecteurs.
-pub const SUNKEN: Color32 = Color32::from_rgb(0x0b, 0x0b, 0x0d);
-pub const BORDER: Color32 = Color32::from_rgb(0x27, 0x27, 0x2c);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x42);
-pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xe8, 0xec);
-pub const TEXT_SUB: Color32 = Color32::from_rgb(0xa0, 0xa0, 0xa8);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x80, 0x80, 0x89);
-/// Accent du thème sombre par défaut de Warp (`dark_theme()`).
-pub const ACCENT: Color32 = Color32::from_rgb(0x19, 0xaa, 0xd8);
-/// Texte posé sur l'accent (contraste suffisant, contrairement au blanc).
-const ON_ACCENT: Color32 = Color32::from_rgb(0x03, 0x16, 0x1d);
-pub const SUCCESS: Color32 = Color32::from_rgb(0x3f, 0xcf, 0x8e);
-pub const WARNING: Color32 = Color32::from_rgb(0xe8, 0xb8, 0x3c);
-pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x65, 0x5f);
+/// Couleurs des pages, prises dans la palette en service ([`pal`] : claire
+/// ou sombre). La superposition et la bulle, processus à part, n'en
+/// changent jamais : elles restent en sombre.
+pub mod col {
+    use super::{Color32, DARK, Pal, mix, pal, rgb};
+
+    pub fn surface() -> Color32 {
+        pal().surface
+    }
+    pub fn surface_2() -> Color32 {
+        surface_2_of(pal())
+    }
+    pub fn surface_3() -> Color32 {
+        pal().hover
+    }
+    /// Fond des zones « creusées » : champs, transcriptions, sélecteurs.
+    pub fn sunken() -> Color32 {
+        pal().well
+    }
+    pub fn border() -> Color32 {
+        pal().border
+    }
+    pub fn text() -> Color32 {
+        pal().text
+    }
+    pub fn text_sub() -> Color32 {
+        pal().sub
+    }
+    pub fn text_faint() -> Color32 {
+        pal().faint
+    }
+    pub fn accent() -> Color32 {
+        accent_of(pal())
+    }
+    pub fn success() -> Color32 {
+        pal().local
+    }
+    pub fn warning() -> Color32 {
+        pal().warn
+    }
+    pub fn error() -> Color32 {
+        pal().live
+    }
+
+    /// Entre la carte et le survol : boutons, fenêtres.
+    pub fn surface_2_of(p: Pal) -> Color32 {
+        mix(p.surface, p.hover, 0.5)
+    }
+
+    /// Accent des pages pas encore refaites (cyan), assombri en clair pour
+    /// rester lisible sur blanc.
+    pub fn accent_of(p: Pal) -> Color32 {
+        if p.dark { rgb(0x19AAD8) } else { rgb(0x0B73A0) }
+    }
+
+    /// Texte posé sur l'accent.
+    pub fn on_accent_of(p: Pal) -> Color32 {
+        if p.dark {
+            rgb(0x03161D)
+        } else {
+            Color32::WHITE
+        }
+    }
+
+    /// Couleurs de la superposition, toujours sombre.
+    pub fn overlay() -> Pal {
+        DARK
+    }
+}
+
+/// Mélange de `color` sur `base` (`amount` de 0 à 1).
+pub fn mix(base: Color32, color: Color32, amount: f32) -> Color32 {
+    let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+    Color32::from_rgb(
+        m(base.r(), color.r()),
+        m(base.g(), color.g()),
+        m(base.b(), color.b()),
+    )
+}
 
 /// Polices d'interface déjà installées (Warp utilise Roboto, absente ici) :
 /// première paire (normale, demi-grasse) lisible. Fichiers statiques : une
@@ -47,12 +108,7 @@ const SEMIBOLD: &str = "demi-gras";
 
 /// Mélange `color` sur la surface des cartes (fonds de pastilles, d'alertes).
 pub fn tint(color: Color32, amount: f32) -> Color32 {
-    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
-    Color32::from_rgb(
-        mix(SURFACE.r(), color.r()),
-        mix(SURFACE.g(), color.g()),
-        mix(SURFACE.b(), color.b()),
-    )
+    mix(pal().surface, color, amount)
 }
 
 pub fn semibold(size: f32) -> FontId {
@@ -131,8 +187,8 @@ fn cjk_face() -> Option<FontData> {
 /// sombre : elles passent sur des vidéos.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
-    ctx.style_mut_of(egui::Theme::Dark, style);
-    ctx.style_mut_of(egui::Theme::Light, light_style);
+    ctx.style_mut_of(egui::Theme::Dark, |s| style(s, DARK));
+    ctx.style_mut_of(egui::Theme::Light, |s| style(s, LIGHT));
     set_dark(ctx, true);
 }
 
@@ -232,92 +288,6 @@ pub fn set_dark(ctx: &egui::Context, dark: bool) {
     });
 }
 
-/// Style clair des widgets d'egui, aux couleurs de [`LIGHT`] (l'ancien
-/// style sombre sert au thème sombre).
-fn light_style(s: &mut egui::Style) {
-    style(s);
-    let p = LIGHT;
-    let mut v = egui::Visuals::light();
-    v.panel_fill = p.canvas;
-    v.window_fill = p.surface;
-    v.window_stroke = Stroke::new(1.0, p.border_strong);
-    v.window_corner_radius = CornerRadius::same(10);
-    v.menu_corner_radius = CornerRadius::same(8);
-    let shadow = Shadow {
-        offset: [0, 8],
-        blur: 24,
-        spread: 0,
-        color: p.shadow,
-    };
-    v.window_shadow = shadow;
-    v.popup_shadow = shadow;
-    v.extreme_bg_color = p.well;
-    v.faint_bg_color = p.well;
-    v.code_bg_color = p.well;
-    v.weak_text_color = Some(p.sub);
-    v.warn_fg_color = p.warn;
-    v.error_fg_color = p.live;
-    v.hyperlink_color = p.cloud;
-    v.selection.bg_fill = p.local.gamma_multiply(0.25);
-    v.selection.stroke = Stroke::new(1.0, p.local);
-    v.slider_trailing_fill = true;
-    v.handle_shape = egui::style::HandleShape::Circle;
-    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    let radius = CornerRadius::same(6);
-    let w = &mut v.widgets;
-    for (state, fill, stroke) in [
-        (&mut w.noninteractive, p.surface, p.border),
-        (&mut w.inactive, p.well, p.border),
-        (&mut w.hovered, p.hover, p.border_strong),
-        (&mut w.active, p.hover, p.text),
-        (&mut w.open, p.hover, p.border_strong),
-    ] {
-        state.bg_fill = fill;
-        state.weak_bg_fill = fill;
-        state.bg_stroke = Stroke::new(1.0, stroke);
-        state.fg_stroke = Stroke::new(1.0, p.text);
-        state.corner_radius = radius;
-        state.expansion = 0.0;
-    }
-    s.visuals = v;
-}
-
-/// Contenu des pages pas encore refaites (couleurs fixes, faites pour le
-/// sombre) : en thème clair, sur un fond sombre à part.
-pub fn legacy<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    if pal().dark {
-        return add(ui);
-    }
-    let ctx = ui.ctx().clone();
-    legacy_popups(&ctx, || {
-        let dark = ctx.style_of(egui::Theme::Dark);
-        egui::Frame::new()
-            .fill(BG)
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_style(dark);
-                ui.set_width(ui.available_width());
-                add(ui)
-            })
-            .inner
-    })
-}
-
-/// Listes, bulles d'aide et fenêtres ouvertes par `f` en sombre, même en
-/// thème clair : egui les dessine avec le style du contexte, et les pages
-/// pas encore refaites y mettent leurs couleurs fixes.
-pub fn legacy_popups<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
-    if pal().dark {
-        return f();
-    }
-    let light = ctx.style_of(egui::Theme::Light);
-    ctx.set_style_of(egui::Theme::Light, ctx.style_of(egui::Theme::Dark));
-    let result = f();
-    ctx.set_style_of(egui::Theme::Light, light);
-    result
-}
-
 pub fn regular(size: f32) -> FontId {
     FontId::proportional(size)
 }
@@ -374,7 +344,8 @@ fn fonts() -> FontDefinitions {
     fonts
 }
 
-fn style(style: &mut egui::Style) {
+/// Style des widgets d'egui aux couleurs de la palette `p`.
+fn style(style: &mut egui::Style, p: Pal) {
     style.text_styles = [
         (TextStyle::Heading, semibold(19.0)),
         (TextStyle::Body, FontId::proportional(14.5)),
@@ -409,61 +380,67 @@ fn style(style: &mut egui::Style) {
     };
 
     let v = &mut style.visuals;
-    v.dark_mode = true;
-    v.panel_fill = BG;
-    v.window_fill = SURFACE_2;
-    v.window_stroke = Stroke::new(1.0, BORDER_STRONG);
+    v.dark_mode = p.dark;
+    v.panel_fill = p.canvas;
+    v.window_fill = p.surface;
+    v.window_stroke = Stroke::new(1.0, p.border_strong);
     v.window_corner_radius = CornerRadius::same(10);
     v.menu_corner_radius = CornerRadius::same(8);
     let shadow = Shadow {
         offset: [0, 8],
         blur: 24,
         spread: 0,
-        color: Color32::from_black_alpha(150),
+        color: p.shadow,
     };
     v.window_shadow = shadow;
     v.popup_shadow = shadow;
-    v.extreme_bg_color = SUNKEN;
-    v.faint_bg_color = SURFACE_2;
-    v.code_bg_color = SURFACE_2;
-    v.weak_text_color = Some(TEXT_SUB);
-    v.warn_fg_color = WARNING;
-    v.error_fg_color = ERROR;
-    v.hyperlink_color = ACCENT;
-    v.selection.bg_fill = tint(ACCENT, 0.22);
-    v.selection.stroke = Stroke::new(1.0, ACCENT);
+    v.extreme_bg_color = p.well;
+    v.faint_bg_color = col::surface_2_of(p);
+    v.code_bg_color = col::surface_2_of(p);
+    v.weak_text_color = Some(p.sub);
+    v.warn_fg_color = p.warn;
+    v.error_fg_color = p.live;
+    v.hyperlink_color = col::accent_of(p);
+    v.selection.bg_fill = mix(p.surface, col::accent_of(p), 0.22);
+    v.selection.stroke = Stroke::new(1.0, col::accent_of(p));
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
 
     let radius = CornerRadius::same(6);
+    // Texte survolé ou appuyé : un cran au-dessus du texte normal.
+    let strong = if p.dark {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = SURFACE;
-    w.noninteractive.weak_bg_fill = SURFACE;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.noninteractive.bg_fill = p.surface;
+    w.noninteractive.weak_bg_fill = p.surface;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
     w.noninteractive.corner_radius = radius;
-    w.inactive.weak_bg_fill = SURFACE_2;
-    w.inactive.bg_fill = SURFACE_3;
-    w.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-    w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.inactive.weak_bg_fill = col::surface_2_of(p);
+    w.inactive.bg_fill = p.hover;
+    w.inactive.bg_stroke = Stroke::new(1.0, p.border);
+    w.inactive.fg_stroke = Stroke::new(1.0, p.text);
     w.inactive.corner_radius = radius;
-    w.hovered.weak_bg_fill = SURFACE_3;
-    w.hovered.bg_fill = SURFACE_3;
-    w.hovered.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-    w.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+    w.hovered.weak_bg_fill = p.hover;
+    w.hovered.bg_fill = p.hover;
+    w.hovered.bg_stroke = Stroke::new(1.0, p.border_strong);
+    w.hovered.fg_stroke = Stroke::new(1.5, strong);
     w.hovered.corner_radius = radius;
     w.hovered.expansion = 0.0;
-    w.active.weak_bg_fill = SURFACE_3;
-    w.active.bg_fill = SURFACE_3;
-    w.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    w.active.fg_stroke = Stroke::new(2.0, Color32::WHITE);
+    w.active.weak_bg_fill = p.hover;
+    w.active.bg_fill = p.hover;
+    w.active.bg_stroke = Stroke::new(1.0, col::accent_of(p));
+    w.active.fg_stroke = Stroke::new(2.0, strong);
     w.active.corner_radius = radius;
     w.active.expansion = 0.0;
-    w.open.weak_bg_fill = SURFACE_3;
-    w.open.bg_fill = SURFACE_2;
-    w.open.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-    w.open.fg_stroke = Stroke::new(1.0, TEXT);
+    w.open.weak_bg_fill = p.hover;
+    w.open.bg_fill = col::surface_2_of(p);
+    w.open.bg_stroke = Stroke::new(1.0, p.border_strong);
+    w.open.fg_stroke = Stroke::new(1.0, p.text);
     w.open.corner_radius = radius;
 }
 
@@ -472,8 +449,8 @@ fn style(style: &mut egui::Style) {
 /// Carte : surface arrondie et bordée, sur toute la largeur disponible.
 pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(col::surface())
+        .stroke(Stroke::new(1.0, col::border()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
@@ -487,8 +464,8 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 /// Zone creusée (transcriptions, indicateurs).
 pub fn sunken<R>(ui: &mut egui::Ui, margin: Margin, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(SUNKEN)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(col::sunken())
+        .stroke(Stroke::new(1.0, col::border()))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(margin)
         .show(ui, add)
@@ -502,16 +479,16 @@ pub fn section(ui: &mut egui::Ui, title: &str) {
         RichText::new(title.to_uppercase())
             .font(semibold(10.5))
             .extra_letter_spacing(1.0)
-            .color(TEXT_FAINT),
+            .color(col::text_faint()),
     );
 }
 
 pub fn sub(text: impl Into<String>) -> RichText {
-    RichText::new(text).color(TEXT_SUB)
+    RichText::new(text).color(col::text_sub())
 }
 
 pub fn hint(text: impl Into<String>) -> RichText {
-    RichText::new(text).small().color(TEXT_FAINT)
+    RichText::new(text).small().color(col::text_faint())
 }
 
 fn dot(ui: &mut egui::Ui, color: Color32) {
@@ -608,8 +585,12 @@ pub fn primary_button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Res
         ui,
         enabled,
         text,
-        ON_ACCENT,
-        [ACCENT, lighten(ACCENT, 0.2), darken(ACCENT, 0.15)],
+        col::on_accent_of(pal()),
+        [
+            col::accent(),
+            lighten(col::accent(), 0.2),
+            darken(col::accent(), 0.15),
+        ],
         [Stroke::NONE; 3],
     )
 }
@@ -620,12 +601,16 @@ pub fn danger_button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Resp
         ui,
         enabled,
         text,
-        ERROR,
-        [tint(ERROR, 0.12), tint(ERROR, 0.22), tint(ERROR, 0.32)],
+        col::error(),
         [
-            Stroke::new(1.0, tint(ERROR, 0.45)),
-            Stroke::new(1.0, tint(ERROR, 0.75)),
-            Stroke::new(1.0, tint(ERROR, 0.75)),
+            tint(col::error(), 0.12),
+            tint(col::error(), 0.22),
+            tint(col::error(), 0.32),
+        ],
+        [
+            Stroke::new(1.0, tint(col::error(), 0.45)),
+            Stroke::new(1.0, tint(col::error(), 0.75)),
+            Stroke::new(1.0, tint(col::error(), 0.75)),
         ],
     )
 }
@@ -637,8 +622,8 @@ pub fn segmented<T: PartialEq + Clone>(
     options: &[(T, &str, Option<&str>)],
 ) {
     egui::Frame::new()
-        .fill(SUNKEN)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(col::sunken())
+        .stroke(Stroke::new(1.0, col::border()))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(3))
         .show(ui, |ui| {
@@ -669,11 +654,15 @@ pub fn meter(ui: &mut egui::Ui, label: &str, dbfs: f32) {
         let width = (ui.available_width() - 64.0).max(60.0);
         let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(3), SUNKEN);
+        painter.rect_filled(rect, CornerRadius::same(3), col::sunken());
         if level > 0.0 {
             let mut fill = rect;
             fill.set_width(rect.width() * level);
-            let color = if dbfs > -3.0 { WARNING } else { ACCENT };
+            let color = if dbfs > -3.0 {
+                col::warning()
+            } else {
+                col::accent()
+            };
             painter.rect_filled(fill, CornerRadius::same(3), color);
         }
         let value = if dbfs <= -199.0 {
@@ -681,7 +670,7 @@ pub fn meter(ui: &mut egui::Ui, label: &str, dbfs: f32) {
         } else {
             format!("{dbfs:.0} dB")
         };
-        ui.label(RichText::new(value).monospace().color(TEXT_SUB));
+        ui.label(RichText::new(value).monospace().color(col::text_sub()));
     });
 }
 
@@ -692,19 +681,19 @@ pub fn progress(ui: &mut egui::Ui, fraction: Option<f32>, text: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(140.0, 6.0), Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(3), SURFACE_3);
+        painter.rect_filled(rect, CornerRadius::same(3), col::surface_3());
         match fraction {
             Some(f) => {
                 let f = f.clamp(0.0, 1.0);
                 if f > 0.0 {
                     let mut fill = rect;
                     fill.set_width((rect.width() * f).max(6.0));
-                    painter.rect_filled(fill, CornerRadius::same(3), ACCENT);
+                    painter.rect_filled(fill, CornerRadius::same(3), col::accent());
                 }
                 ui.label(
                     RichText::new(format!("{:.0}\u{202f}%", f * 100.0))
                         .strong()
-                        .color(TEXT),
+                        .color(col::text()),
                 );
             }
             None => {
@@ -716,11 +705,11 @@ pub fn progress(ui: &mut egui::Ui, fraction: Option<f32>, text: &str) {
                     egui::pos2(x.max(rect.left()), rect.top()),
                     egui::pos2((x + span).min(rect.right()), rect.bottom()),
                 );
-                painter.rect_filled(seg, CornerRadius::same(3), ACCENT);
+                painter.rect_filled(seg, CornerRadius::same(3), col::accent());
                 ui.ctx().request_repaint();
             }
         }
-        ui.label(RichText::new(text).color(TEXT_SUB));
+        ui.label(RichText::new(text).color(col::text_sub()));
     });
 }
 
@@ -741,8 +730,13 @@ pub fn metric(ui: &mut egui::Ui, label: &str, value: &str) {
     sunken(ui, Margin::symmetric(10, 6), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.vertical(|ui| {
-            ui.label(RichText::new(label).size(11.0).color(TEXT_FAINT));
-            ui.label(RichText::new(value).monospace().size(13.5).color(TEXT));
+            ui.label(RichText::new(label).size(11.0).color(col::text_faint()));
+            ui.label(
+                RichText::new(value)
+                    .monospace()
+                    .size(13.5)
+                    .color(col::text()),
+            );
         });
     });
 }

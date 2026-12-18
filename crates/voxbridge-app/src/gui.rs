@@ -12,10 +12,11 @@ use eframe::egui::{self, CornerRadius, FontId, Margin, RichText, TextFormat};
 use voxbridge_audio_pw::{AudioError, NodeInfo, PwThread, REDIRECT_SINK};
 use voxbridge_core::config::{
     AppConfig, AppSelector, EngineKind, HIBIKI_CFG_RANGE, HibikiWeights, Lang, OWN_APP_NAME,
-    OriginalMix, ReaderEngine, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
+    OriginalMix, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
 };
 use voxbridge_core::engine::{EngineEvent, EngineStatus, TranscriptKind};
 use voxbridge_core::latency::Percentiles;
+use voxbridge_core::usages::{self, Sink};
 use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 use voxbridge_gemini::models::Family;
 
@@ -77,8 +78,10 @@ pub fn run() -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("voxbridge")
-            .with_inner_size([1040.0, 760.0])
-            .with_min_inner_size([760.0, 560.0])
+            // Barre latérale de 228 points comprise : la page garde au moins
+            // 600 points de large.
+            .with_inner_size([1180.0, 800.0])
+            .with_min_inner_size([900.0, 600.0])
             // Cadre dessiné par voxbridge (barre de titre façon Warp) : sous
             // GNOME/Wayland, winit sans sctk-adwaita n'a qu'un cadre de secours
             // rudimentaire. Transparence : pour les coins arrondis.
@@ -806,12 +809,10 @@ impl eframe::App for VoxApp {
                         self.page_content(ui, &ctx);
                     });
             });
-        theme::legacy_popups(&ctx, || {
-            if self.key_delete_confirm {
-                self.key_delete_modal(&ctx);
-            }
-            self.local_delete_modal(&ctx);
-        });
+        if self.key_delete_confirm {
+            self.key_delete_modal(&ctx);
+        }
+        self.local_delete_modal(&ctx);
         theme::window_edges(&ctx);
     }
 
@@ -860,14 +861,14 @@ impl VoxApp {
 
 fn status_pill(ui: &mut egui::Ui, flow: &FlowUi) {
     let (color, text) = if flow.stopping {
-        (theme::TEXT_FAINT, "arrêt…".to_owned())
+        (theme::col::text_faint(), "arrêt…".to_owned())
     } else {
         match &flow.status {
-            None | Some(EngineStatus::Stopped) => (theme::TEXT_FAINT, "arrêté".to_owned()),
-            Some(EngineStatus::Connecting) => (theme::WARNING, "démarrage…".to_owned()),
-            Some(EngineStatus::Ready) => (theme::SUCCESS, "en cours".to_owned()),
+            None | Some(EngineStatus::Stopped) => (theme::col::text_faint(), "arrêté".to_owned()),
+            Some(EngineStatus::Connecting) => (theme::col::warning(), "démarrage…".to_owned()),
+            Some(EngineStatus::Ready) => (theme::col::success(), "en cours".to_owned()),
             Some(EngineStatus::Reconnecting { attempt }) => {
-                (theme::WARNING, format!("reconnexion ({attempt})…"))
+                (theme::col::warning(), format!("reconnexion ({attempt})…"))
             }
         }
     };
@@ -880,7 +881,7 @@ fn card_header(ui: &mut egui::Ui, title: &str, subtitle: &str, flow: &FlowUi) {
         ui.label(
             RichText::new(title)
                 .font(theme::semibold(17.0))
-                .color(theme::TEXT),
+                .color(theme::col::text()),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             status_pill(ui, flow)
@@ -925,7 +926,7 @@ fn translate_model_rows(ui: &mut egui::Ui, id_salt: &str, model: &mut String, li
     ui.end_row();
     if let Some(note) = list.missing_note(Family::Translate, model) {
         ui.label("");
-        ui.label(theme::hint(note).color(theme::WARNING));
+        ui.label(theme::hint(note).color(theme::col::warning()));
         ui.end_row();
     }
 }
@@ -933,8 +934,8 @@ fn translate_model_rows(ui: &mut egui::Ui, id_salt: &str, model: &mut String, li
 fn show_issues(ui: &mut egui::Ui, issues: &[Issue]) {
     for issue in issues {
         let color = match issue.severity() {
-            Severity::Error => theme::ERROR,
-            Severity::Warning => theme::WARNING,
+            Severity::Error => theme::col::error(),
+            Severity::Warning => theme::col::warning(),
         };
         let text = match issue {
             Issue::GeminiKeyMissing { .. } => {
@@ -960,8 +961,12 @@ fn transcripts(ui: &mut egui::Ui, id: &str, flow: &FlowUi) {
                 }
                 for (kind, line) in &flow.transcripts {
                     let (prefix, prefix_color, color) = match kind {
-                        TranscriptKind::Source => ("entendu", theme::TEXT_FAINT, theme::TEXT_SUB),
-                        TranscriptKind::Translation => ("traduit", theme::ACCENT, theme::TEXT),
+                        TranscriptKind::Source => {
+                            ("entendu", theme::col::text_faint(), theme::col::text_sub())
+                        }
+                        TranscriptKind::Translation => {
+                            ("traduit", theme::col::accent(), theme::col::text())
+                        }
                     };
                     let mut job = egui::text::LayoutJob::default();
                     job.append(
@@ -1036,7 +1041,7 @@ fn live_stats(ui: &mut egui::Ui, flow: &FlowUi, output_rate: u32, engine: Engine
         {
             theme::callout(
                 ui,
-                theme::ERROR,
+                theme::col::error(),
                 "micro débranché : la traduction reprendra à son retour",
             );
         }
@@ -1045,7 +1050,7 @@ fn live_stats(ui: &mut egui::Ui, flow: &FlowUi, output_rate: u32, engine: Engine
                 RichText::new(monitor::stats_line(stats, output_rate))
                     .monospace()
                     .size(11.0)
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::col::text_faint()),
             )
             .wrap(),
         );
@@ -1148,15 +1153,15 @@ impl VoxApp {
                 });
             }
             Some(KeyCheck::Done(Ok(()))) => {
-                ui.label(RichText::new("✓ clé acceptée par Gemini").color(theme::SUCCESS));
+                ui.label(RichText::new("✓ clé acceptée par Gemini").color(theme::col::success()));
             }
             Some(KeyCheck::Done(Err(e))) => {
-                theme::callout(ui, theme::ERROR, &format!("refusée : {e}"))
+                theme::callout(ui, theme::col::error(), &format!("refusée : {e}"))
             }
             None => {}
         }
         if let Some(message) = &self.key_message {
-            theme::callout(ui, theme::ERROR, &format!("trousseau : {message}"));
+            theme::callout(ui, theme::col::error(), &format!("trousseau : {message}"));
         }
         ui.label(theme::hint(
             "Gardée dans le trousseau système, jamais dans un fichier. « Tester » envoie \
@@ -1176,7 +1181,7 @@ impl VoxApp {
             ui.label(
                 RichText::new("Supprimer la clé Gemini ?")
                     .font(theme::semibold(16.0))
-                    .color(theme::TEXT),
+                    .color(theme::col::text()),
             );
             ui.label(theme::sub(format!(
                 "La clé qui se termine par « {tail} » sera retirée du trousseau système. \
@@ -1286,56 +1291,94 @@ impl VoxApp {
         }
     }
 
-    /// Contenu de la page choisie ; les pages pas encore refaites dans leur
-    /// cadre sombre.
+    /// Contenu de la page choisie.
     fn page_content(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         match self.page {
             Page::Settings => self.settings_page(ui),
-            page => theme::legacy(ui, |ui| match page {
-                Page::Voice => theme::card(ui, |ui| self.outgoing_column(ui, ctx)),
-                Page::App => theme::card(ui, |ui| self.incoming_column(ui, ctx)),
-                Page::Conversation => {
-                    theme::card(ui, |ui| self.subtitles_card(ui, ctx));
-                    ui.add_space(16.0);
-                    theme::card(ui, |ui| self.assistant_card(ui, ctx));
-                }
-                Page::Dictation => theme::card(ui, |ui| self.dictation_card(ui)),
-                Page::Reading => theme::card(ui, |ui| self.reading_card(ui, ctx)),
-                Page::Models | Page::Settings => theme::card(ui, |ui| self.options_card(ui)),
-            }),
+            Page::Voice => theme::card(ui, |ui| self.outgoing_column(ui, ctx)),
+            Page::App => theme::card(ui, |ui| self.incoming_column(ui, ctx)),
+            Page::Conversation => {
+                theme::card(ui, |ui| self.subtitles_card(ui, ctx));
+                ui.add_space(16.0);
+                theme::card(ui, |ui| self.assistant_card(ui, ctx));
+            }
+            Page::Dictation => theme::card(ui, |ui| self.dictation_card(ui)),
+            Page::Reading => theme::card(ui, |ui| self.reading_card(ui, ctx)),
+            Page::Models => theme::card(ui, |ui| self.options_card(ui)),
         }
     }
 
-    /// Pied de page : ce qui sort de l'ordinateur sur la page choisie.
+    /// Pied de page : ce qui sort de l'ordinateur sur la page choisie,
+    /// d'après les moteurs choisis et les clés trouvées.
     fn footer(&mut self) -> String {
-        match self.page {
-            Page::Voice | Page::App => {
-                "Casque obligatoire. Avec Gemini, l'audio est envoyé à Google.".to_owned()
-            }
-            Page::Reading => match self.cfg.reader.engine {
-                ReaderEngine::Gemini => "Avec Gemini, le texte est envoyé à Google.".to_owned(),
-                ReaderEngine::Local => "Voix locale : rien n'est envoyé.".to_owned(),
-            },
-            Page::Dictation => self.dictation_footer().to_owned(),
-            // Où part la conversation dépend des modèles choisis.
-            Page::Conversation => {
-                let (subtitles, assistant) = (self.subtitles_footer(), self.assistant_footer());
-                if subtitles == assistant {
-                    subtitles
-                } else {
-                    format!("{subtitles} Assistant : {assistant}")
-                }
-            }
+        let names: &[&str] = match self.page {
+            Page::Voice => &[usages::OUTGOING],
+            Page::App => &[usages::INCOMING],
+            Page::Conversation => &[
+                usages::SUBTITLES,
+                usages::SUBTITLES_TRANSLATED,
+                usages::SPEAKERS,
+                usages::RECAP,
+                usages::ASSISTANT_TEXT,
+                usages::ASSISTANT_ASK,
+                usages::ASSISTANT_CARDS,
+                usages::ASSISTANT_TRIAGE,
+            ],
+            Page::Dictation => &[usages::DICTATION, usages::DICTATION_FIX],
+            Page::Reading => &[usages::READING],
             Page::Models => {
-                "Les clés restent dans le trousseau système, jamais dans un fichier.".to_owned()
+                return tr(
+                    "Les clés restent dans le trousseau du système, jamais dans un fichier.",
+                    "Keys stay in the system keyring, never in a file.",
+                    "密钥保存在系统密钥环中，从不写入文件。",
+                )
+                .to_owned();
             }
-            Page::Settings => tr(
-                "Les réglages s'enregistrent d'eux-mêmes.",
-                "Settings are saved automatically.",
-                "设置会自动保存。",
+            Page::Settings => {
+                return tr(
+                    "Les réglages s'enregistrent d'eux-mêmes.",
+                    "Settings are saved automatically.",
+                    "设置会自动保存。",
+                )
+                .to_owned();
+            }
+        };
+        let keys = self.service_keys();
+        let gemini = self.key.is_some();
+        let online = usages::online(&self.cfg, names, |e| match &e.service {
+            Some(id) => keys.get(id).copied().unwrap_or(false),
+            None => e.sink != Sink::Google || gemini,
+        });
+        let mut parts = Vec::new();
+        if matches!(self.page, Page::Voice | Page::App) {
+            parts.push(
+                tr(
+                    "Casque obligatoire.",
+                    "Headphones required.",
+                    "必须使用耳机。",
+                )
+                .to_owned(),
+            );
+        }
+        parts.push(match (online.main.join(", "), online.backup.join(", ")) {
+            (main, _) if main.is_empty() => tr(
+                "Rien ne quitte cet ordinateur.",
+                "Nothing leaves this computer.",
+                "所有内容都留在本机。",
             )
             .to_owned(),
-        }
+            (main, backup) if backup.is_empty() => tr(
+                format!("Envoyé en ligne : {main}."),
+                format!("Sent online: {main}."),
+                format!("会发送到在线服务：{main}。"),
+            ),
+            (main, backup) => tr(
+                format!("Envoyé en ligne : {main} ; {backup} seulement si {main} ne répond pas."),
+                format!("Sent online: {main}; {backup} only if {main} doesn't answer."),
+                format!("会发送到在线服务：{main}；仅当 {main} 无响应时发送到 {backup}。"),
+            ),
+        });
+        parts.join(" ")
     }
 
     fn start_stop(&mut self, ui: &mut egui::Ui, side: Side, ctx: &egui::Context, issues: &[Issue]) {
@@ -1366,7 +1409,7 @@ impl VoxApp {
             }
         });
         if let Some(e) = &self.flow_mut(side).error {
-            theme::callout(ui, theme::ERROR, e);
+            theme::callout(ui, theme::col::error(), e);
         }
     }
 

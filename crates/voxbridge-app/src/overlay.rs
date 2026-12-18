@@ -357,7 +357,7 @@ fn job(line: &Line, text: &str, width: f32) -> LayoutJob {
     job.append(
         text,
         0.0,
-        TextFormat::simple(FontId::proportional(FONT), theme::TEXT),
+        TextFormat::simple(FontId::proportional(FONT), theme::col::text()),
     );
     job.wrap.max_width = width;
     job
@@ -378,7 +378,7 @@ fn fit_start(painter: &egui::Painter, text: &str, width: f32, rows: usize) -> Ar
         job.append(
             &shown,
             0.0,
-            TextFormat::simple(FontId::proportional(FONT), theme::TEXT),
+            TextFormat::simple(FontId::proportional(FONT), theme::col::text()),
         );
         job.wrap.max_width = width;
         let galley = painter.layout_job(job);
@@ -456,13 +456,13 @@ impl Overlay {
         title.append(
             "Assistant",
             0.0,
-            TextFormat::simple(theme::semibold(LABEL_FONT), theme::ACCENT),
+            TextFormat::simple(theme::semibold(LABEL_FONT), theme::col::accent()),
         );
         if let Some(status) = answer.status() {
             title.append(
                 &format!(" · {status}"),
                 0.0,
-                TextFormat::simple(FontId::proportional(LABEL_FONT), theme::TEXT_SUB),
+                TextFormat::simple(FontId::proportional(LABEL_FONT), theme::col::text_sub()),
             );
         }
         title.wrap.max_width = width;
@@ -486,15 +486,19 @@ impl Overlay {
             frame,
             CornerRadius::same(10),
             Color32::from_rgba_unmultiplied(12, 12, 14, 230),
-            Stroke::new(1.5, theme::ACCENT),
+            Stroke::new(1.5, theme::col::accent()),
             StrokeKind::Inside,
         );
         let x = frame.left() + PAD.x;
         let y = frame.top() + PAD.y;
         let title_h = title.size().y;
-        painter.galley(Pos2::new(x, y), title, theme::TEXT);
+        painter.galley(Pos2::new(x, y), title, theme::col::text());
         if let Some(body) = body {
-            painter.galley(Pos2::new(x, y + title_h + between), body, theme::TEXT);
+            painter.galley(
+                Pos2::new(x, y + title_h + between),
+                body,
+                theme::col::text(),
+            );
         }
     }
 
@@ -537,7 +541,7 @@ impl Overlay {
         for g in galleys {
             let x = (self.width - g.size().x) / 2.0;
             let h = g.size().y;
-            painter.galley(Pos2::new(x, y), g, theme::TEXT);
+            painter.galley(Pos2::new(x, y), g, theme::col::text());
             y += h;
         }
     }
@@ -710,7 +714,7 @@ mod tests {
             },
             Line {
                 label: None,
-                color: theme::ACCENT,
+                color: theme::col::accent(),
                 text: "Oui, d'accord".into(),
             },
         ];
@@ -760,7 +764,7 @@ mod tests {
         // Sauts de ligne et séparateurs retirés : un ordre reste une ligne.
         let dirty = Order::Lines(vec![Line {
             label: Some("a\u{1f}b".into()),
-            color: theme::ACCENT,
+            color: theme::col::accent(),
             text: "x\ny\u{1e}z".into(),
         }]);
         let line = dirty.line();
@@ -769,7 +773,7 @@ mod tests {
             Order::parse(&line),
             Some(Order::Lines(vec![Line {
                 label: Some("a b".into()),
-                color: theme::ACCENT,
+                color: theme::col::accent(),
                 text: "x y z".into(),
             }]))
         );

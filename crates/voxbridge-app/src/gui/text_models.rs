@@ -33,7 +33,7 @@ fn group(ui: &mut egui::Ui, title: &str) {
         RichText::new(title.to_uppercase())
             .font(theme::semibold(10.5))
             .extra_letter_spacing(1.0)
-            .color(theme::TEXT_FAINT),
+            .color(theme::col::text_faint()),
     );
 }
 
@@ -500,7 +500,7 @@ impl TrialRun {
                 None
             }
             Some(Err(e)) => {
-                ui.label(theme::hint(e).color(theme::ERROR));
+                ui.label(theme::hint(e).color(theme::col::error()));
                 None
             }
             Some(Ok(t)) => {
@@ -518,9 +518,9 @@ impl TrialRun {
                     Err(e) => format!("« à dire » en échec : {e}"),
                 };
                 let color = if t.cards.is_ok() && t.ask.is_ok() {
-                    theme::SUCCESS
+                    theme::col::success()
                 } else {
-                    theme::WARNING
+                    theme::col::warning()
                 };
                 ui.add(
                     egui::Label::new(

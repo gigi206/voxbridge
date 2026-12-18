@@ -18,7 +18,7 @@ use voxbridge_core::config::{
 };
 use voxbridge_core::local_decision;
 use voxbridge_core::offers::{self, Offer, Probe, State};
-use voxbridge_core::usages::{self, Sink};
+use voxbridge_core::usages::Sink;
 use voxbridge_gemini::models::Family;
 
 use super::subtitles::overlay_checkbox;
@@ -273,9 +273,9 @@ impl DecisionOffer {
 /// Point et libellé de l'état d'une offre.
 pub(super) fn state_label(ui: &mut egui::Ui, state: &State) {
     let color = match state {
-        State::Ready => theme::SUCCESS,
-        s if s.unavailable() => theme::WARNING,
-        _ => theme::TEXT_FAINT,
+        State::Ready => theme::col::success(),
+        s if s.unavailable() => theme::col::warning(),
+        _ => theme::col::text_faint(),
     };
     ui.label(
         RichText::new(format!("● {}", state.label()))
@@ -314,7 +314,7 @@ fn answers(ui: &mut egui::Ui, view: &AssistantView) {
     for (i, given) in view.given.iter().enumerate().rev().take(SHOWN_ANSWERS) {
         ui.horizontal_wrapped(|ui| {
             if view.given_on_screen == Some(i) {
-                theme::pill(ui, theme::SUCCESS, "à l'écran");
+                theme::pill(ui, theme::col::success(), "à l'écran");
             }
             let mut head: Vec<String> = view
                 .clock
@@ -343,13 +343,13 @@ fn answers(ui: &mut egui::Ui, view: &AssistantView) {
 fn answer_rows(ui: &mut egui::Ui, answer: &Answer) {
     if let Some(status) = answer.status() {
         let color = match answer.state {
-            AnswerState::Failed | AnswerState::Incomplete => theme::WARNING,
-            _ => theme::TEXT_SUB,
+            AnswerState::Failed | AnswerState::Incomplete => theme::col::warning(),
+            _ => theme::col::text_sub(),
         };
         ui.label(theme::hint(status).color(color));
     }
     if !answer.text.trim().is_empty() {
-        ui.add(egui::Label::new(RichText::new(&answer.text).color(theme::TEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(&answer.text).color(theme::col::text())).wrap());
     }
 }
 
@@ -412,19 +412,19 @@ impl VoxApp {
             ui.label(
                 RichText::new("Assistant")
                     .font(theme::semibold(17.0))
-                    .color(theme::TEXT),
+                    .color(theme::col::text()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = if self.assistant.pending
                     || (running && !view.running && view.error.is_none())
                 {
-                    (theme::WARNING, "démarrage…")
+                    (theme::col::warning(), "démarrage…")
                 } else if running && view.running {
-                    (theme::SUCCESS, "en cours")
+                    (theme::col::success(), "en cours")
                 } else if running {
-                    (theme::ERROR, "en échec")
+                    (theme::col::error(), "en échec")
                 } else {
-                    (theme::TEXT_FAINT, "arrêté")
+                    (theme::col::text_faint(), "arrêté")
                 };
                 theme::pill(ui, color, text);
             });
@@ -448,11 +448,11 @@ impl VoxApp {
             overlay_checkbox(ui, &mut self.cfg.subtitles.overlay);
         }
         for e in self.assistant.error.iter().chain(view.error.iter()) {
-            theme::callout(ui, theme::ERROR, e);
+            theme::callout(ui, theme::col::error(), e);
         }
         // Modèles écartés au lancement (sans clé, service retiré).
         for n in &view.notices {
-            theme::callout(ui, theme::WARNING, n);
+            theme::callout(ui, theme::col::warning(), n);
         }
         if self.cfg.assistant.solicited {
             theme::section(ui, "Raccourci");
@@ -466,7 +466,8 @@ impl VoxApp {
             theme::section(ui, "Fiches");
             if let Some(e) = &view.cards_error {
                 ui.label(
-                    theme::hint(format!("dernière demande en échec : {e}")).color(theme::WARNING),
+                    theme::hint(format!("dernière demande en échec : {e}"))
+                        .color(theme::col::warning()),
                 );
             }
             if let Some(t) = &view.triage {
@@ -479,7 +480,8 @@ impl VoxApp {
                 }
                 if let Some(e) = &t.error {
                     ui.label(
-                        theme::hint(format!("dernier incident du tri : {e}")).color(theme::WARNING),
+                        theme::hint(format!("dernier incident du tri : {e}"))
+                            .color(theme::col::warning()),
                     );
                 }
             }
@@ -488,13 +490,15 @@ impl VoxApp {
             }
             for card in view.cards.iter().rev().take(SHOWN_CARDS) {
                 ui.horizontal_wrapped(|ui| {
-                    theme::pill(ui, theme::ACCENT, kind_label(card.kind));
+                    theme::pill(ui, theme::col::accent(), kind_label(card.kind));
                     ui.label(theme::hint(format!(
                         "réplique {} de {}",
                         card.reply, card.name
                     )));
                 });
-                ui.add(egui::Label::new(RichText::new(&card.text).color(theme::TEXT)).wrap());
+                ui.add(
+                    egui::Label::new(RichText::new(&card.text).color(theme::col::text())).wrap(),
+                );
                 ui.add_space(4.0);
             }
         }
@@ -699,19 +703,19 @@ impl VoxApp {
         let any_active = mains.iter().any(|(active, _)| *active);
         for (_, o) in mains.iter().filter(|(active, _)| *active || !any_active) {
             if let Some(note) = offers::text_consequence(o, backup_offer.as_ref()) {
-                theme::callout(ui, theme::WARNING, &note);
+                theme::callout(ui, theme::col::warning(), &note);
                 explained = true;
             }
         }
         if let (Some((_, main)), Some(b)) = (mains.first(), &backup_offer)
             && let Some(note) = offers::text_backup_note(main, b)
         {
-            ui.label(theme::hint(note).color(theme::WARNING));
+            ui.label(theme::hint(note).color(theme::col::warning()));
         }
         if let Some(why) = unsupported {
             theme::callout(
                 ui,
-                theme::WARNING,
+                theme::col::warning(),
                 &format!(
                     "Ce modèle ne sait pas faire les fiches ({why}) : en mode auto, elles sont \
                      demandées au secours ; sans secours, elles échouent (le message s'affiche \
@@ -807,7 +811,9 @@ impl VoxApp {
                 });
             }
             Some(Err(e)) => {
-                ui.label(theme::hint(format!("réglage impossible : {e}")).color(theme::WARNING));
+                ui.label(
+                    theme::hint(format!("réglage impossible : {e}")).color(theme::col::warning()),
+                );
             }
             Some(Ok(c)) => {
                 if !run.applied && c.lost == 0 {
@@ -830,9 +836,9 @@ impl VoxApp {
                 let lowest: String = c.lowest.chars().take(60).collect();
                 let decimal = |v: f64| crate::i18n::number(v, 2);
                 let (found, color) = if run.written {
-                    ("réglé", theme::SUCCESS)
+                    ("réglé", theme::col::success())
                 } else {
-                    ("trouvé", theme::WARNING)
+                    ("trouvé", theme::col::warning())
                 };
                 let unapplied = match (run.written, c.lost) {
                     (true, _) => "",
@@ -856,7 +862,7 @@ impl VoxApp {
                              pour le tri.",
                             c.lost
                         ))
-                        .color(theme::WARNING),
+                        .color(theme::col::warning()),
                     );
                 } else if c.weak() {
                     ui.label(
@@ -864,7 +870,7 @@ impl VoxApp {
                             "Ce modèle écarte moins de la moitié des répliques courantes : le tri \
                              économisera peu.",
                         )
-                        .color(theme::WARNING),
+                        .color(theme::col::warning()),
                     );
                 }
             }
@@ -1141,7 +1147,7 @@ impl VoxApp {
             _ => "Ajoute un service dans Options, ou lance un serveur local d3-mini.".to_owned(),
         }));
         if let Some(note) = offers::triage_consequence(&offer, backup_offer.as_ref()) {
-            theme::callout(ui, theme::WARNING, &note);
+            theme::callout(ui, theme::col::warning(), &note);
         }
         if let Some(backup) = calibrate {
             let ep = if backup {
@@ -1209,14 +1215,14 @@ impl VoxApp {
                             took.as_secs_f32()
                         ))
                         .color(if keep {
-                            theme::SUCCESS
+                            theme::col::success()
                         } else {
-                            theme::WARNING
+                            theme::col::warning()
                         }),
                     );
                 }
                 Some(Some(Err(e))) => {
-                    ui.label(RichText::new(format!("échec : {e}")).color(theme::ERROR));
+                    ui.label(RichText::new(format!("échec : {e}")).color(theme::col::error()));
                 }
                 None => {}
             }
@@ -1235,7 +1241,7 @@ impl VoxApp {
             .and_then(|t| t.assistant.clone())
             .filter(|k| !k.is_empty());
         let warning = |ui: &mut egui::Ui, text: &str| {
-            ui.label(theme::hint(text).color(theme::WARNING));
+            ui.label(theme::hint(text).color(theme::col::warning()));
         };
         if !launcher::installed() {
             warning(
@@ -1360,7 +1366,7 @@ impl VoxApp {
         {
             theme::callout(
                 ui,
-                theme::ERROR,
+                theme::col::error(),
                 &format!("L'assistant ne peut pas démarrer : {e}."),
             );
         }
@@ -1373,15 +1379,6 @@ impl VoxApp {
         if ask && let Some(runner) = &self.assistant.runner {
             runner.press();
         }
-    }
-
-    pub(super) fn assistant_footer(&mut self) -> String {
-        let keys = self.service_keys();
-        let gemini = self.key.is_some();
-        usages::assistant_footer(&self.cfg, |e| match &e.service {
-            Some(id) => keys.get(id).copied().unwrap_or(false),
-            None => e.sink != Sink::Google || gemini,
-        })
     }
 }
 

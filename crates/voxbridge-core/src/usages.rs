@@ -17,7 +17,14 @@ pub const ASSISTANT_ASK: &str = "Assistant · à dire";
 pub const ASSISTANT_TRIAGE: &str = "Assistant · tri";
 /// Résumé de la conversation et questions dessus (`crate::recap`).
 pub const RECAP: &str = "Résumé et questions";
-const SUBTITLES: &str = "Sous-titres";
+pub const INCOMING: &str = "Traduction entrante";
+pub const OUTGOING: &str = "Traduction sortante";
+pub const READING: &str = "Lecture à voix haute";
+pub const DICTATION: &str = "Dictée";
+pub const DICTATION_FIX: &str = "Correction de la dictée";
+pub const SUBTITLES: &str = "Sous-titres";
+pub const SUBTITLES_TRANSLATED: &str = "Sous-titres traduits";
+pub const SPEAKERS: &str = "Plusieurs interlocuteurs";
 
 /// Modèle à télécharger, sur cette machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -416,31 +423,31 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
     };
     let mut list = vec![
         Usage {
-            name: "Traduction entrante",
+            name: INCOMING,
             active: cfg.incoming.flow.enabled,
             choice: flow(cfg.incoming.flow.engine),
             backups: Vec::new(),
         },
         Usage {
-            name: "Traduction sortante",
+            name: OUTGOING,
             active: cfg.outgoing.flow.enabled,
             choice: flow(cfg.outgoing.flow.engine),
             backups: Vec::new(),
         },
         Usage {
-            name: "Lecture à voix haute",
+            name: READING,
             active: true,
             choice: reading.0,
             backups: reading.1,
         },
         Usage {
-            name: "Dictée",
+            name: DICTATION,
             active: cfg.dictation.enabled,
             choice: dictation_choice,
             backups: dictation_backups,
         },
         Usage {
-            name: "Correction de la dictée",
+            name: DICTATION_FIX,
             active: cfg.dictation.enabled && cfg.dictation.correction,
             choice: gemini(&g.text_model),
             backups: Vec::new(),
@@ -452,13 +459,13 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
             backups: subtitles_backups,
         },
         Usage {
-            name: "Sous-titres traduits",
+            name: SUBTITLES_TRANSLATED,
             active: s.translate && s.app.is_some(),
             choice: translated_choice,
             backups: translated_backups,
         },
         Usage {
-            name: "Plusieurs interlocuteurs",
+            name: SPEAKERS,
             active: s.speakers && s.app.is_some(),
             choice: speakers(s),
             backups: Vec::new(),
@@ -492,24 +499,6 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
     list
 }
 
-/// Où part le texte d'un résumé ou d'une question : modèle choisi, et secours
-/// s'il est ailleurs ; rien si aucun n'a sa clé (`has_key`).
-pub fn recap_destination(cfg: &AppConfig, has_key: impl Fn(&Engine) -> bool) -> Option<String> {
-    let list = usages(cfg);
-    let u = list.iter().find(|u| u.name == RECAP)?;
-    let mut places: Vec<String> = std::iter::once(&u.choice)
-        .chain(&u.backups)
-        .filter(|e| has_key(e))
-        .filter_map(|e| destination(e, &cfg.services))
-        .collect();
-    places.dedup();
-    match places.as_slice() {
-        [] => None,
-        [one] => Some(one.clone()),
-        [first, rest @ ..] => Some(format!("{first}, ou {} en secours", rest.join(" ou "))),
-    }
-}
-
 /// Où part un moteur, dans une phrase : « Google », « Mistral
 /// (api.mistral.ai) », « cette machine » ; rien s'il n'est pas configuré.
 fn destination(e: &Engine, services: &[ServiceConfig]) -> Option<String> {
@@ -530,121 +519,49 @@ fn destination(e: &Engine, services: &[ServiceConfig]) -> Option<String> {
     }
 }
 
-/// Qui sert un moteur, en court : « Google », « Mistral », un hôte.
-fn provider(e: &Engine, services: &[ServiceConfig]) -> Option<String> {
-    match (&e.sink, e.service.as_ref()) {
-        (Sink::Remote(_), Some(id)) => services
-            .iter()
-            .find(|s| &s.id == id)
-            .map(|s| s.name.clone())
-            .or_else(|| destination(e, services)),
-        _ => destination(e, services),
-    }
+/// Destinations en ligne d'une page.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Online {
+    /// Où partent les moteurs choisis (le premier secours quand le choix
+    /// n'a pas sa clé).
+    pub main: Vec<String>,
+    /// Où partent les autres secours, seulement si le choix ne répond pas.
+    pub backup: Vec<String>,
 }
 
-/// Pied de l'onglet Assistant : où partent le son (transcription), le
-/// texte de la conversation (modèles choisis, puis secours) et le tri,
-/// d'après [`usages`]. `has_key` : la clé d'un modèle de texte est trouvée
-/// (sans elle, il est écarté au lancement et rien ne lui part).
-pub fn assistant_footer(cfg: &AppConfig, has_key: impl Fn(&Engine) -> bool) -> String {
-    let list = usages(cfg);
-    let services = &cfg.services;
-    let find = |name: &str| list.iter().find(|u| u.name == name);
-    let mut out = Vec::new();
-    if find(SUBTITLES).is_some_and(|u| u.choice.sink == Sink::Google) {
-        out.push("Le son des sources part chez Google (transcription).".to_owned());
-    } else {
-        out.push("Transcription locale.".to_owned());
-    }
-    // Un modèle par mode : les deux, sauf si un seul mode est coché.
-    let modes: Vec<(&str, &Usage)> = match (
-        find(ASSISTANT_TEXT),
-        find(ASSISTANT_ASK),
-        find(ASSISTANT_CARDS),
-    ) {
-        (Some(t), ..) => vec![("", t)],
-        (None, Some(ask), Some(cards)) => {
-            let both = ask.active == cards.active;
-            [("« à dire »", ask), ("fiches", cards)]
-                .into_iter()
-                .filter(|(_, u)| both || u.active)
-                .collect()
-        }
-        _ => Vec::new(),
-    };
-    let mains: Vec<(&str, String, String)> = modes
-        .iter()
-        .filter(|(_, u)| has_key(&u.choice))
-        .filter_map(|(mode, u)| {
-            Some((
-                *mode,
-                destination(&u.choice, services)?,
-                provider(&u.choice, services)?,
-            ))
-        })
-        .collect();
-    let backup = modes
-        .first()
-        .and_then(|(_, u)| u.backups.first())
-        .filter(|b| has_key(b))
-        .and_then(|b| Some((destination(b, services)?, provider(b, services)?)));
-    let mut text = match mains.as_slice() {
-        [] => String::new(),
-        [(_, d, _)] if modes.len() == 1 && modes[0].0.is_empty() => {
-            format!("Le texte de la conversation part chez {d}")
-        }
-        [(mode, d, _)] => format!("Les demandes {} partent chez {d}", mode_name(mode)),
-        [(_, d1, _), (_, d2, _)] if d1 == d2 => {
-            format!("Les demandes « à dire » et les fiches partent chez {d1}")
-        }
-        [(_, d1, _), (_, d2, _), ..] => {
-            format!("Les demandes « à dire » partent chez {d1}, les fiches chez {d2}")
+/// Ce qui sort de cette machine pour les usages `names` d'une page : le
+/// premier compte toujours (moteur de la page, même arrêté), les suivants
+/// s'ils sont activés. `has_key` : la clé d'un moteur est trouvée (sans
+/// elle, il est écarté au lancement et rien ne lui part).
+pub fn online(cfg: &AppConfig, names: &[&str], has_key: impl Fn(&Engine) -> bool) -> Online {
+    let mut out = Online::default();
+    let push = |list: &mut Vec<String>, e: &Engine| {
+        if matches!(e.sink, Sink::Google | Sink::Remote(_))
+            && let Some(d) = destination(e, &cfg.services)
+            && !list.contains(&d)
+        {
+            list.push(d);
         }
     };
-    match (&backup, text.is_empty()) {
-        (Some((d, _)), true) => {
-            text = format!("Le texte de la conversation part chez {d} (secours)")
+    for u in usages(cfg) {
+        let Some(at) = names.iter().position(|n| *n == u.name) else {
+            continue;
+        };
+        if at > 0 && !u.active {
+            continue;
         }
-        (Some((d, who)), false) if !mains.iter().any(|(_, m, _)| m == d) => {
-            let mut others: Vec<&str> = mains
-                .iter()
-                .map(|(_, _, p)| p.as_str())
-                .filter(|p| p != who)
-                .collect();
-            others.dedup();
-            if !others.is_empty() {
-                text.push_str(&format!(
-                    " ; chez {d} seulement si {} ne répond pas",
-                    others.join(" ou ")
-                ));
-            }
+        let mut engines = std::iter::once(&u.choice)
+            .chain(&u.backups)
+            .filter(|e| has_key(e));
+        if let Some(first) = engines.next() {
+            push(&mut out.main, first);
         }
-        _ => {}
-    }
-    if !text.is_empty() {
-        out.push(format!("{text}."));
-    }
-    if let Some(t) = find(ASSISTANT_TRIAGE).filter(|t| t.active) {
-        match &t.choice.sink {
-            Sink::Local => out.push("Le tri se fait sur cette machine.".into()),
-            Sink::Nowhere => {}
-            _ => {
-                if let Some(d) = destination(&t.choice, services) {
-                    out.push(format!("Le tri part chez {d}."));
-                }
-            }
+        for e in engines {
+            push(&mut out.backup, e);
         }
     }
-    out.join(" ")
-}
-
-/// « fiches » → « de fiches » ; « « à dire » » tel quel.
-fn mode_name(mode: &str) -> String {
-    if mode == "fiches" {
-        "de fiches".into()
-    } else {
-        mode.into()
-    }
+    out.backup.retain(|d| !out.main.contains(d));
+    out
 }
 
 #[cfg(test)]
@@ -873,13 +790,16 @@ mod tests {
     }
 
     #[test]
-    fn the_assistant_footer_says_where_the_conversation_goes() {
+    fn a_page_says_what_leaves_this_machine() {
         let mut cfg = AppConfig::default();
+        cfg.outgoing.flow.engine = EngineKind::Gemini;
+        cfg.incoming.flow.engine = EngineKind::Local;
+        // Le moteur de la page compte même arrêté (flux désactivé).
+        cfg.outgoing.flow.enabled = false;
+        assert_eq!(online(&cfg, &[OUTGOING], |_| true).main, ["Google"]);
+        assert_eq!(online(&cfg, &[INCOMING], |_| true), Online::default());
+        // Conversation : transcription locale, texte chez Mistral, Google en secours.
         cfg.subtitles.engine = SubtitleEngine::Nemotron;
-        assert_eq!(
-            assistant_footer(&cfg, |_| true),
-            "Transcription locale. Le texte de la conversation part chez Google."
-        );
         cfg.services.push(ServiceConfig {
             id: "m1".into(),
             name: "Mistral".into(),
@@ -891,50 +811,35 @@ mod tests {
         cfg.assistant.service = Some("m1".into());
         cfg.assistant.backup_model = Some("gemini-3.5-flash-lite".into());
         cfg.assistant.auto = true;
-        cfg.assistant.triage = TriageConfig {
-            enabled: true,
-            ..TriageConfig::local()
-        };
+        cfg.assistant.recap_model = "ministral-14b-2512".into();
+        cfg.assistant.recap_service = Some("m1".into());
+        let page = [SUBTITLES, ASSISTANT_TEXT, RECAP];
         assert_eq!(
-            assistant_footer(&cfg, |_| true),
-            "Transcription locale. Le texte de la conversation part chez Mistral \
-             (api.mistral.ai) ; chez Google seulement si Mistral ne répond pas. Le tri se fait \
-             sur cette machine."
-        );
-        // Un modèle par mode, secours déjà servi pour les fiches : pas de « seulement si ».
-        cfg.assistant.per_mode = true;
-        cfg.assistant.ask_model = "ministral-14b-2512".into();
-        cfg.assistant.ask_service = Some("m1".into());
-        cfg.assistant.model = "gemini-3.5-flash-lite".into();
-        cfg.assistant.service = None;
-        cfg.assistant.backup_model = Some("gemini-3.1-flash-lite".into());
-        cfg.assistant.triage.enabled = false;
-        assert_eq!(
-            assistant_footer(&cfg, |_| true),
-            "Transcription locale. Les demandes « à dire » partent chez Mistral \
-             (api.mistral.ai), les fiches chez Google."
-        );
-        // Un seul mode coché : seul le sien est dit.
-        cfg.assistant.auto = false;
-        assert_eq!(
-            assistant_footer(&cfg, |_| true),
-            "Transcription locale. Les demandes « à dire » partent chez Mistral \
-             (api.mistral.ai) ; chez Google seulement si Mistral ne répond pas."
+            online(&cfg, &page, |_| true),
+            Online {
+                main: vec!["Mistral (api.mistral.ai)".into()],
+                backup: vec!["Google".into()],
+            }
         );
         // Clé de Mistral absente : rien n'y part, le secours sert.
         let no_mistral = |e: &Engine| e.service.is_none();
         assert_eq!(
-            assistant_footer(&cfg, no_mistral),
-            "Transcription locale. Le texte de la conversation part chez Google (secours)."
+            online(&cfg, &page, no_mistral),
+            Online {
+                main: vec!["Google".into()],
+                backup: Vec::new(),
+            }
         );
-        // Service retiré : le secours seul.
-        cfg.services.clear();
-        cfg.subtitles.engine = SubtitleEngine::Gemini;
+        // Assistant coupé : ses usages ne comptent plus.
+        cfg.assistant.auto = false;
+        cfg.assistant.solicited = false;
         assert_eq!(
-            assistant_footer(&cfg, |_| true),
-            "Le son des sources part chez Google (transcription). Le texte de la conversation \
-             part chez Google (secours)."
+            online(&cfg, &[SUBTITLES, ASSISTANT_TEXT], |_| true),
+            Online::default()
         );
+        // Aucune clé : rien ne part.
+        cfg.subtitles.engine = SubtitleEngine::Gemini;
+        assert_eq!(online(&cfg, &[SUBTITLES], |_| false), Online::default());
     }
 
     #[test]
@@ -1000,12 +905,5 @@ mod tests {
             (gone.label.as_str(), gone.sink),
             ("service retiré des Options", Sink::Nowhere)
         );
-    }
-
-    #[test]
-    fn a_recap_says_where_the_text_goes() {
-        let cfg = AppConfig::default();
-        assert_eq!(recap_destination(&cfg, |_| true).as_deref(), Some("Google"));
-        assert_eq!(recap_destination(&cfg, |_| false), None);
     }
 }

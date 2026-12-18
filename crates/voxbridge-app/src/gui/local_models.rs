@@ -688,7 +688,7 @@ impl VoxApp {
                         dl.cancel.store(true, Ordering::Relaxed);
                     }
                 } else if present {
-                    theme::pill(ui, theme::SUCCESS, "présent");
+                    theme::pill(ui, theme::col::success(), "présent");
                     let button = theme::danger_button(ui, in_use.is_none(), "Supprimer")
                         .on_hover_text(format!("libère {} sur le disque", human_size(removable)))
                         .on_disabled_hover_text(in_use.unwrap_or_default());
@@ -696,7 +696,7 @@ impl VoxApp {
                         self.local_models.confirm = Some(model);
                     }
                 } else {
-                    theme::pill(ui, theme::WARNING, "absent");
+                    theme::pill(ui, theme::col::warning(), "absent");
                     let label = match model.sizes() {
                         Some((download, disk)) => format!(
                             "Télécharger ({}, {} sur le disque)",
@@ -742,7 +742,7 @@ impl VoxApp {
                 }
             });
             if let Some(e) = self.local_models.errors.get(&model) {
-                theme::callout(ui, theme::ERROR, &format!("{} : {e}", model.name()));
+                theme::callout(ui, theme::col::error(), &format!("{} : {e}", model.name()));
             }
             if let Some(notice) = self.local_models.notices.get(&model) {
                 ui.label(theme::hint(notice));
@@ -766,7 +766,7 @@ impl VoxApp {
             ui.label(
                 RichText::new(format!("Supprimer {} {} ?", model.the().0, model.name()))
                     .font(theme::semibold(16.0))
-                    .color(theme::TEXT),
+                    .color(theme::col::text()),
             );
             let download = model
                 .sizes()
@@ -844,9 +844,9 @@ impl VoxApp {
 fn foreign_row(ui: &mut egui::Ui, path: &std::path::Path, checked: bool) {
     ui.horizontal(|ui| {
         if checked {
-            theme::pill(ui, theme::SUCCESS, "trouvé");
+            theme::pill(ui, theme::col::success(), "trouvé");
         } else {
-            theme::pill(ui, theme::TEXT_FAINT, "vérification…");
+            theme::pill(ui, theme::col::text_faint(), "vérification…");
         }
         ui.label(theme::hint(short_path(path)))
             .on_hover_text(format!(
