@@ -6,6 +6,7 @@
 # résidente et pw-top chaque minute. Rien n'est joué sur les haut-parleurs.
 #
 # Usage : mise exec -- scripts/e2e_endurance.sh gemini|hibiki [minutes] [extrait.wav]
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 ENGINE=${1:?moteur : gemini ou hibiki}
@@ -47,7 +48,7 @@ setsid pw-loopback -n voxtest-mic \
 sleep 1
 
 DURATION=$((MINUTES * 60))
-./target/release/voxbridge outgoing --engine "$ENGINE" --mic voxtest_mic --duration $((DURATION + 30)) >"$LOG" 2>&1 &
+"${VB_BIN:-./target/release/voxbridge}" outgoing --engine "$ENGINE" --mic voxtest_mic --duration $((DURATION + 30)) >"$LOG" 2>&1 &
 VB_PID=$!
 for _ in $(seq 120); do
     grep -q "état : Ready" "$LOG" && break

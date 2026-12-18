@@ -7,6 +7,7 @@
 # Usage : [VB_DURATION=s] [VB_ARGS="--weights q6k"] scripts/e2e_outgoing.sh hibiki|gemini [extrait.wav]
 # (VB_DURATION : arrêt de sécurité de voxbridge, 90 s par défaut ; VB_ARGS : options
 # supplémentaires de `voxbridge outgoing`)
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 ENGINE=${1:?moteur : hibiki ou gemini}
@@ -42,7 +43,7 @@ setsid pw-loopback -n voxtest-mic \
 sleep 1
 
 # shellcheck disable=SC2086 # VB_ARGS : plusieurs options, découpage voulu.
-./target/release/voxbridge outgoing --engine "$ENGINE" --mic voxtest_mic --duration "${VB_DURATION:-90}" ${VB_ARGS:-} >"$LOG" 2>&1 &
+"${VB_BIN:-./target/release/voxbridge}" outgoing --engine "$ENGINE" --mic voxtest_mic --duration "${VB_DURATION:-90}" ${VB_ARGS:-} >"$LOG" 2>&1 &
 VB_PID=$!
 for _ in $(seq 120); do
     grep -q "état : Ready" "$LOG" && break

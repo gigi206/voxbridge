@@ -10,6 +10,7 @@
 # Résultats au format de `voxbridge transcribe` (taux d'erreurs comparables).
 # VB_HOME : dossier personnel donné à voxbridge seul (modèles locaux d'essai
 # dans $VB_HOME/.cache/voxbridge/models/sherpa).
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 OUT=${1:?fichier de résultats}
@@ -41,7 +42,7 @@ sleep 1
 
 mkfifo "$TMP/ctl"
 HOME=${VB_HOME:-$HOME} XDG_CONFIG_HOME=$TMP/config XDG_STATE_HOME=$TMP/state \
-    ./target/release/voxbridge dictate --mic voxtest_mic "$@" <"$TMP/ctl" >"$LOG" 2>&1 &
+    "${VB_BIN:-./target/release/voxbridge}" dictate --mic voxtest_mic "$@" <"$TMP/ctl" >"$LOG" 2>&1 &
 VB_PID=$!
 exec 3>"$TMP/ctl"
 

@@ -748,20 +748,34 @@ impl Chains {
     /// sous-titres : celui qui sert s'écrit ; s'ils servent tous deux avec
     /// des modèles différents, rien n'est écrit du tout.
     pub fn apply(&self, cfg: &mut AppConfig) -> Result<(), Vec<(Activity, Unrepresentable)>> {
-        let listening = |c: &Chain| {
-            c.on(Slot::Listen)
-                .filter(|s| s.pick.engine == EngineId::Gemini(GeminiFamily::Transcribe))
-                .and_then(|s| s.pick.model.clone())
-        };
-        if let (Some(d), Some(c)) = (listening(&self.dictation), listening(&self.conversation))
-            && d != c
-        {
+        if self.transcribe_conflict() {
             return Err(vec![(
                 Activity::Conversation,
                 Unrepresentable::SharedTranscribeModel,
             )]);
         }
+        let errors = self.project(cfg);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Projection tolérante, à la lecture d'un fichier : chaque activité qui
+    /// sait se dire est écrite, les autres gardent ce que `cfg` en dit et
+    /// sont signalées. Deux modèles de transcription Gemini qui servent :
+    /// celui de la dictée l'emporte, les sous-titres sont signalés.
+    pub fn project(&self, cfg: &mut AppConfig) -> Vec<(Activity, Unrepresentable)> {
         let mut errors = Vec::new();
+        if self.transcribe_conflict() {
+            errors.push((
+                Activity::Conversation,
+                Unrepresentable::SharedTranscribeModel,
+            ));
+        }
+        let listening = |c: &Chain| transcribe_model(c.on(Slot::Listen)?);
+        // La dictée après les sous-titres : son modèle l'emporte.
         for activity in Activity::ALL {
             if let Err(e) = apply(cfg, activity, self.get(activity)) {
                 errors.push((activity, e));
@@ -780,11 +794,36 @@ impl Chains {
         if !used && let Some(m) = dormant {
             cfg.gemini.transcribe_model = m;
         }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
+        errors
+    }
+
+    /// La dictée et les sous-titres écoutent tous deux avec Gemini, chacun
+    /// son modèle.
+    fn transcribe_conflict(&self) -> bool {
+        let listening = |c: &Chain| transcribe_model(c.on(Slot::Listen)?);
+        matches!(
+            (listening(&self.dictation), listening(&self.conversation)),
+            (Some(d), Some(c)) if d != c
+        )
+    }
+
+    /// Chaînes à enregistrer après des réglages changés ailleurs (l'ancienne
+    /// interface change `AppConfig`) : une activité inchangée entre `before`
+    /// et `now` garde sa chaîne telle quelle (moteur inconnu, étape
+    /// illisible, réglages en sommeil compris), une activité changée prend
+    /// celle de `now` et garde ses étapes illisibles.
+    pub fn refresh(&self, before: &AppConfig, now: &AppConfig) -> Chains {
+        let mut next = self.clone();
+        for activity in Activity::ALL {
+            let then = from_config(before, activity);
+            let fresh = from_config(now, activity);
+            if then != fresh {
+                let chain = next.get_mut(activity);
+                let unread = std::mem::take(&mut chain.unread);
+                *chain = Chain { unread, ..fresh };
+            }
         }
+        next
     }
 }
 
@@ -2117,7 +2156,7 @@ pub fn offers(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashSet;
 
     use super::*;
@@ -2161,7 +2200,7 @@ mod tests {
         }
     }
 
-    fn service() -> ServiceConfig {
+    pub(crate) fn service() -> ServiceConfig {
         let model = |id: &str, capability| ServiceModel {
             id: id.into(),
             capability,
@@ -2228,7 +2267,7 @@ mod tests {
     }
 
     /// Grille de configurations : moteurs, relais, cases, langues, assistant.
-    fn configs() -> Vec<AppConfig> {
+    pub(crate) fn configs() -> Vec<AppConfig> {
         let mut all = Vec::new();
         for flow in [EngineKind::Gemini, EngineKind::Hibiki, EngineKind::Local] {
             for (reader, voice, lang, tts) in [
@@ -2541,7 +2580,7 @@ mod tests {
 
     /// Chaque champ que les chaînes possèdent, changé : `apply` doit tous
     /// les réécrire.
-    fn scrubbed(cfg: &AppConfig) -> AppConfig {
+    pub(crate) fn scrubbed(cfg: &AppConfig) -> AppConfig {
         let mut x = cfg.clone();
         let flip = |o: &Option<String>| match o {
             Some(_) => None,

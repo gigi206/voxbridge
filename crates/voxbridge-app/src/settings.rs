@@ -1,71 +1,198 @@
-//! Configuration persistante : `~/.config/voxbridge/config.toml` (sans secret).
+//! Configuration persistante (sans secret), dans `~/.config/voxbridge/` :
+//! `settings.toml` (chaînes des activités et autres réglages, format de
+//! `voxbridge_core::settings`), repris de `config.toml` tant qu'il n'existe
+//! pas. `config.toml` n'est jamais écrit ni déplacé : l'ancienne version
+//! continue de s'en servir. La reprise s'enregistre avec le premier réglage
+//! changé ; jusque-là, cette version suit `config.toml`.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use voxbridge_core::catalog::{Activity, Chains, Unrepresentable};
 use voxbridge_core::config::AppConfig;
+use voxbridge_core::settings::{self as file, Settings};
 
-pub fn config_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "voxbridge").map(|d| d.config_dir().join("config.toml"))
+const OLD: &str = "config.toml";
+const NEW: &str = "settings.toml";
+
+fn config_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "voxbridge").map(|d| d.config_dir().to_owned())
 }
 
-/// Config enregistrée, ou les valeurs par défaut si elle est absente. Si elle
-/// est illisible : valeurs par défaut et avertissement, le fichier étant mis
-/// de côté (`config.toml.bak`) avant que l'enregistrement suivant ne le remplace.
-pub fn load() -> (AppConfig, Option<String>) {
-    match config_path() {
-        Some(path) => load_from(&path),
-        None => (AppConfig::default(), None),
+/// Ancienne configuration. Son chemin nomme aussi l'instance unique
+/// (`instance.rs`) : l'ancienne et la nouvelle version ne tournent pas en
+/// même temps sur le même dossier.
+pub fn config_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join(OLD))
+}
+
+/// Ce qu'il faut garder entre deux enregistrements.
+pub struct Stored {
+    /// Chaînes telles que lues ou enregistrées.
+    chains: Chains,
+    /// Fichier d'une version plus récente : jamais réécrit.
+    newer: bool,
+}
+
+/// Réglages au lancement de l'interface, et un avertissement s'il y a lieu.
+/// Un `settings.toml` illisible est mis de côté (`settings.toml.bak`) et
+/// les réglages repris de `config.toml`.
+pub fn load() -> (AppConfig, Stored, Option<String>) {
+    match config_dir() {
+        Some(dir) => load_from(&dir, true),
+        None => (
+            AppConfig::default(),
+            Stored {
+                chains: Chains::default(),
+                newer: false,
+            },
+            None,
+        ),
     }
 }
 
-/// Config enregistrée pour les commandes en ligne : valeurs par défaut si
-/// elle est absente ou illisible, sans rien déplacer (c'est l'interface qui
-/// met de côté un fichier illisible).
+/// Réglages pour les commandes en ligne : rien n'est écrit ni déplacé.
 pub fn peek() -> AppConfig {
-    config_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| parse(&text).ok())
-        .unwrap_or_default()
+    config_dir().map_or_else(AppConfig::default, |dir| load_from(&dir, false).0)
 }
 
-fn parse(text: &str) -> Result<AppConfig, toml::de::Error> {
-    let mut cfg: AppConfig = toml::from_str(text)?;
-    cfg.split_languages();
-    Ok(cfg)
+/// Enregistre `cfg` (`before` : les réglages du dernier enregistrement ou
+/// du lancement). Une activité inchangée garde sa chaîne telle que lue.
+pub fn save(before: &AppConfig, cfg: &AppConfig, stored: &mut Stored) -> Result<(), String> {
+    let dir = config_dir().ok_or("dossier de configuration introuvable")?;
+    save_to(&dir, before, cfg, stored)
 }
 
-fn load_from(path: &Path) -> (AppConfig, Option<String>) {
-    let problem = match std::fs::read_to_string(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return (AppConfig::default(), None),
-        Err(e) => e.to_string(),
-        Ok(text) => match parse(&text) {
-            Ok(cfg) => return (cfg, None),
-            Err(e) => e.message().to_owned(),
+fn load_from(dir: &Path, set_aside: bool) -> (AppConfig, Stored, Option<String>) {
+    let path = dir.join(NEW);
+    let mut warnings = Vec::new();
+    let settings = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => migrate(dir, &mut warnings),
+        Err(e) => {
+            warnings.push(format!("{NEW} illisible ({e}) : réglages repris de {OLD}"));
+            migrate(dir, &mut warnings)
+        }
+        Ok(text) => match file::from_text(&text) {
+            Ok(settings) => settings,
+            Err(e) => {
+                let kept = if set_aside {
+                    let backup = dir.join(format!("{NEW}.bak"));
+                    match std::fs::rename(&path, &backup) {
+                        Ok(()) => format!("ancien fichier gardé dans {}", backup.display()),
+                        Err(e) => format!("ancien fichier non mis de côté : {e}"),
+                    }
+                } else {
+                    "fichier laissé tel quel".to_owned()
+                };
+                warnings.push(format!(
+                    "{NEW} illisible ({}) : réglages repris de {OLD} ; {kept}",
+                    e.message()
+                ));
+                migrate(dir, &mut warnings)
+            }
         },
     };
-    let backup = path.with_extension("toml.bak");
-    let kept = match std::fs::rename(path, &backup) {
-        Ok(()) => format!("ancien fichier gardé dans {}", backup.display()),
-        Err(e) => format!("ancien fichier non mis de côté : {e}"),
+    warnings.extend(describe(&settings));
+    let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
+    let stored = Stored {
+        newer: settings.newer(),
+        chains: settings.chains,
     };
-    let warning = format!("configuration illisible ({problem}) : réglages par défaut ; {kept}");
-    (AppConfig::default(), Some(warning))
+    (settings.cfg, stored, warning)
 }
 
-pub fn save(cfg: &AppConfig) -> Result<(), String> {
-    let path = config_path().ok_or("dossier de configuration introuvable")?;
-    save_to(&path, cfg).map_err(|e| e.to_string())
+/// Réglages repris de `config.toml`, sans rien y toucher.
+fn migrate(dir: &Path, warnings: &mut Vec<String>) -> Settings {
+    let cfg = match std::fs::read_to_string(dir.join(OLD)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => AppConfig::default(),
+        Err(e) => {
+            warnings.push(format!("{OLD} illisible ({e}) : réglages par défaut"));
+            AppConfig::default()
+        }
+        Ok(text) => match toml::from_str::<AppConfig>(&text) {
+            Ok(mut cfg) => {
+                cfg.split_languages();
+                cfg
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "{OLD} illisible ({}) : réglages par défaut, fichier laissé tel quel",
+                    e.message()
+                ));
+                AppConfig::default()
+            }
+        },
+    };
+    file::migrate(cfg)
+}
+
+fn activity_name(a: Activity) -> &'static str {
+    match a {
+        Activity::MyVoice => "ma voix traduite",
+        Activity::AppAudio => "le son d'une appli",
+        Activity::Conversation => "la conversation",
+        Activity::Dictation => "la dictée",
+        Activity::Reading => "la lecture à voix haute",
+    }
+}
+
+/// Ce que l'utilisateur doit savoir des réglages lus.
+fn describe(settings: &Settings) -> Vec<String> {
+    let mut lines = Vec::new();
+    if settings.newer() {
+        lines.push(
+            "Réglages écrits par une version plus récente de voxbridge : lus, mais aucun \
+             changement ne sera enregistré."
+                .to_owned(),
+        );
+    }
+    let (shared, other): (Vec<_>, Vec<_>) = settings
+        .unprojected
+        .iter()
+        .partition(|(_, e)| *e == Unrepresentable::SharedTranscribeModel);
+    if !shared.is_empty() {
+        lines.push(
+            "Les sous-titres prennent le modèle de transcription Gemini de la dictée (un seul \
+             pour les deux)."
+                .to_owned(),
+        );
+    }
+    if !other.is_empty() {
+        let names: Vec<&str> = other.iter().map(|(a, _)| activity_name(*a)).collect();
+        lines.push(format!(
+            "Moteurs de {} inconnus de cette version : réglages par défaut en attendant, ceux \
+             du fichier sont gardés.",
+            names.join(", ")
+        ));
+    }
+    lines
+}
+
+fn save_to(
+    dir: &Path,
+    before: &AppConfig,
+    cfg: &AppConfig,
+    stored: &mut Stored,
+) -> Result<(), String> {
+    if stored.newer {
+        return Err(
+            "réglages écrits par une version plus récente de voxbridge : non enregistrés".into(),
+        );
+    }
+    // Les chaînes suivent `cfg` même si l'écriture échoue : le prochain
+    // enregistrement part de là.
+    stored.chains = stored.chains.refresh(before, cfg);
+    let text = file::to_text(cfg, &stored.chains).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join(NEW), &text).map_err(|e| e.to_string())
 }
 
 /// Écriture atomique : fichier temporaire synchronisé puis renommé ; un
 /// plantage laisse l'ancienne version ou la nouvelle, jamais un fichier tronqué.
-fn save_to(path: &Path, cfg: &AppConfig) -> io::Result<()> {
+fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("chemin sans dossier"))?;
     std::fs::create_dir_all(dir)?;
-    let text = toml::to_string_pretty(cfg).map_err(io::Error::other)?;
     let tmp = path.with_extension("toml.tmp");
     let mut file = std::fs::File::create(&tmp)?;
     file.write_all(text.as_bytes())?;
@@ -77,7 +204,7 @@ fn save_to(path: &Path, cfg: &AppConfig) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voxbridge_core::config::{AppSelector, EngineKind, Lang, OriginalMix};
+    use voxbridge_core::config::{AppSelector, EngineKind, Lang, OriginalMix, SubtitleEngine};
 
     #[test]
     fn toml_roundtrip_of_a_full_config() {
@@ -102,47 +229,209 @@ mod tests {
         dir
     }
 
+    /// Noms et contenus du dossier, triés.
+    fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut all: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        all.sort();
+        all
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        snapshot(dir).into_iter().map(|(n, _)| n).collect()
+    }
+
+    fn old_config() -> AppConfig {
+        let mut cfg = AppConfig::default();
+        cfg.outgoing.mic = Some("alsa_input.usb".into());
+        cfg.subtitles.engine = SubtitleEngine::Nemotron;
+        cfg.gemini.outgoing_model = "gemini-mine".into();
+        cfg
+    }
+
+    fn write_old(dir: &Path, cfg: &AppConfig) {
+        std::fs::write(dir.join(OLD), toml::to_string_pretty(cfg).unwrap()).unwrap();
+    }
+
     #[test]
-    fn missing_file_gives_defaults_silently() {
-        let dir = temp_dir("settings-absent");
-        assert_eq!(
-            load_from(&dir.join("config.toml")),
-            (AppConfig::default(), None)
+    fn instance_name_still_follows_config_toml() {
+        let path = config_path().unwrap();
+        assert!(
+            path.ends_with("voxbridge/config.toml"),
+            "{}",
+            path.display()
         );
+    }
+
+    #[test]
+    fn missing_files_give_defaults_silently() {
+        let dir = temp_dir("settings-absent");
+        let (cfg, _, warning) = load_from(&dir, true);
+        assert_eq!((cfg, warning), (AppConfig::default(), None));
+        assert!(names(&dir).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Reprise de `config.toml` : rien n'est écrit, ni par l'interface ni
+    /// par les commandes, tant qu'aucun réglage ne change.
+    #[test]
+    fn migration_reads_config_toml_and_writes_nothing() {
+        let dir = temp_dir("settings-reprise");
+        write_old(&dir, &old_config());
+        let before = snapshot(&dir);
+        let (cfg, _, warning) = load_from(&dir, true);
+        assert_eq!((&cfg, warning), (&old_config(), None));
+        assert_eq!(load_from(&dir, false).0, old_config());
+        assert_eq!(snapshot(&dir), before);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn unreadable_file_is_set_aside_with_a_warning() {
-        let dir = temp_dir("settings-illisible");
-        let path = dir.join("config.toml");
-        std::fs::write(&path, "[outgoing\nmic = 3").unwrap();
-        let (cfg, warning) = load_from(&path);
+    fn unreadable_config_toml_is_left_alone() {
+        let dir = temp_dir("settings-ancien-illisible");
+        std::fs::write(dir.join(OLD), "[outgoing\nmic = 3").unwrap();
+        let before = snapshot(&dir);
+        let (cfg, _, warning) = load_from(&dir, true);
         assert_eq!(cfg, AppConfig::default());
+        assert!(warning.unwrap().contains("laissé tel quel"));
+        assert_eq!(snapshot(&dir), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `settings.toml` illisible : mis de côté par l'interface (jamais par
+    /// les commandes), réglages repris de `config.toml`.
+    #[test]
+    fn unreadable_settings_fall_back_to_config_toml() {
+        let dir = temp_dir("settings-illisible");
+        write_old(&dir, &old_config());
+        std::fs::write(dir.join(NEW), "[outgoing\nmic = 3").unwrap();
+        let before = snapshot(&dir);
+        assert_eq!(peek_from(&dir), old_config());
+        assert_eq!(snapshot(&dir), before);
+        let (cfg, _, warning) = load_from(&dir, true);
+        assert_eq!(cfg, old_config());
         let warning = warning.unwrap();
-        assert!(warning.contains("config.toml.bak"), "{warning}");
-        assert!(!path.exists());
+        assert!(warning.contains("settings.toml.bak"), "{warning}");
+        assert_eq!(names(&dir), ["config.toml", "settings.toml.bak"]);
         assert_eq!(
-            std::fs::read_to_string(dir.join("config.toml.bak")).unwrap(),
+            std::fs::read_to_string(dir.join("settings.toml.bak")).unwrap(),
             "[outgoing\nmic = 3"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn peek_from(dir: &Path) -> AppConfig {
+        load_from(dir, false).0
+    }
+
+    /// Le premier réglage changé écrit `settings.toml`, jamais
+    /// `config.toml` ; ensuite, cette version lit `settings.toml`.
+    #[test]
+    fn saving_writes_settings_toml_only() {
+        let dir = temp_dir("settings-enregistrement");
+        write_old(&dir, &old_config());
+        let old = std::fs::read(dir.join(OLD)).unwrap();
+        let (before, mut stored, _) = load_from(&dir, true);
+        let mut cfg = before.clone();
+        cfg.subtitles.engine = SubtitleEngine::Cohere;
+        cfg.outgoing.mic = Some("alsa_input.autre".into());
+        save_to(&dir, &before, &cfg, &mut stored).unwrap();
+        assert_eq!(names(&dir), ["config.toml", "settings.toml"]);
+        assert_eq!(std::fs::read(dir.join(OLD)).unwrap(), old);
+        let (again, _, warning) = load_from(&dir, true);
+        assert_eq!((&again, warning), (&cfg, None));
+        assert_eq!(peek_from(&dir), cfg);
+        // Un nouveau `config.toml` (l'ancienne version) n'y change plus rien.
+        write_old(&dir, &AppConfig::default());
+        assert_eq!(load_from(&dir, true).0, cfg);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_newer_file_is_read_but_never_rewritten() {
+        let dir = temp_dir("settings-plus-recent");
+        let cfg = old_config();
+        let text = file::to_text(&cfg, &Chains::from_config(&cfg))
+            .unwrap()
+            .replacen("version = 1", "version = 2", 1);
+        std::fs::write(dir.join(NEW), &text).unwrap();
+        let (read, mut stored, warning) = load_from(&dir, true);
+        assert_eq!(read, cfg);
+        assert!(warning.unwrap().contains("plus récente"));
+        let mut changed = read.clone();
+        changed.outgoing.mic = None;
+        assert!(save_to(&dir, &read, &changed, &mut stored).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(NEW)).unwrap(), text);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unknown_engines_are_announced_and_kept() {
+        let dir = temp_dir("settings-inconnus");
+        let cfg = old_config();
+        let text = file::to_text(&cfg, &Chains::from_config(&cfg))
+            .unwrap()
+            .replace("engine = \"hibiki\"", "engine = \"hibiki-2\"")
+            .replace(
+                "engine = \"gemini:translate\"\nmodel = \"gemini-mine\"",
+                "engine = \"babel\"",
+            );
+        std::fs::write(dir.join(NEW), &text).unwrap();
+        let (read, mut stored, warning) = load_from(&dir, true);
+        let warning = warning.unwrap();
+        assert!(warning.contains("ma voix traduite"), "{warning}");
+        assert_eq!(
+            read.outgoing.flow.engine,
+            AppConfig::default().outgoing.flow.engine
+        );
+        let mut changed = read.clone();
+        changed.dictation.language = Lang::new("de");
+        save_to(&dir, &read, &changed, &mut stored).unwrap();
+        assert!(
+            std::fs::read_to_string(dir.join(NEW))
+                .unwrap()
+                .contains("babel")
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn save_replaces_the_file_atomically() {
-        let dir = temp_dir("settings-enregistrement");
-        let path = dir.join("sous-dossier/config.toml");
-        let mut cfg = AppConfig::default();
-        cfg.outgoing.mic = Some("alsa_input.usb".into());
-        save_to(&path, &AppConfig::default()).unwrap();
-        save_to(&path, &cfg).unwrap();
-        assert_eq!(load_from(&path), (cfg, None));
-        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["config.toml"]);
+        let dir = temp_dir("settings-atomique");
+        let sub = dir.join("sous-dossier");
+        let (before, mut stored, _) = load_from(&sub, true);
+        save_to(&sub, &before, &AppConfig::default(), &mut stored).unwrap();
+        save_to(&sub, &before, &old_config(), &mut stored).unwrap();
+        assert_eq!(load_from(&sub, true).0, old_config());
+        assert_eq!(names(&sub), ["settings.toml"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Reprise d'une configuration réelle (copie), si on la donne :
+    /// `VOXBRIDGE_CATALOG_CONFIG=<chemin absolu> cargo test -p voxbridge-app
+    /// settings`.
+    #[test]
+    fn real_config_migrates_if_given() {
+        let Some(path) = std::env::var_os("VOXBRIDGE_CATALOG_CONFIG") else {
+            return;
+        };
+        let dir = temp_dir("settings-reelle");
+        std::fs::copy(&path, dir.join(OLD)).unwrap();
+        let old = std::fs::read(dir.join(OLD)).unwrap();
+        let (cfg, mut stored, warning) = load_from(&dir, true);
+        assert_eq!(warning, None);
+        save_to(&dir, &cfg, &cfg, &mut stored).unwrap();
+        let (again, _, warning) = load_from(&dir, true);
+        assert_eq!((&again, warning), (&cfg, None));
+        assert_eq!(std::fs::read(dir.join(OLD)).unwrap(), old);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

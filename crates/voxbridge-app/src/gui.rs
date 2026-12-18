@@ -256,9 +256,12 @@ enum Tab {
 struct VoxApp {
     cfg: AppConfig,
     saved_cfg: AppConfig,
+    /// Chaînes des activités lues ou enregistrées, réécrites telles quelles
+    /// tant que leur activité ne change pas.
+    stored: settings::Stored,
     changed_at: Option<Instant>,
     save_error: Option<String>,
-    /// Configuration illisible au lancement (mise de côté).
+    /// Réglages illisibles ou en partie inconnus au lancement.
     load_warning: Option<String>,
     pw: SharedPw,
     /// Connexion au serveur PipeWire perdue : relancer voxbridge.
@@ -340,7 +343,7 @@ impl VoxApp {
         let _ = crate::assistant::local_server::foreign_server_now();
         let pw = PwThread::spawn()?;
         let stale_cleaned = pw.stale_redirects_cleaned;
-        let (cfg, load_warning) = settings::load();
+        let (cfg, stored, load_warning) = settings::load();
         let weights = cfg.hibiki.weights;
         let (tx, rx) = mpsc::channel();
         let (tray_tx, tray_rx) = mpsc::channel();
@@ -354,6 +357,7 @@ impl VoxApp {
         });
         let mut app = Self {
             saved_cfg: cfg.clone(),
+            stored,
             cfg,
             changed_at: None,
             save_error: None,
@@ -494,7 +498,8 @@ impl VoxApp {
             match self.changed_at {
                 None => self.changed_at = Some(Instant::now()),
                 Some(t) if t.elapsed() >= SAVE_DELAY => {
-                    self.save_error = settings::save(&self.cfg).err();
+                    self.save_error =
+                        settings::save(&self.saved_cfg, &self.cfg, &mut self.stored).err();
                     self.saved_cfg = self.cfg.clone();
                     self.changed_at = None;
                 }
@@ -681,7 +686,7 @@ impl Drop for VoxApp {
         Slots::stop_all(&self.slots);
         // Réglage modifié juste avant la fermeture (`SAVE_DELAY` pas écoulé).
         if self.cfg != self.saved_cfg {
-            let _ = settings::save(&self.cfg);
+            let _ = settings::save(&self.saved_cfg, &self.cfg, &mut self.stored);
         }
     }
 }

@@ -15,6 +15,7 @@ pub mod offers;
 pub mod pcm;
 pub mod playout;
 pub mod recap;
+pub mod settings;
 pub mod speakers;
 pub mod stt;
 pub mod transcript;

@@ -6,6 +6,7 @@
 # Contrôles : routage de l'appli pendant/après, métadonnées, défauts audio.
 #
 # Usage : mise exec -- scripts/e2e_incoming.sh ducked|unchanged|muted [extrait.wav]
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 MODE=${1:?mode : ducked, unchanged ou muted}
@@ -51,7 +52,7 @@ MODULES+=("$(pactl load-module module-null-sink sink_name=voxtest_app_out sink_p
 MODULES+=("$(pactl load-module module-null-sink sink_name=voxtest_listen sink_properties=device.description=voxtest_listen)")
 sleep 0.5
 
-./target/release/voxbridge incoming --app voxtest-en --mode "$MODE" --output voxtest_listen --duration 120 >"$LOG" 2>&1 &
+"${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode "$MODE" --output voxtest_listen --duration 120 >"$LOG" 2>&1 &
 VB_PID=$!
 for _ in $(seq 60); do
     grep -q "état : Ready" "$LOG" && break

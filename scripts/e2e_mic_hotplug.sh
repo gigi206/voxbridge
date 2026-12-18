@@ -5,6 +5,7 @@
 # voxbridge. Rien n'est joué sur les haut-parleurs.
 #
 # Usage : scripts/e2e_mic_hotplug.sh [hibiki|gemini] [extrait.wav]
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 ENGINE=${1:-hibiki}
@@ -50,7 +51,7 @@ cleanup() {
 trap cleanup EXIT
 
 loopback
-./target/release/voxbridge outgoing --engine "$ENGINE" --mic voxtest_mic --duration 90 >"$LOG" 2>&1 &
+"${VB_BIN:-./target/release/voxbridge}" outgoing --engine "$ENGINE" --mic voxtest_mic --duration 90 >"$LOG" 2>&1 &
 VB_PID=$!
 for _ in $(seq 120); do
     grep -q "état : Ready" "$LOG" && break

@@ -5,6 +5,7 @@
 # retiré, défauts audio inchangés. Une requête TTS (quota gratuit : 3/min).
 #
 # Usage : mise exec -- scripts/e2e_read.sh ["texte"] [options de voxbridge read]
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 TEXT=${1:-"Bonjour ! Voici un essai de lecture à voix haute. Le train de 8 h 45 arrivera à Lyon avec vingt minutes de retard. Bon voyage, et à bientôt !"}
@@ -39,7 +40,7 @@ pw-record --target voxtest_read -P '{ stream.capture.sink = true }' \
 REC_PID=$!
 sleep 0.5
 START=$(date +%s.%N)
-./target/release/voxbridge read --output voxtest_read "$@" "$TEXT" 2>&1 | tee "$LOG"
+"${VB_BIN:-./target/release/voxbridge}" read --output voxtest_read "$@" "$TEXT" 2>&1 | tee "$LOG"
 END=$(date +%s.%N)
 sleep 0.5
 if pw-cli ls Node 2>/dev/null | grep -q voxbridge_speech; then

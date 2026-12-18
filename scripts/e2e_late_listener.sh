@@ -6,6 +6,7 @@
 # haut-parleurs ; tout ce qui est créé est retiré à la fin.
 #
 # Usage : mise exec -- scripts/e2e_late_listener.sh gemini|hibiki [extrait.wav]
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 ENGINE=${1:?moteur : gemini ou hibiki}
@@ -36,7 +37,7 @@ setsid pw-loopback -n voxtest-mic \
     >/dev/null 2>&1 &
 sleep 1
 
-./target/release/voxbridge outgoing --engine "$ENGINE" --mic voxtest_mic --duration 150 >"$LOG" 2>&1 &
+"${VB_BIN:-./target/release/voxbridge}" outgoing --engine "$ENGINE" --mic voxtest_mic --duration 150 >"$LOG" 2>&1 &
 VB_PID=$!
 for _ in $(seq 120); do
     grep -q "état : Ready" "$LOG" && break

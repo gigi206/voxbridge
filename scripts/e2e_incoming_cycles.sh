@@ -6,6 +6,7 @@
 # redirections (target.*), fichier d'état et sortie de l'appli.
 #
 # Usage : mise exec -- scripts/e2e_incoming_cycles.sh ducked|unchanged|muted [cycles]
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 MODE=${1:?mode : ducked, unchanged ou muted}
@@ -50,7 +51,7 @@ APP_PID=$!
 sleep 1
 echo "appli avant : $(sh -c "$APP_SINK")"
 
-VOXBRIDGE_CYCLE_CHECK="$APP_SINK" ./target/release/voxbridge incoming --app voxtest-en --mode "$MODE" \
+VOXBRIDGE_CYCLE_CHECK="$APP_SINK" "${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode "$MODE" \
     --output voxtest_listen --cycles "$CYCLES" --duration 3 >"$LOG" 2>&1 &
 VB_PID=$!
 wait "$VB_PID" || true

@@ -5,6 +5,7 @@
 # inaudible) : après un kill -9, PipeWire peut l'envoyer sur la sortie par défaut.
 #
 # Usage : mise exec -- scripts/e2e_incoming_recovery.sh
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 OUT_DIR=samples/out/e2e_in
@@ -36,7 +37,7 @@ BEFORE="$(pactl get-default-sink) | $(pactl get-default-source)"
 MODULES=()
 APP_PID=""
 cleanup() {
-    pkill -INT -f '^./target/release/voxbridge incoming' 2>/dev/null || true
+    pkill -INT -f "^${VB_BIN:-./target/release/voxbridge} incoming" 2>/dev/null || true
     sleep 1
     [[ -n $APP_PID ]] && kill "$APP_PID" 2>/dev/null || true
     for m in "${MODULES[@]}"; do pactl unload-module "$m" 2>/dev/null || true; done
@@ -57,7 +58,7 @@ echo "appli au départ : $(app_sink)"
 
 echo "=== 1. arrêt normal pendant que l'appli joue"
 LOG1=$OUT_DIR/recovery_1.log
-./target/release/voxbridge incoming --app voxtest-en --mode ducked --output voxtest_listen >"$LOG1" 2>&1 &
+"${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode ducked --output voxtest_listen >"$LOG1" 2>&1 &
 VB=$!
 wait_ready "$LOG1"
 sleep 3
@@ -68,7 +69,7 @@ echo "après arrêt normal : $(app_sink) | métadonnées target.* : $(stale_targ
 
 echo "=== 2. kill -9 puis relance"
 LOG2=$OUT_DIR/recovery_2.log
-./target/release/voxbridge incoming --app voxtest-en --mode ducked --output voxtest_listen >"$LOG2" 2>&1 &
+"${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode ducked --output voxtest_listen >"$LOG2" 2>&1 &
 VB=$!
 wait_ready "$LOG2"
 sleep 3
@@ -77,6 +78,6 @@ kill -9 "$VB"; wait "$VB" 2>/dev/null || true
 sleep 1
 echo "après kill -9 : $(app_sink) | métadonnées target.* : $(stale_targets) | fichier d'état : $(state_file)"
 LOG3=$OUT_DIR/recovery_3.log
-./target/release/voxbridge incoming --app voxtest-en --mode unchanged --output voxtest_listen --duration 6 >"$LOG3" 2>&1 || true
+"${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode unchanged --output voxtest_listen --duration 6 >"$LOG3" 2>&1 || true
 grep -E "redirection" "$LOG3" || echo "(aucun message de nettoyage)"
 echo "après relance : $(app_sink) | métadonnées target.* : $(stale_targets) | fichier d'état : $(state_file)"

@@ -5,6 +5,7 @@
 # haut-parleurs (null sinks de test, comme scripts/e2e_incoming.sh).
 #
 # Usage : mise exec -- scripts/e2e_incoming_return.sh ducked|unchanged|muted [extrait.wav]
+# VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
 
 MODE=${1:?mode : ducked, unchanged ou muted}
@@ -63,7 +64,7 @@ MODULES+=("$(pactl load-module module-null-sink sink_name=voxtest_listen sink_pr
 sleep 0.5
 echo "avant : métadonnées target.* $(targets)"
 
-./target/release/voxbridge incoming --app voxtest-en --mode "$MODE" --output voxtest_listen --duration 120 >"$LOG" 2>&1 &
+"${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode "$MODE" --output voxtest_listen --duration 120 >"$LOG" 2>&1 &
 VB_PID=$!
 for _ in $(seq 60); do
     grep -q "état : Ready" "$LOG" && break
