@@ -186,6 +186,8 @@ fn listen(
     let silero = installed(AsrModel::Silero, "détecteur de parole Silero")?.join(asr::SILERO.0);
     let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
     let mut pipeline = LocalSubtitles::new(SubtitleModels::Nemotron(nemotron), vad, &lang);
+    // Morceaux courts : la voix suit l'orateur de plus près.
+    pipeline.set_limits(local::VOICE_LIMITS);
     let translator = LocalTranslator::start(&engine.target)?;
 
     // La voix se charge et parle dans son propre fil.

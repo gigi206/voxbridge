@@ -27,11 +27,29 @@ const MARGIN_BEFORE: usize = RATE * 4 / 10;
 const MARGIN_AFTER: usize = RATE / 5;
 /// Audio gardé : une phrase entière, l'attente de ses voix et les marges.
 const KEEP: usize = RATE * 60;
-/// Phrase sans pause franche : coupée au meilleur endroit dès `LONG`, au plus
-/// calme à `LONGEST`. Les morceaux font au moins `SHORTEST`.
-const LONG: usize = RATE * 12;
-const LONGEST: usize = RATE * 20;
-const SHORTEST: usize = RATE * 5;
+/// Phrase sans pause franche : coupée au meilleur endroit dès `long`, au plus
+/// calme à `longest`. Les morceaux font au moins `shortest`. Échantillons.
+#[derive(Clone, Copy, Debug)]
+pub struct PhraseLimits {
+    pub long: usize,
+    pub longest: usize,
+    pub shortest: usize,
+}
+
+/// Sous-titres : phrases longues tolérées, pour un texte lisible.
+pub const SUBTITLE_LIMITS: PhraseLimits = PhraseLimits {
+    long: RATE * 12,
+    longest: RATE * 20,
+    shortest: RATE * 5,
+};
+
+/// Son d'une appli lu à voix haute dans le casque : morceaux courts, pour que
+/// la voix parle peu après l'orateur.
+pub const VOICE_LIMITS: PhraseLimits = PhraseLimits {
+    long: RATE * 4,
+    longest: RATE * 5,
+    shortest: RATE * 2,
+};
 /// Pause cherchée, et son niveau sous celui de la parole (puissance).
 const PAUSE: usize = RATE / 4;
 const PAUSE_POWER: f32 = 0.02;
@@ -253,6 +271,7 @@ pub struct LocalSubtitles {
     by_voice: bool,
     uncut: VecDeque<Ended>,
     pending: VecDeque<Pending>,
+    limits: PhraseLimits,
 }
 
 impl LocalSubtitles {
@@ -271,7 +290,13 @@ impl LocalSubtitles {
             by_voice: false,
             uncut: VecDeque::new(),
             pending: VecDeque::new(),
+            limits: SUBTITLE_LIMITS,
         }
+    }
+
+    /// Limites de coupe des phrases sans pause (défaut : [`SUBTITLE_LIMITS`]).
+    pub fn set_limits(&mut self, limits: PhraseLimits) {
+        self.limits = limits;
     }
 
     /// Sépare le texte de chaque voix : il faut alors appeler [`Self::cut`]
@@ -356,16 +381,21 @@ impl LocalSubtitles {
             return;
         };
         let len = live.upto.saturating_sub(live.start);
-        if len < LONG {
+        let PhraseLimits {
+            long,
+            longest,
+            shortest,
+        } = self.limits;
+        if len < long {
             return;
         }
-        let late = len >= LONGEST + VOICES_LATE;
+        let late = len >= longest + VOICES_LATE;
         let to = if late {
             live.upto - SETTLED
         } else {
             (live.upto - SETTLED).min(heard)
         };
-        let from = live.start + SHORTEST;
+        let from = live.start + shortest;
         if to <= from + PAUSE {
             return;
         }
@@ -380,7 +410,7 @@ impl LocalSubtitles {
         let at = sentence.or_else(|| {
             let samples = self.recent.range(from..to);
             let (at, power) = quietest(&samples)?;
-            (power < PAUSE_POWER || len >= LONGEST).then_some(from + at)
+            (power < PAUSE_POWER || len >= longest).then_some(from + at)
         });
         if let Some(at) = at {
             self.split_live(at, out);
