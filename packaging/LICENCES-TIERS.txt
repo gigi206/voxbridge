@@ -33,6 +33,12 @@ Voix locale Pocket (licences relevées sur les dépôts le 2026-12-16) :
 - configuration et boucle de génération reprises de pocket-tts v4.0.1 (Kyutai) :
   MIT  https://github.com/kyutai-labs/pocket-tts
 
+Icônes de l'interface (licences relevées le 2026-12-19) :
+
+- egui-phosphor 0.14.0 ... MIT ou Apache-2.0  https://github.com/amPerl/egui-phosphor
+- Phosphor Icons (police embarquée) : MIT, © Tobias Fried et Helena Zhang
+  https://github.com/phosphor-icons/web
+
 Téléchargés à la demande, absents de l'AppImage :
 
 - Pocket TTS (Kyutai), petit modèle français : dépôt sous CC-BY 4.0 ; l'origine de

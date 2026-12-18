@@ -37,6 +37,9 @@ chrono.workspace = true
 futures-util.workspace = true
 tokio.workspace = true
 ureq.workspace = true
+# Icônes de l'interface (Phosphor, MIT), version pour egui 0.36 ; toutes
+# passent par src/icons.rs.
+egui-phosphor = "0.14.0"
 
 [dev-dependencies]
 hound.workspace = true
