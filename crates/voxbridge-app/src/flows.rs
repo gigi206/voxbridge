@@ -129,6 +129,15 @@ enum PendingAudio {
     },
 }
 
+/// Fréquence de la sortie d'un flux : celle de son moteur, ou en local celle
+/// de la voix choisie (PipeWire convertit pour le casque).
+pub fn output_rate(cfg: &AppConfig, side: Side) -> u32 {
+    match cfg.flow(side).engine {
+        EngineKind::Local => crate::incoming_local::voice_rate(cfg.incoming.local_reader),
+        engine => engine.caps().output_rate,
+    }
+}
+
 fn run(
     side: Side,
     cfg: &AppConfig,
@@ -138,7 +147,8 @@ fn run(
     send: &dyn Fn(FlowEvent),
 ) -> Result<()> {
     let flow = cfg.flow(side);
-    let caps = flow.engine.caps();
+    let mut caps = flow.engine.caps();
+    caps.output_rate = output_rate(cfg, side);
     // Traduction locale : 2 s ont manqué une fois (≈ 3,6 s de son perdu, la
     // voix et Nemotron se partageant le processeur) ; la marge des
     // sous-titres, qui font tourner le même Nemotron.
@@ -331,11 +341,7 @@ fn build_engine(
             keep_early_audio: false,
         }),
         EngineKind::Hibiki => hibiki_engine(cfg)?,
-        EngineKind::Local => Box::new(crate::incoming_local::LocalEngine {
-            source: flow.source_lang.clone(),
-            target: flow.target_lang.clone(),
-            voice: cfg.incoming.local_voice.clone(),
-        }),
+        EngineKind::Local => Box::new(crate::incoming_local::LocalEngine::new(&cfg.incoming)),
     })
 }
 

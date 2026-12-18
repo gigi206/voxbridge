@@ -170,9 +170,23 @@ enum ModeArg {
 enum IncomingEngineArg {
     /// Gemini, dans le cloud.
     Gemini,
-    /// Sur cette machine (Nemotron, Hy-MT3, voix Pocket) : vers le français,
-    /// phrase par phrase.
+    /// Sur cette machine (écoute `--asr`, Hy-MT3, voix `--tts`), phrase par
+    /// phrase.
     Local,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum AsrArg {
+    Nemotron,
+    /// Cohere Nano en direct, réécrit par Cohere à la fin de chaque phrase.
+    Cohere,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum TtsArg {
+    Pocket,
+    /// Français seulement.
+    Siwis,
 }
 
 #[derive(Debug, clap::Args)]
@@ -190,6 +204,12 @@ struct IncomingArgs {
     /// 27 ; défaut : celle dont la langue cible est la langue d'origine).
     #[arg(long)]
     voice: Option<String>,
+    /// Écoute du moteur local.
+    #[arg(long, value_enum, default_value_t = AsrArg::Nemotron)]
+    asr: AsrArg,
+    /// Voix du moteur local.
+    #[arg(long, value_enum, default_value_t = TtsArg::Pocket)]
+    tts: TtsArg,
     /// Ce que tu entends du son original.
     #[arg(long, value_enum, default_value_t = ModeArg::Ducked)]
     mode: ModeArg,

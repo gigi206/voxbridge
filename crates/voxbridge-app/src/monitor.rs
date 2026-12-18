@@ -338,7 +338,7 @@ pub fn run_cli(
     api_key: Option<String>,
     duration: Option<u64>,
 ) -> Result<()> {
-    let output_rate = cfg.flow(side).engine.caps().output_rate;
+    let output_rate = crate::flows::output_rate(&cfg, side);
     let pw = PwThread::spawn()?;
     if pw.stale_redirects_cleaned > 0 {
         println!(

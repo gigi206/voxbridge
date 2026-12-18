@@ -34,6 +34,9 @@ const MODEL: PinnedFile = (
 );
 const MODEL_URL: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/cf910fb59f1d79ab3b625a63993a108751c6c25d/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx";
 
+/// Fréquence de la voix siwis (`sample_rate` des métadonnées).
+pub const SAMPLE_RATE: u32 = 22_050;
+
 /// Métadonnées lues par sherpa-onnx (les mêmes que dans ses propres exports).
 const METADATA: [(&str, &str); 7] = [
     ("model_type", "vits"),
@@ -246,6 +249,16 @@ impl PiperVoice {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn sample_rate_matches_the_metadata() {
+        let written = METADATA
+            .iter()
+            .find(|(k, _)| *k == "sample_rate")
+            .unwrap()
+            .1;
+        assert_eq!(written, SAMPLE_RATE.to_string());
+    }
 
     #[test]
     fn archive_pin_is_consistent() {

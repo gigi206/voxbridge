@@ -153,6 +153,10 @@ pub struct IncomingConfig {
     pub output: Option<String>,
     /// Voix Pocket de la traduction locale (nom Kyutai, « estelle »).
     pub local_voice: String,
+    /// Écoute de la traduction locale.
+    pub local_asr: LocalAsr,
+    /// Voix de la traduction locale (Pocket : `local_voice` en est le nom).
+    pub local_reader: LocalVoice,
 }
 
 /// Langues de la voix Pocket, donc cibles possibles de la traduction locale
@@ -174,6 +178,8 @@ impl Default for IncomingConfig {
             original_mix: OriginalMix::default(),
             output: None,
             local_voice: POCKET_DEFAULT_VOICE.to_owned(),
+            local_asr: LocalAsr::Nemotron,
+            local_reader: LocalVoice::Pocket,
         }
     }
 }
@@ -353,6 +359,14 @@ impl LocalVoice {
         match self {
             Self::Pocket => "Pocket",
             Self::Siwis => "siwis",
+        }
+    }
+
+    /// Parle cette langue (siwis : le français seulement).
+    pub fn speaks(self, lang: &Lang) -> bool {
+        match self {
+            Self::Pocket => POCKET_LANGUAGES.contains(&lang.primary().as_str()),
+            Self::Siwis => lang.primary() == "fr",
         }
     }
 }

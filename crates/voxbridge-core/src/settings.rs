@@ -20,6 +20,8 @@ pub const VERSION: u32 = 1;
 const CHAIN_OWNED: &[&[&str]] = &[
     &["incoming", "flow", "engine"],
     &["incoming", "local_voice"],
+    &["incoming", "local_asr"],
+    &["incoming", "local_reader"],
     &["outgoing", "flow", "engine"],
     &["gemini"],
     &["reader", "engine"],

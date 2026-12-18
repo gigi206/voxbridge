@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use crate::config::{
     AppConfig, Capability, DEFAULT_TEXT_MODEL, DEFAULT_TRANSCRIBE_MODEL, DEFAULT_TRANSLATE_MODEL,
     DEFAULT_TTS_MODELS, DecisionEndpoint, DecisionRef, DictationEngine, EngineKind, HibikiWeights,
-    Lang, LocalAsr, LocalVoice, POCKET_LANGUAGES, ReaderEngine, ServiceConfig, Side, SpeakerEngine,
-    SubtitleEngine, TriageConfig, TriageProtocol,
+    Lang, LocalAsr, LocalVoice, ReaderEngine, ServiceConfig, Side, SpeakerEngine, SubtitleEngine,
+    TriageConfig, TriageProtocol,
 };
 use crate::local_decision::managed_port;
 use crate::offers::{self, State};
@@ -380,8 +380,8 @@ impl EngineId {
         match self {
             Self::Hibiki => lang.primary() == "en",
             Self::HyMt3 => crate::local_translation::target_name(lang).is_some(),
-            Self::Pocket => POCKET_LANGUAGES.contains(&lang.primary().as_str()),
-            Self::Siwis => lang.primary() == "fr",
+            Self::Pocket => LocalVoice::Pocket.speaks(lang),
+            Self::Siwis => LocalVoice::Siwis.speaks(lang),
             _ => true,
         }
     }
@@ -419,7 +419,9 @@ impl EngineId {
             Self::Hibiki => required(&[P::Hibiki(hibiki)]),
             Self::Nemotron if activity == Activity::Dictation => required(&[P::Nemotron]),
             Self::Nemotron => required(&[P::Nemotron, P::Silero]),
-            Self::Cohere if activity == Activity::Conversation => {
+            // En direct (sous-titres, son d'une appli) : Nano à mesure, réécrit
+            // par le 2B à la fin de chaque phrase.
+            Self::Cohere if matches!(activity, Activity::Conversation | Activity::AppAudio) => {
                 required(&[P::CohereNano, P::Cohere, P::Silero])
             }
             // Cohere attend la fin de la phrase : Silero la trouve.
@@ -834,6 +836,13 @@ fn asr(a: LocalAsr) -> EngineId {
     }
 }
 
+fn reader(v: LocalVoice) -> EngineId {
+    match v {
+        LocalVoice::Pocket => EngineId::Pocket,
+        LocalVoice::Siwis => EngineId::Siwis,
+    }
+}
+
 fn text_engine(service: Option<&String>) -> EngineId {
     service.map_or(EngineId::Gemini(GeminiFamily::Text), |s| {
         EngineId::Service(s.clone())
@@ -906,10 +915,16 @@ fn flow_chain(cfg: &AppConfig, side: Side) -> Chain {
     // La chaîne locale d'une appli existe déjà (gardée même en interprète) ;
     // celle de ma voix, seulement si elle est choisie.
     if local || side == Side::Incoming {
+        // Ma voix en local n'a jamais été essayée : la chaîne de l'appli.
+        let incoming = &cfg.incoming;
+        let (listen, voice) = match side {
+            Side::Incoming => (asr(incoming.local_asr), reader(incoming.local_reader)),
+            Side::Outgoing => (EngineId::Nemotron, EngineId::Pocket),
+        };
         let parts = [
-            (Slot::Listen, EngineId::Nemotron),
+            (Slot::Listen, listen),
             (Slot::Translate, EngineId::HyMt3),
-            (Slot::Voice, EngineId::Pocket),
+            (Slot::Voice, voice),
         ];
         for (slot, engine) in parts {
             let mut step = Step::new(slot, Pick::engine(engine));
@@ -1107,9 +1122,40 @@ fn wrong(slot: Slot, pick: &Pick) -> Unrepresentable {
     Unrepresentable::Engine(slot, pick.engine.clone())
 }
 
+/// Moteur d'une étape de la chaîne locale, en service ou en mémoire :
+/// `pick` le traduit, `None` s'il ne sait pas le dire ; étape absente :
+/// rien.
+fn local_engine<T>(
+    c: &Chain,
+    slot: Slot,
+    pick: impl Fn(&EngineId) -> Option<T>,
+) -> Result<Option<T>, Unrepresentable> {
+    match c.step(slot) {
+        None => Ok(None),
+        Some(s) => pick(&s.pick.engine)
+            .map(Some)
+            .ok_or_else(|| wrong(slot, &s.pick)),
+    }
+}
+
 fn apply_flow(cfg: &mut AppConfig, side: Side, c: &Chain) -> Result<(), Unrepresentable> {
     let interpret = c.step(Slot::Interpret);
     let local = [Slot::Listen, Slot::Translate, Slot::Voice].map(|s| c.on(s));
+    // Ma voix en local : la chaîne mesurée seulement (jamais essayée).
+    let incoming = side == Side::Incoming;
+    let listen = local_engine(c, Slot::Listen, |e| match e {
+        EngineId::Nemotron => Some(LocalAsr::Nemotron),
+        EngineId::Cohere if incoming => Some(LocalAsr::Cohere),
+        _ => None,
+    })?;
+    local_engine(c, Slot::Translate, |e| {
+        (*e == EngineId::HyMt3).then_some(())
+    })?;
+    let voice = local_engine(c, Slot::Voice, |e| match e {
+        EngineId::Pocket => Some(LocalVoice::Pocket),
+        EngineId::Siwis if incoming => Some(LocalVoice::Siwis),
+        _ => None,
+    })?;
     let engine = match interpret {
         Some(i) if i.on => {
             if let Some(s) = local.iter().flatten().next() {
@@ -1122,17 +1168,11 @@ fn apply_flow(cfg: &mut AppConfig, side: Side, c: &Chain) -> Result<(), Unrepres
             }
         }
         _ => {
-            let want = [EngineId::Nemotron, EngineId::HyMt3, EngineId::Pocket];
-            for (step, slot, want) in local
+            for (step, slot) in local
                 .iter()
                 .zip([Slot::Listen, Slot::Translate, Slot::Voice])
-                .zip(want)
-                .map(|((s, slot), w)| (s, slot, w))
             {
                 let step = step.ok_or(Unrepresentable::Missing(slot))?;
-                if step.pick.engine != want {
-                    return Err(wrong(slot, &step.pick));
-                }
                 if !step.backups.is_empty() {
                     return Err(Unrepresentable::Relays(slot));
                 }
@@ -1141,18 +1181,25 @@ fn apply_flow(cfg: &mut AppConfig, side: Side, c: &Chain) -> Result<(), Unrepres
         }
     };
     let model = interpret.and_then(|i| i.gemini_model(GeminiFamily::Translate));
-    let voice = (side == Side::Incoming)
+    let pocket = incoming
         .then(|| c.step(Slot::Voice))
         .flatten()
         .and_then(|s| s.voices.get(&EngineId::Pocket));
     match side {
         Side::Incoming => {
-            cfg.incoming.flow.engine = engine;
+            let i = &mut cfg.incoming;
+            i.flow.engine = engine;
             if let Some(m) = model {
                 cfg.gemini.model = m;
             }
+            if let Some(v) = pocket {
+                i.local_voice = v.clone();
+            }
+            if let Some(a) = listen {
+                i.local_asr = a;
+            }
             if let Some(v) = voice {
-                cfg.incoming.local_voice = v.clone();
+                i.local_reader = v;
             }
         }
         Side::Outgoing => {
@@ -2303,6 +2350,14 @@ pub(crate) mod tests {
                                 cfg.incoming.flow.engine = flow;
                                 cfg.incoming.flow.target_lang = Lang::new("de");
                                 cfg.incoming.local_voice = "juergen".into();
+                                // Écoute et voix locales de l'appli, variées.
+                                let n = all.len();
+                                if n % 3 == 1 {
+                                    cfg.incoming.local_asr = LocalAsr::Cohere;
+                                }
+                                if n % 5 == 2 {
+                                    cfg.incoming.local_reader = LocalVoice::Siwis;
+                                }
                                 cfg.outgoing.flow.engine = flow;
                                 cfg.gemini.outgoing_model = "gemini-out".into();
                                 cfg.gemini.subtitles_model = "gemini-sub".into();
@@ -2387,6 +2442,9 @@ pub(crate) mod tests {
                 | Issue::GeminiKeyMissing { .. }
                 | Issue::LocalOnOutgoing
                 | Issue::LocalTargetUnsupported(_)
+                | Issue::LocalVoiceFrenchOnly(_)
+                | Issue::LocalListenNeedsLanguage(_)
+                | Issue::LocalListenLanguage(..)
                 | Issue::LocalMissing(_)
         )
     }
@@ -2594,6 +2652,14 @@ pub(crate) mod tests {
         x.incoming.flow.engine = rotate(x.incoming.flow.engine);
         x.outgoing.flow.engine = rotate(x.outgoing.flow.engine);
         x.incoming.local_voice = "?".into();
+        x.incoming.local_asr = match x.incoming.local_asr {
+            LocalAsr::Nemotron => LocalAsr::Cohere,
+            LocalAsr::Cohere => LocalAsr::Nemotron,
+        };
+        x.incoming.local_reader = match x.incoming.local_reader {
+            LocalVoice::Pocket => LocalVoice::Siwis,
+            LocalVoice::Siwis => LocalVoice::Pocket,
+        };
         let g = &mut x.gemini;
         for m in [
             &mut g.model,

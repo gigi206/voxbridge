@@ -1,7 +1,7 @@
 //! Validation d'une configuration avant démarrage (et pour griser la GUI).
 
 use crate::config::{
-    AppConfig, AppSelector, EngineKind, HIBIKI_CFG_RANGE, Lang, OriginalMix, Side,
+    AppConfig, AppSelector, EngineKind, HIBIKI_CFG_RANGE, Lang, LocalVoice, OriginalMix, Side,
     VIRTUAL_MIC_NODE_NAME,
 };
 
@@ -61,6 +61,18 @@ pub enum Issue {
          français, allemand, espagnol, italien, portugais, néerlandais)"
     )]
     LocalTargetUnsupported(Lang),
+    #[error(
+        "flux entrant : la voix siwis ne lit que le français, pas « {0} » (la voix \
+         Pocket lit aussi anglais, allemand, espagnol, italien, portugais, néerlandais)"
+    )]
+    LocalVoiceFrenchOnly(Lang),
+    #[error(
+        "flux entrant : l'écoute {0} ne détecte pas la langue : choisir la langue entendue \
+         (Nemotron, lui, la détecte)"
+    )]
+    LocalListenNeedsLanguage(&'static str),
+    #[error("flux entrant : l'écoute {0} ne reconnaît pas « {1} »")]
+    LocalListenLanguage(&'static str, Lang),
     #[error("flux entrant : {0}")]
     LocalMissing(String),
 }
@@ -105,10 +117,27 @@ pub fn validate(cfg: &AppConfig, ctx: &ValidationContext) -> Vec<Issue> {
                 issues.push(Issue::LocalOnOutgoing);
                 continue;
             }
-            if invalid.is_empty()
-                && !crate::config::POCKET_LANGUAGES.contains(&flow.target_lang.primary().as_str())
-            {
-                issues.push(Issue::LocalTargetUnsupported(flow.target_lang.clone()));
+            let asr = cfg.incoming.local_asr;
+            let heard = flow
+                .source_lang
+                .clone()
+                .unwrap_or_else(|| Lang::new(Lang::AUTO));
+            if invalid.is_empty() && asr.language(&heard).is_none() {
+                issues.push(if heard.is_auto() {
+                    Issue::LocalListenNeedsLanguage(asr.name())
+                } else {
+                    Issue::LocalListenLanguage(asr.name(), heard)
+                });
+            }
+            let reader = cfg.incoming.local_reader;
+            if invalid.is_empty() && !reader.speaks(&flow.target_lang) {
+                let target = flow.target_lang.clone();
+                issues.push(match reader {
+                    LocalVoice::Siwis if LocalVoice::Pocket.speaks(&target) => {
+                        Issue::LocalVoiceFrenchOnly(target)
+                    }
+                    _ => Issue::LocalTargetUnsupported(target),
+                });
             }
             if let Some(why) = &ctx.local_missing {
                 issues.push(Issue::LocalMissing(why.clone()));
@@ -179,6 +208,7 @@ pub fn validate(cfg: &AppConfig, ctx: &ValidationContext) -> Vec<Issue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::LocalAsr;
 
     fn ctx() -> ValidationContext {
         ValidationContext {
@@ -368,6 +398,58 @@ mod tests {
         assert!(matches!(
             local(Side::Outgoing, "fr", None)[..],
             [Issue::LocalOnOutgoing]
+        ));
+    }
+
+    /// La voix siwis ne lit que le français : une autre cible est refusée.
+    #[test]
+    fn local_translation_follows_the_chosen_voice() {
+        let local = |reader: LocalVoice, target: &str| {
+            let mut cfg = valid_cfg();
+            cfg.outgoing.flow.engine = EngineKind::Gemini;
+            cfg.incoming.flow.engine = EngineKind::Local;
+            cfg.incoming.flow.target_lang = Lang::new(target);
+            cfg.incoming.local_reader = reader;
+            validate(&cfg, &ctx())
+        };
+        assert!(local(LocalVoice::Siwis, "fr").is_empty());
+        assert!(local(LocalVoice::Pocket, "en").is_empty());
+        assert!(matches!(
+            local(LocalVoice::Siwis, "en")[..],
+            [Issue::LocalVoiceFrenchOnly(_)]
+        ));
+        // Langue d'aucune voix : le message des langues de Pocket.
+        assert!(matches!(
+            local(LocalVoice::Siwis, "ja")[..],
+            [Issue::LocalTargetUnsupported(_)]
+        ));
+    }
+
+    /// Cohere ne détecte pas la langue entendue ; aucune écoute n'entend
+    /// une langue absente de sa fiche.
+    #[test]
+    fn local_translation_follows_the_chosen_listener() {
+        let local = |asr: LocalAsr, source: Option<&str>| {
+            let mut cfg = valid_cfg();
+            cfg.outgoing.flow.engine = EngineKind::Gemini;
+            cfg.incoming.flow.engine = EngineKind::Local;
+            cfg.incoming.flow.source_lang = source.map(Lang::new);
+            cfg.incoming.local_asr = asr;
+            validate(&cfg, &ctx())
+        };
+        assert!(local(LocalAsr::Nemotron, None).is_empty());
+        assert!(local(LocalAsr::Cohere, Some("en")).is_empty());
+        assert!(matches!(
+            local(LocalAsr::Cohere, None)[..],
+            [Issue::LocalListenNeedsLanguage("Cohere")]
+        ));
+        assert!(matches!(
+            local(LocalAsr::Cohere, Some("ru"))[..],
+            [Issue::LocalListenLanguage("Cohere", _)]
+        ));
+        assert!(matches!(
+            local(LocalAsr::Nemotron, Some("el"))[..],
+            [Issue::LocalListenLanguage("Nemotron", _)]
         ));
     }
 }

@@ -365,15 +365,26 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
     let flow = |engine: EngineKind| match engine {
         EngineKind::Gemini => gemini(&g.model),
         EngineKind::Hibiki => hibiki(cfg.hibiki.weights),
-        EngineKind::Local => local(
-            "Nemotron, Hy-MT3, voix Pocket",
-            &[
-                LocalPart::Nemotron,
-                LocalPart::Silero,
-                LocalPart::HyMt3,
-                pocket_part(&cfg.incoming.flow.target_lang),
-            ],
-        ),
+        EngineKind::Local => {
+            let i = &cfg.incoming;
+            let mut parts = match i.local_asr {
+                LocalAsr::Nemotron => vec![LocalPart::Nemotron, LocalPart::Silero],
+                LocalAsr::Cohere => {
+                    vec![LocalPart::CohereNano, LocalPart::Cohere, LocalPart::Silero]
+                }
+            };
+            parts.push(LocalPart::HyMt3);
+            parts.push(match i.local_reader {
+                LocalVoice::Pocket => pocket_part(&i.flow.target_lang),
+                voice => LocalPart::Voice(voice),
+            });
+            let name = format!(
+                "{}, Hy-MT3, voix {}",
+                i.local_asr.name(),
+                i.local_reader.label()
+            );
+            local(&name, &parts)
+        }
     };
     let reading = match cfg.reader.engine {
         ReaderEngine::Gemini => {

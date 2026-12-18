@@ -1,36 +1,41 @@
-//! Son d'une appli vers le casque, sur cette machine : Nemotron écoute,
-//! Hy-MT3 (celui des sous-titres traduits, sur la carte NVIDIA) traduit, la
-//! voix Pocket de la langue cible (sept langues) lit chaque phrase terminée. Phrase par phrase : la traduction
-//! s'entend après la fin de chaque phrase, bien plus tard qu'avec Gemini.
+//! Son d'une appli vers le casque, sur cette machine : l'écoute choisie
+//! (Nemotron, ou Cohere Nano réécrit par le 2B) transcrit, Hy-MT3 (celui des
+//! sous-titres traduits, sur la carte NVIDIA) traduit, la voix choisie (Pocket
+//! dans la langue cible, ou siwis en français) lit chaque phrase terminée.
+//! Phrase par phrase : la traduction s'entend après la fin de chaque phrase,
+//! bien plus tard qu'avec Gemini.
 //!
 //! Deux fils : l'écoute (Nemotron, traduction) ne doit jamais attendre la
 //! voix, qui parle plusieurs secondes par phrase alors que l'entrée ne garde
 //! que 2 s de son.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use voxbridge_core::config::{EngineKind, Lang, LocalAsr, Side};
+use voxbridge_core::config::{EngineKind, IncomingConfig, Lang, LocalAsr, LocalVoice, Side};
 use voxbridge_core::engine::{
     EngineError, EngineEvent, EngineIo, EngineStatus, SessionControl, TranscriptKind,
     TranslationEngine,
 };
 use voxbridge_core::stt::SttEvent;
 use voxbridge_core::voice::OutputSink;
-use voxbridge_pocket::{Language, PocketVoice};
-use voxbridge_sherpa::asr::{self, AsrModel, Nemotron, Vad};
+use voxbridge_pocket::Language;
+use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, Vad};
+use voxbridge_sherpa::piper;
 use voxbridge_sherpa::stt::{self as local, LocalSubtitles, SubtitleModels};
 
 use crate::dictation::local::language;
+use crate::local_voice::{self, Speaker, Voice};
 use crate::subtitles::local_translation::{self as hy_mt3, LocalTranslator};
 
-/// Fréquence de l'entrée (celle de Nemotron) et de la voix Pocket.
+/// Fréquence de l'entrée (celle de Nemotron et de Cohere).
 const INPUT_RATE: usize = 16_000;
-const VOICE_RATE: u32 = 24_000;
+/// Fréquence de la voix Pocket.
+const POCKET_RATE: u32 = 24_000;
 /// Blocs donnés à Nemotron (100 ms).
 const BLOCK: usize = INPUT_RATE / 10;
 /// Pas de la boucle d'écoute.
@@ -40,13 +45,21 @@ const NEMOTRON_THREADS: i32 = 4;
 /// Entrée muette depuis ce délai (appli en pause) : du silence est donné à
 /// Nemotron pour qu'il termine la phrase en cours.
 const QUIET_GRACE: Duration = Duration::from_millis(400);
-/// Voix d'avance dans la sortie : la voix est calculée bien plus vite
-/// qu'elle ne se dit, et ce qui dépasse la sortie serait jeté.
-const VOICE_AHEAD: usize = VOICE_RATE as usize * 8 / 10;
+/// Voix d'avance dans la sortie (en secondes) : la voix est calculée bien
+/// plus vite qu'elle ne se dit, et ce qui dépasse la sortie serait jeté.
+const VOICE_AHEAD: f32 = 0.8;
 /// Attente au plus de l'arrêt du traducteur (et de son serveur).
 const TRANSLATOR_FINISH: Duration = Duration::from_secs(5);
-/// Tranche de voix écrite d'un coup (100 ms).
-const VOICE_SLICE: usize = VOICE_RATE as usize / 10;
+/// Tranches de voix écrites d'un coup, par seconde (100 ms).
+const VOICE_SLICES: u32 = 10;
+
+/// Fréquence de la voix choisie, donc de la sortie du moteur local.
+pub fn voice_rate(reader: LocalVoice) -> u32 {
+    match reader {
+        LocalVoice::Pocket => POCKET_RATE,
+        LocalVoice::Siwis => piper::SAMPLE_RATE,
+    }
+}
 
 /// Voix Pocket de `target` : sa langue et le dossier, s'il est complet avec
 /// `voice`.
@@ -73,15 +86,46 @@ pub fn pocket(target: &Lang, voice: &str) -> Result<(Language, PathBuf), String>
     Ok((language, dir))
 }
 
+/// Voix choisie et son dossier ; `Err` : pourquoi elle ne peut pas lire.
+fn chosen_voice(
+    reader: LocalVoice,
+    target: &Lang,
+    voice: &str,
+) -> Result<(Speaker, PathBuf), String> {
+    match reader {
+        LocalVoice::Pocket => {
+            let (language, dir) = pocket(target, voice)?;
+            let name = voxbridge_pocket::VOICES
+                .iter()
+                .find(|&&v| v == voice)
+                .ok_or_else(|| format!("voix Pocket inconnue : « {voice} »"))?;
+            Ok((Speaker::Pocket(language, name), dir))
+        }
+        LocalVoice::Siwis if target.primary() != "fr" => {
+            Err("la voix siwis ne lit que le français".into())
+        }
+        LocalVoice::Siwis => local_voice::dir(LocalVoice::Siwis)
+            .map(|dir| (Speaker::Siwis, dir))
+            .ok_or_else(|| {
+                "voix siwis absente (Options, modèles locaux, « Télécharger »)".to_owned()
+            }),
+    }
+}
+
 /// Ce qui manque sur le disque (vérification rapide, pour l'interface) ;
 /// rien : prêt à essayer. La carte et llama.cpp sont vérifiés au démarrage.
-pub fn missing(target: &Lang, voice: &str) -> Option<String> {
+pub fn missing(incoming: &IncomingConfig) -> Option<String> {
     let model = |m: AsrModel, name: &str| {
         m.local_dir()
             .is_none()
             .then(|| format!("{name} absent (Options, modèles locaux, « Télécharger »)"))
     };
-    model(AsrModel::Nemotron, "modèle Nemotron")
+    let listen = match incoming.local_asr {
+        LocalAsr::Nemotron => model(AsrModel::Nemotron, "modèle Nemotron"),
+        LocalAsr::Cohere => model(AsrModel::CohereNano, "modèle Cohere Nano")
+            .or_else(|| model(AsrModel::Cohere, "modèle Cohere")),
+    };
+    listen
         .or_else(|| model(AsrModel::Silero, "détecteur de parole Silero"))
         .or_else(|| {
             hy_mt3::own_gguf().is_none().then(|| {
@@ -89,16 +133,38 @@ pub fn missing(target: &Lang, voice: &str) -> Option<String> {
                     .to_owned()
             })
         })
-        .or_else(|| pocket(target, voice).err())
+        .or_else(|| {
+            chosen_voice(
+                incoming.local_reader,
+                &incoming.flow.target_lang,
+                &incoming.local_voice,
+            )
+            .err()
+        })
 }
 
 /// Moteur local du flux entrant.
 pub struct LocalEngine {
-    /// Langue entendue ; aucune : détection automatique de Nemotron.
+    /// Langue entendue ; aucune : détection automatique (Nemotron seul).
     pub source: Option<Lang>,
     pub target: Lang,
+    pub asr: LocalAsr,
+    pub reader: LocalVoice,
     /// Voix Pocket (nom Kyutai).
     pub voice: String,
+}
+
+impl LocalEngine {
+    /// Moteur du flux entrant tel que configuré.
+    pub fn new(incoming: &IncomingConfig) -> Self {
+        Self {
+            source: incoming.flow.source_lang.clone(),
+            target: incoming.flow.target_lang.clone(),
+            asr: incoming.local_asr,
+            reader: incoming.local_reader,
+            voice: incoming.local_voice.clone(),
+        }
+    }
 }
 
 struct Session {
@@ -172,27 +238,59 @@ fn listen(
     let EngineIo {
         mut input, output, ..
     } = io;
-    if let Some(why) =
-        missing(&engine.target, &engine.voice).or_else(|| hy_mt3::missing(&engine.target))
-    {
+    let incoming = IncomingConfig {
+        flow: voxbridge_core::config::FlowConfig {
+            enabled: true,
+            engine: EngineKind::Local,
+            source_lang: engine.source.clone(),
+            target_lang: engine.target.clone(),
+        },
+        local_asr: engine.asr,
+        local_reader: engine.reader,
+        local_voice: engine.voice.clone(),
+        ..IncomingConfig::default()
+    };
+    if let Some(why) = missing(&incoming).or_else(|| hy_mt3::missing(&engine.target)) {
         return Err(why);
     }
     let heard = engine.source.unwrap_or_else(|| Lang::new(Lang::AUTO));
-    let lang = language(LocalAsr::Nemotron, &heard)?;
-    let nemotron = Nemotron::load(
-        &installed(AsrModel::Nemotron, "modèle Nemotron")?,
-        NEMOTRON_THREADS,
-    )?;
+    let lang = language(engine.asr, &heard)?;
+    let models = match engine.asr {
+        LocalAsr::Nemotron => SubtitleModels::Nemotron(Nemotron::load(
+            &installed(AsrModel::Nemotron, "modèle Nemotron")?,
+            NEMOTRON_THREADS,
+        )?),
+        LocalAsr::Cohere => {
+            let spawn = |model, name, file: &str, threads| {
+                CohereWorker::spawn(installed(model, name)?.join(file), threads)
+                    .map_err(|e| e.to_string())
+            };
+            SubtitleModels::Cohere {
+                nano: spawn(
+                    AsrModel::CohereNano,
+                    "modèle Cohere Nano",
+                    asr::COHERE_NANO.0,
+                    asr::NANO_THREADS,
+                )?,
+                last: spawn(
+                    AsrModel::Cohere,
+                    "modèle Cohere",
+                    asr::COHERE.0,
+                    asr::cohere_threads(),
+                )?,
+            }
+        }
+    };
     let silero = installed(AsrModel::Silero, "détecteur de parole Silero")?.join(asr::SILERO.0);
     let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
-    let mut pipeline = LocalSubtitles::new(SubtitleModels::Nemotron(nemotron), vad, &lang);
+    let mut pipeline = LocalSubtitles::new(models, vad, &lang);
     // Morceaux courts : la voix suit l'orateur de plus près.
     pipeline.set_limits(local::VOICE_LIMITS);
     let translator = LocalTranslator::start(&engine.target)?;
 
     // La voix se charge et parle dans son propre fil.
-    let (language, voice_dir) = pocket(&engine.target, &engine.voice)?;
-    let voice_name = engine.voice.clone();
+    let (speaker, voice_dir) = chosen_voice(engine.reader, &engine.target, &engine.voice)?;
+    let rate = voice_rate(engine.reader);
     let (say, said) = mpsc::channel::<String>();
     let (loaded_tx, loaded) = mpsc::channel();
     let voice_stop = Arc::new(AtomicBool::new(false));
@@ -202,8 +300,8 @@ fn listen(
         std::thread::Builder::new()
             .name("local-voix".into())
             .spawn(move || {
-                let voice = (voice_dir, language, voice_name);
-                speak(voice, output, said, &stop, loaded_tx, &events, side)
+                let voice = (speaker, voice_dir, rate);
+                speak(voice, output, said, stop, loaded_tx, &events, side)
             })
             .map_err(|e| e.to_string())?
     };
@@ -219,7 +317,7 @@ fn listen(
         }
         Err(_) => {
             finish_voice(voice);
-            return Err("voix Pocket arrêtée au chargement".into());
+            return Err("voix locale arrêtée au chargement".into());
         }
     }
     let _ = events.send(EngineEvent::Status {
@@ -313,59 +411,70 @@ fn relay(
     Ok(())
 }
 
-/// Fil de la voix : charge Pocket, puis lit les phrases reçues, à mesure,
-/// sans prendre plus de [`VOICE_AHEAD`] d'avance sur la sortie.
+/// Fil de la voix : charge la voix choisie, puis lit les phrases reçues, à
+/// mesure, sans prendre plus de [`VOICE_AHEAD`] d'avance sur la sortie.
 fn speak(
-    (dir, language, name): (PathBuf, Language, String),
-    mut output: OutputSink,
+    (speaker, dir, rate): (Speaker, PathBuf, u32),
+    output: OutputSink,
     said: Receiver<String>,
-    stop: &AtomicBool,
+    stop: Arc<AtomicBool>,
     loaded: Sender<Result<(), String>>,
     events: &Sender<EngineEvent>,
     side: Side,
 ) {
-    let mut voice = match PocketVoice::load_voice(&dir, language, &name) {
-        Ok(voice) if voice.sample_rate() == VOICE_RATE => voice,
+    let label = speaker.label();
+    let mut voice = match Voice::load(speaker, &dir) {
+        Ok(voice) if voice.sample_rate() == rate => voice,
         Ok(voice) => {
             let _ = loaded.send(Err(format!(
-                "voix Pocket à {} Hz, {VOICE_RATE} attendus",
+                "voix {label} à {} Hz, {rate} attendus",
                 voice.sample_rate()
             )));
             return;
         }
         Err(why) => {
-            let _ = loaded.send(Err(format!("voix Pocket : {why}")));
+            let _ = loaded.send(Err(format!("voix {label} : {why}")));
             return;
         }
     };
     let _ = loaded.send(Ok(()));
-    let mut block = Vec::new();
+    let ahead = (rate as f32 * VOICE_AHEAD) as usize;
+    let slice_len = (rate / VOICE_SLICES) as usize;
+    let output = Arc::new(Mutex::new(output));
     while !stop.load(Ordering::Relaxed) {
         let text = match said.recv_timeout(Duration::from_millis(100)) {
             Ok(text) => text,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        // Pocket rend parfois plusieurs secondes d'un coup (calcul en avance
+        // La voix rend parfois plusieurs secondes d'un coup (calcul en avance
         // pendant l'attente) : écrites par tranches, chacune à son heure.
-        let spoken = voice.speak(&text, |samples| {
-            for slice in samples.chunks(VOICE_SLICE) {
-                while output.buffered() > VOICE_AHEAD {
-                    if stop.load(Ordering::Relaxed) || output.is_abandoned() {
+        let (output, stop) = (output.clone(), stop.clone());
+        let mut block = Vec::new();
+        let spoken = voice.speak(&text, move |samples| {
+            let sink = || output.lock().unwrap_or_else(|e| e.into_inner());
+            for slice in samples.chunks(slice_len) {
+                loop {
+                    let out = sink();
+                    if out.buffered() <= ahead {
+                        break;
+                    }
+                    if stop.load(Ordering::Relaxed) || out.is_abandoned() {
                         return false;
                     }
+                    drop(out);
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 block.clear();
                 block.extend_from_slice(slice);
-                output.write(&mut block);
+                sink().write(&mut block);
             }
             !stop.load(Ordering::Relaxed)
         });
         if let Err(why) = spoken {
             let _ = events.send(EngineEvent::Notice {
                 side,
-                message: format!("voix Pocket : {why} ; phrase sautée"),
+                message: format!("voix {label} : {why} ; phrase sautée"),
             });
         }
     }
@@ -389,5 +498,28 @@ mod tests {
         }
         assert!(pocket(&Lang::new("ja"), "estelle").is_err());
         assert!(pocket(&Lang::new("fr"), "personne").is_err());
+    }
+
+    /// La sortie suit la fréquence de la voix choisie, et la voix ne lit
+    /// jamais une langue qu'elle ne parle pas (siwis : le français).
+    #[test]
+    fn the_chosen_voice_sets_the_rate_and_the_languages() {
+        assert_eq!(voice_rate(LocalVoice::Pocket), POCKET_RATE);
+        assert_eq!(voice_rate(LocalVoice::Siwis), piper::SAMPLE_RATE);
+        let why = chosen_voice(LocalVoice::Siwis, &Lang::new("en"), "estelle").unwrap_err();
+        assert!(why.contains("français"), "{why}");
+        assert!(chosen_voice(LocalVoice::Pocket, &Lang::new("ja"), "estelle").is_err());
+        for reader in LocalVoice::ALL {
+            for code in ["fr", "en", "ja"] {
+                let lang = Lang::new(code);
+                // Ce que la voix refuse, le cœur le refuse aussi.
+                if !reader.speaks(&lang) {
+                    assert!(
+                        chosen_voice(reader, &lang, "estelle").is_err(),
+                        "{reader:?} {code}"
+                    );
+                }
+            }
+        }
     }
 }

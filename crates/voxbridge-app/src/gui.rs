@@ -516,12 +516,7 @@ impl VoxApp {
                 hibiki_weights_present: self.hibiki_present.1,
                 local_missing: (side == Side::Incoming
                     && self.cfg.incoming.flow.engine == EngineKind::Local)
-                    .then(|| {
-                        crate::incoming_local::missing(
-                            &self.cfg.incoming.flow.target_lang,
-                            &self.cfg.incoming.local_voice,
-                        )
-                    })
+                    .then(|| crate::incoming_local::missing(&self.cfg.incoming))
                     .flatten(),
             },
         )
@@ -1501,7 +1496,8 @@ impl VoxApp {
         ui.add_space(2.0);
         self.start_stop(ui, Side::Outgoing, ctx, &issues);
         let engine = self.cfg.outgoing.flow.engine;
-        live_stats(ui, &self.outgoing, engine.caps().output_rate, engine);
+        let rate = flows::output_rate(&self.cfg, Side::Outgoing);
+        live_stats(ui, &self.outgoing, rate, engine);
         if engine == EngineKind::Gemini {
             transcripts(ui, "transcriptions_sortant", &self.outgoing);
         }
@@ -1706,7 +1702,8 @@ impl VoxApp {
         ui.add_space(2.0);
         self.start_stop(ui, Side::Incoming, ctx, &issues);
         let engine = self.cfg.incoming.flow.engine;
-        live_stats(ui, &self.incoming, engine.caps().output_rate, engine);
+        let rate = flows::output_rate(&self.cfg, Side::Incoming);
+        live_stats(ui, &self.incoming, rate, engine);
         transcripts(ui, "transcriptions_entrant", &self.incoming);
     }
 }

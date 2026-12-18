@@ -5,10 +5,14 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use voxbridge_audio_pw::PwThread;
-use voxbridge_core::config::{AppConfig, AppSelector, EngineKind, Lang, OriginalMix, Side};
+use voxbridge_core::config::{
+    AppConfig, AppSelector, EngineKind, Lang, LocalAsr, LocalVoice, OriginalMix, Side,
+};
 use voxbridge_core::validate::ValidationContext;
 
-use crate::{IncomingArgs, IncomingEngineArg, ModeArg, incoming_local, monitor, secrets};
+use crate::{
+    AsrArg, IncomingArgs, IncomingEngineArg, ModeArg, TtsArg, incoming_local, monitor, secrets,
+};
 
 /// Applications qui produisent du son en ce moment (voxbridge exclu).
 pub fn list_apps() -> Result<()> {
@@ -55,6 +59,15 @@ pub fn run(args: IncomingArgs) -> Result<()> {
             .to_owned()
     });
 
+    cfg.incoming.local_asr = match args.asr {
+        AsrArg::Nemotron => LocalAsr::Nemotron,
+        AsrArg::Cohere => LocalAsr::Cohere,
+    };
+    cfg.incoming.local_reader = match args.tts {
+        TtsArg::Pocket => LocalVoice::Pocket,
+        TtsArg::Siwis => LocalVoice::Siwis,
+    };
+
     let api_key = secrets::gemini_api_key().map(|(key, _)| key);
     monitor::check_config(
         &cfg,
@@ -62,12 +75,7 @@ pub fn run(args: IncomingArgs) -> Result<()> {
             gemini_key_present: api_key.is_some(),
             hibiki_weights_present: false,
             local_missing: (engine == EngineKind::Local)
-                .then(|| {
-                    incoming_local::missing(
-                        &cfg.incoming.flow.target_lang,
-                        &cfg.incoming.local_voice,
-                    )
-                })
+                .then(|| incoming_local::missing(&cfg.incoming))
                 .flatten(),
         },
     )?;
