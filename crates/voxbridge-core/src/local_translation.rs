@@ -245,6 +245,8 @@ struct Segment {
     last: Option<(Option<f64>, Option<f64>, bool)>,
     final_tr: Option<String>,
     shown: String,
+    /// Texte d'origine définitif, rendu avec sa traduction.
+    source: String,
 }
 
 impl Segment {
@@ -352,12 +354,14 @@ impl Streaming {
     }
 
     /// Événement de la reconnaissance vocale (identifiants et bornes de la
-    /// voie) ; les autres sont rendus tels quels.
+    /// voie) ; rend le texte d'origine en cours, ou l'événement s'il n'est pas
+    /// à traduire.
     pub fn push(&mut self, event: SttEvent) -> Option<SttEvent> {
         match event {
             SttEvent::Partial { id, text } => {
-                self.partial(id, &normalize(&text));
-                None
+                let text = normalize(&text);
+                self.partial(id, &text);
+                Some(SttEvent::OriginalPartial(text))
             }
             SttEvent::Final {
                 id,
@@ -367,7 +371,7 @@ impl Streaming {
                 provisional,
             } => {
                 self.finish(id, &normalize(&text), (start, end, provisional));
-                None
+                Some(SttEvent::OriginalPartial(String::new()))
             }
             other => Some(other),
         }
@@ -457,6 +461,7 @@ impl Streaming {
             self.tail = None;
         }
         let s = self.segments.entry(id).or_default();
+        s.source = text.to_owned();
         if s.last.is_some() {
             // Texte définitif réécrit (Cohere) : tout est retraduit.
             s.last = Some(span);
@@ -558,11 +563,15 @@ impl Streaming {
                 end,
                 provisional,
             };
+            let original = SttEvent::Original {
+                id,
+                text: s.source.clone(),
+            };
             // Segment clos : son état ne sert plus qu'à une réécriture.
             if !provisional {
                 self.segments.remove(&id);
             }
-            return vec![event];
+            return vec![event, original];
         }
         if display.is_empty() || display == s.shown {
             return Vec::new();
@@ -591,6 +600,26 @@ mod tests {
             end: Some(2.0),
             provisional: false,
         }
+    }
+
+    fn original(id: u64, text: &str) -> SttEvent {
+        SttEvent::Original {
+            id,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn the_original_in_progress_is_given_back() {
+        let mut s = Streaming::new();
+        assert_eq!(
+            s.push(partial(0, "Hello  there")),
+            Some(SttEvent::OriginalPartial("Hello there".into()))
+        );
+        assert_eq!(
+            s.push(fin(0, "Hello there.")),
+            Some(SttEvent::OriginalPartial(String::new()))
+        );
     }
 
     /// Traducteur d'essai : « FR(texte) », début imposé respecté.
@@ -659,7 +688,13 @@ mod tests {
         assert_eq!(job.kind, JobKind::Final);
         assert_eq!(job.prefix, "ONE TWO THREE");
         let out = s.done(&job, "ONE TWO THREE FOUR FIVE".into());
-        assert_eq!(out, [fin(0, "ONE TWO THREE FOUR FIVE")]);
+        assert_eq!(
+            out,
+            [
+                fin(0, "ONE TWO THREE FOUR FIVE"),
+                original(0, "one two three four five")
+            ]
+        );
         assert!(s.idle());
     }
 
@@ -669,7 +704,13 @@ mod tests {
         s.push(partial(0, "First one. Second"));
         s.push(fin(0, "First one. Second one."));
         let out = run(&mut s, upper);
-        assert_eq!(out.last(), Some(&fin(0, "FIRST ONE. SECOND ONE.")));
+        assert_eq!(
+            out[out.len() - 2..],
+            [
+                fin(0, "FIRST ONE. SECOND ONE."),
+                original(0, "First one. Second one.")
+            ]
+        );
     }
 
     #[test]
@@ -707,12 +748,15 @@ mod tests {
         });
         let out = run(&mut s, upper);
         assert!(
-            matches!(&out[..], [SttEvent::Final { provisional: true, text, .. }] if text == "ROUGH TEXT.")
+            matches!(&out[..], [SttEvent::Final { provisional: true, text, .. }, SttEvent::Original { text: o, .. }] if text == "ROUGH TEXT." && o == "Rough text.")
         );
         s.push(fin(3, "Good text."));
         let job = s.next_job().unwrap();
         assert_eq!((job.kind, job.prefix.as_str()), (JobKind::Final, ""));
-        assert_eq!(s.done(&job, "BON.".into()), [fin(3, "BON.")]);
+        assert_eq!(
+            s.done(&job, "BON.".into()),
+            [fin(3, "BON."), original(3, "Good text.")]
+        );
     }
 
     #[test]

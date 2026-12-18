@@ -12,9 +12,9 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, FontId, Margin, RichText, TextFormat};
-use voxbridge_core::config::{Lang, LocalAsr, SpeakerEngine, SubtitleEngine};
+use voxbridge_core::config::{Lang, LocalAsr, SpeakerEngine, SubtitleEngine, TranslatedView};
 use voxbridge_core::recap;
-use voxbridge_core::transcript::{Entry, Partial, Transcript, Voice};
+use voxbridge_core::transcript::{Entry, Partial, Transcript, Voice, Wording};
 use voxbridge_gemini::models::Family;
 use voxbridge_sherpa::asr::AsrModel;
 use voxbridge_sherpa::diarize::GPU_BUILD;
@@ -33,8 +33,9 @@ use crate::{secrets, theme};
 
 /// Phrases affichées au plus (l'enregistrement reprend tout).
 const SHOWN: usize = 200;
-/// Hauteur de l'historique : la place visible restante, au moins ceci.
-const HISTORY_MIN_HEIGHT: f32 = 160.0;
+/// Hauteur de l'historique : la place visible restante, au moins ceci
+/// (la page défile alors pour le montrer en entier).
+const HISTORY_MIN_HEIGHT: f32 = 260.0;
 /// Phrases gardées au-dessus d'un passage cité.
 const ABOVE_CITED: usize = 20;
 /// Place gardée sous l'historique (boutons, indications, marges).
@@ -252,11 +253,16 @@ fn save_new(dir: &Path, stem: &str, ext: &str, content: &str) -> Result<PathBuf,
     ))
 }
 
-fn save(transcript: &Transcript, stem: &str, ext: &str) -> Result<PathBuf, String> {
+fn save(
+    transcript: &Transcript,
+    stem: &str,
+    ext: &str,
+    wording: Wording,
+) -> Result<PathBuf, String> {
     let dir = export_dir().ok_or("dossier personnel introuvable")?;
     let content = match ext {
-        "srt" => transcript.to_srt(),
-        _ => transcript.to_text(),
+        "srt" => transcript.to_srt(wording),
+        _ => transcript.to_text(wording),
     };
     save_new(&dir, stem, ext, &content)
 }
@@ -270,9 +276,25 @@ struct Line {
     cited: bool,
 }
 
-/// Une phrase de l'historique : heure, voie, texte.
-fn entry_line(ui: &mut egui::Ui, line: &Line) -> egui::Response {
+/// Textes d'une phrase à montrer : le principal, et la traduction en dessous
+/// (« Les deux ») ; rien : original couvert par la phrase précédente.
+fn shown_texts(e: &Entry, view: TranslatedView) -> Option<(&str, Option<&str>)> {
+    match view {
+        TranslatedView::Translated => Some((&e.text, None)),
+        TranslatedView::Original => e.wording(Wording::Original).map(|o| (o, None)),
+        // Suite de la traduction d'une phrase déjà écrite : en dessous seulement.
+        TranslatedView::Both if e.original.as_deref() == Some("") => Some(("", Some(&e.text))),
+        TranslatedView::Both => Some(match e.distinct_original() {
+            Some(original) => (original, Some(e.text.as_str())),
+            None => (&e.text, None),
+        }),
+    }
+}
+
+/// Une phrase de l'historique : heure, voie, texte (et sa traduction).
+fn entry_line(ui: &mut egui::Ui, line: &Line, view: TranslatedView) -> Option<egui::Response> {
     let e = &line.entry;
+    let (text, translation) = shown_texts(e, view)?;
     let mut job = egui::text::LayoutJob::default();
     let background = if line.cited {
         theme::tint(theme::WARNING, 0.22)
@@ -296,18 +318,32 @@ fn entry_line(ui: &mut egui::Ui, line: &Line) -> egui::Response {
         theme::TEXT
     };
     job.append(
-        &e.text,
+        text,
         8.0,
         TextFormat {
             background,
             ..TextFormat::simple(FontId::proportional(14.0), color)
         },
     );
-    ui.add(egui::Label::new(job).wrap())
+    if let Some(translation) = translation {
+        // Sous le texte d'origine, ou seule après le nom de la voix.
+        let (before, space) = if text.is_empty() {
+            ("", 8.0)
+        } else {
+            ("\n", 0.0)
+        };
+        job.append(
+            &format!("{before}{translation}"),
+            space,
+            TextFormat::simple(FontId::proportional(13.0), theme::ACCENT),
+        );
+    }
+    Some(ui.add(egui::Label::new(job).wrap()))
 }
 
-/// Phrase en cours d'une voie, en italique.
-fn partial_line(ui: &mut egui::Ui, label: &str, color: Color32, p: &Partial) {
+/// Phrase en cours d'une voie, en italique ; `below` : sa traduction en
+/// cours, en dessous (« Les deux »).
+fn partial_line(ui: &mut egui::Ui, label: &str, color: Color32, text: &str, below: Option<&str>) {
     let mut job = egui::text::LayoutJob::default();
     job.append(
         "en cours",
@@ -315,17 +351,38 @@ fn partial_line(ui: &mut egui::Ui, label: &str, color: Color32, p: &Partial) {
         TextFormat::simple(FontId::monospace(11.0), theme::TEXT_FAINT),
     );
     job.append(label, 8.0, TextFormat::simple(theme::semibold(13.0), color));
-    job.append(
-        &format!("{}…", p.text),
-        8.0,
-        TextFormat {
-            font_id: FontId::proportional(14.0),
-            color: theme::TEXT_SUB,
-            italics: true,
-            ..Default::default()
-        },
-    );
+    let italic = |size: f32, color: Color32| TextFormat {
+        font_id: FontId::proportional(size),
+        color,
+        italics: true,
+        ..Default::default()
+    };
+    job.append(&format!("{text}…"), 8.0, italic(14.0, theme::TEXT_SUB));
+    if let Some(below) = below {
+        job.append(&format!("\n{below}…"), 0.0, italic(13.0, theme::ACCENT));
+    }
     ui.add(egui::Label::new(job).wrap());
+}
+
+/// Phrase en cours d'une voie à montrer : (texte, traduction en dessous).
+/// `translating` : la voie a des textes d'origine (sous-titres traduits).
+fn partial_texts(
+    partial: Option<&Partial>,
+    original: Option<&str>,
+    view: TranslatedView,
+    translating: bool,
+) -> Option<(String, Option<String>)> {
+    let translated = partial.map(|p| p.text.clone()).filter(|t| !t.is_empty());
+    let original = original.map(str::to_owned);
+    if !translating {
+        return translated.map(|t| (t, None));
+    }
+    match (view, original, translated) {
+        (TranslatedView::Translated, _, translated) => translated.map(|t| (t, None)),
+        (TranslatedView::Original, original, _) => original.map(|o| (o, None)),
+        (TranslatedView::Both, Some(o), translated) => Some((o, translated)),
+        (TranslatedView::Both, None, translated) => translated.map(|t| (t, None)),
+    }
 }
 
 /// Modèle qui distingue les interlocuteurs.
@@ -690,21 +747,26 @@ impl VoxApp {
             } else if s.engine == SubtitleEngine::Cohere {
                 // Mesuré le 2026-12-18 (vidéo anglaise de 5 min, RTX 3050 Ti) :
                 // médiane 5,2 s, 21 s au pire, 15 réécritures par minute contre
-                // 4 avec Nemotron (1,9 s).
+                // 4 avec Nemotron (1,9 s) ; mémoire 2 242 Mio contre 1 085.
+                // Le texte ne donne que des comparaisons : les durées dépendent
+                // de l'ordinateur.
                 ui.label(
                     theme::hint(
-                        "Avec Cohere, la traduction est plus juste mais plus lente : phrase \
-                         complète ≈ 5 s après la fin de la parole (jusqu'à 20 s sur cet \
-                         ordinateur quand Cohere prend du retard), et le texte change plus \
-                         souvent pendant la parole. Nemotron : ≈ 2 s, plus stable.",
+                        "Avec Cohere, la traduction est plus juste mais plus lente : la phrase \
+                         complète arrive plus de deux fois plus tard qu'avec Nemotron, avec \
+                         des retards plus longs par moments, et le texte change plus souvent \
+                         pendant la parole. Cohere demande aussi deux fois plus de mémoire. \
+                         Nemotron est plus rapide, plus stable et plus léger.",
                     )
                     .color(theme::WARNING),
                 );
             } else {
                 ui.label(theme::hint(
+                    // Mesuré (RTX 3050 Ti) : ≈ 1 s après la parole, phrase complète
+                    // 1,9 s après sa fin ; durées propres à l'ordinateur.
                     "Traduit sur ton ordinateur par Hy-MT3 (carte NVIDIA nécessaire) : le texte \
-                     traduit s'écrit ≈ 1 s après la parole et se complète pendant qu'elle \
-                     continue ; phrase complète ≈ 2 s après sa fin. Essayé de l'anglais vers le \
+                     traduit s'écrit pendant la parole et se complète au fil de la phrase ; la \
+                     phrase complète arrive peu après sa fin. Essayé de l'anglais vers le \
                      français seulement.",
                 ));
             }
@@ -767,8 +829,9 @@ impl VoxApp {
                     "Cohere · local",
                     Some(
                         "Le petit Cohere en direct, réécrit par le grand à la fin de chaque \
-                         phrase. Texte plus rapide et plus juste qu'avec Nemotron, mais qui \
-                         change davantage pendant la parole ; 2,2 Go de mémoire.",
+                         phrase. Plus juste que Nemotron et premier texte plus tôt, mais il \
+                         change davantage pendant la parole et la phrase définitive arrive \
+                         plus tard. Plus gourmand : 2,2 Go de mémoire, deux fois Nemotron.",
                     ),
                 ),
             ],
@@ -1106,11 +1169,13 @@ impl VoxApp {
         }
         let cited = self.subtitles.cited;
         let running = matches!(self.subtitles.session, Session::Running(_));
+        let view = self.cfg.subtitles.translated_view;
         // Copie des dernières phrases avec le nom de leur voix (il change
         // quand une voix est confirmée), verrou relâché avant l'affichage.
-        let (lines, partials, before, total) = match &self.subtitles.transcript {
+        let (lines, partials, before, total, translated) = match &self.subtitles.transcript {
             Some(t) => {
                 let t = lock_transcript(t);
+                let translated = Voice::ALL.iter().any(|v| t.translated(*v));
                 let all = t.phrases();
                 let at = cited.and_then(|c| c.find(&all));
                 let last = all.len().saturating_sub(SHOWN);
@@ -1126,20 +1191,40 @@ impl VoxApp {
                         color: speaker_color(&t, e.voice, t.speaker(e)),
                     })
                     .collect();
-                let partials: Vec<(String, Color32, Partial)> = Voice::ALL
+                let partials: Vec<(String, Color32, String, Option<String>)> = Voice::ALL
                     .iter()
                     .filter(|_| running && to == all.len())
                     .filter_map(|v| {
-                        let p = t.partial(*v)?.clone();
+                        let original = t.original_partial(*v);
+                        let (text, below) =
+                            partial_texts(t.partial(*v), original, view, t.translated(*v))?;
                         let color = speaker_color(&t, *v, t.partial_speaker(*v));
-                        Some((t.partial_label(*v), color, p))
+                        Some((t.partial_label(*v), color, text, below))
                     })
                     .collect();
                 let total = all.len();
-                (lines, partials, from, total)
+                (lines, partials, from, total, translated)
             }
-            None => (Vec::new(), Vec::new(), 0, 0),
+            None => (Vec::new(), Vec::new(), 0, 0, false),
         };
+        if translated {
+            ui.horizontal(|ui| {
+                ui.label(theme::sub("Phrases traduites")).on_hover_text(
+                    "Texte montré ici pour les phrases traduites : celui d'origine, la \
+                     traduction, ou les deux l'un sous l'autre. S'il parle déjà la langue \
+                     d'arrivée, sa phrase n'est écrite qu'une fois.",
+                );
+                theme::segmented(
+                    ui,
+                    &mut self.cfg.subtitles.translated_view,
+                    &[
+                        (TranslatedView::Original, "Original", None),
+                        (TranslatedView::Translated, "Traduit", None),
+                        (TranslatedView::Both, "Les deux", None),
+                    ],
+                );
+            });
+        }
         // Dernières phrases toujours visibles sans faire défiler la fenêtre :
         // l'historique s'arrête au bas de la partie visible.
         let top = ui.cursor().top();
@@ -1148,6 +1233,9 @@ impl VoxApp {
             egui::ScrollArea::vertical()
                 .id_salt("sous_titres_historique")
                 .max_height(room.max(HISTORY_MIN_HEIGHT))
+                // Dans la page qui défile, la place offerte s'arrête au bas
+                // de la fenêtre : sans ce plancher, l'historique tombe à 64 px.
+                .min_scrolled_height(HISTORY_MIN_HEIGHT)
                 .stick_to_bottom(cited.is_none())
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
@@ -1160,8 +1248,11 @@ impl VoxApp {
                         ui.label(theme::hint("(les phrases s'écrivent ici)"));
                     }
                     for line in &lines {
-                        let shown = entry_line(ui, line);
-                        if line.cited && clicked.is_some() {
+                        let shown = entry_line(ui, line, view);
+                        if let Some(shown) = shown
+                            && line.cited
+                            && clicked.is_some()
+                        {
                             shown.scroll_to_me(Some(egui::Align::Center));
                         }
                     }
@@ -1169,8 +1260,8 @@ impl VoxApp {
                     if after > 0 {
                         ui.label(theme::hint(format!("{after} phrases plus récentes")));
                     }
-                    for (label, color, p) in &partials {
-                        partial_line(ui, label, *color, p);
+                    for (label, color, text, below) in &partials {
+                        partial_line(ui, label, *color, text, below.as_deref());
                     }
                     if back {
                         ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
@@ -1207,6 +1298,24 @@ impl VoxApp {
                     wanted = Some(ext);
                 }
             }
+            if translated {
+                theme::segmented(
+                    ui,
+                    &mut self.cfg.subtitles.export_translated,
+                    &[
+                        (
+                            false,
+                            "Original",
+                            Some("Phrases traduites enregistrées dans leur texte d'origine."),
+                        ),
+                        (
+                            true,
+                            "Traduit",
+                            Some("Phrases traduites enregistrées dans leur traduction."),
+                        ),
+                    ],
+                );
+            }
             match total {
                 0 => {}
                 1 => {
@@ -1217,8 +1326,19 @@ impl VoxApp {
                 }
             }
         });
+        let wording = if self.cfg.subtitles.export_translated {
+            Wording::Translated
+        } else {
+            Wording::Original
+        };
+        let s = &mut self.subtitles;
         if let (Some(ext), Some(t)) = (wanted, &s.transcript) {
-            s.saved = Some(save(&lock_transcript(t), &file_stem(s.started), ext));
+            s.saved = Some(save(
+                &lock_transcript(t),
+                &file_stem(s.started),
+                ext,
+                wording,
+            ));
         }
         match &s.saved {
             Some(Ok(path)) => {

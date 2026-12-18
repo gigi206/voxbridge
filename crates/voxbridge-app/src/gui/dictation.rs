@@ -452,7 +452,10 @@ impl VoxApp {
                     (
                         DictationEngine::Cohere,
                         "Cohere · local",
-                        Some("Plus juste que Nemotron ; 1,5 Go de mémoire pendant que la dictée est active."),
+                        Some(
+                            "Plus juste que Nemotron, mais plus lent et plus gourmand : 1,5 Go de \
+                             mémoire pendant que la dictée est active.",
+                        ),
                     ),
                     (
                         DictationEngine::Nemotron,
@@ -465,7 +468,8 @@ impl VoxApp {
         match self.cfg.dictation.engine {
             DictationEngine::Gemini => {
                 ui.label(theme::hint(
-                    "Gratuit et sans limite de requêtes ; texte ≈ 0,5 s après le relâchement.",
+                    "Gratuit et sans limite de requêtes ; texte ≈ 0,5 s après le relâchement, selon \
+                     la connexion.",
                 ));
                 egui::Grid::new("dictee_gemini")
                     .num_columns(2)
@@ -541,15 +545,18 @@ impl VoxApp {
             }
             DictationEngine::Cohere => {
                 ui.label(theme::hint(
-                    "Sur ton ordinateur : rien n'est envoyé. Texte ≈ 0,6 s après le \
-                     relâchement.",
+                    // Mesuré (S-h §17) : 0,75 s contre 0,07 s pour Nemotron ; les
+                    // durées dépendent de l'ordinateur, le texte ne les donne pas.
+                    "Sur ton ordinateur : rien n'est envoyé. Plus lent que Nemotron : le texte \
+                     arrive un moment après le relâchement, d'autant plus tard que la phrase \
+                     est longue et l'ordinateur modeste.",
                 ));
                 self.asr_rows(ui, LocalAsr::Cohere);
             }
             DictationEngine::Nemotron => {
                 ui.label(theme::hint(
-                    "Sur ton ordinateur : rien n'est envoyé ; texte ≈ 0,2 s après le relâchement. \
-                     Commencer à parler un instant après l'appui (premier mot parfois perdu).",
+                    "Sur ton ordinateur : rien n'est envoyé. Le plus rapide : texte presque \
+                     aussitôt après le relâchement. Commencer à parler un instant après l'appui (premier mot parfois perdu).",
                 ));
                 self.asr_rows(ui, LocalAsr::Nemotron);
             }

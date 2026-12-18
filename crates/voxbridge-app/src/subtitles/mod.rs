@@ -30,6 +30,7 @@
 
 pub mod cli;
 pub mod local_translation;
+mod originals;
 pub mod overlay;
 mod translated;
 
@@ -983,7 +984,7 @@ impl VoiceWorker {
                     None => pipeline.finish(None),
                 }
             }
-            Engine::Translate(translation) => translation.finish().into_iter().collect(),
+            Engine::Translate(translation) => translation.finish(),
             Engine::Turns(..) | Engine::Gemini(..) => Vec::new(),
         };
         let last = match translator.take() {
@@ -992,7 +993,14 @@ impl VoiceWorker {
                 translator
                     .finish(TRANSLATION_FINISH)
                     .into_iter()
-                    .filter(|e| matches!(e, SttEvent::Partial { .. } | SttEvent::Final { .. }))
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            SttEvent::Partial { .. }
+                                | SttEvent::Final { .. }
+                                | SttEvent::Original { .. }
+                        )
+                    })
                     .collect()
             }
             None => last,
@@ -1044,6 +1052,10 @@ fn shift(event: SttEvent, id_base: u64, offset: f64) -> SttEvent {
             start: start.map(|s| s + offset),
             end: end.map(|e| e + offset),
             provisional,
+        },
+        SttEvent::Original { id, text } => SttEvent::Original {
+            id: id + id_base,
+            text,
         },
         other => other,
     }

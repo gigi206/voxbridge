@@ -186,7 +186,11 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
                         Ok(SttEvent::Final { text, .. }) => break text,
                         Ok(SttEvent::Failed(e)) => break format!("[échec : {e}]"),
                         Ok(SttEvent::Notice(n)) => eprintln!("{n}"),
-                        Ok(SttEvent::Partial { .. }) => {}
+                        Ok(
+                            SttEvent::Partial { .. }
+                            | SttEvent::Original { .. }
+                            | SttEvent::OriginalPartial(_),
+                        ) => {}
                         Err(_) => break "[aucune réponse en 20 s]".to_owned(),
                     }
                 };
@@ -349,6 +353,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
                     },
                 );
             }
+            SttEvent::Original { .. } | SttEvent::OriginalPartial(_) => {}
             SttEvent::Notice(n) => println!("[{now:6.2}] {n}"),
             SttEvent::Failed(e) => println!("[{now:6.2}] ÉCHEC {e}"),
         }

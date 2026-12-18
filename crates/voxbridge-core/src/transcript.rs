@@ -55,6 +55,16 @@ pub struct Entry {
     pub provisional: bool,
     /// Arrivée du dernier texte (horloge de la session).
     pub arrived: f64,
+    /// Sous-titres traduits : texte d'origine (`text` est la traduction) ;
+    /// vide : couvert par celui de la phrase précédente.
+    pub original: Option<String>,
+}
+
+/// Texte d'une phrase traduite à montrer ou enregistrer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wording {
+    Original,
+    Translated,
 }
 
 impl Entry {
@@ -62,6 +72,44 @@ impl Entry {
     pub fn at(&self) -> f64 {
         self.start.unwrap_or(self.arrived)
     }
+
+    /// Texte dans la version demandée ; sans texte d'origine connu, le seul
+    /// texte. Rien : original couvert par la phrase précédente.
+    pub fn wording(&self, wording: Wording) -> Option<&str> {
+        match (wording, self.original.as_deref()) {
+            (Wording::Original, Some("")) => None,
+            (Wording::Original, Some(original)) => Some(original),
+            _ => Some(&self.text),
+        }
+    }
+
+    /// Texte d'origine différent de la traduction (sinon : parole déjà dans
+    /// la langue d'arrivée, écrite une fois).
+    pub fn distinct_original(&self) -> Option<&str> {
+        let simple = |t: &str| -> String {
+            t.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect()
+        };
+        self.original
+            .as_deref()
+            .filter(|o| !o.is_empty() && simple(o) != simple(&self.text))
+    }
+}
+
+/// Réunit les textes d'origine de deux morceaux d'une même phrase.
+fn joined_original(last: &Entry, next: &Entry) -> Option<String> {
+    if last.original.is_none() && next.original.is_none() {
+        return None;
+    }
+    let a = last.original.as_deref().unwrap_or(&last.text).trim();
+    let b = next.original.as_deref().unwrap_or(&next.text).trim();
+    Some(match (a.is_empty(), b.is_empty()) {
+        (true, _) => b.to_owned(),
+        (_, true) => a.to_owned(),
+        _ => format!("{a} {b}"),
+    })
 }
 
 /// Texte provisoire de la phrase en cours d'une voie.
@@ -153,6 +201,8 @@ struct Lane {
     /// Début du flux de la voie sur l'horloge de la session.
     origin: f64,
     partial: Option<Partial>,
+    /// Sous-titres traduits : texte d'origine de la phrase en cours.
+    original_partial: Option<String>,
     speaking_since: Option<f64>,
     ends: Vec<f64>,
     /// Plages de parole et leur voix, dans l'ordre (plusieurs interlocuteurs).
@@ -254,6 +304,12 @@ impl Transcript {
                 }
                 let start = start.map(|s| s + lane.origin);
                 let end = end.map(|e| refine_end(start, e + lane.origin, &lane.ends));
+                // Texte réécrit : l'original déjà connu reste jusqu'au suivant.
+                let original = self
+                    .entries
+                    .iter()
+                    .find(|e| e.voice == voice && e.id == *id)
+                    .and_then(|e| e.original.clone());
                 let entry = Entry {
                     voice,
                     id: *id,
@@ -262,9 +318,23 @@ impl Transcript {
                     text: text.clone(),
                     provisional: *provisional,
                     arrived: now,
+                    original,
                 };
                 let at = self.upsert(entry);
                 self.drop_repeat(at);
+            }
+            SttEvent::Original { id, text } => {
+                if let Some(e) = self
+                    .entries
+                    .iter_mut()
+                    .rfind(|e| e.voice == voice && e.id == *id)
+                {
+                    e.original = Some(text.trim().to_owned());
+                }
+            }
+            SttEvent::OriginalPartial(text) => {
+                let text = text.trim();
+                lane.original_partial = (!text.is_empty()).then(|| text.to_owned());
             }
             SttEvent::Notice(_) | SttEvent::Failed(_) => {}
         }
@@ -431,6 +501,20 @@ impl Transcript {
         self.lanes[voice.index()].partial.as_ref()
     }
 
+    /// Sous-titres traduits : texte d'origine de la phrase en cours de `voice`.
+    pub fn original_partial(&self, voice: Voice) -> Option<&str> {
+        self.lanes[voice.index()].original_partial.as_deref()
+    }
+
+    /// La voie `voice` a des textes d'origine (sous-titres traduits).
+    pub fn translated(&self, voice: Voice) -> bool {
+        self.original_partial(voice).is_some()
+            || self
+                .entries
+                .iter()
+                .any(|e| e.voice == voice && e.original.is_some())
+    }
+
     /// Segments rangés par début de parole.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
@@ -454,6 +538,7 @@ impl Transcript {
                 && start - end <= RESUME_GAP
             {
                 if last.text.len() + e.text.len() < PHRASE_MAX {
+                    last.original = joined_original(last, e);
                     last.text = format!("{} {}", last.text.trim_end(), e.text.trim_start());
                     last.end = e.end;
                     last.arrived = last.arrived.max(e.arrived);
@@ -527,15 +612,16 @@ impl Transcript {
         }
     }
 
-    /// Sous-titres au format SubRip : un par segment, pour rester courts.
-    pub fn to_srt(&self) -> String {
+    /// Sous-titres au format SubRip : un par segment, pour rester courts ;
+    /// phrases traduites dans la version `wording`.
+    pub fn to_srt(&self, wording: Wording) -> String {
         let mut out = String::new();
-        for (n, e) in self
+        let texts = self
             .entries
             .iter()
-            .filter(|e| !e.text.is_empty())
-            .enumerate()
-        {
+            .filter_map(|e| Some((e, e.wording(wording)?)))
+            .filter(|(_, text)| !text.is_empty());
+        for (n, (e, text)) in texts.enumerate() {
             let start = e.start.unwrap_or((e.arrived - 2.0).max(0.0));
             let end = e.end.unwrap_or(e.arrived).max(start + 0.5);
             out.push_str(&format!(
@@ -544,17 +630,26 @@ impl Transcript {
                 srt_time(start),
                 srt_time(end),
                 self.label(e),
-                e.text
+                text
             ));
         }
         out
     }
 
-    /// Texte brut : une ligne par phrase, heure de la session en tête.
-    pub fn to_text(&self) -> String {
+    /// Texte brut : une ligne par phrase, heure de la session en tête ;
+    /// phrases traduites dans la version `wording`.
+    pub fn to_text(&self, wording: Wording) -> String {
         self.phrases()
             .iter()
-            .map(|e| format!("[{}] {} : {}\n", clock(e.at()), self.label(e), e.text))
+            .filter_map(|e| {
+                let text = e.wording(wording).filter(|t| !t.is_empty())?;
+                Some(format!(
+                    "[{}] {} : {}\n",
+                    clock(e.at()),
+                    self.label(e),
+                    text
+                ))
+            })
             .collect()
     }
 }
@@ -696,7 +791,10 @@ mod tests {
         // Ma voie n'est pas concernée.
         t.apply(Voice::Me, &fin(0, "Oui.", 5.0, 5.5), 6.0);
         assert_eq!(t.label(&t.entries()[3]), "Moi");
-        assert!(t.to_text().contains("[00:00:02] Interlocuteur 2 : Salut."));
+        assert!(
+            t.to_text(Wording::Translated)
+                .contains("[00:00:02] Interlocuteur 2 : Salut.")
+        );
     }
 
     #[test]
@@ -828,7 +926,7 @@ mod tests {
         assert_eq!(t.shown_label("Moi"), "Moi");
         // Même nom, même voix (même couleur).
         assert_eq!(t.speaker(&t.entries()[2]), Some(Speaker::Number(1)));
-        assert!(t.to_text().contains("Paul : Oui."));
+        assert!(t.to_text(Wording::Translated).contains("Paul : Oui."));
         t.name_speaker(Voice::Them, 1, "");
         t.name_speaker(Voice::Them, 3, "");
         assert_eq!(
@@ -868,13 +966,92 @@ mod tests {
             3_725.5,
         );
         assert_eq!(
-            t.to_srt(),
+            t.to_srt(Wording::Translated),
             "1\n00:00:00,500 --> 00:00:01,250\nInterlocuteur : Salut.\n\n\
              2\n01:02:03,500 --> 01:02:05,500\nMoi : Oui.\n\n"
         );
         assert_eq!(
-            t.to_text(),
+            t.to_text(Wording::Translated),
             "[00:00:00] Interlocuteur : Salut.\n[01:02:05] Moi : Oui.\n"
         );
+    }
+
+    fn original(id: u64, text: &str) -> SttEvent {
+        SttEvent::Original {
+            id,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn a_translated_sentence_keeps_its_original() {
+        let mut t = Transcript::new();
+        t.apply(Voice::Them, &fin(0, "Hello.", 0.5, 1.0), 2.0);
+        t.apply(Voice::Them, &original(0, "Bonjour."), 2.0);
+        t.apply(Voice::Them, &fin(1, "How are you?", 1.5, 2.5), 3.0);
+        t.apply(Voice::Them, &original(1, "Comment ça va ?"), 3.0);
+        // Deux traductions pour une phrase d'origine : la seconde est couverte.
+        t.apply(Voice::Them, &fin(2, "I wanted", 5.0, 6.0), 7.0);
+        t.apply(Voice::Them, &fin(3, "to check in.", 6.0, 7.0), 8.0);
+        t.apply(Voice::Them, &original(2, "Je voulais faire le point."), 8.0);
+        t.apply(Voice::Them, &original(3, ""), 8.0);
+        t.apply(Voice::Me, &fin(0, "Oui.", 9.0, 9.5), 10.0);
+        assert!(t.translated(Voice::Them) && !t.translated(Voice::Me));
+        assert_eq!(
+            t.to_text(Wording::Original),
+            "[00:00:00] Interlocuteur : Bonjour.\n\
+             [00:00:01] Interlocuteur : Comment ça va ?\n\
+             [00:00:05] Interlocuteur : Je voulais faire le point.\n\
+             [00:00:09] Moi : Oui.\n"
+        );
+        assert!(
+            t.to_srt(Wording::Original)
+                .contains("Interlocuteur : Bonjour.\n")
+        );
+        assert!(!t.to_srt(Wording::Original).contains("to check in"));
+        assert!(
+            t.to_srt(Wording::Translated)
+                .contains("Interlocuteur : to check in.\n")
+        );
+        // Texte réécrit : l'original reste.
+        t.apply(Voice::Them, &fin(0, "Hi.", 0.5, 1.0), 9.0);
+        assert_eq!(t.entries()[0].original.as_deref(), Some("Bonjour."));
+    }
+
+    #[test]
+    fn the_original_of_joined_pieces_is_joined() {
+        let mut t = Transcript::new();
+        t.apply(Voice::Them, &fin(0, "I wanted", 0.5, 1.0), 2.0);
+        t.apply(Voice::Them, &original(0, "Je voulais"), 2.0);
+        t.apply(Voice::Them, &fin(1, "to check in.", 1.5, 2.0), 3.0);
+        t.apply(Voice::Them, &original(1, "faire le point."), 3.0);
+        let p = t.phrases();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].text, "I wanted to check in.");
+        assert_eq!(p[0].original.as_deref(), Some("Je voulais faire le point."));
+    }
+
+    #[test]
+    fn an_original_in_the_target_language_is_written_once() {
+        let mut t = Transcript::new();
+        t.apply(Voice::Them, &fin(0, "Comme il plaira.", 0.5, 1.0), 2.0);
+        t.apply(Voice::Them, &original(0, "comme il plaira"), 2.0);
+        assert_eq!(t.entries()[0].distinct_original(), None);
+        t.apply(Voice::Them, &original(0, "As you like."), 2.0);
+        assert_eq!(t.entries()[0].distinct_original(), Some("As you like."));
+    }
+
+    #[test]
+    fn the_original_in_progress_is_kept_per_voice() {
+        let mut t = Transcript::new();
+        t.apply(
+            Voice::Them,
+            &SttEvent::OriginalPartial("Bonjour".into()),
+            1.0,
+        );
+        assert_eq!(t.original_partial(Voice::Them), Some("Bonjour"));
+        assert_eq!(t.original_partial(Voice::Me), None);
+        t.apply(Voice::Them, &SttEvent::OriginalPartial(String::new()), 2.0);
+        assert_eq!(t.original_partial(Voice::Them), None);
     }
 }

@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use clap::ValueEnum;
 use voxbridge_audio_pw::PwThread;
 use voxbridge_core::config::{Lang, SpeakerEngine, SubtitleEngine};
-use voxbridge_core::transcript::{Transcript, Voice};
+use voxbridge_core::transcript::{Transcript, Voice, Wording};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::{
@@ -101,6 +101,10 @@ pub struct SubtitlesArgs {
     /// Export texte à l'arrêt.
     #[arg(long)]
     text: Option<PathBuf>,
+    /// Sous-titres traduits : la traduction dans les exports (défaut : le
+    /// texte d'origine).
+    #[arg(long)]
+    traduit: bool,
     /// Développement : segments en TSV (voie, début, fin, arrivée, texte) pour les essais.
     #[arg(long, hide = true)]
     tsv: Option<PathBuf>,
@@ -333,11 +337,16 @@ pub(crate) fn run_with(
     // Arrêt : captures fermées, derniers segments du moteur local.
     drop(session);
     let t = lock_transcript(&transcript);
+    let wording = if args.traduit {
+        Wording::Translated
+    } else {
+        Wording::Original
+    };
     if let Some(path) = &args.srt {
-        std::fs::write(path, t.to_srt())?;
+        std::fs::write(path, t.to_srt(wording))?;
     }
     if let Some(path) = &args.text {
-        std::fs::write(path, t.to_text())?;
+        std::fs::write(path, t.to_text(wording))?;
     }
     if let Some(path) = &args.tsv {
         std::fs::write(path, tsv(&t))?;

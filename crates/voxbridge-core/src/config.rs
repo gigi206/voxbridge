@@ -991,6 +991,19 @@ pub enum SpeakerEngine {
     Precise,
 }
 
+/// Texte des phrases traduites montré dans l'historique des sous-titres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranslatedView {
+    /// Le texte d'origine.
+    Original,
+    /// La traduction.
+    #[default]
+    Translated,
+    /// Le texte d'origine, puis sa traduction.
+    Both,
+}
+
 /// Moteur de reconnaissance des sous-titres.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1048,6 +1061,11 @@ pub struct SubtitlesConfig {
     pub translate: bool,
     /// Langue de la traduction (BCP-47).
     pub translate_language: Lang,
+    /// Historique : texte des phrases traduites à montrer.
+    pub translated_view: TranslatedView,
+    /// Enregistrement : la traduction des phrases traduites, sinon leur
+    /// texte d'origine.
+    pub export_translated: bool,
 }
 
 impl Default for SubtitlesConfig {
@@ -1066,6 +1084,8 @@ impl Default for SubtitlesConfig {
             overlay: true,
             translate: false,
             translate_language: Lang::new("fr"),
+            translated_view: TranslatedView::Translated,
+            export_translated: false,
         }
     }
 }

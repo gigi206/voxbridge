@@ -26,6 +26,7 @@ use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::GeminiEngine;
 
+use super::originals::Originals;
 use crate::flows;
 
 /// Phrase plus courte : gardée avec la suivante (« Great. By the way… »).
@@ -130,6 +131,12 @@ impl Phrases {
         self.close()
     }
 
+    /// Arrivée du dernier fragment : avant un appel, celle de la phrase
+    /// qu'il peut finir.
+    pub fn last_at(&self) -> f64 {
+        self.last_at
+    }
+
     fn close(&mut self) -> Option<SttEvent> {
         let text = dictation_text(&self.text);
         self.text.clear();
@@ -197,7 +204,7 @@ fn starts_sentence(fragment: &str) -> bool {
 /// Ajoute un fragment. Il commence d'ordinaire par une espace ; sinon (vu une
 /// fois sur ≈ 200 : « daughters' » puis « displeasure ») l'espace est remise
 /// entre deux mots, sauf après une élision (« l' », « qu' »).
-fn append(text: &mut String, fragment: &str) {
+pub(super) fn append(text: &mut String, fragment: &str) {
     if !text.is_empty()
         && !text.ends_with(char::is_whitespace)
         && fragment.starts_with(char::is_alphanumeric)
@@ -228,6 +235,8 @@ pub struct Translation {
     output: rtrb::Consumer<f32>,
     events: mpsc::Receiver<EngineEvent>,
     phrases: Phrases,
+    /// Texte d'origine rattaché aux phrases traduites.
+    originals: Originals,
     reconnecting: bool,
     /// Développement : `VOXBRIDGE_SUBTITLES_DIAG=1` fait suivre les relevés
     /// du moteur (connexion figée, serveur muet…) comme messages de la voie.
@@ -265,6 +274,7 @@ impl Translation {
             output,
             events,
             phrases: Phrases::default(),
+            originals: Originals::default(),
             reconnecting: false,
             diag: std::env::var_os("VOXBRIDGE_SUBTITLES_DIAG").is_some(),
         })
@@ -290,13 +300,24 @@ impl Translation {
             chunk.commit_all();
         }
         let mut out = Vec::new();
-        for event in self.events.try_iter() {
+        let events: Vec<EngineEvent> = self.events.try_iter().collect();
+        for event in events {
             match event {
                 EngineEvent::Transcript {
                     kind: TranscriptKind::Translation,
                     text,
                     ..
-                } => out.extend(self.phrases.text(&text, now)),
+                } => {
+                    let closed = self.phrases.last_at();
+                    let events = self.phrases.text(&text, now);
+                    self.closed(&events, closed);
+                    out.extend(events);
+                }
+                EngineEvent::Transcript {
+                    kind: TranscriptKind::Source,
+                    text,
+                    ..
+                } => self.originals.heard(&text, now),
                 EngineEvent::Status { status, .. } => match status {
                     EngineStatus::Reconnecting { attempt } => {
                         self.reconnecting = true;
@@ -315,7 +336,7 @@ impl Translation {
                     fatal: true,
                     ..
                 } => {
-                    out.extend(self.phrases.finish());
+                    out.extend(self.finish());
                     out.push(SttEvent::Failed(message));
                 }
                 EngineEvent::Error { message, .. } => {
@@ -327,12 +348,30 @@ impl Translation {
                 _ => {}
             }
         }
-        out.extend(self.phrases.tick(now));
+        let closed = self.phrases.last_at();
+        let events: Vec<SttEvent> = self.phrases.tick(now).into_iter().collect();
+        self.closed(&events, closed);
+        out.extend(events);
+        out.extend(self.originals.align(now, false));
         out
     }
 
-    pub fn finish(&mut self) -> Option<SttEvent> {
-        self.phrases.finish()
+    /// Phrases traduites finies, leur dernier fragment arrivé à `at`.
+    fn closed(&mut self, events: &[SttEvent], at: f64) {
+        for event in events {
+            if let SttEvent::Final { id, text, .. } = event {
+                self.originals.translated(*id, text, at);
+            }
+        }
+    }
+
+    /// Phrase en cours terminée, textes d'origine rattachés (arrêt, panne).
+    pub fn finish(&mut self) -> Vec<SttEvent> {
+        let at = self.phrases.last_at();
+        let mut out: Vec<SttEvent> = self.phrases.finish().into_iter().collect();
+        self.closed(&out, at);
+        out.extend(self.originals.align(at + 10.0, true));
+        out
     }
 }
 

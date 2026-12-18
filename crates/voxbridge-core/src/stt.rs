@@ -21,6 +21,12 @@ pub enum SttEvent {
         end: Option<f64>,
         provisional: bool,
     },
+    /// Sous-titres traduits : texte d'origine du segment traduit `id` (vide :
+    /// couvert par celui du segment précédent). Suit son `Final`.
+    Original { id: u64, text: String },
+    /// Sous-titres traduits : texte d'origine de la phrase en cours (vide :
+    /// aucune).
+    OriginalPartial(String),
     /// Information (reconnexion, rotation de session).
     Notice(String),
     /// Le moteur s'est arrêté sur une erreur (ou un énoncé de dictée a échoué).
