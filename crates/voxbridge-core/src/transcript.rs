@@ -55,6 +55,13 @@ pub enum Track {
 }
 
 impl Track {
+    pub const ALL: [Track; 4] = [
+        Track::Conversation(Voice::Them),
+        Track::Conversation(Voice::Me),
+        Track::Flow(Voice::Them),
+        Track::Flow(Voice::Me),
+    ];
+
     pub fn voice(self) -> Voice {
         match self {
             Track::Conversation(voice) | Track::Flow(voice) => voice,
@@ -101,6 +108,9 @@ pub struct Entry {
     /// Sous-titres traduits : texte d'origine (`text` est la traduction) ;
     /// vide : couvert par celui de la phrase précédente.
     pub original: Option<String>,
+    /// Écrite par un écrivain qui traduit : `text` est une traduction, même
+    /// tant que son texte d'origine n'est pas arrivé.
+    pub translated: bool,
 }
 
 /// Texte d'une phrase traduite à montrer ou enregistrer.
@@ -117,12 +127,14 @@ impl Entry {
 
     /// Texte dans la langue de l'utilisateur : ce qu'il a dit lui-même (le
     /// texte d'origine de ses phrases traduites), sinon ce qui se lit. Rien :
-    /// couvert par la phrase précédente.
+    /// couvert par la phrase précédente, ou ma parole traduite dont l'original
+    /// n'est pas encore là (sa traduction n'est pas dans ma langue).
     pub fn mine(&self) -> Option<&str> {
-        self.wording(match self.voice() {
-            Voice::Me => Wording::Original,
-            Voice::Them => Wording::Translated,
-        })
+        match self.voice() {
+            Voice::Me if self.translated => self.original.as_deref().filter(|o| !o.is_empty()),
+            Voice::Me => self.wording(Wording::Original),
+            Voice::Them => self.wording(Wording::Translated),
+        }
     }
 
     /// Instant qui range le segment : son début, sinon son arrivée.
@@ -421,6 +433,7 @@ impl Transcript {
                 }
                 let start = start.map(|s| s + lane.origin);
                 let end = end.map(|e| refine_end(start, e + lane.origin, &lane.ends));
+                let translated = lane.translating;
                 // Texte réécrit : l'original déjà connu reste jusqu'au suivant.
                 let original = self
                     .entries
@@ -436,6 +449,7 @@ impl Transcript {
                     provisional: *provisional,
                     arrived: now,
                     original,
+                    translated,
                 };
                 let at = self.upsert(entry);
                 self.drop_repeat(at);
@@ -644,7 +658,7 @@ impl Transcript {
             || self
                 .entries
                 .iter()
-                .any(|e| e.track == track && e.original.is_some())
+                .any(|e| e.track == track && (e.translated || e.original.is_some()))
     }
 
     /// Segments rangés par début de parole.
@@ -1451,6 +1465,25 @@ mod tests {
             conversation,
             "<conversation>\n1. Moi : Bonjour.\n2. Interlocuteur : Ça va.\n"
         );
+    }
+
+    #[test]
+    fn my_translated_speech_waits_for_its_original() {
+        let mut t = Transcript::new();
+        let flow_me = Track::Flow(Voice::Me);
+        t.open(flow_me, true);
+        t.apply(flow_me, &fin(0, "Good morning.", 0.5, 1.0), 2.0);
+        // La traduction arrive avant ce que j'ai dit : rien dans ma langue.
+        assert_eq!(t.entries()[0].mine(), None);
+        assert!(crate::recap::summary(&t).is_none());
+        t.apply(flow_me, &original(0, "Bonjour."), 2.4);
+        assert_eq!(t.entries()[0].mine(), Some("Bonjour."));
+        // Le micro de la Conversation n'est jamais traduit : son texte est
+        // ce que j'ai dit.
+        t.open(Voice::Me, false);
+        t.apply(Voice::Me, &fin(0, "Ça va ?", 3.0, 3.5), 4.0);
+        let mine: Vec<_> = t.entries().iter().map(Entry::mine).collect();
+        assert_eq!(mine, [Some("Bonjour."), Some("Ça va ?")]);
     }
 
     #[test]

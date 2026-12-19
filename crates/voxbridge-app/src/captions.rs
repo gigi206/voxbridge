@@ -1,6 +1,7 @@
 //! Texte d'un flux traduit, rangé en répliques : ce qui a été entendu et sa
-//! traduction, côte à côte. Sert à la superposition (les dernières
-//! répliques, qui défilent) et à la liste « En direct » de la page.
+//! traduction, côte à côte. Ne sert plus qu'à la superposition du flux (les
+//! dernières répliques, qui défilent) ; la page lit la séance
+//! (`flow_text`). La superposition de la séance la remplacera (F3).
 //!
 //! Deux façons d'arriver :
 //! - par fragments (Gemini) : quelques mots à la fois, l'entendu un peu
@@ -26,7 +27,7 @@ pub const PAUSE: f64 = 3.0;
 /// Traduction sans fin de phrase au-delà de ce nombre de caractères : la
 /// réplique se ferme au fragment suivant.
 const LONG: usize = 280;
-/// Répliques gardées pour la page.
+/// Répliques gardées : bien plus que ce que montre l'écran.
 const KEPT: usize = 200;
 /// Répliques au plus réunies à l'écran (celles qui suivent le dernier
 /// silence) : la superposition n'en montre que la fin.
@@ -64,12 +65,6 @@ pub struct Captions {
     last: Option<f64>,
 }
 
-impl Default for Captions {
-    fn default() -> Self {
-        Self::new(Arrival::Fragments)
-    }
-}
-
 impl Captions {
     pub fn new(arrival: Arrival) -> Self {
         Self {
@@ -82,15 +77,7 @@ impl Captions {
         }
     }
 
-    /// Le moteur change (flux redémarré) : la réplique en cours se ferme.
-    pub fn set_arrival(&mut self, arrival: Arrival) {
-        if arrival != self.arrival {
-            self.arrival = arrival;
-            self.open = false;
-            self.next.clear();
-        }
-    }
-
+    #[cfg(test)]
     pub fn entries(&self) -> &VecDeque<Entry> {
         &self.entries
     }

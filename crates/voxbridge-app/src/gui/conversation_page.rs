@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 use voxbridge_core::catalog::{Activity, EngineId, GeminiFamily, Slot};
 use voxbridge_core::config::TranslatedView;
-use voxbridge_core::transcript::{Voice, Wording};
+use voxbridge_core::transcript::{Track, Voice, Wording};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::chain::{ChainState, Part, Tile, TileKind};
@@ -92,11 +92,19 @@ impl VoxApp {
             self.live_area(ui, ctx);
             ui.add_space(30.0);
             ui.label(
-                RichText::new(tr(
-                    "Reprendre la conversation",
-                    "Resume the conversation",
-                    "继续对话",
-                ))
+                RichText::new(if self.conversation_wrote() {
+                    tr(
+                        "Reprendre la conversation",
+                        "Resume the conversation",
+                        "继续对话",
+                    )
+                } else {
+                    tr(
+                        "Démarrer la conversation",
+                        "Start the conversation",
+                        "开始对话",
+                    )
+                })
                 .font(semibold(18.0))
                 .color(pal().text),
             );
@@ -255,6 +263,16 @@ impl VoxApp {
             });
     }
 
+    /// La Conversation a écrit dans la séance (sinon, seules des
+    /// traductions l'ont commencée).
+    fn conversation_wrote(&self) -> bool {
+        let t = self.seance.transcript();
+        let t = lock_transcript(&t);
+        t.entries()
+            .iter()
+            .any(|e| matches!(e.track, Track::Conversation(_)))
+    }
+
     fn live_header(&mut self, ui: &mut Ui, phase: Phase, translated: bool) {
         let p = pal();
         ui.horizontal(|ui| {
@@ -263,6 +281,10 @@ impl VoxApp {
                 ui.painter().circle_filled(r.center(), 4.0, p.live);
             }
             let title = match phase {
+                // Une traduction peut écrire dans la séance sans elle.
+                Phase::Idle if self.outgoing.running || self.incoming.running => {
+                    tr("Séance en cours", "Session in progress", "会话进行中")
+                }
                 Phase::Idle => tr("Séance en pause", "Session paused", "会话已暂停"),
                 Phase::Starting => tr("Démarrage…", "Starting…", "正在启动…"),
                 Phase::Running => tr("En direct", "Live", "实时"),
@@ -539,22 +561,7 @@ impl VoxApp {
                             );
                         }
                         let scroll = self.subtitles.take_cited_scroll();
-                        let mut previous: Option<(&str, f64)> = None;
-                        for line in &h.lines {
-                            let Some((text, below)) = shown_texts(&line.entry, view) else {
-                                continue;
-                            };
-                            // La voix seulement quand elle change (ou après
-                            // un long silence).
-                            let at = line.entry.at();
-                            let named = previous
-                                .is_none_or(|(label, t)| label != line.label || at - t > 60.0);
-                            previous = Some((&line.label, at));
-                            let resp = sentence(ui, line, named, text, below);
-                            if line.cited && scroll {
-                                resp.scroll_to_me(Some(Align::Center));
-                            }
-                        }
+                        history_lines(ui, h, view, scroll);
                         let after = h.total - h.before - h.lines.len();
                         if after > 0 {
                             faint(
@@ -565,9 +572,6 @@ impl VoxApp {
                                     format!("还有 {after} 句更新的句子。"),
                                 ),
                             );
-                        }
-                        for partial in &h.partials {
-                            partial_sentence(ui, partial);
                         }
                         if back {
                             ui.scroll_to_cursor(Some(Align::BOTTOM));
@@ -647,7 +651,7 @@ impl VoxApp {
                     }
                 }
             });
-            renew = new_seance_button(ui, phase == Phase::Idle);
+            renew = new_seance_button(ui, !self.seance_busy());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let count = match h.total {
                     0 => String::new(),
@@ -1314,6 +1318,28 @@ fn faint(ui: &mut Ui, text: &str) {
 
 /// Une phrase : l'heure (de la session), la voix si elle change, le texte
 /// et, dessous, sa traduction.
+/// Phrases d'un historique, le nom de la voix quand elle change (ou après
+/// un long silence), puis les phrases en cours ; `scroll` : la liste se
+/// place sur le passage cité. Conversation et pages de traduction.
+pub(super) fn history_lines(ui: &mut Ui, h: &HistoryView, view: TranslatedView, scroll: bool) {
+    let mut previous: Option<(&str, f64)> = None;
+    for line in &h.lines {
+        let Some((text, below)) = shown_texts(&line.entry, view) else {
+            continue;
+        };
+        let at = line.entry.at();
+        let named = previous.is_none_or(|(label, t)| label != line.label || at - t > 60.0);
+        previous = Some((&line.label, at));
+        let resp = sentence(ui, line, named, text, below);
+        if line.cited && scroll {
+            resp.scroll_to_me(Some(Align::Center));
+        }
+    }
+    for partial in &h.partials {
+        partial_sentence(ui, partial);
+    }
+}
+
 fn sentence(
     ui: &mut Ui,
     line: &Line,
@@ -1429,9 +1455,9 @@ fn new_seance_button(ui: &mut Ui, idle: bool) -> bool {
         idle,
     )
     .on_disabled_hover_text(tr(
-        "Arrêtez d'abord la conversation : d'ici là, la séance continue.",
-        "Stop the conversation first: until then, the session goes on.",
-        "请先停止对话：在此之前，会话会继续。",
+        "Arrêtez d'abord la conversation et les traductions : d'ici là, la séance continue.",
+        "Stop the conversation and the translations first: until then, the session goes on.",
+        "请先停止对话和翻译：在此之前，会话会继续。",
     ));
     popup_under(&resp, |ui| {
         kit::popup_title(

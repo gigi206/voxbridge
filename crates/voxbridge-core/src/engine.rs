@@ -107,6 +107,13 @@ pub enum EngineEvent {
         text: String,
         lang: Option<Lang>,
     },
+    /// Texte numéroté et borné (chaîne locale) : phrase en cours, finie ou
+    /// réécrite, texte d'origine, par `id` ; bornes en secondes depuis le
+    /// `Ready` du moteur. Doublé par `Transcript` pour qui lit le texte brut.
+    Segment {
+        side: Side,
+        event: crate::stt::SttEvent,
+    },
     /// Durée d'un pas d'inférence local (Hibiki).
     StepTime {
         side: Side,

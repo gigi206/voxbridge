@@ -22,6 +22,8 @@ use voxbridge_gemini::protocol::Compression;
 use voxbridge_gemini::reconnect::ReconnectConfig;
 
 use crate::captions::{Arrival, Feed, ScreenSwitch};
+use crate::flow_text::{Covered, FlowText};
+use crate::seance::Access;
 
 /// Durée des rings entre PipeWire et le moteur.
 const INPUT_RING_SECS: u32 = 2;
@@ -57,8 +59,6 @@ pub enum FlowEvent {
 pub struct FlowMsg {
     pub side: Side,
     pub event: FlowEvent,
-    /// Envoi par le fil du flux (l'interface peut le lire bien plus tard).
-    pub at: Instant,
 }
 
 pub struct FlowHandle {
@@ -87,7 +87,9 @@ impl Drop for FlowHandle {
 
 /// Démarre le sens `side` de `cfg`. `notify` est appelé après chaque message
 /// (l'interface s'en sert pour se redessiner). `screen` : sous-titres de la
-/// traduction à l'écran, réglables en marche.
+/// traduction à l'écran, réglables en marche. `seance` : la séance où écrire
+/// le texte, et quand la Conversation l'écrit à sa place.
+#[allow(clippy::too_many_arguments)]
 pub fn start(
     side: Side,
     cfg: AppConfig,
@@ -96,6 +98,7 @@ pub fn start(
     out: mpsc::Sender<FlowMsg>,
     notify: Arc<dyn Fn() + Send + Sync>,
     screen: Option<ScreenSwitch>,
+    seance: Option<(Access, Covered)>,
 ) -> FlowHandle {
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
@@ -104,15 +107,17 @@ pub fn start(
         .spawn(move || {
             let arrival = arrival(cfg.flow(side).engine);
             let feed = RefCell::new(screen.map(|s| Feed::new(s, arrival)));
+            let text = RefCell::new(
+                seance.map(|(access, covered)| FlowText::new(&access, side, arrival, covered)),
+            );
             let post = |event| {
-                let _ = out.send(FlowMsg {
-                    side,
-                    event,
-                    at: Instant::now(),
-                });
+                let _ = out.send(FlowMsg { side, event });
                 notify();
             };
             let send = |event: FlowEvent| {
+                if let (FlowEvent::Engine(e), Some(text)) = (&event, text.borrow_mut().as_mut()) {
+                    text.on_event(e);
+                }
                 let failed = match (&event, feed.borrow_mut().as_mut()) {
                     (FlowEvent::Engine(e), Some(feed)) => feed.on_event(e),
                     _ => None,
@@ -122,10 +127,18 @@ pub fn start(
                     post(FlowEvent::ScreenFailed(why));
                 }
             };
-            if let Err(e) = run(side, &cfg, api_key, &pw, &s, &send) {
+            // Une phrase se ferme aussi sur un silence.
+            let tick = || {
+                if text.borrow_mut().as_mut().is_some_and(FlowText::tick) {
+                    notify();
+                }
+            };
+            if let Err(e) = run(side, &cfg, api_key, &pw, &s, &send, &tick) {
                 send(FlowEvent::Failed(format!("{e:#}")));
             }
-            // Superposition fermée avant d'annoncer la fin.
+            // Phrase en cours écrite et superposition fermée avant d'annoncer
+            // la fin.
+            drop(text.take());
             drop(feed.take());
             send(FlowEvent::Finished);
         })
@@ -181,6 +194,7 @@ fn run(
     pw: &SharedPw,
     stop: &AtomicBool,
     send: &dyn Fn(FlowEvent),
+    tick: &dyn Fn(),
 ) -> Result<()> {
     let flow = cfg.flow(side);
     let mut caps = flow.engine.caps();
@@ -269,7 +283,7 @@ fn run(
     };
 
     let lost = lock(pw).lost_flag();
-    let result = pump(side, pw, &lost, stop, send, &events, &mut pending);
+    let result = pump(side, pw, &lost, stop, send, tick, &events, &mut pending);
     session.stop();
     while let Ok(event) = events.try_recv() {
         send(FlowEvent::Engine(event));
@@ -279,12 +293,15 @@ fn run(
 }
 
 /// Relaie les événements du moteur jusqu'à l'arrêt ; branche l'audio au `Ready`.
+/// `tick` à chaque tour, silence compris.
+#[allow(clippy::too_many_arguments)]
 fn pump(
     side: Side,
     pw: &SharedPw,
     pw_lost: &AtomicBool,
     stop: &AtomicBool,
     send: &dyn Fn(FlowEvent),
+    tick: &dyn Fn(),
     events: &mpsc::Receiver<EngineEvent>,
     pending: &mut Option<PendingAudio>,
 ) -> Result<()> {
@@ -297,6 +314,7 @@ fn pump(
         })
     };
     while !stop.load(Ordering::Relaxed) {
+        tick();
         if pending.is_some() && Instant::now() > deadline {
             let after = crate::i18n::seconds(READY_TIMEOUT.as_secs_f64(), 0);
             bail!(

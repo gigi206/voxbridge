@@ -117,6 +117,8 @@ impl Monitor {
                 let lang = lang.map_or_else(|| "?".to_owned(), |l| l.to_string());
                 println!("{t} [{label} {lang}] {text}");
             }
+            // Doublé par `Transcript`, affiché ci-dessus.
+            EngineEvent::Segment { .. } => {}
             EngineEvent::StepTime { duration, .. } => self.step_times.record(duration),
             EngineEvent::Usage {
                 prompt_tokens,
@@ -275,6 +277,7 @@ pub fn run_cycles(
             tx,
             Arc::new(|| {}),
             None,
+            None,
         );
         let mut ready = None;
         let mut failure = None;
@@ -354,7 +357,8 @@ pub fn run_cli(
     let (tx, rx) = mpsc::channel();
     let screen = (side == Side::Incoming && cfg.incoming.on_screen != OnScreen::Off)
         .then(|| ScreenSwitch::new(cfg.incoming.on_screen));
-    let handle = flows::start(side, cfg, api_key, pw, tx, Arc::new(|| {}), screen);
+    // Ligne de commande : le texte s'affiche, sans séance.
+    let handle = flows::start(side, cfg, api_key, pw, tx, Arc::new(|| {}), screen, None);
     let stop = stop_flag()?;
     let deadline = duration.map(|d| Instant::now() + Duration::from_secs(d));
     let mut monitor = Monitor::new();

@@ -227,6 +227,64 @@ fn elided(text: &str) -> bool {
     word.chars().count() == 1 || word.ends_with("qu")
 }
 
+/// Fragments d'une traduction en direct (l'entendu, sa traduction) rangés
+/// en phrases traduites, chacune avec son texte d'origine : sous-titres
+/// traduits de la Conversation et texte des flux traduits par Gemini.
+/// Temps en secondes du flux.
+#[derive(Debug, Default)]
+pub struct Pairing {
+    phrases: Phrases,
+    originals: Originals,
+}
+
+impl Pairing {
+    /// Détection locale de la parole (bornes des phrases).
+    pub fn speech(&mut self, started: bool, at: f64) {
+        self.phrases.speech(started, at);
+    }
+
+    /// Fragment de l'entendu arrivé à `now`.
+    pub fn heard(&mut self, fragment: &str, now: f64) {
+        self.originals.heard(fragment, now);
+    }
+
+    /// Fragment de la traduction arrivé à `now`.
+    pub fn translated(&mut self, fragment: &str, now: f64) -> Vec<SttEvent> {
+        let closed = self.phrases.last_at();
+        let events = self.phrases.text(fragment, now);
+        self.closed(&events, closed);
+        events
+    }
+
+    /// À appeler régulièrement : phrase finie par le silence, originaux
+    /// rattachés.
+    pub fn tick(&mut self, now: f64) -> Vec<SttEvent> {
+        let closed = self.phrases.last_at();
+        let mut out: Vec<SttEvent> = self.phrases.tick(now).into_iter().collect();
+        self.closed(&out, closed);
+        out.extend(self.originals.align(now, false));
+        out
+    }
+
+    /// Phrases traduites finies, leur dernier fragment arrivé à `at`.
+    fn closed(&mut self, events: &[SttEvent], at: f64) {
+        for event in events {
+            if let SttEvent::Final { id, text, .. } = event {
+                self.originals.translated(*id, text, at);
+            }
+        }
+    }
+
+    /// Phrase en cours terminée, textes d'origine rattachés (arrêt, panne).
+    pub fn finish(&mut self) -> Vec<SttEvent> {
+        let at = self.phrases.last_at();
+        let mut out: Vec<SttEvent> = self.phrases.finish().into_iter().collect();
+        self.closed(&out, at);
+        out.extend(self.originals.align(at + 10.0, true));
+        out
+    }
+}
+
 /// Traduction en cours d'une voie : moteur de la traduction entrante
 /// (rotation, reprise, chien de garde, refus définitifs), audio jeté.
 pub struct Translation {
@@ -234,9 +292,7 @@ pub struct Translation {
     input: rtrb::Producer<f32>,
     output: rtrb::Consumer<f32>,
     events: mpsc::Receiver<EngineEvent>,
-    phrases: Phrases,
-    /// Texte d'origine rattaché aux phrases traduites.
-    originals: Originals,
+    pairing: Pairing,
     reconnecting: bool,
     /// Développement : `VOXBRIDGE_SUBTITLES_DIAG=1` fait suivre les relevés
     /// du moteur (connexion figée, serveur muet…) comme messages de la voie.
@@ -273,8 +329,7 @@ impl Translation {
             input,
             output,
             events,
-            phrases: Phrases::default(),
-            originals: Originals::default(),
+            pairing: Pairing::default(),
             reconnecting: false,
             diag: std::env::var_os("VOXBRIDGE_SUBTITLES_DIAG").is_some(),
         })
@@ -289,7 +344,7 @@ impl Translation {
     }
 
     pub fn speech(&mut self, started: bool, at: f64) {
-        self.phrases.speech(started, at);
+        self.pairing.speech(started, at);
     }
 
     /// Texte traduit et état du moteur depuis le dernier passage ; `now` :
@@ -307,17 +362,12 @@ impl Translation {
                     kind: TranscriptKind::Translation,
                     text,
                     ..
-                } => {
-                    let closed = self.phrases.last_at();
-                    let events = self.phrases.text(&text, now);
-                    self.closed(&events, closed);
-                    out.extend(events);
-                }
+                } => out.extend(self.pairing.translated(&text, now)),
                 EngineEvent::Transcript {
                     kind: TranscriptKind::Source,
                     text,
                     ..
-                } => self.originals.heard(&text, now),
+                } => self.pairing.heard(&text, now),
                 EngineEvent::Status { status, .. } => match status {
                     EngineStatus::Reconnecting { attempt } => {
                         self.reconnecting = true;
@@ -345,7 +395,7 @@ impl Translation {
                     fatal: true,
                     ..
                 } => {
-                    out.extend(self.finish());
+                    out.extend(self.pairing.finish());
                     out.push(SttEvent::Failed(message));
                 }
                 EngineEvent::Error { message, .. } => {
@@ -359,30 +409,13 @@ impl Translation {
                 _ => {}
             }
         }
-        let closed = self.phrases.last_at();
-        let events: Vec<SttEvent> = self.phrases.tick(now).into_iter().collect();
-        self.closed(&events, closed);
-        out.extend(events);
-        out.extend(self.originals.align(now, false));
+        out.extend(self.pairing.tick(now));
         out
-    }
-
-    /// Phrases traduites finies, leur dernier fragment arrivé à `at`.
-    fn closed(&mut self, events: &[SttEvent], at: f64) {
-        for event in events {
-            if let SttEvent::Final { id, text, .. } = event {
-                self.originals.translated(*id, text, at);
-            }
-        }
     }
 
     /// Phrase en cours terminée, textes d'origine rattachés (arrêt, panne).
     pub fn finish(&mut self) -> Vec<SttEvent> {
-        let at = self.phrases.last_at();
-        let mut out: Vec<SttEvent> = self.phrases.finish().into_iter().collect();
-        self.closed(&out, at);
-        out.extend(self.originals.align(at + 10.0, true));
-        out
+        self.pairing.finish()
     }
 }
 

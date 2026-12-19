@@ -20,7 +20,7 @@ use voxbridge_core::catalog::{
     Unrepresentable,
 };
 use voxbridge_core::config::{
-    EngineKind, HibikiWeights, Lang, ServiceConfig, Side, virtual_mic_description,
+    EngineKind, HibikiWeights, Lang, ServiceConfig, Side, TranslatedView, virtual_mic_description,
 };
 use voxbridge_core::engine::EngineStatus;
 use voxbridge_core::offers::State;
@@ -28,14 +28,17 @@ use voxbridge_core::usages::{LocalPart, Sink};
 use voxbridge_core::validate::{Issue, Severity};
 use voxbridge_pocket::Language;
 
+use super::conversation_page::history_lines;
 use super::local_models::{self, Fetch, LocalModel};
+use super::subtitles::history_of;
 use super::text_models::{fold, natural, step};
 use super::{FlowUi, Page, VoxApp, languages};
-use crate::captions::Captions;
+use crate::flow_text;
 use crate::flows::FlowStats;
 use crate::i18n::{self, number, tr};
 use crate::icons;
 use crate::kit::{self, Badge, Button, mix};
+use crate::seance::lock_transcript;
 use crate::theme::{pal, regular, semibold};
 
 /// Images après l'ouverture d'une liste (ou après le dernier changement de
@@ -54,8 +57,6 @@ const POPUP_MARGIN: f32 = 40.0;
 const GAP: f32 = 22.0;
 /// Largeur d'une étape en dessous de laquelle la chaîne passe en colonne.
 const TILE_MIN: f32 = 150.0;
-/// Répliques montrées dans « Phrases traduites ».
-const SHOWN: usize = 60;
 
 /// Ce qu'une page à chaîne garde d'une image à l'autre.
 pub(super) struct ChainView {
@@ -1136,10 +1137,8 @@ impl VoxApp {
                 start
             };
             if start.clicked() {
-                // Nouvelle séance : la liste repart de zéro.
-                let flow = self.flow_mut(side);
-                flow.captions = Captions::default();
-                flow.screen_error = None;
+                // La séance continue : ses phrases restent.
+                self.flow_mut(side).screen_error = None;
                 self.start(side, ctx);
             }
         }
@@ -2507,8 +2506,12 @@ impl VoxApp {
             }
             return;
         };
-        let clock = self.opened.1;
-        let captions = &flow.captions;
+        // La piste du flux dans la séance : l'entendu, puis sa traduction.
+        let h = {
+            let t = self.seance.transcript();
+            let t = lock_transcript(&t);
+            history_of(&t, &[flow_text::track(side)], None, TranslatedView::Both, p)
+        };
         egui::Frame::new()
             .fill(p.surface)
             .stroke(Stroke::new(1.0, p.border))
@@ -2516,7 +2519,7 @@ impl VoxApp {
             .inner_margin(Margin::symmetric(18, 14))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if captions.entries().is_empty() {
+                if h.lines.is_empty() && h.partials.is_empty() {
                     ui.add(
                         egui::Label::new(RichText::new(empty).font(regular(13.5)).color(p.faint))
                             .wrap(),
@@ -2529,47 +2532,8 @@ impl VoxApp {
                     .stick_to_bottom(true)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        let skip = captions.entries().len().saturating_sub(SHOWN);
-                        for (i, e) in captions.entries().iter().skip(skip).enumerate() {
-                            if i > 0 {
-                                ui.add_space(10.0);
-                            }
-                            let at = chrono::TimeDelta::from_std(
-                                std::time::Duration::from_secs_f64(e.at.max(0.0)),
-                            )
-                            .map(|d| (clock + d).format("%H:%M:%S").to_string())
-                            .unwrap_or_default();
-                            ui.horizontal_top(|ui| {
-                                ui.add_sized(
-                                    vec2(62.0, 18.0),
-                                    egui::Label::new(
-                                        RichText::new(at).font(regular(12.0)).color(p.faint),
-                                    ),
-                                );
-                                ui.vertical(|ui| {
-                                    if !e.heard.is_empty() {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&e.heard)
-                                                    .font(regular(13.0))
-                                                    .color(p.sub),
-                                            )
-                                            .wrap(),
-                                        );
-                                    }
-                                    if !e.translated.is_empty() {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&e.translated)
-                                                    .font(regular(15.5))
-                                                    .color(p.text),
-                                            )
-                                            .wrap(),
-                                        );
-                                    }
-                                });
-                            });
-                        }
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        history_lines(ui, &h, TranslatedView::Both, false);
                     });
             });
     }

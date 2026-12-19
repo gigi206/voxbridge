@@ -14,7 +14,7 @@ use std::time::Instant;
 use eframe::egui::{self, Color32};
 use voxbridge_core::config::TranslatedView;
 use voxbridge_core::recap;
-use voxbridge_core::transcript::{Entry, Partial, Transcript, Voice, Wording};
+use voxbridge_core::transcript::{Entry, Partial, Track, Transcript, Voice, Wording};
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
@@ -173,55 +173,17 @@ impl SubtitlesUi {
         ));
     }
 
-    /// Phrases à montrer : les `SHOWN` dernières, ou autour du passage
-    /// cité ; phrases en cours si la session tourne et que la vue est en bas.
+    /// Toute la séance à montrer : les `SHOWN` dernières phrases, ou autour
+    /// du passage cité.
     pub(super) fn history(
         &self,
         seance: &Seance,
         view: TranslatedView,
         p: theme::Pal,
     ) -> HistoryView {
-        let running = matches!(self.session, Session::Running(_));
         let t = seance.transcript();
         let t = lock_transcript(&t);
-        let translated = Voice::ALL.iter().any(|v| t.translated(*v));
-        let all = t.phrases();
-        let at = self.cited.and_then(|c| c.find(&all));
-        let last = all.len().saturating_sub(SHOWN);
-        let from = at.map_or(last, |i| last.min(i.saturating_sub(ABOVE_CITED)));
-        let to = all.len().min(from + SHOWN);
-        let lines = all[from..to]
-            .iter()
-            .enumerate()
-            .map(|(i, e)| Line {
-                cited: at == Some(from + i),
-                entry: e.clone(),
-                label: shown_label(t.label(e)),
-                color: speaker_color(&t, e.track, t.speaker(e), p),
-            })
-            .collect();
-        let partials = Voice::ALL
-            .iter()
-            .filter(|_| running && to == all.len())
-            .filter_map(|v| {
-                let original = t.original_partial(*v);
-                let (text, below) =
-                    partial_texts(t.partial(*v), original, view, t.translating(*v))?;
-                Some(PartialLine {
-                    label: shown_label(t.partial_label(*v)),
-                    color: speaker_color(&t, *v, t.partial_speaker(*v), p),
-                    text,
-                    below,
-                })
-            })
-            .collect();
-        HistoryView {
-            lines,
-            partials,
-            before: from,
-            total: all.len(),
-            translated,
-        }
+        history_of(&t, &Track::ALL, self.cited.as_ref(), view, p)
     }
 
     pub(super) fn phase(&self) -> Phase {
@@ -241,6 +203,12 @@ impl SubtitlesUi {
     /// Superposition impossible ou arrêtée : pourquoi.
     pub(super) fn overlay_error(&self) -> Option<&str> {
         self.overlay.as_deref()
+    }
+
+    /// Voies qui écoutent (session ouverte, en cours d'ouverture ou
+    /// d'arrêt) et leur son ; rien à l'arrêt.
+    pub(super) fn listening(&self) -> &[(Voice, Source)] {
+        if self.busy() { &self.voices } else { &[] }
     }
 
     /// Session ouverte, en cours d'ouverture ou d'arrêt.
@@ -372,6 +340,60 @@ fn save(
         _ => transcript.to_text(wording),
     };
     save_new(&dir, stem, ext, &content)
+}
+
+/// Phrases de `tracks` à montrer : les `SHOWN` dernières, ou autour du
+/// passage `cited` ; quand la vue est en bas, leurs phrases en cours (une
+/// piste n'en a que tant que son écrivain tourne).
+pub(super) fn history_of(
+    t: &Transcript,
+    tracks: &[Track],
+    cited: Option<&recap::Line>,
+    view: TranslatedView,
+    p: theme::Pal,
+) -> HistoryView {
+    let translated = tracks.iter().any(|track| t.translated(*track));
+    let all: Vec<Entry> = t
+        .phrases()
+        .into_iter()
+        .filter(|e| tracks.contains(&e.track))
+        .collect();
+    let at = cited.and_then(|c| c.find(&all));
+    let last = all.len().saturating_sub(SHOWN);
+    let from = at.map_or(last, |i| last.min(i.saturating_sub(ABOVE_CITED)));
+    let to = all.len().min(from + SHOWN);
+    let lines = all[from..to]
+        .iter()
+        .enumerate()
+        .map(|(i, e)| Line {
+            cited: at == Some(from + i),
+            entry: e.clone(),
+            label: shown_label(t.label(e)),
+            color: speaker_color(t, e.track, t.speaker(e), p),
+        })
+        .collect();
+    let partials = tracks
+        .iter()
+        .filter(|_| to == all.len())
+        .filter_map(|track| {
+            let original = t.original_partial(*track);
+            let (text, below) =
+                partial_texts(t.partial(*track), original, view, t.translating(*track))?;
+            Some(PartialLine {
+                label: shown_label(t.partial_label(*track)),
+                color: speaker_color(t, *track, t.partial_speaker(*track), p),
+                text,
+                below,
+            })
+        })
+        .collect();
+    HistoryView {
+        lines,
+        partials,
+        before: from,
+        total: all.len(),
+        translated,
+    }
 }
 
 /// Une phrase de l'historique, avec le nom et la couleur de sa voix.
@@ -551,7 +573,7 @@ impl VoxApp {
     /// Nouvelle séance (rien ne tourne) : lignes, résumé, réponses de
     /// l'assistant et horloge repartent de zéro.
     pub(super) fn new_seance(&mut self) {
-        debug_assert!(!self.subtitles.busy(), "séance en cours d'écriture");
+        debug_assert!(!self.seance_busy(), "séance en cours d'écriture");
         self.seance = Seance::default();
         let s = &mut self.subtitles;
         s.recap = RecapUi::default();

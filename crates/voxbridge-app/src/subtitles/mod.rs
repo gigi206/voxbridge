@@ -32,7 +32,7 @@ pub mod cli;
 pub mod local_translation;
 mod originals;
 pub mod overlay;
-mod translated;
+pub mod translated;
 
 use std::collections::VecDeque;
 use std::ops::Range;

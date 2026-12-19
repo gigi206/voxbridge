@@ -16,7 +16,8 @@ use voxbridge_core::latency::Percentiles;
 use voxbridge_core::usages::{self, Sink};
 use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 
-use crate::captions::{Captions, ScreenSwitch};
+use crate::captions::ScreenSwitch;
+use crate::flow_text::{self, Covered};
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
 use crate::i18n::tr;
 use crate::instance;
@@ -191,8 +192,8 @@ struct FlowUi {
     levels: Option<(f32, f32)>,
     offsets: Option<Percentiles>,
     tokens: (u64, u64),
-    /// Répliques (entendu et traduction), depuis le dernier démarrage voulu.
-    captions: Captions,
+    /// La Conversation écoute le même son : le texte est le sien.
+    covered: Covered,
     /// Sous-titres à l'écran impossibles.
     screen_error: Option<String>,
     /// Dernière information de fonctionnement (rotation, entrée muette…).
@@ -207,7 +208,7 @@ impl FlowUi {
 
     fn reset_live(&mut self) {
         *self = FlowUi {
-            captions: std::mem::take(&mut self.captions),
+            covered: std::mem::take(&mut self.covered),
             ..FlowUi::default()
         };
     }
@@ -215,8 +216,10 @@ impl FlowUi {
     fn on_engine(&mut self, event: EngineEvent) {
         match event {
             EngineEvent::Status { status, .. } => self.status = Some(status),
-            // Les répliques vont dans `captions` (à la réception).
-            EngineEvent::Transcript { .. } | EngineEvent::StepTime { .. } => {}
+            // Le texte va dans la séance (fil du flux).
+            EngineEvent::Transcript { .. }
+            | EngineEvent::Segment { .. }
+            | EngineEvent::StepTime { .. } => {}
             EngineEvent::Levels {
                 input_dbfs,
                 output_dbfs,
@@ -268,8 +271,6 @@ struct VoxApp {
     stale_cleaned: usize,
     /// Sous-titres du son d'une appli à l'écran, lus en marche par le flux.
     screen: ScreenSwitch,
-    /// Ouverture de la fenêtre : origine des heures des répliques.
-    opened: (Instant, chrono::DateTime<chrono::Local>),
     tx: mpsc::Sender<FlowMsg>,
     rx: mpsc::Receiver<FlowMsg>,
     outgoing: FlowUi,
@@ -401,7 +402,6 @@ impl VoxApp {
             pw: Arc::new(Mutex::new(pw)),
             stale_cleaned,
             screen: ScreenSwitch::new(OnScreen::Off),
-            opened: (Instant::now(), chrono::Local::now()),
             tx,
             rx,
             outgoing: FlowUi::default(),
@@ -489,6 +489,33 @@ impl VoxApp {
         Ok(app)
     }
 
+    /// La Conversation écoute-t-elle le son du sens `side` ?
+    fn covered(&self, side: Side) -> bool {
+        flow_text::heard(&self.cfg, side).is_some_and(|heard| {
+            flow_text::covered(
+                self.subtitles.listening(),
+                &heard,
+                self.default_source.as_deref(),
+            )
+        })
+    }
+
+    /// Une voix, un texte : chaque flux sait si la Conversation écrit le sien.
+    fn sync_covered(&self) {
+        for side in [Side::Outgoing, Side::Incoming] {
+            self.flow_ui(side).covered.set(self.covered(side));
+        }
+    }
+
+    /// Quelque chose écrit dans la séance (ou va y écrire, ou finit) :
+    /// Conversation, ma voix ou une appli traduites.
+    fn seance_busy(&self) -> bool {
+        self.subtitles.busy()
+            || [&self.outgoing, &self.incoming]
+                .iter()
+                .any(|f| f.running || f.stopping || f.restart_pending)
+    }
+
     fn flow_mut(&mut self, side: Side) -> &mut FlowUi {
         match side {
             Side::Outgoing => &mut self.outgoing,
@@ -528,18 +555,9 @@ impl VoxApp {
                 // Fin naturelle (erreur du moteur) : le thread est terminé.
                 drop(lock_slots(&self.slots).get(msg.side).take());
             }
-            let at = msg
-                .at
-                .saturating_duration_since(self.opened.0)
-                .as_secs_f64();
             let flow = self.flow_mut(msg.side);
             match msg.event {
-                FlowEvent::Engine(event) => {
-                    if let EngineEvent::Transcript { kind, text, .. } = &event {
-                        flow.captions.push(*kind, text, at);
-                    }
-                    flow.on_engine(event)
-                }
+                FlowEvent::Engine(event) => flow.on_engine(event),
                 FlowEvent::Started(stats) => flow.stats = Some(stats),
                 FlowEvent::Failed(message) => flow.error = Some(message),
                 FlowEvent::ScreenFailed(message) => flow.screen_error = Some(message),
@@ -612,6 +630,10 @@ impl VoxApp {
         let api_key = secrets::gemini_api_key().map(|(key, _)| key);
         let ctx = ctx.clone();
         self.screen.set(self.cfg.incoming.on_screen);
+        // Le texte va dans la séance, sauf quand la Conversation écoute déjà
+        // le même son (dès le départ, puis à chaque image).
+        let covered = Covered::default();
+        covered.set(self.covered(side));
         let handle = flows::start(
             side,
             flows::single_flow(&self.cfg, side),
@@ -620,13 +642,13 @@ impl VoxApp {
             self.tx.clone(),
             Arc::new(move || ctx.request_repaint()),
             (side == Side::Incoming).then(|| self.screen.clone()),
+            Some((self.seance.access(), covered.clone())),
         );
         *lock_slots(&self.slots).get(side) = Some(handle);
         let key = restart_key(&self.cfg, side);
-        let arrival = flows::arrival(self.cfg.flow(side).engine);
         let flow = self.flow_mut(side);
         flow.reset_live();
-        flow.captions.set_arrival(arrival);
+        flow.covered = covered;
         flow.running = true;
         flow.status = Some(EngineStatus::Connecting);
         flow.started_key = Some(key);
@@ -819,6 +841,7 @@ impl eframe::App for VoxApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         self.drain_subtitles();
+        self.sync_covered();
         self.drain_assistant(ctx);
         self.drain_shortcuts(ctx);
         self.refresh_hibiki_present(false);

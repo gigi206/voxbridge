@@ -88,7 +88,13 @@ pub fn select(t: &Transcript, two_voices: bool) -> Vec<Line> {
     let dark = theme::col::overlay();
     let named = two_voices || t.distinguished(Voice::Them);
     let mut items: Vec<(f64, Line)> = Vec::new();
-    for e in t.entries().iter().rev().take(SCAN) {
+    // Les flux traduits ont encore leur propre superposition (F3).
+    let lines = t
+        .entries()
+        .iter()
+        .rev()
+        .filter(|e| matches!(e.track, Track::Conversation(_)));
+    for e in lines.take(SCAN) {
         if e.text.is_empty() {
             continue;
         }

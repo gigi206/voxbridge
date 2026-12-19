@@ -399,7 +399,9 @@ fn listen(
 }
 
 /// Transmet le texte à l'interface et les phrases françaises terminées à la
-/// voix (une fois chacune : les `Final` définitifs).
+/// voix (une fois chacune : les `Final` définitifs). Le fil de séance reçoit
+/// tout, numéroté et borné (`Segment`) ; le texte brut (`Transcript`), les
+/// seules phrases définitives et leur original.
 fn relay(
     translated: Vec<SttEvent>,
     side: Side,
@@ -418,6 +420,12 @@ fn relay(
     // (réécrite plus tard) attend la définitive, pour n'être montré qu'une fois.
     let mut said = None;
     for event in translated {
+        if !matches!(event, SttEvent::Notice(_) | SttEvent::Failed(_)) {
+            let _ = events.send(EngineEvent::Segment {
+                side,
+                event: event.clone(),
+            });
+        }
         match event {
             SttEvent::Final {
                 id,

@@ -7,6 +7,7 @@ mod bubble;
 mod captions;
 mod dictate;
 mod dictation;
+mod flow_text;
 mod flows;
 mod gui;
 mod i18n;
