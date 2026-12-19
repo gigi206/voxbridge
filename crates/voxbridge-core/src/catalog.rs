@@ -1755,8 +1755,9 @@ fn put(c: &mut Chain, slot: Slot, mut pick: Pick) {
     step.on = true;
 }
 
-/// Lecture : les modèles Gemini forment une liste, la voix locale passe
-/// en dernier derrière eux, ou en tête seule.
+/// Lecture : une voix en ligne en tête a au plus un relais en ligne (celle
+/// qu'elle remplace d'abord), puis la voix locale, comme la page le montre ;
+/// la voix locale en tête, les voix en ligne dorment derrière elle.
 fn put_reading_voice(c: &mut Chain, pick: Pick) {
     let Some(step) = c.step_mut(Slot::Voice) else {
         c.steps.push(Step::new(Slot::Voice, pick));
@@ -1776,6 +1777,7 @@ fn put_reading_voice(c: &mut Chain, pick: Pick) {
         step.backups = online;
     } else {
         online.retain(|p| !p.same_choice(&pick));
+        online.truncate(1);
         online.extend(old_local);
         step.backups = online;
     }
@@ -3545,13 +3547,17 @@ engine = "x"
             voice(&second),
             (tts[1].clone(), vec![tts[0].clone(), pocket.clone()])
         );
-        // Un service : les voix en ligne, puis la voix locale, en dernier.
+        // Un service : la voix qu'il remplace le relaie (une seule, comme la
+        // page le montre), puis la voix locale, en dernier.
         let service = Pick::new(EngineId::Service("s1".into()), Some("voix".into()));
         let (third, _) = choose(r, &second, Slot::Voice, service.clone());
         assert_eq!(
             voice(&third),
-            (service, vec![tts[1].clone(), tts[0].clone(), pocket])
+            (service.clone(), vec![tts[1].clone(), pocket.clone()])
         );
+        // Revenir à Gemini : le service devient le relais.
+        let (fourth, _) = choose(r, &third, Slot::Voice, tts[0].clone());
+        assert_eq!(voice(&fourth), (tts[0].clone(), vec![service, pocket]));
     }
 
     #[test]
