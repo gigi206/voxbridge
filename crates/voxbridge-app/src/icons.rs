@@ -2,8 +2,9 @@
 //! qu'un changement de jeu d'icônes ne touche qu'un fichier.
 
 pub use egui_phosphor::regular::{
-    CHATS, CUBE, GEAR_SIX, HEADPHONES, KEYBOARD, MICROPHONE, MOON, SPEAKER_HIGH, SUN, TRANSLATE,
-    WARNING, WAVEFORM,
+    APP_WINDOW, ARROW_RIGHT, CARET_DOWN, CHATS, CHECK, CLOUD, CUBE, DESKTOP, DOWNLOAD_SIMPLE, EAR,
+    GEAR_SIX, HEADPHONES, KEY, KEYBOARD, MICROPHONE, MOON, PLAY, SHIELD_CHECK, SPEAKER_HIGH,
+    SPEAKER_SIMPLE_HIGH, STOP, SUBTITLES, SUN, TRANSLATE, USER_SOUND, WARNING, WAVEFORM,
 };
 
 /// La police d'icônes, à ajouter derrière les polices de texte.

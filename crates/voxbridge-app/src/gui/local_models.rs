@@ -64,7 +64,7 @@ impl LocalModel {
     }
 
     /// Langue Pocket dont ce modèle fait partie (même dossier).
-    fn pocket_language(self) -> Option<Language> {
+    pub(super) fn pocket_language(self) -> Option<Language> {
         match self {
             LocalModel::Voice(LocalVoice::Pocket) => Some(Language::French),
             LocalModel::PocketLanguage(l) | LocalModel::PocketVoice(l, _) => Some(l),
@@ -96,6 +96,80 @@ impl LocalModel {
         }
     }
 
+    /// Nom court dans la langue de l'interface (pages refaites).
+    pub(super) fn title(self) -> String {
+        use crate::i18n::tr;
+        let pocket_in = |l: Language| super::languages::lang_name(&Lang::new(l.code()));
+        match self {
+            LocalModel::Hibiki(w) => format!("Hibiki {}", w.label()),
+            LocalModel::Voice(LocalVoice::Pocket) => tr(
+                "Voix Pocket, français",
+                "Pocket voice, French",
+                "Pocket 语音，法语",
+            )
+            .to_owned(),
+            LocalModel::Voice(LocalVoice::Siwis) => {
+                tr("Voix siwis", "siwis voice", "siwis 语音").to_owned()
+            }
+            LocalModel::Asr(AsrModel::Nemotron) => {
+                tr("Écoute Nemotron", "Nemotron listening", "Nemotron 识别").to_owned()
+            }
+            LocalModel::Asr(AsrModel::Cohere) => tr(
+                "Écoute Cohere Transcribe",
+                "Cohere Transcribe listening",
+                "Cohere Transcribe 识别",
+            )
+            .to_owned(),
+            LocalModel::Asr(AsrModel::CohereNano) => tr(
+                "Écoute Cohere Transcribe Nano",
+                "Cohere Transcribe Nano listening",
+                "Cohere Transcribe Nano 识别",
+            )
+            .to_owned(),
+            LocalModel::Asr(AsrModel::Silero) => tr(
+                "Détection de la parole (Silero)",
+                "Speech detection (Silero)",
+                "语音检测（Silero）",
+            )
+            .to_owned(),
+            LocalModel::Asr(AsrModel::Speakers) => tr(
+                "Empreinte de voix (TitaNet)",
+                "Voice print (TitaNet)",
+                "声纹（TitaNet）",
+            )
+            .to_owned(),
+            LocalModel::Asr(AsrModel::Diarizer) => tr(
+                "Suivi des voix (Nemotron 3 Diarization)",
+                "Voice tracking (Nemotron 3 Diarization)",
+                "说话人跟踪（Nemotron 3 Diarization）",
+            )
+            .to_owned(),
+            LocalModel::D3Mini => tr("Modèle d3-mini", "d3-mini model", "d3-mini 模型").to_owned(),
+            LocalModel::LlamaCpp => {
+                tr("Serveur llama.cpp", "llama.cpp server", "llama.cpp 服务器").to_owned()
+            }
+            LocalModel::HyMt3 => {
+                tr("Traduction Hy-MT3", "Hy-MT3 translation", "Hy-MT3 翻译").to_owned()
+            }
+            LocalModel::PocketLanguage(l) => {
+                let lang = pocket_in(l);
+                tr(
+                    format!("Voix Pocket, {lang}"),
+                    format!("Pocket voice, {lang}"),
+                    format!("Pocket 语音，{lang}"),
+                )
+            }
+            LocalModel::PocketVoice(l, v) => {
+                let (lang, name) = (pocket_in(l), voxbridge_pocket::voice_label(v));
+                tr(
+                    format!("Voix Pocket {name}, {lang}"),
+                    format!("Pocket voice {name}, {lang}"),
+                    format!("Pocket 语音 {name}，{lang}"),
+                )
+            }
+        }
+    }
+
     /// Article et pronom accordés : « les poids… » / « la voix… ».
     fn the(self) -> (&'static str, &'static str) {
         match self {
@@ -119,6 +193,27 @@ impl LocalModel {
             LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp | LocalModel::HyMt3 => {
                 "supprimé"
             }
+        }
+    }
+
+    /// Modèles à télécharger pour cette pièce (le serveur llama.cpp avec
+    /// son modèle).
+    pub(super) fn of_part(part: LocalPart) -> Vec<LocalModel> {
+        match part {
+            LocalPart::Hibiki(w) => vec![LocalModel::Hibiki(w)],
+            LocalPart::Voice(v) => vec![LocalModel::Voice(v)],
+            LocalPart::PocketLanguage(code) => Language::from_code(code)
+                .map(LocalModel::PocketLanguage)
+                .into_iter()
+                .collect(),
+            LocalPart::Nemotron => vec![LocalModel::Asr(AsrModel::Nemotron)],
+            LocalPart::Cohere => vec![LocalModel::Asr(AsrModel::Cohere)],
+            LocalPart::CohereNano => vec![LocalModel::Asr(AsrModel::CohereNano)],
+            LocalPart::Silero => vec![LocalModel::Asr(AsrModel::Silero)],
+            LocalPart::Speakers => vec![LocalModel::Asr(AsrModel::Speakers)],
+            LocalPart::Diarizer => vec![LocalModel::Asr(AsrModel::Diarizer)],
+            LocalPart::D3Mini => vec![LocalModel::D3Mini, LocalModel::LlamaCpp],
+            LocalPart::HyMt3 => vec![LocalModel::HyMt3, LocalModel::LlamaCpp],
         }
     }
 
@@ -359,6 +454,26 @@ fn spawn_fetch(
     });
 }
 
+/// État d'un modèle local, vu d'une page qui en a besoin.
+pub(super) enum Fetch {
+    Present,
+    Absent {
+        /// Taille à télécharger, si connue.
+        size: Option<u64>,
+        /// Pourquoi il ne peut pas servir ici (carte trop petite…).
+        blocked: Option<String>,
+        /// Un autre téléchargement de la même langue Pocket est en cours.
+        busy: bool,
+        /// Dernier téléchargement raté.
+        error: Option<String>,
+    },
+    Running {
+        fraction: Option<f32>,
+        /// Octets reçus et attendus (rien pendant l'extraction).
+        done: Option<(u64, u64)>,
+    },
+}
+
 struct Download {
     rx: mpsc::Receiver<DownloadMsg>,
     cancel: Arc<AtomicBool>,
@@ -408,7 +523,7 @@ impl LocalModels {
 }
 
 /// « Juergen · allemand » : nom et langue d'origine.
-fn pocket_voice_label(voice: &str) -> String {
+pub(super) fn pocket_voice_label(voice: &str) -> String {
     format!(
         "{} · {}",
         voxbridge_pocket::voice_label(voice),
@@ -417,7 +532,7 @@ fn pocket_voice_label(voice: &str) -> String {
 }
 
 /// Les 27 voix : celles dont `language` est la langue d'origine d'abord.
-fn voices_for(language: Option<Language>) -> Vec<&'static str> {
+pub(super) fn voices_for(language: Option<Language>) -> Vec<&'static str> {
     let mut voices = voxbridge_pocket::VOICES.to_vec();
     voices.sort_by_key(|&v| Some(voxbridge_pocket::origin(v)) != language);
     voices
@@ -426,8 +541,6 @@ fn voices_for(language: Option<Language>) -> Vec<&'static str> {
 /// Langue et voix Pocket réglées ensemble.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PocketChoice {
-    /// Traduction locale du son d'une appli.
-    Incoming,
     /// Lecture à voix haute.
     Reader,
 }
@@ -435,10 +548,6 @@ pub(super) enum PocketChoice {
 impl VoxApp {
     fn pocket_fields(&mut self, choice: PocketChoice) -> (&mut Lang, &mut String) {
         match choice {
-            PocketChoice::Incoming => (
-                &mut self.cfg.incoming.flow.target_lang,
-                &mut self.cfg.incoming.local_voice,
-            ),
             PocketChoice::Reader => (
                 &mut self.cfg.reader.language,
                 &mut self.cfg.reader.pocket_voice,
@@ -644,7 +753,40 @@ impl VoxApp {
             .any(|u| u.active && u.uses(LocalPart::D3Mini))
     }
 
-    fn start_local_download(&mut self, model: LocalModel, ctx: &egui::Context) {
+    /// Où en est un modèle, pour une ligne « Télécharger » (Pocket : la voix
+    /// choisie, qui apporte sa langue).
+    pub(super) fn fetch_state(&mut self, model: LocalModel) -> Fetch {
+        if let Some(dl) = self.local_models.downloads.get(&model) {
+            let (file, done, total) = dl.progress.clone().unwrap_or_default();
+            return Fetch::Running {
+                fraction: (file != EXTRACTING && total > 0).then(|| done as f32 / total as f32),
+                done: (file != EXTRACTING).then_some((done, total)),
+            };
+        }
+        if self.local_model_present(model) {
+            return Fetch::Present;
+        }
+        let busy_language = model.pocket_language().is_some_and(|language| {
+            self.local_models
+                .downloads
+                .keys()
+                .any(|m| m.pocket_language() == Some(language))
+        });
+        Fetch::Absent {
+            size: model.sizes().map(|(download, _)| download),
+            blocked: model.unusable(),
+            busy: busy_language,
+            error: self.local_models.errors.get(&model).cloned(),
+        }
+    }
+
+    pub(super) fn cancel_local_download(&self, model: LocalModel) {
+        if let Some(dl) = self.local_models.downloads.get(&model) {
+            dl.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn start_local_download(&mut self, model: LocalModel, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let ctx = ctx.clone();

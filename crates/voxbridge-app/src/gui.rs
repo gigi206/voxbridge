@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use eframe::egui::{self, CornerRadius, FontId, Margin, RichText, TextFormat};
-use voxbridge_audio_pw::{AudioError, NodeInfo, PwThread, REDIRECT_SINK};
+use voxbridge_audio_pw::{AudioError, NodeInfo, PwThread};
 use voxbridge_core::config::{
-    AppConfig, AppSelector, EngineKind, HIBIKI_CFG_RANGE, HibikiWeights, Lang, OWN_APP_NAME,
-    OnScreen, OriginalMix, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
+    AppConfig, EngineKind, HIBIKI_CFG_RANGE, HibikiWeights, Lang, OWN_APP_NAME, OnScreen,
+    OriginalMix, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
 };
 use voxbridge_core::engine::{EngineEvent, EngineStatus, TranscriptKind};
 use voxbridge_core::latency::Percentiles;
@@ -30,6 +30,7 @@ use crate::tray::{self, TrayOrder};
 use crate::weights_dl;
 use crate::{appearance, kit, monitor, settings, theme};
 
+mod app_page;
 mod assistant;
 mod dictation;
 mod languages;
@@ -43,7 +44,7 @@ mod subtitles;
 mod text_models;
 
 use languages::{lang_combo, optional_lang_combo};
-use local_models::{LocalModel, LocalModels, PocketChoice};
+use local_models::{LocalModel, LocalModels};
 use models::ModelList;
 use reading::ReadingUi;
 use shell::Page;
@@ -81,7 +82,7 @@ pub fn run() -> Result<()> {
             .with_title("voxbridge")
             // Barre latérale de 228 points comprise : la page garde au moins
             // 600 points de large.
-            .with_inner_size([1180.0, 800.0])
+            .with_inner_size(window_size())
             .with_min_inner_size([900.0, 600.0])
             // Cadre dessiné par voxbridge (barre de titre façon Warp) : sous
             // GNOME/Wayland, winit sans sctk-adwaita n'a qu'un cadre de secours
@@ -291,6 +292,8 @@ struct VoxApp {
     reading: ReadingUi,
     /// Modèles Gemini proposés dans les réglages.
     models: ModelList,
+    /// Page « Traduire une appli » : ce que le dernier choix a changé.
+    app_view: app_page::AppView,
     /// Modèles locaux : téléchargements et suppressions.
     local_models: LocalModels,
     services_ui: options::ServicesUi,
@@ -400,6 +403,7 @@ impl VoxApp {
             },
             reading: ReadingUi::default(),
             models: ModelList::default(),
+            app_view: Default::default(),
             local_models: LocalModels::default(),
             services_ui: options::ServicesUi::default(),
             dictation: dictation::DictationUi::default(),
@@ -786,17 +790,19 @@ impl eframe::App for VoxApp {
             )
             .show(ui, |ui| self.sidebar(ui));
         let footer = self.footer();
-        egui::Panel::bottom("pied")
-            .frame(
-                egui::Frame::new()
-                    .fill(p.canvas)
-                    .inner_margin(Margin::symmetric(34, 9))
-                    .corner_radius(CornerRadius {
-                        se: radius,
-                        ..CornerRadius::ZERO
-                    }),
-            )
-            .show(ui, |ui| kit::hint(ui, &footer));
+        if !footer.is_empty() {
+            egui::Panel::bottom("pied")
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.canvas)
+                        .inner_margin(Margin::symmetric(34, 9))
+                        .corner_radius(CornerRadius {
+                            se: radius,
+                            ..CornerRadius::ZERO
+                        }),
+                )
+                .show(ui, |ui| kit::hint(ui, &footer));
+        }
         // Derrière le coin arrondi du contenu : la couleur de la barre, pas
         // le fond transparent de la fenêtre.
         ui.painter()
@@ -813,6 +819,8 @@ impl eframe::App for VoxApp {
                     })
                     .corner_radius(CornerRadius {
                         nw: 14,
+                        // Sans pied de page, le coin de la fenêtre.
+                        se: if footer.is_empty() { radius } else { 0 },
                         ..CornerRadius::ZERO
                     }),
             )
@@ -918,15 +926,17 @@ fn card_header(ui: &mut egui::Ui, title: &str, subtitle: &str, flow: &FlowUi) {
     ui.add_space(2.0);
 }
 
-/// Explication des modes du son original (bulle et ligne sous les réglages).
-const MODE_HELP: [&str; 3] = [
-    "Baissé : le son de l'appli baisse quand la traduction parle (niveau réglable en direct), \
-     puis revient. L'appli passe par voxbridge pendant la traduction.",
-    "Inchangé : le son de l'appli n'est pas touché, la traduction s'ajoute par-dessus. \
-     Le plus sûr : voxbridge ne modifie pas le routage de l'appli.",
-    "Coupé : tu n'entends que la traduction ; ce qui est déjà dans la langue choisie est répété. \
-     L'appli passe par voxbridge pendant la traduction.",
-];
+/// Taille de la fenêtre au lancement ; développement :
+/// `VOXBRIDGE_WINDOW=900x600` (captures à la taille minimale).
+fn window_size() -> [f32; 2] {
+    std::env::var("VOXBRIDGE_WINDOW")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some([w.parse().ok()?, h.parse().ok()?])
+        })
+        .unwrap_or([1180.0, 800.0])
+}
 
 /// Réglages d'un sens dont le changement impose de redémarrer le flux. Le
 /// niveau de l'original (mode Baissé) n'en fait pas partie : réglé en direct.
@@ -1325,7 +1335,7 @@ impl VoxApp {
         match self.page {
             Page::Settings => self.settings_page(ui),
             Page::Voice => theme::card(ui, |ui| self.outgoing_column(ui, ctx)),
-            Page::App => theme::card(ui, |ui| self.incoming_column(ui, ctx)),
+            Page::App => self.app_page(ui, ctx),
             Page::Conversation => {
                 theme::card(ui, |ui| self.subtitles_card(ui, ctx));
                 ui.add_space(16.0);
@@ -1342,7 +1352,8 @@ impl VoxApp {
     fn footer(&mut self) -> String {
         let names: &[&str] = match self.page {
             Page::Voice => &[usages::OUTGOING],
-            Page::App => &[usages::INCOMING],
+            // La page dit elle-même ce qui part en ligne, sous la chaîne.
+            Page::App => return String::new(),
             Page::Conversation => &[
                 usages::SUBTITLES,
                 usages::SUBTITLES_TRANSLATED,
@@ -1379,7 +1390,7 @@ impl VoxApp {
             None => e.sink != Sink::Google || gemini,
         });
         let mut parts = Vec::new();
-        if matches!(self.page, Page::Voice | Page::App) {
+        if self.page == Page::Voice {
             parts.push(
                 tr(
                     "Casque obligatoire.",
@@ -1600,210 +1611,6 @@ impl VoxApp {
         if engine == EngineKind::Gemini {
             transcripts(ui, "transcriptions_sortant", &self.outgoing);
         }
-    }
-
-    /// Traduction locale : langue (les sept de Pocket) et voix, chacune avec
-    /// « Télécharger » juste dessous quand elle manque ; une seule fois si
-    /// tout manque. Termine les deux lignes de la grille.
-    fn incoming_local_voice_rows(&mut self, ui: &mut egui::Ui) {
-        self.pocket_language_cell(ui, PocketChoice::Incoming, "langue_cible_entrant_local");
-        ui.end_row();
-        ui.label(theme::sub("Voix"));
-        self.pocket_voice_cell(ui, PocketChoice::Incoming, "voix_entrant_local");
-        ui.end_row();
-    }
-
-    fn incoming_column(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let local = self.cfg.incoming.flow.engine == EngineKind::Local;
-        card_header(
-            ui,
-            "Son d'une appli vers le casque",
-            if local {
-                "Traduit par Hy-MT3, phrase par phrase."
-            } else {
-                "Traduit par Gemini."
-            },
-            &self.incoming,
-        );
-        let locked = self.incoming.stopping || self.incoming.restart_pending;
-        let mut apps: Vec<String> = self
-            .nodes
-            .iter()
-            .filter(|n| n.is_foreign_app_stream())
-            .map(|n| n.app.clone())
-            .collect();
-        apps.sort();
-        apps.dedup();
-        let outputs: Vec<(String, String)> = self
-            .nodes
-            .iter()
-            .filter(|n| n.class == "Audio/Sink" && n.name != REDIRECT_SINK && n.app != OWN_APP_NAME)
-            .map(|n| (n.name.clone(), n.description.clone()))
-            .collect();
-
-        theme::section(ui, "Réglages");
-        ui.add_enabled_ui(!locked, |ui| {
-            egui::Grid::new("reglages_entrant")
-                .num_columns(2)
-                .spacing([16.0, 10.0])
-                .show(ui, |ui| {
-                    let inc = &mut self.cfg.incoming;
-                    ui.label(theme::sub("Moteur"));
-                    theme::segmented(
-                        ui,
-                        &mut inc.flow.engine,
-                        &[
-                            (
-                                EngineKind::Gemini,
-                                "Gemini · cloud",
-                                Some(
-                                    "En direct, plus de 70 langues ; l'audio est envoyé à Google.",
-                                ),
-                            ),
-                            (
-                                EngineKind::Local,
-                                "Hy-MT3 · local",
-                                Some(
-                                    "Rien ne sort de l'ordinateur : Nemotron écoute, Hy-MT3 \
-                                     traduit sur la carte NVIDIA, la voix Pocket lit. Vers \
-                                     sept langues (anglais, français, allemand, espagnol, \
-                                     italien, portugais, néerlandais), et chaque phrase est \
-                                     dite après sa fin : nettement plus tard qu'avec Gemini.",
-                                ),
-                            ),
-                        ],
-                    );
-                    ui.end_row();
-
-                    ui.label(theme::sub("Application"));
-                    let current = match &inc.app {
-                        Some(AppSelector::Name(n)) => n.clone(),
-                        None => String::new(),
-                    };
-                    egui::ComboBox::from_id_salt("appli")
-                        .width(theme::field_width(ui))
-                        .selected_text(if current.is_empty() {
-                            "choisir…".to_owned()
-                        } else {
-                            current.clone()
-                        })
-                        .show_ui(ui, |ui| {
-                            if apps.is_empty() {
-                                ui.label("aucune appli ne joue de son");
-                            }
-                            if !current.is_empty() && !apps.contains(&current) {
-                                ui.label(format!("{current} (silencieuse)"));
-                            }
-                            for app in &apps {
-                                ui.selectable_value(
-                                    &mut inc.app,
-                                    Some(AppSelector::Name(app.clone())),
-                                    app,
-                                );
-                            }
-                        });
-                    ui.end_row();
-
-                    ui.label(theme::sub("Traduire en"));
-                    if inc.flow.engine == EngineKind::Local {
-                        self.incoming_local_voice_rows(ui);
-                    } else {
-                        lang_combo(ui, "langue_cible_entrant", &mut inc.flow.target_lang);
-                        ui.end_row();
-                    }
-
-                    if self.cfg.incoming.flow.engine == EngineKind::Local {
-                        // Seulement ce qui manque, avec « Télécharger ».
-                        for model in LocalModel::INCOMING_LOCAL {
-                            if !self.local_model_present(model) {
-                                ui.label(theme::sub("À installer"));
-                                self.local_model_row(ui, model);
-                                ui.end_row();
-                            }
-                        }
-                    } else {
-                        translate_model_rows(
-                            ui,
-                            "modele_entrant",
-                            &mut self.cfg.gemini.model,
-                            &self.models,
-                        );
-                    }
-                    let inc = &mut self.cfg.incoming;
-
-                    ui.label(theme::sub("Son original"));
-                    let mut mode = match inc.original_mix {
-                        OriginalMix::Ducked { .. } => 0,
-                        OriginalMix::Unchanged => 1,
-                        OriginalMix::Muted => 2,
-                    };
-                    let level = match inc.original_mix {
-                        OriginalMix::Ducked { level } => level,
-                        _ => 0.2,
-                    };
-                    theme::segmented(
-                        ui,
-                        &mut mode,
-                        &[
-                            (0, "baissé", Some(MODE_HELP[0])),
-                            (1, "inchangé", Some(MODE_HELP[1])),
-                            (2, "coupé", Some(MODE_HELP[2])),
-                        ],
-                    );
-                    inc.original_mix = match mode {
-                        0 => OriginalMix::Ducked { level },
-                        1 => OriginalMix::Unchanged,
-                        _ => OriginalMix::Muted,
-                    };
-                    ui.end_row();
-
-                    if let OriginalMix::Ducked { level } = &mut inc.original_mix {
-                        ui.label(theme::sub("Niveau de l'original"));
-                        let mut percent = *level * 100.0;
-                        ui.add(
-                            egui::Slider::new(&mut percent, 0.0..=100.0)
-                                .suffix(" %")
-                                .custom_formatter(|v, _| number(v, 0))
-                                .custom_parser(parse_number),
-                        );
-                        *level = percent / 100.0;
-                        ui.end_row();
-                    }
-
-                    ui.label(theme::sub("Sortie"));
-                    let selected = inc
-                        .output
-                        .as_ref()
-                        .and_then(|o| outputs.iter().find(|(n, _)| n == o))
-                        .map_or("sortie par défaut".to_owned(), |(_, d)| d.clone());
-                    egui::ComboBox::from_id_salt("sortie")
-                        .width(theme::field_width(ui))
-                        .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut inc.output, None, "sortie par défaut");
-                            for (name, desc) in &outputs {
-                                ui.selectable_value(&mut inc.output, Some(name.clone()), desc);
-                            }
-                        });
-                    ui.end_row();
-                });
-        });
-        let help = match self.cfg.incoming.original_mix {
-            OriginalMix::Ducked { .. } => MODE_HELP[0],
-            OriginalMix::Unchanged => MODE_HELP[1],
-            OriginalMix::Muted => MODE_HELP[2],
-        };
-        ui.add(egui::Label::new(theme::hint(help)).wrap());
-        let issues = self.issues(Side::Incoming);
-        show_issues(ui, &issues);
-        ui.add_space(2.0);
-        ui.separator();
-        ui.add_space(2.0);
-        self.start_stop(ui, Side::Incoming, ctx, &issues);
-        let engine = self.cfg.incoming.flow.engine;
-        let rate = flows::output_rate(&self.cfg, Side::Incoming);
-        live_stats(ui, &self.incoming, rate, engine);
-        transcripts(ui, "transcriptions_entrant", &self.incoming);
     }
 }
 

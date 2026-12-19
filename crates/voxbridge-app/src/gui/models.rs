@@ -54,6 +54,25 @@ impl ModelList {
             .unwrap_or_else(|| models::label(id))
     }
 
+    /// Modèles lus chez Google, vus du registre ([`catalog::Context`]) ;
+    /// aucun : liste pas encore lue.
+    pub(super) fn catalog(&self) -> Option<Vec<voxbridge_core::catalog::GeminiModel>> {
+        let cache = self.cache.as_ref()?;
+        Some(
+            cache
+                .models
+                .iter()
+                .filter_map(|m| {
+                    m.family()
+                        .map(|family| voxbridge_core::catalog::GeminiModel {
+                            id: m.id.clone(),
+                            family,
+                        })
+                })
+                .collect(),
+        )
+    }
+
     /// Avertissement si `id` n'est plus proposé par Google pour cet usage.
     /// Identifiants des modèles de `family`, si la liste a été lue.
     pub(super) fn ids(&self, family: Family) -> Option<Vec<String>> {

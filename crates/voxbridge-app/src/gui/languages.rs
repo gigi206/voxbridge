@@ -188,6 +188,15 @@ const SPEECH: &[(&str, &str)] = &[
 /// Hauteur de la liste sous le champ de recherche, qui reste en haut.
 const LIST_HEIGHT: f32 = 240.0;
 
+/// « français » ; le code pour une langue absente de la liste.
+pub(super) fn lang_name(value: &Lang) -> String {
+    LANGUAGES
+        .iter()
+        .chain(SPEECH)
+        .find(|(c, _)| *c == value.as_str())
+        .map_or_else(|| value.to_string(), |(_, n)| (*n).to_owned())
+}
+
 /// « français (fr) » ; le code seul pour une langue absente de la liste.
 pub(super) fn lang_label(value: &Lang) -> String {
     label_in(LANGUAGES, value)

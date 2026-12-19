@@ -127,6 +127,18 @@ pub fn number_in(lang: Ui, value: f64, decimals: usize) -> String {
     }
 }
 
+/// Taille d'un fichier : « 1,3 Go », « 1.3 GB ».
+pub fn size(bytes: u64) -> String {
+    let (giga, mega, kilo) = tr(("Go", "Mo", "Ko"), ("GB", "MB", "kB"), ("GB", "MB", "KB"));
+    if bytes >= 1_000_000_000 {
+        format!("{} {giga}", number(bytes as f64 / 1e9, 1))
+    } else if bytes >= 1_000_000 {
+        format!("{} {mega}", bytes / 1_000_000)
+    } else {
+        format!("{} {kilo}", bytes.div_ceil(1_000))
+    }
+}
+
 /// Nombre saisi : virgule ou point décimal, quelle que soit la langue.
 pub fn parse_number(text: &str) -> Option<f64> {
     text.trim().replace(',', ".").parse().ok()

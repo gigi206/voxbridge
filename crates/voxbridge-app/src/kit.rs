@@ -226,6 +226,288 @@ pub fn hint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(pal().faint)).wrap());
 }
 
+/// Rôle d'un bouton.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    /// L'action principale de la page (fond plein).
+    Primary,
+    /// Une action secondaire (bordée).
+    Quiet,
+    /// Arrêter ce qui tourne (couleur « en cours »).
+    Stop,
+}
+
+/// Bouton : icône et libellé ; grisé quand `enabled` est faux.
+pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool) -> Response {
+    let p = pal();
+    let height = if kind == Button::Quiet { 32.0 } else { 40.0 };
+    let font = if kind == Button::Quiet {
+        semibold(13.5)
+    } else {
+        semibold(15.0)
+    };
+    let text = if icon.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{icon}  {label}")
+    };
+    // Taille d'abord (le texte est réécrit à sa couleur une fois l'état connu).
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(text.clone(), font.clone(), p.text)
+        .size()
+        .x;
+    let size = vec2(
+        text_w + if kind == Button::Quiet { 26.0 } else { 40.0 },
+        height,
+    );
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    let hovered = enabled && resp.hovered();
+    let radius = CornerRadius::same(if kind == Button::Quiet { 8 } else { 10 });
+    let (fill, stroke, fg) = match kind {
+        _ if !enabled => (p.well, Stroke::new(1.0, p.border), p.faint),
+        Button::Primary => (
+            if hovered {
+                mix(p.primary, p.canvas, 0.12)
+            } else {
+                p.primary
+            },
+            Stroke::NONE,
+            p.on_primary,
+        ),
+        Button::Quiet => (
+            if hovered { p.hover } else { p.surface },
+            Stroke::new(1.0, p.border_strong),
+            p.text,
+        ),
+        Button::Stop => (
+            mix(p.canvas, p.live, if hovered { 0.18 } else { 0.10 }),
+            Stroke::new(1.0, mix(p.canvas, p.live, 0.7)),
+            p.live,
+        ),
+    };
+    let painter = ui.painter();
+    painter.rect(rect, radius, fill, stroke, StrokeKind::Inside);
+    let galley = painter.layout_no_wrap(text, font, fg);
+    painter.galley(rect.center() - galley.size() / 2.0, galley, fg);
+    resp
+}
+
+/// Cadre des listes qui s'ouvrent sous un élément.
+pub fn popup_frame() -> egui::Frame {
+    let p = pal();
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.border_strong))
+        .corner_radius(CornerRadius::same(12))
+        .shadow(egui::Shadow {
+            offset: [0, 10],
+            blur: 28,
+            spread: 0,
+            color: p.shadow,
+        })
+        .inner_margin(Margin::same(8))
+}
+
+/// Titre d'une liste qui s'ouvre : ce qu'on choisit, et en quelques mots ce
+/// que c'est.
+pub fn popup_title(ui: &mut Ui, title: &str, sub: &str) {
+    let p = pal();
+    egui::Frame::new()
+        .inner_margin(Margin {
+            left: 10,
+            right: 10,
+            top: 6,
+            bottom: 2,
+        })
+        .show(ui, |ui| {
+            ui.label(RichText::new(title).font(semibold(14.5)).color(p.text));
+            if !sub.is_empty() {
+                ui.add(
+                    egui::Label::new(RichText::new(sub).font(regular(12.5)).color(p.sub)).wrap(),
+                );
+            }
+        });
+}
+
+/// Intertitre d'une liste (« Sur cet ordinateur », « En ligne »).
+pub fn list_label(ui: &mut Ui, text: &str) {
+    ui.add_space(8.0);
+    egui::Frame::new()
+        .inner_margin(Margin::symmetric(10, 0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).font(regular(12.0)).color(pal().faint));
+        });
+    ui.add_space(2.0);
+}
+
+/// Pastille : icône, texte, couleur (où tourne un moteur, ce qui lui manque).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Badge {
+    pub icon: &'static str,
+    pub text: String,
+    pub color: Color32,
+}
+
+impl Badge {
+    pub fn new(icon: &'static str, text: impl Into<String>, color: Color32) -> Self {
+        Self {
+            icon,
+            text: text.into(),
+            color,
+        }
+    }
+
+    fn galley(&self, ui: &Ui) -> std::sync::Arc<egui::Galley> {
+        ui.painter().layout_no_wrap(
+            format!("{} {}", self.icon, self.text),
+            regular(12.0),
+            self.color,
+        )
+    }
+
+    pub fn width(&self, ui: &Ui) -> f32 {
+        self.galley(ui).size().x + 14.0
+    }
+
+    /// Dessinée à `pos` (coin haut gauche) ; rend sa place.
+    pub fn paint(&self, ui: &Ui, pos: egui::Pos2) -> Rect {
+        let p = pal();
+        let galley = self.galley(ui);
+        let rect = Rect::from_min_size(pos, vec2(galley.size().x + 14.0, 22.0));
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(6),
+            mix(p.surface, self.color, 0.14),
+        );
+        ui.painter().galley(
+            pos2(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            self.color,
+        );
+        rect
+    }
+}
+
+/// Ligne d'une liste de choix : rond coché, nom, détail, pastille à droite.
+/// Grisée (sans clic) quand `enabled` est faux ; `note` dit pourquoi, ou ce
+/// que le choix change en plus.
+pub fn choice(
+    ui: &mut Ui,
+    selected: bool,
+    name: &str,
+    detail: &str,
+    badge: Option<&Badge>,
+    note: Option<&str>,
+    enabled: bool,
+) -> Response {
+    let p = pal();
+    let width = ui.available_width();
+    let badge_w = badge.map_or(0.0, |b| b.width(ui) + 10.0);
+    let text_w = (width - 36.0 - badge_w - 12.0).max(80.0);
+    let painter = ui.painter();
+    let (name_c, detail_c) = if enabled {
+        (p.text, p.sub)
+    } else {
+        (p.faint, p.faint)
+    };
+    let name_g = painter.layout(name.to_owned(), regular(14.5), name_c, text_w);
+    let detail_g = (!detail.is_empty())
+        .then(|| painter.layout(detail.to_owned(), regular(12.5), detail_c, text_w));
+    let note_g = note.map(|n| painter.layout(n.to_owned(), regular(12.0), p.warn, width - 48.0));
+    let height = 16.0
+        + name_g.size().y
+        + detail_g.as_ref().map_or(0.0, |g| g.size().y + 1.0)
+        + note_g.as_ref().map_or(0.0, |g| g.size().y + 3.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let floor = if detail.is_empty() && note.is_none() {
+        34.0
+    } else {
+        44.0
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height.max(floor)), sense);
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, CornerRadius::same(8), mix(p.surface, p.hover, 0.7));
+    } else if enabled && resp.hovered() {
+        painter.rect_filled(rect, CornerRadius::same(8), mix(p.surface, p.hover, 0.5));
+    }
+    let radio = pos2(rect.left() + 18.0, rect.top() + 8.0 + name_g.size().y / 2.0);
+    let ring = if selected {
+        p.text
+    } else if enabled {
+        p.border_strong
+    } else {
+        p.border
+    };
+    painter.circle_stroke(radio, 7.0, Stroke::new(1.5, ring));
+    if selected {
+        painter.circle_filled(radio, 3.5, p.text);
+    }
+    let mut y = rect.top() + 8.0;
+    let name_h = name_g.size().y;
+    painter.galley(pos2(rect.left() + 36.0, y), name_g, name_c);
+    y += name_h + 1.0;
+    if let Some(g) = detail_g {
+        let h = g.size().y;
+        painter.galley(pos2(rect.left() + 36.0, y), g, detail_c);
+        y += h;
+    }
+    if let Some(g) = note_g {
+        painter.galley(pos2(rect.left() + 36.0, y + 3.0), g, p.warn);
+    }
+    if let Some(b) = badge {
+        b.paint(
+            ui,
+            pos2(rect.right() - 10.0 - b.width(ui), rect.top() + 8.0),
+        );
+    }
+    resp
+}
+
+/// Barre de progression fine et son texte.
+pub fn progress(ui: &mut Ui, fraction: Option<f32>, text: &str) {
+    let p = pal();
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(160.0, 6.0), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(3), p.well);
+        let shown = fraction.unwrap_or_else(|| {
+            // Durée inconnue : un segment qui va et vient.
+            ui.ctx().request_repaint();
+            (ui.input(|i| i.time) as f32 * 0.8).fract()
+        });
+        let fill = if fraction.is_some() {
+            Rect::from_min_size(rect.min, vec2(rect.width() * shown.clamp(0.0, 1.0), 6.0))
+        } else {
+            let x = rect.left() + (rect.width() - 40.0) * shown;
+            Rect::from_min_size(pos2(x, rect.top()), vec2(40.0, 6.0))
+        };
+        ui.painter()
+            .rect_filled(fill, CornerRadius::same(3), p.text);
+        ui.label(RichText::new(text).font(regular(12.5)).color(p.sub));
+    });
+}
+
 /// Rapport de contraste WCAG entre deux couleurs.
 #[cfg(test)]
 fn contrast(a: Color32, b: Color32) -> f32 {
