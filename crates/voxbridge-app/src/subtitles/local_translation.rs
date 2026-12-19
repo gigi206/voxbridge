@@ -25,7 +25,7 @@ use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile};
 
 use crate::assistant::local_server;
 use crate::i18n::{self, tr};
-use crate::shared::OnDemand;
+use crate::shared::{Held, OnDemand};
 
 const GGUF_FILES: [PinnedFile; 1] = [(GGUF_NAME, GGUF_SIZE, GGUF_SHA256)];
 /// Attente du serveur (chargement mesuré : 2 à 4 s).
@@ -182,7 +182,7 @@ struct Hosting {
 
 impl Hosting {
     /// Le serveur en service, sinon un nouveau.
-    fn get(gguf: PathBuf) -> Result<Arc<Self>, String> {
+    fn get(gguf: PathBuf) -> Result<Arc<Held<Self>>, String> {
         SERVER.get(|h| h.exited().is_none(), || Self::launch(gguf))
     }
 

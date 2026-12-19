@@ -1,29 +1,90 @@
 //! Ressource partagée à la demande : lancée par le premier qui la demande,
 //! réutilisée tant qu'elle sert et vit, arrêtée quand le dernier la lâche
-//! (son `Drop`).
+//! (son `Drop`). Une nouvelle ne part qu'une fois l'arrêt de la précédente
+//! terminé : deux ne tiennent jamais la carte graphique ensemble.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::ops::Deref;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 
-pub struct OnDemand<T>(Mutex<Weak<T>>);
+pub struct OnDemand<T>(Mutex<Slot<T>>);
+
+struct Slot<T> {
+    current: Weak<Held<T>>,
+    /// Fin de l'arrêt de la ressource courante.
+    gone: Option<Arc<Gone>>,
+}
+
+/// Ressource tenue (se lit comme `T`).
+pub struct Held<T> {
+    value: T,
+    // Lâché après `value` : l'arrêt est fini.
+    _gone: Signal,
+}
+
+impl<T> Deref for Held<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+#[derive(Default)]
+struct Gone {
+    done: Mutex<bool>,
+    changed: Condvar,
+}
+
+struct Signal(Arc<Gone>);
+
+impl Drop for Signal {
+    fn drop(&mut self) {
+        *lock(&self.0.done) = true;
+        self.0.changed.notify_all();
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 impl<T> OnDemand<T> {
     pub const fn new() -> Self {
-        Self(Mutex::new(Weak::new()))
+        Self(Mutex::new(Slot {
+            current: Weak::new(),
+            gone: None,
+        }))
     }
 
     /// La ressource en service si `alive` la dit vivante, sinon une nouvelle,
-    /// de `launch` (un échec n'est pas gardé : le suivant réessaie).
+    /// de `launch` (un échec n'est pas gardé : le suivant réessaie). Lâchée
+    /// à l'instant par son dernier utilisateur, elle finit de s'arrêter
+    /// avant ; morte en service, elle vit tant qu'elle est tenue.
     pub fn get<E>(
         &self,
         alive: impl Fn(&T) -> bool,
         launch: impl FnOnce() -> Result<T, E>,
-    ) -> Result<Arc<T>, E> {
-        let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(running) = current.upgrade().filter(|t| alive(t)) {
-            return Ok(running);
+    ) -> Result<Arc<Held<T>>, E> {
+        let mut slot = lock(&self.0);
+        match slot.current.upgrade() {
+            Some(running) if alive(&running) => return Ok(running),
+            Some(_dead) => {}
+            None => {
+                if let Some(gone) = &slot.gone {
+                    let mut done = lock(&gone.done);
+                    while !*done {
+                        done = gone.changed.wait(done).unwrap_or_else(|e| e.into_inner());
+                    }
+                }
+            }
         }
-        let launched = Arc::new(launch()?);
-        *current = Arc::downgrade(&launched);
+        let gone = Arc::new(Gone::default());
+        let launched = Arc::new(Held {
+            value: launch()?,
+            _gone: Signal(gone.clone()),
+        });
+        slot.current = Arc::downgrade(&launched);
+        slot.gone = Some(gone);
         Ok(launched)
     }
 }
@@ -32,6 +93,7 @@ impl<T> OnDemand<T> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
 
     static LAUNCHED: AtomicUsize = AtomicUsize::new(0);
     static STOPPED: AtomicUsize = AtomicUsize::new(0);
@@ -87,5 +149,37 @@ mod tests {
         assert!(shared.get(alive, || Err::<Server, ()>(())).is_err());
         drop(shared.get(alive, launch));
         assert_eq!(count(), (4, 4));
+    }
+
+    /// Serveur long à s'arrêter.
+    struct Slow;
+
+    static STOPPING: AtomicBool = AtomicBool::new(false);
+
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            STOPPING.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(200));
+            STOPPING.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_new_server_waits_for_the_previous_one_to_stop() {
+        let shared: Arc<OnDemand<Slow>> = Arc::new(OnDemand::new());
+        let first = shared.get(|_| true, || Ok::<_, ()>(Slow)).unwrap();
+        let last_user = std::thread::spawn(move || drop(first));
+        while !STOPPING.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        let second = shared.get(
+            |_| true,
+            || {
+                assert!(!STOPPING.load(Ordering::SeqCst), "lancé pendant l'arrêt");
+                Ok::<_, ()>(Slow)
+            },
+        );
+        assert!(second.is_ok());
+        last_user.join().unwrap();
     }
 }
