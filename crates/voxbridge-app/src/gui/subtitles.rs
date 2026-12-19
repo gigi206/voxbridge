@@ -107,7 +107,35 @@ fn slot(voice: Voice) -> usize {
     }
 }
 
+/// Où en est la session, pour l'en-tête de la page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    Idle,
+    Starting,
+    Running,
+    Stopping,
+}
+
 impl SubtitlesUi {
+    pub(super) fn phase(&self) -> Phase {
+        match self.session {
+            Session::Idle => Phase::Idle,
+            Session::Starting(_) => Phase::Starting,
+            Session::Running(_) => Phase::Running,
+            Session::Stopping(_) => Phase::Stopping,
+        }
+    }
+
+    /// Arrêt demandé depuis la page (en arrière-plan).
+    pub(super) fn request_stop(&mut self) {
+        self.stop();
+    }
+
+    /// Superposition impossible ou arrêtée : pourquoi.
+    pub(super) fn overlay_error(&self) -> Option<&str> {
+        self.overlay.as_deref()
+    }
+
     /// Session ouverte, en cours d'ouverture ou d'arrêt.
     pub(super) fn busy(&self) -> bool {
         !matches!(self.session, Session::Idle)

@@ -435,6 +435,40 @@ pub fn choice(
     note: Option<&str>,
     enabled: bool,
 ) -> Response {
+    list_row(
+        ui,
+        Mark::Radio,
+        selected,
+        name,
+        detail,
+        badge,
+        note,
+        enabled,
+    )
+}
+
+/// Ligne d'une liste qui s'allume ou s'éteint : case cochée, nom, détail.
+pub fn check(ui: &mut Ui, checked: bool, name: &str, detail: &str, enabled: bool) -> Response {
+    list_row(ui, Mark::Check, checked, name, detail, None, None, enabled)
+}
+
+#[derive(PartialEq)]
+enum Mark {
+    Radio,
+    Check,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list_row(
+    ui: &mut Ui,
+    mark: Mark,
+    selected: bool,
+    name: &str,
+    detail: &str,
+    badge: Option<&Badge>,
+    note: Option<&str>,
+    enabled: bool,
+) -> Response {
     let p = pal();
     let width = ui.available_width();
     let badge_w = badge.map_or(0.0, |b| b.width(ui) + 10.0);
@@ -470,7 +504,7 @@ pub fn choice(
         resp
     };
     let painter = ui.painter();
-    if selected {
+    if selected && mark == Mark::Radio {
         painter.rect_filled(rect, CornerRadius::same(8), mix(p.surface, p.hover, 0.7));
     } else if enabled && resp.hovered() {
         painter.rect_filled(rect, CornerRadius::same(8), mix(p.surface, p.hover, 0.5));
@@ -483,9 +517,34 @@ pub fn choice(
     } else {
         p.border
     };
-    painter.circle_stroke(radio, 7.0, Stroke::new(1.5, ring));
-    if selected {
-        painter.circle_filled(radio, 3.5, p.text);
+    match mark {
+        Mark::Radio => {
+            painter.circle_stroke(radio, 7.0, Stroke::new(1.5, ring));
+            if selected {
+                painter.circle_filled(radio, 3.5, p.text);
+            }
+        }
+        Mark::Check => {
+            let square = Rect::from_center_size(radio, vec2(15.0, 15.0));
+            if selected {
+                let fill = if enabled { p.text } else { p.faint };
+                painter.rect_filled(square, CornerRadius::same(4), fill);
+                painter.text(
+                    radio,
+                    Align2::CENTER_CENTER,
+                    crate::icons::CHECK,
+                    regular(11.0),
+                    p.canvas,
+                );
+            } else {
+                painter.rect_stroke(
+                    square,
+                    CornerRadius::same(4),
+                    Stroke::new(1.5, ring),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
     }
     let mut y = rect.top() + 8.0;
     let name_h = name_g.size().y;

@@ -127,7 +127,7 @@ impl VoxApp {
     // ---- La chaîne ----
 
     /// Micros de cette machine (le micro virtuel de voxbridge exclu).
-    fn mics(&self) -> Vec<(String, String)> {
+    pub(super) fn mics(&self) -> Vec<(String, String)> {
         self.nodes
             .iter()
             .filter(|n| {
@@ -149,7 +149,7 @@ impl VoxApp {
     }
 
     /// Nom du micro par défaut du système, s'il est connu.
-    fn default_mic(&self, mics: &[(String, String)]) -> Option<String> {
+    pub(super) fn default_mic(&self, mics: &[(String, String)]) -> Option<String> {
         self.default_source
             .as_ref()
             .and_then(|d| mics.iter().find(|(n, _)| n == d))

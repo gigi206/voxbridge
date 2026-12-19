@@ -27,6 +27,7 @@ use crate::{appearance, kit, settings, theme};
 mod app_page;
 mod assistant;
 mod chain;
+mod conversation_page;
 mod dictation;
 mod languages;
 mod local_models;
@@ -38,6 +39,21 @@ mod shell;
 mod subtitles;
 mod text_models;
 mod voice_page;
+
+/// Ce qui part en ligne pendant une conversation : sous sa chaîne.
+const CONVERSATION_USAGES: &[&str] = &[
+    usages::SUBTITLES,
+    usages::SUBTITLES_TRANSLATED,
+    usages::SPEAKERS,
+];
+/// … et pour l'assistant : dans son panneau.
+const ASSISTANT_USAGES: &[&str] = &[
+    usages::RECAP,
+    usages::ASSISTANT_TEXT,
+    usages::ASSISTANT_ASK,
+    usages::ASSISTANT_CARDS,
+    usages::ASSISTANT_TRIAGE,
+];
 
 use local_models::LocalModels;
 use models::ModelList;
@@ -401,8 +417,9 @@ impl VoxApp {
             }
         }
         app.refresh_key();
-        // Aucune clé au lancement : la page où la saisir.
-        if app.key.is_none() {
+        // Aucune clé au lancement : la page où la saisir (sauf page demandée
+        // pour les essais).
+        if app.key.is_none() && std::env::var_os("VOXBRIDGE_TAB").is_none() {
             app.page = Page::Models;
         }
         app.follow_theme(&cc.egui_ctx);
@@ -1148,6 +1165,11 @@ impl VoxApp {
             Page::Settings => self.settings_page(ui),
             Page::Voice => self.voice_page(ui, ctx),
             Page::App => self.app_page(ui, ctx),
+            // Page refaite, montrée seulement pour les essais tant qu'elle
+            // n'est pas complète.
+            Page::Conversation if std::env::var_os("VOXBRIDGE_NOUVELLE").is_some() => {
+                self.conversation_page(ui, ctx)
+            }
             Page::Conversation => {
                 theme::card(ui, |ui| self.subtitles_card(ui, ctx));
                 ui.add_space(16.0);
@@ -1162,19 +1184,11 @@ impl VoxApp {
     /// Pied de page : ce qui sort de l'ordinateur sur la page choisie,
     /// d'après les moteurs choisis et les clés trouvées.
     fn footer(&mut self) -> String {
+        let conversation = [CONVERSATION_USAGES, ASSISTANT_USAGES].concat();
         let names: &[&str] = match self.page {
             // Ces pages disent elles-mêmes ce qui part en ligne, sous la chaîne.
             Page::Voice | Page::App => return String::new(),
-            Page::Conversation => &[
-                usages::SUBTITLES,
-                usages::SUBTITLES_TRANSLATED,
-                usages::SPEAKERS,
-                usages::RECAP,
-                usages::ASSISTANT_TEXT,
-                usages::ASSISTANT_ASK,
-                usages::ASSISTANT_CARDS,
-                usages::ASSISTANT_TRIAGE,
-            ],
+            Page::Conversation => &conversation,
             Page::Dictation => &[usages::DICTATION, usages::DICTATION_FIX],
             Page::Reading => &[usages::READING],
             Page::Models => {
@@ -1194,14 +1208,19 @@ impl VoxApp {
                 .to_owned();
             }
         };
+        self.online_text(names).1
+    }
+
+    /// Ce qui part en ligne pour ces usages ([`usages`]), clés et relais
+    /// compris : vrai si quelque chose part, et la phrase qui le dit.
+    pub(super) fn online_text(&mut self, names: &[&str]) -> (bool, String) {
         let keys = self.service_keys();
         let gemini = self.key.is_some();
         let online = usages::online(&self.cfg, names, |e| match &e.service {
             Some(id) => keys.get(id).copied().unwrap_or(false),
             None => e.sink != Sink::Google || gemini,
         });
-        let mut parts = Vec::new();
-        parts.push(match (online.main.join(", "), online.backup.join(", ")) {
+        let text = match (online.main.join(", "), online.backup.join(", ")) {
             (main, _) if main.is_empty() => tr(
                 "Rien ne quitte cet ordinateur.",
                 "Nothing leaves this computer.",
@@ -1218,8 +1237,8 @@ impl VoxApp {
                 format!("Sent online: {main}; {backup} only if {main} doesn't answer."),
                 format!("会发送到在线服务：{main}；仅当 {main} 无响应时发送到 {backup}。"),
             ),
-        });
-        parts.join(" ")
+        };
+        (!online.main.is_empty(), text)
     }
 }
 

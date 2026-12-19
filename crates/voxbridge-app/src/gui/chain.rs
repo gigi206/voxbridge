@@ -82,7 +82,14 @@ impl ChainViews {
 /// La chaîne d'une page et tout ce qu'on en juge, relus à chaque image.
 pub(super) struct ChainState {
     pub(super) activity: Activity,
-    pub(super) side: Side,
+    /// Le flux ou la session tourne (fils de la chaîne teintés).
+    pub(super) running: bool,
+    /// Conversation : la voie de l'appli est ouverte (traduction et
+    /// interlocuteurs en dépendent).
+    pub(super) app: bool,
+    /// Réglages figés pendant la session (conversation) : les listes
+    /// s'ouvrent, grisées, sauf celle de la sortie.
+    pub(super) frozen: bool,
     pub(super) chain: Chain,
     pub(super) langs: Langs,
     world: World,
@@ -91,6 +98,12 @@ pub(super) struct ChainState {
     issues: Vec<Issue>,
     missing: Vec<LocalModel>,
     stuck: Vec<String>,
+    /// Une étape attend une clé (Gemini ou un service), sans relais prêt.
+    no_key: bool,
+    /// Clé absente, mais un relais prêt prend la suite (conversation).
+    relayed: bool,
+    /// Modèles conseillés, sans lesquels on démarre (relais, découpage).
+    optional: Vec<LocalModel>,
     /// « Démarrer » grisé.
     pub(super) blocked: bool,
 }
@@ -178,7 +191,12 @@ fn stage_name(slot: Slot) -> String {
         Slot::Listen => tr("Écoute", "Listening", "识别"),
         Slot::Translate | Slot::LiveTranslate => tr("Traduction", "Translation", "翻译"),
         Slot::Voice => tr("Voix", "Voice", "语音"),
-        _ => tr("Étape", "Step", "步骤"),
+        Slot::Speakers => tr("Interlocuteurs", "Speakers", "说话人"),
+        Slot::Cards => tr("Fiches", "Cards", "提示卡"),
+        Slot::Ask => tr("À dire", "What to say", "回答建议"),
+        Slot::Recap => tr("Résumé", "Summary", "摘要"),
+        Slot::Triage => tr("Tri", "Triage", "筛选"),
+        Slot::Correct => tr("Correction", "Correction", "纠正"),
     }
     .to_owned()
 }
@@ -188,7 +206,12 @@ fn stage_icon(slot: Slot) -> &'static str {
         Slot::Interpret | Slot::Translate | Slot::LiveTranslate => icons::TRANSLATE,
         Slot::Listen => icons::EAR,
         Slot::Voice => icons::USER_SOUND,
-        _ => icons::CUBE,
+        Slot::Speakers => icons::USERS,
+        Slot::Cards => icons::CARDS,
+        Slot::Ask => icons::LIGHTBULB,
+        Slot::Recap => icons::NOTE,
+        Slot::Triage => icons::FUNNEL,
+        Slot::Correct => icons::PENCIL_SIMPLE,
     }
 }
 
@@ -215,13 +238,85 @@ fn stage_role(slot: Slot) -> &'static str {
             "The translation is read aloud.",
             "朗读译文。",
         ),
-        _ => "",
+        Slot::Speakers => tr(
+            "Les voix de l'appli sont distinguées.",
+            "The voices in the app are told apart.",
+            "区分应用声音中的不同说话人。",
+        ),
+        Slot::Cards => tr(
+            "Une fiche quand une réplique en appelle une.",
+            "A card when a line calls for one.",
+            "在需要时为某句话生成提示卡。",
+        ),
+        Slot::Ask => tr(
+            "Ce que vous pouvez répondre, sur demande.",
+            "What you could answer, on request.",
+            "按需提供可以回答的内容。",
+        ),
+        Slot::Recap => tr(
+            "Résume la conversation, répond à vos questions.",
+            "Sums up the conversation, answers your questions.",
+            "总结对话并回答您的问题。",
+        ),
+        Slot::Triage => tr(
+            "N'envoie que les répliques utiles.",
+            "Only sends the useful lines.",
+            "只发送有用的句子。",
+        ),
+        Slot::Correct => tr(
+            "Le texte dicté est corrigé.",
+            "The dictated text is corrected.",
+            "纠正听写的文字。",
+        ),
     }
 }
 
 /// En quelques mots, ce qui distingue un moteur ici.
-fn engine_detail(engine: &EngineId) -> &'static str {
+fn engine_detail(activity: Activity, engine: &EngineId) -> &'static str {
     match engine {
+        EngineId::Gemini(GeminiFamily::Transcribe) => tr(
+            "Le plus juste aux essais.",
+            "The most accurate in tests.",
+            "测试中最准确。",
+        ),
+        EngineId::Gemini(GeminiFamily::Text) => tr(
+            "Modèle de texte de Google.",
+            "Google text model.",
+            "Google 文本模型。",
+        ),
+        EngineId::Gemini(GeminiFamily::Speech) => {
+            tr("Voix de Google.", "Google voice.", "Google 语音。")
+        }
+        EngineId::Nemotron if activity == Activity::Conversation => tr(
+            "Rapide et léger, un peu moins juste.",
+            "Fast and light, a little less accurate.",
+            "快速轻量，准确度略低。",
+        ),
+        EngineId::Cohere if activity == Activity::Conversation => tr(
+            "Plus juste que Nemotron ; la phrase finale arrive plus tard. Plus de mémoire.",
+            "More accurate than Nemotron; the final sentence comes later. More memory.",
+            "比 Nemotron 更准确；最终句子稍晚出现。占用更多内存。",
+        ),
+        EngineId::TitaNet => tr(
+            "Légère : une voix par phrase.",
+            "Light: one voice per sentence.",
+            "轻量：每句一个声音。",
+        ),
+        EngineId::Diarizer => tr(
+            "Précise : voix suivies en continu, réponses brèves comprises.",
+            "Precise: voices followed continuously, short replies included.",
+            "精确：持续跟踪声音，包括简短回答。",
+        ),
+        EngineId::D3Mini => tr(
+            "Petit modèle de tri, sur cet ordinateur.",
+            "Small triage model, on this computer.",
+            "本机运行的小型筛选模型。",
+        ),
+        EngineId::Server => tr(
+            "Votre serveur sur cet ordinateur.",
+            "Your server on this computer.",
+            "您在本机的服务器。",
+        ),
         EngineId::Gemini(GeminiFamily::Translate) => tr(
             "En direct, plus de 70 langues.",
             "Live, more than 70 languages.",
@@ -308,34 +403,86 @@ impl VoxApp {
         }
     }
 
-    /// Chaîne, langues, états et blocages de la page de `activity`.
-    pub(super) fn chain_state(&mut self, activity: Activity, side: Side) -> ChainState {
+    /// Chaîne, langues, états et blocages de `activity` d'après le seul
+    /// registre (sans la validation d'un flux). `app` : voie de l'appli
+    /// ouverte (conversation).
+    pub(super) fn registry_state(
+        &mut self,
+        activity: Activity,
+        app: bool,
+        running: bool,
+    ) -> ChainState {
         let chain = catalog::from_config(&self.cfg, activity);
         let langs = catalog::langs(&self.cfg, activity);
         let world = self.world(activity, &langs);
-        let steps = catalog::active(activity, &chain, &langs, false);
+        let steps = catalog::active(activity, &chain, &langs, app);
         let states = world.with(|cx| catalog::check_chain(activity, &steps, &langs, cx));
-        let issues = self.issues(side);
         let missing = self.missing_models(activity, &steps, &states);
-        let errors = issues.iter().any(|i| i.severity() == Severity::Error);
-        let stuck = self.stuck_steps(&steps, &states, errors);
-        let blocked = errors
-            || !missing.is_empty()
+        let stuck = self.stuck_steps(&steps, &states, false);
+        // Clé absente : bloque, sauf si un relais prêt prend la suite (les
+        // sous-titres passent alors au moteur local).
+        let keyless: Vec<&catalog::Step> = steps
+            .iter()
+            .zip(&states)
+            .filter(|(_, a)| matches!(a, Availability::Model(State::NoKey)))
+            .map(|(s, _)| s)
+            .collect();
+        let rescued = |step: &catalog::Step| {
+            // Le relais de la traduction en direct (Hy-MT3) traduit après
+            // l'écoute : vérifié à cette place-là.
+            let slot = match step.slot {
+                Slot::LiveTranslate => Slot::Translate,
+                slot => slot,
+            };
+            world.with(|cx| {
+                step.backups
+                    .iter()
+                    .any(|b| catalog::check(activity, slot, b, &langs, cx).usable())
+            })
+        };
+        let no_key = keyless.iter().any(|s| !rescued(s));
+        let relayed = !keyless.is_empty() && !no_key;
+        let optional = if activity == Activity::Conversation {
+            self.optional_models(&missing)
+        } else {
+            Vec::new()
+        };
+        let blocked = !missing.is_empty()
             || !stuck.is_empty()
+            || no_key
             || self.pw_lost.load(std::sync::atomic::Ordering::Relaxed);
         ChainState {
             activity,
-            side,
+            running,
+            app,
+            frozen: false,
             chain,
             langs,
             world,
             steps,
             states,
-            issues,
+            issues: Vec::new(),
             missing,
             stuck,
+            no_key,
+            relayed,
+            optional,
             blocked,
         }
+    }
+
+    /// La page d'un flux (ma voix, une appli) : le registre, plus la
+    /// validation du flux.
+    pub(super) fn chain_state(&mut self, activity: Activity, side: Side) -> ChainState {
+        let running = self.flow_ui(side).running();
+        let mut cs = self.registry_state(activity, false, running);
+        cs.issues = self.issues(side);
+        if cs.issues.iter().any(|i| i.severity() == Severity::Error) {
+            // La validation dit déjà ce qui cloche avec les langues.
+            cs.stuck = self.stuck_steps(&cs.steps, &cs.states, true);
+            cs.blocked = true;
+        }
+        cs
     }
 
     /// Les étapes de moteur, telles que la page les dessine.
@@ -360,7 +507,9 @@ impl VoxApp {
                 (Slot::Voice, EngineId::Pocket) => {
                     local_models::pocket_voice_label(&self.cfg.incoming.local_voice)
                 }
-                _ => engine_detail(&pick.engine).trim_end_matches('.').to_owned(),
+                _ => engine_detail(cs.activity, &pick.engine)
+                    .trim_end_matches('.')
+                    .to_owned(),
             };
             let (badge, wanting) = match state {
                 Availability::Ready => (Some(place_badge(&pick.sink(&self.cfg.services))), false),
@@ -493,18 +642,49 @@ impl VoxApp {
         out
     }
 
+    /// Conversation : modèles des sous-titres qui manquent sans bloquer
+    /// (relais derrière Gemini, découpage de Silero, traduction du relais).
+    fn optional_models(&mut self, missing: &[LocalModel]) -> Vec<LocalModel> {
+        let mut out: Vec<LocalModel> = Vec::new();
+        for part in voxbridge_core::usages::subtitles_parts(&self.cfg.subtitles) {
+            for model in LocalModel::of_part(part) {
+                if !out.contains(&model)
+                    && !missing.contains(&model)
+                    && !self.local_model_present(model)
+                {
+                    out.push(model);
+                }
+            }
+        }
+        out
+    }
+
     /// Titre, ce que fait la page, et Démarrer / Arrêter.
     pub(super) fn page_header(
         &mut self,
         ui: &mut Ui,
         ctx: &egui::Context,
         side: Side,
-        (title, sub): (&str, &str),
+        title: (&str, &str),
         blocked: bool,
+    ) {
+        self.page_title(ui, title, 170.0, |app, ui| {
+            app.start_button(ui, ctx, side, blocked);
+        });
+    }
+
+    /// Titre, ce que fait la page, et ses boutons à droite (`buttons` :
+    /// place qu'ils prennent).
+    pub(super) fn page_title(
+        &mut self,
+        ui: &mut Ui,
+        (title, sub): (&str, &str),
+        buttons: f32,
+        add: impl FnOnce(&mut VoxApp, &mut Ui),
     ) {
         let p = pal();
         ui.horizontal(|ui| {
-            let room = (ui.available_width() - 170.0).max(200.0);
+            let room = (ui.available_width() - buttons).max(200.0);
             ui.vertical(|ui| {
                 ui.set_max_width(room);
                 ui.label(RichText::new(title).font(semibold(25.0)).color(p.text));
@@ -513,9 +693,7 @@ impl VoxApp {
                     egui::Label::new(RichText::new(sub).font(regular(14.5)).color(p.sub)).wrap(),
                 );
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.start_button(ui, ctx, side, blocked);
-            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(self, ui));
         });
     }
 
@@ -801,7 +979,7 @@ impl VoxApp {
         let n = tiles.len();
         let width = ui.available_width();
         let inline = width - GAP * (n - 1) as f32 >= TILE_MIN * n as f32;
-        let running = self.flow_ui(cs.side).running();
+        let running = cs.running;
         let mut rects: Vec<Rect> = Vec::new();
         let mut clicked: Vec<(TileKind, Response)> = Vec::new();
         if inline {
@@ -885,10 +1063,16 @@ impl VoxApp {
             popup.show(|ui| {
                 ui.set_width(POPUP_WIDTH);
                 ui.spacing_mut().item_spacing.y = 2.0;
-                match kind {
-                    TileKind::Engine(slot) => self.engine_list(ui, cs, slot),
-                    _ => list(self, ui, kind),
+                // Session en cours : seul l'affichage (la sortie) change.
+                if cs.frozen && kind != TileKind::Output {
+                    ui.disable();
                 }
+                // Les étapes de moteur : la liste du registre, puis ce que la
+                // page y ajoute.
+                if let TileKind::Engine(slot) = kind {
+                    self.engine_list(ui, cs, slot);
+                }
+                list(self, ui, kind);
             });
         }
         if let Some((text, refused)) = &self.chain_views.get(cs.activity).note {
@@ -902,7 +1086,7 @@ impl VoxApp {
         kit::popup_title(ui, &stage_name(slot), stage_role(slot));
         let offers: Vec<Offer> = cs
             .world
-            .with(|cx| catalog::offers(cs.activity, slot, &cs.chain, &cs.langs, false, cx));
+            .with(|cx| catalog::offers(cs.activity, slot, &cs.chain, &cs.langs, cs.app, cx));
         let current = cs.chain.step(slot).map(|s| s.pick.clone());
         // Jamais essayés ici : une ligne en bas, pas une rangée chacun (ils
         // ne peuvent pas servir avant un essai).
@@ -979,7 +1163,7 @@ impl VoxApp {
         let selected = current.is_some_and(|c| c.same_choice(&offer.pick));
         // Hibiki ne traduit que du français vers l'anglais : le choisir
         // règle les langues, et la ligne le dit.
-        let hibiki_langs = cs.side == Side::Outgoing
+        let hibiki_langs = cs.activity == Activity::MyVoice
             && offer.pick.engine == EngineId::Hibiki
             && offer.availability == Availability::Language;
         let enabled = selectable(&offer.availability) || hibiki_langs;
@@ -1010,7 +1194,7 @@ impl VoxApp {
             ui,
             selected,
             &name,
-            engine_detail(&offer.pick.engine),
+            engine_detail(cs.activity, &offer.pick.engine),
             badge.as_ref(),
             note.as_deref(),
             enabled,
@@ -1092,40 +1276,97 @@ impl VoxApp {
             .filter(|i| alone && missing.is_empty() || !absent(i))
             .collect();
         if !missing.is_empty() {
-            self.download_box(ui, ctx, missing);
+            self.download_box(ui, ctx, missing, true);
             ui.add_space(8.0);
         }
+        let key_said = errors
+            .iter()
+            .any(|i| matches!(i, Issue::GeminiKeyMissing { .. }));
         for issue in &errors {
             kit::callout(ui, p.warn, &issue_text(issue));
             if matches!(issue, Issue::GeminiKeyMissing { .. }) {
                 ui.add_space(6.0);
-                let open = kit::button(
-                    ui,
-                    icons::KEY,
-                    tr("Ajouter une clé", "Add a key", "添加密钥"),
-                    Button::Quiet,
-                    true,
-                );
-                if open.clicked() {
-                    self.page = Page::Models;
-                }
+                self.add_key_button(ui);
             }
             ui.add_space(6.0);
         }
-        if !errors.is_empty() || !missing.is_empty() || !stuck.is_empty() {
+        // Sans validation de flux (conversation) : la clé que le registre
+        // attend.
+        if cs.no_key && !key_said {
+            kit::callout(
+                ui,
+                p.warn,
+                tr(
+                    "Il manque une clé : ajoutez-la dans « Modèles et services ».",
+                    "A key is missing: add it in “Models and services”.",
+                    "缺少密钥：请在“模型与服务”中添加。",
+                ),
+            );
+            ui.add_space(6.0);
+            self.add_key_button(ui);
+            ui.add_space(6.0);
+        }
+        if !cs.optional.is_empty() && !cs.frozen && errors.is_empty() && stuck.is_empty() {
+            self.download_box(ui, ctx, &cs.optional, false);
+            ui.add_space(8.0);
+        }
+        if !errors.is_empty() || !missing.is_empty() || !stuck.is_empty() || cs.no_key {
             return;
         }
-        let (icon, color, text) = privacy(cs.activity, &cs.steps, &self.cfg.services);
+        if cs.relayed {
+            kit::callout(
+                ui,
+                p.sub,
+                tr(
+                    "Pas de clé Gemini : le relais sur cet ordinateur écrit à sa place. Ajoutez une clé dans « Modèles et services » pour Gemini.",
+                    "No Gemini key: the backup on this computer writes instead. Add a key in “Models and services” for Gemini.",
+                    "没有 Gemini 密钥：由本机备用引擎代为转写。如需使用 Gemini，请在“模型与服务”中添加密钥。",
+                ),
+            );
+            ui.add_space(6.0);
+        }
+        let (icon, color, text) = if cs.activity == Activity::Conversation {
+            let (sent, text) = self.online_text(super::CONVERSATION_USAGES);
+            if sent {
+                (icons::CLOUD, p.cloud, text)
+            } else {
+                (icons::SHIELD_CHECK, p.local, text)
+            }
+        } else {
+            privacy(cs.activity, &cs.steps, &self.cfg.services)
+        };
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(icon).font(regular(16.0)).color(color));
             ui.label(RichText::new(text).font(regular(13.5)).color(p.sub));
         });
     }
 
+    fn add_key_button(&mut self, ui: &mut Ui) {
+        let open = kit::button(
+            ui,
+            icons::KEY,
+            tr("Ajouter une clé", "Add a key", "添加密钥"),
+            Button::Quiet,
+            true,
+        );
+        if open.clicked() {
+            self.page = Page::Models;
+        }
+    }
+
     /// Modèles à télécharger avant de démarrer : la liste, l'état de
     /// chacun, et un seul bouton pour tout.
-    fn download_box(&mut self, ui: &mut Ui, ctx: &egui::Context, missing: &[LocalModel]) {
+    /// `required` faux : modèles conseillés (relais, découpage), sans
+    /// lesquels on démarre quand même.
+    fn download_box(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        missing: &[LocalModel],
+        required: bool,
+    ) {
         let p = pal();
+        let tone = if required { p.warn } else { p.sub };
         let states: Vec<(LocalModel, Fetch)> =
             missing.iter().map(|&m| (m, self.fetch_state(m))).collect();
         let running = states
@@ -1158,8 +1399,8 @@ impl VoxApp {
             })
             .sum();
         egui::Frame::new()
-            .fill(mix(p.canvas, p.warn, 0.07))
-            .stroke(Stroke::new(1.0, mix(p.canvas, p.warn, 0.4)))
+            .fill(mix(p.canvas, tone, 0.07))
+            .stroke(Stroke::new(1.0, mix(p.canvas, tone, 0.4)))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::symmetric(18, 14))
             .show(ui, |ui| {
@@ -1168,24 +1409,39 @@ impl VoxApp {
                     ui.label(
                         RichText::new(icons::DOWNLOAD_SIMPLE)
                             .font(regular(17.0))
-                            .color(p.warn),
+                            .color(tone),
                     );
                     ui.vertical(|ui| {
+                        let (title, sub) = if required {
+                            (
+                                tr(
+                                    "À télécharger avant de démarrer",
+                                    "To download before starting",
+                                    "开始前需下载",
+                                ),
+                                tr(
+                                    "Une seule fois : ensuite tout reste sur cet ordinateur.",
+                                    "Only once: then everything stays on this computer.",
+                                    "只需一次：之后全部保留在本机。",
+                                ),
+                            )
+                        } else {
+                            (
+                                tr(
+                                    "Conseillé, pas obligatoire",
+                                    "Recommended, not required",
+                                    "建议下载，非必需",
+                                ),
+                                tr(
+                                    "Le relais sur cet ordinateur et le découpage des phrases s'en servent.",
+                                    "Used by the backup on this computer and to split sentences.",
+                                    "本机备用引擎和断句会用到。",
+                                ),
+                            )
+                        };
+                        ui.label(RichText::new(title).font(semibold(14.5)).color(p.text));
                         ui.label(
-                            RichText::new(tr(
-                                "À télécharger avant de démarrer",
-                                "To download before starting",
-                                "开始前需下载",
-                            ))
-                            .font(semibold(14.5))
-                            .color(p.text),
-                        );
-                        ui.label(
-                            RichText::new(tr(
-                                "Une seule fois : ensuite tout reste sur cet ordinateur.",
-                                "Only once: then everything stays on this computer.",
-                                "只需一次：之后全部保留在本机。",
-                            ))
+                            RichText::new(sub)
                             .font(regular(12.8))
                             .color(p.sub),
                         );

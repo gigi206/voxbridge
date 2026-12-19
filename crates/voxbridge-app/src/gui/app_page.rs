@@ -257,7 +257,7 @@ impl VoxApp {
             .map(|AppSelector::Name(name)| name.clone())
     }
 
-    fn apps_playing(&self) -> Vec<String> {
+    pub(super) fn apps_playing(&self) -> Vec<String> {
         let mut apps: Vec<String> = self
             .nodes
             .iter()
