@@ -597,8 +597,14 @@ impl VoxApp {
                 flow.restart_pending = false;
                 if !blocked {
                     self.start(side, ctx);
-                    self.flow_mut(side).notice =
-                        Some("redémarré avec les nouveaux réglages".into());
+                    self.flow_mut(side).notice = Some(
+                        tr(
+                            "Redémarré avec les nouveaux réglages.",
+                            "Restarted with the new settings.",
+                            "已按新设置重新启动。",
+                        )
+                        .into(),
+                    );
                 }
                 continue;
             }

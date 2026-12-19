@@ -340,6 +340,15 @@ pub fn popup_title(ui: &mut Ui, title: &str, sub: &str) {
         });
 }
 
+/// Ligne choisie d'une liste déroulante : fond discret et texte plein,
+/// comme les listes de la nouvelle interface (pas l'accent bleu).
+pub fn list_look(ui: &mut Ui) {
+    let p = pal();
+    let v = ui.visuals_mut();
+    v.selection.bg_fill = mix(p.surface, p.hover, 0.85);
+    v.selection.stroke = Stroke::new(1.0, p.text);
+}
+
 /// Intertitre d'une liste (« Sur cet ordinateur », « En ligne »).
 pub fn list_label(ui: &mut Ui, text: &str) {
     ui.add_space(8.0);
@@ -382,8 +391,23 @@ impl Badge {
 
     /// Dessinée à `pos` (coin haut gauche) ; rend sa place.
     pub fn paint(&self, ui: &Ui, pos: egui::Pos2) -> Rect {
+        self.paint_within(ui, pos, f32::INFINITY)
+    }
+
+    /// Comme [`Badge::paint`], le texte coupé (« … ») au-delà de `max_width`.
+    pub fn paint_within(&self, ui: &Ui, pos: egui::Pos2, max_width: f32) -> Rect {
         let p = pal();
-        let galley = self.galley(ui);
+        let galley = if self.width(ui) <= max_width {
+            self.galley(ui)
+        } else {
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                format!("{} {}", self.icon, self.text),
+                regular(12.0),
+                self.color,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width((max_width - 14.0).max(20.0));
+            ui.painter().layout_job(job)
+        };
         let rect = Rect::from_min_size(pos, vec2(galley.size().x + 14.0, 22.0));
         ui.painter().rect_filled(
             rect,

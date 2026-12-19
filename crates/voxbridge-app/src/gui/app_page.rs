@@ -278,8 +278,11 @@ impl VoxApp {
         let states = world.with(|cx| catalog::check_chain(ACTIVITY, &steps, &langs, cx));
         let issues = self.issues(Side::Incoming);
         let missing = self.missing_models(&steps, &states);
-        let blocked = issues.iter().any(|i| i.severity() == Severity::Error)
+        let errors = issues.iter().any(|i| i.severity() == Severity::Error);
+        let stuck = self.stuck_steps(&steps, &states, errors);
+        let blocked = errors
             || !missing.is_empty()
+            || !stuck.is_empty()
             || self.pw_lost.load(std::sync::atomic::Ordering::Relaxed);
 
         self.app_header(ui, ctx, blocked);
@@ -291,12 +294,58 @@ impl VoxApp {
             self.app_chain(ui, &chain, &steps, &states, &langs, &world);
         });
         ui.add_space(12.0);
-        self.app_status(ui, ctx, &steps, &issues, &missing);
+        self.app_status(ui, ctx, &steps, &issues, &missing, &stuck);
         // Les phrases avant les réglages : c'est ce qu'on regarde en marche.
         ui.add_space(26.0);
         self.app_live(ui);
         ui.add_space(26.0);
         self.app_options(ui);
+    }
+
+    /// Étapes choisies qui ne peuvent pas tourner, et pourquoi (les
+    /// téléchargements ont leur propre encadré ; une langue refusée est déjà
+    /// dite par la validation quand elle a trouvé quelque chose).
+    fn stuck_steps(
+        &self,
+        steps: &[catalog::Step],
+        states: &[Availability],
+        validated: bool,
+    ) -> Vec<String> {
+        steps
+            .iter()
+            .zip(states)
+            .filter_map(|(step, state)| {
+                let (stage, name) = (stage_name(step.slot), self.pick_name(&step.pick));
+                Some(match state {
+                    Availability::Gpu => tr(
+                        format!("{stage} : {name} demande une carte graphique plus grande que celle-ci ; choisissez un autre moteur."),
+                        format!("{stage}: {name} needs a bigger graphics card than this one; pick another engine."),
+                        format!("{stage}：{name} 需要更大的显卡，请选择其他引擎。"),
+                    ),
+                    Availability::Language if !validated => tr(
+                        format!("{stage} : {name} ne prend pas en charge ces langues ; changez la langue ou le moteur."),
+                        format!("{stage}: {name} doesn't support these languages; change the language or the engine."),
+                        format!("{stage}：{name} 不支持这些语言，请更换语言或引擎。"),
+                    ),
+                    Availability::Unknown => tr(
+                        format!("{stage} : moteur inconnu de cette version ; choisissez-en un autre."),
+                        format!("{stage}: engine unknown to this version; pick another one."),
+                        format!("{stage}：此版本不认识该引擎，请另选一个。"),
+                    ),
+                    Availability::Model(state)
+                        if state.unavailable() && *state != State::NoKey =>
+                    {
+                        let why = state_text(state);
+                        tr(
+                            format!("{stage} : {name} ({why}) ; choisissez-en un autre."),
+                            format!("{stage}: {name} ({why}); pick another one."),
+                            format!("{stage}：{name}（{why}），请另选一个。"),
+                        )
+                    }
+                    _ => return None,
+                })
+            })
+            .collect()
     }
 
     fn world(&mut self, langs: &Langs) -> World {
@@ -562,9 +611,23 @@ impl VoxApp {
                 .color(p.sub),
         );
         let before = self.cfg.incoming.flow.target_lang.clone();
+        let open = self.app_view.open.as_deref() == Some("vers");
+        if open {
+            self.app_view.open = None;
+        }
+        let open_list = |ui: &Ui| {
+            if open {
+                // Comme egui : l'identifiant du bouton, puis « popup ».
+                let id = ui
+                    .make_persistent_id(egui::IdSalt::new("appli_vers"))
+                    .with("popup");
+                Popup::open_id(ui.ctx(), id);
+            }
+        };
         let target = &mut self.cfg.incoming.flow.target_lang;
         if mode == Mode::Interpreter {
             combo(ui, &mut |ui| {
+                open_list(ui);
                 languages::lang_combo(ui, "appli_vers", target)
             });
         } else {
@@ -573,6 +636,7 @@ impl VoxApp {
                 _ => &POCKET_LANGUAGES,
             };
             combo(ui, &mut |ui| {
+                open_list(ui);
                 languages::lang_combo_among(ui, "appli_vers", target, codes);
             });
         }
@@ -1157,7 +1221,9 @@ impl VoxApp {
             .iter()
             .filter(|o| o.availability != Availability::Reserved)
             .partition(|o| {
+                // Les services de l'utilisateur restent en vue, grisés.
                 o.availability == Availability::Untried
+                    && !matches!(o.pick.engine, EngineId::Service(_))
                     && !current.as_ref().is_some_and(|c| c.same_choice(&o.pick))
             });
         let (local, online): (Vec<&Offer>, Vec<&Offer>) = shown
@@ -1271,13 +1337,23 @@ impl VoxApp {
         steps: &[catalog::Step],
         issues: &[Issue],
         missing: &[LocalModel],
+        stuck: &[String],
     ) {
         let p = pal();
+        for text in stuck {
+            kit::callout(ui, p.warn, text);
+            ui.add_space(6.0);
+        }
         let errors: Vec<&Issue> = issues
             .iter()
             .filter(|i| i.severity() == Severity::Error)
-            // Les modèles absents ont leur propre ligne, avec « Télécharger ».
-            .filter(|i| missing.is_empty() || !matches!(i, Issue::LocalMissing(_)))
+            .collect();
+        // « Modèle absent » : déjà dit par l'encadré des téléchargements, ou
+        // conséquence d'un autre problème (une langue sans voix).
+        let alone = errors.len() == 1 && missing.is_empty() && stuck.is_empty();
+        let errors: Vec<&Issue> = errors
+            .into_iter()
+            .filter(|i| alone || !matches!(i, Issue::LocalMissing(_)))
             .collect();
         if !missing.is_empty() {
             self.download_box(ui, ctx, missing);
@@ -1300,7 +1376,7 @@ impl VoxApp {
             }
             ui.add_space(6.0);
         }
-        if !errors.is_empty() || !missing.is_empty() {
+        if !errors.is_empty() || !missing.is_empty() || !stuck.is_empty() {
             return;
         }
         let (icon, color, text) = privacy(steps, &self.cfg.services);
@@ -1664,12 +1740,26 @@ impl VoxApp {
             let title = tr("Phrases traduites", "Translated sentences", "已翻译的句子");
             ui.label(RichText::new(title).font(semibold(16.0)).color(p.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(cost) = self.gemini_cost() {
+                    ui.label(RichText::new(cost).font(regular(12.8)).color(p.faint))
+                        .on_hover_text(tr(
+                            "Estimation d'après ce que Google a compté depuis le démarrage.",
+                            "Estimate from what Google counted since the start.",
+                            "根据 Google 自开始以来的计数估算。",
+                        ));
+                    ui.label(RichText::new("·").font(regular(12.8)).color(p.faint));
+                }
                 if let Some(text) = self.live_state() {
                     ui.label(RichText::new(text).font(regular(12.8)).color(p.faint));
                 }
             });
         });
         ui.add_space(8.0);
+        // Ce que le moteur signale en marche (phrase sautée, reconnexion…).
+        if let Some(notice) = self.incoming.notice.as_ref().filter(|_| running) {
+            kit::hint(ui, notice);
+            ui.add_space(6.0);
+        }
         if let Some(e) = &self.incoming.error {
             kit::callout(ui, p.live, e);
             ui.add_space(8.0);
@@ -1749,6 +1839,21 @@ impl VoxApp {
             });
     }
 
+    /// Coût estimé de la séance avec l'interprète en ligne.
+    fn gemini_cost(&self) -> Option<String> {
+        let flow = &self.incoming;
+        let gemini = self.cfg.incoming.flow.engine == EngineKind::Gemini;
+        (gemini && flow.tokens.0 > 0).then(|| {
+            let cost = flow.tokens.0 as f64 * super::PRICE_INPUT / 1e6
+                + flow.tokens.1 as f64 * super::PRICE_OUTPUT / 1e6;
+            tr(
+                format!("environ {} $", number(cost, 3)),
+                format!("about ${}", number(cost, 3)),
+                format!("约 {} 美元", number(cost, 3)),
+            )
+        })
+    }
+
     /// Où en est la traduction, en une ligne (à droite de « En direct »).
     fn live_state(&self) -> Option<String> {
         let flow = &self.incoming;
@@ -1783,9 +1888,9 @@ impl VoxApp {
         {
             let app = self.chosen_app().unwrap_or_default();
             return Some(tr(
-                format!("En attente du son de {app}."),
-                format!("Waiting for sound from {app}."),
-                format!("正在等待 {app} 的声音。"),
+                format!("En attente du son de {app}"),
+                format!("Waiting for sound from {app}"),
+                format!("正在等待 {app} 的声音"),
             ));
         }
         let delay = flow.offsets.as_ref().and_then(|o| o.percentile(0.5))?;
@@ -2005,7 +2110,7 @@ fn paint_tile(ui: &Ui, rect: Rect, tile: &Tile, hovered: bool, open: bool) {
     let detail = painter.layout(tile.detail.clone(), regular(13.0), p.sub, inner.width());
     painter.galley(inner.left_top() + vec2(0.0, 26.0 + name_h), detail, p.sub);
     if let Some(badge) = &tile.badge {
-        badge.paint(ui, inner.left_bottom() - vec2(0.0, 22.0));
+        badge.paint_within(ui, inner.left_bottom() - vec2(0.0, 22.0), inner.width());
     }
 }
 
@@ -2097,6 +2202,34 @@ mod tests {
             assert!(!text.contains("flux entrant"), "{text}");
             assert!(!text.is_empty());
         }
+    }
+
+    /// Un choix fait dans une liste s'écrit dans la configuration et se
+    /// relit tel quel (Cohere à l'écoute, siwis à la voix).
+    #[test]
+    fn a_choice_is_written_and_read_back() {
+        use voxbridge_core::config::{AppConfig, LocalAsr, LocalVoice};
+        let mut cfg = AppConfig::default();
+        let (steps, _) = catalog::switch(
+            ACTIVITY,
+            &catalog::from_config(&cfg, ACTIVITY),
+            Slot::Interpret,
+            false,
+        );
+        catalog::apply(&mut cfg, ACTIVITY, &steps).unwrap();
+        assert_eq!(cfg.incoming.flow.engine, EngineKind::Local);
+        for (slot, engine) in [
+            (Slot::Listen, EngineId::Cohere),
+            (Slot::Voice, EngineId::Siwis),
+        ] {
+            let chain = catalog::from_config(&cfg, ACTIVITY);
+            let (next, _) = catalog::choose(ACTIVITY, &chain, slot, Pick::engine(engine.clone()));
+            catalog::apply(&mut cfg, ACTIVITY, &next).unwrap();
+            let read = catalog::from_config(&cfg, ACTIVITY);
+            assert_eq!(read.on(slot).map(|s| &s.pick.engine), Some(&engine));
+        }
+        assert_eq!(cfg.incoming.local_asr, LocalAsr::Cohere);
+        assert_eq!(cfg.incoming.local_reader, LocalVoice::Siwis);
     }
 
     #[test]

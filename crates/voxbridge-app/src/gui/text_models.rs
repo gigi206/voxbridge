@@ -324,6 +324,7 @@ pub(super) fn text_model_combo(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .selected_text(selected)
         .show_ui(ui, |ui| {
+            crate::kit::list_look(ui);
             let mut search = ui.data(|d| d.get_temp::<Search>(search_id));
             let opening = search.is_none();
             let search = search.get_or_insert_default();
