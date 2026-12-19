@@ -400,7 +400,7 @@ pub fn start(port: u16) -> Start {
         return Start::Answering;
     }
     let Some(gguf) = find_gguf() else {
-        return Start::Failed("modèle d3-mini introuvable sur cette machine".into());
+        return Start::Failed("il n'est pas téléchargé".into());
     };
     let launched = launch("d3-mini", VRAM_NEEDED_MIB, "le tri", |device| {
         local_decision::server_args(&gguf, port, device)

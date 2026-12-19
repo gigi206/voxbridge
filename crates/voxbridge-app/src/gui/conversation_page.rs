@@ -171,9 +171,17 @@ impl VoxApp {
                                     .color(p.faint),
                             );
                         }
-                        ui.label(RichText::new(tile.icon).font(regular(13.5)).color(p.faint))
+                        // Icône et nom d'un bloc : passent à la ligne ensemble.
+                        let mut item = egui::text::LayoutJob::default();
+                        let format = |color| egui::TextFormat {
+                            font_id: regular(13.5),
+                            color,
+                            ..Default::default()
+                        };
+                        item.append(tile.icon, 0.0, format(p.faint));
+                        item.append(&tile.name, 6.0, format(p.sub));
+                        ui.add(egui::Label::new(item).extend())
                             .on_hover_text(&tile.stage);
-                        ui.label(RichText::new(&tile.name).font(regular(13.5)).color(p.sub));
                     }
                 });
             });

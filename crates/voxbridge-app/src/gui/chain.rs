@@ -115,6 +115,15 @@ pub(super) struct ChainState {
 }
 
 impl ChainState {
+    /// `pick` peut servir à `slot` tel quel (un secours, par exemple).
+    pub(super) fn usable(&self, slot: Slot, pick: &Pick) -> bool {
+        let step = catalog::Step::new(slot, pick.clone());
+        self.world
+            .with(|cx| catalog::check_chain(self.activity, &[step], &self.langs, cx))
+            .first()
+            .is_some_and(Availability::usable)
+    }
+
     /// Ce que la page sait de plus et qui empêche de démarrer (un appareil
     /// débranché) : dit sous la chaîne, « Démarrer » grisé.
     pub(super) fn block(&mut self, why: String) {
@@ -170,11 +179,38 @@ const SEARCH_FROM: usize = 8;
 
 /// Clavier d'une longue liste, à cette image.
 struct Nav {
+    /// La liste vient de s'ouvrir : la surbrillance part du choix actuel.
+    fresh: bool,
     /// Le texte cherché a changé : la surbrillance revient en tête.
     changed: bool,
     down: usize,
     up: usize,
     enter: bool,
+}
+
+/// Surbrillance d'une longue liste de `len` lignes après les touches de
+/// `nav` : `kept` celle d'avant, `start` le choix actuel. Rend la ligne, et
+/// si elle vient de bouger (à amener en vue).
+fn cursor_after(
+    kept: Option<usize>,
+    start: Option<usize>,
+    nav: &Nav,
+    len: usize,
+) -> (Option<usize>, bool) {
+    let mut cursor = if nav.fresh { start } else { kept };
+    if nav.changed {
+        cursor = (len > 0).then_some(0);
+    }
+    let mut moved = false;
+    if nav.down + nav.up > 0 && len > 0 {
+        cursor = Some(match cursor {
+            Some(c) => step(c, len, nav.down, nav.up),
+            // Rien en surbrillance : ↓ allume la première ligne.
+            None => step(0, len, nav.down.saturating_sub(1), nav.up),
+        });
+        moved = true;
+    }
+    (cursor.filter(|&c| c < len), moved)
 }
 
 /// Comment montrer une ligne de choix.
@@ -1231,11 +1267,21 @@ impl VoxApp {
                 "当所选模型无响应时代为回答：回答建议、提示卡和摘要。",
             ),
         );
-        self.backup_rows(ui, cs, slot, opened);
+        self.backup_rows(ui, cs, slot, true, opened);
     }
 
     /// « Aucun », puis les autres choix possibles : le secours de l'étape.
-    pub(super) fn backup_rows(&mut self, ui: &mut Ui, cs: &ChainState, slot: Slot, opened: bool) {
+    /// `alone` : seule liste de sa fenêtre (tuile « Secours ») ; elle prend
+    /// le focus et se ferme sur un choix. Sinon (dans « Tri »), la fenêtre
+    /// reste ouverte : le seuil du secours apparaît dessous.
+    pub(super) fn backup_rows(
+        &mut self,
+        ui: &mut Ui,
+        cs: &ChainState,
+        slot: Slot,
+        alone: bool,
+        opened: bool,
+    ) {
         // Relue telle qu'écrite : rien de ce que la page montre à la place.
         let chain = catalog::from_config(&self.cfg, cs.activity);
         let Some(step) = chain.step(slot).cloned() else {
@@ -1245,13 +1291,13 @@ impl VoxApp {
             .world
             .with(|cx| catalog::offers(cs.activity, slot, &chain, &cs.langs, cs.app, cx));
         offers.retain(|o| selectable(&o.availability) && !o.pick.same_choice(&step.pick));
-        let nav = self.offer_search(ui, ("secours", cs.activity, slot), &mut offers, opened);
+        let nav = self.offer_search(ui, ("secours", cs.activity, slot), &mut offers, alone);
         let current = step.backups.first().cloned();
         let (lit, scroll) = match &nav {
             Some(nav) => {
                 let order: Vec<&Offer> = offers.iter().collect();
                 let key = ("secours", cs.activity, slot);
-                Self::nav_cursor(ui, key, nav, &order, current.as_ref(), opened)
+                Self::nav_cursor(ui, key, nav, &order, current.as_ref())
             }
             None => (None, false),
         };
@@ -1302,6 +1348,9 @@ impl VoxApp {
                     if (resp.clicked() || (lit && enter)) && !selected {
                         chosen = Some(Some(offer.pick.clone()));
                     }
+                    if selected && lit && enter && alone {
+                        ui.close();
+                    }
                 }
             });
         if let Some(pick) = chosen {
@@ -1310,7 +1359,9 @@ impl VoxApp {
                 s.backups = pick.into_iter().collect();
             }
             self.apply_chain(cs.activity, &next, &[]);
-            ui.close();
+            if alone {
+                ui.close();
+            }
         }
     }
 
@@ -1351,14 +1402,16 @@ impl VoxApp {
     }
 
     /// Longue liste (modèles de texte) : triée par fournisseur puis par nom
-    /// (« 3b » avant « 14b »), un champ pour la réduire, vidé à l'ouverture,
-    /// et les flèches du clavier. Rien pour une liste courte.
+    /// (« 3b » avant « 14b »), un champ pour la réduire, vidé chaque fois que
+    /// la liste revient à l'écran, et les flèches du clavier tant que ce champ
+    /// a le focus. `take_focus` : seule liste de sa fenêtre, son champ prend
+    /// le focus à l'ouverture. Rien pour une liste courte.
     fn offer_search(
         &self,
         ui: &mut Ui,
         key: impl std::hash::Hash + std::fmt::Debug,
         offers: &mut Vec<Offer>,
-        opened: bool,
+        take_focus: bool,
     ) -> Option<Nav> {
         if offers.len() <= SEARCH_FROM {
             return None;
@@ -1374,13 +1427,36 @@ impl VoxApp {
                 })
         });
         let id = ui.id().with(("recherche", key));
-        let mut query: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
-        if opened {
-            query.clear();
-        }
+        let field_id = id.with("champ");
+        // Pas montrée à l'image d'avant : la fenêtre vient de s'ouvrir.
+        let frame = ui.ctx().cumulative_frame_nr();
+        let seen: Option<u64> = ui.data_mut(|d| d.get_temp(id.with("vue")));
+        let fresh = seen.is_none_or(|f| f + 1 < frame);
+        ui.data_mut(|d| d.insert_temp(id.with("vue"), frame));
+        let mut query: String = if fresh {
+            String::new()
+        } else {
+            ui.data_mut(|d| d.get_temp(id)).unwrap_or_default()
+        };
+        // Les touches vont à la liste dont le champ a le focus, prises avant
+        // lui : il garderait les flèches pour son curseur, et perdrait le
+        // focus sur Entrée.
+        let keys = ui.memory(|m| m.has_focus(field_id));
+        let (down, up, enter) = if keys {
+            ui.input_mut(|i| {
+                (
+                    i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                )
+            })
+        } else {
+            (0, 0, false)
+        };
         ui.add_space(4.0);
         let field = ui.add(
             egui::TextEdit::singleline(&mut query)
+                .id(field_id)
                 .hint_text(tr(
                     "Chercher un modèle, un service",
                     "Search a model, a service",
@@ -1388,7 +1464,7 @@ impl VoxApp {
                 ))
                 .desired_width(f32::INFINITY),
         );
-        if opened {
+        if fresh && take_focus {
             field.request_focus();
         }
         ui.add_space(4.0);
@@ -1409,16 +1485,10 @@ impl VoxApp {
                 );
             }
         }
-        let (down, up, enter) = ui.input_mut(|i| {
-            (
-                i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                i.key_pressed(egui::Key::Enter),
-            )
-        });
         let changed = field.changed();
         ui.data_mut(|d| d.insert_temp(id, query));
         Some(Nav {
+            fresh,
             changed,
             down,
             up,
@@ -1435,27 +1505,13 @@ impl VoxApp {
         nav: &Nav,
         order: &[&Offer],
         current: Option<&Pick>,
-        opened: bool,
     ) -> (Option<Pick>, bool) {
         let id = ui.id().with(("curseur", key));
-        let mut cursor: Option<usize> = ui.data_mut(|d| d.get_temp(id)).flatten();
-        if opened {
-            cursor = order
-                .iter()
-                .position(|o| current.is_some_and(|c| c.same_choice(&o.pick)));
-        }
-        if nav.changed {
-            cursor = (!order.is_empty()).then_some(0);
-        }
-        let mut scroll = false;
-        if nav.down + nav.up > 0 && !order.is_empty() {
-            cursor = Some(match cursor {
-                Some(c) => step(c, order.len(), nav.down, nav.up),
-                None => step(0, order.len(), nav.down.saturating_sub(1), nav.up),
-            });
-            scroll = true;
-        }
-        cursor = cursor.filter(|&c| c < order.len());
+        let kept: Option<usize> = ui.data_mut(|d| d.get_temp(id)).flatten();
+        let start = order
+            .iter()
+            .position(|o| current.is_some_and(|c| c.same_choice(&o.pick)));
+        let (cursor, scroll) = cursor_after(kept, start, nav, order.len());
         ui.data_mut(|d| d.insert_temp(id, cursor));
         (cursor.map(|c| order[c].pick.clone()), scroll)
     }
@@ -1503,14 +1559,7 @@ impl VoxApp {
                     .copied()
                     .filter(|o| selectable(&o.availability))
                     .collect();
-                Self::nav_cursor(
-                    ui,
-                    (cs.activity, slot),
-                    nav,
-                    &order,
-                    current.as_ref(),
-                    opened,
-                )
+                Self::nav_cursor(ui, (cs.activity, slot), nav, &order, current.as_ref())
             }
             None => (None, false),
         };
@@ -1566,11 +1615,19 @@ impl VoxApp {
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(10, 4))
                 .show(ui, |ui| {
-                    let text = tr(
-                        format!("{n} autre(s) choix pas encore essayé(s) dans cette chaîne : leur délai n'a pas été mesuré."),
-                        format!("{n} other choice(s) not tried in this chain yet: their delay hasn't been measured."),
-                        format!("另有 {n} 个选项尚未在此流程中测试：延迟尚未测量。"),
-                    );
+                    let text = if n == 1 {
+                        tr(
+                            "Un autre choix pas encore essayé dans cette chaîne : son délai n'a pas été mesuré.".to_owned(),
+                            "One other choice not tried in this chain yet: its delay hasn't been measured.".to_owned(),
+                            "另有 1 个选项尚未在此流程中测试：延迟尚未测量。".to_owned(),
+                        )
+                    } else {
+                        tr(
+                            format!("{n} autres choix pas encore essayés dans cette chaîne : leur délai n'a pas été mesuré."),
+                            format!("{n} other choices not tried in this chain yet: their delay hasn't been measured."),
+                            format!("另有 {n} 个选项尚未在此流程中测试：延迟尚未测量。"),
+                        )
+                    };
                     ui.add(
                         egui::Label::new(RichText::new(text).font(regular(12.5)).color(pal().faint))
                             .wrap()
@@ -1881,9 +1938,9 @@ impl VoxApp {
                                     "筛选需要下载",
                                 ),
                                 tr(
-                                    "Sans lui, le tri ne tourne pas : chaque réplique part, avec bien plus d'appels. Une seule fois : ensuite tout reste sur cet ordinateur.",
-                                    "Without it, triage doesn't run: every line is sent, with far more calls. Only once: then everything stays on this computer.",
-                                    "没有它，筛选无法运行：每句话都会发送，调用次数多得多。只需一次：之后全部保留在本机。",
+                                    "Le tri choisi en a besoin. Une seule fois : ensuite tout reste sur cet ordinateur.",
+                                    "The chosen triage needs it. Only once: then everything stays on this computer.",
+                                    "所选筛选需要它。只需一次：之后全部保留在本机。",
                                 ),
                             )
                         } else {
@@ -2582,6 +2639,61 @@ fn hibiki_version(w: HibikiWeights) -> (String, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Flèches d'une longue liste : à l'ouverture, la surbrillance part du
+    /// choix actuel ; une recherche la ramène en tête ; elle s'arrête aux
+    /// deux bouts ; sans rien d'allumé, ↓ allume la première ligne.
+    #[test]
+    fn the_lit_row_follows_the_keys() {
+        let nav = |fresh, changed, down, up| Nav {
+            fresh,
+            changed,
+            down,
+            up,
+            enter: false,
+        };
+        // Ouverture sur le 3e choix, rien d'appuyé : il est allumé, sans défiler.
+        assert_eq!(
+            cursor_after(Some(7), Some(2), &nav(true, false, 0, 0), 10),
+            (Some(2), false)
+        );
+        // Ensuite la ligne gardée compte, plus le choix actuel.
+        assert_eq!(
+            cursor_after(Some(5), Some(2), &nav(false, false, 1, 0), 10),
+            (Some(6), true)
+        );
+        assert_eq!(
+            cursor_after(Some(9), None, &nav(false, false, 3, 0), 10),
+            (Some(9), true)
+        );
+        assert_eq!(
+            cursor_after(Some(1), None, &nav(false, false, 0, 4), 10),
+            (Some(0), true)
+        );
+        // Recherche tapée : en tête ; liste vide : rien.
+        assert_eq!(
+            cursor_after(Some(5), None, &nav(false, true, 0, 0), 4),
+            (Some(0), false)
+        );
+        assert_eq!(
+            cursor_after(Some(5), None, &nav(false, true, 1, 0), 0),
+            (None, false)
+        );
+        // Aucun choix actuel dans la liste : ↓ allume la première, ↓↓ la deuxième.
+        assert_eq!(
+            cursor_after(None, None, &nav(true, false, 1, 0), 10),
+            (Some(0), true)
+        );
+        assert_eq!(
+            cursor_after(None, None, &nav(false, false, 2, 0), 10),
+            (Some(1), true)
+        );
+        // Liste réduite sous la ligne gardée : plus rien d'allumé.
+        assert_eq!(
+            cursor_after(Some(8), None, &nav(false, false, 0, 0), 3),
+            (None, false)
+        );
+    }
 
     /// Chaque problème a un texte dans les trois langues, sans le préfixe
     /// technique de l'ancien message (« flux entrant : »).

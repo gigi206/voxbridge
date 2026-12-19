@@ -3,8 +3,6 @@
 //! session, ce qu'il a produit (réponses, fiches, résumés et questions).
 //! Logique : [`super::assistant`] et [`super::recap`].
 
-use std::time::Duration;
-
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke, Ui};
 use voxbridge_core::assistant::CardKind;
 use voxbridge_core::calibration;
@@ -359,7 +357,7 @@ impl VoxApp {
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut t.base_url)
-                        .hint_text("http://127.0.0.1:8899/v1")
+                        .hint_text("http://127.0.0.1:8080/v1")
                         .desired_width(f32::INFINITY),
                 );
             });
@@ -389,7 +387,7 @@ impl VoxApp {
         ui.add_space(8.0);
         kit::list_label(ui, tr("Secours du tri", "Triage backup", "筛选备用"));
         let acs = self.assistant_state(false);
-        self.backup_rows(ui, &acs, Slot::Triage, false);
+        self.backup_rows(ui, &acs, Slot::Triage, false, false);
         let backup_engine = chain
             .step(Slot::Triage)
             .and_then(|s| s.backups.first())
@@ -763,11 +761,12 @@ impl VoxApp {
                 }
             }
             // Le tri (avec les fiches) : sans lui, l'assistant tourne quand
-            // même, chaque réplique part.
+            // même ; son secours prend le relais, sinon chaque réplique part.
             if auto
                 && triage
                 && let Some((step, state)) = state_of(Slot::Triage)
             {
+                let backup = step.backups.first().cloned();
                 let (steps, states) = (vec![step], vec![state]);
                 let missing = self.missing_models(acs.activity, &steps, &states);
                 if !missing.is_empty() {
@@ -775,23 +774,49 @@ impl VoxApp {
                     ui.add_space(8.0);
                 }
                 let mut why = self.stuck_steps(&steps, &states, false);
+                if !missing.is_empty() {
+                    why.push(
+                        tr(
+                            "il n'est pas téléchargé",
+                            "it isn't downloaded",
+                            "它尚未下载",
+                        )
+                        .to_owned(),
+                    );
+                }
                 if no_key(Slot::Triage) {
                     why.push(tr("il n'a pas de clé", "it has no key", "它没有密钥").to_owned());
                 }
+                let relay = backup.filter(|b| acs.usable(Slot::Triage, b));
+                let relay = relay.map(|b| self.pick_name(&b));
                 for w in &why {
-                    kit::callout(
-                        ui,
-                        p.warn,
-                        &tr(
-                            format!(
-                                "Le tri ne tournera pas ({w}) : chaque réplique partira, avec bien plus d'appels."
+                    match &relay {
+                        Some(name) => kit::hint(
+                            ui,
+                            &tr(
+                                format!(
+                                    "Le tri choisi ne tournera pas ({w}) : son secours, {name}, prend le relais."
+                                ),
+                                format!(
+                                    "The chosen triage won't run ({w}): its backup, {name}, takes over."
+                                ),
+                                format!("所选筛选无法运行（{w}）：由备用 {name} 接替。"),
                             ),
-                            format!(
-                                "Triage won't run ({w}): every line will be sent, with far more calls."
-                            ),
-                            format!("筛选无法运行（{w}）：每句话都会发送，调用次数多得多。"),
                         ),
-                    );
+                        None => kit::callout(
+                            ui,
+                            p.warn,
+                            &tr(
+                                format!(
+                                    "Le tri ne tournera pas ({w}) : chaque réplique partira, avec bien plus d'appels."
+                                ),
+                                format!(
+                                    "Triage won't run ({w}): every line will be sent, with far more calls."
+                                ),
+                                format!("筛选无法运行（{w}）：每句话都会发送，调用次数多得多。"),
+                            ),
+                        ),
+                    }
                     ui.add_space(6.0);
                 }
                 if no_key(Slot::Triage) {
@@ -1189,15 +1214,29 @@ impl VoxApp {
                         }
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            for piece in line {
+                            // Ponctuation collée à l'heure citée qui la
+                            // précède : jamais seule en début de ligne.
+                            let mut glued = String::new();
+                            for (i, piece) in line.iter().enumerate() {
                                 match piece {
                                     Piece::Text(text) => {
-                                        ui.label(
-                                            RichText::new(text).font(regular(13.5)).color(p.text),
-                                        );
+                                        let rest = &text[glued.len()..];
+                                        glued.clear();
+                                        if !rest.is_empty() {
+                                            ui.label(
+                                                RichText::new(rest)
+                                                    .font(regular(13.5))
+                                                    .color(p.text),
+                                            );
+                                        }
                                     }
                                     Piece::Cited(lines) => {
-                                        for (n, line) in lines.iter().enumerate() {
+                                        if let Some(Piece::Text(next)) = line.get(i + 1)
+                                            && !lines.is_empty()
+                                        {
+                                            glued = leading_punctuation(next).to_owned();
+                                        }
+                                        for (n, cited) in lines.iter().enumerate() {
                                             if n > 0 {
                                                 ui.label(
                                                     RichText::new(", ")
@@ -1205,19 +1244,10 @@ impl VoxApp {
                                                         .color(p.faint),
                                                 );
                                             }
-                                            let time = RichText::new(clock(line.at))
-                                                .font(regular(12.0))
-                                                .color(p.cloud);
-                                            if ui
-                                                .link(time)
-                                                .on_hover_text(tr(
-                                                    "Voir ce passage dans la conversation",
-                                                    "See this passage in the conversation",
-                                                    "在对话中查看这一段",
-                                                ))
-                                                .clicked()
-                                            {
-                                                clicked = Some(*line);
+                                            let last = n + 1 == lines.len();
+                                            let tail = if last { glued.as_str() } else { "" };
+                                            if cited_time(ui, cited.at, tail).clicked() {
+                                                clicked = Some(*cited);
                                             }
                                         }
                                     }
@@ -1292,6 +1322,53 @@ fn note(ui: &mut Ui, text: &str, color: egui::Color32) {
         });
 }
 
+/// Ponctuation au début de `text` (espaces insécables compris), à coller
+/// à ce qui précède.
+fn leading_punctuation(text: &str) -> &str {
+    let end = text
+        .char_indices()
+        .find(|(_, c)| {
+            !matches!(
+                c,
+                '.' | ',' | ';' | ':' | '!' | '?' | ')' | '»' | '…' | '\u{a0}' | '\u{202f}'
+            )
+        })
+        .map_or(text.len(), |(i, _)| i);
+    &text[..end]
+}
+
+/// Heure citée d'un résumé, cliquable, suivie de `tail` (sa ponctuation) :
+/// un seul bloc, qui passe à la ligne entier.
+fn cited_time(ui: &mut Ui, at: f64, tail: &str) -> egui::Response {
+    let p = pal();
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &clock(at),
+        0.0,
+        egui::TextFormat {
+            font_id: regular(12.0),
+            color: p.cloud,
+            ..Default::default()
+        },
+    );
+    job.append(
+        tail,
+        0.0,
+        egui::TextFormat {
+            font_id: regular(13.5),
+            color: p.text,
+            ..Default::default()
+        },
+    );
+    ui.add(egui::Label::new(job).extend().sense(egui::Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tr(
+            "Voir ce passage dans la conversation",
+            "See this passage in the conversation",
+            "在对话中查看这一段",
+        ))
+}
+
 /// L'assistant tourne ou se branche.
 fn launched_now(a: &super::assistant::AssistantUi) -> bool {
     a.launched() || a.starting()
@@ -1343,12 +1420,8 @@ fn answers(
         );
     }
     for (i, given) in view.given.iter().enumerate().rev().take(SHOWN) {
-        let mut head: Vec<String> = view
-            .clock
-            .zip(chrono::TimeDelta::from_std(Duration::from_secs_f64(given.at.max(0.0))).ok())
-            .map(|(clock, at)| (clock + at).format("%H:%M:%S").to_string())
-            .into_iter()
-            .collect();
+        // Temps écoulé, comme la conversation et le résumé.
+        let mut head = vec![clock(given.at)];
         if let Some(r) = &given.about {
             head.push(format!(
                 "{} : « {} »",
@@ -1478,5 +1551,20 @@ fn card_kind(kind: CardKind) -> &'static str {
         CardKind::Question => tr("Question", "Question", "问题"),
         CardKind::Verification => tr("Vérification", "Check", "核实"),
         CardKind::Term => tr("Terme", "Term", "术语"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ce qui suit une heure citée : seule la ponctuation y reste collée.
+    #[test]
+    fn punctuation_after_a_cited_time_is_glued() {
+        assert_eq!(leading_punctuation("."), ".");
+        assert_eq!(leading_punctuation(".\u{a0}» Puis"), ".\u{a0}»");
+        assert_eq!(leading_punctuation(", puis"), ",");
+        assert_eq!(leading_punctuation(" et ensuite."), "");
+        assert_eq!(leading_punctuation(""), "");
     }
 }

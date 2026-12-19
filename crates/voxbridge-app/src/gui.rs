@@ -286,6 +286,10 @@ struct VoxApp {
     /// (`VOXBRIDGE_ASK`, `VOXBRIDGE_RECAP`, en secondes après le lancement).
     dev_ask: Option<Instant>,
     dev_recap: Option<Instant>,
+    /// Développement : touches pressées à ces heures (`VOXBRIDGE_KEYS`,
+    /// « 2:ArrowDown,ArrowDown;3:Enter;4:Text=flash;5:Click=640/120 »),
+    /// pour essayer le clavier et les clics sans outil d'injection.
+    dev_keys: Vec<(Instant, egui::Event)>,
     slots: Arc<Mutex<Slots>>,
     page: Page,
     /// Thème du système (portail du bureau).
@@ -396,6 +400,7 @@ impl VoxApp {
             autostop: dev_time("VOXBRIDGE_AUTOSTOP"),
             dev_ask: dev_time("VOXBRIDGE_ASK"),
             dev_recap: dev_time("VOXBRIDGE_RECAP"),
+            dev_keys: dev_keys(),
             slots,
             page: std::env::var("VOXBRIDGE_TAB")
                 .ok()
@@ -730,6 +735,21 @@ impl Drop for VoxApp {
 }
 
 impl eframe::App for VoxApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.dev_keys.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.dev_keys)
+            .into_iter()
+            .partition(|(t, _)| *t <= now);
+        raw_input.events.extend(due.into_iter().map(|(_, e)| e));
+        if let Some(next) = later.iter().map(|(t, _)| *t).min() {
+            ctx.request_repaint_after(next.saturating_duration_since(now));
+        }
+        self.dev_keys = later;
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tray_orders(ctx);
         self.drain_messages(ctx);
@@ -1205,17 +1225,16 @@ impl VoxApp {
     /// Pied de page : ce qui sort de l'ordinateur sur la page choisie,
     /// d'après les moteurs choisis et les clés trouvées.
     fn footer(&mut self) -> String {
-        let session = [CONVERSATION_USAGES, ASSISTANT_USAGES].concat();
+        // Conversation en cours : sa chaîne est cachée, le pied de page dit
+        // ce qui part en ligne ; l'assistant s'il tourne, le résumé toujours
+        // (« Résumer » reste à portée).
+        let session = if self.assistant.launched() {
+            [CONVERSATION_USAGES, ASSISTANT_USAGES].concat()
+        } else {
+            [CONVERSATION_USAGES, &[usages::RECAP]].concat()
+        };
         let names: &[&str] = match self.page {
-            // Conversation en cours : sa chaîne est cachée, le pied de page
-            // dit ce qui part en ligne (l'assistant, s'il tourne).
-            Page::Conversation if self.subtitles.phase() != subtitles::Phase::Idle => {
-                if self.assistant.launched() {
-                    &session
-                } else {
-                    CONVERSATION_USAGES
-                }
-            }
+            Page::Conversation if self.subtitles.phase() != subtitles::Phase::Idle => &session,
             // Ces pages disent elles-mêmes ce qui part en ligne, sous la chaîne.
             Page::Voice | Page::App | Page::Conversation => return String::new(),
             Page::Dictation => &[usages::DICTATION, usages::DICTATION_FIX],
@@ -1269,6 +1288,64 @@ impl VoxApp {
         };
         (!online.main.is_empty(), text)
     }
+}
+
+/// Développement : `VOXBRIDGE_KEYS`, chaque touche pressée puis relâchée.
+fn dev_keys() -> Vec<(Instant, egui::Event)> {
+    let Ok(spec) = std::env::var("VOXBRIDGE_KEYS") else {
+        return Vec::new();
+    };
+    let start = Instant::now();
+    let mut out = Vec::new();
+    for part in spec.split(';') {
+        let Some((secs, keys)) = part.split_once(':') else {
+            continue;
+        };
+        let Ok(secs) = secs.trim().parse::<f64>() else {
+            continue;
+        };
+        let at = start + Duration::from_secs_f64(secs);
+        for (i, token) in keys.split(',').enumerate() {
+            // Une image par touche : la liste voit chacune.
+            let at = at + Duration::from_millis(60 * i as u64);
+            if let Some(text) = token.strip_prefix("Text=") {
+                out.push((at, egui::Event::Text(text.to_owned())));
+            } else if let Some((x, y)) = token
+                .strip_prefix("Click=")
+                .and_then(|c| c.split_once('/'))
+                .and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)))
+            {
+                let pos = egui::pos2(x, y);
+                out.push((at, egui::Event::PointerMoved(pos)));
+                // Comme une souris : on arrive, puis on clique.
+                for (pressed, after) in [(true, 300), (false, 380)] {
+                    out.push((
+                        at + Duration::from_millis(after),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ));
+                }
+            } else if let Some(key) = egui::Key::from_name(token.trim()) {
+                for pressed in [true, false] {
+                    out.push((
+                        at,
+                        egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Développement : une heure, `name` secondes après le lancement.

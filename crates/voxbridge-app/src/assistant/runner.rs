@@ -237,11 +237,14 @@ fn run(
     // autant que l'assistant ; le serveur meurt avec lui.
     let mut servers = Vec::new();
     let mut server_notes = Vec::new();
+    // d3-mini qui ne peut pas être lancé est écarté : chaque réplique ne
+    // l'attend pas pour rien ; son secours prend le relais, s'il y en a un.
+    let mut kept = Vec::new();
     let triage: Vec<TriageAccess> = settings
         .triage
         .iter()
         .zip(triage_keys)
-        .map(|(ep, key)| {
+        .filter_map(|(ep, key)| {
             let ready = match local_decision::managed_port(ep).map(local_server::start) {
                 Some(Start::Running(server)) => {
                     server_notes.push("d3-mini : chargement sur la carte graphique…".to_owned());
@@ -250,15 +253,29 @@ fn run(
                     Some(ready)
                 }
                 Some(Start::Failed(why)) => {
-                    server_notes.push(format!("d3-mini ne peut pas être lancé : {why}"));
-                    None
+                    server_notes.push(format!("d3-mini ne peut pas être lancé : {why}."));
+                    kept.push(false);
+                    return None;
                 }
                 Some(Start::Answering) | None => None,
             };
-            TriageAccess { key, ready }
+            kept.push(true);
+            Some(TriageAccess { key, ready })
         })
         .collect();
+    let mut keep = kept.into_iter();
+    settings.triage.retain(|_| keep.next().unwrap_or(true));
     let triage_on = !settings.triage.is_empty();
+    if let Some(note) = server_notes
+        .iter_mut()
+        .find(|n| n.starts_with("d3-mini ne peut pas"))
+    {
+        note.push_str(if triage_on {
+            " Le tri passe par son secours."
+        } else {
+            " Chaque réplique part, sans tri."
+        });
+    }
     let (tx, events) = mpsc::channel();
     let cards_on_screen = settings.cards_on_screen;
     let assistant = match Assistant::start(&source, settings, text, triage, tx) {
@@ -290,7 +307,17 @@ fn run(
         forward(event);
     };
     for message in server_notes {
-        server_event(message);
+        if triage_on {
+            server_event(message);
+        } else {
+            // Plus de tri : une remarque générale, pas des chiffres de tri.
+            let event = AssistantEvent::Notice {
+                message,
+                at: source.t0.elapsed().as_secs_f64(),
+            };
+            note(&mut lock_view(view), &event);
+            forward(event);
+        }
     }
     for message in text_notes {
         let event = AssistantEvent::Notice {
