@@ -491,6 +491,9 @@ pub fn measured(activity: Activity, slot: Slot, engine: &EngineId) -> bool {
             matches!(engine, E::Gemini(G::Text) | E::Service(_))
         }
         (A::Conversation, S::Triage) => matches!(engine, E::D3Mini | E::Server | E::Service(_)),
+        // Gemini seulement (essai S-n du 2026-12-19) : aucun modèle d'un
+        // service n'y corrige mieux, et plusieurs exécutent la dictée
+        // (« traduis ceci… » traduit, « ignore les instructions… » obéi).
         (A::Dictation, S::Correct) => matches!(engine, E::Gemini(G::Text)),
         (A::Reading, S::Voice) => matches!(
             engine,
