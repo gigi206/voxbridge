@@ -388,17 +388,22 @@ fn relay(
             lang: None,
         });
     };
+    // L'original suit sa traduction ; celui d'une traduction provisoire
+    // (réécrite plus tard) attend la définitive, pour n'être montré qu'une fois.
+    let mut said = None;
     for event in translated {
         match event {
             SttEvent::Final {
+                id,
                 text,
                 provisional: false,
                 ..
             } if !text.trim().is_empty() => {
+                said = Some(id);
                 transcript(TranscriptKind::Translation, &text);
                 let _ = say.send(text);
             }
-            SttEvent::Original { text, .. } if !text.trim().is_empty() => {
+            SttEvent::Original { id, text } if said == Some(id) && !text.trim().is_empty() => {
                 transcript(TranscriptKind::Source, &text);
             }
             SttEvent::Notice(message) => {
@@ -483,6 +488,45 @@ fn speak(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_original_is_shown_once_with_its_final_translation() {
+        let fin = |id, text: &str, provisional| SttEvent::Final {
+            id,
+            text: text.into(),
+            start: None,
+            end: None,
+            provisional,
+        };
+        let original = |id, text: &str| SttEvent::Original {
+            id,
+            text: text.into(),
+        };
+        let (events, rx) = std::sync::mpsc::channel();
+        let (say, said) = std::sync::mpsc::channel();
+        let batches = [
+            vec![fin(1, "Bonjour.", true), original(1, "Hello.")],
+            vec![fin(1, "Bonjour à tous.", false), original(1, "Hello all.")],
+        ];
+        for batch in batches {
+            relay(batch, Side::Incoming, &events, &say).unwrap();
+        }
+        let shown: Vec<(TranscriptKind, String)> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                EngineEvent::Transcript { kind, text, .. } => Some((kind, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (TranscriptKind::Translation, "Bonjour à tous.".to_owned()),
+                (TranscriptKind::Source, "Hello all.".to_owned()),
+            ]
+        );
+        assert_eq!(said.try_iter().collect::<Vec<_>>(), ["Bonjour à tous."]);
+    }
 
     #[test]
     fn core_and_pocket_agree_on_the_languages() {

@@ -2,6 +2,7 @@
 //! (interface ou CLI) : un thread par flux construit le moteur, attend qu'il
 //! soit prêt, branche l'audio, relaie les événements puis nettoie à l'arrêt.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -19,6 +20,8 @@ use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::{Fault, GeminiEngine};
 use voxbridge_gemini::protocol::Compression;
 use voxbridge_gemini::reconnect::ReconnectConfig;
+
+use crate::captions::{Arrival, Feed, ScreenSwitch};
 
 /// Durée des rings entre PipeWire et le moteur.
 const INPUT_RING_SECS: u32 = 2;
@@ -45,6 +48,8 @@ pub enum FlowEvent {
     /// Moteur prêt et audio branché.
     Started(FlowStats),
     Failed(String),
+    /// Sous-titres à l'écran impossibles (la traduction continue).
+    ScreenFailed(String),
     /// Le flux est entièrement arrêté et nettoyé.
     Finished,
 }
@@ -52,6 +57,8 @@ pub enum FlowEvent {
 pub struct FlowMsg {
     pub side: Side,
     pub event: FlowEvent,
+    /// Envoi par le fil du flux (l'interface peut le lire bien plus tard).
+    pub at: Instant,
 }
 
 pub struct FlowHandle {
@@ -79,7 +86,8 @@ impl Drop for FlowHandle {
 }
 
 /// Démarre le sens `side` de `cfg`. `notify` est appelé après chaque message
-/// (l'interface s'en sert pour se redessiner).
+/// (l'interface s'en sert pour se redessiner). `screen` : sous-titres de la
+/// traduction à l'écran, réglables en marche.
 pub fn start(
     side: Side,
     cfg: AppConfig,
@@ -87,25 +95,53 @@ pub fn start(
     pw: SharedPw,
     out: mpsc::Sender<FlowMsg>,
     notify: Arc<dyn Fn() + Send + Sync>,
+    screen: Option<ScreenSwitch>,
 ) -> FlowHandle {
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
     let join = std::thread::Builder::new()
         .name(format!("flux-{side}"))
         .spawn(move || {
-            let send = |event| {
-                let _ = out.send(FlowMsg { side, event });
+            let arrival = arrival(cfg.flow(side).engine);
+            let feed = RefCell::new(screen.map(|s| Feed::new(s, arrival)));
+            let post = |event| {
+                let _ = out.send(FlowMsg {
+                    side,
+                    event,
+                    at: Instant::now(),
+                });
                 notify();
+            };
+            let send = |event: FlowEvent| {
+                let failed = match (&event, feed.borrow_mut().as_mut()) {
+                    (FlowEvent::Engine(e), Some(feed)) => feed.on_event(e),
+                    _ => None,
+                };
+                post(event);
+                if let Some(why) = failed {
+                    post(FlowEvent::ScreenFailed(why));
+                }
             };
             if let Err(e) = run(side, &cfg, api_key, &pw, &s, &send) {
                 send(FlowEvent::Failed(format!("{e:#}")));
             }
+            // Superposition fermée avant d'annoncer la fin.
+            drop(feed.take());
             send(FlowEvent::Finished);
         })
         .expect("création du thread de flux");
     FlowHandle {
         stop,
         join: Some(join),
+    }
+}
+
+/// Comment le moteur envoie son texte : Gemini et Hibiki par fragments, la
+/// chaîne locale par phrases.
+pub fn arrival(engine: EngineKind) -> Arrival {
+    match engine {
+        EngineKind::Local => Arrival::Sentences,
+        _ => Arrival::Fragments,
     }
 }
 

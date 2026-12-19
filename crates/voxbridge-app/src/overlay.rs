@@ -17,6 +17,7 @@
 //! `VOXBRIDGE_OVERLAY_LOG=fichier` (ordres reçus, datés).
 
 use std::io::{BufRead as _, Write as _};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,6 +29,7 @@ use eframe::egui::{
     ViewportCommand,
 };
 
+use crate::i18n::unspaced;
 use crate::theme;
 use crate::x11_child::{self, X11Child};
 
@@ -40,6 +42,8 @@ const H: f32 = 76.0;
 const ANSWER_H: f32 = 150.0;
 const ANSWER_ROWS: usize = 4;
 const LABEL_FONT: f32 = 16.0;
+/// Texte entendu au-dessus de sa traduction ([`Order::Pair`]).
+const HEARD_FONT: f32 = 18.0;
 /// Écart entre la réponse et les sous-titres.
 const GAP: f32 = 8.0;
 /// Hauteur de la fenêtre : réponse en haut, sous-titres en bas.
@@ -151,6 +155,12 @@ impl Answer {
 pub enum Order {
     /// Phrases à afficher, la plus récente en dernier.
     Lines(Vec<Line>),
+    /// Sous-titres d'un flux traduit : le texte entendu (une ligne, plus
+    /// petit et estompé) au-dessus de sa traduction (deux lignes).
+    Pair {
+        heard: Line,
+        translation: Line,
+    },
     Hide,
     /// Réponse de l'assistant (remplace la précédente).
     Answer(Answer),
@@ -163,22 +173,50 @@ fn clean(s: &str) -> String {
     s.replace(['\n', '\r', LINE_SEP, FIELD_SEP], " ")
 }
 
+/// Lignes d'un ordre : `RRGGBB␟nom␟texte`, séparées par `␞`.
+fn items(lines: &[&Line]) -> String {
+    let items: Vec<String> = lines
+        .iter()
+        .map(|l| {
+            let [r, g, b, _] = l.color.to_array();
+            format!(
+                "{r:02x}{g:02x}{b:02x}{FIELD_SEP}{}{FIELD_SEP}{}",
+                l.label.as_deref().map(clean).unwrap_or_default(),
+                clean(&l.text)
+            )
+        })
+        .collect();
+    items.join(&LINE_SEP.to_string())
+}
+
+fn parse_items(rest: &str) -> Option<Vec<Line>> {
+    rest.split(LINE_SEP)
+        .map(|item| {
+            let mut f = item.splitn(3, FIELD_SEP);
+            let hex = f.next()?;
+            let rgb = u32::from_str_radix(hex, 16)
+                .ok()
+                .filter(|_| hex.len() == 6)?;
+            let label = f.next()?;
+            let text = f.next()?;
+            Some(Line {
+                label: (!label.is_empty()).then(|| label.to_owned()),
+                color: Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
+                text: text.to_owned(),
+            })
+        })
+        .collect()
+}
+
 impl Order {
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         match self {
             Order::Lines(lines) => {
-                let items: Vec<String> = lines
-                    .iter()
-                    .map(|l| {
-                        let [r, g, b, _] = l.color.to_array();
-                        format!(
-                            "{r:02x}{g:02x}{b:02x}{FIELD_SEP}{}{FIELD_SEP}{}",
-                            l.label.as_deref().map(clean).unwrap_or_default(),
-                            clean(&l.text)
-                        )
-                    })
-                    .collect();
-                format!("lignes {}", items.join(&LINE_SEP.to_string()))
+                let lines: Vec<&Line> = lines.iter().collect();
+                format!("lignes {}", items(&lines))
+            }
+            Order::Pair { heard, translation } => {
+                format!("paire {}", items(&[heard, translation]))
             }
             Order::Hide => "cacher".into(),
             Order::Answer(a) => format!(
@@ -196,28 +234,16 @@ impl Order {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         Some(match word {
             "lignes" if rest.is_empty() => Order::Lines(Vec::new()),
-            "lignes" => Order::Lines(
-                rest.split(LINE_SEP)
-                    .map(|item| {
-                        let mut f = item.splitn(3, FIELD_SEP);
-                        let hex = f.next()?;
-                        let rgb = u32::from_str_radix(hex, 16)
-                            .ok()
-                            .filter(|_| hex.len() == 6)?;
-                        let label = f.next()?;
-                        let text = f.next()?;
-                        Some(Line {
-                            label: (!label.is_empty()).then(|| label.to_owned()),
-                            color: Color32::from_rgb(
-                                (rgb >> 16) as u8,
-                                (rgb >> 8) as u8,
-                                rgb as u8,
-                            ),
-                            text: text.to_owned(),
-                        })
-                    })
-                    .collect::<Option<Vec<_>>>()?,
-            ),
+            "lignes" => Order::Lines(parse_items(rest)?),
+            "paire" => {
+                let mut lines = parse_items(rest)?.into_iter();
+                let (Some(heard), Some(translation), None) =
+                    (lines.next(), lines.next(), lines.next())
+                else {
+                    return None;
+                };
+                Order::Pair { heard, translation }
+            }
             "cacher" => Order::Hide,
             "reponse" => {
                 let mut f = rest.splitn(4, FIELD_SEP);
@@ -253,6 +279,30 @@ impl OverlayProcess {
     /// Envoie un ordre ; faux si la superposition s'est arrêtée.
     fn send(&mut self, order: &Order) -> bool {
         self.0.send_line(&order.line())
+    }
+}
+
+/// Sous-titres d'une conversation à l'écran : un flux traduit n'affiche pas
+/// les siens à la même place.
+static CONVERSATION_SHOWN: AtomicBool = AtomicBool::new(false);
+
+pub fn conversation_shown() -> bool {
+    CONVERSATION_SHOWN.load(Ordering::Relaxed)
+}
+
+/// Tenu par le fil des sous-titres d'une conversation tant qu'il tourne.
+pub struct ConversationShown(());
+
+impl ConversationShown {
+    pub fn hold() -> Self {
+        CONVERSATION_SHOWN.store(true, Ordering::Relaxed);
+        Self(())
+    }
+}
+
+impl Drop for ConversationShown {
+    fn drop(&mut self) {
+        CONVERSATION_SHOWN.store(false, Ordering::Relaxed);
     }
 }
 
@@ -333,6 +383,8 @@ const AWAY: Pos2 = Pos2::new(-4000.0, -4000.0);
 struct Overlay {
     rx: mpsc::Receiver<Option<Order>>,
     lines: Vec<Line>,
+    /// Lignes venues d'un ordre `Pair` : entendu, puis traduction.
+    paired: bool,
     /// Dernier changement des sous-titres.
     changed: Instant,
     answer: Option<Answer>,
@@ -345,7 +397,7 @@ struct Overlay {
 
 /// Mise en page d'une phrase : nom en couleur, texte en blanc, coupé à
 /// `width`.
-fn job(line: &Line, text: &str, width: f32) -> LayoutJob {
+fn job(line: &Line, text: &str, width: f32, look: Look) -> LayoutJob {
     let mut job = LayoutJob::default();
     if let Some(label) = &line.label {
         job.append(
@@ -357,64 +409,133 @@ fn job(line: &Line, text: &str, width: f32) -> LayoutJob {
     job.append(
         text,
         0.0,
-        TextFormat::simple(FontId::proportional(FONT), theme::col::text()),
+        TextFormat::simple(FontId::proportional(look.size), look.color),
     );
     job.wrap.max_width = width;
+    // Chaque ligne centrée (autour de x = 0), comme des sous-titres.
+    job.halign = egui::Align::Center;
     job
 }
 
-/// Réponse tenue en `rows` lignes au plus : les derniers mots sont retirés
-/// (« … » à la fin) ; une réponse se lit depuis le début.
+/// Taille et couleur du texte d'une ligne.
+#[derive(Clone, Copy)]
+struct Look {
+    size: f32,
+    color: Color32,
+}
+
+impl Look {
+    fn main() -> Self {
+        Self {
+            size: FONT,
+            color: theme::col::text(),
+        }
+    }
+
+    /// Texte entendu, au-dessus de sa traduction.
+    fn heard() -> Self {
+        Self {
+            size: HEARD_FONT,
+            color: theme::col::text_sub(),
+        }
+    }
+}
+
+/// Endroits où un texte peut être coupé : début de mot, et autour de chaque
+/// caractère d'une écriture sans espaces (chinois, japonais).
+fn breaks(text: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut prev: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        if let Some(p) = prev
+            && !c.is_whitespace()
+            && (p.is_whitespace() || unspaced(c) || unspaced(p))
+        {
+            out.push(i);
+        }
+        prev = Some(c);
+    }
+    out
+}
+
+/// Réponse tenue en `rows` lignes au plus : la fin est retirée (« … » à la
+/// fin) ; une réponse se lit depuis le début.
 fn fit_start(painter: &egui::Painter, text: &str, width: f32, rows: usize) -> Arc<Galley> {
-    let mut words: Vec<&str> = text.split_whitespace().collect();
-    let mut cut = false;
-    loop {
-        let shown = if cut {
-            format!("{}…", words.join(" "))
-        } else {
-            words.join(" ")
-        };
+    let text = text.trim();
+    let lay = |t: &str| {
         let mut job = LayoutJob::default();
         job.append(
-            &shown,
+            t,
             0.0,
             TextFormat::simple(FontId::proportional(FONT), theme::col::text()),
         );
         job.wrap.max_width = width;
-        let galley = painter.layout_job(job);
-        if galley.rows.len() <= rows || words.len() <= 1 {
-            return galley;
-        }
-        words.pop();
-        cut = true;
+        painter.layout_job(job)
+    };
+    let whole = lay(text);
+    if whole.rows.len() <= rows {
+        return whole;
     }
+    let cuts = breaks(text);
+    let cut = |i: usize| lay(&format!("{}…", text[..cuts[i]].trim_end()));
+    // Le plus long début qui tient.
+    let (mut lo, mut hi) = (0, cuts.len());
+    let mut best = None;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let g = cut(mid);
+        if g.rows.len() <= rows {
+            best = Some(g);
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    best.unwrap_or_else(|| if cuts.is_empty() { whole } else { cut(0) })
 }
 
-/// Phrase tenue en `rows` lignes au plus : les premiers mots sont retirés
-/// (« … » au début) jusqu'à ce qu'elle tienne ; la fin reste lisible.
-fn fit(painter: &egui::Painter, line: &Line, width: f32, rows: usize) -> Arc<Galley> {
-    let mut words: Vec<&str> = line.text.split_whitespace().collect();
-    let mut cut = false;
-    loop {
-        let text = if cut {
-            format!("…{}", words.join(" "))
-        } else {
-            words.join(" ")
-        };
-        let galley = painter.layout_job(job(line, &text, width));
-        if galley.rows.len() <= rows || words.len() <= 1 {
-            return galley;
-        }
-        words.remove(0);
-        cut = true;
+/// Phrase tenue en `rows` lignes au plus : le début est retiré (« … » au
+/// début) jusqu'à ce qu'elle tienne ; la fin reste lisible.
+fn fit(painter: &egui::Painter, line: &Line, width: f32, rows: usize, look: Look) -> Arc<Galley> {
+    let text = line.text.trim();
+    let lay = |t: &str| painter.layout_job(job(line, t, width, look));
+    let whole = lay(text);
+    if whole.rows.len() <= rows {
+        return whole;
     }
+    let cuts = breaks(text);
+    let cut = |i: usize| lay(&format!("…{}", &text[cuts[i]..]));
+    // La plus longue fin qui tient.
+    let (mut lo, mut hi) = (0, cuts.len());
+    let mut best = None;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let g = cut(mid);
+        if g.rows.len() <= rows {
+            best = Some(g);
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    best.unwrap_or_else(|| match cuts.len() {
+        0 => whole,
+        n => cut(n - 1),
+    })
 }
 
 impl Overlay {
     fn apply(&mut self, order: Order) {
-        let lines = match order {
-            Order::Lines(lines) => lines,
-            Order::Hide => Vec::new(),
+        let (lines, paired) = match order {
+            Order::Lines(lines) => (lines, false),
+            Order::Pair { heard, translation } => {
+                if heard.text.trim().is_empty() && translation.text.trim().is_empty() {
+                    (Vec::new(), false)
+                } else {
+                    (vec![heard, translation], true)
+                }
+            }
+            Order::Hide => (Vec::new(), false),
             Order::Answer(answer) => {
                 self.answer = Some(answer);
                 return;
@@ -424,8 +545,9 @@ impl Overlay {
                 return;
             }
         };
-        if lines != self.lines {
+        if lines != self.lines || paired != self.paired {
             self.lines = lines;
+            self.paired = paired;
             self.changed = Instant::now();
         }
     }
@@ -508,25 +630,54 @@ impl Overlay {
         let Some((newest, older)) = self.lines.split_last() else {
             return;
         };
-        let mut last = fit(painter, newest, width, MAX_ROWS);
         let mut galleys = Vec::new();
-        if last.rows.len() < MAX_ROWS
-            && let Some(previous) = older.last()
-        {
-            galleys.push(fit(painter, previous, width, MAX_ROWS - last.rows.len()));
-            // Même voix sur les deux lignes : son nom une seule fois.
-            if previous.label.is_some() && previous.label == newest.label {
-                let unnamed = Line {
-                    label: None,
-                    ..newest.clone()
-                };
-                last = fit(painter, &unnamed, width, 1);
+        if self.paired {
+            // Entendu sur une ligne au-dessus de sa traduction ; l'un ou
+            // l'autre peut manquer encore.
+            let [heard, translation] = &self.lines[..] else {
+                return;
+            };
+            if !heard.text.trim().is_empty() {
+                galleys.push(fit(painter, heard, width, 1, Look::heard()));
             }
+            if !translation.text.trim().is_empty() {
+                galleys.push(fit(painter, translation, width, MAX_ROWS, Look::main()));
+            }
+        } else {
+            let mut last = fit(painter, newest, width, MAX_ROWS, Look::main());
+            if last.rows.len() < MAX_ROWS
+                && let Some(previous) = older.last()
+            {
+                galleys.push(fit(
+                    painter,
+                    previous,
+                    width,
+                    MAX_ROWS - last.rows.len(),
+                    Look::main(),
+                ));
+                // Même voix sur les deux lignes : son nom une seule fois.
+                if previous.label.is_some() && previous.label == newest.label {
+                    let unnamed = Line {
+                        label: None,
+                        ..newest.clone()
+                    };
+                    last = fit(painter, &unnamed, width, 1, Look::main());
+                }
+            }
+            galleys.push(last);
         }
-        galleys.push(last);
+        if galleys.is_empty() {
+            return;
+        }
+        // Un peu d'air entre l'entendu et sa traduction.
+        let between = if galleys.len() == 2 && self.paired {
+            4.0
+        } else {
+            0.0
+        };
         let text = Vec2::new(
             galleys.iter().map(|g| g.size().x).fold(0.0, f32::max),
-            galleys.iter().map(|g| g.size().y).sum(),
+            galleys.iter().map(|g| g.size().y).sum::<f32>() + between,
         );
         // Cadre posé en bas de la fenêtre, centré, à la taille du texte.
         let size = text + 2.0 * PAD;
@@ -539,10 +690,9 @@ impl Overlay {
         );
         let mut y = frame.top() + PAD.y;
         for g in galleys {
-            let x = (self.width - g.size().x) / 2.0;
             let h = g.size().y;
-            painter.galley(Pos2::new(x, y), g, theme::col::text());
-            y += h;
+            painter.galley(Pos2::new(self.width / 2.0, y), g, theme::col::text());
+            y += h + between;
         }
     }
 
@@ -688,6 +838,7 @@ pub fn run() -> Result<()> {
             Ok(Box::new(Overlay {
                 rx,
                 lines: Vec::new(),
+                paired: false,
                 changed: Instant::now(),
                 answer: None,
                 home: None,
@@ -705,6 +856,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn text_breaks_between_words_and_around_chinese_characters() {
+        let cut = |text: &str| -> Vec<String> {
+            breaks(text)
+                .into_iter()
+                .map(|i| text[i..].to_owned())
+                .collect()
+        };
+        assert_eq!(cut("un  deux trois"), ["deux trois", "trois"]);
+        assert_eq!(cut("大家好"), ["家好", "好"]);
+        assert_eq!(cut("用 GPU 跑"), ["GPU 跑", "跑"]);
+        assert!(breaks("mot").is_empty());
+    }
+
+    #[test]
     fn orders_survive_the_pipe() {
         let lines = vec![
             Line {
@@ -719,6 +884,10 @@ mod tests {
             },
         ];
         let mut orders = vec![
+            Order::Pair {
+                heard: lines[0].clone(),
+                translation: lines[1].clone(),
+            },
             Order::Lines(lines),
             Order::Lines(Vec::new()),
             Order::Hide,
@@ -778,6 +947,14 @@ mod tests {
             }]))
         );
         assert_eq!(Order::parse("inconnu"), None);
+        // Une paire, c'est deux lignes.
+        let one = "e9ecf2\u{1f}\u{1f}texte";
+        assert_eq!(Order::parse(&format!("paire {one}")), None);
+        assert_eq!(
+            Order::parse(&format!("paire {one}\u{1e}{one}\u{1e}{one}")),
+            None
+        );
+        assert!(Order::parse(&format!("paire {one}\u{1e}{one}")).is_some());
         assert_eq!(Order::parse("lignes zz\u{1f}\u{1f}t"), None);
     }
 }

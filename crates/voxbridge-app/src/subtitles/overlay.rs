@@ -130,6 +130,7 @@ pub fn spawn_feed(
     std::thread::Builder::new()
         .name("sous-titres-superposition".into())
         .spawn(move || {
+            let _held = crate::overlay::ConversationShown::hold();
             let mut shown: Option<Vec<Line>> = None;
             while !stop.load(Ordering::Relaxed) {
                 let lines = select(&lock_transcript(&transcript), two_voices);

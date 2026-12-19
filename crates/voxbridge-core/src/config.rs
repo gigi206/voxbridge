@@ -157,6 +157,25 @@ pub struct IncomingConfig {
     pub local_asr: LocalAsr,
     /// Voix de la traduction locale (Pocket : `local_voice` en est le nom).
     pub local_reader: LocalVoice,
+    /// Sous-titres de la traduction à l'écran, par-dessus les fenêtres
+    /// (réglables en marche).
+    pub on_screen: OnScreen,
+}
+
+/// Ce que la superposition montre d'un flux traduit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnScreen {
+    #[default]
+    Off,
+    /// La traduction seule.
+    Translation,
+    /// Le texte entendu au-dessus de sa traduction.
+    WithOriginal,
+}
+
+impl OnScreen {
+    pub const ALL: [OnScreen; 3] = [OnScreen::Off, OnScreen::Translation, OnScreen::WithOriginal];
 }
 
 /// Langues de la voix Pocket, donc cibles possibles de la traduction locale
@@ -180,6 +199,7 @@ impl Default for IncomingConfig {
             local_voice: POCKET_DEFAULT_VOICE.to_owned(),
             local_asr: LocalAsr::Nemotron,
             local_reader: LocalVoice::Pocket,
+            on_screen: OnScreen::Off,
         }
     }
 }

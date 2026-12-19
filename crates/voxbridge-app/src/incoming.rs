@@ -50,6 +50,7 @@ pub fn run(args: IncomingArgs) -> Result<()> {
     cfg.incoming.app = Some(AppSelector::Name(args.app.clone()));
     cfg.incoming.original_mix = mode;
     cfg.incoming.output = args.output.clone();
+    cfg.incoming.on_screen = args.screen.into();
     cfg.incoming.local_voice = args.voice.clone().unwrap_or_else(|| {
         voxbridge_pocket::Language::from_code(&args.target)
             .map_or(

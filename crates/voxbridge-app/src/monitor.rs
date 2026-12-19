@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use voxbridge_audio_pw::PlayoutCounters;
 use voxbridge_audio_pw::{PwThread, redirect_state_file};
-use voxbridge_core::config::{AppConfig, Side};
+use voxbridge_core::config::{AppConfig, OnScreen, Side};
 use voxbridge_core::engine::{EngineEvent, TranscriptKind};
 use voxbridge_core::latency::Percentiles;
 use voxbridge_core::validate::{Severity, ValidationContext, validate};
 
+use crate::captions::ScreenSwitch;
 use crate::flows::{self, FlowEvent, FlowStats};
 
 const STATS_PERIOD: Duration = Duration::from_secs(5);
@@ -271,6 +272,7 @@ pub fn run_cycles(
             pw.clone(),
             tx,
             Arc::new(|| {}),
+            None,
         );
         let mut ready = None;
         let mut failure = None;
@@ -281,7 +283,7 @@ pub fn run_cycles(
                     FlowEvent::Started(_) => ready = Some(started.elapsed()),
                     FlowEvent::Failed(m) => failure = Some(m),
                     FlowEvent::Finished => failure = Some("fin inattendue".into()),
-                    FlowEvent::Engine(_) => {}
+                    FlowEvent::Engine(_) | FlowEvent::ScreenFailed(_) => {}
                 },
                 Err(_) => failure = Some("pas prêt en 60 s".into()),
             }
@@ -348,7 +350,9 @@ pub fn run_cli(
     }
     let pw = Arc::new(Mutex::new(pw));
     let (tx, rx) = mpsc::channel();
-    let handle = flows::start(side, cfg, api_key, pw, tx, Arc::new(|| {}));
+    let screen = (side == Side::Incoming && cfg.incoming.on_screen != OnScreen::Off)
+        .then(|| ScreenSwitch::new(cfg.incoming.on_screen));
+    let handle = flows::start(side, cfg, api_key, pw, tx, Arc::new(|| {}), screen);
     let stop = stop_flag()?;
     let deadline = duration.map(|d| Instant::now() + Duration::from_secs(d));
     let mut monitor = Monitor::new();
@@ -370,6 +374,7 @@ pub fn run_cli(
                 FlowEvent::Engine(event) => monitor.on_event(event),
                 FlowEvent::Started(s) => stats = Some(s),
                 FlowEvent::Failed(message) => failure = Some(message),
+                FlowEvent::ScreenFailed(m) => println!("sous-titres à l'écran : {m}"),
                 FlowEvent::Finished => break,
             },
             Err(mpsc::RecvTimeoutError::Timeout) => {}

@@ -4,6 +4,7 @@
 mod appearance;
 mod assistant;
 mod bubble;
+mod captions;
 mod dictate;
 mod dictation;
 mod flows;
@@ -226,12 +227,35 @@ struct IncomingArgs {
     /// `node.name` de la sortie (défaut : sortie par défaut).
     #[arg(long)]
     output: Option<String>,
+    /// Sous-titres de la traduction à l'écran.
+    #[arg(long, value_enum, default_value_t = ScreenArg::Off)]
+    screen: ScreenArg,
     /// Arrêt automatique après ce nombre de secondes (essais).
     #[arg(long)]
     duration: Option<u64>,
     /// Développement : voir `outgoing --cycles`.
     #[arg(long, hide = true)]
     cycles: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ScreenArg {
+    /// Aucun.
+    Off,
+    /// La traduction.
+    Translation,
+    /// Le texte entendu au-dessus de sa traduction.
+    WithOriginal,
+}
+
+impl From<ScreenArg> for voxbridge_core::config::OnScreen {
+    fn from(arg: ScreenArg) -> Self {
+        match arg {
+            ScreenArg::Off => Self::Off,
+            ScreenArg::Translation => Self::Translation,
+            ScreenArg::WithOriginal => Self::WithOriginal,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

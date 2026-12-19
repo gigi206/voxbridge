@@ -12,7 +12,7 @@ use eframe::egui::{self, CornerRadius, FontId, Margin, RichText, TextFormat};
 use voxbridge_audio_pw::{AudioError, NodeInfo, PwThread, REDIRECT_SINK};
 use voxbridge_core::config::{
     AppConfig, AppSelector, EngineKind, HIBIKI_CFG_RANGE, HibikiWeights, Lang, OWN_APP_NAME,
-    OriginalMix, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
+    OnScreen, OriginalMix, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
 };
 use voxbridge_core::engine::{EngineEvent, EngineStatus, TranscriptKind};
 use voxbridge_core::latency::Percentiles;
@@ -20,6 +20,7 @@ use voxbridge_core::usages::{self, Sink};
 use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 use voxbridge_gemini::models::Family;
 
+use crate::captions::{Captions, ScreenSwitch};
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
 use crate::i18n::{number, parse_number, tr};
 use crate::instance;
@@ -168,6 +169,10 @@ struct FlowUi {
     offsets: Option<Percentiles>,
     tokens: (u64, u64),
     transcripts: VecDeque<(TranscriptKind, String)>,
+    /// Répliques (entendu et traduction), depuis le dernier démarrage voulu.
+    captions: Captions,
+    /// Sous-titres à l'écran impossibles.
+    screen_error: Option<String>,
     /// Dernière information de fonctionnement (rotation, entrée muette…).
     notice: Option<String>,
     error: Option<String>,
@@ -181,6 +186,7 @@ impl FlowUi {
     fn reset_live(&mut self) {
         *self = FlowUi {
             transcripts: std::mem::take(&mut self.transcripts),
+            captions: std::mem::take(&mut self.captions),
             ..FlowUi::default()
         };
     }
@@ -252,6 +258,10 @@ struct VoxApp {
     /// Connexion au serveur PipeWire perdue : relancer voxbridge.
     pw_lost: Arc<AtomicBool>,
     stale_cleaned: usize,
+    /// Sous-titres du son d'une appli à l'écran, lus en marche par le flux.
+    screen: ScreenSwitch,
+    /// Ouverture de la fenêtre : origine des heures des répliques.
+    opened: (Instant, chrono::DateTime<chrono::Local>),
     tx: mpsc::Sender<FlowMsg>,
     rx: mpsc::Receiver<FlowMsg>,
     outgoing: FlowUi,
@@ -356,6 +366,8 @@ impl VoxApp {
             pw_lost: pw.lost_flag(),
             pw: Arc::new(Mutex::new(pw)),
             stale_cleaned,
+            screen: ScreenSwitch::new(OnScreen::Off),
+            opened: (Instant::now(), chrono::Local::now()),
             tx,
             rx,
             outgoing: FlowUi::default(),
@@ -465,11 +477,21 @@ impl VoxApp {
                 // Fin naturelle (erreur du moteur) : le thread est terminé.
                 drop(lock_slots(&self.slots).get(msg.side).take());
             }
+            let at = msg
+                .at
+                .saturating_duration_since(self.opened.0)
+                .as_secs_f64();
             let flow = self.flow_mut(msg.side);
             match msg.event {
-                FlowEvent::Engine(event) => flow.on_engine(event),
+                FlowEvent::Engine(event) => {
+                    if let EngineEvent::Transcript { kind, text, .. } = &event {
+                        flow.captions.push(*kind, text, at);
+                    }
+                    flow.on_engine(event)
+                }
                 FlowEvent::Started(stats) => flow.stats = Some(stats),
                 FlowEvent::Failed(message) => flow.error = Some(message),
+                FlowEvent::ScreenFailed(message) => flow.screen_error = Some(message),
                 FlowEvent::Finished => {
                     flow.running = false;
                     flow.stopping = false;
@@ -528,6 +550,7 @@ impl VoxApp {
     fn start(&mut self, side: Side, ctx: &egui::Context) {
         let api_key = secrets::gemini_api_key().map(|(key, _)| key);
         let ctx = ctx.clone();
+        self.screen.set(self.cfg.incoming.on_screen);
         let handle = flows::start(
             side,
             flows::single_flow(&self.cfg, side),
@@ -535,11 +558,14 @@ impl VoxApp {
             self.pw.clone(),
             self.tx.clone(),
             Arc::new(move || ctx.request_repaint()),
+            (side == Side::Incoming).then(|| self.screen.clone()),
         );
         *lock_slots(&self.slots).get(side) = Some(handle);
         let key = restart_key(&self.cfg, side);
+        let arrival = flows::arrival(self.cfg.flow(side).engine);
         let flow = self.flow_mut(side);
         flow.reset_live();
+        flow.captions.set_arrival(arrival);
         flow.running = true;
         flow.status = Some(EngineStatus::Connecting);
         flow.started_key = Some(key);
@@ -550,6 +576,7 @@ impl VoxApp {
     /// l'ancien entièrement nettoyé (jamais deux redirections de l'appli à la
     /// fois). Un réglage invalide laisse tourner le flux en cours.
     fn apply_settings_changes(&mut self, ctx: &egui::Context) {
+        self.screen.set(self.cfg.incoming.on_screen);
         for side in [Side::Outgoing, Side::Incoming] {
             let key = restart_key(&self.cfg, side);
             let blocked = self
@@ -912,6 +939,8 @@ fn restart_key(cfg: &AppConfig, side: Side) -> String {
             if let OriginalMix::Ducked { level } = &mut inc.original_mix {
                 *level = 0.0;
             }
+            // Sous-titres à l'écran : réglés en marche.
+            inc.on_screen = OnScreen::Off;
             format!("{inc:?} {model}")
         }
         Side::Outgoing => format!("{:?} {:?} {model}", cfg.outgoing, cfg.hibiki),
@@ -1791,6 +1820,11 @@ mod tests {
         let mut level = base.clone();
         level.incoming.original_mix = OriginalMix::Ducked { level: 0.55 };
         assert_eq!(key(&level, Side::Incoming), key(&base, Side::Incoming));
+
+        // Sous-titres à l'écran : réglés en marche, pas de redémarrage.
+        let mut screen = base.clone();
+        screen.incoming.on_screen = OnScreen::WithOriginal;
+        assert_eq!(key(&screen, Side::Incoming), key(&base, Side::Incoming));
 
         // Changement de mode : redémarrage du flux entrant seulement.
         let mut mode = base.clone();

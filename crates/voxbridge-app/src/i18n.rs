@@ -147,6 +147,19 @@ pub fn gigabytes(bytes: u64) -> String {
 /// Le texte contient du chinois, du japonais ou du coréen (idéogrammes,
 /// kana, hangûl, ponctuation pleine chasse) : la police CJK doit être
 /// chargée pour l'afficher (elle couvre les trois).
+/// Caractère d'une écriture sans espaces entre les mots (chinois, japonais) :
+/// on peut couper ou joindre un texte avant ou après lui.
+pub fn unspaced(c: char) -> bool {
+    matches!(c as u32,
+        0x2E80..=0x2FDF      // radicaux
+        | 0x3000..=0x30FF    // ponctuation CJK, hiragana, katakana
+        | 0x3400..=0x4DBF    // extension A
+        | 0x4E00..=0x9FFF    // idéogrammes unifiés
+        | 0xF900..=0xFAFF    // compatibilité
+        | 0xFF00..=0xFFEF    // pleine chasse
+        | 0x20000..=0x2FA1F) // extensions B et suivantes
+}
+
 pub fn has_cjk(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(c as u32,
