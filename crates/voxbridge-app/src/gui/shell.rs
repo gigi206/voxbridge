@@ -1,14 +1,22 @@
 //! Coquille de la fenêtre : barre de titre, barre latérale des activités,
-//! page Réglages (langue, thème, lanceur, ce qui part en ligne).
+//! page Réglages (langue, thème, superposition, raccourcis et lanceur, ce
+//! qui part en ligne).
 
-use eframe::egui::{self, Align, Layout, RichText};
-use voxbridge_core::config::{InterfaceLanguage, ThemeChoice};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align, Color32, CornerRadius, Layout, RichText, Stroke};
+use voxbridge_core::config::{InterfaceLanguage, OverlayPosition, OverlaySize, ThemeChoice};
 use voxbridge_core::usages::{self, Sink};
 
 use super::VoxApp;
 use crate::dictation::launcher;
 use crate::i18n::{self, tr};
+use crate::overlay::{Answer, AnswerState, Line, Order, OverlayError, SharedOverlay};
 use crate::{appearance, icons, kit, theme};
+
+/// Durée de l'aperçu de la superposition (les sous-titres se cachent
+/// d'eux-mêmes après [`crate::overlay::HIDE_AFTER`]).
+const PREVIEW: Duration = crate::overlay::HIDE_AFTER;
 
 /// Pages de la barre latérale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -23,7 +31,7 @@ pub(super) enum Page {
     Reading,
     /// Services en ligne, modèles sur cette machine, usages.
     Models,
-    /// Langue et thème.
+    /// Langue, thème, superposition, raccourcis, ce qui part en ligne.
     Settings,
 }
 
@@ -142,15 +150,16 @@ impl VoxApp {
         }
     }
 
-    /// Page Réglages : langue de l'interface et thème.
+    /// Page Réglages : apparence, superposition, raccourcis, ce qui part en
+    /// ligne.
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
         kit::page_title(
             ui,
             tr("Réglages", "Settings", "设置"),
             tr(
-                "Langue et apparence de voxbridge, sa place dans le menu des applications, ce qui part en ligne.",
-                "Language and appearance of voxbridge, its place in the applications menu, what goes online.",
-                "voxbridge 的语言和外观、它在应用菜单中的位置，以及哪些内容会上网。",
+                "Langue et thème, la superposition à l'écran, les raccourcis, et ce qui part en ligne.",
+                "Language and theme, the on-screen overlay, the shortcuts, and what goes online.",
+                "语言和主题、屏幕叠加、快捷键，以及哪些内容会上网。",
             ),
         );
         ui.add_space(24.0);
@@ -158,22 +167,256 @@ impl VoxApp {
             self.language_row(ui);
             kit::divider(ui);
             self.theme_row(ui);
-            kit::divider(ui);
-            self.launcher_row(ui);
         });
-        match &self.dictation.launcher_message {
-            Some(Ok(m)) => {
-                ui.add_space(10.0);
-                kit::hint(ui, m);
-            }
-            Some(Err(e)) => {
-                ui.add_space(10.0);
-                kit::callout(ui, theme::pal().warn, e);
-            }
-            None => {}
-        }
+        ui.add_space(34.0);
+        self.overlay_section(ui);
+        ui.add_space(34.0);
+        self.shortcuts_section(ui);
         ui.add_space(34.0);
         self.online_usages(ui);
+    }
+
+    /// Taille et place de la superposition, et un aperçu.
+    fn overlay_section(&mut self, ui: &mut egui::Ui) {
+        let p = theme::pal();
+        let showing = self.overlay_preview.is_some();
+        let (icon, label) = if showing {
+            (
+                icons::EYE_SLASH,
+                tr("Cacher l'aperçu", "Hide the preview", "隐藏预览"),
+            )
+        } else {
+            (
+                icons::EYE,
+                tr("Voir un aperçu", "Show a preview", "显示预览"),
+            )
+        };
+        let mut clicked = false;
+        kit::section_head(
+            ui,
+            tr("Superposition", "Overlay", "屏幕叠加"),
+            tr(
+                "Les sous-titres et les réponses de l'assistant, par-dessus les autres fenêtres, vidéo en plein écran comprise.",
+                "Subtitles and the assistant's answers, on top of other windows, full-screen video included.",
+                "字幕和助手的回答显示在其他窗口之上，包括全屏视频。",
+            ),
+            190.0,
+            |ui| {
+                clicked = kit::button(ui, icon, label, kit::Button::Quiet, true).clicked();
+            },
+        );
+        if clicked {
+            if showing {
+                self.hide_overlay_preview();
+            } else {
+                self.show_overlay_preview();
+            }
+        }
+        ui.add_space(12.0);
+        let sizes = [
+            (OverlaySize::Small, tr("Petite", "Small", "小")),
+            (OverlaySize::Medium, tr("Moyenne", "Medium", "中")),
+            (OverlaySize::Large, tr("Grande", "Large", "大")),
+        ];
+        let positions = [
+            (OverlayPosition::Bottom, tr("En bas", "Bottom", "底部")),
+            (OverlayPosition::Top, tr("En haut", "Top", "顶部")),
+        ];
+        let size_width = kit::segmented_width(ui, &sizes.map(|(_, l)| l));
+        let position_width = kit::segmented_width(ui, &positions.map(|(_, l)| l));
+        let look = &mut self.cfg.interface.overlay;
+        kit::group(ui, |ui| {
+            kit::row(
+                ui,
+                icons::TEXT_AA,
+                tr("Taille", "Size", "大小"),
+                tr(
+                    "Celle du texte ; la place prise à l'écran suit.",
+                    "The text's; the room taken on screen follows.",
+                    "文字的大小；在屏幕上占用的空间随之变化。",
+                ),
+                size_width,
+                |ui| {
+                    kit::segmented(ui, &mut look.size, &sizes);
+                },
+            );
+            kit::divider(ui);
+            kit::row(
+                ui,
+                icons::ARROWS_DOWN_UP,
+                tr("Position", "Position", "位置"),
+                tr(
+                    "Au centre, contre le bas ou le haut de l'écran ; la réponse de l'assistant se met juste à côté.",
+                    "Centered, against the bottom or the top of the screen; the assistant's answer sits right next to it.",
+                    "居中，靠屏幕底部或顶部；助手的回答紧挨着字幕。",
+                ),
+                position_width,
+                |ui| {
+                    kit::segmented(ui, &mut look.position, &positions);
+                },
+            );
+        });
+        ui.add_space(10.0);
+        match &self.overlay_preview_error {
+            Some(e) => kit::callout(ui, p.warn, e),
+            None => kit::hint(
+                ui,
+                tr(
+                    "Un changement s'applique aussitôt, même pendant une session.",
+                    "A change applies at once, even during a session.",
+                    "更改会立即生效，会话进行中也一样。",
+                ),
+            ),
+        }
+    }
+
+    /// La superposition avec un texte d'exemple, à la taille et à la place
+    /// choisies ; un changement pendant l'aperçu s'y voit.
+    fn show_overlay_preview(&mut self) {
+        let overlay = SharedOverlay::default();
+        let line = Line {
+            label: None,
+            color: Color32::WHITE,
+            text: tr(
+                "Voici la taille et la place des sous-titres.",
+                "This is the size and place of the subtitles.",
+                "这是字幕的大小和位置。",
+            )
+            .to_owned(),
+        };
+        let answer = Answer {
+            state: AnswerState::Done,
+            update: false,
+            title: String::new(),
+            text: tr(
+                "Et voici celles des réponses de l'assistant.",
+                "And this is where the assistant's answers go.",
+                "这是助手回答的位置。",
+            )
+            .to_owned(),
+        };
+        let sent = overlay
+            .send(&Order::Lines(vec![line]))
+            .and_then(|()| overlay.send(&Order::Answer(answer)));
+        match sent {
+            Ok(()) => {
+                self.overlay_preview = Some((overlay, Instant::now()));
+                self.overlay_preview_error = None;
+            }
+            Err(OverlayError::Failed(e)) => self.overlay_preview_error = Some(e),
+            Err(OverlayError::Closed) => {}
+        }
+    }
+
+    fn hide_overlay_preview(&mut self) {
+        if let Some((overlay, _)) = self.overlay_preview.take() {
+            // Arrêt (jusqu'à 0,5 s) hors de la fenêtre.
+            std::thread::spawn(move || overlay.close());
+        }
+    }
+
+    /// Fin de l'aperçu à son terme, quelle que soit la page affichée.
+    pub(super) fn overlay_preview_tick(&mut self, ctx: &egui::Context) {
+        if let Some((_, since)) = &self.overlay_preview {
+            let left = PREVIEW.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                self.hide_overlay_preview();
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+    }
+
+    /// Raccourcis globaux : le lanceur dont ils dépendent, leurs touches, et
+    /// où les changer.
+    fn shortcuts_section(&mut self, ui: &mut egui::Ui) {
+        let p = theme::pal();
+        kit::section_head(
+            ui,
+            tr("Raccourcis", "Shortcuts", "快捷键"),
+            tr(
+                "Ils marchent depuis n'importe quelle fenêtre, si voxbridge a été ouvert depuis le menu des applications.",
+                "They work from any window, if voxbridge was opened from the applications menu.",
+                "只要 voxbridge 是从应用菜单打开的，它们在任何窗口中都可用。",
+            ),
+            200.0,
+            |ui| self.change_keys_button(ui),
+        );
+        ui.add_space(12.0);
+        let state = self.shortcut_state();
+        let known = |k: Option<&String>| k.filter(|k| !k.is_empty()).cloned();
+        let dictation = state
+            .triggers
+            .as_ref()
+            .and_then(|t| known(t.dictation.as_ref()));
+        let assistant = state
+            .triggers
+            .as_ref()
+            .and_then(|t| known(t.assistant.as_ref()));
+        let declared = state.triggers.is_some();
+        kit::group(ui, |ui| {
+            self.launcher_row(ui);
+            kit::divider(ui);
+            shortcut_row(
+                ui,
+                icons::KEYBOARD,
+                tr("Dictée", "Dictation", "听写"),
+                tr(
+                    "Maintenir, parler, relâcher : le texte s'écrit là où se trouve le curseur.",
+                    "Hold, speak, let go: the text is written where the cursor is.",
+                    "按住、说话、松开：文字会写在光标所在处。",
+                ),
+                dictation.as_deref(),
+                super::dictation_page::default_keys(),
+                declared,
+            );
+            kit::divider(ui);
+            shortcut_row(
+                ui,
+                icons::LIGHTBULB,
+                tr("Demander à l'assistant", "Ask the assistant", "询问助手"),
+                tr(
+                    "Une réponse à la dernière réplique, pendant que l'assistant tourne.",
+                    "An answer to the last line, while the assistant runs.",
+                    "助手运行时，针对最后一句话给出回答。",
+                ),
+                assistant.as_deref(),
+                "Ctrl+Alt+A",
+                declared,
+            );
+        });
+        let mut notes: Vec<(bool, String)> = Vec::new();
+        if !declared {
+            // Pas encore déclarés : les touches proposées à GNOME.
+            notes.push((
+                false,
+                tr(
+                    "Touches proposées : GNOME les reçoit quand la dictée est activée ou l'assistant démarré, et demande votre accord la première fois.",
+                    "Suggested keys: GNOME receives them when dictation is on or the assistant is started, and asks for your consent the first time.",
+                    "建议的按键：开启听写或启动助手时 GNOME 会收到它们，并在第一次请求您同意。",
+                )
+                .to_owned(),
+            ));
+        }
+        match &self.dictation.launcher_message {
+            Some(Ok(m)) => notes.push((false, m.clone())),
+            Some(Err(e)) => notes.push((true, e.clone())),
+            None => {}
+        }
+        if let Some(e) = &state.error {
+            notes.push((true, e.clone()));
+        }
+        if let Some(e) = &self.assistant.settings_error {
+            notes.push((true, e.clone()));
+        }
+        for (warn, text) in notes {
+            ui.add_space(10.0);
+            if warn {
+                kit::callout(ui, p.warn, &text);
+            } else {
+                kit::hint(ui, &text);
+            }
+        }
     }
 
     /// Ce qui part en ligne : pour chaque activité en marche, le moteur
@@ -403,9 +646,9 @@ impl VoxApp {
             icons::TRANSLATE,
             tr("Langue", "Language", "语言"),
             tr(
-                "Les pages refaites suivent cette langue ; les autres restent en français pour l'instant.",
-                "Redesigned pages follow this language; the others stay in French for now.",
-                "已重新设计的页面使用此语言；其他页面暂时仍为法语。",
+                "Celle des menus et des messages de voxbridge.",
+                "The language of voxbridge's menus and messages.",
+                "voxbridge 菜单和消息使用的语言。",
             ),
             240.0,
             |ui| {
@@ -476,6 +719,45 @@ impl VoxApp {
             self.follow_theme(ui.ctx());
         }
     }
+}
+
+/// Un raccourci : ce qu'il fait et ses touches (`keys` : celles que GNOME a
+/// données ; sinon `proposed`, en gris, si rien n'est encore déclaré).
+fn shortcut_row(
+    ui: &mut egui::Ui,
+    icon: &str,
+    title: &str,
+    sub: &str,
+    keys: Option<&str>,
+    proposed: &str,
+    declared: bool,
+) {
+    let p = theme::pal();
+    let (text, color) = match keys {
+        Some(k) => (k.to_owned(), p.text),
+        None if declared => (
+            tr("Refusé par GNOME", "Refused by GNOME", "被 GNOME 拒绝").to_owned(),
+            p.warn,
+        ),
+        None => (proposed.to_owned(), p.sub),
+    };
+    kit::row(ui, icon, title, sub, 200.0, |ui| {
+        // Dessinées à la taille du texte (un cadre s'étirerait à la hauteur
+        // de la ligne quand sa description passe sur deux lignes).
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, theme::semibold(13.0), color);
+        let size = galley.size() + egui::vec2(18.0, 10.0);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, p.border_strong),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, color);
+    });
 }
 
 /// Icône d'un usage de [`usages`], celle de sa page.

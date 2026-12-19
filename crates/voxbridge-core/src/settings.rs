@@ -190,7 +190,8 @@ mod tests {
     use crate::catalog::tests::{configs, scrubbed, service};
     use crate::catalog::{EngineId, Slot, from_config};
     use crate::config::{
-        EngineKind, InterfaceLanguage, Lang, LocalAsr, SubtitleEngine, ThemeChoice,
+        EngineKind, InterfaceLanguage, Lang, LocalAsr, OverlayPosition, OverlaySize,
+        SubtitleEngine, ThemeChoice,
     };
 
     fn round_trips(cfg: &AppConfig) {
@@ -223,6 +224,14 @@ mod tests {
             cfg.interface.language = language;
             cfg.interface.theme = theme;
             round_trips(&cfg);
+        }
+        for size in OverlaySize::ALL {
+            for position in OverlayPosition::ALL {
+                let mut cfg = AppConfig::default();
+                cfg.interface.overlay.size = size;
+                cfg.interface.overlay.position = position;
+                round_trips(&cfg);
+            }
         }
     }
 

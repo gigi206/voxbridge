@@ -281,6 +281,10 @@ struct VoxApp {
     key_editing: bool,
     /// Arrivée par « Ajouter une clé » : le champ prend le focus.
     key_focus: bool,
+    /// Aperçu de la superposition (Réglages) et son début.
+    overlay_preview: Option<(crate::overlay::SharedOverlay, Instant)>,
+    /// Aperçu impossible : pourquoi.
+    overlay_preview_error: Option<String>,
     key_check: Option<KeyCheck>,
     /// Confirmation de la suppression de la clé affichée.
     key_delete_confirm: bool,
@@ -401,6 +405,8 @@ impl VoxApp {
             key_message: None,
             key_editing: false,
             key_focus: false,
+            overlay_preview: None,
+            overlay_preview_error: None,
             key_check: None,
             key_delete_confirm: false,
             hibiki_present: (weights, flows::hibiki_weights_present(weights)),
@@ -815,6 +821,7 @@ impl eframe::App for VoxApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.follow_theme(&ctx);
+        self.overlay_preview_tick(&ctx);
         let p = theme::pal();
         // Coins arrondis de la fenêtre (le reste est transparent) : en haut
         // pour la barre de titre, en bas pour la barre latérale et le pied.

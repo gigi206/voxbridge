@@ -28,7 +28,7 @@ const DEFAULT_KEYS: &str = "Ctrl+Alt+Espace";
 
 /// Touches proposées à GNOME tant qu'il n'a rien répondu, dans la langue de
 /// l'interface.
-fn default_keys() -> &'static str {
+pub(super) fn default_keys() -> &'static str {
     tr("Ctrl+Alt+Espace", "Ctrl+Alt+Space", "Ctrl+Alt+空格")
 }
 /// Bornes de l'attente de la correction (s).

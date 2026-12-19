@@ -26,6 +26,11 @@ pub fn config_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join(OLD))
 }
 
+/// Fichier des réglages (suivi par la superposition).
+pub fn settings_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join(NEW))
+}
+
 /// Ce qu'il faut garder entre deux enregistrements.
 pub struct Stored {
     /// Chaînes telles que lues ou enregistrées.

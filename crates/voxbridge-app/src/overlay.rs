@@ -1,7 +1,8 @@
-//! Superposition d'une session : sous-titres (deux lignes au plus, en bas au
-//! centre de l'écran) et, juste au-dessus, réponse de l'assistant (quatre
-//! lignes au plus), par-dessus les fenêtres (vidéo en plein écran comprise :
-//! essai D0.3).
+//! Superposition d'une session : sous-titres (deux lignes au plus, au centre
+//! d'un bord de l'écran) et, à côté, réponse de l'assistant (quatre lignes au
+//! plus), par-dessus les fenêtres (vidéo en plein écran comprise : essai
+//! D0.3). Taille et bord : réglages de l'interface ([`OverlayLook`]), lus au
+//! lancement puis suivis tant qu'elle tourne.
 //!
 //! Processus à part (`voxbridge overlay`), en X11 par XWayland comme la
 //! bulle : fenêtre `override_redirect`, transparente, clics traversants,
@@ -29,15 +30,21 @@ use eframe::egui::{
     ViewportCommand,
 };
 
+use voxbridge_core::config::{OverlayLook, OverlayPosition};
+
 use crate::i18n::unspaced;
 use crate::theme;
 use crate::x11_child::{self, X11Child};
 
+// Mesures à la taille moyenne ([`Geometry`] les met à l'échelle).
 const W: f32 = 1100.0;
 const FONT: f32 = 22.0;
 const PAD: Vec2 = Vec2::new(16.0, 8.0);
 /// Deux lignes de texte et la marge.
 const H: f32 = 76.0;
+/// Texte entendu (une ligne) au-dessus de sa traduction (deux lignes), et la
+/// marge : 91 px mesurés à la taille moyenne.
+const H_PAIRED: f32 = 94.0;
 /// Réponse de l'assistant : titre, quatre lignes et la marge.
 const ANSWER_H: f32 = 150.0;
 const ANSWER_ROWS: usize = 4;
@@ -46,12 +53,12 @@ const LABEL_FONT: f32 = 16.0;
 const HEARD_FONT: f32 = 18.0;
 /// Écart entre la réponse et les sous-titres.
 const GAP: f32 = 8.0;
-/// Hauteur de la fenêtre : réponse en haut, sous-titres en bas.
-const WIN_H: f32 = ANSWER_H + GAP + H;
 /// Marge au-dessus du bas de l'écran ; la bulle de dictée commence 90 px
 /// au-dessus du bas (la réponse peut la chevaucher : dicter en lisant une
 /// réponse).
 const BOTTOM: f32 = 12.0;
+/// Marge sous le haut de l'écran : la barre du haut de GNOME reste visible.
+const TOP: f32 = 48.0;
 const MAX_ROWS: usize = 2;
 /// Sans texte nouveau pendant ce temps, la superposition se cache.
 pub const HIDE_AFTER: Duration = Duration::from_secs(6);
@@ -380,15 +387,94 @@ impl SharedOverlay {
 /// Position cachée : hors de l'écran, en plus de ne rien dessiner.
 const AWAY: Pos2 = Pos2::new(-4000.0, -4000.0);
 
+/// Mesures pour une taille et un bord de l'écran : en bas, la réponse est
+/// au-dessus des sous-titres ; en haut, en dessous (les sous-titres restent
+/// contre le bord).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Geometry {
+    k: f32,
+    top: bool,
+}
+
+impl Geometry {
+    fn of(look: OverlayLook) -> Self {
+        Self {
+            k: look.size.scale(),
+            top: look.position == OverlayPosition::Top,
+        }
+    }
+
+    fn font(self) -> f32 {
+        FONT * self.k
+    }
+
+    fn label_font(self) -> f32 {
+        LABEL_FONT * self.k
+    }
+
+    fn pad(self) -> Vec2 {
+        PAD * self.k
+    }
+
+    fn width(self) -> f32 {
+        W * self.k
+    }
+
+    /// Hauteur de la fenêtre : sous-titres (les plus hauts), écart, réponse.
+    fn win_h(self) -> f32 {
+        (H_PAIRED + GAP + ANSWER_H) * self.k
+    }
+
+    /// Haut du cadre des sous-titres, haut `size_y`.
+    fn lines_top(self, size_y: f32) -> f32 {
+        if self.top { 0.0 } else { self.win_h() - size_y }
+    }
+
+    /// Haut du cadre de la réponse, haut `size_y` : du côté opposé au bord,
+    /// après la place des sous-titres (`paired` : entendu et traduction).
+    fn answer_top(self, size_y: f32, paired: bool) -> f32 {
+        let lines = (if paired { H_PAIRED } else { H } + GAP) * self.k;
+        if self.top {
+            lines
+        } else {
+            self.win_h() - lines - size_y
+        }
+    }
+
+    /// Largeur de la fenêtre sur un écran de `monitor` (rétrécie s'il est
+    /// étroit) et sa place : centrée contre le bord choisi.
+    fn place(self, monitor: Vec2) -> (f32, Pos2) {
+        let width = self.width().min(monitor.x - 40.0).max(200.0);
+        let y = if self.top {
+            TOP
+        } else {
+            monitor.y - self.win_h() - BOTTOM
+        };
+        (width, Pos2::new((monitor.x - width) / 2.0, y))
+    }
+}
+
+/// Ce que reçoit la fenêtre : un ordre, de nouveaux réglages, ou la fin.
+enum Msg {
+    Order(Order),
+    Look(OverlayLook),
+    End,
+}
+
 struct Overlay {
-    rx: mpsc::Receiver<Option<Order>>,
+    rx: mpsc::Receiver<Msg>,
+    geo: Geometry,
     lines: Vec<Line>,
     /// Lignes venues d'un ordre `Pair` : entendu, puis traduction.
     paired: bool,
+    /// Un ordre `Pair` est déjà venu (flux traduit) : la réponse se tient
+    /// à la place des sous-titres traduits, sans bouger quand ils se cachent.
+    pairs: bool,
     /// Dernier changement des sous-titres.
     changed: Instant,
     answer: Option<Answer>,
-    /// Position à l'écran (bas, au centre), connue à la première image.
+    /// Position à l'écran (au centre du bord choisi), connue à la première
+    /// image et après un changement de réglages.
     home: Option<Pos2>,
     shown: bool,
     width: f32,
@@ -403,7 +489,7 @@ fn job(line: &Line, text: &str, width: f32, look: Look) -> LayoutJob {
         job.append(
             &format!("{label} : "),
             0.0,
-            TextFormat::simple(theme::semibold(FONT), line.color),
+            TextFormat::simple(theme::semibold(look.label), line.color),
         );
     }
     job.append(
@@ -421,21 +507,25 @@ fn job(line: &Line, text: &str, width: f32, look: Look) -> LayoutJob {
 #[derive(Clone, Copy)]
 struct Look {
     size: f32,
+    /// Nom de la voix.
+    label: f32,
     color: Color32,
 }
 
 impl Look {
-    fn main() -> Self {
+    fn main(geo: Geometry) -> Self {
         Self {
-            size: FONT,
+            size: geo.font(),
+            label: geo.font(),
             color: theme::col::text(),
         }
     }
 
     /// Texte entendu, au-dessus de sa traduction.
-    fn heard() -> Self {
+    fn heard(geo: Geometry) -> Self {
         Self {
-            size: HEARD_FONT,
+            size: HEARD_FONT * geo.k,
+            label: geo.font(),
             color: theme::col::text_sub(),
         }
     }
@@ -460,14 +550,20 @@ fn breaks(text: &str) -> Vec<usize> {
 
 /// Réponse tenue en `rows` lignes au plus : la fin est retirée (« … » à la
 /// fin) ; une réponse se lit depuis le début.
-fn fit_start(painter: &egui::Painter, text: &str, width: f32, rows: usize) -> Arc<Galley> {
+fn fit_start(
+    painter: &egui::Painter,
+    text: &str,
+    width: f32,
+    rows: usize,
+    size: f32,
+) -> Arc<Galley> {
     let text = text.trim();
     let lay = |t: &str| {
         let mut job = LayoutJob::default();
         job.append(
             t,
             0.0,
-            TextFormat::simple(FontId::proportional(FONT), theme::col::text()),
+            TextFormat::simple(FontId::proportional(size), theme::col::text()),
         );
         job.wrap.max_width = width;
         painter.layout_job(job)
@@ -529,6 +625,7 @@ impl Overlay {
         let (lines, paired) = match order {
             Order::Lines(lines) => (lines, false),
             Order::Pair { heard, translation } => {
+                self.pairs = true;
                 if heard.text.trim().is_empty() && translation.text.trim().is_empty() {
                     (Vec::new(), false)
                 } else {
@@ -573,35 +670,42 @@ impl Overlay {
     /// « Assistant » et son état, puis le texte.
     fn draw_answer(&self, ui: &egui::Ui, answer: &Answer) {
         let painter = ui.painter();
-        let width = self.width - 2.0 * PAD.x;
+        let geo = self.geo;
+        let pad = geo.pad();
+        let width = self.width - 2.0 * pad.x;
         let mut title = LayoutJob::default();
         title.append(
             "Assistant",
             0.0,
-            TextFormat::simple(theme::semibold(LABEL_FONT), theme::col::accent()),
+            TextFormat::simple(theme::semibold(geo.label_font()), theme::col::accent()),
         );
         if let Some(status) = answer.status() {
             title.append(
                 &format!(" · {status}"),
                 0.0,
-                TextFormat::simple(FontId::proportional(LABEL_FONT), theme::col::text_sub()),
+                TextFormat::simple(
+                    FontId::proportional(geo.label_font()),
+                    theme::col::text_sub(),
+                ),
             );
         }
         title.wrap.max_width = width;
         let title = painter.layout_job(title);
         let body = (!answer.text.trim().is_empty())
-            .then(|| fit_start(painter, &answer.text, width, ANSWER_ROWS));
-        let between = 4.0;
+            .then(|| fit_start(painter, &answer.text, width, ANSWER_ROWS, geo.font()));
+        let between = 4.0 * geo.k;
         let text = Vec2::new(
             body.as_ref()
                 .map_or(0.0, |b| b.size().x)
                 .max(title.size().x),
             title.size().y + body.as_ref().map_or(0.0, |b| between + b.size().y),
         );
-        let size = text + 2.0 * PAD;
-        let bottom = WIN_H - H - GAP;
+        let size = text + 2.0 * pad;
         let frame = Rect::from_min_size(
-            Pos2::new((self.width - size.x) / 2.0, bottom - size.y),
+            Pos2::new(
+                (self.width - size.x) / 2.0,
+                geo.answer_top(size.y, self.pairs),
+            ),
             size,
         );
         painter.rect(
@@ -611,8 +715,8 @@ impl Overlay {
             Stroke::new(1.5, theme::col::accent()),
             StrokeKind::Inside,
         );
-        let x = frame.left() + PAD.x;
-        let y = frame.top() + PAD.y;
+        let x = frame.left() + pad.x;
+        let y = frame.top() + pad.y;
         let title_h = title.size().y;
         painter.galley(Pos2::new(x, y), title, theme::col::text());
         if let Some(body) = body {
@@ -626,7 +730,9 @@ impl Overlay {
 
     fn draw_lines(&self, ui: &egui::Ui) {
         let painter = ui.painter();
-        let width = self.width - 2.0 * PAD.x;
+        let geo = self.geo;
+        let pad = geo.pad();
+        let width = self.width - 2.0 * pad.x;
         let Some((newest, older)) = self.lines.split_last() else {
             return;
         };
@@ -638,13 +744,13 @@ impl Overlay {
                 return;
             };
             if !heard.text.trim().is_empty() {
-                galleys.push(fit(painter, heard, width, 1, Look::heard()));
+                galleys.push(fit(painter, heard, width, 1, Look::heard(geo)));
             }
             if !translation.text.trim().is_empty() {
-                galleys.push(fit(painter, translation, width, MAX_ROWS, Look::main()));
+                galleys.push(fit(painter, translation, width, MAX_ROWS, Look::main(geo)));
             }
         } else {
-            let mut last = fit(painter, newest, width, MAX_ROWS, Look::main());
+            let mut last = fit(painter, newest, width, MAX_ROWS, Look::main(geo));
             if last.rows.len() < MAX_ROWS
                 && let Some(previous) = older.last()
             {
@@ -653,7 +759,7 @@ impl Overlay {
                     previous,
                     width,
                     MAX_ROWS - last.rows.len(),
-                    Look::main(),
+                    Look::main(geo),
                 ));
                 // Même voix sur les deux lignes : son nom une seule fois.
                 if previous.label.is_some() && previous.label == newest.label {
@@ -661,7 +767,7 @@ impl Overlay {
                         label: None,
                         ..newest.clone()
                     };
-                    last = fit(painter, &unnamed, width, 1, Look::main());
+                    last = fit(painter, &unnamed, width, 1, Look::main(geo));
                 }
             }
             galleys.push(last);
@@ -671,7 +777,7 @@ impl Overlay {
         }
         // Un peu d'air entre l'entendu et sa traduction.
         let between = if galleys.len() == 2 && self.paired {
-            4.0
+            4.0 * geo.k
         } else {
             0.0
         };
@@ -679,16 +785,18 @@ impl Overlay {
             galleys.iter().map(|g| g.size().x).fold(0.0, f32::max),
             galleys.iter().map(|g| g.size().y).sum::<f32>() + between,
         );
-        // Cadre posé en bas de la fenêtre, centré, à la taille du texte.
-        let size = text + 2.0 * PAD;
-        let frame =
-            Rect::from_min_size(Pos2::new((self.width - size.x) / 2.0, WIN_H - size.y), size);
+        // Cadre contre le bord de l'écran, centré, à la taille du texte.
+        let size = text + 2.0 * pad;
+        let frame = Rect::from_min_size(
+            Pos2::new((self.width - size.x) / 2.0, geo.lines_top(size.y)),
+            size,
+        );
         painter.rect_filled(
             frame,
             CornerRadius::same(10),
             Color32::from_rgba_unmultiplied(12, 12, 14, 215),
         );
-        let mut y = frame.top() + PAD.y;
+        let mut y = frame.top() + pad.y;
         for g in galleys {
             let h = g.size().y;
             painter.galley(Pos2::new(self.width / 2.0, y), g, theme::col::text());
@@ -732,9 +840,18 @@ impl eframe::App for Overlay {
         let ctx = ui.ctx().clone();
         loop {
             match self.rx.try_recv() {
-                Ok(Some(order)) => self.apply(order),
+                Ok(Msg::Order(order)) => self.apply(order),
+                Ok(Msg::Look(look)) => {
+                    let geo = Geometry::of(look);
+                    if geo != self.geo {
+                        // Replacée à l'image suivante, à sa nouvelle taille.
+                        self.geo = geo;
+                        self.home = None;
+                        self.shown = false;
+                    }
+                }
                 // Entrée fermée : la session s'est arrêtée.
-                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                Ok(Msg::End) | Err(mpsc::TryRecvError::Disconnected) => {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                     return;
                 }
@@ -744,12 +861,13 @@ impl eframe::App for Overlay {
         if self.home.is_none()
             && let Some(m) = ctx.input(|i| i.viewport().monitor_size)
         {
-            // Écran plus étroit que la fenêtre : elle est rétrécie.
-            if m.x < W + 40.0 {
-                self.width = (m.x - 40.0).max(200.0);
-                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(self.width, WIN_H)));
-            }
-            self.home = Some(Pos2::new((m.x - self.width) / 2.0, m.y - WIN_H - BOTTOM));
+            let (width, home) = self.geo.place(m);
+            self.width = width;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                width,
+                self.geo.win_h(),
+            )));
+            self.home = Some(home);
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(AWAY));
         }
         let visible = self.visible();
@@ -772,15 +890,41 @@ impl eframe::App for Overlay {
     }
 }
 
+/// Réglages relus quand leur fichier change (vu chaque seconde) : la taille
+/// et le bord choisis dans l'interface s'appliquent sans relancer la session.
+fn watch_settings(tx: mpsc::Sender<Msg>, ctx: egui::Context) {
+    let Some(path) = crate::settings::settings_path() else {
+        return;
+    };
+    let stamp = move || std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    std::thread::spawn(move || {
+        let mut last = stamp();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let now = stamp();
+            if now == last {
+                continue;
+            }
+            last = now;
+            let look = crate::settings::peek().interface.overlay;
+            if tx.send(Msg::Look(look)).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+    });
+}
+
 /// `voxbridge overlay` : la superposition elle-même.
 pub fn run() -> Result<()> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         bail!("la superposition se lance sans WAYLAND_DISPLAY (X11 par XWayland)");
     }
+    let geo = Geometry::of(crate::settings::peek().interface.overlay);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("voxbridge-sous-titres")
-            .with_inner_size([W, WIN_H])
+            .with_inner_size([geo.width(), geo.win_h()])
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(false)
@@ -798,6 +942,7 @@ pub fn run() -> Result<()> {
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
             let (tx, rx) = mpsc::channel();
+            watch_settings(tx.clone(), cc.egui_ctx.clone());
             let ctx = cc.egui_ctx.clone();
             let mut log = std::env::var_os("VOXBRIDGE_OVERLAY_LOG").and_then(|p| {
                 std::fs::OpenOptions::new()
@@ -821,14 +966,14 @@ pub fn run() -> Result<()> {
                     note(&line);
                     theme::note_text(&ctx, &line);
                     if let Some(order) = Order::parse(line.trim_end())
-                        && tx.send(Some(order)).is_err()
+                        && tx.send(Msg::Order(order)).is_err()
                     {
                         return;
                     }
                     ctx.request_repaint();
                 }
                 note("fin de l'entrée");
-                let _ = tx.send(None);
+                let _ = tx.send(Msg::End);
                 ctx.request_repaint();
                 x11_child::exit_soon();
             });
@@ -837,13 +982,15 @@ pub fn run() -> Result<()> {
                 .map(|p| (p, Instant::now(), false));
             Ok(Box::new(Overlay {
                 rx,
+                geo,
                 lines: Vec::new(),
                 paired: false,
+                pairs: false,
                 changed: Instant::now(),
                 answer: None,
                 home: None,
                 shown: false,
-                width: W,
+                width: geo.width(),
                 screenshot,
             }))
         }),
@@ -854,6 +1001,50 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_overlay_sits_against_the_chosen_edge() {
+        use voxbridge_core::config::OverlaySize;
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+        let monitor = Vec2::new(1920.0, 1080.0);
+        for size in OverlaySize::ALL {
+            let bottom = Geometry::of(OverlayLook {
+                size,
+                position: OverlayPosition::Bottom,
+            });
+            let (width, home) = bottom.place(monitor);
+            assert!(close(home.y + bottom.win_h() + BOTTOM, monitor.y));
+            assert!(close(2.0 * home.x + width, monitor.x));
+            // Sous-titres contre le bas de la fenêtre, réponse au-dessus.
+            assert!(close(bottom.lines_top(50.0) + 50.0, bottom.win_h()));
+            let answer = ANSWER_H * bottom.k;
+            assert!(close(bottom.answer_top(answer, true), 0.0));
+            assert!(bottom.answer_top(answer, false) > 0.0);
+            let top = Geometry::of(OverlayLook {
+                size,
+                position: OverlayPosition::Top,
+            });
+            assert!(close(top.place(monitor).1.y, TOP));
+            // Sous-titres contre le haut, réponse en dessous.
+            assert!(close(top.lines_top(50.0), 0.0));
+            assert!(close(top.answer_top(answer, true) + answer, top.win_h()));
+            assert!(top.answer_top(answer, false) < top.answer_top(answer, true));
+        }
+        let sizes = OverlaySize::ALL.map(|size| {
+            Geometry::of(OverlayLook {
+                size,
+                position: OverlayPosition::Bottom,
+            })
+            .font()
+        });
+        assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2], "{sizes:?}");
+        // Grande sur un écran étroit : rétrécie à l'écran.
+        let large = Geometry::of(OverlayLook {
+            size: OverlaySize::Large,
+            position: OverlayPosition::Bottom,
+        });
+        assert!(close(large.place(Vec2::new(1280.0, 800.0)).0, 1240.0));
+    }
 
     #[test]
     fn text_breaks_between_words_and_around_chinese_characters() {

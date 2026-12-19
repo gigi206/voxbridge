@@ -572,6 +572,50 @@ pub struct AppConfig {
 pub struct InterfaceConfig {
     pub language: InterfaceLanguage,
     pub theme: ThemeChoice,
+    pub overlay: OverlayLook,
+}
+
+/// Superposition (sous-titres et réponses par-dessus les fenêtres) : taille
+/// du texte et bord de l'écran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlayLook {
+    pub size: OverlaySize,
+    pub position: OverlayPosition,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OverlaySize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl OverlaySize {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// Facteur appliqué au texte et aux marges.
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Small => 0.8,
+            Self::Medium => 1.0,
+            Self::Large => 1.3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OverlayPosition {
+    #[default]
+    Bottom,
+    Top,
+}
+
+impl OverlayPosition {
+    pub const ALL: [Self; 2] = [Self::Bottom, Self::Top];
 }
 
 /// Thème : celui du système (portail du bureau), ou forcé.
