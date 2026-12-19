@@ -34,7 +34,19 @@ impl VoxApp {
     pub(super) fn app_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         // La liste des applis se relit d'elle-même : la page aussi.
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
-        let cs = self.chain_state(ACTIVITY, Side::Incoming);
+        let mut cs = self.chain_state(ACTIVITY, Side::Incoming);
+        // Une sortie débranchée : PipeWire jouerait la traduction sur la
+        // sortie par défaut, peut-être les haut-parleurs.
+        if self.output_absent() {
+            cs.block(
+                tr(
+                    "La sortie choisie n'est pas branchée : rebranchez-la, ou choisissez-en une autre dans « Sortie ».",
+                    "The chosen output isn't plugged in: plug it back in, or pick another one in “Output”.",
+                    "所选输出设备未连接：请重新连接，或在“输出”中选择其他设备。",
+                )
+                .to_owned(),
+            );
+        }
         let title = (
             tr("Traduire une appli", "Translate an app", "翻译应用声音"),
             tr(
@@ -255,6 +267,15 @@ impl VoxApp {
         apps.sort();
         apps.dedup();
         apps
+    }
+
+    fn output_absent(&self) -> bool {
+        let outputs = self.outputs();
+        self.cfg
+            .incoming
+            .output
+            .as_ref()
+            .is_some_and(|o| !outputs.iter().any(|(n, _)| n == o))
     }
 
     fn outputs(&self) -> Vec<(String, String)> {

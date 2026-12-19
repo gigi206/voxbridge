@@ -95,6 +95,15 @@ pub(super) struct ChainState {
     pub(super) blocked: bool,
 }
 
+impl ChainState {
+    /// Ce que la page sait de plus et qui empêche de démarrer (un appareil
+    /// débranché) : dit sous la chaîne, « Démarrer » grisé.
+    pub(super) fn block(&mut self, why: String) {
+        self.stuck.push(why);
+        self.blocked = true;
+    }
+}
+
 impl TileKind {
     /// Nom donné à `VOXBRIDGE_OPEN`.
     fn dev_name(self) -> &'static str {
@@ -562,7 +571,19 @@ impl VoxApp {
     /// Écrit la chaîne si la configuration sait la dire, et note ce qui a
     /// changé en plus (ou pourquoi rien n'a changé).
     pub(super) fn apply_chain(&mut self, activity: Activity, chain: &Chain, changes: &[Change]) {
-        let mut next = self.cfg.clone();
+        self.apply_chain_on(self.cfg.clone(), activity, chain, changes);
+    }
+
+    /// Comme [`Self::apply_chain`], sur une configuration déjà retouchée
+    /// (les langues qu'un moteur impose) : rien n'est écrit si la chaîne est
+    /// refusée.
+    fn apply_chain_on(
+        &mut self,
+        mut next: voxbridge_core::config::AppConfig,
+        activity: Activity,
+        chain: &Chain,
+        changes: &[Change],
+    ) {
         match catalog::apply(&mut next, activity, chain) {
             Ok(()) => {
                 self.cfg = next;
@@ -995,13 +1016,12 @@ impl VoxApp {
             enabled,
         );
         if resp.clicked() && !selected {
+            let mut base = self.cfg.clone();
             if hibiki_langs {
-                let flow = &mut self.cfg.outgoing.flow;
-                flow.source_lang = Some(Lang::new("fr"));
-                flow.target_lang = Lang::new("en");
+                hibiki_languages(&mut base.outgoing.flow);
             }
             let (next, changes) = catalog::choose(cs.activity, &cs.chain, slot, offer.pick.clone());
-            self.apply_chain(cs.activity, &next, &changes);
+            self.apply_chain_on(base, cs.activity, &next, &changes);
             ui.close();
         }
     }
@@ -1325,6 +1345,10 @@ impl VoxApp {
             ui.add_space(8.0);
         }
         let Some(empty) = empty else {
+            // Sans texte : de quoi voir qu'il entend et qu'il parle.
+            if running {
+                level_meters(ui, flow.levels);
+            }
             return;
         };
         let clock = self.opened.1;
@@ -1765,6 +1789,61 @@ fn wire(ui: &Ui, a: egui::Pos2, b: egui::Pos2, running: bool) {
     };
     ui.painter().line_segment([a, b], Stroke::new(1.5, color));
     ui.painter().circle_filled(a.lerp(b, 0.5), 3.0, color);
+}
+
+/// Deux jauges : ce que le micro entend, ce que le moteur dit.
+fn level_meters(ui: &mut Ui, levels: Option<(f32, f32)>) {
+    let p = pal();
+    let (input, output) = levels.unwrap_or((f32::NEG_INFINITY, f32::NEG_INFINITY));
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(18, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 10.0;
+            for (label, db, color) in [
+                (tr("Votre voix", "Your voice", "您的声音"), input, p.sub),
+                (
+                    tr("Voix traduite", "Translated voice", "翻译后的声音"),
+                    output,
+                    p.primary,
+                ),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(130.0, 18.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_width(130.0);
+                            ui.label(RichText::new(label).font(regular(13.5)).color(p.sub));
+                        },
+                    );
+                    let width = ui.available_width().min(360.0);
+                    let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, CornerRadius::same(3), p.well);
+                    // De −60 dBFS (rien) à 0 dBFS (plein).
+                    let fraction = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+                    if fraction > 0.0 {
+                        let mut fill = rect;
+                        fill.set_width(rect.width() * fraction);
+                        painter.rect_filled(fill, CornerRadius::same(3), color);
+                    }
+                });
+            }
+        });
+}
+
+/// Les seules langues d'Hibiki : du français vers l'anglais. Vrai si
+/// quelque chose a changé.
+pub(super) fn hibiki_languages(flow: &mut voxbridge_core::config::FlowConfig) -> bool {
+    let (fr, en) = (Lang::new("fr"), Lang::new("en"));
+    let changed = flow.source_lang.as_ref() != Some(&fr) || flow.target_lang != en;
+    flow.source_lang = Some(fr);
+    flow.target_lang = en;
+    changed
 }
 
 /// Nom court et détail d'une version des poids d'Hibiki.

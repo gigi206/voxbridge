@@ -159,6 +159,8 @@ struct FlowUi {
     restart_pending: bool,
     status: Option<EngineStatus>,
     stats: Option<FlowStats>,
+    /// Niveaux crête récents (entrée, sortie), en dBFS.
+    levels: Option<(f32, f32)>,
     offsets: Option<Percentiles>,
     tokens: (u64, u64),
     /// Répliques (entendu et traduction), depuis le dernier démarrage voulu.
@@ -186,9 +188,12 @@ impl FlowUi {
         match event {
             EngineEvent::Status { status, .. } => self.status = Some(status),
             // Les répliques vont dans `captions` (à la réception).
-            EngineEvent::Transcript { .. }
-            | EngineEvent::StepTime { .. }
-            | EngineEvent::Levels { .. } => {}
+            EngineEvent::Transcript { .. } | EngineEvent::StepTime { .. } => {}
+            EngineEvent::Levels {
+                input_dbfs,
+                output_dbfs,
+                ..
+            } => self.levels = Some((input_dbfs, output_dbfs)),
             EngineEvent::Usage {
                 prompt_tokens,
                 response_tokens,

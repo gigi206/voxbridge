@@ -5,7 +5,8 @@
 use eframe::egui::{self, Color32, Margin, RichText, Ui, vec2};
 use voxbridge_core::catalog::{Activity, EngineId, Slot};
 use voxbridge_core::config::{
-    HIBIKI_CFG_RANGE, OWN_APP_NAME, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
+    EngineKind, HIBIKI_CFG_RANGE, OWN_APP_NAME, Side, VIRTUAL_MIC_DESCRIPTION,
+    VIRTUAL_MIC_NODE_NAME,
 };
 
 use super::chain::{ChainState, Tile, TileKind};
@@ -24,7 +25,23 @@ impl VoxApp {
     pub(super) fn voice_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         // La liste des micros se relit d'elle-même : la page aussi.
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
-        let cs = self.chain_state(ACTIVITY, Side::Outgoing);
+        // Hibiki ne traduit que du français vers l'anglais : une
+        // configuration écrite à la main ou d'une version précédente est
+        // remise d'aplomb, comme la page l'affiche.
+        if self.cfg.outgoing.flow.engine == EngineKind::Hibiki {
+            super::chain::hibiki_languages(&mut self.cfg.outgoing.flow);
+        }
+        let mut cs = self.chain_state(ACTIVITY, Side::Outgoing);
+        if self.mic_absent() {
+            cs.block(
+                tr(
+                    "Le micro choisi n'est pas branché : rebranchez-le, ou choisissez-en un autre dans « Micro ».",
+                    "The chosen microphone isn't plugged in: plug it back in, or pick another one in “Microphone”.",
+                    "所选麦克风未连接：请重新连接，或在“麦克风”中选择其他设备。",
+                )
+                .to_owned(),
+            );
+        }
         let hibiki = self.voice_on_hibiki(&cs);
         let title = (
             tr("Traduire ma voix", "Translate my voice", "翻译我的声音"),
@@ -120,6 +137,15 @@ impl VoxApp {
             })
             .map(|n| (n.name.clone(), n.description.clone()))
             .collect()
+    }
+
+    fn mic_absent(&self) -> bool {
+        let mics = self.mics();
+        self.cfg
+            .outgoing
+            .mic
+            .as_ref()
+            .is_some_and(|m| !mics.iter().any(|(n, _)| n == m))
     }
 
     /// Nom du micro par défaut du système, s'il est connu.
@@ -308,4 +334,64 @@ fn translated_mic_help(ui: &mut Ui) {
                 );
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxbridge_core::catalog::{self, GeminiFamily, Pick};
+    use voxbridge_core::config::{AppConfig, Lang};
+    use voxbridge_core::validate::{Issue, ValidationContext, validate};
+
+    /// Hibiki choisi depuis Gemini (avec les langues qu'il impose), puis
+    /// Gemini de nouveau : chaque choix s'écrit, se relit, et Hibiki peut
+    /// démarrer.
+    #[test]
+    fn hibiki_is_chosen_then_left() {
+        let mut cfg = AppConfig::default();
+        cfg.outgoing.flow.engine = EngineKind::Gemini;
+        cfg.outgoing.flow.source_lang = None;
+        cfg.outgoing.flow.target_lang = Lang::new("de");
+        for engine in [EngineId::Hibiki, EngineId::Gemini(GeminiFamily::Translate)] {
+            let chain = catalog::from_config(&cfg, ACTIVITY);
+            let (next, _) = catalog::choose(
+                ACTIVITY,
+                &chain,
+                Slot::Interpret,
+                Pick::engine(engine.clone()),
+            );
+            let mut base = cfg.clone();
+            if engine == EngineId::Hibiki {
+                assert!(super::super::chain::hibiki_languages(
+                    &mut base.outgoing.flow
+                ));
+            }
+            catalog::apply(&mut base, ACTIVITY, &next).unwrap();
+            cfg = base;
+            let read = catalog::from_config(&cfg, ACTIVITY);
+            assert_eq!(
+                read.on(Slot::Interpret).map(|s| &s.pick.engine),
+                Some(&engine)
+            );
+            if engine == EngineId::Hibiki {
+                let issues = validate(
+                    &crate::flows::single_flow(&cfg, Side::Outgoing),
+                    &ValidationContext {
+                        gemini_key_present: true,
+                        hibiki_weights_present: true,
+                        local_missing: None,
+                    },
+                );
+                assert!(
+                    !issues
+                        .iter()
+                        .any(|i| matches!(i, Issue::UnsupportedPair { .. })),
+                    "{issues:?}"
+                );
+            }
+        }
+        assert_eq!(cfg.outgoing.flow.engine, EngineKind::Gemini);
+        assert_eq!(cfg.outgoing.flow.source_lang, Some(Lang::new("fr")));
+        assert_eq!(cfg.outgoing.flow.target_lang, Lang::new("en"));
+    }
 }
