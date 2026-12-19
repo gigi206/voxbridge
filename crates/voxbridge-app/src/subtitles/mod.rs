@@ -207,7 +207,8 @@ pub struct Subtitles {
     transcript: SharedTranscript,
     stop: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
-    captures: Vec<Source>,
+    /// Captures : numéro de celle d'une appli ; aucun : le micro.
+    captures: Vec<Option<u32>>,
     app_stats: Option<Arc<AppCaptureStats>>,
     levels: Levels,
     /// Sous-titres en superposition : drapeau d'arrêt et fil.
@@ -268,10 +269,11 @@ impl Subtitles {
             let (producer, consumer) = rtrb::RingBuffer::new(RING);
             match source {
                 Source::App(app) => {
-                    let stats = lock(&pw)
+                    let capture = lock(&pw)
                         .start_app_capture(app, STT_RATE, producer)
                         .map_err(|e| format!("{} : {e}", voice.label()))?;
-                    session.app_stats = Some(stats);
+                    session.app_stats = Some(capture.stats);
+                    session.captures.push(Some(capture.id));
                 }
                 Source::Mic(mic) => {
                     let target = match mic {
@@ -284,9 +286,9 @@ impl Subtitles {
                     lock(&pw)
                         .start_subtitle_mic(&target, STT_RATE, producer)
                         .map_err(|e| format!("{} : {e}", voice.label()))?;
+                    session.captures.push(None);
                 }
             }
-            session.captures.push(source.clone());
             let translate = settings.translate.clone().filter(|_| *voice == Voice::Them);
             let worker = VoiceWorker {
                 voice: *voice,
@@ -391,10 +393,10 @@ impl Drop for Subtitles {
         }
         self.window.close();
         let pw = lock(&self.pw);
-        for source in &self.captures {
-            let _ = match source {
-                Source::App(_) => pw.stop_app_capture(),
-                Source::Mic(_) => pw.stop_subtitle_mic(),
+        for capture in &self.captures {
+            let _ = match capture {
+                Some(id) => pw.stop_app_capture(*id),
+                None => pw.stop_subtitle_mic(),
             };
         }
     }

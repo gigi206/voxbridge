@@ -1,8 +1,8 @@
 //! Capture d'une application par liens directs vers ses ports de sortie : le
 //! routage de l'application n'est jamais modifié (elle continue de jouer là où
 //! elle jouait). Sert à la traduction entrante en mode « Inchangé » et aux
-//! sous-titres ; les deux captures ont chacune leur nœud et peuvent tourner
-//! ensemble sur la même application (un port de sortie accepte plusieurs liens).
+//! écoutes ; chaque capture a son nœud, et plusieurs peuvent tourner ensemble,
+//! sur la même application ou non (un port de sortie accepte plusieurs liens).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -19,13 +19,13 @@ use crate::incoming::PortInfo;
 use crate::mic::CaptureStats;
 use crate::thread::{AudioError, Keepalive, NodeInfo};
 
-/// Nœud de capture des sous-titres.
+/// Début du nom des nœuds de capture des écoutes (suivi de leur numéro).
 pub const SUBTITLE_CAPTURE_NODE: &str = "voxbridge_subtitle_capture";
 
 /// Liens de chaque port de sortie de l'application vers les entrées du nœud
 /// de capture `node_name` (canal par canal ; mono ou canal inconnu : vers tous).
 pub(crate) struct DirectLinks {
-    node_name: &'static str,
+    node_name: String,
     capture_node: Option<u32>,
     /// Liens créés, par (port de l'appli, port de capture) ; retirés quand
     /// un des ports disparaît (sinon un proxy mort s'ajoute à chaque retour).
@@ -33,9 +33,9 @@ pub(crate) struct DirectLinks {
 }
 
 impl DirectLinks {
-    pub(crate) fn new(node_name: &'static str) -> Self {
+    pub(crate) fn new(node_name: impl Into<String>) -> Self {
         Self {
-            node_name,
+            node_name: node_name.into(),
             capture_node: None,
             links: BTreeMap::new(),
         }
@@ -129,7 +129,7 @@ pub struct AppCaptureStats {
     pub app_streams: AtomicU64,
 }
 
-/// Capture des sous-titres : son de l'application en F32 mono.
+/// Capture d'une écoute : son de l'application en F32 mono.
 pub(crate) struct SubtitleCapture {
     app: String,
     links: DirectLinks,
@@ -147,18 +147,21 @@ struct CaptureData {
 const CHANNELS: usize = 2;
 
 impl SubtitleCapture {
+    /// Capture numéro `number` (son nœud porte ce numéro).
     pub(crate) fn start(
         core: &pw::core::CoreRc,
+        number: u32,
         app: String,
         rate: u32,
         producer: rtrb::Producer<f32>,
     ) -> Result<(Self, Arc<AppCaptureStats>), AudioError> {
         let stats = Arc::new(AppCaptureStats::default());
+        let node = format!("{SUBTITLE_CAPTURE_NODE}_{number}");
         let props = properties! {
             *pw::keys::MEDIA_TYPE => "Audio",
             *pw::keys::MEDIA_CATEGORY => "Capture",
             *pw::keys::MEDIA_ROLE => "Communication",
-            *pw::keys::NODE_NAME => SUBTITLE_CAPTURE_NODE,
+            *pw::keys::NODE_NAME => node.as_str(),
             *pw::keys::APP_NAME => OWN_APP_NAME,
         };
         let stream = pw::stream::StreamRc::new(core.clone(), "voxbridge-sous-titres-appli", props)?;
@@ -205,7 +208,7 @@ impl SubtitleCapture {
         Ok((
             Self {
                 app,
-                links: DirectLinks::new(SUBTITLE_CAPTURE_NODE),
+                links: DirectLinks::new(node),
                 stats: stats.clone(),
                 _stream: Box::new((stream, listener)),
             },
