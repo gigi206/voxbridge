@@ -239,12 +239,13 @@ fn run(
     let mut server_notes = Vec::new();
     // d3-mini qui ne peut pas être lancé est écarté : chaque réplique ne
     // l'attend pas pour rien ; son secours prend le relais, s'il y en a un.
-    let mut kept = Vec::new();
-    let triage: Vec<TriageAccess> = settings
+    let mut failed = None;
+    let mut triage: Vec<Option<TriageAccess>> = settings
         .triage
         .iter()
         .zip(triage_keys)
-        .filter_map(|(ep, key)| {
+        .enumerate()
+        .map(|(at, (ep, key))| {
             let ready = match local_decision::managed_port(ep).map(local_server::start) {
                 Some(Start::Running(server)) => {
                     server_notes.push("d3-mini : chargement sur la carte graphique…".to_owned());
@@ -253,28 +254,21 @@ fn run(
                     Some(ready)
                 }
                 Some(Start::Failed(why)) => {
-                    server_notes.push(format!("d3-mini ne peut pas être lancé : {why}."));
-                    kept.push(false);
+                    failed = Some((at, why));
                     return None;
                 }
                 Some(Start::Answering) | None => None,
             };
-            kept.push(true);
             Some(TriageAccess { key, ready })
         })
         .collect();
-    let mut keep = kept.into_iter();
-    settings.triage.retain(|_| keep.next().unwrap_or(true));
+    let triage = prune(&mut settings.triage, &mut triage);
     let triage_on = !settings.triage.is_empty();
-    if let Some(note) = server_notes
-        .iter_mut()
-        .find(|n| n.starts_with("d3-mini ne peut pas"))
-    {
-        note.push_str(if triage_on {
-            " Le tri passe par son secours."
-        } else {
-            " Chaque réplique part, sans tri."
-        });
+    if let Some((at, why)) = failed {
+        server_notes.push(format!(
+            "d3-mini ne peut pas être lancé : {why}. {}",
+            without_d3_mini(at, settings.triage.len())
+        ));
     }
     let (tx, events) = mpsc::channel();
     let cards_on_screen = settings.cards_on_screen;
@@ -395,4 +389,54 @@ fn run(
     v.given_on_screen = None;
     drop(v);
     notify();
+}
+
+/// Retire du tri les serveurs écartés (`None` dans `access`), en gardant
+/// les deux listes alignées.
+fn prune<E>(endpoints: &mut Vec<E>, access: &mut Vec<Option<TriageAccess>>) -> Vec<TriageAccess> {
+    let mut kept = access.iter().map(Option::is_some);
+    endpoints.retain(|_| kept.next().unwrap_or(true));
+    access.drain(..).flatten().collect()
+}
+
+/// Ce que devient le tri quand d3-mini, `at`-ième serveur (0 : le choix),
+/// ne peut pas être lancé et qu'il en reste `left`.
+fn without_d3_mini(at: usize, left: usize) -> &'static str {
+    match (at, left) {
+        (_, 0) => "Chaque réplique part, sans tri.",
+        (0, _) => "Le tri passe par son secours.",
+        _ => "Le tri continue sans son secours.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// d3-mini écarté : les serveurs restants gardent leur rang, et le
+    /// message dit qui trie encore.
+    #[test]
+    fn a_d3_mini_that_cannot_start_is_left_out() {
+        let access = |ready: bool| {
+            ready.then_some(TriageAccess {
+                key: None,
+                ready: None,
+            })
+        };
+        let mut endpoints = vec!["d3-mini", "service"];
+        let mut list = vec![access(false), access(true)];
+        assert_eq!(prune(&mut endpoints, &mut list).len(), 1);
+        assert_eq!(endpoints, ["service"]);
+        assert_eq!(without_d3_mini(0, 1), "Le tri passe par son secours.");
+        let mut endpoints = vec!["service", "d3-mini"];
+        let mut list = vec![access(true), access(false)];
+        assert_eq!(prune(&mut endpoints, &mut list).len(), 1);
+        assert_eq!(endpoints, ["service"]);
+        assert_eq!(without_d3_mini(1, 1), "Le tri continue sans son secours.");
+        let mut endpoints = vec!["d3-mini"];
+        let mut list = vec![access(false)];
+        assert!(prune(&mut endpoints, &mut list).is_empty());
+        assert!(endpoints.is_empty());
+        assert_eq!(without_d3_mini(0, 0), "Chaque réplique part, sans tri.");
+    }
 }

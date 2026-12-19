@@ -164,22 +164,21 @@ impl VoxApp {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let shown = tiles.iter().filter(|t| t.kind != TileKind::Output);
                     for (n, tile) in shown.enumerate() {
-                        if n > 0 {
-                            ui.label(
-                                RichText::new(icons::CARET_RIGHT)
-                                    .font(regular(11.0))
-                                    .color(p.faint),
-                            );
-                        }
-                        // Icône et nom d'un bloc : passent à la ligne ensemble.
+                        // Flèche, icône et nom d'un bloc : passent à la ligne
+                        // ensemble.
                         let mut item = egui::text::LayoutJob::default();
-                        let format = |color| egui::TextFormat {
-                            font_id: regular(13.5),
+                        let format = |size, color| egui::TextFormat {
+                            font_id: regular(size),
                             color,
+                            valign: Align::Center,
                             ..Default::default()
                         };
-                        item.append(tile.icon, 0.0, format(p.faint));
-                        item.append(&tile.name, 6.0, format(p.sub));
+                        if n > 0 {
+                            item.append(icons::CARET_RIGHT, 0.0, format(11.0, p.faint));
+                        }
+                        let gap = if n > 0 { 6.0 } else { 0.0 };
+                        item.append(tile.icon, gap, format(13.5, p.faint));
+                        item.append(&tile.name, 6.0, format(13.5, p.sub));
                         ui.add(egui::Label::new(item).extend())
                             .on_hover_text(&tile.stage);
                     }

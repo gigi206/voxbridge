@@ -56,10 +56,11 @@ const ASSISTANT_USAGES: &[&str] = &[
     usages::ASSISTANT_TRIAGE,
 ];
 
-use local_models::LocalModels;
+use local_models::{LocalModel, LocalModels};
 use models::ModelList;
 use reading::ReadingUi;
 use shell::Page;
+use voxbridge_core::usages::LocalPart;
 
 const REFRESH_PERIOD: Duration = Duration::from_secs(2);
 /// Réglage modifié pendant la traduction : redémarrage après ce délai sans
@@ -287,7 +288,8 @@ struct VoxApp {
     dev_ask: Option<Instant>,
     dev_recap: Option<Instant>,
     /// Développement : touches pressées à ces heures (`VOXBRIDGE_KEYS`,
-    /// « 2:ArrowDown,ArrowDown;3:Enter;4:Text=flash;5:Click=640/120 »),
+    /// « 2:ArrowDown,ArrowDown;3:Enter;4:Text=flash;5:Click=640/120 ;
+    /// 6:Drag=520/337/600/337 »),
     /// pour essayer le clavier et les clics sans outil d'injection.
     dev_keys: Vec<(Instant, egui::Event)>,
     slots: Arc<Mutex<Slots>>,
@@ -1264,9 +1266,19 @@ impl VoxApp {
     pub(super) fn online_text(&mut self, names: &[&str]) -> (bool, String) {
         let keys = self.service_keys();
         let gemini = self.key.is_some();
-        let online = usages::online(&self.cfg, names, |e| match &e.service {
-            Some(id) => keys.get(id).copied().unwrap_or(false),
-            None => e.sink != Sink::Google || gemini,
+        // d3-mini pas téléchargé : écarté au lancement du tri, son secours
+        // reçoit alors chaque réplique.
+        let d3_mini = LocalModel::of_part(LocalPart::D3Mini)
+            .into_iter()
+            .all(|m| self.local_models.present(m));
+        let online = usages::online(&self.cfg, names, |e| {
+            if e.parts.contains(&LocalPart::D3Mini) && !d3_mini {
+                return false;
+            }
+            match &e.service {
+                Some(id) => keys.get(id).copied().unwrap_or(false),
+                None => e.sink != Sink::Google || gemini,
+            }
         });
         let text = match (online.main.join(", "), online.backup.join(", ")) {
             (main, _) if main.is_empty() => tr(
@@ -1280,10 +1292,12 @@ impl VoxApp {
                 format!("Sent online: {main}."),
                 format!("会发送到在线服务：{main}。"),
             ),
+            // Chaque secours relaie son propre choix, pas forcément le
+            // premier nommé : dit sans le nommer.
             (main, backup) => tr(
-                format!("Envoyé en ligne : {main} ; {backup} seulement si {main} ne répond pas."),
-                format!("Sent online: {main}; {backup} only if {main} doesn't answer."),
-                format!("会发送到在线服务：{main}；仅当 {main} 无响应时发送到 {backup}。"),
+                format!("Envoyé en ligne : {main} ; {backup} seulement en secours."),
+                format!("Sent online: {main}; {backup} only as a backup."),
+                format!("会发送到在线服务：{main}；{backup} 仅作备用。"),
             ),
         };
         (!online.main.is_empty(), text)
@@ -1329,6 +1343,29 @@ fn dev_keys() -> Vec<(Instant, egui::Event)> {
                         },
                     ));
                 }
+            } else if let Some(v) = token.strip_prefix("Drag=").and_then(|c| {
+                let v: Vec<f32> = c.split('/').filter_map(|n| n.parse().ok()).collect();
+                (v.len() == 4).then_some(v)
+            }) {
+                // Glisser de (x1, y1) à (x2, y2), en dix pas.
+                let (from, to) = (egui::pos2(v[0], v[1]), egui::pos2(v[2], v[3]));
+                let ms = |n: u64| at + Duration::from_millis(n);
+                let button = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                out.push((at, egui::Event::PointerMoved(from)));
+                out.push((ms(300), button(from, true)));
+                for step in 1..=10u8 {
+                    let pos = from.lerp(to, f32::from(step) / 10.0);
+                    out.push((
+                        ms(300 + 40 * u64::from(step)),
+                        egui::Event::PointerMoved(pos),
+                    ));
+                }
+                out.push((ms(800), button(to, false)));
             } else if let Some(key) = egui::Key::from_name(token.trim()) {
                 for pressed in [true, false] {
                     out.push((

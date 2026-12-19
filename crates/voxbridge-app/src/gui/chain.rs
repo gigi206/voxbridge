@@ -16,8 +16,8 @@ use eframe::egui::{
     RectAlign, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use voxbridge_core::catalog::{
-    self, Activity, Availability, Chain, Change, EngineId, GeminiFamily, Langs, Offer, Pick, Place,
-    Slot, Unrepresentable,
+    self, Activity, Availability, Chain, Change, EngineId, GeminiFamily, Langs, Offer, Pick, Slot,
+    Unrepresentable,
 };
 use voxbridge_core::config::{EngineKind, HibikiWeights, Lang, Side, VIRTUAL_MIC_DESCRIPTION};
 use voxbridge_core::engine::EngineStatus;
@@ -409,10 +409,11 @@ fn engine_detail(activity: Activity, engine: &EngineId) -> &'static str {
             "Small triage model, on this computer.",
             "本机运行的小型筛选模型。",
         ),
+        // Sur cet ordinateur ou ailleurs : sa pastille le dit.
         EngineId::Server => tr(
-            "Votre serveur sur cet ordinateur.",
-            "Your server on this computer.",
-            "您在本机的服务器。",
+            "Votre serveur, à l'adresse donnée.",
+            "Your server, at the given address.",
+            "您的服务器，位于所填地址。",
         ),
         EngineId::Gemini(GeminiFamily::Translate) => tr(
             "En direct, plus de 70 langues.",
@@ -1550,7 +1551,9 @@ impl VoxApp {
             });
         let (local, online): (Vec<&Offer>, Vec<&Offer>) = shown
             .into_iter()
-            .partition(|o| o.pick.engine.place() == Place::Local);
+            // Rangé d'après où partent les données (un serveur à soi peut
+            // tourner sur cet ordinateur), comme sa pastille.
+            .partition(|o| o.sink == Sink::Local);
         let (lit, scroll) = match &nav {
             Some(nav) => {
                 let order: Vec<&Offer> = local
