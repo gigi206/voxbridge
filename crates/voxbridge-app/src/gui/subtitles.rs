@@ -205,10 +205,21 @@ impl SubtitlesUi {
         self.overlay.as_deref()
     }
 
-    /// Voies qui écoutent (session ouverte, en cours d'ouverture ou
-    /// d'arrêt) et leur son ; rien à l'arrêt.
-    pub(super) fn listening(&self) -> &[(Voice, Source)] {
-        if self.busy() { &self.voices } else { &[] }
+    /// Voies qui écrivent ce qu'elles entendent, et leur son : prêtes, pas
+    /// en panne (une voie qui charge son modèle ou s'est arrêtée n'écrit
+    /// rien) ; aucune quand la session est arrêtée.
+    pub(super) fn listening(&self) -> Vec<(Voice, Source)> {
+        if !self.busy() {
+            return Vec::new();
+        }
+        self.voices
+            .iter()
+            .filter(|(voice, _)| {
+                let state = &self.states[slot(*voice)];
+                state.engine.is_some() && state.failed.is_none()
+            })
+            .cloned()
+            .collect()
     }
 
     /// Session ouverte, en cours d'ouverture ou d'arrêt.
@@ -453,6 +464,11 @@ pub(super) struct VoiceView {
 /// (« Les deux ») ; rien : original couvert par la phrase précédente.
 pub(super) fn shown_texts(e: &Entry, view: TranslatedView) -> Option<(&str, Option<&str>)> {
     match view {
+        // Ma voix traduite l'est dans leur langue : ce que j'ai dit se lit
+        // dans la mienne (rien tant que l'original n'est pas arrivé).
+        TranslatedView::Translated if e.voice() == Voice::Me && e.translated => {
+            e.mine().map(|mine| (mine, None))
+        }
         TranslatedView::Translated => Some((&e.text, None)),
         TranslatedView::Original => e.wording(Wording::Original).map(|o| (o, None)),
         // Suite de la traduction d'une phrase déjà écrite : en dessous seulement.
@@ -623,6 +639,54 @@ mod tests {
             .unwrap();
         assert_eq!(file_stem(Some(t)), "sous-titres-2026-10-19-23h05");
         assert_eq!(file_stem(None), "sous-titres");
+    }
+
+    #[test]
+    fn my_translated_voice_reads_in_my_language() {
+        let line = |track, text: &str, original: Option<&str>| Entry {
+            track,
+            id: 0,
+            start: Some(1.0),
+            end: Some(2.0),
+            text: text.into(),
+            provisional: false,
+            arrived: 3.0,
+            original: original.map(str::to_owned),
+            translated: true,
+        };
+        let me = line(Track::Flow(Voice::Me), "Hello.", Some("Bonjour."));
+        let them = line(Track::Flow(Voice::Them), "Merci.", Some("Thanks."));
+        let waiting = line(Track::Flow(Voice::Me), "Hello.", None);
+        use TranslatedView::{Both, Original, Translated};
+        assert_eq!(shown_texts(&me, Translated), Some(("Bonjour.", None)));
+        assert_eq!(shown_texts(&me, Original), Some(("Bonjour.", None)));
+        assert_eq!(shown_texts(&me, Both), Some(("Bonjour.", Some("Hello."))));
+        assert_eq!(shown_texts(&them, Translated), Some(("Merci.", None)));
+        // Original pas encore là : rien de faux sous « Vous ».
+        assert_eq!(shown_texts(&waiting, Translated), None);
+    }
+
+    #[test]
+    fn only_voices_that_write_are_listening() {
+        let (_done, started) = mpsc::channel();
+        let mut s = SubtitlesUi {
+            voices: vec![
+                (Voice::Them, Source::App("Firefox".into())),
+                (Voice::Me, Source::Mic(None)),
+            ],
+            ..SubtitlesUi::default()
+        };
+        // Arrêtée : rien n'écoute.
+        assert!(s.listening().is_empty());
+        s.session = Session::Starting(started);
+        // Modèles en chargement : rien n'est encore écrit.
+        assert!(s.listening().is_empty());
+        s.states[slot(Voice::Them)].engine = Some("Nemotron");
+        s.states[slot(Voice::Me)].engine = Some("Nemotron");
+        // La voie de l'appli tombe en panne, le micro continue : la
+        // traduction de l'appli doit écrire son texte elle-même.
+        s.states[slot(Voice::Them)].failed = Some("plus de son".into());
+        assert_eq!(s.listening(), [(Voice::Me, Source::Mic(None))]);
     }
 
     #[test]

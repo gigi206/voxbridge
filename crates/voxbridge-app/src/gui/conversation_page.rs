@@ -673,7 +673,8 @@ impl VoxApp {
             };
             self.subtitles.save_as(&self.seance, ext, wording);
         }
-        if renew {
+        // Une traduction a pu démarrer pendant que la bulle était ouverte.
+        if renew && !self.seance_busy() {
             self.new_seance();
             return;
         }

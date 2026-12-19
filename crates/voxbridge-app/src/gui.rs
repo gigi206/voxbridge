@@ -493,7 +493,7 @@ impl VoxApp {
     fn covered(&self, side: Side) -> bool {
         flow_text::heard(&self.cfg, side).is_some_and(|heard| {
             flow_text::covered(
-                self.subtitles.listening(),
+                &self.subtitles.listening(),
                 &heard,
                 self.default_source.as_deref(),
             )

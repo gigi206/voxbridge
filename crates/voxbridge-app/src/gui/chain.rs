@@ -2495,6 +2495,20 @@ impl VoxApp {
             kit::hint(ui, notice);
             ui.add_space(6.0);
         }
+        // Une voix, un texte : la Conversation écrit ce qu'elle entend aussi.
+        if running && flow.covered.get() {
+            kit::hint(
+                ui,
+                tr(
+                    "La Conversation écoute aussi ce son : elle en écrit le texte, dans sa page. \
+                     La traduction continue de parler.",
+                    "The Conversation is listening to this sound too: it writes the text, on its \
+                     page. The translation keeps speaking.",
+                    "对话也在收听这个声音：文字由它写在它的页面上。翻译会继续播报。",
+                ),
+            );
+            ui.add_space(6.0);
+        }
         if let Some(e) = &flow.error {
             kit::callout(ui, p.live, e);
             ui.add_space(8.0);

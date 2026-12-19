@@ -126,10 +126,13 @@ impl FlowText {
 
     /// `now` : secondes depuis le début du flux.
     fn on_event_at(&mut self, event: &EngineEvent, now: f64) {
+        // Les bornes de la chaîne locale comptent depuis son `Ready` ; celles
+        // de `Pairing`, depuis le début du flux.
         if let EngineEvent::Status {
             status: EngineStatus::Ready,
             ..
         } = event
+            && self.arrival == Arrival::Sentences
             && !self.ready
         {
             self.ready = true;
@@ -294,13 +297,19 @@ mod tests {
         (false, 21.7, " la semaine suivante,"),
     ];
 
-    /// Rejoue `EN_FR` comme le fil du flux : pas de 0,1 s, fragments arrivés
-    /// puis `tick`, jusqu'à `until`.
-    fn replay(text: &mut FlowText, until: f64) {
+    /// Rejoue `EN_FR` comme le fil du flux, après une connexion de `ready`
+    /// secondes : pas de 0,1 s, fragments arrivés puis `tick`, jusqu'à
+    /// `until`.
+    fn replay(text: &mut FlowText, ready: f64, until: f64) {
         let mut frags = EN_FR.iter().peekable();
+        let mut connected = false;
         let mut now = 0.0;
         while now <= until {
-            while let Some((heard, _, fragment)) = frags.next_if(|f| f.1 <= now) {
+            if !connected && now >= ready {
+                connected = true;
+                text.on_event_at(&self::ready(), now);
+            }
+            while let Some((heard, _, fragment)) = frags.next_if(|f| ready + f.1 <= now) {
                 let kind = if *heard {
                     TranscriptKind::Source
                 } else {
@@ -332,51 +341,71 @@ mod tests {
         assert!(!covered(&[], &app("Firefox"), None));
     }
 
-    #[test]
-    fn gemini_fragments_make_the_recorded_pairs() {
+    /// Lignes d'un rejeu complet d'`EN_FR` : (texte, original, (début, fin)
+    /// depuis le début du flux).
+    fn replayed(ready: f64) -> Vec<(String, Option<String>, (f64, f64))> {
         let mut seance = Seance::default();
         let access = seance.access();
         let them = Track::Flow(Voice::Them);
         let mut text = FlowText::new(&access, APP, Arrival::Fragments, Covered::default());
-        // Deux phrases, la seconde finie par le silence de la traduction :
-        // mêmes paires que le rejeu F0b.
-        replay(&mut text, 25.0);
+        replay(&mut text, ready, ready + 25.0);
         let shared = access.transcript();
         let t = lock_transcript(&shared);
+        assert!(t.partial(them).is_none() && t.original_partial(them).is_none());
+        t.entries()
+            .iter()
+            .map(|e| {
+                let bounds = (e.at() - text.origin, e.end.unwrap() - text.origin);
+                (e.text.clone(), e.original.clone(), bounds)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gemini_fragments_make_the_recorded_pairs() {
+        // Deux phrases, la seconde finie par le silence de la traduction :
+        // mêmes paires que le rejeu F0b.
+        let lines = replayed(0.0);
+        let pairs: Vec<_> = lines
+            .iter()
+            .map(|(t, o, _)| (t.as_str(), o.as_deref()))
+            .collect();
         assert_eq!(
-            lines(&t),
+            pairs,
             [
                 (
-                    them,
                     "monter sur scène, mais aucun de ses amis ne pouvait l'informer des \
-                     démarches préliminaires nécessaires pour monter sur scène."
-                        .into(),
+                     démarches préliminaires nécessaires pour monter sur scène.",
                     Some(
                         "to go on the stage, but none of his friends could inform him of \
                          the preliminary steps necessary for getting on the stage."
-                            .into()
                     ),
                 ),
                 (
-                    them,
                     "Il est vrai que l'homme du magasin de chaussures, dont le cousin \
                      germain était machiniste dans un music-hall de province, avait promis \
                      d'user de son influence, mais quand on a dit à William la semaine \
-                     suivante,"
-                        .into(),
+                     suivante,",
                     Some(
                         "It is true that the man in the boot shop, whose second cousin was a \
                          scene shifter in a provincial music hall, had promised to use his \
                          influence, but when William was told the next week,"
-                            .into()
                     ),
                 ),
             ]
         );
-        assert!(t.partial(them).is_none() && t.original_partial(them).is_none());
         // Bornes estimées d'après l'arrivée du texte, dans l'ordre.
-        let starts: Vec<f64> = t.entries().iter().map(|e| e.at() - text.origin).collect();
-        assert!(starts[0] < 1.5 && starts[0] < starts[1], "{starts:?}");
+        assert!(
+            lines[0].2.0 < 1.5 && lines[0].2.1 <= lines[1].2.0,
+            "{lines:?}"
+        );
+        // Une connexion de 2 s retarde le texte de 2 s, pas davantage : le
+        // `Ready` de Gemini ne déplace pas l'origine (fins comparées : un
+        // début estimé avant celui du flux est ramené à 0).
+        let late = replayed(2.0);
+        for (a, b) in lines.iter().zip(&late) {
+            assert!((b.2.1 - a.2.1 - 2.0).abs() < 1e-6, "{a:?} {b:?}");
+        }
     }
 
     #[test]
