@@ -101,7 +101,17 @@ impl LocalModel {
         use crate::i18n::tr;
         let pocket_in = |l: Language| super::languages::lang_name(&Lang::new(l.code()));
         match self {
-            LocalModel::Hibiki(w) => format!("Hibiki {}", w.label()),
+            LocalModel::Hibiki(w) => {
+                let version = match w {
+                    HibikiWeights::Q8 => "q8",
+                    HibikiWeights::Q6k => "q6k",
+                };
+                tr(
+                    format!("Hibiki, version {version}"),
+                    format!("Hibiki, version {version}"),
+                    format!("Hibiki，版本 {version}"),
+                )
+            }
             LocalModel::Voice(LocalVoice::Pocket) => tr(
                 "Voix Pocket, français",
                 "Pocket voice, French",

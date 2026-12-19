@@ -725,22 +725,6 @@ pub fn field_width(ui: &egui::Ui) -> f32 {
     ui.available_width().clamp(140.0, 300.0)
 }
 
-/// Petite tuile de mesure : intitulé discret, valeur en monospace.
-pub fn metric(ui: &mut egui::Ui, label: &str, value: &str) {
-    sunken(ui, Margin::symmetric(10, 6), |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.vertical(|ui| {
-            ui.label(RichText::new(label).size(11.0).color(col::text_faint()));
-            ui.label(
-                RichText::new(value)
-                    .monospace()
-                    .size(13.5)
-                    .color(col::text()),
-            );
-        });
-    });
-}
-
 // ------------------------------------------------------------ cadre de fenêtre
 
 /// Rayon des coins de la fenêtre quand elle n'est ni agrandie ni en plein écran.

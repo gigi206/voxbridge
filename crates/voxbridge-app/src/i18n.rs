@@ -150,12 +150,6 @@ pub fn seconds(value: f64, decimals: usize) -> String {
     tr(format!("{n} s"), format!("{n} s"), format!("{n} 秒"))
 }
 
-/// Taille en gigaoctets (« 1,2 Go », « 1.2 GB », « 1.2 GB »).
-pub fn gigabytes(bytes: u64) -> String {
-    let n = number(bytes as f64 / 1e9, 1);
-    tr(format!("{n} Go"), format!("{n} GB"), format!("{n} GB"))
-}
-
 /// Le texte contient du chinois, du japonais ou du coréen (idéogrammes,
 /// kana, hangûl, ponctuation pleine chasse) : la police CJK doit être
 /// chargée pour l'afficher (elle couvre les trois).

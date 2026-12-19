@@ -1,0 +1,1832 @@
+//! Ce que partagent les pages refaites autour d'une chaîne de moteurs
+//! (« Traduire une appli », « Traduire ma voix ») : en-tête et bouton
+//! Démarrer, étapes dessinées et leur liste de choix, ce qui manque pour
+//! démarrer, ce qui part en ligne, phrases en direct.
+//!
+//! Tout part de la chaîne du registre ([`catalog::from_config`]) : un choix
+//! passe par [`catalog::choose`] ou [`catalog::switch`], puis
+//! [`catalog::apply`] l'écrit dans la configuration, qui reste la seule
+//! source. Ce que la configuration ne sait pas dire n'est pas écrit : la page
+//! le dit.
+
+use std::collections::HashMap;
+
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, Layout, Margin, Popup, PopupCloseBehavior, Rect,
+    RectAlign, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+};
+use voxbridge_core::catalog::{
+    self, Activity, Availability, Chain, Change, EngineId, GeminiFamily, Langs, Offer, Pick, Place,
+    Slot, Unrepresentable,
+};
+use voxbridge_core::config::{EngineKind, HibikiWeights, Lang, Side, VIRTUAL_MIC_DESCRIPTION};
+use voxbridge_core::engine::EngineStatus;
+use voxbridge_core::offers::State;
+use voxbridge_core::usages::{LocalPart, Sink};
+use voxbridge_core::validate::{Issue, Severity};
+use voxbridge_pocket::Language;
+
+use super::local_models::{self, Fetch, LocalModel};
+use super::{FlowUi, Page, VoxApp, languages};
+use crate::captions::Captions;
+use crate::flows::FlowStats;
+use crate::i18n::{self, number, tr};
+use crate::icons;
+use crate::kit::{self, Badge, Button, mix};
+use crate::theme::{pal, regular, semibold};
+
+/// Largeur des listes qui s'ouvrent sous une étape.
+pub(super) const POPUP_WIDTH: f32 = 390.0;
+/// Écart entre deux étapes de la chaîne.
+const GAP: f32 = 22.0;
+/// Largeur d'une étape en dessous de laquelle la chaîne passe en colonne.
+const TILE_MIN: f32 = 150.0;
+/// Répliques montrées dans « Phrases traduites ».
+const SHOWN: usize = 60;
+
+/// Ce qu'une page à chaîne garde d'une image à l'autre.
+pub(super) struct ChainView {
+    /// Ce que le dernier choix a changé en plus, ou pourquoi il n'a pas été
+    /// pris (vrai : refusé).
+    note: Option<(String, bool)>,
+    /// Développement : liste ouverte au lancement (`VOXBRIDGE_OPEN=ecoute`,
+    /// pour une capture).
+    pub(super) open: Option<String>,
+}
+
+impl Default for ChainView {
+    fn default() -> Self {
+        Self {
+            note: None,
+            open: std::env::var("VOXBRIDGE_OPEN").ok(),
+        }
+    }
+}
+
+/// Une vue par page à chaîne.
+#[derive(Default)]
+pub(super) struct ChainViews {
+    app: ChainView,
+    voice: ChainView,
+}
+
+impl ChainViews {
+    pub(super) fn get(&mut self, activity: Activity) -> &mut ChainView {
+        match activity {
+            Activity::MyVoice => &mut self.voice,
+            _ => &mut self.app,
+        }
+    }
+}
+
+/// La chaîne d'une page et tout ce qu'on en juge, relus à chaque image.
+pub(super) struct ChainState {
+    pub(super) activity: Activity,
+    pub(super) side: Side,
+    pub(super) chain: Chain,
+    pub(super) langs: Langs,
+    world: World,
+    pub(super) steps: Vec<catalog::Step>,
+    pub(super) states: Vec<Availability>,
+    issues: Vec<Issue>,
+    missing: Vec<LocalModel>,
+    stuck: Vec<String>,
+    /// « Démarrer » grisé.
+    pub(super) blocked: bool,
+}
+
+impl TileKind {
+    /// Nom donné à `VOXBRIDGE_OPEN`.
+    fn dev_name(self) -> &'static str {
+        match self {
+            TileKind::Source => "appli",
+            TileKind::Output => "sortie",
+            TileKind::Engine(Slot::Interpret) => "interprete",
+            TileKind::Engine(Slot::Listen) => "ecoute",
+            TileKind::Engine(Slot::Voice) => "voix",
+            TileKind::Engine(_) => "traduction",
+        }
+    }
+}
+
+/// Une étape dessinée de la chaîne.
+pub(super) struct Tile {
+    pub(super) kind: TileKind,
+    pub(super) icon: &'static str,
+    pub(super) stage: String,
+    pub(super) name: String,
+    pub(super) detail: String,
+    pub(super) badge: Option<Badge>,
+    /// Il manque quelque chose pour démarrer (bordure d'avertissement).
+    pub(super) wanting: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum TileKind {
+    Source,
+    Engine(Slot),
+    Output,
+}
+
+/// Machine et comptes, de quoi juger chaque choix ([`catalog::Context`]).
+struct World {
+    key: bool,
+    listing: Option<Vec<catalog::GeminiModel>>,
+    services: Vec<voxbridge_core::config::ServiceConfig>,
+    keys: HashMap<String, bool>,
+    installed: HashMap<LocalPart, bool>,
+    hibiki: voxbridge_core::config::HibikiWeights,
+}
+
+impl World {
+    fn with<R>(&self, f: impl FnOnce(&catalog::Context) -> R) -> R {
+        let service_key = |id: &str| self.keys.get(id).copied().unwrap_or(false);
+        let installed = |p: LocalPart| self.installed.get(&p).copied().unwrap_or(false);
+        let gpu_fits = |e: &EngineId| match e {
+            EngineId::HyMt3 => crate::assistant::local_server::card_fits_for(
+                voxbridge_core::local_translation::VRAM_NEEDED_MIB,
+            )
+            .is_ok(),
+            EngineId::D3Mini => crate::assistant::local_server::card_fits().is_ok(),
+            _ => true,
+        };
+        f(&catalog::Context {
+            gemini_key: self.key,
+            gemini_models: self.listing.as_deref(),
+            services: &self.services,
+            service_key: &service_key,
+            installed: &installed,
+            gpu_fits: &gpu_fits,
+            hibiki: self.hibiki,
+        })
+    }
+}
+
+/// Nom d'une étape.
+fn stage_name(slot: Slot) -> String {
+    match slot {
+        Slot::Interpret => tr("Interprète", "Interpreter", "口译"),
+        Slot::Listen => tr("Écoute", "Listening", "识别"),
+        Slot::Translate | Slot::LiveTranslate => tr("Traduction", "Translation", "翻译"),
+        Slot::Voice => tr("Voix", "Voice", "语音"),
+        _ => tr("Étape", "Step", "步骤"),
+    }
+    .to_owned()
+}
+
+fn stage_icon(slot: Slot) -> &'static str {
+    match slot {
+        Slot::Interpret | Slot::Translate | Slot::LiveTranslate => icons::TRANSLATE,
+        Slot::Listen => icons::EAR,
+        Slot::Voice => icons::USER_SOUND,
+        _ => icons::CUBE,
+    }
+}
+
+/// Ce que fait une étape, en quelques mots (titre de sa liste).
+fn stage_role(slot: Slot) -> &'static str {
+    match slot {
+        Slot::Interpret => tr(
+            "Écoute, traduit et parle d'un bloc.",
+            "Listens, translates and speaks in one go.",
+            "一次完成识别、翻译和朗读。",
+        ),
+        Slot::Listen => tr(
+            "La parole devient du texte.",
+            "Speech becomes text.",
+            "把语音转成文字。",
+        ),
+        Slot::Translate | Slot::LiveTranslate => tr(
+            "Le texte est traduit.",
+            "The text is translated.",
+            "翻译文字。",
+        ),
+        Slot::Voice => tr(
+            "La traduction est lue à voix haute.",
+            "The translation is read aloud.",
+            "朗读译文。",
+        ),
+        _ => "",
+    }
+}
+
+/// En quelques mots, ce qui distingue un moteur ici.
+fn engine_detail(engine: &EngineId) -> &'static str {
+    match engine {
+        EngineId::Gemini(GeminiFamily::Translate) => tr(
+            "En direct, plus de 70 langues.",
+            "Live, more than 70 languages.",
+            "实时，支持 70 多种语言。",
+        ),
+        EngineId::Hibiki => tr(
+            "Peut garder le timbre de votre voix ; français → anglais seulement.",
+            "Can keep the tone of your voice; French → English only.",
+            "可保留您的音色；仅限法语 → 英语。",
+        ),
+        EngineId::Nemotron => tr(
+            "En direct, reconnaît la langue.",
+            "Live, recognises the language.",
+            "实时，自动识别语言。",
+        ),
+        EngineId::Cohere => tr(
+            "Plus juste, phrase par phrase.",
+            "More accurate, sentence by sentence.",
+            "更准确，逐句处理。",
+        ),
+        EngineId::HyMt3 => tr(
+            "Sur la carte graphique.",
+            "On the graphics card.",
+            "在显卡上运行。",
+        ),
+        EngineId::Pocket => tr(
+            "Voix naturelle, sept langues.",
+            "Natural voice, seven languages.",
+            "自然语音，支持七种语言。",
+        ),
+        EngineId::Siwis => tr("Voix française.", "French voice.", "法语语音。"),
+        EngineId::Service(_) => tr("Votre service.", "Your service.", "您的服务。"),
+        _ => "",
+    }
+}
+
+/// Où part ce que le moteur reçoit.
+fn place_badge(sink: &Sink) -> Badge {
+    let p = pal();
+    match sink {
+        Sink::Local => Badge::new(icons::DESKTOP, tr("Local", "Local", "本地"), p.local),
+        Sink::Google => Badge::new(icons::CLOUD, "Google", p.cloud),
+        Sink::Remote(host) => Badge::new(icons::CLOUD, host.clone(), p.cloud),
+        Sink::Nowhere => Badge::new(
+            icons::WARNING,
+            tr("à compléter", "incomplete", "待补全"),
+            p.warn,
+        ),
+    }
+}
+
+/// Peut-on prendre ce choix (il pourra servir, au besoin après un
+/// téléchargement ou une clé) ?
+fn selectable(a: &Availability) -> bool {
+    match a {
+        Availability::Ready | Availability::Download(_) => true,
+        Availability::Model(state) => *state == State::NoKey || !state.unavailable(),
+        _ => false,
+    }
+}
+
+fn state_text(state: &State) -> String {
+    match state {
+        State::NoKey => tr("clé manquante", "key missing", "缺少密钥").into(),
+        State::NotListed => tr("plus proposé", "no longer offered", "已不再提供").into(),
+        State::Refused => tr(
+            "refusé avec cette clé",
+            "refused with this key",
+            "此密钥被拒绝",
+        )
+        .into(),
+        State::Unreachable(_) => tr("injoignable", "unreachable", "无法连接").into(),
+        State::Incomplete => tr("à compléter", "incomplete", "待补全").into(),
+        State::ServiceGone => tr("service retiré", "service removed", "服务已移除").into(),
+        _ => String::new(),
+    }
+}
+
+impl VoxApp {
+    pub(super) fn flow_ui(&self, side: Side) -> &FlowUi {
+        match side {
+            Side::Outgoing => &self.outgoing,
+            Side::Incoming => &self.incoming,
+        }
+    }
+
+    /// Chaîne, langues, états et blocages de la page de `activity`.
+    pub(super) fn chain_state(&mut self, activity: Activity, side: Side) -> ChainState {
+        let chain = catalog::from_config(&self.cfg, activity);
+        let langs = catalog::langs(&self.cfg, activity);
+        let world = self.world(activity, &langs);
+        let steps = catalog::active(activity, &chain, &langs, false);
+        let states = world.with(|cx| catalog::check_chain(activity, &steps, &langs, cx));
+        let issues = self.issues(side);
+        let missing = self.missing_models(activity, &steps, &states);
+        let errors = issues.iter().any(|i| i.severity() == Severity::Error);
+        let stuck = self.stuck_steps(&steps, &states, errors);
+        let blocked = errors
+            || !missing.is_empty()
+            || !stuck.is_empty()
+            || self.pw_lost.load(std::sync::atomic::Ordering::Relaxed);
+        ChainState {
+            activity,
+            side,
+            chain,
+            langs,
+            world,
+            steps,
+            states,
+            issues,
+            missing,
+            stuck,
+            blocked,
+        }
+    }
+
+    /// Les étapes de moteur, telles que la page les dessine.
+    pub(super) fn engine_tiles(&mut self, cs: &ChainState) -> Vec<Tile> {
+        let mut tiles = Vec::new();
+        for (step, state) in cs.steps.iter().zip(&cs.states) {
+            let pick = &step.pick;
+            let detail = match (step.slot, &pick.engine) {
+                (_, EngineId::Hibiki) => {
+                    let (version, _) = hibiki_version(self.cfg.hibiki.weights);
+                    tr(
+                        format!("Français → anglais · version {version}"),
+                        format!("French → English · version {version}"),
+                        format!("法语 → 英语 · 版本 {version}"),
+                    )
+                }
+                (Slot::Translate | Slot::Interpret, _) => {
+                    cs.langs.target.as_ref().map_or_else(String::new, |t| {
+                        format!("{} {}", icons::ARROW_RIGHT, languages::lang_name(t))
+                    })
+                }
+                (Slot::Voice, EngineId::Pocket) => {
+                    local_models::pocket_voice_label(&self.cfg.incoming.local_voice)
+                }
+                _ => engine_detail(&pick.engine).trim_end_matches('.').to_owned(),
+            };
+            let (badge, wanting) = match state {
+                Availability::Ready => (Some(place_badge(&pick.sink(&self.cfg.services))), false),
+                Availability::Model(s) if !s.unavailable() => {
+                    (Some(place_badge(&pick.sink(&self.cfg.services))), false)
+                }
+                other => (
+                    self.availability_badge(other, step.slot, &cs.langs),
+                    !matches!(other, Availability::Untried),
+                ),
+            };
+            tiles.push(Tile {
+                kind: TileKind::Engine(step.slot),
+                icon: stage_icon(step.slot),
+                stage: stage_name(step.slot),
+                name: self.pick_name(pick),
+                detail,
+                badge,
+                wanting,
+            });
+        }
+        tiles
+    }
+
+    /// Étapes choisies qui ne peuvent pas tourner, et pourquoi (les
+    /// téléchargements ont leur propre encadré ; une langue refusée est déjà
+    /// dite par la validation quand elle a trouvé quelque chose).
+    fn stuck_steps(
+        &self,
+        steps: &[catalog::Step],
+        states: &[Availability],
+        validated: bool,
+    ) -> Vec<String> {
+        steps
+            .iter()
+            .zip(states)
+            .filter_map(|(step, state)| {
+                let (stage, name) = (stage_name(step.slot), self.pick_name(&step.pick));
+                Some(match state {
+                    Availability::Gpu => tr(
+                        format!("{stage} : {name} demande une carte graphique plus grande que celle-ci ; choisissez un autre moteur."),
+                        format!("{stage}: {name} needs a bigger graphics card than this one; pick another engine."),
+                        format!("{stage}：{name} 需要更大的显卡，请选择其他引擎。"),
+                    ),
+                    Availability::Language if !validated => tr(
+                        format!("{stage} : {name} ne prend pas en charge ces langues ; changez la langue ou le moteur."),
+                        format!("{stage}: {name} doesn't support these languages; change the language or the engine."),
+                        format!("{stage}：{name} 不支持这些语言，请更换语言或引擎。"),
+                    ),
+                    Availability::Unknown => tr(
+                        format!("{stage} : moteur inconnu de cette version ; choisissez-en un autre."),
+                        format!("{stage}: engine unknown to this version; pick another one."),
+                        format!("{stage}：此版本不认识该引擎，请另选一个。"),
+                    ),
+                    Availability::Model(state)
+                        if state.unavailable() && *state != State::NoKey =>
+                    {
+                        let why = state_text(state);
+                        tr(
+                            format!("{stage} : {name} ({why}) ; choisissez-en un autre."),
+                            format!("{stage}: {name} ({why}); pick another one."),
+                            format!("{stage}：{name}（{why}），请另选一个。"),
+                        )
+                    }
+                    _ => return None,
+                })
+            })
+            .collect()
+    }
+
+    fn world(&mut self, activity: Activity, langs: &Langs) -> World {
+        let hibiki = self.cfg.hibiki.weights;
+        let mut installed = HashMap::new();
+        for engine in EngineId::BUILTINS {
+            for (part, _) in engine.parts(activity, langs, hibiki) {
+                if installed.contains_key(&part) {
+                    continue;
+                }
+                let models = LocalModel::of_part(part);
+                let here =
+                    !models.is_empty() && models.into_iter().all(|m| self.local_model_present(m));
+                installed.insert(part, here);
+            }
+        }
+        World {
+            key: self.key.is_some(),
+            listing: self.models.catalog(),
+            services: self.cfg.services.clone(),
+            keys: self.service_keys(),
+            installed,
+            hibiki,
+        }
+    }
+
+    /// Modèles locaux qui manquent aux étapes choisies, sans doublon.
+    fn missing_models(
+        &mut self,
+        activity: Activity,
+        steps: &[catalog::Step],
+        states: &[Availability],
+    ) -> Vec<LocalModel> {
+        let mut out: Vec<LocalModel> = Vec::new();
+        for state in states {
+            if let Availability::Download(parts) = state {
+                for &part in parts {
+                    for model in LocalModel::of_part(part) {
+                        if !out.contains(&model) && !self.local_model_present(model) {
+                            out.push(model);
+                        }
+                    }
+                }
+            }
+        }
+        // Voix Pocket : la voix choisie, qui apporte sa langue (et manque
+        // seule quand la langue est déjà là).
+        let pocket = activity == Activity::AppAudio
+            && steps
+                .iter()
+                .any(|s| s.slot == Slot::Voice && s.pick.engine == EngineId::Pocket);
+        let voice = LocalModel::pocket_voice(
+            &self.cfg.incoming.flow.target_lang,
+            &self.cfg.incoming.local_voice,
+        );
+        if let (true, Some(voice)) = (pocket, voice) {
+            out.retain(|m| m.pocket_language().is_none());
+            if !self.local_model_present(voice) {
+                out.push(voice);
+            }
+        }
+        out
+    }
+
+    /// Titre, ce que fait la page, et Démarrer / Arrêter.
+    pub(super) fn page_header(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        side: Side,
+        (title, sub): (&str, &str),
+        blocked: bool,
+    ) {
+        let p = pal();
+        ui.horizontal(|ui| {
+            let room = (ui.available_width() - 170.0).max(200.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(room);
+                ui.label(RichText::new(title).font(semibold(25.0)).color(p.text));
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(RichText::new(sub).font(regular(14.5)).color(p.sub)).wrap(),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.start_button(ui, ctx, side, blocked);
+            });
+        });
+    }
+
+    fn start_button(&mut self, ui: &mut Ui, ctx: &egui::Context, side: Side, blocked: bool) {
+        let flow = self.flow_ui(side);
+        if flow.stopping {
+            kit::button(
+                ui,
+                icons::STOP,
+                tr("Arrêt…", "Stopping…", "正在停止…"),
+                Button::Stop,
+                false,
+            );
+        } else if flow.running() {
+            let stop = kit::button(
+                ui,
+                icons::STOP,
+                tr("Arrêter", "Stop", "停止"),
+                Button::Stop,
+                true,
+            );
+            if stop.clicked() {
+                self.flow_mut(side).restart_pending = false;
+                self.stop(side);
+            }
+        } else {
+            let start = kit::button(
+                ui,
+                icons::PLAY,
+                tr("Démarrer", "Start", "开始"),
+                Button::Primary,
+                !blocked,
+            );
+            let start = if blocked {
+                start.on_hover_text(tr(
+                    "Il manque quelque chose : voir sous la chaîne.",
+                    "Something is missing: see below the chain.",
+                    "还缺少一些设置：请看流程下方。",
+                ))
+            } else {
+                start
+            };
+            if start.clicked() {
+                // Nouvelle séance : la liste repart de zéro.
+                let flow = self.flow_mut(side);
+                flow.captions = Captions::default();
+                flow.screen_error = None;
+                self.start(side, ctx);
+            }
+        }
+    }
+
+    /// Écrit la chaîne si la configuration sait la dire, et note ce qui a
+    /// changé en plus (ou pourquoi rien n'a changé).
+    pub(super) fn apply_chain(&mut self, activity: Activity, chain: &Chain, changes: &[Change]) {
+        let mut next = self.cfg.clone();
+        match catalog::apply(&mut next, activity, chain) {
+            Ok(()) => {
+                self.cfg = next;
+                let text: Vec<String> =
+                    changes.iter().filter_map(|c| self.change_text(c)).collect();
+                self.chain_views.get(activity).note =
+                    (!text.is_empty()).then(|| (text.join(" "), false));
+            }
+            Err(why) => {
+                let text = self.refusal_text(&why);
+                self.chain_views.get(activity).note = Some((text, true));
+            }
+        }
+    }
+
+    fn change_text(&self, change: &Change) -> Option<String> {
+        match change {
+            // Le passage d'un mode à l'autre se voit à la chaîne.
+            Change::Switched { .. } => None,
+            Change::Replaced { slot, from, to } => {
+                let (stage, from, to) =
+                    (stage_name(*slot), self.pick_name(from), self.pick_name(to));
+                Some(tr(
+                    format!(
+                        "{stage} : {from} remplacé par {to}, pour rester une association essayée."
+                    ),
+                    format!("{stage}: {from} replaced by {to}, to stay a tested combination."),
+                    format!("{stage}：{from} 已换成 {to}，以保持经过测试的组合。"),
+                ))
+            }
+            Change::Added { slot, pick } => {
+                let (stage, name) = (stage_name(*slot), self.pick_name(pick));
+                Some(tr(
+                    format!("{stage} ajoutée : {name}."),
+                    format!("{stage} added: {name}."),
+                    format!("已添加{stage}：{name}。"),
+                ))
+            }
+        }
+    }
+
+    fn refusal_text(&self, why: &Unrepresentable) -> String {
+        match why {
+            Unrepresentable::Engine(slot, engine) => {
+                let (stage, name) = (
+                    stage_name(*slot),
+                    self.pick_name(&Pick::engine(engine.clone())),
+                );
+                tr(
+                    format!("{name} ne peut pas encore servir ici ({stage}) : rien n'a changé."),
+                    format!("{name} can't be used here yet ({stage}): nothing changed."),
+                    format!("{name} 暂时不能用于此处（{stage}）：未做任何更改。"),
+                )
+            }
+            Unrepresentable::Relays(slot) => {
+                let stage = stage_name(*slot);
+                tr(
+                    format!("Pas encore de relais pour {stage} ici : rien n'a changé."),
+                    format!("No fallback for {stage} here yet: nothing changed."),
+                    format!("此处的{stage}暂不支持备用：未做任何更改。"),
+                )
+            }
+            Unrepresentable::Missing(slot) => {
+                let stage = stage_name(*slot);
+                tr(
+                    format!("Il manque l'étape {stage} : rien n'a changé."),
+                    format!("The {stage} step is missing: nothing changed."),
+                    format!("缺少{stage}步骤：未做任何更改。"),
+                )
+            }
+            Unrepresentable::WithInterpreter(slot) => {
+                let stage = stage_name(*slot);
+                tr(
+                    format!("{stage} ne sert pas avec l'interprète : rien n'a changé."),
+                    format!("{stage} isn't used with the interpreter: nothing changed."),
+                    format!("使用口译时不需要{stage}：未做任何更改。"),
+                )
+            }
+            Unrepresentable::SharedTranscribeModel => tr(
+                "Ce choix toucherait aussi une autre activité : rien n'a changé.",
+                "This choice would also affect another activity: nothing changed.",
+                "此选择会影响其他功能：未做任何更改。",
+            )
+            .to_owned(),
+        }
+    }
+
+    /// Nom d'un choix : modèle Gemini (nom donné par Google), service et
+    /// modèle, moteur.
+    fn pick_name(&self, pick: &Pick) -> String {
+        match &pick.engine {
+            EngineId::Gemini(_) => pick
+                .model
+                .as_deref()
+                .map_or_else(|| "Gemini".to_owned(), |m| self.models.name(m)),
+            EngineId::Service(id) => {
+                let service = self
+                    .cfg
+                    .services
+                    .iter()
+                    .find(|s| &s.id == id)
+                    .map_or(id.as_str(), |s| s.name.as_str());
+                match &pick.model {
+                    Some(m) => format!("{service} · {m}"),
+                    None => service.to_owned(),
+                }
+            }
+            EngineId::Nemotron => "Nemotron".into(),
+            EngineId::Cohere => "Cohere Transcribe".into(),
+            EngineId::HyMt3 => "Hy-MT3".into(),
+            EngineId::Pocket => "Pocket".into(),
+            EngineId::Siwis => "siwis".into(),
+            EngineId::Hibiki => "Hibiki".into(),
+            EngineId::TitaNet => "TitaNet".into(),
+            EngineId::Diarizer => "Nemotron Diarization".into(),
+            EngineId::D3Mini => "d3-mini".into(),
+            EngineId::Server => tr("Serveur", "Server", "服务器").into(),
+            EngineId::Unknown(name) => name.clone(),
+        }
+    }
+
+    /// Ce qui manque à un choix, en une pastille.
+    fn availability_badge(&mut self, a: &Availability, slot: Slot, langs: &Langs) -> Option<Badge> {
+        let p = pal();
+        // Écoute qui ne reconnaît pas la langue d'elle-même : il suffit de
+        // la dire (« De »).
+        let needs_spoken = slot == Slot::Listen && langs.spoken.iter().any(Lang::is_auto);
+        Some(match a {
+            Availability::Language if needs_spoken => Badge::new(
+                icons::WARNING,
+                tr(
+                    "langue entendue à choisir",
+                    "pick the language heard",
+                    "需选择所听语言",
+                ),
+                p.warn,
+            ),
+            Availability::Ready => return None,
+            Availability::Download(parts) => {
+                let size: u64 = parts
+                    .iter()
+                    .flat_map(|&part| LocalModel::of_part(part))
+                    .filter(|&m| !self.local_model_present(m))
+                    .filter_map(|m| m.sizes().map(|(download, _)| download))
+                    .sum();
+                let text = if size > 0 {
+                    i18n::size(size)
+                } else {
+                    tr("à télécharger", "to download", "需下载").into()
+                };
+                Badge::new(icons::DOWNLOAD_SIMPLE, text, p.warn)
+            }
+            Availability::Model(State::NoKey) => Badge::new(
+                icons::KEY,
+                tr("clé manquante", "key missing", "缺少密钥"),
+                p.warn,
+            ),
+            Availability::Model(state) if state.unavailable() => {
+                Badge::new(icons::WARNING, state_text(state), p.warn)
+            }
+            Availability::Model(_) => return None,
+            Availability::Untried => Badge::new(
+                icons::WARNING,
+                tr(
+                    "pas encore essayé ici",
+                    "not tried here yet",
+                    "尚未在此测试",
+                ),
+                p.warn,
+            ),
+            Availability::Language => Badge::new(
+                icons::WARNING,
+                tr(
+                    "langue non prise en charge",
+                    "language not supported",
+                    "不支持该语言",
+                ),
+                p.warn,
+            ),
+            Availability::Gpu => Badge::new(
+                icons::WARNING,
+                tr(
+                    "carte graphique trop petite",
+                    "graphics card too small",
+                    "显卡内存不足",
+                ),
+                p.warn,
+            ),
+            Availability::Reserved => Badge::new(
+                icons::WARNING,
+                tr(
+                    "réservé à Ma voix",
+                    "reserved for My voice",
+                    "仅用于“我的语音”",
+                ),
+                p.sub,
+            ),
+            Availability::Unknown => Badge::new(
+                icons::WARNING,
+                tr("moteur inconnu", "unknown engine", "未知引擎"),
+                p.live,
+            ),
+        })
+    }
+
+    /// Les étapes, reliées, et la liste de chacune ; `list` dessine celles
+    /// des extrémités, propres à la page.
+    pub(super) fn draw_chain(
+        &mut self,
+        ui: &mut Ui,
+        cs: &ChainState,
+        tiles: &[Tile],
+        list: fn(&mut VoxApp, &mut Ui, TileKind),
+    ) {
+        let n = tiles.len();
+        let width = ui.available_width();
+        let inline = width - GAP * (n - 1) as f32 >= TILE_MIN * n as f32;
+        let running = self.flow_ui(cs.side).running();
+        let mut rects: Vec<Rect> = Vec::new();
+        let mut clicked: Vec<(TileKind, Response)> = Vec::new();
+        if inline {
+            // Les extrémités (appli, sortie) un peu plus étroites que les moteurs.
+            let weights: Vec<f32> = tiles
+                .iter()
+                .map(|t| match t.kind {
+                    TileKind::Engine(_) if n == 3 => 2.2,
+                    TileKind::Engine(_) => 1.0,
+                    _ => 0.95,
+                })
+                .collect();
+            let unit = (width - GAP * (n - 1) as f32) / weights.iter().sum::<f32>();
+            let height = tiles
+                .iter()
+                .zip(&weights)
+                .map(|(t, w)| tile_height(ui, t, unit * w))
+                .fold(108.0_f32, f32::max);
+            let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            let mut x = area.left();
+            for (tile, w) in tiles.iter().zip(&weights) {
+                let rect = Rect::from_min_size(pos2(x, area.top()), vec2(unit * w, height));
+                x += rect.width() + GAP;
+                let resp = ui
+                    .interact(rect, ui.id().with(("etape", tile.kind)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
+                paint_tile(ui, rect, tile, resp.hovered(), open);
+                rects.push(rect);
+                clicked.push((tile.kind, resp));
+            }
+            for pair in rects.windows(2) {
+                wire(
+                    ui,
+                    pair[0].right_center() + vec2(1.0, 0.0),
+                    pair[1].left_center() - vec2(1.0, 0.0),
+                    running,
+                );
+            }
+        } else {
+            for (i, tile) in tiles.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(8.0);
+                }
+                let (rect, resp) = ui.allocate_exact_size(vec2(width, 50.0), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
+                paint_row(ui, rect, tile, resp.hovered(), open);
+                if let Some(prev) = rects.last() {
+                    let x = rect.left() + 26.0;
+                    wire(
+                        ui,
+                        pos2(x, prev.bottom() + 1.0),
+                        pos2(x, rect.top() - 1.0),
+                        running,
+                    );
+                }
+                rects.push(rect);
+                clicked.push((tile.kind, resp));
+            }
+        }
+        let middle = ui.max_rect().center().x;
+        for (kind, resp) in clicked {
+            // Sous l'étape, du côté où la liste a la place.
+            let align = if resp.rect.center().x > middle {
+                RectAlign::BOTTOM_END
+            } else {
+                RectAlign::BOTTOM_START
+            };
+            let view = self.chain_views.get(cs.activity);
+            if view.open.as_deref() == Some(kind.dev_name()) {
+                view.open = None;
+                Popup::open_id(ui.ctx(), Popup::default_response_id(&resp));
+            }
+            let popup = Popup::from_toggle_button_response(&resp)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                .align(align)
+                .gap(6.0)
+                .frame(kit::popup_frame())
+                .width(POPUP_WIDTH);
+            popup.show(|ui| {
+                ui.set_width(POPUP_WIDTH);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                match kind {
+                    TileKind::Engine(slot) => self.engine_list(ui, cs, slot),
+                    _ => list(self, ui, kind),
+                }
+            });
+        }
+        if let Some((text, refused)) = &self.chain_views.get(cs.activity).note {
+            ui.add_space(10.0);
+            let color = if *refused { pal().warn } else { pal().sub };
+            ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(color)).wrap());
+        }
+    }
+
+    fn engine_list(&mut self, ui: &mut Ui, cs: &ChainState, slot: Slot) {
+        kit::popup_title(ui, &stage_name(slot), stage_role(slot));
+        let offers: Vec<Offer> = cs
+            .world
+            .with(|cx| catalog::offers(cs.activity, slot, &cs.chain, &cs.langs, false, cx));
+        let current = cs.chain.step(slot).map(|s| s.pick.clone());
+        // Jamais essayés ici : une ligne en bas, pas une rangée chacun (ils
+        // ne peuvent pas servir avant un essai).
+        let (untried, shown): (Vec<&Offer>, Vec<&Offer>) = offers
+            .iter()
+            .filter(|o| o.availability != Availability::Reserved)
+            .partition(|o| {
+                // Les services de l'utilisateur restent en vue, grisés.
+                o.availability == Availability::Untried
+                    && !matches!(o.pick.engine, EngineId::Service(_))
+                    && !current.as_ref().is_some_and(|c| c.same_choice(&o.pick))
+            });
+        let (local, online): (Vec<&Offer>, Vec<&Offer>) = shown
+            .into_iter()
+            .partition(|o| o.pick.engine.place() == Place::Local);
+        let max = ui.ctx().content_rect().height() * 0.6;
+        egui::ScrollArea::vertical()
+            .id_salt(("liste_etape", cs.activity, slot))
+            .max_height(max)
+            .show(ui, |ui| {
+                for (title, group) in [
+                    (tr("Sur cet ordinateur", "On this computer", "本机"), local),
+                    (tr("En ligne", "Online", "在线"), online),
+                ] {
+                    if group.is_empty() {
+                        continue;
+                    }
+                    kit::list_label(ui, title);
+                    for offer in group {
+                        self.offer_row(ui, cs, slot, offer, current.as_ref());
+                    }
+                }
+                let engine = current.as_ref().map(|c| &c.engine);
+                if cs.activity == Activity::AppAudio
+                    && slot == Slot::Voice
+                    && engine == Some(&EngineId::Pocket)
+                {
+                    self.pocket_voices(ui);
+                }
+                if engine == Some(&EngineId::Hibiki) {
+                    self.hibiki_versions(ui);
+                }
+            });
+        if !untried.is_empty() {
+            let names: Vec<String> = untried.iter().map(|o| self.pick_name(&o.pick)).collect();
+            let n = names.len();
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(10, 4))
+                .show(ui, |ui| {
+                    let text = tr(
+                        format!("{n} autre(s) choix pas encore essayé(s) dans cette chaîne : leur délai n'a pas été mesuré."),
+                        format!("{n} other choice(s) not tried in this chain yet: their delay hasn't been measured."),
+                        format!("另有 {n} 个选项尚未在此流程中测试：延迟尚未测量。"),
+                    );
+                    ui.add(
+                        egui::Label::new(RichText::new(text).font(regular(12.5)).color(pal().faint))
+                            .wrap()
+                            .sense(Sense::hover()),
+                    )
+                    .on_hover_text(names.join("\n"));
+                });
+        }
+    }
+
+    fn offer_row(
+        &mut self,
+        ui: &mut Ui,
+        cs: &ChainState,
+        slot: Slot,
+        offer: &Offer,
+        current: Option<&Pick>,
+    ) {
+        let selected = current.is_some_and(|c| c.same_choice(&offer.pick));
+        // Hibiki ne traduit que du français vers l'anglais : le choisir
+        // règle les langues, et la ligne le dit.
+        let hibiki_langs = cs.side == Side::Outgoing
+            && offer.pick.engine == EngineId::Hibiki
+            && offer.availability == Availability::Language;
+        let enabled = selectable(&offer.availability) || hibiki_langs;
+        let badge = match &offer.availability {
+            Availability::Ready => Some(place_badge(&offer.sink)),
+            Availability::Model(s) if !s.unavailable() => Some(place_badge(&offer.sink)),
+            Availability::Language if hibiki_langs => Some(place_badge(&offer.sink)),
+            other => self.availability_badge(other, slot, &cs.langs),
+        };
+        let mut changes: Vec<String> = offer
+            .changes
+            .iter()
+            .filter_map(|c| self.change_text(c))
+            .collect();
+        if hibiki_langs {
+            changes.push(
+                tr(
+                    "Passe la traduction en français → anglais.",
+                    "Switches the translation to French → English.",
+                    "翻译将改为法语 → 英语。",
+                )
+                .to_owned(),
+            );
+        }
+        let note = (!changes.is_empty()).then(|| changes.join(" "));
+        let name = self.pick_name(&offer.pick);
+        let resp = kit::choice(
+            ui,
+            selected,
+            &name,
+            engine_detail(&offer.pick.engine),
+            badge.as_ref(),
+            note.as_deref(),
+            enabled,
+        );
+        if resp.clicked() && !selected {
+            if hibiki_langs {
+                let flow = &mut self.cfg.outgoing.flow;
+                flow.source_lang = Some(Lang::new("fr"));
+                flow.target_lang = Lang::new("en");
+            }
+            let (next, changes) = catalog::choose(cs.activity, &cs.chain, slot, offer.pick.clone());
+            self.apply_chain(cs.activity, &next, &changes);
+            ui.close();
+        }
+    }
+
+    /// Hibiki : la version des poids (présente, ou sa taille à télécharger).
+    fn hibiki_versions(&mut self, ui: &mut Ui) {
+        kit::list_label(ui, tr("Version", "Version", "版本"));
+        for w in HibikiWeights::ALL {
+            let (name, detail) = hibiki_version(w);
+            let model = LocalModel::Hibiki(w);
+            let badge = if self.local_model_present(model) {
+                Badge::new(
+                    icons::DESKTOP,
+                    tr("présente", "present", "已下载"),
+                    pal().local,
+                )
+            } else {
+                let size = model.sizes().map(|(d, _)| i18n::size(d));
+                Badge::new(
+                    icons::DOWNLOAD_SIMPLE,
+                    size.unwrap_or_else(|| tr("à télécharger", "to download", "需下载").into()),
+                    pal().warn,
+                )
+            };
+            let selected = self.cfg.hibiki.weights == w;
+            if kit::choice(ui, selected, &name, detail, Some(&badge), None, true).clicked() {
+                self.cfg.hibiki.weights = w;
+            }
+        }
+    }
+
+    /// Voix Pocket : laquelle, celles de la langue de la traduction d'abord.
+    fn pocket_voices(&mut self, ui: &mut Ui) {
+        kit::list_label(ui, tr("Voix", "Voice", "声音"));
+        let language = Language::from_code(self.cfg.incoming.flow.target_lang.as_str());
+        for voice in local_models::voices_for(language) {
+            let selected = self.cfg.incoming.local_voice == voice;
+            let label = local_models::pocket_voice_label(voice);
+            if kit::choice(ui, selected, &label, "", None, None, true).clicked() {
+                self.cfg.incoming.local_voice = voice.to_owned();
+            }
+        }
+    }
+
+    /// Ce qui manque pour démarrer, sinon ce qui part en ligne.
+    pub(super) fn chain_status(&mut self, ui: &mut Ui, ctx: &egui::Context, cs: &ChainState) {
+        let (issues, missing, stuck) = (&cs.issues, &cs.missing, &cs.stuck);
+        let p = pal();
+        for text in stuck {
+            kit::callout(ui, p.warn, text);
+            ui.add_space(6.0);
+        }
+        let errors: Vec<&Issue> = issues
+            .iter()
+            .filter(|i| i.severity() == Severity::Error)
+            .collect();
+        // « Modèle absent » : déjà dit par l'encadré des téléchargements, ou
+        // conséquence d'un autre problème (une langue sans voix).
+        let alone = errors.len() == 1 && missing.is_empty() && stuck.is_empty();
+        let absent = |i: &Issue| {
+            matches!(
+                i,
+                Issue::LocalMissing(_) | Issue::HibikiWeightsMissing { .. }
+            )
+        };
+        let errors: Vec<&Issue> = errors
+            .into_iter()
+            .filter(|i| alone && missing.is_empty() || !absent(i))
+            .collect();
+        if !missing.is_empty() {
+            self.download_box(ui, ctx, missing);
+            ui.add_space(8.0);
+        }
+        for issue in &errors {
+            kit::callout(ui, p.warn, &issue_text(issue));
+            if matches!(issue, Issue::GeminiKeyMissing { .. }) {
+                ui.add_space(6.0);
+                let open = kit::button(
+                    ui,
+                    icons::KEY,
+                    tr("Ajouter une clé", "Add a key", "添加密钥"),
+                    Button::Quiet,
+                    true,
+                );
+                if open.clicked() {
+                    self.page = Page::Models;
+                }
+            }
+            ui.add_space(6.0);
+        }
+        if !errors.is_empty() || !missing.is_empty() || !stuck.is_empty() {
+            return;
+        }
+        let (icon, color, text) = privacy(cs.activity, &cs.steps, &self.cfg.services);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(icon).font(regular(16.0)).color(color));
+            ui.label(RichText::new(text).font(regular(13.5)).color(p.sub));
+        });
+    }
+
+    /// Modèles à télécharger avant de démarrer : la liste, l'état de
+    /// chacun, et un seul bouton pour tout.
+    fn download_box(&mut self, ui: &mut Ui, ctx: &egui::Context, missing: &[LocalModel]) {
+        let p = pal();
+        let states: Vec<(LocalModel, Fetch)> =
+            missing.iter().map(|&m| (m, self.fetch_state(m))).collect();
+        let running = states
+            .iter()
+            .any(|(_, f)| matches!(f, Fetch::Running { .. }));
+        let startable: Vec<LocalModel> = states
+            .iter()
+            .filter(|(_, f)| {
+                matches!(
+                    f,
+                    Fetch::Absent {
+                        blocked: None,
+                        busy: false,
+                        size: Some(_),
+                        ..
+                    }
+                )
+            })
+            .map(|(m, _)| *m)
+            .collect();
+        let total: u64 = states
+            .iter()
+            .filter_map(|(_, f)| match f {
+                Fetch::Absent {
+                    size: Some(s),
+                    blocked: None,
+                    ..
+                } => Some(*s),
+                _ => None,
+            })
+            .sum();
+        egui::Frame::new()
+            .fill(mix(p.canvas, p.warn, 0.07))
+            .stroke(Stroke::new(1.0, mix(p.canvas, p.warn, 0.4)))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(18, 14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(icons::DOWNLOAD_SIMPLE)
+                            .font(regular(17.0))
+                            .color(p.warn),
+                    );
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(tr(
+                                "À télécharger avant de démarrer",
+                                "To download before starting",
+                                "开始前需下载",
+                            ))
+                            .font(semibold(14.5))
+                            .color(p.text),
+                        );
+                        ui.label(
+                            RichText::new(tr(
+                                "Une seule fois : ensuite tout reste sur cet ordinateur.",
+                                "Only once: then everything stays on this computer.",
+                                "只需一次：之后全部保留在本机。",
+                            ))
+                            .font(regular(12.8))
+                            .color(p.sub),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if running {
+                            let cancel = kit::button(
+                                ui,
+                                "",
+                                tr("Annuler", "Cancel", "取消"),
+                                Button::Quiet,
+                                true,
+                            );
+                            if cancel.clicked() {
+                                for (m, f) in &states {
+                                    if matches!(f, Fetch::Running { .. }) {
+                                        self.cancel_local_download(*m);
+                                    }
+                                }
+                            }
+                        } else {
+                            let label = if total > 0 {
+                                format!(
+                                    "{} · {}",
+                                    tr("Tout télécharger", "Download all", "全部下载"),
+                                    i18n::size(total)
+                                )
+                            } else {
+                                tr("Tout télécharger", "Download all", "全部下载").to_owned()
+                            };
+                            let go = kit::button(
+                                ui,
+                                icons::DOWNLOAD_SIMPLE,
+                                &label,
+                                Button::Primary,
+                                !startable.is_empty(),
+                            );
+                            if go.clicked() {
+                                for &m in &startable {
+                                    // Deux voix d'une même langue Pocket : une à la fois.
+                                    if !matches!(
+                                        self.fetch_state(m),
+                                        Fetch::Absent { busy: true, .. }
+                                    ) {
+                                        self.start_local_download(m, ctx);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                for (i, (model, fetch)) in states.iter().enumerate() {
+                    if i > 0 {
+                        kit::divider(ui);
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(29.0);
+                        ui.label(
+                            RichText::new(model.title())
+                                .font(regular(13.5))
+                                .color(p.text),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match fetch {
+                            Fetch::Present => {
+                                ui.label(RichText::new(icons::CHECK).color(p.local));
+                            }
+                            Fetch::Running { fraction, done } => {
+                                let text = match done {
+                                    Some((d, t)) if *t > 0 => {
+                                        format!("{} / {}", i18n::size(*d), i18n::size(*t))
+                                    }
+                                    Some(_) => tr("connexion…", "connecting…", "正在连接…").into(),
+                                    None => tr("extraction…", "extracting…", "正在解压…").into(),
+                                };
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.set_max_width(300.0);
+                                    kit::progress(ui, *fraction, &text);
+                                });
+                            }
+                            Fetch::Absent { size, blocked, .. } => {
+                                let (text, color) = match (blocked, size) {
+                                    (Some(why), _) => (why.clone(), p.warn),
+                                    (None, Some(s)) => (i18n::size(*s), p.sub),
+                                    (None, None) => (String::new(), p.sub),
+                                };
+                                ui.label(RichText::new(text).font(regular(12.8)).color(color));
+                            }
+                        });
+                    });
+                    if let Fetch::Absent { error: Some(e), .. } = fetch {
+                        ui.horizontal(|ui| {
+                            ui.add_space(29.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(e).font(regular(12.5)).color(p.live),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+    }
+
+    /// Phrases entendues et traduites, avec l'heure ; `empty` : ce que dit
+    /// la liste vide. Sans `empty` (un moteur qui ne donne pas de texte),
+    /// seulement l'état en marche et les erreurs.
+    pub(super) fn live_section(&mut self, ui: &mut Ui, side: Side, empty: Option<&str>) {
+        let p = pal();
+        let flow = self.flow_ui(side);
+        let running = flow.running();
+        if empty.is_none() && !running && flow.error.is_none() {
+            return;
+        }
+        ui.horizontal(|ui| {
+            if running {
+                let (r, _) = ui.allocate_exact_size(vec2(12.0, 20.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.0, p.live);
+            }
+            let title = if empty.is_some() {
+                tr("Phrases traduites", "Translated sentences", "已翻译的句子")
+            } else {
+                tr("En direct", "Live", "实时")
+            };
+            ui.label(RichText::new(title).font(semibold(16.0)).color(p.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let cost = self.gemini_cost(side);
+                let state = self.live_state(side);
+                if let Some(cost) = &cost {
+                    ui.label(RichText::new(cost).font(regular(12.8)).color(p.faint))
+                        .on_hover_text(tr(
+                            "Estimation d'après ce que Google a compté depuis le démarrage.",
+                            "Estimate from what Google counted since the start.",
+                            "根据 Google 自开始以来的计数估算。",
+                        ));
+                }
+                if let Some(text) = state {
+                    if cost.is_some() {
+                        ui.label(RichText::new("·").font(regular(12.8)).color(p.faint));
+                    }
+                    ui.label(RichText::new(text).font(regular(12.8)).color(p.faint));
+                }
+            });
+        });
+        ui.add_space(8.0);
+        // Ce que le moteur signale en marche (phrase sautée, reconnexion…).
+        let flow = self.flow_ui(side);
+        if let Some(notice) = flow.notice.as_ref().filter(|_| running) {
+            kit::hint(ui, notice);
+            ui.add_space(6.0);
+        }
+        if let Some(e) = &flow.error {
+            kit::callout(ui, p.live, e);
+            ui.add_space(8.0);
+        }
+        let Some(empty) = empty else {
+            return;
+        };
+        let clock = self.opened.1;
+        let captions = &flow.captions;
+        egui::Frame::new()
+            .fill(p.surface)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(18, 14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if captions.entries().is_empty() {
+                    ui.add(
+                        egui::Label::new(RichText::new(empty).font(regular(13.5)).color(p.faint))
+                            .wrap(),
+                    );
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("appli_en_direct")
+                    .max_height(320.0)
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        let skip = captions.entries().len().saturating_sub(SHOWN);
+                        for (i, e) in captions.entries().iter().skip(skip).enumerate() {
+                            if i > 0 {
+                                ui.add_space(10.0);
+                            }
+                            let at = chrono::TimeDelta::from_std(
+                                std::time::Duration::from_secs_f64(e.at.max(0.0)),
+                            )
+                            .map(|d| (clock + d).format("%H:%M:%S").to_string())
+                            .unwrap_or_default();
+                            ui.horizontal_top(|ui| {
+                                ui.add_sized(
+                                    vec2(62.0, 18.0),
+                                    egui::Label::new(
+                                        RichText::new(at).font(regular(12.0)).color(p.faint),
+                                    ),
+                                );
+                                ui.vertical(|ui| {
+                                    if !e.heard.is_empty() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&e.heard)
+                                                    .font(regular(13.0))
+                                                    .color(p.sub),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                    if !e.translated.is_empty() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&e.translated)
+                                                    .font(regular(15.5))
+                                                    .color(p.text),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                });
+                            });
+                        }
+                    });
+            });
+    }
+
+    /// Coût estimé de la séance avec l'interprète en ligne.
+    fn gemini_cost(&self, side: Side) -> Option<String> {
+        let flow = self.flow_ui(side);
+        let gemini = self.cfg.flow(side).engine == EngineKind::Gemini;
+        (gemini && flow.tokens.0 > 0).then(|| {
+            let cost = flow.tokens.0 as f64 * super::PRICE_INPUT / 1e6
+                + flow.tokens.1 as f64 * super::PRICE_OUTPUT / 1e6;
+            tr(
+                format!("environ {} $", number(cost, 3)),
+                format!("about ${}", number(cost, 3)),
+                format!("约 {} 美元", number(cost, 3)),
+            )
+        })
+    }
+
+    /// Où en est la traduction, en une ligne (à droite de « En direct »).
+    fn live_state(&self, side: Side) -> Option<String> {
+        let flow = self.flow_ui(side);
+        if flow.restart_pending || flow.changed_since.is_some() {
+            return Some(
+                tr(
+                    "Redémarrage avec le changement…",
+                    "Restarting with the change…",
+                    "正在按更改重新启动…",
+                )
+                .into(),
+            );
+        }
+        if !flow.running() {
+            return None;
+        }
+        if matches!(flow.status, Some(EngineStatus::Connecting) | None) {
+            let local = self.cfg.flow(side).engine != EngineKind::Gemini;
+            return Some(if local {
+                tr(
+                    "Chargement des modèles…",
+                    "Loading the models…",
+                    "正在加载模型…",
+                )
+                .into()
+            } else {
+                tr("Connexion…", "Connecting…", "正在连接…").into()
+            });
+        }
+        if let Some(FlowStats::Incoming(stats)) = &flow.stats
+            && stats.app_streams.load(std::sync::atomic::Ordering::Relaxed) == 0
+        {
+            let app = self
+                .cfg
+                .incoming
+                .app
+                .as_ref()
+                .map(|voxbridge_core::config::AppSelector::Name(n)| n.clone())
+                .unwrap_or_default();
+            return Some(tr(
+                format!("En attente du son de {app}"),
+                format!("Waiting for sound from {app}"),
+                format!("正在等待 {app} 的声音"),
+            ));
+        }
+        let delay = flow.offsets.as_ref().and_then(|o| o.percentile(0.5))?;
+        let secs = number(delay.as_secs_f64(), 1);
+        Some(tr(
+            format!("Traduction environ {secs} s après la parole"),
+            format!("Translation about {secs} s after speech"),
+            format!("译文比原声晚约 {secs} 秒"),
+        ))
+    }
+}
+
+/// Ce qui part en ligne, d'après les étapes qui servent.
+fn privacy(
+    activity: Activity,
+    steps: &[catalog::Step],
+    services: &[voxbridge_core::config::ServiceConfig],
+) -> (&'static str, Color32, String) {
+    let p = pal();
+    let online = |slots: &[Slot]| -> Option<String> {
+        steps
+            .iter()
+            .filter(|s| slots.contains(&s.slot))
+            .find_map(|s| match s.pick.sink(services) {
+                Sink::Local | Sink::Nowhere => None,
+                Sink::Google => Some("Google".to_owned()),
+                Sink::Remote(host) => Some(host),
+            })
+    };
+    if let Some(to) = online(&[Slot::Interpret, Slot::Listen]) {
+        let text = if activity == Activity::MyVoice {
+            tr(
+                format!("Votre voix est envoyée à {to} pendant la traduction."),
+                format!("Your voice is sent to {to} while translating."),
+                format!("翻译期间，您的声音会发送到 {to}。"),
+            )
+        } else {
+            tr(
+                format!("Le son de l'appli est envoyé à {to} pendant la traduction."),
+                format!("The app's sound is sent to {to} while translating."),
+                format!("翻译期间，应用声音会发送到 {to}。"),
+            )
+        };
+        return (icons::CLOUD, p.cloud, text);
+    }
+    if let Some(to) = online(&[Slot::Translate, Slot::Voice]) {
+        return (
+            icons::CLOUD,
+            p.cloud,
+            tr(
+                format!("Le texte entendu est envoyé à {to} ; le son reste ici."),
+                format!("The text heard is sent to {to}; the sound stays here."),
+                format!("识别出的文字会发送到 {to}；声音保留在本机。"),
+            ),
+        );
+    }
+    (
+        icons::SHIELD_CHECK,
+        p.local,
+        tr(
+            "Tout se passe sur cet ordinateur : rien n'est envoyé.",
+            "Everything runs on this computer: nothing is sent.",
+            "全部在本机处理，不会发送任何内容。",
+        )
+        .to_owned(),
+    )
+}
+
+/// Ce qui empêche de démarrer, dit à l'utilisateur.
+fn issue_text(issue: &Issue) -> String {
+    match issue {
+        Issue::NoAppSelected => tr(
+            "Choisissez l'appli à traduire : cliquez sur « Appli ».",
+            "Pick the app to translate: click “App”.",
+            "请选择要翻译的应用：点击“应用”。",
+        )
+        .into(),
+        Issue::CapturingOwnProcess => tr(
+            "voxbridge ne peut pas traduire son propre son.",
+            "voxbridge can't translate its own sound.",
+            "voxbridge 不能翻译自己的声音。",
+        )
+        .into(),
+        Issue::GeminiKeyMissing { .. } => tr(
+            "L'interprète en ligne demande une clé Gemini.",
+            "The online interpreter needs a Gemini key.",
+            "在线口译需要 Gemini 密钥。",
+        )
+        .into(),
+        Issue::LocalTargetUnsupported(lang) => {
+            let name = languages::lang_name(lang);
+            tr(
+                format!(
+                    "La voix locale ne parle pas {name} : choisissez l'anglais, le français, l'allemand, l'espagnol, l'italien, le portugais ou le néerlandais."
+                ),
+                format!(
+                    "The local voice doesn't speak {name}: pick English, French, German, Spanish, Italian, Portuguese or Dutch."
+                ),
+                format!(
+                    "本地语音不支持{name}：请选择英语、法语、德语、西班牙语、意大利语、葡萄牙语或荷兰语。"
+                ),
+            )
+        }
+        Issue::LocalVoiceFrenchOnly(lang) => {
+            let name = languages::lang_name(lang);
+            tr(
+                format!("La voix siwis ne lit que le français : choisissez Pocket pour {name}."),
+                format!("The siwis voice only reads French: pick Pocket for {name}."),
+                format!("siwis 语音只能朗读法语：{name}请选择 Pocket。"),
+            )
+        }
+        Issue::LocalListenNeedsLanguage(engine) => tr(
+            format!(
+                "{engine} ne reconnaît pas la langue de lui-même : choisissez la langue entendue (« De »)."
+            ),
+            format!(
+                "{engine} doesn't recognise the language by itself: pick the language heard (“From”)."
+            ),
+            format!("{engine} 无法自动识别语言：请选择所听到的语言（“从”）。"),
+        ),
+        Issue::LocalListenLanguage(engine, lang) => {
+            let name = languages::lang_name(lang);
+            tr(
+                format!("{engine} ne reconnaît pas {name}."),
+                format!("{engine} doesn't recognise {name}."),
+                format!("{engine} 无法识别{name}。"),
+            )
+        }
+        Issue::UnsupportedPair { from, target, .. } => {
+            let target = languages::lang_name(target);
+            tr(
+                format!("Traduction de « {from} » vers {target} non prise en charge."),
+                format!("Translation from “{from}” into {target} isn't supported."),
+                format!("不支持从“{from}”译成{target}。"),
+            )
+        }
+        Issue::InvalidLang { code, .. } => tr(
+            format!("Langue inconnue : « {code} »."),
+            format!("Unknown language: “{code}”."),
+            format!("未知语言：“{code}”。"),
+        ),
+        Issue::DuckingLevelOutOfRange(_) => tr(
+            "Niveau de l'original hors limites.",
+            "Original level out of range.",
+            "原声音量超出范围。",
+        )
+        .into(),
+        Issue::LocalMissing(what) => what.clone(),
+        Issue::HibikiWeightsMissing { .. } => tr(
+            "Les poids d'Hibiki sont à télécharger.",
+            "Hibiki's weights need downloading.",
+            "需要下载 Hibiki 的权重。",
+        )
+        .into(),
+        Issue::HibikiCfgOutOfRange(_) => tr(
+            "Ressemblance de la voix hors limites (de 1 à 10).",
+            "Voice likeness out of range (1 to 10).",
+            "声音相似度超出范围（1 到 10）。",
+        )
+        .into(),
+        Issue::OutgoingMicIsVirtual => tr(
+            format!(
+                "Le micro choisi est « {VIRTUAL_MIC_DESCRIPTION} » lui-même : choisissez votre vrai micro."
+            ),
+            format!(
+                "The chosen microphone is “{VIRTUAL_MIC_DESCRIPTION}” itself: pick your real microphone."
+            ),
+            format!("所选麦克风就是“{VIRTUAL_MIC_DESCRIPTION}”本身：请选择您的真实麦克风。"),
+        ),
+        Issue::LocalOnOutgoing => tr(
+            "La traduction étape par étape ne sert pas encore pour votre voix.",
+            "Step-by-step translation isn't available for your voice yet.",
+            "分步翻译暂不支持您的声音。",
+        )
+        .into(),
+        Issue::HibikiOnIncoming => tr(
+            "Hibiki ne traduit que votre voix.",
+            "Hibiki only translates your voice.",
+            "Hibiki 只能翻译您的声音。",
+        )
+        .into(),
+        // Écartés avant d'arriver ici ([`VoxApp::issues`]).
+        Issue::NoFlowEnabled | Issue::BothFlowsOnGemini => issue.to_string(),
+    }
+}
+
+/// Hauteur d'une étape en ligne : celle de son nom replié et de son détail.
+fn tile_height(ui: &Ui, tile: &Tile, width: f32) -> f32 {
+    let p = pal();
+    let inner = width - 28.0;
+    let painter = ui.painter();
+    let name = painter
+        .layout(tile.name.clone(), semibold(15.5), p.text, inner)
+        .size()
+        .y;
+    let detail = painter
+        .layout(tile.detail.clone(), regular(13.0), p.sub, inner)
+        .size()
+        .y;
+    let badge = if tile.badge.is_some() { 32.0 } else { 0.0 };
+    13.0 + 24.0 + name + 2.0 + detail + badge + 13.0
+}
+
+fn tile_style(tile: &Tile, hovered: bool, open: bool) -> (Color32, Stroke) {
+    let p = pal();
+    let fill = match tile.kind {
+        TileKind::Engine(_) => p.surface,
+        _ => mix(p.canvas, p.surface, 0.5),
+    };
+    let stroke = if open {
+        Stroke::new(1.5, mix(p.canvas, p.text, 0.7))
+    } else if tile.wanting {
+        Stroke::new(1.5, mix(p.canvas, p.warn, 0.8))
+    } else if hovered {
+        Stroke::new(1.0, p.border_strong)
+    } else {
+        Stroke::new(1.0, p.border)
+    };
+    (fill, stroke)
+}
+
+fn paint_tile(ui: &Ui, rect: Rect, tile: &Tile, hovered: bool, open: bool) {
+    let p = pal();
+    let painter = ui.painter();
+    let (fill, stroke) = tile_style(tile, hovered, open);
+    painter.rect(
+        rect,
+        CornerRadius::same(12),
+        fill,
+        stroke,
+        StrokeKind::Inside,
+    );
+    let inner = rect.shrink2(vec2(14.0, 13.0));
+    let head = painter.layout_no_wrap(
+        format!("{}  {}", tile.icon, tile.stage),
+        semibold(12.5),
+        p.sub,
+    );
+    painter.galley(inner.left_top(), head, p.sub);
+    painter.text(
+        inner.right_top() + vec2(0.0, 1.0),
+        Align2::RIGHT_TOP,
+        icons::CARET_DOWN,
+        regular(13.0),
+        if hovered || open { p.text } else { p.faint },
+    );
+    let name = painter.layout(tile.name.clone(), semibold(15.5), p.text, inner.width());
+    let name_h = name.size().y;
+    painter.galley(inner.left_top() + vec2(0.0, 24.0), name, p.text);
+    let detail = painter.layout(tile.detail.clone(), regular(13.0), p.sub, inner.width());
+    painter.galley(inner.left_top() + vec2(0.0, 26.0 + name_h), detail, p.sub);
+    if let Some(badge) = &tile.badge {
+        badge.paint_within(ui, inner.left_bottom() - vec2(0.0, 22.0), inner.width());
+    }
+}
+
+/// Fenêtre étroite : une étape par rangée.
+fn paint_row(ui: &Ui, rect: Rect, tile: &Tile, hovered: bool, open: bool) {
+    let p = pal();
+    let (fill, stroke) = tile_style(tile, hovered, open);
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        CornerRadius::same(10),
+        fill,
+        stroke,
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.left_center() + vec2(14.0, 0.0),
+        Align2::LEFT_CENTER,
+        format!("{}  {}", tile.icon, tile.stage),
+        semibold(12.5),
+        p.sub,
+    );
+    let text_x = rect.left() + 130.0;
+    let badge_w = tile.badge.as_ref().map_or(0.0, |b| b.width(ui) + 12.0);
+    let text_w = (rect.right() - 36.0 - badge_w - text_x).max(60.0);
+    let name = painter.layout(tile.name.clone(), semibold(14.5), p.text, text_w);
+    let detail = painter.layout(tile.detail.clone(), regular(12.5), p.sub, text_w);
+    let top = rect.center().y - (name.size().y + detail.size().y) / 2.0;
+    let name_h = name.size().y;
+    painter.galley(pos2(text_x, top), name, p.text);
+    painter.galley(pos2(text_x, top + name_h), detail, p.sub);
+    painter.text(
+        rect.right_center() - vec2(14.0, 0.0),
+        Align2::RIGHT_CENTER,
+        icons::CARET_DOWN,
+        regular(13.0),
+        if hovered || open { p.text } else { p.faint },
+    );
+    if let Some(badge) = &tile.badge {
+        badge.paint(
+            ui,
+            pos2(
+                rect.right() - 36.0 - badge.width(ui),
+                rect.center().y - 11.0,
+            ),
+        );
+    }
+}
+
+/// Liaison entre deux étapes : un fil et un point ; couleur « en cours »
+/// quand la traduction tourne.
+fn wire(ui: &Ui, a: egui::Pos2, b: egui::Pos2, running: bool) {
+    let p = pal();
+    let color = if running {
+        mix(p.canvas, p.live, 0.6)
+    } else {
+        p.border_strong
+    };
+    ui.painter().line_segment([a, b], Stroke::new(1.5, color));
+    ui.painter().circle_filled(a.lerp(b, 0.5), 3.0, color);
+}
+
+/// Nom court et détail d'une version des poids d'Hibiki.
+fn hibiki_version(w: HibikiWeights) -> (String, &'static str) {
+    match w {
+        HibikiWeights::Q8 => (
+            "q8".into(),
+            tr(
+                "La version par défaut.",
+                "The default version.",
+                "默认版本。",
+            ),
+        ),
+        HibikiWeights::Q6k => ("q6k".into(), tr("Plus légère.", "Lighter.", "更轻量。")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Chaque problème a un texte dans les trois langues, sans le préfixe
+    /// technique de l'ancien message (« flux entrant : »).
+    #[test]
+    fn every_issue_reads_without_the_old_prefix() {
+        let lang = Lang::new("ja");
+        let issues = [
+            Issue::NoAppSelected,
+            Issue::CapturingOwnProcess,
+            Issue::GeminiKeyMissing {
+                side: Side::Incoming,
+            },
+            Issue::LocalTargetUnsupported(lang.clone()),
+            Issue::LocalVoiceFrenchOnly(lang.clone()),
+            Issue::LocalListenNeedsLanguage("Cohere"),
+            Issue::LocalListenLanguage("Cohere", lang.clone()),
+            Issue::InvalidLang {
+                side: Side::Incoming,
+                code: "xx".into(),
+            },
+            Issue::HibikiWeightsMissing {
+                side: Side::Outgoing,
+            },
+            Issue::HibikiCfgOutOfRange(12.0),
+            Issue::OutgoingMicIsVirtual,
+            Issue::LocalOnOutgoing,
+            Issue::HibikiOnIncoming,
+        ];
+        for issue in issues {
+            let text = issue_text(&issue);
+            assert!(!text.contains("flux "), "{text}");
+            assert!(!text.is_empty());
+        }
+    }
+
+    #[test]
+    fn only_choices_that_can_run_are_selectable() {
+        assert!(selectable(&Availability::Ready));
+        assert!(selectable(&Availability::Download(vec![LocalPart::HyMt3])));
+        assert!(selectable(&Availability::Model(State::NoKey)));
+        assert!(!selectable(&Availability::Untried));
+        assert!(!selectable(&Availability::Language));
+        assert!(!selectable(&Availability::Model(State::ServiceGone)));
+    }
+}

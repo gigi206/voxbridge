@@ -1,37 +1,32 @@
 //! Interface graphique (eframe/egui) : une page par activité, choisie dans
 //! la barre latérale.
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use eframe::egui::{self, CornerRadius, FontId, Margin, RichText, TextFormat};
+use eframe::egui::{self, CornerRadius, Margin, RichText};
 use voxbridge_audio_pw::{AudioError, NodeInfo, PwThread};
-use voxbridge_core::config::{
-    AppConfig, EngineKind, HIBIKI_CFG_RANGE, HibikiWeights, Lang, OWN_APP_NAME, OnScreen,
-    OriginalMix, Side, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME,
-};
-use voxbridge_core::engine::{EngineEvent, EngineStatus, TranscriptKind};
+use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, OnScreen, OriginalMix, Side};
+use voxbridge_core::engine::{EngineEvent, EngineStatus};
 use voxbridge_core::latency::Percentiles;
 use voxbridge_core::usages::{self, Sink};
 use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
-use voxbridge_gemini::models::Family;
 
 use crate::captions::{Captions, ScreenSwitch};
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
-use crate::i18n::{number, parse_number, tr};
+use crate::i18n::tr;
 use crate::instance;
 use crate::secrets::{self, KeySource};
 use crate::shortcuts::{self, ShortcutState};
 use crate::tray::{self, TrayOrder};
-use crate::weights_dl;
-use crate::{appearance, kit, monitor, settings, theme};
+use crate::{appearance, kit, settings, theme};
 
 mod app_page;
 mod assistant;
+mod chain;
 mod dictation;
 mod languages;
 mod local_models;
@@ -42,9 +37,9 @@ mod recap;
 mod shell;
 mod subtitles;
 mod text_models;
+mod voice_page;
 
-use languages::{lang_combo, optional_lang_combo};
-use local_models::{LocalModel, LocalModels};
+use local_models::LocalModels;
 use models::ModelList;
 use reading::ReadingUi;
 use shell::Page;
@@ -57,7 +52,6 @@ const RESTART_DEBOUNCE: Duration = Duration::from_millis(600);
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 /// Après SIGINT/SIGTERM, délai laissé à la fenêtre pour se fermer d'elle-même.
 const SIGNAL_CLOSE_GRACE: Duration = Duration::from_secs(3);
-const TRANSCRIPT_LINES: usize = 200;
 /// Tarif payant Gemini Live Translate, $ par million de jetons audio (pages
 /// des modèles gemini-4-live-translate et gemini-3.5-live-translate-preview
 /// d'AI Studio, vérifiées le 2026-12-18 : 0,0053 $/min en entrée, 0,0315 $/min
@@ -165,11 +159,8 @@ struct FlowUi {
     restart_pending: bool,
     status: Option<EngineStatus>,
     stats: Option<FlowStats>,
-    levels: Option<(f32, f32)>,
-    steps: Option<Percentiles>,
     offsets: Option<Percentiles>,
     tokens: (u64, u64),
-    transcripts: VecDeque<(TranscriptKind, String)>,
     /// Répliques (entendu et traduction), depuis le dernier démarrage voulu.
     captions: Captions,
     /// Sous-titres à l'écran impossibles.
@@ -186,7 +177,6 @@ impl FlowUi {
 
     fn reset_live(&mut self) {
         *self = FlowUi {
-            transcripts: std::mem::take(&mut self.transcripts),
             captions: std::mem::take(&mut self.captions),
             ..FlowUi::default()
         };
@@ -195,23 +185,10 @@ impl FlowUi {
     fn on_engine(&mut self, event: EngineEvent) {
         match event {
             EngineEvent::Status { status, .. } => self.status = Some(status),
-            EngineEvent::Transcript { kind, text, .. } => {
-                // Gemini envoie des fragments : on prolonge la dernière ligne du même type.
-                match self.transcripts.back_mut() {
-                    Some((k, line)) if *k == kind && line.len() < 240 => line.push_str(&text),
-                    _ => {
-                        self.transcripts
-                            .push_back((kind, text.trim_start().to_owned()));
-                        if self.transcripts.len() > TRANSCRIPT_LINES {
-                            self.transcripts.pop_front();
-                        }
-                    }
-                }
-            }
-            EngineEvent::StepTime { duration, .. } => self
-                .steps
-                .get_or_insert_with(|| Percentiles::new(2_000))
-                .record(duration),
+            // Les répliques vont dans `captions` (à la réception).
+            EngineEvent::Transcript { .. }
+            | EngineEvent::StepTime { .. }
+            | EngineEvent::Levels { .. } => {}
             EngineEvent::Usage {
                 prompt_tokens,
                 response_tokens,
@@ -220,11 +197,6 @@ impl FlowUi {
                 self.tokens.0 += prompt_tokens;
                 self.tokens.1 += response_tokens;
             }
-            EngineEvent::Levels {
-                input_dbfs,
-                output_dbfs,
-                ..
-            } => self.levels = Some((input_dbfs, output_dbfs)),
             EngineEvent::EndOffset { duration, .. } => self
                 .offsets
                 .get_or_insert_with(|| Percentiles::new(200))
@@ -292,8 +264,8 @@ struct VoxApp {
     reading: ReadingUi,
     /// Modèles Gemini proposés dans les réglages.
     models: ModelList,
-    /// Page « Traduire une appli » : ce que le dernier choix a changé.
-    app_view: app_page::AppView,
+    /// Pages à chaîne (appli, ma voix) : ce que le dernier choix a changé.
+    chain_views: chain::ChainViews,
     /// Modèles locaux : téléchargements et suppressions.
     local_models: LocalModels,
     services_ui: options::ServicesUi,
@@ -403,7 +375,7 @@ impl VoxApp {
             },
             reading: ReadingUi::default(),
             models: ModelList::default(),
-            app_view: Default::default(),
+            chain_views: Default::default(),
             local_models: LocalModels::default(),
             services_ui: options::ServicesUi::default(),
             dictation: dictation::DictationUi::default(),
@@ -900,38 +872,6 @@ impl VoxApp {
 
 // ------------------------------------------------------------------ vues
 
-fn status_pill(ui: &mut egui::Ui, flow: &FlowUi) {
-    let (color, text) = if flow.stopping {
-        (theme::col::text_faint(), "arrêt…".to_owned())
-    } else {
-        match &flow.status {
-            None | Some(EngineStatus::Stopped) => (theme::col::text_faint(), "arrêté".to_owned()),
-            Some(EngineStatus::Connecting) => (theme::col::warning(), "démarrage…".to_owned()),
-            Some(EngineStatus::Ready) => (theme::col::success(), "en cours".to_owned()),
-            Some(EngineStatus::Reconnecting { attempt }) => {
-                (theme::col::warning(), format!("reconnexion ({attempt})…"))
-            }
-        }
-    };
-    theme::pill(ui, color, &text);
-}
-
-/// En-tête d'une carte : titre et statut sur une ligne, explication dessous.
-fn card_header(ui: &mut egui::Ui, title: &str, subtitle: &str, flow: &FlowUi) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(title)
-                .font(theme::semibold(17.0))
-                .color(theme::col::text()),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            status_pill(ui, flow)
-        });
-    });
-    ui.label(theme::hint(subtitle));
-    ui.add_space(2.0);
-}
-
 /// Taille de la fenêtre au lancement ; développement :
 /// `VOXBRIDGE_WINDOW=900x600` (captures à la taille minimale).
 fn window_size() -> [f32; 2] {
@@ -960,145 +900,6 @@ fn restart_key(cfg: &AppConfig, side: Side) -> String {
             format!("{inc:?} {model}")
         }
         Side::Outgoing => format!("{:?} {:?} {model}", cfg.outgoing, cfg.hibiki),
-    }
-}
-
-/// Lignes « Modèle » d'une grille de réglages de traduction, avec
-/// l'avertissement s'il n'est plus proposé.
-fn translate_model_rows(ui: &mut egui::Ui, id_salt: &str, model: &mut String, list: &ModelList) {
-    ui.label(theme::sub("Modèle"));
-    models::model_combo(ui, id_salt, Family::Translate, model, list, None);
-    ui.end_row();
-    if let Some(note) = list.missing_note(Family::Translate, model) {
-        ui.label("");
-        ui.label(theme::hint(note).color(theme::col::warning()));
-        ui.end_row();
-    }
-}
-
-fn show_issues(ui: &mut egui::Ui, issues: &[Issue]) {
-    for issue in issues {
-        let color = match issue.severity() {
-            Severity::Error => theme::col::error(),
-            Severity::Warning => theme::col::warning(),
-        };
-        let text = match issue {
-            Issue::GeminiKeyMissing { .. } => {
-                format!("{issue} : clique sur « clé Gemini » en haut à droite")
-            }
-            _ => issue.to_string(),
-        };
-        theme::callout(ui, color, &text);
-    }
-}
-
-fn transcripts(ui: &mut egui::Ui, id: &str, flow: &FlowUi) {
-    theme::section(ui, "Transcriptions");
-    theme::sunken(ui, Margin::same(10), |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt(id)
-            .max_height(200.0)
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if flow.transcripts.is_empty() {
-                    ui.label(theme::hint("(transcriptions de Gemini)"));
-                }
-                for (kind, line) in &flow.transcripts {
-                    let (prefix, prefix_color, color) = match kind {
-                        TranscriptKind::Source => {
-                            ("entendu", theme::col::text_faint(), theme::col::text_sub())
-                        }
-                        TranscriptKind::Translation => {
-                            ("traduit", theme::col::accent(), theme::col::text())
-                        }
-                    };
-                    let mut job = egui::text::LayoutJob::default();
-                    job.append(
-                        prefix,
-                        0.0,
-                        TextFormat::simple(FontId::monospace(11.0), prefix_color),
-                    );
-                    job.append(
-                        line,
-                        8.0,
-                        TextFormat::simple(FontId::proportional(14.0), color),
-                    );
-                    ui.add(egui::Label::new(job).wrap());
-                }
-            });
-    });
-}
-
-fn live_stats(ui: &mut egui::Ui, flow: &FlowUi, output_rate: u32, engine: EngineKind) {
-    if !flow.running() && flow.offsets.is_none() && flow.tokens.0 == 0 {
-        return;
-    }
-    theme::section(ui, "En direct");
-    if flow.running() {
-        let (input, output) = flow.levels.unwrap_or((-200.0, -200.0));
-        theme::meter(ui, "entrée", input);
-        theme::meter(ui, "sortie", output);
-    }
-    let secs = |p: &Option<Percentiles>, q| {
-        p.as_ref()
-            .and_then(|p| p.percentile(q))
-            .map_or("—".to_owned(), |d| {
-                format!("{} s", number(d.as_secs_f64(), 1))
-            })
-    };
-    ui.horizontal_wrapped(|ui| {
-        theme::metric(
-            ui,
-            "latence de fin de phrase (médiane)",
-            &secs(&flow.offsets, 0.5),
-        );
-        if let Some(steps) = &flow.steps {
-            theme::metric(
-                ui,
-                "temps par pas (budget 80 ms)",
-                &format!(
-                    "{} ms · p99 {} ms",
-                    steps.percentile(0.5).map_or(0, |d| d.as_millis()),
-                    steps.percentile(0.99).map_or(0, |d| d.as_millis())
-                ),
-            );
-        }
-        if engine == EngineKind::Gemini && flow.tokens.0 > 0 {
-            let cost = flow.tokens.0 as f64 * PRICE_INPUT / 1e6
-                + flow.tokens.1 as f64 * PRICE_OUTPUT / 1e6;
-            theme::metric(
-                ui,
-                "jetons envoyés / reçus",
-                &format!("{} / {}", flow.tokens.0, flow.tokens.1),
-            );
-            theme::metric(
-                ui,
-                "coût au tarif payant",
-                &format!("≈ {} $", number(cost, 3)),
-            );
-        }
-    });
-    if let Some(stats) = &flow.stats {
-        if let FlowStats::Outgoing { capture, .. } = stats
-            && flow.running()
-            && capture.unplugged.load(Ordering::Relaxed)
-        {
-            theme::callout(
-                ui,
-                theme::col::error(),
-                "micro débranché : la traduction reprendra à son retour",
-            );
-        }
-        ui.add(
-            egui::Label::new(
-                RichText::new(monitor::stats_line(stats, output_rate))
-                    .monospace()
-                    .size(11.0)
-                    .color(theme::col::text_faint()),
-            )
-            .wrap(),
-        );
     }
 }
 
@@ -1340,7 +1141,7 @@ impl VoxApp {
     fn page_content(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         match self.page {
             Page::Settings => self.settings_page(ui),
-            Page::Voice => theme::card(ui, |ui| self.outgoing_column(ui, ctx)),
+            Page::Voice => self.voice_page(ui, ctx),
             Page::App => self.app_page(ui, ctx),
             Page::Conversation => {
                 theme::card(ui, |ui| self.subtitles_card(ui, ctx));
@@ -1357,9 +1158,8 @@ impl VoxApp {
     /// d'après les moteurs choisis et les clés trouvées.
     fn footer(&mut self) -> String {
         let names: &[&str] = match self.page {
-            Page::Voice => &[usages::OUTGOING],
-            // La page dit elle-même ce qui part en ligne, sous la chaîne.
-            Page::App => return String::new(),
+            // Ces pages disent elles-mêmes ce qui part en ligne, sous la chaîne.
+            Page::Voice | Page::App => return String::new(),
             Page::Conversation => &[
                 usages::SUBTITLES,
                 usages::SUBTITLES_TRANSLATED,
@@ -1396,16 +1196,6 @@ impl VoxApp {
             None => e.sink != Sink::Google || gemini,
         });
         let mut parts = Vec::new();
-        if self.page == Page::Voice {
-            parts.push(
-                tr(
-                    "Casque obligatoire.",
-                    "Headphones required.",
-                    "必须使用耳机。",
-                )
-                .to_owned(),
-            );
-        }
         parts.push(match (online.main.join(", "), online.backup.join(", ")) {
             (main, _) if main.is_empty() => tr(
                 "Rien ne quitte cet ordinateur.",
@@ -1425,198 +1215,6 @@ impl VoxApp {
             ),
         });
         parts.join(" ")
-    }
-
-    fn start_stop(&mut self, ui: &mut egui::Ui, side: Side, ctx: &egui::Context, issues: &[Issue]) {
-        let blocked = issues.iter().any(|i| i.severity() == Severity::Error)
-            || self.pw_lost.load(Ordering::Relaxed);
-        let flow = self.flow_mut(side);
-        let (running, stopping) = (flow.running(), flow.stopping);
-        ui.horizontal(|ui| {
-            if running {
-                if theme::danger_button(ui, true, "⏹  Arrêter").clicked() {
-                    self.flow_mut(side).restart_pending = false;
-                    self.stop(side);
-                }
-            } else {
-                let enabled = !blocked && !stopping;
-                if theme::primary_button(ui, enabled, "▶  Démarrer").clicked() {
-                    self.start(side, ctx);
-                }
-            }
-            let flow = self.flow_mut(side);
-            let message = if flow.restart_pending || flow.changed_since.is_some() {
-                Some("redémarrage pour appliquer le changement…")
-            } else {
-                flow.notice.as_deref().filter(|_| flow.running)
-            };
-            if let Some(message) = message {
-                ui.add(egui::Label::new(theme::hint(message)).wrap());
-            }
-        });
-        if let Some(e) = &self.flow_mut(side).error {
-            theme::callout(ui, theme::col::error(), e);
-        }
-    }
-
-    fn outgoing_column(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        card_header(
-            ui,
-            "Ma voix vers « Micro traduit »",
-            &format!("Choisir « {VIRTUAL_MIC_DESCRIPTION} » comme micro dans l'appli de visio."),
-            &self.outgoing,
-        );
-        let locked = self.outgoing.stopping || self.outgoing.restart_pending;
-        let mics: Vec<(String, String)> = self
-            .nodes
-            .iter()
-            .filter(|n| {
-                n.class.starts_with("Audio/Source")
-                    && n.name != VIRTUAL_MIC_NODE_NAME
-                    && n.app != OWN_APP_NAME
-            })
-            .map(|n| (n.name.clone(), n.description.clone()))
-            .collect();
-        let default_label = self
-            .default_source
-            .as_ref()
-            .and_then(|d| mics.iter().find(|(n, _)| n == d))
-            .map_or("micro par défaut".to_owned(), |(_, desc)| {
-                format!("par défaut : {desc}")
-            });
-
-        theme::section(ui, "Réglages");
-        ui.add_enabled_ui(!locked, |ui| {
-            egui::Grid::new("reglages_sortant")
-                .num_columns(2)
-                .spacing([16.0, 10.0])
-                .show(ui, |ui| {
-                    let out = &mut self.cfg.outgoing;
-                    ui.label(theme::sub("Moteur"));
-                    theme::segmented(
-                        ui,
-                        &mut out.flow.engine,
-                        &[
-                            (
-                                EngineKind::Hibiki,
-                                "Hibiki · local",
-                                Some("Sur ta carte graphique, du français vers l'anglais."),
-                            ),
-                            (
-                                EngineKind::Gemini,
-                                "Gemini · cloud",
-                                Some("Plus de 70 langues ; l'audio est envoyé à Google."),
-                            ),
-                        ],
-                    );
-                    ui.end_row();
-
-                    ui.label(theme::sub("Micro"));
-                    let selected = out
-                        .mic
-                        .as_ref()
-                        .and_then(|m| mics.iter().find(|(n, _)| n == m))
-                        .map_or(default_label.clone(), |(_, d)| d.clone());
-                    egui::ComboBox::from_id_salt("micro")
-                        .width(theme::field_width(ui))
-                        .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut out.mic, None, default_label.clone());
-                            for (name, desc) in &mics {
-                                ui.selectable_value(&mut out.mic, Some(name.clone()), desc);
-                            }
-                        });
-                    ui.end_row();
-
-                    ui.label(theme::sub("Je parle"));
-                    if out.flow.engine == EngineKind::Hibiki {
-                        out.flow.source_lang = Some(Lang::new("fr"));
-                        out.flow.target_lang = Lang::new("en");
-                        ui.label("français");
-                    } else {
-                        optional_lang_combo(
-                            ui,
-                            "langue_parlee",
-                            &mut out.flow.source_lang,
-                            "détection automatique",
-                        );
-                    }
-                    ui.end_row();
-
-                    ui.label(theme::sub("Traduire en"));
-                    if out.flow.engine == EngineKind::Hibiki {
-                        ui.label("anglais");
-                    } else {
-                        lang_combo(ui, "langue_cible_sortant", &mut out.flow.target_lang);
-                    }
-                    ui.end_row();
-
-                    if out.flow.engine == EngineKind::Gemini {
-                        translate_model_rows(
-                            ui,
-                            "modele_sortant",
-                            &mut self.cfg.gemini.outgoing_model,
-                            &self.models,
-                        );
-                    }
-
-                    if out.flow.engine == EngineKind::Hibiki {
-                        ui.label(theme::sub("Modèle"));
-                        let weights = &mut self.cfg.hibiki.weights;
-                        egui::ComboBox::from_id_salt("poids_hibiki")
-                            .width(theme::field_width(ui))
-                            .selected_text(weights.label())
-                            .show_ui(ui, |ui| {
-                                for w in HibikiWeights::ALL {
-                                    let size = weights_dl::download_size(w)
-                                        .map_or(String::new(), |s| {
-                                            format!(" — {}", crate::i18n::gigabytes(s))
-                                        });
-                                    let mark = if flows::hibiki_weights_present(w) {
-                                        " ✔"
-                                    } else {
-                                        ""
-                                    };
-                                    ui.selectable_value(
-                                        weights,
-                                        w,
-                                        format!("{}{size}{mark}", w.label()),
-                                    );
-                                }
-                            });
-                        ui.end_row();
-
-                        ui.label("");
-                        let selected = LocalModel::Hibiki(self.cfg.hibiki.weights);
-                        self.local_model_row(ui, selected);
-                        ui.end_row();
-
-                        ui.label(theme::sub("Ressemblance de ma voix"));
-                        ui.add(
-                            egui::Slider::new(&mut self.cfg.hibiki.cfg_alpha, HIBIKI_CFG_RANGE)
-                                .step_by(0.5)
-                                .custom_formatter(|v, _| number(v, 1))
-                                .custom_parser(parse_number),
-                        );
-                        ui.end_row();
-                        ui.label("");
-                        ui.label(theme::hint("1 = sans, 3 = conseillé"));
-                        ui.end_row();
-                    }
-                });
-        });
-        let issues = self.issues(Side::Outgoing);
-        show_issues(ui, &issues);
-        ui.add_space(2.0);
-        ui.separator();
-        ui.add_space(2.0);
-        self.start_stop(ui, Side::Outgoing, ctx, &issues);
-        let engine = self.cfg.outgoing.flow.engine;
-        let rate = flows::output_rate(&self.cfg, Side::Outgoing);
-        live_stats(ui, &self.outgoing, rate, engine);
-        if engine == EngineKind::Gemini {
-            transcripts(ui, "transcriptions_sortant", &self.outgoing);
-        }
     }
 }
 
