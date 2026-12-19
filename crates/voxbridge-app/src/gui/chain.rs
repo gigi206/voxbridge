@@ -503,7 +503,12 @@ pub(super) fn selectable(a: &Availability) -> bool {
     }
 }
 
-fn state_text(state: &State) -> String {
+/// Où se garde la hauteur de ce qui ne défile pas dans la liste d'une étape.
+fn fixed_part_id(activity: Activity, slot: Slot) -> egui::Id {
+    egui::Id::new(("liste_fixe", activity, slot))
+}
+
+pub(super) fn state_text(state: &State) -> String {
     match state {
         State::NoKey => tr("clé manquante", "key missing", "缺少密钥").into(),
         State::NotListed => tr("plus proposé", "no longer offered", "已不再提供").into(),
@@ -1275,7 +1280,7 @@ impl VoxApp {
                 .gap(6.0)
                 .frame(kit::popup_frame())
                 .width(POPUP_WIDTH);
-            popup.show(|ui| {
+            let shown = popup.show(|ui| {
                 ui.set_width(POPUP_WIDTH);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 // Session en cours : seul l'affichage (la sortie) change.
@@ -1295,6 +1300,20 @@ impl VoxApp {
                 }
                 list(self, ui, kind, Part::Bottom);
             });
+            // Ce qui ne défile pas (titre, recherche, réglages dessous) : la
+            // partie qui défile laisse sa place à l'image suivante, pour que
+            // la liste entière tienne dans la fenêtre.
+            if let (Some(shown), TileKind::Engine(slot)) = (shown, kind) {
+                let id = fixed_part_id(cs.activity, slot);
+                let ctx = ui.ctx();
+                let scrolled: f32 = ctx.data(|d| d.get_temp(id.with("défile"))).unwrap_or(0.0);
+                let fixed = shown.response.rect.height() - scrolled;
+                let before: f32 = ctx.data(|d| d.get_temp(id)).unwrap_or(0.0);
+                if (fixed - before).abs() > 1.0 {
+                    ctx.data_mut(|d| d.insert_temp(id, fixed));
+                    ctx.request_repaint();
+                }
+            }
         }
         if let Some((text, refused)) = &self.chain_views.get(cs.activity).note {
             ui.add_space(10.0);
@@ -1615,10 +1634,14 @@ impl VoxApp {
         };
         let enter = nav.as_ref().is_some_and(|n| n.enter);
         // Une longue liste se réduit par la recherche : moins haute, la
-        // fenêtre garde la place des réglages de la page.
+        // fenêtre garde la place des réglages de la page. Jamais plus haute
+        // que ce que laisse le reste de la fenêtre surgissante.
         let share = if long { 0.4 } else { 0.6 };
-        let max = ui.ctx().content_rect().height() * share;
-        egui::ScrollArea::vertical()
+        let height = ui.ctx().content_rect().height();
+        let id = fixed_part_id(cs.activity, slot);
+        let fixed: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
+        let max = (height * share).min(height - 24.0 - fixed).max(120.0);
+        let scroll = egui::ScrollArea::vertical()
             .id_salt(("liste_etape", cs.activity, slot))
             .max_height(max)
             .show(ui, |ui| {
@@ -1630,20 +1653,29 @@ impl VoxApp {
                         continue;
                     }
                     kit::list_label(ui, title);
-                    // Une explication n'est redite que si elle change d'une
-                    // ligne à l'autre (vingt modèles de Google : une fois).
-                    let mut said = "";
-                    for offer in group {
-                        let detail = engine_detail(cs.activity, &offer.pick.engine);
+                    // L'explication commune à plusieurs lignes (vingt modèles
+                    // de Google) se dit une fois, au-dessus d'elles : sous la
+                    // première, elle semblerait ne valoir que pour elle.
+                    let details: Vec<&str> = group
+                        .iter()
+                        .map(|o| engine_detail(cs.activity, &o.pick.engine))
+                        .collect();
+                    for (i, offer) in group.iter().enumerate() {
+                        let detail = details[i];
+                        let first = i == 0 || details[i - 1] != detail;
+                        let shared =
+                            first && !detail.is_empty() && details.get(i + 1) == Some(&detail);
+                        if shared {
+                            kit::list_note(ui, detail);
+                        }
                         let lit = lit.as_ref().is_some_and(|p| p.same_choice(&offer.pick));
                         let row = RowView {
-                            repeated: detail == said,
+                            repeated: !first || shared,
                             opened,
                             lit,
                             scroll: lit && scroll,
                             enter: lit && enter,
                         };
-                        said = detail;
                         self.offer_row(ui, cs, slot, offer, current.as_ref(), row);
                     }
                 }
@@ -1658,6 +1690,9 @@ impl VoxApp {
                     self.hibiki_versions(ui);
                 }
             });
+        let scrolled = scroll.inner_rect.height();
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(id.with("défile"), scrolled));
         if !untried.is_empty() {
             let names: Vec<String> = untried.iter().map(|o| self.pick_name(&o.pick)).collect();
             let n = names.len();

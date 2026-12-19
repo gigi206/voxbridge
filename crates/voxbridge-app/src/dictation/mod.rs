@@ -126,7 +126,29 @@ pub enum CorrectionResult {
         raw: String,
     },
     /// Texte brut gardé, et pourquoi.
-    Skipped(String),
+    Skipped(Skip),
+}
+
+/// Pourquoi la correction n'a pas servi.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Skip {
+    /// Quota du jour atteint : plus de correction jusqu'à demain.
+    Quota,
+    /// Réponse écartée : ce n'était pas une correction du texte.
+    NotACorrection,
+    /// Refus ou absence de réponse ; le message du service.
+    Failed(String),
+}
+
+impl Skip {
+    /// En français, pour la ligne de commande.
+    pub fn text(&self) -> String {
+        match self {
+            Skip::Quota => "quota du jour de la correction atteint".into(),
+            Skip::NotACorrection => "réponse du modèle écartée (pas une correction)".into(),
+            Skip::Failed(e) => e.clone(),
+        }
+    }
 }
 
 enum Cmd {
@@ -622,7 +644,7 @@ impl Worker {
         }
         if let Some(until) = self.correction_paused {
             if Instant::now() < until {
-                return CorrectionResult::Skipped("quota du jour de la correction atteint".into());
+                return CorrectionResult::Skipped(Skip::Quota);
             }
             self.correction_paused = None;
         }
@@ -637,18 +659,16 @@ impl Worker {
                     raw,
                 }
             }
-            Ok(_) => {
-                CorrectionResult::Skipped("réponse du modèle écartée (pas une correction)".into())
-            }
+            Ok(_) => CorrectionResult::Skipped(Skip::NotACorrection),
             Err(TextError::RateLimited {
                 retry_after,
                 daily: true,
                 ..
             }) => {
                 self.correction_paused = Some(Instant::now() + retry_after.unwrap_or(QUOTA_PAUSE));
-                CorrectionResult::Skipped("quota du jour de la correction atteint".into())
+                CorrectionResult::Skipped(Skip::Quota)
             }
-            Err(e) => CorrectionResult::Skipped(e.to_string()),
+            Err(e) => CorrectionResult::Skipped(Skip::Failed(e.to_string())),
         }
     }
 }

@@ -4,15 +4,16 @@
 //! Le service lui-même : [`super::dictation`].
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Ui, vec2};
-use voxbridge_core::catalog::{Activity, EngineId, Pick, Slot};
+use voxbridge_core::catalog::{Activity, Availability, EngineId, Pick, Slot};
 use voxbridge_core::config::{DictationEngine, LocalAsr};
+use voxbridge_core::offers::State;
 
 use super::VoxApp;
 use super::chain::{ChainState, Need, Part, Tile, TileKind};
 use super::dictation::Phase;
 use super::languages;
 use super::local_models::LocalModel;
-use crate::dictation::{CorrectionResult, Outcome, launcher, portal};
+use crate::dictation::{CorrectionResult, Outcome, Skip, launcher, portal};
 use crate::i18n::{self, number, tr};
 use crate::icons;
 use crate::kit::{self, Button};
@@ -120,7 +121,9 @@ impl VoxApp {
         // Micros, lanceur et autorisation se relisent d'eux-mêmes.
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
         let enabled = self.cfg.dictation.enabled;
-        let mut cs = self.registry_state(ACTIVITY, false, enabled && self.dictation.ready());
+        // Liaisons « en marche » seulement pendant une dictée : le micro ne
+        // s'ouvre qu'à l'appui.
+        let mut cs = self.registry_state(ACTIVITY, false, enabled && self.dictation.dictating());
         if self.mic_unplugged(self.cfg.dictation.mic.as_ref()) {
             cs.block(
                 tr(
@@ -373,7 +376,7 @@ impl VoxApp {
                             ],
                         );
                     });
-                list_note(
+                kit::list_note(
                     ui,
                     if *smart {
                         tr(
@@ -393,7 +396,7 @@ impl VoxApp {
             }
             DictationEngine::Nemotron => {
                 ui.add_space(6.0);
-                list_note(
+                kit::list_note(
                     ui,
                     tr(
                         "Commencez à parler un instant après l'appui : le premier mot peut se perdre.",
@@ -465,7 +468,7 @@ impl VoxApp {
         if let Some(relay) = chosen {
             self.cfg.dictation.fallback = relay;
         }
-        list_note(
+        kit::list_note(
             ui,
             tr(
                 "Chargé au premier échec, ou dès le départ sans clé Gemini.",
@@ -584,9 +587,13 @@ impl VoxApp {
         self.chain_status(ui, ctx, cs);
         self.cfg.dictation.enabled = enabled;
         // Correction allumée mais impossible : le texte part tel quel.
-        if let Some(why) = self.correction_problem(cs) {
+        if let Some((why, no_key)) = self.correction_problem(cs) {
             ui.add_space(6.0);
             kit::callout(ui, p.warn, &why);
+            if no_key {
+                ui.add_space(6.0);
+                self.add_key_button(ui);
+            }
         }
         let relay = self.relay_missing();
         if !relay.is_empty() {
@@ -604,23 +611,39 @@ impl VoxApp {
         }
     }
 
-    /// Pourquoi la correction allumée ne servira pas, s'il y a lieu.
-    fn correction_problem(&mut self, cs: &ChainState) -> Option<String> {
+    /// Pourquoi la correction allumée ne servira pas, s'il y a lieu, et si
+    /// c'est faute de clé.
+    fn correction_problem(&mut self, cs: &ChainState) -> Option<(String, bool)> {
         let step = cs.chain.on(Slot::Correct)?;
         let state = cs.availability(Slot::Correct, &step.pick);
         if state.usable() {
             return None;
         }
+        let no_key = matches!(state, Availability::Model(State::NoKey));
+        let reason = match &state {
+            Availability::Model(s) => super::chain::state_text(s),
+            Availability::Language => tr(
+                "pas dans cette langue",
+                "not in this language",
+                "不支持此语言",
+            )
+            .into(),
+            _ => String::new(),
+        };
+        let reason = if reason.is_empty() {
+            tr("indisponible", "unavailable", "不可用").into()
+        } else {
+            reason
+        };
         let name = self.pick_name(&step.pick);
-        Some(tr(
+        let text = tr(
             format!(
-                "La correction ne servira pas ({name} n'est pas utilisable ici) : le texte sera écrit tel que reconnu."
+                "{name} ne peut pas corriger ({reason}) : le texte sera écrit tel que reconnu."
             ),
-            format!(
-                "Correction won't be used ({name} can't be used here): the text will be written as recognised."
-            ),
-            format!("纠正不会生效（{name} 在此无法使用）：文字将按识别结果写出。"),
-        ))
+            format!("{name} can't correct ({reason}): the text will be written as recognised."),
+            format!("{name} 无法纠正（{reason}）：文字将按识别结果写出。"),
+        );
+        Some((text, no_key))
     }
 
     /// Modèles du relais choisi qui manquent (Gemini écoute).
@@ -1094,16 +1117,6 @@ fn section(ui: &mut Ui, title: &str, sub: &str) {
 }
 
 /// Une remarque dans une liste ouverte.
-fn list_note(ui: &mut Ui, text: &str) {
-    egui::Frame::new()
-        .inner_margin(Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(text).font(regular(12.8)).color(pal().sub)).wrap(),
-            );
-        });
-}
-
 /// Niveau du micro pendant l'appui.
 fn meter(ui: &mut Ui, level: f32) {
     let p = pal();
@@ -1165,13 +1178,33 @@ fn outcome_view(ui: &mut Ui, o: &Outcome) {
                 format!(" · 纠正用时 {took} 秒"),
             ));
         }
-        CorrectionResult::Skipped(why) => details.push_str(&tr(
-            format!(" · non corrigé : {why}"),
-            format!(" · not corrected: {why}"),
-            format!(" · 未纠正：{why}"),
-        )),
+        CorrectionResult::Skipped(why) => {
+            let why = match why {
+                Skip::Quota => tr(
+                    "quota du jour atteint",
+                    "daily quota reached",
+                    "已达每日配额",
+                ),
+                Skip::NotACorrection => tr("réponse écartée", "answer set aside", "回复已舍弃"),
+                Skip::Failed(_) => tr(
+                    "le modèle a refusé ou n'a pas répondu",
+                    "the model refused or didn't answer",
+                    "模型拒绝或未响应",
+                ),
+            };
+            details.push_str(&tr(
+                format!(" · non corrigé : {why}"),
+                format!(" · not corrected: {why}"),
+                format!(" · 未纠正：{why}"),
+            ));
+        }
     }
-    ui.add(egui::Label::new(RichText::new(details).font(regular(12.8)).color(p.sub)).wrap());
+    let line =
+        ui.add(egui::Label::new(RichText::new(details).font(regular(12.8)).color(p.sub)).wrap());
+    // Le message du service, tel quel, au survol.
+    if let CorrectionResult::Skipped(Skip::Failed(e)) = &o.correction {
+        line.on_hover_text(e);
+    }
     if let CorrectionResult::Applied { raw, .. } = &o.correction {
         ui.add(
             egui::Label::new(

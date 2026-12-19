@@ -203,8 +203,13 @@ pub(super) fn lang_label(value: &Lang) -> String {
     label_in(LANGUAGES, value)
 }
 
+/// Nom dans `list`, sinon dans toutes les listes (« en » gardé d'une
+/// ancienne version parmi les langues parlées, qui ont toutes leur région),
+/// sinon le code seul.
 fn label_in(list: &[(&str, &str)], value: &Lang) -> String {
     list.iter()
+        .chain(LANGUAGES)
+        .chain(SPEECH)
         .find(|(c, _)| *c == value.as_str())
         .map_or_else(|| value.to_string(), |(c, n)| format!("{n} ({c})"))
 }

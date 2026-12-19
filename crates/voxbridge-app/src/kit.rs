@@ -360,6 +360,17 @@ pub fn list_label(ui: &mut Ui, text: &str) {
     ui.add_space(2.0);
 }
 
+/// Explication dans une liste, sous un intitulé ou un choix.
+pub fn list_note(ui: &mut Ui, text: &str) {
+    egui::Frame::new()
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(text).font(regular(12.8)).color(pal().sub)).wrap(),
+            );
+        });
+}
+
 /// Pastille : icône, texte, couleur (où tourne un moteur, ce qui lui manque).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Badge {

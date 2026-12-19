@@ -179,7 +179,9 @@ pub fn run(args: DictateArgs) -> Result<()> {
                         CorrectionResult::Applied { took, .. } => {
                             format!(", corrigé en {:.2} s", took.as_secs_f32())
                         }
-                        CorrectionResult::Skipped(why) => format!(", non corrigé : {why}"),
+                        CorrectionResult::Skipped(why) => {
+                            format!(", non corrigé : {}", why.text())
+                        }
                     };
                     println!(
                         "[{at:6.2}] texte ({}, {:.1} s de son, {:.2} s après le relâchement, \
