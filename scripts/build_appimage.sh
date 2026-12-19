@@ -3,13 +3,16 @@
 # les bibliothèques d'exécution CUDA (redistribuables d'après la licence
 # NVIDIA, « Attachment A ») et le lanceur packaging/AppRun, qui choisit.
 # Restent à la charge de la machine : pilote NVIDIA (libcuda), PipeWire,
-# OpenGL/Wayland, glibc au moins aussi récente que celle de la compilation.
+# OpenGL/Wayland, glibc au moins aussi récente que celle de la compilation,
+# et une police chinoise (Noto Sans CJK) pour l'interface en chinois.
 #
 # Rien n'est téléchargé ici : le runtime AppImage (type2-runtime) doit déjà se
 # trouver dans $RUNTIME, et la bibliothèque statique de sherpa-onnx dans
 # $SHERPA_ONNX_ARCHIVE_DIR (mise.toml), avec les empreintes attendues.
 #
 # Usage : mise run appimage
+# CARGO_TARGET_DIR (chemin absolu) : compiler ailleurs que dans target/ ;
+# VOXBRIDGE_APPIMAGE_OUT : nom de l'AppImage produite.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,9 +21,10 @@ RUNTIME=${VOXBRIDGE_APPIMAGE_RUNTIME:-$HOME/.cache/voxbridge/appimage/runtime-x8
 # bouger : l'empreinte épingle ce fichier-là.
 RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
 RUNTIME_SHA256=156f4bdbde9c52d01814600013e0a273f0118dc2de98975f3c8c63427ec79074
-WORK=target/appimage
+TARGET=${CARGO_TARGET_DIR:-target}
+WORK=$TARGET/appimage
 APPDIR=$WORK/AppDir
-OUT=dist/voxbridge-x86_64.AppImage
+OUT=${VOXBRIDGE_APPIMAGE_OUT:-dist/voxbridge-x86_64.AppImage}
 
 if [[ ! -s $RUNTIME ]]; then
     echo "runtime AppImage absent : $RUNTIME" >&2
@@ -47,26 +51,28 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/doc/voxbridge"
 
 # 1. Sans CUDA : Gemini ; Hibiki refusé au démarrage (pas de GPU).
 cargo build --release -p voxbridge-app
-cp target/release/voxbridge "$APPDIR/usr/bin/voxbridge-sans-cuda"
-if readelf -d "$APPDIR/usr/bin/voxbridge-sans-cuda" | grep -q 'NEEDED.*\[libcu'; then
+cp "$TARGET/release/voxbridge" "$APPDIR/usr/bin/voxbridge-sans-cuda"
+# grep -q lit une copie entière (< <(…)) : dans un tube, il pourrait couper
+# readelf, et pipefail rendrait le contrôle faux.
+if grep -q 'NEEDED.*\[libcu' < <(readelf -d "$APPDIR/usr/bin/voxbridge-sans-cuda"); then
     echo "la version sans CUDA dépend de CUDA" >&2
     exit 1
 fi
 
-# 2. Avec CUDA, en dernier : target/release/voxbridge reste la version CUDA.
+# 2. Avec CUDA, en dernier : $TARGET/release/voxbridge reste la version CUDA.
 # RUNPATH $ORIGIN/../lib : les bibliothèques CUDA de l'AppImage pour ce seul
 # binaire (un LD_LIBRARY_PATH serait hérité par pw-cli, ss…).
 # shellcheck disable=SC2016 # $ORIGIN : littéral, interprété par le chargeur.
 cargo rustc --release -p voxbridge-app --features cuda --bin voxbridge -- \
     -C 'link-arg=-Wl,-rpath,$ORIGIN/../lib'
-cp target/release/voxbridge "$APPDIR/usr/bin/voxbridge"
+cp "$TARGET/release/voxbridge" "$APPDIR/usr/bin/voxbridge"
 # shellcheck disable=SC2016
-readelf -d "$APPDIR/usr/bin/voxbridge" | grep -q 'RUNPATH.*\[\$ORIGIN/\.\./lib\]' ||
+grep -q 'RUNPATH.*\[\$ORIGIN/\.\./lib\]' < <(readelf -d "$APPDIR/usr/bin/voxbridge") ||
     { echo "RUNPATH absent du binaire CUDA" >&2; exit 1; }
 
 # ggml (transcribe.cpp) réglé sur cette machine planterait sur un autre
 # processeur : voir .cargo/config.toml.
-ggml=$(find target/release -path '*transcribe-cpp-sys*' -name CMakeCache.txt)
+ggml=$(find "$TARGET/release" -path '*transcribe-cpp-sys*' -name CMakeCache.txt)
 [[ -n $ggml ]] || { echo "réglages de ggml introuvables" >&2; exit 1; }
 if xargs -d '\n' grep -l '^GGML_NATIVE:BOOL=ON' <<<"$ggml"; then
     echo "ggml compilé pour ce seul processeur" >&2
@@ -93,7 +99,7 @@ cp packaging/LICENCES-TIERS.txt "$APPDIR/usr/share/doc/voxbridge/"
 # 5. Image squashfs (zstd) accolée au runtime.
 mksquashfs "$APPDIR" "$WORK/voxbridge.squashfs" -noappend -all-root \
     -comp zstd -Xcompression-level 19 -quiet
-mkdir -p dist
+mkdir -p "$(dirname "$OUT")"
 cat "$RUNTIME" "$WORK/voxbridge.squashfs" >"$OUT.tmp"
 chmod 755 "$OUT.tmp"
 mv -f "$OUT.tmp" "$OUT"
