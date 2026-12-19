@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use voxbridge_core::assistant::{Card, CardKind, Reply};
 
 use super::AssistantEvent;
+use crate::i18n::tr;
 use crate::overlay::{Answer, AnswerState};
 
 /// Réponse finie (ou en échec) : cachée après ce délai. Provisoire.
@@ -33,9 +34,9 @@ const MAX_GIVEN: usize = 100;
 
 pub fn kind_label(kind: CardKind) -> &'static str {
     match kind {
-        CardKind::Question => "question",
-        CardKind::Verification => "vérification",
-        CardKind::Term => "terme",
+        CardKind::Question => tr("question", "question", "问题"),
+        CardKind::Verification => tr("vérification", "fact check", "核实"),
+        CardKind::Term => tr("terme", "term", "术语"),
     }
 }
 
@@ -196,7 +197,11 @@ impl AnswerScreen {
         if !self.cards {
             return;
         }
-        let title = format!("{} ({})", kind_label(card.kind), card.name);
+        let title = format!(
+            "{} ({})",
+            kind_label(card.kind),
+            voxbridge_core::transcript::display_label(&card.name, true)
+        );
         match &mut self.view {
             Some(v)
                 if v.state == AnswerState::Card
@@ -528,7 +533,7 @@ mod tests {
             titled(&s),
             Some((
                 AnswerState::Card,
-                "vérification (Interlocuteur) · terme (Moi)",
+                "vérification (Interlocuteur) · terme (Vous)",
                 "330 m.  ·  Serverless : …"
             ))
         );

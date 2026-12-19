@@ -327,7 +327,14 @@ impl Translation {
                     }
                     EngineStatus::Ready if self.reconnecting => {
                         self.reconnecting = false;
-                        out.push(SttEvent::Notice("Gemini : reconnecté".into()));
+                        out.push(SttEvent::Notice(
+                            crate::i18n::tr(
+                                "Gemini : reconnecté",
+                                "Gemini: reconnected",
+                                "Gemini：已重新连接",
+                            )
+                            .into(),
+                        ));
                     }
                     _ => {}
                 },

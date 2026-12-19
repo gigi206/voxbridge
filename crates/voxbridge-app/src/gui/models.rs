@@ -135,9 +135,13 @@ impl VoxApp {
         match result {
             Ok(cache) => {
                 // La liste sert quand même ; seul le démarrage hors ligne en pâtit.
-                self.models.error = models::save_cache(&cache)
-                    .err()
-                    .map(|e| format!("lue, mais cache non enregistré ({e})"));
+                self.models.error = models::save_cache(&cache).err().map(|e| {
+                    crate::i18n::tr(
+                        format!("lue, mais cache non enregistré ({e})"),
+                        format!("read, but the cache was not saved ({e})"),
+                        format!("已读取，但缓存未保存（{e}）"),
+                    )
+                });
                 self.models.cache = Some(cache);
             }
             Err(e) => self.models.error = Some(e),

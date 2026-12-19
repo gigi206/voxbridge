@@ -32,7 +32,7 @@ use eframe::egui::{
 
 use voxbridge_core::config::{OverlayLook, OverlayPosition};
 
-use crate::i18n::unspaced;
+use crate::i18n::{tr, unspaced};
 use crate::theme;
 use crate::x11_child::{self, X11Child};
 
@@ -123,14 +123,32 @@ impl AnswerState {
     /// Ce que dit le titre de la réponse après « Assistant ».
     pub fn status(self, update: bool) -> Option<&'static str> {
         match self {
-            AnswerState::Waiting => Some("réponse en attente…"),
-            AnswerState::TextPending => Some("texte pas encore arrivé, réponse en attente…"),
-            AnswerState::NoText => Some("dernière réplique pas encore transcrite"),
-            AnswerState::Streaming | AnswerState::Done if update => Some("mise à jour"),
+            AnswerState::Waiting => Some(tr(
+                "réponse en attente…",
+                "waiting for the answer…",
+                "等待回答…",
+            )),
+            AnswerState::TextPending => Some(tr(
+                "texte pas encore arrivé, réponse en attente…",
+                "text not here yet, waiting for the answer…",
+                "文字尚未到达，等待回答…",
+            )),
+            AnswerState::NoText => Some(tr(
+                "dernière réplique pas encore transcrite",
+                "last line not transcribed yet",
+                "最后一句尚未转写",
+            )),
+            AnswerState::Streaming | AnswerState::Done if update => {
+                Some(tr("mise à jour", "updated", "已更新"))
+            }
             AnswerState::Streaming | AnswerState::Done => None,
-            AnswerState::Incomplete => Some("réponse incomplète (coupée)"),
-            AnswerState::Failed => Some("échec"),
-            AnswerState::Card => Some("fiche"),
+            AnswerState::Incomplete => Some(tr(
+                "réponse incomplète (coupée)",
+                "incomplete answer (cut off)",
+                "回答不完整（被截断）",
+            )),
+            AnswerState::Failed => Some(tr("échec", "failed", "失败")),
+            AnswerState::Card => Some(tr("fiche", "card", "卡片")),
         }
     }
 }
@@ -280,7 +298,7 @@ struct OverlayProcess(X11Child);
 impl OverlayProcess {
     /// Lance `voxbridge overlay` ; sans XWayland (`DISPLAY`), rien.
     fn spawn() -> Result<Self, String> {
-        X11Child::spawn("overlay", "la superposition").map(Self)
+        X11Child::spawn("overlay", tr("la superposition", "the overlay", "悬浮字幕")).map(Self)
     }
 
     /// Envoie un ordre ; faux si la superposition s'est arrêtée.
@@ -359,7 +377,12 @@ impl SharedOverlay {
         };
         if !process.send(order) {
             w.process = None;
-            let e = "la superposition s'est arrêtée".to_owned();
+            let e = tr(
+                "la superposition s'est arrêtée",
+                "the overlay stopped",
+                "悬浮字幕已停止",
+            )
+            .to_owned();
             w.failed = Some(e.clone());
             return Err(OverlayError::Failed(e));
         }
@@ -487,7 +510,7 @@ fn job(line: &Line, text: &str, width: f32, look: Look) -> LayoutJob {
     let mut job = LayoutJob::default();
     if let Some(label) = &line.label {
         job.append(
-            &format!("{label} : "),
+            &format!("{label}{}", tr(" : ", ": ", "：")),
             0.0,
             TextFormat::simple(theme::semibold(look.label), line.color),
         );
@@ -675,7 +698,7 @@ impl Overlay {
         let width = self.width - 2.0 * pad.x;
         let mut title = LayoutJob::default();
         title.append(
-            "Assistant",
+            tr("Assistant", "Assistant", "助手"),
             0.0,
             TextFormat::simple(theme::semibold(geo.label_font()), theme::col::accent()),
         );

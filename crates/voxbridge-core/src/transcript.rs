@@ -12,6 +12,7 @@
 //! plages de parole reçoivent une voix ([`Transcript::speaker_span`]) ; un
 //! segment prend la voix qui en couvre le plus ([`Transcript::label`]).
 
+use crate::i18n::tr;
 use crate::stt::SttEvent;
 
 /// Voie de la conversation.
@@ -612,6 +613,11 @@ impl Transcript {
         }
     }
 
+    /// Nom d'un segment dans un fichier exporté, dans la langue de l'interface.
+    fn exported_label(&self, e: &Entry) -> String {
+        display_label(&self.label(e), false)
+    }
+
     /// Sous-titres au format SubRip : un par segment, pour rester courts ;
     /// phrases traduites dans la version `wording`.
     pub fn to_srt(&self, wording: Wording) -> String {
@@ -625,11 +631,12 @@ impl Transcript {
             let start = e.start.unwrap_or((e.arrived - 2.0).max(0.0));
             let end = e.end.unwrap_or(e.arrived).max(start + 0.5);
             out.push_str(&format!(
-                "{}\n{} --> {}\n{} : {}\n\n",
+                "{}\n{} --> {}\n{}{}{}\n\n",
                 n + 1,
                 srt_time(start),
                 srt_time(end),
-                self.label(e),
+                self.exported_label(e),
+                label_separator(),
                 text
             ));
         }
@@ -644,9 +651,10 @@ impl Transcript {
             .filter_map(|e| {
                 let text = e.wording(wording).filter(|t| !t.is_empty())?;
                 Some(format!(
-                    "[{}] {} : {}\n",
+                    "[{}] {}{}{}\n",
                     clock(e.at()),
-                    self.label(e),
+                    self.exported_label(e),
+                    label_separator(),
                     text
                 ))
             })
@@ -682,6 +690,44 @@ fn srt_time(t: f64) -> String {
 fn clock(t: f64) -> String {
     let s = t.max(0.0) as u64;
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// Nom d'un segment dans la langue de l'interface. `label` vient de
+/// [`Transcript::label`] : « Moi », « Interlocuteur », « Interlocuteur 2 »,
+/// « Interlocuteur ? », ou le nom donné à une voix (gardé tel quel). Ces noms
+/// français restent ceux des demandes aux modèles et des noms neutres ; seul
+/// l'affichage change. `addressed` : à l'écran, qui s'adresse à
+/// l'utilisateur (« Vous ») ; sinon, dans un fichier exporté (« Moi »).
+pub fn display_label(label: &str, addressed: bool) -> String {
+    if label == Voice::Me.label() {
+        return if addressed {
+            tr("Vous", "You", "您")
+        } else {
+            tr("Moi", "Me", "我")
+        }
+        .to_owned();
+    }
+    let them = Voice::Them.label();
+    match label.strip_prefix(them) {
+        Some("") => tr("Interlocuteur", "Other side", "对方").to_owned(),
+        Some(rest)
+            if rest.starts_with(' ')
+                && (rest.trim() == "?" || rest.trim().parse::<usize>().is_ok()) =>
+        {
+            let n = rest.trim();
+            tr(
+                format!("{them} {n}"),
+                format!("Speaker {n}"),
+                format!("发言人 {n}"),
+            )
+        }
+        _ => label.to_owned(),
+    }
+}
+
+/// Entre le nom et le texte : « Moi : », « Me: », « 我： ».
+pub fn label_separator() -> &'static str {
+    tr(" : ", ": ", "：")
 }
 
 #[cfg(test)]
@@ -924,6 +970,12 @@ mod tests {
         assert_eq!(t.shown_label("Interlocuteur 3"), "Paul");
         assert_eq!(t.shown_label("Interlocuteur 2"), "Interlocuteur 2");
         assert_eq!(t.shown_label("Moi"), "Moi");
+        // À l'écran et dans les fichiers, en français (la langue des essais).
+        assert_eq!(display_label("Moi", true), "Vous");
+        assert_eq!(display_label("Moi", false), "Moi");
+        assert_eq!(display_label("Interlocuteur ?", true), "Interlocuteur ?");
+        assert_eq!(display_label("Interlocuteur 12", true), "Interlocuteur 12");
+        assert_eq!(display_label("Paul", true), "Paul");
         // Même nom, même voix (même couleur).
         assert_eq!(t.speaker(&t.entries()[2]), Some(Speaker::Number(1)));
         assert!(t.to_text(Wording::Translated).contains("Paul : Oui."));

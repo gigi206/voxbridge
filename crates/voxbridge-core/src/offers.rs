@@ -47,23 +47,6 @@ pub enum State {
 }
 
 impl State {
-    /// Libellé court, à côté du choix.
-    pub fn label(&self) -> String {
-        match self {
-            State::Ready => "prêt".into(),
-            State::NoKey => "clé absente".into(),
-            State::ListUnknown => "liste des modèles pas encore lue".into(),
-            State::NotListed => "modèle plus proposé par le service".into(),
-            State::Refused => "refusé pour cette clé".into(),
-            State::Unreachable(why) => format!("injoignable : {why}"),
-            State::Checking => "vérification…".into(),
-            State::Unchecked => "non vérifié".into(),
-            State::Incomplete => "adresse ou modèle manquant".into(),
-            State::ServiceGone => "service retiré des Options".into(),
-            State::OnDemand => "lancé avec l'assistant".into(),
-        }
-    }
-
     /// Le choix ne peut pas servir en l'état.
     pub fn unavailable(&self) -> bool {
         matches!(
@@ -152,20 +135,6 @@ pub fn text(
         sink: sink_of(&s.base_url),
         state,
     }
-}
-
-/// « Google », ou le nom du service.
-fn provider(offer: &Offer) -> &str {
-    if offer.sink == Sink::Google {
-        "Google"
-    } else {
-        &offer.service
-    }
-}
-
-/// « modèle » (Google) ou « modèle » (Mistral), pour nommer un secours.
-fn named(offer: &Offer) -> String {
-    format!("« {} » ({})", offer.model, provider(offer))
 }
 
 /// Serveur local (localhost, 127.0.0.1, ::1).
@@ -257,131 +226,6 @@ pub fn triage(
     }
 }
 
-/// Ce qui se passe quand le modèle de texte choisi ne peut pas servir,
-/// comme au lancement (`crate::assistant` côté appli) : un modèle sans clé
-/// ou dont le service a été retiré est écarté, et le secours le remplace ;
-/// sans secours utilisable, l'assistant ne démarre pas. Un modèle refusé
-/// pour la clé est essayé : son refus passe la main au secours pour la
-/// session. Sur un modèle retiré, le secours ne prend pas le relais
-/// (`voxbridge_gemini::assist` : quota, délai, réseau ou erreur du serveur).
-pub fn text_consequence(choice: &Offer, backup: Option<&Offer>) -> Option<String> {
-    // Gardé au lancement : clé trouvée et service présent.
-    let kept = backup.filter(|b| {
-        !matches!(
-            b.state,
-            State::NoKey | State::ServiceGone | State::Incomplete
-        )
-    });
-    // Écarté au lancement : le secours le remplace, s'il est gardé.
-    let dropped = |why: String| match kept {
-        Some(b) if !b.state.unavailable() => format!(
-            "Ton choix est gardé. {why} : le secours {} prend le relais.",
-            named(b)
-        ),
-        Some(b) => format!(
-            "Ton choix est gardé. {why}, et le secours {} ne peut pas servir non plus ({}) : \
-             les demandes échoueront.",
-            named(b),
-            b.state.label()
-        ),
-        None => format!(
-            "Ton choix est gardé. {why} et aucun secours ne peut servir : l'assistant ne \
-             démarre pas."
-        ),
-    };
-    match &choice.state {
-        State::NoKey if choice.sink == Sink::Google && kept.is_none() => Some(
-            "Clé Gemini absente : l'assistant ne démarre pas. Elle s'ajoute dans Options.".into(),
-        ),
-        State::NoKey if choice.sink == Sink::Google => Some(dropped("Clé Gemini absente".into())),
-        State::NoKey => Some(dropped(format!(
-            "La clé de {} n'est plus dans le trousseau",
-            choice.service
-        ))),
-        State::ServiceGone => Some(dropped("Son service a été retiré des Options".into())),
-        // Essayé : son refus passe la main au secours pour la session.
-        State::Refused => Some(match kept.filter(|b| !b.state.unavailable()) {
-            Some(b) => format!(
-                "Ton choix est gardé. {} refuse ce modèle pour ta clé : le secours {} prend \
-                 le relais.",
-                choice.service,
-                named(b)
-            ),
-            None => format!(
-                "Ton choix est gardé. {} refuse ce modèle pour ta clé, et aucun secours ne peut \
-                 servir : les demandes échoueront. Choisis-en un autre.",
-                choice.service
-            ),
-        }),
-        State::NotListed => Some(format!(
-            "Ton choix est gardé, mais {} ne propose plus « {} » : les demandes \
-             échoueront{}. Choisis-en un autre.",
-            provider(choice),
-            choice.model,
-            if backup.is_some() {
-                " (le secours ne prend le relais que sur quota ou panne)"
-            } else {
-                ""
-            }
-        )),
-        _ => None,
-    }
-}
-
-/// Secours qui ne pourra pas servir, quand le modèle choisi, lui, sert.
-pub fn text_backup_note(choice: &Offer, backup: &Offer) -> Option<String> {
-    if choice.state.unavailable() {
-        // Déjà dit par [`text_consequence`].
-        return None;
-    }
-    match &backup.state {
-        State::NoKey => Some(format!(
-            "L'assistant marche avec {} seul ; ce secours ne servira qu'une fois la clé {} \
-             ajoutée.",
-            provider(choice),
-            if backup.sink == Sink::Google {
-                "Gemini".to_owned()
-            } else {
-                format!("de {}", backup.service)
-            }
-        )),
-        State::ServiceGone => {
-            Some("Le service de ce secours a été retiré des Options : il ne servira pas.".into())
-        }
-        State::Refused => Some(format!(
-            "{} refuse ce secours pour ta clé : il ne servira pas.",
-            backup.service
-        )),
-        State::NotListed => Some(format!(
-            "{} ne propose plus ce secours : il ne servira pas.",
-            provider(backup)
-        )),
-        _ => None,
-    }
-}
-
-/// Ce qui se passe quand le serveur du tri ne peut pas servir : le secours
-/// prend le relais s'il le peut, sinon les répliques partent sans tri.
-pub fn triage_consequence(choice: &Offer, backup: Option<&Offer>) -> Option<String> {
-    let why = match &choice.state {
-        State::Incomplete => return None,
-        State::NoKey => "Aucune clé pour cette passerelle".to_owned(),
-        State::ServiceGone => "Son service a été retiré des Options".to_owned(),
-        State::NotListed => format!("Le serveur ne sert pas « {} »", choice.model),
-        State::Unreachable(why) => format!("{} ne répond pas ({why})", choice.model),
-        _ => return None,
-    };
-    Some(match backup.filter(|b| !b.state.unavailable()) {
-        Some(b) => format!(
-            "Ton choix est gardé. {why} : le secours « {} » prend le relais.",
-            b.model
-        ),
-        None => {
-            format!("Ton choix est gardé. {why} : les répliques partent sans tri en attendant.")
-        }
-    })
-}
-
 /// Serveur local injoignable que voxbridge lance avec l'assistant
 /// (`startable` : modèle et llama.cpp trouvés sur cette machine).
 pub fn on_demand(mut offer: Offer, ep: &DecisionEndpoint, startable: bool) -> Offer {
@@ -423,23 +267,11 @@ mod tests {
             (ok.state.clone(), ok.sink.clone()),
             (State::Ready, Sink::Google)
         );
-        assert_eq!(text_consequence(&ok, None), None);
         let gone = gemini_text("gemini-1.0-pro", true, Some(&listed));
         assert_eq!(gone.state, State::NotListed);
-        let note = text_consequence(&gone, Some(&ok)).unwrap();
-        assert!(
-            note.contains("ne propose plus « gemini-1.0-pro »"),
-            "{note}"
-        );
-        assert!(note.contains("que sur quota ou panne"));
         assert_eq!(gemini_text("x", true, None).state, State::ListUnknown);
         let nokey = gemini_text("gemini-3.5-flash-lite", false, Some(&listed));
         assert_eq!(nokey.state, State::NoKey);
-        assert!(
-            text_consequence(&nokey, None)
-                .unwrap()
-                .contains("ne démarre pas")
-        );
         assert!(!State::ListUnknown.unavailable() && State::NoKey.unavailable());
     }
 
@@ -518,35 +350,16 @@ mod tests {
     }
 
     #[test]
-    fn a_text_model_that_cannot_serve_says_who_takes_over() {
+    fn a_text_model_that_cannot_serve_says_why() {
         let services = mistral();
         let s1 = Some("s1".to_owned());
         let listed = vec!["gemini-3.5-flash-lite".to_owned()];
         let google = |key: bool| text("gemini-3.5-flash-lite", None, &services, key, Some(&listed));
         let mistral = |model: &str, key: bool| text(model, s1.as_ref(), &services, key, None);
-        let ok = mistral("ministral-14b-2512", true);
-        assert_eq!(text_consequence(&ok, Some(&google(true))), None);
-
-        let nokey = mistral("ministral-14b-2512", false);
-        assert_eq!(
-            text_consequence(&nokey, Some(&google(true))).unwrap(),
-            "Ton choix est gardé. La clé de Mistral n'est plus dans le trousseau : le secours \
-             « gemini-3.5-flash-lite » (Google) prend le relais."
-        );
-        // Un secours sans clé n'en est pas un.
-        assert_eq!(
-            text_consequence(&nokey, Some(&google(false))).unwrap(),
-            "Ton choix est gardé. La clé de Mistral n'est plus dans le trousseau et aucun \
-             secours ne peut servir : l'assistant ne démarre pas."
-        );
-        // Secours gardé au lancement (clé trouvée) mais refusé : il démarre, et échoue.
-        let refused = mistral("mistral-small-2512", true);
-        assert_eq!(
-            text_consequence(&nokey, Some(&refused)).unwrap(),
-            "Ton choix est gardé. La clé de Mistral n'est plus dans le trousseau, et le secours \
-             « mistral-small-2512 » (Mistral) ne peut pas servir non plus (refusé pour cette \
-             clé) : les demandes échoueront."
-        );
+        assert_eq!(mistral("ministral-14b-2512", true).state, State::Ready);
+        assert_eq!(mistral("ministral-14b-2512", false).state, State::NoKey);
+        assert_eq!(mistral("mistral-small-2512", true).state, State::Refused);
+        assert_eq!(mistral("ministral-3b-2512", true).state, State::NotListed);
         let gone = text(
             "ministral-14b-2512",
             Some(&"s9".into()),
@@ -554,52 +367,9 @@ mod tests {
             true,
             None,
         );
-        assert!(
-            text_consequence(&gone, None)
-                .unwrap()
-                .ends_with("aucun secours ne peut servir : l'assistant ne démarre pas.")
-        );
-        assert_eq!(
-            text_consequence(&refused, Some(&ok)).unwrap(),
-            "Ton choix est gardé. Mistral refuse ce modèle pour ta clé : le secours \
-             « ministral-14b-2512 » (Mistral) prend le relais."
-        );
-        assert!(
-            text_consequence(&refused, None)
-                .unwrap()
-                .contains("les demandes échoueront")
-        );
-        let unlisted = mistral("ministral-3b-2512", true);
-        assert!(
-            text_consequence(&unlisted, None)
-                .unwrap()
-                .contains("mais Mistral ne propose plus « ministral-3b-2512 »")
-        );
-        // Gemini sans clé, secours chez Mistral : il prend le relais.
-        assert_eq!(
-            text_consequence(&google(false), Some(&ok)).unwrap(),
-            "Ton choix est gardé. Clé Gemini absente : le secours « ministral-14b-2512 » \
-             (Mistral) prend le relais."
-        );
-
-        // Le secours seul ne sert pas, le choix si.
-        assert_eq!(
-            text_backup_note(&ok, &google(false)).unwrap(),
-            "L'assistant marche avec Mistral seul ; ce secours ne servira qu'une fois la clé \
-             Gemini ajoutée."
-        );
-        assert_eq!(
-            text_backup_note(&google(true), &nokey).unwrap(),
-            "L'assistant marche avec Google seul ; ce secours ne servira qu'une fois la clé de \
-             Mistral ajoutée."
-        );
-        assert!(
-            text_backup_note(&ok, &refused)
-                .unwrap()
-                .starts_with("Mistral refuse ce secours")
-        );
-        assert_eq!(text_backup_note(&ok, &google(true)), None);
-        assert_eq!(text_backup_note(&nokey, &google(false)), None);
+        assert_eq!(gone.state, State::ServiceGone);
+        assert_eq!(google(false).state, State::NoKey);
+        assert_eq!(google(true).state, State::Ready);
     }
 
     #[test]
@@ -620,11 +390,6 @@ mod tests {
             Some(&Probe::Failed("connexion refusée".into())),
         );
         assert_eq!(down.state, State::Unreachable("connexion refusée".into()));
-        assert_eq!(
-            triage_consequence(&down, None).unwrap(),
-            "Ton choix est gardé. d3-mini ne répond pas (connexion refusée) : les répliques \
-             partent sans tri en attendant."
-        );
         let other = Probe::Answered(vec!["autre".into()]);
         assert_eq!(
             triage(&local, &[], false, Some(&other)).state,
@@ -633,16 +398,11 @@ mod tests {
 
         let g = gateway("https://passerelle.exemple/v1", "decision");
         assert_eq!(triage(&g, &[], false, Some(&served)).state, State::NoKey);
-        assert_eq!(
-            triage_consequence(&triage(&g, &[], false, None), None).unwrap(),
-            "Ton choix est gardé. Aucune clé pour cette passerelle : les répliques partent sans \
-             tri en attendant."
-        );
+        assert_eq!(triage(&g, &[], false, None).state, State::NoKey);
         let listed = Probe::Answered(vec!["decision".into()]);
         let ok = triage(&g, &[], true, Some(&listed));
         assert_eq!(ok.state, State::Ready);
         assert_eq!(ok.sink, Sink::Remote("passerelle.exemple".into()));
-        assert_eq!(triage_consequence(&ok, None), None);
 
         // System One distant : pas de liste à lire, rien n'est vérifié de soi-même.
         let remote = TriageConfig {
@@ -654,10 +414,6 @@ mod tests {
         // Incomplet : l'avertissement des réglages suffit.
         let empty = TriageConfig::gateway();
         assert_eq!(triage(&empty, &[], true, None).state, State::Incomplete);
-        assert_eq!(
-            triage_consequence(&triage(&empty, &[], true, None), None),
-            None
-        );
     }
 
     #[test]
@@ -699,17 +455,7 @@ mod tests {
             (b.state.clone(), b.sink.clone()),
             (State::Ready, Sink::Local)
         );
-        assert_eq!(
-            triage_consequence(&gone, Some(&b)).unwrap(),
-            "Ton choix est gardé. Son service a été retiré des Options : le secours « d3-mini » \
-             prend le relais."
-        );
         assert_eq!(triage_backup(&t, &[], false, None), None);
-        assert_eq!(
-            triage_consequence(&gone, None).unwrap(),
-            "Ton choix est gardé. Son service a été retiré des Options : les répliques partent \
-             sans tri en attendant."
-        );
     }
 
     #[test]

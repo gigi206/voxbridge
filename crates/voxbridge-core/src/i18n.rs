@@ -25,6 +25,24 @@ impl Ui {
         }
     }
 
+    /// Étiquette transmise aux processus enfants (bulle, superposition).
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Fr => "fr",
+            Self::En => "en",
+            Self::Zh => "zh",
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "fr" => Some(Self::Fr),
+            "en" => Some(Self::En),
+            "zh" => Some(Self::Zh),
+            _ => None,
+        }
+    }
+
     fn code(self) -> u8 {
         match self {
             Self::Fr => 0,
@@ -53,6 +71,9 @@ pub fn ui() -> Ui {
 pub fn set(lang: Ui) {
     CURRENT.store(lang.code(), Ordering::Relaxed);
 }
+
+/// Variable d'environnement qui donne la langue aux processus enfants.
+pub const CHILD_ENV: &str = "VOXBRIDGE_UI_LANG";
 
 /// Le texte de la langue en service.
 pub fn tr<T>(fr: T, en: T, zh: T) -> T {

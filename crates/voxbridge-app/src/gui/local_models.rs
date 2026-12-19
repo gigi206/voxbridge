@@ -334,13 +334,13 @@ impl LocalModel {
             LocalModel::Voice(v) => local_voice::remove(v),
             LocalModel::Asr(m) => m.remove(),
             LocalModel::D3Mini => local_server::own_gguf_dir()
-                .ok_or_else(|| "dossier personnel introuvable".to_owned())
+                .ok_or_else(no_home)
                 .and_then(|d| voxbridge_fetch::remove_install(&d)),
             LocalModel::LlamaCpp => local_server::own_server_dir()
-                .ok_or_else(|| "dossier personnel introuvable".to_owned())
+                .ok_or_else(no_home)
                 .and_then(|d| voxbridge_fetch::remove_install(&d)),
             LocalModel::HyMt3 => hy_mt3::own_gguf_dir()
-                .ok_or_else(|| "dossier personnel introuvable".to_owned())
+                .ok_or_else(no_home)
                 .and_then(|d| voxbridge_fetch::remove_install(&d)),
             LocalModel::PocketLanguage(l) => voxbridge_pocket::remove_language(l),
             LocalModel::PocketVoice(l, v) => voxbridge_pocket::remove_voice(l, v),
@@ -873,6 +873,16 @@ pub(super) fn home_relative(path: &std::path::Path) -> String {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
+}
+
+/// Erreur : pas de dossier personnel où ranger ou retirer un modèle.
+pub(super) fn no_home() -> String {
+    crate::i18n::tr(
+        "dossier personnel introuvable",
+        "home folder not found",
+        "找不到个人文件夹",
+    )
+    .to_owned()
 }
 
 #[cfg(test)]

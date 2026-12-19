@@ -17,6 +17,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2, ViewportCommand,
 };
 
+use crate::i18n::tr;
 use crate::x11_child::{self, X11Child};
 
 const W: f32 = 220.0;
@@ -77,7 +78,7 @@ pub struct BubbleProcess(X11Child);
 impl BubbleProcess {
     /// Lance `voxbridge bubble` ; sans XWayland (`DISPLAY`), pas de bulle.
     pub fn spawn() -> Result<Self, String> {
-        X11Child::spawn("bubble", "la bulle").map(Self)
+        X11Child::spawn("bubble", tr("la bulle", "the bubble", "气泡")).map(Self)
     }
 
     /// Envoie un ordre ; faux si la bulle s'est arrêtée.
@@ -126,10 +127,10 @@ impl Bubble {
                 self.levels.drain(..excess);
                 return;
             }
-            Order::Transcribe => Show::Busy("Transcription…"),
-            Order::Correct => Show::Busy("Correction…"),
+            Order::Transcribe => Show::Busy(tr("Transcription…", "Transcribing…", "正在转写…")),
+            Order::Correct => Show::Busy(tr("Correction…", "Correcting…", "正在校正…")),
             Order::Nothing => Show::Message {
-                text: "Rien entendu".into(),
+                text: tr("Rien entendu", "Nothing heard", "未听到声音").into(),
                 until: Instant::now() + NOTHING_FOR,
                 error: false,
             },

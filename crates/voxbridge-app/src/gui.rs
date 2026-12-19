@@ -1105,7 +1105,12 @@ impl VoxApp {
             match rx.try_recv() {
                 Ok(result) => self.key_check = Some(KeyCheck::Done(result)),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.key_check = Some(KeyCheck::Done(Err("vérification interrompue".into())));
+                    self.key_check = Some(KeyCheck::Done(Err(crate::i18n::tr(
+                        "vérification interrompue",
+                        "check interrupted",
+                        "检查已中断",
+                    )
+                    .into())));
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }

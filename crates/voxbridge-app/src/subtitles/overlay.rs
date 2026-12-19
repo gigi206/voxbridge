@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use eframe::egui::Color32;
-use voxbridge_core::transcript::{Speaker, Transcript, Voice};
+use voxbridge_core::transcript::{Speaker, Transcript, Voice, display_label};
 
 use super::{SharedTranscript, SubtitleEvent, lock_transcript};
 use crate::overlay::{Line, Order, OverlayError, SharedOverlay};
@@ -87,7 +87,7 @@ pub fn select(t: &Transcript, two_voices: bool) -> Vec<Line> {
         items.push((
             e.arrived,
             Line {
-                label: named.then(|| t.label(e)),
+                label: named.then(|| display_label(&t.label(e), true)),
                 color: speaker_color(t, e.voice, t.speaker(e), dark),
                 text: e.text.clone(),
             },
@@ -100,7 +100,7 @@ pub fn select(t: &Transcript, two_voices: bool) -> Vec<Line> {
             items.push((
                 p.arrived,
                 Line {
-                    label: named.then(|| t.partial_label(voice)),
+                    label: named.then(|| display_label(&t.partial_label(voice), true)),
                     color: speaker_color(t, voice, t.partial_speaker(voice), dark),
                     text: p.text.clone(),
                 },
@@ -139,8 +139,10 @@ pub fn spawn_feed(
                         Ok(()) => {}
                         Err(OverlayError::Closed) => return,
                         Err(OverlayError::Failed(e)) => {
-                            let _ = events.send(SubtitleEvent::Overlay(format!(
-                                "sous-titres en superposition : {e}"
+                            let _ = events.send(SubtitleEvent::Overlay(crate::i18n::tr(
+                                format!("sous-titres en superposition : {e}"),
+                                format!("subtitle overlay: {e}"),
+                                format!("悬浮字幕：{e}"),
                             )));
                             return;
                         }
@@ -190,9 +192,9 @@ mod tests {
         t.apply(Voice::Me, &partial, 8.0);
         let lines = select(&t, true);
         assert_eq!(texts(&lines), ["trois", "en cours"]);
-        // Deux voies : noms donnés.
+        // Deux voies : noms donnés, tels qu'à l'écran (« Vous »).
         assert_eq!(lines[0].label.as_deref(), Some("Interlocuteur"));
-        assert_eq!(lines[1].label.as_deref(), Some("Moi"));
+        assert_eq!(lines[1].label.as_deref(), Some("Vous"));
         assert_eq!(lines[1].color, voice_color(Voice::Me, theme::DARK));
         // Une voie : pas de nom.
         assert_eq!(select(&t, false)[0].label, None);

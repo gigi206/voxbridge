@@ -197,7 +197,14 @@ fn run(
                     && !b.send(&order)
                 {
                     bubble = None;
-                    show(ServiceEvent::NoBubble("la bulle s'est arrêtée".into()));
+                    show(ServiceEvent::NoBubble(
+                        crate::i18n::tr(
+                            "la bulle s'est arrêtée",
+                            "the bubble stopped",
+                            "气泡已停止",
+                        )
+                        .into(),
+                    ));
                 }
                 if let DictationEvent::Done(outcome) = &event
                     && from_shortcut

@@ -456,7 +456,11 @@ impl VoxApp {
                 visuals.selection.bg_fill = kit::mix(p.surface, color, 0.25);
                 let field = egui::TextEdit::singleline(name)
                     .id_salt(("conv_nom", i))
-                    .hint_text(format!("Interlocuteur {}", i + 1))
+                    .hint_text(tr(
+                        format!("Interlocuteur {}", i + 1),
+                        format!("Speaker {}", i + 1),
+                        format!("发言人 {}", i + 1),
+                    ))
                     .char_limit(40)
                     .desired_width(130.0)
                     .text_color(color);

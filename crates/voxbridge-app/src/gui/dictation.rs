@@ -12,6 +12,7 @@ use super::VoxApp;
 use crate::dictation::portal::PortalEvent;
 use crate::dictation::service::{DictationService, ServiceEvent, ShortcutSink};
 use crate::dictation::{DictationEvent, DictationSettings, Outcome};
+use crate::i18n::tr;
 use crate::secrets;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +203,13 @@ impl DictationUi {
                 PortalEvent::Notice(n) => self.notice = Some(n),
                 PortalEvent::Pressed | PortalEvent::Released => {}
             },
-            ServiceEvent::NoBubble(e) => self.notice = Some(format!("bulle : {e}")),
+            ServiceEvent::NoBubble(e) => {
+                self.notice = Some(tr(
+                    format!("bulle : {e}"),
+                    format!("bubble: {e}"),
+                    format!("气泡：{e}"),
+                ));
+            }
         }
     }
 }

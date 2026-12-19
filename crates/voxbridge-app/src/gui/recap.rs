@@ -7,6 +7,7 @@ use voxbridge_core::recap::{self, Request};
 use voxbridge_core::usages::{self, Sink};
 
 use super::VoxApp;
+use crate::i18n::tr;
 use crate::recap::{Recap, targets};
 use crate::subtitles::lock_transcript;
 
@@ -72,10 +73,17 @@ impl VoxApp {
             Some(id) => keys.get(id).copied().unwrap_or(false),
             None => e.sink != Sink::Google || gemini,
         });
-        match (online.main.join(", "), online.backup.join(" ou ")) {
+        match (
+            online.main.join(tr(", ", ", ", "、")),
+            online.backup.join(tr(" ou ", " or ", "或")),
+        ) {
             (main, _) if main.is_empty() => None,
             (main, backup) if backup.is_empty() => Some(main),
-            (main, backup) => Some(format!("{main}, ou {backup} en secours")),
+            (main, backup) => Some(tr(
+                format!("{main}, ou {backup} en secours"),
+                format!("{main}, or {backup} as a backup"),
+                format!("{main}，备用：{backup}"),
+            )),
         }
     }
 }

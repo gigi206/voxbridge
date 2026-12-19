@@ -25,20 +25,28 @@ impl X11Child {
     /// erreurs. Sans XWayland (`DISPLAY`), rien n'est lancé.
     pub fn spawn(subcommand: &str, name: &str) -> Result<Self, String> {
         if std::env::var_os("DISPLAY").is_none() {
-            return Err(format!("pas d'affichage X11 (XWayland) pour {name}"));
+            return Err(crate::i18n::tr(
+                format!("pas d'affichage X11 (XWayland) pour {name}"),
+                format!("no X11 display (XWayland) for {name}"),
+                format!("{name}没有 X11 显示（XWayland）"),
+            ));
         }
         let mut child = Command::new("/proc/self/exe")
             .arg(subcommand)
             .env_remove("WAYLAND_DISPLAY")
+            .env(voxbridge_core::i18n::CHILD_ENV, crate::i18n::ui().tag())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("{name} : {e}"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| format!("{name} : entrée absente"))?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            crate::i18n::tr(
+                format!("{name} : entrée absente"),
+                format!("{name}: no input"),
+                format!("{name}：没有输入"),
+            )
+        })?;
         Ok(Self {
             child,
             stdin: Some(stdin),

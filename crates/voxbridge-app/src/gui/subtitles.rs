@@ -330,9 +330,10 @@ fn export_dir() -> Option<PathBuf> {
 
 /// Nom d'un enregistrement : date et heure du démarrage de la session.
 fn file_stem(started: Option<chrono::DateTime<chrono::Local>>) -> String {
+    let stem = crate::i18n::tr("sous-titres", "subtitles", "字幕");
     started.map_or_else(
-        || "sous-titres".to_owned(),
-        |t| format!("sous-titres-{}", t.format("%Y-%m-%d-%Hh%M")),
+        || stem.to_owned(),
+        |t| format!("{stem}-{}", t.format("%Y-%m-%d-%Hh%M")),
     )
 }
 
@@ -357,9 +358,11 @@ fn save_new(dir: &Path, stem: &str, ext: &str, content: &str) -> Result<PathBuf,
             Err(e) => return Err(format!("{} : {e}", path.display())),
         }
     }
-    Err(format!(
-        "trop de fichiers « sous-titres » dans {}",
-        dir.display()
+    let dir = dir.display();
+    Err(crate::i18n::tr(
+        format!("trop de fichiers « {stem} » dans {dir}"),
+        format!("too many “{stem}” files in {dir}"),
+        format!("{dir} 中的“{stem}”文件过多"),
     ))
 }
 
@@ -369,7 +372,7 @@ fn save(
     ext: &str,
     wording: Wording,
 ) -> Result<PathBuf, String> {
-    let dir = export_dir().ok_or("dossier personnel introuvable")?;
+    let dir = export_dir().ok_or_else(super::local_models::no_home)?;
     let content = match ext {
         "srt" => transcript.to_srt(wording),
         _ => transcript.to_text(wording),
@@ -389,13 +392,7 @@ pub(super) struct Line {
 /// Nom d'une voix à l'écran de voxbridge : « Moi » (des enregistrements)
 /// devient « Vous », comme dans le reste de la page.
 pub(super) fn shown_label(label: String) -> String {
-    if label == Voice::Me.label() {
-        crate::i18n::tr("Vous", "You", "您").to_owned()
-    } else if label == Voice::Them.label() {
-        crate::i18n::tr("Interlocuteur", "Other side", "对方").to_owned()
-    } else {
-        label
-    }
+    voxbridge_core::transcript::display_label(&label, true)
 }
 
 /// Phrase en cours d'une voie : nom, couleur, texte, traduction dessous.

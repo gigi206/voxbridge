@@ -11,6 +11,8 @@ use eframe::egui::{
     ViewportCommand, vec2, viewport::ResizeDirection,
 };
 
+use crate::i18n::tr;
+
 /// Couleurs des pages, prises dans la palette en service ([`pal`] : claire
 /// ou sombre). La superposition et la bulle, processus à part, n'en
 /// changent jamais : elles restent en sombre.
@@ -537,18 +539,24 @@ enum WindowIcon {
 pub fn window_buttons(ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let maximized = is_maximized(&ctx);
-    if window_button(ui, WindowIcon::Close, "Fermer").clicked() {
+    if window_button(ui, WindowIcon::Close, tr("Fermer", "Close", "关闭")).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
     let (icon, tip) = if maximized {
-        (WindowIcon::Restore, "Restaurer")
+        (WindowIcon::Restore, tr("Restaurer", "Restore", "还原"))
     } else {
-        (WindowIcon::Maximize, "Agrandir")
+        (WindowIcon::Maximize, tr("Agrandir", "Maximise", "最大化"))
     };
     if window_button(ui, icon, tip).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
-    if window_button(ui, WindowIcon::Minimize, "Réduire").clicked() {
+    if window_button(
+        ui,
+        WindowIcon::Minimize,
+        tr("Réduire", "Minimise", "最小化"),
+    )
+    .clicked()
+    {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
 }

@@ -323,6 +323,14 @@ fn main() -> Result<()> {
     // dépend pas des fonctionnalités que les dépendances activent.
     voxbridge_gemini::session::install_crypto_provider();
     let cli = Cli::parse();
+    // Bulle et superposition : la langue de l'interface qui les lance. La
+    // ligne de commande reste en français.
+    if let Some(lang) = std::env::var(voxbridge_core::i18n::CHILD_ENV)
+        .ok()
+        .and_then(|tag| voxbridge_core::i18n::Ui::from_tag(&tag))
+    {
+        voxbridge_core::i18n::set(lang);
+    }
     let result = match cli.cmd {
         None | Some(Cmd::Gui) => gui::run(),
         Some(Cmd::Mics) => outgoing::list_mics(),
