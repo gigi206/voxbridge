@@ -1093,6 +1093,119 @@ mod tests {
         assert_eq!(t.entries()[0].distinct_original(), Some("As you like."));
     }
 
+    /// Une séance mêlée (appli traduite : original vide, original qui
+    /// change, texte réécrit ; micro : provisoire réécrit, fin locale) : ce
+    /// que lisent les exports, le résumé et l'assistant, figé.
+    fn mixed_session() -> Transcript {
+        let mut t = Transcript::new();
+        t.set_origin(Voice::Me, 0.25);
+        t.apply(Voice::Them, &fin(0, "Hello.", 0.5, 1.0), 2.0);
+        t.apply(Voice::Them, &original(0, "Bonjour."), 2.0);
+        t.apply(Voice::Them, &fin(1, "How are", 1.5, 2.5), 3.0);
+        t.apply(Voice::Them, &original(1, "Comment"), 3.0);
+        t.apply(Voice::Them, &fin(2, "you?", 2.6, 3.0), 4.0);
+        t.apply(Voice::Them, &original(2, ""), 4.0);
+        t.apply(Voice::Them, &original(1, "Comment ça va ?"), 4.5);
+        t.apply(
+            Voice::Them,
+            &SttEvent::OriginalPartial("Je voulais".into()),
+            5.0,
+        );
+        t.speech(Voice::Me, true, 3.5);
+        t.speech(Voice::Me, false, 5.25);
+        t.apply(
+            Voice::Me,
+            &SttEvent::Final {
+                id: 0,
+                text: "oui tres".into(),
+                start: Some(3.25),
+                end: Some(6.0),
+                provisional: true,
+            },
+            6.5,
+        );
+        t.apply(Voice::Me, &fin(0, "Oui, très bien.", 3.25, 6.0), 7.0);
+        t.apply(Voice::Them, &fin(3, "I wanted to check in.", 6.5, 8.0), 9.0);
+        t.apply(Voice::Them, &original(3, "Je voulais faire le point."), 9.0);
+        t.apply(Voice::Them, &fin(0, "Hi.", 0.5, 1.0), 9.5);
+        t
+    }
+
+    #[test]
+    fn a_mixed_session_reads_as_before() {
+        let t = mixed_session();
+        assert_eq!(
+            t.to_text(Wording::Translated),
+            "[00:00:00] Interlocuteur : Hi.\n\
+             [00:00:01] Interlocuteur : How are you?\n\
+             [00:00:03] Moi : Oui, très bien.\n\
+             [00:00:06] Interlocuteur : I wanted to check in.\n"
+        );
+        assert_eq!(
+            t.to_text(Wording::Original),
+            "[00:00:00] Interlocuteur : Bonjour.\n\
+             [00:00:01] Interlocuteur : Comment ça va ?\n\
+             [00:00:03] Moi : Oui, très bien.\n\
+             [00:00:06] Interlocuteur : Je voulais faire le point.\n"
+        );
+        assert_eq!(
+            t.to_srt(Wording::Translated),
+            "1\n00:00:00,500 --> 00:00:01,000\nInterlocuteur : Hi.\n\n\
+             2\n00:00:01,500 --> 00:00:02,500\nInterlocuteur : How are\n\n\
+             3\n00:00:02,600 --> 00:00:03,100\nInterlocuteur : you?\n\n\
+             4\n00:00:03,500 --> 00:00:05,250\nMoi : Oui, très bien.\n\n\
+             5\n00:00:06,500 --> 00:00:08,000\nInterlocuteur : I wanted to check in.\n\n"
+        );
+        assert_eq!(
+            t.to_srt(Wording::Original),
+            "1\n00:00:00,500 --> 00:00:01,000\nInterlocuteur : Bonjour.\n\n\
+             2\n00:00:01,500 --> 00:00:02,500\nInterlocuteur : Comment ça va ?\n\n\
+             3\n00:00:03,500 --> 00:00:05,250\nMoi : Oui, très bien.\n\n\
+             4\n00:00:06,500 --> 00:00:08,000\nInterlocuteur : Je voulais faire le point.\n\n"
+        );
+        let phrases: Vec<String> = t
+            .phrases()
+            .iter()
+            .map(|e| format!("{:?} {} {} / {:?}", e.voice, e.id, e.text, e.original))
+            .collect();
+        assert_eq!(
+            phrases,
+            [
+                "Them 0 Hi. / Some(\"Bonjour.\")",
+                "Them 1 How are you? / Some(\"Comment ça va ?\")",
+                "Me 0 Oui, très bien. / None",
+                "Them 3 I wanted to check in. / Some(\"Je voulais faire le point.\")",
+            ]
+        );
+        let summary = crate::recap::summary(&t).unwrap();
+        let conversation = summary.prompt.split("</conversation>").next().unwrap();
+        assert_eq!(
+            conversation,
+            "<conversation>\n\
+             1. Interlocuteur : Hi.\n\
+             2. Interlocuteur : How are you?\n\
+             3. Moi : Oui, très bien.\n\
+             4. Interlocuteur : I wanted to check in.\n"
+        );
+        let lines: Vec<(Voice, u64, f64)> = summary
+            .lines
+            .iter()
+            .map(|l| (l.voice, l.id, l.at))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (Voice::Them, 0, 0.5),
+                (Voice::Them, 1, 1.5),
+                (Voice::Me, 0, 3.5),
+                (Voice::Them, 3, 6.5)
+            ]
+        );
+        assert_eq!(t.original_partial(Voice::Them), Some("Je voulais"));
+        assert_eq!(t.last_speech_end(Voice::Me), Some(5.25));
+        assert!(t.translated(Voice::Them) && !t.translated(Voice::Me));
+    }
+
     #[test]
     fn the_original_in_progress_is_kept_per_voice() {
         let mut t = Transcript::new();
