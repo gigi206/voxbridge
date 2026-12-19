@@ -58,6 +58,7 @@ use self::local_translation::LocalTranslator;
 use self::translated::Translation;
 use crate::dictation::{gemini_languages, local::language};
 use crate::flows::{SharedPw, lock};
+use crate::i18n::{self, tr};
 use crate::overlay::SharedOverlay;
 
 const RATE: usize = STT_RATE as usize;
@@ -233,7 +234,12 @@ impl Subtitles {
         notify: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
         if settings.voices.is_empty() {
-            return Err("aucune source : choisir une application ou le micro".into());
+            return Err(tr(
+                "aucune source : choisir une application ou le micro",
+                "no source: pick an app or the microphone",
+                "没有音源：请选择应用或麦克风",
+            )
+            .into());
         }
         let transcript: SharedTranscript = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
@@ -272,7 +278,7 @@ impl Subtitles {
                         None => lock(&pw)
                             .default_source()
                             .map_err(|e| e.to_string())?
-                            .ok_or("aucun micro trouvé")?,
+                            .ok_or(i18n::no_mic())?,
                     };
                     lock(&pw)
                         .start_subtitle_mic(&target, STT_RATE, producer)
@@ -453,17 +459,9 @@ struct VoiceWorker {
 }
 
 fn installed(model: AsrModel) -> Result<std::path::PathBuf, String> {
-    model.local_dir().ok_or_else(|| {
-        let name = match model {
-            AsrModel::Nemotron => "Nemotron",
-            AsrModel::Cohere => "Cohere",
-            AsrModel::CohereNano => "Cohere Nano",
-            AsrModel::Silero => "le détecteur de parole Silero",
-            AsrModel::Speakers => "le modèle d'empreinte de voix TitaNet",
-            AsrModel::Diarizer => "le modèle de suivi des voix Nemotron 3 Diarization",
-        };
-        format!("{name} n'est pas installé : à télécharger dans « Modèles et services »")
-    })
+    model
+        .local_dir()
+        .ok_or_else(|| i18n::to_download(i18n::asr_model(model)))
 }
 
 /// Distinction des interlocuteurs.
@@ -509,8 +507,10 @@ fn heard(news: Vec<Heard>, turns: &mut Turns) -> (Attributed, Vec<String>, bool)
             Heard::Voices { spans, upto } => voices.extend(turns.update(&spans, upto)),
             Heard::Notice(message) => notices.push(message),
             Heard::Failed(e) => {
-                notices.push(format!(
-                    "suivi des voix arrêté ({e}) : interlocuteurs non distingués"
+                notices.push(tr(
+                    format!("suivi des voix arrêté ({e}) : interlocuteurs non distingués"),
+                    format!("speaker tracking stopped ({e}): speakers not told apart"),
+                    format!("说话人跟踪已停止（{e}）：不再区分说话人"),
                 ));
                 failed = true;
             }
@@ -531,7 +531,7 @@ impl VoiceWorker {
     }
 
     fn gemini(&self) -> Result<Engine, String> {
-        let key = self.key.clone().ok_or("clé Gemini absente")?;
+        let key = self.key.clone().ok_or(i18n::no_gemini_key())?;
         if let Some(target) = &self.translate {
             return Translation::start(key, &self.translate_model, target)
                 .map(|t| Engine::Translate(Box::new(t)));
@@ -637,7 +637,11 @@ impl VoiceWorker {
                 Some(translator)
             }
             Err(why) => {
-                self.notice(format!("{why} : sous-titres sans traduction"));
+                self.notice(tr(
+                    format!("{why} : sous-titres sans traduction"),
+                    format!("{why}: subtitles without translation"),
+                    format!("{why}：字幕不翻译"),
+                ));
                 None
             }
         }
@@ -646,8 +650,14 @@ impl VoiceWorker {
     /// Le relais local ne traduit pas : précisé dans ses messages.
     fn untranslated(&self) -> &'static str {
         match &self.translate {
-            Some(target) if local_translation::missing(target).is_some() => ", sans traduction",
-            Some(_) => ", traduit sur cette machine (Hy-MT3)",
+            Some(target) if local_translation::missing(target).is_some() => {
+                tr(", sans traduction", ", without translation", "，不翻译")
+            }
+            Some(_) => tr(
+                ", traduit sur cette machine (Hy-MT3)",
+                ", translated on this computer (Hy-MT3)",
+                "，在本机翻译（Hy-MT3）",
+            ),
             None => "",
         }
     }
@@ -664,11 +674,14 @@ impl VoiceWorker {
                 let engine = self.relay().map_err(|l| format!("{e} ; relais : {l}"))?;
                 self.send(SubtitleEvent::Notice {
                     voice: self.voice,
-                    message: format!(
-                        "Gemini indisponible ({e}) : {} prend le relais{}",
-                        engine.name(),
-                        self.untranslated()
-                    ),
+                    message: {
+                        let (name, rest) = (engine.name(), self.untranslated());
+                        tr(
+                            format!("Gemini indisponible ({e}) : {name} prend le relais{rest}"),
+                            format!("Gemini unavailable ({e}): {name} takes over{rest}"),
+                            format!("Gemini 不可用（{e}）：由 {name} 接替{rest}"),
+                        )
+                    },
                 });
                 Ok(engine)
             }
@@ -697,7 +710,13 @@ impl VoiceWorker {
         };
         let mut split = self.speakers.and_then(|kind| {
             self.voice_split(kind)
-                .map_err(|e| self.notice(format!("{e} : interlocuteurs non distingués")))
+                .map_err(|e| {
+                    self.notice(tr(
+                        format!("{e} : interlocuteurs non distingués"),
+                        format!("{e}: speakers not told apart"),
+                        format!("{e}：不再区分说话人"),
+                    ))
+                })
                 .ok()
         });
         if let Engine::Local(pipeline, _) = &mut engine {
@@ -931,11 +950,16 @@ impl VoiceWorker {
                         id_base = next_id;
                         self.send(SubtitleEvent::Notice {
                             voice: self.voice,
-                            message: format!(
-                                "Gemini arrêté ({error}) : {} prend le relais{}",
-                                engine.name(),
-                                self.untranslated()
-                            ),
+                            message: {
+                                let (name, rest) = (engine.name(), self.untranslated());
+                                tr(
+                                    format!(
+                                        "Gemini arrêté ({error}) : {name} prend le relais{rest}"
+                                    ),
+                                    format!("Gemini stopped ({error}): {name} takes over{rest}"),
+                                    format!("Gemini 已停止（{error}）：由 {name} 接替{rest}"),
+                                )
+                            },
                         });
                         if translator.is_none()
                             && let Some(target) = self.translate.clone()

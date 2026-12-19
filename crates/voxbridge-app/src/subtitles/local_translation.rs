@@ -21,6 +21,7 @@ use voxbridge_core::stt::SttEvent;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile};
 
 use crate::assistant::local_server;
+use crate::i18n::{self, tr};
 
 const GGUF_FILES: [PinnedFile; 1] = [(GGUF_NAME, GGUF_SIZE, GGUF_SHA256)];
 /// Attente du serveur (chargement mesuré : 2 à 4 s).
@@ -65,26 +66,22 @@ pub fn download_gguf(
 /// Ce qui manque pour traduire en local vers `target` ; rien : possible.
 pub fn missing(target: &voxbridge_core::config::Lang) -> Option<String> {
     if mt::target_name(target).is_none() {
-        return Some(format!(
-            "Hy-MT3 ne traduit pas vers « {} »",
-            target.as_str()
-        ));
+        return Some(no_target(target));
     }
     if own_gguf().is_none() {
-        return Some(
-            "modèle de traduction Hy-MT3 absent : à télécharger dans « Modèles et services »"
-                .into(),
-        );
+        return Some(i18n::to_download(i18n::hy_mt3_model()));
     }
     // La carte d'abord : sans elle, « Télécharger » est grisé.
     if let Err(why) = local_server::card_fits_for(VRAM_NEEDED_MIB) {
         return Some(why);
     }
     if !local_server::usable_server_exists() {
-        return Some(
-            "llama.cpp absent ou sans la carte NVIDIA : à télécharger dans « Modèles et services »"
-                .into(),
-        );
+        return Some(tr(
+            "llama.cpp absent ou sans la carte NVIDIA : à télécharger dans « Modèles et services »",
+            "llama.cpp missing or without NVIDIA card support: download it in “Models and services”",
+            "缺少 llama.cpp 或其不支持 NVIDIA 显卡：请在“模型与服务”中下载",
+        )
+        .into());
     }
     None
 }
@@ -104,9 +101,8 @@ impl LocalTranslator {
     /// Lance le serveur et le fil de traduction vers `target`. Le serveur
     /// meurt avec ce fil.
     pub fn start(target: &voxbridge_core::config::Lang) -> Result<Self, String> {
-        let name = mt::target_name(target)
-            .ok_or_else(|| format!("Hy-MT3 ne traduit pas vers « {} »", target.as_str()))?;
-        let gguf = own_gguf().ok_or("modèle de traduction Hy-MT3 absent")?;
+        let name = mt::target_name(target).ok_or_else(|| no_target(target))?;
+        let gguf = own_gguf().ok_or_else(|| i18n::to_download(i18n::hy_mt3_model()))?;
         let (input, rx) = mpsc::channel();
         let (tx, output) = mpsc::channel();
         let untranslated = Arc::new(AtomicBool::new(false));
@@ -252,7 +248,8 @@ impl Worker {
             return self.pass_through();
         };
         let started = Instant::now();
-        let launched = local_server::launch("hy-mt3", VRAM_NEEDED_MIB, "la traduction", |device| {
+        let what = tr("la traduction", "translation", "翻译");
+        let launched = local_server::launch("hy-mt3", VRAM_NEEDED_MIB, what, |device| {
             mt::server_args(&gguf, port, device)
         });
         let (mut child, log) = match launched {
@@ -272,24 +269,32 @@ impl Worker {
             }
             if let Ok(Some(status)) = child.try_wait() {
                 let why = local_server::last_line(log.as_deref()).unwrap_or(status.to_string());
-                self.notice(format!(
-                    "traduction locale arrêtée ({why}) : sous-titres sans traduction"
+                self.notice(tr(
+                    format!("traduction locale arrêtée ({why}) : sous-titres sans traduction"),
+                    format!("local translation stopped ({why}): subtitles without translation"),
+                    format!("本地翻译已停止（{why}）：字幕不翻译"),
                 ));
                 return self.drain_untranslated();
             }
             if started.elapsed() > READY_WAIT {
                 self.notice(
-                    "traduction locale pas prête au bout de 2 min : sous-titres sans traduction"
-                        .into(),
+                    tr(
+                        "traduction locale pas prête au bout de 2 min : sous-titres sans traduction",
+                        "local translation not ready after 2 min: subtitles without translation",
+                        "本地翻译 2 分钟后仍未就绪：字幕不翻译",
+                    )
+                    .into(),
                 );
                 stop(&mut child);
                 return self.drain_untranslated();
             }
             self.receive(Duration::from_millis(200));
         }
-        self.notice(format!(
-            "traduction locale prête (Hy-MT3, {:.0} s)",
-            started.elapsed().as_secs_f64()
+        let took = i18n::seconds(started.elapsed().as_secs_f64(), 0);
+        self.notice(tr(
+            format!("traduction locale prête (Hy-MT3, {took})"),
+            format!("local translation ready (Hy-MT3, {took})"),
+            format!("本地翻译已就绪（Hy-MT3，{took}）"),
         ));
         let mut failing = false;
         loop {
@@ -301,15 +306,22 @@ impl Worker {
                     }
                     Err(why) => {
                         if !failing {
-                            self.notice(format!(
-                                "traduction locale : {why} ; phrase laissée telle quelle"
+                            self.notice(tr(
+                                format!("traduction locale : {why} ; phrase laissée telle quelle"),
+                                format!("local translation: {why}; sentence left as is"),
+                                format!("本地翻译：{why}；该句保留原文"),
                             ));
                         }
                         failing = true;
                         self.mark_untranslated();
                         if let Ok(Some(_)) = child.try_wait() {
                             self.notice(
-                                "serveur de traduction arrêté : sous-titres sans traduction".into(),
+                                tr(
+                                    "serveur de traduction arrêté : sous-titres sans traduction",
+                                    "translation server stopped: subtitles without translation",
+                                    "翻译服务器已停止：字幕不翻译",
+                                )
+                                .into(),
                             );
                             return self.drain_untranslated();
                         }
@@ -412,4 +424,13 @@ impl Server {
         let content = value["content"].as_str().ok_or("réponse sans texte")?;
         Ok(mt::completed(&job.prefix, content))
     }
+}
+
+fn no_target(target: &voxbridge_core::config::Lang) -> String {
+    let code = target.as_str();
+    tr(
+        format!("Hy-MT3 ne traduit pas vers « {code} »"),
+        format!("Hy-MT3 doesn't translate into “{code}”"),
+        format!("Hy-MT3 无法译成“{code}”"),
+    )
 }

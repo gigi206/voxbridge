@@ -31,17 +31,30 @@ use tokio::sync::mpsc as tmpsc;
 
 use super::keymap::Keymap;
 use super::launcher;
+use crate::i18n::tr;
 
 /// Identifiant de l'appli déjà déclaré aux portails par ce processus.
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 /// Identifiant du raccourci (celui de l'essai du spike, déjà connu de GNOME).
 const SHORTCUT_ID: &str = "dictee-espace";
-const SHORTCUT_DESCRIPTION: &str = "Dictée voxbridge (maintenir pour parler)";
+fn shortcut_description() -> &'static str {
+    tr(
+        "Dictée voxbridge (maintenir pour parler)",
+        "voxbridge dictation (hold to talk)",
+        "voxbridge 听写（按住说话）",
+    )
+}
 /// Ctrl+Alt+D est pris par « afficher le bureau » d'Ubuntu (spike S-h §7).
 const PREFERRED_TRIGGER: &str = "CTRL+ALT+space";
 /// Raccourci de l'assistant : un appui montre ce que je peux répondre.
 const ASSISTANT_ID: &str = "assistant";
-const ASSISTANT_DESCRIPTION: &str = "Assistant voxbridge (ce que je peux répondre)";
+fn assistant_description() -> &'static str {
+    tr(
+        "Assistant voxbridge (ce que je peux répondre)",
+        "voxbridge assistant (what I could answer)",
+        "voxbridge 助手（我可以怎么回答）",
+    )
+}
 const ASSISTANT_TRIGGER: &str = "CTRL+ALT+a";
 /// Pause après chaque touche relâchée pendant la frappe.
 const KEY_GAP: Duration = Duration::from_millis(2);
@@ -400,7 +413,12 @@ type Bound = (
 
 async fn bind_shortcuts() -> Result<Bound, String> {
     if !launcher::installed() {
-        return Err("lanceur absent : voxbridge n'est pas dans le menu des applications".into());
+        return Err(tr(
+            "lanceur absent : voxbridge n'est pas dans le menu des applications",
+            "no launcher: voxbridge isn't in the applications menu",
+            "没有启动器：voxbridge 不在应用程序菜单中",
+        )
+        .into());
     }
     if !launcher::in_app_scope() {
         return Err(
@@ -414,8 +432,9 @@ async fn bind_shortcuts() -> Result<Bound, String> {
     let session = proxy.create_session(Default::default()).await.map_err(e)?;
     // Toujours les deux (voir l'en-tête du module).
     let wanted = [
-        NewShortcut::new(SHORTCUT_ID, SHORTCUT_DESCRIPTION).preferred_trigger(PREFERRED_TRIGGER),
-        NewShortcut::new(ASSISTANT_ID, ASSISTANT_DESCRIPTION).preferred_trigger(ASSISTANT_TRIGGER),
+        NewShortcut::new(SHORTCUT_ID, shortcut_description()).preferred_trigger(PREFERRED_TRIGGER),
+        NewShortcut::new(ASSISTANT_ID, assistant_description())
+            .preferred_trigger(ASSISTANT_TRIGGER),
     ];
     let bound = proxy
         .bind_shortcuts(&session, &wanted, None, Default::default())
@@ -425,7 +444,7 @@ async fn bind_shortcuts() -> Result<Bound, String> {
         .map_err(e)?;
     let triggers = Triggers::of(bound.shortcuts());
     if triggers.dictation.is_none() && triggers.assistant.is_none() {
-        return Err("raccourcis refusés".into());
+        return Err(tr("raccourcis refusés", "shortcuts refused", "快捷键被拒绝").into());
     }
     let activated = proxy
         .receive_activated()
@@ -502,9 +521,13 @@ async fn open_keyboard() -> Result<KeyboardSession, String> {
         .await
         .map_err(e)?;
     let started = match proxy.start(&session, None, Default::default()).await {
-        Ok(request) => request
-            .response()
-            .map_err(|err| format!("frappe non autorisée ({err})")),
+        Ok(request) => request.response().map_err(|err| {
+            tr(
+                format!("frappe non autorisée ({err})"),
+                format!("typing not allowed ({err})"),
+                format!("不允许输入（{err}）"),
+            )
+        }),
         Err(err) => Err(e(err)),
     };
     let started = match started {
@@ -519,7 +542,12 @@ async fn open_keyboard() -> Result<KeyboardSession, String> {
     }
     if !started.devices().contains(DeviceType::Keyboard) {
         let _ = session.close().await;
-        return Err("clavier non autorisé pour la frappe".into());
+        return Err(tr(
+            "clavier non autorisé pour la frappe",
+            "keyboard not allowed for typing",
+            "不允许使用键盘输入",
+        )
+        .into());
     }
     Ok((proxy, session, opened.elapsed()))
 }

@@ -27,6 +27,7 @@ use voxbridge_gemini::models;
 use voxbridge_gemini::tts::{self, Pacer, QuotaPeriod, TTS_RATE, TtsError};
 
 use crate::flows::SharedPw;
+use crate::i18n::tr;
 use crate::local_voice::{self, Speaker, Voice};
 
 /// Ring du flux PipeWire : 10 s.
@@ -224,13 +225,22 @@ pub fn start(
     notify: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<ReaderHandle> {
     let chunks = tts::split_text(text, settings.chunk_chars);
-    anyhow::ensure!(!chunks.is_empty(), "rien à lire : le texte est vide");
+    anyhow::ensure!(
+        !chunks.is_empty(),
+        "{}",
+        tr(
+            "rien à lire : le texte est vide",
+            "nothing to read: the text is empty",
+            "没有可朗读的内容：文本为空",
+        )
+    );
     if settings.engine == ReaderEngine::Local {
-        anyhow::ensure!(settings.local_voice.is_some(), "{LOCAL_MISSING}");
+        anyhow::ensure!(settings.local_voice.is_some(), "{}", local_missing());
     } else {
         anyhow::ensure!(
             api_key.is_some() || settings.local_voice.is_some(),
-            "clé Gemini absente"
+            "{}",
+            crate::i18n::no_gemini_key()
         );
     }
     let shared = Arc::new(Shared::default());
@@ -286,7 +296,13 @@ pub fn start(
     })
 }
 
-const LOCAL_MISSING: &str = "voix locale choisie absente : la télécharger";
+fn local_missing() -> &'static str {
+    tr(
+        "voix locale choisie absente : la télécharger",
+        "the chosen local voice is missing: download it",
+        "缺少所选的本地语音：请下载",
+    )
+}
 
 /// Audio d'avance (file + ring), en durée (à la fréquence de Gemini, la plus
 /// haute : l'avance de la voix locale est un peu sous-estimée).
@@ -354,17 +370,23 @@ fn synthesize(
                 Gemini::Cancelled => return Ok(()),
                 Gemini::Unavailable(reason) if settings.local_voice.is_some() => {
                     use_local = true;
-                    send(ReaderEvent::Notice(format!(
-                        "{reason} : la voix locale {local_name} prend le relais"
+                    send(ReaderEvent::Notice(tr(
+                        format!("{reason} : la voix locale {local_name} prend le relais"),
+                        format!("{reason}: the local voice {local_name} takes over"),
+                        format!("{reason}：由本地语音 {local_name} 接替"),
                     )));
                 }
                 Gemini::Unavailable(reason) => {
-                    return Err(format!("{reason} (voix locale non téléchargée)"));
+                    return Err(tr(
+                        format!("{reason} (voix locale non téléchargée)"),
+                        format!("{reason} (local voice not downloaded)"),
+                        format!("{reason}（本地语音未下载）"),
+                    ));
                 }
             }
         }
         if local.is_none() {
-            let (voice, dir) = settings.local_voice.as_ref().ok_or(LOCAL_MISSING)?;
+            let (voice, dir) = settings.local_voice.as_ref().ok_or(local_missing())?;
             local = Some(Voice::load(*voice, dir)?);
         }
         let voice = local.as_mut().expect("voix chargée juste avant");
@@ -398,7 +420,14 @@ fn gemini_chunk(
     send: &impl Fn(ReaderEvent),
 ) -> Gemini {
     if settings.models.is_empty() {
-        return Gemini::Unavailable("aucun modèle Gemini TTS choisi".into());
+        return Gemini::Unavailable(
+            tr(
+                "aucun modèle Gemini TTS choisi",
+                "no Gemini TTS model chosen",
+                "未选择 Gemini TTS 模型",
+            )
+            .into(),
+        );
     }
     let mut attempt = 1;
     loop {
@@ -414,9 +443,11 @@ fn gemini_chunk(
                 .map(|m| exhausted.remaining(m, now))
                 .min()
                 .unwrap_or_default();
-            return Gemini::Unavailable(format!(
-                "quota gratuit du jour épuisé pour Gemini TTS (retour dans {})",
-                hours_minutes(back)
+            let back = hours_minutes(back);
+            return Gemini::Unavailable(tr(
+                format!("quota gratuit du jour épuisé pour Gemini TTS (retour dans {back})"),
+                format!("free daily quota used up for Gemini TTS (back in {back})"),
+                format!("Gemini TTS 的每日免费配额已用完（{back}后恢复）"),
             ));
         };
         let delay = with_pacer(model, |p| p.delay(Instant::now()));
@@ -457,10 +488,14 @@ fn gemini_chunk(
                 let until = retry_after.map_or(DAY_FALLBACK, |d| d.as_secs());
                 exhausted.mark(model, unix_now() + until);
                 exhausted.save();
-                send(ReaderEvent::Notice(format!(
-                    "quota du jour de {} épuisé (retour dans {})",
+                let (name, back) = (
                     models::label(model),
-                    hours_minutes(Duration::from_secs(until))
+                    hours_minutes(Duration::from_secs(until)),
+                );
+                send(ReaderEvent::Notice(tr(
+                    format!("quota du jour de {name} épuisé (retour dans {back})"),
+                    format!("daily quota for {name} used up (back in {back})"),
+                    format!("{name} 的每日配额已用完（{back}后恢复）"),
                 )));
             }
             // Quota par minute : le régulateur apprend la limite et règle
@@ -495,9 +530,13 @@ fn gemini_chunk(
 fn hours_minutes(d: Duration) -> String {
     let secs = d.as_secs();
     match (secs / 3600, secs % 3600 / 60) {
-        (0, 0) => format!("{secs} s"),
-        (0, m) => format!("{m} min"),
-        (h, m) => format!("{h} h {m:02} min"),
+        (0, 0) => crate::i18n::seconds(secs as f64, 0),
+        (0, m) => tr(format!("{m} min"), format!("{m} min"), format!("{m} 分钟")),
+        (h, m) => tr(
+            format!("{h} h {m:02} min"),
+            format!("{h} h {m:02} min"),
+            format!("{h} 小时 {m:02} 分钟"),
+        ),
     }
 }
 

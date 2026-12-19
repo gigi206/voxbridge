@@ -29,6 +29,7 @@ use voxbridge_core::config::{
 use voxbridge_gemini::assist::{Backend, Client, Target};
 use voxbridge_gemini::text::TextError;
 
+use crate::i18n::tr;
 use crate::overlay::SharedOverlay;
 use crate::subtitles::{SharedTranscript, Subtitles, lock_transcript};
 use triage::TriageClient;
@@ -115,7 +116,11 @@ impl TextAccess {
         let mut notes: Vec<String> = Vec::new();
         let mut target = |r: &Result<TextEndpoint, EndpointError>| {
             let why = match r {
-                Err(e) => format!("modèle de texte écarté : {e}"),
+                Err(e) => tr(
+                    format!("modèle de texte écarté : {e}"),
+                    format!("text model set aside: {e}"),
+                    format!("已排除文本模型：{e}"),
+                ),
                 Ok(ep) => match Self::target(ep, gemini_key, &service_key) {
                     Ok(t) => return Some(t),
                     Err(why) => why,
@@ -129,20 +134,22 @@ impl TextAccess {
         let cards: Vec<Target> = settings.cards.iter().filter_map(&mut target).collect();
         let ask: Vec<Target> = settings.ask.iter().filter_map(&mut target).collect();
         let empty = |mode: &str| {
-            format!(
-                "aucun modèle de texte pour {mode} ({})",
-                if notes.is_empty() {
-                    "aucun choisi".to_owned()
-                } else {
-                    notes.join(" ; ")
-                }
+            let why = if notes.is_empty() {
+                tr("aucun choisi", "none chosen", "未选择").to_owned()
+            } else {
+                notes.join(tr(" ; ", "; ", "；"))
+            };
+            tr(
+                format!("aucun modèle de texte pour {mode} ({why})"),
+                format!("no text model for {mode} ({why})"),
+                format!("{mode}没有文本模型（{why}）"),
             )
         };
         if settings.auto && cards.is_empty() {
-            return Err(empty("les fiches"));
+            return Err(empty(tr("les fiches", "cards", "卡片")));
         }
         if settings.solicited && ask.is_empty() {
-            return Err(empty("« à dire »"));
+            return Err(empty(tr("« à dire »", "“what to say”", "“回答建议”")));
         }
         Ok((Self { cards, ask }, notes))
     }
@@ -157,7 +164,14 @@ impl TextAccess {
         match &ep.service {
             None => match gemini_key {
                 Some(key) => Ok(Target::gemini(&ep.model, key)),
-                None => Err(format!("{} écarté : clé Gemini absente", ep.model)),
+                None => {
+                    let model = &ep.model;
+                    Err(tr(
+                        format!("{model} écarté : clé Gemini absente"),
+                        format!("{model} set aside: Gemini key missing"),
+                        format!("已排除 {model}：缺少 Gemini 密钥"),
+                    ))
+                }
             },
             Some(s) => match service_key(&s.id) {
                 Some(key) => Ok(Target {
@@ -174,7 +188,14 @@ impl TextAccess {
                         }
                     },
                 }),
-                None => Err(format!("{} écarté : aucune clé pour {}", ep.model, s.name)),
+                None => {
+                    let (model, name) = (&ep.model, &s.name);
+                    Err(tr(
+                        format!("{model} écarté : aucune clé pour {name}"),
+                        format!("{model} set aside: no key for {name}"),
+                        format!("已排除 {model}：{name} 没有密钥"),
+                    ))
+                }
             },
         }
     }
@@ -831,7 +852,7 @@ mod tests {
             TextAccess::resolve(&s, Some("cle-g"), mistral),
             Err(
                 "aucun modèle de texte pour « à dire » (modèle de texte écarté : service m1 \
-                 retiré des Options)"
+                 retiré)"
                     .into()
             )
         );

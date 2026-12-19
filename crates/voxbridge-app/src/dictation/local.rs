@@ -10,6 +10,8 @@ use voxbridge_core::stt::STT_RATE;
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, NemotronStream, Vad};
 use voxbridge_sherpa::stt::{self as local, CohereDictation};
 
+use crate::i18n::{self, tr};
+
 /// Threads de Nemotron (comme aux essais de D2b).
 const NEMOTRON_THREADS: i32 = 4;
 
@@ -43,7 +45,9 @@ impl LocalEngine {
                 worker
                     .submit(vec![0.0; STT_RATE as usize], "fr", true)
                     .recv()
-                    .map_err(|_| "Cohere arrêté".to_owned())??;
+                    .map_err(|_| {
+                        tr("Cohere arrêté", "Cohere stopped", "Cohere 已停止").to_owned()
+                    })??;
                 LocalEngine::Cohere { worker, silero }
             }
         };
@@ -102,25 +106,25 @@ pub(crate) fn language(kind: LocalAsr, lang: &Lang) -> Result<String, String> {
     kind.language(lang).ok_or_else(|| {
         let name = kind.name();
         if lang.is_auto() {
-            format!("{name} ne détecte pas la langue : en choisir une")
+            tr(
+                format!("{name} ne détecte pas la langue : en choisir une"),
+                format!("{name} doesn't detect the language: pick one"),
+                format!("{name} 无法检测语言：请选择一种"),
+            )
         } else {
-            format!("{name} ne connaît pas la langue choisie ({lang})")
+            tr(
+                format!("{name} ne connaît pas la langue choisie ({lang})"),
+                format!("{name} doesn't know the chosen language ({lang})"),
+                format!("{name} 不支持所选语言（{lang}）"),
+            )
         }
     })
 }
 
 fn installed(model: AsrModel) -> Result<PathBuf, String> {
-    model.local_dir().ok_or_else(|| {
-        let name = match model {
-            AsrModel::Nemotron => "Nemotron",
-            AsrModel::Cohere => "Cohere",
-            AsrModel::CohereNano => "Cohere Nano",
-            AsrModel::Silero => "le détecteur de parole Silero",
-            AsrModel::Speakers => "le modèle d'empreinte de voix TitaNet",
-            AsrModel::Diarizer => "le modèle de suivi des voix Nemotron 3 Diarization",
-        };
-        format!("{name} n'est pas installé : téléchargez-le dans « Modèles et services »")
-    })
+    model
+        .local_dir()
+        .ok_or_else(|| i18n::to_download(i18n::asr_model(model)))
 }
 
 /// Énoncé en cours d'un moteur local.

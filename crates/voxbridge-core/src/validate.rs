@@ -153,10 +153,13 @@ pub fn validate(cfg: &AppConfig, ctx: &ValidationContext) -> Vec<Issue> {
             issues.push(Issue::UnsupportedPair {
                 side,
                 engine: flow.engine,
-                from: flow
-                    .source_lang
-                    .as_ref()
-                    .map_or_else(|| "détection automatique".to_owned(), Lang::to_string),
+                from: flow.source_lang.as_ref().map_or_else(
+                    || {
+                        crate::i18n::tr("détection automatique", "automatic detection", "自动检测")
+                            .to_owned()
+                    },
+                    Lang::to_string,
+                ),
                 target: flow.target_lang.clone(),
             });
         }

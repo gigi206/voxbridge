@@ -10,6 +10,7 @@ use voxbridge_core::recap::{Line, Request, SYSTEM};
 use voxbridge_gemini::assist::{Client, Target};
 
 use crate::assistant::{TextAccess, save_calls, shared_calls};
+use crate::i18n::tr;
 use crate::secrets;
 
 /// Réponse, au fil de son arrivée.
@@ -84,7 +85,11 @@ pub fn targets(
     for ep in chain {
         let target = match ep {
             Ok(ep) => TextAccess::target(ep, gemini_key, &service_key),
-            Err(e) => Err(format!("modèle de texte écarté : {e}")),
+            Err(e) => Err(tr(
+                format!("modèle de texte écarté : {e}"),
+                format!("text model set aside: {e}"),
+                format!("已排除文本模型：{e}"),
+            )),
         };
         match target {
             Ok(t) => found.push(t),
@@ -94,9 +99,14 @@ pub fn targets(
     if !found.is_empty() {
         Ok(found)
     } else if notes.is_empty() {
-        Err("aucun modèle de texte choisi".into())
+        Err(tr(
+            "aucun modèle de texte choisi",
+            "no text model chosen",
+            "未选择文本模型",
+        )
+        .into())
     } else {
-        Err(notes.join(" ; "))
+        Err(notes.join(tr(" ; ", "; ", "；")))
     }
 }
 

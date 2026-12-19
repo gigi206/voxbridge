@@ -142,8 +142,16 @@ pub enum EngineEvent {
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    #[error("démarrage du moteur impossible : {0}")]
+    #[error("{}", cannot_start(.0))]
     Start(String),
+}
+
+fn cannot_start(why: &str) -> String {
+    crate::i18n::tr(
+        format!("démarrage du moteur impossible : {why}"),
+        format!("the engine could not start: {why}"),
+        format!("引擎无法启动：{why}"),
+    )
 }
 
 /// Entrées/sorties audio d'une session.

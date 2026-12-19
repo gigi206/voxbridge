@@ -202,9 +202,11 @@ fn run(
         Side::Outgoing => {
             let name = match &cfg.outgoing.mic {
                 Some(mic) => mic.clone(),
-                None => lock(pw)
-                    .default_source()?
-                    .context("aucune source par défaut : choisir un micro")?,
+                None => lock(pw).default_source()?.context(crate::i18n::tr(
+                    "aucune source par défaut : choisir un micro",
+                    "no default source: pick a microphone",
+                    "没有默认音源：请选择麦克风",
+                ))?,
             };
             let started = lock(pw).start_virtual_mic(out_consumer, caps.output_rate, playout_cfg);
             let playout = match started {
@@ -289,10 +291,22 @@ fn pump(
     let deadline = Instant::now() + READY_TIMEOUT;
     // Cause de l'arrêt annoncée par le moteur, reprise dans l'échec du flux.
     let mut fatal = None;
-    let stopped = |fatal: Option<String>| fatal.unwrap_or_else(|| "le moteur s'est arrêté".into());
+    let stopped = |fatal: Option<String>| {
+        fatal.unwrap_or_else(|| {
+            crate::i18n::tr("le moteur s'est arrêté", "the engine stopped", "引擎已停止").into()
+        })
+    };
     while !stop.load(Ordering::Relaxed) {
         if pending.is_some() && Instant::now() > deadline {
-            bail!("moteur pas prêt après {} s", READY_TIMEOUT.as_secs());
+            let after = crate::i18n::seconds(READY_TIMEOUT.as_secs_f64(), 0);
+            bail!(
+                "{}",
+                crate::i18n::tr(
+                    format!("moteur pas prêt après {after}"),
+                    format!("engine not ready after {after}"),
+                    format!("引擎在 {after} 后仍未就绪"),
+                )
+            );
         }
         if pw_lost.load(Ordering::Relaxed) {
             bail!(AudioError::Lost);
@@ -367,7 +381,7 @@ fn build_engine(
     let flow = cfg.flow(side);
     Ok(match flow.engine {
         EngineKind::Gemini => Box::new(GeminiEngine {
-            api_key: api_key.context("clé API Gemini absente")?,
+            api_key: api_key.context(crate::i18n::no_gemini_key())?,
             model: cfg.translate_model(side).to_owned(),
             target_language: flow.target_lang.to_string(),
             echo_target_language: mix::echo_target_language(side, &cfg.incoming.original_mix),

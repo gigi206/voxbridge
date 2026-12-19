@@ -241,8 +241,16 @@ pub enum EngineId {
 
 /// Identifiant d'un moteur que ce binaire ne connaît pas.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("moteur inconnu : « {0} »")]
+#[error("{}", unknown_engine(.0))]
 pub struct UnknownEngine(pub String);
+
+fn unknown_engine(id: &str) -> String {
+    crate::i18n::tr(
+        format!("moteur inconnu : « {id} »"),
+        format!("unknown engine: “{id}”"),
+        format!("未知引擎：“{id}”"),
+    )
+}
 
 impl fmt::Display for EngineId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

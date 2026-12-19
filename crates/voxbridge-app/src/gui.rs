@@ -45,6 +45,8 @@ mod text_models;
 mod voice_page;
 mod welcome_page;
 
+pub(crate) use languages::lang_name;
+
 /// Ce qui part en ligne pendant une conversation : sous sa chaîne.
 const CONVERSATION_USAGES: &[&str] = &[
     usages::SUBTITLES,
@@ -365,6 +367,9 @@ impl VoxApp {
         let _ = crate::assistant::local_server::foreign_server_now();
         let pw = PwThread::spawn()?;
         let stale_cleaned = pw.stale_redirects_cleaned;
+        // La langue d'abord : les avertissements du chargement sont écrits
+        // dedans (`peek` ne fait que lire).
+        crate::i18n::apply(settings::peek().interface.language);
         let (cfg, stored, load_warning) = settings::load();
         let ui = crate::i18n::apply(cfg.interface.language);
         if ui == crate::i18n::Ui::Zh || crate::i18n::config_needs_cjk(&cfg) {

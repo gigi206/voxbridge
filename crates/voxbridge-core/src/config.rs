@@ -251,7 +251,11 @@ impl HibikiWeights {
     pub fn label(self) -> &'static str {
         match self {
             HibikiWeights::Q8 => "Hibiki 1B q8",
-            HibikiWeights::Q6k => "Hibiki 1B q6k (plus léger)",
+            HibikiWeights::Q6k => crate::i18n::tr(
+                "Hibiki 1B q6k (plus léger)",
+                "Hibiki 1B q6k (lighter)",
+                "Hibiki 1B q6k（更轻量）",
+            ),
         }
     }
 }
@@ -897,11 +901,21 @@ pub enum EndpointError {
 impl std::fmt::Display for EndpointError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            EndpointError::Incomplete => f.write_str("adresse ou modèle manquant"),
-            EndpointError::ServiceGone(id) => write!(f, "service {id} retiré des Options"),
-            EndpointError::NotText(name) => {
-                write!(f, "{name} est un serveur System One, sans modèle de texte")
-            }
+            EndpointError::Incomplete => f.write_str(crate::i18n::tr(
+                "adresse ou modèle manquant",
+                "address or model missing",
+                "缺少地址或模型",
+            )),
+            EndpointError::ServiceGone(id) => f.write_str(&crate::i18n::tr(
+                format!("service {id} retiré"),
+                format!("service {id} removed"),
+                format!("服务 {id} 已移除"),
+            )),
+            EndpointError::NotText(name) => f.write_str(&crate::i18n::tr(
+                format!("{name} est un serveur System One, sans modèle de texte"),
+                format!("{name} is a System One server, with no text model"),
+                format!("{name} 是 System One 服务器，没有文本模型"),
+            )),
         }
     }
 }

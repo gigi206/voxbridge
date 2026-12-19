@@ -19,6 +19,7 @@ use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_gemini::text::{self, TextError};
 
 use crate::flows::{SharedPw, lock};
+use crate::i18n::{self, tr};
 use local::{LocalEngine, LocalUtterance};
 
 /// Cadence de lecture du micro pendant l'appui.
@@ -144,8 +145,18 @@ impl Skip {
     /// En français, pour la ligne de commande.
     pub fn text(&self) -> String {
         match self {
-            Skip::Quota => "quota du jour de la correction atteint".into(),
-            Skip::NotACorrection => "réponse du modèle écartée (pas une correction)".into(),
+            Skip::Quota => tr(
+                "quota du jour de la correction atteint",
+                "daily quota for correction reached",
+                "校正的每日配额已用完",
+            )
+            .into(),
+            Skip::NotACorrection => tr(
+                "réponse du modèle écartée (pas une correction)",
+                "model answer discarded (not a correction)",
+                "已舍弃模型的回答（不是校正）",
+            )
+            .into(),
             Skip::Failed(e) => e.clone(),
         }
     }
@@ -316,15 +327,17 @@ impl Worker {
             (None, None) => match self.settings.fallback {
                 Some(kind) => {
                     self.send(DictationEvent::Notice(
-                        "pas de clé Gemini : dictée avec le moteur local".into(),
+                        tr(
+                            "pas de clé Gemini : dictée avec le moteur local",
+                            "no Gemini key: dictating with the local engine",
+                            "没有 Gemini 密钥：使用本地引擎听写",
+                        )
+                        .into(),
                     ));
                     kind
                 }
                 None => {
-                    self.unavailable(
-                        "pas de clé Gemini (variable d'environnement GEMINI_API_KEY ou trousseau)"
-                            .into(),
-                    );
+                    self.unavailable(i18n::no_gemini_key().into());
                     return;
                 }
             },
@@ -415,7 +428,12 @@ impl Worker {
                     }
                     if pressed {
                         self.send(DictationEvent::Notice(
-                            "début de l'appui perdu : la dictée précédente était en cours".into(),
+                            tr(
+                                "début de l'appui perdu : la dictée précédente était en cours",
+                                "start of the press lost: the previous dictation was still running",
+                                "按下的开头丢失：上一次听写仍在进行",
+                            )
+                            .into(),
                         ));
                         listening = self.press();
                     }
@@ -449,7 +467,7 @@ impl Worker {
             Some(mic) => Ok(mic.clone()),
             None => match lock(&self.pw).default_source() {
                 Ok(Some(source)) => Ok(source),
-                Ok(None) => Err("aucun micro trouvé".to_owned()),
+                Ok(None) => Err(i18n::no_mic().to_owned()),
                 Err(e) => Err(e.to_string()),
             },
         };
@@ -612,8 +630,10 @@ impl Worker {
             );
         }
         if self.fallback.is_none() {
-            self.send(DictationEvent::Notice(format!(
-                "{error} ; chargement du moteur local de relais"
+            self.send(DictationEvent::Notice(tr(
+                format!("{error} ; chargement du moteur local de relais"),
+                format!("{error}; loading the local relay engine"),
+                format!("{error}；正在加载本地接替引擎"),
             )));
             self.fallback = Some(LocalEngine::load(kind).map(|(engine, _)| engine));
         }
@@ -682,7 +702,14 @@ fn wait_gemini(rx: &mpsc::Receiver<SttEvent>) -> Result<String, String> {
             Ok(SttEvent::Final { text, .. }) => return Ok(text),
             Ok(SttEvent::Failed(e)) => return Err(e),
             Ok(_) => {}
-            Err(_) => return Err("Gemini : pas de réponse".into()),
+            Err(_) => {
+                return Err(tr(
+                    "Gemini : pas de réponse",
+                    "Gemini: no answer",
+                    "Gemini：没有响应",
+                )
+                .into());
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ use crate::config::{
     LocalAsr, LocalVoice, ReaderEngine, ServiceConfig, SpeakerEngine, SubtitleEngine,
     SubtitlesConfig, TextEndpoint, TriageConfig,
 };
+use crate::i18n::tr;
 
 /// Noms des usages de l'assistant : texte (un seul modèle, ou un par mode)
 /// et tri.
@@ -139,6 +140,11 @@ pub fn sink_of(base_url: &str) -> Sink {
     }
 }
 
+/// Le service d'un choix a été retiré.
+fn service_gone() -> &'static str {
+    tr("service retiré", "service removed", "服务已移除")
+}
+
 fn triage_engine(t: &TriageConfig, services: &[ServiceConfig]) -> Engine {
     decision_engine(t.endpoint(services), t.service.as_ref(), services)
 }
@@ -155,8 +161,8 @@ fn decision_engine(
         service: service.cloned(),
     };
     match resolved {
-        Err(EndpointError::Incomplete) => missing("adresse ou modèle manquant"),
-        Err(EndpointError::ServiceGone(_)) => missing("service retiré"),
+        Err(e @ EndpointError::Incomplete) => missing(&e.to_string()),
+        Err(EndpointError::ServiceGone(_)) => missing(service_gone()),
         Err(e @ EndpointError::NotText(_)) => missing(&e.to_string()),
         Ok(ep) => {
             let name = ep
@@ -198,7 +204,7 @@ fn text_engine(resolved: &Result<TextEndpoint, EndpointError>) -> Engine {
         },
         Err(e) => Engine {
             label: match e {
-                EndpointError::ServiceGone(_) => "service retiré".to_owned(),
+                EndpointError::ServiceGone(_) => service_gone().to_owned(),
                 other => other.to_string(),
             },
             sink: Sink::Nowhere,
@@ -251,7 +257,11 @@ fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine
             },
             if s.fallback {
                 vec![local(
-                    "relais local · Cohere ou Nemotron",
+                    tr(
+                        "relais local · Cohere ou Nemotron",
+                        "local relay · Cohere or Nemotron",
+                        "本地接替 · Cohere 或 Nemotron",
+                    ),
                     &[
                         LocalPart::CohereNano,
                         LocalPart::Cohere,
@@ -284,7 +294,11 @@ fn subtitles_translated(s: &SubtitlesConfig, model: &str) -> (Engine, Vec<Engine
         SubtitleEngine::Gemini => (
             gemini(model),
             if s.fallback {
-                vec![hy_mt3("relais local · Hy-MT3 (Gemini absent au démarrage)")]
+                vec![hy_mt3(tr(
+                    "relais local · Hy-MT3 (Gemini absent au démarrage)",
+                    "local relay · Hy-MT3 (Gemini unavailable at start)",
+                    "本地接替 · Hy-MT3（启动时 Gemini 不可用）",
+                ))]
             } else {
                 Vec::new()
             },
@@ -354,14 +368,22 @@ pub fn pocket_part(lang: &crate::config::Lang) -> LocalPart {
 /// Voix locale de la lecture, dans sa langue.
 fn reader_local_voice(reader: &crate::config::ReaderConfig) -> Engine {
     match reader.preferred_local_voice() {
-        LocalVoice::Pocket => local("Voix Pocket", &[pocket_part(&reader.language)]),
+        LocalVoice::Pocket => local(
+            tr("Voix Pocket", "Pocket voice", "Pocket 语音"),
+            &[pocket_part(&reader.language)],
+        ),
         voice => local_voice(voice),
     }
 }
 
 fn local_voice(voice: LocalVoice) -> Engine {
+    let name = voice.label();
     local(
-        &format!("Voix {}", voice.label()),
+        &tr(
+            format!("Voix {name}"),
+            format!("{name} voice"),
+            format!("{name} 语音"),
+        ),
         &[LocalPart::Voice(voice)],
     )
 }
@@ -385,10 +407,11 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
                 LocalVoice::Pocket => pocket_part(&i.flow.target_lang),
                 voice => LocalPart::Voice(voice),
             });
-            let name = format!(
-                "{}, Hy-MT3, voix {}",
-                i.local_asr.name(),
-                i.local_reader.label()
+            let (asr, voice) = (i.local_asr.name(), i.local_reader.label());
+            let name = tr(
+                format!("{asr}, Hy-MT3, voix {voice}"),
+                format!("{asr}, Hy-MT3, {voice} voice"),
+                format!("{asr}、Hy-MT3、{voice} 语音"),
             );
             local(&name, &parts)
         }
@@ -398,7 +421,7 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
             let mut models = g.tts_models.iter();
             let choice = models.next().map_or_else(
                 || Engine {
-                    label: "aucun modèle de voix".into(),
+                    label: tr("aucun modèle de voix", "no voice model", "没有语音模型").into(),
                     ..gemini("")
                 },
                 |m| gemini(m),

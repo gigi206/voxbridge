@@ -17,6 +17,8 @@ use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{Capability, DecisionEndpoint, ServiceModel, TriageProtocol};
 use voxbridge_gemini::assist::{ANTHROPIC_VERSION, NEEDS_PAYMENT, refused_for_key};
 
+use crate::i18n::tr;
+
 /// Délai d'un verdict, requête entière : au-delà, la réplique part comme sans
 /// tri (mesuré : 0,14 s en local, 0,34 s par la passerelle). Provisoire.
 pub const TRIAGE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -138,14 +140,23 @@ impl TriageClient {
         let response = req.send(body).map_err(|e| self.network(e))?;
         let status = response.status().as_u16();
         if (300..400).contains(&status) {
-            return Err(format!(
-                "HTTP {status} : redirection refusée (l'adresse doit répondre directement)"
+            return Err(tr(
+                format!(
+                    "HTTP {status} : redirection refusée (l'adresse doit répondre directement)"
+                ),
+                format!("HTTP {status}: redirect refused (the address must answer directly)"),
+                format!("HTTP {status}：拒绝重定向（该地址必须直接响应）"),
             )
             .into());
         }
         if status == 429 && refused_for_key(response.headers()) {
             return Err(Failure::Refused(
-                "refusé pour cette clé (0 requête par minute permise)".into(),
+                tr(
+                    "refusé pour cette clé (0 requête par minute permise)",
+                    "refused for this key (0 requests per minute allowed)",
+                    "此密钥被拒绝（每分钟允许 0 次请求）",
+                )
+                .into(),
             ));
         }
         let text = response
@@ -153,9 +164,11 @@ impl TriageClient {
             .read_to_string()
             .map_err(|e| self.network(e))?;
         if status == 403 {
-            return Err(Failure::Refused(format!(
-                "refusé pour cette clé : {}",
-                error_message(&text)
+            let why = error_message(&text);
+            return Err(Failure::Refused(tr(
+                format!("refusé pour cette clé : {why}"),
+                format!("refused for this key: {why}"),
+                format!("此密钥被拒绝：{why}"),
             )));
         }
         if status == 402 {
@@ -165,7 +178,12 @@ impl TriageClient {
             )));
         }
         if status != 200 {
-            return Err(format!("HTTP {status} : {}", error_message(&text)).into());
+            return Err(format!(
+                "HTTP {status}{}{}",
+                tr(" : ", ": ", "："),
+                error_message(&text)
+            )
+            .into());
         }
         Ok(parse(self.protocol, &text)?)
     }
@@ -173,7 +191,12 @@ impl TriageClient {
     fn network(&self, e: ureq::Error) -> String {
         match e {
             ureq::Error::Timeout(_) => {
-                format!("pas de réponse en {:.1} s", self.timeout.as_secs_f32())
+                let after = crate::i18n::seconds(f64::from(self.timeout.as_secs_f32()), 1);
+                tr(
+                    format!("pas de réponse en {after}"),
+                    format!("no answer within {after}"),
+                    format!("{after}内没有响应"),
+                )
             }
             other => {
                 let message = other.to_string();
@@ -275,7 +298,7 @@ pub fn calibrate(
     let mut scores = Vec::with_capacity(samples.len());
     for (i, sample) in samples.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            return Err("réglage interrompu".into());
+            return Err(tr("réglage interrompu", "tuning interrupted", "调整已中断").into());
         }
         let p = client
             .judge(&sample.state)
@@ -332,9 +355,19 @@ pub fn discover(
     }
     if models.is_empty() {
         return Err(match protocol {
-            TriageProtocol::SystemOne => "nom du modèle à indiquer".into(),
-            _ if without_chat > 0 => "aucun modèle de conversation annoncé".into(),
-            _ => "aucun modèle annoncé".into(),
+            TriageProtocol::SystemOne => tr(
+                "nom du modèle à indiquer",
+                "model name needed",
+                "需要填写模型名称",
+            )
+            .into(),
+            _ if without_chat > 0 => tr(
+                "aucun modèle de conversation annoncé",
+                "no chat model listed",
+                "未列出对话模型",
+            )
+            .into(),
+            _ => tr("aucun modèle annoncé", "no model listed", "未列出模型").into(),
         });
     }
     let mut found = Discovery {
@@ -1248,7 +1281,7 @@ mod tests {
         let started = std::time::Instant::now();
         let client = TriageClient::with_timeout(&local(&url), None, Duration::from_millis(200));
         let e = client.judge("x").unwrap_err();
-        assert!(e.starts_with("pas de réponse en 0.2 s"), "{e}");
+        assert!(e.starts_with("pas de réponse en 0,2 s"), "{e}");
         assert!(started.elapsed() < Duration::from_secs(1));
         // Rien n'écoute : échec immédiat.
         let gone = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -150,6 +150,67 @@ pub fn cjk_language(code: &str) -> bool {
     matches!(primary, "zh" | "yue" | "cmn" | "ja" | "ko")
 }
 
+/// Modèle à télécharger avant de servir : « Nemotron : à télécharger dans
+/// « Modèles et services » ».
+pub fn to_download(what: &str) -> String {
+    tr(
+        format!("{what} : à télécharger dans « Modèles et services »"),
+        format!("{what}: download it in “Models and services”"),
+        format!("{what}：请在“模型与服务”中下载"),
+    )
+}
+
+/// Nom d'un modèle d'écoute local dans les messages.
+pub fn asr_model(model: voxbridge_sherpa::asr::AsrModel) -> &'static str {
+    use voxbridge_sherpa::asr::AsrModel;
+    match model {
+        AsrModel::Nemotron => "Nemotron",
+        AsrModel::Cohere => "Cohere",
+        AsrModel::CohereNano => "Cohere Nano",
+        AsrModel::Silero => tr(
+            "Détecteur de parole Silero",
+            "Silero speech detector",
+            "Silero 语音检测器",
+        ),
+        AsrModel::Speakers => tr(
+            "Modèle d'empreinte de voix TitaNet",
+            "TitaNet voiceprint model",
+            "TitaNet 声纹模型",
+        ),
+        AsrModel::Diarizer => tr(
+            "Modèle de suivi des voix Nemotron 3 Diarization",
+            "Nemotron 3 Diarization speaker-tracking model",
+            "Nemotron 3 Diarization 说话人跟踪模型",
+        ),
+    }
+}
+
+/// Le modèle de traduction locale, dans les messages.
+pub fn hy_mt3_model() -> &'static str {
+    tr(
+        "Modèle de traduction Hy-MT3",
+        "Hy-MT3 translation model",
+        "Hy-MT3 翻译模型",
+    )
+}
+
+pub fn no_mic() -> &'static str {
+    tr("aucun micro trouvé", "no microphone found", "未找到麦克风")
+}
+
+pub fn no_gemini_key() -> &'static str {
+    tr(
+        "clé Gemini absente",
+        "Gemini key missing",
+        "缺少 Gemini 密钥",
+    )
+}
+
+/// Nom d'une langue de Pocket, comme dans les listes de langues.
+pub fn pocket_language(language: voxbridge_pocket::Language) -> String {
+    crate::gui::lang_name(&voxbridge_core::config::Lang::new(language.code()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -29,6 +29,7 @@ use voxbridge_sherpa::piper;
 use voxbridge_sherpa::stt::{self as local, LocalSubtitles, SubtitleModels};
 
 use crate::dictation::local::language;
+use crate::i18n::{self, tr};
 use crate::local_voice::{self, Speaker, Voice};
 use crate::subtitles::local_translation::{self as hy_mt3, LocalTranslator};
 
@@ -64,22 +65,40 @@ pub fn voice_rate(reader: LocalVoice) -> u32 {
 /// Voix Pocket de `target` : sa langue et le dossier, s'il est complet avec
 /// `voice`.
 pub fn pocket(target: &Lang, voice: &str) -> Result<(Language, PathBuf), String> {
-    let language = Language::from_code(target.as_str())
-        .ok_or_else(|| format!("pas de voix Pocket en « {} »", target.as_str()))?;
+    let language = Language::from_code(target.as_str()).ok_or_else(|| {
+        let code = target.as_str();
+        tr(
+            format!("pas de voix Pocket en « {code} »"),
+            format!("no Pocket voice in “{code}”"),
+            format!("没有“{code}”的 Pocket 语音"),
+        )
+    })?;
     if !voxbridge_pocket::VOICES.contains(&voice) {
-        return Err(format!("voix Pocket inconnue : « {voice} »"));
+        return Err(unknown_pocket_voice(voice));
     }
     let dir = voxbridge_pocket::installed(language, voice).ok_or_else(|| {
         if voxbridge_pocket::language_installed(language) {
-            format!(
-                "voix Pocket {} absente en {} (à côté de la voix, « Télécharger »)",
+            let (name, lang) = (
                 voxbridge_pocket::voice_label(voice),
-                language.label()
+                i18n::pocket_language(language),
+            );
+            tr(
+                format!(
+                    "voix Pocket {name} absente en {lang} (à côté de la voix, « Télécharger »)"
+                ),
+                format!(
+                    "Pocket voice {name} not downloaded for {lang} (next to the voice, “Download”)"
+                ),
+                format!("{lang}的 Pocket 语音 {name} 未下载（在语音旁点击“下载”）"),
             )
         } else {
-            format!(
-                "voix Pocket en {} absente (à côté de la langue, « Télécharger »)",
-                language.label()
+            let lang = i18n::pocket_language(language);
+            tr(
+                format!("voix Pocket en {lang} absente (à côté de la langue, « Télécharger »)"),
+                format!(
+                    "Pocket voice for {lang} not downloaded (next to the language, “Download”)"
+                ),
+                format!("{lang}的 Pocket 语音未下载（在语言旁点击“下载”）"),
             )
         }
     })?;
@@ -98,40 +117,39 @@ fn chosen_voice(
             let name = voxbridge_pocket::VOICES
                 .iter()
                 .find(|&&v| v == voice)
-                .ok_or_else(|| format!("voix Pocket inconnue : « {voice} »"))?;
+                .ok_or_else(|| unknown_pocket_voice(voice))?;
             Ok((Speaker::Pocket(language, name), dir))
         }
-        LocalVoice::Siwis if target.primary() != "fr" => {
-            Err("la voix siwis ne lit que le français".into())
-        }
+        LocalVoice::Siwis if target.primary() != "fr" => Err(tr(
+            "la voix siwis ne lit que le français",
+            "the siwis voice only reads French",
+            "siwis 语音只能朗读法语",
+        )
+        .into()),
         LocalVoice::Siwis => local_voice::dir(LocalVoice::Siwis)
             .map(|dir| (Speaker::Siwis, dir))
-            .ok_or_else(|| {
-                "voix siwis absente : à télécharger dans « Modèles et services »".to_owned()
-            }),
+            .ok_or_else(|| i18n::to_download(tr("Voix siwis", "siwis voice", "siwis 语音"))),
     }
 }
 
 /// Ce qui manque sur le disque (vérification rapide, pour l'interface) ;
 /// rien : prêt à essayer. La carte et llama.cpp sont vérifiés au démarrage.
 pub fn missing(incoming: &IncomingConfig) -> Option<String> {
-    let model = |m: AsrModel, name: &str| {
+    let model = |m: AsrModel| {
         m.local_dir()
             .is_none()
-            .then(|| format!("{name} absent : à télécharger dans « Modèles et services »"))
+            .then(|| i18n::to_download(i18n::asr_model(m)))
     };
     let listen = match incoming.local_asr {
-        LocalAsr::Nemotron => model(AsrModel::Nemotron, "modèle Nemotron"),
-        LocalAsr::Cohere => model(AsrModel::CohereNano, "modèle Cohere Nano")
-            .or_else(|| model(AsrModel::Cohere, "modèle Cohere")),
+        LocalAsr::Nemotron => model(AsrModel::Nemotron),
+        LocalAsr::Cohere => model(AsrModel::CohereNano).or_else(|| model(AsrModel::Cohere)),
     };
     listen
-        .or_else(|| model(AsrModel::Silero, "détecteur de parole Silero"))
+        .or_else(|| model(AsrModel::Silero))
         .or_else(|| {
-            hy_mt3::own_gguf().is_none().then(|| {
-                "modèle de traduction Hy-MT3 absent : à télécharger dans « Modèles et services »"
-                    .to_owned()
-            })
+            hy_mt3::own_gguf()
+                .is_none()
+                .then(|| i18n::to_download(i18n::hy_mt3_model()))
         })
         .or_else(|| {
             chosen_voice(
@@ -221,10 +239,18 @@ impl TranslationEngine for LocalEngine {
     }
 }
 
-fn installed(model: AsrModel, name: &str) -> Result<PathBuf, String> {
+fn installed(model: AsrModel) -> Result<PathBuf, String> {
     model
         .local_dir()
-        .ok_or_else(|| format!("{name} absent : à télécharger dans « Modèles et services »"))
+        .ok_or_else(|| i18n::to_download(i18n::asr_model(model)))
+}
+
+fn unknown_pocket_voice(voice: &str) -> String {
+    tr(
+        format!("voix Pocket inconnue : « {voice} »"),
+        format!("unknown Pocket voice: “{voice}”"),
+        format!("未知的 Pocket 语音：“{voice}”"),
+    )
 }
 
 /// Écoute jusqu'à l'arrêt ; `Err` : erreur qui arrête la traduction.
@@ -257,31 +283,21 @@ fn listen(
     let lang = language(engine.asr, &heard)?;
     let models = match engine.asr {
         LocalAsr::Nemotron => SubtitleModels::Nemotron(Nemotron::load(
-            &installed(AsrModel::Nemotron, "modèle Nemotron")?,
+            &installed(AsrModel::Nemotron)?,
             NEMOTRON_THREADS,
         )?),
         LocalAsr::Cohere => {
-            let spawn = |model, name, file: &str, threads| {
-                CohereWorker::spawn(installed(model, name)?.join(file), threads)
+            let spawn = |model, file: &str, threads| {
+                CohereWorker::spawn(installed(model)?.join(file), threads)
                     .map_err(|e| e.to_string())
             };
             SubtitleModels::Cohere {
-                nano: spawn(
-                    AsrModel::CohereNano,
-                    "modèle Cohere Nano",
-                    asr::COHERE_NANO.0,
-                    asr::NANO_THREADS,
-                )?,
-                last: spawn(
-                    AsrModel::Cohere,
-                    "modèle Cohere",
-                    asr::COHERE.0,
-                    asr::cohere_threads(),
-                )?,
+                nano: spawn(AsrModel::CohereNano, asr::COHERE_NANO.0, asr::NANO_THREADS)?,
+                last: spawn(AsrModel::Cohere, asr::COHERE.0, asr::cohere_threads())?,
             }
         }
     };
-    let silero = installed(AsrModel::Silero, "détecteur de parole Silero")?.join(asr::SILERO.0);
+    let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
     let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
     let mut pipeline = LocalSubtitles::new(models, vad, &lang);
     // Morceaux courts : la voix suit l'orateur de plus près.
@@ -317,7 +333,12 @@ fn listen(
         }
         Err(_) => {
             finish_voice(voice);
-            return Err("voix locale arrêtée au chargement".into());
+            return Err(tr(
+                "voix locale arrêtée au chargement",
+                "the local voice stopped while loading",
+                "本地语音在加载时停止",
+            )
+            .into());
         }
     }
     let _ = events.send(EngineEvent::Status {
@@ -356,7 +377,12 @@ fn listen(
         translator.feed(heard);
         let translated = translator.poll();
         if translator.untranslated() {
-            result = Err("traduction locale en panne : traduction arrêtée".into());
+            result = Err(tr(
+                "traduction locale en panne : traduction arrêtée",
+                "local translation failed: translation stopped",
+                "本地翻译出错：翻译已停止",
+            )
+            .into());
             break;
         }
         if let Err(why) = relay(translated, side, events, &say) {
@@ -431,9 +457,11 @@ fn speak(
     let mut voice = match Voice::load(speaker, &dir) {
         Ok(voice) if voice.sample_rate() == rate => voice,
         Ok(voice) => {
-            let _ = loaded.send(Err(format!(
-                "voix {label} à {} Hz, {rate} attendus",
-                voice.sample_rate()
+            let got = voice.sample_rate();
+            let _ = loaded.send(Err(tr(
+                format!("voix {label} à {got} Hz, {rate} attendus"),
+                format!("{label} voice at {got} Hz, {rate} expected"),
+                format!("{label} 语音为 {got} Hz，应为 {rate}"),
             )));
             return;
         }
@@ -479,7 +507,11 @@ fn speak(
         if let Err(why) = spoken {
             let _ = events.send(EngineEvent::Notice {
                 side,
-                message: format!("voix {label} : {why} ; phrase sautée"),
+                message: tr(
+                    format!("voix {label} : {why} ; phrase sautée"),
+                    format!("{label} voice: {why}; sentence skipped"),
+                    format!("{label} 语音：{why}；已跳过该句"),
+                ),
             });
         }
     }

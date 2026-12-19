@@ -395,7 +395,7 @@ fn ordered_in(lang: Ui, list: &'static [Row], zh_order: &[&str]) -> Vec<Entry> {
 }
 
 /// « français » ; le code pour une langue absente de la liste.
-pub(super) fn lang_name(value: &Lang) -> String {
+pub(crate) fn lang_name(value: &Lang) -> String {
     LANGUAGES
         .iter()
         .chain(SPEECH)

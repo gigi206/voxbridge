@@ -12,6 +12,8 @@ use voxbridge_core::catalog::{Activity, Chains, Unrepresentable};
 use voxbridge_core::config::AppConfig;
 use voxbridge_core::settings::{self as file, Settings};
 
+use crate::i18n::tr;
+
 const OLD: &str = "config.toml";
 const NEW: &str = "settings.toml";
 
@@ -64,7 +66,11 @@ pub fn peek() -> AppConfig {
 /// Enregistre `cfg` (`before` : les réglages du dernier enregistrement ou
 /// du lancement). Une activité inchangée garde sa chaîne telle que lue.
 pub fn save(before: &AppConfig, cfg: &AppConfig, stored: &mut Stored) -> Result<(), String> {
-    let dir = config_dir().ok_or("dossier de configuration introuvable")?;
+    let dir = config_dir().ok_or(tr(
+        "dossier de configuration introuvable",
+        "configuration folder not found",
+        "找不到配置文件夹",
+    ))?;
     save_to(&dir, before, cfg, stored)
 }
 
@@ -74,7 +80,11 @@ fn load_from(dir: &Path, set_aside: bool) -> (AppConfig, Stored, Option<String>)
     let settings = match std::fs::read_to_string(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => migrate(dir, &mut warnings),
         Err(e) => {
-            warnings.push(format!("{NEW} illisible ({e}) : réglages repris de {OLD}"));
+            warnings.push(tr(
+                format!("{NEW} illisible ({e}) : réglages repris de {OLD}"),
+                format!("{NEW} unreadable ({e}): settings taken from {OLD}"),
+                format!("无法读取 {NEW}（{e}）：已沿用 {OLD} 中的设置"),
+            ));
             migrate(dir, &mut warnings)
         }
         Ok(text) => match file::from_text(&text) {
@@ -83,15 +93,28 @@ fn load_from(dir: &Path, set_aside: bool) -> (AppConfig, Stored, Option<String>)
                 let kept = if set_aside {
                     let backup = dir.join(format!("{NEW}.bak"));
                     match std::fs::rename(&path, &backup) {
-                        Ok(()) => format!("ancien fichier gardé dans {}", backup.display()),
-                        Err(e) => format!("ancien fichier non mis de côté : {e}"),
+                        Ok(()) => {
+                            let backup = backup.display();
+                            tr(
+                                format!("ancien fichier gardé dans {backup}"),
+                                format!("old file kept in {backup}"),
+                                format!("旧文件保存在 {backup}"),
+                            )
+                        }
+                        Err(e) => tr(
+                            format!("ancien fichier non mis de côté : {e}"),
+                            format!("old file not set aside: {e}"),
+                            format!("旧文件未能另存：{e}"),
+                        ),
                     }
                 } else {
-                    "fichier laissé tel quel".to_owned()
+                    tr("fichier laissé tel quel", "file left as is", "文件保持原样").to_owned()
                 };
-                warnings.push(format!(
-                    "{NEW} illisible ({}) : réglages repris de {OLD} ; {kept}",
-                    e.message()
+                let why = e.message();
+                warnings.push(tr(
+                    format!("{NEW} illisible ({why}) : réglages repris de {OLD} ; {kept}"),
+                    format!("{NEW} unreadable ({why}): settings taken from {OLD}; {kept}"),
+                    format!("无法读取 {NEW}（{why}）：已沿用 {OLD} 中的设置；{kept}"),
                 ));
                 migrate(dir, &mut warnings)
             }
@@ -111,7 +134,11 @@ fn migrate(dir: &Path, warnings: &mut Vec<String>) -> Settings {
     let cfg = match std::fs::read_to_string(dir.join(OLD)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => AppConfig::default(),
         Err(e) => {
-            warnings.push(format!("{OLD} illisible ({e}) : réglages par défaut"));
+            warnings.push(tr(
+                format!("{OLD} illisible ({e}) : réglages par défaut"),
+                format!("{OLD} unreadable ({e}): default settings"),
+                format!("无法读取 {OLD}（{e}）：使用默认设置"),
+            ));
             AppConfig::default()
         }
         Ok(text) => match toml::from_str::<AppConfig>(&text) {
@@ -120,9 +147,13 @@ fn migrate(dir: &Path, warnings: &mut Vec<String>) -> Settings {
                 cfg
             }
             Err(e) => {
-                warnings.push(format!(
-                    "{OLD} illisible ({}) : réglages par défaut, fichier laissé tel quel",
-                    e.message()
+                let why = e.message();
+                warnings.push(tr(
+                    format!(
+                        "{OLD} illisible ({why}) : réglages par défaut, fichier laissé tel quel"
+                    ),
+                    format!("{OLD} unreadable ({why}): default settings, file left as is"),
+                    format!("无法读取 {OLD}（{why}）：使用默认设置，文件保持原样"),
                 ));
                 AppConfig::default()
             }
@@ -133,11 +164,11 @@ fn migrate(dir: &Path, warnings: &mut Vec<String>) -> Settings {
 
 fn activity_name(a: Activity) -> &'static str {
     match a {
-        Activity::MyVoice => "ma voix traduite",
-        Activity::AppAudio => "le son d'une appli",
-        Activity::Conversation => "la conversation",
-        Activity::Dictation => "la dictée",
-        Activity::Reading => "la lecture à voix haute",
+        Activity::MyVoice => tr("ma voix traduite", "my translated voice", "翻译我的声音"),
+        Activity::AppAudio => tr("le son d'une appli", "an app's sound", "应用声音"),
+        Activity::Conversation => tr("la conversation", "the conversation", "对话"),
+        Activity::Dictation => tr("la dictée", "dictation", "听写"),
+        Activity::Reading => tr("la lecture à voix haute", "reading aloud", "朗读"),
     }
 }
 
@@ -146,9 +177,14 @@ fn describe(settings: &Settings) -> Vec<String> {
     let mut lines = Vec::new();
     if settings.newer() {
         lines.push(
-            "Réglages écrits par une version plus récente de voxbridge : lus, mais aucun \
-             changement ne sera enregistré."
-                .to_owned(),
+            tr(
+                "Réglages écrits par une version plus récente de voxbridge : lus, mais aucun \
+                 changement ne sera enregistré.",
+                "Settings written by a newer version of voxbridge: read, but no change will be \
+                 saved.",
+                "设置由较新版本的 voxbridge 写入：已读取，但不会保存任何更改。",
+            )
+            .to_owned(),
         );
     }
     let (shared, other): (Vec<_>, Vec<_>) = settings
@@ -157,17 +193,28 @@ fn describe(settings: &Settings) -> Vec<String> {
         .partition(|(_, e)| *e == Unrepresentable::SharedTranscribeModel);
     if !shared.is_empty() {
         lines.push(
-            "Les sous-titres prennent le modèle de transcription Gemini de la dictée (un seul \
-             pour les deux)."
-                .to_owned(),
+            tr(
+                "Les sous-titres prennent le modèle de transcription Gemini de la dictée (un seul \
+                 pour les deux).",
+                "Subtitles use dictation's Gemini transcription model (one for both).",
+                "字幕使用听写的 Gemini 转写模型（两者共用一个）。",
+            )
+            .to_owned(),
         );
     }
     if !other.is_empty() {
         let names: Vec<&str> = other.iter().map(|(a, _)| activity_name(*a)).collect();
-        lines.push(format!(
-            "Moteurs de {} inconnus de cette version : réglages par défaut en attendant, ceux \
-             du fichier sont gardés.",
-            names.join(", ")
+        let names = names.join(tr(", ", ", ", "、"));
+        lines.push(tr(
+            format!(
+                "Moteurs de {names} inconnus de cette version : réglages par défaut en attendant, \
+                 ceux du fichier sont gardés."
+            ),
+            format!(
+                "Engines for {names} unknown to this version: default settings for now, those in \
+                 the file are kept."
+            ),
+            format!("此版本无法识别{names}的引擎：暂用默认设置，文件中的设置会保留。"),
         ));
     }
     lines
@@ -180,9 +227,12 @@ fn save_to(
     stored: &mut Stored,
 ) -> Result<(), String> {
     if stored.newer {
-        return Err(
-            "réglages écrits par une version plus récente de voxbridge : non enregistrés".into(),
-        );
+        return Err(tr(
+            "réglages écrits par une version plus récente de voxbridge : non enregistrés",
+            "settings written by a newer version of voxbridge: not saved",
+            "设置由较新版本的 voxbridge 写入：未保存",
+        )
+        .into());
     }
     // Les chaînes suivent `cfg` même si l'écriture échoue : le prochain
     // enregistrement part de là.

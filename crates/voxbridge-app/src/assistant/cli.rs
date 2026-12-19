@@ -112,7 +112,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
                 .find(|s| s.name == *name || s.id == *name)
             {
                 Some(s) => Ok(Some(s.id.clone())),
-                None => bail!("aucun service « {name} » dans les Options"),
+                None => bail!("aucun service « {name} » dans « Modèles et services »"),
             },
         }
     };
@@ -144,7 +144,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
             .iter()
             .find(|s| s.name == *name || s.id == *name)
         else {
-            bail!("aucun service « {name} » dans les Options");
+            bail!("aucun service « {name} » dans « Modèles et services »");
         };
         cfg.triage.service = Some(service.id.clone());
     }
@@ -156,7 +156,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
                 .find(|s| s.name == *name || s.id == *name)
             {
                 Some(s) => Some(s.id.clone()),
-                None => bail!("aucun service « {name} » dans les Options"),
+                None => bail!("aucun service « {name} » dans « Modèles et services »"),
             },
             None => None,
         };
