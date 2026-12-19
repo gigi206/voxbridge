@@ -1228,9 +1228,9 @@ impl VoxApp {
 }
 
 impl VoxApp {
-    /// Un moteur peut servir au lancement : sa clé est trouvée (Gemini, ou
-    /// celle de son service) ; d3-mini est téléchargé (sinon il est écarté
-    /// et son secours reçoit chaque réplique).
+    /// Un moteur peut servir au lancement : il est réglé, sa clé est trouvée
+    /// (Gemini, ou celle de son service) ; d3-mini est téléchargé (sinon il
+    /// est écarté et son secours reçoit chaque réplique).
     pub(super) fn engine_ready(&mut self) -> impl Fn(&usages::Engine) -> bool + use<> {
         let keys = self.service_keys();
         let gemini = self.key.is_some();
@@ -1238,6 +1238,10 @@ impl VoxApp {
             .into_iter()
             .all(|m| self.local_models.present(m));
         move |e| {
+            // Mal réglé (service retiré, adresse ou modèle manquant).
+            if e.sink == Sink::Nowhere {
+                return false;
+            }
             if e.parts.contains(&LocalPart::D3Mini) && !d3_mini {
                 return false;
             }

@@ -128,10 +128,9 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T
         })
         .collect();
     let total = widths.iter().sum::<f32>() + 2.0 * pad;
-    // Deux sélecteurs posés de la même façon (une ligne de réglage chacun)
-    // ont le même `ui.id()` : leurs libellés les distinguent.
-    let labels: Vec<&str> = options.iter().map(|(_, label)| *label).collect();
-    let base = ui.id().with(("segmented", labels));
+    // Pour les clics, un identifiant propre à ce sélecteur : des `Ui` frères
+    // (une ligne de réglage chacun) partagent leur `ui.id()`.
+    let base = ui.next_auto_id().with("segmented");
     let (rect, _) = ui.allocate_exact_size(vec2(total, 34.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(9), p.well);

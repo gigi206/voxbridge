@@ -1266,7 +1266,13 @@ impl VoxApp {
                 let rect = Rect::from_min_size(pos2(x, area.top()), vec2(unit * w, height));
                 x += rect.width() + GAP;
                 let resp = ui
-                    .interact(rect, ui.id().with(("etape", tile.kind)), Sense::click())
+                    // L'activité distingue deux chaînes d'une même page
+                    // (conversation et assistant).
+                    .interact(
+                        rect,
+                        ui.id().with(("etape", cs.activity, tile.kind)),
+                        Sense::click(),
+                    )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
                 paint_tile(ui, rect, tile, resp.hovered(), open);

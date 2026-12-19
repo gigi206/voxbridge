@@ -156,7 +156,7 @@ fn decision_engine(
     };
     match resolved {
         Err(EndpointError::Incomplete) => missing("adresse ou modèle manquant"),
-        Err(EndpointError::ServiceGone(_)) => missing("service retiré des Options"),
+        Err(EndpointError::ServiceGone(_)) => missing("service retiré"),
         Err(e @ EndpointError::NotText(_)) => missing(&e.to_string()),
         Ok(ep) => {
             let name = ep
@@ -198,7 +198,7 @@ fn text_engine(resolved: &Result<TextEndpoint, EndpointError>) -> Engine {
         },
         Err(e) => Engine {
             label: match e {
-                EndpointError::ServiceGone(_) => "service retiré des Options".to_owned(),
+                EndpointError::ServiceGone(_) => "service retiré".to_owned(),
                 other => other.to_string(),
             },
             sink: Sink::Nowhere,
@@ -903,7 +903,7 @@ mod tests {
         let gone = triage_engine(&via, &[]);
         assert_eq!(
             (gone.label.as_str(), gone.sink),
-            ("service retiré des Options", Sink::Nowhere)
+            ("service retiré", Sink::Nowhere)
         );
     }
 }

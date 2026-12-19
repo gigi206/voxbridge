@@ -191,6 +191,9 @@ impl VoxApp {
                 tr("Voir un aperçu", "Show a preview", "显示预览"),
             )
         };
+        // Une session affiche déjà la sienne (qui suit les changements) :
+        // pas de seconde fenêtre par-dessus.
+        let session = self.subtitles.busy() || self.assistant.busy() || self.incoming.running();
         let mut clicked = false;
         kit::section_head(
             ui,
@@ -202,7 +205,19 @@ impl VoxApp {
             ),
             190.0,
             |ui| {
-                clicked = kit::button(ui, icon, label, kit::Button::Quiet, true).clicked();
+                clicked = kit::button(
+                    ui,
+                    icon,
+                    label,
+                    kit::Button::Quiet,
+                    showing || !session,
+                )
+                .on_disabled_hover_text(tr(
+                    "Une session est en cours : sa superposition, si elle est affichée, suit vos changements.",
+                    "A session is running: its overlay, if shown, follows your changes.",
+                    "会话正在进行：如果它显示了屏幕叠加，会随您的更改变化。",
+                ))
+                .clicked();
             },
         );
         if clicked {
@@ -343,7 +358,7 @@ impl VoxApp {
             |ui| self.change_keys_button(ui),
         );
         ui.add_space(12.0);
-        let state = self.shortcut_state();
+        let state = dev_shortcuts().unwrap_or_else(|| self.shortcut_state());
         let known = |k: Option<&String>| k.filter(|k| !k.is_empty()).cloned();
         let dictation = state
             .triggers
@@ -462,32 +477,32 @@ impl VoxApp {
                     std::iter::once(&u.choice).chain(&u.backups).collect();
                 let at = engines.iter().position(|e| ready(e));
                 let choice = &u.choice.label;
-                // Ce qui manque au choix : son modèle (sur cet ordinateur) ou
-                // sa clé (en ligne).
-                let lacks = if u.choice.sink == Sink::Local {
-                    tr(
-                        "modèle pas téléchargé",
-                        "model not downloaded",
-                        "模型未下载",
-                    )
-                } else {
-                    tr("clé manquante", "key missing", "缺少密钥")
+                // Ce qui manque au choix : son modèle (sur cet ordinateur), sa
+                // clé (en ligne) ; mal réglé, son libellé le dit déjà.
+                let why = match u.choice.sink {
+                    Sink::Nowhere => choice.clone(),
+                    Sink::Local => tr(
+                        format!("{choice} : modèle pas téléchargé"),
+                        format!("{choice}: model not downloaded"),
+                        format!("{choice}：模型未下载"),
+                    ),
+                    _ => tr(
+                        format!("{choice} : clé manquante"),
+                        format!("{choice}: key missing"),
+                        format!("{choice}：缺少密钥"),
+                    ),
                 };
-                let mut sub = match at {
+                let head = match at {
                     Some(0) => choice.clone(),
                     Some(i) => {
                         let relay = &engines[i].label;
                         tr(
-                            format!("{choice} : {lacks} ; {relay} prend le relais."),
-                            format!("{choice}: {lacks}; {relay} takes over."),
-                            format!("{choice}：{lacks}；由 {relay} 接替。"),
+                            format!("{why} ; {relay} prend le relais"),
+                            format!("{why}; {relay} takes over"),
+                            format!("{why}；由 {relay} 接替"),
                         )
                     }
-                    None => tr(
-                        format!("{choice} : {lacks}."),
-                        format!("{choice}: {lacks}."),
-                        format!("{choice}：{lacks}。"),
-                    ),
+                    None => why,
                 };
                 let served = at.and_then(|i| destination(engines[i]));
                 let mut later: Vec<String> = Vec::new();
@@ -500,14 +515,18 @@ impl VoxApp {
                         later.push(d);
                     }
                 }
-                if !later.is_empty() {
+                let sub = if !later.is_empty() {
                     let later = later.join(", ");
-                    sub = tr(
-                        format!("{sub} En secours seulement : {later}."),
-                        format!("{sub} Only as a backup: {later}."),
-                        format!("{sub} 仅作备用：{later}。"),
-                    );
-                }
+                    tr(
+                        format!("{head} ; en secours seulement : {later}."),
+                        format!("{head}; only as a backup: {later}."),
+                        format!("{head}；仅作备用：{later}。"),
+                    )
+                } else if at == Some(0) {
+                    head
+                } else {
+                    tr(format!("{head}."), format!("{head}."), format!("{head}。"))
+                };
                 let badge = match (at, &served) {
                     (None, _) => kit::Badge::new(
                         icons::WARNING,
@@ -719,6 +738,35 @@ impl VoxApp {
             self.follow_theme(ui.ctx());
         }
     }
+}
+
+/// Développement : `VOXBRIDGE_SHORTCUTS=gnome|refus|erreur` montre dans
+/// Réglages les touches données par GNOME, refusées, ou une erreur du portail
+/// (sans ouvrir de session du portail).
+fn dev_shortcuts() -> Option<crate::shortcuts::ShortcutState> {
+    use crate::dictation::portal::Triggers;
+    use crate::shortcuts::ShortcutState;
+    let given = |dictation: Option<&str>, assistant: Option<&str>| {
+        Some(Triggers {
+            dictation: dictation.map(str::to_owned),
+            assistant: assistant.map(str::to_owned),
+        })
+    };
+    Some(match std::env::var("VOXBRIDGE_SHORTCUTS").ok()?.as_str() {
+        "gnome" => ShortcutState {
+            triggers: given(Some("Super+D"), Some("Ctrl+Alt+A")),
+            ..Default::default()
+        },
+        "refus" => ShortcutState {
+            triggers: given(Some("Ctrl+Alt+Espace"), None),
+            ..Default::default()
+        },
+        "erreur" => ShortcutState {
+            error: Some("Le portail des raccourcis ne répond pas.".to_owned()),
+            ..Default::default()
+        },
+        _ => return None,
+    })
 }
 
 /// Un raccourci : ce qu'il fait et ses touches (`keys` : celles que GNOME a
