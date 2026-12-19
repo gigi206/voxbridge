@@ -69,13 +69,19 @@ impl Default for ChainView {
 pub(super) struct ChainViews {
     app: ChainView,
     voice: ChainView,
+    conversation: ChainView,
+    dictation: ChainView,
+    reading: ChainView,
 }
 
 impl ChainViews {
     pub(super) fn get(&mut self, activity: Activity) -> &mut ChainView {
         match activity {
             Activity::MyVoice => &mut self.voice,
-            _ => &mut self.app,
+            Activity::AppAudio => &mut self.app,
+            Activity::Conversation => &mut self.conversation,
+            Activity::Dictation => &mut self.dictation,
+            Activity::Reading => &mut self.reading,
         }
     }
 }
@@ -122,6 +128,15 @@ impl ChainState {
             .with(|cx| catalog::check_chain(self.activity, &[step], &self.langs, cx))
             .first()
             .is_some_and(Availability::usable)
+    }
+
+    /// Ce que vaut `pick` à la place de `slot`, ici et maintenant.
+    pub(super) fn availability(&self, slot: Slot, pick: &Pick) -> Availability {
+        let step = catalog::Step::new(slot, pick.clone());
+        self.world
+            .with(|cx| catalog::check_chain(self.activity, &[step], &self.langs, cx))
+            .pop()
+            .unwrap_or(Availability::Unknown)
     }
 
     /// Ce que la page sait de plus et qui empêche de démarrer (un appareil
@@ -237,6 +252,8 @@ pub(super) enum Need {
     Optional,
     /// Le tri ne tourne pas sans (l'assistant, si : chaque réplique part).
     Triage,
+    /// Le relais de la dictée, si Gemini ne répond pas.
+    Relay,
 }
 
 /// Où la page ajoute à la liste d'une étape de moteur : sous son titre
@@ -384,6 +401,16 @@ fn engine_detail(activity: Activity, engine: &EngineId) -> &'static str {
         EngineId::Gemini(GeminiFamily::Speech) => {
             tr("Voix de Google.", "Google voice.", "Google 语音。")
         }
+        EngineId::Nemotron if activity == Activity::Dictation => tr(
+            "Le plus rapide : le texte arrive presque aussitôt.",
+            "The fastest: the text comes almost at once.",
+            "最快：文字几乎立即出现。",
+        ),
+        EngineId::Cohere if activity == Activity::Dictation => tr(
+            "Plus juste, un peu plus lent ; plus de mémoire.",
+            "More accurate, a little slower; more memory.",
+            "更准确，稍慢；占用更多内存。",
+        ),
         EngineId::Nemotron if activity == Activity::Conversation => tr(
             "Rapide et léger, un peu moins juste.",
             "Fast and light, a little less accurate.",
@@ -468,7 +495,7 @@ fn place_badge(sink: &Sink) -> Badge {
 
 /// Peut-on prendre ce choix (il pourra servir, au besoin après un
 /// téléchargement ou une clé) ?
-fn selectable(a: &Availability) -> bool {
+pub(super) fn selectable(a: &Availability) -> bool {
     match a {
         Availability::Ready | Availability::Download(_) => true,
         Availability::Model(state) => *state == State::NoKey || !state.unavailable(),
@@ -515,13 +542,21 @@ impl VoxApp {
         let world = self.world(activity, &langs);
         let steps = catalog::active(activity, &chain, &langs, app);
         let states = world.with(|cx| catalog::check_chain(activity, &steps, &langs, cx));
-        let missing = self.missing_models(activity, &steps, &states);
-        let stuck = self.stuck_steps(&steps, &states, false);
+        // La correction de la dictée n'empêche rien : sans elle, le texte est
+        // écrit tel que reconnu (la page le dit).
+        let (gating, gating_states): (Vec<catalog::Step>, Vec<Availability>) = steps
+            .iter()
+            .cloned()
+            .zip(states.iter().cloned())
+            .filter(|(s, _)| !(activity == Activity::Dictation && s.slot == Slot::Correct))
+            .unzip();
+        let missing = self.missing_models(activity, &gating, &gating_states);
+        let stuck = self.stuck_steps(&gating, &gating_states, false);
         // Clé absente : bloque, sauf si un relais prêt prend la suite (les
         // sous-titres passent alors au moteur local).
-        let keyless: Vec<&catalog::Step> = steps
+        let keyless: Vec<&catalog::Step> = gating
             .iter()
-            .zip(&states)
+            .zip(&gating_states)
             .filter(|(_, a)| matches!(a, Availability::Model(State::NoKey)))
             .map(|(s, _)| s)
             .collect();
@@ -1049,6 +1084,18 @@ impl VoxApp {
     }
 
     /// Ce qui manque à un choix, en une pastille.
+    /// Pastille d'un choix pris hors des listes du registre (le relais de la
+    /// dictée) : où vont ses données s'il peut servir, sinon ce qui manque.
+    pub(super) fn pick_badge(&mut self, cs: &ChainState, slot: Slot, pick: &Pick) -> Option<Badge> {
+        match cs.availability(slot, pick) {
+            Availability::Ready => Some(place_badge(&pick.sink(&self.cfg.services))),
+            Availability::Model(s) if !s.unavailable() => {
+                Some(place_badge(&pick.sink(&self.cfg.services)))
+            }
+            other => self.availability_badge(&other, slot, &cs.langs),
+        }
+    }
+
     fn availability_badge(&mut self, a: &Availability, slot: Slot, langs: &Langs) -> Option<Badge> {
         let p = pal();
         // Écoute qui ne reconnaît pas la langue d'elle-même : il suffit de
@@ -1827,15 +1874,22 @@ impl VoxApp {
             );
             ui.add_space(6.0);
         }
-        let (icon, color, text) = if cs.activity == Activity::Conversation {
-            let (sent, text) = self.online_text(super::CONVERSATION_USAGES);
-            if sent {
-                (icons::CLOUD, p.cloud, text)
-            } else {
-                (icons::SHIELD_CHECK, p.local, text)
+        // Conversation et dictée : relais et clés comptés ([`usages`]).
+        let usages = match cs.activity {
+            Activity::Conversation => Some(super::CONVERSATION_USAGES),
+            Activity::Dictation => Some(super::DICTATION_USAGES),
+            _ => None,
+        };
+        let (icon, color, text) = match usages {
+            Some(names) => {
+                let (sent, text) = self.online_text(names);
+                if sent {
+                    (icons::CLOUD, p.cloud, text)
+                } else {
+                    (icons::SHIELD_CHECK, p.local, text)
+                }
             }
-        } else {
-            privacy(cs.activity, &cs.steps, &self.cfg.services)
+            None => privacy(cs.activity, &cs.steps, &self.cfg.services),
         };
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(icon).font(regular(16.0)).color(color));
@@ -1868,7 +1922,7 @@ impl VoxApp {
         need: Need,
     ) {
         let p = pal();
-        let tone = if need == Need::Optional {
+        let tone = if matches!(need, Need::Optional | Need::Relay) {
             p.sub
         } else {
             p.warn
@@ -1931,6 +1985,19 @@ impl VoxApp {
                                     "Une seule fois : ensuite tout reste sur cet ordinateur.",
                                     "Only once: then everything stays on this computer.",
                                     "只需一次：之后全部保留在本机。",
+                                ),
+                            )
+                        } else if need == Need::Relay {
+                            (
+                                tr(
+                                    "Conseillé pour le relais",
+                                    "Recommended for the backup",
+                                    "建议为备用引擎下载",
+                                ),
+                                tr(
+                                    "Sans lui, rien n'est écrit quand Gemini ne répond pas. Une seule fois : ensuite tout reste sur cet ordinateur.",
+                                    "Without it, nothing is written when Gemini doesn't answer. Only once: then everything stays on this computer.",
+                                    "没有它，Gemini 无响应时不会写出任何内容。只需一次：之后全部保留在本机。",
                                 ),
                             )
                         } else if need == Need::Triage {

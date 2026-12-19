@@ -30,6 +30,7 @@ mod assistant_page;
 mod chain;
 mod conversation_page;
 mod dictation;
+mod dictation_page;
 mod languages;
 mod local_models;
 mod models;
@@ -47,6 +48,8 @@ const CONVERSATION_USAGES: &[&str] = &[
     usages::SUBTITLES_TRANSLATED,
     usages::SPEAKERS,
 ];
+/// … pendant une dictée : sous sa chaîne.
+const DICTATION_USAGES: &[&str] = &[usages::DICTATION, usages::DICTATION_FIX];
 /// … et pour l'assistant : dans son panneau.
 const ASSISTANT_USAGES: &[&str] = &[
     usages::RECAP,
@@ -1218,7 +1221,7 @@ impl VoxApp {
             Page::Voice => self.voice_page(ui, ctx),
             Page::App => self.app_page(ui, ctx),
             Page::Conversation => self.conversation_page(ui, ctx),
-            Page::Dictation => theme::card(ui, |ui| self.dictation_card(ui)),
+            Page::Dictation => self.dictation_page(ui, ctx),
             Page::Reading => theme::card(ui, |ui| self.reading_card(ui, ctx)),
             Page::Models => theme::card(ui, |ui| self.options_card(ui)),
         }
@@ -1238,8 +1241,9 @@ impl VoxApp {
         let names: &[&str] = match self.page {
             Page::Conversation if self.subtitles.phase() != subtitles::Phase::Idle => &session,
             // Ces pages disent elles-mêmes ce qui part en ligne, sous la chaîne.
-            Page::Voice | Page::App | Page::Conversation => return String::new(),
-            Page::Dictation => &[usages::DICTATION, usages::DICTATION_FIX],
+            Page::Voice | Page::App | Page::Conversation | Page::Dictation => {
+                return String::new();
+            }
             Page::Reading => &[usages::READING],
             Page::Models => {
                 return tr(

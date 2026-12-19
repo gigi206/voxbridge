@@ -5,7 +5,7 @@
 use eframe::egui::{self, Color32, Margin, RichText, Ui, vec2};
 use voxbridge_core::catalog::{Activity, EngineId, Slot};
 use voxbridge_core::config::{
-    EngineKind, HIBIKI_CFG_RANGE, OWN_APP_NAME, Side, VIRTUAL_MIC_DESCRIPTION,
+    AppConfig, EngineKind, HIBIKI_CFG_RANGE, OWN_APP_NAME, Side, VIRTUAL_MIC_DESCRIPTION,
     VIRTUAL_MIC_NODE_NAME,
 };
 
@@ -140,12 +140,13 @@ impl VoxApp {
     }
 
     fn mic_absent(&self) -> bool {
+        self.mic_unplugged(self.cfg.outgoing.mic.as_ref())
+    }
+
+    /// Le micro choisi (`None` : celui par défaut) n'est pas branché.
+    pub(super) fn mic_unplugged(&self, chosen: Option<&String>) -> bool {
         let mics = self.mics();
-        self.cfg
-            .outgoing
-            .mic
-            .as_ref()
-            .is_some_and(|m| !mics.iter().any(|(n, _)| n == m))
+        chosen.is_some_and(|m| !mics.iter().any(|(n, _)| n == m))
     }
 
     /// Nom du micro par défaut du système, s'il est connu.
@@ -157,8 +158,30 @@ impl VoxApp {
     }
 
     fn voice_tiles(&mut self, cs: &ChainState) -> Vec<Tile> {
+        let mut tiles = vec![self.mic_tile(self.cfg.outgoing.mic.as_ref())];
+        tiles.extend(self.engine_tiles(cs));
+        tiles.push(Tile {
+            kind: TileKind::Output,
+            icon: icons::WAVEFORM,
+            stage: tr("Vers l'appel", "To the call", "送往通话").into(),
+            name: VIRTUAL_MIC_DESCRIPTION.into(),
+            detail: tr(
+                "À choisir comme micro dans l'appli d'appel.",
+                "Pick it as the microphone in your call app.",
+                "在通话应用中把它选为麦克风。",
+            )
+            .into(),
+            badge: None,
+            wanting: false,
+        });
+        tiles
+    }
+
+    /// L'étape « Micro » d'une chaîne : le micro choisi (`None` : celui par
+    /// défaut).
+    pub(super) fn mic_tile(&self, chosen: Option<&String>) -> Tile {
         let mics = self.mics();
-        let (name, detail, wanting) = match &self.cfg.outgoing.mic {
+        let (name, detail, wanting) = match chosen {
             None => (
                 tr("Micro par défaut", "Default microphone", "默认麦克风").to_owned(),
                 self.default_mic(&mics).unwrap_or_default(),
@@ -178,7 +201,7 @@ impl VoxApp {
                 ),
             },
         };
-        let mut tiles = vec![Tile {
+        Tile {
             kind: TileKind::Source,
             icon: icons::MICROPHONE,
             stage: tr("Micro", "Microphone", "麦克风").into(),
@@ -186,23 +209,7 @@ impl VoxApp {
             detail,
             badge: None,
             wanting,
-        }];
-        tiles.extend(self.engine_tiles(cs));
-        tiles.push(Tile {
-            kind: TileKind::Output,
-            icon: icons::WAVEFORM,
-            stage: tr("Vers l'appel", "To the call", "送往通话").into(),
-            name: VIRTUAL_MIC_DESCRIPTION.into(),
-            detail: tr(
-                "À choisir comme micro dans l'appli d'appel.",
-                "Pick it as the microphone in your call app.",
-                "在通话应用中把它选为麦克风。",
-            )
-            .into(),
-            badge: None,
-            wanting: false,
-        });
-        tiles
+        }
     }
 
     /// Listes des extrémités : le micro, et ce qu'il faut faire du micro
@@ -212,25 +219,31 @@ impl VoxApp {
             return;
         }
         match kind {
-            TileKind::Source => self.mic_list(ui),
+            TileKind::Source => self.mic_list(
+                ui,
+                tr(
+                    "Celui dont la voix est traduite.",
+                    "The one whose voice is translated.",
+                    "要翻译其声音的麦克风。",
+                ),
+                |cfg| &mut cfg.outgoing.mic,
+            ),
             TileKind::Output => translated_mic_help(ui),
             TileKind::Engine(_) | TileKind::Backup(_) => {}
         }
     }
 
-    fn mic_list(&mut self, ui: &mut Ui) {
-        kit::popup_title(
-            ui,
-            tr("Votre micro", "Your microphone", "您的麦克风"),
-            tr(
-                "Celui dont la voix est traduite.",
-                "The one whose voice is translated.",
-                "要翻译其声音的麦克风。",
-            ),
-        );
+    /// Liste des micros : `field` est le réglage qu'elle change.
+    pub(super) fn mic_list(
+        &mut self,
+        ui: &mut Ui,
+        sub: &str,
+        field: fn(&mut AppConfig) -> &mut Option<String>,
+    ) {
+        kit::popup_title(ui, tr("Votre micro", "Your microphone", "您的麦克风"), sub);
         ui.add_space(4.0);
         let mics = self.mics();
-        let current = self.cfg.outgoing.mic.clone();
+        let current = field(&mut self.cfg).clone();
         if let Some(absent) = current
             .as_ref()
             .filter(|c| !mics.iter().any(|(n, _)| n == *c))
@@ -257,13 +270,13 @@ impl VoxApp {
         )
         .clicked()
         {
-            self.cfg.outgoing.mic = None;
+            *field(&mut self.cfg) = None;
             ui.close();
         }
         for (name, description) in mics {
             let selected = current.as_deref() == Some(name.as_str());
             if kit::choice(ui, selected, &description, "", None, None, true).clicked() {
-                self.cfg.outgoing.mic = Some(name);
+                *field(&mut self.cfg) = Some(name);
                 ui.close();
             }
         }

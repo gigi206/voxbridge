@@ -632,9 +632,9 @@ impl VoxApp {
         let (text, warn) = if !launcher::installed() {
             (
                 tr(
-                    "GNOME ne transmet le raccourci qu'à une appli ouverte depuis son lanceur : « Installer le lanceur », page Dictée.",
-                    "GNOME only passes the shortcut to an app opened from its launcher: “Install the launcher”, Dictation page.",
-                    "GNOME 只把快捷键传给从启动器打开的应用：请在“听写”页面点击“安装启动器”。",
+                    "GNOME ne transmet le raccourci qu'à une appli ouverte depuis son lanceur : installez-le dans Réglages.",
+                    "GNOME only passes the shortcut to an app opened from its launcher: install it in Settings.",
+                    "GNOME 只把快捷键传给从启动器打开的应用：请在“设置”中安装启动器。",
                 )
                 .to_owned(),
                 true,
@@ -689,25 +689,7 @@ impl VoxApp {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            let change = kit::button(
-                ui,
-                icons::KEYBOARD,
-                tr("Changer les touches", "Change the keys", "更改按键"),
-                Button::Quiet,
-                true,
-            )
-            .on_hover_text(tr(
-                "Paramètres de GNOME → Applications → voxbridge → Raccourcis globaux.",
-                "GNOME Settings → Apps → voxbridge → Global shortcuts.",
-                "GNOME 设置 → 应用 → voxbridge → 全局快捷键。",
-            ));
-            if change.clicked() {
-                self.assistant.settings_error = std::process::Command::new("gnome-control-center")
-                    .arg("applications")
-                    .spawn()
-                    .err()
-                    .map(|e| format!("gnome-control-center : {e}"));
-            }
+            self.change_keys_button(ui);
         });
         if let Some(e) = &self.assistant.settings_error {
             kit::hint(ui, e);

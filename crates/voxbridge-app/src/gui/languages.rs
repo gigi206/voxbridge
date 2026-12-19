@@ -9,6 +9,7 @@ use eframe::egui;
 use voxbridge_core::config::{Lang, LocalAsr};
 
 use super::text_models::{Rows, fold, step};
+use crate::i18n::tr;
 use crate::theme;
 
 /// Codes BCP-47 et noms, par ordre alphabétique des noms. Chinois et
@@ -399,12 +400,13 @@ pub(super) fn speech_lang_combo(
     let automatic = Lang::new(Lang::AUTO);
     let detects = knows(engines, &automatic);
     let mut choice = (!value.is_auto()).then(|| value.clone());
+    let automatic_label = tr("automatique", "automatic", "自动");
     let label = if value.is_auto() {
-        "automatique".to_owned()
+        automatic_label.to_owned()
     } else {
         label_in(SPEECH, value)
     };
-    let none = detects.then_some("automatique");
+    let none = detects.then_some(automatic_label);
     combo(ui, id, &mut choice, none, (&list, false), label);
     *value = choice.unwrap_or(automatic);
 }
@@ -419,30 +421,6 @@ fn speech_languages(engines: &[LocalAsr]) -> Vec<Entry> {
         .filter(|(code, _)| knows(engines, &Lang::new(*code)))
         .copied()
         .collect()
-}
-
-/// Avertissement si le moteur ne transcrit pas la langue choisie, ou si son
-/// relais local `relay` ne la connaît pas.
-pub(super) fn speech_lang_note(
-    ui: &mut egui::Ui,
-    lang: &Lang,
-    engines: &[LocalAsr],
-    relays: &[LocalAsr],
-) {
-    let refused = |e: &LocalAsr| crate::dictation::local::language(*e, lang).err();
-    let note = match engines.iter().find_map(refused) {
-        Some(e) => Some(format!("{e}.")),
-        // Un seul relais qui connaît la langue suffit.
-        None => relays
-            .iter()
-            .map(refused)
-            .collect::<Option<Vec<_>>>()
-            .and_then(|mut refusals| refusals.pop())
-            .map(|e| format!("Pas de relais si Gemini échoue : {e}.")),
-    };
-    if let Some(note) = note {
-        ui.label(theme::hint(note).color(theme::col::warning()));
-    }
 }
 
 #[cfg(test)]

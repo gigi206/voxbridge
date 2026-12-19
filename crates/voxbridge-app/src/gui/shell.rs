@@ -6,6 +6,7 @@ use eframe::egui::{self, Align, Layout, RichText};
 use voxbridge_core::config::{InterfaceLanguage, ThemeChoice};
 
 use super::VoxApp;
+use crate::dictation::launcher;
 use crate::i18n::{self, tr};
 use crate::{appearance, icons, kit, theme};
 
@@ -142,9 +143,9 @@ impl VoxApp {
             ui,
             tr("Réglages", "Settings", "设置"),
             tr(
-                "Langue et apparence de voxbridge.",
-                "Language and appearance of voxbridge.",
-                "voxbridge 的语言和外观。",
+                "Langue et apparence de voxbridge, sa place dans le menu des applications.",
+                "Language and appearance of voxbridge, its place in the applications menu.",
+                "voxbridge 的语言和外观，以及它在应用菜单中的位置。",
             ),
         );
         ui.add_space(24.0);
@@ -152,7 +153,99 @@ impl VoxApp {
             self.language_row(ui);
             kit::divider(ui);
             self.theme_row(ui);
+            kit::divider(ui);
+            self.launcher_row(ui);
         });
+        match &self.dictation.launcher_message {
+            Some(Ok(m)) => {
+                ui.add_space(10.0);
+                kit::hint(ui, m);
+            }
+            Some(Err(e)) => {
+                ui.add_space(10.0);
+                kit::callout(ui, theme::pal().warn, e);
+            }
+            None => {}
+        }
+    }
+
+    /// Le lanceur dans le menu des applications : les raccourcis globaux en
+    /// dépendent (GNOME ne les transmet qu'à une appli ouverte par lui).
+    fn launcher_row(&mut self, ui: &mut egui::Ui) {
+        let (installed, current) = (launcher::installed(), launcher::up_to_date());
+        let sub = match (installed, current) {
+            (false, _) => tr(
+                "Absent : les raccourcis (dictée, « Demander ») ne marchent pas sans lui.",
+                "Missing: the shortcuts (dictation, “Ask”) don't work without it.",
+                "未安装：没有它，快捷键（听写、“询问”）无法使用。",
+            ),
+            (true, false) => tr(
+                "Il ouvre une autre copie de voxbridge, ou son icône a changé : à mettre à jour.",
+                "It opens another copy of voxbridge, or its icon changed: update it.",
+                "它打开的是另一份 voxbridge，或其图标已更改：请更新。",
+            ),
+            (true, true) => tr(
+                "voxbridge s'ouvre depuis le menu ; les raccourcis en ont besoin.",
+                "voxbridge opens from the menu; the shortcuts need it.",
+                "可从菜单打开 voxbridge；快捷键需要它。",
+            ),
+        };
+        let mut action = None;
+        kit::row(
+            ui,
+            icons::APP_WINDOW,
+            tr("Lanceur", "Launcher", "启动器"),
+            sub,
+            240.0,
+            |ui| {
+                if installed {
+                    let remove = kit::button(
+                        ui,
+                        "",
+                        tr("Retirer", "Remove", "移除"),
+                        kit::Button::Quiet,
+                        true,
+                    )
+                    .on_hover_text(tr(
+                        "Retire voxbridge du menu des applications (le lanceur et son icône).",
+                        "Removes voxbridge from the applications menu (the launcher and its icon).",
+                        "从应用菜单中移除 voxbridge（启动器及其图标）。",
+                    ));
+                    if remove.clicked() {
+                        action = Some(false);
+                    }
+                }
+                if !(installed && current) {
+                    let label = if installed {
+                        tr("Mettre à jour", "Update", "更新")
+                    } else {
+                        tr("Installer", "Install", "安装")
+                    };
+                    if kit::button(ui, "", label, kit::Button::Quiet, true).clicked() {
+                        action = Some(true);
+                    }
+                }
+            },
+        );
+        self.dictation.launcher_message = match action {
+            Some(true) => Some(launcher::install().map(|_| {
+                tr(
+                    "Lanceur prêt : fermez voxbridge et rouvrez-le depuis le menu des applications.",
+                    "Launcher ready: close voxbridge and reopen it from the applications menu.",
+                    "启动器已就绪：请关闭 voxbridge，然后从应用菜单重新打开。",
+                )
+                .to_owned()
+            })),
+            Some(false) => Some(launcher::remove().map(|()| {
+                tr(
+                    "Lanceur retiré du menu des applications.",
+                    "Launcher removed from the applications menu.",
+                    "已从应用菜单中移除启动器。",
+                )
+                .to_owned()
+            })),
+            None => self.dictation.launcher_message.take(),
+        };
     }
 
     fn language_row(&mut self, ui: &mut egui::Ui) {

@@ -400,7 +400,7 @@ type Bound = (
 
 async fn bind_shortcuts() -> Result<Bound, String> {
     if !launcher::installed() {
-        return Err("lanceur absent : « Installer le lanceur » dans l'onglet Dictée".into());
+        return Err("lanceur absent : voxbridge n'est pas dans le menu des applications".into());
     }
     if !launcher::in_app_scope() {
         return Err(
@@ -545,7 +545,7 @@ async fn type_text(text: &str, guard: Option<Instant>) -> Result<(usize, Vec<cha
         let _ = session.close().await;
         return Err(
             "frappe autorisée, mais rien n'a été tapé : la fenêtre d'autorisation avait le \
-             clavier. Dicter de nouveau (le texte reste affiché dans l'onglet Dictée)."
+             clavier. Dicter de nouveau (le texte reste affiché dans la page Dictée)."
                 .into(),
         );
     }
