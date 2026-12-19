@@ -254,7 +254,21 @@ impl Originals {
         } else {
             self.groups(&sources, now, finished)
         };
-        // Phrases d'origine sans traduction : avec le groupe d'avant (ou
+        // Dernières phrases d'origine sans traduction : en attente de la leur,
+        // sur la phrase en cours, jusqu'à l'arrêt. Rattachées au groupe
+        // d'avant, elles s'y affichaient 3 à 7 s (médiane, rejeu S-o des
+        // enregistrements S-l), jusqu'à 15 s, avant de rejoindre leur phrase ;
+        // en attente, 1 à 1,3 s, les paires finales restant les mêmes.
+        if !finished {
+            while groups.len() > 1
+                && groups
+                    .last()
+                    .is_some_and(|g| g.translations.0 == g.translations.1)
+            {
+                groups.pop();
+            }
+        }
+        // Autres phrases d'origine sans traduction : avec le groupe d'avant (ou
         // d'après, en tête).
         let mut k = 0;
         while k < groups.len() {
@@ -521,6 +535,37 @@ mod tests {
         );
         // Rien de neuf : rien à envoyer.
         assert!(o.align(2.35, false).is_empty());
+    }
+
+    #[test]
+    fn speech_after_the_last_translation_waits_for_its_own() {
+        let mut o = Originals::default();
+        o.heard("Salut, merci.", 1.0);
+        o.translated(0, "Hi, thanks.", 1.3);
+        o.heard(" Je voulais faire le point.", 2.0);
+        // Bien après la dernière traduction : la phrase suivante attend
+        // toujours la sienne, sans s'ajouter à la précédente.
+        assert_eq!(
+            o.align(6.0, false),
+            [
+                SttEvent::Original {
+                    id: 0,
+                    text: "Salut, merci.".into()
+                },
+                SttEvent::OriginalPartial("Je voulais faire le point.".into())
+            ]
+        );
+        // À l'arrêt, plus rien ne viendra : elle rejoint la précédente.
+        assert_eq!(
+            o.align(7.0, true),
+            [
+                SttEvent::Original {
+                    id: 0,
+                    text: "Salut, merci. Je voulais faire le point.".into()
+                },
+                SttEvent::OriginalPartial(String::new())
+            ]
+        );
     }
 
     #[test]
