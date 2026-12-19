@@ -26,6 +26,7 @@ mod seance;
 mod secrets;
 mod services;
 mod settings;
+mod shared;
 mod shortcuts;
 mod subtitles;
 mod theme;

@@ -42,7 +42,7 @@ pub const VRAM_NEEDED_MIB: u64 = 1_800;
 pub const MODEL_ALIAS: &str = "hy-mt3";
 
 /// Arguments de `llama-server`, sur la carte `device` (`CUDA0`, `Vulkan1`…) :
-/// tout le modèle sur la carte, un seul client.
+/// tout le modèle sur la carte, deux places.
 pub fn server_args(gguf: &Path, port: u16, device: &str) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["-m".into(), gguf.into(), "--device".into(), device.into()];
     for a in [
@@ -54,8 +54,11 @@ pub fn server_args(gguf: &Path, port: u16, device: &str) -> Vec<OsString> {
         &port.to_string(),
         "-c",
         "4096",
+        // Deux places : le serveur est partagé par toute l'appli (une
+        // traduction par langue d'arrivée), chacune garde son début de
+        // consigne en cache.
         "-np",
-        "1",
+        "2",
         "-ngl",
         "99",
         "--no-webui",

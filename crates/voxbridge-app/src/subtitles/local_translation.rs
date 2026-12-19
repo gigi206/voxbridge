@@ -1,15 +1,18 @@
-//! Sous-titres traduits sur cette machine : Hy-MT3 servi par `llama-server`,
-//! lancé avec la voie et arrêté avec elle, et la traduction en direct de
-//! [`voxbridge_core::local_translation::Streaming`] dans son propre fil.
+//! Sous-titres traduits sur cette machine : Hy-MT3 servi par `llama-server`
+//! et la traduction en direct de
+//! [`voxbridge_core::local_translation::Streaming`] dans son propre fil. Un
+//! seul serveur pour toute l'appli, quelle que soit la langue d'arrivée (elle
+//! est dans la consigne) : lancé par le premier traducteur, arrêté avec le
+//! dernier.
 //! Le modèle se télécharge dans les Options (version épinglée, SHA-256
 //! vérifié) ; llama.cpp est celui de l'assistant.
 
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -22,6 +25,7 @@ use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile};
 
 use crate::assistant::local_server;
 use crate::i18n::{self, tr};
+use crate::shared::OnDemand;
 
 const GGUF_FILES: [PinnedFile; 1] = [(GGUF_NAME, GGUF_SIZE, GGUF_SHA256)];
 /// Attente du serveur (chargement mesuré : 2 à 4 s).
@@ -161,6 +165,100 @@ impl LocalTranslator {
     }
 }
 
+/// Serveur Hy-MT3 de toute l'appli.
+static SERVER: OnDemand<Hosting> = OnDemand::new();
+
+/// Serveur en service, dans son propre fil : lancé avec `--pdeathsig`, il
+/// mourrait avec le fil du traducteur qui l'a lancé, même si d'autres s'en
+/// servent encore.
+struct Hosting {
+    port: u16,
+    /// Pourquoi le serveur s'est arrêté, s'il l'a fait.
+    exit: Arc<Mutex<Option<String>>>,
+    /// Lâché : le fil arrête le serveur.
+    stop: Option<Sender<()>>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl Hosting {
+    /// Le serveur en service, sinon un nouveau.
+    fn get(gguf: PathBuf) -> Result<Arc<Self>, String> {
+        SERVER.get(|h| h.exited().is_none(), || Self::launch(gguf))
+    }
+
+    fn launch(gguf: PathBuf) -> Result<Self, String> {
+        let port = free_port()
+            .ok_or_else(|| tr("aucun port libre", "no free port", "没有空闲端口").to_owned())?;
+        let (quit, stopped) = mpsc::channel::<()>();
+        let (launched_tx, launched) = mpsc::channel();
+        let exit = Arc::new(Mutex::new(None));
+        let watched = exit.clone();
+        let join = std::thread::Builder::new()
+            .name("serveur-hy-mt3".into())
+            .spawn(move || {
+                let what = tr("la traduction", "translation", "翻译");
+                let started = local_server::launch("hy-mt3", VRAM_NEEDED_MIB, what, |device| {
+                    mt::server_args(&gguf, port, device)
+                });
+                let (mut child, log) = match started {
+                    Ok(started) => {
+                        let _ = launched_tx.send(Ok(()));
+                        started
+                    }
+                    Err(why) => {
+                        let _ = launched_tx.send(Err(why));
+                        return;
+                    }
+                };
+                while let Err(RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(Duration::from_millis(200))
+                {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        let why =
+                            local_server::last_line(log.as_deref()).unwrap_or(status.to_string());
+                        *watched.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+                        return;
+                    }
+                }
+                stop(&mut child);
+            })
+            .map_err(|e| e.to_string())?;
+        match launched.recv() {
+            Ok(Ok(())) => Ok(Self {
+                port,
+                exit,
+                stop: Some(quit),
+                join: Some(join),
+            }),
+            failed => {
+                let _ = join.join();
+                Err(match failed {
+                    Ok(Err(why)) => why,
+                    _ => tr(
+                        "serveur perdu au lancement",
+                        "server lost while starting",
+                        "服务器在启动时丢失",
+                    )
+                    .into(),
+                })
+            }
+        }
+    }
+
+    fn exited(&self) -> Option<String> {
+        self.exit.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Drop for Hosting {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
 struct Worker {
     target: &'static str,
     input: Receiver<SttEvent>,
@@ -240,20 +338,9 @@ impl Worker {
     }
 
     fn run(mut self, gguf: PathBuf) {
-        let Some(port) = free_port() else {
-            self.notice(
-                "traduction locale impossible (aucun port libre) : sous-titres sans traduction"
-                    .into(),
-            );
-            return self.pass_through();
-        };
         let started = Instant::now();
-        let what = tr("la traduction", "translation", "翻译");
-        let launched = local_server::launch("hy-mt3", VRAM_NEEDED_MIB, what, |device| {
-            mt::server_args(&gguf, port, device)
-        });
-        let (mut child, log) = match launched {
-            Ok(launched) => launched,
+        let hosting = match Hosting::get(gguf) {
+            Ok(hosting) => hosting,
             Err(why) => {
                 self.notice(tr(
                     format!("traduction locale impossible ({why}) : sous-titres sans traduction"),
@@ -263,19 +350,19 @@ impl Worker {
                 return self.pass_through();
             }
         };
-        let server = Server::new(port);
+        let server = Server::new(hosting.port);
         // Chargement : ce qui arrive attend dans la file.
         loop {
             if server.healthy() {
                 break;
             }
-            if let Ok(Some(status)) = child.try_wait() {
-                let why = local_server::last_line(log.as_deref()).unwrap_or(status.to_string());
+            if let Some(why) = hosting.exited() {
                 self.notice(tr(
                     format!("traduction locale arrêtée ({why}) : sous-titres sans traduction"),
                     format!("local translation stopped ({why}): subtitles without translation"),
                     format!("本地翻译已停止（{why}）：字幕不翻译"),
                 ));
+                drop(hosting);
                 return self.drain_untranslated();
             }
             if started.elapsed() > READY_WAIT {
@@ -287,7 +374,7 @@ impl Worker {
                     )
                     .into(),
                 );
-                stop(&mut child);
+                drop(hosting);
                 return self.drain_untranslated();
             }
             self.receive(Duration::from_millis(200));
@@ -316,7 +403,7 @@ impl Worker {
                         }
                         failing = true;
                         self.mark_untranslated();
-                        if let Ok(Some(_)) = child.try_wait() {
+                        if hosting.exited().is_some() {
                             self.notice(
                                 tr(
                                     "serveur de traduction arrêté : sous-titres sans traduction",
@@ -325,6 +412,7 @@ impl Worker {
                                 )
                                 .into(),
                             );
+                            drop(hosting);
                             return self.drain_untranslated();
                         }
                         job.text.clone()
@@ -342,7 +430,6 @@ impl Worker {
             }
             self.receive(Duration::from_millis(50));
         }
-        stop(&mut child);
     }
 
     /// Serveur perdu : le texte en attente part tel quel, puis tout le reste.
