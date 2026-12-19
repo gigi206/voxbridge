@@ -479,7 +479,9 @@ impl EngineId {
             }
             Self::Siwis => required(&[P::Voice(LocalVoice::Siwis)]),
             Self::TitaNet => required(&[P::Speakers, P::Silero]),
-            Self::Diarizer => required(&[P::Diarizer]),
+            // TitaNet reconnaît ses voix d'un démarrage à l'autre ; sans lui,
+            // elles sont nouvelles à chaque relance.
+            Self::Diarizer => vec![(P::Diarizer, Need::Required), (P::Speakers, Need::Optional)],
             Self::D3Mini => required(&[P::D3Mini]),
         }
     }

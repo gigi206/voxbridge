@@ -15,6 +15,7 @@
 
 use crate::catalog::Activity;
 use crate::i18n::tr;
+use crate::speakers::Clusters;
 use crate::stt::SttEvent;
 
 /// Qui parle : l'interlocuteur (le son d'une appli) ou moi (le micro).
@@ -269,13 +270,11 @@ pub enum Speaker {
 struct Lane {
     /// Début du flux de la voie sur l'horloge de la session.
     origin: f64,
-    /// Numéros de l'écrivain en cours (lignes, voix) : les siens, décalés
+    /// Numéros des lignes de l'écrivain en cours : les siens, décalés
     /// d'autant, suivent ceux des écrivains d'avant.
     id_base: u64,
-    cluster_base: u32,
-    /// Premiers numéros libres, pour l'écrivain suivant.
+    /// Premier numéro libre, pour l'écrivain suivant.
     next_id: u64,
-    next_cluster: u32,
     /// L'écrivain en cours traduit (son texte n'est pas l'entendu).
     translating: bool,
     partial: Option<Partial>,
@@ -283,7 +282,10 @@ struct Lane {
     original_partial: Option<String>,
     speaking_since: Option<f64>,
     ends: Vec<f64>,
-    /// Plages de parole et leur voix, dans l'ordre (plusieurs interlocuteurs).
+    /// Voix entendues dans la séance (plusieurs interlocuteurs) : leurs
+    /// numéros servent d'un écrivain à l'autre, une relance les retrouve.
+    voices: Clusters,
+    /// Plages de parole et leur voix, dans l'ordre.
     spans: Vec<Span>,
     /// Voix confirmées, dans l'ordre de confirmation (numéro = rang + 1).
     confirmed: Vec<u32>,
@@ -298,13 +300,6 @@ impl Lane {
         self.original_partial = None;
         self.speaking_since = None;
         self.ends.clear();
-    }
-
-    /// Voix `cluster` de l'écrivain en cours, numérotée pour la voie.
-    fn cluster(&mut self, cluster: u32) -> u32 {
-        let cluster = cluster + self.cluster_base;
-        self.next_cluster = self.next_cluster.max(cluster + 1);
-        cluster
     }
 
     fn number(&self, cluster: u32) -> Speaker {
@@ -384,7 +379,6 @@ impl Transcript {
         let lane = self.lane_mut(track);
         lane.release();
         lane.id_base = lane.next_id;
-        lane.cluster_base = lane.next_cluster;
         lane.translating = translating;
     }
 
@@ -485,23 +479,32 @@ impl Transcript {
         }
     }
 
+    /// Voix entendues sur `track` : les numéros donnés à [`Self::speaker_span`]
+    /// en viennent.
+    pub fn voices_mut(&mut self, track: impl Into<Track>) -> &mut Clusters {
+        &mut self.lane_mut(track).voices
+    }
+
     /// Plage de parole de `track` (horloge de la session) attribuée à la
-    /// voix `cluster` du regroupement ; les plages arrivent dans l'ordre.
+    /// voix `cluster` ; les plages ne se chevauchent pas, une plage écrite
+    /// en retard (voix reconnue après coup) prend sa place.
     pub fn speaker_span(&mut self, track: impl Into<Track>, start: f64, end: f64, cluster: u32) {
-        let lane = self.lane_mut(track);
-        let cluster = lane.cluster(cluster);
-        lane.spans.push(Span {
-            start,
-            end,
-            cluster,
-        });
+        let spans = &mut self.lane_mut(track).spans;
+        let at = spans.partition_point(|s| s.start <= start);
+        spans.insert(
+            at,
+            Span {
+                start,
+                end,
+                cluster,
+            },
+        );
     }
 
     /// La voix `cluster` de `track` est confirmée : elle reçoit le numéro
     /// suivant.
     pub fn confirm_speaker(&mut self, track: impl Into<Track>, cluster: u32) {
         let lane = self.lane_mut(track);
-        let cluster = lane.cluster(cluster);
         if !lane.confirmed.contains(&cluster) {
             lane.confirmed.push(cluster);
         }
@@ -1407,8 +1410,9 @@ mod tests {
         // parole en cours à l'arrêt.
         t.open(Voice::Them, false);
         t.apply(Voice::Them, &fin(0, "Bonjour.", 0.5, 1.0), 2.0);
-        t.speaker_span(Voice::Them, 0.5, 1.0, 0);
-        t.confirm_speaker(Voice::Them, 0);
+        let ana = t.voices_mut(Voice::Them).fresh();
+        t.speaker_span(Voice::Them, 0.5, 1.0, ana);
+        t.confirm_speaker(Voice::Them, ana);
         t.name_speaker(Voice::Them, 1, "Ana");
         t.speech(Voice::Them, false, 1.0);
         t.speech(Voice::Them, true, 3.0);
@@ -1423,8 +1427,10 @@ mod tests {
         assert!(t.translating(Voice::Them));
         t.set_origin(Voice::Them, 60.0);
         t.apply(Voice::Them, &fin(0, "Encore.", 0.5, 1.0), 62.0);
-        t.speaker_span(Voice::Them, 60.5, 61.0, 0);
-        t.confirm_speaker(Voice::Them, 0);
+        // Voix pas reconnue (pas d'empreinte) : une voix nouvelle de la séance.
+        let other = t.voices_mut(Voice::Them).fresh();
+        t.speaker_span(Voice::Them, 60.5, 61.0, other);
+        t.confirm_speaker(Voice::Them, other);
         let lines: Vec<(u64, &str, Option<f64>)> = t
             .entries()
             .iter()
@@ -1443,6 +1449,19 @@ mod tests {
         // Une phrase en cours du nouvel écrivain : son numéro suit aussi.
         t.apply(Voice::Them, &partial(1, "Et"), 63.0);
         assert_eq!(t.partial(Voice::Them).map(|p| p.id), Some(3));
+        // Une troisième relance reconnaît Ana : son numéro et son nom
+        // reviennent ; sa parole, écrite après coup, prend sa place.
+        t.close(Voice::Them);
+        t.open(Voice::Them, false);
+        t.set_origin(Voice::Them, 120.0);
+        t.apply(Voice::Them, &fin(0, "Me revoilà.", 0.5, 1.0), 122.0);
+        t.apply(Voice::Them, &fin(1, "Et lui.", 2.0, 3.0), 124.0);
+        t.speaker_span(Voice::Them, 122.0, 123.0, other);
+        t.speaker_span(Voice::Them, 120.5, 121.0, ana);
+        t.confirm_speaker(Voice::Them, ana);
+        assert_eq!(t.speakers(Voice::Them), 2);
+        let labels: Vec<String> = t.entries().iter().map(|e| t.label(e)).collect();
+        assert_eq!(labels, ["Ana", "Interlocuteur 2", "Ana", "Interlocuteur 2"]);
     }
 
     #[test]

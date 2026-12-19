@@ -2307,6 +2307,7 @@ impl VoxApp {
                     ui.vertical(|ui| {
                         // La place du bouton, à droite : le texte se replie avant.
                         ui.set_max_width((ui.available_width() - 250.0).max(180.0));
+                        let reasons: String;
                         let (title, sub) = if need == Need::Required {
                             (
                                 if self.page == Page::Reading {
@@ -2368,17 +2369,14 @@ impl VoxApp {
                                 ),
                             )
                         } else {
+                            reasons = optional_reasons(missing);
                             (
                                 tr(
                                     "Conseillé, pas obligatoire",
                                     "Recommended, not required",
                                     "建议下载，非必需",
                                 ),
-                                tr(
-                                    "Le relais sur cet ordinateur et le découpage des phrases s'en servent.",
-                                    "Used by the backup on this computer and to split sentences.",
-                                    "本机备用引擎和断句会用到。",
-                                ),
+                                reasons.as_str(),
                             )
                         };
                         ui.label(RichText::new(title).font(semibold(14.5)).color(p.text));
@@ -3041,6 +3039,27 @@ pub(super) fn fetch_row(ui: &mut Ui, model: LocalModel, fetch: &Fetch, indent: f
     }
 }
 
+/// Ce qui se sert des modèles conseillés de la Conversation.
+fn optional_reasons(models: &[LocalModel]) -> String {
+    let prints = LocalModel::of_part(LocalPart::Speakers);
+    let mut why: Vec<&str> = Vec::new();
+    if models.iter().any(|m| !prints.contains(m)) {
+        why.push(tr(
+            "Le relais sur cet ordinateur et le découpage des phrases s'en servent.",
+            "Used by the backup on this computer and to split sentences.",
+            "本机备用引擎和断句会用到。",
+        ));
+    }
+    if models.iter().any(|m| prints.contains(m)) {
+        why.push(tr(
+            "La distinction précise des interlocuteurs s'en sert pour reconnaître les voix d'un démarrage à l'autre.",
+            "Precise speaker tracking uses it to recognize voices from one start to the next.",
+            "精确区分说话人时，用它在重新开始后认出之前的声音。",
+        ));
+    }
+    why.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3048,6 +3067,16 @@ mod tests {
     /// Flèches d'une longue liste : à l'ouverture, la surbrillance part du
     /// choix actuel ; une recherche la ramène en tête ; elle s'arrête aux
     /// deux bouts ; sans rien d'allumé, ↓ allume la première ligne.
+
+    #[test]
+    fn each_recommended_model_says_what_uses_it() {
+        let silero = LocalModel::of_part(LocalPart::Silero);
+        let prints = LocalModel::of_part(LocalPart::Speakers);
+        let (cut, voices) = (optional_reasons(&silero), optional_reasons(&prints));
+        assert!(!cut.is_empty() && !voices.is_empty() && cut != voices);
+        let both = [silero, prints].concat();
+        assert_eq!(optional_reasons(&both), format!("{cut} {voices}"));
+    }
     #[test]
     fn a_search_wants_every_word_in_any_order_without_accents() {
         let words = search_words("  Fran ESTEL ");

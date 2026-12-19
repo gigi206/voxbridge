@@ -418,7 +418,11 @@ pub fn subtitles_parts(s: &SubtitlesConfig) -> Vec<LocalPart> {
 fn speakers(s: &SubtitlesConfig) -> Engine {
     match s.speaker_engine {
         SpeakerEngine::Light => local("TitaNet small", &[LocalPart::Speakers]),
-        SpeakerEngine::Precise => local("Nemotron 3 Diarization", &[LocalPart::Diarizer]),
+        // TitaNet, s'il est là, reconnaît ses voix d'un démarrage à l'autre.
+        SpeakerEngine::Precise => local(
+            "Nemotron 3 Diarization",
+            &[LocalPart::Diarizer, LocalPart::Speakers],
+        ),
     }
 }
 
@@ -740,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn the_precise_speaker_engine_replaces_the_voice_prints() {
+    fn the_precise_speaker_engine_keeps_the_voice_prints_for_restarts() {
         let s = SubtitlesConfig {
             app: Some("Firefox".into()),
             speakers: true,
@@ -749,7 +753,8 @@ mod tests {
         };
         let parts = subtitles_parts(&s);
         assert!(parts.contains(&LocalPart::Diarizer));
-        assert!(!parts.contains(&LocalPart::Speakers));
+        // Les empreintes reconnaissent les voix après un arrêt.
+        assert!(parts.contains(&LocalPart::Speakers));
     }
 
     fn find<'a>(u: &'a [Usage], name: &str) -> &'a Usage {

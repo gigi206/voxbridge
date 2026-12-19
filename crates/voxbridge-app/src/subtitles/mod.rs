@@ -17,12 +17,16 @@
 //!   des identifiants de segments décalés pour ne rien écraser.
 //! - Plusieurs interlocuteurs (option, voie Interlocuteur) : chaque phrase
 //!   découpée par Silero reçoit une empreinte de voix (TitaNet), regroupée
-//!   avec les voix déjà rencontrées ([`Clusters`]) ; Silero coupe alors aux
+//!   avec les voix de la séance ([`Clusters`]) ; Silero coupe alors aux
 //!   pauses de 0,15 s, et les tours de Gemini aussi, pour qu'un tour ne
 //!   mêle pas deux voix (spike S-j).
 //!   Distinction « précise » (au choix) : Nemotron 3 Diarization suit les voix
 //!   en continu, ≈ 1 s en retard ([`Diarizer`], [`Turns`]) ; avec un
-//!   moteur local, le texte est en plus coupé là où la voix change.
+//!   moteur local, le texte est en plus coupé là où la voix change. Ses voix,
+//!   renumérotées à chaque démarrage, sont rattachées à celles de la séance
+//!   par leur empreinte ([`Bridge`]) si TitaNet est installé.
+//! - Les voix vivent dans la séance : après un arrêt, une relance retrouve
+//!   leurs numéros et leurs noms.
 //! - Sous-titres traduits (option, voie Interlocuteur) : la traduction en
 //!   direct de Gemini remplace la transcription ([`translated`]) ; avec un
 //!   moteur local, et pour le relais de Gemini, Hy-MT3 traduit sur cette
@@ -42,7 +46,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use voxbridge_core::config::{AppConfig, Lang, LocalAsr, SpeakerEngine, SubtitleEngine};
-use voxbridge_core::speakers::{Assignment, Clusters, Turns};
+use voxbridge_core::speakers::{Assignment, Bridge, Clusters, Turns};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_core::transcript::{Transcript, Voice};
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
@@ -467,14 +471,18 @@ fn installed(model: AsrModel) -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| i18n::to_download(i18n::asr_model(model)))
 }
 
-/// Distinction des interlocuteurs.
+/// Distinction des interlocuteurs ; les voix sont celles de la séance.
 enum VoiceSplit {
     /// Une empreinte par phrase de Silero.
-    Prints(VoicePrint, Clusters),
-    /// Voix suivies en continu ; retard signalé une seule fois.
+    Prints(VoicePrint),
+    /// Voix suivies en continu, rattachées à celles de la séance par leur
+    /// empreinte (`prints`, si TitaNet est là) ; retard signalé une seule
+    /// fois.
     Tracked {
         diarizer: Diarizer,
         turns: Turns,
+        bridge: Bridge,
+        prints: Option<VoicePrint>,
         late: bool,
     },
 }
@@ -501,6 +509,22 @@ impl VoiceSplit {
 
 /// Parole attribuée (échantillons de la voie).
 type Attributed = Vec<(Range<usize>, Assignment)>;
+
+/// Son récent de la voie (`history`, dont le premier échantillon est
+/// `start`) sur `range` ; ce qui n'y est plus manque.
+fn recent(history: &VecDeque<f32>, start: usize, range: Range<usize>) -> Vec<f32> {
+    let from = range.start.max(start) - start;
+    let to = range.end.min(start + history.len()).saturating_sub(start);
+    if to <= from {
+        return Vec::new();
+    }
+    history.range(from..to).copied().collect()
+}
+
+/// Empreinte d'un son, si TitaNet est là.
+fn print_of(prints: &Option<VoicePrint>, samples: &[f32]) -> Option<Vec<f32>> {
+    prints.as_ref().and_then(|p| p.embed(samples))
+}
 
 /// Nouvelles du suivi des voix : parole attribuée, message, et panne.
 fn heard(news: Vec<Heard>, turns: &mut Turns) -> (Attributed, Vec<String>, bool) {
@@ -605,14 +629,29 @@ impl VoiceWorker {
             SpeakerEngine::Light => {
                 installed(AsrModel::Silero)?;
                 let prints = VoicePrint::load(&installed(AsrModel::Speakers)?)?;
-                Ok(VoiceSplit::Prints(prints, Clusters::new()))
+                Ok(VoiceSplit::Prints(prints))
             }
             SpeakerEngine::Precise => {
                 let file = installed(AsrModel::Diarizer)?.join(asr::DIARIZER.0);
+                let diarizer =
+                    Diarizer::spawn(file, self.speakers_gpu).map_err(|e| e.to_string())?;
+                // Sans TitaNet, les voix d'une relance sont nouvelles.
+                let prints = installed(AsrModel::Speakers).ok().and_then(|dir| {
+                    VoicePrint::load(&dir)
+                        .map_err(|e| {
+                            self.notice(tr(
+                                format!("{e} : voix pas reconnues d'un démarrage à l'autre"),
+                                format!("{e}: voices not recognized from one start to the next"),
+                                format!("{e}：重新开始后无法认出之前的声音"),
+                            ))
+                        })
+                        .ok()
+                });
                 Ok(VoiceSplit::Tracked {
-                    diarizer: Diarizer::spawn(file, self.speakers_gpu)
-                        .map_err(|e| e.to_string())?,
+                    diarizer,
                     turns: Turns::default(),
+                    bridge: Bridge::new(prints.is_some()),
+                    prints,
                     late: false,
                 })
             }
@@ -733,7 +772,7 @@ impl VoiceWorker {
         let mut speech = installed(AsrModel::Silero)
             .and_then(|dir| Vad::load(&dir.join(asr::SILERO.0), silence, SPEECH_MAX))
             .ok();
-        // Son récent de la voie (empreintes) et échantillon de son début.
+        // Son récent de la voie (empreintes) et numéro de son début.
         let mut history: VecDeque<f32> = VecDeque::new();
         let mut history_start = 0usize;
         let mut last_input = Instant::now();
@@ -785,10 +824,11 @@ impl VoiceWorker {
             let blocks = pending.len() / BLOCK;
             for block in pending.chunks(BLOCK).take(blocks) {
                 let first = marks.len();
-                match &split {
-                    Some(VoiceSplit::Prints(..)) => history.extend(block),
-                    Some(VoiceSplit::Tracked { diarizer, .. }) => diarizer.audio(block),
-                    None => {}
+                if let Some(split) = &split {
+                    history.extend(block);
+                    if let VoiceSplit::Tracked { diarizer, .. } = split {
+                        diarizer.audio(block);
+                    }
                 }
                 if let Some(vad) = speech.as_mut() {
                     vad.accept(block, |_, events| {
@@ -830,17 +870,25 @@ impl VoiceWorker {
                 fed += BLOCK;
             }
             pending.drain(..blocks * BLOCK);
-            // Voix de chaque phrase terminée (≈ 15 ms de calcul par phrase).
-            let mut voices = Attributed::new();
+            // Empreintes, calculées hors de la séance (≈ 15 ms par phrase) :
+            // celles des phrases terminées, ou celles du suivi des voix.
+            let mut printed: Vec<(Range<usize>, Vec<f32>)> = Vec::new();
             let mut lost = false;
             if let Some(VoiceSplit::Tracked {
                 diarizer,
                 turns,
+                bridge,
+                prints,
                 late,
             }) = &mut split
             {
                 let (new, notices, failed) = heard(diarizer.poll(), turns);
-                voices = new;
+                bridge.listen(
+                    &new,
+                    turns.heard(),
+                    |r| recent(&history, history_start, r),
+                    |s| print_of(prints, s),
+                );
                 for message in notices {
                     self.notice(message);
                 }
@@ -854,8 +902,20 @@ impl VoiceWorker {
                     );
                 }
             }
+            // Suivi des voix arrêté : ce qu'il a entendu est rattaché, puis
+            // appris, avant qu'il s'en aille.
+            let mut retired = None;
             if lost {
-                split = None;
+                if let Some(VoiceSplit::Tracked {
+                    mut bridge, prints, ..
+                }) = split.take()
+                {
+                    bridge.end(
+                        |r| recent(&history, history_start, r),
+                        |s| print_of(&prints, s),
+                    );
+                    retired = Some(bridge);
+                }
                 if let Engine::Local(pipeline, _) = &mut engine {
                     out.extend(pipeline.set_by_voice(false));
                 }
@@ -867,25 +927,19 @@ impl VoiceWorker {
                         .unwrap_or_default(),
                 );
             }
-            if let Some(VoiceSplit::Prints(prints, clusters)) = &mut split {
+            if let Some(VoiceSplit::Prints(prints)) = &split {
                 for r in phrases {
-                    let from = r.start.max(history_start) - history_start;
-                    let to = r.end.min(history_start + history.len()) - history_start;
-                    if to <= from {
-                        continue;
-                    }
-                    let samples: Vec<f32> = history.range(from..to).copied().collect();
+                    let samples = recent(&history, history_start, r.clone());
                     if let Some(e) = prints.embed(&samples) {
-                        let at = clusters.assign(&e, r.len() as f64 / RATE as f64);
-                        voices.push((r, at));
+                        printed.push((r, e));
                     }
                 }
-                let keep = seconds(f64::from(VOICE_HISTORY));
-                if history.len() > keep {
-                    let extra = history.len() - keep;
-                    history.drain(..extra);
-                    history_start += extra;
-                }
+            }
+            let keep = seconds(f64::from(VOICE_HISTORY));
+            if history.len() > keep {
+                let extra = history.len() - keep;
+                history.drain(..extra);
+                history_start += extra;
             }
             match &mut engine {
                 Engine::Turns(_, rx) | Engine::Gemini(_, rx) => out.extend(rx.try_iter()),
@@ -902,13 +956,24 @@ impl VoiceWorker {
                 .into_iter()
                 .map(|(started, at)| (started, origin + at as f64 / RATE as f64))
                 .collect();
-            let mut changed = !marks.is_empty() || !voices.is_empty();
+            let mut changed = !marks.is_empty();
             let mut failed = None;
             {
                 let mut transcript = self.writer.lock();
                 for (started, at) in marks {
                     transcript.speech(self.voice, started, at);
                 }
+                let known = transcript.voices_mut(self.voice);
+                let mut voices = match &mut split {
+                    Some(VoiceSplit::Tracked { bridge, .. }) => bridge.settle(known),
+                    Some(VoiceSplit::Prints(_)) => assign(known, printed),
+                    None => Attributed::new(),
+                };
+                if let Some(mut bridge) = retired {
+                    voices.extend(bridge.settle(known));
+                    bridge.learn(known);
+                }
+                changed |= !voices.is_empty();
                 attribute(&mut transcript, self.voice, &voices, origin);
                 let at = self.t0.elapsed().as_secs_f64();
                 for event in out {
@@ -991,17 +1056,28 @@ impl VoiceWorker {
                 }
             }
         }
-        // Arrêt : derniers segments du moteur local, phrase traduite en cours.
-        let mut voices = Vec::new();
+        // Arrêt : dernières voix entendues, rattachées puis apprises par la
+        // séance ; derniers segments du moteur local, phrase traduite en cours.
+        let mut bridge = None;
         if let Some(VoiceSplit::Tracked {
-            diarizer, turns, ..
+            diarizer,
+            turns,
+            bridge: tracked,
+            prints,
+            ..
         }) = &mut split
         {
-            voices = heard(diarizer.finish(VOICES_FINISH), turns).0;
+            let new = heard(diarizer.finish(VOICES_FINISH), turns).0;
+            let audio = |r| recent(&history, history_start, r);
+            tracked.listen(&new, turns.heard(), audio, |s| print_of(prints, s));
+            tracked.end(audio, |s| print_of(prints, s));
+            bridge = Some(std::mem::take(tracked));
         }
-        if let Some(origin) = origin {
+        if let (Some(origin), Some(mut bridge)) = (origin, bridge) {
             let mut transcript = self.writer.lock();
+            let voices = bridge.settle(transcript.voices_mut(self.voice));
             attribute(&mut transcript, self.voice, &voices, origin);
+            bridge.learn(transcript.voices_mut(self.voice));
         }
         let last = match &mut engine {
             Engine::Local(pipeline, _) => {
@@ -1049,6 +1125,17 @@ impl VoiceWorker {
 
 /// Voix de la parole (échantillons de la voie, dont le flux commence à
 /// `origin`).
+/// Voix de la séance (`known`) de chaque phrase et son empreinte.
+fn assign(known: &mut Clusters, printed: Vec<(Range<usize>, Vec<f32>)>) -> Attributed {
+    printed
+        .into_iter()
+        .map(|(r, e)| {
+            let at = known.assign(&e, r.len() as f64 / RATE as f64);
+            (r, at)
+        })
+        .collect()
+}
+
 fn attribute(
     transcript: &mut Transcript,
     voice: Voice,
