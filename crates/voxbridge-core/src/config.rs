@@ -884,6 +884,19 @@ pub struct ServiceConfig {
     pub models: Vec<ServiceModel>,
 }
 
+/// Nom d'un modèle d'un service, partout où il s'affiche : « modèle ·
+/// service », comme le nom d'un modèle Gemini vient en premier.
+fn model_label(model: &str, service: &str) -> String {
+    format!("{model} · {service}")
+}
+
+impl ServiceConfig {
+    /// Nom de l'un de ses modèles ([`model_label`]).
+    pub fn label(&self, model: &str) -> String {
+        model_label(model, &self.name)
+    }
+}
+
 /// [`ServiceConfig`] dans le fichier : un service compatible Anthropic y est
 /// `protocol = "chat"` et `anthropic = true`, champ qu'un binaire plus ancien
 /// ignore.
@@ -987,6 +1000,13 @@ pub struct TextService {
     pub protocol: TriageProtocol,
     /// Adresse versionnée, sans le chemin final.
     pub base_url: String,
+}
+
+impl TextService {
+    /// Nom de l'un de ses modèles ([`model_label`]).
+    pub fn label(&self, model: &str) -> String {
+        model_label(model, &self.name)
+    }
 }
 
 /// Modèle de texte de l'assistant prêt à interroger.

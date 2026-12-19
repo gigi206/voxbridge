@@ -208,7 +208,7 @@ impl VoxApp {
     pub(super) fn reading_pocket_voice(&self) -> String {
         self.chain(Activity::Reading)
             .step(Slot::Voice)
-            .and_then(|s| s.voice_or_default(&Pick::engine(EngineId::Pocket)))
+            .and_then(|s| s.voice_or_default(&Pick::engine(EngineId::Pocket), &self.cfg.services))
             .unwrap_or_default()
     }
 

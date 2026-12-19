@@ -1,0 +1,467 @@
+//! Écoute et voix d'un service compatible OpenAI (essai S-n du 2026-12-19,
+//! sur OpenRouter) :
+//! - écoute : `POST <adresse>/audio/transcriptions`, multipart (`file` en WAV
+//!   16 bits mono, `model`, `language` en deux lettres, absente pour
+//!   « auto » : Cohere hébergé refuse `fr-FR`) → `{"text": …}` ;
+//! - voix : `POST <adresse>/audio/speech`, JSON (`model`, `input`, `voice`,
+//!   `response_format: "pcm"` : le WAV est refusé par les quatre fournisseurs
+//!   essayés) → PCM 16 bits petit-boutien, fréquence dans `Content-Type`
+//!   (`audio/pcm;rate=24000;channels=1`), 24 kHz si elle n'y est pas.
+//!
+//! Requêtes par le client commun des services ([`super::http`]).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde_json::json;
+use voxbridge_core::config::TriageProtocol;
+
+use crate::i18n::tr;
+use crate::services::http::{Answer, Client, Failure, unreadable};
+
+/// Fréquence de la voix quand le service ne la donne pas (celle d'OpenAI).
+pub const DEFAULT_SPEECH_RATE: u32 = 24_000;
+
+/// Requête d'écoute entière : un énoncé de dictée est transcrit en 1 à 2 s
+/// (essai S-n) ; au-delà, le relais prend la main.
+const LISTEN_TIMEOUT: Duration = Duration::from_secs(20);
+/// Requête de voix entière : un morceau de lecture arrive bien plus vite
+/// qu'il ne se lit (20 s d'audio en 1,4 s au plus, essai S-n).
+const SPEAK_TIMEOUT: Duration = Duration::from_secs(60);
+/// Audio lu par bloc pendant la réception de la voix (0,1 s à 24 kHz).
+const SPEECH_BLOCK_BYTES: usize = 4_800;
+
+/// Service d'écoute et de voix au format OpenAI, avec sa clé.
+pub struct AudioService {
+    base: String,
+    listen: Client,
+    speak: Client,
+}
+
+impl AudioService {
+    pub fn new(base_url: &str, key: Option<String>) -> Self {
+        Self {
+            base: base_url.trim().trim_end_matches('/').to_owned(),
+            listen: Client::new(TriageProtocol::Chat, key.clone(), LISTEN_TIMEOUT),
+            speak: Client::new(TriageProtocol::Chat, key, SPEAK_TIMEOUT),
+        }
+    }
+
+    /// Texte de `samples` (mono, `rate` Hz) ; `lang` : code à deux lettres,
+    /// aucun pour laisser le service reconnaître la langue.
+    pub fn transcribe(
+        &self,
+        model: &str,
+        lang: Option<&str>,
+        samples: &[f32],
+        rate: u32,
+    ) -> Result<String, Failure> {
+        let mut fields = vec![("model", model.trim())];
+        if let Some(lang) = lang.map(str::trim).filter(|l| !l.is_empty()) {
+            fields.push(("language", lang));
+        }
+        let boundary = boundary();
+        let answer = self
+            .listen
+            .post(
+                &format!("{}/audio/transcriptions", self.base),
+                &format!("multipart/form-data; boundary={boundary}"),
+                &multipart(&boundary, &fields, &wav(samples, rate)),
+            )?
+            .json()?;
+        answer["text"]
+            .as_str()
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .ok_or_else(unreadable)
+    }
+
+    /// Voix de `text` : `on_audio` reçoit l'audio par blocs à mesure qu'il
+    /// arrive (mono, avec sa fréquence) ; rend faux pour arrêter. `cancel`
+    /// est vu entre deux blocs.
+    pub fn speak(
+        &self,
+        model: &str,
+        voice: &str,
+        text: &str,
+        cancel: &AtomicBool,
+        mut on_audio: impl FnMut(u32, &[f32]) -> bool,
+    ) -> Result<(), Failure> {
+        let body = json!({
+            "model": model.trim(),
+            "input": text,
+            "voice": voice.trim(),
+            "response_format": "pcm",
+        });
+        let mut answer: Answer = self.speak.post(
+            &format!("{}/audio/speech", self.base),
+            "application/json",
+            body.to_string().as_bytes(),
+        )?;
+        let mut pcm = PcmReader::new(PcmFormat::of(&answer.content_type)?);
+        let mut buf = vec![0u8; SPEECH_BLOCK_BYTES];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let n = answer.read(&mut buf)?;
+            if n == 0 {
+                return Ok(());
+            }
+            let (rate, samples) = pcm.push(&buf[..n])?;
+            if !samples.is_empty() && !on_audio(rate, &samples) {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Forme de l'audio reçu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PcmFormat {
+    /// PCM brut 16 bits petit-boutien.
+    Raw { rate: u32, channels: u16 },
+    /// WAV : l'en-tête dit la forme (un service qui ignore `pcm`).
+    Wav,
+}
+
+impl PcmFormat {
+    fn of(content_type: &str) -> Result<Self, Failure> {
+        let mut parts = content_type.split(';').map(str::trim);
+        let kind = parts.next().unwrap_or_default();
+        let param = |name: &str| {
+            content_type
+                .split(';')
+                .filter_map(|p| p.trim().split_once('='))
+                .find(|(k, _)| k.trim() == name)
+                .and_then(|(_, v)| v.trim().parse().ok())
+        };
+        match kind {
+            "audio/wav" | "audio/x-wav" | "audio/wave" => Ok(Self::Wav),
+            // Sans type, OpenAI et OpenRouter envoient du PCM quand on le
+            // demande.
+            "" | "audio/pcm" | "audio/l16" | "application/octet-stream" => Ok(Self::Raw {
+                rate: param("rate").unwrap_or(DEFAULT_SPEECH_RATE),
+                channels: u16::try_from(param("channels").unwrap_or(1)).unwrap_or(1),
+            }),
+            other => Err(Failure::Other(tr(
+                format!("format audio non pris en charge : {other}"),
+                format!("unsupported audio format: {other}"),
+                format!("不支持的音频格式：{other}"),
+            ))),
+        }
+    }
+}
+
+/// Convertit le PCM reçu par morceaux (un échantillon peut être coupé en
+/// deux entre deux lectures ; l'en-tête WAV aussi).
+struct PcmReader {
+    format: Option<(u32, u16)>,
+    /// En attente d'un en-tête WAV complet.
+    header: Option<Vec<u8>>,
+    /// Octets d'une trame pas encore complète.
+    rest: Vec<u8>,
+}
+
+impl PcmReader {
+    fn new(format: PcmFormat) -> Self {
+        match format {
+            PcmFormat::Raw { rate, channels } => Self {
+                format: Some((rate, channels.max(1))),
+                header: None,
+                rest: Vec::new(),
+            },
+            PcmFormat::Wav => Self {
+                format: None,
+                header: Some(Vec::new()),
+                rest: Vec::new(),
+            },
+        }
+    }
+
+    /// Échantillons mono complets de `bytes` (avec ce qui restait).
+    fn push(&mut self, bytes: &[u8]) -> Result<(u32, Vec<f32>), Failure> {
+        let mut data: Vec<u8> = std::mem::take(&mut self.rest);
+        if let Some(mut header) = self.header.take() {
+            header.extend_from_slice(bytes);
+            match wav_header(&header)? {
+                Some((rate, channels, start)) => {
+                    self.format = Some((rate, channels.max(1)));
+                    data.extend_from_slice(&header[start..]);
+                }
+                None => {
+                    self.header = Some(header);
+                    return Ok((DEFAULT_SPEECH_RATE, Vec::new()));
+                }
+            }
+        } else {
+            data.extend_from_slice(bytes);
+        }
+        let (rate, channels) = self.format.unwrap_or((DEFAULT_SPEECH_RATE, 1));
+        let frame = 2 * usize::from(channels);
+        let whole = data.len() / frame * frame;
+        self.rest = data[whole..].to_vec();
+        let samples = data[..whole]
+            .chunks_exact(frame)
+            .map(|f| {
+                let sum: f32 = f
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&s| f32::from(i16::from_le_bytes(s)) / 32_768.0)
+                    .sum();
+                sum / f32::from(channels)
+            })
+            .collect();
+        Ok((rate, samples))
+    }
+}
+
+/// En-tête WAV PCM 16 bits : fréquence, voies, début des données ; `None`
+/// s'il n'est pas encore entier.
+fn wav_header(bytes: &[u8]) -> Result<Option<(u32, u16, usize)>, Failure> {
+    let bad = || {
+        Failure::Other(
+            tr(
+                "WAV reçu illisible (PCM 16 bits attendu)",
+                "unreadable WAV received (16-bit PCM expected)",
+                "收到的 WAV 无法读取（应为 16 位 PCM）",
+            )
+            .into(),
+        )
+    };
+    if bytes.len() < 12 {
+        return Ok(None);
+    }
+    if &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(bad());
+    }
+    let mut at = 12;
+    let mut format = None;
+    while at + 8 <= bytes.len() {
+        let id = &bytes[at..at + 4];
+        let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().expect("4 octets"));
+        let body = at + 8;
+        if id == b"data" {
+            let (rate, channels) = format.ok_or_else(bad)?;
+            return Ok(Some((rate, channels, body)));
+        }
+        let end = body + size as usize;
+        if end > bytes.len() {
+            return Ok(None);
+        }
+        if id == b"fmt " {
+            let f = &bytes[body..end];
+            if f.len() < 16 || u16::from_le_bytes([f[0], f[1]]) != 1 || f[14] != 16 {
+                return Err(bad());
+            }
+            format = Some((
+                u32::from_le_bytes(f[4..8].try_into().expect("4 octets")),
+                u16::from_le_bytes([f[2], f[3]]),
+            ));
+        }
+        at = end + (size as usize & 1);
+    }
+    Ok(None)
+}
+
+/// WAV PCM 16 bits mono.
+fn wav(samples: &[f32], rate: u32) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        let v = (s.clamp(-1.0, 1.0) * 32_767.0).round() as i16;
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// Séparateur du multipart : aléatoire, pour ne jamais se trouver dans l'audio.
+fn boundary() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("----voix{:032x}{:08x}", nanos, std::process::id())
+}
+
+fn multipart(boundary: &str, fields: &[(&str, &str)], wav: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(wav.len() + 512);
+    for (name, value) in fields {
+        out.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    out.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(wav);
+    out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::http::testing::{http, serve};
+    use serde_json::Value;
+
+    fn pcm(samples: &[i16]) -> Vec<u8> {
+        samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+    }
+
+    /// Voix reçue : mono, à `rate`.
+    #[derive(Debug)]
+    struct Speech {
+        rate: u32,
+        samples: Vec<f32>,
+    }
+
+    /// Toute la voix de `text` d'un coup.
+    fn speak_all(
+        service: &AudioService,
+        model: &str,
+        voice: &str,
+        text: &str,
+    ) -> Result<Speech, Failure> {
+        let mut speech = Speech {
+            rate: DEFAULT_SPEECH_RATE,
+            samples: Vec::new(),
+        };
+        service.speak(model, voice, text, &AtomicBool::new(false), |rate, s| {
+            speech.rate = rate;
+            speech.samples.extend_from_slice(s);
+            true
+        })?;
+        Ok(speech)
+    }
+
+    #[test]
+    fn transcription_sends_wav_model_and_short_language() {
+        let (url, received) = serve(vec![http(
+            "200 OK",
+            "content-type: application/json\r\n",
+            br#"{"text":" Bonjour,  tout le monde. ","usage":{"seconds":1.2}}"#,
+        )]);
+        let service = AudioService::new(&url, Some("sk-secret".into()));
+        let text = service
+            .transcribe("cohere/transcribe-2", Some("fr"), &[0.0, 0.5, -0.5], 16_000)
+            .unwrap();
+        assert_eq!(text, "Bonjour, tout le monde.");
+        let r = received.recv().unwrap();
+        assert!(
+            r.head.starts_with("POST /v1/audio/transcriptions "),
+            "{}",
+            r.head
+        );
+        assert!(r.head.contains("authorization: Bearer sk-secret"));
+        assert!(!r.head.to_lowercase().contains("voxbridge"));
+        let body = String::from_utf8_lossy(&r.body);
+        assert!(body.contains("name=\"model\"\r\n\r\ncohere/transcribe-2\r\n"));
+        assert!(body.contains("name=\"language\"\r\n\r\nfr\r\n"));
+        let at = r.body.windows(4).position(|w| w == b"RIFF").unwrap();
+        let wav = &r.body[at..];
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
+        assert_eq!(&wav[44..50], &[0, 0, 0x00, 0x40, 0x00, 0xc0]);
+    }
+
+    #[test]
+    fn transcription_without_language_lets_the_service_guess() {
+        let (url, received) = serve(vec![http("200 OK", "", br#"{"text":"hello"}"#)]);
+        let service = AudioService::new(&url, None);
+        assert_eq!(
+            service.transcribe("m", None, &[0.0], 16_000).unwrap(),
+            "hello"
+        );
+        let r = received.recv().unwrap();
+        assert!(!String::from_utf8_lossy(&r.body).contains("name=\"language\""));
+        assert!(!r.head.to_lowercase().contains("authorization"));
+    }
+
+    #[test]
+    fn speech_asks_for_pcm_and_reads_the_rate_from_the_content_type() {
+        let (url, received) = serve(vec![http(
+            "200 OK",
+            "content-type: audio/pcm;rate=22050;channels=1\r\n",
+            pcm(&[0, 16_384, -16_384]),
+        )]);
+        let speech = speak_all(
+            &AudioService::new(&url, Some("k".into())),
+            "hexgrad/kokoro-82m",
+            "ff_siwis",
+            "Bonjour.",
+        )
+        .unwrap();
+        assert_eq!(speech.rate, 22_050);
+        assert_eq!(speech.samples, vec![0.0, 0.5, -0.5]);
+        let r = received.recv().unwrap();
+        assert!(r.head.starts_with("POST /v1/audio/speech "), "{}", r.head);
+        let sent: Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!(
+            sent,
+            json!({"model": "hexgrad/kokoro-82m", "input": "Bonjour.",
+                   "voice": "ff_siwis", "response_format": "pcm"})
+        );
+    }
+
+    #[test]
+    fn speech_without_rate_is_24_khz_and_stereo_is_mixed_down() {
+        let (url, _r) = serve(vec![http(
+            "200 OK",
+            "content-type: audio/pcm;channels=2\r\n",
+            pcm(&[16_384, 0, -16_384, -16_384]),
+        )]);
+        let speech = speak_all(&AudioService::new(&url, None), "m", "v", "x").unwrap();
+        assert_eq!(speech.rate, DEFAULT_SPEECH_RATE);
+        assert_eq!(speech.samples, vec![0.25, -0.5]);
+    }
+
+    #[test]
+    fn speech_in_wav_is_read_from_its_header() {
+        let mut body = wav(&[0.5, -0.5], 16_000);
+        body[24..28].copy_from_slice(&44_100u32.to_le_bytes());
+        let (url, _r) = serve(vec![http("200 OK", "content-type: audio/wav\r\n", &body)]);
+        let speech = speak_all(&AudioService::new(&url, None), "m", "v", "x").unwrap();
+        assert_eq!(speech.rate, 44_100);
+        assert_eq!(speech.samples.len(), 2);
+    }
+
+    #[test]
+    fn speech_in_mp3_is_refused_with_its_type() {
+        let (url, _r) = serve(vec![http("200 OK", "content-type: audio/mpeg\r\n", b"ID3")]);
+        let e = speak_all(&AudioService::new(&url, None), "m", "v", "x").unwrap_err();
+        assert!(e.to_string().contains("audio/mpeg"), "{e}");
+    }
+
+    #[test]
+    fn pcm_cut_in_the_middle_of_a_sample_is_kept_for_the_next_block() {
+        let mut reader = PcmReader::new(PcmFormat::Raw {
+            rate: 24_000,
+            channels: 1,
+        });
+        let bytes = pcm(&[16_384, -16_384]);
+        assert_eq!(reader.push(&bytes[..3]).unwrap().1, vec![0.5]);
+        assert_eq!(reader.push(&bytes[3..]).unwrap().1, vec![-0.5]);
+        let mut wav_reader = PcmReader::new(PcmFormat::Wav);
+        let file = wav(&[0.5], 16_000);
+        assert!(wav_reader.push(&file[..20]).unwrap().1.is_empty());
+        let (rate, samples) = wav_reader.push(&file[20..]).unwrap();
+        assert_eq!((rate, samples.len()), (16_000, 1));
+    }
+}

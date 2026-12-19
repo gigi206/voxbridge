@@ -1140,15 +1140,11 @@ impl VoxApp {
                 .as_deref()
                 .map_or_else(|| "Gemini".to_owned(), |m| self.models.name(m)),
             EngineId::Service(id) => {
-                let service = self
-                    .cfg
-                    .services
-                    .iter()
-                    .find(|s| &s.id == id)
-                    .map_or(id.as_str(), |s| s.name.as_str());
-                match &pick.model {
-                    Some(m) => format!("{service} · {m}"),
-                    None => service.to_owned(),
+                let service = self.cfg.services.iter().find(|s| &s.id == id);
+                match (service, &pick.model) {
+                    (Some(s), Some(m)) => s.label(m),
+                    (Some(s), None) => s.name.clone(),
+                    (None, m) => m.clone().unwrap_or_else(|| id.clone()),
                 }
             }
             EngineId::Nemotron => "Nemotron".into(),

@@ -189,7 +189,7 @@ fn text_engine(resolved: &Result<TextEndpoint, EndpointError>) -> Engine {
             model,
             service: Some(s),
         }) => Engine {
-            label: format!("{model} · {}", s.name),
+            label: s.label(model),
             sink: sink_of(&s.base_url),
             parts: Vec::new(),
             service: Some(s.id.clone()),
@@ -254,7 +254,7 @@ fn pick_engine(activity: Activity, pick: &Pick, langs: &Langs, cfg: &AppConfig) 
         EngineId::Gemini(_) => gemini(model),
         EngineId::Service(id) => match cfg.services.iter().find(|s| &s.id == id) {
             Some(s) => Engine {
-                label: format!("{model} · {}", s.name),
+                label: s.label(model),
                 sink: sink_of(&s.base_url),
                 parts: Vec::new(),
                 service: Some(id.clone()),

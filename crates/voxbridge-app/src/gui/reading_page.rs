@@ -1,7 +1,8 @@
 //! Page « Lecture à voix haute », refaite : le texte et « Lire » en tête (ce
 //! qui sert à chaque fois), puis la langue du texte et la chaîne Voix →
-//! Relais → Sortie (réglée une fois). Les voix se choisissent et s'écoutent
-//! dans la liste de leur étape.
+//! Relais → Sortie (réglée une fois). La voix lit en ligne (Gemini, ou le
+//! modèle de voix d'un service) avec ses relais, ou sur cet ordinateur. Les
+//! voix se choisissent et s'écoutent dans la liste de leur étape.
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke, Ui};
 use voxbridge_core::catalog::{
@@ -38,6 +39,16 @@ fn gemini_first(step: &Step) -> bool {
     step.pick.engine == EngineId::Gemini(GeminiFamily::Speech)
 }
 
+/// Voix en ligne (Gemini ou service), pas sur cet ordinateur.
+fn online(pick: &Pick) -> bool {
+    pick.engine.place() != Place::Local
+}
+
+/// Voix en ligne de l'étape, dans l'ordre : en tête, puis ses relais.
+fn online_picks(step: &Step) -> Vec<Pick> {
+    step.picks().filter(|p| online(p)).cloned().collect()
+}
+
 /// Modèles Gemini de la voix, dans l'ordre.
 fn gemini_models(step: &Step) -> Vec<String> {
     step.picks()
@@ -54,17 +65,14 @@ fn local_choice(step: &Step) -> LocalVoice {
         .unwrap_or(LocalVoice::Pocket)
 }
 
-/// Relais de Gemini : un autre modèle ou aucun, puis la voix locale.
-fn set_gemini_relay(step: &mut Step, model: Option<String>) {
+/// Relais de la voix en ligne : une autre voix en ligne ou aucune, puis la
+/// voix locale.
+fn set_online_relay(step: &mut Step, relay: Option<Pick>) {
     let local = step
         .picks()
         .find(|p| p.engine.local_voice().is_some())
         .cloned();
-    step.backups = model
-        .map(|m| Pick::gemini(GeminiFamily::Speech, &m))
-        .into_iter()
-        .chain(local)
-        .collect();
+    step.backups = relay.into_iter().chain(local).collect();
 }
 
 /// Voix locale : remplace celle de l'étape à sa place (en tête ou en
@@ -106,7 +114,7 @@ impl VoxApp {
     /// Voix Gemini choisie.
     fn gemini_voice(&self) -> String {
         self.reading_step()
-            .voice_or_default(&gemini_speech())
+            .voice_or_default(&gemini_speech(), &self.cfg.services)
             .unwrap_or_default()
     }
 
@@ -365,6 +373,7 @@ impl VoxApp {
         let mut tiles = self.engine_tiles(cs);
         let step = self.reading_step();
         let gemini = gemini_first(&step);
+        let service = matches!(step.pick.engine, EngineId::Service(_));
         // siwis en tête ne lit que le français : Pocket lit à sa place.
         let swapped =
             step.pick.engine == EngineId::Siwis && self.local_voice_used() != LocalVoice::Siwis;
@@ -374,6 +383,20 @@ impl VoxApp {
             }
             if gemini {
                 tile.detail = self.gemini_voice_line();
+            } else if service {
+                tile.detail = match step.voice_or_default(&step.pick, &self.cfg.services) {
+                    Some(voice) => tr(
+                        format!("Voix : {voice}."),
+                        format!("Voice: {voice}."),
+                        format!("声音：{voice}。"),
+                    ),
+                    None => tr(
+                        "Voix à choisir dans la liste.",
+                        "Voice to pick in the list.",
+                        "请在列表中选择声音。",
+                    )
+                    .into(),
+                };
             } else if swapped {
                 tile.detail = tr(
                     "siwis ne lit que le français : Pocket lit à sa place.",
@@ -383,7 +406,7 @@ impl VoxApp {
                 .into();
             }
         }
-        if gemini {
+        if online(&step.pick) {
             tiles.push(self.relay_tile(cs));
         }
         tiles.push(self.reading_output_tile());
@@ -407,24 +430,21 @@ impl VoxApp {
         }
     }
 
-    /// Le relais : un autre modèle Gemini (son quota à part), puis la voix
-    /// sur cet ordinateur.
+    /// Le relais : une autre voix en ligne (un autre modèle Gemini a son
+    /// quota à part), puis la voix sur cet ordinateur.
     fn relay_tile(&mut self, cs: &ChainState) -> Tile {
         let local = self.local_relay_pick();
-        let models = gemini_models(&self.reading_step());
+        let relay = online_picks(&self.reading_step()).get(1).cloned();
         // La pastille du premier relais ; la voix locale passe devant s'il
         // lui manque quelque chose (à télécharger).
-        let badge = match (cs.availability(Slot::Voice, &local), models.get(1)) {
-            (Availability::Ready, Some(model)) => {
-                let pick = Pick::gemini(GeminiFamily::Speech, model);
-                self.pick_badge(cs, Slot::Voice, &pick)
-            }
+        let badge = match (cs.availability(Slot::Voice, &local), &relay) {
+            (Availability::Ready, Some(pick)) => self.pick_badge(cs, Slot::Voice, pick),
             _ => self.pick_badge(cs, Slot::Voice, &local),
         };
         let local_name = self.local_relay_name();
-        let (name, detail) = match models.get(1) {
-            Some(model) => (
-                self.models.name(model),
+        let (name, detail) = match &relay {
+            Some(pick) => (
+                self.pick_name(pick),
                 tr(
                     format!("Puis {local_name}, sur cet ordinateur."),
                     format!("Then {local_name}, on this computer."),
@@ -434,9 +454,9 @@ impl VoxApp {
             None => (
                 local_name,
                 tr(
-                    "Quand Gemini ne peut plus lire.",
-                    "When Gemini can no longer read.",
-                    "Gemini 无法朗读时使用。",
+                    "Quand la voix en ligne ne peut plus lire.",
+                    "When the online voice can no longer read.",
+                    "在线声音无法朗读时使用。",
                 )
                 .into(),
             ),
@@ -519,6 +539,8 @@ impl VoxApp {
                 let step = self.reading_step();
                 if gemini_first(&step) {
                     self.gemini_voices(ui);
+                } else if matches!(step.pick.engine, EngineId::Service(_)) {
+                    self.service_voices(ui, &step);
                 } else if step.pick.engine.local_voice().is_some() {
                     self.local_voices(ui);
                 }
@@ -657,6 +679,90 @@ impl VoxApp {
         );
     }
 
+    /// Les voix du modèle d'un service en tête : sa liste, cherchable, ou le
+    /// nom à écrire quand il ne la donne pas ; et « Écouter ».
+    fn service_voices(&mut self, ui: &mut Ui, step: &Step) {
+        ui.add_space(6.0);
+        kit::list_label(ui, tr("Voix", "Voice", "声音"));
+        let pick = step.pick.clone();
+        let listed = catalog::service_model(&pick, &self.cfg.services)
+            .map(|m| m.voices.clone())
+            .unwrap_or_default();
+        let current = step.voice_or_default(&pick, &self.cfg.services);
+        let mut chosen = None;
+        if listed.is_empty() {
+            kit::list_note(
+                ui,
+                tr(
+                    "Le service ne donne pas la liste de ses voix : écrivez le nom de celle à utiliser.",
+                    "The service doesn't list its voices: type the name of the one to use.",
+                    "该服务不提供声音列表：请输入要使用的声音名称。",
+                ),
+            );
+            let mut text = step.voice(&pick).unwrap_or_default().to_owned();
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .id_salt("voix_service_nom")
+                    .desired_width(260.0)
+                    .hint_text(tr("Nom de la voix", "Voice name", "声音名称")),
+            );
+            if field.changed() {
+                chosen = Some(text);
+            }
+        } else {
+            let (fresh, words) = if listed.len() > SEARCH_FROM {
+                voice_search(ui)
+            } else {
+                (opened_now(ui, "voix_service"), Vec::new())
+            };
+            egui::ScrollArea::vertical()
+                .id_salt("voix_service_liste")
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    let mut any = false;
+                    for voice in &listed {
+                        if !words.iter().all(|w| fold(voice).contains(w.as_str())) {
+                            continue;
+                        }
+                        any = true;
+                        let selected = current.as_deref() == Some(voice.as_str());
+                        let row = kit::choice(ui, selected, voice, "", None, None, true);
+                        if selected && fresh {
+                            row.scroll_to_me(Some(egui::Align::Center));
+                        }
+                        if row.clicked() {
+                            chosen = Some(voice.clone());
+                        }
+                    }
+                    if !any {
+                        kit::list_note(
+                            ui,
+                            tr(
+                                "Aucune voix ne correspond.",
+                                "No voice matches.",
+                                "没有匹配的声音。",
+                            ),
+                        );
+                    }
+                });
+        }
+        if let Some(voice) = chosen {
+            self.edit_reading(|s| s.set_voice(&pick, voice));
+        }
+        let cs = self.registry_state(ACTIVITY, false, false);
+        let ready = current.is_some() && selectable(&cs.availability(Slot::Voice, &pick));
+        self.preview_row(
+            ui,
+            Place::Service,
+            ready,
+            tr(
+                "Une phrase d'essai, lue par le service.",
+                "A test sentence, read by the service.",
+                "试听一句，由该服务朗读。",
+            ),
+        );
+    }
+
     /// Voix sur cet ordinateur : celles de Pocket (toutes lisent les sept
     /// langues), ou siwis seule.
     fn local_voices(&mut self, ui: &mut Ui) {
@@ -772,40 +878,39 @@ impl VoxApp {
             });
     }
 
-    /// Le relais entier : un autre modèle Gemini, puis la voix sur cet
+    /// Le relais entier : une autre voix en ligne, puis la voix sur cet
     /// ordinateur (et sa voix Pocket).
     fn relay_list(&mut self, ui: &mut Ui) {
         kit::popup_title(
             ui,
             tr("Relais", "Backup", "备用"),
             tr(
-                "Quand Gemini ne peut plus lire : quota du jour épuisé, pas de réseau.",
-                "When Gemini can no longer read: daily quota used up, no network.",
-                "Gemini 无法朗读时：每日配额用尽或无网络。",
+                "Quand la voix en ligne ne peut plus lire : quota épuisé, pas de réseau.",
+                "When the online voice can no longer read: quota used up, no network.",
+                "在线声音无法朗读时：配额用尽或无网络。",
             ),
         );
         let cs = self.registry_state(ACTIVITY, false, false);
         let step = self.reading_step();
-        let models = gemini_models(&step);
-        let main = models.first().cloned().unwrap_or_default();
-        let relay = models.get(1).cloned();
+        let picks = online_picks(&step);
+        let relay = picks.get(1).cloned();
         kit::list_label(
             ui,
             tr(
-                "D'abord un autre modèle Gemini",
-                "First another Gemini model",
-                "先换另一个 Gemini 模型",
+                "D'abord une autre voix en ligne",
+                "First another online voice",
+                "先换另一个在线声音",
             ),
         );
         kit::list_note(
             ui,
             tr(
-                "Son quota du jour est à part.",
-                "It has its own daily quota.",
-                "它有单独的每日配额。",
+                "Un autre modèle Gemini a son propre quota du jour.",
+                "Another Gemini model has its own daily quota.",
+                "另一个 Gemini 模型有单独的每日配额。",
             ),
         );
-        let mut chosen: Option<Option<String>> = None;
+        let mut chosen: Option<Option<Pick>> = None;
         if kit::choice(
             ui,
             relay.is_none(),
@@ -819,22 +924,14 @@ impl VoxApp {
         {
             chosen = Some(None);
         }
-        let speech = EngineId::Gemini(GeminiFamily::Speech);
         for offer in cs.offers(Slot::Voice) {
-            let Some(model) = offer
-                .pick
-                .model
-                .clone()
-                .filter(|_| offer.pick.engine == speech)
-            else {
-                continue;
-            };
-            if model == main {
+            let (pick, availability) = (offer.pick, offer.availability);
+            if !online(&pick) || pick.model.is_none() || pick.same_choice(&step.pick) {
                 continue;
             }
-            let badge = self.pick_badge(&cs, Slot::Voice, &offer.pick);
-            let name = self.models.name(&model);
-            let selected = relay.as_deref() == Some(model.as_str());
+            let badge = self.pick_badge(&cs, Slot::Voice, &pick);
+            let name = self.pick_name(&pick);
+            let selected = relay.as_ref().is_some_and(|r| r.same_choice(&pick));
             if kit::choice(
                 ui,
                 selected,
@@ -842,15 +939,15 @@ impl VoxApp {
                 "",
                 badge.as_ref(),
                 None,
-                selected || selectable(&offer.availability),
+                selected || selectable(&availability),
             )
             .clicked()
             {
-                chosen = Some(Some(model));
+                chosen = Some(Some(pick));
             }
         }
         if let Some(choice) = chosen {
-            self.edit_reading(|s| set_gemini_relay(s, choice));
+            self.edit_reading(|s| set_online_relay(s, choice));
         }
         ui.add_space(6.0);
         kit::list_label(
@@ -986,7 +1083,8 @@ impl VoxApp {
         }
         // Vérifié le 2026-10-16 : `gemini-3.1-flash-tts-preview` refuse les
         // voix de la bibliothèque (« No matching speaker voice found »).
-        if gemini_first(&step) {
+        // Derrière une voix locale, les modèles dorment.
+        if online(&step.pick) {
             let recommended = GeminiFamily::Speech.recommended();
             let untried: Vec<String> = gemini_models(&step)
                 .iter()
@@ -1106,17 +1204,18 @@ fn voice_search(ui: &mut Ui) -> (bool, Vec<String>) {
 mod tests {
     use super::*;
     use voxbridge_core::catalog::{Context, GeminiModel, Offer};
-    use voxbridge_core::config::ServiceConfig;
+    use voxbridge_core::config::{Capability, ServiceConfig, ServiceModel, TriageProtocol};
 
     use crate::reader::{ReadSettings, ReadVoice};
 
-    /// Ce qui lit en premier, en mots : le modèle Gemini et sa voix, ou la
-    /// voix locale.
+    /// Ce qui lit, en mots : le modèle en ligne et sa voix, ou la voix
+    /// locale.
     fn reads(v: &ReadVoice) -> String {
         match v {
             ReadVoice::Gemini { model, voice } => format!("{model} {voice}"),
+            ReadVoice::Service(s) => format!("{} {}", s.model, s.voice),
             ReadVoice::Local { speaker, .. } => speaker.label(),
-            ReadVoice::Unsupported(name) => name.clone(),
+            ReadVoice::Unavailable { why, .. } => why.clone(),
         }
     }
 
@@ -1140,7 +1239,26 @@ mod tests {
                 family: GeminiFamily::Speech,
             },
         ];
-        let services: Vec<ServiceConfig> = Vec::new();
+        // Un service déclaré avec un modèle de voix qui liste les siennes.
+        let services = vec![ServiceConfig {
+            id: "s1".into(),
+            name: "Hébergeur".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "http://127.0.0.1:9/v1".into(),
+            models: vec![ServiceModel {
+                id: "tts".into(),
+                capability: Capability::Speech,
+                voices: vec!["alloy".into(), "nova".into()],
+                ..ServiceModel::default()
+            }],
+        }];
+        let hosted = Pick::new(EngineId::Service("s1".into()), Some("tts".into()));
+        // Ce que lit chaque voix en ligne : sa voix Gemini, ou la première
+        // de la liste du service.
+        let online_reads = |p: &Pick| match &p.engine {
+            EngineId::Service(_) => "tts alloy".to_owned(),
+            _ => format!("{} fr-fr-advisor-3", p.model.as_deref().unwrap()),
+        };
         let cx = Context {
             gemini_key: true,
             gemini_models: Some(&listing),
@@ -1151,6 +1269,7 @@ mod tests {
             hibiki: Default::default(),
         };
         let mut cfg = AppConfig::default();
+        cfg.services.clone_from(&services);
         let mut chains = catalog::Chains::default();
         let flash = Pick::gemini(GeminiFamily::Speech, "gemini-9-flash-tts");
         let pocket = Pick::engine(EngineId::Pocket);
@@ -1161,7 +1280,10 @@ mod tests {
             .iter_mut()
             .find(|s| s.slot == Slot::Voice)
             .unwrap();
-        set_gemini_relay(step, Some("gemini-9-pro-tts".into()));
+        set_online_relay(
+            step,
+            Some(Pick::gemini(GeminiFamily::Speech, "gemini-9-pro-tts")),
+        );
         step.set_voice(&gemini_speech(), "fr-fr-advisor-3");
         step.set_voice(&pocket, "javert");
         catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, chain.clone()).unwrap();
@@ -1173,6 +1295,7 @@ mod tests {
             speaker.label()
         };
         let mut tried = 0;
+        let mut hosted_read = false;
         for offer in offers
             .iter()
             .filter(|o| super::super::chain::selectable(&o.availability))
@@ -1189,21 +1312,23 @@ mod tests {
             );
             let voices = ReadSettings::new(&cfg, &kept).voices;
             let first = reads(&voices[0]);
-            let expected = match (&offer.pick.model, offer.pick.engine.local_voice()) {
-                (Some(model), None) => format!("{model} fr-fr-advisor-3"),
-                (_, Some(v)) => local(v),
-                _ => panic!("{:?}", offer.pick),
+            let expected = match offer.pick.engine.local_voice() {
+                Some(v) => local(v),
+                None => online_reads(&offer.pick),
             };
             assert_eq!(first, expected);
+            hosted_read |= offer.pick.same_choice(&hosted);
             tried += 1;
-            // Le relais : chaque autre modèle Gemini ou aucun, puis chaque
+            // Le relais : chaque autre voix en ligne ou aucune, puis chaque
             // voix locale, comme la liste du relais les écrit.
-            if gemini_first(step) {
-                let main = gemini_models(step)[0].clone();
+            if online(&step.pick) {
+                let main = step.pick.clone();
                 let others = listing
                     .iter()
-                    .map(|m| Some(m.id.clone()))
-                    .filter(|m| m.as_ref() != Some(&main));
+                    .map(|m| Pick::gemini(GeminiFamily::Speech, &m.id))
+                    .chain([hosted.clone()])
+                    .filter(|p| !p.same_choice(&main))
+                    .map(Some);
                 for relay in std::iter::once(None).chain(others) {
                     for voice in [LocalVoice::Pocket, LocalVoice::Siwis] {
                         let mut set = kept.clone();
@@ -1212,7 +1337,7 @@ mod tests {
                             .iter_mut()
                             .find(|s| s.slot == Slot::Voice)
                             .unwrap();
-                        set_gemini_relay(step, relay.clone());
+                        set_online_relay(step, relay.clone());
                         set_local(step, voice);
                         catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, set).unwrap();
                         let read = catalog::chain_of(&cfg, &chains, ACTIVITY);
@@ -1221,15 +1346,19 @@ mod tests {
                             .iter()
                             .map(reads)
                             .collect();
-                        let mut expected = vec![format!("{main} fr-fr-advisor-3")];
-                        expected.extend(relay.iter().map(|m| format!("{m} fr-fr-advisor-3")));
+                        let mut expected = vec![online_reads(&main)];
+                        expected.extend(relay.iter().map(online_reads));
                         expected.push(local(voice));
                         assert_eq!(order, expected);
                     }
                 }
             }
         }
-        assert!(tried >= 5, "{tried} choix essayés");
+        assert!(
+            hosted_read,
+            "le modèle de voix du service est proposé et lit"
+        );
+        assert!(tried >= 6, "{tried} choix essayés");
         // Gemini → Pocket → Gemini : les modèles dorment derrière la voix
         // locale, et reviennent.
         let (to_local, _) = catalog::choose(ACTIVITY, &chain, Slot::Voice, pocket.clone());

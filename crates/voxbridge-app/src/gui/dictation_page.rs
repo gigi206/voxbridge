@@ -4,7 +4,7 @@
 //! Le service lui-même : [`super::dictation`].
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Ui, vec2};
-use voxbridge_core::catalog::{Activity, Availability, EngineId, GeminiFamily, Pick, Slot};
+use voxbridge_core::catalog::{Activity, Availability, EngineId, Pick, Slot};
 use voxbridge_core::config::LocalAsr;
 use voxbridge_core::offers::State;
 
@@ -14,7 +14,7 @@ use super::dictation::Phase;
 use super::languages;
 use super::local_models::LocalModel;
 use crate::dictation::{
-    CorrectionResult, DictationSettings, Outcome, Skip, launcher, listener_name, portal,
+    CorrectionResult, DictationSettings, Listener, Outcome, Skip, launcher, portal,
 };
 use crate::i18n::{self, number, tr};
 use crate::icons;
@@ -239,7 +239,7 @@ impl VoxApp {
     fn dictation_language(&mut self, ui: &mut Ui) {
         let p = pal();
         let s = self.dictation_settings();
-        let local = s.listen.as_ref().and_then(|l| l.engine.local_asr());
+        let local = s.listen.as_ref().and_then(Listener::local);
         let d = &mut self.cfg.dictation;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -297,14 +297,22 @@ impl VoxApp {
         let s = self.dictation_settings();
         for tile in &mut engines {
             if tile.kind == TileKind::Engine(Slot::Listen)
-                && let Some(relay) = local_relay(&s)
+                && let Some(relay) = s.relays.first()
             {
                 let name = relay.name();
-                tile.detail = tr(
-                    format!("Relais : {name}, sur cet ordinateur."),
-                    format!("Backup: {name}, on this computer."),
-                    format!("备用：本机的 {name}。"),
-                );
+                tile.detail = if relay.local().is_some() {
+                    tr(
+                        format!("Relais : {name}, sur cet ordinateur."),
+                        format!("Backup: {name}, on this computer."),
+                        format!("备用：本机的 {name}。"),
+                    )
+                } else {
+                    tr(
+                        format!("Relais : {name}."),
+                        format!("Backup: {name}."),
+                        format!("备用：{name}。"),
+                    )
+                };
             }
         }
         tiles.extend(engines);
@@ -363,12 +371,12 @@ impl VoxApp {
         }
     }
 
-    /// Sous la liste de l'écoute : la forme du texte et le relais (Gemini),
-    /// ou comment bien commencer (Nemotron).
+    /// Sous la liste de l'écoute : la forme du texte (Gemini) et le relais
+    /// (écoute en ligne), ou comment bien commencer (Nemotron).
     fn listen_options(&mut self, ui: &mut Ui) {
-        let listen = self.dictation_settings().listen.map(|p| p.engine);
-        match listen {
-            Some(EngineId::Gemini(GeminiFamily::Transcribe)) => {
+        let listen = self.dictation_settings().listen;
+        match &listen {
+            Some(Listener::Gemini(_)) => {
                 ui.add_space(6.0);
                 kit::list_label(ui, tr("Texte écrit", "Written text", "写出的文字"));
                 let smart = &mut self.cfg.dictation.smart;
@@ -400,9 +408,10 @@ impl VoxApp {
                         )
                     },
                 );
-                self.relay_rows(ui);
+                self.relay_rows(ui, "Gemini", true);
             }
-            Some(EngineId::Nemotron) => {
+            Some(Listener::Service(s)) => self.relay_rows(ui, &s.name, false),
+            Some(Listener::Local(LocalAsr::Nemotron)) => {
                 ui.add_space(6.0);
                 kit::list_note(
                     ui,
@@ -417,20 +426,25 @@ impl VoxApp {
         }
     }
 
-    /// Relais de Gemini : aucun, ou un moteur de cet ordinateur.
-    fn relay_rows(&mut self, ui: &mut Ui) {
+    /// Relais de l'écoute en ligne `name` : aucun, un moteur de cet
+    /// ordinateur, ou le modèle d'écoute d'un service (l'énoncé entier).
+    /// Derrière Gemini (`gemini`), il écoute aussi à sa place sans clé.
+    fn relay_rows(&mut self, ui: &mut Ui, name: &str, gemini: bool) {
         ui.add_space(6.0);
         kit::list_label(
             ui,
-            tr(
-                "Relais si Gemini ne répond pas",
-                "Backup if Gemini doesn't answer",
-                "Gemini 无响应时的备用",
+            &tr(
+                format!("Relais si {name} ne répond pas"),
+                format!("Backup if {name} doesn't answer"),
+                format!("{name} 无响应时的备用"),
             ),
         );
         let cs = self.registry_state(ACTIVITY, false, false);
-        let current = local_relay(&self.dictation_settings());
-        let mut chosen = None;
+        let chain = self.chain(ACTIVITY);
+        let step = chain.step(Slot::Listen);
+        let current = step.and_then(|s| s.backups.first()).cloned();
+        let listening = step.map(|s| s.pick.clone());
+        let mut chosen: Option<Option<Pick>> = None;
         if kit::choice(
             ui,
             current.is_none(),
@@ -448,44 +462,64 @@ impl VoxApp {
         {
             chosen = Some(None);
         }
-        for relay in [LocalAsr::Nemotron, LocalAsr::Cohere] {
-            let badge = self.pick_badge(&cs, Slot::Listen, &Pick::engine(relay.into()));
-            let detail = match relay {
-                LocalAsr::Nemotron => tr("Le plus rapide.", "The fastest.", "最快。"),
-                LocalAsr::Cohere => tr(
+        // Les moteurs de cet ordinateur, puis les modèles d'écoute des
+        // services (Gemini n'écoute qu'en direct : pas en relais).
+        let mut relays: Vec<Pick> = [LocalAsr::Nemotron, LocalAsr::Cohere]
+            .map(|r| Pick::engine(r.into()))
+            .into();
+        relays.extend(
+            cs.offers(Slot::Listen)
+                .into_iter()
+                .filter(|o| matches!(o.pick.engine, EngineId::Service(_)))
+                .filter(|o| super::chain::selectable(&o.availability))
+                .map(|o| o.pick),
+        );
+        for relay in relays {
+            if listening.as_ref().is_some_and(|l| l.same_choice(&relay)) {
+                continue;
+            }
+            let badge = self.pick_badge(&cs, Slot::Listen, &relay);
+            let detail = match relay.engine.local_asr() {
+                Some(LocalAsr::Nemotron) => tr("Le plus rapide.", "The fastest.", "最快。"),
+                Some(LocalAsr::Cohere) => tr(
                     "Plus juste, plus de mémoire.",
                     "More accurate, more memory.",
                     "更准确，占用更多内存。",
                 ),
+                None => tr(
+                    "L'énoncé entier, envoyé au relâchement.",
+                    "The whole utterance, sent on release.",
+                    "松开后发送整段话。",
+                ),
             };
-            if kit::choice(
-                ui,
-                current == Some(relay),
-                relay.name(),
-                detail,
-                badge.as_ref(),
-                None,
-                true,
-            )
-            .clicked()
-            {
+            let selected = current.as_ref().is_some_and(|c| c.same_choice(&relay));
+            let name = self.pick_name(&relay);
+            if kit::choice(ui, selected, &name, detail, badge.as_ref(), None, true).clicked() {
                 chosen = Some(Some(relay));
             }
         }
         if let Some(relay) = chosen {
-            let mut chain = self.chain(ACTIVITY);
+            let mut chain = chain.clone();
             if let Some(step) = chain.steps.iter_mut().find(|s| s.slot == Slot::Listen) {
-                step.backups = relay.map(|r| Pick::engine(r.into())).into_iter().collect();
+                step.backups = relay.into_iter().collect();
             }
             self.apply_chain(ACTIVITY, &chain, &[]);
         }
         kit::list_note(
             ui,
-            tr(
-                "Chargé au premier échec, ou dès le départ sans clé Gemini.",
-                "Loaded at the first failure, or from the start without a Gemini key.",
-                "首次出错时加载；没有 Gemini 密钥时一开始就加载。",
-            ),
+            if gemini {
+                tr(
+                    "Reprend l'énoncé au premier échec ; sans clé Gemini, écoute dès le départ.",
+                    "Takes over the utterance at the first failure; without a Gemini key, listens from the start.",
+                    "首次出错时接手这段话；没有 Gemini 密钥时从一开始就由它听写。",
+                )
+            } else {
+                tr(
+                    "Reprend l'énoncé au premier échec.",
+                    "Takes over the utterance at the first failure.",
+                    "首次出错时接手这段话。",
+                )
+            },
         );
     }
 
@@ -902,7 +936,7 @@ impl VoxApp {
                     if let Some(engine) = &d.engine
                         && self.cfg.dictation.enabled
                         && let Some(listen) = self.dictation_settings().listen
-                        && *engine != listener_name(&listen)
+                        && *engine != listen.name()
                     {
                         ui.add_space(6.0);
                         ui.label(
@@ -1239,7 +1273,7 @@ fn outcome_view(ui: &mut Ui, o: &Outcome) {
 /// Nom du moteur tel que le service le donne quand il est prêt.
 /// Premier relais de cet ordinateur derrière l'écoute.
 fn local_relay(s: &DictationSettings) -> Option<LocalAsr> {
-    s.relays.iter().find_map(|p| p.engine.local_asr())
+    s.relays.iter().find_map(Listener::local)
 }
 
 /// Développement : la mise en route vue comme chez l'utilisateur, tout
@@ -1252,7 +1286,9 @@ fn dev_setup() -> bool {
 mod tests {
     use super::*;
     use voxbridge_core::catalog::{self, Context, GeminiFamily, GeminiModel, Offer};
-    use voxbridge_core::config::{AppConfig, ServiceConfig};
+    use voxbridge_core::config::{
+        AppConfig, Capability, ServiceConfig, ServiceModel, TriageProtocol,
+    };
 
     fn ready() -> SetupInputs {
         SetupInputs {
@@ -1366,7 +1402,26 @@ mod tests {
                 family: GeminiFamily::Text,
             },
         ];
-        let services: Vec<ServiceConfig> = Vec::new();
+        // Un service déclaré avec un modèle d'écoute et un modèle de texte.
+        let services = vec![ServiceConfig {
+            id: "s1".into(),
+            name: "Hébergeur".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "http://127.0.0.1:9/v1".into(),
+            models: vec![
+                ServiceModel {
+                    id: "whisper".into(),
+                    capability: Capability::Transcription,
+                    ..ServiceModel::default()
+                },
+                ServiceModel {
+                    id: "mini".into(),
+                    capability: Capability::Text,
+                    ..ServiceModel::default()
+                },
+            ],
+        }];
+        let hosted = Pick::new(EngineId::Service("s1".into()), Some("whisper".into()));
         let cx = Context {
             gemini_key: true,
             gemini_models: Some(&listing),
@@ -1377,8 +1432,10 @@ mod tests {
             hibiki: Default::default(),
         };
         let mut cfg = AppConfig::default();
+        cfg.services.clone_from(&services);
         let mut chains = catalog::Chains::default();
         let mut tried = 0;
+        let mut hosted_listen = false;
         for slot in [Slot::Listen, Slot::Correct] {
             let chain = catalog::chain_of(&cfg, &chains, ACTIVITY);
             let langs = catalog::langs(&cfg, ACTIVITY);
@@ -1395,41 +1452,52 @@ mod tests {
                 catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, next)
                     .unwrap_or_else(|e| panic!("{slot:?} {:?} : {e:?}", offer.pick));
                 let s = DictationSettings::new(&cfg, &catalog::chain_of(&cfg, &chains, ACTIVITY));
-                let served = match slot {
-                    Slot::Listen => s.listen.clone(),
-                    _ => s.correction.as_ref().map(|c| c.pick.clone()),
-                };
-                assert!(
-                    served.as_ref().is_some_and(|p| p.same_choice(&offer.pick)),
-                    "{slot:?} : {:?} sert {served:?}",
-                    offer.pick
-                );
-                tried += 1;
-                // Les relais, aux trois valeurs que la liste propose : ils ne
-                // servent que derrière une écoute en ligne.
                 if slot == Slot::Listen {
-                    for relay in [None, Some(LocalAsr::Nemotron), Some(LocalAsr::Cohere)] {
+                    let listen = s.listen.clone().expect("l'écoute sert");
+                    assert_eq!(listen, Listener::of(&offer.pick, &services));
+                    assert!(
+                        !matches!(listen, Listener::Unavailable { .. }),
+                        "{listen:?}"
+                    );
+                    hosted_listen |= offer.pick.same_choice(&hosted);
+                } else {
+                    let served = s.correction.as_ref().map(|c| c.pick.clone());
+                    assert!(
+                        served.as_ref().is_some_and(|p| p.same_choice(&offer.pick)),
+                        "{:?} sert {served:?}",
+                        offer.pick
+                    );
+                }
+                tried += 1;
+                // Les relais que la liste propose : ils ne servent que
+                // derrière une écoute en ligne.
+                if slot == Slot::Listen {
+                    let relays = [
+                        None,
+                        Some(Pick::engine(EngineId::Nemotron)),
+                        Some(Pick::engine(EngineId::Cohere)),
+                        Some(hosted.clone()),
+                    ];
+                    for relay in relays {
                         let mut chain = catalog::chain_of(&cfg, &chains, ACTIVITY);
-                        chain.steps[0].backups =
-                            relay.map(|r| Pick::engine(r.into())).into_iter().collect();
+                        chain.steps[0].backups = relay.clone().into_iter().collect();
                         catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, chain).unwrap();
                         let chain = catalog::chain_of(&cfg, &chains, ACTIVITY);
                         let s = DictationSettings::new(&cfg, &chain);
-                        let online = s
-                            .listen
-                            .as_ref()
-                            .is_some_and(|p| p.engine.local_asr().is_none());
-                        assert_eq!(
-                            local_relay(&s),
-                            relay.filter(|_| online),
-                            "{:?}",
-                            offer.pick
-                        );
+                        let online = s.listen.as_ref().is_some_and(|l| l.local().is_none());
+                        let expected: Vec<Listener> = relay
+                            .filter(|_| online)
+                            .map(|r| Listener::of(&r, &services))
+                            .into_iter()
+                            .collect();
+                        assert_eq!(s.relays, expected, "{:?}", offer.pick);
                     }
                 }
             }
         }
-        // Gemini (deux modèles de texte) et les moteurs de cet ordinateur.
-        assert!(tried >= 5, "{tried} choix essayés");
+        // Gemini (deux modèles de texte), les moteurs de cet ordinateur et
+        // le modèle d'écoute du service.
+        assert!(hosted_listen, "le modèle d'écoute du service est proposé");
+        assert!(tried >= 6, "{tried} choix essayés");
     }
 }

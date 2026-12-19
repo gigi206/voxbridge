@@ -21,7 +21,7 @@ use crate::config::{
     AppConfig, Capability, DEFAULT_GEMINI_VOICE, DEFAULT_TEXT_MODEL, DEFAULT_TRANSCRIBE_MODEL,
     DEFAULT_TRANSLATE_MODEL, DEFAULT_TTS_MODELS, DecisionEndpoint, DecisionRef, DictationEngine,
     EngineKind, HibikiWeights, Lang, LocalAsr, LocalVoice, POCKET_DEFAULT_VOICE, ReaderEngine,
-    ServiceConfig, Side, SpeakerEngine, SubtitleEngine, TriageConfig, TriageProtocol,
+    ServiceConfig, ServiceModel, Side, SpeakerEngine, SubtitleEngine, TriageConfig, TriageProtocol,
 };
 use crate::local_decision::managed_port;
 use crate::offers::{self, State};
@@ -676,15 +676,30 @@ impl Step {
     }
 
     /// Voix de ce choix : celle choisie, sinon celle de départ de son
-    /// moteur (Gemini, Pocket) ; aucune si elle reste à choisir.
-    pub fn voice_or_default(&self, pick: &Pick) -> Option<String> {
-        self.voice(pick)
-            .map(str::to_owned)
-            .or_else(|| match pick.engine {
-                EngineId::Gemini(GeminiFamily::Speech) => Some(DEFAULT_GEMINI_VOICE.to_owned()),
-                EngineId::Pocket => Some(POCKET_DEFAULT_VOICE.to_owned()),
-                _ => None,
-            })
+    /// moteur (Gemini, Pocket). Le modèle d'un service ([`ServiceModel`]
+    /// dans `services`) : celle choisie s'il ne liste pas ses voix ou s'il
+    /// la liste, sinon sa première. Aucune si elle reste à choisir (une voix
+    /// vide n'est pas choisie).
+    pub fn voice_or_default(&self, pick: &Pick, services: &[ServiceConfig]) -> Option<String> {
+        let chosen = self
+            .voice(pick)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        match &pick.engine {
+            EngineId::Gemini(GeminiFamily::Speech) => {
+                chosen.or_else(|| Some(DEFAULT_GEMINI_VOICE.to_owned()))
+            }
+            EngineId::Pocket => chosen.or_else(|| Some(POCKET_DEFAULT_VOICE.to_owned())),
+            EngineId::Service(_) => {
+                let listed = service_model(pick, services).map_or(&[][..], |m| &m.voices[..]);
+                match chosen {
+                    Some(v) if listed.is_empty() || listed.contains(&v) => Some(v),
+                    _ => listed.first().cloned(),
+                }
+            }
+            _ => chosen,
+        }
     }
 
     /// Le choix, puis ses relais.
@@ -716,6 +731,21 @@ impl Step {
             self.remembered.get(&gemini).cloned()
         }
     }
+}
+
+/// Modèle d'un service déclaré choisi par `pick` (par son nom ou l'un de
+/// ses autres noms).
+pub fn service_model<'a>(pick: &Pick, services: &'a [ServiceConfig]) -> Option<&'a ServiceModel> {
+    let EngineId::Service(id) = &pick.engine else {
+        return None;
+    };
+    let model = pick.model.as_deref()?.trim();
+    services
+        .iter()
+        .find(|s| &s.id == id)?
+        .models
+        .iter()
+        .find(|m| m.id == model || m.aliases.iter().any(|a| a == model))
 }
 
 /// Chaîne d'une activité : une étape par emplacement choisi.
@@ -3543,6 +3573,50 @@ engine = "x"
             "{text}"
         );
         assert_eq!(toml::from_str::<Step>(&text).unwrap(), step);
+    }
+
+    /// La voix d'un modèle de service : la choisie s'il la liste ou ne liste
+    /// rien, sinon sa première ; Gemini et Pocket ont celle de départ.
+    #[test]
+    fn a_service_voice_is_one_the_model_lists() {
+        let listing = |voices: &[&str]| ServiceConfig {
+            id: "s1".into(),
+            models: vec![ServiceModel {
+                id: "tts".into(),
+                aliases: vec!["tts-latest".into()],
+                capability: Capability::Speech,
+                voices: voices.iter().map(|v| (*v).to_owned()).collect(),
+                ..ServiceModel::default()
+            }],
+            ..ServiceConfig::default()
+        };
+        let tts = Pick::new(EngineId::Service("s1".into()), Some("tts".into()));
+        let mut step = Step::new(Slot::Voice, tts.clone());
+        let voice = |step: &Step, services: &[ServiceConfig]| step.voice_or_default(&tts, services);
+        assert_eq!(
+            voice(&step, &[listing(&["alloy", "nova"])]).as_deref(),
+            Some("alloy")
+        );
+        assert_eq!(voice(&step, &[listing(&[])]), None);
+        step.set_voice(&tts, "nova");
+        assert_eq!(
+            voice(&step, &[listing(&["alloy", "nova"])]).as_deref(),
+            Some("nova")
+        );
+        assert_eq!(voice(&step, &[listing(&[])]).as_deref(), Some("nova"));
+        step.set_voice(&tts, " ");
+        assert_eq!(voice(&step, &[listing(&[])]), None);
+        step.set_voice(&tts, "nova");
+        // Plus dans la liste : la première.
+        assert_eq!(voice(&step, &[listing(&["echo"])]).as_deref(), Some("echo"));
+        // Modèle désigné par un autre nom.
+        let alias = Pick::new(EngineId::Service("s1".into()), Some("tts-latest".into()));
+        assert!(service_model(&alias, &[listing(&[])]).is_some());
+        assert_eq!(
+            step.voice_or_default(&Pick::engine(EngineId::Pocket), &[])
+                .as_deref(),
+            Some(POCKET_DEFAULT_VOICE)
+        );
     }
 
     /// Tout choix mesuré (ni « non essayé », ni langue, ni réservé) se

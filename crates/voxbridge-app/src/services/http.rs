@@ -52,8 +52,10 @@ pub struct Client {
     timeout: Duration,
 }
 
-/// Réponse acceptée (2xx) : son corps, lu d'un coup ([`Answer::text`]).
+/// Réponse acceptée (2xx) : son type et son corps, lu d'un coup
+/// ([`Answer::text`]) ou au fil de l'eau ([`Answer::read`]).
 pub struct Answer {
+    pub content_type: String,
     reader: ureq::BodyReader<'static>,
     /// Pour taire la clé et dire le délai dans une erreur de lecture.
     key: Option<String>,
@@ -115,7 +117,14 @@ impl Client {
         let response = sent.map_err(|e| self.network(e))?;
         let status = response.status().as_u16();
         let zero_limit = status == 429 && refused_for_key(response.headers());
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let answer = Answer {
+            content_type,
             reader: response.into_body().into_reader(),
             key: self.key.clone(),
             timeout: self.timeout,
@@ -175,6 +184,14 @@ impl Answer {
     /// Corps en JSON.
     pub fn json(self) -> Result<Value, Failure> {
         serde_json::from_str(&self.text()?).map_err(|_| unreadable())
+    }
+
+    /// La suite du corps dans `buf` (0 : fini).
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Failure> {
+        match self.reader.read(buf) {
+            Ok(n) => Ok(n),
+            Err(e) => Err(self.io(e)),
+        }
     }
 
     /// Erreur de lecture du corps : le délai de la requête entière y arrive

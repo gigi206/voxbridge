@@ -559,7 +559,10 @@ mod tests {
         }
         // La dictée écoute avec son modèle, pas celui des sous-titres.
         let dictation = crate::dictation::DictationSettings::new(&again.cfg, &again.chain(d));
-        assert_eq!(dictation.listen, Some(a));
+        assert_eq!(
+            dictation.listen,
+            Some(crate::dictation::Listener::Gemini("gemini-a".into()))
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

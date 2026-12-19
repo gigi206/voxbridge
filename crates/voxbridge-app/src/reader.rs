@@ -23,13 +23,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use voxbridge_audio_pw::SpeechStats;
 use voxbridge_core::catalog::{self, Activity, Chain, EngineId, GeminiFamily, Pick, Place, Slot};
-use voxbridge_core::config::{AppConfig, Lang, LocalVoice};
+use voxbridge_core::config::{AppConfig, Lang, LocalVoice, ServiceConfig};
 use voxbridge_gemini::models;
 use voxbridge_gemini::tts::{self, Pacer, QuotaPeriod, TTS_RATE, TtsError};
 
 use crate::flows::SharedPw;
 use crate::i18n::tr;
 use crate::local_voice::{self, Speaker, Voice};
+use crate::secrets;
+use crate::services::audio::AudioService;
 
 /// Ring du flux PipeWire : 10 s.
 const RING_SECONDS: usize = 10;
@@ -136,8 +138,22 @@ pub enum ReadVoice {
         speaker: Speaker,
         dir: Option<PathBuf>,
     },
-    /// Choix que la lecture ne fait pas : son nom.
-    Unsupported(String),
+    /// Modèle de voix d'un service déclaré.
+    Service(ServiceVoice),
+    /// Choix qui ne peut pas lire : son nom, et pourquoi.
+    Unavailable { name: String, why: String },
+}
+
+/// Modèle de voix d'un service déclaré, et sa voix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServiceVoice {
+    /// Identifiant du service (sa clé dans le trousseau).
+    pub id: String,
+    pub address: String,
+    pub model: String,
+    pub voice: String,
+    /// « modèle · service ».
+    pub name: String,
 }
 
 impl ReadSettings {
@@ -150,7 +166,10 @@ impl ReadSettings {
         let voices = catalog::active(Activity::Reading, chain, &langs, false)
             .iter()
             .filter(|s| s.slot == Slot::Voice)
-            .flat_map(|s| s.picks().map(|p| ReadVoice::of(s, p, &r.language)))
+            .flat_map(|s| {
+                s.picks()
+                    .map(|p| ReadVoice::of(s, p, &r.language, &cfg.services))
+            })
             .collect();
         Self {
             voices,
@@ -168,29 +187,88 @@ impl ReadSettings {
 }
 
 impl ReadVoice {
-    fn of(step: &catalog::Step, pick: &Pick, lang: &Lang) -> Self {
-        let voice = || step.voice_or_default(pick).unwrap_or_default();
-        match (&pick.engine, pick.engine.local_voice()) {
-            (EngineId::Gemini(GeminiFamily::Speech), _) if pick.model.is_some() => Self::Gemini {
-                model: pick.model.clone().unwrap_or_default(),
-                voice: voice(),
+    fn of(step: &catalog::Step, pick: &Pick, lang: &Lang, services: &[ServiceConfig]) -> Self {
+        let voice = step.voice_or_default(pick, services);
+        let model = pick
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty());
+        let engine_name = |engine: &EngineId| {
+            voxbridge_core::usages::engine_name(engine)
+                .map_or_else(|| engine.to_string(), str::to_owned)
+        };
+        if let Some(local) = pick.engine.local_voice() {
+            let pocket = step
+                .voice_or_default(&Pick::engine(EngineId::Pocket), services)
+                .unwrap_or_default();
+            return match Speaker::new(local, lang, &pocket) {
+                Some(speaker) => Self::Local {
+                    speaker,
+                    dir: local_voice::installed(local, lang, &pocket).map(|(_, dir)| dir),
+                },
+                None => Self::Unavailable {
+                    name: local.label().to_owned(),
+                    why: tr(
+                        format!("{} ne lit pas cette langue", local.label()),
+                        format!("{} doesn't read this language", local.label()),
+                        format!("{} 不能朗读这种语言", local.label()),
+                    ),
+                },
+            };
+        }
+        match (&pick.engine, model) {
+            (EngineId::Gemini(GeminiFamily::Speech), Some(model)) => Self::Gemini {
+                model: model.to_owned(),
+                voice: voice.unwrap_or_default(),
             },
-            (_, Some(local)) => {
-                let pocket = step
-                    .voice_or_default(&Pick::engine(EngineId::Pocket))
-                    .unwrap_or_default();
-                match Speaker::new(local, lang, &pocket) {
-                    Some(speaker) => Self::Local {
-                        speaker,
-                        dir: local_voice::installed(local, lang, &pocket).map(|(_, dir)| dir),
+            (EngineId::Service(id), Some(model)) => {
+                let Some(service) = services.iter().find(|s| &s.id == id) else {
+                    return Self::Unavailable {
+                        name: model.to_owned(),
+                        why: tr(
+                            format!("le service de {model} a été retiré"),
+                            format!("the service of {model} was removed"),
+                            format!("{model} 所属的服务已被移除"),
+                        ),
+                    };
+                };
+                let name = service.label(model);
+                match voice {
+                    Some(voice) => Self::Service(ServiceVoice {
+                        id: id.clone(),
+                        address: service.base_url.clone(),
+                        model: model.to_owned(),
+                        voice,
+                        name,
+                    }),
+                    None => Self::Unavailable {
+                        why: tr(
+                            format!("aucune voix choisie pour {name}"),
+                            format!("no voice chosen for {name}"),
+                            format!("未为 {name} 选择声音"),
+                        ),
+                        name,
                     },
-                    None => Self::Unsupported(local.label().to_owned()),
                 }
             }
-            (engine, _) => Self::Unsupported(
-                voxbridge_core::usages::engine_name(engine)
-                    .map_or_else(|| engine.to_string(), str::to_owned),
-            ),
+            (engine, None) if engine.place() != Place::Local => Self::Unavailable {
+                name: engine_name(engine),
+                why: tr(
+                    format!("aucun modèle choisi pour {}", engine_name(engine)),
+                    format!("no model chosen for {}", engine_name(engine)),
+                    format!("未为 {} 选择模型", engine_name(engine)),
+                ),
+            },
+            (engine, _) => {
+                let name = engine_name(engine);
+                let why = tr(
+                    format!("{name} ne lit pas à voix haute"),
+                    format!("{name} doesn't read aloud"),
+                    format!("{name} 不能朗读"),
+                );
+                Self::Unavailable { name, why }
+            }
         }
     }
 
@@ -198,7 +276,7 @@ impl ReadVoice {
         match self {
             Self::Gemini { .. } => Place::Google,
             Self::Local { .. } => Place::Local,
-            Self::Unsupported(_) => Place::Service,
+            Self::Service(_) | Self::Unavailable { .. } => Place::Service,
         }
     }
 
@@ -207,7 +285,8 @@ impl ReadVoice {
         match self {
             Self::Gemini { model, .. } => models::label(model),
             Self::Local { speaker, .. } => speaker.label(),
-            Self::Unsupported(name) => name.clone(),
+            Self::Service(s) => s.name.clone(),
+            Self::Unavailable { name, .. } => name.clone(),
         }
     }
 
@@ -216,11 +295,7 @@ impl ReadVoice {
         match self {
             Self::Gemini { .. } if !key => Some(crate::i18n::no_gemini_key().to_owned()),
             Self::Local { dir: None, .. } => Some(local_missing().to_owned()),
-            Self::Unsupported(name) => Some(tr(
-                format!("{name} ne lit pas encore à voix haute"),
-                format!("{name} can't read aloud yet"),
-                format!("{name} 暂不能朗读"),
-            )),
+            Self::Unavailable { why, .. } => Some(why.clone()),
             _ => None,
         }
     }
@@ -443,8 +518,8 @@ fn synthesize(
     let mut exhausted = Exhausted::load();
     let voices = &settings.voices;
     let key = api_key.is_some();
-    // Voix de cet ordinateur chargées, par rang.
-    let mut loaded: Vec<Option<Voice>> = voices.iter().map(|_| None).collect();
+    // Voix de cet ordinateur et services, prêts par rang.
+    let mut loaded: Vec<Option<Loaded>> = voices.iter().map(|_| None).collect();
     // La voix qui lit ; un relais qui a pris la main la garde.
     let Some(mut at) = ready_from(voices, 0, key) else {
         return Err(local_missing().into());
@@ -490,16 +565,31 @@ fn synthesize(
                 ReadVoice::Local { speaker, dir } => {
                     if loaded[at].is_none() {
                         let dir = dir.as_ref().ok_or(local_missing())?;
-                        loaded[at] = Some(Voice::load(*speaker, dir)?);
+                        loaded[at] = Some(Loaded::Local(Voice::load(*speaker, dir)?));
                     }
-                    let voice = loaded[at].as_mut().expect("voix chargée juste avant");
+                    let Some(Loaded::Local(voice)) = loaded[at].as_mut() else {
+                        unreachable!("voix chargée juste avant");
+                    };
                     local_chunk(voice, chunk, shared, blocks)?;
                     if shared.cancelled() {
                         return Ok(());
                     }
                     break;
                 }
-                ReadVoice::Unsupported(_) => voices[at].standby(key).unwrap_or_default(),
+                ReadVoice::Service(s) => {
+                    let Loaded::Service(audio) = loaded[at].get_or_insert_with(|| {
+                        let key = secrets::service_key(&s.id);
+                        Loaded::Service(Box::new(AudioService::new(&s.address, key)))
+                    }) else {
+                        unreachable!("service prêt juste avant");
+                    };
+                    match service_chunk(audio, s, chunk, shared, blocks) {
+                        Ok(()) if shared.cancelled() => return Ok(()),
+                        Ok(()) => break,
+                        Err(reason) => reason,
+                    }
+                }
+                ReadVoice::Unavailable { why, .. } => why.clone(),
             };
             // Au relais suivant qui peut lire.
             let Some(next) = ready_from(voices, at + 1, key) else {
@@ -518,6 +608,41 @@ fn synthesize(
         }
     }
     Ok(())
+}
+
+/// Voix prête à lire, par rang de la chaîne.
+enum Loaded {
+    Local(Voice),
+    Service(Box<AudioService>),
+}
+
+/// Lit `chunk` avec le modèle de voix d'un service ; sinon, pourquoi il ne
+/// peut pas (le relais reprend le morceau : son début peut être entendu
+/// deux fois).
+fn service_chunk(
+    audio: &AudioService,
+    s: &ServiceVoice,
+    chunk: &str,
+    shared: &Shared,
+    blocks: &mpsc::Sender<Block>,
+) -> Result<(), String> {
+    audio
+        .speak(
+            &s.model,
+            &s.voice,
+            chunk,
+            &shared.cancel,
+            |rate, samples| {
+                shared.pending.fetch_add(samples.len(), Ordering::Relaxed);
+                blocks
+                    .send(Block {
+                        rate,
+                        samples: samples.to_vec(),
+                    })
+                    .is_ok()
+            },
+        )
+        .map_err(|e| format!("{}{}{e}", s.name, crate::i18n::colon()))
 }
 
 /// Lit `chunk` avec une voix de cet ordinateur.
@@ -1039,6 +1164,68 @@ mod tests {
             "flux de lecture ouvert après l'arrêt"
         );
         assert!(rx.try_iter().all(|e| e != ReaderEvent::Finished));
+    }
+
+    /// Une voix de service qui échoue passe la main au relais suivant, un
+    /// autre service : son audio arrive à sa fréquence, avec sa voix.
+    #[test]
+    fn a_failing_service_voice_hands_over_to_the_next() {
+        use crate::services::http::testing::{http, serve};
+
+        let (down, _r) = serve(vec![http(
+            "500 Internal Server Error",
+            "content-type: application/json\r\n",
+            r#"{"error": {"message": "surchargé"}}"#,
+        )]);
+        let pcm: Vec<u8> = [0i16, 8_192, -8_192, 16_384]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let (up, requests) = serve(vec![http(
+            "200 OK",
+            "content-type: audio/pcm;rate=22050;channels=1\r\n",
+            &pcm,
+        )]);
+        let voice = |address: &str, model: &str| {
+            ReadVoice::Service(ServiceVoice {
+                id: "absent".into(),
+                address: address.into(),
+                model: model.into(),
+                voice: "nova".into(),
+                name: format!("{model} · Hébergeur"),
+            })
+        };
+        let settings = ReadSettings {
+            voices: vec![voice(&down, "lent"), voice(&up, "vif")],
+            output: None,
+            chunk_chars: tts::MAX_CHUNK_CHARS,
+        };
+        let shared = Arc::new(Shared::default());
+        let (blocks_tx, blocks) = mpsc::channel();
+        let events = std::cell::RefCell::new(Vec::new());
+        let chunks = ["Bonjour.".to_owned()];
+        synthesize(None, &chunks, &settings, &shared, &blocks_tx, &|e| {
+            events.borrow_mut().push(e)
+        })
+        .unwrap();
+        let got: Vec<Block> = blocks.try_iter().collect();
+        assert!(got.iter().all(|b| b.rate == 22_050));
+        let samples: Vec<f32> = got.into_iter().flat_map(|b| b.samples).collect();
+        assert_eq!(samples, [0.0, 0.25, -0.25, 0.5]);
+        let notice = events.borrow().iter().find_map(|e| match e {
+            ReaderEvent::Notice(n) => Some(n.clone()),
+            _ => None,
+        });
+        let notice = notice.expect("le relais est annoncé");
+        assert!(
+            notice.contains("lent · Hébergeur") && notice.contains("vif"),
+            "{notice}"
+        );
+        let sent = requests.recv().unwrap().body_text();
+        assert!(
+            sent.contains("\"voice\":\"nova\"") && sent.contains("\"model\":\"vif\""),
+            "{sent}"
+        );
     }
 
     #[test]
