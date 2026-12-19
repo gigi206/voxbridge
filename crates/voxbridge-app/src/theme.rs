@@ -17,18 +17,6 @@ use eframe::egui::{
 pub mod col {
     use super::{Color32, DARK, Pal, mix, pal, rgb};
 
-    pub fn surface() -> Color32 {
-        pal().surface
-    }
-    pub fn surface_2() -> Color32 {
-        surface_2_of(pal())
-    }
-    pub fn surface_3() -> Color32 {
-        pal().hover
-    }
-    pub fn border() -> Color32 {
-        pal().border
-    }
     pub fn text() -> Color32 {
         pal().text
     }
@@ -41,15 +29,6 @@ pub mod col {
     pub fn accent() -> Color32 {
         accent_of(pal())
     }
-    pub fn success() -> Color32 {
-        pal().local
-    }
-    pub fn warning() -> Color32 {
-        pal().warn
-    }
-    pub fn error() -> Color32 {
-        pal().live
-    }
 
     /// Entre la carte et le survol : boutons, fenêtres.
     pub fn surface_2_of(p: Pal) -> Color32 {
@@ -60,15 +39,6 @@ pub mod col {
     /// rester lisible sur blanc.
     pub fn accent_of(p: Pal) -> Color32 {
         if p.dark { rgb(0x19AAD8) } else { rgb(0x0B73A0) }
-    }
-
-    /// Texte posé sur l'accent.
-    pub fn on_accent_of(p: Pal) -> Color32 {
-        if p.dark {
-            rgb(0x03161D)
-        } else {
-            Color32::WHITE
-        }
     }
 
     /// Couleurs de la superposition, toujours sombre.
@@ -101,11 +71,6 @@ const UI_FONTS: &[(&str, &str)] = &[
     ),
 ];
 const SEMIBOLD: &str = "demi-gras";
-
-/// Mélange `color` sur la surface des cartes (fonds de pastilles, d'alertes).
-pub fn tint(color: Color32, amount: f32) -> Color32 {
-    mix(pal().surface, color, amount)
-}
 
 pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
@@ -442,211 +407,18 @@ fn style(style: &mut egui::Style, p: Pal) {
 
 // ------------------------------------------------------------ éléments
 
-/// Carte : surface arrondie et bordée, sur toute la largeur disponible.
-pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(col::surface())
-        .stroke(Stroke::new(1.0, col::border()))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            add(ui)
-        })
-        .inner
-}
-
-/// Titre de section en petites capitales espacées.
-pub fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(title.to_uppercase())
-            .font(semibold(10.5))
-            .extra_letter_spacing(1.0)
-            .color(col::text_faint()),
-    );
-}
-
-pub fn sub(text: impl Into<String>) -> RichText {
-    RichText::new(text).color(col::text_sub())
-}
-
 pub fn hint(text: impl Into<String>) -> RichText {
     RichText::new(text).small().color(col::text_faint())
 }
 
-fn dot(ui: &mut egui::Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 3.5, color);
-}
-
-/// Pastille arrondie : point coloré et texte.
-pub fn pill(ui: &mut egui::Ui, color: Color32, text: &str) -> egui::Response {
-    egui::Frame::new()
-        .fill(tint(color, 0.12))
-        .stroke(Stroke::new(1.0, tint(color, 0.35)))
-        .corner_radius(CornerRadius::same(255))
-        .inner_margin(Margin::symmetric(10, 3))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            // Dans une mise en page de droite à gauche, `horizontal` l'est aussi :
-            // on inverse l'ordre pour garder le point à gauche du texte.
-            let rtl = ui.layout().prefer_right_to_left();
-            ui.horizontal(|ui| {
-                if !rtl {
-                    dot(ui, color);
-                }
-                ui.label(RichText::new(text).size(12.5).color(color));
-                if rtl {
-                    dot(ui, color);
-                }
-            });
-        })
-        .response
-}
-
-/// Encadré d'alerte (erreur, avertissement).
-pub fn callout(ui: &mut egui::Ui, color: Color32, text: &str) {
-    egui::Frame::new()
-        .fill(tint(color, 0.08))
-        .stroke(Stroke::new(1.0, tint(color, 0.35)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("⚠ {text}")).color(color));
-        });
-}
-
-/// `color` éclairci vers le blanc (`amount` de 0 à 1).
-fn lighten(color: Color32, amount: f32) -> Color32 {
-    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * amount).round() as u8;
-    Color32::from_rgb(mix(color.r()), mix(color.g()), mix(color.b()))
-}
-
-/// `color` assombri vers le noir (`amount` de 0 à 1).
-fn darken(color: Color32, amount: f32) -> Color32 {
-    let mix = |c: u8| (c as f32 * (1.0 - amount)).round() as u8;
-    Color32::from_rgb(mix(color.r()), mix(color.g()), mix(color.b()))
-}
-
-/// Bouton d'action : fond et bord selon l'état (au repos, survolé,
-/// appuyé ; désactivé : comme au repos, estompé par egui). Une couleur
-/// fixe (`Button::fill`) annulerait l'effet de survol.
-fn action_button(
-    ui: &mut egui::Ui,
-    enabled: bool,
-    text: &str,
-    color: Color32,
-    fills: [Color32; 3],
-    strokes: [Stroke; 3],
-) -> egui::Response {
-    ui.scope(|ui| {
-        let w = &mut ui.visuals_mut().widgets;
-        for (state, fill, stroke) in [
-            (&mut w.noninteractive, fills[0], strokes[0]),
-            (&mut w.inactive, fills[0], strokes[0]),
-            (&mut w.hovered, fills[1], strokes[1]),
-            (&mut w.active, fills[2], strokes[2]),
-        ] {
-            state.weak_bg_fill = fill;
-            state.bg_stroke = stroke;
-            state.corner_radius = CornerRadius::same(8);
-            state.expansion = 0.0;
-        }
-        ui.add_enabled(
-            enabled,
-            egui::Button::new(RichText::new(text).font(semibold(14.5)).color(color))
-                .min_size(vec2(140.0, 34.0)),
-        )
-    })
-    .inner
-}
-
-/// Bouton principal plein, couleur d'accent ; plus clair au survol.
-pub fn primary_button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
-    action_button(
-        ui,
-        enabled,
-        text,
-        col::on_accent_of(pal()),
-        [
-            col::accent(),
-            lighten(col::accent(), 0.2),
-            darken(col::accent(), 0.15),
-        ],
-        [Stroke::NONE; 3],
-    )
-}
-
-/// Bouton d'arrêt, discret mais rouge ; plus marqué au survol.
-pub fn danger_button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
-    action_button(
-        ui,
-        enabled,
-        text,
-        col::error(),
-        [
-            tint(col::error(), 0.12),
-            tint(col::error(), 0.22),
-            tint(col::error(), 0.32),
-        ],
-        [
-            Stroke::new(1.0, tint(col::error(), 0.45)),
-            Stroke::new(1.0, tint(col::error(), 0.75)),
-            Stroke::new(1.0, tint(col::error(), 0.75)),
-        ],
-    )
-}
-
-/// Avancement d'un téléchargement : barre fine, le texte à côté (jamais
-/// par-dessus le remplissage, où il devenait illisible). Sans fraction
-/// connue (extraction), un segment va et vient.
-pub fn progress(ui: &mut egui::Ui, fraction: Option<f32>, text: &str) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(140.0, 6.0), Sense::hover());
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(3), col::surface_3());
-        match fraction {
-            Some(f) => {
-                let f = f.clamp(0.0, 1.0);
-                if f > 0.0 {
-                    let mut fill = rect;
-                    fill.set_width((rect.width() * f).max(6.0));
-                    painter.rect_filled(fill, CornerRadius::same(3), col::accent());
-                }
-                ui.label(
-                    RichText::new(format!("{:.0}\u{202f}%", f * 100.0))
-                        .strong()
-                        .color(col::text()),
-                );
-            }
-            None => {
-                let t = ui.input(|i| i.time) as f32;
-                let span = rect.width() * 0.3;
-                let phase = (t * 0.8).fract();
-                let x = rect.left() - span + (rect.width() + span) * phase;
-                let seg = Rect::from_min_max(
-                    egui::pos2(x.max(rect.left()), rect.top()),
-                    egui::pos2((x + span).min(rect.right()), rect.bottom()),
-                );
-                painter.rect_filled(seg, CornerRadius::same(3), col::accent());
-                ui.ctx().request_repaint();
-            }
-        }
-        ui.label(RichText::new(text).color(col::text_sub()));
-    });
-}
-
-/// Largeur des listes et curseurs dans la colonne de droite d'une grille de
-/// réglages : la place restante, dans des bornes raisonnables.
 /// Champ d'une ligne, de la hauteur des boutons et des listes : la marge
 /// d'egui (4 × 2) le laisse plus bas qu'eux.
 pub fn field(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).margin(Margin::symmetric(10, 5))
 }
 
+/// Largeur des listes et curseurs dans la colonne de droite d'une grille de
+/// réglages : la place restante, dans des bornes raisonnables.
 pub fn field_width(ui: &egui::Ui) -> f32 {
     ui.available_width().clamp(140.0, 300.0)
 }

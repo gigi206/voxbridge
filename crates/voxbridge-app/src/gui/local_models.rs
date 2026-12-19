@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use voxbridge_core::config::{EngineKind, HibikiWeights, Lang, LocalVoice};
 use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_fetch::{DownloadProgress, EXTRACTING, human_size};
@@ -22,7 +22,7 @@ use super::VoxApp;
 use crate::assistant::local_server;
 use crate::subtitles::local_translation as hy_mt3;
 use crate::weights_dl::{self, DownloadMsg};
-use crate::{flows, local_voice, theme};
+use crate::{flows, local_voice};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum LocalModel {
@@ -69,30 +69,6 @@ impl LocalModel {
             LocalModel::Voice(LocalVoice::Pocket) => Some(Language::French),
             LocalModel::PocketLanguage(l) | LocalModel::PocketVoice(l, _) => Some(l),
             _ => None,
-        }
-    }
-
-    pub(super) fn name(self) -> String {
-        match self {
-            LocalModel::Hibiki(w) => format!("poids Hibiki {}", w.label()),
-            LocalModel::Voice(v) => format!("voix {}", v.label()),
-            LocalModel::Asr(AsrModel::Nemotron) => "modèle Nemotron".to_owned(),
-            LocalModel::Asr(AsrModel::Cohere) => "modèle Cohere Transcribe 2.0".to_owned(),
-            LocalModel::Asr(AsrModel::CohereNano) => "modèle Cohere Transcribe 2.0 Nano".to_owned(),
-            LocalModel::Asr(AsrModel::Silero) => "détecteur de parole Silero".to_owned(),
-            LocalModel::Asr(AsrModel::Speakers) => "modèle d'empreinte de voix TitaNet".to_owned(),
-            LocalModel::Asr(AsrModel::Diarizer) => {
-                "modèle de suivi des voix Nemotron 3 Diarization".to_owned()
-            }
-            LocalModel::D3Mini => "modèle d3-mini".to_owned(),
-            LocalModel::LlamaCpp => "serveur llama.cpp".to_owned(),
-            LocalModel::HyMt3 => "modèle de traduction Hy-MT3".to_owned(),
-            LocalModel::PocketLanguage(l) => format!("voix Pocket en {}", l.label()),
-            LocalModel::PocketVoice(l, v) => format!(
-                "voix Pocket {} en {}",
-                voxbridge_pocket::voice_label(v),
-                l.label()
-            ),
         }
     }
 
@@ -176,32 +152,6 @@ impl LocalModel {
                     format!("Pocket voice {name}, {lang}"),
                     format!("Pocket 语音 {name}，{lang}"),
                 )
-            }
-        }
-    }
-
-    /// Article et pronom accordés : « les poids… » / « la voix… ».
-    fn the(self) -> (&'static str, &'static str) {
-        match self {
-            LocalModel::Hibiki(_) => ("les", "les"),
-            LocalModel::Voice(_) | LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => {
-                ("la", "la")
-            }
-            LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp | LocalModel::HyMt3 => {
-                ("le", "le")
-            }
-        }
-    }
-
-    /// « supprimés » / « supprimée ».
-    fn removed(self) -> &'static str {
-        match self {
-            LocalModel::Hibiki(_) => "supprimés",
-            LocalModel::Voice(_) | LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => {
-                "supprimée"
-            }
-            LocalModel::Asr(_) | LocalModel::D3Mini | LocalModel::LlamaCpp | LocalModel::HyMt3 => {
-                "supprimé"
             }
         }
     }
@@ -312,7 +262,7 @@ impl LocalModel {
     }
 
     /// D'où vient le téléchargement, quand ce n'est pas dit ailleurs.
-    fn source(self) -> Option<&'static str> {
+    pub(super) fn source(self) -> Option<&'static str> {
         match self {
             LocalModel::Asr(AsrModel::Cohere) => {
                 Some("Hugging Face, handy-computer/cohere-transcribe-2.0-gguf (Apache-2.0)")
@@ -324,7 +274,11 @@ impl LocalModel {
                 Some("Hugging Face, handy-computer/Nemotron-3-Diarization-gguf (OpenMDW-1.1)")
             }
             LocalModel::D3Mini => Some("Hugging Face, ggml-org/vllm-d3-mini-GGUF (Apache-2.0)"),
-            LocalModel::LlamaCpp => Some("GitHub, llama.cpp officiel b11815, version Vulkan (MIT)"),
+            LocalModel::LlamaCpp => Some(crate::i18n::tr(
+                "GitHub, llama.cpp officiel b11815, version Vulkan (MIT)",
+                "GitHub, official llama.cpp b11815, Vulkan build (MIT)",
+                "GitHub，官方 llama.cpp b11815，Vulkan 版本（MIT）",
+            )),
             LocalModel::HyMt3 => Some("Hugging Face, tencent/Hy-MT3-1.8B-GGUF (Apache-2.0)"),
             LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => {
                 Some("Hugging Face, kyutai/pocket-tts-without-voice-cloning (CC-BY 4.0)")
@@ -337,7 +291,7 @@ impl LocalModel {
     /// pas le sien ; faux : encore en vérification. Un `llama-server` qui ne
     /// voit pas la carte NVIDIA ne compte pas : celui de voxbridge se
     /// télécharge à sa place.
-    fn foreign(self) -> Option<(PathBuf, bool)> {
+    pub(super) fn foreign(self) -> Option<(PathBuf, bool)> {
         match self {
             LocalModel::D3Mini if local_server::own_gguf().is_none() => {
                 local_server::foreign_gguf().map(|p| (p, true))
@@ -549,6 +503,21 @@ pub(super) fn voices_for(language: Option<Language>) -> Vec<&'static str> {
 }
 
 impl VoxApp {
+    /// Dernière erreur d'un téléchargement ou d'une suppression du modèle.
+    pub(super) fn local_error(&self, model: LocalModel) -> Option<String> {
+        self.local_models.errors.get(&model).cloned()
+    }
+
+    /// « … : 1,5 Go libérés » après une suppression.
+    pub(super) fn local_notice(&self, model: LocalModel) -> Option<String> {
+        self.local_models.notices.get(&model).cloned()
+    }
+
+    /// Ouvre la confirmation de suppression du modèle.
+    pub(super) fn ask_local_delete(&mut self, model: LocalModel) {
+        self.local_models.confirm = Some(model);
+    }
+
     /// Progression et fin des téléchargements (appelé à chaque image).
     pub(super) fn drain_local_models(&mut self) {
         let mut finished = Vec::new();
@@ -590,7 +559,7 @@ impl VoxApp {
     }
 
     /// Raison pour laquelle le modèle ne peut pas être supprimé maintenant.
-    fn local_model_in_use(&self, model: LocalModel) -> Option<&'static str> {
+    pub(super) fn local_model_in_use(&self, model: LocalModel) -> Option<&'static str> {
         let incoming_local =
             self.incoming.running() && self.cfg.incoming.flow.engine == EngineKind::Local;
         let target = Language::from_code(self.cfg.incoming.flow.target_lang.as_str());
@@ -603,7 +572,11 @@ impl VoxApp {
             && (LocalModel::INCOMING_LOCAL.contains(&model)
                 || model.pocket_language().is_some_and(|l| Some(l) == target) && same_voice)
         {
-            return Some("le son d'une appli est traduit avec : l'arrêter d'abord");
+            return Some(crate::i18n::tr(
+                "Le son d'une appli est traduit avec : l'arrêter d'abord.",
+                "An app's sound is being translated with it: stop that first.",
+                "正在用它翻译应用声音：请先停止。",
+            ));
         }
         // Voix Pocket de la lecture à voix haute : sa langue et sa voix.
         let reader = &self.cfg.reader;
@@ -615,32 +588,57 @@ impl VoxApp {
                 }
         });
         if reading_voice && self.reading.running() {
-            return Some("une lecture est en cours : l'arrêter d'abord");
+            return Some(crate::i18n::tr(
+                "Une lecture est en cours : l'arrêter d'abord.",
+                "A reading is under way: stop it first.",
+                "正在朗读：请先停止。",
+            ));
         }
         match model {
             // Le flux tourne avec les poids choisis à son démarrage : aucune
             // variante n'est supprimée pendant qu'Hibiki traduit.
             LocalModel::Hibiki(_) => (self.outgoing.running()
                 && self.cfg.outgoing.flow.engine == EngineKind::Hibiki)
-                .then_some("Hibiki traduit en ce moment : l'arrêter d'abord"),
-            LocalModel::Voice(_) => self
-                .reading
-                .running()
-                .then_some("une lecture est en cours : l'arrêter d'abord"),
+                .then_some(crate::i18n::tr(
+                    "Hibiki traduit en ce moment : l'arrêter d'abord.",
+                    "Hibiki is translating right now: stop it first.",
+                    "Hibiki 正在翻译：请先停止。",
+                )),
+            LocalModel::Voice(_) => self.reading.running().then_some(crate::i18n::tr(
+                "Une lecture est en cours : l'arrêter d'abord.",
+                "A reading is under way: stop it first.",
+                "正在朗读：请先停止。",
+            )),
             LocalModel::Asr(m) => {
                 let used = usages::dictation_parts(&self.cfg.dictation).contains(&model.part());
                 if self.dictation.running() && used {
-                    Some("la dictée s'en sert : la désactiver d'abord")
+                    Some(crate::i18n::tr(
+                        "La dictée s'en sert : la désactiver d'abord.",
+                        "Dictation uses it: turn dictation off first.",
+                        "听写正在使用它：请先关闭听写。",
+                    ))
                 } else {
-                    self.subtitles_use(m)
-                        .then_some("les sous-titres s'en servent : les arrêter d'abord")
+                    self.subtitles_use(m).then_some(crate::i18n::tr(
+                        "Les sous-titres s'en servent : les arrêter d'abord.",
+                        "The subtitles use it: stop them first.",
+                        "字幕正在使用它：请先停止字幕。",
+                    ))
                 }
             }
-            LocalModel::D3Mini => (self.assistant.busy() && self.triage_runs_d3_mini())
-                .then_some("le tri de l'assistant s'en sert : l'arrêter d'abord"),
+            LocalModel::D3Mini => {
+                (self.assistant.busy() && self.triage_runs_d3_mini()).then_some(crate::i18n::tr(
+                    "Le tri de l'assistant s'en sert : l'arrêter d'abord.",
+                    "The assistant's triage uses it: stop it first.",
+                    "助手的筛选正在使用它：请先停止。",
+                ))
+            }
             LocalModel::HyMt3 => self
                 .subtitles_translate_locally()
-                .then_some("les sous-titres s'en servent : les arrêter d'abord"),
+                .then_some(crate::i18n::tr(
+                    "Les sous-titres s'en servent : les arrêter d'abord.",
+                    "The subtitles use it: stop them first.",
+                    "字幕正在使用它：请先停止字幕。",
+                )),
             // Un llama-server d'un autre programme passe avant celui de voxbridge.
             LocalModel::LlamaCpp
                 if matches!(
@@ -653,10 +651,19 @@ impl VoxApp {
             LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => None,
             LocalModel::LlamaCpp => {
                 if self.subtitles_translate_locally() {
-                    Some("les sous-titres s'en servent : les arrêter d'abord")
+                    Some(crate::i18n::tr(
+                        "Les sous-titres s'en servent : les arrêter d'abord.",
+                        "The subtitles use it: stop them first.",
+                        "字幕正在使用它：请先停止字幕。",
+                    ))
                 } else {
-                    (self.assistant.busy() && self.triage_runs_d3_mini())
-                        .then_some("le tri de l'assistant s'en sert : l'arrêter d'abord")
+                    (self.assistant.busy() && self.triage_runs_d3_mini()).then_some(
+                        crate::i18n::tr(
+                            "Le tri de l'assistant s'en sert : l'arrêter d'abord.",
+                            "The assistant's triage uses it: stop it first.",
+                            "助手的筛选正在使用它：请先停止。",
+                        ),
+                    )
                 }
             }
         }
@@ -720,96 +727,9 @@ impl VoxApp {
     }
 
     /// Ligne d'un modèle local : état, Télécharger (tailles) ou Supprimer.
-    pub(super) fn local_model_row(&mut self, ui: &mut egui::Ui, model: LocalModel) {
-        if let Some((path, checked)) = model.foreign() {
-            foreign_row(ui, &path, checked);
-            return;
-        }
-        let (present, removable) = self.local_models.status(model);
-        let in_use = self.local_model_in_use(model);
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                if let Some(dl) = self.local_models.downloads.get(&model) {
-                    let (file, done, total) = dl.progress.clone().unwrap_or_default();
-                    if file == EXTRACTING {
-                        theme::progress(ui, None, "extraction…");
-                    } else {
-                        let fraction = (total > 0).then(|| done as f32 / total as f32);
-                        let text = if total > 0 {
-                            format!("{} / {}", human_size(done), human_size(total))
-                        } else {
-                            "connexion…".to_owned()
-                        };
-                        theme::progress(ui, fraction, &text);
-                    }
-                    if ui.small_button("annuler").clicked() {
-                        dl.cancel.store(true, Ordering::Relaxed);
-                    }
-                } else if present {
-                    theme::pill(ui, theme::col::success(), "présent");
-                    let button = theme::danger_button(ui, in_use.is_none(), "Supprimer")
-                        .on_hover_text(format!("libère {} sur le disque", human_size(removable)))
-                        .on_disabled_hover_text(in_use.unwrap_or_default());
-                    if button.clicked() {
-                        self.local_models.confirm = Some(model);
-                    }
-                } else {
-                    theme::pill(ui, theme::col::warning(), "absent");
-                    let label = match model.sizes() {
-                        Some((download, disk)) => format!(
-                            "Télécharger ({}, {} sur le disque)",
-                            human_size(download),
-                            human_size(disk)
-                        ),
-                        None => "Télécharger".to_owned(),
-                    };
-                    // Un seul téléchargement à la fois par langue Pocket (même dossier).
-                    let unusable = model.unusable().or_else(|| {
-                        let language = model.pocket_language()?;
-                        self.local_models
-                            .downloads
-                            .keys()
-                            .any(|m| m.pocket_language() == Some(language))
-                            .then(|| {
-                                format!(
-                                    "un téléchargement de la voix en {} est en cours",
-                                    language.label()
-                                )
-                            })
-                    });
-                    let button = ui
-                        .add_enabled(
-                            model.sizes().is_some() && unusable.is_none(),
-                            egui::Button::new(label),
-                        )
-                        .on_hover_text(match model.source() {
-                            Some(source) => format!(
-                                "{source} ; téléchargement vérifié (SHA-256), place libre contrôlée"
-                            ),
-                            None => {
-                                "téléchargement vérifié (SHA-256), place libre contrôlée".into()
-                            }
-                        })
-                        .on_disabled_hover_text(
-                            unusable
-                                .unwrap_or_else(|| "voxbridge a été compilé sans Hibiki".into()),
-                        );
-                    if button.clicked() {
-                        self.start_local_download(model, ui.ctx());
-                    }
-                }
-            });
-            if let Some(e) = self.local_models.errors.get(&model) {
-                theme::callout(ui, theme::col::error(), &format!("{} : {e}", model.name()));
-            }
-            if let Some(notice) = self.local_models.notices.get(&model) {
-                ui.label(theme::hint(notice));
-            }
-        });
-    }
-
     /// « Supprimer … ? » : la suppression n'a lieu qu'après confirmation.
     pub(super) fn local_delete_modal(&mut self, ctx: &egui::Context) {
+        use crate::i18n::tr;
         let Some(model) = self.local_models.confirm else {
             return;
         };
@@ -818,55 +738,94 @@ impl VoxApp {
         // (une voix plus légère qu'Estelle la rend seulement plus petite).
         let shared = model.pocket_language().is_none()
             && model.sizes().is_some_and(|(_, disk)| removable < disk);
-        let response = egui::Modal::new(egui::Id::new("supprimer-modele-local")).show(ctx, |ui| {
-            ui.set_width(380.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(
-                RichText::new(format!("Supprimer {} {} ?", model.the().0, model.name()))
-                    .font(theme::semibold(16.0))
-                    .color(theme::col::text()),
-            );
-            let download = model
-                .sizes()
-                .map_or(String::new(), |(d, _)| format!(" ({})", human_size(d)));
-            // Après suppression, la copie d'un autre programme sert à sa place.
-            let foreign = match model {
-                LocalModel::D3Mini => local_server::foreign_gguf(),
-                LocalModel::LlamaCpp => match local_server::foreign_server_now() {
-                    local_server::Foreign::Usable(p) => Some(p),
-                    _ => None,
-                },
+        // Après suppression, la copie d'un autre programme sert à sa place.
+        let foreign = match model {
+            LocalModel::D3Mini => local_server::foreign_gguf(),
+            LocalModel::LlamaCpp => match local_server::foreign_server_now() {
+                local_server::Foreign::Usable(p) => Some(p),
                 _ => None,
-            };
-            ui.label(theme::sub(match foreign {
-                Some(path) => format!(
-                    "{} seront libérés sur le disque ; la copie d'un autre programme ({}) \
-                     servira ensuite.",
-                    human_size(removable),
-                    path.display()
-                ),
-                None => format!(
-                    "{} seront libérés sur le disque. Il faudra {} télécharger de \
-                     nouveau{download} pour s'en servir.",
-                    human_size(removable),
-                    model.the().1
-                ),
-            }));
-            if shared {
-                ui.label(theme::hint(
-                    "Les fichiers partagés avec l'autre variante (Mimi, tokenizer) restent.",
-                ));
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let delete = theme::danger_button(ui, true, "Supprimer").clicked();
-                let cancel = ui.button("Annuler").clicked();
-                (delete, cancel)
-            })
-            .inner
+            },
+            _ => None,
+        };
+        let title = model.title();
+        let freed = human_size(removable);
+        let list = usages::usages(&self.cfg);
+        let pages = super::models_page::used_pages(&list, |e| {
+            model.parts().iter().any(|part| e.parts.contains(part))
         });
-        let (delete, cancel) = response.inner;
-        if delete {
+        let again = model.sizes().map(|(d, _)| human_size(d));
+        let answer = crate::kit::confirm(
+            ctx,
+            "supprimer-modele-local",
+            &tr(
+                format!("Supprimer « {title} » ?"),
+                format!("Delete “{title}”?"),
+                format!("删除“{title}”？"),
+            ),
+            tr("Supprimer", "Delete", "删除"),
+            |ui| {
+                crate::kit::modal_text(
+                    ui,
+                    &tr(
+                        format!("{freed} seront libérés sur le disque."),
+                        format!("{freed} will be freed on disk."),
+                        format!("将释放 {freed} 磁盘空间。"),
+                    ),
+                    false,
+                );
+                let after = match (&foreign, &again) {
+                    (Some(path), _) => {
+                        let path = home_relative(path);
+                        tr(
+                            format!("La copie d'un autre programme servira ensuite ({path})."),
+                            format!("Another program's copy will be used afterwards ({path})."),
+                            format!("之后将使用其他程序的副本（{path}）。"),
+                        )
+                    }
+                    (None, Some(size)) => tr(
+                        format!("Pour s'en servir de nouveau, il faudra le télécharger ({size})."),
+                        format!("To use it again, you will have to download it ({size})."),
+                        format!("如需再次使用，需要重新下载（{size}）。"),
+                    ),
+                    (None, None) => String::new(),
+                };
+                if !after.is_empty() {
+                    crate::kit::modal_text(ui, &after, true);
+                }
+                if let Some(pages) = &pages
+                    && foreign.is_none()
+                {
+                    ui.horizontal_top(|ui| {
+                        ui.label(
+                            egui::RichText::new(crate::icons::WARNING)
+                                .font(crate::theme::regular(14.0))
+                                .color(crate::theme::pal().warn),
+                        );
+                        crate::kit::modal_text(
+                            ui,
+                            &tr(
+                                format!("En service dans : {pages}. Elles ne pourront plus s'en servir avant un nouveau téléchargement."),
+                                format!("In use by: {pages}. They won't be able to use it until it is downloaded again."),
+                                format!("正在使用它的功能：{pages}。重新下载之前，这些功能无法使用它。"),
+                            ),
+                            true,
+                        );
+                    });
+                }
+                if shared {
+                    crate::kit::modal_text(
+                        ui,
+                        tr(
+                            "Les fichiers communs avec l'autre version de Hibiki restent.",
+                            "The files shared with the other Hibiki version stay.",
+                            "与另一 Hibiki 版本共用的文件会保留。",
+                        ),
+                        true,
+                    );
+                }
+            },
+        );
+        if answer == Some(true) {
             // Revérifié : un flux a pu démarrer pendant que la fenêtre était ouverte.
             let result = match self.local_model_in_use(model) {
                 Some(reason) => Err(reason.to_owned()),
@@ -875,13 +834,13 @@ impl VoxApp {
             match result {
                 Ok(freed) => {
                     self.local_models.errors.remove(&model);
+                    let freed = human_size(freed);
                     self.local_models.notices.insert(
                         model,
-                        format!(
-                            "{} {} : {} libérés",
-                            model.name(),
-                            model.removed(),
-                            human_size(freed)
+                        tr(
+                            format!("Supprimé : {freed} libérés."),
+                            format!("Deleted: {freed} freed."),
+                            format!("已删除：释放了 {freed}。"),
                         ),
                     );
                 }
@@ -891,32 +850,15 @@ impl VoxApp {
             }
             self.local_model_changed(model);
         }
-        // Échap ou clic hors de la fenêtre : annulation.
-        if delete || cancel || response.should_close() {
+        if answer.is_some() {
             self.local_models.confirm = None;
         }
     }
 }
 
-/// Fichier d'un autre programme : réutilisé tel quel, jamais supprimé ici.
-fn foreign_row(ui: &mut egui::Ui, path: &std::path::Path, checked: bool) {
-    ui.horizontal(|ui| {
-        if checked {
-            theme::pill(ui, theme::col::success(), "trouvé");
-        } else {
-            theme::pill(ui, theme::col::text_faint(), "vérification…");
-        }
-        ui.label(theme::hint(short_path(path)))
-            .on_hover_text(format!(
-                "{} : fichier d'un autre programme, réutilisé tel quel, jamais supprimé ici",
-                home_relative(path)
-            ));
-    });
-}
-
 /// Chemin court pour le tableau : au-delà de 48 caractères, les quatre
 /// premiers éléments et le nom du fichier.
-fn short_path(path: &std::path::Path) -> String {
+pub(super) fn short_path(path: &std::path::Path) -> String {
     let full = home_relative(path);
     let parts: Vec<&str> = full.split('/').collect();
     if full.chars().count() <= 48 || parts.len() <= 5 {
@@ -926,7 +868,7 @@ fn short_path(path: &std::path::Path) -> String {
 }
 
 /// `~/…` pour un chemin du dossier personnel.
-fn home_relative(path: &std::path::Path) -> String {
+pub(super) fn home_relative(path: &std::path::Path) -> String {
     match std::env::var_os("HOME").and_then(|h| path.strip_prefix(h).ok().map(|p| p.to_owned())) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),

@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use eframe::egui::{self, CornerRadius, Margin, RichText};
+use eframe::egui::{self, CornerRadius, Margin};
 use voxbridge_audio_pw::{AudioError, NodeInfo, PwThread};
 use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, OnScreen, OriginalMix, Side};
 use voxbridge_core::engine::{EngineEvent, EngineStatus};
@@ -34,6 +34,7 @@ mod dictation_page;
 mod languages;
 mod local_models;
 mod models;
+mod models_page;
 mod options;
 mod reading;
 mod reading_page;
@@ -276,6 +277,10 @@ struct VoxApp {
     key_env: bool,
     key_input: String,
     key_message: Option<String>,
+    /// Le champ de la clé est ouvert (pas de clé, ou « Remplacer »).
+    key_editing: bool,
+    /// Arrivée par « Ajouter une clé » : le champ prend le focus.
+    key_focus: bool,
     key_check: Option<KeyCheck>,
     /// Confirmation de la suppression de la clé affichée.
     key_delete_confirm: bool,
@@ -293,7 +298,7 @@ struct VoxApp {
     dev_recap: Option<Instant>,
     /// Développement : touches pressées à ces heures (`VOXBRIDGE_KEYS`,
     /// « 2:ArrowDown,ArrowDown;3:Enter;4:Text=flash;5:Click=640/120 ;
-    /// 6:Drag=520/337/600/337 »),
+    /// 6:Drag=520/337/600/337;7:Scroll=600/400/-500 »),
     /// pour essayer le clavier et les clics sans outil d'injection.
     dev_keys: Vec<(Instant, egui::Event)>,
     slots: Arc<Mutex<Slots>>,
@@ -394,6 +399,8 @@ impl VoxApp {
             key_env: false,
             key_input: String::new(),
             key_message: None,
+            key_editing: false,
+            key_focus: false,
             key_check: None,
             key_delete_confirm: false,
             hibiki_present: (weights, flows::hibiki_weights_present(weights)),
@@ -443,6 +450,7 @@ impl VoxApp {
         // pour les essais).
         if app.key.is_none() && std::env::var_os("VOXBRIDGE_TAB").is_none() {
             app.page = Page::Models;
+            app.key_focus = true;
         }
         app.follow_theme(&cc.egui_ctx);
         // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming|sous-titres|assistant. Ici
@@ -997,139 +1005,59 @@ impl VoxApp {
 
     /// Pastille de la clé Gemini : ouvre l'onglet Options, où elle se gère.
     /// Clé Gemini (onglet Options) : origine, saisie, essai, suppression.
-    fn key_panel(&mut self, ui: &mut egui::Ui) {
-        let origin = match (self.key, &self.key_tail) {
-            (Some(KeySource::Keyring), Some(tail)) => {
-                format!("Trousseau système, se termine par « {tail} ».")
-            }
-            (Some(KeySource::Environment), Some(tail)) => {
-                format!("Variable GEMINI_API_KEY, se termine par « {tail} ».")
-            }
-            _ => "Aucune clé : colle la tienne ci-dessous.".to_owned(),
-        };
-        ui.label(theme::sub(origin));
-        match self.key {
-            Some(KeySource::Keyring) if self.key_env => {
-                ui.label(theme::hint(
-                    "La variable GEMINI_API_KEY sert de secours si tu oublies cette clé.",
-                ));
-            }
-            Some(KeySource::Environment) => {
-                ui.label(theme::hint(
-                    "Elle se retire là où la variable est définie. \
-                     Une clé enregistrée ici passera avant elle.",
-                ));
-            }
-            _ => {}
-        }
-        let hint = if self.key.is_some() {
-            "coller une nouvelle clé"
-        } else {
-            "coller la clé"
-        };
-        ui.add(
-            theme::field(&mut self.key_input)
-                .password(true)
-                .hint_text(hint)
-                .desired_width(f32::INFINITY),
-        );
-        let typed = !self.key_input.trim().is_empty();
-        let testing = matches!(self.key_check, Some(KeyCheck::Running(_)));
-        ui.horizontal(|ui| {
-            if theme::primary_button(ui, typed, "Enregistrer").clicked() {
-                self.key_message = secrets::save_gemini_api_key(&self.key_input).err();
-                if self.key_message.is_none() {
-                    self.key_input.clear();
-                    self.key_check = None;
-                }
-                self.refresh_key();
-            }
-            if ui
-                .add_enabled(
-                    (typed || self.key.is_some()) && !testing,
-                    egui::Button::new("Tester"),
-                )
-                .on_hover_text("ouvre une session Gemini sans audio")
-                .clicked()
-            {
-                self.start_key_check(ui.ctx());
-            }
-            // Une clé de la variable d'environnement ne se supprime pas d'ici :
-            // bouton grisé, avec la raison.
-            if let Some(source) = self.key {
-                let stored = source == KeySource::Keyring;
-                let button = theme::danger_button(ui, stored, "Supprimer")
-                    .on_hover_text("retirer la clé du trousseau système")
-                    .on_disabled_hover_text(
-                        "clé fournie par la variable d'environnement GEMINI_API_KEY, pas \
-                         par le trousseau : à retirer là où elle est définie",
-                    );
-                if button.clicked() {
-                    self.key_delete_confirm = true;
-                }
-            }
-        });
-        match &self.key_check {
-            Some(KeyCheck::Running(_)) => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(theme::sub("vérification…"));
-                });
-            }
-            Some(KeyCheck::Done(Ok(()))) => {
-                ui.label(RichText::new("✓ clé acceptée par Gemini").color(theme::col::success()));
-            }
-            Some(KeyCheck::Done(Err(e))) => {
-                theme::callout(ui, theme::col::error(), &format!("refusée : {e}"))
-            }
-            None => {}
-        }
-        if let Some(message) = &self.key_message {
-            theme::callout(ui, theme::col::error(), &format!("trousseau : {message}"));
-        }
-        ui.label(theme::hint(
-            "Gardée dans le trousseau système, jamais dans un fichier. « Tester » envoie \
-             la clé et la configuration à Google, sans audio.",
-        ));
-        ui.separator();
-        self.models_status(ui);
-    }
-
     /// « Supprimer la clé ? » : la suppression n'a lieu qu'après confirmation.
     fn key_delete_modal(&mut self, ctx: &egui::Context) {
         let tail = self.key_tail.clone().unwrap_or_default();
         let env = self.key_env;
-        let response = egui::Modal::new(egui::Id::new("supprimer-cle-gemini")).show(ctx, |ui| {
-            ui.set_width(380.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(
-                RichText::new("Supprimer la clé Gemini ?")
-                    .font(theme::semibold(16.0))
-                    .color(theme::col::text()),
-            );
-            ui.label(theme::sub(format!(
-                "La clé qui se termine par « {tail} » sera retirée du trousseau système. \
-                 Il faudra la coller de nouveau pour utiliser Gemini."
-            )));
-            if env {
-                ui.label(theme::hint("La variable GEMINI_API_KEY prendra le relais."));
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let delete = theme::danger_button(ui, true, "Supprimer").clicked();
-                let cancel = ui.button("Annuler").clicked();
-                (delete, cancel)
-            })
-            .inner
-        });
-        let (delete, cancel) = response.inner;
-        if delete {
+        let answer = kit::confirm(
+            ctx,
+            "supprimer-cle-gemini",
+            tr(
+                "Supprimer la clé Gemini ?",
+                "Delete the Gemini key?",
+                "删除 Gemini 密钥？",
+            ),
+            tr("Supprimer", "Delete", "删除"),
+            |ui| {
+                kit::modal_text(
+                    ui,
+                    &tr(
+                        format!(
+                            "La clé qui se termine par « {tail} » sera effacée du trousseau du système."
+                        ),
+                        format!(
+                            "The key ending with “{tail}” will be erased from the system keyring."
+                        ),
+                        format!("以“{tail}”结尾的密钥将从系统密钥环中移除。"),
+                    ),
+                    false,
+                );
+                kit::modal_text(
+                    ui,
+                    if env {
+                        tr(
+                            "La variable GEMINI_API_KEY prendra le relais.",
+                            "The GEMINI_API_KEY variable will take over.",
+                            "之后将改用 GEMINI_API_KEY 变量。",
+                        )
+                    } else {
+                        tr(
+                            "Pour utiliser Gemini de nouveau, il faudra la coller une autre fois.",
+                            "To use Gemini again, you will have to paste it once more.",
+                            "如需再次使用 Gemini，需要重新粘贴密钥。",
+                        )
+                    },
+                    true,
+                );
+            },
+        );
+        if answer == Some(true) {
             self.key_message = secrets::delete_gemini_api_key().err();
             self.key_check = None;
+            self.key_editing = false;
             self.refresh_key();
         }
-        // Échap ou clic hors de la fenêtre : annulation.
-        if delete || cancel || response.should_close() {
+        if answer.is_some() {
             self.key_delete_confirm = false;
         }
     }
@@ -1224,7 +1152,7 @@ impl VoxApp {
             Page::Conversation => self.conversation_page(ui, ctx),
             Page::Dictation => self.dictation_page(ui, ctx),
             Page::Reading => self.reading_page(ui, ctx),
-            Page::Models => theme::card(ui, |ui| self.options_card(ui)),
+            Page::Models => self.models_page(ui, ctx),
         }
     }
 
@@ -1241,17 +1169,15 @@ impl VoxApp {
         };
         let names: &[&str] = match self.page {
             Page::Conversation if self.subtitles.phase() != subtitles::Phase::Idle => &session,
-            // Ces pages disent elles-mêmes ce qui part en ligne, sous la chaîne.
-            Page::Voice | Page::App | Page::Conversation | Page::Dictation | Page::Reading => {
+            // Ces pages disent elles-mêmes ce qui part en ligne (sous la
+            // chaîne ; en tête des services pour « Modèles et services »).
+            Page::Voice
+            | Page::App
+            | Page::Conversation
+            | Page::Dictation
+            | Page::Reading
+            | Page::Models => {
                 return String::new();
-            }
-            Page::Models => {
-                return tr(
-                    "Les clés restent dans le trousseau du système, jamais dans un fichier.",
-                    "Keys stay in the system keyring, never in a file.",
-                    "密钥保存在系统密钥环中，从不写入文件。",
-                )
-                .to_owned();
             }
             Page::Settings => {
                 return tr(
@@ -1370,6 +1296,22 @@ fn dev_keys() -> Vec<(Instant, egui::Event)> {
                     ));
                 }
                 out.push((ms(800), button(to, false)));
+            } else if let Some(v) = token.strip_prefix("Scroll=").and_then(|c| {
+                let v: Vec<f32> = c.split('/').filter_map(|n| n.parse().ok()).collect();
+                (v.len() == 3).then_some(v)
+            }) {
+                // Molette en (x, y) : le contenu descend de `dy` points
+                // (négatif : la page avance).
+                out.push((at, egui::Event::PointerMoved(egui::pos2(v[0], v[1]))));
+                out.push((
+                    at + Duration::from_millis(200),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, v[2]),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ));
             } else if let Some(key) = egui::Key::from_name(token.trim()) {
                 for pressed in [true, false] {
                     out.push((

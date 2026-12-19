@@ -2017,6 +2017,7 @@ impl VoxApp {
         );
         if open.clicked() {
             self.page = Page::Models;
+            self.key_focus = true;
         }
     }
 

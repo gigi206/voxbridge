@@ -1,27 +1,25 @@
-//! Onglet « Options » : ce qui fait tourner voxbridge. Services en ligne
-//! (clé Gemini), modèles sur cette machine (Télécharger, Supprimer) et, pour
-//! chaque fonction, le moteur choisi, ses secours et où partent les données
-//! (`voxbridge_core::usages`).
+//! Services en ligne ajoutés par l'utilisateur (compatibles OpenAI ou
+//! Anthropic, System One) sur la page « Modèles et services » : leur bloc,
+//! la fenêtre d'ajout ou de modification (« Tester et lire ses modèles »), la
+//! liste de leurs modèles avec ses essais, leur retrait.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
-use voxbridge_core::config::{
-    Capability, HibikiWeights, LocalVoice, ServiceConfig, ServiceModel, TriageProtocol,
-};
-use voxbridge_core::usages::{self, Sink, Usage, sink_of};
-use voxbridge_fetch::human_size;
-use voxbridge_pocket::Language;
-use voxbridge_sherpa::asr::AsrModel;
+use eframe::egui::{self, Align, Layout, RichText};
+use voxbridge_core::config::{Capability, ServiceConfig, ServiceModel, TriageProtocol};
+use voxbridge_core::usages::{Sink, Usage, sink_of};
 
 use super::VoxApp;
-use super::local_models::LocalModel;
+use super::models_page::{block, line, unused, used_by};
 use super::text_models::fold;
 use crate::assistant::triage::{self, DISCOVER_MAX, Discovery};
-use crate::secrets::{self, KeySource};
-use crate::theme;
+use crate::i18n::tr;
+use crate::icons;
+use crate::kit::{self, Badge, Button};
+use crate::secrets;
+use crate::theme::{self, pal, regular};
 
 /// Découverte en cours (« Tester et découvrir ») : vide tant qu'elle tourne.
 type DiscoverySlot = Arc<Mutex<Option<Result<Discovery, String>>>>;
@@ -141,30 +139,44 @@ fn spawn_discovery(
     slot
 }
 
+/// Ce que le modèle sait faire d'après son dernier essai, ou pourquoi il n'a
+/// pas répondu ; sa couleur.
 fn capability_label(m: &ServiceModel) -> (String, egui::Color32) {
+    let p = pal();
     if m.refused {
         let text = match m.short_error() {
-            "" => "refusé pour cette clé",
+            "" => tr(
+                "refusé pour cette clé",
+                "refused for this key",
+                "此密钥被拒绝",
+            ),
             why => why,
         };
-        return (text.to_owned(), theme::col::error());
+        return (text.to_owned(), p.warn);
     }
     match m.capability {
-        Capability::Decision => ("décision".into(), theme::col::success()),
-        Capability::Text => ("texte".into(), theme::col::success()),
-        Capability::Unknown if !m.error.is_empty() => (
-            format!("pas de réponse : {}", m.short_error()),
-            theme::col::warning(),
+        Capability::Decision => (
+            tr("tri et texte", "triage and text", "筛选与文本").into(),
+            p.local,
         ),
-        Capability::Unknown => ("pas essayé".into(), theme::col::text_faint()),
+        Capability::Text => (tr("texte", "text", "文本").into(), p.local),
+        Capability::Unknown if !m.error.is_empty() => (
+            tr(
+                format!("pas de réponse : {}", m.short_error()),
+                format!("no answer: {}", m.short_error()),
+                format!("无响应：{}", m.short_error()),
+            ),
+            p.warn,
+        ),
+        Capability::Unknown => (tr("pas essayé", "not tried", "未测试").into(), p.faint),
     }
 }
 
 /// Hauteur d'une ligne de la liste des modèles.
-const MODEL_ROW: f32 = 26.0;
+const MODEL_ROW: f32 = 30.0;
 
 /// Hauteur de la fenêtre d'ajout sans la liste des modèles.
-const DIALOG_REST: f32 = 590.0;
+const DIALOG_REST: f32 = 620.0;
 
 /// Essai d'un modèle en cours : vide tant qu'il tourne.
 type TrialSlot = Arc<Mutex<Option<ServiceModel>>>;
@@ -203,29 +215,46 @@ impl ModelList {
         height: f32,
         brief: bool,
     ) -> Option<RowAction> {
+        let p = pal();
         let long = models.len() > DISCOVER_MAX;
         let removable = long && brief;
         if long {
+            let n = models.len();
             ui.add(
                 theme::field(&mut self.query)
-                    .hint_text(format!("chercher parmi {} modèles", models.len()))
-                    .desired_width(300.0),
+                    .hint_text(tr(
+                        format!("Chercher parmi {n} modèles"),
+                        format!("Search among {n} models"),
+                        format!("在 {n} 个模型中搜索"),
+                    ))
+                    .desired_width(ui.available_width().min(360.0)),
             );
         } else {
             self.query.clear();
         }
         let shown = matching(models, &self.query, long && brief);
         if shown.is_empty() {
-            ui.label(theme::hint(if self.query.trim().is_empty() {
-                "Aucun modèle essayé : cherche celui que tu veux, puis « Essayer ».".to_owned()
+            let query = self.query.trim().to_owned();
+            let text = if query.is_empty() {
+                tr(
+                    "Aucun modèle essayé : cherchez celui que vous voulez, puis « Essayer ».",
+                    "No model tried yet: search for the one you want, then “Try”.",
+                    "尚未测试任何模型：请搜索所需模型，然后点击“测试”。",
+                )
+                .to_owned()
             } else {
-                format!("aucun modèle ne correspond à « {} »", self.query.trim())
-            }));
+                tr(
+                    format!("Aucun modèle ne correspond à « {query} »."),
+                    format!("No model matches “{query}”."),
+                    format!("没有与“{query}”匹配的模型。"),
+                )
+            };
+            ui.label(RichText::new(text).font(regular(12.8)).color(p.sub));
             return None;
         }
         let mut wanted = None;
         ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical()
                 .id_salt(salt)
                 .max_height(height)
@@ -325,49 +354,71 @@ fn model_row(
     trying: bool,
     removable: bool,
 ) -> Option<RowAction> {
+    let p = pal();
     let size = egui::vec2(ui.available_width(), MODEL_ROW);
-    let right = egui::Layout::right_to_left(egui::Align::Center);
+    let right = Layout::right_to_left(Align::Center);
     ui.allocate_ui_with_layout(size, right, |ui| {
         ui.set_min_height(MODEL_ROW);
+        ui.spacing_mut().item_spacing.x = 8.0;
         let mut clicked = None;
         if trying {
             ui.spinner();
+            ui.label(
+                RichText::new(tr("essai…", "trying…", "测试中…"))
+                    .font(regular(12.5))
+                    .color(p.sub),
+            );
         } else {
             if removable
                 && m.tried()
-                && ui
-                    .small_button("Retirer")
-                    .on_hover_text(
-                        "le retire de cette liste et des choix des usages ; \
-                         une recherche puis « Essayer » le remet",
-                    )
+                && kit::button(ui, "", tr("Retirer", "Remove", "移除"), Button::Small, true)
+                    .on_hover_text(tr(
+                        "Le retire de cette liste et des choix des activités ; une recherche puis « Essayer » le remet.",
+                        "Removes it from this list and from the activities' choices; a search then “Try” brings it back.",
+                        "从此列表和各功能的选项中移除；搜索后点击“测试”即可恢复。",
+                    ))
                     .clicked()
             {
                 clicked = Some(RowAction::Forget(m.id.clone()));
             }
             if !usable(m)
-                && ui
-                    .small_button("Essayer")
-                    .on_hover_text("un appel, avec une phrase d'essai")
+                && kit::button(ui, "", tr("Essayer", "Try", "测试"), Button::Small, true)
+                    .on_hover_text(tr(
+                        "Un appel au service, avec une phrase d'essai.",
+                        "One call to the service, with a test sentence.",
+                        "调用一次服务，发送一句测试语句。",
+                    ))
                     .clicked()
             {
                 clicked = Some(RowAction::Try(m.clone()));
             }
             let (text, color) = capability_label(m);
-            let label = ui.label(RichText::new(text).size(12.5).color(color));
+            let label = ui.label(RichText::new(text).font(regular(12.5)).color(color));
             if !m.error.is_empty() {
                 label.on_hover_text(&m.error);
             }
         }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let name = RichText::new(&m.id).monospace().color(theme::col::text());
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let name = RichText::new(&m.id).font(regular(13.5)).color(p.text);
             ui.add(egui::Label::new(name).truncate());
             let alias = match m.aliases.as_slice() {
                 [] => return,
-                [one] => format!("alias {one}"),
-                [first, rest @ ..] => format!("alias {first} et {} autres", rest.len()),
+                [one] => tr(
+                    format!("alias {one}"),
+                    format!("alias {one}"),
+                    format!("别名 {one}"),
+                ),
+                [first, rest @ ..] => {
+                    let n = rest.len();
+                    tr(
+                        format!("alias {first} et {n} autres"),
+                        format!("alias {first} and {n} more"),
+                        format!("别名 {first} 等 {n} 个"),
+                    )
+                }
             };
-            ui.add(egui::Label::new(theme::hint(alias)).truncate())
+            ui.add(egui::Label::new(RichText::new(alias).font(regular(12.0)).color(p.faint)).truncate())
                 .on_hover_text(m.aliases.join("\n"));
         });
         clicked
@@ -375,217 +426,115 @@ fn model_row(
     .inner
 }
 
-fn protocol_label(p: TriageProtocol) -> &'static str {
-    match p {
-        TriageProtocol::Chat => "compatible OpenAI",
-        TriageProtocol::Anthropic => "compatible Anthropic",
-        TriageProtocol::SystemOne => "System One",
-    }
-}
-
+/// « Compatible OpenAI », « Compatible Anthropic », « System One ».
 fn protocol_name(p: TriageProtocol) -> &'static str {
     match p {
-        TriageProtocol::Chat => "Compatible OpenAI",
-        TriageProtocol::Anthropic => "Compatible Anthropic",
+        TriageProtocol::Chat => tr("Compatible OpenAI", "OpenAI-compatible", "兼容 OpenAI"),
+        TriageProtocol::Anthropic => tr(
+            "Compatible Anthropic",
+            "Anthropic-compatible",
+            "兼容 Anthropic",
+        ),
         TriageProtocol::SystemOne => "System One",
     }
 }
 
-/// Ce que le type choisi attend, sous la liste déroulante.
+/// Ce que le type choisi attend, sous le choix du type.
 fn protocol_help(p: TriageProtocol) -> &'static str {
     match p {
-        TriageProtocol::Chat => {
-            "Le format le plus répandu : les demandes vont à <adresse>/chat/completions."
-        }
-        TriageProtocol::Anthropic => {
-            "Les demandes vont à <adresse>/messages. Modèles de texte seulement."
-        }
-        TriageProtocol::SystemOne => {
-            "Serveur d'un modèle de décision (tri) : <adresse>/systemone, sans liste de modèles."
-        }
+        TriageProtocol::Chat => tr(
+            "Le format le plus répandu : les demandes vont à <adresse>/chat/completions.",
+            "The most common format: requests go to <address>/chat/completions.",
+            "最常见的格式：请求发送至 <地址>/chat/completions。",
+        ),
+        TriageProtocol::Anthropic => tr(
+            "Les demandes vont à <adresse>/messages. Modèles de texte seulement.",
+            "Requests go to <address>/messages. Text models only.",
+            "请求发送至 <地址>/messages。仅限文本模型。",
+        ),
+        TriageProtocol::SystemOne => tr(
+            "Serveur d'un modèle de décision (tri) : <adresse>/systemone, sans liste de modèles.",
+            "Server of a decision (triage) model: <address>/systemone, without a model list.",
+            "决策（筛选）模型服务器：<地址>/systemone，无模型列表。",
+        ),
+    }
+}
+
+/// Ce que le service recevra, selon son type.
+fn protocol_receives(p: TriageProtocol) -> &'static str {
+    match p {
+        TriageProtocol::SystemOne => tr(
+            "Ce que ce service recevra : le texte de chaque réplique jugée (tri).",
+            "What this service will receive: the text of each line judged (triage).",
+            "此服务将收到：每条被判断语句的文字（筛选）。",
+        ),
+        TriageProtocol::Anthropic => tr(
+            "Ce que ce service recevra, si vous choisissez un de ses modèles : le texte de la conversation à chaque demande (fiches, réponse « à dire », résumé, question).",
+            "What this service will receive, if you choose one of its models: the conversation text with each request (cards, “to say” answer, summary, question).",
+            "如果选用它的模型，此服务将在每次请求时收到对话文字（卡片、建议说法、摘要、提问）。",
+        ),
+        TriageProtocol::Chat => tr(
+            "Ce que ce service recevra : le texte de chaque réplique jugée (tri) et, s'il sert l'assistant, le texte de la conversation à chaque demande (fiches, réponse « à dire », résumé, question).",
+            "What this service will receive: the text of each line judged (triage) and, if it serves the assistant, the conversation text with each request (cards, “to say” answer, summary, question).",
+            "此服务将收到：每条被判断语句的文字（筛选）；若用于助手，还会在每次请求时收到对话文字（卡片、建议说法、摘要、提问）。",
+        ),
     }
 }
 
 /// Ce que la découverte n'a pas essayé.
 fn discovery_notes(ui: &mut egui::Ui, d: &Discovery) {
+    let p = pal();
     if d.untested > 0 {
-        ui.label(theme::hint(format!(
-            "{} modèles annoncés : chaque essai est un appel, aucun n'est fait d'office. Essaie \
-             ceux que tu veux utiliser ; un modèle n'est vérifié avec ta clé qu'à son essai.",
-            d.untested
-        )));
+        let n = d.untested;
+        line(
+            ui,
+            &tr(
+                format!(
+                    "{n} modèles annoncés : chaque essai est un appel, aucun n'est fait d'office. Essayez ceux que vous voulez utiliser ; un modèle n'est vérifié avec votre clé qu'à son essai."
+                ),
+                format!(
+                    "{n} models announced: each try is one call, none is made on its own. Try the ones you want to use; a model is checked with your key only when tried."
+                ),
+                format!(
+                    "服务列出了 {n} 个模型：每次测试都是一次调用，不会自动进行。请测试您想用的模型；模型只有在测试时才会用您的密钥验证。"
+                ),
+            ),
+            p.sub,
+        );
     }
     if d.without_chat > 0 {
-        ui.label(theme::hint(format!(
-            "{} écartés : ils ne conversent pas en direct d'après le service (plongements, \
-             images, voix, traitement différé…).",
-            d.without_chat
-        )));
-    }
-}
-
-/// Modèles locaux, dans l'ordre de la page.
-const LOCAL_MODELS: [LocalModel; 19] = [
-    LocalModel::Asr(AsrModel::Cohere),
-    LocalModel::Asr(AsrModel::CohereNano),
-    LocalModel::Asr(AsrModel::Nemotron),
-    LocalModel::Voice(LocalVoice::Pocket),
-    LocalModel::PocketLanguage(Language::English),
-    LocalModel::PocketLanguage(Language::German),
-    LocalModel::PocketLanguage(Language::Spanish),
-    LocalModel::PocketLanguage(Language::Italian),
-    LocalModel::PocketLanguage(Language::Portuguese),
-    LocalModel::PocketLanguage(Language::Dutch),
-    LocalModel::Voice(LocalVoice::Siwis),
-    LocalModel::Asr(AsrModel::Speakers),
-    LocalModel::Asr(AsrModel::Diarizer),
-    LocalModel::Asr(AsrModel::Silero),
-    LocalModel::Hibiki(HibikiWeights::Q8),
-    LocalModel::Hibiki(HibikiWeights::Q6k),
-    LocalModel::HyMt3,
-    LocalModel::D3Mini,
-    LocalModel::LlamaCpp,
-];
-
-/// Nom court, pour le tableau.
-fn title(model: LocalModel) -> String {
-    match model {
-        LocalModel::Hibiki(w) => w.label().to_owned(),
-        LocalModel::Voice(LocalVoice::Pocket) => "Voix Pocket · français".into(),
-        LocalModel::Voice(v) => format!("Voix {}", v.label()),
-        LocalModel::PocketLanguage(l) => format!("Voix Pocket · {}", l.label()),
-        LocalModel::PocketVoice(l, v) => format!(
-            "Voix Pocket {} · {}",
-            voxbridge_pocket::voice_label(v),
-            l.label()
-        ),
-        LocalModel::Asr(AsrModel::Nemotron) => "Nemotron 3.5".into(),
-        LocalModel::Asr(AsrModel::Cohere) => "Cohere Transcribe 2.0".into(),
-        LocalModel::Asr(AsrModel::CohereNano) => "Cohere Transcribe 2.0 Nano (direct)".into(),
-        LocalModel::Asr(AsrModel::Silero) => "Silero (détection de la parole)".into(),
-        LocalModel::Asr(AsrModel::Speakers) => "TitaNet small (empreinte de voix)".into(),
-        LocalModel::Asr(AsrModel::Diarizer) => "Nemotron 3 Diarization (suivi des voix)".into(),
-        LocalModel::D3Mini => "d3-mini (tri de l'assistant)".into(),
-        LocalModel::HyMt3 => "Hy-MT3 1.8B (traduction des sous-titres)".into(),
-        LocalModel::LlamaCpp => "llama.cpp (serveur de d3-mini et Hy-MT3)".into(),
-    }
-}
-
-/// Encadré d'un service.
-fn service_frame(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(theme::col::surface_2())
-        .stroke(Stroke::new(1.0, theme::col::border()))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 8.0;
-            add(ui);
-        });
-}
-
-/// Petite étiquette (type de service, usage).
-fn chip(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
-    egui::Frame::new()
-        .fill(theme::col::surface_3())
-        .corner_radius(CornerRadius::same(255))
-        .inner_margin(Margin::symmetric(9, 3))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(12.0).color(color));
-        });
-}
-
-/// Usages actifs qui passent par `matches` : nom, « (secours) » pour un relais.
-fn served(list: &[Usage], matches: impl Fn(&usages::Engine) -> bool) -> Vec<String> {
-    list.iter()
-        .filter(|u| u.active)
-        .filter_map(|u| {
-            if matches(&u.choice) {
-                Some(u.name.to_owned())
-            } else if u.backups.iter().any(&matches) {
-                Some(format!("{} (secours)", u.name))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-fn sink_text(sink: &Sink) -> (String, egui::Color32) {
-    match sink {
-        Sink::Google => ("Google".into(), theme::col::warning()),
-        Sink::Local => ("cette machine".into(), theme::col::success()),
-        Sink::Remote(host) => (host.clone(), theme::col::warning()),
-        Sink::Nowhere => ("—".into(), theme::col::text_faint()),
+        let n = d.without_chat;
+        line(
+            ui,
+            &tr(
+                format!(
+                    "{n} écartés : d'après le service, ils ne conversent pas en direct (plongements, images, voix, traitement différé…)."
+                ),
+                format!(
+                    "{n} left out: according to the service, they don't chat live (embeddings, images, voice, batch processing…)."
+                ),
+                format!(
+                    "已排除 {n} 个：据服务说明，它们不支持实时对话（嵌入、图像、语音、批处理等）。"
+                ),
+            ),
+            p.faint,
+        );
     }
 }
 
 impl VoxApp {
-    pub(super) fn options_card(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            RichText::new("Options")
-                .font(theme::semibold(17.0))
-                .color(theme::col::text()),
-        );
-        ui.add(
-            egui::Label::new(theme::sub(
-                "Ce qui fait tourner voxbridge : services en ligne, modèles sur cette machine, \
-                 et ce qui sert à quoi.",
-            ))
-            .wrap(),
-        );
-        let list = usages::usages(&self.cfg);
-        theme::section(ui, "Services en ligne");
-        service_frame(ui, |ui| self.gemini_service(ui, &list));
-        self.services_cards(ui, &list);
-        theme::section(ui, "Modèles sur cette machine");
-        self.local_models_table(ui, &list);
-        theme::section(ui, "Usages");
-        usages_table(ui, &list);
-        ui.label(theme::hint(
-            "Les onglets gardent leurs choix ; ce tableau montre d'un coup ce qui part sur Internet.",
-        ));
+    /// Ouvre la fenêtre « Ajouter un service ».
+    pub(super) fn open_add_service(&mut self) {
+        self.services_ui.dialog = Some(ServiceDialog::add());
     }
 
-    fn gemini_service(&mut self, ui: &mut egui::Ui, list: &[Usage]) {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Gemini")
-                    .font(theme::semibold(15.0))
-                    .color(theme::col::text()),
-            );
-            chip(ui, "API Gemini · Google", theme::col::text_sub());
-            match self.key {
-                Some(KeySource::Keyring) => {
-                    theme::pill(ui, theme::col::success(), "clé enregistrée")
-                }
-                Some(KeySource::Environment) => {
-                    theme::pill(ui, theme::col::success(), "clé de la variable")
-                }
-                None => theme::pill(ui, theme::col::error(), "clé absente"),
-            };
-        });
-        self.key_panel(ui);
-        let used = served(list, |e| e.sink == Sink::Google);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::hint("Sert à"));
-            if used.is_empty() {
-                ui.label(theme::hint("aucun usage actif"));
-            }
-            for name in &used {
-                chip(ui, name, theme::col::text());
-            }
-        });
-        ui.label(theme::hint(
-            "Avec Gemini, l'audio et le texte de ces usages sont envoyés à Google.",
-        ));
+    /// Dernier message des services (trousseau, découverte en échec).
+    pub(super) fn services_message(&self) -> Option<String> {
+        self.services_ui.message.clone()
     }
 
-    /// Services ajoutés par l'utilisateur, puis « Ajouter un service ».
-    fn services_cards(&mut self, ui: &mut egui::Ui, list: &[Usage]) {
-        let ctx = ui.ctx().clone();
-        // Découvertes relancées depuis une carte : leurs modèles sont gardés.
+    /// Découvertes et essais finis : leurs modèles rejoignent les services.
+    pub(super) fn collect_service_results(&mut self) {
         let done: Vec<(String, Result<Discovery, String>)> = self
             .services_ui
             .rediscover
@@ -613,345 +562,407 @@ impl VoxApp {
                 self.assistant.keys_changed();
             }
         }
-        for service in self.cfg.services.clone() {
-            service_frame(ui, |ui| self.service_card(ui, &service, list, &ctx));
-        }
-        if let Some(m) = &self.services_ui.message {
-            theme::callout(ui, theme::col::warning(), m);
-        }
-        if ui
-            .button("+ Ajouter un service")
-            .on_hover_text("compatible OpenAI, compatible Anthropic ou System One")
-            .clicked()
-        {
-            self.services_ui.dialog = Some(ServiceDialog::add());
-        }
-        self.service_dialog(&ctx);
-        self.service_remove_modal(&ctx);
     }
 
-    fn service_card(
+    /// Un service ajouté : son type et son adresse, son état, sa clé, ce qui
+    /// s'en sert ; ses modèles (dépliés à la demande) ; le relire, le
+    /// modifier, le retirer.
+    pub(super) fn service_block(
         &mut self,
         ui: &mut egui::Ui,
+        ctx: &egui::Context,
         service: &ServiceConfig,
         list: &[Usage],
-        ctx: &egui::Context,
     ) {
-        let usable = |c: Capability| {
+        let p = pal();
+        let usable_of = |c: Capability| {
             service
                 .models
                 .iter()
                 .filter(|m| !m.refused && m.capability == c)
                 .count()
         };
-        let (decision, text) = (usable(Capability::Decision), usable(Capability::Text));
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(&service.name)
-                    .font(theme::semibold(15.0))
-                    .color(theme::col::text()),
-            );
-            chip(ui, protocol_label(service.protocol), theme::col::text_sub());
-            let plural = |n: usize| if n > 1 { "s" } else { "" };
-            match (service.models.is_empty(), decision, text) {
-                (true, ..) => theme::pill(ui, theme::col::text_faint(), "pas encore essayé"),
-                (false, 0, 0) if !service.models.iter().any(ServiceModel::tried) => {
-                    theme::pill(ui, theme::col::warning(), "modèles à essayer")
-                }
-                (false, 0, 0) => theme::pill(ui, theme::col::warning(), "aucun modèle utilisable"),
-                (false, 0, t) => theme::pill(
-                    ui,
-                    theme::col::text_sub(),
-                    &format!("{t} modèle{} de texte", plural(t)),
-                ),
-                (false, n, _) => theme::pill(
-                    ui,
-                    theme::col::success(),
-                    &format!("{n} modèle{} de décision", plural(n)),
-                ),
-            };
-        });
+        let (decision, text) = (usable_of(Capability::Decision), usable_of(Capability::Text));
+        let plural = |n: usize| if n > 1 { "s" } else { "" };
+        let badge = match (service.models.is_empty(), decision, text) {
+            (true, ..) => Badge::new(
+                icons::CLOCK,
+                tr("Pas encore essayé", "Not tried yet", "尚未测试"),
+                p.faint,
+            ),
+            (false, 0, 0) if !service.models.iter().any(ServiceModel::tried) => Badge::new(
+                icons::WARNING,
+                tr("Modèles à essayer", "Models to try", "模型待测试"),
+                p.warn,
+            ),
+            (false, 0, 0) => Badge::new(
+                icons::WARNING,
+                tr("Aucun modèle utilisable", "No usable model", "没有可用模型"),
+                p.warn,
+            ),
+            (false, d, t) => {
+                let n = d + t;
+                Badge::new(
+                    icons::CHECK_CIRCLE,
+                    tr(
+                        format!("{n} modèle{} utilisable{}", plural(n), plural(n)),
+                        format!("{n} usable model{}", plural(n)),
+                        format!("{n} 个可用模型"),
+                    ),
+                    p.local,
+                )
+            }
+        };
+        let host = match sink_of(&service.base_url) {
+            Sink::Remote(host) => host,
+            _ => service.base_url.clone(),
+        };
+        let sub = format!("{} · {host}", protocol_name(service.protocol));
         let tail = self
             .services_ui
             .tails
             .entry(service.id.clone())
             .or_insert_with(|| secrets::service_key(&service.id).map(|k| secrets::key_tail(&k)))
             .clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(&service.base_url)
-                    .monospace()
-                    .color(theme::col::text()),
-            );
-            ui.label(theme::sub(match &tail {
-                Some(t) => format!("· clé : trousseau, se termine par « {t} »"),
-                None => "· aucune clé".to_owned(),
-            }));
-        });
-        if !service.models.is_empty() {
-            let list = self
-                .services_ui
-                .lists
-                .entry(service.id.clone())
-                .or_default();
-            let salt = ("service_modeles", &service.id);
-            match list.show(ui, salt, &service.models, 220.0, true) {
-                Some(RowAction::Try(m)) => {
-                    let id = Some(service.id.clone());
-                    list.start(service.protocol, &service.base_url, None, id, m, ctx);
-                }
-                Some(RowAction::Forget(model)) => {
-                    if let Some(m) = self
-                        .cfg
-                        .services
-                        .iter_mut()
-                        .find(|s| s.id == service.id)
-                        .and_then(|s| s.models.iter_mut().find(|m| m.id == model))
-                    {
-                        *m = forgotten(m);
-                    }
-                    self.assistant.keys_changed();
-                }
-                None => {}
-            }
-        }
-        let used = served(list, |e| e.service.as_deref() == Some(service.id.as_str()));
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::hint("Sert à"));
-            if used.is_empty() {
-                ui.label(theme::hint("aucun usage actif"));
-            }
-            for name in &used {
-                chip(ui, name, theme::col::text());
-            }
-        });
-        if let Sink::Remote(host) = sink_of(&service.base_url) {
-            ui.label(theme::hint(format!(
-                "Ce qui est envoyé à ce service part vers {host}."
-            )));
-        }
+        let open_id = egui::Id::new(("service_ouvert", &service.id));
+        let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
         let running = self.services_ui.rediscover.contains_key(&service.id);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!running, egui::Button::new("Tester et découvrir"))
-                .on_hover_text(
-                    "liste ses modèles ; s'il y en a peu, essaie chacun avec une phrase d'essai",
+        block(
+            ui,
+            icons::GLOBE_SIMPLE,
+            &service.name,
+            &sub,
+            Some(&badge),
+            |ui| {
+                ui.add_space(4.0);
+                line(
+                    ui,
+                    &match &tail {
+                        Some(t) => tr(
+                            format!(
+                                "Clé dans le trousseau du système ; elle se termine par « {t} »."
+                            ),
+                            format!("Key in the system keyring; it ends with “{t}”."),
+                            format!("密钥位于系统密钥环中，以“{t}”结尾。"),
+                        ),
+                        None => tr("Sans clé.", "No key.", "无密钥。").to_owned(),
+                    },
+                    p.sub,
+                );
+                let used = used_by(list, |e| e.service.as_deref() == Some(service.id.as_str()));
+                line(ui, used.as_deref().unwrap_or(unused()), p.sub);
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if !service.models.is_empty() {
+                    let n = service.models.len();
+                    let caret = if open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
+                    let label = tr(
+                        format!("Modèles ({n})"),
+                        format!("Models ({n})"),
+                        format!("模型（{n}）"),
+                    );
+                    if kit::button(ui, caret, &label, Button::Quiet, true).clicked() {
+                        open = !open;
+                    }
+                }
+                let rediscover = kit::button(
+                    ui,
+                    icons::ARROWS_CLOCKWISE,
+                    tr("Relire ses modèles", "Read its models again", "重新读取模型"),
+                    Button::Quiet,
+                    !running,
+                )
+                .on_hover_text(tr(
+                    "Demande au service la liste de ses modèles ; s'il y en a peu, essaie chacun avec une phrase d'essai.",
+                    "Asks the service for its model list; if there are few, tries each one with a test sentence.",
+                    "向服务获取模型列表；若数量不多，会用一句测试语句逐个测试。",
+                ));
+                if rediscover.clicked() {
+                    let model = (service.protocol == TriageProtocol::SystemOne)
+                        .then(|| service.models.first().map(|m| m.id.clone()))
+                        .flatten();
+                    let slot = spawn_discovery(
+                        service.protocol,
+                        service.base_url.clone(),
+                        None,
+                        Some(service.id.clone()),
+                        model,
+                        Vec::new(),
+                        ctx,
+                    );
+                    self.services_ui.message = None;
+                    self.services_ui.rediscover.insert(service.id.clone(), slot);
+                }
+                if running {
+                    ui.spinner();
+                }
+                if kit::button(
+                    ui,
+                    icons::PENCIL_SIMPLE,
+                    tr("Modifier", "Edit", "编辑"),
+                    Button::Quiet,
+                    true,
                 )
                 .clicked()
-            {
-                let model = (service.protocol == TriageProtocol::SystemOne)
-                    .then(|| service.models.first().map(|m| m.id.clone()))
-                    .flatten();
-                let slot = spawn_discovery(
-                    service.protocol,
-                    service.base_url.clone(),
-                    None,
-                    Some(service.id.clone()),
-                    model,
-                    Vec::new(),
-                    ctx,
-                );
-                self.services_ui.message = None;
-                self.services_ui.rediscover.insert(service.id.clone(), slot);
-            }
-            if running {
-                ui.spinner();
-            }
-            if ui.button("Modifier").clicked() {
-                self.services_ui.dialog = Some(ServiceDialog::edit(service));
-            }
-            if theme::danger_button(ui, true, "Retirer").clicked() {
-                self.services_ui.remove = Some(service.id.clone());
-            }
-        });
+                {
+                    self.services_ui.dialog = Some(ServiceDialog::edit(service));
+                }
+                if kit::button(
+                    ui,
+                    icons::TRASH,
+                    tr("Retirer", "Remove", "移除"),
+                    Button::Quiet,
+                    true,
+                )
+                .on_hover_text(tr(
+                    "Retire le service et sa clé (après confirmation).",
+                    "Removes the service and its key (after confirmation).",
+                    "移除该服务及其密钥（需确认）。",
+                ))
+                .clicked()
+                {
+                    self.services_ui.remove = Some(service.id.clone());
+                }
+            });
+                if open && !service.models.is_empty() {
+                    ui.add_space(8.0);
+                    let models_list = self
+                        .services_ui
+                        .lists
+                        .entry(service.id.clone())
+                        .or_default();
+                    let salt = ("service_modeles", &service.id);
+                    match models_list.show(ui, salt, &service.models, 240.0, true) {
+                        Some(RowAction::Try(m)) => {
+                            let id = Some(service.id.clone());
+                            models_list.start(
+                                service.protocol,
+                                &service.base_url,
+                                None,
+                                id,
+                                m,
+                                ctx,
+                            );
+                        }
+                        Some(RowAction::Forget(model)) => {
+                            if let Some(m) = self
+                                .cfg
+                                .services
+                                .iter_mut()
+                                .find(|s| s.id == service.id)
+                                .and_then(|s| s.models.iter_mut().find(|m| m.id == model))
+                            {
+                                *m = forgotten(m);
+                            }
+                            self.assistant.keys_changed();
+                        }
+                        None => {}
+                    }
+                }
+            },
+        );
+        ui.data_mut(|d| d.insert_temp(open_id, open));
     }
 
     /// Fenêtre « Ajouter un service » / « Modifier le service ».
-    fn service_dialog(&mut self, ctx: &egui::Context) {
+    pub(super) fn service_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.services_ui.dialog.take() else {
             return;
         };
-        let mut close = false;
-        let mut save = false;
-        let response = egui::Modal::new(egui::Id::new("service-dialogue")).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(
-                RichText::new(if d.editing.is_some() {
-                    "Modifier le service"
-                } else {
-                    "Ajouter un service"
-                })
-                .font(theme::semibold(16.0))
-                .color(theme::col::text()),
-            );
-            // Petite fenêtre : le contenu défile, les boutons restent visibles.
-            let room = ui.ctx().content_rect().height() - 220.0;
-            egui::ScrollArea::vertical()
-                .max_height(room)
-                .show(ui, |ui| {
-                    egui::Grid::new("service_dialogue_champs")
-                        .num_columns(2)
-                        .spacing([12.0, 8.0])
-                        .show(ui, |ui| {
-                            ui.label(theme::sub("Type"));
-                            egui::ComboBox::from_id_salt("service_dialogue_type")
-                                .width(300.0)
-                                .selected_text(protocol_name(d.protocol))
-                                .show_ui(ui, |ui| {
-                                    for p in [
-                                        TriageProtocol::Chat,
-                                        TriageProtocol::Anthropic,
-                                        TriageProtocol::SystemOne,
-                                    ] {
-                                        ui.selectable_value(&mut d.protocol, p, protocol_name(p));
-                                    }
-                                });
-                            ui.end_row();
-                            ui.label(theme::sub("Nom"));
+        let p = pal();
+        let editing = d.editing.is_some();
+        let title = if editing {
+            tr("Modifier le service", "Edit the service", "编辑服务")
+        } else {
+            tr("Ajouter un service", "Add a service", "添加服务")
+        };
+        let label = |ui: &mut egui::Ui, text: &str| {
+            ui.label(RichText::new(text).font(regular(13.0)).color(p.sub));
+        };
+        // Lu par les boutons, calculé après les champs de la même image.
+        let can_save = std::cell::Cell::new(false);
+        let ((save, cancel), closed) = kit::modal(
+            ctx,
+            "service-dialogue",
+            480.0,
+            title,
+            |ui| {
+                // Petite fenêtre : le contenu défile, les boutons restent visibles.
+                let room = ui.ctx().content_rect().height() - 240.0;
+                egui::ScrollArea::vertical()
+                    .max_height(room)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        label(ui, tr("Type", "Type", "类型"));
+                        kit::segmented(
+                            ui,
+                            &mut d.protocol,
+                            &[
+                                (TriageProtocol::Chat, protocol_name(TriageProtocol::Chat)),
+                                (
+                                    TriageProtocol::Anthropic,
+                                    protocol_name(TriageProtocol::Anthropic),
+                                ),
+                                (
+                                    TriageProtocol::SystemOne,
+                                    protocol_name(TriageProtocol::SystemOne),
+                                ),
+                            ],
+                        );
+                        line(ui, protocol_help(d.protocol), p.faint);
+                        ui.add_space(6.0);
+                        let width = ui.available_width();
+                        label(ui, tr("Nom", "Name", "名称"));
+                        ui.add(
+                            theme::field(&mut d.name)
+                                .hint_text(tr("Nom affiché", "Display name", "显示名称"))
+                                .desired_width(width),
+                        );
+                        label(ui, tr("Adresse", "Address", "地址"));
+                        ui.add(
+                            theme::field(&mut d.base_url)
+                                .hint_text("https://…/v1")
+                                .desired_width(width),
+                        );
+                        label(ui, tr("Clé", "Key", "密钥"));
+                        ui.add(
+                            theme::field(&mut d.key)
+                                .password(true)
+                                .hint_text(if editing {
+                                    tr(
+                                        "Vide : la clé enregistrée reste",
+                                        "Empty: the saved key stays",
+                                        "留空：保留已保存的密钥",
+                                    )
+                                } else {
+                                    tr(
+                                        "Collez la clé (si le service en demande une)",
+                                        "Paste the key (if the service needs one)",
+                                        "粘贴密钥（如服务需要）",
+                                    )
+                                })
+                                .desired_width(width),
+                        );
+                        if d.protocol == TriageProtocol::SystemOne {
+                            label(ui, tr("Modèle", "Model", "模型"));
                             ui.add(
-                                theme::field(&mut d.name)
-                                    .hint_text("nom affiché")
-                                    .desired_width(300.0),
+                                theme::field(&mut d.model)
+                                    .hint_text(tr("Nom du modèle", "Model name", "模型名称"))
+                                    .desired_width(width),
                             );
-                            ui.end_row();
-                            ui.label(theme::sub("Adresse"));
-                            ui.add(
-                                theme::field(&mut d.base_url)
-                                    .hint_text("https://…/v1")
-                                    .desired_width(300.0),
-                            );
-                            ui.end_row();
-                            ui.label(theme::sub("Clé API"));
-                            ui.add(
-                                theme::field(&mut d.key)
-                                    .password(true)
-                                    .hint_text(if d.editing.is_some() {
-                                        "vide : la clé enregistrée reste"
-                                    } else {
-                                        "coller la clé (si le service en demande une)"
-                                    })
-                                    .desired_width(300.0),
-                            );
-                            ui.end_row();
-                            if d.protocol == TriageProtocol::SystemOne {
-                                ui.label(theme::sub("Modèle"));
-                                ui.add(
-                                    theme::field(&mut d.model)
-                                        .hint_text("nom du modèle")
-                                        .desired_width(300.0),
-                                );
-                                ui.end_row();
+                        }
+                        line(
+                            ui,
+                            tr(
+                                "La clé reste dans le trousseau du système, jamais dans un fichier. Le test demande au service sa liste de modèles ; s'il en a peu, chacun reçoit une phrase d'essai.",
+                                "The key stays in the system keyring, never in a file. The test asks the service for its model list; if there are few, each one gets a test sentence.",
+                                "密钥保存在系统密钥环中，绝不写入文件。测试会向服务获取模型列表；若数量不多，每个模型会收到一句测试语句。",
+                            ),
+                            p.faint,
+                        );
+                        if d.discovery.is_some() && d.asked != d.access() {
+                            d.discovery = None;
+                            d.list = ModelList::default();
+                        }
+                        if let Some(slot) = &d.discovery
+                            && let Ok(mut found) = slot.lock()
+                            && let Some(Ok(found)) = found.as_mut()
+                        {
+                            d.list.collect(&mut found.models);
+                        }
+                        let result = d.result();
+                        let testing = d.discovery.is_some() && result.is_none();
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let ready = !d.base_url.trim().is_empty();
+                            let test = kit::button(
+                                ui,
+                                "",
+                                tr("Tester et lire ses modèles", "Test and read its models", "测试并读取模型"),
+                                Button::Quiet,
+                                ready && !testing,
+                            )
+                            .on_disabled_hover_text(tr(
+                                "Donnez d'abord son adresse.",
+                                "Give its address first.",
+                                "请先填写地址。",
+                            ));
+                            if test.clicked() {
+                                let key = Some(d.key.trim().to_owned()).filter(|k| !k.is_empty());
+                                let model = (d.protocol == TriageProtocol::SystemOne)
+                                    .then(|| d.model.trim().to_owned());
+                                // Même adresse et même format : les essais faits restent.
+                                let known = d
+                                    .editing
+                                    .as_ref()
+                                    .filter(|_| d.unchanged())
+                                    .and_then(|id| self.cfg.services.iter().find(|s| s.id == *id))
+                                    .map(|s| s.models.clone())
+                                    .unwrap_or_default();
+                                d.asked = d.access();
+                                d.list = ModelList::default();
+                                d.discovery = Some(spawn_discovery(
+                                    d.protocol,
+                                    d.base_url.trim().to_owned(),
+                                    key,
+                                    d.editing.clone(),
+                                    model,
+                                    known,
+                                    ui.ctx(),
+                                ));
+                            }
+                            if testing {
+                                ui.spinner();
                             }
                         });
-                    ui.label(theme::hint(protocol_help(d.protocol)));
-                    ui.label(theme::hint(
-                "La clé reste dans le trousseau système, jamais dans un fichier. « Tester » \
-                 envoie seulement une phrase d'essai.",
-            ));
-                    if d.discovery.is_some() && d.asked != d.access() {
-                        d.discovery = None;
-                        d.list = ModelList::default();
-                    }
-                    if let Some(slot) = &d.discovery
-                        && let Ok(mut found) = slot.lock()
-                        && let Some(Ok(found)) = found.as_mut()
-                    {
-                        d.list.collect(&mut found.models);
-                    }
-                    let result = d.result();
-                    let testing = d.discovery.is_some() && result.is_none();
-                    ui.horizontal(|ui| {
-                        let ready = !d.base_url.trim().is_empty();
-                        if ui
-                            .add_enabled(
-                                ready && !testing,
-                                egui::Button::new("Tester et découvrir"),
-                            )
-                            .clicked()
-                        {
-                            let key = Some(d.key.trim().to_owned()).filter(|k| !k.is_empty());
-                            let model = (d.protocol == TriageProtocol::SystemOne)
-                                .then(|| d.model.trim().to_owned());
-                            // Même adresse et même format : les essais faits restent.
-                            let known = d
-                                .editing
-                                .as_ref()
-                                .filter(|_| d.unchanged())
-                                .and_then(|id| self.cfg.services.iter().find(|s| s.id == *id))
-                                .map(|s| s.models.clone())
-                                .unwrap_or_default();
-                            d.asked = d.access();
-                            d.list = ModelList::default();
-                            d.discovery = Some(spawn_discovery(
-                                d.protocol,
-                                d.base_url.trim().to_owned(),
-                                key,
-                                d.editing.clone(),
-                                model,
-                                known,
-                                ui.ctx(),
-                            ));
-                        }
-                        if testing {
-                            ui.spinner();
+                        match &result {
+                            Some(Ok(found)) => {
+                                // Le reste de la fenêtre doit tenir à l'écran, boutons compris.
+                                let height = (ui.ctx().content_rect().height() - DIALOG_REST)
+                                    .clamp(90.0, 300.0);
+                                let salt = "service_dialogue_modeles";
+                                if let Some(RowAction::Try(m)) =
+                                    d.list.show(ui, salt, &found.models, height, false)
+                                {
+                                    let (protocol, url, key) = d.access();
+                                    let key = Some(key).filter(|k| !k.is_empty());
+                                    d.list.start(protocol, &url, key, d.editing.clone(), m, ui.ctx());
+                                }
+                                discovery_notes(ui, found);
+                            }
+                            Some(Err(e)) => kit::callout(ui, p.warn, e),
+                            None => {}
                         }
                     });
-                    match &result {
-                        Some(Ok(found)) => {
-                            // Le reste de la fenêtre doit tenir à l'écran, boutons compris.
-                            let height =
-                                (ui.ctx().content_rect().height() - DIALOG_REST).clamp(80.0, 300.0);
-                            let salt = "service_dialogue_modeles";
-                            if let Some(RowAction::Try(m)) =
-                                d.list.show(ui, salt, &found.models, height, false)
-                            {
-                                let (protocol, url, key) = d.access();
-                                let key = Some(key).filter(|k| !k.is_empty());
-                                d.list
-                                    .start(protocol, &url, key, d.editing.clone(), m, ui.ctx());
-                            }
-                            discovery_notes(ui, found);
-                        }
-                        Some(Err(e)) => theme::callout(ui, theme::col::error(), e),
-                        None => {}
-                    }
-                });
-            theme::callout(
-                ui,
-                theme::col::warning(),
-                match d.protocol {
-                    TriageProtocol::SystemOne => {
-                        "Ce que ce service recevra : le texte de chaque réplique jugée (tri)."
-                    }
-                    TriageProtocol::Anthropic => {
-                        "Ce que ce service recevra, si tu choisis un de ses modèles : le texte de \
-                         la conversation de chaque demande (fiches, réponse « à dire », résumé, \
-                         question)."
-                    }
-                    TriageProtocol::Chat => {
-                        "Ce que ce service recevra : le texte de chaque réplique jugée (tri), et \
-                         s'il sert l'assistant, le texte de la conversation de chaque demande \
-                         (fiches, réponse « à dire », résumé, question)."
-                    }
-                },
-            );
-            let unchanged = d.unchanged();
-            let tested = matches!(d.result(), Some(Ok(_)));
-            let can_save =
-                !d.name.trim().is_empty() && !d.base_url.trim().is_empty() && (tested || unchanged);
-            ui.horizontal(|ui| {
-                let label = if d.editing.is_some() {
-                    "Enregistrer"
+                ui.add_space(6.0);
+                kit::callout(ui, p.sub, protocol_receives(d.protocol));
+                let tested = matches!(d.result(), Some(Ok(_)));
+                can_save.set(
+                    !d.name.trim().is_empty()
+                        && !d.base_url.trim().is_empty()
+                        && (tested || d.unchanged()),
+                );
+            },
+            |ui| {
+                let label = if editing {
+                    tr("Enregistrer", "Save", "保存")
                 } else {
-                    "Ajouter"
+                    tr("Ajouter", "Add", "添加")
                 };
-                save = theme::primary_button(ui, can_save, label)
-                    .on_disabled_hover_text("nom, adresse, puis « Tester et découvrir »")
+                let save = kit::button(ui, "", label, Button::Confirm, can_save.get())
+                    .on_disabled_hover_text(tr(
+                        "Un nom, une adresse, puis « Tester et lire ses modèles ».",
+                        "A name, an address, then “Test and read its models”.",
+                        "填写名称和地址，然后点击“测试并读取模型”。",
+                    ))
                     .clicked();
-                close = ui.button("Annuler").clicked();
-            });
-        });
+                let cancel =
+                    kit::button(ui, "", tr("Annuler", "Cancel", "取消"), Button::Quiet, true)
+                        .clicked();
+                (save, cancel)
+            },
+        );
         if save {
             let id = d.editing.clone().unwrap_or_else(|| self.new_service_id());
             let key = d.key.trim();
@@ -962,7 +973,11 @@ impl VoxApp {
             };
             match stored {
                 Err(e) => {
-                    self.services_ui.message = Some(format!("trousseau : {e}"));
+                    self.services_ui.message = Some(tr(
+                        format!("Trousseau du système : {e}"),
+                        format!("System keyring: {e}"),
+                        format!("系统密钥环：{e}"),
+                    ));
                     self.services_ui.dialog = Some(d);
                 }
                 Ok(()) => {
@@ -993,7 +1008,7 @@ impl VoxApp {
                     self.assistant.keys_changed();
                 }
             }
-        } else if !(close || response.should_close()) {
+        } else if !(cancel || closed) {
             self.services_ui.dialog = Some(d);
         }
     }
@@ -1012,7 +1027,7 @@ impl VoxApp {
     /// « Retirer le service ? » : sa clé quitte le trousseau ; le tri et
     /// l'assistant qui s'en servent gardent leur choix et disent pourquoi il
     /// ne peut plus servir.
-    fn service_remove_modal(&mut self, ctx: &egui::Context) {
+    pub(super) fn service_remove_modal(&mut self, ctx: &egui::Context) {
         let Some(id) = self.services_ui.remove.clone() else {
             return;
         };
@@ -1026,6 +1041,7 @@ impl VoxApp {
             self.services_ui.remove = None;
             return;
         };
+        let p = pal();
         let a = &self.cfg.assistant;
         let is = |s: Option<&String>| s.map(String::as_str) == Some(id.as_str());
         let used = is(a.triage.service.as_ref())
@@ -1034,61 +1050,78 @@ impl VoxApp {
         // Seulement le secours : c'est lui qui disparaît.
         let backup_only = !text_used && is(a.backup_service.as_ref());
         let recap_used = is(a.recap_service.as_ref());
-        let response = egui::Modal::new(egui::Id::new("retirer-service")).show(ctx, |ui| {
-            ui.set_width(380.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(
-                RichText::new(format!("Retirer « {name} » ?"))
-                    .font(theme::semibold(16.0))
-                    .color(theme::col::text()),
-            );
-            ui.label(theme::sub("Sa clé sera retirée du trousseau système."));
-            if used {
+        let warn = |ui: &mut egui::Ui, text: &str| {
+            ui.horizontal_top(|ui| {
                 ui.label(
-                    theme::hint(
-                        "Le tri s'en sert : ton choix restera, et ce serveur ne répondra plus \
-                         jusqu'à ce que tu en choisisses un autre.",
-                    )
-                    .color(theme::col::warning()),
+                    RichText::new(icons::WARNING)
+                        .font(regular(14.0))
+                        .color(p.warn),
                 );
-            }
-            if text_used {
-                ui.label(
-                    theme::hint(
-                        "L'assistant s'en sert pour le texte : ton choix restera ; le secours \
-                         prendra le relais s'il y en a un, sinon l'assistant ne démarrera pas \
-                         jusqu'à ce que tu choisisses un autre modèle.",
-                    )
-                    .color(theme::col::warning()),
+                kit::modal_text(ui, text, true);
+            });
+        };
+        let answer = kit::confirm(
+            ctx,
+            "retirer-service",
+            &tr(
+                format!("Retirer « {name} » ?"),
+                format!("Remove “{name}”?"),
+                format!("移除“{name}”？"),
+            ),
+            tr("Retirer", "Remove", "移除"),
+            |ui| {
+                kit::modal_text(
+                    ui,
+                    tr(
+                        "Le service disparaît de la liste et sa clé est effacée du trousseau du système.",
+                        "The service disappears from the list and its key is erased from the system keyring.",
+                        "该服务将从列表中移除，其密钥也将从系统密钥环中移除。",
+                    ),
+                    false,
                 );
-            }
-            if backup_only {
-                ui.label(
-                    theme::hint(
-                        "Il sert de secours à l'assistant : il n'y aura plus de secours jusqu'à \
-                         ce que tu en choisisses un autre.",
-                    )
-                    .color(theme::col::warning()),
-                );
-            }
-            if recap_used {
-                ui.label(
-                    theme::hint(
-                        "Les résumés et les questions s'en servent : ton choix restera ; le \
-                         secours prendra le relais s'il y en a un.",
-                    )
-                    .color(theme::col::warning()),
-                );
-            }
-            ui.horizontal(|ui| {
-                let remove = theme::danger_button(ui, true, "Retirer").clicked();
-                let cancel = ui.button("Annuler").clicked();
-                (remove, cancel)
-            })
-            .inner
-        });
-        let (remove, cancel) = response.inner;
-        if remove {
+                if used {
+                    warn(
+                        ui,
+                        tr(
+                            "Le tri s'en sert : votre choix restera, et ce service ne répondra plus jusqu'à ce que vous en choisissiez un autre.",
+                            "Triage uses it: your choice will stay, and this service will no longer answer until you choose another one.",
+                            "筛选正在使用它：您的选择会保留，但在您另选服务之前它不会再响应。",
+                        ),
+                    );
+                }
+                if text_used {
+                    warn(
+                        ui,
+                        tr(
+                            "L'assistant s'en sert pour le texte : votre choix restera ; son secours prendra le relais s'il y en a un, sinon l'assistant ne démarrera pas tant que vous n'aurez pas choisi un autre modèle.",
+                            "The assistant uses it for text: your choice will stay; its backup will take over if there is one, otherwise the assistant won't start until you choose another model.",
+                            "助手正在用它生成文本：您的选择会保留；如有备用将由备用接替，否则在您另选模型之前助手无法启动。",
+                        ),
+                    );
+                }
+                if backup_only {
+                    warn(
+                        ui,
+                        tr(
+                            "Il sert de secours à l'assistant : il n'y aura plus de secours tant que vous n'en aurez pas choisi un autre.",
+                            "It is the assistant's backup: there will be no backup until you choose another one.",
+                            "它是助手的备用：在您另选之前将没有备用。",
+                        ),
+                    );
+                }
+                if recap_used {
+                    warn(
+                        ui,
+                        tr(
+                            "Le résumé et les questions s'en servent : votre choix restera ; leur secours prendra le relais s'il y en a un.",
+                            "The summary and questions use it: your choice will stay; their backup will take over if there is one.",
+                            "摘要与提问正在使用它：您的选择会保留；如有备用将由备用接替。",
+                        ),
+                    );
+                }
+            },
+        );
+        if answer == Some(true) {
             match secrets::delete_service_key(&id) {
                 Ok(()) => {
                     self.cfg.services.retain(|s| s.id != id);
@@ -1096,119 +1129,19 @@ impl VoxApp {
                     self.services_ui.rediscover.remove(&id);
                     self.assistant.keys_changed();
                 }
-                Err(e) => self.services_ui.message = Some(format!("trousseau : {e}")),
+                Err(e) => {
+                    self.services_ui.message = Some(tr(
+                        format!("Trousseau du système : {e}"),
+                        format!("System keyring: {e}"),
+                        format!("系统密钥环：{e}"),
+                    ))
+                }
             }
         }
-        if remove || cancel || response.should_close() {
+        if answer.is_some() {
             self.services_ui.remove = None;
         }
     }
-
-    fn local_models_table(&mut self, ui: &mut egui::Ui, list: &[Usage]) {
-        // Fichiers de voxbridge seulement (pas ceux d'un autre programme).
-        // Les deux variantes de Hibiki partagent des fichiers : comptés une fois.
-        let mut hibiki_seen = false;
-        let present: Vec<LocalModel> = LOCAL_MODELS
-            .into_iter()
-            .filter(|&m| self.local_models.present(m))
-            .collect();
-        let total: u64 = present
-            .into_iter()
-            .filter_map(|m| match m {
-                LocalModel::Hibiki(w) if hibiki_seen => Some(crate::weights_dl::removable_size(w)),
-                LocalModel::Hibiki(_) => {
-                    hibiki_seen = true;
-                    m.sizes().map(|(_, disk)| disk)
-                }
-                // Toutes les voix téléchargées de la langue.
-                LocalModel::PocketLanguage(_) => Some(self.local_models.removable(m)),
-                _ => m.sizes().map(|(_, disk)| disk),
-            })
-            .sum();
-        ui.label(theme::hint(format!(
-            "≈ {} sur le disque · rien n'est envoyé",
-            human_size(total)
-        )));
-        egui::Grid::new("options_modeles_locaux")
-            .num_columns(4)
-            .spacing([16.0, 10.0])
-            .striped(true)
-            .show(ui, |ui| {
-                for h in ["Modèle", "Sert à", "Taille", ""] {
-                    ui.label(theme::hint(h));
-                }
-                ui.end_row();
-                for model in LOCAL_MODELS {
-                    ui.label(
-                        RichText::new(title(model))
-                            .font(theme::semibold(14.0))
-                            .color(theme::col::text()),
-                    );
-                    let used = served(list, |e| model.parts().iter().any(|p| e.parts.contains(p)));
-                    if used.is_empty() {
-                        ui.label(theme::hint("aucun usage actif"));
-                    } else {
-                        ui.label(theme::sub(used.join(", ")));
-                    }
-                    let size = match model {
-                        LocalModel::PocketLanguage(_) if self.local_models.present(model) => {
-                            Some(self.local_models.removable(model))
-                        }
-                        _ => model.sizes().map(|(_, disk)| disk),
-                    };
-                    ui.label(theme::sub(size.map_or("—".to_owned(), human_size)));
-                    self.local_model_row(ui, model);
-                    ui.end_row();
-                }
-            });
-    }
-}
-
-fn usages_table(ui: &mut egui::Ui, list: &[Usage]) {
-    egui::Grid::new("options_usages")
-        .num_columns(4)
-        .spacing([16.0, 8.0])
-        .striped(true)
-        .show(ui, |ui| {
-            for h in ["Usage", "Choix", "Secours", "Données"] {
-                ui.label(theme::hint(h));
-            }
-            ui.end_row();
-            for u in list {
-                let dim = |text: String| {
-                    if u.active {
-                        RichText::new(text).color(theme::col::text())
-                    } else {
-                        RichText::new(text).color(theme::col::text_faint())
-                    }
-                };
-                let name = if u.active {
-                    u.name.to_owned()
-                } else {
-                    format!("{} (désactivé)", u.name)
-                };
-                ui.label(dim(name).color(if u.active {
-                    theme::col::text_sub()
-                } else {
-                    theme::col::text_faint()
-                }));
-                ui.label(dim(u.choice.label.clone()));
-                let backups: Vec<&str> = u.backups.iter().map(|b| b.label.as_str()).collect();
-                ui.label(theme::sub(if backups.is_empty() {
-                    "—".to_owned()
-                } else {
-                    backups.join(", puis ")
-                }));
-                let (text, color) = sink_text(&u.choice.sink);
-                let color = if u.active {
-                    color
-                } else {
-                    theme::col::text_faint()
-                };
-                ui.label(RichText::new(text).color(color));
-                ui.end_row();
-            }
-        });
 }
 
 #[cfg(test)]

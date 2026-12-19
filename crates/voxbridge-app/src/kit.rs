@@ -27,6 +27,32 @@ pub fn page_title(ui: &mut Ui, title: &str, subtitle: &str) {
     ui.label(RichText::new(subtitle).font(regular(14.5)).color(p.sub));
 }
 
+/// Titre d'une partie de page : son nom, ce qu'elle contient, et à droite
+/// (dans `right_width` points au plus) ce que `right` y met.
+pub fn section_head(
+    ui: &mut Ui,
+    title: &str,
+    sub: &str,
+    right_width: f32,
+    right: impl FnOnce(&mut Ui),
+) {
+    let p = pal();
+    ui.horizontal(|ui| {
+        let text_width = (ui.available_width() - right_width - 16.0).max(160.0);
+        ui.vertical(|ui| {
+            ui.set_max_width(text_width);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(title).font(semibold(18.0)).color(p.text));
+            if !sub.is_empty() {
+                ui.add(
+                    egui::Label::new(RichText::new(sub).font(regular(13.0)).color(p.sub)).wrap(),
+                );
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), right);
+    });
+}
+
 /// Groupe de réglages : surface bordée, lignes séparées par [`divider`].
 pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal();
@@ -235,16 +261,23 @@ pub enum Button {
     Quiet,
     /// Arrêter ce qui tourne (couleur « en cours »).
     Stop,
+    /// Petite action dans une ligne de liste (bordée, basse).
+    Small,
+    /// Valider une fenêtre ou un formulaire : plein comme `Primary`, à la
+    /// taille de `Quiet` qu'il côtoie.
+    Confirm,
+    /// Action qu'on ne peut défaire (supprimer, retirer), à la taille de
+    /// `Quiet`.
+    Danger,
 }
 
 /// Bouton : icône et libellé ; grisé quand `enabled` est faux.
 pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool) -> Response {
     let p = pal();
-    let height = if kind == Button::Quiet { 32.0 } else { 40.0 };
-    let font = if kind == Button::Quiet {
-        semibold(13.5)
-    } else {
-        semibold(15.0)
+    let (height, font) = match kind {
+        Button::Quiet | Button::Confirm | Button::Danger => (32.0, semibold(13.5)),
+        Button::Small => (26.0, regular(12.5)),
+        Button::Primary | Button::Stop => (40.0, semibold(15.0)),
     };
     let text = if icon.is_empty() {
         label.to_owned()
@@ -258,7 +291,12 @@ pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool)
         .size()
         .x;
     let size = vec2(
-        text_w + if kind == Button::Quiet { 26.0 } else { 40.0 },
+        text_w
+            + match kind {
+                Button::Quiet | Button::Confirm | Button::Danger => 26.0,
+                Button::Small => 18.0,
+                Button::Primary | Button::Stop => 40.0,
+            },
         height,
     );
     let sense = if enabled {
@@ -273,10 +311,14 @@ pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool)
         resp
     };
     let hovered = enabled && resp.hovered();
-    let radius = CornerRadius::same(if kind == Button::Quiet { 8 } else { 10 });
+    let radius = CornerRadius::same(match kind {
+        Button::Quiet | Button::Confirm | Button::Danger => 8,
+        Button::Small => 6,
+        Button::Primary | Button::Stop => 10,
+    });
     let (fill, stroke, fg) = match kind {
         _ if !enabled => (p.well, Stroke::new(1.0, p.border), p.faint),
-        Button::Primary => (
+        Button::Primary | Button::Confirm => (
             if hovered {
                 mix(p.primary, p.canvas, 0.12)
             } else {
@@ -285,12 +327,12 @@ pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool)
             Stroke::NONE,
             p.on_primary,
         ),
-        Button::Quiet => (
+        Button::Quiet | Button::Small => (
             if hovered { p.hover } else { p.surface },
             Stroke::new(1.0, p.border_strong),
             p.text,
         ),
-        Button::Stop => (
+        Button::Stop | Button::Danger => (
             mix(p.canvas, p.live, if hovered { 0.18 } else { 0.10 }),
             Stroke::new(1.0, mix(p.canvas, p.live, 0.7)),
             p.live,
@@ -317,6 +359,77 @@ pub fn popup_frame() -> egui::Frame {
             color: p.shadow,
         })
         .inner_margin(Margin::same(8))
+}
+
+/// Fenêtre qui attend une réponse : titre, contenu, puis à droite les
+/// boutons que `buttons` y met (de droite à gauche : l'action d'abord).
+/// Rend la réponse des boutons et si Échap ou un clic dehors l'a fermée.
+pub fn modal<R>(
+    ctx: &egui::Context,
+    id: &str,
+    width: f32,
+    title: &str,
+    body: impl FnOnce(&mut Ui),
+    buttons: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
+    let p = pal();
+    let response = egui::Modal::new(egui::Id::new(id))
+        .frame(popup_frame().inner_margin(Margin::same(22)))
+        .backdrop_color(Color32::from_black_alpha(if p.dark { 150 } else { 90 }))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.label(RichText::new(title).font(semibold(18.0)).color(p.text));
+            ui.add_space(2.0);
+            body(ui);
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), buttons)
+                    .inner
+            })
+            .inner
+        });
+    let closed = response.should_close();
+    (response.inner, closed)
+}
+
+/// Confirmation d'une action qu'on ne peut défaire : `action` en rouge et
+/// « Annuler ». `Some(true)` : confirmée ; `Some(false)` : annulée (bouton,
+/// Échap, clic dehors) ; `None` : pas encore répondu.
+pub fn confirm(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    action: &str,
+    body: impl FnOnce(&mut Ui),
+) -> Option<bool> {
+    let ((yes, no), closed) = modal(ctx, id, 400.0, title, body, |ui| {
+        let yes = button(ui, "", action, Button::Danger, true).clicked();
+        let no = button(
+            ui,
+            "",
+            crate::i18n::tr("Annuler", "Cancel", "取消"),
+            Button::Quiet,
+            true,
+        )
+        .clicked();
+        (yes, no)
+    });
+    if yes {
+        Some(true)
+    } else if no || closed {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Texte d'une fenêtre : ce qui va se passer (`faint` : précision moins
+/// importante).
+pub fn modal_text(ui: &mut Ui, text: &str, faint: bool) {
+    let p = pal();
+    let (size, color) = if faint { (12.8, p.sub) } else { (14.0, p.text) };
+    ui.add(egui::Label::new(RichText::new(text).font(regular(size)).color(color)).wrap());
 }
 
 /// Titre d'une liste qui s'ouvre : ce qu'on choisit, et en quelques mots ce
@@ -398,6 +511,13 @@ impl Badge {
 
     pub fn width(&self, ui: &Ui) -> f32 {
         self.galley(ui).size().x + 14.0
+    }
+
+    /// Placée dans le cours de `ui`, comme un élément.
+    pub fn show(&self, ui: &mut Ui) -> Response {
+        let (rect, resp) = ui.allocate_exact_size(vec2(self.width(ui), 22.0), Sense::hover());
+        self.paint(ui, rect.min);
+        resp
     }
 
     /// Dessinée à `pos` (coin haut gauche) ; rend sa place.
@@ -629,24 +749,30 @@ fn list_row(
 pub fn progress(ui: &mut Ui, fraction: Option<f32>, text: &str) {
     let p = pal();
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(160.0, 6.0), Sense::hover());
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(3), p.well);
-        let shown = fraction.unwrap_or_else(|| {
-            // Durée inconnue : un segment qui va et vient.
-            ui.ctx().request_repaint();
-            (ui.input(|i| i.time) as f32 * 0.8).fract()
-        });
-        let fill = if fraction.is_some() {
-            Rect::from_min_size(rect.min, vec2(rect.width() * shown.clamp(0.0, 1.0), 6.0))
-        } else {
-            let x = rect.left() + (rect.width() - 40.0) * shown;
-            Rect::from_min_size(pos2(x, rect.top()), vec2(40.0, 6.0))
-        };
-        ui.painter()
-            .rect_filled(fill, CornerRadius::same(3), p.text);
+        progress_bar(ui, fraction, 160.0);
         ui.label(RichText::new(text).font(regular(12.5)).color(p.sub));
     });
+}
+
+/// La barre seule, `width` points de large ; `fraction` absente : durée
+/// inconnue, un segment qui va et vient.
+pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>, width: f32) {
+    let p = pal();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(3), p.well);
+    let shown = fraction.unwrap_or_else(|| {
+        ui.ctx().request_repaint();
+        (ui.input(|i| i.time) as f32 * 0.8).fract()
+    });
+    let fill = if fraction.is_some() {
+        Rect::from_min_size(rect.min, vec2(rect.width() * shown.clamp(0.0, 1.0), 6.0))
+    } else {
+        let x = rect.left() + (rect.width() - 40.0) * shown;
+        Rect::from_min_size(pos2(x, rect.top()), vec2(40.0, 6.0))
+    };
+    ui.painter()
+        .rect_filled(fill, CornerRadius::same(3), p.text);
 }
 
 /// Rapport de contraste WCAG entre deux couleurs.
@@ -700,7 +826,7 @@ mod tests {
     #[test]
     fn accent_and_speaker_names_stay_readable() {
         use crate::subtitles::overlay::speaker_colors;
-        use crate::theme::col::{accent_of, on_accent_of};
+        use crate::theme::col::accent_of;
         for p in [DARK, LIGHT] {
             for bg in [p.canvas, p.surface] {
                 assert!(contrast(accent_of(p), bg) >= 4.5, "accent, dark={}", p.dark);
@@ -708,7 +834,6 @@ mod tests {
                     assert!(contrast(c, bg) >= 4.5, "interlocuteur {i}, dark={}", p.dark);
                 }
             }
-            assert!(contrast(on_accent_of(p), accent_of(p)) >= 4.5);
         }
     }
 }

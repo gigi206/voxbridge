@@ -1,9 +1,9 @@
 //! Coquille de la fenêtre : barre de titre, barre latérale des activités,
-//! page Réglages (langue et thème). Les pages pas encore refaites
-//! s'affichent dans [`theme::legacy`].
+//! page Réglages (langue, thème, lanceur, ce qui part en ligne).
 
 use eframe::egui::{self, Align, Layout, RichText};
 use voxbridge_core::config::{InterfaceLanguage, ThemeChoice};
+use voxbridge_core::usages::{self, Sink};
 
 use super::VoxApp;
 use crate::dictation::launcher;
@@ -28,6 +28,19 @@ pub(super) enum Page {
 }
 
 impl Page {
+    /// Nom de la page dans la barre latérale.
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Page::Voice => tr("Traduire ma voix", "Translate my voice", "翻译我的声音"),
+            Page::App => tr("Traduire une appli", "Translate an app", "翻译应用声音"),
+            Page::Conversation => tr("Conversation", "Conversation", "对话"),
+            Page::Dictation => tr("Dictée", "Dictation", "听写"),
+            Page::Reading => tr("Lecture à voix haute", "Read aloud", "朗读"),
+            Page::Models => tr("Modèles et services", "Models and services", "模型与服务"),
+            Page::Settings => tr("Réglages", "Settings", "设置"),
+        }
+    }
+
     /// Développement : VOXBRIDGE_TAB=lecture ouvre la page de lecture (les
     /// anciens noms d'onglets restent compris).
     pub(super) fn from_env(name: &str) -> Option<Self> {
@@ -74,31 +87,31 @@ impl VoxApp {
             (
                 Page::Voice,
                 icons::MICROPHONE,
-                tr("Traduire ma voix", "Translate my voice", "翻译我的声音"),
+                Page::Voice.label(),
                 self.outgoing.running(),
             ),
             (
                 Page::App,
                 icons::HEADPHONES,
-                tr("Traduire une appli", "Translate an app", "翻译应用声音"),
+                Page::App.label(),
                 self.incoming.running(),
             ),
             (
                 Page::Conversation,
                 icons::CHATS,
-                tr("Conversation", "Conversation", "对话"),
+                Page::Conversation.label(),
                 self.subtitles.busy() || self.assistant.busy(),
             ),
             (
                 Page::Dictation,
                 icons::KEYBOARD,
-                tr("Dictée", "Dictation", "听写"),
+                Page::Dictation.label(),
                 self.dictation.running(),
             ),
             (
                 Page::Reading,
                 icons::SPEAKER_HIGH,
-                tr("Lecture à voix haute", "Read aloud", "朗读"),
+                Page::Reading.label(),
                 self.reading.running(),
             ),
         ];
@@ -110,16 +123,8 @@ impl VoxApp {
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             let bottom = [
-                (
-                    Page::Settings,
-                    icons::GEAR_SIX,
-                    tr("Réglages", "Settings", "设置"),
-                ),
-                (
-                    Page::Models,
-                    icons::CUBE,
-                    tr("Modèles et services", "Models and services", "模型与服务"),
-                ),
+                (Page::Settings, icons::GEAR_SIX, Page::Settings.label()),
+                (Page::Models, icons::CUBE, Page::Models.label()),
             ];
             for (page, icon, label) in bottom {
                 if kit::nav_item(ui, icon, label, self.page == page, false).clicked() {
@@ -143,9 +148,9 @@ impl VoxApp {
             ui,
             tr("Réglages", "Settings", "设置"),
             tr(
-                "Langue et apparence de voxbridge, sa place dans le menu des applications.",
-                "Language and appearance of voxbridge, its place in the applications menu.",
-                "voxbridge 的语言和外观，以及它在应用菜单中的位置。",
+                "Langue et apparence de voxbridge, sa place dans le menu des applications, ce qui part en ligne.",
+                "Language and appearance of voxbridge, its place in the applications menu, what goes online.",
+                "voxbridge 的语言和外观、它在应用菜单中的位置，以及哪些内容会上网。",
             ),
         );
         ui.add_space(24.0);
@@ -167,6 +172,81 @@ impl VoxApp {
             }
             None => {}
         }
+        ui.add_space(34.0);
+        self.online_usages(ui);
+    }
+
+    /// Ce qui part en ligne : pour chaque activité en marche, le moteur
+    /// choisi, ses relais et où vont les données.
+    fn online_usages(&mut self, ui: &mut egui::Ui) {
+        let p = theme::pal();
+        kit::section_head(
+            ui,
+            tr("Ce qui part en ligne", "What goes online", "哪些内容会上网"),
+            tr(
+                "Pour chaque activité en service, le moteur choisi et où vont les données. Un relais ne sert que si le premier choix manque.",
+                "For each activity in use, the chosen engine and where the data goes. A backup only serves if the first choice is missing.",
+                "每项启用的功能所选的引擎及数据去向。只有首选不可用时才会使用备用。",
+            ),
+            0.0,
+            |_| {},
+        );
+        ui.add_space(12.0);
+        let list = usages::usages(&self.cfg);
+        let shown = list.iter().filter(|u| u.active);
+        kit::group(ui, |ui| {
+            let mut first = true;
+            for u in shown {
+                if !first {
+                    kit::divider(ui);
+                }
+                first = false;
+                let mut sub = u.choice.label.clone();
+                if !u.backups.is_empty() {
+                    let backups: Vec<&str> = u.backups.iter().map(|b| b.label.as_str()).collect();
+                    let backups = backups.join(tr(", puis ", ", then ", "，然后 "));
+                    sub = tr(
+                        format!("{sub} ; relais : {backups}"),
+                        format!("{sub}; backup: {backups}"),
+                        format!("{sub}；备用：{backups}"),
+                    );
+                }
+                let badge = match &u.choice.sink {
+                    Sink::Google => kit::Badge::new(icons::CLOUD, "Google", p.warn),
+                    Sink::Remote(host) => kit::Badge::new(icons::CLOUD, host.clone(), p.warn),
+                    Sink::Local => kit::Badge::new(
+                        icons::DESKTOP,
+                        tr("Cet ordinateur", "This computer", "本机"),
+                        p.local,
+                    ),
+                    Sink::Nowhere => kit::Badge::new(
+                        icons::WARNING,
+                        tr("Pas de moteur", "No engine", "无引擎"),
+                        p.faint,
+                    ),
+                };
+                let width = badge.width(ui);
+                kit::row(
+                    ui,
+                    usage_icon(u.name),
+                    super::models_page::usage_title(u.name),
+                    &sub,
+                    width,
+                    |ui| {
+                        badge.show(ui);
+                    },
+                );
+            }
+        });
+        ui.add_space(10.0);
+        kit::hint(
+            ui,
+            tr(
+                "Les activités désactivées n'envoient rien et ne sont pas listées.",
+                "Activities turned off send nothing and are not listed.",
+                "已关闭的功能不会发送任何内容，也不在此列出。",
+            ),
+        );
     }
 
     /// Le lanceur dans le menu des applications : les raccourcis globaux en
@@ -342,6 +422,21 @@ impl VoxApp {
             self.cfg.interface.theme = choice;
             self.follow_theme(ui.ctx());
         }
+    }
+}
+
+/// Icône d'un usage de [`usages`], celle de sa page.
+fn usage_icon(name: &str) -> &'static str {
+    match name {
+        usages::OUTGOING => icons::MICROPHONE,
+        usages::INCOMING => icons::HEADPHONES,
+        usages::DICTATION | usages::DICTATION_FIX => icons::KEYBOARD,
+        usages::READING => icons::SPEAKER_HIGH,
+        usages::SUBTITLES | usages::SUBTITLES_TRANSLATED => icons::SUBTITLES,
+        usages::SPEAKERS => icons::USERS,
+        usages::RECAP => icons::NOTE,
+        usages::ASSISTANT_TRIAGE => icons::FUNNEL,
+        _ => icons::LIGHTBULB,
     }
 }
 

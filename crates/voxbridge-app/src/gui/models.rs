@@ -10,7 +10,7 @@ use eframe::egui;
 use voxbridge_gemini::models::{self, ModelCache};
 
 use super::VoxApp;
-use crate::{secrets, theme};
+use crate::secrets;
 
 pub(super) struct ModelList {
     /// Dernière liste connue (lue chez Google ou relue du cache).
@@ -33,6 +33,18 @@ impl Default for ModelList {
 }
 
 impl ModelList {
+    /// Où en est la liste : (nombre de modèles, lue il y a tant de
+    /// secondes), lecture en cours, dernière erreur.
+    pub(super) fn state(&self) -> (Option<(usize, u64)>, bool, Option<&str>) {
+        (
+            self.cache
+                .as_ref()
+                .map(|c| (c.models.len(), unix_now().saturating_sub(c.fetched_at))),
+            self.loading.is_some(),
+            self.error.as_deref(),
+        )
+    }
+
     /// La clé a changé : relire la liste.
     pub(super) fn invalidate(&mut self) {
         self.requested = false;
@@ -75,12 +87,34 @@ fn unix_now() -> u64 {
 }
 
 /// « à l'instant », « il y a 12 min », « il y a 3 h », « il y a 2 j ».
-fn ago(seconds: u64) -> String {
+pub(super) fn ago(seconds: u64) -> String {
+    use crate::i18n::tr;
     match seconds {
-        0..60 => "à l'instant".to_owned(),
-        60..3600 => format!("il y a {} min", seconds / 60),
-        3600..86400 => format!("il y a {} h", seconds / 3600),
-        _ => format!("il y a {} j", seconds / 86400),
+        0..60 => tr("à l'instant", "just now", "刚刚").to_owned(),
+        60..3600 => {
+            let n = seconds / 60;
+            tr(
+                format!("il y a {n} min"),
+                format!("{n} min ago"),
+                format!("{n} 分钟前"),
+            )
+        }
+        3600..86400 => {
+            let n = seconds / 3600;
+            tr(
+                format!("il y a {n} h"),
+                format!("{n} h ago"),
+                format!("{n} 小时前"),
+            )
+        }
+        _ => {
+            let n = seconds / 86400;
+            tr(
+                format!("il y a {n} j"),
+                format!("{n} d ago"),
+                format!("{n} 天前"),
+            )
+        }
     }
 }
 
@@ -110,7 +144,7 @@ impl VoxApp {
         }
     }
 
-    fn refresh_models(&mut self, ctx: &egui::Context) {
+    pub(super) fn refresh_models(&mut self, ctx: &egui::Context) {
         self.models.requested = true;
         let Some((key, _)) = secrets::gemini_api_key() else {
             return;
@@ -126,39 +160,6 @@ impl VoxApp {
             ctx.request_repaint();
         });
         self.models.loading = Some(rx);
-    }
-
-    /// État de la liste des modèles (panneau de la clé) et « actualiser ».
-    pub(super) fn models_status(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let list = &self.models;
-            let text = match (&list.cache, list.loading.is_some()) {
-                (_, true) => "Modèles Google : lecture…".to_owned(),
-                (Some(c), false) => format!(
-                    "Modèles Google : {} lus {}",
-                    c.models.len(),
-                    ago(unix_now().saturating_sub(c.fetched_at))
-                ),
-                (None, false) => "Modèles Google : liste pas encore lue".to_owned(),
-            };
-            ui.label(theme::sub(text));
-            if list.loading.is_some() {
-                ui.spinner();
-            } else if ui
-                .add_enabled(self.key.is_some(), egui::Button::new("actualiser").small())
-                .on_hover_text("relit chez Google les modèles que ta clé peut utiliser")
-                .clicked()
-            {
-                self.refresh_models(ui.ctx());
-            }
-        });
-        if let Some(e) = &self.models.error {
-            theme::callout(
-                ui,
-                theme::col::warning(),
-                &format!("liste des modèles : {e}"),
-            );
-        }
     }
 }
 
