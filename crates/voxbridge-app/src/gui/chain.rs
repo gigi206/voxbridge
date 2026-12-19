@@ -2845,10 +2845,11 @@ pub(super) fn fetch_row(ui: &mut Ui, model: LocalModel, fetch: &Fetch, indent: f
                     Some(_) => tr("connexion…", "connecting…", "正在连接…").into(),
                     None => tr("extraction…", "extracting…", "正在解压…").into(),
                 };
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.set_max_width(300.0);
-                    kit::progress(ui, *fraction, &text);
-                });
+                // Le texte à droite, la barre dans la place qui reste (une
+                // carte étroite de l'accueil).
+                ui.label(RichText::new(text).font(regular(12.5)).color(p.sub));
+                let width = (ui.available_width() - 12.0).clamp(40.0, 160.0);
+                kit::progress_bar(ui, *fraction, width);
             }
             Fetch::Absent { size, blocked, .. } => {
                 let (text, color) = match (blocked, size) {

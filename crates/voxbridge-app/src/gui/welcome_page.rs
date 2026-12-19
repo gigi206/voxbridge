@@ -50,10 +50,15 @@ pub(super) struct WelcomeUi {
     naturals: [f32; 2],
     /// Le navigateur n'a pas pu s'ouvrir.
     link_error: Option<String>,
+    /// « Sur cet ordinateur » a éteint l'assistant faute de clé : une clé
+    /// enregistrée ensuite le rallume.
+    assistant_off: bool,
 }
 
 struct LocalPlan {
     from: AppConfig,
+    /// Une clé Gemini était là : l'assistant garde son modèle en ligne.
+    key: bool,
     /// La configuration une fois tout passé sur cet ordinateur.
     next: AppConfig,
     /// Activités qui y passent, et leurs moteurs.
@@ -131,7 +136,8 @@ fn startable(fetch: &Fetch) -> bool {
 impl VoxApp {
     /// « Sur cet ordinateur » essayé sur une copie de la configuration :
     /// chaque activité à son tour (comme les pages l'écriraient), puis
-    /// l'assistant éteint, puis les modèles qui manqueraient.
+    /// l'assistant éteint s'il n'a pas de clé, puis les modèles qui
+    /// manqueraient.
     fn local_plan(&mut self) -> LocalPlan {
         let from = self.cfg.clone();
         let mut chains = Vec::new();
@@ -151,8 +157,11 @@ impl VoxApp {
                 Err(why) => online.push((activity, Some(why))),
             }
         }
-        self.cfg.assistant.solicited = false;
-        self.cfg.assistant.auto = false;
+        let key = self.key.is_some();
+        if !key {
+            self.cfg.assistant.solicited = false;
+            self.cfg.assistant.auto = false;
+        }
         let app = self.cfg.subtitles.app.is_some();
         let mut models: Vec<LocalModel> = Vec::new();
         let mut local = Vec::new();
@@ -175,6 +184,7 @@ impl VoxApp {
         let next = std::mem::replace(&mut self.cfg, from.clone());
         LocalPlan {
             from,
+            key,
             next,
             local,
             online,
@@ -194,13 +204,19 @@ impl VoxApp {
             .welcome
             .plan
             .as_ref()
-            .is_none_or(|plan| plan.from != self.cfg)
+            .is_none_or(|plan| plan.from != self.cfg || plan.key != self.key.is_some())
         {
             self.welcome.plan = Some(self.local_plan());
         }
-        // Une clé enregistrée ici est un choix fait.
+        // Une clé enregistrée ici est un choix fait ; elle rallume
+        // l'assistant que « sur cet ordinateur » avait éteint faute d'elle.
         if self.key.is_some() {
             self.cfg.interface.welcomed = true;
+            if std::mem::take(&mut self.welcome.assistant_off) {
+                let start = voxbridge_core::config::AssistantConfig::default();
+                self.cfg.assistant.solicited = start.solicited;
+                self.cfg.assistant.auto = start.auto;
+            }
         }
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -362,14 +378,27 @@ impl VoxApp {
             "Online, with Google",
             "在线，使用 Google",
         );
+        // Après « sur cet ordinateur » : ce qu'une clé ajoute.
+        let here: Vec<Activity> = match (&self.welcome.chosen, &self.welcome.plan) {
+            (Some(_), Some(plan)) => plan.local.iter().map(|(a, _)| *a).collect(),
+            _ => Vec::new(),
+        };
         let body = |ui: &mut Ui| {
             lead(
                 ui,
-                tr(
-                    "Le plus juste aux essais. Tout marche dès la clé enregistrée.",
-                    "The most accurate in our tests. Everything works once the key is saved.",
-                    "测试中最准确。保存密钥后即可使用全部功能。",
-                ),
+                if here.is_empty() {
+                    tr(
+                        "Le plus juste aux essais. Tout marche dès la clé enregistrée.",
+                        "The most accurate in our tests. Everything works once the key is saved.",
+                        "测试中最准确。保存密钥后即可使用全部功能。",
+                    )
+                } else {
+                    tr(
+                        "Une clé ajoute ce qui ne tourne pas sur cet ordinateur.",
+                        "A key adds what doesn't run on this computer.",
+                        "密钥可补上本机无法运行的功能。",
+                    )
+                },
                 tr(
                     "Votre voix et vos textes partent chez Google pour y être traités.",
                     "Your voice and your texts are sent to Google to be processed.",
@@ -378,7 +407,13 @@ impl VoxApp {
             );
             for activity in ROWS {
                 let (icon, name) = row_name(activity);
-                activity_row(ui, icon, name, End::Check(p.cloud));
+                let end = if activity.is_some_and(|a| here.contains(&a)) {
+                    let text = tr("sur cet ordinateur", "on this computer", "在本机");
+                    End::Text(text.into(), p.local)
+                } else {
+                    End::Check(p.cloud)
+                };
+                activity_row(ui, icon, name, end);
             }
         };
         let footer = |ui: &mut Ui| {
@@ -390,11 +425,19 @@ impl VoxApp {
                             .color(p.local),
                     );
                     ui.label(
-                        RichText::new(tr(
-                            "Clé enregistrée : tout est prêt.",
-                            "Key saved: everything is ready.",
-                            "密钥已保存：一切就绪。",
-                        ))
+                        RichText::new(if here.is_empty() {
+                            tr(
+                                "Clé enregistrée : tout est prêt.",
+                                "Key saved: everything is ready.",
+                                "密钥已保存：一切就绪。",
+                            )
+                        } else {
+                            tr(
+                                "Clé enregistrée : ce qui ne tourne pas ici passe par elle.",
+                                "Key saved: what doesn't run here goes through it.",
+                                "密钥已保存：本机无法运行的功能将通过它运行。",
+                            )
+                        })
                         .font(regular(14.0))
                         .color(p.text),
                     );
@@ -498,21 +541,45 @@ impl VoxApp {
         let mut go = false;
         let mut retry = false;
         let mut start: Option<Page> = None;
+        let key = plan.key;
         let body = |ui: &mut Ui| {
-            lead(
-                ui,
-                tr(
-                    "Rien ne quitte cet ordinateur.",
-                    "Nothing leaves this computer.",
-                    "所有内容都留在本机。",
-                ),
-                tr(
-                    "Les modèles se téléchargent une seule fois. Ce qui ne tourne pas ici reste en ligne.",
-                    "The models are downloaded only once. What can't run here stays online.",
-                    "模型只需下载一次。无法在本机运行的功能保持在线。",
-                ),
-            );
-            let online = tr("reste en ligne", "stays online", "保持在线");
+            if key {
+                lead(
+                    ui,
+                    tr(
+                        "Ce qui le peut tourne ici ; le reste passe par votre clé.",
+                        "What can runs here; the rest goes through your key.",
+                        "能在本机运行的功能在本机运行，其余通过您的密钥。",
+                    ),
+                    tr(
+                        "Les modèles se téléchargent une seule fois.",
+                        "The models are downloaded only once.",
+                        "模型只需下载一次。",
+                    ),
+                );
+            } else {
+                lead(
+                    ui,
+                    tr(
+                        "Rien ne quitte cet ordinateur.",
+                        "Nothing leaves this computer.",
+                        "所有内容都留在本机。",
+                    ),
+                    tr(
+                        "Les modèles se téléchargent une seule fois. Ce qui ne tourne pas ici reste en ligne.",
+                        "The models are downloaded only once. What can't run here stays online.",
+                        "模型只需下载一次。无法在本机运行的功能保持在线。",
+                    ),
+                );
+            }
+            let (online, online_color) = if key {
+                (
+                    tr("avec votre clé", "with your key", "使用您的密钥"),
+                    p.cloud,
+                )
+            } else {
+                (tr("reste en ligne", "stays online", "保持在线"), p.faint)
+            };
             for activity in ROWS {
                 let (icon, name) = row_name(activity);
                 let local = activity.and_then(|a| plan.local.iter().find(|(l, _)| *l == a));
@@ -521,8 +588,11 @@ impl VoxApp {
                     (_, Some((_, names)), _) => {
                         activity_row(ui, icon, name, End::Text(names.join(", "), p.sub));
                     }
+                    (Some(Activity::MyVoice), ..) if key => {
+                        activity_row(ui, icon, name, End::Text(online.into(), online_color));
+                    }
                     (Some(Activity::MyVoice), ..) => {
-                        activity_row(ui, icon, name, End::Text(online.into(), p.faint));
+                        activity_row(ui, icon, name, End::Text(online.into(), online_color));
                         note(
                             ui,
                             tr(
@@ -533,19 +603,22 @@ impl VoxApp {
                         );
                     }
                     (Some(_), None, why) => {
-                        activity_row(ui, icon, name, End::Text(online.into(), p.faint));
+                        activity_row(ui, icon, name, End::Text(online.into(), online_color));
                         note(ui, &stays_online(why.and_then(|(_, w)| w.as_ref())));
                     }
-                    // L'assistant.
+                    // L'assistant : aucun modèle de texte ne tourne ici.
+                    (None, ..) if key => {
+                        activity_row(ui, icon, name, End::Text(online.into(), online_color));
+                    }
                     (None, ..) => {
                         let off = tr("éteint", "off", "关闭");
                         activity_row(ui, icon, name, End::Text(off.into(), p.faint));
                         note(
                             ui,
                             tr(
-                                "Il lui faut un modèle de texte en ligne ; il se rallume dans « Conversation ».",
-                                "It needs an online text model; turn it back on in “Conversation”.",
-                                "它需要在线文本模型；可在“对话”中重新开启。",
+                                "Il lui faut un modèle de texte en ligne, comme au résumé, qui ne se fait qu'à votre demande.",
+                                "It needs an online text model, as does the summary, which only runs when you ask.",
+                                "它需要在线文本模型，摘要也一样（仅在您请求时生成）。",
                             ),
                         );
                     }
@@ -661,6 +734,7 @@ impl VoxApp {
             self.cfg = plan.next.clone();
             self.cfg.interface.welcomed = true;
             self.welcome.chosen = Some(plan.models.clone());
+            self.welcome.assistant_off = !plan.key;
         }
         self.welcome.plan = Some(plan);
         if go || retry {

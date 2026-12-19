@@ -748,15 +748,6 @@ fn list_row(
     resp
 }
 
-/// Barre de progression fine et son texte.
-pub fn progress(ui: &mut Ui, fraction: Option<f32>, text: &str) {
-    let p = pal();
-    ui.horizontal(|ui| {
-        progress_bar(ui, fraction, 160.0);
-        ui.label(RichText::new(text).font(regular(12.5)).color(p.sub));
-    });
-}
-
 /// La barre seule, `width` points de large ; `fraction` absente : durée
 /// inconnue, un segment qui va et vient.
 pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>, width: f32) {

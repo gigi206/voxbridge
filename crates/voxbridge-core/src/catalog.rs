@@ -1998,6 +1998,8 @@ pub fn keep_local(
             }
         };
     }
+    // Relais en ligne retirés (ceux d'ici restent en mémoire, comme les
+    // pages les gardent : un relais ne sert que derrière un choix en ligne).
     for step in &mut c.steps {
         if !step.slot.is_assistant() {
             step.backups.retain(|b| b.sink(cx.services) == Sink::Local);
@@ -3012,6 +3014,17 @@ engine = "x"
                 assert!(!u.active, "{}", u.name);
             }
         }
+        // Seule exception : le résumé, fait sur demande, garde son modèle
+        // de texte en ligne (aucun ne tourne ici).
+        let recap = usages::online(&cfg, &[usages::RECAP], |_| true);
+        assert_eq!(recap.main, vec!["Google".to_owned()]);
+        // Aucun relais vers lui-même : celui de la dictée ne sert que
+        // derrière Gemini.
+        let dictation = usages::usages(&cfg)
+            .into_iter()
+            .find(|u| u.name == usages::DICTATION)
+            .unwrap();
+        assert!(dictation.backups.is_empty(), "{:?}", dictation.backups);
         // Le premier moteur local de chaque étape (le plus léger).
         assert_eq!(cfg.incoming.flow.engine, EngineKind::Local);
         assert_eq!(cfg.subtitles.engine, SubtitleEngine::Nemotron);
@@ -3023,7 +3036,12 @@ engine = "x"
         assert_eq!(cfg.incoming.flow.enabled, start.incoming.flow.enabled);
         // Déjà sur cette machine : rien ne change.
         let app = cfg.subtitles.app.is_some();
-        for a in [Activity::AppAudio, Activity::Dictation, Activity::Reading] {
+        for a in [
+            Activity::AppAudio,
+            Activity::Conversation,
+            Activity::Dictation,
+            Activity::Reading,
+        ] {
             let chain = from_config(&cfg, a);
             let again = World::ready()
                 .with(|cx| keep_local(a, &chain, &langs(&cfg, a), app, cx))
