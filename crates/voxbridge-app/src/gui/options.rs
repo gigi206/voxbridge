@@ -97,6 +97,8 @@ struct ServiceDialog {
     original: Option<(TriageProtocol, String)>,
     /// Modification : une clé est enregistrée (champ vide = elle reste).
     has_key: bool,
+    /// Modification : le service est déclaré sans clé.
+    keyless: bool,
     /// Ouverte depuis « Sur cet ordinateur » : un serveur à une adresse de
     /// cette machine.
     here: bool,
@@ -118,6 +120,7 @@ impl ServiceDialog {
             list: ModelList::default(),
             original: None,
             has_key: false,
+            keyless: false,
             here: false,
         }
     }
@@ -163,6 +166,7 @@ impl ServiceDialog {
             model: s.models.first().map(|m| m.id.clone()).unwrap_or_default(),
             original: Some((s.protocol, s.base_url.clone())),
             has_key,
+            keyless: s.keyless,
             ..Self::new(Some(Declared::Service(s.id.clone())), APIS.to_vec(), kind)
         }
     }
@@ -174,6 +178,19 @@ impl ServiceDialog {
             Kind::Api(_) => self.base_url.trim().to_owned(),
         };
         (self.kind, url, self.key.trim().to_owned())
+    }
+
+    /// Le service enregistré sera déclaré sans clé. Une clé collée : non.
+    /// Un ajout sans clé : oui, son essai (obligatoire) a réussi sans. Une
+    /// modification sans clé collée ne change rien : ni une clé introuvable
+    /// au trousseau, ni un essai fait avec la clé enregistrée ne disent que
+    /// le service s'en passe.
+    fn keyless_after(&self) -> bool {
+        match (&self.editing, self.key.trim().is_empty()) {
+            (_, false) => false,
+            (None, true) => true,
+            (Some(_), true) => self.keyless,
+        }
     }
 
     /// Le service modifié répond toujours à la même adresse, dans le même
@@ -1229,17 +1246,17 @@ impl VoxApp {
                     kit::callout(ui, p.warn, m);
                     ui.add_space(4.0);
                 }
-                // À une adresse de cet ordinateur : rien n'en sort, ce qu'il
-                // reçoit importe peu.
+                // À une adresse de cet ordinateur : voxbridge n'envoie rien en
+                // ligne (ce que fait ce programme ensuite lui appartient).
                 if d.kind != Kind::Gemini && sink_of(&d.base_url) == Sink::Local {
                     kit::status_line(
                         ui,
                         icons::SHIELD_CHECK,
                         p.local,
                         tr(
-                            "Ce serveur tourne sur cet ordinateur : rien de ce qu'il reçoit n'en sort.",
-                            "This server runs on this computer: nothing it receives leaves it.",
-                            "此服务器在本机运行：它收到的内容都不会离开本机。",
+                            "Adresse de cet ordinateur : voxbridge n'envoie rien en ligne pour ce serveur.",
+                            "An address on this computer: voxbridge sends nothing online for this server.",
+                            "本机地址：voxbridge 不会为此服务器向网上发送任何内容。",
                         ),
                     );
                 } else {
@@ -1584,8 +1601,8 @@ impl VoxApp {
     }
 
     /// Un service : sa clé rejoint le trousseau (vide : celle enregistrée
-    /// reste ; aucune, ni collée ni enregistrée : déclaré sans clé), le
-    /// service et ses modèles rejoignent la configuration.
+    /// reste ; sans clé : [`ServiceDialog::keyless_after`]), le service et
+    /// ses modèles rejoignent la configuration.
     fn save_service(&mut self, d: &ServiceDialog, protocol: TriageProtocol) -> Result<(), String> {
         let id = match &d.editing {
             Some(Declared::Service(id)) => id.clone(),
@@ -1611,7 +1628,7 @@ impl VoxApp {
             protocol,
             base_url: d.base_url.trim().to_owned(),
             models,
-            keyless: key.is_empty() && !d.has_key,
+            keyless: d.keyless_after(),
         };
         match self.cfg.services.iter_mut().find(|s| s.id == id) {
             Some(s) => *s = service,
@@ -1941,6 +1958,32 @@ mod tests {
         assert!(d.can_save(), "rien de changé : pas d'essai à refaire");
         d.kind = Kind::Api(Chat);
         assert!(!d.can_save(), "autre format : un essai");
+    }
+
+    /// Seul un ajout essayé sans clé déclare un service sans clé : « Ajouter
+    /// la clé de … » puis « Enregistrer » sans rien coller (ou un trousseau
+    /// illisible) le laisse tel quel.
+    #[test]
+    fn only_an_add_tried_without_key_is_keyless() {
+        let mut d = ServiceDialog::add_here();
+        assert!(d.keyless_after(), "ajouté et essayé sans clé");
+        d.key = "sk-1".into();
+        assert!(!d.keyless_after(), "ajouté avec sa clé");
+        for has_key in [false, true] {
+            let d = ServiceDialog::edit(&hosted(), has_key);
+            assert!(
+                !d.keyless_after(),
+                "clé enregistrée ou introuvable : il en demande une"
+            );
+        }
+        let here = ServiceConfig {
+            keyless: true,
+            ..hosted()
+        };
+        let mut d = ServiceDialog::edit(&here, false);
+        assert!(d.keyless_after(), "toujours sans clé");
+        d.key = " sk-2 ".into();
+        assert!(!d.keyless_after(), "une clé collée : il en a une");
     }
 
     /// Une ligne par service déclaré : Google Gemini seulement avec une

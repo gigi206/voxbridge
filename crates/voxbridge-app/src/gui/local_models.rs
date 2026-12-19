@@ -559,6 +559,24 @@ impl VoxApp {
     }
 
     /// Raison pour laquelle le modèle ne peut pas être supprimé maintenant.
+    /// Les pages que `model` sert, d'après `list` (« Dictée, Lecture à voix
+    /// haute (relais) ») : celles dont un moteur passe par ses pièces ; pour
+    /// une voix de Pocket, seulement là où elle est choisie (sa langue sert
+    /// aussi aux autres voix).
+    pub(super) fn model_pages(&self, model: LocalModel, list: &[usages::Usage]) -> Option<String> {
+        let list: Vec<usages::Usage> = list
+            .iter()
+            .filter(|u| match model {
+                LocalModel::PocketVoice(l, v) => self.pocket_voice_serves(u.name, l, v),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        super::models_page::used_pages(&list, |e| {
+            model.parts().iter().any(|part| e.parts.contains(part))
+        })
+    }
+
     /// La voix `voice` de Pocket en `language` est celle de l'usage `usage`
     /// (son nom dans [`usages`]) : la traduction d'une appli (sa langue
     /// d'arrivée et sa voix) ou la lecture (sa langue et sa voix). Les
@@ -766,9 +784,7 @@ impl VoxApp {
         let title = model.title();
         let freed = crate::i18n::size(removable);
         let list = usages::usages(&self.cfg, &self.chains);
-        let pages = super::models_page::used_pages(&list, |e| {
-            model.parts().iter().any(|part| e.parts.contains(part))
-        });
+        let pages = self.model_pages(model, &list);
         let again = model.sizes().map(|(d, _)| crate::i18n::size(d));
         let answer = crate::kit::confirm(
             ctx,

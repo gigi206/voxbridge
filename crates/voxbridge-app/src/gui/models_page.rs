@@ -285,12 +285,16 @@ pub(super) fn unused() -> &'static str {
 /// actif passe par ce que `matches` reconnaît ; « (relais) » quand ce n'est
 /// que leur secours. Aucune : `None`.
 pub(super) fn used_by(list: &[Usage], matches: impl Fn(&usages::Engine) -> bool) -> Option<String> {
-    let list = used_pages(list, matches)?;
-    Some(tr(
-        format!("Sert à : {list}."),
-        format!("Used by: {list}."),
-        format!("用于：{list}。"),
-    ))
+    used_pages(list, matches).map(|pages| serves(&pages))
+}
+
+/// « Sert à : Dictée, Conversation (relais). »
+fn serves(pages: &str) -> String {
+    tr(
+        format!("Sert à : {pages}."),
+        format!("Used by: {pages}."),
+        format!("用于：{pages}。"),
+    )
 }
 
 /// Les pages de [`used_by`], seules : « Dictée, Conversation (relais) ».
@@ -677,9 +681,9 @@ impl VoxApp {
                         "暂无服务器",
                     ),
                     tr(
-                        "« Ajouter un serveur » : un programme compatible OpenAI ou Anthropic qui tourne ici, à son adresse. Ses modèles pourront écouter, lire, traduire et servir l'assistant, sans que rien ne quitte cet ordinateur.",
-                        "“Add a server”: an OpenAI- or Anthropic-compatible program running here, at its address. Its models can then listen, read, translate and serve the assistant, without anything leaving this computer.",
-                        "“添加服务器”：在本机运行、兼容 OpenAI 或 Anthropic 的程序，按其地址添加。其模型可用于听写、朗读、翻译和助手，所有内容都不会离开本机。",
+                        "« Ajouter un serveur » : un programme compatible OpenAI ou Anthropic qui tourne ici, à son adresse. Ses modèles pourront écouter, lire, traduire et servir l'assistant, sans que voxbridge envoie quoi que ce soit en ligne.",
+                        "“Add a server”: an OpenAI- or Anthropic-compatible program running here, at its address. Its models can then listen, read, translate and serve the assistant, without voxbridge sending anything online.",
+                        "“添加服务器”：在本机运行、兼容 OpenAI 或 Anthropic 的程序，按其地址添加。其模型可用于听写、朗读、翻译和助手，voxbridge 不会向网上发送任何内容。",
                     ),
                     None,
                     |_| {},
@@ -753,11 +757,7 @@ impl VoxApp {
         // pour que sa ligne orange se voie.
         let needed = POCKET_OTHERS.iter().any(|&l| {
             let model = LocalModel::PocketLanguage(l);
-            !self.local_models.present(model)
-                && used_by(list, |e| {
-                    model.parts().iter().any(|part| e.parts.contains(part))
-                })
-                .is_some()
+            !self.local_models.present(model) && self.model_pages(model, list).is_some()
         });
         let mut open: bool = ui.data(|d| d.get_temp(id)).unwrap_or(busy || needed);
         let toggle = egui::Frame::new()
@@ -849,23 +849,7 @@ impl VoxApp {
         let state = self.fetch_state(model);
         let in_use = self.local_model_in_use(model);
         let foreign = model.foreign();
-        // Une voix de Pocket : seuls les usages qui l'ont choisie (sa langue
-        // sert aussi aux autres voix).
-        let mine: Vec<Usage>;
-        let list = match model {
-            LocalModel::PocketVoice(language, voice) => {
-                mine = list
-                    .iter()
-                    .filter(|u| self.pocket_voice_serves(u.name, language, voice))
-                    .cloned()
-                    .collect();
-                &mine[..]
-            }
-            _ => list,
-        };
-        let used = used_by(list, |e| {
-            model.parts().iter().any(|part| e.parts.contains(part))
-        });
+        let used = self.model_pages(model, list).map(|pages| serves(&pages));
         let size = match model {
             LocalModel::PocketLanguage(_) if matches!(state, Fetch::Present) => {
                 Some(self.local_models.removable(model))
@@ -1070,12 +1054,19 @@ impl VoxApp {
                     _ => None,
                 }
                 .or(delete_error);
+                // Sous le nom, à sa profondeur.
+                let indent = |ui: &mut Ui, add: &dyn Fn(&mut Ui)| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(31.0 * f32::from(depth));
+                        ui.vertical(|ui| add(ui));
+                    });
+                };
                 if let Some(e) = error {
                     ui.add_space(6.0);
-                    kit::callout(ui, p.warn, &e);
+                    indent(ui, &|ui| kit::callout(ui, p.warn, &e));
                 } else if let Some(n) = notice {
                     ui.add_space(4.0);
-                    line(ui, &n, p.sub);
+                    indent(ui, &|ui| line(ui, &n, p.sub));
                 }
             });
     }
