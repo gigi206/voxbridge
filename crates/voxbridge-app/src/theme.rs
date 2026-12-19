@@ -26,10 +26,6 @@ pub mod col {
     pub fn surface_3() -> Color32 {
         pal().hover
     }
-    /// Fond des zones « creusées » : champs, transcriptions, sélecteurs.
-    pub fn sunken() -> Color32 {
-        pal().well
-    }
     pub fn border() -> Color32 {
         pal().border
     }
@@ -461,17 +457,6 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner
 }
 
-/// Zone creusée (transcriptions, indicateurs).
-pub fn sunken<R>(ui: &mut egui::Ui, margin: Margin, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(col::sunken())
-        .stroke(Stroke::new(1.0, col::border()))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(margin)
-        .show(ui, add)
-        .inner
-}
-
 /// Titre de section en petites capitales espacées.
 pub fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(4.0);
@@ -613,37 +598,6 @@ pub fn danger_button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Resp
             Stroke::new(1.0, tint(col::error(), 0.75)),
         ],
     )
-}
-
-/// Sélecteur segmenté (choix exclusifs côte à côte) ; bulle d'aide facultative.
-pub fn segmented<T: PartialEq + Clone>(
-    ui: &mut egui::Ui,
-    value: &mut T,
-    options: &[(T, &str, Option<&str>)],
-) {
-    egui::Frame::new()
-        .fill(col::sunken())
-        .stroke(Stroke::new(1.0, col::border()))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(3))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            ui.spacing_mut().button_padding = vec2(12.0, 3.0);
-            ui.horizontal(|ui| {
-                for (option, label, help) in options {
-                    let mut response = ui.add(
-                        egui::Button::selectable(*value == *option, *label)
-                            .corner_radius(CornerRadius::same(6)),
-                    );
-                    if let Some(help) = help {
-                        response = response.on_hover_text(*help);
-                    }
-                    if response.clicked() {
-                        *value = option.clone();
-                    }
-                }
-            });
-        });
 }
 
 /// Avancement d'un téléchargement : barre fine, le texte à côté (jamais

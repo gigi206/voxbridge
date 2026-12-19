@@ -36,6 +36,7 @@ mod local_models;
 mod models;
 mod options;
 mod reading;
+mod reading_page;
 mod recap;
 mod shell;
 mod subtitles;
@@ -1222,7 +1223,7 @@ impl VoxApp {
             Page::App => self.app_page(ui, ctx),
             Page::Conversation => self.conversation_page(ui, ctx),
             Page::Dictation => self.dictation_page(ui, ctx),
-            Page::Reading => theme::card(ui, |ui| self.reading_card(ui, ctx)),
+            Page::Reading => self.reading_page(ui, ctx),
             Page::Models => theme::card(ui, |ui| self.options_card(ui)),
         }
     }
@@ -1241,10 +1242,9 @@ impl VoxApp {
         let names: &[&str] = match self.page {
             Page::Conversation if self.subtitles.phase() != subtitles::Phase::Idle => &session,
             // Ces pages disent elles-mêmes ce qui part en ligne, sous la chaîne.
-            Page::Voice | Page::App | Page::Conversation | Page::Dictation => {
+            Page::Voice | Page::App | Page::Conversation | Page::Dictation | Page::Reading => {
                 return String::new();
             }
-            Page::Reading => &[usages::READING],
             Page::Models => {
                 return tr(
                     "Les clés restent dans le trousseau du système, jamais dans un fichier.",

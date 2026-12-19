@@ -406,6 +406,8 @@ pub struct ReaderConfig {
     pub language: Lang,
     /// Voix Pocket (nom Kyutai, « estelle »).
     pub pocket_voice: String,
+    /// `node.name` de la sortie (défaut : sortie par défaut).
+    pub output: Option<String>,
 }
 
 impl Default for ReaderConfig {
@@ -416,6 +418,7 @@ impl Default for ReaderConfig {
             gemini_voice: DEFAULT_GEMINI_VOICE.to_owned(),
             language: Lang::new("fr"),
             pocket_voice: POCKET_DEFAULT_VOICE.to_owned(),
+            output: None,
         }
     }
 }

@@ -281,7 +281,7 @@ impl VoxApp {
             .is_some_and(|o| !outputs.iter().any(|(n, _)| n == o))
     }
 
-    fn outputs(&self) -> Vec<(String, String)> {
+    pub(super) fn outputs(&self) -> Vec<(String, String)> {
         self.nodes
             .iter()
             .filter(|n| n.class == "Audio/Sink" && n.name != REDIRECT_SINK && n.app != OWN_APP_NAME)

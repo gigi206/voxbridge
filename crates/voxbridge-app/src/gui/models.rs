@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
-use voxbridge_gemini::models::{self, Family, ModelCache, ModelInfo};
+use voxbridge_gemini::models::{self, ModelCache};
 
 use super::VoxApp;
 use crate::{secrets, theme};
@@ -38,12 +38,6 @@ impl ModelList {
         self.requested = false;
     }
 
-    pub(super) fn of(&self, family: Family) -> Vec<&ModelInfo> {
-        self.cache
-            .as_ref()
-            .map_or_else(Vec::new, |c| models::of_family(&c.models, family))
-    }
-
     /// Nom affiché d'un modèle : celui de Google s'il est connu.
     pub(super) fn name(&self, id: &str) -> String {
         self.cache
@@ -72,14 +66,6 @@ impl ModelList {
                 .collect(),
         )
     }
-
-    /// Avertissement si `id` n'est plus proposé par Google pour cet usage.
-    pub(super) fn missing_note(&self, family: Family, id: &str) -> Option<String> {
-        let known = self.cache.is_some() && !id.is_empty();
-        (known && !self.of(family).iter().any(|m| m.id == id)).then(|| {
-            format!("« {id} » n'est plus proposé par Google pour cet usage : choisis-en un autre.")
-        })
-    }
 }
 
 fn unix_now() -> u64 {
@@ -96,47 +82,6 @@ fn ago(seconds: u64) -> String {
         3600..86400 => format!("il y a {} h", seconds / 3600),
         _ => format!("il y a {} j", seconds / 86400),
     }
-}
-
-/// Choix d'un modèle pour un usage. `none` : libellé d'une entrée « aucun »
-/// (valeur vide), pour un modèle facultatif.
-pub(super) fn model_combo(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    family: Family,
-    value: &mut String,
-    list: &ModelList,
-    none: Option<&str>,
-) {
-    let selected = match none {
-        Some(label) if value.is_empty() => label.to_owned(),
-        _ => list.name(value),
-    };
-    egui::ComboBox::from_id_salt(id_salt)
-        .width(theme::field_width(ui))
-        .selected_text(selected)
-        .show_ui(ui, |ui| {
-            if let Some(label) = none {
-                ui.selectable_value(value, String::new(), label);
-            }
-            let found = list.of(family);
-            if found.is_empty() {
-                ui.label(theme::hint("liste des modèles indisponible"));
-            }
-            for m in found {
-                let mut text = list.name(&m.id);
-                if family.recommended().contains(&m.id.as_str()) {
-                    text.push_str(" · conseillé");
-                }
-                let hover = if m.is_preview() {
-                    format!("{} (préversion)", m.id)
-                } else {
-                    m.id.clone()
-                };
-                ui.selectable_value(value, m.id.clone(), text)
-                    .on_hover_text(hover);
-            }
-        });
 }
 
 impl VoxApp {
@@ -227,40 +172,5 @@ mod tests {
         assert_eq!(ago(12 * 60 + 5), "il y a 12 min");
         assert_eq!(ago(3 * 3600), "il y a 3 h");
         assert_eq!(ago(2 * 86400 + 7), "il y a 2 j");
-    }
-
-    #[test]
-    fn missing_note_only_when_the_list_is_known() {
-        let mut list = ModelList {
-            cache: None,
-            loading: None,
-            error: None,
-            requested: true,
-        };
-        assert_eq!(list.missing_note(Family::Speech, "gemini-1.0-tts"), None);
-        list.cache = Some(ModelCache {
-            fetched_at: 0,
-            models: vec![ModelInfo {
-                id: "gemini-3.8-flash-tts".into(),
-                display_name: "Gemini 3.8 Flash TTS".into(),
-                methods: vec!["generateContent".into()],
-            }],
-        });
-        assert_eq!(
-            list.missing_note(Family::Speech, "gemini-3.8-flash-tts"),
-            None
-        );
-        assert_eq!(list.missing_note(Family::Speech, ""), None);
-        assert!(
-            list.missing_note(Family::Speech, "gemini-1.0-tts")
-                .is_some()
-        );
-        // Bon nom, mauvais usage : proposé pour la voix, pas pour la traduction.
-        assert!(
-            list.missing_note(Family::Translate, "gemini-3.8-flash-tts")
-                .is_some()
-        );
-        assert_eq!(list.name("gemini-3.8-flash-tts"), "Gemini 3.8 Flash TTS");
-        assert_eq!(list.name("gemini-9.9-pro"), "Gemini 9.9 Pro");
     }
 }

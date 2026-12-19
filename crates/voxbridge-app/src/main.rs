@@ -309,7 +309,8 @@ struct ReadArgs {
     /// voir `voxbridge models`).
     #[arg(long)]
     model: Option<String>,
-    /// `node.name` de la sortie (défaut : sortie par défaut).
+    /// `node.name` de la sortie (défaut : celle des réglages, sinon la sortie
+    /// par défaut).
     #[arg(long)]
     output: Option<String>,
     /// Développement : taille maximale d'un morceau envoyé à Gemini.
@@ -357,7 +358,7 @@ fn main() -> Result<()> {
                         None => settings::peek().gemini.tts_models,
                     },
                     voice: args.voice,
-                    output: args.output,
+                    output: args.output.or_else(|| settings::peek().reader.output),
                     chunk_chars: args.chunk_chars,
                 },
             )

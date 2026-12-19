@@ -139,6 +139,12 @@ impl ChainState {
             .unwrap_or(Availability::Unknown)
     }
 
+    /// Les choix offerts à `slot`, jugés dans cette chaîne.
+    pub(super) fn offers(&self, slot: Slot) -> Vec<Offer> {
+        self.world
+            .with(|cx| catalog::offers(self.activity, slot, &self.chain, &self.langs, self.app, cx))
+    }
+
     /// Ce que la page sait de plus et qui empêche de démarrer (un appareil
     /// débranché) : dit sous la chaîne, « Démarrer » grisé.
     pub(super) fn block(&mut self, why: String) {
@@ -163,6 +169,7 @@ impl TileKind {
             TileKind::Engine(Slot::Recap) => "resume",
             TileKind::Engine(Slot::Triage) => "tri",
             TileKind::Engine(Slot::Correct) => "correction",
+            TileKind::Backup(Slot::Voice) => "relais",
             TileKind::Backup(_) => "secours",
         }
     }
@@ -254,6 +261,8 @@ pub(super) enum Need {
     Triage,
     /// Le relais de la dictée, si Gemini ne répond pas.
     Relay,
+    /// La voix locale qui lit quand Gemini ne peut plus (lecture).
+    VoiceRelay,
 }
 
 /// Où la page ajoute à la liste d'une étape de moteur : sous son titre
@@ -330,7 +339,7 @@ fn stage_icon(slot: Slot) -> &'static str {
 }
 
 /// Ce que fait une étape, en quelques mots (titre de sa liste).
-fn stage_role(slot: Slot) -> &'static str {
+fn stage_role(activity: Activity, slot: Slot) -> &'static str {
     match slot {
         Slot::Interpret => tr(
             "Écoute, traduit et parle d'un bloc.",
@@ -346,6 +355,11 @@ fn stage_role(slot: Slot) -> &'static str {
             "Le texte est traduit.",
             "The text is translated.",
             "翻译文字。",
+        ),
+        Slot::Voice if activity == Activity::Reading => tr(
+            "Qui lit le texte, et avec quelle voix.",
+            "Who reads the text, and with which voice.",
+            "由谁朗读，用哪种声音。",
         ),
         Slot::Voice => tr(
             "La traduction est lue à voix haute.",
@@ -386,7 +400,7 @@ fn stage_role(slot: Slot) -> &'static str {
 }
 
 /// En quelques mots, ce qui distingue un moteur ici.
-fn engine_detail(activity: Activity, engine: &EngineId) -> &'static str {
+pub(super) fn engine_detail(activity: Activity, engine: &EngineId) -> &'static str {
     match engine {
         EngineId::Gemini(GeminiFamily::Transcribe) => tr(
             "Le plus juste aux essais.",
@@ -398,9 +412,24 @@ fn engine_detail(activity: Activity, engine: &EngineId) -> &'static str {
             "Google text model.",
             "Google 文本模型。",
         ),
+        EngineId::Gemini(GeminiFamily::Speech) if activity == Activity::Reading => tr(
+            "Voix de Google très naturelles ; nombre de lectures limité chaque jour.",
+            "Very natural Google voices; a limited number of reads each day.",
+            "非常自然的 Google 语音；每天朗读次数有限。",
+        ),
         EngineId::Gemini(GeminiFamily::Speech) => {
             tr("Voix de Google.", "Google voice.", "Google 语音。")
         }
+        EngineId::Pocket if activity == Activity::Reading => tr(
+            "Voix naturelle, sept langues ; sans limite.",
+            "Natural voice, seven languages; no limit.",
+            "自然语音，支持七种语言；不限次数。",
+        ),
+        EngineId::Siwis if activity == Activity::Reading => tr(
+            "Français seulement ; plus légère, plus mécanique.",
+            "French only; lighter, more mechanical.",
+            "仅限法语；更轻量，较机械。",
+        ),
         EngineId::Nemotron if activity == Activity::Dictation => tr(
             "Le plus rapide : le texte arrive presque aussitôt.",
             "The fastest: the text comes almost at once.",
@@ -710,7 +739,11 @@ impl VoxApp {
                     })
                 }
                 (Slot::Voice, EngineId::Pocket) => {
-                    local_models::pocket_voice_label(&self.cfg.incoming.local_voice)
+                    local_models::pocket_voice_label(if cs.activity == Activity::Reading {
+                        &self.cfg.reader.pocket_voice
+                    } else {
+                        &self.cfg.incoming.local_voice
+                    })
                 }
                 _ => engine_detail(cs.activity, &pick.engine)
                     .trim_end_matches('.')
@@ -830,14 +863,19 @@ impl VoxApp {
         }
         // Voix Pocket : la voix choisie, qui apporte sa langue (et manque
         // seule quand la langue est déjà là).
-        let pocket = activity == Activity::AppAudio
-            && steps
-                .iter()
-                .any(|s| s.slot == Slot::Voice && s.pick.engine == EngineId::Pocket);
-        let voice = LocalModel::pocket_voice(
-            &self.cfg.incoming.flow.target_lang,
-            &self.cfg.incoming.local_voice,
-        );
+        let pocket = steps
+            .iter()
+            .any(|s| s.slot == Slot::Voice && s.pick.engine == EngineId::Pocket);
+        let voice = match activity {
+            Activity::AppAudio => LocalModel::pocket_voice(
+                &self.cfg.incoming.flow.target_lang,
+                &self.cfg.incoming.local_voice,
+            ),
+            Activity::Reading => {
+                LocalModel::pocket_voice(&self.cfg.reader.language, &self.cfg.reader.pocket_voice)
+            }
+            _ => None,
+        };
         if let (true, Some(voice)) = (pocket, voice) {
             out.retain(|m| m.pocket_language().is_none());
             if !self.local_model_present(voice) {
@@ -1295,6 +1333,9 @@ impl VoxApp {
                             list(app, ui, kind, Part::Top)
                         });
                     }
+                    // Le relais de la lecture (modèles Gemini, puis voix
+                    // locale) : la page le dit entier.
+                    TileKind::Backup(_) if cs.activity == Activity::Reading => {}
                     TileKind::Backup(slot) => self.backup_list(ui, cs, slot, opened),
                     _ => {}
                 }
@@ -1593,7 +1634,7 @@ impl VoxApp {
         opened: bool,
         top: impl FnOnce(&mut VoxApp, &mut Ui),
     ) {
-        kit::popup_title(ui, &stage_name(slot), stage_role(slot));
+        kit::popup_title(ui, &stage_name(slot), stage_role(cs.activity, slot));
         top(self, ui);
         let mut offers: Vec<Offer> = cs
             .world
@@ -1901,11 +1942,19 @@ impl VoxApp {
             kit::callout(
                 ui,
                 p.sub,
-                tr(
-                    "Pas de clé Gemini : le relais sur cet ordinateur écrit à sa place. Ajoutez une clé dans « Modèles et services » pour Gemini.",
-                    "No Gemini key: the backup on this computer writes instead. Add a key in “Models and services” for Gemini.",
-                    "没有 Gemini 密钥：由本机备用引擎代为转写。如需使用 Gemini，请在“模型与服务”中添加密钥。",
-                ),
+                if cs.activity == Activity::Reading {
+                    tr(
+                        "Pas de clé Gemini : la voix sur cet ordinateur lit à sa place. Ajoutez une clé dans « Modèles et services » pour Gemini.",
+                        "No Gemini key: the voice on this computer reads instead. Add a key in “Models and services” for Gemini.",
+                        "没有 Gemini 密钥：由本机语音代为朗读。如需使用 Gemini，请在“模型与服务”中添加密钥。",
+                    )
+                } else {
+                    tr(
+                        "Pas de clé Gemini : le relais sur cet ordinateur écrit à sa place. Ajoutez une clé dans « Modèles et services » pour Gemini.",
+                        "No Gemini key: the backup on this computer writes instead. Add a key in “Models and services” for Gemini.",
+                        "没有 Gemini 密钥：由本机备用引擎代为转写。如需使用 Gemini，请在“模型与服务”中添加密钥。",
+                    )
+                },
             );
             ui.add_space(6.0);
         }
@@ -1913,6 +1962,7 @@ impl VoxApp {
         let usages = match cs.activity {
             Activity::Conversation => Some(super::CONVERSATION_USAGES),
             Activity::Dictation => Some(super::DICTATION_USAGES),
+            Activity::Reading => Some(&[voxbridge_core::usages::READING][..]),
             _ => None,
         };
         let (icon, color, text) = match usages {
@@ -1957,7 +2007,7 @@ impl VoxApp {
         need: Need,
     ) {
         let p = pal();
-        let tone = if matches!(need, Need::Optional | Need::Relay) {
+        let tone = if matches!(need, Need::Optional | Need::Relay | Need::VoiceRelay) {
             p.sub
         } else {
             p.warn
@@ -2011,11 +2061,19 @@ impl VoxApp {
                         ui.set_max_width((ui.available_width() - 250.0).max(180.0));
                         let (title, sub) = if need == Need::Required {
                             (
-                                tr(
-                                    "À télécharger avant de démarrer",
-                                    "To download before starting",
-                                    "开始前需下载",
-                                ),
+                                if self.page == Page::Reading {
+                                    tr(
+                                        "À télécharger avant de lire",
+                                        "To download before reading",
+                                        "朗读前需下载",
+                                    )
+                                } else {
+                                    tr(
+                                        "À télécharger avant de démarrer",
+                                        "To download before starting",
+                                        "开始前需下载",
+                                    )
+                                },
                                 tr(
                                     "Une seule fois : ensuite tout reste sur cet ordinateur.",
                                     "Only once: then everything stays on this computer.",
@@ -2033,6 +2091,19 @@ impl VoxApp {
                                     "Sans lui, rien n'est écrit quand Gemini ne répond pas. Une seule fois : ensuite tout reste sur cet ordinateur.",
                                     "Without it, nothing is written when Gemini doesn't answer. Only once: then everything stays on this computer.",
                                     "没有它，Gemini 无响应时不会写出任何内容。只需一次：之后全部保留在本机。",
+                                ),
+                            )
+                        } else if need == Need::VoiceRelay {
+                            (
+                                tr(
+                                    "Conseillé pour le relais",
+                                    "Recommended for the backup",
+                                    "建议为备用语音下载",
+                                ),
+                                tr(
+                                    "Sans elle, la lecture s'arrête quand Gemini ne peut plus lire (quota du jour, pas de réseau). Une seule fois : ensuite elle reste sur cet ordinateur.",
+                                    "Without it, reading stops when Gemini can no longer read (daily quota, no network). Only once: then it stays on this computer.",
+                                    "没有它，Gemini 无法朗读时（每日配额用尽、无网络）朗读会停止。只需一次：之后保留在本机。",
                                 ),
                             )
                         } else if need == Need::Triage {
