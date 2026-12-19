@@ -22,6 +22,7 @@ mod overlay;
 mod reader;
 mod recap;
 mod secrets;
+mod services;
 mod settings;
 mod shortcuts;
 mod subtitles;

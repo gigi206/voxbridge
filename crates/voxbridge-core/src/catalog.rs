@@ -345,7 +345,13 @@ impl EngineId {
             }
             Self::Gemini(GeminiFamily::Speech) | Self::Pocket | Self::Siwis => &[Role::Voice],
             Self::Gemini(GeminiFamily::Text) => &[Role::Text, Role::Translate],
-            Self::Service(_) => &[Role::Text, Role::Translate, Role::Triage],
+            Self::Service(_) => &[
+                Role::Text,
+                Role::Translate,
+                Role::Triage,
+                Role::Listen,
+                Role::Voice,
+            ],
             Self::Hibiki => &[Role::Interpret],
             Self::HyMt3 => &[Role::Translate],
             Self::TitaNet | Self::Diarizer => &[Role::Speakers],
@@ -460,9 +466,14 @@ pub fn measured(activity: Activity, slot: Slot, engine: &EngineId) -> bool {
         (A::AppAudio, S::Listen) => matches!(engine, E::Nemotron),
         (A::AppAudio, S::Translate) => matches!(engine, E::HyMt3),
         (A::AppAudio, S::Voice) => matches!(engine, E::Pocket),
-        (A::Conversation | A::Dictation, S::Listen) => {
+        (A::Conversation, S::Listen) => {
             matches!(engine, E::Gemini(G::Transcribe) | E::Nemotron | E::Cohere)
         }
+        // Un service écoute l'appui entier, comme le relais local (essai S-n).
+        (A::Dictation, S::Listen) => matches!(
+            engine,
+            E::Gemini(G::Transcribe) | E::Nemotron | E::Cohere | E::Service(_)
+        ),
         (A::Conversation, S::LiveTranslate) => matches!(engine, E::Gemini(G::Translate)),
         (A::Conversation, S::Translate) => matches!(engine, E::HyMt3),
         (A::Conversation, S::Speakers) => matches!(engine, E::TitaNet | E::Diarizer),
@@ -471,9 +482,10 @@ pub fn measured(activity: Activity, slot: Slot, engine: &EngineId) -> bool {
         }
         (A::Conversation, S::Triage) => matches!(engine, E::D3Mini | E::Server | E::Service(_)),
         (A::Dictation, S::Correct) => matches!(engine, E::Gemini(G::Text)),
-        (A::Reading, S::Voice) => {
-            matches!(engine, E::Gemini(G::Speech) | E::Pocket | E::Siwis)
-        }
+        (A::Reading, S::Voice) => matches!(
+            engine,
+            E::Gemini(G::Speech) | E::Pocket | E::Siwis | E::Service(_)
+        ),
         _ => false,
     }
 }
@@ -2098,19 +2110,24 @@ fn gemini_state(family: GeminiFamily, model: Option<&str>, ctx: &Context) -> Sta
     }
 }
 
-/// Modèle de décision d'un service, d'après son dernier « Tester et
-/// découvrir » (sans sonde : l'appli la fait à part).
-fn decision_state(id: &String, model: Option<&str>, ctx: &Context) -> State {
+/// Modèle d'un service qui doit être de ce genre, d'après son dernier
+/// « Tester et découvrir » ; un serveur System One ne fait que décider, et
+/// n'a pas de liste (sa sonde est faite à part par l'appli).
+fn service_state(id: &String, model: Option<&str>, wanted: Capability, ctx: &Context) -> State {
     let Some(s) = ctx.services.iter().find(|s| &s.id == id) else {
         return State::ServiceGone;
     };
-    if s.protocol != TriageProtocol::SystemOne && !(ctx.service_key)(id) {
+    let system_one = s.protocol == TriageProtocol::SystemOne;
+    if system_one && wanted != Capability::Decision {
+        return State::WrongKind;
+    }
+    if !system_one && !(ctx.service_key)(id) {
         return State::NoKey;
     }
     let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
         return State::Incomplete;
     };
-    if s.protocol == TriageProtocol::SystemOne {
+    if system_one {
         return State::Unchecked;
     }
     match s
@@ -2120,8 +2137,7 @@ fn decision_state(id: &String, model: Option<&str>, ctx: &Context) -> State {
     {
         None => State::NotListed,
         Some(m) if m.refused => State::Refused,
-        Some(m) if m.capability == Capability::Decision => State::Ready,
-        Some(_) => State::Unchecked,
+        Some(m) => offers::kind_state(m.capability, wanted),
     }
 }
 
@@ -2153,10 +2169,9 @@ pub fn check(
     let model = pick.model.as_deref();
     let state = match e {
         EngineId::Gemini(family) => gemini_state(*family, model, ctx),
-        EngineId::Service(id) if slot.role() == Role::Triage => decision_state(id, model, ctx),
-        EngineId::Service(id) => match model {
-            None => State::Incomplete,
-            Some(m) => offers::text(m, Some(id), ctx.services, (ctx.service_key)(id), None).state,
+        EngineId::Service(id) => match Capability::for_role(slot.role()) {
+            Some(wanted) => service_state(id, model, wanted, ctx),
+            None => State::WrongKind,
         },
         EngineId::Server => {
             let blank = |v: &Option<String>| v.as_deref().is_none_or(|v| v.trim().is_empty());
@@ -2263,12 +2278,7 @@ pub fn offers(
             other => picks.push(Pick::engine(other)),
         }
     }
-    let capability = match role {
-        Role::Triage => Some(Capability::Decision),
-        Role::Text | Role::Translate => Some(Capability::Text),
-        _ => None,
-    };
-    if let Some(capability) = capability {
+    if let Some(capability) = Capability::for_role(role) {
         for s in ctx.services {
             for m in s.models.iter().filter(|m| m.capability == capability) {
                 picks.push(Pick::new(
@@ -3278,6 +3288,93 @@ engine = "x"
         };
         let triage = offers_for(&cfg, c, Slot::Triage, &no_card);
         assert_eq!(find(&triage, "d3-mini"), &Availability::Gpu);
+    }
+
+    #[test]
+    fn services_listen_and_speak_where_measured() {
+        let model = |id: &str, capability| ServiceModel {
+            id: id.into(),
+            capability,
+            ..ServiceModel::default()
+        };
+        let gateway = ServiceConfig {
+            id: "s2".into(),
+            name: "Passerelle".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "https://passerelle.exemple/v1".into(),
+            models: vec![
+                model("texte", Capability::Text),
+                model("ecoute", Capability::Transcription),
+                ServiceModel {
+                    voices: vec!["ff_siwis".into()],
+                    ..model("voix", Capability::Speech)
+                },
+            ],
+        };
+        let decider = ServiceConfig {
+            id: "s3".into(),
+            name: "Décision".into(),
+            protocol: TriageProtocol::SystemOne,
+            base_url: "http://127.0.0.1:8899/v1".into(),
+            models: Vec::new(),
+        };
+        let services = vec![gateway, decider];
+        let world = World {
+            services: services.clone(),
+            ..World::ready()
+        };
+        let cfg = AppConfig {
+            services,
+            ..AppConfig::default()
+        };
+        let of = |offers: &[Offer]| -> Vec<(Option<String>, Availability)> {
+            offers
+                .iter()
+                .filter(|o| o.pick.engine == EngineId::Service("s2".into()))
+                .map(|o| (o.pick.model.clone(), o.availability.clone()))
+                .collect()
+        };
+        let listen = offers_for(&cfg, Activity::Dictation, Slot::Listen, &world);
+        assert_eq!(of(&listen), [(Some("ecoute".into()), Availability::Ready)]);
+        let voice = offers_for(&cfg, Activity::Reading, Slot::Voice, &world);
+        assert_eq!(of(&voice), [(Some("voix".into()), Availability::Ready)]);
+        // Les sous-titres n'écoutent pas encore par un service.
+        let captions = offers_for(&cfg, Activity::Conversation, Slot::Listen, &world);
+        assert_eq!(
+            of(&captions),
+            [(Some("ecoute".into()), Availability::Untried)]
+        );
+        // Un modèle qui fait autre chose, un serveur System One hors du tri.
+        let state =
+            |a, slot, pick: Pick| world.with(|ctx| check(a, slot, &pick, &langs(&cfg, a), ctx));
+        let wrong = Availability::Model(State::WrongKind);
+        let s2 = |m: &str| Pick::new(EngineId::Service("s2".into()), Some(m.into()));
+        assert_eq!(state(Activity::Dictation, Slot::Listen, s2("voix")), wrong);
+        assert_eq!(state(Activity::Reading, Slot::Voice, s2("texte")), wrong);
+        assert_eq!(
+            state(Activity::Conversation, Slot::Cards, s2("ecoute")),
+            wrong
+        );
+        let s3 = Pick::new(EngineId::Service("s3".into()), Some("d3-mini".into()));
+        assert_eq!(
+            state(Activity::Conversation, Slot::Cards, s3.clone()),
+            wrong
+        );
+        assert_eq!(
+            state(Activity::Conversation, Slot::Triage, s3),
+            Availability::Model(State::Unchecked)
+        );
+    }
+
+    #[test]
+    fn capabilities_tell_what_they_serve() {
+        use Capability as C;
+        assert_eq!(C::Speech.serves(C::Speech), Some(true));
+        assert_eq!(C::Text.serves(C::Transcription), Some(false));
+        assert_eq!(C::Transcription.serves(C::Text), Some(false));
+        // Décision et texte : l'essai ne les sépare pas toujours.
+        assert_eq!(C::Decision.serves(C::Text), None);
+        assert_eq!(C::Unknown.serves(C::Speech), None);
     }
 
     #[test]

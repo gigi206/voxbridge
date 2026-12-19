@@ -1,0 +1,932 @@
+//! « Tester et découvrir » un service : sa liste de modèles (`GET
+//! <adresse>/models`), alias regroupés et modèles sans conversation écartés
+//! quand le service les décrit, puis l'essai de chacun avec la phrase
+//! d'essai (décision ou texte).
+
+use std::time::Duration;
+
+use serde_json::Value;
+use voxbridge_core::config::{Capability, DecisionEndpoint, ServiceModel, TriageProtocol};
+
+use crate::assistant::triage::{DISCOVER_MAX_TOKENS, SAMPLE, TriageClient, Unreadable, Verdict};
+use crate::i18n::tr;
+use crate::services::http::{Answer, Client, Failure};
+
+/// Modèles essayés d'office par une découverte : un appel chacun, payant sur
+/// une passerelle. Un service qui en annonce davantage (OpenRouter : 385) est
+/// seulement listé ; l'utilisateur choisit ceux à essayer ([`try_model`]).
+pub const DISCOVER_MAX: usize = 10;
+
+/// Délai d'un essai de la découverte : un modèle de texte répond longuement à
+/// la phrase d'essai (ministral : plus de 2 s, vu le 2026-10-22), le délai du
+/// tri le ferait passer pour muet.
+const DISCOVER_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Ce que sait faire `model` du service, d'après sa réponse à la phrase
+/// d'essai : décision si elle donne une probabilité System One, texte si une
+/// passerelle répond autre chose ([`DISCOVER_TIMEOUT`]) ; `Err` : pas de
+/// réponse exploitable, ou modèle refusé pour la clé.
+pub fn recognize(
+    protocol: TriageProtocol,
+    base_url: &str,
+    model: &str,
+    key: Option<&str>,
+) -> Result<Capability, Failure> {
+    let ep = DecisionEndpoint {
+        protocol,
+        base_url: base_url.trim().to_owned(),
+        model: model.trim().to_owned(),
+        threshold: 30,
+        service: None,
+    };
+    let client = TriageClient::with_limits(
+        &ep,
+        key.map(str::to_owned),
+        DISCOVER_TIMEOUT,
+        Some(DISCOVER_MAX_TOKENS),
+    );
+    match client.verdict(SAMPLE) {
+        Ok(_) => Ok(Capability::Decision),
+        // Une passerelle répond en texte libre : modèle de texte.
+        Err(Verdict::Answer(Unreadable::Prose)) if protocol != TriageProtocol::SystemOne => {
+            Ok(Capability::Text)
+        }
+        Err(Verdict::Service(e)) => Err(e),
+        Err(e @ Verdict::Answer(_)) => Err(Failure::Other(e.to_string())),
+    }
+}
+
+/// « Essayer » un modèle : un modèle d'écoute ou de voix est reconnu à la
+/// liste du service (sans appel payant), les autres par un essai.
+pub fn try_model(
+    protocol: TriageProtocol,
+    base_url: &str,
+    key: Option<&str>,
+    m: &ServiceModel,
+) -> ServiceModel {
+    let listed = match protocol {
+        TriageProtocol::Chat => {
+            let mut all = catalog(protocol, base_url, key, None).unwrap_or_default();
+            all.extend(audio_catalogs(base_url, key));
+            all.into_iter()
+                .find(|l| l.audio.is_some() && (l.id == m.id || m.aliases.contains(&l.id)))
+        }
+        _ => None,
+    };
+    match listed {
+        Some(l) => ServiceModel {
+            capability: l.audio.unwrap_or_default(),
+            voices: l.voices,
+            refused: false,
+            error: String::new(),
+            ..m.clone()
+        },
+        None => trial(protocol, base_url, key, m),
+    }
+}
+
+/// Essaie `m` (un appel) et note ce qu'il sait faire, ou pourquoi il n'a pas
+/// répondu.
+fn trial(
+    protocol: TriageProtocol,
+    base_url: &str,
+    key: Option<&str>,
+    m: &ServiceModel,
+) -> ServiceModel {
+    let mut m = ServiceModel {
+        capability: Capability::Unknown,
+        refused: false,
+        error: String::new(),
+        ..m.clone()
+    };
+    match recognize(protocol, base_url, &m.id, key) {
+        Ok(c) => m.capability = c,
+        Err(Failure::Refused(why)) => {
+            m.refused = true;
+            m.error = why;
+        }
+        Err(Failure::Other(e)) => m.error = e,
+    }
+    m
+}
+
+/// Reprend dans `found` les essais déjà faits (`known`) des modèles qu'une
+/// nouvelle liste n'a pas réessayés. `same_key` faux : la clé a changé, seuls
+/// les essais réussis sont repris.
+pub fn keep_trials(found: &mut [ServiceModel], known: &[ServiceModel], same_key: bool) {
+    for m in found.iter_mut().filter(|m| !m.tried()) {
+        if let Some(old) = known
+            .iter()
+            .find(|k| k.tried() && k.id == m.id && (same_key || k.error.is_empty() && !k.refused))
+        {
+            m.capability = old.capability;
+            m.refused = old.refused;
+            m.error = old.error.clone();
+        }
+    }
+}
+
+/// Résultat d'une découverte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    pub models: Vec<ServiceModel>,
+    /// Modèle → pourquoi il n'a pas répondu.
+    pub errors: Vec<(String, String)>,
+    /// Modèles listés mais pas essayés (plus de [`DISCOVER_MAX`]).
+    pub untested: usize,
+    /// Modèles que le service dit sans conversation, ni d'écoute ni de voix
+    /// (plongements, OCR…), pas essayés ni gardés.
+    pub without_chat: usize,
+}
+
+/// « Tester et découvrir » : liste des modèles (passerelle), alias regroupés,
+/// écoute et voix reconnues à la liste, autres modèles sans conversation
+/// écartés quand le service les décrit, puis les modèles restants essayés
+/// avec la phrase d'essai s'il y en a au plus [`DISCOVER_MAX`] ; un serveur
+/// System One n'a pas de liste, le modèle est celui que l'utilisateur a
+/// donné (`typed`).
+pub fn discover(
+    protocol: TriageProtocol,
+    base_url: &str,
+    key: Option<&str>,
+    typed: Option<&str>,
+) -> Result<Discovery, String> {
+    let typed = typed.map(str::trim).filter(|m| !m.is_empty());
+    let (mut models, without_chat) = match protocol {
+        TriageProtocol::Chat => {
+            let mut listed = catalog(protocol, base_url, key, None)?;
+            listed.extend(audio_catalogs(base_url, key));
+            group(listed)
+        }
+        TriageProtocol::Anthropic => group(catalog(protocol, base_url, key, None)?),
+        TriageProtocol::SystemOne => (Vec::new(), 0),
+    };
+    if let Some(m) = typed.filter(|m| {
+        !models
+            .iter()
+            .any(|s| s.id == *m || s.aliases.iter().any(|a| a == m))
+    }) {
+        models.insert(
+            0,
+            ServiceModel {
+                id: m.to_owned(),
+                ..ServiceModel::default()
+            },
+        );
+    }
+    if models.is_empty() {
+        return Err(match protocol {
+            TriageProtocol::SystemOne => tr(
+                "nom du modèle à indiquer",
+                "model name needed",
+                "需要填写模型名称",
+            )
+            .into(),
+            _ if without_chat > 0 => tr(
+                "aucun modèle de conversation annoncé",
+                "no chat model listed",
+                "未列出对话模型",
+            )
+            .into(),
+            _ => tr("aucun modèle annoncé", "no model listed", "未列出模型").into(),
+        });
+    }
+    let mut found = Discovery {
+        models: Vec::new(),
+        errors: Vec::new(),
+        untested: 0,
+        without_chat,
+    };
+    // L'écoute et la voix sont reconnues à la liste : seuls les autres
+    // modèles s'essaient (un appel chacun).
+    let to_try = models.iter().filter(|m| !m.tried()).count();
+    if to_try > DISCOVER_MAX {
+        found.untested = to_try;
+        found.models = models;
+        return Ok(found);
+    }
+    for m in models {
+        let m = if m.tried() {
+            m
+        } else {
+            trial(protocol, base_url, key, &m)
+        };
+        if !m.error.is_empty() {
+            found.errors.push((m.id.clone(), m.error.clone()));
+        }
+        found.models.push(m);
+    }
+    Ok(found)
+}
+
+/// Modèle annoncé par `GET <adresse>/models` ; `aliases`, `chat` et `audio`
+/// seulement quand le service les décrit (Mistral : `aliases`,
+/// `capabilities` ; OpenRouter : [`talks`], [`audio`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Listed {
+    id: String,
+    aliases: Vec<String>,
+    chat: Option<bool>,
+    audio: Option<Capability>,
+    /// Voix d'un modèle de voix (OpenRouter : `supported_voices`).
+    voices: Vec<String>,
+}
+
+/// Écoute ou voix, d'après ce que le service annonce : `capabilities` de
+/// Mistral (`audio_transcription`, `audio_speech` ; pas le temps réel, qui
+/// passe par une autre route), chemins servis (`endpoints`) et
+/// `architecture.output_modalities` d'OpenRouter.
+fn audio(m: &Value) -> Option<Capability> {
+    let flag = |name: &str| m["capabilities"][name].as_bool() == Some(true);
+    let listed = |list: &Value, ok: &dyn Fn(&str) -> bool| {
+        list.as_array()
+            .is_some_and(|l| l.iter().filter_map(Value::as_str).any(ok))
+    };
+    let says = |path: &str, modality: &str| {
+        listed(&m["endpoints"], &|e| e.ends_with(path))
+            || listed(&m["architecture"]["output_modalities"], &|o| o == modality)
+    };
+    if flag("audio_transcription") || says("/audio/transcriptions", "transcription") {
+        Some(Capability::Transcription)
+    } else if flag("audio_speech") || says("/audio/speech", "speech") {
+        Some(Capability::Speech)
+    } else {
+        None
+    }
+}
+
+/// Le modèle converse-t-il en direct, d'après `endpoints` (chemins servis :
+/// les `:batch` d'OpenRouter n'ont que `/api/v1/batches`) et
+/// `architecture.output_modalities` ; `None` : pas dit.
+fn talks(protocol: TriageProtocol, m: &Value) -> Option<bool> {
+    if let Some(chat) = m["capabilities"]["completion_chat"].as_bool() {
+        return Some(chat);
+    }
+    let path = match protocol {
+        TriageProtocol::Anthropic => "/messages",
+        _ => "/chat/completions",
+    };
+    let has = |list: &Value, ok: &dyn Fn(&str) -> bool| {
+        list.as_array()
+            .filter(|l| !l.is_empty())
+            .map(|l| l.iter().filter_map(Value::as_str).any(ok))
+    };
+    let served = has(&m["endpoints"], &|e| e.ends_with(path));
+    let text = has(&m["architecture"]["output_modalities"], &|o| o == "text");
+    (served == Some(false) || text == Some(false)).then_some(false)
+}
+
+/// Un nom daté (`ministral-14b-2512`) : il désigne toujours la même version,
+/// contrairement à `-latest`.
+fn dated(id: &str) -> bool {
+    id.rsplit('-')
+        .next()
+        .is_some_and(|tail| tail.len() == 4 && tail.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Liste regroupée par alias (un groupe = un modèle), nom daté gardé s'il y
+/// en a un ; renvoie aussi le nombre de groupes sans conversation, écartés.
+/// Sans alias ni capacités annoncés, chaque nom reste un modèle à essayer.
+fn group(listed: Vec<Listed>) -> (Vec<ServiceModel>, usize) {
+    struct Group {
+        /// Noms listés, dans l'ordre de la liste.
+        ids: Vec<String>,
+        /// Tous les noms (listés et alias), dans l'ordre d'arrivée.
+        names: Vec<String>,
+        chat: Option<bool>,
+        audio: Option<Capability>,
+        voices: Vec<String>,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    for m in listed {
+        let names: Vec<String> = std::iter::once(m.id.clone()).chain(m.aliases).collect();
+        match groups
+            .iter_mut()
+            .find(|g| g.names.iter().any(|n| names.contains(n)))
+        {
+            Some(g) => {
+                if !g.ids.contains(&m.id) {
+                    g.ids.push(m.id);
+                }
+                for n in names {
+                    if !g.names.contains(&n) {
+                        g.names.push(n);
+                    }
+                }
+                g.chat = match (g.chat, m.chat) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                };
+                g.audio = g.audio.or(m.audio);
+                for v in m.voices {
+                    if !g.voices.contains(&v) {
+                        g.voices.push(v);
+                    }
+                }
+            }
+            None => groups.push(Group {
+                ids: vec![m.id],
+                names,
+                chat: m.chat,
+                audio: m.audio,
+                voices: m.voices,
+            }),
+        }
+    }
+    let skipped = |g: &Group| g.chat == Some(false) && g.audio.is_none();
+    let without_chat = groups.iter().filter(|g| skipped(g)).count();
+    let models = groups
+        .into_iter()
+        .filter(|g| !skipped(g))
+        .map(|g| {
+            let id = g
+                .ids
+                .iter()
+                .find(|id| dated(id))
+                .unwrap_or(&g.ids[0])
+                .clone();
+            ServiceModel {
+                aliases: g.names.into_iter().filter(|n| *n != id).collect(),
+                id,
+                capability: g.audio.unwrap_or_default(),
+                voices: g.voices,
+                ..ServiceModel::default()
+            }
+        })
+        .collect();
+    (models, without_chat)
+}
+
+/// Modèles annoncés par le service (`GET <adresse>/models`) : sonde sans
+/// texte de conversation, redirection refusée, réponse en 2 s au plus.
+/// Plus appelée par l'interface (le registre juge les serveurs) : garde le
+/// test de la liste, qui refuse les redirections.
+#[cfg(test)]
+fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
+    let listed = catalog(TriageProtocol::Chat, base_url, key, None)?;
+    Ok(listed.into_iter().map(|m| m.id).collect())
+}
+
+/// Modèles d'écoute et de voix que le service ne met pas dans sa liste
+/// ordinaire (OpenRouter : `?output_modalities=transcription|speech`). Un
+/// service qui ignore le filtre renvoie sa liste : seuls les modèles qui se
+/// disent d'écoute ou de voix sont gardés ; une erreur ne compte pas.
+fn audio_catalogs(base_url: &str, key: Option<&str>) -> Vec<Listed> {
+    ["transcription", "speech"]
+        .into_iter()
+        .filter_map(|m| {
+            catalog(
+                TriageProtocol::Chat,
+                base_url,
+                key,
+                Some(("output_modalities", m)),
+            )
+            .ok()
+        })
+        .flatten()
+        .filter(|l| l.audio.is_some())
+        .collect()
+}
+
+/// `GET <adresse>/models`, avec un filtre éventuel.
+fn catalog(
+    protocol: TriageProtocol,
+    base_url: &str,
+    key: Option<&str>,
+    filter: Option<(&str, &str)>,
+) -> Result<Vec<Listed>, String> {
+    let mut url = format!("{}/models", base_url.trim().trim_end_matches('/'));
+    if protocol == TriageProtocol::Anthropic {
+        // Liste par pages de 20 sinon.
+        url.push_str("?limit=1000");
+    } else if let Some((name, value)) = filter {
+        url.push_str(&format!("?{name}={value}"));
+    }
+    let body = Client::new(protocol, key.map(str::to_owned), DISCOVER_TIMEOUT)
+        .get(&url)
+        .and_then(Answer::json)
+        .map_err(|e| e.to_string())?;
+    let models = body["data"]
+        .as_array()
+        .ok_or_else(|| "réponse sans liste de modèles".to_owned())?;
+    Ok(models
+        .iter()
+        .filter_map(|m| {
+            Some(Listed {
+                id: m["id"].as_str()?.to_owned(),
+                aliases: m["aliases"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|n| n.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                chat: talks(protocol, m),
+                audio: audio(m),
+                voices: m["supported_voices"]
+                    .as_array()
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(|n| n.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+        })
+        .collect())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::http::testing::{self, http};
+    use serde_json::json;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use voxbridge_gemini::assist::needs_payment;
+
+    fn local(url: &str) -> DecisionEndpoint {
+        voxbridge_core::config::TriageConfig {
+            base_url: url.into(),
+            ..voxbridge_core::config::TriageConfig::local()
+        }
+        .endpoint(&[])
+        .unwrap()
+    }
+
+    /// Faux service de plusieurs réponses, une par connexion, dans l'ordre ;
+    /// sans modèle d'écoute ni de voix (listes filtrées : 404).
+    fn serve_seq(responses: Vec<Vec<u8>>) -> String {
+        testing::serve_routes(responses, vec![("output_modalities", not_found())]).0
+    }
+
+    fn not_found() -> Vec<u8> {
+        http("404 Not Found", "", r#"{"error":"not found"}"#)
+    }
+
+    /// Faux service d'une réponse ; rend les requêtes reçues (en-têtes, ligne
+    /// vide, corps).
+    fn serve(response: Vec<u8>, delay: Duration) -> (String, mpsc::Receiver<String>) {
+        let (url, received) = testing::serve_after(vec![response], delay);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for r in received {
+                let _ = tx.send(format!("{}\n{}", r.head, r.body_text()));
+            }
+        });
+        (url, rx)
+    }
+
+    fn chat(content: &str) -> Vec<u8> {
+        let body = json!({"choices": [{"message": {"content": content}}]}).to_string();
+        http("200 OK", "", body)
+    }
+
+    #[test]
+    fn listening_and_voice_models_are_known_from_the_lists_alone() {
+        // Mistral : capacités dans la liste ordinaire (le temps réel, non).
+        let mistral = json!({"data": [
+            {"id": "voxtral-mini-transcribe-3-0",
+             "capabilities": {"completion_chat": false, "audio_transcription": true}},
+            {"id": "voxtral-mini-transcribe-realtime-3",
+             "capabilities": {"completion_chat": false, "audio_transcription_realtime": true}},
+            {"id": "voxtral-mini-tts-3-0",
+             "capabilities": {"completion_chat": false, "audio_speech": true}},
+        ]})
+        .to_string();
+        let url = serve_seq(vec![http("200 OK", "", &mistral)]);
+        let found = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        let kinds: Vec<(&str, Capability)> = found
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.capability))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("voxtral-mini-transcribe-3-0", Capability::Transcription),
+                ("voxtral-mini-tts-3-0", Capability::Speech),
+            ]
+        );
+        assert_eq!((found.without_chat, found.untested), (1, 0));
+        // OpenRouter : listes filtrées à part, voix comprises ; un service qui
+        // ignore le filtre (liste ordinaire renvoyée) n'ajoute rien.
+        let listed = json!({"data": [{"id": "texte", "endpoints": ["/api/v1/chat/completions"]}]});
+        let stt = json!({"data": [{"id": "cohere/transcribe-2",
+            "endpoints": ["/api/v1/audio/transcriptions"],
+            "architecture": {"output_modalities": ["transcription"]}}]});
+        let tts = json!({"data": [{"id": "hexgrad/kokoro-82m",
+            "architecture": {"output_modalities": ["speech"]},
+            "supported_voices": ["ff_siwis", "af_bella"]}]});
+        let (url, rx) = testing::serve_routes(
+            vec![http("200 OK", "", listed.to_string()), chat("Bonjour !")],
+            vec![
+                (
+                    "output_modalities=transcription",
+                    http("200 OK", "", stt.to_string()),
+                ),
+                (
+                    "output_modalities=speech",
+                    http("200 OK", "", tts.to_string()),
+                ),
+            ],
+        );
+        let found = discover(TriageProtocol::Chat, &url, Some("sk-essai"), None).unwrap();
+        let summary: Vec<(&str, Capability, usize)> = found
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.capability, m.voices.len()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("texte", Capability::Text, 0),
+                ("cohere/transcribe-2", Capability::Transcription, 0),
+                ("hexgrad/kokoro-82m", Capability::Speech, 2),
+            ]
+        );
+        // Deux requêtes de la suite : la liste, puis l'essai du seul modèle
+        // de texte (l'écoute et la voix ne s'essaient pas).
+        assert!(rx.recv().unwrap().head.starts_with("GET /v1/models "));
+        assert!(
+            rx.recv()
+                .unwrap()
+                .head
+                .starts_with("POST /v1/chat/completions ")
+        );
+        let (url, _rx) = testing::serve_routes(
+            vec![http("200 OK", "", listed.to_string()), chat("Bonjour !")],
+            vec![("output_modalities", http("200 OK", "", listed.to_string()))],
+        );
+        let found = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        assert_eq!(found.models.len(), 1);
+    }
+
+    #[test]
+    fn discovery_tells_decision_models_from_chat_models() {
+        let list = r#"{"data":[{"id":"decision"},{"id":"bavard"}]}"#;
+        let url = serve_seq(vec![
+            http("200 OK", "connection: close\r\n", list),
+            chat(r#"{"answers":{"monde_en":{"noul":0.9}}}"#),
+            chat("Bonjour ! La tour Eiffel mesure en réalité 330 mètres."),
+        ]);
+        let found = discover(TriageProtocol::Chat, &url, Some("sk-essai"), None).unwrap();
+        assert_eq!(
+            found.models,
+            [
+                ServiceModel {
+                    id: "decision".into(),
+                    capability: Capability::Decision,
+                    ..ServiceModel::default()
+                },
+                ServiceModel {
+                    id: "bavard".into(),
+                    capability: Capability::Text,
+                    ..ServiceModel::default()
+                },
+            ]
+        );
+        assert_eq!(
+            (found.errors.len(), found.untested, found.without_chat),
+            (0, 0, 0)
+        );
+        // System One : pas de liste, le modèle est celui qu'on donne.
+        assert_eq!(
+            discover(TriageProtocol::SystemOne, &url, None, Some("  ")),
+            Err("nom du modèle à indiquer".to_owned())
+        );
+        let url = serve_seq(vec![http(
+            "200 OK",
+            "connection: close\r\n",
+            r#"{"answers":{"monde_en":{"noul":0.4}}}"#,
+        )]);
+        let one = discover(TriageProtocol::SystemOne, &url, None, Some("d3-mini")).unwrap();
+        assert_eq!(one.models[0].capability, Capability::Decision);
+    }
+
+    #[test]
+    fn a_long_catalog_is_listed_without_any_call() {
+        let direct = json!(["/api/v1/chat/completions", "/api/v1/messages"]);
+        let mut data: Vec<Value> = (0..12)
+            .map(|i| json!({"id": format!("m{i}"), "endpoints": direct}))
+            .collect();
+        data.push(json!({"id": "m0:batch", "endpoints": ["/api/v1/batches"]}));
+        data.push(json!({"id": "image", "architecture": {"output_modalities": ["image"]}}));
+        let list = json!({"data": data}).to_string();
+        // Une seule réponse : un essai échouerait.
+        let url = serve_seq(vec![http("200 OK", "connection: close\r\n", &list)]);
+        let mut found = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        assert_eq!((found.models.len(), found.untested), (12, 12));
+        assert_eq!(found.without_chat, 2);
+        assert!(found.errors.is_empty() && found.models.iter().all(|m| !m.tried()));
+        // Essais déjà faits : repris ; un refus ne l'est pas avec une autre clé.
+        let known = [
+            ServiceModel {
+                id: "m1".into(),
+                capability: Capability::Text,
+                ..ServiceModel::default()
+            },
+            ServiceModel {
+                id: "m2".into(),
+                refused: true,
+                error: "refusé".into(),
+                ..ServiceModel::default()
+            },
+        ];
+        keep_trials(&mut found.models, &known, false);
+        assert_eq!(found.models[1], known[0]);
+        assert!(!found.models[2].refused);
+        keep_trials(&mut found.models, &known, true);
+        assert_eq!(found.models[2], known[1]);
+    }
+
+    #[test]
+    fn an_anthropic_service_is_tried_in_its_own_format() {
+        let (url, rx) = serve(
+            http(
+                "200 OK",
+                "",
+                r#"{"data":[{"id":"claude","type":"model"}],"has_more":false}"#,
+            ),
+            Duration::ZERO,
+        );
+        let listed = catalog(TriageProtocol::Anthropic, &url, Some("sk-essai"), None);
+        assert_eq!(listed.unwrap()[0].id, "claude");
+        let request = rx.recv().unwrap().to_lowercase();
+        assert!(
+            request.starts_with("get /v1/models?limit=1000 "),
+            "{request}"
+        );
+        assert!(request.contains("x-api-key: sk-essai") && !request.contains("authorization"));
+        // Réponse faite de réflexion seule : c'est bien un modèle de texte.
+        let (url, rx) = serve(
+            http(
+                "200 OK",
+                "",
+                r#"{"type":"message","content":[],"stop_reason":"max_tokens"}"#,
+            ),
+            Duration::ZERO,
+        );
+        let m = ServiceModel {
+            id: "claude".into(),
+            ..ServiceModel::default()
+        };
+        let tried = try_model(TriageProtocol::Anthropic, &url, Some("sk-essai"), &m);
+        assert_eq!(
+            (tried.capability, tried.error.as_str()),
+            (Capability::Text, "")
+        );
+        let request = rx.recv().unwrap();
+        assert!(request.starts_with("POST /v1/messages "), "{request}");
+        assert!(request.contains("anthropic-version: 2023-06-01"));
+        assert!(request.contains("\"max_tokens\":256"));
+        let (url, _rx) = serve(
+            http(
+                "401 Unauthorized",
+                "",
+                r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+            ),
+            Duration::ZERO,
+        );
+        let tried = try_model(TriageProtocol::Anthropic, &url, Some("sk-essai"), &m);
+        assert_eq!(tried.capability, Capability::Unknown);
+        assert!(tried.error.contains("invalid x-api-key"), "{}", tried.error);
+    }
+
+    #[test]
+    fn aliases_are_grouped_and_models_without_chat_skipped() {
+        // Extrait de la liste de Mistral (2026-10-22), dans son ordre.
+        let list = json!({"data": [
+            {"id": "codestral-2508", "aliases": ["codestral-latest", "mistral-code-latest"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "codestral-latest", "aliases": ["codestral-2508", "mistral-code-latest"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "mistral-code-latest", "aliases": ["codestral-2508", "codestral-latest"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "mistral-medium-latest", "aliases": ["mistral-medium", "mistral-medium-2604"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "mistral-medium", "aliases": ["mistral-medium-latest", "mistral-medium-2604"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "mistral-medium-2604", "aliases": ["mistral-medium-latest", "mistral-medium"],
+             "capabilities": {"completion_chat": true}},
+            {"id": "mistral-embed-2312", "aliases": ["mistral-embed"],
+             "capabilities": {"completion_chat": false}},
+            {"id": "mistral-embed", "aliases": ["mistral-embed-2312"],
+             "capabilities": {"completion_chat": false}},
+            {"id": "mistral-moderation-2603", "aliases": [],
+             "capabilities": {"completion_chat": false}},
+        ]})
+        .to_string();
+        let refused = http(
+            "429 Too Many Requests",
+            "connection: close\r\nx-ratelimit-limit-req-minute: 0\r\n",
+            r#"{"object":"error","message":"Rate limit exceeded","type":"rate_limited"}"#,
+        );
+        let url = serve_seq(vec![
+            http("200 OK", "connection: close\r\n", &list),
+            chat("Je ne suis pas un modèle de décision."),
+            refused,
+        ]);
+        let found = discover(TriageProtocol::Chat, &url, Some("sk-essai"), None).unwrap();
+        // Deux modèles essayés (deux appels) : le nom daté est gardé.
+        assert_eq!(
+            found.models,
+            [
+                ServiceModel {
+                    id: "codestral-2508".into(),
+                    capability: Capability::Text,
+                    aliases: vec!["codestral-latest".into(), "mistral-code-latest".into()],
+                    ..ServiceModel::default()
+                },
+                ServiceModel {
+                    id: "mistral-medium-2604".into(),
+                    capability: Capability::Unknown,
+                    aliases: vec!["mistral-medium-latest".into(), "mistral-medium".into()],
+                    refused: true,
+                    error: "refusé pour cette clé (0 requête par minute permise)".into(),
+                    ..ServiceModel::default()
+                },
+            ]
+        );
+        assert_eq!((found.untested, found.without_chat), (0, 2));
+        assert_eq!(
+            found.errors,
+            [(
+                "mistral-medium-2604".to_owned(),
+                "refusé pour cette clé (0 requête par minute permise)".to_owned()
+            )]
+        );
+        // HTTP 403 (modèle « Labs » non activé) : refusé aussi, raison gardée.
+        let url = serve_seq(vec![
+            http(
+                "200 OK",
+                "connection: close\r\n",
+                r#"{"data":[{"id":"labs-1"}]}"#,
+            ),
+            http(
+                "403 Forbidden",
+                "connection: close\r\n",
+                r#"{"message":"Model labs-1 is a Labs model.","type":"invalid_request"}"#,
+            ),
+        ]);
+        let labs = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        assert!(labs.models[0].refused);
+        assert_eq!(
+            labs.errors[0].1,
+            "refusé pour cette clé : Model labs-1 is a Labs model."
+        );
+        // HTTP 402 (compte Mistral sans abonnement, 2026-12-17).
+        let url = serve_seq(vec![
+            http(
+                "200 OK",
+                "connection: close\r\n",
+                r#"{"data":[{"id":"ministral-14b-2512"}]}"#,
+            ),
+            http(
+                "402 Payment Required",
+                "connection: close\r\n",
+                r#"{"message":"You need a subscription to access this API."}"#,
+            ),
+        ]);
+        let unpaid = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        assert!(unpaid.models[0].refused);
+        assert_eq!(unpaid.models[0].short_error(), needs_payment());
+        assert!(unpaid.models[0].error.ends_with("access this API."));
+        // Un 429 passager (sans limite à 0) n'est pas un refus.
+        let url = serve_seq(vec![
+            http(
+                "200 OK",
+                "connection: close\r\n",
+                r#"{"data":[{"id":"sature"}]}"#,
+            ),
+            http(
+                "429 Too Many Requests",
+                "connection: close\r\nx-ratelimit-limit-req-minute: 188\r\n",
+                r#"{"message":"Rate limit exceeded"}"#,
+            ),
+        ]);
+        let busy = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        assert!(!busy.models[0].refused);
+        assert_eq!(busy.errors[0].1, "HTTP 429 : Rate limit exceeded");
+        // Rien que des modèles sans conversation.
+        let url = serve_seq(vec![http(
+            "200 OK",
+            "connection: close\r\n",
+            r#"{"data":[{"id":"e","capabilities":{"completion_chat":false}}]}"#,
+        )]);
+        assert_eq!(
+            discover(TriageProtocol::Chat, &url, None, None),
+            Err("aucun modèle de conversation annoncé".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_sample_answer_is_capped_only_during_discovery() {
+        let answer = || chat("Bonjour ! Une longue réponse…");
+        let (url, rx) = serve(answer(), Duration::ZERO);
+        assert_eq!(
+            recognize(TriageProtocol::Chat, &url, "bavard", None),
+            Ok(Capability::Text)
+        );
+        let sent = rx.recv().unwrap();
+        let body: Value = serde_json::from_str(sent.split_once("\n\n").unwrap().1).unwrap();
+        assert_eq!(body["max_tokens"], 256);
+        // Le tri lui-même n'en met pas (mesures faites ainsi).
+        let ep = DecisionEndpoint {
+            protocol: TriageProtocol::Chat,
+            ..local(&url)
+        };
+        let (url, rx) = serve(answer(), Duration::ZERO);
+        let client = TriageClient::new(
+            &DecisionEndpoint {
+                base_url: url,
+                ..ep
+            },
+            None,
+        );
+        assert!(client.judge("x").is_err());
+        let sent = rx.recv().unwrap();
+        let body: Value = serde_json::from_str(sent.split_once("\n\n").unwrap().1).unwrap();
+        assert!(body.get("max_tokens").is_none());
+    }
+
+    #[test]
+    fn dated_names_are_recognized() {
+        assert!(dated("ministral-14b-2512") && dated("mistral-medium-2604"));
+        assert!(!dated("ministral-14b-latest") && !dated("labs-leanstral-1-5-1"));
+        assert!(!dated("mistral-medium-3.5") && !dated("gpt-4o"));
+    }
+
+    /// Passerelle réelle (`VOXBRIDGE_TEST_GATEWAY`, clé `VOXBRIDGE_TRIAGE_API_KEY`) :
+    /// `cargo test -- --ignored discovery_on_a_real_gateway`. Un appel par modèle.
+    #[test]
+    #[ignore]
+    fn discovery_on_a_real_gateway() {
+        let url = std::env::var("VOXBRIDGE_TEST_GATEWAY").expect("VOXBRIDGE_TEST_GATEWAY");
+        let key = std::env::var("VOXBRIDGE_TRIAGE_API_KEY").ok();
+        let found = discover(TriageProtocol::Chat, &url, key.as_deref(), None).unwrap();
+        for m in &found.models {
+            println!(
+                "{} : {:?}{} ; alias {:?}",
+                m.id,
+                m.capability,
+                if m.refused { ", refusé" } else { "" },
+                m.aliases
+            );
+        }
+        for (id, e) in &found.errors {
+            println!("{id} : {e}");
+        }
+        println!(
+            "{} pas essayés, {} sans conversation",
+            found.untested, found.without_chat
+        );
+        // Service sans modèle de décision (Mistral) : VOXBRIDGE_TEST_TEXT_ONLY=1.
+        if std::env::var_os("VOXBRIDGE_TEST_TEXT_ONLY").is_none() {
+            assert!(
+                found
+                    .models
+                    .iter()
+                    .any(|m| m.capability == Capability::Decision)
+            );
+        }
+        assert!(!found.models.is_empty());
+    }
+
+    #[test]
+    fn models_are_listed_without_following_redirects() {
+        let (url, rx) = serve(
+            http(
+                "200 OK",
+                "",
+                r#"{"object":"list","data":[{"id":"d3-mini","object":"model"}]}"#,
+            ),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            list_models(&url, Some("sk-essai")),
+            Ok(vec!["d3-mini".to_owned()])
+        );
+        let request = rx.recv().unwrap();
+        assert!(request.starts_with("GET /v1/models HTTP/1.1"), "{request}");
+        assert!(
+            request
+                .to_lowercase()
+                .contains("authorization: bearer sk-essai")
+        );
+        let (url, _rx) = serve(
+            http(
+                "307 Temporary Redirect",
+                "location: https://exemple.invalid/\r\n",
+                "",
+            ),
+            Duration::ZERO,
+        );
+        assert!(
+            list_models(&url, None)
+                .unwrap_err()
+                .contains("redirection refusée")
+        );
+    }
+}

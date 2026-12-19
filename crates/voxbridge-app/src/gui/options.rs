@@ -14,11 +14,11 @@ use voxbridge_core::usages::{Sink, Usage, sink_of};
 use super::VoxApp;
 use super::models_page::{block, line, unused, used_by};
 use super::text_models::fold;
-use crate::assistant::triage::{self, DISCOVER_MAX, Discovery};
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Badge, Button};
 use crate::secrets;
+use crate::services::discovery::{self, DISCOVER_MAX, Discovery};
 use crate::theme::{self, pal, regular};
 
 /// Découverte en cours (« Tester et découvrir ») : vide tant qu'elle tourne.
@@ -131,9 +131,9 @@ fn spawn_discovery(
     std::thread::spawn(move || {
         let same_key = key.is_none();
         let key = key.or_else(|| id.as_deref().and_then(secrets::service_key));
-        let mut result = triage::discover(protocol, &base_url, key.as_deref(), model.as_deref());
+        let mut result = discovery::discover(protocol, &base_url, key.as_deref(), model.as_deref());
         if let Ok(d) = &mut result {
-            triage::keep_trials(&mut d.models, &known, same_key);
+            discovery::keep_trials(&mut d.models, &known, same_key);
         }
         if let Ok(mut r) = out.lock() {
             *r = Some(result);
@@ -164,6 +164,18 @@ fn capability_label(m: &ServiceModel) -> (String, egui::Color32) {
             p.local,
         ),
         Capability::Text => (tr("texte", "text", "文本").into(), p.local),
+        Capability::Transcription => (tr("écoute", "listening", "语音识别").into(), p.local),
+        Capability::Speech => {
+            let text = match m.voices.len() {
+                0 => tr("voix", "voice", "语音").into(),
+                n => tr(
+                    format!("voix ({n} au choix)"),
+                    format!("voice ({n} to choose from)"),
+                    format!("语音（{n} 种可选）"),
+                ),
+            };
+            (text, p.local)
+        }
         Capability::Unknown if !m.error.is_empty() => (
             tr(
                 format!("pas de réponse : {}", m.short_error()),
@@ -295,7 +307,7 @@ impl ModelList {
         let (base_url, ctx) = (base_url.trim().to_owned(), ctx.clone());
         std::thread::spawn(move || {
             let key = key.or_else(|| id.as_deref().and_then(secrets::service_key));
-            let done = triage::try_model(protocol, &base_url, key.as_deref(), &m);
+            let done = discovery::try_model(protocol, &base_url, key.as_deref(), &m);
             if let Ok(mut s) = slot.lock() {
                 *s = Some(done);
             }
@@ -552,7 +564,7 @@ impl VoxApp {
                 Ok(mut d) => {
                     if let Some(s) = self.cfg.services.iter_mut().find(|s| s.id == id) {
                         // Essais finis pendant la découverte.
-                        triage::keep_trials(&mut d.models, &s.models, true);
+                        discovery::keep_trials(&mut d.models, &s.models, true);
                         s.models = d.models;
                     }
                     self.assistant.keys_changed();
@@ -580,43 +592,33 @@ impl VoxApp {
         list: &[Usage],
     ) {
         let p = pal();
-        let usable_of = |c: Capability| {
-            service
-                .models
-                .iter()
-                .filter(|m| !m.refused && m.capability == c)
-                .count()
-        };
-        let (decision, text) = (usable_of(Capability::Decision), usable_of(Capability::Text));
+        let usable = service.models.iter().filter(|m| usable(m)).count();
         let plural = |n: usize| if n > 1 { "s" } else { "" };
-        let badge = match (service.models.is_empty(), decision, text) {
+        let badge = match (service.models.is_empty(), usable) {
             (true, ..) => Badge::new(
                 icons::CLOCK,
                 tr("Pas encore essayé", "Not tried yet", "尚未测试"),
                 p.faint,
             ),
-            (false, 0, 0) if !service.models.iter().any(ServiceModel::tried) => Badge::new(
+            (false, 0) if !service.models.iter().any(ServiceModel::tried) => Badge::new(
                 icons::WARNING,
                 tr("Modèles à essayer", "Models to try", "模型待测试"),
                 p.warn,
             ),
-            (false, 0, 0) => Badge::new(
+            (false, 0) => Badge::new(
                 icons::WARNING,
                 tr("Aucun modèle utilisable", "No usable model", "没有可用模型"),
                 p.warn,
             ),
-            (false, d, t) => {
-                let n = d + t;
-                Badge::new(
-                    icons::CHECK_CIRCLE,
-                    tr(
-                        format!("{n} modèle{} utilisable{}", plural(n), plural(n)),
-                        format!("{n} usable model{}", plural(n)),
-                        format!("{n} 个可用模型"),
-                    ),
-                    p.local,
-                )
-            }
+            (false, n) => Badge::new(
+                icons::CHECK_CIRCLE,
+                tr(
+                    format!("{n} modèle{} utilisable{}", plural(n), plural(n)),
+                    format!("{n} usable model{}", plural(n)),
+                    format!("{n} 个可用模型"),
+                ),
+                p.local,
+            ),
         };
         let host = match sink_of(&service.base_url) {
             Sink::Remote(host) => host,
@@ -1193,6 +1195,7 @@ mod tests {
             aliases: vec!["grand".into()],
             refused: true,
             error: "HTTP 429 : quota".into(),
+            voices: vec!["une".into()],
         };
         let f = forgotten(&m);
         assert!(!f.tried());

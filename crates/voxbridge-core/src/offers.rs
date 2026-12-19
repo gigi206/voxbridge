@@ -41,6 +41,8 @@ pub enum State {
     Incomplete,
     /// Le service choisi a été retiré des Options.
     ServiceGone,
+    /// Le modèle fait autre chose (un modèle de voix choisi pour écouter…).
+    WrongKind,
     /// Rien ne répond, mais voxbridge lance le serveur avec l'assistant
     /// (`crate::local_decision`).
     OnDemand,
@@ -57,6 +59,7 @@ impl State {
                 | State::Unreachable(_)
                 | State::Incomplete
                 | State::ServiceGone
+                | State::WrongKind
         )
     }
 }
@@ -125,15 +128,23 @@ pub fn text(
         _ if !key => State::NoKey,
         None => State::NotListed,
         Some(m) if m.refused => State::Refused,
-        Some(m) if m.capability == Capability::Text => State::Ready,
-        // Pas reconnu comme modèle de texte : rien ne le garantit.
-        Some(_) => State::Unchecked,
+        Some(m) => kind_state(m.capability, Capability::Text),
     };
     Offer {
         service: s.name,
         model: ep.model,
         sink: sink_of(&s.base_url),
         state,
+    }
+}
+
+/// État d'un modèle de service d'après son genre : pas reconnu de ce genre,
+/// rien ne le garantit.
+pub fn kind_state(have: Capability, wanted: Capability) -> State {
+    match have.serves(wanted) {
+        Some(true) => State::Ready,
+        Some(false) => State::WrongKind,
+        None => State::Unchecked,
     }
 }
 
@@ -282,7 +293,7 @@ mod tests {
             capability,
             aliases: vec![format!("{}-latest", id.trim_end_matches("-2512"))],
             refused,
-            error: String::new(),
+            ..ServiceModel::default()
         };
         vec![ServiceConfig {
             id: "s1".into(),

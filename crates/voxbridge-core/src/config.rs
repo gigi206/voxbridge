@@ -773,8 +773,9 @@ pub struct DecisionRef {
     pub threshold: u8,
 }
 
-/// Ce que sait faire un modèle d'un service (reconnu par « Tester et
-/// découvrir »).
+/// Ce que sait faire un modèle d'un service : décision et texte reconnus
+/// par un essai (« Tester et découvrir »), écoute et voix annoncées par la
+/// liste du service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Capability {
@@ -783,9 +784,44 @@ pub enum Capability {
     /// Répond en texte libre : modèle de texte de l'assistant (fiches,
     /// « à dire »).
     Text,
-    /// Pas essayé, ou réponse inattendue.
+    /// Parole → texte (`/audio/transcriptions`).
+    Transcription,
+    /// Texte → parole (`/audio/speech`).
+    Speech,
+    /// Pas essayé, réponse inattendue, ou genre qu'une version plus récente
+    /// a écrit.
     #[default]
+    #[serde(other)]
     Unknown,
+}
+
+impl Capability {
+    /// Genre de modèle qui sert ce rôle chez un service.
+    pub fn for_role(role: crate::catalog::Role) -> Option<Self> {
+        use crate::catalog::Role;
+        match role {
+            Role::Triage => Some(Self::Decision),
+            Role::Text | Role::Translate => Some(Self::Text),
+            Role::Listen => Some(Self::Transcription),
+            Role::Voice => Some(Self::Speech),
+            Role::ListenTranslate | Role::Interpret | Role::Speakers => None,
+        }
+    }
+
+    /// Un modèle de ce genre sert-il là où `wanted` est demandé ? `None` :
+    /// on ne sait pas (pas essayé, ou décision et texte, que l'essai ne
+    /// sépare pas toujours) ; non quand l'un des deux est l'écoute ou la voix,
+    /// que la liste du service dit sûrement.
+    pub fn serves(self, wanted: Self) -> Option<bool> {
+        let audio = |c: Self| matches!(c, Self::Transcription | Self::Speech);
+        if self == wanted {
+            Some(true)
+        } else if self != Self::Unknown && (audio(self) || audio(wanted)) {
+            Some(false)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -804,6 +840,10 @@ pub struct ServiceModel {
     /// ou n'a pas été essayé.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error: String,
+    /// Voix d'un modèle de voix, quand le service les liste (OpenRouter :
+    /// `supported_voices`) ; vide : à donner à la main.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub voices: Vec<String>,
 }
 
 impl ServiceModel {
@@ -1450,8 +1490,18 @@ mod tests {
                     id: "texte-2512".into(),
                     capability: Capability::Text,
                     aliases: vec!["texte-latest".into()],
-                    refused: false,
-                    error: String::new(),
+                    ..ServiceModel::default()
+                },
+                ServiceModel {
+                    id: "ecoute".into(),
+                    capability: Capability::Transcription,
+                    ..ServiceModel::default()
+                },
+                ServiceModel {
+                    id: "voix".into(),
+                    capability: Capability::Speech,
+                    voices: vec!["ff_siwis".into(), "fr-FR-Soleil".into()],
+                    ..ServiceModel::default()
                 },
                 ServiceModel {
                     id: "grand-2604".into(),
@@ -1470,6 +1520,9 @@ mod tests {
             (newer.id.as_str(), newer.capability),
             ("m", Capability::Text)
         );
+        // Un genre inconnu aussi : le modèle reste, à réessayer.
+        let later: ServiceModel = toml::from_str("id = \"m\"\ncapability = \"vision\"\n").unwrap();
+        assert_eq!(later.capability, Capability::Unknown);
     }
 
     #[test]

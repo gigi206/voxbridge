@@ -88,7 +88,46 @@ fn load_from(dir: &Path, set_aside: bool) -> (AppConfig, Stored, Option<String>)
             migrate(dir, &mut warnings)
         }
         Ok(text) => match file::from_text(&text) {
-            Ok(settings) => settings,
+            Ok(settings) => {
+                if settings.newer() {
+                    warnings.push(
+                        tr(
+                            "Réglages écrits par une version plus récente de voxbridge : lus, mais \
+                             aucun changement ne sera enregistré.",
+                            "Settings written by a newer version of voxbridge: read, but no \
+                             change will be saved.",
+                            "设置由较新版本的 voxbridge 写入：已读取，但不会保存任何更改。",
+                        )
+                        .to_owned(),
+                    );
+                }
+                settings
+            }
+            // Ce qu'une version plus récente a écrit ne se lit pas ici : le
+            // fichier reste à elle, rien ne s'y enregistre.
+            Err(e) if file::written_version(&text).is_some_and(|v| v > file::VERSION) => {
+                let why = e.message();
+                warnings.push(tr(
+                    format!(
+                        "{NEW} écrit par une version plus récente de voxbridge, illisible ici \
+                         ({why}) : réglages repris de {OLD}, fichier laissé tel quel ; aucun \
+                         changement ne sera enregistré."
+                    ),
+                    format!(
+                        "{NEW} written by a newer version of voxbridge, unreadable here \
+                         ({why}): settings taken from {OLD}, file left as is; no change will \
+                         be saved."
+                    ),
+                    format!(
+                        "{NEW} 由较新版本的 voxbridge 写入，此处无法读取（{why}）：已沿用 {OLD} \
+                         中的设置，文件保持原样；不会保存任何更改。"
+                    ),
+                ));
+                Settings {
+                    version: file::written_version(&text).unwrap_or(file::VERSION),
+                    ..migrate(dir, &mut warnings)
+                }
+            }
             Err(e) => {
                 let kept = if set_aside {
                     let backup = dir.join(format!("{NEW}.bak"));
@@ -175,18 +214,6 @@ fn activity_name(a: Activity) -> &'static str {
 /// Ce que l'utilisateur doit savoir des réglages lus.
 fn describe(settings: &Settings) -> Vec<String> {
     let mut lines = Vec::new();
-    if settings.newer() {
-        lines.push(
-            tr(
-                "Réglages écrits par une version plus récente de voxbridge : lus, mais aucun \
-                 changement ne sera enregistré.",
-                "Settings written by a newer version of voxbridge: read, but no change will be \
-                 saved.",
-                "设置由较新版本的 voxbridge 写入：已读取，但不会保存任何更改。",
-            )
-            .to_owned(),
-        );
-    }
     let (shared, other): (Vec<_>, Vec<_>) = settings
         .unprojected
         .iter()
@@ -414,9 +441,14 @@ mod tests {
     fn a_newer_file_is_read_but_never_rewritten() {
         let dir = temp_dir("settings-plus-recent");
         let cfg = old_config();
+        let (now, later) = (file::VERSION, file::VERSION + 1);
         let text = file::to_text(&cfg, &Chains::from_config(&cfg))
             .unwrap()
-            .replacen("version = 1", "version = 2", 1);
+            .replacen(
+                &format!("version = {now}"),
+                &format!("version = {later}"),
+                1,
+            );
         std::fs::write(dir.join(NEW), &text).unwrap();
         let (read, mut stored, warning) = load_from(&dir, true);
         assert_eq!(read, cfg);
@@ -425,6 +457,18 @@ mod tests {
         changed.outgoing.mic = None;
         assert!(save_to(&dir, &read, &changed, &mut stored).is_err());
         assert_eq!(std::fs::read_to_string(dir.join(NEW)).unwrap(), text);
+        // Illisible ici (un réglage qu'elle seule connaît) : ni mis de côté,
+        // ni réécrit ; les réglages viennent de `config.toml`.
+        assert!(text.contains("\ntheme = \""));
+        let unknown = text.replacen("\ntheme = \"", "\ntheme = 3 # \"", 1);
+        std::fs::write(dir.join(NEW), &unknown).unwrap();
+        write_old(&dir, &cfg);
+        let (read, mut stored, warning) = load_from(&dir, true);
+        assert_eq!(read, cfg);
+        assert!(warning.unwrap().contains("illisible ici"));
+        assert!(save_to(&dir, &read, &changed, &mut stored).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(NEW)).unwrap(), unknown);
+        assert!(!dir.join(format!("{NEW}.bak")).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

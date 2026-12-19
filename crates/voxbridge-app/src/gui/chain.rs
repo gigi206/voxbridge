@@ -557,6 +557,7 @@ pub(super) fn state_text(state: &State) -> String {
         State::Unreachable(_) => tr("injoignable", "unreachable", "无法连接").into(),
         State::Incomplete => tr("à compléter", "incomplete", "待补全").into(),
         State::ServiceGone => tr("service retiré", "service removed", "服务已移除").into(),
+        State::WrongKind => tr("pas fait pour cela", "not made for this", "不适用于此").into(),
         _ => String::new(),
     }
 }

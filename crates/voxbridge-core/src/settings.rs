@@ -13,7 +13,8 @@ use crate::config::AppConfig;
 
 /// Version du format ; un fichier d'une version plus récente se lit, mais
 /// ne se réécrit pas (ce qu'elle seule connaît serait perdu).
-pub const VERSION: u32 = 1;
+/// 2 : modèles d'écoute et de voix des services, et leurs voix.
+pub const VERSION: u32 = 2;
 
 /// Champs de `config.toml` que les chaînes possèdent, absents de
 /// `settings.toml` (la section entière quand il n'en reste rien).
@@ -158,6 +159,14 @@ pub fn to_text(cfg: &AppConfig, chains: &Chains) -> Result<String, toml::ser::Er
     })
 }
 
+/// Version écrite dans `settings.toml`, même s'il ne se lit pas en entier
+/// (écrit par une version plus récente) ; aucune : texte illisible ou sans
+/// version.
+pub fn written_version(text: &str) -> Option<u32> {
+    let table: toml::Table = toml::from_str(text).ok()?;
+    u32::try_from(table.get("version")?.as_integer()?).ok()
+}
+
 /// Lit `settings.toml`. Un champ des chaînes écrit à l'ancienne (à la main)
 /// est ignoré : les chaînes font foi.
 pub fn from_text(text: &str) -> Result<Settings, toml::de::Error> {
@@ -249,7 +258,10 @@ mod tests {
         assert!(!rest.contains_key("gemini"), "{rest}");
         assert!(!rest["assistant"].as_table().unwrap().contains_key("triage"));
         let text = to_text(&AppConfig::default(), &Chains::default()).unwrap();
-        assert!(text.starts_with("version = 1\n"), "{text}");
+        assert!(
+            text.starts_with(&format!("version = {VERSION}\n")),
+            "{text}"
+        );
     }
 
     /// Essai sur une configuration réelle (copie), si on la donne :
@@ -333,11 +345,17 @@ mod tests {
     fn versions_and_hand_written_fields() {
         let cfg = AppConfig::default();
         let text = to_text(&cfg, &Chains::from_config(&cfg)).unwrap();
-        let unversioned = text.replacen("version = 1\n", "", 1);
+        let current = format!("version = {VERSION}\n");
+        let unversioned = text.replacen(&current, "", 1);
         assert_eq!(from_text(&unversioned).unwrap().version, VERSION);
-        let newer = from_text(&text.replacen("version = 1", "version = 2", 1)).unwrap();
+        let later = format!("version = {}\n", VERSION + 1);
+        let newer = from_text(&text.replacen(&current, &later, 1)).unwrap();
         assert!(newer.newer());
         assert_eq!(newer.cfg, cfg);
+        assert_eq!(written_version(&text), Some(VERSION));
+        assert_eq!(written_version("version = 9\ntheme = 3\n"), Some(9));
+        assert_eq!(written_version("theme = \"dark\""), None);
+        assert_eq!(written_version("version = "), None);
         // Un champ des chaînes écrit à l'ancienne ne compte pas.
         let hand = format!("{text}\n[gemini]\nmodel = \"à-la-main\"\n");
         assert_eq!(from_text(&hand).unwrap().cfg, cfg);
