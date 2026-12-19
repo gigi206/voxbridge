@@ -891,7 +891,18 @@ pub struct ServiceConfig {
 /// Nom d'un modèle d'un service, partout où il s'affiche : « modèle ·
 /// service », comme le nom d'un modèle Gemini vient en premier.
 fn model_label(model: &str, service: &str) -> String {
-    format!("{model} · {service}")
+    format!("{} · {service}", shown_model(model))
+}
+
+/// Un modèle à l'écran : son identifiant, sauf un chemin de fichier (llama.cpp
+/// nomme son modèle par le chemin donné à `-m`) réduit au nom du fichier.
+/// L'identifiant entier reste celui qui est envoyé.
+pub fn shown_model(id: &str) -> &str {
+    if id.starts_with('/') {
+        id.rsplit('/').next().unwrap_or(id)
+    } else {
+        id
+    }
 }
 
 impl ServiceConfig {
@@ -1413,6 +1424,20 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_named_by_its_file_shows_the_file_name() {
+        let path = "/home/u/.cache/models/Hy-MT3-1.8B-Q4_K_M.gguf";
+        assert_eq!(shown_model(path), "Hy-MT3-1.8B-Q4_K_M.gguf");
+        assert_eq!(
+            shown_model("mistralai/mistral-small"),
+            "mistralai/mistral-small"
+        );
+        assert_eq!(
+            model_label(path, "Llama maison"),
+            "Hy-MT3-1.8B-Q4_K_M.gguf · Llama maison"
+        );
+    }
 
     #[test]
     fn local_engines_know_some_languages_only() {

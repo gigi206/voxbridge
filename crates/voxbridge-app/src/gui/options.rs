@@ -629,8 +629,12 @@ fn model_row(
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let name = RichText::new(&m.id).font(regular(13.5)).color(p.text);
-            ui.add(egui::Label::new(name).truncate());
+            let shown = voxbridge_core::config::shown_model(&m.id);
+            let name = RichText::new(shown).font(regular(13.5)).color(p.text);
+            let name = ui.add(egui::Label::new(name).truncate());
+            if shown != m.id {
+                name.on_hover_text(&m.id);
+            }
             let alias = match m.aliases.as_slice() {
                 [] => return,
                 [one] => tr(
