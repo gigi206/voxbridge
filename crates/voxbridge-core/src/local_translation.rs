@@ -244,9 +244,12 @@ struct Segment {
     /// Traduction précédente de la fin ouverte et son anglais (accord).
     prev_tr: String,
     prev_src: String,
-    /// Texte définitif : bornes, provisoire, traduction du reste.
+    /// Texte définitif : bornes, provisoire, traduction du reste, et ce
+    /// reste (une traduction d'un texte définitif réécrit depuis ne compte
+    /// plus).
     last: Option<(Option<f64>, Option<f64>, bool)>,
     final_tr: Option<String>,
+    final_src: String,
     shown: String,
     /// Texte d'origine définitif, rendu avec sa traduction.
     source: String,
@@ -466,12 +469,15 @@ impl Streaming {
         let s = self.segments.entry(id).or_default();
         s.source = text.to_owned();
         if s.last.is_some() {
-            // Texte définitif réécrit (Cohere) : tout est retraduit.
+            // Texte définitif réécrit (Cohere, ou coupé par voix) : tout est
+            // retraduit ; ce qui attendait l'ancien ne sert plus.
             s.last = Some(span);
             s.frozen.clear();
             s.frozen_tr.clear();
             s.final_tr = None;
+            s.final_src = text.to_owned();
             s.reset_tail();
+            self.jobs.retain(|j| j.segment != id);
             self.jobs.push_back(Job {
                 segment: id,
                 kind: JobKind::Final,
@@ -494,6 +500,7 @@ impl Streaming {
         // servent plus (la suite viendra dans le segment suivant).
         self.jobs
             .retain(|j| !(j.segment == id && matches!(j.kind, JobKind::Frozen(n) if n >= keep)));
+        s.final_src = rest.clone();
         self.jobs.push_back(Job {
             segment: id,
             kind: JobKind::Final,
@@ -531,7 +538,12 @@ impl Streaming {
                 }
                 s.frozen_tr.insert(n, fr);
             }
-            JobKind::Final => s.final_tr = Some(fr),
+            JobKind::Final => {
+                if job.text != s.final_src {
+                    return Vec::new();
+                }
+                s.final_tr = Some(fr);
+            }
             JobKind::Tail => {
                 if s.last.is_some() || (job.text != s.tail && !s.tail.starts_with(&job.text)) {
                     return Vec::new();
@@ -759,6 +771,53 @@ mod tests {
         assert_eq!(
             s.done(&job, "BON.".into()),
             [fin(3, "BON."), original(3, "Good text.")]
+        );
+    }
+
+    /// Texte provisoire, puis définitif réécrit pendant que le provisoire se
+    /// traduit : la traduction du provisoire, arrivée après, ne passe pas
+    /// pour celle du définitif.
+    #[test]
+    fn a_translation_of_a_rewritten_text_arriving_late_is_dropped() {
+        let mut s = Streaming::new();
+        s.push(SttEvent::Final {
+            id: 4,
+            text: "One two, three four".into(),
+            start: Some(0.0),
+            end: Some(1.0),
+            provisional: true,
+        });
+        let stale = s.next_job().unwrap();
+        s.push(fin(4, "One two."));
+        assert!(s.done(&stale, "UN DEUX, TROIS QUATRE".into()).is_empty());
+        let job = s.next_job().unwrap();
+        assert_eq!((job.kind, job.text.as_str()), (JobKind::Final, "One two."));
+        assert_eq!(
+            s.done(&job, "UN DEUX.".into()),
+            [fin(4, "UN DEUX."), original(4, "One two.")]
+        );
+        assert!(s.next_job().is_none());
+    }
+
+    /// Le texte provisoire attend sa traduction quand le définitif arrive :
+    /// seule celle du définitif est demandée.
+    #[test]
+    fn a_rewritten_text_drops_the_waiting_translations_of_the_old_one() {
+        let mut s = Streaming::new();
+        s.push(partial(5, "Hello there. How are"));
+        s.push(SttEvent::Final {
+            id: 5,
+            text: "Hello there. How are you".into(),
+            start: None,
+            end: None,
+            provisional: true,
+        });
+        s.push(fin(5, "Hello there."));
+        let jobs: Vec<Job> = std::iter::from_fn(|| s.next_job()).collect();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            (jobs[0].kind, jobs[0].text.as_str()),
+            (JobKind::Final, "Hello there.")
         );
     }
 
