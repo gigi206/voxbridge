@@ -57,12 +57,10 @@ fn gemini_models(step: &Step) -> Vec<String> {
         .collect()
 }
 
-/// Voix locale choisie, en tête ou en dernier relais (Pocket s'il n'y en a
-/// pas encore).
-fn local_choice(step: &Step) -> LocalVoice {
-    step.picks()
-        .find_map(|p| p.engine.local_voice())
-        .unwrap_or(LocalVoice::Pocket)
+/// Voix locale de la chaîne, en tête ou en dernier relais ; aucune : la
+/// lecture s'arrête quand les voix en ligne ne peuvent plus lire.
+fn local_choice(step: &Step) -> Option<LocalVoice> {
+    step.picks().find_map(|p| p.engine.local_voice())
 }
 
 /// Relais de la voix en ligne : une autre voix en ligne ou aucune, puis la
@@ -120,8 +118,9 @@ impl VoxApp {
 
     /// La voix locale qui lit vraiment : siwis ne lit que le français,
     /// Pocket lit à sa place ailleurs.
+    /// La voix locale qui lirait (Pocket si la chaîne n'en a pas encore).
     fn local_voice_used(&self) -> LocalVoice {
-        match local_choice(&self.reading_step()) {
+        match local_choice(&self.reading_step()).unwrap_or(LocalVoice::Pocket) {
             LocalVoice::Siwis if self.cfg.reader.language.primary() != "fr" => LocalVoice::Pocket,
             voice => voice,
         }
@@ -430,20 +429,28 @@ impl VoxApp {
         }
     }
 
-    /// Le relais : une autre voix en ligne (un autre modèle Gemini a son
-    /// quota à part), puis la voix sur cet ordinateur.
+    /// Le relais tel que la chaîne le dit : une autre voix en ligne (un
+    /// autre modèle Gemini a son quota à part), puis la voix sur cet
+    /// ordinateur.
     fn relay_tile(&mut self, cs: &ChainState) -> Tile {
-        let local = self.local_relay_pick();
-        let relay = online_picks(&self.reading_step()).get(1).cloned();
+        let step = self.reading_step();
+        let relay = online_picks(&step).get(1).cloned();
+        let local = local_choice(&step).map(|_| self.local_relay_pick());
         // La pastille du premier relais ; la voix locale passe devant s'il
         // lui manque quelque chose (à télécharger).
-        let badge = match (cs.availability(Slot::Voice, &local), &relay) {
-            (Availability::Ready, Some(pick)) => self.pick_badge(cs, Slot::Voice, pick),
-            _ => self.pick_badge(cs, Slot::Voice, &local),
+        let badge = match (&relay, &local) {
+            (Some(_), Some(local))
+                if cs.availability(Slot::Voice, local) != Availability::Ready =>
+            {
+                self.pick_badge(cs, Slot::Voice, local)
+            }
+            (Some(pick), _) => self.pick_badge(cs, Slot::Voice, pick),
+            (None, Some(local)) => self.pick_badge(cs, Slot::Voice, local),
+            (None, None) => None,
         };
-        let local_name = self.local_relay_name();
-        let (name, detail) = match &relay {
-            Some(pick) => (
+        let local_name = local.as_ref().map(|_| self.local_relay_name());
+        let (name, detail) = match (&relay, local_name) {
+            (Some(pick), Some(local_name)) => (
                 self.pick_name(pick),
                 tr(
                     format!("Puis {local_name}, sur cet ordinateur."),
@@ -451,12 +458,30 @@ impl VoxApp {
                     format!("然后是本机的 {local_name}。"),
                 ),
             ),
-            None => (
+            (Some(pick), None) => (
+                self.pick_name(pick),
+                tr(
+                    "Le dernier : aucune voix sur cet ordinateur derrière lui.",
+                    "The last one: no voice on this computer behind it.",
+                    "最后一个：其后没有本机声音。",
+                )
+                .into(),
+            ),
+            (None, Some(local_name)) => (
                 local_name,
                 tr(
                     "Quand la voix en ligne ne peut plus lire.",
                     "When the online voice can no longer read.",
                     "在线声音无法朗读时使用。",
+                )
+                .into(),
+            ),
+            (None, None) => (
+                tr("Aucun", "None", "无").into(),
+                tr(
+                    "Si la voix en ligne ne peut plus lire, la lecture s'arrête.",
+                    "If the online voice can no longer read, reading stops.",
+                    "在线声音无法朗读时，朗读会停止。",
                 )
                 .into(),
             ),
@@ -683,8 +708,18 @@ impl VoxApp {
     /// nom à écrire quand il ne la donne pas ; et « Écouter ».
     fn service_voices(&mut self, ui: &mut Ui, step: &Step) {
         ui.add_space(6.0);
-        kit::list_label(ui, tr("Voix", "Voice", "声音"));
         let pick = step.pick.clone();
+        // Nommée d'après le modèle, sous le titre « Voix » de la liste.
+        let model = pick.model.as_deref().unwrap_or_default();
+        let short = model.rsplit('/').next().unwrap_or(model);
+        kit::list_label(
+            ui,
+            &tr(
+                format!("Voix de {short}"),
+                format!("{short} voice"),
+                format!("{short} 的声音"),
+            ),
+        );
         let listed = catalog::service_model(&pick, &self.cfg.services)
             .map(|m| m.voices.clone())
             .unwrap_or_default();
@@ -844,7 +879,7 @@ impl VoxApp {
     /// ou siwis).
     fn local_voice_model(&self) -> Option<LocalModel> {
         let (lang, pocket) = (&self.cfg.reader.language, self.reading_pocket_voice());
-        let choice = local_choice(&self.reading_step());
+        let choice = local_choice(&self.reading_step()).unwrap_or(LocalVoice::Pocket);
         Some(match local_voice::chosen(choice, lang, &pocket)? {
             Speaker::Pocket(language, voice) => LocalModel::PocketVoice(language, voice),
             Speaker::Siwis => LocalModel::Voice(LocalVoice::Siwis),
@@ -982,7 +1017,7 @@ impl VoxApp {
             let detail = super::chain::engine_detail(ACTIVITY, &engine);
             if kit::choice(
                 ui,
-                current == voice,
+                current == Some(voice),
                 &name,
                 detail,
                 badge.as_ref(),
@@ -1395,6 +1430,31 @@ mod tests {
                 local(LocalVoice::Pocket),
             ]
         );
+    }
+
+    /// Une chaîne écrite sans voix locale n'en a pas : le relais affiché
+    /// est celui de la chaîne, et y ajouter une voix locale la met en
+    /// dernier.
+    #[test]
+    fn the_local_relay_is_the_one_the_chain_has() {
+        let hosted = Pick::new(EngineId::Service("s1".into()), Some("tts".into()));
+        let mut step = Step::new(Slot::Voice, hosted.clone());
+        assert_eq!(local_choice(&step), None);
+        set_online_relay(&mut step, None);
+        assert!(step.backups.is_empty(), "aucun relais inventé");
+        set_local(&mut step, LocalVoice::Siwis);
+        assert_eq!(local_choice(&step), Some(LocalVoice::Siwis));
+        let gemini = Pick::new(
+            EngineId::Gemini(GeminiFamily::Speech),
+            Some("gemini-9-flash-tts".into()),
+        );
+        set_online_relay(&mut step, Some(gemini.clone()));
+        assert_eq!(
+            step.backups,
+            [gemini, Pick::engine(EngineId::Siwis)],
+            "la voix locale reste la dernière"
+        );
+        assert_eq!(step.pick, hosted);
     }
 
     #[test]
