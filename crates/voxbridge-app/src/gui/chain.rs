@@ -27,7 +27,7 @@ use voxbridge_core::validate::{Issue, Severity};
 use voxbridge_pocket::Language;
 
 use super::local_models::{self, Fetch, LocalModel};
-use super::text_models::fold;
+use super::text_models::{fold, natural, step};
 use super::{FlowUi, Page, VoxApp, languages};
 use crate::captions::Captions;
 use crate::flows::FlowStats;
@@ -115,21 +115,6 @@ pub(super) struct ChainState {
 }
 
 impl ChainState {
-    /// Modèles à télécharger avant de démarrer.
-    pub(super) fn missing(&self) -> &[LocalModel] {
-        &self.missing
-    }
-
-    /// Étapes qui ne peuvent pas tourner, dites en clair.
-    pub(super) fn stuck(&self) -> &[String] {
-        &self.stuck
-    }
-
-    /// Une étape attend une clé, sans relais prêt.
-    pub(super) fn needs_key(&self) -> bool {
-        self.no_key
-    }
-
     /// Ce que la page sait de plus et qui empêche de démarrer (un appareil
     /// débranché) : dit sous la chaîne, « Démarrer » grisé.
     pub(super) fn block(&mut self, why: String) {
@@ -183,6 +168,30 @@ pub(super) enum TileKind {
 /// Au-delà de ce nombre de choix, la liste a un champ de recherche.
 const SEARCH_FROM: usize = 8;
 
+/// Clavier d'une longue liste, à cette image.
+struct Nav {
+    /// Le texte cherché a changé : la surbrillance revient en tête.
+    changed: bool,
+    down: usize,
+    up: usize,
+    enter: bool,
+}
+
+/// Comment montrer une ligne de choix.
+#[derive(Clone, Copy)]
+struct RowView {
+    /// Même explication qu'à la ligne d'avant : tue.
+    repeated: bool,
+    /// La liste s'ouvre : le choix actuel est amené en vue.
+    opened: bool,
+    /// En surbrillance (flèches du clavier).
+    lit: bool,
+    /// La surbrillance vient d'y arriver : amenée en vue.
+    scroll: bool,
+    /// Entrée sur cette ligne : choisie.
+    enter: bool,
+}
+
 /// Ce qu'un téléchargement permet (boîte des modèles qui manquent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Need {
@@ -190,8 +199,8 @@ pub(super) enum Need {
     Required,
     /// Conseillé (relais, découpage des phrases).
     Optional,
-    /// L'assistant ne démarre pas sans ; la conversation, si.
-    Assistant,
+    /// Le tri ne tourne pas sans (l'assistant, si : chaque réplique part).
+    Triage,
 }
 
 /// Où la page ajoute à la liste d'une étape de moteur : sous son titre
@@ -525,18 +534,15 @@ impl VoxApp {
         }
     }
 
-    /// La page d'un flux (ma voix, une appli) : le registre, plus la
-    /// validation du flux.
     /// L'assistant de la conversation : « à dire », fiches, tri (avec les
-    /// fiches), résumé, côte à côte. Seuls les modes allumés peuvent
-    /// bloquer son démarrage (jamais celui de la conversation).
+    /// fiches), résumé, côte à côte, sans liaisons.
     pub(super) fn assistant_state(&mut self, running: bool) -> ChainState {
         let activity = Activity::Conversation;
         let chain = catalog::from_config(&self.cfg, activity);
         let langs = catalog::langs(&self.cfg, activity);
         let world = self.world(activity, &langs);
         let a = &self.cfg.assistant;
-        let (solicited, auto, per_mode) = (a.solicited, a.auto, a.per_mode);
+        let (auto, per_mode) = (a.auto, a.per_mode);
         let serving = catalog::assistant(&chain);
         let pick_of = |slot| {
             serving
@@ -568,24 +574,9 @@ impl VoxApp {
             shown_pick.push((Slot::Recap, None));
         }
         let states = world.with(|cx| catalog::check_chain(activity, &steps, &langs, cx));
-        let active = |step: &catalog::Step| match step.slot {
-            Slot::Ask => solicited,
-            Slot::Cards => auto,
-            Slot::Triage => auto && step.on,
-            _ => false,
-        };
-        let (on_steps, on_states): (Vec<catalog::Step>, Vec<Availability>) = steps
-            .iter()
-            .zip(&states)
-            .filter(|(s, _)| active(s))
-            .map(|(s, a)| (s.clone(), a.clone()))
-            .unzip();
-        let missing = self.missing_models(activity, &on_steps, &on_states);
-        let stuck = self.stuck_steps(&on_steps, &on_states, false);
-        let no_key = on_states
-            .iter()
-            .any(|a| matches!(a, Availability::Model(State::NoKey)));
-        let blocked = !missing.is_empty() || !stuck.is_empty() || no_key;
+        // Ce qui manque est dit par la page (`assistant_status`) : seul un
+        // modèle de texte inutilisable empêche l'assistant de démarrer, et
+        // jamais la conversation.
         ChainState {
             activity,
             running,
@@ -597,17 +588,19 @@ impl VoxApp {
             steps,
             states,
             issues: Vec::new(),
-            missing,
-            stuck,
-            no_key,
+            missing: Vec::new(),
+            stuck: Vec::new(),
+            no_key: false,
             relayed: false,
             optional: Vec::new(),
-            blocked,
+            blocked: false,
             linked: false,
             shown_pick,
         }
     }
 
+    /// La page d'un flux (ma voix, une appli) : le registre, plus la
+    /// validation du flux.
     pub(super) fn chain_state(&mut self, activity: Activity, side: Side) -> ChainState {
         let running = self.flow_ui(side).running();
         let mut cs = self.registry_state(activity, false, running);
@@ -672,7 +665,7 @@ impl VoxApp {
     /// Étapes choisies qui ne peuvent pas tourner, et pourquoi (les
     /// téléchargements ont leur propre encadré ; une langue refusée est déjà
     /// dite par la validation quand elle a trouvé quelque chose).
-    fn stuck_steps(
+    pub(super) fn stuck_steps(
         &self,
         steps: &[catalog::Step],
         states: &[Availability],
@@ -740,7 +733,7 @@ impl VoxApp {
     }
 
     /// Modèles locaux qui manquent aux étapes choisies, sans doublon.
-    fn missing_models(
+    pub(super) fn missing_models(
         &mut self,
         activity: Activity,
         steps: &[catalog::Step],
@@ -1252,8 +1245,17 @@ impl VoxApp {
             .world
             .with(|cx| catalog::offers(cs.activity, slot, &chain, &cs.langs, cs.app, cx));
         offers.retain(|o| selectable(&o.availability) && !o.pick.same_choice(&step.pick));
-        self.offer_search(ui, ("secours", cs.activity, slot), &mut offers, opened);
+        let nav = self.offer_search(ui, ("secours", cs.activity, slot), &mut offers, opened);
         let current = step.backups.first().cloned();
+        let (lit, scroll) = match &nav {
+            Some(nav) => {
+                let order: Vec<&Offer> = offers.iter().collect();
+                let key = ("secours", cs.activity, slot);
+                Self::nav_cursor(ui, key, nav, &order, current.as_ref(), opened)
+            }
+            None => (None, false),
+        };
+        let enter = nav.as_ref().is_some_and(|n| n.enter);
         let mut chosen: Option<Option<Pick>> = None;
         let none = if slot == Slot::Triage {
             tr(
@@ -1288,13 +1290,16 @@ impl VoxApp {
             .show(ui, |ui| {
                 for offer in &offers {
                     let selected = current.as_ref().is_some_and(|c| c.same_choice(&offer.pick));
+                    let lit = lit.as_ref().is_some_and(|p| p.same_choice(&offer.pick));
                     let badge = place_badge(&offer.sink);
                     let name = self.pick_name(&offer.pick);
-                    let resp = kit::choice(ui, selected, &name, "", Some(&badge), None, true);
-                    if selected && opened {
+                    let resp =
+                        kit::choice_lit(ui, selected, lit, &name, "", Some(&badge), None, true);
+                    if (selected && opened) || (lit && scroll) {
                         resp.scroll_to_me(Some(egui::Align::Center));
                     }
-                    if resp.clicked() {
+                    // Le secours déjà choisi garde ses réglages (son seuil).
+                    if (resp.clicked() || (lit && enter)) && !selected {
                         chosen = Some(Some(offer.pick.clone()));
                     }
                 }
@@ -1309,18 +1314,65 @@ impl VoxApp {
         }
     }
 
-    /// Longue liste (modèles de texte) : un champ pour la réduire, vidé à
-    /// l'ouverture.
+    /// Fournisseur d'un choix, pour trier une longue liste.
+    fn provider(&self, pick: &Pick) -> String {
+        match &pick.engine {
+            EngineId::Service(id) => self
+                .cfg
+                .services
+                .iter()
+                .find(|s| &s.id == id)
+                .map_or_else(|| id.clone(), |s| s.name.clone()),
+            EngineId::Gemini(_) => "Google".to_owned(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// Ce que la recherche lit d'un choix : nom, identifiant, alias,
+    /// fournisseur.
+    fn searched(&self, o: &Offer) -> String {
+        let model = o.pick.model.as_deref().unwrap_or_default();
+        let aliases = match &o.pick.engine {
+            EngineId::Service(id) => self
+                .cfg
+                .services
+                .iter()
+                .find(|s| &s.id == id)
+                .and_then(|s| s.models.iter().find(|m| m.id == model))
+                .map(|m| m.aliases.join(" "))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        fold(&format!(
+            "{} {model} {aliases} {}",
+            self.pick_name(&o.pick),
+            self.provider(&o.pick)
+        ))
+    }
+
+    /// Longue liste (modèles de texte) : triée par fournisseur puis par nom
+    /// (« 3b » avant « 14b »), un champ pour la réduire, vidé à l'ouverture,
+    /// et les flèches du clavier. Rien pour une liste courte.
     fn offer_search(
         &self,
         ui: &mut Ui,
         key: impl std::hash::Hash + std::fmt::Debug,
         offers: &mut Vec<Offer>,
         opened: bool,
-    ) {
+    ) -> Option<Nav> {
         if offers.len() <= SEARCH_FROM {
-            return;
+            return None;
         }
+        offers.sort_by(|a, b| {
+            fold(&self.provider(&a.pick))
+                .cmp(&fold(&self.provider(&b.pick)))
+                .then_with(|| {
+                    natural(
+                        &fold(&self.pick_name(&a.pick)),
+                        &fold(&self.pick_name(&b.pick)),
+                    )
+                })
+        });
         let id = ui.id().with(("recherche", key));
         let mut query: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
         if opened {
@@ -1343,12 +1395,7 @@ impl VoxApp {
         let words: Vec<String> = fold(&query).split_whitespace().map(str::to_owned).collect();
         if !words.is_empty() {
             offers.retain(|o| {
-                let text = fold(&format!(
-                    "{} {} {}",
-                    self.pick_name(&o.pick),
-                    o.pick.model.as_deref().unwrap_or_default(),
-                    place_badge(&o.sink).text
-                ));
+                let text = self.searched(o);
                 words.iter().all(|w| text.contains(w.as_str()))
             });
             if offers.is_empty() {
@@ -1362,7 +1409,55 @@ impl VoxApp {
                 );
             }
         }
+        let (down, up, enter) = ui.input_mut(|i| {
+            (
+                i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::Enter),
+            )
+        });
+        let changed = field.changed();
         ui.data_mut(|d| d.insert_temp(id, query));
+        Some(Nav {
+            changed,
+            down,
+            up,
+            enter,
+        })
+    }
+
+    /// Ligne en surbrillance d'une longue liste (flèches du clavier), parmi
+    /// `order` (les choix possibles, dans l'ordre affiché) ; `scroll` : elle
+    /// vient de bouger, à amener en vue.
+    fn nav_cursor(
+        ui: &mut Ui,
+        key: impl std::hash::Hash + std::fmt::Debug,
+        nav: &Nav,
+        order: &[&Offer],
+        current: Option<&Pick>,
+        opened: bool,
+    ) -> (Option<Pick>, bool) {
+        let id = ui.id().with(("curseur", key));
+        let mut cursor: Option<usize> = ui.data_mut(|d| d.get_temp(id)).flatten();
+        if opened {
+            cursor = order
+                .iter()
+                .position(|o| current.is_some_and(|c| c.same_choice(&o.pick)));
+        }
+        if nav.changed {
+            cursor = (!order.is_empty()).then_some(0);
+        }
+        let mut scroll = false;
+        if nav.down + nav.up > 0 && !order.is_empty() {
+            cursor = Some(match cursor {
+                Some(c) => step(c, order.len(), nav.down, nav.up),
+                None => step(0, order.len(), nav.down.saturating_sub(1), nav.up),
+            });
+            scroll = true;
+        }
+        cursor = cursor.filter(|&c| c < order.len());
+        ui.data_mut(|d| d.insert_temp(id, cursor));
+        (cursor.map(|c| order[c].pick.clone()), scroll)
     }
 
     /// `top` : ce que la page met sous le titre, avant les choix ;
@@ -1381,7 +1476,7 @@ impl VoxApp {
             .world
             .with(|cx| catalog::offers(cs.activity, slot, &cs.chain, &cs.langs, cs.app, cx));
         let long = offers.len() > SEARCH_FROM;
-        self.offer_search(ui, (cs.activity, slot), &mut offers, opened);
+        let nav = self.offer_search(ui, (cs.activity, slot), &mut offers, opened);
         let current = match cs.shown_pick.iter().find(|(s, _)| *s == slot) {
             Some((_, pick)) => pick.clone(),
             None => cs.chain.step(slot).map(|s| s.pick.clone()),
@@ -1400,6 +1495,26 @@ impl VoxApp {
         let (local, online): (Vec<&Offer>, Vec<&Offer>) = shown
             .into_iter()
             .partition(|o| o.pick.engine.place() == Place::Local);
+        let (lit, scroll) = match &nav {
+            Some(nav) => {
+                let order: Vec<&Offer> = local
+                    .iter()
+                    .chain(&online)
+                    .copied()
+                    .filter(|o| selectable(&o.availability))
+                    .collect();
+                Self::nav_cursor(
+                    ui,
+                    (cs.activity, slot),
+                    nav,
+                    &order,
+                    current.as_ref(),
+                    opened,
+                )
+            }
+            None => (None, false),
+        };
+        let enter = nav.as_ref().is_some_and(|n| n.enter);
         // Une longue liste se réduit par la recherche : moins haute, la
         // fenêtre garde la place des réglages de la page.
         let share = if long { 0.4 } else { 0.6 };
@@ -1421,9 +1536,16 @@ impl VoxApp {
                     let mut said = "";
                     for offer in group {
                         let detail = engine_detail(cs.activity, &offer.pick.engine);
-                        let repeated = detail == said;
+                        let lit = lit.as_ref().is_some_and(|p| p.same_choice(&offer.pick));
+                        let row = RowView {
+                            repeated: detail == said,
+                            opened,
+                            lit,
+                            scroll: lit && scroll,
+                            enter: lit && enter,
+                        };
                         said = detail;
-                        self.offer_row(ui, cs, slot, offer, current.as_ref(), repeated, opened);
+                        self.offer_row(ui, cs, slot, offer, current.as_ref(), row);
                     }
                 }
                 let engine = current.as_ref().map(|c| &c.engine);
@@ -1459,9 +1581,6 @@ impl VoxApp {
         }
     }
 
-    /// `repeated` : même explication qu'à la ligne d'avant, tue ;
-    /// `opened` : la liste s'ouvre, le choix actuel est amené en vue.
-    #[allow(clippy::too_many_arguments)]
     fn offer_row(
         &mut self,
         ui: &mut Ui,
@@ -1469,8 +1588,7 @@ impl VoxApp {
         slot: Slot,
         offer: &Offer,
         current: Option<&Pick>,
-        repeated: bool,
-        opened: bool,
+        row: RowView,
     ) {
         let selected = current.is_some_and(|c| c.same_choice(&offer.pick));
         // Hibiki ne traduit que du français vers l'anglais : le choisir
@@ -1502,24 +1620,28 @@ impl VoxApp {
         }
         let note = (!changes.is_empty()).then(|| changes.join(" "));
         let name = self.pick_name(&offer.pick);
-        let detail = if repeated {
+        let detail = if row.repeated {
             ""
         } else {
             engine_detail(cs.activity, &offer.pick.engine)
         };
-        let resp = kit::choice(
+        let resp = kit::choice_lit(
             ui,
             selected,
+            row.lit,
             &name,
             detail,
             badge.as_ref(),
             note.as_deref(),
             enabled,
         );
-        if selected && opened {
+        if (selected && row.opened) || row.scroll {
             resp.scroll_to_me(Some(egui::Align::Center));
         }
-        if resp.clicked() && !selected {
+        if selected && row.enter {
+            ui.close();
+        }
+        if (resp.clicked() || (row.enter && enabled)) && !selected {
             let mut base = self.cfg.clone();
             if hibiki_langs {
                 hibiki_languages(&mut base.outgoing.flow);
@@ -1736,6 +1858,8 @@ impl VoxApp {
                             .color(tone),
                     );
                     ui.vertical(|ui| {
+                        // La place du bouton, à droite : le texte se replie avant.
+                        ui.set_max_width((ui.available_width() - 250.0).max(180.0));
                         let (title, sub) = if need == Need::Required {
                             (
                                 tr(
@@ -1749,17 +1873,17 @@ impl VoxApp {
                                     "只需一次：之后全部保留在本机。",
                                 ),
                             )
-                        } else if need == Need::Assistant {
+                        } else if need == Need::Triage {
                             (
                                 tr(
-                                    "À télécharger pour l'assistant",
-                                    "To download for the assistant",
-                                    "助手需要下载",
+                                    "À télécharger pour le tri",
+                                    "To download for the triage",
+                                    "筛选需要下载",
                                 ),
                                 tr(
-                                    "Sans lui, la conversation démarre sans l'assistant. Une seule fois : ensuite tout reste sur cet ordinateur.",
-                                    "Without it, the conversation starts without the assistant. Only once: then everything stays on this computer.",
-                                    "没有它，对话会在没有助手的情况下开始。只需一次：之后全部保留在本机。",
+                                    "Sans lui, le tri ne tourne pas : chaque réplique part, avec bien plus d'appels. Une seule fois : ensuite tout reste sur cet ordinateur.",
+                                    "Without it, triage doesn't run: every line is sent, with far more calls. Only once: then everything stays on this computer.",
+                                    "没有它，筛选无法运行：每句话都会发送，调用次数多得多。只需一次：之后全部保留在本机。",
                                 ),
                             )
                         } else {
@@ -1777,10 +1901,11 @@ impl VoxApp {
                             )
                         };
                         ui.label(RichText::new(title).font(semibold(14.5)).color(p.text));
-                        ui.label(
-                            RichText::new(sub)
-                            .font(regular(12.8))
-                            .color(p.sub),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(sub).font(regular(12.8)).color(p.sub),
+                            )
+                            .wrap(),
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

@@ -257,6 +257,8 @@ impl VoxApp {
     /// Branche l'assistant demandé sur la conversation dès qu'elle tourne ;
     /// l'arrête avec elle.
     pub(super) fn drain_assistant(&mut self, ctx: &egui::Context) {
+        // Un seuil réglé s'écrit dès qu'il est trouvé, liste fermée ou non.
+        let _ = self.tuning();
         let session = self.subtitles.session();
         let a = &mut self.assistant;
         if session.is_none() && a.runner.is_some() {

@@ -1823,11 +1823,29 @@ fn finish(mut c: Chain, slot: Slot, mut changes: Vec<Change>) -> (Chain, Vec<Cha
 /// mémoire (et inversement) ; en conversation, la traduction suit l'écoute
 /// (Live Translate derrière Gemini, Hy-MT3 derrière une écoute locale).
 /// Rend la chaîne et ce qui a changé en plus.
-pub fn choose(activity: Activity, chain: &Chain, slot: Slot, pick: Pick) -> (Chain, Vec<Change>) {
+pub fn choose(
+    activity: Activity,
+    chain: &Chain,
+    slot: Slot,
+    mut pick: Pick,
+) -> (Chain, Vec<Change>) {
     let mut c = chain.clone();
     let mut changes = Vec::new();
     if !activity.slots().contains(&slot) {
         return (c, changes);
+    }
+    // Autre modèle de tri : son seuil est à régler, il part de celui de
+    // départ (validé pour d3-mini), pas de celui du modèle quitté.
+    if slot == Slot::Triage && c.step(slot).is_some_and(|s| !s.pick.same_choice(&pick)) {
+        let start = TriageConfig::local();
+        pick.threshold = pick.threshold.or(Some(start.threshold));
+        pick.protocol = pick.protocol.or(Some(start.protocol));
+    }
+    // Un secours de l'assistant devenu le choix lui-même n'en est plus un.
+    if slot.is_assistant()
+        && let Some(step) = c.step_mut(slot)
+    {
+        step.backups.retain(|b| !b.same_choice(&pick));
     }
     if activity == Activity::Reading && slot == Slot::Voice {
         put_reading_voice(&mut c, pick);
@@ -3357,5 +3375,100 @@ engine = "x"
             (x.assistant.recap_model.as_str(), &x.assistant.recap_service),
             ("", &None)
         );
+    }
+
+    /// Les réglages de l'assistant de la page Conversation survivent à la
+    /// relecture : « Comme les fiches », le résumé « comme À dire », les deux
+    /// seuils ; un autre modèle de tri repart du seuil de départ, et son
+    /// secours, s'il devient le choix, n'en est plus un.
+    #[test]
+    fn assistant_settings_are_written_and_read_back() {
+        let c = Activity::Conversation;
+        let mut cfg = AppConfig {
+            services: vec![service()],
+            ..AppConfig::default()
+        };
+        let reread = |cfg: &mut AppConfig| {
+            let chain = from_config(cfg, c);
+            apply(cfg, c, &chain).unwrap();
+        };
+        let start = TriageConfig::local().threshold;
+        // « Comme les fiches » : à dire suit les fiches.
+        cfg.assistant.per_mode = true;
+        cfg.assistant.ask_model = "gemini-x".into();
+        let chain = from_config(&cfg, c);
+        let (next, _) = choose(
+            c,
+            &chain,
+            Slot::Ask,
+            Pick::new(EngineId::Service("s1".into()), Some("mistral-small".into())),
+        );
+        apply(&mut cfg, c, &next).unwrap();
+        assert!(
+            cfg.assistant.per_mode,
+            "un modèle choisi pour « À dire » le sépare"
+        );
+        cfg.assistant.per_mode = false;
+        reread(&mut cfg);
+        assert!(!cfg.assistant.per_mode);
+        // Résumé « comme À dire » : vidé, il le reste.
+        cfg.assistant.recap_model = "mistral-small".into();
+        cfg.assistant.recap_service = Some("s1".into());
+        reread(&mut cfg);
+        assert_eq!(cfg.assistant.recap_service.as_deref(), Some("s1"));
+        cfg.assistant.recap_model.clear();
+        cfg.assistant.recap_service = None;
+        reread(&mut cfg);
+        assert_eq!(
+            (
+                cfg.assistant.recap_model.as_str(),
+                &cfg.assistant.recap_service
+            ),
+            ("", &None)
+        );
+        // Tri sur d3-mini, secours sur le service : chacun son seuil.
+        cfg.assistant.auto = true;
+        cfg.assistant.triage = TriageConfig::local();
+        cfg.assistant.triage.enabled = true;
+        let mut chain = from_config(&cfg, c);
+        chain.step_mut(Slot::Triage).unwrap().backups = vec![Pick::new(
+            EngineId::Service("s1".into()),
+            Some("dec".into()),
+        )];
+        apply(&mut cfg, c, &chain).unwrap();
+        let backup = cfg.assistant.triage.backup.clone().unwrap();
+        assert_eq!((backup.model.as_str(), backup.threshold), ("dec", start));
+        cfg.assistant.triage.threshold = 47;
+        cfg.assistant.triage.backup.as_mut().unwrap().threshold = 21;
+        for _ in 0..2 {
+            reread(&mut cfg);
+            let t = &cfg.assistant.triage;
+            assert_eq!(
+                (t.threshold, t.backup.as_ref().map(|b| b.threshold)),
+                (47, Some(21))
+            );
+        }
+        // Le secours pris comme choix : seuil de départ, plus de secours.
+        let chain = from_config(&cfg, c);
+        let (next, _) = choose(
+            c,
+            &chain,
+            Slot::Triage,
+            Pick::new(EngineId::Service("s1".into()), Some("dec".into())),
+        );
+        apply(&mut cfg, c, &next).unwrap();
+        let t = &cfg.assistant.triage;
+        assert_eq!(
+            (t.service.as_deref(), t.model.as_str(), t.threshold),
+            (Some("s1"), "dec", start)
+        );
+        assert_eq!(t.backup, None);
+        // Le même choix redonné garde son seuil réglé.
+        cfg.assistant.triage.threshold = 33;
+        let chain = from_config(&cfg, c);
+        let same = chain.step(Slot::Triage).unwrap().pick.clone();
+        let (next, _) = choose(c, &chain, Slot::Triage, same);
+        apply(&mut cfg, c, &next).unwrap();
+        assert_eq!(cfg.assistant.triage.threshold, 33);
     }
 }

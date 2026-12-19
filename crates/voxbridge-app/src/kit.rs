@@ -439,6 +439,33 @@ pub fn choice(
         ui,
         Mark::Radio,
         selected,
+        false,
+        name,
+        detail,
+        badge,
+        note,
+        enabled,
+    )
+}
+
+/// Comme [`choice`], `lit` : la ligne est en surbrillance (flèches du
+/// clavier), comme survolée.
+#[allow(clippy::too_many_arguments)]
+pub fn choice_lit(
+    ui: &mut Ui,
+    selected: bool,
+    lit: bool,
+    name: &str,
+    detail: &str,
+    badge: Option<&Badge>,
+    note: Option<&str>,
+    enabled: bool,
+) -> Response {
+    list_row(
+        ui,
+        Mark::Radio,
+        selected,
+        lit,
         name,
         detail,
         badge,
@@ -449,7 +476,17 @@ pub fn choice(
 
 /// Ligne d'une liste qui s'allume ou s'éteint : case cochée, nom, détail.
 pub fn check(ui: &mut Ui, checked: bool, name: &str, detail: &str, enabled: bool) -> Response {
-    list_row(ui, Mark::Check, checked, name, detail, None, None, enabled)
+    list_row(
+        ui,
+        Mark::Check,
+        checked,
+        false,
+        name,
+        detail,
+        None,
+        None,
+        enabled,
+    )
 }
 
 #[derive(PartialEq)]
@@ -463,6 +500,7 @@ fn list_row(
     ui: &mut Ui,
     mark: Mark,
     selected: bool,
+    lit: bool,
     name: &str,
     detail: &str,
     badge: Option<&Badge>,
@@ -506,8 +544,17 @@ fn list_row(
     let painter = ui.painter();
     if selected && mark == Mark::Radio {
         painter.rect_filled(rect, CornerRadius::same(8), mix(p.surface, p.hover, 0.7));
-    } else if enabled && resp.hovered() {
+    } else if enabled && (resp.hovered() || lit) {
         painter.rect_filled(rect, CornerRadius::same(8), mix(p.surface, p.hover, 0.5));
+    }
+    // Ligne des flèches du clavier : cernée, même quand c'est le choix.
+    if lit && enabled {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            CornerRadius::same(8),
+            egui::Stroke::new(1.0, p.border_strong),
+            egui::StrokeKind::Inside,
+        );
     }
     let radio = pos2(rect.left() + 18.0, rect.top() + 8.0 + name_g.size().y / 2.0);
     let ring = if selected {

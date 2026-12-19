@@ -388,7 +388,7 @@ pub(super) struct Line {
 
 /// Nom d'une voix à l'écran de voxbridge : « Moi » (des enregistrements)
 /// devient « Vous », comme dans le reste de la page.
-fn shown_label(label: String) -> String {
+pub(super) fn shown_label(label: String) -> String {
     if label == Voice::Me.label() {
         crate::i18n::tr("Vous", "You", "您").to_owned()
     } else if label == Voice::Them.label() {

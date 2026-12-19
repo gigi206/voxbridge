@@ -149,8 +149,13 @@ impl VoxApp {
     /// place de ce que fait la page.
     fn frozen_title(&mut self, ui: &mut Ui, ctx: &egui::Context, title: &str, tiles: &[Tile]) {
         let p = pal();
+        // « Demander » à portée, même quand le panneau de l'assistant est
+        // sous la conversation.
+        let ask = self.assistant.launched() && self.cfg.assistant.solicited;
+        let ready = self.assistant.view().running;
+        let buttons = if ask { 310.0 } else { 170.0 };
         ui.horizontal(|ui| {
-            let room = (ui.available_width() - 170.0).max(200.0);
+            let room = (ui.available_width() - buttons).max(200.0);
             ui.vertical(|ui| {
                 ui.set_max_width(room);
                 ui.label(RichText::new(title).font(semibold(25.0)).color(p.text));
@@ -174,6 +179,24 @@ impl VoxApp {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.conversation_button(ui, ctx, false);
+                if ask {
+                    let asked = kit::button(
+                        ui,
+                        icons::LIGHTBULB,
+                        tr("Demander", "Ask", "询问"),
+                        Button::Quiet,
+                        ready,
+                    )
+                    .on_hover_text(tr(
+                        "Ce que vous pouvez répondre à la dernière réplique, aussi à l'écran.",
+                        "What you could answer to the last line, also on screen.",
+                        "可以如何回答最后一句话，也会显示在屏幕上。",
+                    ))
+                    .clicked();
+                    if asked {
+                        self.assistant.ask();
+                    }
+                }
             });
         });
     }
@@ -664,6 +687,17 @@ impl VoxApp {
         }
     }
 
+    /// « Démarrer » : l'assistant part avec la conversation s'il le peut ;
+    /// sinon elle démarre seule (la raison est dite sous l'assistant).
+    pub(super) fn start_conversation(&mut self, ctx: &egui::Context) {
+        if self.assistant_ready() {
+            self.start_assistant(ctx);
+        } else {
+            self.assistant.forget();
+            self.start_subtitles(ctx);
+        }
+    }
+
     fn conversation_button(&mut self, ui: &mut Ui, ctx: &egui::Context, blocked: bool) {
         match self.subtitles.phase() {
             Phase::Idle => {
@@ -684,14 +718,7 @@ impl VoxApp {
                     start
                 };
                 if start.clicked() {
-                    // L'assistant part avec elle s'il le peut ; sinon la
-                    // conversation démarre seule (la raison est dite plus bas).
-                    if self.assistant_ready() {
-                        self.start_assistant(ctx);
-                    } else {
-                        self.assistant.forget();
-                        self.start_subtitles(ctx);
-                    }
+                    self.start_conversation(ctx);
                 }
             }
             Phase::Starting => {

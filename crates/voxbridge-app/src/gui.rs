@@ -282,6 +282,10 @@ struct VoxApp {
     /// Développement : arrêt de la conversation à cette heure
     /// (`VOXBRIDGE_AUTOSTOP`, en secondes après le lancement).
     autostop: Option<Instant>,
+    /// Développement : « Demander » puis « Résumer » à ces heures
+    /// (`VOXBRIDGE_ASK`, `VOXBRIDGE_RECAP`, en secondes après le lancement).
+    dev_ask: Option<Instant>,
+    dev_recap: Option<Instant>,
     slots: Arc<Mutex<Slots>>,
     page: Page,
     /// Thème du système (portail du bureau).
@@ -389,10 +393,9 @@ impl VoxApp {
                 .ok()
                 .map(|p| (p, Instant::now(), false)),
             autostart: std::env::var("VOXBRIDGE_AUTOSTART").ok(),
-            autostop: std::env::var("VOXBRIDGE_AUTOSTOP")
-                .ok()
-                .and_then(|s| s.parse::<f64>().ok())
-                .map(|s| Instant::now() + Duration::from_secs_f64(s)),
+            autostop: dev_time("VOXBRIDGE_AUTOSTOP"),
+            dev_ask: dev_time("VOXBRIDGE_ASK"),
+            dev_recap: dev_time("VOXBRIDGE_RECAP"),
             slots,
             page: std::env::var("VOXBRIDGE_TAB")
                 .ok()
@@ -438,7 +441,8 @@ impl VoxApp {
             Some("outgoing") => app.start(Side::Outgoing, &cc.egui_ctx),
             Some("incoming") => app.start(Side::Incoming, &cc.egui_ctx),
             Some("sous-titres") => app.start_subtitles(&cc.egui_ctx),
-            Some("assistant") => app.start_assistant(&cc.egui_ctx),
+            // Comme « Démarrer » : l'assistant s'il le peut.
+            Some("assistant") => app.start_conversation(&cc.egui_ctx),
             _ => {}
         }
         Ok(app)
@@ -737,6 +741,17 @@ impl eframe::App for VoxApp {
         if self.autostop.is_some_and(|t| Instant::now() >= t) {
             self.autostop = None;
             self.subtitles.request_stop();
+        }
+        if self.dev_ask.is_some_and(|t| Instant::now() >= t) && self.assistant.view().running {
+            self.dev_ask = None;
+            self.assistant.ask();
+        }
+        if self.dev_recap.is_some_and(|t| Instant::now() >= t) {
+            self.dev_recap = None;
+            self.recap_ask(None, ctx);
+        }
+        if self.dev_ask.is_some() || self.dev_recap.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
         self.drain_subtitles();
         self.drain_assistant(ctx);
@@ -1190,7 +1205,17 @@ impl VoxApp {
     /// Pied de page : ce qui sort de l'ordinateur sur la page choisie,
     /// d'après les moteurs choisis et les clés trouvées.
     fn footer(&mut self) -> String {
+        let session = [CONVERSATION_USAGES, ASSISTANT_USAGES].concat();
         let names: &[&str] = match self.page {
+            // Conversation en cours : sa chaîne est cachée, le pied de page
+            // dit ce qui part en ligne (l'assistant, s'il tourne).
+            Page::Conversation if self.subtitles.phase() != subtitles::Phase::Idle => {
+                if self.assistant.launched() {
+                    &session
+                } else {
+                    CONVERSATION_USAGES
+                }
+            }
             // Ces pages disent elles-mêmes ce qui part en ligne, sous la chaîne.
             Page::Voice | Page::App | Page::Conversation => return String::new(),
             Page::Dictation => &[usages::DICTATION, usages::DICTATION_FIX],
@@ -1244,6 +1269,14 @@ impl VoxApp {
         };
         (!online.main.is_empty(), text)
     }
+}
+
+/// Développement : une heure, `name` secondes après le lancement.
+fn dev_time(name: &str) -> Option<Instant> {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .map(|s| Instant::now() + Duration::from_secs_f64(s))
 }
 
 #[cfg(test)]

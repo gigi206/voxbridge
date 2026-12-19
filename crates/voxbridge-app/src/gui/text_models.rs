@@ -1,6 +1,9 @@
 //! Aides des listes de choix (recherche sans accents, flèches) et essai des
 //! modèles de texte de l'assistant sur une conversation d'essai fixe.
 
+use std::cmp::Ordering;
+use std::iter::Peekable;
+use std::str::Chars;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -30,6 +33,37 @@ pub(super) fn fold(text: &str) -> String {
             c => c,
         })
         .collect()
+}
+
+/// Ordre alphabétique, les nombres par leur valeur (« 3b » avant « 14b »).
+pub(super) fn natural(a: &str, b: &str) -> Ordering {
+    fn number(chars: &mut Peekable<Chars>) -> u64 {
+        let mut n = 0u64;
+        while let Some(d) = chars.peek().and_then(|c| c.to_digit(10)) {
+            n = n.saturating_mul(10).saturating_add(d.into());
+            chars.next();
+        }
+        n
+    }
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        let order = match (a.peek(), b.peek()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                number(&mut a).cmp(&number(&mut b))
+            }
+            (Some(&x), Some(&y)) => {
+                a.next();
+                b.next();
+                x.cmp(&y)
+            }
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
 }
 
 /// Surbrillance après `down` appuis sur ↓ et `up` sur ↑, sans boucler.
@@ -204,7 +238,18 @@ mod tests {
     }
 
     #[test]
-    fn folding_drops_case_and_accents() {
+    fn natural_order_and_folding() {
+        assert_eq!(natural("ministral-3b", "ministral-14b"), Ordering::Less);
+        assert_eq!(
+            natural("gemini 3 flash", "gemini 3.1 flash"),
+            Ordering::Less
+        );
+        assert_eq!(
+            natural("gemini 2.5 flash", "gemini 2.5 flash-lite"),
+            Ordering::Less
+        );
+        assert_eq!(natural("a10", "a10"), Ordering::Equal);
+        assert_eq!(natural("b", "a99"), Ordering::Greater);
         assert_eq!(fold("Éole À Ça"), "eole a ca");
     }
 

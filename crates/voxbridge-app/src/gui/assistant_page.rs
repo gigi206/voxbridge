@@ -10,11 +10,10 @@ use voxbridge_core::assistant::CardKind;
 use voxbridge_core::calibration;
 use voxbridge_core::catalog::{self, Activity, EngineId, Slot};
 use voxbridge_core::recap::{self, Line, Piece};
-use voxbridge_core::transcript::Voice;
 
 use super::assistant::Tuning;
 use super::chain::{ChainState, Need, Part, Tile, TileKind};
-use super::subtitles::{Phase, clock};
+use super::subtitles::{Phase, clock, shown_label};
 use super::text_models::TrialOutcome;
 use super::{ASSISTANT_USAGES, VoxApp};
 use crate::dictation::launcher;
@@ -24,6 +23,8 @@ use crate::kit::{self, Button};
 use crate::overlay::{Answer, AnswerState};
 use crate::subtitles::lock_transcript;
 use crate::theme::{pal, regular, semibold};
+use voxbridge_core::catalog::Availability;
+use voxbridge_core::offers::State;
 
 /// Réponses et fiches montrées au plus (les plus récentes).
 const SHOWN: usize = 30;
@@ -59,15 +60,12 @@ impl VoxApp {
         self.assistant_status(ui, ctx, &acs);
     }
 
-    /// L'assistant peut démarrer avec la conversation (un mode allumé,
-    /// rien qui manque).
+    /// L'assistant peut démarrer avec la conversation : un mode allumé et
+    /// un modèle de texte utilisable (décidé comme au lancement, secours
+    /// compris). Un tri qui manque ne l'empêche pas : chaque réplique part.
     pub(super) fn assistant_ready(&mut self) -> bool {
         let a = &self.cfg.assistant;
-        if !(a.solicited || a.auto) {
-            return false;
-        }
-        let acs = self.assistant_state(false);
-        !acs.blocked && self.text_blocked().is_none() && !self.assistant.trial_running()
+        (a.solicited || a.auto) && self.text_blocked().is_none() && !self.assistant.trial_running()
     }
 
     fn assistant_tiles(&mut self, acs: &ChainState) -> Vec<Tile> {
@@ -348,31 +346,44 @@ impl VoxApp {
         let p = pal();
         let chain = catalog::from_config(&self.cfg, Activity::Conversation);
         let engine = chain.step(Slot::Triage).map(|s| s.pick.engine.clone());
-        // d3-mini ne tourne qu'avec l'assistant : rien à essayer d'ici, son
-        // seuil est validé.
         let local = engine == Some(EngineId::D3Mini);
         let t = &mut self.cfg.assistant.triage;
-        threshold_slider(ui, tr("Seuil", "Threshold", "阈值"), &mut t.threshold);
-        if local {
-            kit::hint(
-                ui,
-                tr(
-                    "Au-dessous, la réplique ne part pas seule. 0,30 est validé pour d3-mini, lancé avec l'assistant.",
-                    "Below it, a line isn't sent alone. 0.30 is validated for d3-mini, started with the assistant.",
-                    "低于该值的句子不会单独发送。0.30 已针对 d3-mini 验证，它随助手启动。",
-                ),
-            );
-        } else {
-            kit::hint(
-                ui,
-                tr(
-                    "Au-dessous, la réplique ne part pas seule. Propre à chaque modèle : « Régler » le trouve.",
-                    "Below it, a line isn't sent alone. Specific to each model: “Tune” finds it.",
-                    "低于该值的句子不会单独发送。每个模型不同：“调整”会找到合适的值。",
-                ),
-            );
-            self.triage_buttons(ui, false);
+        // Serveur lancé à la main : son adresse.
+        if engine == Some(EngineId::Server) {
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(tr("Adresse", "Address", "地址"))
+                        .font(regular(13.0))
+                        .color(p.sub),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut t.base_url)
+                        .hint_text("http://127.0.0.1:8899/v1")
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            ui.add_space(4.0);
         }
+        threshold_slider(ui, tr("Seuil", "Threshold", "阈值"), &mut t.threshold);
+        note(
+            ui,
+            if local {
+                tr(
+                    "Au-dessous, la réplique ne part pas seule. 0,30 est validé pour d3-mini.",
+                    "Below it, a line isn't sent alone. 0.30 is validated for d3-mini.",
+                    "低于该值的句子不会单独发送。0.30 已针对 d3-mini 验证。",
+                )
+            } else {
+                tr(
+                    "Au-dessous, la réplique ne part pas seule. Propre à chaque modèle : « Régler le seuil » le trouve.",
+                    "Below it, a line isn't sent alone. Specific to each model: “Tune the threshold” finds it.",
+                    "低于该值的句子不会单独发送。每个模型不同：“调整阈值”会找到合适的值。",
+                )
+            },
+            p.faint,
+        );
+        self.triage_buttons(ui, false, local);
         self.tuning_lines(ui, false);
         // Le secours du tri, et son seuil.
         ui.add_space(8.0);
@@ -390,22 +401,26 @@ impl VoxApp {
                 tr("Seuil du secours", "Backup threshold", "备用阈值"),
                 &mut b.threshold,
             );
-            if backup_engine != Some(EngineId::D3Mini) {
-                self.triage_buttons(ui, true);
-            }
+            self.triage_buttons(ui, true, backup_engine == Some(EngineId::D3Mini));
             self.tuning_lines(ui, true);
         }
         let _ = p;
     }
 
     /// « Régler » le seuil (choix ou secours) ; « Essayer » le choix.
-    fn triage_buttons(&mut self, ui: &mut Ui, backup: bool) {
+    /// `local` : d3-mini, qui ne tourne d'ordinaire qu'avec l'assistant.
+    fn triage_buttons(&mut self, ui: &mut Ui, backup: bool, local: bool) {
+        let on_demand = tr(
+            "d3-mini n'est lancé qu'avec l'assistant : ceci ne marche que s'il tourne déjà.",
+            "d3-mini only starts with the assistant: this works only if it's already running.",
+            "d3-mini 只随助手启动：仅当它已在运行时才有效。",
+        );
         let busy = self.tuning_busy();
         let mut tune = false;
         let mut try_it = false;
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            tune = kit::button(
+            let tune_button = kit::button(
                 ui,
                 icons::FUNNEL,
                 tr("Régler le seuil", "Tune the threshold", "调整阈值"),
@@ -425,10 +440,15 @@ impl VoxApp {
                     "向模型发送 {} 句测试句（绝不是对话），选取能保留所有应保留句子的最高阈值并留有余量。使用服务时会产生同样多的调用。",
                     calibration::samples().len()
                 ),
-            ))
-            .clicked();
+            ));
+            let tune_button = if local {
+                tune_button.on_hover_text(on_demand)
+            } else {
+                tune_button
+            };
+            tune = tune_button.clicked();
             if !backup {
-                try_it = kit::button(
+                let try_button = kit::button(
                     ui,
                     icons::PLAY,
                     tr("Essayer", "Try", "试用"),
@@ -439,8 +459,13 @@ impl VoxApp {
                     "Envoie une phrase d'essai au modèle de tri.",
                     "Sends one test sentence to the triage model.",
                     "向筛选模型发送一句测试句。",
-                ))
-                .clicked();
+                ));
+                let try_button = if local {
+                    try_button.on_hover_text(on_demand)
+                } else {
+                    try_button
+                };
+                try_it = try_button.clicked();
             }
         });
         if tune {
@@ -696,7 +721,8 @@ impl VoxApp {
     fn assistant_status(&mut self, ui: &mut Ui, ctx: &egui::Context, acs: &ChainState) {
         let p = pal();
         let a = &self.cfg.assistant;
-        if !(a.solicited || a.auto) {
+        let (solicited, auto, triage) = (a.solicited, a.auto, a.triage.enabled);
+        if !(solicited || auto) {
             kit::hint(
                 ui,
                 tr(
@@ -706,30 +732,17 @@ impl VoxApp {
                 ),
             );
         } else {
-            let missing = acs.missing().to_vec();
-            if !missing.is_empty() {
-                self.download_box(ui, ctx, &missing, Need::Assistant);
-                ui.add_space(8.0);
-            }
-            for text in acs.stuck() {
-                kit::callout(ui, p.warn, text);
-                ui.add_space(6.0);
-            }
-            let blocked = self.text_blocked();
-            if acs.needs_key() {
-                kit::callout(
-                    ui,
-                    p.warn,
-                    tr(
-                        "Il manque une clé pour l'assistant : ajoutez-la dans « Modèles et services ». La conversation démarre sans lui.",
-                        "The assistant is missing a key: add it in “Models and services”. The conversation starts without it.",
-                        "助手缺少密钥：请在“模型与服务”中添加。对话会在没有助手的情况下开始。",
-                    ),
-                );
-                ui.add_space(6.0);
-                self.add_key_button(ui);
-                ui.add_space(6.0);
-            } else if let Some(e) = blocked {
+            let state_of = |slot: Slot| {
+                acs.steps
+                    .iter()
+                    .zip(&acs.states)
+                    .find(|(s, _)| s.slot == slot)
+                    .map(|(s, a)| (s.clone(), a.clone()))
+            };
+            let no_key = |slot: Slot| {
+                state_of(slot).is_some_and(|(_, a)| matches!(a, Availability::Model(State::NoKey)))
+            };
+            if let Some(e) = self.text_blocked() {
                 kit::callout(
                     ui,
                     p.warn,
@@ -744,6 +757,47 @@ impl VoxApp {
                     ),
                 );
                 ui.add_space(6.0);
+                if no_key(Slot::Ask) || no_key(Slot::Cards) {
+                    self.add_key_button(ui);
+                    ui.add_space(6.0);
+                }
+            }
+            // Le tri (avec les fiches) : sans lui, l'assistant tourne quand
+            // même, chaque réplique part.
+            if auto
+                && triage
+                && let Some((step, state)) = state_of(Slot::Triage)
+            {
+                let (steps, states) = (vec![step], vec![state]);
+                let missing = self.missing_models(acs.activity, &steps, &states);
+                if !missing.is_empty() {
+                    self.download_box(ui, ctx, &missing, Need::Triage);
+                    ui.add_space(8.0);
+                }
+                let mut why = self.stuck_steps(&steps, &states, false);
+                if no_key(Slot::Triage) {
+                    why.push(tr("il n'a pas de clé", "it has no key", "它没有密钥").to_owned());
+                }
+                for w in &why {
+                    kit::callout(
+                        ui,
+                        p.warn,
+                        &tr(
+                            format!(
+                                "Le tri ne tournera pas ({w}) : chaque réplique partira, avec bien plus d'appels."
+                            ),
+                            format!(
+                                "Triage won't run ({w}): every line will be sent, with far more calls."
+                            ),
+                            format!("筛选无法运行（{w}）：每句话都会发送，调用次数多得多。"),
+                        ),
+                    );
+                    ui.add_space(6.0);
+                }
+                if no_key(Slot::Triage) {
+                    self.add_key_button(ui);
+                    ui.add_space(6.0);
+                }
             }
         }
         let (sent, text) = self.online_text(ASSISTANT_USAGES);
@@ -766,6 +820,15 @@ impl VoxApp {
         let p = pal();
         let view = self.assistant.view();
         let phase = self.subtitles.phase();
+        // Noms comme dans la conversation : ceux donnés aux voix, « Vous ».
+        let transcript = self.subtitles.transcript.clone();
+        let names = move |name: &str| {
+            let given = match &transcript {
+                Some(t) => recap::with_names(&lock_transcript(t), name),
+                None => name.to_owned(),
+            };
+            shown_label(given)
+        };
         egui::Frame::new()
             .fill(p.surface)
             .stroke(Stroke::new(1.0, p.border))
@@ -788,6 +851,9 @@ impl VoxApp {
                         tr("en marche", "running", "运行中")
                     } else if launched {
                         tr("en échec", "failed", "失败")
+                    } else if view.given.is_empty() && view.cards.is_empty() {
+                        // Pas lancé de la session.
+                        tr("éteint", "off", "已关闭")
                     } else {
                         tr("arrêté", "stopped", "已停止")
                     };
@@ -845,6 +911,11 @@ impl VoxApp {
                     ui.add_space(6.0);
                     kit::hint(ui, n);
                 }
+                // Pas lancé pendant la session : ses modes, et pourquoi il
+                // ne peut pas démarrer.
+                if phase == Phase::Running && !launched_now(&self.assistant) {
+                    self.assistant_modes(ui);
+                }
                 ui.add_space(8.0);
                 // Le bas du cadre et la marge de la page.
                 let room = if fill {
@@ -861,13 +932,10 @@ impl VoxApp {
                         let a = &self.cfg.assistant;
                         let (solicited, auto) = (a.solicited, a.auto);
                         if (launched && solicited) || !view.given.is_empty() {
-                            let ask = (launched && solicited).then_some(view.running);
-                            if answers(ui, &view, ask) {
-                                self.assistant.ask();
-                            }
+                            answers(ui, &view, &names);
                         }
                         if (launched && auto) || !view.cards.is_empty() {
-                            cards(ui, &view);
+                            cards(ui, &view, &names);
                         }
                         self.recap_section(ui, ctx);
                         if let Some((model, today)) = &view.calls {
@@ -889,6 +957,57 @@ impl VoxApp {
                         }
                     });
             });
+    }
+
+    /// Pendant la session, l'assistant pas lancé : ses deux modes, et ce
+    /// qui l'empêche de démarrer.
+    fn assistant_modes(&mut self, ui: &mut Ui) {
+        ui.add_space(8.0);
+        let a = &mut self.cfg.assistant;
+        if kit::check(
+            ui,
+            a.solicited,
+            tr("À dire", "What to say", "回答建议"),
+            tr(
+                "Sur « Demander » ou le raccourci.",
+                "On “Ask” or the shortcut.",
+                "按“询问”或快捷键时。",
+            ),
+            true,
+        )
+        .clicked()
+        {
+            a.solicited = !a.solicited;
+        }
+        if kit::check(
+            ui,
+            a.auto,
+            tr("Fiches", "Cards", "提示卡"),
+            tr(
+                "Quand une réplique en appelle une.",
+                "When a line calls for one.",
+                "在需要时。",
+            ),
+            true,
+        )
+        .clicked()
+        {
+            a.auto = !a.auto;
+        }
+        let a = &self.cfg.assistant;
+        if (a.solicited || a.auto)
+            && let Some(e) = self.text_blocked()
+        {
+            ui.add_space(4.0);
+            kit::hint(
+                ui,
+                &tr(
+                    format!("Il ne peut pas démarrer : {e}."),
+                    format!("It can't start: {e}."),
+                    format!("无法启动：{e}。"),
+                ),
+            );
+        }
     }
 
     /// Résumer, ou poser une question sur la conversation ; les réponses,
@@ -1162,10 +1281,20 @@ fn threshold_slider(ui: &mut Ui, label: &str, value: &mut u8) {
 
 /// Une ligne de résultat, en retrait, dans sa couleur.
 fn note(ui: &mut Ui, text: &str, color: egui::Color32) {
-    ui.horizontal(|ui| {
-        ui.add_space(10.0);
-        ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(color)).wrap());
-    });
+    // Un cadre, pas une ligne : le texte replié garde le retrait.
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 10,
+            ..egui::Margin::ZERO
+        })
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(color)).wrap());
+        });
+}
+
+/// L'assistant tourne ou se branche.
+fn launched_now(a: &super::assistant::AssistantUi) -> bool {
+    a.launched() || a.starting()
 }
 
 /// Allumer ou éteindre un mode de l'assistant, en tête de sa liste.
@@ -1186,37 +1315,14 @@ fn faint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).font(regular(12.5)).color(pal().faint)).wrap());
 }
 
-/// Réponses « à dire » : celle qui s'écrit, puis les dernières données ;
-/// `ask` : le bouton « Demander » (actif ou non). Rend vrai s'il est cliqué.
-fn answers(ui: &mut Ui, view: &crate::assistant::runner::AssistantView, ask: Option<bool>) -> bool {
+/// Réponses « à dire » : celle qui s'écrit, puis les dernières données.
+fn answers(
+    ui: &mut Ui,
+    view: &crate::assistant::runner::AssistantView,
+    names: &dyn Fn(&str) -> String,
+) {
     let p = pal();
-    let mut asked = false;
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(tr("À dire", "What to say", "回答建议"))
-                .font(semibold(13.5))
-                .color(p.sub),
-        );
-        if let Some(enabled) = ask {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                asked = kit::button(
-                    ui,
-                    icons::LIGHTBULB,
-                    tr("Demander", "Ask", "询问"),
-                    Button::Quiet,
-                    enabled,
-                )
-                .on_hover_text(tr(
-                    "Ce que vous pouvez répondre à la dernière réplique, aussi à l'écran.",
-                    "What you could answer to the last line, also on screen.",
-                    "可以如何回答最后一句话，也会显示在屏幕上。",
-                ))
-                .clicked();
-            });
-        }
-    });
-    ui.add_space(4.0);
+    section(ui, tr("À dire", "What to say", "回答建议"));
     if let Some(a) = &view.answer
         && matches!(
             a.state,
@@ -1230,9 +1336,9 @@ fn answers(ui: &mut Ui, view: &crate::assistant::runner::AssistantView, ask: Opt
         faint(
             ui,
             tr(
-                "Appuyez sur « Demander » (ou le raccourci) après une réplique.",
-                "Press “Ask” (or the shortcut) after a line.",
-                "在一句话之后按“询问”（或快捷键）。",
+                "« Demander », en haut, ou le raccourci, après une réplique.",
+                "“Ask”, at the top, or the shortcut, after a line.",
+                "在一句话之后按顶部的“询问”或快捷键。",
             ),
         );
     }
@@ -1245,9 +1351,8 @@ fn answers(ui: &mut Ui, view: &crate::assistant::runner::AssistantView, ask: Opt
             .collect();
         if let Some(r) = &given.about {
             head.push(format!(
-                "{} {} : « {} »",
-                tr("à", "to", "回复"),
-                shown_name(&r.name, r.voice),
+                "{} : « {} »",
+                names(&r.name),
                 super::assistant::quote_tail(&r.text)
             ));
         }
@@ -1270,7 +1375,6 @@ fn answers(ui: &mut Ui, view: &crate::assistant::runner::AssistantView, ask: Opt
         answer_text(ui, &given.answer);
         ui.add_space(8.0);
     }
-    asked
 }
 
 /// Une réponse : son état (en attente, coupée…), puis son texte.
@@ -1296,7 +1400,11 @@ fn answer_text(ui: &mut Ui, answer: &Answer) {
 }
 
 /// Fiches du mode auto, la plus récente en haut, et ce que fait le tri.
-fn cards(ui: &mut Ui, view: &crate::assistant::runner::AssistantView) {
+fn cards(
+    ui: &mut Ui,
+    view: &crate::assistant::runner::AssistantView,
+    names: &dyn Fn(&str) -> String,
+) {
     let p = pal();
     section(ui, tr("Fiches", "Cards", "提示卡"));
     if let Some(e) = &view.cards_error {
@@ -1354,14 +1462,9 @@ fn cards(ui: &mut Ui, view: &crate::assistant::runner::AssistantView) {
                     .color(p.cloud),
             );
             ui.label(
-                RichText::new(format!(
-                    "{} {} {}",
-                    tr("réplique", "line", "句子"),
-                    card.reply,
-                    shown_name(&card.name, card.voice)
-                ))
-                .font(regular(12.0))
-                .color(p.faint),
+                RichText::new(names(&card.name))
+                    .font(regular(12.0))
+                    .color(p.faint),
             );
         });
         ui.add(
@@ -1375,18 +1478,5 @@ fn card_kind(kind: CardKind) -> &'static str {
         CardKind::Question => tr("Question", "Question", "问题"),
         CardKind::Verification => tr("Vérification", "Check", "核实"),
         CardKind::Term => tr("Terme", "Term", "术语"),
-    }
-}
-
-/// Nom d'une voix comme ailleurs sur la page (« Moi » devient « Vous »).
-fn shown_name(name: &str, voice: Voice) -> String {
-    if voice == Voice::Me && name == Voice::Me.label() {
-        tr("de vous", "by you", "您的").to_owned()
-    } else {
-        tr(
-            format!("de {name}"),
-            format!("by {name}"),
-            format!("{name} 的"),
-        )
     }
 }
