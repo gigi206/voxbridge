@@ -24,6 +24,11 @@ const QUIET: f64 = 1.5;
 const LEAD: f64 = 0.5;
 /// … pendant ce délai ; ensuite elle revient à la dernière phrase traduite.
 const SETTLE: f64 = 2.0;
+/// Phrase d'origine sans traduction, muette depuis ce délai : Gemini ne la
+/// traduira plus, elle revient à la phrase traduite d'avant. Rejeu S-o :
+/// traduction arrivée jusqu'à 7,4 s après la fin entendue (phrases courtes
+/// traduites avec la suivante).
+const ORPHAN: f64 = 10.0;
 /// Coûts : écart de longueur, regroupement, phrase sans vis-à-vis.
 const LENGTH_WEIGHT: f64 = 4.0;
 const GROUP_COST: f64 = 0.8;
@@ -255,15 +260,16 @@ impl Originals {
             self.groups(&sources, now, finished)
         };
         // Dernières phrases d'origine sans traduction : en attente de la leur,
-        // sur la phrase en cours, jusqu'à l'arrêt. Rattachées au groupe
-        // d'avant, elles s'y affichaient 3 à 7 s (médiane, rejeu S-o des
-        // enregistrements S-l), jusqu'à 15 s, avant de rejoindre leur phrase ;
-        // en attente, 1 à 1,3 s, les paires finales restant les mêmes.
+        // sur la phrase en cours, jusqu'à `ORPHAN` ou l'arrêt. Rattachées au
+        // groupe d'avant, elles s'y affichaient 3 à 7 s (médiane, rejeu S-o
+        // des enregistrements S-l), jusqu'à 15 s, avant de rejoindre leur
+        // phrase ; en attente, 1 à 1,3 s, les paires finales restant les mêmes.
         if !finished {
             while groups.len() > 1
-                && groups
-                    .last()
-                    .is_some_and(|g| g.translations.0 == g.translations.1)
+                && groups.last().is_some_and(|g| {
+                    g.translations.0 == g.translations.1
+                        && now - sources[g.sources.1 - 1].at < ORPHAN
+                })
             {
                 groups.pop();
             }
@@ -555,9 +561,30 @@ mod tests {
                 SttEvent::OriginalPartial("Je voulais faire le point.".into())
             ]
         );
+        // Sans traduction longtemps après : Gemini l'a sautée, elle rejoint
+        // la précédente.
+        assert_eq!(
+            o.align(12.5, false),
+            [
+                SttEvent::Original {
+                    id: 0,
+                    text: "Salut, merci. Je voulais faire le point.".into()
+                },
+                SttEvent::OriginalPartial(String::new())
+            ]
+        );
+    }
+
+    #[test]
+    fn speech_waiting_for_its_translation_joins_the_last_one_at_the_stop() {
+        let mut o = Originals::default();
+        o.heard("Salut, merci.", 1.0);
+        o.translated(0, "Hi, thanks.", 1.3);
+        o.heard(" Je voulais faire le point.", 2.0);
+        o.align(3.0, false);
         // À l'arrêt, plus rien ne viendra : elle rejoint la précédente.
         assert_eq!(
-            o.align(7.0, true),
+            o.align(3.5, true),
             [
                 SttEvent::Original {
                     id: 0,
