@@ -3,6 +3,8 @@
 //! variable d'environnement (`GEMINI_API_KEY`, développement avec mise ;
 //! `VOXBRIDGE_TRIAGE_API_KEY`). Jamais écrites dans un fichier.
 
+use voxbridge_core::config;
+
 const SERVICE: &str = "voxbridge";
 const USER: &str = "gemini-api-key";
 const ENV: &str = "GEMINI_API_KEY";
@@ -72,6 +74,12 @@ fn service_user(id: &str) -> String {
 /// Clé d'un service des Options (trousseau seulement).
 pub fn service_key(id: &str) -> Option<String> {
     keyring_key(&service_user(id))
+}
+
+/// Clé à envoyer à un service ([`config::service_credential`]) : vide s'il
+/// est déclaré sans clé ; `None` : elle manque dans le trousseau.
+pub fn service_credential(id: &str, keyless: bool) -> Option<String> {
+    config::service_credential(id, keyless, service_key)
 }
 
 pub fn save_service_key(id: &str, key: &str) -> Result<(), String> {

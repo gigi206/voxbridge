@@ -977,6 +977,7 @@ fn decision_pick(
             model: model.to_owned(),
             threshold,
             service: None,
+            keyless: false,
         })
         .is_some()
     };
@@ -2147,7 +2148,7 @@ fn service_state(id: &String, model: Option<&str>, wanted: Capability, ctx: &Con
     if system_one && wanted != Capability::Decision {
         return State::WrongKind;
     }
-    if !system_one && !(ctx.service_key)(id) {
+    if s.needs_key() && !(ctx.service_key)(id) {
         return State::NoKey;
     }
     let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
@@ -2418,6 +2419,7 @@ pub(crate) mod tests {
                 model("dec", Capability::Decision),
                 model("untested", Capability::Unknown),
             ],
+            keyless: false,
         }
     }
 
@@ -3362,6 +3364,67 @@ engine = "x"
         assert_eq!(find(&triage, "d3-mini"), &Availability::Gpu);
     }
 
+    /// Un serveur déclaré sans clé sert sans ; déclaré avec une clé, il
+    /// attend la sienne. Sur cet ordinateur, rien ne lui part en ligne.
+    #[test]
+    fn a_keyless_server_serves_without_a_key() {
+        let model = |id: &str, capability| ServiceModel {
+            id: id.into(),
+            capability,
+            ..ServiceModel::default()
+        };
+        let at_home = |keyless| ServiceConfig {
+            id: "l1".into(),
+            name: "Serveur maison".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "http://127.0.0.1:8931/v1".into(),
+            models: vec![
+                model("texte", Capability::Text),
+                model("ecoute", Capability::Transcription),
+                ServiceModel {
+                    voices: vec!["alba".into()],
+                    ..model("voix", Capability::Speech)
+                },
+            ],
+            keyless,
+        };
+        for keyless in [true, false] {
+            let world = World {
+                key: false,
+                services: vec![at_home(keyless)],
+                ..World::ready()
+            };
+            let cfg = AppConfig {
+                services: vec![at_home(keyless)],
+                ..AppConfig::default()
+            };
+            let expected = if keyless {
+                Availability::Ready
+            } else {
+                Availability::Model(State::NoKey)
+            };
+            for (a, slot, m) in [
+                (Activity::Dictation, Slot::Listen, "ecoute"),
+                (Activity::Reading, Slot::Voice, "voix"),
+                (Activity::Conversation, Slot::Cards, "texte"),
+            ] {
+                let offers = offers_for(&cfg, a, slot, &world);
+                let o = offers
+                    .iter()
+                    .find(|o| o.pick.model.as_deref() == Some(m))
+                    .expect("offert");
+                assert_eq!(o.availability, expected, "{m}, sans clé : {keyless}");
+                assert_eq!(o.sink, Sink::Local, "{m}");
+            }
+        }
+        // Un serveur System One n'a jamais besoin de clé.
+        let decider = ServiceConfig {
+            protocol: TriageProtocol::SystemOne,
+            ..at_home(false)
+        };
+        assert!(!decider.needs_key() && !at_home(true).needs_key() && at_home(false).needs_key());
+    }
+
     #[test]
     fn services_listen_and_speak_where_measured() {
         let model = |id: &str, capability| ServiceModel {
@@ -3382,6 +3445,7 @@ engine = "x"
                     ..model("voix", Capability::Speech)
                 },
             ],
+            keyless: false,
         };
         let decider = ServiceConfig {
             id: "s3".into(),
@@ -3389,6 +3453,7 @@ engine = "x"
             protocol: TriageProtocol::SystemOne,
             base_url: "http://127.0.0.1:8899/v1".into(),
             models: Vec::new(),
+            keyless: false,
         };
         let services = vec![gateway, decider];
         let world = World {

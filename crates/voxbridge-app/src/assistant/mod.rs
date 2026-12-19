@@ -173,30 +173,32 @@ impl TextAccess {
                     ))
                 }
             },
-            Some(s) => match service_key(&s.id) {
-                Some(key) => Ok(Target {
-                    model: ep.model.clone(),
-                    backend: if s.protocol == TriageProtocol::Anthropic {
-                        Backend::Anthropic {
-                            base_url: s.base_url.clone(),
-                            key,
-                        }
-                    } else {
-                        Backend::OpenAi {
-                            base_url: s.base_url.clone(),
-                            key,
-                        }
-                    },
-                }),
-                None => {
-                    let (model, name) = (&ep.model, &s.name);
-                    Err(tr(
-                        format!("{model} écarté : aucune clé pour {name}"),
-                        format!("{model} set aside: no key for {name}"),
-                        format!("已排除 {model}：{name} 没有密钥"),
-                    ))
+            Some(s) => {
+                match voxbridge_core::config::service_credential(&s.id, s.keyless, service_key) {
+                    Some(key) => Ok(Target {
+                        model: ep.model.clone(),
+                        backend: if s.protocol == TriageProtocol::Anthropic {
+                            Backend::Anthropic {
+                                base_url: s.base_url.clone(),
+                                key,
+                            }
+                        } else {
+                            Backend::OpenAi {
+                                base_url: s.base_url.clone(),
+                                key,
+                            }
+                        },
+                    }),
+                    None => {
+                        let (model, name) = (&ep.model, &s.name);
+                        Err(tr(
+                            format!("{model} écarté : aucune clé pour {name}"),
+                            format!("{model} set aside: no key for {name}"),
+                            format!("已排除 {model}：{name} 没有密钥"),
+                        ))
+                    }
                 }
-            },
+            }
         }
     }
 }
@@ -844,6 +846,21 @@ mod tests {
                  clé pour Mistral ; gemini-3.5-flash-lite écarté : clé Gemini absente)"
                     .into()
             )
+        );
+        // Service déclaré sans clé : il sert sans, rien n'est cherché.
+        let keyless = [ServiceConfig {
+            keyless: true,
+            ..services[0].clone()
+        }];
+        let s = AssistantSettings::from_config(&cfg, &keyless);
+        let never = |_: &str| -> Option<String> { panic!("aucune clé à chercher") };
+        let (text, _) = TextAccess::resolve(&s, None, never).unwrap();
+        assert_eq!(
+            text.ask[0].backend,
+            Backend::OpenAi {
+                base_url: "https://api.mistral.ai/v1".into(),
+                key: String::new()
+            }
         );
         // Service retiré, sans secours.
         cfg.backup_model = None;

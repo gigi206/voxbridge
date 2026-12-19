@@ -19,7 +19,9 @@ use voxbridge_core::catalog::{
     self, Activity, Availability, Chain, Change, EngineId, GeminiFamily, Langs, Offer, Pick, Slot,
     Unrepresentable,
 };
-use voxbridge_core::config::{EngineKind, HibikiWeights, Lang, Side, virtual_mic_description};
+use voxbridge_core::config::{
+    EngineKind, HibikiWeights, Lang, ServiceConfig, Side, virtual_mic_description,
+};
 use voxbridge_core::engine::EngineStatus;
 use voxbridge_core::offers::State;
 use voxbridge_core::usages::{LocalPart, Sink};
@@ -115,10 +117,10 @@ pub(super) struct ChainState {
     issues: Vec<Issue>,
     missing: Vec<LocalModel>,
     stuck: Vec<String>,
-    /// Une étape attend une clé (Gemini ou un service), sans relais prêt.
-    no_key: bool,
-    /// Clé absente, mais un relais prêt prend la suite (conversation).
-    relayed: bool,
+    /// Une étape attend sa clé (Gemini ou un service) : son choix, et le
+    /// relais prêt qui prend sa place (aucun : elle bloque, et c'est elle
+    /// qui est dite).
+    key_wait: Option<(Pick, Option<Pick>)>,
     /// Modèles conseillés, sans lesquels on démarre (relais, découpage).
     optional: Vec<LocalModel>,
     /// « Démarrer » grisé.
@@ -381,9 +383,10 @@ pub(super) enum Need {
     Optional,
     /// Le tri ne tourne pas sans (l'assistant, si : chaque réplique part).
     Triage,
-    /// Le relais de la dictée, si Gemini ne répond pas.
+    /// Le relais de la dictée, si l'écoute choisie ne répond pas.
     Relay,
-    /// La voix locale qui lit quand Gemini ne peut plus (lecture).
+    /// La voix téléchargée qui lit quand la voix choisie ne peut plus
+    /// (lecture).
     VoiceRelay,
 }
 
@@ -717,7 +720,8 @@ impl VoxApp {
             .filter(|(_, a)| matches!(a, Availability::Model(State::NoKey)))
             .map(|(s, _)| s)
             .collect();
-        let rescued = |step: &catalog::Step| {
+        // Le premier relais prêt de l'étape.
+        let rescuer = |step: &catalog::Step| {
             // Le relais de la traduction en direct (Hy-MT3) traduit après
             // l'écoute : vérifié à cette place-là.
             let slot = match step.slot {
@@ -727,11 +731,16 @@ impl VoxApp {
             world.with(|cx| {
                 step.backups
                     .iter()
-                    .any(|b| catalog::check(activity, slot, b, &langs, cx).usable())
+                    .find(|b| catalog::check(activity, slot, b, &langs, cx).usable())
+                    .cloned()
             })
         };
-        let no_key = keyless.iter().any(|s| !rescued(s));
-        let relayed = !keyless.is_empty() && !no_key;
+        // Une étape sans relais d'abord : c'est elle qui bloque.
+        let key_wait = keyless
+            .iter()
+            .map(|s| (s.pick.clone(), rescuer(s)))
+            .min_by_key(|(_, by)| by.is_some());
+        let no_key = key_wait.as_ref().is_some_and(|(_, by)| by.is_none());
         let optional = if activity == Activity::Conversation {
             self.optional_models(&missing)
         } else {
@@ -754,8 +763,7 @@ impl VoxApp {
             issues: Vec::new(),
             missing,
             stuck,
-            no_key,
-            relayed,
+            key_wait,
             optional,
             blocked,
             linked: true,
@@ -819,8 +827,7 @@ impl VoxApp {
             issues: Vec::new(),
             missing: Vec::new(),
             stuck: Vec::new(),
-            no_key: false,
-            relayed: false,
+            key_wait: None,
             optional: Vec::new(),
             blocked: false,
             linked: false,
@@ -2095,53 +2102,73 @@ impl VoxApp {
             kit::callout(ui, p.warn, &issue_text(issue));
             if matches!(issue, Issue::GeminiKeyMissing { .. }) {
                 ui.add_space(6.0);
-                self.add_key_button(ui);
+                self.add_key_button(ui, None);
             }
             ui.add_space(6.0);
         }
         // Sans validation de flux (conversation) : la clé que le registre
         // attend.
-        if cs.no_key && !key_said {
+        if let Some((pick, None)) = &cs.key_wait
+            && !key_said
+        {
+            let missing = self.no_key_for(pick);
             kit::callout(
                 ui,
                 p.warn,
-                tr(
-                    "Il manque une clé : ajoutez-la dans « Modèles et services ».",
-                    "A key is missing: add it in “Models and services”.",
-                    "缺少密钥：请在“模型与服务”中添加。",
+                &tr(
+                    format!("{missing} : ajoutez-la dans « Modèles et services »."),
+                    format!("{missing}: add it in “Models and services”."),
+                    format!("{missing}：请在“模型与服务”中添加。"),
                 ),
             );
             ui.add_space(6.0);
-            self.add_key_button(ui);
+            self.add_key_button(ui, Some(pick));
             ui.add_space(6.0);
         }
         if !cs.optional.is_empty() && !cs.frozen && errors.is_empty() && stuck.is_empty() {
             self.download_box(ui, ctx, &cs.optional, Need::Optional);
             ui.add_space(8.0);
         }
-        if !errors.is_empty() || !missing.is_empty() || !stuck.is_empty() || cs.no_key {
+        let blocked_by_key = matches!(cs.key_wait, Some((_, None)));
+        if !errors.is_empty() || !missing.is_empty() || !stuck.is_empty() || blocked_by_key {
             return;
         }
-        if cs.relayed {
-            kit::callout(
-                ui,
-                p.sub,
-                if cs.activity == Activity::Reading {
+        if let Some((pick, Some(by))) = &cs.key_wait {
+            let missing = self.no_key_for(pick);
+            let reads = cs.activity == Activity::Reading;
+            let text = if by.sink(&self.cfg.services) == Sink::Local {
+                if reads {
                     tr(
-                        "Pas de clé Gemini : la voix sur cet ordinateur lit à sa place.",
-                        "No Gemini key: the voice on this computer reads instead.",
-                        "没有 Gemini 密钥：由本机语音代为朗读。",
+                        format!("{missing} : la voix sur cet ordinateur lit à sa place."),
+                        format!("{missing}: the voice on this computer reads instead."),
+                        format!("{missing}：由本机语音代为朗读。"),
                     )
                 } else {
                     tr(
-                        "Pas de clé Gemini : le relais sur cet ordinateur écrit à sa place.",
-                        "No Gemini key: the backup on this computer writes instead.",
-                        "没有 Gemini 密钥：由本机备用引擎代为转写。",
+                        format!("{missing} : le relais sur cet ordinateur écrit à sa place."),
+                        format!("{missing}: the backup on this computer writes instead."),
+                        format!("{missing}：由本机备用引擎代为转写。"),
                     )
-                },
-            );
+                }
+            } else {
+                let by = self.pick_name(by);
+                if reads {
+                    tr(
+                        format!("{missing} : {by} lit à sa place."),
+                        format!("{missing}: {by} reads instead."),
+                        format!("{missing}：由 {by} 代为朗读。"),
+                    )
+                } else {
+                    tr(
+                        format!("{missing} : {by} écrit à sa place."),
+                        format!("{missing}: {by} writes instead."),
+                        format!("{missing}：由 {by} 代为转写。"),
+                    )
+                }
+            };
+            kit::callout(ui, p.sub, &text);
             ui.add_space(6.0);
-            self.add_key_button(ui);
+            self.add_key_button(ui, Some(pick));
             ui.add_space(6.0);
         }
         // Conversation et dictée : relais et clés comptés ([`usages`]).
@@ -2162,29 +2189,51 @@ impl VoxApp {
             }
             None => privacy(cs.activity, &cs.steps, &self.cfg.services),
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(icon).font(regular(16.0)).color(color));
-            ui.label(RichText::new(text).font(regular(13.5)).color(p.sub));
-        });
+        kit::status_line(ui, icon, color, &text);
     }
 
-    /// Vers la clé qui manque : celle de Gemini dans sa fenêtre (avec le
-    /// lien pour en créer une chez Google), sinon la page où se déclarent les
-    /// services.
-    pub(super) fn add_key_button(&mut self, ui: &mut Ui) {
-        let label = if self.key.is_none() {
-            super::options::add_gemini_label()
-        } else {
-            tr("Ajouter une clé", "Add a key", "添加密钥")
+    /// « Pas de clé Gemini », « Pas de clé pour openrouter » : à qui manque
+    /// la clé de `pick`.
+    pub(super) fn no_key_for(&self, pick: &Pick) -> String {
+        match self.service_of(pick) {
+            Some(s) => tr(
+                format!("Pas de clé pour {}", s.name),
+                format!("No key for {}", s.name),
+                format!("{} 没有密钥", s.name),
+            ),
+            None => tr("Pas de clé Gemini", "No Gemini key", "没有 Gemini 密钥").to_owned(),
+        }
+    }
+
+    /// Service déclaré qui sert `pick`.
+    fn service_of(&self, pick: &Pick) -> Option<&ServiceConfig> {
+        match &pick.engine {
+            EngineId::Service(id) => self.cfg.services.iter().find(|s| &s.id == id),
+            _ => None,
+        }
+    }
+
+    /// Mène à la clé qui manque à `pick` : la fenêtre de son service, pour
+    /// la coller ; sinon celle de Google Gemini (s'il n'est pas déclaré),
+    /// sinon la page « Modèles et services ».
+    pub(super) fn add_key_button(&mut self, ui: &mut Ui, pick: Option<&Pick>) {
+        let service = pick.and_then(|p| self.service_of(p)).cloned();
+        let label = match &service {
+            Some(s) => tr(
+                format!("Ajouter la clé de {}", s.name),
+                format!("Add the {} key", s.name),
+                format!("添加 {} 的密钥", s.name),
+            ),
+            None if self.key.is_none() => super::options::add_gemini_label().to_owned(),
+            None => tr("Ajouter une clé", "Add a key", "添加密钥").to_owned(),
         };
-        let open = kit::button(ui, icons::KEY, label, Button::Quiet, true);
+        let open = kit::button(ui, icons::KEY, &label, Button::Quiet, true);
         if open.clicked() {
             self.page = Page::Models;
-            // La clé manquante peut être celle d'un service (sa ligne a
-            // « Modifier ») : Google Gemini ne s'ajoute que s'il n'est pas
-            // déclaré.
-            if self.key.is_none() {
-                self.open_add_gemini();
+            match &service {
+                Some(s) => self.open_service_key(s),
+                None if self.key.is_none() => self.open_add_gemini(),
+                None => {}
             }
         }
     }
@@ -2282,9 +2331,9 @@ impl VoxApp {
                                     "建议为备用引擎下载",
                                 ),
                                 tr(
-                                    "Sans lui, rien n'est écrit quand Gemini ne répond pas. Une seule fois : ensuite tout reste sur cet ordinateur.",
-                                    "Without it, nothing is written when Gemini doesn't answer. Only once: then everything stays on this computer.",
-                                    "没有它，Gemini 无响应时不会写出任何内容。只需一次：之后全部保留在本机。",
+                                    "Sans lui, rien n'est écrit quand l'écoute choisie ne répond pas. Une seule fois : ensuite tout reste sur cet ordinateur.",
+                                    "Without it, nothing is written when the chosen listening doesn't answer. Only once: then everything stays on this computer.",
+                                    "没有它，所选识别无响应时不会写出任何内容。只需一次：之后全部保留在本机。",
                                 ),
                             )
                         } else if need == Need::VoiceRelay {
@@ -2295,9 +2344,9 @@ impl VoxApp {
                                     "建议为备用语音下载",
                                 ),
                                 tr(
-                                    "Sans elle, la lecture s'arrête quand Gemini ne peut plus lire (quota du jour, pas de réseau). Une seule fois : ensuite elle reste sur cet ordinateur.",
-                                    "Without it, reading stops when Gemini can no longer read (daily quota, no network). Only once: then it stays on this computer.",
-                                    "没有它，Gemini 无法朗读时（每日配额用尽、无网络）朗读会停止。只需一次：之后保留在本机。",
+                                    "Sans elle, la lecture s'arrête quand la voix choisie ne peut plus lire (quota, réseau ou serveur coupé). Une seule fois : ensuite elle reste sur cet ordinateur.",
+                                    "Without it, reading stops when the chosen voice can no longer read (quota, network or server down). Only once: then it stays on this computer.",
+                                    "没有它，所选声音无法朗读时（配额用尽、网络或服务器中断）朗读会停止。只需一次：之后保留在本机。",
                                 ),
                             )
                         } else if need == Need::Triage {

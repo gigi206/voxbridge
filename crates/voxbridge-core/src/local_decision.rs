@@ -113,6 +113,7 @@ mod tests {
             model: "d3-mini".into(),
             threshold: 30,
             service: None,
+            keyless: false,
         }
     }
 

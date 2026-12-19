@@ -146,6 +146,7 @@ mod tests {
                 name: "Mistral".into(),
                 protocol: voxbridge_core::config::TriageProtocol::Chat,
                 base_url: "https://exemple.test/v1".into(),
+                keyless: false,
             }),
         };
         let gemini = TextEndpoint {
@@ -203,8 +204,10 @@ mod tests {
     }
 
     /// Essai réel : `VOXBRIDGE_TEST_RECAP=<enregistrement .txt>|<modèle>|<id
-    /// du service, vide pour Gemini>|<adresse>|<question>|…`. Appels du jour
-    /// écrits sous `XDG_STATE_HOME` (à mettre dans un dossier temporaire).
+    /// du service, vide pour Gemini>|<adresse>|<question>|…`. Un service sans
+    /// clé au trousseau (serveur sur cet ordinateur) est appelé sans. Appels
+    /// du jour écrits sous `XDG_STATE_HOME` (à mettre dans un dossier
+    /// temporaire).
     #[test]
     #[ignore]
     fn recap_of_a_real_transcript() {
@@ -221,6 +224,7 @@ mod tests {
                 name: "essai".into(),
                 protocol: voxbridge_core::config::TriageProtocol::Chat,
                 base_url: (*base_url).into(),
+                keyless: crate::secrets::service_key(id).is_none(),
             }),
         };
         let asks = std::iter::once(("RÉSUMÉ", summary(&t)))

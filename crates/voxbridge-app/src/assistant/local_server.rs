@@ -790,6 +790,7 @@ mod tests {
             model: voxbridge_core::offers::LOCAL_DECISION_MODEL.into(),
             threshold: 30,
             service: None,
+            keyless: false,
         };
         let client = super::super::triage::TriageClient::new(&ep, None);
         let state = voxbridge_core::assistant::triage_text(

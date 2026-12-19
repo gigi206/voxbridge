@@ -69,6 +69,7 @@ mod tests {
                 name: "essai".into(),
                 protocol: voxbridge_core::config::TriageProtocol::Chat,
                 base_url: base_url.into(),
+                keyless: false,
             }),
         };
         let trial = run(&ep, &ep).unwrap();

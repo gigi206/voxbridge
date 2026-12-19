@@ -226,7 +226,7 @@ fn run(
         .into_iter()
         .map(|t| {
             let key = match &t.service {
-                Some(id) => secrets::service_key(id),
+                Some(id) => secrets::service_credential(id, t.keyless),
                 None if t.protocol != TriageProtocol::SystemOne => {
                     secrets::triage_api_key().map(|(key, _)| key)
                 }

@@ -672,9 +672,9 @@ impl VoxApp {
         if let Some((why, no_key)) = self.correction_problem(cs) {
             ui.add_space(6.0);
             kit::callout(ui, p.warn, &why);
-            if no_key {
+            if let Some(pick) = no_key {
                 ui.add_space(6.0);
-                self.add_key_button(ui);
+                self.add_key_button(ui, Some(&pick));
             }
         }
         let relay = self.relay_missing();
@@ -693,15 +693,15 @@ impl VoxApp {
         }
     }
 
-    /// Pourquoi la correction allumée ne servira pas, s'il y a lieu, et si
-    /// c'est faute de clé.
-    fn correction_problem(&mut self, cs: &ChainState) -> Option<(String, bool)> {
+    /// Pourquoi la correction allumée ne servira pas, s'il y a lieu, et son
+    /// choix quand c'est faute de clé.
+    fn correction_problem(&mut self, cs: &ChainState) -> Option<(String, Option<Pick>)> {
         let step = cs.chain.on(Slot::Correct)?;
         let state = cs.availability(Slot::Correct, &step.pick);
         if state.usable() {
             return None;
         }
-        let no_key = matches!(state, Availability::Model(State::NoKey));
+        let no_key = matches!(state, Availability::Model(State::NoKey)).then(|| step.pick.clone());
         let reason = match &state {
             Availability::Model(s) => super::chain::state_text(s),
             Availability::Language => tr(
@@ -1453,6 +1453,7 @@ mod tests {
                     ..ServiceModel::default()
                 },
             ],
+            keyless: false,
         }];
         let hosted = Pick::new(EngineId::Service("s1".into()), Some("whisper".into()));
         let cx = Context {

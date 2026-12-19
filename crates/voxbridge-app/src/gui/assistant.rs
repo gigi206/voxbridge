@@ -149,6 +149,7 @@ enum KeyRef {
 impl KeyRef {
     fn of(ep: &DecisionEndpoint) -> Self {
         match (&ep.service, ep.protocol) {
+            (Some(_), _) if ep.keyless => KeyRef::None,
             (Some(id), _) => KeyRef::Service(id.clone()),
             (None, TriageProtocol::Chat | TriageProtocol::Anthropic) => KeyRef::Typed,
             (None, TriageProtocol::SystemOne) => KeyRef::None,
@@ -321,12 +322,24 @@ impl VoxApp {
         self.service_key_changes += 1;
     }
 
-    /// Clé trouvée pour chaque service (trousseau lu une fois).
+    /// Chaque service a ce qu'il lui faut : sa clé est trouvée (trousseau lu
+    /// une fois), ou il est déclaré sans.
     pub(super) fn service_keys(&mut self) -> HashMap<String, bool> {
-        let ids: Vec<String> = self.cfg.services.iter().map(|s| s.id.clone()).collect();
-        ids.into_iter()
-            .map(|id| {
-                let found = self.key_present(&KeyRef::Service(id.clone()));
+        let services: Vec<(String, bool)> = self
+            .cfg
+            .services
+            .iter()
+            .map(|s| (s.id.clone(), s.keyless))
+            .collect();
+        services
+            .into_iter()
+            .map(|(id, keyless)| {
+                let key = if keyless {
+                    KeyRef::None
+                } else {
+                    KeyRef::Service(id.clone())
+                };
+                let found = self.key_present(&key);
                 (id, found)
             })
             .collect()

@@ -1,7 +1,8 @@
 //! Page « Lecture à voix haute », refaite : le texte et « Lire » en tête (ce
 //! qui sert à chaque fois), puis la langue du texte et la chaîne Voix →
-//! Relais → Sortie (réglée une fois). La voix lit en ligne (Gemini, ou le
-//! modèle de voix d'un service) avec ses relais, ou sur cet ordinateur. Les
+//! Relais → Sortie (réglée une fois). La voix est celle d'un service
+//! (Gemini, ou le modèle de voix d'un service déclaré, en ligne ou sur cet
+//! ordinateur) avec ses relais, ou une voix téléchargée (Pocket, siwis). Les
 //! voix se choisissent et s'écoutent dans la liste de leur étape.
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke, Ui};
@@ -38,14 +39,16 @@ fn gemini_first(step: &Step) -> bool {
     step.pick.engine == EngineId::Gemini(GeminiFamily::Speech)
 }
 
-/// Voix en ligne (Gemini ou service), pas sur cet ordinateur.
-fn online(pick: &Pick) -> bool {
+/// Voix d'un service (Gemini ou un service déclaré, même sur cet
+/// ordinateur), pas une voix téléchargée : elle peut ne plus lire (quota,
+/// réseau, serveur arrêté), d'où ses relais.
+fn by_service(pick: &Pick) -> bool {
     pick.engine.place() != Place::Local
 }
 
-/// Voix en ligne de l'étape, dans l'ordre : en tête, puis ses relais.
-fn online_picks(step: &Step) -> Vec<Pick> {
-    step.picks().filter(|p| online(p)).cloned().collect()
+/// Voix des services de l'étape, dans l'ordre : en tête, puis ses relais.
+fn service_picks(step: &Step) -> Vec<Pick> {
+    step.picks().filter(|p| by_service(p)).cloned().collect()
 }
 
 /// Modèles Gemini de la voix, dans l'ordre.
@@ -56,15 +59,15 @@ fn gemini_models(step: &Step) -> Vec<String> {
         .collect()
 }
 
-/// Voix locale de la chaîne, en tête ou en dernier relais ; aucune : la
-/// lecture s'arrête quand les voix en ligne ne peuvent plus lire.
+/// Voix téléchargée de la chaîne, en tête ou en dernier relais ; aucune : la
+/// lecture s'arrête quand les voix des services ne peuvent plus lire.
 fn local_choice(step: &Step) -> Option<LocalVoice> {
     step.picks().find_map(|p| p.engine.local_voice())
 }
 
-/// Relais de la voix en ligne : une autre voix en ligne ou aucune, puis la
-/// voix locale.
-fn set_online_relay(step: &mut Step, relay: Option<Pick>) {
+/// Relais de la voix d'un service : la voix d'un autre service ou aucune,
+/// puis la voix téléchargée.
+fn set_service_relay(step: &mut Step, relay: Option<Pick>) {
     let local = step
         .picks()
         .find(|p| p.engine.local_voice().is_some())
@@ -404,7 +407,7 @@ impl VoxApp {
                 .into();
             }
         }
-        if online(&step.pick) {
+        if by_service(&step.pick) {
             tiles.push(self.relay_tile(cs));
         }
         tiles.push(self.reading_output_tile());
@@ -428,12 +431,11 @@ impl VoxApp {
         }
     }
 
-    /// Le relais tel que la chaîne le dit : une autre voix en ligne (un
-    /// autre modèle Gemini a son quota à part), puis la voix sur cet
-    /// ordinateur.
+    /// Le relais tel que la chaîne le dit : la voix d'un autre service (un
+    /// autre modèle Gemini a son quota à part), puis la voix téléchargée.
     fn relay_tile(&mut self, cs: &ChainState) -> Tile {
         let step = self.reading_step();
-        let relay = online_picks(&step).get(1).cloned();
+        let relay = service_picks(&step).get(1).cloned();
         let local = local_choice(&step).map(|_| self.local_relay_pick());
         // La pastille du premier relais ; la voix locale passe devant s'il
         // lui manque quelque chose (à télécharger).
@@ -460,27 +462,27 @@ impl VoxApp {
             (Some(pick), None) => (
                 self.pick_name(pick),
                 tr(
-                    "Le dernier : aucune voix sur cet ordinateur derrière lui.",
-                    "The last one: no voice on this computer behind it.",
-                    "最后一个：其后没有本机声音。",
+                    "Le dernier : aucune voix téléchargée derrière lui.",
+                    "The last one: no downloaded voice behind it.",
+                    "最后一个：其后没有已下载的声音。",
                 )
                 .into(),
             ),
             (None, Some(local_name)) => (
                 local_name,
                 tr(
-                    "Quand la voix en ligne ne peut plus lire.",
-                    "When the online voice can no longer read.",
-                    "在线声音无法朗读时使用。",
+                    "Quand la voix choisie ne peut plus lire.",
+                    "When the chosen voice can no longer read.",
+                    "所选声音无法朗读时使用。",
                 )
                 .into(),
             ),
             (None, None) => (
                 tr("Aucun", "None", "无").into(),
                 tr(
-                    "Si la voix en ligne ne peut plus lire, la lecture s'arrête.",
-                    "If the online voice can no longer read, reading stops.",
-                    "在线声音无法朗读时，朗读会停止。",
+                    "Si la voix choisie ne peut plus lire, la lecture s'arrête.",
+                    "If the chosen voice can no longer read, reading stops.",
+                    "所选声音无法朗读时，朗读会停止。",
                 )
                 .into(),
             ),
@@ -869,28 +871,28 @@ impl VoxApp {
             });
     }
 
-    /// Le relais entier : une autre voix en ligne, puis la voix sur cet
-    /// ordinateur (et sa voix Pocket).
+    /// Le relais entier : la voix d'un autre service, puis la voix
+    /// téléchargée (et sa voix Pocket).
     fn relay_list(&mut self, ui: &mut Ui) {
         kit::popup_title(
             ui,
             tr("Relais", "Backup", "备用"),
             tr(
-                "Quand la voix en ligne ne peut plus lire : quota épuisé, pas de réseau.",
-                "When the online voice can no longer read: quota used up, no network.",
-                "在线声音无法朗读时：配额用尽或无网络。",
+                "Quand la voix choisie ne peut plus lire : quota épuisé, réseau ou serveur coupé.",
+                "When the chosen voice can no longer read: quota used up, network or server down.",
+                "所选声音无法朗读时：配额用尽、网络或服务器中断。",
             ),
         );
         let cs = self.registry_state(ACTIVITY, false, false);
         let step = self.reading_step();
-        let picks = online_picks(&step);
+        let picks = service_picks(&step);
         let relay = picks.get(1).cloned();
         kit::list_label(
             ui,
             tr(
-                "D'abord une autre voix en ligne",
-                "First another online voice",
-                "先换另一个在线声音",
+                "D'abord la voix d'un autre service",
+                "First a voice from another service",
+                "先换另一个服务的声音",
             ),
         );
         if gemini_first(&step) {
@@ -917,11 +919,11 @@ impl VoxApp {
         {
             chosen = Some(None);
         }
-        // Les autres voix en ligne : un service peut en avoir des dizaines.
+        // Les voix des autres services : un service peut en avoir des dizaines.
         let others: Vec<(Pick, bool, String, String)> = cs
             .offers(Slot::Voice)
             .into_iter()
-            .filter(|o| online(&o.pick) && o.pick.model.is_some())
+            .filter(|o| by_service(&o.pick) && o.pick.model.is_some())
             .filter(|o| !o.pick.same_choice(&step.pick))
             .map(|o| {
                 let name = self.pick_name(&o.pick);
@@ -962,7 +964,7 @@ impl VoxApp {
             chosen = Some(Some(pick.clone()));
         }
         if let Some(choice) = chosen {
-            self.edit_reading(|s| set_online_relay(s, choice));
+            self.edit_reading(|s| set_service_relay(s, choice));
         }
         ui.add_space(6.0);
         kit::list_label(
@@ -1099,7 +1101,7 @@ impl VoxApp {
         // Vérifié le 2026-10-16 : `gemini-3.1-flash-tts-preview` refuse les
         // voix de la bibliothèque (« No matching speaker voice found »).
         // Derrière une voix locale, les modèles dorment.
-        if online(&step.pick) {
+        if by_service(&step.pick) {
             let recommended = GeminiFamily::Speech.recommended();
             let untried: Vec<String> = gemini_models(&step)
                 .iter()
@@ -1197,8 +1199,8 @@ mod tests {
 
     use crate::reader::{ReadSettings, ReadVoice};
 
-    /// Ce qui lit, en mots : le modèle en ligne et sa voix, ou la voix
-    /// locale.
+    /// Ce qui lit, en mots : le modèle d'un service et sa voix, ou la voix
+    /// téléchargée.
     fn reads(v: &ReadVoice) -> String {
         match v {
             ReadVoice::Gemini { model, voice } => format!("{model} {voice}"),
@@ -1240,9 +1242,10 @@ mod tests {
                 voices: vec!["alloy".into(), "nova".into()],
                 ..ServiceModel::default()
             }],
+            keyless: false,
         }];
         let hosted = Pick::new(EngineId::Service("s1".into()), Some("tts".into()));
-        // Ce que lit chaque voix en ligne : sa voix Gemini, ou la première
+        // Ce que lit chaque voix d'un service : sa voix Gemini, ou la première
         // de la liste du service.
         let online_reads = |p: &Pick| match &p.engine {
             EngineId::Service(_) => "tts alloy".to_owned(),
@@ -1269,7 +1272,7 @@ mod tests {
             .iter_mut()
             .find(|s| s.slot == Slot::Voice)
             .unwrap();
-        set_online_relay(
+        set_service_relay(
             step,
             Some(Pick::gemini(GeminiFamily::Speech, "gemini-9-pro-tts")),
         );
@@ -1308,9 +1311,9 @@ mod tests {
             assert_eq!(first, expected);
             hosted_read |= offer.pick.same_choice(&hosted);
             tried += 1;
-            // Le relais : chaque autre voix en ligne ou aucune, puis chaque
+            // Le relais : chaque voix d'un autre service ou aucune, puis chaque
             // voix locale, comme la liste du relais les écrit.
-            if online(&step.pick) {
+            if by_service(&step.pick) {
                 let main = step.pick.clone();
                 let others = listing
                     .iter()
@@ -1326,7 +1329,7 @@ mod tests {
                             .iter_mut()
                             .find(|s| s.slot == Slot::Voice)
                             .unwrap();
-                        set_online_relay(step, relay.clone());
+                        set_service_relay(step, relay.clone());
                         set_local(step, voice);
                         catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, set).unwrap();
                         let read = catalog::chain_of(&cfg, &chains, ACTIVITY);
@@ -1392,7 +1395,7 @@ mod tests {
         let hosted = Pick::new(EngineId::Service("s1".into()), Some("tts".into()));
         let mut step = Step::new(Slot::Voice, hosted.clone());
         assert_eq!(local_choice(&step), None);
-        set_online_relay(&mut step, None);
+        set_service_relay(&mut step, None);
         assert!(step.backups.is_empty(), "aucun relais inventé");
         set_local(&mut step, LocalVoice::Siwis);
         assert_eq!(local_choice(&step), Some(LocalVoice::Siwis));
@@ -1400,7 +1403,7 @@ mod tests {
             EngineId::Gemini(GeminiFamily::Speech),
             Some("gemini-9-flash-tts".into()),
         );
-        set_online_relay(&mut step, Some(gemini.clone()));
+        set_service_relay(&mut step, Some(gemini.clone()));
         assert_eq!(
             step.backups,
             [gemini, Pick::engine(EngineId::Siwis)],

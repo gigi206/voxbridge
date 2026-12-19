@@ -385,10 +385,11 @@ pub enum Backend {
     /// API Gemini (`generateContent`, clé dans `x-goog-api-key`).
     Gemini { key: String },
     /// Service compatible OpenAI (`<adresse>/chat/completions`, clé en
-    /// `Bearer`), comme Mistral.
+    /// `Bearer`), comme Mistral. Clé vide : demande sans clé (serveur déclaré
+    /// sans).
     OpenAi { base_url: String, key: String },
     /// Service compatible Anthropic (`<adresse>/messages`, clé dans
-    /// `x-api-key`).
+    /// `x-api-key` ; vide : sans clé).
     Anthropic { base_url: String, key: String },
 }
 
@@ -892,9 +893,12 @@ impl Client {
             .timeout_global(Some(self.timeout))
             .build();
         let request = match &slot.target.backend {
-            Backend::Anthropic { .. } => request
-                .header("x-api-key", key)
-                .header("anthropic-version", ANTHROPIC_VERSION),
+            Backend::Anthropic { .. } => request.header("anthropic-version", ANTHROPIC_VERSION),
+            _ => request,
+        };
+        let request = match &slot.target.backend {
+            _ if key.is_empty() => request,
+            Backend::Anthropic { .. } => request.header("x-api-key", key),
             _ => request.header("authorization", format!("Bearer {key}")),
         };
         let response = request
@@ -1693,6 +1697,29 @@ mod tests {
         let seen = fake.seen.lock().unwrap();
         let caps: Vec<_> = seen.iter().map(|s| s.2["max_tokens"].clone()).collect();
         assert_eq!(caps, [200, 4296, 4296]);
+    }
+
+    /// Serveur déclaré sans clé (clé vide) : la demande part sans en-tête de
+    /// clé, au format OpenAI comme Anthropic.
+    #[test]
+    fn a_keyless_server_gets_no_key_header() {
+        let answers = chat_sse(&[json!({"choices": [{"delta": {"content": "Oui."}}]})]);
+        let fake = fake(vec![Reply::Http(200, "text/event-stream", answers)]);
+        let local = Target {
+            model: "local".into(),
+            backend: Backend::OpenAi {
+                base_url: fake.base.replace("/v1beta/models/", "/v1/"),
+                key: String::new(),
+            },
+        };
+        let (c, _) = mixed(&fake, vec![], vec![local]);
+        assert_eq!(
+            c.ask("p", &AtomicBool::new(false), &mut |_| {}),
+            Ok("Oui.".into())
+        );
+        let seen = fake.seen.lock().unwrap();
+        assert_eq!(seen[0].0, "POST /v1/chat/completions HTTP/1.1");
+        assert_eq!(seen[0].1, "", "aucune clé envoyée");
     }
 
     #[test]

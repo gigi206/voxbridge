@@ -200,6 +200,8 @@ fn name(model: LocalModel) -> String {
             tr("Pocket, français", "Pocket, French", "Pocket，法语").to_owned()
         }
         LocalModel::PocketLanguage(l) => pocket_language(l).to_owned(),
+        // Sous sa langue : son nom seul.
+        LocalModel::PocketVoice(_, v) => voxbridge_pocket::voice_label(v),
         _ => model.title(),
     }
 }
@@ -614,14 +616,82 @@ impl VoxApp {
                     if i > 0 {
                         kit::divider(ui);
                     }
-                    self.local_line(ui, ctx, model, list, false);
+                    self.local_line(ui, ctx, model, list, 0);
                     if model == LocalModel::Voice(LocalVoice::Pocket) {
+                        self.downloaded_voices(ui, ctx, Language::French, list, 1);
                         kit::divider(ui);
                         self.pocket_languages(ui, ctx, list);
                     }
                 }
             });
         }
+        self.servers_part(ui, ctx, list);
+    }
+
+    /// Serveurs lancés par l'utilisateur sur cet ordinateur (pas ceux que
+    /// voxbridge fait tourner, comme llama.cpp) : des services comme les
+    /// autres (même fenêtre, même ligne), à une adresse de cette machine,
+    /// souvent sans clé ; ce qu'ils traitent n'en sort pas.
+    fn servers_part(&mut self, ui: &mut Ui, ctx: &egui::Context, list: &[Usage]) {
+        ui.add_space(18.0);
+        let mut add = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr("Vos serveurs", "Your servers", "你的服务器"))
+                    .font(semibold(14.5))
+                    .color(pal().text),
+            );
+            ui.label(
+                RichText::new(tr(
+                    "Lancés par vous, ils servent leurs modèles à une adresse de cet ordinateur.",
+                    "Started by you, they serve their models at an address on this computer.",
+                    "由你启动，在本机地址上提供模型。",
+                ))
+                .font(regular(12.8))
+                .color(pal().sub),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                add = kit::button(
+                    ui,
+                    icons::PLUS,
+                    super::options::add_server_label(),
+                    Button::Quiet,
+                    true,
+                )
+                .clicked();
+            });
+        });
+        if add {
+            self.open_add_server();
+        }
+        ui.add_space(8.0);
+        let rows = self.here_rows();
+        kit::group(ui, |ui| {
+            if rows.is_empty() {
+                block(
+                    ui,
+                    icons::DESKTOP,
+                    tr(
+                        "Aucun serveur pour l'instant",
+                        "No server yet",
+                        "暂无服务器",
+                    ),
+                    tr(
+                        "« Ajouter un serveur » : un programme compatible OpenAI ou Anthropic qui tourne ici, à son adresse. Ses modèles pourront écouter, lire, traduire et servir l'assistant, sans que rien ne quitte cet ordinateur.",
+                        "“Add a server”: an OpenAI- or Anthropic-compatible program running here, at its address. Its models can then listen, read, translate and serve the assistant, without anything leaving this computer.",
+                        "“添加服务器”：在本机运行、兼容 OpenAI 或 Anthropic 的程序，按其地址添加。其模型可用于听写、朗读、翻译和助手，所有内容都不会离开本机。",
+                    ),
+                    None,
+                    |_| {},
+                );
+            }
+            for (i, row) in rows.iter().enumerate() {
+                if i > 0 {
+                    kit::divider(ui);
+                }
+                self.online_row(ui, ctx, row, list);
+            }
+        });
     }
 
     /// Place prise par les modèles de voxbridge (pas ceux d'un autre
@@ -735,26 +805,64 @@ impl VoxApp {
         if open {
             for language in POCKET_OTHERS {
                 kit::divider(ui);
-                self.local_line(ui, ctx, LocalModel::PocketLanguage(language), list, true);
+                self.local_line(ui, ctx, LocalModel::PocketLanguage(language), list, 1);
+                self.downloaded_voices(ui, ctx, language, list, 2);
             }
+        }
+    }
+
+    /// Voix de Pocket téléchargées en plus de celle de la langue (Estelle,
+    /// qui vient avec elle) : une ligne chacune, sous la langue (`depth`),
+    /// pour voir sa place et la supprimer.
+    fn downloaded_voices(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        language: Language,
+        list: &[Usage],
+        depth: u8,
+    ) {
+        for voice in voxbridge_pocket::VOICES {
+            let model = LocalModel::PocketVoice(language, voice);
+            if voice == voxbridge_pocket::DEFAULT_VOICE || !self.local_models.present(model) {
+                continue;
+            }
+            kit::divider(ui);
+            self.local_line(ui, ctx, model, list, depth);
         }
     }
 
     /// Un modèle de cet ordinateur : nom, ce qu'il fait, qui s'en sert, et à
     /// droite sa taille avec Télécharger, la progression ou Supprimer.
-    /// `nested` : ligne dépliée sous une autre (langues de Pocket).
+    /// `depth` : ligne dépliée sous une autre (1 : langue de Pocket, ou voix
+    /// du français ; 2 : voix d'une autre langue).
     fn local_line(
         &mut self,
         ui: &mut Ui,
         ctx: &egui::Context,
         model: LocalModel,
         list: &[Usage],
-        nested: bool,
+        depth: u8,
     ) {
+        let nested = depth > 0;
         let p = pal();
         let state = self.fetch_state(model);
         let in_use = self.local_model_in_use(model);
         let foreign = model.foreign();
+        // Une voix de Pocket : seuls les usages qui l'ont choisie (sa langue
+        // sert aussi aux autres voix).
+        let mine: Vec<Usage>;
+        let list = match model {
+            LocalModel::PocketVoice(language, voice) => {
+                mine = list
+                    .iter()
+                    .filter(|u| self.pocket_voice_serves(u.name, language, voice))
+                    .cloned()
+                    .collect();
+                &mine[..]
+            }
+            _ => list,
+        };
         let used = used_by(list, |e| {
             model.parts().iter().any(|part| e.parts.contains(part))
         });
@@ -772,7 +880,7 @@ impl VoxApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.set_min_height(28.0);
-                    ui.add_space(if nested { 31.0 } else { 0.0 });
+                    ui.add_space(31.0 * f32::from(depth));
                     let control = 250.0;
                     let width = (ui.available_width() - control - 16.0).max(160.0);
                     // Ligne dépliée sans « Sert à » : un seul texte, centré

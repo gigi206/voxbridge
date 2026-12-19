@@ -149,6 +149,8 @@ pub enum ReadVoice {
 pub struct ServiceVoice {
     /// Identifiant du service (sa clé dans le trousseau).
     pub id: String,
+    /// Déclaré sans clé : aucune n'est cherchée.
+    pub keyless: bool,
     pub address: String,
     pub model: String,
     pub voice: String,
@@ -237,6 +239,7 @@ impl ReadVoice {
                 match voice {
                     Some(voice) => Self::Service(ServiceVoice {
                         id: id.clone(),
+                        keyless: service.keyless,
                         address: service.base_url.clone(),
                         model: model.to_owned(),
                         voice,
@@ -578,7 +581,7 @@ fn synthesize(
                 }
                 ReadVoice::Service(s) => {
                     let Loaded::Service(audio) = loaded[at].get_or_insert_with(|| {
-                        let key = secrets::service_key(&s.id);
+                        let key = secrets::service_credential(&s.id, s.keyless);
                         Loaded::Service(Box::new(AudioService::new(&s.address, key)))
                     }) else {
                         unreachable!("service prêt juste avant");
@@ -1193,6 +1196,7 @@ mod tests {
                 model: model.into(),
                 voice: "nova".into(),
                 name: format!("{model} · Hébergeur"),
+                keyless: false,
             })
         };
         let settings = ReadSettings {

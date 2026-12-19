@@ -559,6 +559,22 @@ impl VoxApp {
     }
 
     /// Raison pour laquelle le modèle ne peut pas être supprimé maintenant.
+    /// La voix `voice` de Pocket en `language` est celle de l'usage `usage`
+    /// (son nom dans [`usages`]) : la traduction d'une appli (sa langue
+    /// d'arrivée et sa voix) ou la lecture (sa langue et sa voix). Les
+    /// autres voix téléchargées attendent qu'on les choisisse.
+    pub(super) fn pocket_voice_serves(&self, usage: &str, language: Language, voice: &str) -> bool {
+        let (lang, chosen) = match usage {
+            usages::INCOMING => (
+                &self.cfg.incoming.flow.target_lang,
+                self.cfg.incoming.local_voice.clone(),
+            ),
+            usages::READING => (&self.cfg.reader.language, self.reading_pocket_voice()),
+            _ => return false,
+        };
+        Language::from_code(lang.as_str()) == Some(language) && voice == chosen
+    }
+
     pub(super) fn local_model_in_use(&self, model: LocalModel) -> Option<&'static str> {
         let incoming_local =
             self.incoming.running() && self.cfg.incoming.flow.engine == EngineKind::Local;

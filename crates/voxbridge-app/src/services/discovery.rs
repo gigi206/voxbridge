@@ -38,6 +38,7 @@ pub fn recognize(
         model: model.trim().to_owned(),
         threshold: 30,
         service: None,
+        keyless: false,
     };
     let client = TriageClient::with_limits(
         &ep,

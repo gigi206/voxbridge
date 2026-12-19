@@ -113,23 +113,29 @@ fn hibiki(w: HibikiWeights) -> Engine {
     local(w.label(), &[LocalPart::Hibiki(w)])
 }
 
+/// Hôte et port de `url` (`http://127.0.0.1:8931/v1` → `127.0.0.1:8931`).
+pub fn authority(url: &str) -> &str {
+    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
+    rest.split('/').next().unwrap_or_default()
+}
+
 /// Hôte de `url` (`https://hôte:port/chemin` → `hôte`).
 fn host(url: &str) -> String {
-    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
-    let authority = rest.split('/').next().unwrap_or_default();
+    let authority = authority(url);
     match authority.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or_default().to_owned(),
         None => authority.split(':').next().unwrap_or_default().to_owned(),
     }
 }
 
-/// Où part ce qui est envoyé à `base_url`.
+/// Où part ce qui est envoyé à `base_url` : nulle part ailleurs qu'ici pour
+/// une adresse de boucle locale (`localhost`, `127.0.0.0/8`, `::1`).
 pub fn sink_of(base_url: &str) -> Sink {
     let h = host(base_url);
-    match h.as_str() {
-        "localhost" | "127.0.0.1" | "::1" => Sink::Local,
-        _ => Sink::Remote(h),
-    }
+    let here = h.eq_ignore_ascii_case("localhost")
+        || h.parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if here { Sink::Local } else { Sink::Remote(h) }
 }
 
 /// Le service d'un choix a été retiré.
@@ -989,6 +995,68 @@ mod tests {
         );
     }
 
+    /// Un serveur sur cet ordinateur (adresse de boucle locale) : rien ne
+    /// part, qu'il écoute ou lise en premier ou en relais.
+    #[test]
+    fn loopback_addresses_are_here_and_look_alike_names_are_not() {
+        for url in [
+            "http://localhost:8080/v1",
+            "http://LOCALHOST/v1",
+            "http://127.0.0.1:8931/v1",
+            "http://127.0.0.2:8931/v1",
+            "http://[::1]:9000/v1",
+        ] {
+            assert_eq!(sink_of(url), Sink::Local, "{url}");
+        }
+        for url in [
+            "http://127.example.com/v1",
+            "http://localhost.example.com/v1",
+            "http://192.168.1.20:8080/v1",
+        ] {
+            assert!(matches!(sink_of(url), Sink::Remote(_)), "{url}");
+        }
+        assert_eq!(authority("http://127.0.0.1:8931/v1"), "127.0.0.1:8931");
+        assert_eq!(authority("https://api.mistral.ai/v1"), "api.mistral.ai");
+    }
+
+    #[test]
+    fn a_server_on_this_computer_sends_nothing_online() {
+        let mut cfg = AppConfig::default();
+        for (id, base_url) in [
+            ("l1", "http://127.0.0.1:8931/v1"),
+            ("l2", "http://localhost:8080/v1"),
+            ("l3", "http://[::1]:9000/v1"),
+        ] {
+            cfg.services.push(ServiceConfig {
+                id: id.into(),
+                name: "Serveur maison".into(),
+                protocol: TriageProtocol::Chat,
+                base_url: base_url.into(),
+                keyless: true,
+                ..ServiceConfig::default()
+            });
+        }
+        let mut chains = Chains::from_config(&cfg);
+        for id in ["l1", "l2", "l3"] {
+            let at_home = |m: &str| Pick::new(EngineId::Service(id.into()), Some(m.into()));
+            for (activity, slot, name) in [
+                (Activity::Dictation, Slot::Listen, DICTATION),
+                (Activity::Reading, Slot::Voice, READING),
+            ] {
+                let mut chain = catalog::chain_of(&cfg, &chains, activity);
+                let step = chain.steps.iter_mut().find(|s| s.slot == slot).unwrap();
+                step.pick = at_home("premier");
+                step.backups = vec![at_home("relais")];
+                catalog::set_chain(&mut cfg, &mut chains, activity, chain).unwrap();
+                assert_eq!(
+                    online(&cfg, &chains, &[name], |_| true),
+                    Online::default(),
+                    "{id} : {name}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_gateway_sends_to_its_host_and_an_incomplete_one_nowhere() {
         let t = TriageConfig {
@@ -1016,6 +1084,7 @@ mod tests {
             protocol: TriageProtocol::Chat,
             base_url: "https://autre.exemple/v1".into(),
             models: Vec::new(),
+            keyless: false,
         }];
         let via = TriageConfig {
             service: Some("s1".into()),

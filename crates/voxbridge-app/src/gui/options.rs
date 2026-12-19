@@ -97,6 +97,9 @@ struct ServiceDialog {
     original: Option<(TriageProtocol, String)>,
     /// Modification : une clé est enregistrée (champ vide = elle reste).
     has_key: bool,
+    /// Ouverte depuis « Sur cet ordinateur » : un serveur à une adresse de
+    /// cette machine.
+    here: bool,
 }
 
 impl ServiceDialog {
@@ -115,6 +118,7 @@ impl ServiceDialog {
             list: ModelList::default(),
             original: None,
             has_key: false,
+            here: false,
         }
     }
 
@@ -126,6 +130,15 @@ impl ServiceDialog {
             kinds.insert(2, Kind::Gemini);
         }
         Self::new(None, kinds, Kind::Api(TriageProtocol::Chat))
+    }
+
+    /// Ajout d'un serveur sur cet ordinateur : compatible OpenAI d'abord,
+    /// jamais Google Gemini.
+    fn add_here() -> Self {
+        Self {
+            here: true,
+            ..Self::new(None, APIS.to_vec(), Kind::Api(TriageProtocol::Chat))
+        }
     }
 
     /// Ajout de Google Gemini seul (sa clé demandée ailleurs).
@@ -223,9 +236,16 @@ impl ServiceDialog {
                 tr("Modifier le service", "Edit the service", "编辑服务")
             }
             (None, [Kind::Gemini]) => add_gemini_label(),
+            (None, _) if self.here => add_server_label(),
             (None, _) => tr("Ajouter un service", "Add a service", "添加服务"),
         }
     }
+}
+
+/// L'action qui ouvre la fenêtre d'un serveur sur cet ordinateur, en
+/// bouton et en titre.
+pub(super) fn add_server_label() -> &'static str {
+    tr("Ajouter un serveur", "Add a server", "添加服务器")
 }
 
 /// L'action qui ouvre la fenêtre de la clé Gemini, du même nom partout
@@ -807,21 +827,29 @@ impl RowView {
         })
     }
 
-    /// Un service à son adresse ; `tail` : la fin de sa clé, s'il en a une.
+    /// Un service à son adresse (son hôte ; sur cet ordinateur, son port
+    /// aussi) ; `tail` : la fin de sa clé, s'il en a une.
     fn service(s: &ServiceConfig, tail: Option<&str>) -> Self {
-        let host = match sink_of(&s.base_url) {
-            Sink::Remote(host) => host,
-            _ => s.base_url.clone(),
+        let (icon, address) = match sink_of(&s.base_url) {
+            Sink::Remote(host) => (icons::GLOBE_SIMPLE, host),
+            _ => (icons::DESKTOP, usages::authority(&s.base_url).to_owned()),
+        };
+        let key = match tail {
+            Some(tail) => keyring_line(tail),
+            None if !s.needs_key() => tr("Sans clé.", "No key.", "无密钥。").into(),
+            None => tr(
+                "Clé introuvable dans le trousseau : « Modifier » pour la coller.",
+                "Key not found in the keyring: “Edit” to paste it.",
+                "密钥环中找不到密钥：点击“编辑”粘贴。",
+            )
+            .into(),
         };
         Self {
             declared: Declared::Service(s.id.clone()),
-            icon: icons::GLOBE_SIMPLE,
+            icon,
             name: s.name.clone(),
-            sub: format!("{} · {host}", protocol_name(s.protocol)),
-            key: tail.map_or_else(
-                || tr("Sans clé.", "No key.", "无密钥。").into(),
-                keyring_line,
-            ),
+            sub: format!("{} · {address}", protocol_name(s.protocol)),
+            key,
             note: None,
             locked: None,
         }
@@ -881,6 +909,16 @@ impl VoxApp {
         self.services_ui.dialog = Some(ServiceDialog::add(self.key.is_some()));
     }
 
+    /// Ouvre la fenêtre du service `s`, pour y coller sa clé.
+    pub(super) fn open_service_key(&mut self, s: &ServiceConfig) {
+        self.services_ui.dialog = Some(ServiceDialog::edit(s, false));
+    }
+
+    /// Ouvre la fenêtre « Ajouter un serveur » (sur cet ordinateur).
+    pub(super) fn open_add_server(&mut self) {
+        self.services_ui.dialog = Some(ServiceDialog::add_here());
+    }
+
     /// Ouvre la fenêtre « Ajouter Google Gemini » : sa clé seule.
     pub(super) fn open_add_gemini(&mut self) {
         self.services_ui.dialog = Some(ServiceDialog::add_gemini());
@@ -901,19 +939,34 @@ impl VoxApp {
     }
 
     /// Les lignes de « En ligne » : Google Gemini s'il est déclaré, puis
-    /// les services.
+    /// les services hors de cet ordinateur.
     pub(super) fn online_rows(&mut self) -> Vec<RowView> {
         let tail = self.key_tail.clone().unwrap_or_default();
         let gemini = RowView::gemini(self.key, &tail, self.key_env);
-        let services = self.cfg.services.clone();
-        let rows: Vec<RowView> = services
+        let rows = self.service_rows(false);
+        gemini.into_iter().chain(rows).collect()
+    }
+
+    /// Les serveurs sur cet ordinateur (adresse de boucle locale).
+    pub(super) fn here_rows(&mut self) -> Vec<RowView> {
+        self.service_rows(true)
+    }
+
+    fn service_rows(&mut self, here: bool) -> Vec<RowView> {
+        let services: Vec<ServiceConfig> = self
+            .cfg
+            .services
+            .iter()
+            .filter(|s| (sink_of(&s.base_url) == Sink::Local) == here)
+            .cloned()
+            .collect();
+        services
             .iter()
             .map(|s| {
-                let tail = self.service_tail(&s.id);
+                let tail = (!s.keyless).then(|| self.service_tail(&s.id)).flatten();
                 RowView::service(s, tail.as_deref())
             })
-            .collect();
-        gemini.into_iter().chain(rows).collect()
+            .collect()
     }
 
     /// Découvertes et essais finis : leurs modèles rejoignent les services.
@@ -947,8 +1000,9 @@ impl VoxApp {
         }
     }
 
-    /// Une ligne de « En ligne », Google Gemini ou service : la clé, ce qui
-    /// s'en sert, puis Relire ses modèles, Modifier, Retirer.
+    /// Une ligne de Google Gemini ou d'un service (en ligne ou sur cet
+    /// ordinateur) : la clé, ce qui s'en sert, puis Relire ses modèles,
+    /// Modifier, Retirer.
     pub(super) fn online_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -1175,7 +1229,22 @@ impl VoxApp {
                     kit::callout(ui, p.warn, m);
                     ui.add_space(4.0);
                 }
-                kit::callout(ui, p.sub, kind_receives(d.kind));
+                // À une adresse de cet ordinateur : rien n'en sort, ce qu'il
+                // reçoit importe peu.
+                if d.kind != Kind::Gemini && sink_of(&d.base_url) == Sink::Local {
+                    kit::status_line(
+                        ui,
+                        icons::SHIELD_CHECK,
+                        p.local,
+                        tr(
+                            "Ce serveur tourne sur cet ordinateur : rien de ce qu'il reçoit n'en sort.",
+                            "This server runs on this computer: nothing it receives leaves it.",
+                            "此服务器在本机运行：它收到的内容都不会离开本机。",
+                        ),
+                    );
+                } else {
+                    kit::callout(ui, p.sub, kind_receives(d.kind));
+                }
                 can_save.set(d.can_save());
                 gemini.set(d.kind == Kind::Gemini);
             },
@@ -1395,7 +1464,11 @@ impl VoxApp {
         field_label(ui, tr("Adresse", "Address", "地址"));
         ui.add(
             theme::field(&mut d.base_url)
-                .hint_text("https://…/v1")
+                .hint_text(if d.here {
+                    "http://127.0.0.1:…/v1"
+                } else {
+                    "https://…/v1"
+                })
                 .desired_width(width),
         );
         field_label(ui, tr("Clé", "Key", "密钥"));
@@ -1511,7 +1584,8 @@ impl VoxApp {
     }
 
     /// Un service : sa clé rejoint le trousseau (vide : celle enregistrée
-    /// reste), le service et ses modèles rejoignent la configuration.
+    /// reste ; aucune, ni collée ni enregistrée : déclaré sans clé), le
+    /// service et ses modèles rejoignent la configuration.
     fn save_service(&mut self, d: &ServiceDialog, protocol: TriageProtocol) -> Result<(), String> {
         let id = match &d.editing {
             Some(Declared::Service(id)) => id.clone(),
@@ -1537,6 +1611,7 @@ impl VoxApp {
             protocol,
             base_url: d.base_url.trim().to_owned(),
             models,
+            keyless: key.is_empty() && !d.has_key,
         };
         match self.cfg.services.iter_mut().find(|s| s.id == id) {
             Some(s) => *s = service,
@@ -1781,6 +1856,7 @@ mod tests {
             protocol: Anthropic,
             base_url: "https://h.example/v1".into(),
             models: Vec::new(),
+            keyless: false,
         }
     }
 
@@ -1889,8 +1965,21 @@ mod tests {
         let row = RowView::service(&hosted(), None);
         assert_eq!(row.declared, Declared::Service("s1".into()));
         assert_eq!(row.sub, "Compatible Anthropic · h.example");
-        assert_eq!(row.key, "Sans clé.");
+        assert_eq!(row.icon, icons::GLOBE_SIMPLE);
+        assert!(row.key.starts_with("Clé introuvable"), "{}", row.key);
         assert_eq!(row.locked, None);
+        // Un serveur sur cet ordinateur, déclaré sans clé : son port dit
+        // lequel.
+        let here = ServiceConfig {
+            base_url: "http://127.0.0.1:8931/v1".into(),
+            protocol: Chat,
+            keyless: true,
+            ..hosted()
+        };
+        let row = RowView::service(&here, None);
+        assert_eq!(row.sub, "Compatible OpenAI · 127.0.0.1:8931");
+        assert_eq!(row.icon, icons::DESKTOP);
+        assert_eq!(row.key, "Sans clé.");
         assert!(
             RowView::service(&hosted(), Some("efgh"))
                 .key

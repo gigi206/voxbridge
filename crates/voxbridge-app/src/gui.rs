@@ -914,19 +914,22 @@ impl eframe::App for VoxApp {
                 let scroll = ui.spacing().scroll;
                 ui.spacing_mut().scroll.floating_allocated_width = 0.0;
                 ui.spacing_mut().scroll.bar_outer_margin = theme::RESIZE_EDGE;
-                egui::ScrollArea::vertical()
+                let mut area = egui::ScrollArea::vertical()
                     .id_salt(self.page)
                     .auto_shrink([false, false])
                     .content_margin(Margin {
                         right: 34,
                         bottom: 20,
                         ..Margin::ZERO
-                    })
-                    .show(ui, |ui| {
-                        ui.spacing_mut().scroll = scroll;
-                        self.notices(ui);
-                        self.page_content(ui, &ctx);
                     });
+                if let Some(y) = dev_scroll() {
+                    area = area.vertical_scroll_offset(y);
+                }
+                area.show(ui, |ui| {
+                    ui.spacing_mut().scroll = scroll;
+                    self.notices(ui);
+                    self.page_content(ui, &ctx);
+                });
             });
         // Fenêtres des services, ouvertes de toute page (l'accueil, une
         // chaîne sans clé).
@@ -983,6 +986,13 @@ impl VoxApp {
 // ------------------------------------------------------------------ vues
 
 /// Taille de la fenêtre au lancement ; développement :
+/// Développement : `VOXBRIDGE_SCROLL=1200` tient la page défilée de tant
+/// de points (captures du bas d'une page longue ; le défilement est figé).
+fn dev_scroll() -> Option<f32> {
+    static Y: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *Y.get_or_init(|| std::env::var("VOXBRIDGE_SCROLL").ok()?.parse().ok())
+}
+
 /// `VOXBRIDGE_WINDOW=900x600` (captures à la taille minimale).
 fn window_size() -> [f32; 2] {
     std::env::var("VOXBRIDGE_WINDOW")

@@ -718,8 +718,11 @@ impl VoxApp {
                     .find(|(s, _)| s.slot == slot)
                     .map(|(s, a)| (s.clone(), a.clone()))
             };
+            // Le choix de `slot`, s'il attend sa clé.
             let no_key = |slot: Slot| {
-                state_of(slot).is_some_and(|(_, a)| matches!(a, Availability::Model(State::NoKey)))
+                state_of(slot)
+                    .filter(|(_, a)| matches!(a, Availability::Model(State::NoKey)))
+                    .map(|(s, _)| s.pick)
             };
             if let Some(e) = self.text_blocked() {
                 kit::callout(
@@ -736,8 +739,8 @@ impl VoxApp {
                     ),
                 );
                 ui.add_space(6.0);
-                if no_key(Slot::Ask) || no_key(Slot::Cards) {
-                    self.add_key_button(ui);
+                if let Some(pick) = no_key(Slot::Ask).or_else(|| no_key(Slot::Cards)) {
+                    self.add_key_button(ui, Some(&pick));
                     ui.add_space(6.0);
                 }
             }
@@ -765,7 +768,7 @@ impl VoxApp {
                         .to_owned(),
                     );
                 }
-                if no_key(Slot::Triage) {
+                if no_key(Slot::Triage).is_some() {
                     why.push(tr("il n'a pas de clé", "it has no key", "它没有密钥").to_owned());
                 }
                 let relay = backup.filter(|b| acs.usable(Slot::Triage, b));
@@ -800,8 +803,8 @@ impl VoxApp {
                     }
                     ui.add_space(6.0);
                 }
-                if no_key(Slot::Triage) {
-                    self.add_key_button(ui);
+                if let Some(pick) = no_key(Slot::Triage) {
+                    self.add_key_button(ui, Some(&pick));
                     ui.add_space(6.0);
                 }
             }
@@ -812,10 +815,7 @@ impl VoxApp {
         } else {
             (icons::SHIELD_CHECK, p.local)
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(icon).font(regular(16.0)).color(color));
-            ui.label(RichText::new(text).font(regular(13.5)).color(p.sub));
-        });
+        kit::status_line(ui, icon, color, &text);
     }
 
     // ---- Pendant et après la session ----

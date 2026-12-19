@@ -305,6 +305,7 @@ mod tests {
                 model("mistral-small-2512", Capability::Text, true),
                 model("codestral-2512", Capability::Unknown, false),
             ],
+            keyless: false,
         }]
     }
 
@@ -435,6 +436,7 @@ mod tests {
             protocol: TriageProtocol::Chat,
             base_url: "https://passerelle.exemple/v1".into(),
             models: Vec::new(),
+            keyless: false,
         }];
         let t = TriageConfig {
             enabled: true,

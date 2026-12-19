@@ -869,8 +869,9 @@ impl ServiceModel {
     }
 }
 
-/// Service en ligne ajouté par l'utilisateur (Gemini a sa propre section) :
-/// rien n'est pré-rempli. Sa clé est dans le trousseau, sous son identifiant.
+/// Service ajouté par l'utilisateur, en ligne ou sur cet ordinateur (Gemini
+/// a sa propre section) : rien n'est pré-rempli. Sa clé est dans le
+/// trousseau, sous son identifiant.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "ServiceFile", into = "ServiceFile")]
 pub struct ServiceConfig {
@@ -882,6 +883,9 @@ pub struct ServiceConfig {
     pub base_url: String,
     /// Modèles trouvés au dernier essai.
     pub models: Vec<ServiceModel>,
+    /// Déclaré sans clé (serveur qui n'en demande pas, sur cet ordinateur ou
+    /// sur le réseau) : il sert sans, et aucune clé ne lui est cherchée.
+    pub keyless: bool,
 }
 
 /// Nom d'un modèle d'un service, partout où il s'affiche : « modèle ·
@@ -894,6 +898,27 @@ impl ServiceConfig {
     /// Nom de l'un de ses modèles ([`model_label`]).
     pub fn label(&self, model: &str) -> String {
         model_label(model, &self.name)
+    }
+
+    /// Sans sa clé, il ne sert pas : déclaré avec une clé, et pas serveur
+    /// System One (dont la clé est facultative).
+    pub fn needs_key(&self) -> bool {
+        !self.keyless && self.protocol != TriageProtocol::SystemOne
+    }
+}
+
+/// Clé à envoyer au service `id`, lue par `lookup` (le trousseau) : vide
+/// pour un service déclaré sans clé (rien n'est lu, la demande part sans) ;
+/// `None` : sa clé manque.
+pub fn service_credential(
+    id: &str,
+    keyless: bool,
+    lookup: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    if keyless {
+        Some(String::new())
+    } else {
+        lookup(id)
     }
 }
 
@@ -910,6 +935,8 @@ struct ServiceFile {
     anthropic: bool,
     base_url: String,
     models: Vec<ServiceModel>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    keyless: bool,
 }
 
 impl From<ServiceFile> for ServiceConfig {
@@ -924,6 +951,7 @@ impl From<ServiceFile> for ServiceConfig {
             },
             base_url: f.base_url,
             models: f.models,
+            keyless: f.keyless,
         }
     }
 }
@@ -942,6 +970,7 @@ impl From<ServiceConfig> for ServiceFile {
             anthropic,
             base_url: s.base_url,
             models: s.models,
+            keyless: s.keyless,
         }
     }
 }
@@ -955,6 +984,8 @@ pub struct DecisionEndpoint {
     pub threshold: u8,
     /// Service dont la clé sert (aucun : adresse donnée directement).
     pub service: Option<String>,
+    /// Son service est déclaré sans clé ([`ServiceConfig::keyless`]).
+    pub keyless: bool,
 }
 
 /// Pourquoi le serveur choisi (décision ou texte) ne peut pas servir.
@@ -1000,6 +1031,8 @@ pub struct TextService {
     pub protocol: TriageProtocol,
     /// Adresse versionnée, sans le chemin final.
     pub base_url: String,
+    /// Déclaré sans clé ([`ServiceConfig::keyless`]).
+    pub keyless: bool,
 }
 
 impl TextService {
@@ -1052,6 +1085,7 @@ pub fn text_endpoint(
                 name: s.name.clone(),
                 protocol: s.protocol,
                 base_url: s.base_url.trim().to_owned(),
+                keyless: s.keyless,
             })
         }
     };
@@ -1199,15 +1233,15 @@ fn resolve(
     services: &[ServiceConfig],
 ) -> Result<DecisionEndpoint, EndpointError> {
     let model = model.trim();
-    let (protocol, base_url) = match service {
+    let (protocol, base_url, keyless) = match service {
         Some(id) => {
             let s = services
                 .iter()
                 .find(|s| &s.id == id)
                 .ok_or_else(|| EndpointError::ServiceGone(id.clone()))?;
-            (s.protocol, s.base_url.trim())
+            (s.protocol, s.base_url.trim(), s.keyless)
         }
-        None => (protocol, base_url.trim()),
+        None => (protocol, base_url.trim(), false),
     };
     if model.is_empty() || base_url.is_empty() {
         return Err(EndpointError::Incomplete);
@@ -1218,6 +1252,7 @@ fn resolve(
         model: model.to_owned(),
         threshold,
         service: service.cloned(),
+        keyless,
     })
 }
 
@@ -1496,6 +1531,7 @@ mod tests {
                 model: "d3-mini".into(),
                 threshold: 30,
                 service: None,
+                keyless: false,
             })
         );
         // Aller-retour : rien ne se perd, et les services s'écrivent.
@@ -1535,6 +1571,7 @@ mod tests {
                     ..ServiceModel::default()
                 },
             ],
+            keyless: false,
         });
         let back: AppConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(back, cfg);
@@ -1558,6 +1595,7 @@ mod tests {
             protocol: TriageProtocol::Anthropic,
             base_url: "https://exemple.test/v1".into(),
             models: Vec::new(),
+            keyless: false,
         };
         let text = toml::to_string(&s).unwrap();
         assert!(text.contains("protocol = \"chat\"") && text.contains("anthropic = true"));
@@ -1602,6 +1640,7 @@ mod tests {
                     name: "Mistral".into(),
                     protocol: TriageProtocol::Chat,
                     base_url: "https://api.mistral.ai/v1".into(),
+                    keyless: false,
                 }),
             })
         };
@@ -1680,6 +1719,7 @@ mod tests {
             protocol: TriageProtocol::Chat,
             base_url: "https://passerelle.exemple/v1".into(),
             models: Vec::new(),
+            keyless: false,
         }];
         let t = TriageConfig {
             enabled: true,

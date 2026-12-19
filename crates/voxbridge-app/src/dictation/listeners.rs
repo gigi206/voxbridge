@@ -30,6 +30,8 @@ pub enum Listener {
 pub struct ServiceListener {
     /// Identifiant du service (sa clé dans le trousseau).
     pub id: String,
+    /// Déclaré sans clé : aucune n'est cherchée.
+    pub keyless: bool,
     pub address: String,
     pub model: String,
     /// « modèle · service ».
@@ -63,6 +65,7 @@ impl Listener {
             (EngineId::Service(id), Some(model)) => match services.iter().find(|s| &s.id == id) {
                 Some(s) => Self::Service(ServiceListener {
                     id: id.clone(),
+                    keyless: s.keyless,
                     address: s.base_url.clone(),
                     model: model.to_owned(),
                     name: s.label(model),
@@ -123,7 +126,8 @@ pub(crate) struct Hosted {
 impl Hosted {
     /// Sa clé est lue dans le trousseau.
     pub(crate) fn new(listener: ServiceListener) -> Self {
-        let audio = AudioService::new(&listener.address, secrets::service_key(&listener.id));
+        let key = secrets::service_credential(&listener.id, listener.keyless);
+        let audio = AudioService::new(&listener.address, key);
         Self { listener, audio }
     }
 
@@ -134,7 +138,7 @@ impl Hosted {
 
     /// Relit sa clé (enregistrée ou remplacée depuis).
     pub(super) fn reread_key(&mut self) {
-        let key = secrets::service_key(&self.listener.id);
+        let key = secrets::service_credential(&self.listener.id, self.listener.keyless);
         self.audio = AudioService::new(&self.listener.address, key);
     }
 
@@ -278,6 +282,7 @@ mod tests {
             protocol: TriageProtocol::Chat,
             base_url: base_url.into(),
             models: Vec::new(),
+            keyless: false,
         }
     }
 

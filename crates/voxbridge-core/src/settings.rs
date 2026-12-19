@@ -14,7 +14,8 @@ use crate::config::AppConfig;
 /// Version du format ; un fichier d'une version plus récente se lit, mais
 /// ne se réécrit pas (ce qu'elle seule connaît serait perdu).
 /// 2 : modèles d'écoute et de voix des services, et leurs voix.
-pub const VERSION: u32 = 2;
+/// 3 : services déclarés sans clé (`keyless`).
+pub const VERSION: u32 = 3;
 
 /// Champs de `config.toml` que les chaînes possèdent, absents de
 /// `settings.toml` (la section entière quand il n'en reste rien).
@@ -354,12 +355,16 @@ mod tests {
         let newer = from_text(&text.replacen(&current, &later, 1)).unwrap();
         assert!(newer.newer());
         assert_eq!(newer.cfg, cfg);
-        // Une version 1 (sans modèles d'écoute ni de voix des services) se
-        // lit, puis se réécrit en version courante.
-        let older = from_text(&text.replacen(&current, "version = 1\n", 1)).unwrap();
-        assert_eq!(older.version, 1);
-        assert!(!older.newer());
-        assert_eq!(older.cfg, cfg);
+        // Une version plus ancienne (1 : sans modèles d'écoute ni de voix des
+        // services ; 2 : sans services déclarés sans clé) se lit, puis se
+        // réécrit en version courante.
+        for old in 1..VERSION {
+            let older =
+                from_text(&text.replacen(&current, &format!("version = {old}\n"), 1)).unwrap();
+            assert_eq!(older.version, old);
+            assert!(!older.newer());
+            assert_eq!(older.cfg, cfg);
+        }
         assert_eq!(written_version(&text), Some(VERSION));
         assert_eq!(written_version("version = 9\ntheme = 3\n"), Some(9));
         assert_eq!(written_version("theme = \"dark\""), None);

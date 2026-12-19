@@ -316,6 +316,7 @@ mod tests {
             model: std::env::var("VOXBRIDGE_TEST_DECISION_MODEL").expect("modèle"),
             threshold: 30,
             service: None,
+            keyless: false,
         };
         let key = std::env::var("VOXBRIDGE_TRIAGE_API_KEY").ok();
         let c = calibrate(&ep, key, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();

@@ -250,6 +250,15 @@ pub fn callout(ui: &mut Ui, color: Color32, text: &str) {
         });
 }
 
+/// Une ligne d'état sous une chaîne : son icône colorée, puis le texte
+/// (« Rien ne quitte cet ordinateur. »).
+pub fn status_line(ui: &mut Ui, icon: &str, color: Color32, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(icon).font(regular(16.0)).color(color));
+        ui.label(RichText::new(text).font(regular(13.5)).color(pal().sub));
+    });
+}
+
 /// Petit texte d'aide, couleur estompée.
 pub fn hint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(pal().faint)).wrap());

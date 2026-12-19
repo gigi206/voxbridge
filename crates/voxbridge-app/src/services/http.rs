@@ -107,9 +107,10 @@ impl Client {
         self.answer(req.send(body), timeout)
     }
 
-    /// En-têtes de la clé, selon le protocole.
+    /// En-têtes de la clé, selon le protocole ; aucune clé (ou vide : un
+    /// serveur déclaré sans) : pas d'en-tête de clé.
     fn auth(&self) -> Vec<(&'static str, String)> {
-        let key = self.key.as_deref().map(str::trim);
+        let key = self.key.as_deref().map(str::trim).filter(|k| !k.is_empty());
         match self.protocol {
             TriageProtocol::Anthropic => key
                 .map(|k| ("x-api-key", k.to_owned()))
@@ -427,6 +428,16 @@ mod tests {
             .unwrap();
         assert!(matches!(e, Failure::Other(_)));
         assert!(!e.to_string().contains("sk-3"));
+    }
+
+    #[test]
+    fn a_keyless_server_gets_no_key_header() {
+        for key in [None, Some(""), Some("  ")] {
+            let (url, rx) = serve(vec![http("200 OK", "", "{}")]);
+            client(key).get(&format!("{url}/models")).unwrap();
+            let head = rx.recv().unwrap().head.to_lowercase();
+            assert!(!head.contains("authorization"), "{key:?} : {head}");
+        }
     }
 
     #[test]
