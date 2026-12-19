@@ -3,19 +3,22 @@
 //! - par fragments (Gemini) : rangés en phrases traduites avec leur texte
 //!   d'origine, comme les sous-titres traduits de la Conversation
 //!   ([`Pairing`]) ;
-//! - numéroté et borné (chaîne locale, `EngineEvent::Segment`) : écrit tel
-//!   quel, réécritures comprises.
+//! - numéroté et borné sur l'horloge de la séance (chaîne locale,
+//!   `EngineEvent::Segment`) : écrit tel quel, réécritures comprises.
 //!
 //! Hibiki n'envoie pas de texte. Une voix, un texte : quand la Conversation
-//! écoute le même son (le même micro, la même appli), c'est elle qui l'écrit
-//! et le flux se tait ([`Covered`]).
+//! écoute le même son (le même micro, la même appli), c'est elle qui l'écrit.
+//! La chaîne locale partage son écoute : celle-ci dit, phrase par phrase,
+//! laquelle des deux pages l'écrit, et le flux ne reçoit que les siennes.
+//! Gemini écoute seul : le flux se tait tant que la Conversation écoute
+//! ([`Covered`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use voxbridge_core::config::{AppConfig, AppSelector, Side};
-use voxbridge_core::engine::{EngineEvent, EngineStatus, TranscriptKind};
+use voxbridge_core::engine::{EngineEvent, TranscriptKind};
 use voxbridge_core::stt::SttEvent;
 use voxbridge_core::transcript::{Track, Voice};
 
@@ -86,8 +89,6 @@ pub struct FlowText {
     origin: f64,
     arrival: Arrival,
     pairing: Pairing,
-    /// Chaîne locale : ses bornes comptent depuis son `Ready`.
-    ready: bool,
 }
 
 impl FlowText {
@@ -95,7 +96,13 @@ impl FlowText {
         let track = track(side);
         let writer = seance.writer(track, true);
         let origin = seance.t0().elapsed().as_secs_f64();
-        writer.lock().set_origin(track, origin);
+        // L'écoute de la chaîne locale borne ses phrases sur l'horloge de la
+        // séance ; les autres moteurs, depuis le début du flux.
+        let bounds = match arrival {
+            Arrival::Sentences => 0.0,
+            Arrival::Fragments => origin,
+        };
+        writer.lock().set_origin(track, bounds);
         Self {
             writer,
             track,
@@ -105,7 +112,6 @@ impl FlowText {
             origin,
             arrival,
             pairing: Pairing::default(),
-            ready: false,
         }
     }
 
@@ -126,19 +132,6 @@ impl FlowText {
 
     /// `now` : secondes depuis le début du flux.
     fn on_event_at(&mut self, event: &EngineEvent, now: f64) {
-        // Les bornes de la chaîne locale comptent depuis son `Ready` ; celles
-        // de `Pairing`, depuis le début du flux.
-        if let EngineEvent::Status {
-            status: EngineStatus::Ready,
-            ..
-        } = event
-            && self.arrival == Arrival::Sentences
-            && !self.ready
-        {
-            self.ready = true;
-            let at = self.origin + now;
-            self.writer.lock().set_origin(self.track, at);
-        }
         if self.pause_if_covered(now) {
             return;
         }
@@ -170,8 +163,9 @@ impl FlowText {
 
     /// La Conversation écoute le même son : la phrase en cours se termine,
     /// puis le flux se tait jusqu'à ce qu'elle s'arrête. Vrai s'il se tait.
+    /// La chaîne locale ne reçoit que ses phrases : elle ne se tait pas.
     fn pause_if_covered(&mut self, now: f64) -> bool {
-        let covered = self.covered.get();
+        let covered = self.arrival == Arrival::Fragments && self.covered.get();
         match (covered, self.paused) {
             (true, false) => {
                 let events = self.pairing.finish();
@@ -218,6 +212,7 @@ impl Drop for FlowText {
 mod tests {
     use super::*;
     use crate::seance::{Seance, lock_transcript};
+    use voxbridge_core::engine::EngineStatus;
     use voxbridge_core::transcript::Transcript;
 
     const APP: Side = Side::Incoming;
@@ -414,12 +409,13 @@ mod tests {
         let access = seance.access();
         let mut text = FlowText::new(&access, APP, Arrival::Sentences, Covered::default());
         text.on_event_at(&ready(), 2.0);
+        // Bornes de l'écoute, sur l'horloge de la séance.
         let fin = |text: &str, provisional| {
             segment(SttEvent::Final {
                 id: 0,
                 text: text.into(),
-                start: Some(1.0),
-                end: Some(2.5),
+                start: Some(31.0),
+                end: Some(32.5),
                 provisional,
             })
         };
@@ -447,9 +443,9 @@ mod tests {
                 Some("Hello everyone.".into())
             )]
         );
-        // Bornes du moteur, comptées depuis son `Ready` (2 s après le début).
-        let start = t.entries()[0].start.unwrap() - text.origin;
-        assert!((start - 3.0).abs() < 1e-9, "{start}");
+        // Bornes de l'écoute, telles quelles.
+        let start = t.entries()[0].start.unwrap();
+        assert!((start - 31.0).abs() < 1e-9, "{start}");
         assert!(t.entries().iter().all(|e| e.translated));
     }
 

@@ -108,8 +108,9 @@ pub enum EngineEvent {
         lang: Option<Lang>,
     },
     /// Texte numéroté et borné (chaîne locale) : phrase en cours, finie ou
-    /// réécrite, texte d'origine, par `id` ; bornes en secondes depuis le
-    /// `Ready` du moteur. Doublé par `Transcript` pour qui lit le texte brut.
+    /// réécrite, texte d'origine, par `id` ; bornes en secondes sur
+    /// l'horloge de la séance. Doublé par `Transcript` pour qui lit le texte
+    /// brut.
     Segment {
         side: Side,
         event: crate::stt::SttEvent,

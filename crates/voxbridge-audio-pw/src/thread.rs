@@ -104,7 +104,7 @@ enum Command {
     },
     StartIncoming {
         setup: IncomingSetup,
-        engine_producer: rtrb::Producer<f32>,
+        engine_producer: Option<rtrb::Producer<f32>>,
         translation_consumer: rtrb::Consumer<f32>,
         reply: mpsc::Sender<Result<Arc<IncomingStats>, AudioError>>,
     },
@@ -319,7 +319,7 @@ impl PwThread {
     pub fn start_incoming(
         &self,
         setup: IncomingSetup,
-        engine_producer: rtrb::Producer<f32>,
+        engine_producer: Option<rtrb::Producer<f32>>,
         translation_consumer: rtrb::Consumer<f32>,
     ) -> Result<Arc<IncomingStats>, AudioError> {
         self.request(|reply| Command::StartIncoming {

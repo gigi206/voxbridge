@@ -367,7 +367,7 @@ impl Streaming {
             SttEvent::Partial { id, text } => {
                 let text = normalize(&text);
                 self.partial(id, &text);
-                Some(SttEvent::OriginalPartial(text))
+                Some(SttEvent::OriginalPartial { id: Some(id), text })
             }
             SttEvent::Final {
                 id,
@@ -377,7 +377,10 @@ impl Streaming {
                 provisional,
             } => {
                 self.finish(id, &normalize(&text), (start, end, provisional));
-                Some(SttEvent::OriginalPartial(String::new()))
+                Some(SttEvent::OriginalPartial {
+                    id: Some(id),
+                    text: String::new(),
+                })
             }
             other => Some(other),
         }
@@ -629,11 +632,17 @@ mod tests {
         let mut s = Streaming::new();
         assert_eq!(
             s.push(partial(0, "Hello  there")),
-            Some(SttEvent::OriginalPartial("Hello there".into()))
+            Some(SttEvent::OriginalPartial {
+                id: Some(0),
+                text: "Hello there".into(),
+            })
         );
         assert_eq!(
             s.push(fin(0, "Hello there.")),
-            Some(SttEvent::OriginalPartial(String::new()))
+            Some(SttEvent::OriginalPartial {
+                id: Some(0),
+                text: String::new(),
+            })
         );
     }
 

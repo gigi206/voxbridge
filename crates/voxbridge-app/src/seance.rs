@@ -11,6 +11,8 @@ use std::time::Instant;
 use chrono::{DateTime, Local};
 use voxbridge_core::transcript::{Track, Transcript};
 
+use crate::subtitles::listening::Listenings;
+
 pub type SharedTranscript = Arc<Mutex<Transcript>>;
 
 pub fn lock_transcript(t: &SharedTranscript) -> MutexGuard<'_, Transcript> {
@@ -24,6 +26,9 @@ pub struct Seance {
     transcript: SharedTranscript,
     /// Début : ouverture du premier écrivain (horloge, heure locale).
     started: Option<(Instant, DateTime<Local>)>,
+    /// Écoutes en cours, que les pages partagent quand elles entendent le
+    /// même son.
+    listenings: Listenings,
 }
 
 impl Seance {
@@ -44,6 +49,7 @@ impl Seance {
         Access {
             transcript: self.transcript.clone(),
             t0,
+            listenings: self.listenings.clone(),
         }
     }
 }
@@ -53,6 +59,7 @@ impl Seance {
 pub struct Access {
     transcript: SharedTranscript,
     t0: Instant,
+    listenings: Listenings,
 }
 
 impl Access {
@@ -63,6 +70,11 @@ impl Access {
     /// Origine de l'horloge de la séance.
     pub fn t0(&self) -> Instant {
         self.t0
+    }
+
+    /// Écoutes de la séance (partagées entre les pages).
+    pub fn listenings(&self) -> Listenings {
+        self.listenings.clone()
     }
 
     /// La piste `track` reçoit un écrivain ; `translating` : son texte est une

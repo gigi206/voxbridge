@@ -314,7 +314,10 @@ impl Originals {
         let waiting = joined(&sources[used..]);
         if waiting != self.partial_sent {
             self.partial_sent = waiting.clone();
-            out.push(SttEvent::OriginalPartial(waiting));
+            out.push(SttEvent::OriginalPartial {
+                id: None,
+                text: waiting,
+            });
         }
         // Les plus anciens groupes sont validés.
         if groups.len() > OPEN_GROUPS {
@@ -525,7 +528,10 @@ mod tests {
         o.heard("Salut, merci de", 1.0);
         assert_eq!(
             o.align(1.0, false),
-            [SttEvent::OriginalPartial("Salut, merci de".into())]
+            [SttEvent::OriginalPartial {
+                id: None,
+                text: "Salut, merci de".into()
+            }]
         );
         o.heard(" prendre le temps. Je", 2.0);
         o.translated(0, "Hi, thanks for taking the time.", 2.3);
@@ -536,7 +542,10 @@ mod tests {
                     id: 0,
                     text: "Salut, merci de prendre le temps.".into()
                 },
-                SttEvent::OriginalPartial("Je".into())
+                SttEvent::OriginalPartial {
+                    id: None,
+                    text: "Je".into()
+                }
             ]
         );
         // Rien de neuf : rien à envoyer.
@@ -558,7 +567,10 @@ mod tests {
                     id: 0,
                     text: "Salut, merci.".into()
                 },
-                SttEvent::OriginalPartial("Je voulais faire le point.".into())
+                SttEvent::OriginalPartial {
+                    id: None,
+                    text: "Je voulais faire le point.".into()
+                }
             ]
         );
         // Sans traduction longtemps après : Gemini l'a sautée, elle rejoint
@@ -570,7 +582,10 @@ mod tests {
                     id: 0,
                     text: "Salut, merci. Je voulais faire le point.".into()
                 },
-                SttEvent::OriginalPartial(String::new())
+                SttEvent::OriginalPartial {
+                    id: None,
+                    text: String::new()
+                }
             ]
         );
     }
@@ -590,7 +605,10 @@ mod tests {
                     id: 0,
                     text: "Salut, merci. Je voulais faire le point.".into()
                 },
-                SttEvent::OriginalPartial(String::new())
+                SttEvent::OriginalPartial {
+                    id: None,
+                    text: String::new()
+                }
             ]
         );
     }

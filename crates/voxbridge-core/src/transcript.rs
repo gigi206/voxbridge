@@ -458,7 +458,7 @@ impl Transcript {
                     e.original = Some(text.trim().to_owned());
                 }
             }
-            SttEvent::OriginalPartial(text) => {
+            SttEvent::OriginalPartial { text, .. } => {
                 let text = text.trim();
                 lane.original_partial = (!text.is_empty()).then(|| text.to_owned());
             }
@@ -1296,7 +1296,10 @@ mod tests {
         t.apply(Voice::Them, &original(1, "Comment ça va ?"), 4.5);
         t.apply(
             Voice::Them,
-            &SttEvent::OriginalPartial("Je voulais".into()),
+            &SttEvent::OriginalPartial {
+                id: None,
+                text: "Je voulais".into(),
+            },
             5.0,
         );
         t.speech(Voice::Me, true, 3.5);
@@ -1408,7 +1411,14 @@ mod tests {
         t.speech(flow_me, true, 3.0);
         assert_eq!(t.speaking(flow_me), Some(3.0));
         assert_eq!(t.speaking(Voice::Me), None);
-        t.apply(flow_me, &SttEvent::OriginalPartial("Je dis".into()), 3.5);
+        t.apply(
+            flow_me,
+            &SttEvent::OriginalPartial {
+                id: None,
+                text: "Je dis".into(),
+            },
+            3.5,
+        );
         assert_eq!(t.original_partial(Voice::Me), None);
         assert!(t.translated(flow_me) && !t.translated(Voice::Me));
     }
@@ -1564,12 +1574,22 @@ mod tests {
         let mut t = Transcript::new();
         t.apply(
             Voice::Them,
-            &SttEvent::OriginalPartial("Bonjour".into()),
+            &SttEvent::OriginalPartial {
+                id: None,
+                text: "Bonjour".into(),
+            },
             1.0,
         );
         assert_eq!(t.original_partial(Voice::Them), Some("Bonjour"));
         assert_eq!(t.original_partial(Voice::Me), None);
-        t.apply(Voice::Them, &SttEvent::OriginalPartial(String::new()), 2.0);
+        t.apply(
+            Voice::Them,
+            &SttEvent::OriginalPartial {
+                id: None,
+                text: String::new(),
+            },
+            2.0,
+        );
         assert_eq!(t.original_partial(Voice::Them), None);
     }
 }

@@ -108,10 +108,12 @@ pub(crate) struct IncomingSession {
 }
 
 impl IncomingSession {
+    /// `engine_producer` : son de l'appli pour le moteur ; aucun : le moteur
+    /// l'écoute lui-même.
     pub(crate) fn start(
         core: &pw::core::CoreRc,
         setup: IncomingSetup,
-        engine_producer: rtrb::Producer<f32>,
+        engine_producer: Option<rtrb::Producer<f32>>,
         translation_consumer: rtrb::Consumer<f32>,
     ) -> Result<(Self, Arc<IncomingStats>), AudioError> {
         let method = setup.mode.capture_method();
@@ -139,13 +141,15 @@ impl IncomingSession {
             CaptureMethod::DirectLinks => None,
         };
 
-        keepalive.push(start_engine_capture(
-            core,
-            &setup,
-            method,
-            engine_producer,
-            stats.clone(),
-        )?);
+        if let Some(producer) = engine_producer {
+            keepalive.push(start_engine_capture(
+                core,
+                &setup,
+                method,
+                producer,
+                stats.clone(),
+            )?);
+        }
         let ducking = matches!(setup.mode, OriginalMix::Ducked { .. });
         keepalive.push(start_translation_playback(
             core,

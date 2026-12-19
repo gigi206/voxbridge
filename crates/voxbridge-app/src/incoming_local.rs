@@ -5,10 +5,12 @@
 //! Phrase par phrase : la traduction s'entend après la fin de chaque phrase,
 //! bien plus tard qu'avec Gemini.
 //!
-//! Deux fils : l'écoute (Nemotron, traduction) ne doit jamais attendre la
-//! voix, qui parle plusieurs secondes par phrase alors que l'entrée ne garde
-//! que 2 s de son.
+//! L'écoute (capture de l'appli, Nemotron ou Cohere) est celle des
+//! sous-titres ([`Listening`]), coupée en phrases courtes ; ce fil-ci
+//! traduit ce qu'elle entend et le donne à la voix, qui parle dans son
+//! propre fil (plusieurs secondes par phrase : l'écoute ne l'attend jamais).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -24,28 +26,22 @@ use voxbridge_core::engine::{
 use voxbridge_core::stt::SttEvent;
 use voxbridge_core::voice::OutputSink;
 use voxbridge_pocket::Language;
-use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, Vad};
+use voxbridge_sherpa::asr::AsrModel;
 use voxbridge_sherpa::piper;
-use voxbridge_sherpa::stt::{self as local, LocalSubtitles, SubtitleModels};
+use voxbridge_sherpa::stt::VOICE_LIMITS;
 
 use crate::dictation::local::language;
+use crate::flows::SharedPw;
 use crate::i18n::{self, tr};
 use crate::local_voice::{self, Speaker, Voice};
+use crate::subtitles::Source;
+use crate::subtitles::listening::{
+    Hearing, Kind, Listening, Listenings, Recognized, Subscriber, TICK, Tap, TapEvent,
+};
 use crate::subtitles::local_translation::{self as hy_mt3, LocalTranslator};
 
-/// Fréquence de l'entrée (celle de Nemotron et de Cohere).
-const INPUT_RATE: usize = 16_000;
 /// Fréquence de la voix Pocket.
 const POCKET_RATE: u32 = 24_000;
-/// Blocs donnés à Nemotron (100 ms).
-const BLOCK: usize = INPUT_RATE / 10;
-/// Pas de la boucle d'écoute.
-const TICK: Duration = Duration::from_millis(50);
-/// Fils de calcul de Nemotron (comme les sous-titres).
-const NEMOTRON_THREADS: i32 = 4;
-/// Entrée muette depuis ce délai (appli en pause) : du silence est donné à
-/// Nemotron pour qu'il termine la phrase en cours.
-const QUIET_GRACE: Duration = Duration::from_millis(400);
 /// Voix d'avance dans la sortie (en secondes) : la voix est calculée bien
 /// plus vite qu'elle ne se dit, et ce qui dépasse la sortie serait jeté.
 const VOICE_AHEAD: f32 = 0.8;
@@ -161,8 +157,11 @@ pub fn missing(incoming: &IncomingConfig) -> Option<String> {
         })
 }
 
-/// Moteur local du flux entrant.
+/// Moteur local du flux entrant : il écoute l'appli lui-même (la capture
+/// du flux ne lui donne rien).
 pub struct LocalEngine {
+    /// `application.name` de l'appli écoutée.
+    pub app: String,
     /// Langue entendue ; aucune : détection automatique (Nemotron seul).
     pub source: Option<Lang>,
     pub target: Lang,
@@ -170,17 +169,33 @@ pub struct LocalEngine {
     pub reader: LocalVoice,
     /// Voix Pocket (nom Kyutai).
     pub voice: String,
+    pub pw: SharedPw,
+    /// Origine de l'horloge de la séance.
+    pub t0: Instant,
+    /// Écoutes de la séance : celle de la Conversation sur la même appli est
+    /// partagée (aucune : ligne de commande).
+    pub listenings: Option<Listenings>,
 }
 
 impl LocalEngine {
-    /// Moteur du flux entrant tel que configuré.
-    pub fn new(incoming: &IncomingConfig) -> Self {
+    /// Moteur du flux entrant tel que configuré, pour l'appli `app`.
+    pub fn new(
+        incoming: &IncomingConfig,
+        app: String,
+        pw: SharedPw,
+        t0: Instant,
+        listenings: Option<Listenings>,
+    ) -> Self {
         Self {
+            app,
             source: incoming.flow.source_lang.clone(),
             target: incoming.flow.target_lang.clone(),
             asr: incoming.local_asr,
             reader: incoming.local_reader,
             voice: incoming.local_voice.clone(),
+            pw,
+            t0,
+            listenings,
         }
     }
 }
@@ -239,12 +254,6 @@ impl TranslationEngine for LocalEngine {
     }
 }
 
-fn installed(model: AsrModel) -> Result<PathBuf, String> {
-    model
-        .local_dir()
-        .ok_or_else(|| i18n::to_download(i18n::asr_model(model)))
-}
-
 fn unknown_pocket_voice(voice: &str) -> String {
     tr(
         format!("voix Pocket inconnue : « {voice} »"),
@@ -261,9 +270,7 @@ fn listen(
     stop: &AtomicBool,
 ) -> Result<(), String> {
     let side = io.side;
-    let EngineIo {
-        mut input, output, ..
-    } = io;
+    let EngineIo { output, .. } = io;
     let incoming = IncomingConfig {
         flow: voxbridge_core::config::FlowConfig {
             enabled: true,
@@ -280,28 +287,7 @@ fn listen(
         return Err(why);
     }
     let heard = engine.source.unwrap_or_else(|| Lang::new(Lang::AUTO));
-    let lang = language(engine.asr, &heard)?;
-    let models = match engine.asr {
-        LocalAsr::Nemotron => SubtitleModels::Nemotron(Nemotron::load(
-            &installed(AsrModel::Nemotron)?,
-            NEMOTRON_THREADS,
-        )?),
-        LocalAsr::Cohere => {
-            let spawn = |model, file: &str, threads| {
-                CohereWorker::spawn(installed(model)?.join(file), threads)
-                    .map_err(|e| e.to_string())
-            };
-            SubtitleModels::Cohere {
-                nano: spawn(AsrModel::CohereNano, asr::COHERE_NANO.0, asr::NANO_THREADS)?,
-                last: spawn(AsrModel::Cohere, asr::COHERE.0, asr::cohere_threads())?,
-            }
-        }
-    };
-    let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
-    let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
-    let mut pipeline = LocalSubtitles::new(models, vad, &lang);
-    // Morceaux courts : la voix suit l'orateur de plus près.
-    pipeline.set_limits(local::VOICE_LIMITS);
+    language(engine.asr, &heard)?;
     let translator = LocalTranslator::start(&engine.target)?;
 
     // La voix se charge et parle dans son propre fil.
@@ -325,88 +311,140 @@ fn listen(
         voice_stop.store(true, Ordering::Relaxed);
         let _ = voice.join();
     };
-    match loaded.recv() {
-        Ok(Ok(())) => {}
-        Ok(Err(why)) => {
-            finish_voice(voice);
-            return Err(why);
-        }
-        Err(_) => {
-            finish_voice(voice);
-            return Err(tr(
-                "voix locale arrêtée au chargement",
-                "the local voice stopped while loading",
-                "本地语音在加载时停止",
-            )
-            .into());
+    let voice_loaded = match loaded.recv() {
+        Ok(result) => result,
+        Err(_) => Err(tr(
+            "voix locale arrêtée au chargement",
+            "the local voice stopped while loading",
+            "本地语音在加载时停止",
+        )
+        .into()),
+    };
+    // Morceaux courts : la voix suit l'orateur de plus près.
+    let (tap, heard_rx) = mpsc::channel();
+    let hearing = Hearing::local(Source::App(engine.app), heard, engine.asr, VOICE_LIMITS);
+    let subscriber = Subscriber {
+        hearing,
+        kind: Kind::Tap(Tap::new(tap)),
+    };
+    let listening = voice_loaded.and_then(|()| {
+        Listening::open(engine.listenings.as_ref(), engine.pw, engine.t0, subscriber)
+    });
+    let mut written = Written::default();
+    let result = listening.and_then(|listening| {
+        let result = follow(
+            &heard_rx,
+            &translator,
+            side,
+            events,
+            &say,
+            stop,
+            &mut written,
+        );
+        // L'écoute finit avant la voix (rien n'est plus dit après l'arrêt).
+        drop(listening);
+        result
+    });
+    drop(say);
+    // Ce que l'écoute a rendu en finissant, et les traductions en cours :
+    // écrits dans la séance, plus dits. Le serveur de traduction s'arrête
+    // avec le dernier qui s'en sert : attendu (comme les sous-titres), pour
+    // qu'un redémarrage trouve la carte libre.
+    for event in heard_rx.try_iter() {
+        if let TapEvent::Heard(heard) = event {
+            translator.feed(written.note(heard));
         }
     }
-    let _ = events.send(EngineEvent::Status {
-        side,
-        status: EngineStatus::Ready,
-    });
+    let last = translator.finish(TRANSLATOR_FINISH);
+    let _ = relay(last, side, events, None, &written);
+    finish_voice(voice);
+    result
+}
 
-    let started = Instant::now();
-    let mut last_input = Instant::now();
-    let mut pending: Vec<f32> = Vec::with_capacity(INPUT_RATE);
-    let mut fed = 0usize;
-    let mut result = Ok(());
+/// Suit l'écoute : moteur prêt, puis chaque phrase entendue, traduite, à
+/// l'interface et à la voix ; jusqu'à l'arrêt ou une erreur.
+fn follow(
+    heard: &Receiver<TapEvent>,
+    translator: &LocalTranslator,
+    side: Side,
+    events: &Sender<EngineEvent>,
+    say: &Sender<String>,
+    stop: &AtomicBool,
+    written: &mut Written,
+) -> Result<(), String> {
     while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(TICK);
-        let now = Instant::now();
-        let available = input.slots();
-        if available > 0 {
-            if let Ok(chunk) = input.read_chunk(available) {
-                pending.extend(chunk);
+        let text = match heard.recv_timeout(TICK) {
+            Ok(TapEvent::Ready) => {
+                let _ = events.send(EngineEvent::Status {
+                    side,
+                    status: EngineStatus::Ready,
+                });
+                Vec::new()
             }
-            last_input = now;
-        } else if now - last_input >= QUIET_GRACE {
-            // Appli muette : le flux suit l'horloge, la phrase se termine.
-            let expected = (started.elapsed().as_secs_f64() * INPUT_RATE as f64) as usize;
-            let due = expected.saturating_sub(fed + pending.len() + INPUT_RATE / 2);
-            pending.extend(std::iter::repeat_n(0.0, due.min(INPUT_RATE)));
-        }
-        let mut heard = Vec::new();
-        let blocks = pending.len() / BLOCK;
-        for block in pending.chunks(BLOCK).take(blocks) {
-            heard.extend(pipeline.push(block));
-        }
-        pending.drain(..blocks * BLOCK);
-        fed += blocks * BLOCK;
-        heard.extend(pipeline.poll());
-        translator.feed(heard);
+            Ok(TapEvent::Heard(heard)) => written.note(heard),
+            Ok(TapEvent::Failed(why)) => return Err(why),
+            Err(RecvTimeoutError::Timeout) => Vec::new(),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(tr("écoute arrêtée", "listening stopped", "监听已停止").into());
+            }
+        };
+        translator.feed(text);
         let translated = translator.poll();
         if translator.untranslated() {
-            result = Err(tr(
+            return Err(tr(
                 "traduction locale en panne : traduction arrêtée",
                 "local translation failed: translation stopped",
                 "本地翻译出错：翻译已停止",
             )
             .into());
-            break;
         }
-        if let Err(why) = relay(translated, side, events, &say) {
-            result = Err(why);
-            break;
-        }
+        relay(translated, side, events, Some(say), written)?;
     }
-    drop(say);
-    // Le serveur de traduction s'arrête avec son fil : attendu (comme les
-    // sous-titres), pour qu'un redémarrage trouve la carte libre.
-    drop(translator.finish(TRANSLATOR_FINISH));
-    finish_voice(voice);
-    result
+    Ok(())
+}
+
+/// Phrases que le flux écrit dans la séance ; les autres, la Conversation
+/// (qui écoute la même appli) les écrit.
+#[derive(Default)]
+struct Written(BTreeMap<u64, bool>);
+
+/// Phrases suivies au plus (les plus anciennes sont finies depuis longtemps).
+const WRITTEN_KEPT: usize = 256;
+
+impl Written {
+    /// Note qui écrit chaque phrase entendue ; rend le texte.
+    fn note(&mut self, heard: Vec<Recognized>) -> Vec<SttEvent> {
+        let text = heard
+            .into_iter()
+            .map(|Recognized { event, write }| {
+                if let Some(id) = event.id() {
+                    self.0.insert(id, write);
+                }
+                event
+            })
+            .collect();
+        while self.0.len() > WRITTEN_KEPT {
+            self.0.pop_first();
+        }
+        text
+    }
+
+    /// Le flux écrit-il ce texte ?
+    fn writes(&self, event: &SttEvent) -> bool {
+        event.id().is_none_or(|id| self.0.get(&id) == Some(&true))
+    }
 }
 
 /// Transmet le texte à l'interface et les phrases françaises terminées à la
-/// voix (une fois chacune : les `Final` définitifs). Le fil de séance reçoit
-/// tout, numéroté et borné (`Segment`) ; le texte brut (`Transcript`), les
-/// seules phrases définitives et leur original.
+/// voix, s'il y en a une (une fois chacune : les `Final` définitifs). Le fil
+/// de séance reçoit tout, numéroté et borné (`Segment`) ; le texte brut
+/// (`Transcript`), les seules phrases définitives et leur original.
 fn relay(
     translated: Vec<SttEvent>,
     side: Side,
     events: &Sender<EngineEvent>,
-    say: &Sender<String>,
+    say: Option<&Sender<String>>,
+    written: &Written,
 ) -> Result<(), String> {
     let transcript = |kind, text: &str| {
         let _ = events.send(EngineEvent::Transcript {
@@ -420,7 +458,7 @@ fn relay(
     // (réécrite plus tard) attend la définitive, pour n'être montré qu'une fois.
     let mut said = None;
     for event in translated {
-        if !matches!(event, SttEvent::Notice(_) | SttEvent::Failed(_)) {
+        if !matches!(event, SttEvent::Notice(_) | SttEvent::Failed(_)) && written.writes(&event) {
             let _ = events.send(EngineEvent::Segment {
                 side,
                 event: event.clone(),
@@ -435,7 +473,9 @@ fn relay(
             } if !text.trim().is_empty() => {
                 said = Some(id);
                 transcript(TranscriptKind::Translation, &text);
-                let _ = say.send(text);
+                if let Some(say) = say {
+                    let _ = say.send(text);
+                }
             }
             SttEvent::Original { id, text } if said == Some(id) && !text.trim().is_empty() => {
                 transcript(TranscriptKind::Source, &text);
@@ -552,8 +592,13 @@ mod tests {
             vec![fin(1, "Bonjour.", true), original(1, "Hello.")],
             vec![fin(1, "Bonjour à tous.", false), original(1, "Hello all.")],
         ];
+        let mut written = Written::default();
+        written.note(vec![Recognized {
+            event: fin(1, "Hello.", true),
+            write: true,
+        }]);
         for batch in batches {
-            relay(batch, Side::Incoming, &events, &say).unwrap();
+            relay(batch, Side::Incoming, &events, Some(&say), &written).unwrap();
         }
         let shown: Vec<(TranscriptKind, String)> = rx
             .try_iter()
@@ -570,6 +615,48 @@ mod tests {
             ]
         );
         assert_eq!(said.try_iter().collect::<Vec<_>>(), ["Bonjour à tous."]);
+    }
+
+    /// La Conversation écrit la phrase 2 : le flux la dit et la montre, sans
+    /// l'écrire dans la séance ; il écrit la 1.
+    #[test]
+    fn the_flow_writes_only_its_own_phrases_in_the_seance() {
+        let fin = |id, text: &str| SttEvent::Final {
+            id,
+            text: text.into(),
+            start: Some(1.0),
+            end: Some(2.0),
+            provisional: false,
+        };
+        let partial = |id| SttEvent::OriginalPartial {
+            id: Some(id),
+            text: "…".into(),
+        };
+        let mut written = Written::default();
+        let heard = written.note(vec![
+            Recognized {
+                event: fin(1, "One."),
+                write: true,
+            },
+            Recognized {
+                event: fin(2, "Two."),
+                write: false,
+            },
+        ]);
+        assert_eq!(heard.len(), 2);
+        let (events, rx) = std::sync::mpsc::channel();
+        let (say, said) = std::sync::mpsc::channel();
+        let translated = vec![partial(1), fin(1, "Un."), partial(2), fin(2, "Deux.")];
+        relay(translated, Side::Incoming, &events, Some(&say), &written).unwrap();
+        let segments: Vec<Option<u64>> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                EngineEvent::Segment { event, .. } => Some(event.id()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(segments, [Some(1), Some(1)]);
+        assert_eq!(said.try_iter().collect::<Vec<_>>(), ["Un.", "Deux."]);
     }
 
     #[test]

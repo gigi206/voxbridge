@@ -25,12 +25,26 @@ pub enum SttEvent {
     /// couvert par celui du segment précédent). Suit son `Final`.
     Original { id: u64, text: String },
     /// Sous-titres traduits : texte d'origine de la phrase en cours (vide :
-    /// aucune).
-    OriginalPartial(String),
+    /// aucune) ; `id` : son segment, s'il est connu (texte d'origine et
+    /// traduction arrivant ensemble, celui de Gemini ne l'est pas).
+    OriginalPartial { id: Option<u64>, text: String },
     /// Information (reconnexion, rotation de session).
     Notice(String),
     /// Le moteur s'est arrêté sur une erreur (ou un énoncé de dictée a échoué).
     Failed(String),
+}
+
+impl SttEvent {
+    /// Segment dont parle l'événement, s'il est connu.
+    pub fn id(&self) -> Option<u64> {
+        match self {
+            Self::Partial { id, .. } | Self::Final { id, .. } | Self::Original { id, .. } => {
+                Some(*id)
+            }
+            Self::OriginalPartial { id, .. } => *id,
+            Self::Notice(_) | Self::Failed(_) => None,
+        }
+    }
 }
 
 /// Texte prêt à taper ou à afficher : sauts de ligne (mode SMART de Gemini)

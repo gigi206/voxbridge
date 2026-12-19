@@ -1,0 +1,671 @@
+//! Voie de la Conversation : abonnée à une écoute ([`super::listening`]),
+//! elle écrit ce qui est reconnu dans sa piste de la séance, avec les prises
+//! de parole (Silero), les interlocuteurs et la traduction locale.
+//!
+//! Ses positions comptent les échantillons depuis son abonnement ; celles du
+//! moteur, depuis son début dans l'écoute.
+
+use std::collections::VecDeque;
+use std::ops::Range;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use voxbridge_core::config::{Lang, SpeakerEngine};
+use voxbridge_core::speakers::{Assignment, Bridge, Clusters, Settled, Turns};
+use voxbridge_core::stt::SttEvent;
+use voxbridge_core::transcript::{Transcript, Voice};
+use voxbridge_sherpa::asr::{self, AsrModel, Vad, VadEvent};
+use voxbridge_sherpa::diarize::{Diarizer, Heard};
+use voxbridge_sherpa::speakers::VoicePrint;
+use voxbridge_sherpa::stt::{LocalSubtitles, Voices};
+
+use super::listening::{Notify, RATE, installed, seconds};
+use super::local_translation::{self, LocalTranslator};
+use super::{Levels, SubtitleEvent, level_slot};
+use crate::i18n::tr;
+use crate::seance::Writer;
+
+/// Détection locale de la parole : fin après 0,3 s de silence (calcul
+/// d'avance de l'assistant, spike S-i), longues prises de parole permises.
+const SPEECH_SILENCE: f32 = 0.3;
+/// Tour le plus long envoyé à Gemini (son texte n'arrive qu'à la fin du tour).
+const SPEECH_MAX: f32 = 15.0;
+/// Son ajouté après la fin d'un tour envoyé à Gemini : mots entiers.
+const TURN_POST_ROLL: f64 = 0.2;
+/// Plusieurs interlocuteurs : pause qui termine une phrase (et un tour) ;
+/// à 0,3 s, des répliques serrées étaient mêlées (spike S-j : 73-84 % de
+/// parole bien attribuée, contre 97-98 % à 0,15 s).
+const SPEAKER_SILENCE: f32 = 0.15;
+/// Son gardé après la fin d'un tour quand on coupe à 0,15 s : moins que la
+/// pause, sinon le tour mord sur la réplique suivante (dont le début serait
+/// perdu, comme « Oui, » en D4a).
+const SPEAKER_POST_ROLL: f64 = SPEAKER_SILENCE as f64 / 2.0;
+/// Son récent gardé pour l'empreinte d'une phrase (plus que la plus longue).
+const VOICE_HISTORY: f32 = SPEECH_MAX + 5.0;
+/// Suivi des voix : retard signalé (≈ 1 s attendu).
+const VOICES_TOO_LATE: f64 = 10.0;
+/// Attente des dernières voix à l'arrêt.
+const VOICES_FINISH: Duration = Duration::from_secs(3);
+/// Arrêt : attente des traductions locales en cours (0,2 s chacune).
+const TRANSLATION_FINISH: Duration = Duration::from_secs(5);
+/// Délai de détection d'un début de parole par Silero (parole minimale).
+const SPEECH_DETECT_LAG: f64 = 0.25;
+
+/// Ce qu'il faut pour ouvrir une voie.
+pub(super) struct LaneSetup {
+    pub voice: Voice,
+    /// Langue entendue.
+    pub lang: Lang,
+    /// Sa piste dans la séance.
+    pub writer: Writer,
+    pub events: mpsc::Sender<SubtitleEvent>,
+    pub notify: Notify,
+    pub levels: Levels,
+    /// Distinguer plusieurs voix (voie Interlocuteur, option).
+    pub speakers: Option<SpeakerEngine>,
+    pub speakers_gpu: bool,
+    /// Traduite dans cette langue (sur cette machine avec un moteur local).
+    pub translate: Option<Lang>,
+}
+
+/// Voie abonnée à une écoute.
+pub(crate) struct Lane {
+    voice: Voice,
+    lang: Lang,
+    writer: Writer,
+    events: mpsc::Sender<SubtitleEvent>,
+    notify: Notify,
+    levels: Levels,
+    translate: Option<Lang>,
+    translator: Option<LocalTranslator>,
+    split: Option<VoiceSplit>,
+    /// Silero : prises de parole (et phrases, pour les empreintes).
+    speech: Option<Vad>,
+    post_roll: f64,
+    /// Son récent (empreintes) et position de son début.
+    history: VecDeque<f32>,
+    history_start: usize,
+    /// Échantillon de l'écoute où la voie commence.
+    from: usize,
+    /// Son entendu par la voie.
+    fed: usize,
+    /// Passage en cours : prises de parole (début ?, position), phrases
+    /// terminées, empreintes, suivi des voix arrêté.
+    marks: Vec<(bool, usize)>,
+    phrases: Vec<Range<usize>>,
+    printed: Vec<(Range<usize>, Vec<f32>)>,
+    retired: Option<Bridge>,
+}
+
+impl Lane {
+    /// Ouvre la voie : suivi des voix et Silero chargés ici, hors de l'écoute.
+    pub(super) fn new(setup: LaneSetup) -> Self {
+        let LaneSetup {
+            voice,
+            lang,
+            writer,
+            events,
+            notify,
+            levels,
+            speakers,
+            speakers_gpu,
+            translate,
+        } = setup;
+        let mut lane = Self {
+            voice,
+            lang,
+            writer,
+            events,
+            notify,
+            levels,
+            translate,
+            translator: None,
+            split: None,
+            speech: None,
+            post_roll: TURN_POST_ROLL,
+            history: VecDeque::new(),
+            history_start: 0,
+            from: 0,
+            fed: 0,
+            marks: Vec::new(),
+            phrases: Vec::new(),
+            printed: Vec::new(),
+            retired: None,
+        };
+        lane.split = speakers.and_then(|kind| {
+            lane.voice_split(kind, speakers_gpu)
+                .map_err(|e| {
+                    lane.notice(tr(
+                        format!("{e} : interlocuteurs non distingués"),
+                        format!("{e}: speakers not told apart"),
+                        format!("{e}：不再区分说话人"),
+                    ))
+                })
+                .ok()
+        });
+        let silence = if lane.split.is_some() {
+            lane.post_roll = SPEAKER_POST_ROLL;
+            SPEAKER_SILENCE
+        } else {
+            SPEECH_SILENCE
+        };
+        lane.speech = installed(AsrModel::Silero)
+            .and_then(|dir| Vad::load(&dir.join(asr::SILERO.0), silence, SPEECH_MAX))
+            .ok();
+        lane
+    }
+
+    pub(super) fn voice(&self) -> Voice {
+        self.voice
+    }
+
+    pub(super) fn notify(&self) -> Notify {
+        self.notify.clone()
+    }
+
+    pub(super) fn send(&self, event: SubtitleEvent) {
+        let _ = self.events.send(event);
+        (self.notify)();
+    }
+
+    pub(super) fn notice(&self, message: String) {
+        self.send(SubtitleEvent::Notice {
+            voice: self.voice,
+            message,
+        });
+    }
+
+    /// Le texte est coupé là où la voix change (suivi des voix en continu).
+    pub(super) fn by_voice(&self) -> bool {
+        matches!(self.split, Some(VoiceSplit::Tracked { .. }))
+    }
+
+    /// Son gardé après la fin d'un tour envoyé à Gemini.
+    pub(super) fn post_roll(&self) -> f64 {
+        self.post_roll
+    }
+
+    /// Un moteur démarre (le premier, ou le relais) : un moteur local est
+    /// traduit sur cette machine.
+    pub(super) fn engine_started(&mut self, local: bool) {
+        if local
+            && self.translator.is_none()
+            && let Some(target) = self.translate.clone()
+        {
+            self.translator = self.local_translator(&target);
+        }
+    }
+
+    /// Traduction sur cette machine ; rien si la voie parle déjà la langue
+    /// d'arrivée, ou si elle est impossible (dit).
+    fn local_translator(&self, target: &Lang) -> Option<LocalTranslator> {
+        if !self.lang.is_auto() && self.lang.primary() == target.primary() {
+            return None;
+        }
+        let started =
+            local_translation::missing(target).map_or_else(|| LocalTranslator::start(target), Err);
+        match started {
+            Ok(translator) => {
+                self.notice("traduction locale : chargement de Hy-MT3…".into());
+                Some(translator)
+            }
+            Err(why) => {
+                self.notice(tr(
+                    format!("{why} : sous-titres sans traduction"),
+                    format!("{why}: subtitles without translation"),
+                    format!("{why}：字幕不翻译"),
+                ));
+                None
+            }
+        }
+    }
+
+    /// Distinction des interlocuteurs ; pour les empreintes, Silero découpe
+    /// les phrases.
+    fn voice_split(&self, engine: SpeakerEngine, gpu: bool) -> Result<VoiceSplit, String> {
+        match engine {
+            SpeakerEngine::Light => {
+                installed(AsrModel::Silero)?;
+                let prints = VoicePrint::load(&installed(AsrModel::Speakers)?)?;
+                Ok(VoiceSplit::Prints(prints))
+            }
+            SpeakerEngine::Precise => {
+                let file = installed(AsrModel::Diarizer)?.join(asr::DIARIZER.0);
+                let diarizer = Diarizer::spawn(file, gpu).map_err(|e| e.to_string())?;
+                // Sans TitaNet, les voix d'une relance sont nouvelles.
+                let prints = installed(AsrModel::Speakers).ok().and_then(|dir| {
+                    VoicePrint::load(&dir)
+                        .map_err(|e| {
+                            self.notice(tr(
+                                format!("{e} : voix pas reconnues d'un démarrage à l'autre"),
+                                format!("{e}: voices not recognized from one start to the next"),
+                                format!("{e}：重新开始后无法认出之前的声音"),
+                            ))
+                        })
+                        .ok()
+                });
+                Ok(VoiceSplit::Tracked {
+                    diarizer,
+                    turns: Turns::default(),
+                    bridge: Bridge::new(prints.is_some()),
+                    prints,
+                    late: false,
+                })
+            }
+        }
+    }
+
+    /// Abonnée à une écoute qui avait déjà entendu `at` échantillons.
+    pub(super) fn joined(&mut self, at: usize) {
+        self.from = at;
+    }
+
+    /// Crête du son reçu à ce passage.
+    pub(super) fn level(&self, peak: f32) {
+        self.levels[level_slot(self.voice)].store(peak.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Début du flux de l'écoute sur l'horloge de la séance.
+    pub(super) fn set_origin(&self, at: f64) {
+        self.writer.lock().set_origin(self.voice, at);
+    }
+
+    /// Prises de parole de ce passage (positions de la voie).
+    pub(super) fn marks(&self) -> &[(bool, usize)] {
+        &self.marks
+    }
+
+    /// Un bloc de son : suivi des voix, historique, prises de parole.
+    pub(super) fn hear(&mut self, block: &[f32]) {
+        if let Some(split) = &self.split {
+            self.history.extend(block);
+            if let VoiceSplit::Tracked { diarizer, .. } = split {
+                diarizer.audio(block);
+            }
+        }
+        if let Some(vad) = self.speech.as_mut() {
+            let (marks, phrases) = (&mut self.marks, &mut self.phrases);
+            vad.accept(block, |_, events| {
+                for event in events {
+                    marks.push(match event {
+                        VadEvent::Started(at) => {
+                            (true, at.saturating_sub(seconds(SPEECH_DETECT_LAG)))
+                        }
+                        VadEvent::Segment(r) => {
+                            phrases.push(r.clone());
+                            (false, r.end)
+                        }
+                    });
+                }
+            });
+        }
+        self.fed += block.len();
+    }
+
+    /// Après les blocs d'un passage : nouvelles du suivi des voix, texte du
+    /// moteur local (`pipeline`, commencé à `engine_from` dans l'écoute)
+    /// coupé là où la voix change, empreintes des phrases terminées.
+    pub(super) fn listen(
+        &mut self,
+        mut pipeline: Option<&mut LocalSubtitles>,
+        engine_from: usize,
+        out: &mut Vec<SttEvent>,
+    ) {
+        let mut notices = Vec::new();
+        let mut lost = false;
+        if let Some(VoiceSplit::Tracked {
+            diarizer,
+            turns,
+            bridge,
+            prints,
+            late,
+        }) = &mut self.split
+        {
+            let (new, messages, failed) = heard(diarizer.poll(), turns);
+            bridge.listen(
+                &new,
+                turns.heard(),
+                |r| recent(&self.history, self.history_start, r),
+                |s| print_of(prints, s),
+            );
+            notices.extend(messages);
+            lost = failed;
+            if !*late && self.fed >= turns.heard() + seconds(VOICES_TOO_LATE) {
+                *late = true;
+                notices.push(
+                    "suivi des voix en retard sur la parole : cet ordinateur n'y suffit \
+                     pas, choisir la distinction légère ou la carte graphique"
+                        .into(),
+                );
+            }
+        }
+        for message in notices {
+            self.notice(message);
+        }
+        // Suivi des voix arrêté : ce qu'il a entendu est rattaché, puis
+        // appris, avant qu'il s'en aille.
+        if lost {
+            if let Some(VoiceSplit::Tracked {
+                mut bridge, prints, ..
+            }) = self.split.take()
+            {
+                bridge.end(
+                    |r| recent(&self.history, self.history_start, r),
+                    |s| print_of(&prints, s),
+                );
+                self.retired = Some(bridge);
+            }
+            if let Some(pipeline) = pipeline.as_deref_mut() {
+                out.extend(pipeline.set_by_voice(false));
+            }
+        }
+        if let Some(pipeline) = pipeline {
+            out.extend(self.voices(engine_from, |v| {
+                v.map(|v| pipeline.cut(v)).unwrap_or_default()
+            }));
+        }
+        // Empreintes, calculées hors de la séance (≈ 15 ms par phrase).
+        if let Some(VoiceSplit::Prints(prints)) = &self.split {
+            for r in self.phrases.drain(..) {
+                let samples = recent(&self.history, self.history_start, r.clone());
+                if let Some(e) = prints.embed(&samples) {
+                    self.printed.push((r, e));
+                }
+            }
+        }
+        self.phrases.clear();
+        let keep = seconds(f64::from(VOICE_HISTORY));
+        if self.history.len() > keep {
+            let extra = self.history.len() - keep;
+            self.history.drain(..extra);
+            self.history_start += extra;
+        }
+    }
+
+    /// Écrit le passage dans la piste : prises de parole, voix, et le texte
+    /// du moteur (traduit ici s'il le faut), arrivé à `at`. `origin` : début
+    /// du flux de l'écoute sur l'horloge de la séance.
+    pub(super) fn write(&mut self, mut out: Vec<SttEvent>, origin: f64, at: f64) {
+        if let Some(translator) = &self.translator {
+            translator.feed(std::mem::take(&mut out));
+            out = translator.poll();
+        }
+        let origin = self.origin(origin);
+        let marks: Vec<(bool, f64)> = self
+            .marks
+            .drain(..)
+            .map(|(started, at)| (started, origin + at as f64 / RATE as f64))
+            .collect();
+        let mut changed = !marks.is_empty();
+        {
+            let mut transcript = self.writer.lock();
+            for (started, at) in marks {
+                transcript.speech(self.voice, started, at);
+            }
+            let known = transcript.voices_mut(self.voice);
+            let mut voices = match &mut self.split {
+                Some(VoiceSplit::Tracked { bridge, .. }) => bridge.settle(known),
+                Some(VoiceSplit::Prints(_)) => assign(known, std::mem::take(&mut self.printed)),
+                None => Settled::default(),
+            };
+            if let Some(mut bridge) = self.retired.take() {
+                voices.extend(bridge.settle(known));
+                bridge.learn(known);
+            }
+            changed |= !voices.spans.is_empty() || !voices.same.is_empty();
+            attribute(&mut transcript, self.voice, voices, origin);
+            for event in out {
+                if let SttEvent::Notice(message) = event {
+                    let _ = self.events.send(SubtitleEvent::Notice {
+                        voice: self.voice,
+                        message,
+                    });
+                } else {
+                    transcript.apply(self.voice, &event, at);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            (self.notify)();
+        }
+    }
+
+    /// Début du flux de la voie sur l'horloge de la séance.
+    fn origin(&self, listening: f64) -> f64 {
+        listening + self.from as f64 / RATE as f64
+    }
+
+    /// Arrêt, avant la fin du moteur : dernières voix entendues, rattachées
+    /// puis apprises par la séance.
+    pub(super) fn close_voices(&mut self, origin: Option<f64>) {
+        let mut bridge = None;
+        if let Some(VoiceSplit::Tracked {
+            diarizer,
+            turns,
+            bridge: tracked,
+            prints,
+            ..
+        }) = &mut self.split
+        {
+            let new = heard(diarizer.finish(VOICES_FINISH), turns).0;
+            let audio = |r| recent(&self.history, self.history_start, r);
+            tracked.listen(&new, turns.heard(), audio, |s| print_of(prints, s));
+            tracked.end(audio, |s| print_of(prints, s));
+            bridge = Some(std::mem::take(tracked));
+        }
+        if let (Some(origin), Some(mut bridge)) = (origin, bridge) {
+            let origin = self.origin(origin);
+            let mut transcript = self.writer.lock();
+            let voices = bridge.settle(transcript.voices_mut(self.voice));
+            attribute(&mut transcript, self.voice, voices, origin);
+            bridge.learn(transcript.voices_mut(self.voice));
+        }
+    }
+
+    /// Coupes par voix du moteur local commencé à `engine_from`, s'il y a un
+    /// suivi des voix ; sinon `then(None)`.
+    pub(super) fn voices<T>(
+        &self,
+        engine_from: usize,
+        then: impl FnOnce(Option<&Voices>) -> T,
+    ) -> T {
+        match &self.split {
+            Some(VoiceSplit::Tracked { turns, .. }) => {
+                let offset = engine_from as i64 - self.from as i64;
+                tracked_voices(turns, offset, |v| then(Some(v)))
+            }
+            _ => then(None),
+        }
+    }
+
+    /// Départ d'une écoute qui continue sans elle : dernières voix, puis
+    /// ses dernières phrases (`last`) et les traductions en cours, arrivées
+    /// à `at` (hors de l'écoute, qui n'attend pas). `origin` : début du flux
+    /// de l'écoute.
+    pub(super) fn close(mut self, origin: Option<f64>, last: Vec<SttEvent>, at: f64) {
+        self.close_voices(origin);
+        self.write_last(last, at);
+    }
+
+    /// Arrêt, après la fin du moteur : dernière phrase traduite (attendue),
+    /// arrivée à `at`.
+    pub(super) fn write_last(mut self, last: Vec<SttEvent>, at: f64) {
+        let last = match self.translator.take() {
+            Some(translator) => {
+                translator.feed(last);
+                translator
+                    .finish(TRANSLATION_FINISH)
+                    .into_iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            SttEvent::Partial { .. }
+                                | SttEvent::Final { .. }
+                                | SttEvent::Original { .. }
+                        )
+                    })
+                    .collect()
+            }
+            None => last,
+        };
+        if !last.is_empty() {
+            let mut transcript = self.writer.lock();
+            for event in last {
+                transcript.apply(self.voice, &event, at);
+            }
+        }
+    }
+}
+
+/// Distinction des interlocuteurs ; les voix sont celles de la séance.
+enum VoiceSplit {
+    /// Une empreinte par phrase de Silero.
+    Prints(VoicePrint),
+    /// Voix suivies en continu, rattachées à celles de la séance par leur
+    /// empreinte (`prints`, si TitaNet est là) ; retard signalé une seule
+    /// fois.
+    Tracked {
+        diarizer: Diarizer,
+        turns: Turns,
+        bridge: Bridge,
+        prints: Option<VoicePrint>,
+        late: bool,
+    },
+}
+
+/// Voix suivies (`turns`, positions de la voie), vues du moteur local dont
+/// la position 0 est la position `offset` de la voie : négative quand le
+/// moteur écoutait avant que la voie s'abonne (ce qui précède la voie n'a
+/// pas de voix connue, il va au premier morceau).
+fn tracked_voices<T>(turns: &Turns, offset: i64, then: impl FnOnce(&Voices) -> T) -> T {
+    let to_lane = |p: usize| (p as i64 + offset).max(0) as usize;
+    let to_engine = |p: usize| (p as i64 - offset).max(0) as usize;
+    then(&Voices {
+        heard: to_engine(turns.heard()),
+        cut: &|range| {
+            let mut cuts: Vec<Range<usize>> = turns
+                .cut(to_lane(range.start)..to_lane(range.end))
+                .into_iter()
+                .map(|r| to_engine(r.start)..to_engine(r.end))
+                .collect();
+            if let Some(first) = cuts.first_mut() {
+                first.start = range.start;
+            }
+            if let Some(last) = cuts.last_mut() {
+                last.end = range.end;
+            }
+            cuts
+        },
+    })
+}
+
+/// Parole attribuée (échantillons de la voie).
+type Attributed = Vec<(Range<usize>, Assignment)>;
+
+/// Son récent de la voie (`history`, dont le premier échantillon est
+/// `start`) sur `range` ; ce qui n'y est plus manque.
+fn recent(history: &VecDeque<f32>, start: usize, range: Range<usize>) -> Vec<f32> {
+    let from = range.start.max(start) - start;
+    let to = range.end.min(start + history.len()).saturating_sub(start);
+    if to <= from {
+        return Vec::new();
+    }
+    history.range(from..to).copied().collect()
+}
+
+/// Empreinte d'un son, si TitaNet est là.
+fn print_of(prints: &Option<VoicePrint>, samples: &[f32]) -> Option<Vec<f32>> {
+    prints.as_ref().and_then(|p| p.embed(samples))
+}
+
+/// Nouvelles du suivi des voix : parole attribuée, message, et panne.
+fn heard(news: Vec<Heard>, turns: &mut Turns) -> (Attributed, Vec<String>, bool) {
+    let (mut voices, mut notices, mut failed) = (Vec::new(), Vec::new(), false);
+    for news in news {
+        match news {
+            Heard::Voices { spans, upto } => voices.extend(turns.update(&spans, upto)),
+            Heard::Notice(message) => notices.push(message),
+            Heard::Failed(e) => {
+                notices.push(tr(
+                    format!("suivi des voix arrêté ({e}) : interlocuteurs non distingués"),
+                    format!("speaker tracking stopped ({e}): speakers not told apart"),
+                    format!("说话人跟踪已停止（{e}）：不再区分说话人"),
+                ));
+                failed = true;
+            }
+        }
+    }
+    (voices, notices, failed)
+}
+
+/// Voix de la séance (`known`) de chaque phrase et son empreinte.
+fn assign(known: &mut Clusters, printed: Vec<(Range<usize>, Vec<f32>)>) -> Settled {
+    let spans = printed
+        .into_iter()
+        .map(|(r, e)| {
+            let at = known.assign(&e, r.len() as f64 / RATE as f64);
+            (r, at)
+        })
+        .collect();
+    Settled {
+        spans,
+        same: Vec::new(),
+    }
+}
+
+/// Voix de la parole (échantillons de la voie, dont le flux commence à
+/// `origin`), écrites dans la piste.
+fn attribute(transcript: &mut Transcript, voice: Voice, voices: Settled, origin: f64) {
+    let clock = |at: usize| origin + at as f64 / RATE as f64;
+    for (r, at) in voices.spans {
+        transcript.speaker_span(voice, clock(r.start), clock(r.end), at.cluster);
+        if at.confirmed_now {
+            transcript.confirm_speaker(voice, at.cluster);
+        }
+    }
+    for (from, into) in voices.same {
+        transcript.same_speaker(voice, from, into);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: usize = RATE;
+
+    /// Voie qui entend la voix 0 pendant 3 s, puis la voix 1.
+    fn two_voices() -> Turns {
+        let mut turns = Turns::default();
+        turns.update(&[(0..3 * S, 0), (3 * S..6 * S, 1)], 6 * S);
+        turns
+    }
+
+    #[test]
+    fn a_lane_that_joins_a_running_engine_sees_its_positions_shifted() {
+        let turns = two_voices();
+        // Moteur commencé 10 s avant la voie : la voie entend jusqu'à 16 s
+        // du moteur, la voix change à 13 s.
+        tracked_voices(&turns, -10 * S as i64, |v| {
+            assert_eq!(v.heard, 16 * S);
+            assert_eq!((v.cut)(&(11 * S..16 * S)), [11 * S..13 * S, 13 * S..16 * S]);
+            // Commencée avant la voie : son début va au premier morceau.
+            assert_eq!((v.cut)(&(8 * S..16 * S)), [8 * S..13 * S, 13 * S..16 * S]);
+            // Toute d'avant : un seul morceau.
+            let before = 2 * S..6 * S;
+            assert_eq!((v.cut)(&before), std::slice::from_ref(&before));
+        });
+    }
+
+    #[test]
+    fn a_relay_engine_started_after_the_lane_sees_its_own_positions() {
+        let turns = two_voices();
+        // Relais commencé 2 s après la voie : la voix change à 1 s de lui.
+        tracked_voices(&turns, 2 * S as i64, |v| {
+            assert_eq!(v.heard, 4 * S);
+            assert_eq!((v.cut)(&(0..4 * S)), [0..S, S..4 * S]);
+        });
+    }
+}

@@ -24,10 +24,10 @@ use voxbridge_gemini::reconnect::ReconnectConfig;
 use crate::captions::{Arrival, Feed, ScreenSwitch};
 use crate::flow_text::{Covered, FlowText};
 use crate::seance::Access;
+use crate::subtitles::listening::Listenings;
 
 /// Durée des rings entre PipeWire et le moteur.
 const INPUT_RING_SECS: u32 = 2;
-const LOCAL_INPUT_RING_SECS: u32 = 16;
 const OUTPUT_RING_SECS: u32 = 3;
 /// Chargement d'Hibiki : 1 à 13 s mesurées ; connexion Gemini : quelques secondes.
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -106,6 +106,14 @@ pub fn start(
         .name(format!("flux-{side}"))
         .spawn(move || {
             let arrival = arrival(cfg.flow(side).engine);
+            // Horloge et écoutes de la séance (sans séance : l'horloge du
+            // flux, aucune écoute partagée).
+            let heard = InSeance {
+                t0: seance
+                    .as_ref()
+                    .map_or_else(Instant::now, |(access, _)| access.t0()),
+                listenings: seance.as_ref().map(|(access, _)| access.listenings()),
+            };
             let feed = RefCell::new(screen.map(|s| Feed::new(s, arrival)));
             let text = RefCell::new(
                 seance.map(|(access, covered)| FlowText::new(&access, side, arrival, covered)),
@@ -133,7 +141,7 @@ pub fn start(
                     notify();
                 }
             };
-            if let Err(e) = run(side, &cfg, api_key, &pw, &s, &send, &tick) {
+            if let Err(e) = run(side, &cfg, api_key, &pw, heard, &s, &send, &tick) {
                 send(FlowEvent::Failed(format!("{e:#}")));
             }
             // Phrase en cours écrite et superposition fermée avant d'annoncer
@@ -173,7 +181,8 @@ enum PendingAudio {
     },
     Incoming {
         setup: IncomingSetup,
-        engine_producer: rtrb::Producer<f32>,
+        /// Aucun : le moteur écoute l'appli lui-même.
+        engine_producer: Option<rtrb::Producer<f32>>,
         translation_consumer: rtrb::Consumer<f32>,
     },
 }
@@ -187,11 +196,21 @@ pub fn output_rate(cfg: &AppConfig, side: Side) -> u32 {
     }
 }
 
+/// Ce qu'un flux tient de la séance.
+struct InSeance {
+    /// Origine de son horloge.
+    t0: Instant,
+    /// Ses écoutes : la chaîne locale partage celle de la Conversation.
+    listenings: Option<Listenings>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run(
     side: Side,
     cfg: &AppConfig,
     api_key: Option<String>,
     pw: &SharedPw,
+    seance: InSeance,
     stop: &AtomicBool,
     send: &dyn Fn(FlowEvent),
     tick: &dyn Fn(),
@@ -199,13 +218,10 @@ fn run(
     let flow = cfg.flow(side);
     let mut caps = flow.engine.caps();
     caps.output_rate = output_rate(cfg, side);
-    // Traduction locale : 2 s ont manqué une fois (≈ 3,6 s de son perdu, la
-    // voix et Nemotron se partageant le processeur) ; la marge des
-    // sous-titres, qui font tourner le même Nemotron.
-    let input_secs = match flow.engine {
-        EngineKind::Local => LOCAL_INPUT_RING_SECS,
-        _ => INPUT_RING_SECS,
-    };
+    // Le moteur local écoute l'appli lui-même (son écoute peut servir aussi
+    // à la Conversation) : rien à capturer pour lui ici.
+    let listens_itself = flow.engine == EngineKind::Local;
+    let input_secs = if listens_itself { 0 } else { INPUT_RING_SECS };
     let (in_producer, in_consumer) = rtrb::RingBuffer::new((caps.input_rate * input_secs) as usize);
     let (out_producer, out_consumer) =
         rtrb::RingBuffer::new((caps.output_rate * OUTPUT_RING_SECS) as usize);
@@ -253,13 +269,13 @@ fn run(
                     playout: playout_cfg,
                     output: cfg.incoming.output.clone(),
                 },
-                engine_producer: in_producer,
+                engine_producer: (!listens_itself).then_some(in_producer),
                 translation_consumer: out_consumer,
             })
         }
     };
 
-    let engine = match build_engine(side, cfg, api_key) {
+    let engine = match build_engine(side, cfg, api_key, pw, seance) {
         Ok(engine) => engine,
         Err(e) => {
             stop_audio(side, pw);
@@ -395,6 +411,8 @@ fn build_engine(
     side: Side,
     cfg: &AppConfig,
     api_key: Option<String>,
+    pw: &SharedPw,
+    seance: InSeance,
 ) -> Result<Box<dyn TranslationEngine>> {
     let flow = cfg.flow(side);
     Ok(match flow.engine {
@@ -409,7 +427,18 @@ fn build_engine(
             keep_early_audio: false,
         }),
         EngineKind::Hibiki => hibiki_engine(cfg)?,
-        EngineKind::Local => Box::new(crate::incoming_local::LocalEngine::new(&cfg.incoming)),
+        EngineKind::Local => {
+            let Some(AppSelector::Name(app)) = &cfg.incoming.app else {
+                bail!("aucune application choisie");
+            };
+            Box::new(crate::incoming_local::LocalEngine::new(
+                &cfg.incoming,
+                app.clone(),
+                pw.clone(),
+                seance.t0,
+                seance.listenings,
+            ))
+        }
     })
 }
 
