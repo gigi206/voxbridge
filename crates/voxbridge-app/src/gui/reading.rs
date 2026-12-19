@@ -179,6 +179,8 @@ impl VoxApp {
                 }
                 ReaderEvent::Waiting { seconds } => r.status = Some(Status::Waiting(seconds)),
                 ReaderEvent::Notice(message) => r.notice = Some(message),
+                // Prévu d'avance : la page le dit sous la chaîne.
+                ReaderEvent::NoKey { .. } => {}
                 ReaderEvent::Finished => done = true,
                 // Ce qui a déjà été reçu est encore lu : `Finished` suit.
                 ReaderEvent::Failed(message) => r.error = Some(message),

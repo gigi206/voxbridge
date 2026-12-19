@@ -36,6 +36,13 @@ use crate::icons;
 use crate::kit::{self, Badge, Button, mix};
 use crate::theme::{pal, regular, semibold};
 
+/// Images après l'ouverture d'une liste (ou après le dernier changement de
+/// sa partie fixe) pendant lesquelles son choix est amené en vue.
+const OPENING_FRAMES: u64 = 3;
+/// Au-delà, la liste ouverte n'est plus ramenée sur son choix, même si sa
+/// partie fixe change encore (on la fait défiler à la main).
+const OPENING_MAX_FRAMES: u64 = 12;
+
 /// Largeur des listes qui s'ouvrent sous une étape.
 pub(super) const POPUP_WIDTH: f32 = 390.0;
 /// Écart entre deux étapes de la chaîne.
@@ -1305,13 +1312,24 @@ impl VoxApp {
                 RectAlign::BOTTOM_START
             };
             let view = self.chain_views.get(cs.activity);
-            // Liste qui s'ouvre : son choix est amené en vue.
-            let mut opened = resp.clicked();
+            // Liste qui s'ouvre : son choix est amené en vue pendant ses
+            // premières images (la première ne sert qu'à mesurer la fenêtre
+            // surgissante, et la partie qui défile ne prend sa hauteur
+            // qu'une fois le reste mesuré).
+            let mut opened_now = resp.clicked();
             if view.open.as_deref() == Some(kind.dev_name()) {
                 view.open = None;
-                opened = true;
+                opened_now = true;
                 Popup::open_id(ui.ctx(), Popup::default_response_id(&resp));
             }
+            let open_id = egui::Id::new(("liste_ouverte", cs.activity, kind.dev_name()));
+            let frame = ui.ctx().cumulative_frame_nr();
+            if opened_now {
+                ui.data_mut(|d| d.insert_temp(open_id, (frame, frame)));
+            }
+            // (ouverte à l'image, ramenée sur son choix jusqu'à)
+            let opening: Option<(u64, u64)> = ui.data(|d| d.get_temp(open_id));
+            let opened = opening.is_some_and(|(_, at)| frame <= at + OPENING_FRAMES);
             let popup = Popup::from_toggle_button_response(&resp)
                 .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                 .align(align)
@@ -1353,6 +1371,13 @@ impl VoxApp {
                 if (fixed - before).abs() > 1.0 {
                     ctx.data_mut(|d| d.insert_temp(id, fixed));
                     ctx.request_repaint();
+                    // Encore en train de s'ouvrir : la partie qui défile
+                    // change de hauteur, son choix y est ramené.
+                    if let Some((first, _)) = opening.filter(|_| opened)
+                        && frame <= first + OPENING_MAX_FRAMES
+                    {
+                        ctx.data_mut(|d| d.insert_temp(open_id, (first, frame)));
+                    }
                 }
             }
         }
