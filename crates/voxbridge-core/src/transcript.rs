@@ -727,7 +727,7 @@ pub fn display_label(label: &str, addressed: bool) -> String {
 
 /// Entre le nom et le texte : « Moi : », « Me: », « 我： ».
 pub fn label_separator() -> &'static str {
-    tr(" : ", ": ", "：")
+    crate::i18n::colon()
 }
 
 #[cfg(test)]

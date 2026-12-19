@@ -5230,6 +5230,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml",
+ "voxbridge-i18n",
 ]
 
 [[package]]
@@ -5242,6 +5243,7 @@ dependencies = [
  "sha2",
  "tar",
  "ureq 3.4.2",
+ "voxbridge-i18n",
 ]
 
 [[package]]
@@ -5284,6 +5286,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxbridge-i18n"
+version = "0.1.0"
+
+[[package]]
 name = "voxbridge-pocket"
 version = "0.1.0"
 dependencies = [
@@ -5294,6 +5300,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "voxbridge-fetch",
+ "voxbridge-i18n",
  "xn",
 ]
 

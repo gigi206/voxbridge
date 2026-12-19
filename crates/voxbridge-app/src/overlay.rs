@@ -510,7 +510,7 @@ fn job(line: &Line, text: &str, width: f32, look: Look) -> LayoutJob {
     let mut job = LayoutJob::default();
     if let Some(label) = &line.label {
         job.append(
-            &format!("{label}{}", tr(" : ", ": ", "：")),
+            &format!("{label}{}", crate::i18n::colon()),
             0.0,
             TextFormat::simple(theme::semibold(look.label), line.color),
         );

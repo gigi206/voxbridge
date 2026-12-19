@@ -7,7 +7,8 @@ pub mod catalog;
 pub mod config;
 pub mod engine;
 pub mod gapfill;
-pub mod i18n;
+/// Langue des messages (crate `voxbridge-i18n`).
+pub use voxbridge_i18n as i18n;
 pub mod latency;
 pub mod local_decision;
 pub mod local_translation;

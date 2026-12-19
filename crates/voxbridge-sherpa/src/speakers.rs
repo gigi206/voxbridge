@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
+use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::STT_RATE;
 
 use crate::asr::TITANET;
@@ -27,7 +28,14 @@ impl VoicePrint {
             num_threads: THREADS,
             ..Default::default()
         })
-        .ok_or_else(|| format!("modèle d'empreinte de voix illisible : {}", model.display()))?;
+        .ok_or_else(|| {
+            let model = model.display();
+            tr(
+                format!("modèle d'empreinte de voix illisible : {model}"),
+                format!("unreadable voice print model: {model}"),
+                format!("无法读取声纹模型：{model}"),
+            )
+        })?;
         Ok(Self { extractor })
     }
 

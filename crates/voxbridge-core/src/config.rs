@@ -809,9 +809,15 @@ impl ServiceModel {
         self.refused || self.capability != Capability::Unknown || !self.error.is_empty()
     }
 
-    /// [`Self::error`] sans le détail donné par le service.
+    /// [`Self::error`] sans le détail donné par le service : coupé au premier
+    /// deux-points, écrit à la française, à l'anglaise ou à la chinoise (le
+    /// message suit la langue de l'interface au moment de l'essai).
     pub fn short_error(&self) -> &str {
-        self.error.split(" : ").next().unwrap_or_default()
+        let cut = [" : ", ": ", "："]
+            .iter()
+            .filter_map(|sep| self.error.find(sep))
+            .min();
+        cut.map_or(self.error.as_str(), |at| &self.error[..at])
     }
 }
 
@@ -1715,5 +1721,26 @@ mod tests {
         // lecture plutôt que de capturer en silence.
         let old = r#"{"incoming":{"app":{"binary":"firefox"}}}"#;
         assert!(serde_json::from_str::<AppConfig>(old).is_err());
+    }
+
+    #[test]
+    fn a_short_error_stops_at_the_first_colon_in_each_language() {
+        let short = |error: &str| {
+            ServiceModel {
+                error: error.into(),
+                ..Default::default()
+            }
+            .short_error()
+            .to_owned()
+        };
+        assert_eq!(
+            short("refusé pour cette clé : quota"),
+            "refusé pour cette clé"
+        );
+        assert_eq!(short("refused for this key: quota"), "refused for this key");
+        assert_eq!(short("此密钥被拒绝：quota"), "此密钥被拒绝");
+        assert_eq!(short("HTTP 500 : input too large"), "HTTP 500");
+        assert_eq!(short("pas de réponse en 0,2 s"), "pas de réponse en 0,2 s");
+        assert_eq!(short(""), "");
     }
 }

@@ -14,6 +14,7 @@ use transcribe_cpp::{
     Backend, DiarizeExtension, DiarizeOptions, DiarizeSession, DiarizeSessionOptions, Model,
     ModelOptions, Nemotron3DiarDiarizeOptions, Nemotron3DiarPreset,
 };
+use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::STT_RATE;
 
 use crate::{asr, gate};
@@ -127,8 +128,12 @@ fn run(
         Some(Ok(session)) => session,
         other => {
             if let Some(Err(e)) = other {
-                let _ = output.send(Heard::Notice(format!(
-                    "carte graphique indisponible ({e}) : voix distinguées par le processeur"
+                let _ = output.send(Heard::Notice(tr(
+                    format!(
+                        "carte graphique indisponible ({e}) : voix distinguées par le processeur"
+                    ),
+                    format!("graphics card unavailable ({e}): voices told apart by the processor"),
+                    format!("显卡不可用（{e}）：改由处理器区分说话人"),
                 )));
             }
             load(file, Backend::Cpu)?

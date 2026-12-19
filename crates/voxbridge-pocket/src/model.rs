@@ -10,6 +10,7 @@ use ptts::flow_lm::{FlowLMState, NormalRng, StepInput};
 use ptts::tok::Tok;
 use ptts::transformer::{LayerAttentionState, StreamingMHAState, StreamingTransformerState};
 use ptts::tts_model::{TTSConfig, TTSModel, TTSState};
+use voxbridge_i18n::tr;
 use xn::threadpool::PoolConfig;
 use xn::{CPU, CpuDevice, Tensor, Unquantized};
 
@@ -115,7 +116,12 @@ fn voice_state(path: &Path) -> Result<VoiceState, String> {
             .ok()
             .map(i64::from_le_bytes);
         if cache.dtype() != safetensors::Dtype::F32 || used != Some(len as i64) {
-            return Err("voix inattendue : format de l'état".into());
+            return Err(tr(
+                "voix inattendue : format de l'état",
+                "unexpected voice: state format",
+                "语音格式异常：状态格式不符",
+            )
+            .into());
         }
         let (floats, _) = cache.data().as_chunks::<4>();
         let values: Vec<f32> = floats.iter().map(|b| f32::from_le_bytes(*b)).collect();
@@ -261,9 +267,13 @@ impl PocketVoice {
                 Ok(())
             })();
             drop(tx);
-            let decoded = decoder
-                .join()
-                .unwrap_or_else(|_| Err(xn::Error::msg("le décodeur a planté")));
+            let decoded = decoder.join().unwrap_or_else(|_| {
+                Err(xn::Error::msg(tr(
+                    "le décodeur a planté",
+                    "the decoder crashed",
+                    "解码器崩溃",
+                )))
+            });
             generated.and(decoded).map_err(error)
         })?;
         Ok(!stopped.into_inner())

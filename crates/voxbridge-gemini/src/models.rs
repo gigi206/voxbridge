@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use voxbridge_core::i18n::tr;
+
 use crate::session::redact;
+use crate::wording;
 
 pub(crate) const MODELS_ENDPOINT: &str = concat!(rest_base!(), "/models");
 
@@ -143,8 +146,13 @@ struct Page {
 
 /// Une page de la liste : modèles et jeton de la page suivante.
 fn parse_page(body: &str) -> Result<(Vec<ModelInfo>, Option<String>), String> {
-    let page: Page =
-        serde_json::from_str(body).map_err(|e| format!("liste des modèles illisible : {e}"))?;
+    let page: Page = serde_json::from_str(body).map_err(|e| {
+        tr(
+            format!("liste des modèles illisible : {e}"),
+            format!("unreadable model list: {e}"),
+            format!("无法读取模型列表：{e}"),
+        )
+    })?;
     let models = page
         .models
         .into_iter()
@@ -181,15 +189,15 @@ pub fn list_models(api_key: &str) -> Result<Vec<ModelInfo>, String> {
         }
         let response = request
             .call()
-            .map_err(|e| format!("réseau : {}", redact(&e.to_string(), api_key)))?;
+            .map_err(|e| wording::network(&redact(&e.to_string(), api_key)))?;
         let status = response.status().as_u16();
         let body = response
             .into_body()
             .read_to_string()
-            .map_err(|e| format!("réseau : {e}"))?;
+            .map_err(|e| wording::network(&e))?;
         if status != 200 {
             let message = error_message(&redact(&body, api_key));
-            return Err(format!("refus HTTP {status} : {message}"));
+            return Err(wording::http_refusal(status, &message));
         }
         let (page, next) = parse_page(&body)?;
         models.extend(page);
@@ -198,7 +206,12 @@ pub fn list_models(api_key: &str) -> Result<Vec<ModelInfo>, String> {
             None => return Ok(models),
         }
     }
-    Err("liste des modèles sans fin".into())
+    Err(tr(
+        "liste des modèles sans fin",
+        "endless model list",
+        "模型列表没有结尾",
+    )
+    .into())
 }
 
 /// Dernière liste lue, pour démarrer sans réseau.

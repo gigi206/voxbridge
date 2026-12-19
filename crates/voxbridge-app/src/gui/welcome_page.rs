@@ -491,7 +491,7 @@ impl VoxApp {
                     .arg(KEY_PAGE)
                     .spawn()
                     .err()
-                    .map(|e| format!("xdg-open{}{e} ({KEY_PAGE})", tr(" : ", ": ", "：")));
+                    .map(|e| format!("xdg-open{}{e} ({KEY_PAGE})", crate::i18n::colon()));
             }
             if let Some(e) = &self.welcome.link_error {
                 ui.add_space(4.0);

@@ -10,8 +10,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use voxbridge_core::i18n::tr;
+
 use crate::session::redact;
 use crate::tts::{QuotaPeriod, error_message, quota_limit, retry_after};
+use crate::wording;
 
 const MODELS_BASE: &str = concat!(rest_base!(), "/models/");
 
@@ -48,24 +51,32 @@ pub(crate) fn refuses_thinking(model: &str, e: &TextError) -> bool {
     refused
 }
 
+fn quota_reached(message: &str) -> String {
+    tr(
+        format!("quota atteint : {message}"),
+        format!("quota reached: {message}"),
+        format!("配额已用完：{message}"),
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum TextError {
-    #[error("demande annulée")]
+    #[error("{}", tr("demande annulée", "request cancelled", "请求已取消"))]
     Cancelled,
-    #[error("pas de réponse en {0:.1} s")]
+    #[error("{}", wording::no_answer_in(Duration::from_secs_f32(*.0)))]
     Timeout(f32),
-    #[error("quota atteint : {message}")]
+    #[error("{}", quota_reached(.message))]
     RateLimited {
         retry_after: Option<Duration>,
         /// Quota du jour (et non de la minute).
         daily: bool,
         message: String,
     },
-    #[error("refus HTTP {status} : {message}")]
+    #[error("{}", wording::http_refusal(*.status, .message))]
     Http { status: u16, message: String },
-    #[error("réseau : {0}")]
+    #[error("{}", wording::network(.0))]
     Network(String),
-    #[error("réponse inattendue : {0}")]
+    #[error("{}", wording::unexpected(.0))]
     Protocol(String),
     /// Le service refuse ce modèle avec cette clé (limite annoncée : 0
     /// requête par minute) ; le texte dit lequel.
@@ -108,7 +119,16 @@ pub fn parse_response(body: &str) -> Result<String, TextError> {
         serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
     let parts = value["candidates"][0]["content"]["parts"]
         .as_array()
-        .ok_or_else(|| TextError::Protocol("aucun texte dans la réponse".into()))?;
+        .ok_or_else(|| {
+            TextError::Protocol(
+                tr(
+                    "aucun texte dans la réponse",
+                    "no text in the answer",
+                    "响应中没有文本",
+                )
+                .into(),
+            )
+        })?;
     let text: String = parts
         .iter()
         .filter(|p| !p["thought"].as_bool().unwrap_or(false))

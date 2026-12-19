@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use voxbridge_core::assistant::{TRIAGE_INSTRUCTIONS, TRIAGE_QUESTION};
 use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{Capability, DecisionEndpoint, ServiceModel, TriageProtocol};
-use voxbridge_gemini::assist::{ANTHROPIC_VERSION, NEEDS_PAYMENT, refused_for_key};
+use voxbridge_gemini::assist::{ANTHROPIC_VERSION, needs_payment, refused_for_key};
 
 use crate::i18n::tr;
 
@@ -173,14 +173,16 @@ impl TriageClient {
         }
         if status == 402 {
             return Err(Failure::Refused(format!(
-                "{NEEDS_PAYMENT} : {}",
+                "{}{}{}",
+                needs_payment(),
+                crate::i18n::colon(),
                 error_message(&text)
             )));
         }
         if status != 200 {
             return Err(format!(
                 "HTTP {status}{}{}",
-                tr(" : ", ": ", "："),
+                crate::i18n::colon(),
                 error_message(&text)
             )
             .into());
@@ -937,7 +939,7 @@ mod tests {
         ]);
         let unpaid = discover(TriageProtocol::Chat, &url, None, None).unwrap();
         assert!(unpaid.models[0].refused);
-        assert_eq!(unpaid.models[0].short_error(), NEEDS_PAYMENT);
+        assert_eq!(unpaid.models[0].short_error(), needs_payment());
         assert!(unpaid.models[0].error.ends_with("access this API."));
         // Un 429 passager (sans limite à 0) n'est pas un refus.
         let url = serve_seq(vec![

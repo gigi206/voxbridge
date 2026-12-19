@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-fetch", "crates/voxbridge-sherpa", "crates/voxbridge-pocket", "crates/voxbridge-app"]
+members = ["crates/voxbridge-i18n", "crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-fetch", "crates/voxbridge-sherpa", "crates/voxbridge-pocket", "crates/voxbridge-app"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -10,6 +10,7 @@ rust-version = "1.99"
 publish = false
 
 [workspace.dependencies]
+voxbridge-i18n = { path = "crates/voxbridge-i18n" }
 voxbridge-core = { path = "crates/voxbridge-core" }
 voxbridge-fetch = { path = "crates/voxbridge-fetch" }
 voxbridge-sherpa = { path = "crates/voxbridge-sherpa" }

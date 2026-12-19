@@ -128,8 +128,16 @@ pub enum EngineEvent {
         side: Side,
         duration: std::time::Duration,
     },
-    /// Information de fonctionnement (rotation de connexion, micro débranché…).
+    /// Information utile à l'utilisateur (micro débranché, sortie non lue…),
+    /// dans la langue de l'interface.
     Notice {
+        side: Side,
+        message: String,
+    },
+    /// Détail de mise au point (rotation de connexion, connexion figée,
+    /// statistiques de fin) : journal et ligne de commande seulement, en
+    /// français.
+    Diagnostic {
         side: Side,
         message: String,
     },

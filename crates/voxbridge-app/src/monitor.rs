@@ -138,7 +138,9 @@ impl Monitor {
                     duration.as_secs_f32()
                 );
             }
-            EngineEvent::Notice { message, .. } => println!("{t} info : {message}"),
+            EngineEvent::Notice { message, .. } | EngineEvent::Diagnostic { message, .. } => {
+                println!("{t} info : {message}")
+            }
             EngineEvent::Error { message, fatal, .. } => {
                 let label = if fatal { "ERREUR" } else { "incident" };
                 eprintln!("{t} {label} : {message}");

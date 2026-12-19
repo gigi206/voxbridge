@@ -20,6 +20,7 @@ use transcribe_cpp::{
     Backend, Model, ModelOptions, RunOptions, Session, SessionOptions, TimestampKind,
     TranscriptStyle,
 };
+use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::STT_RATE;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
@@ -223,8 +224,11 @@ pub fn read_wav_16k(path: &Path) -> Result<Vec<f32>, String> {
     if rate == STT_RATE as i32 {
         return Ok(wave.samples().to_vec());
     }
-    let resampler =
-        LinearResampler::create(rate, STT_RATE as i32).ok_or("rééchantillonneur indisponible")?;
+    let resampler = LinearResampler::create(rate, STT_RATE as i32).ok_or(tr(
+        "rééchantillonneur indisponible",
+        "resampler unavailable",
+        "重采样器不可用",
+    ))?;
     Ok(resampler.resample(wave.samples(), true))
 }
 
@@ -433,7 +437,12 @@ pub(crate) fn cpu_supported() -> Result<(), String> {
         && is_x86_feature_detected!("f16c")
         && is_x86_feature_detected!("bmi2"))
     {
-        return Err("ce modèle demande un processeur avec AVX2".into());
+        return Err(tr(
+            "ce modèle demande un processeur avec AVX2",
+            "this model needs a processor with AVX2",
+            "此模型需要支持 AVX2 的处理器",
+        )
+        .into());
     }
     Ok(())
 }
@@ -577,8 +586,14 @@ impl Vad {
             ..Default::default()
         };
         let _busy = gate::enter();
-        let vad = VoiceActivityDetector::create(&config, 60.0)
-            .ok_or_else(|| format!("détecteur de parole illisible : {}", model.display()))?;
+        let vad = VoiceActivityDetector::create(&config, 60.0).ok_or_else(|| {
+            let model = model.display();
+            tr(
+                format!("détecteur de parole illisible : {model}"),
+                format!("unreadable speech detector: {model}"),
+                format!("无法读取语音检测模型：{model}"),
+            )
+        })?;
         Ok(Self {
             vad,
             pending: Vec::new(),

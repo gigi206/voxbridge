@@ -10,7 +10,10 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config, tungstenite};
 
+use voxbridge_core::i18n::tr;
+
 use crate::protocol::{self, ServerMessage, SetupParams, WS_ENDPOINT};
+use crate::wording;
 
 /// Taille maximale d'un message (ou d'une trame) du serveur : un bloc audio
 /// pèse ~16 Ko en base64 (250 ms) ; 4 Mio ≈ 60 s d'audio. Au-delà, la
@@ -21,13 +24,38 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+fn bad_request(e: &str) -> String {
+    tr(
+        format!("requête WebSocket invalide : {e}"),
+        format!("invalid WebSocket request: {e}"),
+        format!("WebSocket 请求无效：{e}"),
+    )
+}
+
+fn websocket(e: &str) -> String {
+    tr(
+        format!("connexion WebSocket : {e}"),
+        format!("WebSocket connection: {e}"),
+        format!("WebSocket 连接：{e}"),
+    )
+}
+
+fn no_reason() -> String {
+    tr(
+        "connexion fermée sans motif",
+        "connection closed without a reason",
+        "连接无故关闭",
+    )
+    .to_owned()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
-    #[error("requête WebSocket invalide : {0}")]
+    #[error("{}", bad_request(.0))]
     Request(String),
-    #[error("refus HTTP {status} : {body}")]
+    #[error("{}", wording::http_refusal(*.status, .body))]
     Http { status: u16, body: String },
-    #[error("connexion WebSocket : {0}")]
+    #[error("{}", websocket(.0))]
     WebSocket(String),
 }
 
@@ -73,8 +101,16 @@ pub(crate) async fn connect_to(url: &str, api_key: &str) -> Result<WsStream, Con
     let mut request = url
         .into_client_request()
         .map_err(|e| ConnectError::Request(e.to_string()))?;
-    let value = HeaderValue::from_str(api_key)
-        .map_err(|_| ConnectError::Request("clé API invalide pour un en-tête HTTP".into()))?;
+    let value = HeaderValue::from_str(api_key).map_err(|_| {
+        ConnectError::Request(
+            tr(
+                "clé API invalide pour un en-tête HTTP",
+                "API key not valid in an HTTP header",
+                "API 密钥无法用作 HTTP 标头",
+            )
+            .into(),
+        )
+    })?;
     request.headers_mut().insert("x-goog-api-key", value);
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
@@ -114,10 +150,7 @@ async fn check_key_at(url: &str, api_key: &str, model: &str) -> Result<(), Strin
         context_window_compression: None,
     });
     if let Err(e) = ws.send(Message::text(setup)).await {
-        return Err(format!(
-            "envoi du setup : {}",
-            redact(&e.to_string(), api_key)
-        ));
+        return Err(wording::sending_setup(&redact(&e.to_string(), api_key)));
     }
     let answer = tokio::time::timeout(CHECK_TIMEOUT, async {
         loop {
@@ -125,13 +158,13 @@ async fn check_key_at(url: &str, api_key: &str, model: &str) -> Result<(), Strin
                 Some(Ok(Message::Text(t))) => t.to_string(),
                 Some(Ok(Message::Binary(b))) => String::from_utf8_lossy(&b).into_owned(),
                 Some(Ok(Message::Close(frame))) => {
-                    return Err(frame.map_or("connexion fermée sans motif".to_owned(), |f| {
-                        format!("{} {}", f.code, f.reason)
-                    }));
+                    return Err(
+                        frame.map_or_else(no_reason, |f| format!("{} {}", f.code, f.reason))
+                    );
                 }
                 Some(Ok(_)) => continue,
                 Some(Err(e)) => return Err(redact(&e.to_string(), api_key)),
-                None => return Err("connexion fermée".to_owned()),
+                None => return Err(wording::connection_closed()),
             };
             if ServerMessage::parse(&text).is_ok_and(|m| m.setup_complete.is_some()) {
                 return Ok(());
@@ -139,7 +172,7 @@ async fn check_key_at(url: &str, api_key: &str, model: &str) -> Result<(), Strin
         }
     })
     .await
-    .unwrap_or_else(|_| Err(format!("pas de réponse en {} s", CHECK_TIMEOUT.as_secs())));
+    .unwrap_or_else(|_| Err(wording::no_answer_in(CHECK_TIMEOUT)));
     let _ = ws.close(None).await;
     answer
 }

@@ -14,6 +14,7 @@ use voxbridge_core::engine::{
     EngineError, EngineEvent, EngineIo, EngineStatus, SessionControl, TranslationEngine,
 };
 use voxbridge_core::gapfill::InputGapFiller;
+use voxbridge_core::i18n::tr;
 use voxbridge_core::latency::LatencyTap;
 
 use crate::model::{FRAME, HibikiFiles, SAMPLE_RATE, Translator, TranslatorOptions};
@@ -138,7 +139,7 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
             if gap.is_filling() && input_seen {
                 emit(EngineEvent::Notice {
                     side,
-                    message: "entrée rétablie".into(),
+                    message: tr("entrée rétablie", "input back", "输入已恢复").into(),
                 });
             }
             gap.on_input(Instant::now());
@@ -150,7 +151,12 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
             if !was_filling && gap.is_filling() && input_seen {
                 emit(EngineEvent::Notice {
                     side,
-                    message: "entrée muette : du silence est traduit à sa place".into(),
+                    message: tr(
+                        "entrée muette : du silence est traduit à sa place",
+                        "input silent: silence is translated in its place",
+                        "输入无声：改为翻译静音",
+                    )
+                    .into(),
                 });
             }
             if gap_due < FRAME {

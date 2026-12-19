@@ -29,3 +29,4 @@ pub mod stt;
 pub mod text;
 pub mod tts;
 pub mod turns;
+mod wording;

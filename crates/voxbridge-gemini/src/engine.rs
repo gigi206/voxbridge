@@ -17,6 +17,7 @@ use voxbridge_core::engine::{
     EngineError, EngineEvent, EngineIo, SessionControl, TranscriptKind, TranslationEngine,
 };
 use voxbridge_core::gapfill::InputGapFiller;
+use voxbridge_core::i18n::tr;
 use voxbridge_core::latency::LatencyTap;
 use voxbridge_core::pcm;
 use voxbridge_core::vad::rms_dbfs;
@@ -29,6 +30,7 @@ use crate::reconnect::{
 use crate::session::{
     self, ConnectError, is_language_refusal, is_permanent_http, is_refusal_close,
 };
+use crate::wording;
 
 const INPUT_RATE: u32 = 16_000;
 const OUTPUT_RATE: u32 = 24_000;
@@ -354,7 +356,7 @@ impl Driver {
                             tokio::time::sleep(CLOSE_GRACE).await;
                             if !task.is_finished() {
                                 task.abort();
-                                let _ = events.send(EngineEvent::Notice {
+                                let _ = events.send(EngineEvent::Diagnostic {
                                     side,
                                     message: format!("connexion {conn} figée abandonnée"),
                                 });
@@ -391,7 +393,11 @@ impl Driver {
                     let cause = self.refusal.take().unwrap_or_default();
                     self.emit(EngineEvent::Error {
                         side: self.side,
-                        message: format!("connexion refusée par Gemini : {cause}"),
+                        message: tr(
+                            format!("connexion refusée par Gemini : {cause}"),
+                            format!("connection refused by Gemini: {cause}"),
+                            format!("Gemini 拒绝连接：{cause}"),
+                        ),
                         fatal: true,
                     });
                 }
@@ -432,7 +438,7 @@ impl Driver {
             self.pending.extend_from_slice(b);
             chunk.commit_all();
             if self.gap.is_filling() && self.input_seen {
-                self.notice("entrée rétablie".into());
+                self.notice(wording::input_back());
             }
             self.gap.on_input(now);
             self.input_seen = true;
@@ -442,7 +448,14 @@ impl Driver {
         if due > 0 {
             // Avant le premier audio (branchement en cours), rien d'anormal.
             if !was_filling && self.input_seen {
-                self.notice("entrée muette : du silence est envoyé à sa place".into());
+                self.notice(
+                    tr(
+                        "entrée muette : du silence est envoyé à sa place",
+                        "input silent: silence is sent in its place",
+                        "输入无声：改为发送静音",
+                    )
+                    .into(),
+                );
             }
             self.pending.resize(self.pending.len() + due, 0.0);
         }
@@ -475,6 +488,15 @@ impl Driver {
         });
     }
 
+    /// Détail de mise au point : journal seulement (voir
+    /// [`EngineEvent::Diagnostic`]).
+    fn diagnostic(&self, message: String) {
+        self.emit(EngineEvent::Diagnostic {
+            side: self.side,
+            message,
+        });
+    }
+
     /// Personne ne lit le ring : la file est vidée et plus rien n'y attend
     /// (voir `play`). Au retour d'un auditeur, le tampon de lecture vide le
     /// ring (contenu périmé) : la sortie repart sur de l'audio frais.
@@ -486,14 +508,31 @@ impl Driver {
                 self.out_queue.clear();
                 self.queued = 0;
                 let hint = match self.side {
-                    Side::Outgoing => "aucune appli n'utilise le micro traduit ?",
-                    Side::Incoming => "sortie audio indisponible ?",
+                    Side::Outgoing => tr(
+                        "aucune appli n'utilise le micro traduit ?",
+                        "no app is using the translated mic?",
+                        "没有应用在使用翻译麦克风？",
+                    ),
+                    Side::Incoming => tr(
+                        "sortie audio indisponible ?",
+                        "audio output unavailable?",
+                        "音频输出不可用？",
+                    ),
                 };
-                self.notice(format!(
-                    "sortie non lue ({hint}) : la traduction n'est pas mise en attente"
+                self.notice(tr(
+                    format!("sortie non lue ({hint}) : la traduction n'est pas mise en attente"),
+                    format!("output not played ({hint}): the translation isn't queued"),
+                    format!("输出未被播放（{hint}）：译文不会排队等待"),
                 ));
             }
-            Some(false) => self.notice("sortie de nouveau lue".into()),
+            Some(false) => self.notice(
+                tr(
+                    "sortie de nouveau lue",
+                    "output played again",
+                    "输出已恢复播放",
+                )
+                .into(),
+            ),
             None => {}
         }
     }
@@ -564,7 +603,7 @@ impl Driver {
             DrainEnd::Timeout => "délai maximal",
             DrainEnd::Closed => "ancienne connexion fermée",
         };
-        self.notice(format!(
+        self.diagnostic(format!(
             "rotation {}: pause d'entrée {} ms, drainage {} ms ({end}, {} blocs reçus, dernier \
              message il y a {silent_for} ms), sortie retenue {} ms dont {} ms de silence de tête \
              ignorés, {} ms perdus",
@@ -602,7 +641,7 @@ impl Driver {
                 .map(|(_, m)| m.clone()),
         );
         self.sent.clear();
-        self.notice(format!(
+        self.diagnostic(format!(
             "connexion figée : aucune réponse depuis {} ms ; dernier message il y a {}, \
              dernière trame {}, dernier pong {} ({}/{} pings), {} message(s) illisible(s){unreadable} ; \
              TCP : {tcp} ; {} ms d'audio renvoyés à la connexion suivante",
@@ -669,7 +708,11 @@ impl Driver {
                 if (was_live || opening) && !reason.is_empty() && !reason.starts_with("1000") {
                     self.emit(EngineEvent::Error {
                         side: self.side,
-                        message: format!("connexion fermée : {reason}"),
+                        message: tr(
+                            format!("connexion fermée : {reason}"),
+                            format!("connection closed: {reason}"),
+                            format!("连接已关闭：{reason}"),
+                        ),
                         fatal: false,
                     });
                 }
@@ -677,9 +720,11 @@ impl Driver {
                     self.route = None;
                 }
                 if is_language_refusal(&reason) {
-                    self.refusal = Some(format!(
-                        "langue « {} » non prise en charge",
-                        self.engine.target_language
+                    let lang = &self.engine.target_language;
+                    self.refusal = Some(tr(
+                        format!("langue « {lang} » non prise en charge"),
+                        format!("language “{lang}” not supported"),
+                        format!("不支持语言“{lang}”"),
                     ));
                     self.handle(Event::Refused { conn });
                 } else if opening && is_refusal_close(&reason) {
@@ -732,7 +777,11 @@ impl Driver {
                 Err(e) => {
                     self.emit(EngineEvent::Error {
                         side: self.side,
-                        message: format!("audio reçu illisible : {e}"),
+                        message: tr(
+                            format!("audio reçu illisible : {e}"),
+                            format!("unreadable audio received: {e}"),
+                            format!("收到的音频无法读取：{e}"),
+                        ),
                         fatal: false,
                     });
                     continue;
@@ -783,7 +832,7 @@ impl Driver {
         }
         if let Some(go_away) = &msg.go_away {
             if self.reconnector.active_conn() == Some(conn) {
-                self.notice(format!(
+                self.diagnostic(format!(
                     "goAway du serveur (temps restant {})",
                     go_away.time_left.as_deref().unwrap_or("?")
                 ));
@@ -863,7 +912,7 @@ async fn drive(
         .context_window_compression
         .and_then(|c| c.trigger_tokens)
     {
-        driver.notice(format!(
+        driver.diagnostic(format!(
             "compression du contexte dès {n} jetons (réglage de développement)"
         ));
     }
@@ -879,24 +928,24 @@ async fn drive(
     }
     driver.handle(Event::Stop);
     if driver.dropped_silence > 0 {
-        driver.notice(format!(
+        driver.diagnostic(format!(
             "{} ms de silence de sortie sautés pour limiter la latence",
             driver.dropped_silence * 1000 / u64::from(OUTPUT_RATE)
         ));
     }
-    driver.notice(format!(
+    driver.diagnostic(format!(
         "plus long silence du serveur hors gels : {} ms",
         driver.longest_server_gap.as_millis()
     ));
     if driver.late_dropped > 0 {
-        driver.notice(format!(
+        driver.diagnostic(format!(
             "{} ms de traduction jetés : plus de {} s en attente",
             driver.late_dropped * 1000 / u64::from(OUTPUT_RATE),
             QUEUE_MAX_MS / 1000
         ));
     }
     if driver.unheard > 0 {
-        driver.notice(format!(
+        driver.diagnostic(format!(
             "{} ms de sortie jetés faute d'auditeur",
             driver.unheard * 1000 / u64::from(OUTPUT_RATE)
         ));
@@ -904,10 +953,14 @@ async fn drive(
     if driver.dropped_chunks > 0 {
         driver.emit(EngineEvent::Error {
             side,
-            message: format!(
-                "{} blocs audio de 100 ms non envoyés",
-                driver.dropped_chunks
-            ),
+            message: {
+                let n = driver.dropped_chunks;
+                tr(
+                    format!("{n} blocs audio de 100 ms non envoyés"),
+                    format!("{n} audio blocks of 100 ms not sent"),
+                    format!("{n} 个 100 毫秒的音频块未发送"),
+                )
+            },
             fatal: false,
         });
     }
@@ -957,7 +1010,7 @@ async fn run_connection(
                 conn,
                 ConnEvent::Failed {
                     status: None,
-                    error: format!("envoi du setup : {e}"),
+                    error: wording::sending_setup(&e),
                 },
             ))
             .await;
@@ -977,7 +1030,11 @@ async fn run_connection(
             outgoing_msg = outgoing.recv() => match outgoing_msg {
                 Some(msg) => {
                     if let Err(e) = sink.send(msg).await {
-                        break format!("envoi : {e}");
+                        break tr(
+                            format!("envoi : {e}"),
+                            format!("sending: {e}"),
+                            format!("发送：{e}"),
+                        );
                     }
                     continue;
                 }
@@ -1003,8 +1060,12 @@ async fn run_connection(
                     break frame.map_or(String::new(), |f| format!("{} {}", f.code, f.reason));
                 }
                 Some(Ok(_)) => continue,
-                Some(Err(e)) => break format!("réception : {e}"),
-                None => break "flux terminé".into(),
+                Some(Err(e)) => break tr(
+                    format!("réception : {e}"),
+                    format!("receiving: {e}"),
+                    format!("接收：{e}"),
+                ),
+                None => break tr("flux terminé", "stream ended", "数据流已结束").into(),
                 }
             },
             _ = ping.tick() => {

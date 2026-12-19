@@ -317,7 +317,7 @@ fn nvidia_smi(query: &str) -> Result<u64, String> {
                 "未检测到 NVIDIA 显卡（缺少 nvidia-smi）",
             )
             .to_owned(),
-            _ => format!("nvidia-smi{}{e}", tr(" : ", ": ", "：")),
+            _ => format!("nvidia-smi{}{e}", crate::i18n::colon()),
         })?;
     vram_mib(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
         tr(
@@ -619,7 +619,7 @@ impl LocalServer {
             ),
             None => {
                 let why = last_log_line(self.log.as_deref()).map_or(String::new(), |line| {
-                    format!("{}{line}", tr(" : ", ": ", "："))
+                    format!("{}{line}", crate::i18n::colon())
                 });
                 tr(
                     format!(

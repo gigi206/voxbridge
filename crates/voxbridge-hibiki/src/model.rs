@@ -11,6 +11,7 @@ use moshi::lm::{self, LmModel};
 use moshi::lm_generate_multistream::{self, State};
 use moshi::mimi::{self, Mimi};
 use serde::Deserialize;
+use voxbridge_core::i18n::tr;
 
 /// Fréquence d'échantillonnage de Mimi (entrée et sortie).
 pub const SAMPLE_RATE: u32 = 24_000;
@@ -26,17 +27,34 @@ const TEXT_PAD: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HibikiError {
-    #[error("lecture de {path} : {source}")]
+    #[error("{}", unreadable(.path, .source))]
     Io {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("config.toml invalide : {0}")]
+    #[error("{}", bad_config(.0))]
     Config(#[from] toml::de::Error),
     #[error("candle : {0}")]
     Candle(#[from] candle::Error),
     #[error("bloc de {0} échantillons au lieu de {FRAME}")]
     FrameSize(usize),
+}
+
+fn unreadable(path: &Path, source: &std::io::Error) -> String {
+    let path = path.display();
+    tr(
+        format!("lecture de {path} : {source}"),
+        format!("reading {path}: {source}"),
+        format!("读取 {path}：{source}"),
+    )
+}
+
+fn bad_config(e: &toml::de::Error) -> String {
+    tr(
+        format!("config.toml invalide : {e}"),
+        format!("invalid config.toml: {e}"),
+        format!("config.toml 无效：{e}"),
+    )
 }
 
 /// `config.toml` publié avec les poids (`kyutai/hibiki-1b-rs-*`).

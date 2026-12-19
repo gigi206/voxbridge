@@ -321,8 +321,10 @@ impl Translation {
                 EngineEvent::Status { status, .. } => match status {
                     EngineStatus::Reconnecting { attempt } => {
                         self.reconnecting = true;
-                        out.push(SttEvent::Notice(format!(
-                            "Gemini : reconnexion (essai {attempt})"
+                        out.push(SttEvent::Notice(crate::i18n::tr(
+                            format!("Gemini : reconnexion (essai {attempt})"),
+                            format!("Gemini: reconnecting (attempt {attempt})"),
+                            format!("Gemini：正在重新连接（第 {attempt} 次）"),
                         )));
                     }
                     EngineStatus::Ready if self.reconnecting => {
@@ -347,10 +349,12 @@ impl Translation {
                     out.push(SttEvent::Failed(message));
                 }
                 EngineEvent::Error { message, .. } => {
-                    out.push(SttEvent::Notice(format!("Gemini : {message}")));
+                    out.push(SttEvent::Notice(gemini_says(&message)));
                 }
-                EngineEvent::Notice { message, .. } if self.diag => {
-                    out.push(SttEvent::Notice(format!("Gemini : {message}")));
+                EngineEvent::Notice { message, .. } | EngineEvent::Diagnostic { message, .. }
+                    if self.diag =>
+                {
+                    out.push(SttEvent::Notice(gemini_says(&message)));
                 }
                 _ => {}
             }
@@ -388,6 +392,11 @@ impl Drop for Translation {
             session.stop();
         }
     }
+}
+
+/// Message de Gemini rapporté dans les sous-titres.
+fn gemini_says(message: &str) -> String {
+    format!("Gemini{}{message}", crate::i18n::colon())
 }
 
 #[cfg(test)]

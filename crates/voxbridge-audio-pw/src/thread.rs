@@ -13,6 +13,7 @@ use pipewire as pw;
 use pw::properties::properties;
 use pw::types::ObjectType;
 use voxbridge_core::config::{OWN_APP_NAME, VIRTUAL_MIC_NODE_NAME};
+use voxbridge_core::i18n::tr;
 use voxbridge_core::playout::PlayoutConfig;
 
 use crate::app_capture::{AppCaptureStats, SubtitleCapture};
@@ -37,11 +38,25 @@ const CONNECTION_LOST: i32 = -32;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AudioError {
-    #[error("PipeWire : {0}")]
+    #[error("PipeWire{}{}", voxbridge_core::i18n::colon(), .0)]
     Pipewire(String),
-    #[error("le thread PipeWire ne répond plus")]
+    #[error(
+        "{}",
+        tr(
+            "le thread PipeWire ne répond plus",
+            "the PipeWire thread no longer answers",
+            "PipeWire 线程不再响应"
+        )
+    )]
     ThreadGone,
-    #[error("connexion à PipeWire perdue (serveur redémarré ?) : relancer voxbridge")]
+    #[error(
+        "{}",
+        tr(
+            "connexion à PipeWire perdue (serveur redémarré ?) : relancer voxbridge",
+            "connection to PipeWire lost (server restarted?): restart voxbridge",
+            "与 PipeWire 的连接已断开（服务器重启了？）：请重新启动 voxbridge",
+        )
+    )]
     Lost,
     #[error("{0}")]
     Refused(String),
@@ -750,7 +765,14 @@ fn run(
         } => {
             let result = check_mic_target(&g.borrow(), &target).and_then(|()| {
                 if mic_c.borrow_mut().slot(slot).is_some() {
-                    return Err(AudioError::Refused("un micro est déjà capturé".into()));
+                    return Err(AudioError::Refused(
+                        tr(
+                            "un micro est déjà capturé",
+                            "a microphone is already captured",
+                            "已有麦克风正在采集",
+                        )
+                        .into(),
+                    ));
                 }
                 let target_id = g
                     .borrow()
@@ -786,7 +808,12 @@ fn run(
                 })
             } else {
                 Err(AudioError::Refused(
-                    "le micro virtuel est déjà actif".into(),
+                    tr(
+                        "le micro virtuel est déjà actif",
+                        "the virtual microphone is already active",
+                        "虚拟麦克风已在运行",
+                    )
+                    .into(),
                 ))
             };
             let _ = reply.send(result);
@@ -800,7 +827,14 @@ fn run(
             // Un arrêt inachevé : sa sortie virtuelle doit partir avant la nouvelle.
             finish_closing(&g, &closing_c, true);
             let result = if sess.borrow().is_some() {
-                Err(AudioError::Refused("un flux entrant est déjà actif".into()))
+                Err(AudioError::Refused(
+                    tr(
+                        "un flux entrant est déjà actif",
+                        "an incoming stream is already active",
+                        "已有传入音频流在运行",
+                    )
+                    .into(),
+                ))
             } else {
                 IncomingSession::start(&core_c, setup, engine_producer, translation_consumer).map(
                     |(new_session, stats)| {
@@ -837,11 +871,21 @@ fn run(
         } => {
             let result = if subs_c.borrow().is_some() {
                 Err(AudioError::Refused(
-                    "une capture de sous-titres est déjà active".into(),
+                    tr(
+                        "une capture de sous-titres est déjà active",
+                        "a subtitle capture is already active",
+                        "字幕采集已在运行",
+                    )
+                    .into(),
                 ))
             } else if app == OWN_APP_NAME {
                 Err(AudioError::Refused(
-                    "voxbridge ne se capture pas lui-même".into(),
+                    tr(
+                        "voxbridge ne se capture pas lui-même",
+                        "voxbridge doesn't capture itself",
+                        "voxbridge 不会采集自身",
+                    )
+                    .into(),
                 ))
             } else {
                 SubtitleCapture::start(&core_c, app, rate, producer).map(|(capture, stats)| {
@@ -920,18 +964,30 @@ fn run(
 /// Le micro capturé doit exister, être une source et ne pas être notre micro virtuel.
 fn check_mic_target(graph: &Graph, target: &str) -> Result<(), AudioError> {
     if target == VIRTUAL_MIC_NODE_NAME {
-        return Err(AudioError::Refused(format!(
-            "« {target} » est le micro virtuel de voxbridge : le capturer créerait une boucle"
+        return Err(AudioError::Refused(tr(
+            format!(
+                "« {target} » est le micro virtuel de voxbridge : le capturer créerait une boucle"
+            ),
+            format!(
+                "“{target}” is voxbridge's virtual microphone: capturing it would create a loop"
+            ),
+            format!("“{target}”是 voxbridge 的虚拟麦克风：采集它会形成回路"),
         )));
     }
     match graph.nodes.values().find(|n| n.name == target) {
         Some(n) if n.class.starts_with("Audio/Source") => Ok(()),
-        Some(n) => Err(AudioError::Refused(format!(
-            "« {target} » n'est pas une source audio ({})",
-            n.class
-        ))),
-        None => Err(AudioError::Refused(format!(
-            "micro « {target} » introuvable"
+        Some(n) => {
+            let class = &n.class;
+            Err(AudioError::Refused(tr(
+                format!("« {target} » n'est pas une source audio ({class})"),
+                format!("“{target}” isn't an audio source ({class})"),
+                format!("“{target}”不是音频源（{class}）"),
+            )))
+        }
+        None => Err(AudioError::Refused(tr(
+            format!("micro « {target} » introuvable"),
+            format!("microphone “{target}” not found"),
+            format!("找不到麦克风“{target}”"),
         ))),
     }
 }

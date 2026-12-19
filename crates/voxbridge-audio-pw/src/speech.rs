@@ -11,6 +11,7 @@ use pw::properties::properties;
 use pw::spa;
 use pw::spa::pod::Pod;
 use voxbridge_core::config::OWN_APP_NAME;
+use voxbridge_core::i18n::tr;
 
 use crate::format;
 use crate::thread::{AudioError, Keepalive};
@@ -80,7 +81,7 @@ pub(crate) fn start(
         *pw::keys::MEDIA_CATEGORY => "Playback",
         *pw::keys::MEDIA_ROLE => "Accessibility",
         *pw::keys::NODE_NAME => SPEECH_NODE_NAME,
-        *pw::keys::NODE_DESCRIPTION => "Lecture à voix haute",
+        *pw::keys::NODE_DESCRIPTION => tr("Lecture à voix haute", "Read aloud", "朗读"),
         *pw::keys::APP_NAME => OWN_APP_NAME,
     };
     // Sortie imposée (essais) : jamais déplacée vers une autre sortie si elle

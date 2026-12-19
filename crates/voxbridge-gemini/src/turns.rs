@@ -36,6 +36,7 @@ use crate::stt::{
     Incoming, Mode, OpenError, TranscribeConfig, activity_message, incoming, message_text, open,
     setup_message,
 };
+use crate::wording;
 
 const RATE: usize = STT_RATE as usize;
 /// Bloc envoyé : 100 ms.
@@ -298,9 +299,8 @@ impl Turns {
             out.push(self.finish());
         }
         if lost > 0 {
-            out.push(Action::Emit(SttEvent::Notice(format!(
-                "Gemini : {:.0} s de parole perdus (coupure trop longue)",
-                lost as f64 / RATE as f64
+            out.push(Action::Emit(SttEvent::Notice(wording::speech_lost(
+                lost as f64 / RATE as f64,
             ))));
         }
         out
@@ -543,15 +543,12 @@ impl Driver {
             Err(e) if e.permanent => {
                 // Refus définitif (clé invalide…) : échec, le relais prend la suite.
                 self.refused = true;
-                self.emit(SttEvent::Failed(format!("Gemini : {e}")));
+                self.emit(SttEvent::Failed(wording::gemini(&e)));
                 self.turns.connect_failed(now + RETRY_MAX);
                 Vec::new()
             }
             Err(e) => {
-                self.emit(SttEvent::Notice(format!(
-                    "Gemini : {e} ; nouvel essai dans {} s",
-                    self.retry_delay.as_secs()
-                )));
+                self.emit(SttEvent::Notice(wording::retry_in(&e, self.retry_delay)));
                 self.turns.connect_failed(now + self.retry_delay);
                 self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
                 Vec::new()
@@ -567,14 +564,13 @@ impl Driver {
                 message_text(&message)
             }
             Some(Ok(Message::Close(frame))) => {
-                let reason = frame.map_or("fermée par Google".to_owned(), |f| {
-                    format!("fermée par Google ({} {})", f.code, f.reason)
-                });
+                let reason =
+                    wording::closed_by_google(frame.map(|f| format!("{} {}", f.code, f.reason)));
                 return self.on_lost(reason);
             }
             Some(Ok(_)) => return Vec::new(),
             Some(Err(e)) => return self.on_lost(redact(&e, &self.key)),
-            None => return self.on_lost("connexion fermée".to_owned()),
+            None => return self.on_lost(wording::closed()),
         };
         let Ok(parsed) = ServerMessage::parse(&text) else {
             return Vec::new();
@@ -597,8 +593,8 @@ impl Driver {
             self.turns.lost(None);
             return self.turns.tick(Instant::now());
         }
-        self.emit(SttEvent::Notice(format!(
-            "Gemini : connexion {reason} ; reconnexion"
+        self.emit(SttEvent::Notice(wording::connection_lost_reconnecting(
+            &reason,
         )));
         self.turns.lost(Some(Instant::now() + self.retry_delay));
         self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
@@ -625,20 +621,13 @@ impl Driver {
                 Action::Stalled { wait } => {
                     // Lâchée sans fermeture propre (qui pourrait bloquer).
                     self.conn = None;
-                    self.emit(SttEvent::Notice(format!(
-                        "Gemini : aucune réponse {} s après le début du tour ; {}",
-                        STALL_TIMEOUT.as_secs(),
-                        wait.map_or("reconnexion".to_owned(), |w| format!(
-                            "nouvel essai dans {} s",
-                            w.as_secs()
-                        ))
-                    )));
+                    self.emit(SttEvent::Notice(wording::stalled_turn(STALL_TIMEOUT, wait)));
                     true
                 }
             };
             if !ok {
                 // Connexion perdue pendant l'envoi : la file reprend le tour.
-                let next = self.on_lost("perdue pendant l'envoi".to_owned());
+                let next = self.on_lost(wording::lost_while_sending());
                 Box::pin(self.apply(next)).await;
                 return;
             }

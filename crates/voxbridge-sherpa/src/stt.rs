@@ -10,9 +10,15 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, mpsc};
 
+use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent, join_segments};
 
 use crate::asr::{CohereWorker, Nemotron, NemotronStream, Vad, VadEvent};
+
+/// Le fil de Cohere s'est arrêté avant de rendre son texte.
+fn cohere_stopped() -> String {
+    tr("Cohere arrêté", "Cohere stopped", "Cohere 已停止").to_owned()
+}
 
 const RATE: usize = STT_RATE as usize;
 /// Son nouveau avant que le Nano ne retranscrive le segment en cours.
@@ -172,8 +178,7 @@ impl Pending {
                     Err(mpsc::TryRecvError::Disconnected) => None,
                 }
             };
-            part.result
-                .get_or_insert_with(|| Err("Cohere arrêté".to_owned()));
+            part.result.get_or_insert_with(|| Err(cohere_stopped()));
         }
         true
     }
@@ -867,7 +872,7 @@ impl CohereDictation {
         self.cut(end);
         let mut texts = Vec::new();
         for job in self.jobs {
-            texts.push(job.recv().map_err(|_| "Cohere arrêté".to_owned())??);
+            texts.push(job.recv().map_err(|_| cohere_stopped())??);
         }
         Ok(join_segments(&texts))
     }

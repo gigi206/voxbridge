@@ -233,6 +233,7 @@ impl FlowUi {
                 .get_or_insert_with(|| Percentiles::new(200))
                 .record(duration),
             EngineEvent::Notice { message, .. } => self.notice = Some(message),
+            EngineEvent::Diagnostic { message, .. } => eprintln!("voxbridge : {message}"),
             EngineEvent::Error { message, fatal, .. } => {
                 if fatal || self.error.is_none() {
                     self.error = Some(message);

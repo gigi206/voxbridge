@@ -21,11 +21,13 @@ use serde_json::json;
 use tokio::sync::mpsc as tmpsc;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
+use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 
 use crate::protocol::WS_ENDPOINT;
 use crate::protocol::{self, ServerMessage};
 use crate::session::{self, ConnectError, WsStream, is_permanent_http, is_refusal_close, redact};
+use crate::wording;
 
 /// Bloc envoyé : 100 ms.
 const BLOCK: usize = STT_RATE as usize / 10;
@@ -204,25 +206,17 @@ async fn open_to(
     limit: Duration,
 ) -> Result<WsStream, OpenError> {
     let deadline = Instant::now() + limit;
-    let silent = |stage: &str| {
-        OpenError::passing(format!(
-            "pas de réponse {stage} en {} s",
-            limit.as_secs_f64()
-        ))
-    };
+    let silent = |connecting: bool| OpenError::passing(wording::no_answer_when(connecting, limit));
     let mut ws = tokio::time::timeout_at(deadline, session::connect_to(url, &api_key))
         .await
-        .map_err(|_| silent("à la connexion"))?
+        .map_err(|_| silent(true))?
         .map_err(|e| OpenError {
             permanent: matches!(e, ConnectError::Http { status, .. } if is_permanent_http(status)),
             message: e.to_string(),
         })?;
     let answer = tokio::time::timeout_at(deadline, async {
         ws.send(Message::text(setup)).await.map_err(|e| {
-            OpenError::passing(format!(
-                "envoi du setup : {}",
-                redact(&e.to_string(), &api_key)
-            ))
+            OpenError::passing(wording::sending_setup(&redact(&e.to_string(), &api_key)))
         })?;
         while let Some(message) = ws.next().await {
             match message {
@@ -234,24 +228,33 @@ async fn open_to(
                     }
                 }
                 Ok(Message::Close(frame)) => {
-                    return Err(frame.map_or(OpenError::passing("connexion fermée"), |f| {
-                        OpenError {
+                    return Err(frame.map_or_else(
+                        || OpenError::passing(wording::connection_closed()),
+                        |f| OpenError {
                             permanent: is_refusal_close(&format!("{} {}", f.code, f.reason)),
-                            message: format!("refus {} : {}", f.code, f.reason),
-                        }
-                    }));
+                            message: tr(
+                                format!("refus {} : {}", f.code, f.reason),
+                                format!("refusal {}: {}", f.code, f.reason),
+                                format!("拒绝 {}：{}", f.code, f.reason),
+                            ),
+                        },
+                    ));
                 }
                 Ok(_) => {}
                 Err(e) => return Err(OpenError::passing(redact(&e.to_string(), &api_key))),
             }
         }
-        Err(OpenError::passing("connexion fermée avant le setup"))
+        Err(OpenError::passing(tr(
+            "connexion fermée avant le setup",
+            "connection closed before the setup",
+            "连接在设置前关闭",
+        )))
     })
     .await;
     match answer {
         Ok(Ok(())) => Ok(ws),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err(silent("au setup")),
+        Err(_) => Err(silent(false)),
     }
 }
 
@@ -604,17 +607,14 @@ impl Worker {
             Err(e) => {
                 if self.mode == Mode::Dictation {
                     if self.utterance.take().is_some() {
-                        self.emit(SttEvent::Failed(format!("Gemini : {e}")));
+                        self.emit(SttEvent::Failed(wording::gemini(&e)));
                     }
                 } else if e.permanent {
                     // Refus définitif (clé invalide…) : échec, le relais prend la suite.
                     self.refused = true;
-                    self.emit(SttEvent::Failed(format!("Gemini : {e}")));
+                    self.emit(SttEvent::Failed(wording::gemini(&e)));
                 } else {
-                    self.emit(SttEvent::Notice(format!(
-                        "Gemini : {e} ; nouvel essai dans {} s",
-                        self.retry_delay.as_secs()
-                    )));
+                    self.emit(SttEvent::Notice(wording::retry_in(&e, self.retry_delay)));
                     self.retry_at = Some(Instant::now() + self.retry_delay);
                     self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
                 }
@@ -626,9 +626,8 @@ impl Worker {
         let text = match message {
             Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => message_text(&message),
             Some(Ok(Message::Close(frame))) => {
-                let reason = frame.map_or("fermée par Google".to_owned(), |f| {
-                    format!("fermée par Google ({} {})", f.code, f.reason)
-                });
+                let reason =
+                    wording::closed_by_google(frame.map(|f| format!("{} {}", f.code, f.reason)));
                 self.lost(reason).await;
                 return;
             }
@@ -638,7 +637,7 @@ impl Worker {
                 return;
             }
             None => {
-                self.lost("connexion fermée".to_owned()).await;
+                self.lost(wording::closed()).await;
                 return;
             }
         };
@@ -727,7 +726,12 @@ impl Worker {
         }
         self.sent = self.resume_from.max(self.recent_start);
         self.emit(SttEvent::Notice(
-            "Gemini : nouvelle session (limite de 10 min)".into(),
+            tr(
+                "Gemini : nouvelle session (limite de 10 min)",
+                "Gemini: new session (10 min limit)",
+                "Gemini：新会话（10 分钟上限）",
+            )
+            .into(),
         ));
         self.connect();
     }
@@ -766,7 +770,12 @@ impl Worker {
             if u.texts.is_empty() {
                 self.utterance = None;
                 self.emit(SttEvent::Failed(
-                    "Gemini : pas de texte reçu dans les 3 s après le relâchement".into(),
+                    tr(
+                        "Gemini : pas de texte reçu dans les 3 s après le relâchement",
+                        "Gemini: no text received within 3 s of letting go",
+                        "Gemini：松开后 3 秒内未收到文本",
+                    )
+                    .into(),
                 ));
             } else {
                 self.finish_utterance();
@@ -805,12 +814,12 @@ impl Worker {
         match self.mode {
             Mode::Dictation => {
                 if self.utterance.take().is_some() {
-                    self.emit(SttEvent::Failed(format!("Gemini : connexion {reason}")));
+                    self.emit(SttEvent::Failed(wording::connection_lost(&reason)));
                 }
             }
             Mode::Subtitles => {
-                self.emit(SttEvent::Notice(format!(
-                    "Gemini : connexion {reason} ; reconnexion"
+                self.emit(SttEvent::Notice(wording::connection_lost_reconnecting(
+                    &reason,
                 )));
                 self.sent = self.resume_from.max(self.recent_start);
                 self.retry_at = Some(Instant::now() + self.retry_delay);
@@ -904,7 +913,7 @@ mod tests {
             let (_stream, _) = listener.accept().await.unwrap();
             std::future::pending::<()>().await;
         });
-        assert_eq!(open(url).await, "pas de réponse à la connexion en 0.2 s");
+        assert_eq!(open(url).await, "pas de réponse à la connexion en 0,2 s");
         // WebSocket ouvert, setup reçu, jamais de `setupComplete`.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -914,7 +923,7 @@ mod tests {
             let _setup = ws.next().await;
             std::future::pending::<()>().await;
         });
-        assert_eq!(open(url).await, "pas de réponse au setup en 0.2 s");
+        assert_eq!(open(url).await, "pas de réponse au setup en 0,2 s");
     }
 
     fn config() -> TranscribeConfig {

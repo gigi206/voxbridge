@@ -13,6 +13,7 @@ use sherpa_onnx::{
     GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsModelConfig,
     OfflineTtsVitsModelConfig,
 };
+use voxbridge_core::i18n::tr;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
 use crate::{gate, spoken};
@@ -241,7 +242,14 @@ impl PiperVoice {
                 Some(move |samples: &[f32], _progress: f32| on_audio(samples)),
             )
             .map(|_| ())
-            .ok_or_else(|| "échec de la synthèse locale".to_owned())
+            .ok_or_else(|| {
+                tr(
+                    "échec de la synthèse locale",
+                    "local speech synthesis failed",
+                    "本机语音合成失败",
+                )
+                .to_owned()
+            })
     }
 }
 

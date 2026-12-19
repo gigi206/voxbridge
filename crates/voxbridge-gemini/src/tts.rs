@@ -15,9 +15,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::json;
+use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::pcm::i16_to_f32;
 
 use crate::session::redact;
+use crate::wording;
 
 const INTERACTIONS_ENDPOINT: &str = concat!(rest_base!(), "/interactions");
 const VOICES_ENDPOINT: &str = concat!(rest_base!(), "/voices");
@@ -39,9 +41,9 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum TtsError {
-    #[error("lecture annulée")]
+    #[error("{}", tr("lecture annulée", "reading cancelled", "朗读已取消"))]
     Cancelled,
-    #[error("quota Gemini atteint : {message}")]
+    #[error("{}", quota_reached(.message))]
     RateLimited {
         /// Délai indiqué par le serveur (« Please retry in 28s »).
         retry_after: Option<Duration>,
@@ -49,12 +51,20 @@ pub enum TtsError {
         quota: Option<(usize, QuotaPeriod)>,
         message: String,
     },
-    #[error("refus HTTP {status} : {message}")]
+    #[error("{}", wording::http_refusal(*.status, .message))]
     Http { status: u16, message: String },
-    #[error("réseau : {0}")]
+    #[error("{}", wording::network(.0))]
     Network(String),
-    #[error("réponse inattendue : {0}")]
+    #[error("{}", wording::unexpected(.0))]
     Protocol(String),
+}
+
+fn quota_reached(message: &str) -> String {
+    tr(
+        format!("quota Gemini atteint : {message}"),
+        format!("Gemini quota reached: {message}"),
+        format!("Gemini 配额已用完：{message}"),
+    )
 }
 
 /// Corps de la requête de synthèse (en flux, sans conservation).
@@ -95,7 +105,7 @@ pub fn parse_event(data: &str) -> Result<SseEvent, TtsError> {
         data: Option<String>,
     }
     let event: Event =
-        serde_json::from_str(data).map_err(|e| TtsError::Protocol(format!("événement : {e}")))?;
+        serde_json::from_str(data).map_err(|e| TtsError::Protocol(wording::event(&e)))?;
     match event.event_type.as_deref() {
         Some("step.delta") => match event.delta {
             Some(Delta {
@@ -104,15 +114,21 @@ pub fn parse_event(data: &str) -> Result<SseEvent, TtsError> {
             }) if kind == "audio" => STANDARD
                 .decode(data)
                 .map(SseEvent::Audio)
-                .map_err(|e| TtsError::Protocol(format!("audio base64 : {e}"))),
+                .map_err(|e| TtsError::Protocol(format!("audio base64{}{e}", colon()))),
             _ => Ok(SseEvent::Other),
         },
         Some("interaction.completed") => Ok(SseEvent::Completed),
-        Some("error") => Ok(SseEvent::Error(
-            event
-                .error
-                .map_or_else(|| "erreur sans détail".to_owned(), |e| error_message(&e)),
-        )),
+        Some("error") => Ok(SseEvent::Error(event.error.map_or_else(
+            || {
+                tr(
+                    "erreur sans détail",
+                    "error without details",
+                    "无详细信息的错误",
+                )
+                .to_owned()
+            },
+            |e| error_message(&e),
+        ))),
         _ => Ok(SseEvent::Other),
     }
 }
@@ -306,7 +322,14 @@ pub fn speak(
             SseEvent::Other => {}
         }
     }
-    Err(TtsError::Network("flux interrompu avant la fin".into()))
+    Err(TtsError::Network(
+        tr(
+            "flux interrompu avant la fin",
+            "stream cut before the end",
+            "数据流在结束前中断",
+        )
+        .into(),
+    ))
 }
 
 fn http_error(status: u16, body: &str) -> TtsError {
@@ -377,8 +400,13 @@ pub fn list_voices(api_key: &str, languages: &[&str]) -> Result<Vec<Voice>, TtsE
         if status != 200 {
             return Err(http_error(status, &redact(&body, api_key)));
         }
-        let page: VoicePage = serde_json::from_str(&body)
-            .map_err(|e| TtsError::Protocol(format!("liste des voix : {e}")))?;
+        let page: VoicePage = serde_json::from_str(&body).map_err(|e| {
+            TtsError::Protocol(tr(
+                format!("liste des voix : {e}"),
+                format!("voice list: {e}"),
+                format!("语音列表：{e}"),
+            ))
+        })?;
         voices.extend(
             page.voices
                 .into_iter()
@@ -392,7 +420,14 @@ pub fn list_voices(api_key: &str, languages: &[&str]) -> Result<Vec<Voice>, TtsE
             }
         }
     }
-    Err(TtsError::Protocol("liste des voix sans fin".into()))
+    Err(TtsError::Protocol(
+        tr(
+            "liste des voix sans fin",
+            "endless voice list",
+            "语音列表没有结尾",
+        )
+        .into(),
+    ))
 }
 
 /// Clé de tri « naturelle » : `fr-fr-advisor-2` avant `fr-fr-advisor-10`.

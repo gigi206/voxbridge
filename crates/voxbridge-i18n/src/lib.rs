@@ -1,6 +1,8 @@
 //! Langue des messages : français, anglais ou chinois (simplifié). L'appli
 //! la met en service (`voxbridge_app::i18n::apply`) ; le français tant
-//! qu'elle ne l'a pas fait (essais du cœur).
+//! qu'elle ne l'a pas fait (essais, ligne de commande). Crate à part, sans
+//! dépendance : le cœur la ré-exporte (`voxbridge_core::i18n`), le
+//! téléchargement et les moteurs s'en servent directement.
 //!
 //! Chaque texte est écrit là où il sert, dans les trois langues à la fois
 //! (`tr("…", "…", "…")`) : une langue oubliée ne compile pas.
@@ -81,5 +83,51 @@ pub fn tr<T>(fr: T, en: T, zh: T) -> T {
         Ui::Fr => fr,
         Ui::En => en,
         Ui::Zh => zh,
+    }
+}
+
+/// Deux-points entre un libellé et son détail : « a : b » en français,
+/// « a: b » en anglais, « a：b » en chinois.
+pub fn colon() -> &'static str {
+    tr(" : ", ": ", "：")
+}
+
+/// Nombre écrit dans la langue en service : virgule décimale en français,
+/// point ailleurs.
+pub fn number(value: f64, decimals: usize) -> String {
+    number_in(ui(), value, decimals)
+}
+
+pub fn number_in(lang: Ui, value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    match lang {
+        Ui::Fr => text.replace('.', ","),
+        Ui::En | Ui::Zh => text,
+    }
+}
+
+/// Durée en secondes (« 2,5 s », « 2.5 s », « 2.5 秒 »).
+pub fn seconds(value: f64, decimals: usize) -> String {
+    let n = number(value, decimals);
+    tr(format!("{n} s"), format!("{n} s"), format!("{n} 秒"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_follow_the_language() {
+        assert_eq!(number_in(Ui::Fr, 2.5, 1), "2,5");
+        assert_eq!(number_in(Ui::En, 2.5, 1), "2.5");
+        assert_eq!(number_in(Ui::Zh, 0.125, 2), "0.12");
+    }
+
+    #[test]
+    fn tags_go_both_ways() {
+        for lang in [Ui::Fr, Ui::En, Ui::Zh] {
+            assert_eq!(Ui::from_tag(lang.tag()), Some(lang));
+        }
+        assert_eq!(Ui::from_tag("de"), None);
     }
 }

@@ -9,7 +9,7 @@
 //! manquante ailleurs passe inaperçue.
 
 use voxbridge_core::config::InterfaceLanguage;
-pub use voxbridge_core::i18n::{Ui, tr, ui};
+pub use voxbridge_core::i18n::{Ui, colon, number, seconds, tr, ui};
 
 /// Langue choisie (forcée, ou celle du système), mise en service.
 pub fn apply(choice: InterfaceLanguage) -> Ui {
@@ -61,41 +61,15 @@ pub fn detect(env: impl Fn(&str) -> Option<String>) -> Ui {
     locale.as_deref().and_then(known).unwrap_or(Ui::En)
 }
 
-/// Nombre écrit dans la langue en service : virgule décimale en français,
-/// point ailleurs.
-pub fn number(value: f64, decimals: usize) -> String {
-    number_in(ui(), value, decimals)
-}
-
-pub fn number_in(lang: Ui, value: f64, decimals: usize) -> String {
-    let text = format!("{value:.decimals$}");
-    match lang {
-        Ui::Fr => text.replace('.', ","),
-        Ui::En | Ui::Zh => text,
-    }
-}
-
-/// Taille d'un fichier : « 1,3 Go », « 1.3 GB ».
+/// Taille d'un fichier : « 1,3 Go », « 1.3 GB » (celle des messages du
+/// téléchargement).
 pub fn size(bytes: u64) -> String {
-    let (giga, mega, kilo) = tr(("Go", "Mo", "Ko"), ("GB", "MB", "kB"), ("GB", "MB", "KB"));
-    if bytes >= 1_000_000_000 {
-        format!("{} {giga}", number(bytes as f64 / 1e9, 1))
-    } else if bytes >= 1_000_000 {
-        format!("{} {mega}", bytes / 1_000_000)
-    } else {
-        format!("{} {kilo}", bytes.div_ceil(1_000))
-    }
+    voxbridge_fetch::human_size(bytes)
 }
 
 /// Nombre saisi : virgule ou point décimal, quelle que soit la langue.
 pub fn parse_number(text: &str) -> Option<f64> {
     text.trim().replace(',', ".").parse().ok()
-}
-
-/// Durée en secondes (« 2,5 s », « 2.5 s », « 2.5 秒 »).
-pub fn seconds(value: f64, decimals: usize) -> String {
-    let n = number(value, decimals);
-    tr(format!("{n} s"), format!("{n} s"), format!("{n} 秒"))
 }
 
 /// Le texte contient du chinois, du japonais ou du coréen (idéogrammes,
@@ -256,10 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn numbers_follow_the_language_and_read_both_separators() {
-        assert_eq!(number_in(Ui::Fr, 2.5, 1), "2,5");
-        assert_eq!(number_in(Ui::En, 2.5, 1), "2.5");
-        assert_eq!(number_in(Ui::Zh, 0.125, 2), "0.12");
+    fn typed_numbers_take_both_separators() {
         assert_eq!(parse_number(" 2,5 "), Some(2.5));
         assert_eq!(parse_number("2.5"), Some(2.5));
         assert_eq!(parse_number("deux"), None);

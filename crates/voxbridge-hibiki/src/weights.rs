@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use voxbridge_core::config::HibikiWeights;
+use voxbridge_core::i18n::tr;
 pub use voxbridge_fetch::DownloadProgress;
 use voxbridge_fetch::{FetchLimits, PinnedFile};
 
@@ -100,7 +101,7 @@ pub fn removable_size(weights: HibikiWeights) -> u64 {
 /// Supprime ces poids (refusé pendant leur téléchargement) ; renvoie les
 /// octets libérés. L'autre variante garde ses fichiers communs.
 pub fn remove(weights: HibikiWeights) -> Result<u64, String> {
-    let dir = target_dir(weights).ok_or("dossier personnel introuvable")?;
+    let dir = target_dir(weights).ok_or_else(no_home)?;
     let freed = voxbridge_fetch::remove_install(&dir)?;
     // Dossier du dépôt (`kyutai/hibiki-1b-rs-q8`) vide : retiré aussi.
     if let Some(repo) = dir.parent() {
@@ -123,7 +124,7 @@ pub fn download(
     cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     let pin = pinned(weights).ok_or("révision non épinglée pour ces poids")?;
-    let dir = target_dir(weights).ok_or("dossier personnel introuvable")?;
+    let dir = target_dir(weights).ok_or_else(no_home)?;
     let url = |name: &str| {
         format!(
             "https://huggingface.co/{}/resolve/{}/{}",
@@ -150,6 +151,15 @@ pub fn download(
         FetchLimits::DEFAULT,
     )?;
     Ok(dir)
+}
+
+fn no_home() -> String {
+    tr(
+        "dossier personnel introuvable",
+        "home folder not found",
+        "找不到个人文件夹",
+    )
+    .to_owned()
 }
 
 #[cfg(test)]
