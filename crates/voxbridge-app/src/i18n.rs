@@ -8,56 +8,13 @@
 //! la compilation ne vérifie que la langue de secours, une traduction
 //! manquante ailleurs passe inaperçue.
 
-use std::sync::atomic::{AtomicU8, Ordering};
-
 use voxbridge_core::config::InterfaceLanguage;
-
-/// Langue en service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ui {
-    Fr,
-    En,
-    Zh,
-}
-
-impl Ui {
-    /// Nom de la langue dans cette langue (liste des Réglages).
-    pub fn native_name(self) -> &'static str {
-        match self {
-            Self::Fr => "Français",
-            Self::En => "English",
-            Self::Zh => "简体中文",
-        }
-    }
-
-    fn code(self) -> u8 {
-        match self {
-            Self::Fr => 0,
-            Self::En => 1,
-            Self::Zh => 2,
-        }
-    }
-
-    fn from_code(code: u8) -> Self {
-        match code {
-            1 => Self::En,
-            2 => Self::Zh,
-            _ => Self::Fr,
-        }
-    }
-}
-
-static CURRENT: AtomicU8 = AtomicU8::new(0);
-
-/// Langue en service.
-pub fn ui() -> Ui {
-    Ui::from_code(CURRENT.load(Ordering::Relaxed))
-}
+pub use voxbridge_core::i18n::{Ui, tr, ui};
 
 /// Langue choisie (forcée, ou celle du système), mise en service.
 pub fn apply(choice: InterfaceLanguage) -> Ui {
     let lang = resolve(choice, |name| std::env::var(name).ok());
-    CURRENT.store(lang.code(), Ordering::Relaxed);
+    voxbridge_core::i18n::set(lang);
     lang
 }
 
@@ -102,15 +59,6 @@ pub fn detect(env: impl Fn(&str) -> Option<String>) -> Ui {
         return lang;
     }
     locale.as_deref().and_then(known).unwrap_or(Ui::En)
-}
-
-/// Le texte de la langue en service.
-pub fn tr<T>(fr: T, en: T, zh: T) -> T {
-    match ui() {
-        Ui::Fr => fr,
-        Ui::En => en,
-        Ui::Zh => zh,
-    }
 }
 
 /// Nombre écrit dans la langue en service : virgule décimale en français,

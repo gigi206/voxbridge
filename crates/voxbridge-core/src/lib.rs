@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod config;
 pub mod engine;
 pub mod gapfill;
+pub mod i18n;
 pub mod latency;
 pub mod local_decision;
 pub mod local_translation;
