@@ -184,45 +184,98 @@ impl VoxApp {
             ui,
             tr("Ce qui part en ligne", "What goes online", "哪些内容会上网"),
             tr(
-                "Pour chaque activité en service, le moteur choisi et où vont les données. Un relais ne sert que si le premier choix manque.",
-                "For each activity in use, the chosen engine and where the data goes. A backup only serves if the first choice is missing.",
-                "每项启用的功能所选的引擎及数据去向。只有首选不可用时才会使用备用。",
+                "Pour chaque activité en service, le moteur qui servira et où vont les données. Un relais ne sert que si le premier choix ne répond pas.",
+                "For each activity in use, the engine that will serve and where the data goes. A backup only serves if the first choice doesn't answer.",
+                "每项启用的功能将使用的引擎及数据去向。只有首选无响应时才会使用备用。",
             ),
             0.0,
             |_| {},
         );
         ui.add_space(12.0);
         let list = usages::usages(&self.cfg);
-        let shown = list.iter().filter(|u| u.active);
+        let ready = self.engine_ready();
+        let services = self.cfg.services.clone();
+        // Où part ce moteur : Google, le nom du service, cet ordinateur.
+        let destination = |e: &usages::Engine| match &e.sink {
+            Sink::Google => Some("Google".to_owned()),
+            Sink::Remote(host) => Some(
+                e.service
+                    .as_ref()
+                    .and_then(|id| services.iter().find(|s| &s.id == id))
+                    .map_or_else(|| host.clone(), |s| s.name.clone()),
+            ),
+            Sink::Local | Sink::Nowhere => None,
+        };
         kit::group(ui, |ui| {
             let mut first = true;
-            for u in shown {
+            for u in list.iter().filter(|u| u.active) {
                 if !first {
                     kit::divider(ui);
                 }
                 first = false;
-                let mut sub = u.choice.label.clone();
-                if !u.backups.is_empty() {
-                    let backups: Vec<&str> = u.backups.iter().map(|b| b.label.as_str()).collect();
-                    let backups = backups.join(tr(", puis ", ", then ", "，然后 "));
+                // Le premier moteur prêt est celui qui sert : le choix, ou un
+                // relais quand il lui manque sa clé ou son modèle.
+                let engines: Vec<&usages::Engine> =
+                    std::iter::once(&u.choice).chain(&u.backups).collect();
+                let at = engines.iter().position(|e| ready(e));
+                let choice = &u.choice.label;
+                // Ce qui manque au choix : son modèle (sur cet ordinateur) ou
+                // sa clé (en ligne).
+                let lacks = if u.choice.sink == Sink::Local {
+                    tr(
+                        "modèle pas téléchargé",
+                        "model not downloaded",
+                        "模型未下载",
+                    )
+                } else {
+                    tr("clé manquante", "key missing", "缺少密钥")
+                };
+                let mut sub = match at {
+                    Some(0) => choice.clone(),
+                    Some(i) => {
+                        let relay = &engines[i].label;
+                        tr(
+                            format!("{choice} : {lacks} ; {relay} prend le relais."),
+                            format!("{choice}: {lacks}; {relay} takes over."),
+                            format!("{choice}：{lacks}；由 {relay} 接替。"),
+                        )
+                    }
+                    None => tr(
+                        format!("{choice} : {lacks}."),
+                        format!("{choice}: {lacks}."),
+                        format!("{choice}：{lacks}。"),
+                    ),
+                };
+                let served = at.and_then(|i| destination(engines[i]));
+                let mut later: Vec<String> = Vec::new();
+                for e in at.map_or(&[][..], |i| &engines[i + 1..]) {
+                    if ready(e)
+                        && let Some(d) = destination(e)
+                        && Some(&d) != served.as_ref()
+                        && !later.contains(&d)
+                    {
+                        later.push(d);
+                    }
+                }
+                if !later.is_empty() {
+                    let later = later.join(", ");
                     sub = tr(
-                        format!("{sub} ; relais : {backups}"),
-                        format!("{sub}; backup: {backups}"),
-                        format!("{sub}；备用：{backups}"),
+                        format!("{sub} En secours seulement : {later}."),
+                        format!("{sub} Only as a backup: {later}."),
+                        format!("{sub} 仅作备用：{later}。"),
                     );
                 }
-                let badge = match &u.choice.sink {
-                    Sink::Google => kit::Badge::new(icons::CLOUD, "Google", p.warn),
-                    Sink::Remote(host) => kit::Badge::new(icons::CLOUD, host.clone(), p.warn),
-                    Sink::Local => kit::Badge::new(
+                let badge = match (at, &served) {
+                    (None, _) => kit::Badge::new(
+                        icons::WARNING,
+                        tr("Pas prêt", "Not ready", "未就绪"),
+                        p.faint,
+                    ),
+                    (Some(_), Some(d)) => kit::Badge::new(icons::CLOUD, d.clone(), p.warn),
+                    (Some(_), None) => kit::Badge::new(
                         icons::DESKTOP,
                         tr("Cet ordinateur", "This computer", "本机"),
                         p.local,
-                    ),
-                    Sink::Nowhere => kit::Badge::new(
-                        icons::WARNING,
-                        tr("Pas de moteur", "No engine", "无引擎"),
-                        p.faint,
                     ),
                 };
                 let width = badge.width(ui);

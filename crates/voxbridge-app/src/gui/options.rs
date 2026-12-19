@@ -56,6 +56,8 @@ struct ServiceDialog {
     list: ModelList,
     /// Adresse et protocole au moment de l'ouverture (modification).
     original: Option<(TriageProtocol, String)>,
+    /// Modification : une clé est enregistrée (champ vide = elle reste).
+    has_key: bool,
 }
 
 impl ServiceDialog {
@@ -71,10 +73,11 @@ impl ServiceDialog {
             asked: Default::default(),
             list: ModelList::default(),
             original: None,
+            has_key: false,
         }
     }
 
-    fn edit(s: &ServiceConfig) -> Self {
+    fn edit(s: &ServiceConfig, has_key: bool) -> Self {
         Self {
             editing: Some(s.id.clone()),
             name: s.name.clone(),
@@ -86,6 +89,7 @@ impl ServiceDialog {
             asked: Default::default(),
             list: ModelList::default(),
             original: Some((s.protocol, s.base_url.clone())),
+            has_key,
         }
     }
 
@@ -175,8 +179,9 @@ fn capability_label(m: &ServiceModel) -> (String, egui::Color32) {
 /// Hauteur d'une ligne de la liste des modèles.
 const MODEL_ROW: f32 = 30.0;
 
-/// Hauteur de la fenêtre d'ajout sans la liste des modèles.
-const DIALOG_REST: f32 = 620.0;
+/// Hauteur de la fenêtre d'ajout hors de sa partie qui défile (titre,
+/// encadré, boutons, marges).
+const DIALOG_FRAME: f32 = 240.0;
 
 /// Essai d'un modèle en cours : vide tant qu'il tourne.
 type TrialSlot = Arc<Mutex<Option<ServiceModel>>>;
@@ -706,7 +711,7 @@ impl VoxApp {
                 )
                 .clicked()
                 {
-                    self.services_ui.dialog = Some(ServiceDialog::edit(service));
+                    self.services_ui.dialog = Some(ServiceDialog::edit(service, tail.is_some()));
                 }
                 if kit::button(
                     ui,
@@ -789,7 +794,7 @@ impl VoxApp {
             title,
             |ui| {
                 // Petite fenêtre : le contenu défile, les boutons restent visibles.
-                let room = ui.ctx().content_rect().height() - 240.0;
+                let room = ui.ctx().content_rect().height() - DIALOG_FRAME;
                 egui::ScrollArea::vertical()
                     .max_height(room)
                     .show(ui, |ui| {
@@ -829,7 +834,7 @@ impl VoxApp {
                         ui.add(
                             theme::field(&mut d.key)
                                 .password(true)
-                                .hint_text(if editing {
+                                .hint_text(if d.has_key {
                                     tr(
                                         "Vide : la clé enregistrée reste",
                                         "Empty: the saved key stays",
@@ -918,9 +923,11 @@ impl VoxApp {
                         });
                         match &result {
                             Some(Ok(found)) => {
-                                // Le reste de la fenêtre doit tenir à l'écran, boutons compris.
-                                let height = (ui.ctx().content_rect().height() - DIALOG_REST)
-                                    .clamp(90.0, 300.0);
+                                // Les champs défilent avec la liste : elle prend
+                                // une bonne part de la place, sans la remplir
+                                // (la molette hors d'elle fait défiler le reste).
+                                let room = ui.ctx().content_rect().height() - DIALOG_FRAME;
+                                let height = (room * 0.6).clamp(90.0, 300.0);
                                 let salt = "service_dialogue_modeles";
                                 if let Some(RowAction::Try(m)) =
                                     d.list.show(ui, salt, &found.models, height, false)

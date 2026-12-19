@@ -940,7 +940,17 @@ impl VoxApp {
                 Fetch::Running { .. }
             )
         });
-        let mut open: bool = ui.data(|d| d.get_temp(id)).unwrap_or(busy);
+        // Une langue qu'une activité attend sans l'avoir : dépliées d'office,
+        // pour que sa ligne orange se voie.
+        let needed = POCKET_OTHERS.iter().any(|&l| {
+            let model = LocalModel::PocketLanguage(l);
+            !self.local_models.present(model)
+                && used_by(list, |e| {
+                    model.parts().iter().any(|part| e.parts.contains(part))
+                })
+                .is_some()
+        });
+        let mut open: bool = ui.data(|d| d.get_temp(id)).unwrap_or(busy || needed);
         let toggle = egui::Frame::new()
             .inner_margin(Margin::symmetric(18, 10))
             .show(ui, |ui| {
@@ -969,7 +979,11 @@ impl VoxApp {
                         format!("{present} of {} downloaded", POCKET_OTHERS.len()),
                         format!("已下载 {present}/{}", POCKET_OTHERS.len()),
                     );
-                    ui.label(RichText::new(count).font(regular(12.8)).color(p.sub));
+                    ui.label(RichText::new(count).font(regular(12.8)).color(if needed {
+                        p.warn
+                    } else {
+                        p.sub
+                    }));
                 });
             })
             .response

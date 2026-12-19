@@ -2017,7 +2017,9 @@ impl VoxApp {
         );
         if open.clicked() {
             self.page = Page::Models;
-            self.key_focus = true;
+            // La clé manquante peut être celle d'un service : le champ de
+            // la clé Gemini ne s'ouvre que s'il n'y en a pas.
+            self.key_focus = self.key.is_none();
         }
     }
 

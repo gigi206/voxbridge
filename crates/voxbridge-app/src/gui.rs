@@ -1194,22 +1194,8 @@ impl VoxApp {
     /// Ce qui part en ligne pour ces usages ([`usages`]), clés et relais
     /// compris : vrai si quelque chose part, et la phrase qui le dit.
     pub(super) fn online_text(&mut self, names: &[&str]) -> (bool, String) {
-        let keys = self.service_keys();
-        let gemini = self.key.is_some();
-        // d3-mini pas téléchargé : écarté au lancement du tri, son secours
-        // reçoit alors chaque réplique.
-        let d3_mini = LocalModel::of_part(LocalPart::D3Mini)
-            .into_iter()
-            .all(|m| self.local_models.present(m));
-        let online = usages::online(&self.cfg, names, |e| {
-            if e.parts.contains(&LocalPart::D3Mini) && !d3_mini {
-                return false;
-            }
-            match &e.service {
-                Some(id) => keys.get(id).copied().unwrap_or(false),
-                None => e.sink != Sink::Google || gemini,
-            }
-        });
+        let ready = self.engine_ready();
+        let online = usages::online(&self.cfg, names, ready);
         let text = match (online.main.join(", "), online.backup.join(", ")) {
             (main, _) if main.is_empty() => tr(
                 "Rien ne quitte cet ordinateur.",
@@ -1231,6 +1217,28 @@ impl VoxApp {
             ),
         };
         (!online.main.is_empty(), text)
+    }
+}
+
+impl VoxApp {
+    /// Un moteur peut servir au lancement : sa clé est trouvée (Gemini, ou
+    /// celle de son service) ; d3-mini est téléchargé (sinon il est écarté
+    /// et son secours reçoit chaque réplique).
+    pub(super) fn engine_ready(&mut self) -> impl Fn(&usages::Engine) -> bool + use<> {
+        let keys = self.service_keys();
+        let gemini = self.key.is_some();
+        let d3_mini = LocalModel::of_part(LocalPart::D3Mini)
+            .into_iter()
+            .all(|m| self.local_models.present(m));
+        move |e| {
+            if e.parts.contains(&LocalPart::D3Mini) && !d3_mini {
+                return false;
+            }
+            match &e.service {
+                Some(id) => keys.get(id).copied().unwrap_or(false),
+                None => e.sink != Sink::Google || gemini,
+            }
+        }
     }
 }
 
