@@ -8,8 +8,9 @@ pub const OWN_APP_NAME: &str = "voxbridge";
 /// `node.name` du micro virtuel exposé par voxbridge.
 pub const VIRTUAL_MIC_NODE_NAME: &str = "translated_mic";
 /// Description affichée par les mixeurs et les applis d'appel pour le micro
-/// virtuel, dans la langue de l'interface au moment où il est créé. Les
-/// applis retiennent le micro par son `node.name`, pas par ce libellé.
+/// virtuel, dans la langue de l'interface au moment où il est créé. Ce
+/// n'est qu'un libellé : PulseAudio désigne la source par son `node.name`
+/// ([`VIRTUAL_MIC_NODE_NAME`]), qui ne change pas.
 pub fn virtual_mic_description() -> &'static str {
     crate::i18n::tr("Micro traduit", "Translated mic", "翻译麦克风")
 }
