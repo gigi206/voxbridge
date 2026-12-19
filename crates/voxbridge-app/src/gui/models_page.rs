@@ -8,14 +8,13 @@ use voxbridge_core::usages::{self, Sink, Usage};
 use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
 
+use super::VoxApp;
 use super::local_models::{Fetch, LocalModel};
 use super::models::ago;
 use super::shell::Page;
-use super::{KeyCheck, VoxApp};
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Badge, Button};
-use crate::secrets::{self, KeySource};
 use crate::theme::{pal, regular, semibold};
 
 /// Ce que fait un modèle de cet ordinateur.
@@ -401,11 +400,10 @@ impl VoxApp {
         self.online_part(ui, ctx, &list);
         ui.add_space(34.0);
         self.local_part(ui, ctx, &list);
-        self.service_dialog(ctx);
-        self.service_remove_modal(ctx);
     }
 
-    /// En ligne : Gemini, puis les services ajoutés.
+    /// En ligne : les services déclarés (Google Gemini compris), chacun sur
+    /// sa ligne ; aucun : ce qu'on peut ajouter.
     fn online_part(&mut self, ui: &mut Ui, ctx: &egui::Context, list: &[Usage]) {
         let mut add = false;
         kit::section_head(
@@ -426,9 +424,9 @@ impl VoxApp {
                     true,
                 )
                 .on_hover_text(tr(
-                    "Un service compatible OpenAI ou Anthropic, ou un serveur System One : il pourra servir à l'assistant et au tri.",
-                    "A service compatible with OpenAI or Anthropic, or a System One server: it can then serve the assistant and triage.",
-                    "兼容 OpenAI 或 Anthropic 的服务，或 System One 服务器：可用于助手和筛选。",
+                    "Google Gemini, un service compatible OpenAI ou Anthropic, ou un serveur System One : ses modèles pourront écouter, lire, traduire, servir l'assistant et le tri.",
+                    "Google Gemini, an OpenAI- or Anthropic-compatible service, or a System One server: its models can then listen, read, translate, and serve the assistant and triage.",
+                    "Google Gemini、兼容 OpenAI 或 Anthropic 的服务，或 System One 服务器：其模型可用于听写、朗读、翻译、助手和筛选。",
                 ))
                 .clicked();
             },
@@ -438,332 +436,84 @@ impl VoxApp {
         }
         ui.add_space(12.0);
         self.collect_service_results();
-        kit::group(ui, |ui| {
-            self.gemini_block(ui, ctx, list);
-            for service in self.cfg.services.clone() {
-                kit::divider(ui);
-                self.service_block(ui, ctx, &service, list);
+        // Choisi dans une activité sans être déclaré : le dire, et l'offrir.
+        let wanted = self
+            .key
+            .is_none()
+            .then(|| used_pages(list, |e| e.sink == Sink::Google))
+            .flatten();
+        if let Some(pages) = &wanted {
+            kit::callout(
+                ui,
+                pal().warn,
+                &tr(
+                    format!(
+                        "Google Gemini n'est pas déclaré, mais ces activités le choisissent : {pages}."
+                    ),
+                    format!(
+                        "Google Gemini isn't declared, but these activities choose it: {pages}."
+                    ),
+                    format!("Google Gemini 尚未添加，但以下功能选用了它：{pages}。"),
+                ),
+            );
+            ui.add_space(6.0);
+            if kit::button(
+                ui,
+                icons::KEY,
+                tr(
+                    "Ajouter Google Gemini",
+                    "Add Google Gemini",
+                    "添加 Google Gemini",
+                ),
+                Button::Quiet,
+                true,
+            )
+            .clicked()
+            {
+                self.open_add_gemini();
             }
-        });
+            ui.add_space(12.0);
+        }
+        let rows = self.online_rows();
+        // Rien de déclaré : ce qu'on peut ajouter (déjà dit si une activité
+        // attend Google Gemini).
+        let said = rows.is_empty() && wanted.is_some();
+        if !said {
+            kit::group(ui, |ui| {
+                if rows.is_empty() {
+                    block(
+                        ui,
+                        icons::CLOUD,
+                        tr("Aucun service pour l'instant", "No service yet", "暂无服务"),
+                        tr(
+                            "« Ajouter un service » : Google Gemini avec sa clé, ou un service compatible OpenAI ou Anthropic à son adresse.",
+                            "“Add a service”: Google Gemini with its key, or an OpenAI- or Anthropic-compatible service at its address.",
+                            "“添加服务”：使用密钥添加 Google Gemini，或按地址添加兼容 OpenAI 或 Anthropic 的服务。",
+                        ),
+                        None,
+                        |_| {},
+                    );
+                }
+                for (i, row) in rows.iter().enumerate() {
+                    if i > 0 {
+                        kit::divider(ui);
+                    }
+                    self.online_row(ui, ctx, row, list);
+                }
+            });
+        }
         if let Some(m) = self.services_message() {
             ui.add_space(8.0);
             kit::callout(ui, pal().warn, &m);
         }
     }
 
-    /// Gemini : la clé (où elle est, l'essayer, la remplacer, la
-    /// supprimer), les modèles qu'elle ouvre, ce qui s'en sert.
-    fn gemini_block(&mut self, ui: &mut Ui, ctx: &egui::Context, list: &[Usage]) {
-        let p = pal();
-        let focus = std::mem::take(&mut self.key_focus);
-        if focus || self.key.is_none() {
-            self.key_editing = true;
-        }
-        let badge = match self.key {
-            Some(_) => Badge::new(
-                icons::KEY,
-                tr("Clé enregistrée", "Key saved", "已保存密钥"),
-                p.local,
-            ),
-            None => Badge::new(icons::KEY, tr("Sans clé", "No key", "无密钥"), p.warn),
-        };
-        let sub = tr(
-            "Traduction en direct, écoute, voix et texte de Google.",
-            "Google's live translation, listening, voices and text.",
-            "Google 的实时翻译、语音识别、语音和文本。",
-        );
-        block(ui, icons::CLOUD, "Google Gemini", sub, Some(&badge), |ui| {
-            ui.add_space(4.0);
-            let tail = self.key_tail.clone().unwrap_or_default();
-            match self.key {
-                Some(KeySource::Keyring) => {
-                    line(
-                        ui,
-                        &tr(
-                            format!(
-                                "Clé dans le trousseau du système ; elle se termine par « {tail} »."
-                            ),
-                            format!("Key in the system keyring; it ends with “{tail}”."),
-                            format!("密钥位于系统密钥环中，以“{tail}”结尾。"),
-                        ),
-                        p.sub,
-                    );
-                    if self.key_env {
-                        line(
-                            ui,
-                            tr(
-                                "La variable GEMINI_API_KEY prendrait le relais si vous supprimiez cette clé.",
-                                "The GEMINI_API_KEY variable would take over if you deleted this key.",
-                                "如果删除此密钥，将改用 GEMINI_API_KEY 变量。",
-                            ),
-                            p.faint,
-                        );
-                    }
-                }
-                Some(KeySource::Environment) => {
-                    line(
-                        ui,
-                        &tr(
-                            format!(
-                                "Clé lue dans la variable GEMINI_API_KEY ; elle se termine par « {tail} »."
-                            ),
-                            format!(
-                                "Key read from the GEMINI_API_KEY variable; it ends with “{tail}”."
-                            ),
-                            format!("密钥读取自 GEMINI_API_KEY 变量，以“{tail}”结尾。"),
-                        ),
-                        p.sub,
-                    );
-                    line(
-                        ui,
-                        tr(
-                            "Elle se retire là où la variable est définie ; une clé enregistrée ici passe avant elle.",
-                            "It is removed where the variable is set; a key saved here comes first.",
-                            "需在定义该变量的地方移除；在此保存的密钥优先使用。",
-                        ),
-                        p.faint,
-                    );
-                }
-                None => line(
-                    ui,
-                    tr(
-                        "Collez votre clé Gemini : elle ouvre les moteurs de Google dans chaque activité.",
-                        "Paste your Gemini key: it opens Google's engines in every activity.",
-                        "粘贴您的 Gemini 密钥：所有功能即可使用 Google 引擎。",
-                    ),
-                    p.sub,
-                ),
-            }
-            ui.add_space(6.0);
-            if self.key_editing {
-                self.key_form(ui, ctx, focus);
-            } else {
-                self.key_actions(ui, ctx);
-            }
-            self.key_feedback(ui);
-            if self.key.is_some() {
-                ui.add_space(6.0);
-                self.google_models_line(ui, ctx);
-            }
-            ui.add_space(2.0);
-            // Choisi sans clé : en orange, ces activités l'attendent.
-            match used_by(list, |e| e.sink == Sink::Google) {
-                Some(used) if self.key.is_none() => line(ui, &used, p.warn),
-                Some(used) => line(ui, &used, p.sub),
-                None => line(ui, unused(), p.sub),
-            }
-        });
-    }
-
-    /// Champ de la clé : Enregistrer, Essayer (la clé tapée), Annuler.
-    pub(super) fn key_form(&mut self, ui: &mut Ui, ctx: &egui::Context, focus: bool) {
-        let typed = !self.key_input.trim().is_empty();
-        let testing = matches!(self.key_check, Some(KeyCheck::Running(_)));
-        let mut save = false;
-        ui.horizontal(|ui| {
-            let room = if self.key.is_some() { 330.0 } else { 240.0 };
-            let field = ui.add(
-                crate::theme::field(&mut self.key_input)
-                    .password(true)
-                    .hint_text(tr(
-                        "Collez la clé ici",
-                        "Paste the key here",
-                        "在此粘贴密钥",
-                    ))
-                    .desired_width((ui.available_width() - room).clamp(180.0, 420.0)),
-            );
-            if focus {
-                field.request_focus();
-                field.scroll_to_me(Some(Align::Center));
-            }
-            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && typed {
-                save = true;
-            }
-            save |= kit::button(
-                ui,
-                icons::FLOPPY_DISK,
-                tr("Enregistrer", "Save", "保存"),
-                Button::Confirm,
-                typed,
-            )
-            .clicked();
-            let test = kit::button(
-                ui,
-                "",
-                tr("Essayer", "Try", "测试"),
-                Button::Quiet,
-                typed && !testing,
-            )
-            .on_hover_text(tr(
-                "Ouvre une session Gemini avec cette clé, sans son.",
-                "Opens a Gemini session with this key, without sound.",
-                "用此密钥打开一个 Gemini 会话，不发送声音。",
-            ));
-            if test.clicked() {
-                self.start_key_check(ctx);
-            }
-            if self.key.is_some()
-                && kit::button(ui, "", tr("Annuler", "Cancel", "取消"), Button::Quiet, true)
-                    .clicked()
-            {
-                self.key_editing = false;
-                self.key_input.clear();
-                self.key_check = None;
-            }
-        });
-        if save {
-            self.key_message = secrets::save_gemini_api_key(&self.key_input).err();
-            if self.key_message.is_none() {
-                self.key_input.clear();
-                self.key_check = None;
-                self.key_editing = false;
-            }
-            self.refresh_key();
-        }
-    }
-
-    /// Clé enregistrée : l'essayer, la remplacer, la supprimer.
-    fn key_actions(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let testing = matches!(self.key_check, Some(KeyCheck::Running(_)));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let test = kit::button(
-                ui,
-                "",
-                tr("Essayer la clé", "Try the key", "测试密钥"),
-                Button::Quiet,
-                !testing,
-            )
-            .on_hover_text(tr(
-                "Ouvre une session Gemini avec la clé, sans son.",
-                "Opens a Gemini session with the key, without sound.",
-                "用该密钥打开一个 Gemini 会话，不发送声音。",
-            ));
-            if test.clicked() {
-                self.start_key_check(ctx);
-            }
-            if kit::button(
-                ui,
-                icons::KEY,
-                tr("Remplacer", "Replace", "更换"),
-                Button::Quiet,
-                true,
-            )
-            .clicked()
-            {
-                self.key_editing = true;
-                self.key_focus = true;
-                self.key_check = None;
-            }
-            // Une clé de la variable d'environnement ne se supprime pas d'ici.
-            let stored = self.key == Some(KeySource::Keyring);
-            let delete = kit::button(
-                ui,
-                icons::TRASH,
-                tr("Supprimer", "Delete", "删除"),
-                Button::Quiet,
-                stored,
-            )
-            .on_hover_text(tr(
-                "Retire la clé du trousseau du système (après confirmation).",
-                "Removes the key from the system keyring (after confirmation).",
-                "从系统密钥环中移除密钥（需确认）。",
-            ))
-            .on_disabled_hover_text(tr(
-                "Cette clé vient de la variable GEMINI_API_KEY : elle se retire là où la variable est définie.",
-                "This key comes from the GEMINI_API_KEY variable: remove it where the variable is set.",
-                "此密钥来自 GEMINI_API_KEY 变量：需在定义该变量的地方移除。",
-            ));
-            if delete.clicked() {
-                self.key_delete_confirm = true;
-            }
-        });
-    }
-
-    /// Résultat de l'essai de la clé, erreur du trousseau.
-    pub(super) fn key_feedback(&mut self, ui: &mut Ui) {
-        let p = pal();
-        match &self.key_check {
-            Some(KeyCheck::Running(_)) => {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    line(
-                        ui,
-                        tr(
-                            "Essai auprès de Google…",
-                            "Trying with Google…",
-                            "正在向 Google 测试…",
-                        ),
-                        p.sub,
-                    );
-                });
-            }
-            Some(KeyCheck::Done(Ok(()))) => {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(icons::CHECK_CIRCLE)
-                            .font(regular(15.0))
-                            .color(p.local),
-                    );
-                    line(
-                        ui,
-                        tr(
-                            "Google accepte cette clé.",
-                            "Google accepts this key.",
-                            "Google 接受此密钥。",
-                        ),
-                        p.text,
-                    );
-                });
-            }
-            Some(KeyCheck::Done(Err(e))) => {
-                ui.add_space(4.0);
-                let e = e.clone();
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(icons::WARNING)
-                            .font(regular(15.0))
-                            .color(p.warn),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(tr(
-                                "Google refuse cette clé (détail au survol).",
-                                "Google refuses this key (details on hover).",
-                                "Google 拒绝了此密钥（悬停查看详情）。",
-                            ))
-                            .font(regular(12.8))
-                            .color(p.warn),
-                        )
-                        .wrap(),
-                    )
-                    .on_hover_text(e);
-                });
-            }
-            None => {}
-        }
-        if let Some(message) = &self.key_message {
-            ui.add_space(4.0);
-            kit::callout(
-                ui,
-                p.warn,
-                &tr(
-                    format!("Trousseau du système : {message}"),
-                    format!("System keyring: {message}"),
-                    format!("系统密钥环：{message}"),
-                ),
-            );
-        }
-    }
-
-    /// Modèles que la clé ouvre chez Google : combien, depuis quand, relire.
-    fn google_models_line(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    /// Modèles que la clé ouvre chez Google : combien, depuis quand
+    /// (« Relire ses modèles » est sur la ligne).
+    pub(super) fn google_models_line(&mut self, ui: &mut Ui) {
         let p = pal();
         let (known, loading, error) = self.models.state();
         let error = error.map(str::to_owned);
-        let mut refresh = false;
         ui.horizontal(|ui| {
             if loading {
                 ui.spinner();
@@ -795,23 +545,7 @@ impl VoxApp {
                 .to_owned(),
             };
             line(ui, &text, p.sub);
-            refresh = kit::button(
-                ui,
-                icons::ARROWS_CLOCKWISE,
-                tr("Relire", "Reload", "重新读取"),
-                Button::Small,
-                true,
-            )
-            .on_hover_text(tr(
-                "Relit chez Google les modèles que la clé peut utiliser.",
-                "Reads again from Google the models the key can use.",
-                "重新从 Google 读取此密钥可用的模型。",
-            ))
-            .clicked();
         });
-        if refresh {
-            self.refresh_models(ctx);
-        }
         if let Some(e) = error {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icons::WARNING).font(regular(14.0)).color(p.warn));

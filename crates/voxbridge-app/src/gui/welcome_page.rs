@@ -18,10 +18,6 @@ use crate::kit::{self, Badge, Button};
 use crate::settings::Live;
 use crate::theme::{pal, regular, semibold};
 
-/// Où se crée une clé Gemini (vérifié le 2026-12-19 dans la documentation
-/// de Google, lien « Get API key »).
-const KEY_PAGE: &str = "https://aistudio.google.com/apikey";
-
 /// Activités qui peuvent passer sur cet ordinateur, dans l'ordre de la barre.
 const LOCAL: [Activity; 4] = [
     Activity::AppAudio,
@@ -48,8 +44,6 @@ pub(super) struct WelcomeUi {
     chosen: Option<Vec<LocalModel>>,
     /// Hauteur de chaque carte sans son espace vide (image précédente).
     naturals: [f32; 2],
-    /// Le navigateur n'a pas pu s'ouvrir.
-    link_error: Option<String>,
     /// « Sur cet ordinateur » a éteint l'assistant faute de clé : une clé
     /// enregistrée ensuite le rallume.
     assistant_off: bool,
@@ -272,12 +266,12 @@ impl VoxApp {
         let measured = if side_by_side {
             ui.columns_const(|[left, right]| {
                 [
-                    self.online_card(left, ctx, fill_online),
+                    self.online_card(left, fill_online),
                     self.local_card(right, ctx, fill_local),
                 ]
             })
         } else {
-            let online = self.online_card(ui, ctx, 0.0);
+            let online = self.online_card(ui, 0.0);
             ui.add_space(16.0);
             [online, self.local_card(ui, ctx, 0.0)]
         };
@@ -369,7 +363,7 @@ impl VoxApp {
     }
 
     /// En ligne : chaque activité y marche ; la clé, puis « Commencer ».
-    fn online_card(&mut self, ui: &mut Ui, ctx: &egui::Context, filler: f32) -> f32 {
+    fn online_card(&mut self, ui: &mut Ui, filler: f32) -> f32 {
         let p = pal();
         let badge = Badge::new(icons::CLOUD, "Google", p.cloud);
         let title = tr(
@@ -455,46 +449,21 @@ impl VoxApp {
                 }
                 return;
             }
-            ui.label(
-                RichText::new(tr("Clé Gemini", "Gemini key", "Gemini 密钥"))
-                    .font(semibold(13.5))
-                    .color(p.text),
-            );
-            ui.add_space(6.0);
-            // Sans curseur posé d'office : il ferait défiler une petite
-            // fenêtre jusqu'au champ, loin du titre.
-            self.key_form(ui, ctx, false);
-            self.key_feedback(ui);
-            ui.add_space(10.0);
-            let link = ui
-                .add(
-                    egui::Label::new(
-                        RichText::new(format!(
-                            "{}  {}",
-                            tr(
-                                "Pas encore de clé ? En créer une sur Google AI Studio",
-                                "No key yet? Create one on Google AI Studio",
-                                "还没有密钥？在 Google AI Studio 创建一个",
-                            ),
-                            icons::ARROW_SQUARE_OUT
-                        ))
-                        .font(regular(13.0))
-                        .color(p.cloud),
-                    )
-                    .sense(Sense::click()),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(KEY_PAGE);
-            if link.clicked() {
-                self.welcome.link_error = std::process::Command::new("xdg-open")
-                    .arg(KEY_PAGE)
-                    .spawn()
-                    .err()
-                    .map(|e| format!("xdg-open{}{e} ({KEY_PAGE})", crate::i18n::colon()));
-            }
-            if let Some(e) = &self.welcome.link_error {
-                ui.add_space(4.0);
-                ui.add(egui::Label::new(RichText::new(e).font(regular(12.5)).color(p.warn)).wrap());
+            // La clé s'ajoute comme tout service : même fenêtre, même essai.
+            if kit::button(
+                ui,
+                icons::KEY,
+                tr(
+                    "Ajouter ma clé Gemini",
+                    "Add my Gemini key",
+                    "添加我的 Gemini 密钥",
+                ),
+                Button::Primary,
+                true,
+            )
+            .clicked()
+            {
+                self.open_add_gemini();
             }
         };
         Self::welcome_card(

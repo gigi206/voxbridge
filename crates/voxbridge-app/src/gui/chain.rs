@@ -2051,9 +2051,12 @@ impl VoxApp {
         );
         if open.clicked() {
             self.page = Page::Models;
-            // La clé manquante peut être celle d'un service : le champ de
-            // la clé Gemini ne s'ouvre que s'il n'y en a pas.
-            self.key_focus = self.key.is_none();
+            // La clé manquante peut être celle d'un service (sa ligne a
+            // « Modifier ») : Google Gemini ne s'ajoute que s'il n'est pas
+            // déclaré.
+            if self.key.is_none() {
+                self.open_add_gemini();
+            }
         }
     }
 

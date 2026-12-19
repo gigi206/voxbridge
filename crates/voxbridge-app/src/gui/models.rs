@@ -50,6 +50,27 @@ impl ModelList {
         self.requested = false;
     }
 
+    /// Liste lue à l'essai d'une clé qui vient d'être enregistrée : elle
+    /// sert telle quelle, sans seconde lecture.
+    pub(super) fn fill(&mut self, cache: ModelCache) {
+        self.loading = None;
+        self.requested = true;
+        self.keep(cache);
+    }
+
+    /// Garde une liste lue, dans le cache aussi.
+    fn keep(&mut self, cache: ModelCache) {
+        // La liste sert quand même ; seul le démarrage hors ligne en pâtit.
+        self.error = models::save_cache(&cache).err().map(|e| {
+            crate::i18n::tr(
+                format!("lue, mais cache non enregistré ({e})"),
+                format!("read, but the cache was not saved ({e})"),
+                format!("已读取，但缓存未保存（{e}）"),
+            )
+        });
+        self.cache = Some(cache);
+    }
+
     /// Nom affiché d'un modèle : celui de Google s'il est connu.
     pub(super) fn name(&self, id: &str) -> String {
         self.cache
@@ -133,17 +154,7 @@ impl VoxApp {
         };
         self.models.loading = None;
         match result {
-            Ok(cache) => {
-                // La liste sert quand même ; seul le démarrage hors ligne en pâtit.
-                self.models.error = models::save_cache(&cache).err().map(|e| {
-                    crate::i18n::tr(
-                        format!("lue, mais cache non enregistré ({e})"),
-                        format!("read, but the cache was not saved ({e})"),
-                        format!("已读取，但缓存未保存（{e}）"),
-                    )
-                });
-                self.models.cache = Some(cache);
-            }
+            Ok(cache) => self.models.keep(cache),
             Err(e) => self.models.error = Some(e),
         }
     }

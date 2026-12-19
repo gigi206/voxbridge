@@ -244,12 +244,6 @@ impl FlowUi {
     }
 }
 
-/// Vérification de la clé Gemini (« Tester »).
-enum KeyCheck {
-    Running(mpsc::Receiver<Result<(), String>>),
-    Done(Result<(), String>),
-}
-
 struct VoxApp {
     cfg: AppConfig,
     saved_cfg: AppConfig,
@@ -287,19 +281,10 @@ struct VoxApp {
     service_key_changes: u64,
     /// Une clé est aussi dans `GEMINI_API_KEY` (secours si le trousseau est vide).
     key_env: bool,
-    key_input: String,
-    key_message: Option<String>,
-    /// Le champ de la clé est ouvert (pas de clé, ou « Remplacer »).
-    key_editing: bool,
-    /// Arrivée par « Ajouter une clé » : le champ prend le focus.
-    key_focus: bool,
     /// Aperçu de la superposition (Réglages) et son début.
     overlay_preview: Option<(crate::overlay::SharedOverlay, Instant)>,
     /// Aperçu impossible : pourquoi.
     overlay_preview_error: Option<String>,
-    key_check: Option<KeyCheck>,
-    /// Confirmation de la suppression de la clé affichée.
-    key_delete_confirm: bool,
     /// Poids Hibiki choisis et leur présence, recalculée quand le choix change.
     hibiki_present: (HibikiWeights, bool),
     screenshot: Option<(String, Instant, bool)>,
@@ -420,14 +405,8 @@ impl VoxApp {
             key_tail: None,
             service_key_changes: 0,
             key_env: false,
-            key_input: String::new(),
-            key_message: None,
-            key_editing: false,
-            key_focus: false,
             overlay_preview: None,
             overlay_preview_error: None,
-            key_check: None,
-            key_delete_confirm: false,
             hibiki_present: (weights, flows::hibiki_weights_present(weights)),
             // Capture d'écran de développement : VOXBRIDGE_SCREENSHOT=fichier.ppm
             // (après VOXBRIDGE_SCREENSHOT_DELAY secondes, 1,5 par défaut).
@@ -484,7 +463,6 @@ impl VoxApp {
                 app.page = Page::Welcome;
             } else if !key && !welcomed {
                 app.page = Page::Models;
-                app.key_focus = true;
             }
         }
         app.follow_theme(&cc.egui_ctx);
@@ -813,7 +791,6 @@ impl eframe::App for VoxApp {
         self.tray_orders(ctx);
         self.drain_messages(ctx);
         self.drain_local_models();
-        self.drain_key_check();
         self.drain_reading();
         self.drain_models(ctx);
         self.drain_dictation(ctx);
@@ -951,9 +928,10 @@ impl eframe::App for VoxApp {
                         self.page_content(ui, &ctx);
                     });
             });
-        if self.key_delete_confirm {
-            self.key_delete_modal(&ctx);
-        }
+        // Fenêtres des services, ouvertes de toute page (l'accueil, une
+        // chaîne sans clé).
+        self.service_dialog(&ctx);
+        self.service_remove_modal(&ctx);
         self.local_delete_modal(&ctx);
         theme::window_edges(&ctx);
     }
@@ -1049,118 +1027,12 @@ impl VoxApp {
         self.key_env = secrets::env_key_present();
     }
 
-    /// Pastille de la clé Gemini : ouvre l'onglet Options, où elle se gère.
-    /// Clé Gemini (onglet Options) : origine, saisie, essai, suppression.
-    /// « Supprimer la clé ? » : la suppression n'a lieu qu'après confirmation.
-    fn key_delete_modal(&mut self, ctx: &egui::Context) {
-        let tail = self.key_tail.clone().unwrap_or_default();
-        let env = self.key_env;
-        let answer = kit::confirm(
-            ctx,
-            "supprimer-cle-gemini",
-            tr(
-                "Supprimer la clé Gemini ?",
-                "Delete the Gemini key?",
-                "删除 Gemini 密钥？",
-            ),
-            tr("Supprimer", "Delete", "删除"),
-            |ui| {
-                kit::modal_text(
-                    ui,
-                    &tr(
-                        format!(
-                            "La clé qui se termine par « {tail} » sera effacée du trousseau du système."
-                        ),
-                        format!(
-                            "The key ending with “{tail}” will be erased from the system keyring."
-                        ),
-                        format!("以“{tail}”结尾的密钥将从系统密钥环中移除。"),
-                    ),
-                    false,
-                );
-                kit::modal_text(
-                    ui,
-                    if env {
-                        tr(
-                            "La variable GEMINI_API_KEY prendra le relais.",
-                            "The GEMINI_API_KEY variable will take over.",
-                            "之后将改用 GEMINI_API_KEY 变量。",
-                        )
-                    } else {
-                        tr(
-                            "Pour utiliser Gemini de nouveau, il faudra la coller une autre fois.",
-                            "To use Gemini again, you will have to paste it once more.",
-                            "如需再次使用 Gemini，需要重新粘贴密钥。",
-                        )
-                    },
-                    true,
-                );
-            },
-        );
-        if answer == Some(true) {
-            self.key_message = secrets::delete_gemini_api_key().err();
-            self.key_check = None;
-            self.key_editing = false;
-            self.refresh_key();
-        }
-        if answer.is_some() {
-            self.key_delete_confirm = false;
-        }
-    }
-
-    /// Vérifie la clé saisie, sinon la clé utilisée, hors du thread UI.
-    fn start_key_check(&mut self, ctx: &egui::Context) {
-        let key = match self.key_input.trim() {
-            "" => secrets::gemini_api_key().map(|(key, _)| key),
-            typed => Some(typed.to_owned()),
-        };
-        let Some(key) = key else {
-            return;
-        };
-        let model = self.cfg.gemini.model.clone();
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(voxbridge_gemini::session::check_key(&key, &model));
-            ctx.request_repaint();
-        });
-        self.key_check = Some(KeyCheck::Running(rx));
-    }
-
-    fn drain_key_check(&mut self) {
-        if let Some(KeyCheck::Running(rx)) = &self.key_check {
-            match rx.try_recv() {
-                Ok(result) => self.key_check = Some(KeyCheck::Done(result)),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.key_check = Some(KeyCheck::Done(Err(crate::i18n::tr(
-                        "vérification interrompue",
-                        "check interrupted",
-                        "检查已中断",
-                    )
-                    .into())));
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-        }
-    }
-
     /// Messages de la fenêtre, en tête de chaque page.
     fn notices(&mut self, ui: &mut egui::Ui) {
         let p = theme::pal();
         let before = ui.cursor().top();
         if self.pw_lost.load(Ordering::Relaxed) {
             kit::callout(ui, p.live, &AudioError::Lost.to_string());
-        }
-        if let Some(message) = &self.key_message {
-            kit::callout(
-                ui,
-                p.live,
-                &tr(
-                    format!("Trousseau : {message}"),
-                    format!("Keyring: {message}"),
-                    format!("密钥环：{message}"),
-                ),
-            );
         }
         if let Some(e) = &self.save_error {
             kit::callout(
