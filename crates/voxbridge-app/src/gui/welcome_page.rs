@@ -7,7 +7,6 @@
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use voxbridge_core::catalog::{self, Activity, Availability, NotLocal};
-use voxbridge_core::config::AppConfig;
 
 use super::VoxApp;
 use super::chain::{fetch_row, stage_name};
@@ -16,6 +15,7 @@ use super::shell::Page;
 use crate::i18n::{self, tr};
 use crate::icons;
 use crate::kit::{self, Badge, Button};
+use crate::settings::Live;
 use crate::theme::{pal, regular, semibold};
 
 /// Où se crée une clé Gemini (vérifié le 2026-12-19 dans la documentation
@@ -56,11 +56,11 @@ pub(super) struct WelcomeUi {
 }
 
 struct LocalPlan {
-    from: AppConfig,
+    from: Live,
     /// Une clé Gemini était là : l'assistant garde son modèle en ligne.
     key: bool,
-    /// La configuration une fois tout passé sur cet ordinateur.
-    next: AppConfig,
+    /// Les réglages une fois tout passé sur cet ordinateur.
+    next: Live,
     /// Activités qui y passent, et leurs moteurs.
     local: Vec<(Activity, Vec<String>)>,
     /// Celles qui restent en ligne, et pourquoi (aucune raison : la
@@ -139,21 +139,18 @@ impl VoxApp {
     /// l'assistant éteint s'il n'a pas de clé, puis les modèles qui
     /// manqueraient.
     fn local_plan(&mut self) -> LocalPlan {
-        let from = self.cfg.clone();
+        let from = Live {
+            cfg: self.cfg.clone(),
+            chains: self.chains.clone(),
+        };
         let mut chains = Vec::new();
         let mut online = Vec::new();
         for activity in LOCAL {
             match self.keep_local(activity) {
-                Ok(chain) => {
-                    let mut next = self.cfg.clone();
-                    match catalog::apply(&mut next, activity, &chain) {
-                        Ok(()) => {
-                            self.cfg = next;
-                            chains.push((activity, chain));
-                        }
-                        Err(_) => online.push((activity, None)),
-                    }
-                }
+                Ok(chain) => match self.set_chain(activity, chain.clone()) {
+                    Ok(()) => chains.push((activity, chain)),
+                    Err(_) => online.push((activity, None)),
+                },
                 Err(why) => online.push((activity, Some(why))),
             }
         }
@@ -181,7 +178,10 @@ impl VoxApp {
             }
             local.push((*activity, names));
         }
-        let next = std::mem::replace(&mut self.cfg, from.clone());
+        let next = Live {
+            cfg: std::mem::replace(&mut self.cfg, from.cfg.clone()),
+            chains: std::mem::replace(&mut self.chains, from.chains.clone()),
+        };
         LocalPlan {
             from,
             key,
@@ -200,12 +200,11 @@ impl VoxApp {
 
     pub(super) fn welcome_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = pal();
-        if self
-            .welcome
-            .plan
-            .as_ref()
-            .is_none_or(|plan| plan.from != self.cfg || plan.key != self.key.is_some())
-        {
+        if self.welcome.plan.as_ref().is_none_or(|plan| {
+            plan.from.cfg != self.cfg
+                || plan.from.chains != self.chains
+                || plan.key != self.key.is_some()
+        }) {
             self.welcome.plan = Some(self.local_plan());
         }
         // Une clé enregistrée ici est un choix fait ; elle rallume
@@ -731,7 +730,8 @@ impl VoxApp {
         );
         if go {
             // Les chaînes passent ici, l'assistant s'éteint ; rien ne démarre.
-            self.cfg = plan.next.clone();
+            self.cfg = plan.next.cfg.clone();
+            self.chains = plan.next.chains.clone();
             self.cfg.interface.welcomed = true;
             self.welcome.chosen = Some(plan.models.clone());
             self.welcome.assistant_off = !plan.key;

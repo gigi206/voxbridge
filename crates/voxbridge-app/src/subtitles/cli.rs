@@ -126,7 +126,7 @@ fn engine(arg: EngineArg) -> SubtitleEngine {
 }
 
 fn settings_from(args: &SubtitlesArgs) -> SubtitleSettings {
-    let mut cfg = settings::peek();
+    let mut cfg = settings::peek().cfg;
     // Sources données en ligne de commande : elles remplacent la configuration.
     if args.app.is_some() || args.mic.is_some() || args.default_mic {
         cfg.subtitles.app = args.app.clone();

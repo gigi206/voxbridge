@@ -101,7 +101,7 @@ pub struct AssistantArgs {
 }
 
 pub fn run(args: AssistantArgs) -> Result<()> {
-    let app = settings::peek();
+    let app = settings::peek().cfg;
     let mut cfg = app.assistant;
     let service_id = |name: &Option<String>| -> Result<Option<String>> {
         match name {

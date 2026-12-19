@@ -4,12 +4,12 @@
 use std::sync::{Arc, mpsc};
 
 use eframe::egui;
-use voxbridge_core::config::{Lang, ReaderEngine};
-use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
+use voxbridge_core::catalog::{Activity, EngineId, Pick, Place, Slot};
+use voxbridge_core::config::Lang;
+use voxbridge_gemini::tts::{self, Voice};
 
 use super::VoxApp;
 use crate::i18n::tr;
-use crate::local_voice;
 use crate::reader::{self, ReadSettings, ReaderEvent, ReaderHandle};
 use crate::secrets;
 
@@ -204,13 +204,21 @@ impl VoxApp {
         self.reading.voices = VoiceList::Loading(rx);
     }
 
-    /// Lit `text`. `preview` : l'essai d'une voix, avec ce moteur seul
-    /// (Gemini ne passe jamais à la voix locale : le message de quota
-    /// s'affiche plutôt).
+    /// Voix Pocket de la lecture (sa chaîne).
+    pub(super) fn reading_pocket_voice(&self) -> String {
+        self.chain(Activity::Reading)
+            .step(Slot::Voice)
+            .and_then(|s| s.voice_or_default(&Pick::engine(EngineId::Pocket)))
+            .unwrap_or_default()
+    }
+
+    /// Lit `text`. `preview` : l'essai d'une voix, avec les voix de ce lieu
+    /// seulement (Gemini ne passe jamais à la voix locale : le message de
+    /// quota s'affiche plutôt).
     pub(super) fn start_reading(
         &mut self,
         text: &str,
-        preview: Option<ReaderEngine>,
+        preview: Option<Place>,
         ctx: &egui::Context,
     ) {
         self.reading.stop();
@@ -219,19 +227,10 @@ impl VoxApp {
         let key = secrets::gemini_api_key().map(|(key, _)| key);
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
-        let r = &self.cfg.reader;
-        let local = local_voice::installed(r.local_voice, &r.language, &r.pocket_voice);
-        let settings = ReadSettings {
-            engine: preview.unwrap_or(r.engine),
-            models: self.cfg.gemini.tts_models.clone(),
-            voice: r.gemini_voice.clone(),
-            local_voice: match preview {
-                Some(ReaderEngine::Gemini) => None,
-                _ => local,
-            },
-            output: r.output.clone(),
-            chunk_chars: MAX_CHUNK_CHARS,
-        };
+        let mut settings = ReadSettings::new(&self.cfg, &self.chain(Activity::Reading));
+        if let Some(place) = preview {
+            settings = settings.only(place);
+        }
         match reader::start(
             self.pw.clone(),
             key,

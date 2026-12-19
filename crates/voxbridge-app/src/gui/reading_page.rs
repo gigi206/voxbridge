@@ -4,8 +4,10 @@
 //! dans la liste de leur étape.
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke, Ui};
-use voxbridge_core::catalog::{Activity, Availability, EngineId, GeminiFamily, Pick, Slot};
-use voxbridge_core::config::{LocalVoice, POCKET_LANGUAGES, ReaderEngine};
+use voxbridge_core::catalog::{
+    self, Activity, Availability, EngineId, GeminiFamily, Pick, Place, Slot, Step,
+};
+use voxbridge_core::config::{AppConfig, LocalVoice, POCKET_LANGUAGES};
 use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
 use voxbridge_pocket::Language;
 
@@ -26,7 +28,97 @@ const LANG_W: f32 = 190.0;
 /// Au-delà de ce nombre de voix, la liste a un champ de recherche.
 const SEARCH_FROM: usize = 8;
 
+/// Le modèle Gemini des voix de la bibliothèque.
+fn gemini_speech() -> Pick {
+    Pick::engine(EngineId::Gemini(GeminiFamily::Speech))
+}
+
+/// La voix lit avec Gemini en tête.
+fn gemini_first(step: &Step) -> bool {
+    step.pick.engine == EngineId::Gemini(GeminiFamily::Speech)
+}
+
+/// Modèles Gemini de la voix, dans l'ordre.
+fn gemini_models(step: &Step) -> Vec<String> {
+    step.picks()
+        .filter(|p| p.engine == EngineId::Gemini(GeminiFamily::Speech))
+        .filter_map(|p| p.model.clone())
+        .collect()
+}
+
+/// Voix locale choisie, en tête ou en dernier relais (Pocket s'il n'y en a
+/// pas encore).
+fn local_choice(step: &Step) -> LocalVoice {
+    step.picks()
+        .find_map(|p| p.engine.local_voice())
+        .unwrap_or(LocalVoice::Pocket)
+}
+
+/// Relais de Gemini : un autre modèle ou aucun, puis la voix locale.
+fn set_gemini_relay(step: &mut Step, model: Option<String>) {
+    let local = step
+        .picks()
+        .find(|p| p.engine.local_voice().is_some())
+        .cloned();
+    step.backups = model
+        .map(|m| Pick::gemini(GeminiFamily::Speech, &m))
+        .into_iter()
+        .chain(local)
+        .collect();
+}
+
+/// Voix locale : remplace celle de l'étape à sa place (en tête ou en
+/// relais), ou devient le dernier relais.
+fn set_local(step: &mut Step, voice: LocalVoice) {
+    let pick = Pick::engine(voice.into());
+    let local = std::iter::once(&mut step.pick)
+        .chain(step.backups.iter_mut())
+        .find(|p| p.engine.local_voice().is_some());
+    match local {
+        Some(p) => *p = pick,
+        None => step.backups.push(pick),
+    }
+}
+
 impl VoxApp {
+    /// L'étape Voix de la lecture.
+    fn reading_step(&self) -> Step {
+        let chain = self.chain(ACTIVITY);
+        chain.step(Slot::Voice).cloned().unwrap_or_else(|| {
+            let start = catalog::from_config(&AppConfig::default(), ACTIVITY);
+            start
+                .steps
+                .into_iter()
+                .next()
+                .expect("la lecture a sa voix")
+        })
+    }
+
+    /// Retouche l'étape Voix de la lecture (la lecture garde toute chaîne).
+    fn edit_reading(&mut self, edit: impl FnOnce(&mut Step)) {
+        let mut chain = self.chain(ACTIVITY);
+        if let Some(step) = chain.steps.iter_mut().find(|s| s.slot == Slot::Voice) {
+            edit(step);
+            let _ = self.set_chain(ACTIVITY, chain);
+        }
+    }
+
+    /// Voix Gemini choisie.
+    fn gemini_voice(&self) -> String {
+        self.reading_step()
+            .voice_or_default(&gemini_speech())
+            .unwrap_or_default()
+    }
+
+    /// La voix locale qui lit vraiment : siwis ne lit que le français,
+    /// Pocket lit à sa place ailleurs.
+    fn local_voice_used(&self) -> LocalVoice {
+        match local_choice(&self.reading_step()) {
+            LocalVoice::Siwis if self.cfg.reader.language.primary() != "fr" => LocalVoice::Pocket,
+            voice => voice,
+        }
+    }
+
     /// La page entière.
     pub(super) fn reading_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if matches!(self.reading.voices, VoiceList::Idle) && self.key.is_some() {
@@ -79,15 +171,16 @@ impl VoxApp {
         let VoiceList::Ready(voices) = &self.reading.voices else {
             return;
         };
-        let r = &mut self.cfg.reader;
-        let mut shown = voices.iter().filter(|v| speaks(v, &r.language));
-        let first = shown.next().map(|v| v.id.clone());
+        let lang = &self.cfg.reader.language;
+        let current = self.gemini_voice();
+        let first = voices
+            .iter()
+            .find(|v| speaks(v, lang))
+            .map(|v| v.id.clone());
         if let Some(first) = first
-            && !voices
-                .iter()
-                .any(|v| v.id == r.gemini_voice && speaks(v, &r.language))
+            && !voices.iter().any(|v| v.id == current && speaks(v, lang))
         {
-            r.gemini_voice = first;
+            self.edit_reading(|s| s.set_voice(&gemini_speech(), first));
         }
     }
 
@@ -218,7 +311,7 @@ impl VoxApp {
             )
             .into();
         }
-        let reads = if self.cfg.reader.engine == ReaderEngine::Gemini && chars > MAX_CHUNK_CHARS {
+        let reads = if gemini_first(&self.reading_step()) && chars > MAX_CHUNK_CHARS {
             tts::split_text(text, MAX_CHUNK_CHARS).len()
         } else {
             1
@@ -251,19 +344,16 @@ impl VoxApp {
                     .color(p.sub),
             );
             ui.allocate_ui(egui::vec2(LANG_W, 30.0), |ui| {
-                let r = &mut self.cfg.reader;
-                let before = Language::from_code(r.language.as_str());
-                languages::lang_combo_among(
-                    ui,
-                    "lecture_langue",
-                    &mut r.language,
-                    &POCKET_LANGUAGES,
-                );
-                let after = Language::from_code(r.language.as_str());
+                let lang = &mut self.cfg.reader.language;
+                let before = Language::from_code(lang.as_str());
+                languages::lang_combo_among(ui, "lecture_langue", lang, &POCKET_LANGUAGES);
+                let after = Language::from_code(lang.as_str());
                 if let Some(language) = after
                     && after != before
                 {
-                    r.pocket_voice = voxbridge_pocket::native_voice(language).to_owned();
+                    let native = voxbridge_pocket::native_voice(language);
+                    let pocket = Pick::engine(EngineId::Pocket);
+                    self.edit_reading(|s| s.set_voice(&pocket, native));
                 }
             });
         });
@@ -273,28 +363,27 @@ impl VoxApp {
 
     fn reading_tiles(&mut self, cs: &ChainState) -> Vec<Tile> {
         let mut tiles = self.engine_tiles(cs);
-        let r = &self.cfg.reader;
+        let step = self.reading_step();
+        let gemini = gemini_first(&step);
+        // siwis en tête ne lit que le français : Pocket lit à sa place.
+        let swapped =
+            step.pick.engine == EngineId::Siwis && self.local_voice_used() != LocalVoice::Siwis;
         for tile in &mut tiles {
             if tile.kind != TileKind::Engine(Slot::Voice) {
                 continue;
             }
-            match r.engine {
-                ReaderEngine::Gemini => tile.detail = self.gemini_voice_line(),
-                // siwis ne lit que le français : Pocket lit à sa place.
-                ReaderEngine::Local
-                    if r.local_voice == LocalVoice::Siwis && r.language.primary() != "fr" =>
-                {
-                    tile.detail = tr(
-                        "siwis ne lit que le français : Pocket lit à sa place.",
-                        "siwis only reads French: Pocket reads instead.",
-                        "siwis 只能朗读法语：由 Pocket 代读。",
-                    )
-                    .into();
-                }
-                ReaderEngine::Local => {}
+            if gemini {
+                tile.detail = self.gemini_voice_line();
+            } else if swapped {
+                tile.detail = tr(
+                    "siwis ne lit que le français : Pocket lit à sa place.",
+                    "siwis only reads French: Pocket reads instead.",
+                    "siwis 只能朗读法语：由 Pocket 代读。",
+                )
+                .into();
             }
         }
-        if r.engine == ReaderEngine::Gemini {
+        if gemini {
             tiles.push(self.relay_tile(cs));
         }
         tiles.push(self.reading_output_tile());
@@ -303,7 +392,7 @@ impl VoxApp {
 
     /// « advisor-1 · femme, 36 ans · médium », ou ce qu'on sait de la voix.
     fn gemini_voice_line(&self) -> String {
-        let id = &self.cfg.reader.gemini_voice;
+        let id = &self.gemini_voice();
         match &self.reading.voices {
             VoiceList::Ready(voices) => match voices.iter().find(|v| &v.id == id) {
                 Some(v) => format!("{} · {}", voice_name(v, false), voice_traits(v)),
@@ -322,12 +411,10 @@ impl VoxApp {
     /// sur cet ordinateur.
     fn relay_tile(&mut self, cs: &ChainState) -> Tile {
         let local = self.local_relay_pick();
+        let models = gemini_models(&self.reading_step());
         // La pastille du premier relais ; la voix locale passe devant s'il
         // lui manque quelque chose (à télécharger).
-        let badge = match (
-            cs.availability(Slot::Voice, &local),
-            self.cfg.gemini.tts_models.get(1),
-        ) {
+        let badge = match (cs.availability(Slot::Voice, &local), models.get(1)) {
             (Availability::Ready, Some(model)) => {
                 let pick = Pick::gemini(GeminiFamily::Speech, model);
                 self.pick_badge(cs, Slot::Voice, &pick)
@@ -335,7 +422,7 @@ impl VoxApp {
             _ => self.pick_badge(cs, Slot::Voice, &local),
         };
         let local_name = self.local_relay_name();
-        let (name, detail) = match self.cfg.gemini.tts_models.get(1) {
+        let (name, detail) = match models.get(1) {
             Some(model) => (
                 self.models.name(model),
                 tr(
@@ -367,19 +454,15 @@ impl VoxApp {
 
     /// La voix locale qui lit vraiment (siwis hors du français : Pocket).
     fn local_relay_pick(&self) -> Pick {
-        Pick::engine(match self.cfg.reader.preferred_local_voice() {
-            LocalVoice::Pocket => EngineId::Pocket,
-            LocalVoice::Siwis => EngineId::Siwis,
-        })
+        Pick::engine(self.local_voice_used().into())
     }
 
     /// « Pocket · Estelle » ou « siwis ».
     fn local_relay_name(&self) -> String {
-        let r = &self.cfg.reader;
-        match r.preferred_local_voice() {
+        match self.local_voice_used() {
             LocalVoice::Pocket => format!(
                 "Pocket · {}",
-                voxbridge_pocket::voice_label(&r.pocket_voice)
+                voxbridge_pocket::voice_label(&self.reading_pocket_voice())
             ),
             LocalVoice::Siwis => "siwis".into(),
         }
@@ -432,10 +515,14 @@ impl VoxApp {
     fn reading_list(&mut self, ui: &mut Ui, kind: TileKind, part: Part) {
         match (kind, part) {
             (_, Part::Top) => {}
-            (TileKind::Engine(Slot::Voice), _) => match self.cfg.reader.engine {
-                ReaderEngine::Gemini => self.gemini_voices(ui),
-                ReaderEngine::Local => self.local_voices(ui),
-            },
+            (TileKind::Engine(Slot::Voice), _) => {
+                let step = self.reading_step();
+                if gemini_first(&step) {
+                    self.gemini_voices(ui);
+                } else if step.pick.engine.local_voice().is_some() {
+                    self.local_voices(ui);
+                }
+            }
             (TileKind::Backup(Slot::Voice), _) => self.relay_list(ui),
             (TileKind::Output, _) => self.reading_output_list(ui),
             _ => {}
@@ -527,13 +614,14 @@ impl VoxApp {
             .max_height(240.0)
             .show(ui, |ui| {
                 let mut any = false;
+                let current = self.gemini_voice();
                 for (id, name, traits, description) in &rows {
                     let text = fold(&format!("{name} {traits} {description}"));
                     if !words.iter().all(|w| text.contains(w.as_str())) {
                         continue;
                     }
                     any = true;
-                    let selected = *id == self.cfg.reader.gemini_voice;
+                    let selected = *id == current;
                     let row = kit::choice(ui, selected, name, traits, None, None, true)
                         .on_hover_text(description);
                     if selected && fresh {
@@ -555,11 +643,11 @@ impl VoxApp {
                 }
             });
         if let Some(id) = chosen {
-            self.cfg.reader.gemini_voice = id;
+            self.edit_reading(|s| s.set_voice(&gemini_speech(), id));
         }
         self.preview_row(
             ui,
-            ReaderEngine::Gemini,
+            Place::Google,
             self.key.is_some(),
             tr(
                 "Une phrase d'essai : une lecture du quota du jour.",
@@ -572,14 +660,13 @@ impl VoxApp {
     /// Voix sur cet ordinateur : celles de Pocket (toutes lisent les sept
     /// langues), ou siwis seule.
     fn local_voices(&mut self, ui: &mut Ui) {
-        match self.cfg.reader.preferred_local_voice() {
-            LocalVoice::Pocket => self.pocket_voices_rows(ui),
-            LocalVoice::Siwis => {}
+        if self.local_voice_used() == LocalVoice::Pocket {
+            self.pocket_voices_rows(ui);
         }
         let ready = self.local_voice_ready();
         self.preview_row(
             ui,
-            ReaderEngine::Local,
+            Place::Local,
             ready,
             if ready {
                 tr(
@@ -611,6 +698,7 @@ impl VoxApp {
         );
         let language = Language::from_code(self.cfg.reader.language.as_str());
         let fresh = opened_now(ui, "voix_pocket_lecture");
+        let current = self.reading_pocket_voice();
         let mut chosen = None;
         egui::ScrollArea::vertical()
             .id_salt("voix_pocket_lecture_liste")
@@ -624,7 +712,7 @@ impl VoxApp {
                     } else {
                         ""
                     };
-                    let selected = self.cfg.reader.pocket_voice == voice;
+                    let selected = current == voice;
                     let label = local_models::pocket_voice_label(voice);
                     let row = kit::choice(ui, selected, &label, detail, None, None, true);
                     if selected && fresh {
@@ -636,7 +724,7 @@ impl VoxApp {
                 }
             });
         if let Some(voice) = chosen {
-            self.cfg.reader.pocket_voice = voice.to_owned();
+            self.edit_reading(|s| s.set_voice(&Pick::engine(EngineId::Pocket), voice));
         }
     }
 
@@ -649,17 +737,16 @@ impl VoxApp {
     /// Le modèle de la voix locale qui lit vraiment (langue et voix Pocket,
     /// ou siwis).
     fn local_voice_model(&self) -> Option<LocalModel> {
-        let r = &self.cfg.reader;
-        Some(
-            match local_voice::chosen(r.local_voice, &r.language, &r.pocket_voice)? {
-                Speaker::Pocket(language, voice) => LocalModel::PocketVoice(language, voice),
-                Speaker::Siwis => LocalModel::Voice(LocalVoice::Siwis),
-            },
-        )
+        let (lang, pocket) = (&self.cfg.reader.language, self.reading_pocket_voice());
+        let choice = local_choice(&self.reading_step());
+        Some(match local_voice::chosen(choice, lang, &pocket)? {
+            Speaker::Pocket(language, voice) => LocalModel::PocketVoice(language, voice),
+            Speaker::Siwis => LocalModel::Voice(LocalVoice::Siwis),
+        })
     }
 
-    /// « Écouter » la voix choisie avec `engine`, et ce que ça coûte.
-    fn preview_row(&mut self, ui: &mut Ui, engine: ReaderEngine, ready: bool, note: &str) {
+    /// « Écouter » la voix choisie de ce lieu, et ce que ça coûte.
+    fn preview_row(&mut self, ui: &mut Ui, place: Place, ready: bool, note: &str) {
         ui.add_space(8.0);
         egui::Frame::new()
             .inner_margin(Margin::symmetric(10, 2))
@@ -675,7 +762,7 @@ impl VoxApp {
                     if listen.clicked() {
                         let text = preview_text(&self.cfg.reader.language);
                         let ctx = ui.ctx().clone();
-                        self.start_reading(text, Some(engine), &ctx);
+                        self.start_reading(text, Some(place), &ctx);
                     }
                     ui.add(
                         egui::Label::new(RichText::new(note).font(regular(12.8)).color(pal().sub))
@@ -698,7 +785,8 @@ impl VoxApp {
             ),
         );
         let cs = self.registry_state(ACTIVITY, false, false);
-        let models = self.cfg.gemini.tts_models.clone();
+        let step = self.reading_step();
+        let models = gemini_models(&step);
         let main = models.first().cloned().unwrap_or_default();
         let relay = models.get(1).cloned();
         kit::list_label(
@@ -762,9 +850,7 @@ impl VoxApp {
             }
         }
         if let Some(choice) = chosen {
-            let mut next = vec![main];
-            next.extend(choice);
-            self.cfg.gemini.tts_models = next;
+            self.edit_reading(|s| set_gemini_relay(s, choice));
         }
         ui.add_space(6.0);
         kit::list_label(
@@ -776,11 +862,9 @@ impl VoxApp {
             ),
         );
         let french = self.cfg.reader.language.primary() == "fr";
+        let current = local_choice(&step);
         for voice in [LocalVoice::Pocket, LocalVoice::Siwis] {
-            let engine = match voice {
-                LocalVoice::Pocket => EngineId::Pocket,
-                LocalVoice::Siwis => EngineId::Siwis,
-            };
+            let engine = EngineId::from(voice);
             let pick = Pick::engine(engine.clone());
             let usable = voice == LocalVoice::Pocket || french;
             let badge = if usable {
@@ -799,7 +883,7 @@ impl VoxApp {
             let detail = super::chain::engine_detail(ACTIVITY, &engine);
             if kit::choice(
                 ui,
-                self.cfg.reader.local_voice == voice,
+                current == voice,
                 &name,
                 detail,
                 badge.as_ref(),
@@ -808,16 +892,16 @@ impl VoxApp {
             )
             .clicked()
             {
-                self.cfg.reader.local_voice = voice;
+                self.edit_reading(|s| set_local(s, voice));
             }
         }
-        if self.cfg.reader.preferred_local_voice() == LocalVoice::Pocket {
+        if self.local_voice_used() == LocalVoice::Pocket {
             self.pocket_voices_rows(ui);
         }
         let ready = self.local_voice_ready();
         self.preview_row(
             ui,
-            ReaderEngine::Local,
+            Place::Local,
             ready,
             if ready {
                 tr(
@@ -892,7 +976,8 @@ impl VoxApp {
         self.chain_status(ui, ctx, cs);
         // La voix du relais, si elle manque : la lecture s'arrêterait avec
         // le quota de Gemini.
-        if self.cfg.reader.engine == ReaderEngine::Gemini
+        let step = self.reading_step();
+        if gemini_first(&step)
             && let Some(model) = self.local_voice_model()
             && !self.local_model_present(model)
         {
@@ -901,12 +986,9 @@ impl VoxApp {
         }
         // Vérifié le 2026-10-16 : `gemini-3.1-flash-tts-preview` refuse les
         // voix de la bibliothèque (« No matching speaker voice found »).
-        if self.cfg.reader.engine == ReaderEngine::Gemini {
+        if gemini_first(&step) {
             let recommended = GeminiFamily::Speech.recommended();
-            let untried: Vec<String> = self
-                .cfg
-                .gemini
-                .tts_models
+            let untried: Vec<String> = gemini_models(&step)
                 .iter()
                 .filter(|m| !recommended.contains(&m.as_str()))
                 .map(|m| self.models.name(m))
@@ -1023,15 +1105,27 @@ fn voice_search(ui: &mut Ui) -> (bool, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voxbridge_core::catalog::{self, Context, GeminiModel, Offer};
-    use voxbridge_core::config::{AppConfig, ServiceConfig};
+    use voxbridge_core::catalog::{Context, GeminiModel, Offer};
+    use voxbridge_core::config::ServiceConfig;
 
-    /// Tout ce que les listes de la Lecture laissent prendre s'écrit dans la
-    /// configuration et s'y relit : la voix, le modèle Gemini du relais, la
+    use crate::reader::{ReadSettings, ReadVoice};
+
+    /// Ce qui lit en premier, en mots : le modèle Gemini et sa voix, ou la
+    /// voix locale.
+    fn reads(v: &ReadVoice) -> String {
+        match v {
+            ReadVoice::Gemini { model, voice } => format!("{model} {voice}"),
+            ReadVoice::Local { speaker, .. } => speaker.label(),
+            ReadVoice::Unsupported(name) => name.clone(),
+        }
+    }
+
+    /// Tout ce que les listes de la Lecture laissent prendre se garde dans
+    /// sa chaîne et lit tel quel : la voix, le modèle Gemini du relais, la
     /// voix locale du relais ; Gemini → voix locale → Gemini garde les
     /// modèles et les voix.
     #[test]
-    fn every_reading_pick_is_written_and_read_back() {
+    fn every_reading_pick_is_kept_and_read() {
         let listing = [
             GeminiModel {
                 id: "gemini-9-flash-tts".into(),
@@ -1057,52 +1151,80 @@ mod tests {
             hibiki: Default::default(),
         };
         let mut cfg = AppConfig::default();
-        cfg.gemini.tts_models = vec!["gemini-9-flash-tts".into(), "gemini-9-pro-tts".into()];
-        cfg.reader.gemini_voice = "fr-fr-advisor-3".into();
-        cfg.reader.pocket_voice = "javert".into();
-        let chain = catalog::from_config(&cfg, ACTIVITY);
+        let mut chains = catalog::Chains::default();
+        let flash = Pick::gemini(GeminiFamily::Speech, "gemini-9-flash-tts");
+        let pocket = Pick::engine(EngineId::Pocket);
+        let mut chain = catalog::chain_of(&cfg, &chains, ACTIVITY);
+        chain = catalog::choose(ACTIVITY, &chain, Slot::Voice, flash.clone()).0;
+        let step = chain
+            .steps
+            .iter_mut()
+            .find(|s| s.slot == Slot::Voice)
+            .unwrap();
+        set_gemini_relay(step, Some("gemini-9-pro-tts".into()));
+        step.set_voice(&gemini_speech(), "fr-fr-advisor-3");
+        step.set_voice(&pocket, "javert");
+        catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, chain.clone()).unwrap();
         let langs = catalog::langs(&cfg, ACTIVITY);
         let offers: Vec<Offer> = catalog::offers(ACTIVITY, Slot::Voice, &chain, &langs, false, &cx);
+        let lang = cfg.reader.language.clone();
+        let local = |v: LocalVoice| {
+            let speaker = crate::local_voice::Speaker::new(v, &lang, "javert").unwrap();
+            speaker.label()
+        };
         let mut tried = 0;
         for offer in offers
             .iter()
             .filter(|o| super::super::chain::selectable(&o.availability))
         {
             let (next, _) = catalog::choose(ACTIVITY, &chain, Slot::Voice, offer.pick.clone());
-            let mut written = cfg.clone();
-            catalog::apply(&mut written, ACTIVITY, &next)
-                .unwrap_or_else(|e| panic!("{:?} : {e:?}", offer.pick));
-            let read = catalog::from_config(&written, ACTIVITY);
-            let step = read.on(Slot::Voice).expect("la voix sert");
+            catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, next).unwrap();
+            let kept = catalog::chain_of(&cfg, &chains, ACTIVITY);
+            let step = kept.step(Slot::Voice).expect("la voix sert");
             assert!(
                 step.pick.same_choice(&offer.pick),
-                "{:?} relu {:?}",
+                "{:?} gardé {:?}",
                 offer.pick,
                 step.pick
             );
-            assert_eq!(written.reader.gemini_voice, "fr-fr-advisor-3");
-            assert_eq!(written.reader.pocket_voice, "javert");
+            let voices = ReadSettings::new(&cfg, &kept).voices;
+            let first = reads(&voices[0]);
+            let expected = match (&offer.pick.model, offer.pick.engine.local_voice()) {
+                (Some(model), None) => format!("{model} fr-fr-advisor-3"),
+                (_, Some(v)) => local(v),
+                _ => panic!("{:?}", offer.pick),
+            };
+            assert_eq!(first, expected);
             tried += 1;
             // Le relais : chaque autre modèle Gemini ou aucun, puis chaque
             // voix locale, comme la liste du relais les écrit.
-            if written.reader.engine == ReaderEngine::Gemini {
-                let main = written.gemini.tts_models[0].clone();
+            if gemini_first(step) {
+                let main = gemini_models(step)[0].clone();
                 let others = listing
                     .iter()
                     .map(|m| Some(m.id.clone()))
                     .filter(|m| m.as_ref() != Some(&main));
                 for relay in std::iter::once(None).chain(others) {
-                    for local in [LocalVoice::Pocket, LocalVoice::Siwis] {
-                        let mut set = written.clone();
-                        set.gemini.tts_models =
-                            std::iter::once(main.clone()).chain(relay.clone()).collect();
-                        set.reader.local_voice = local;
-                        let read = catalog::from_config(&set, ACTIVITY);
-                        let mut again = set.clone();
-                        catalog::apply(&mut again, ACTIVITY, &read).unwrap();
-                        assert_eq!(again.gemini.tts_models, set.gemini.tts_models);
-                        assert_eq!(again.reader.local_voice, local);
-                        assert_eq!(again.reader.engine, ReaderEngine::Gemini);
+                    for voice in [LocalVoice::Pocket, LocalVoice::Siwis] {
+                        let mut set = kept.clone();
+                        let step = set
+                            .steps
+                            .iter_mut()
+                            .find(|s| s.slot == Slot::Voice)
+                            .unwrap();
+                        set_gemini_relay(step, relay.clone());
+                        set_local(step, voice);
+                        catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, set).unwrap();
+                        let read = catalog::chain_of(&cfg, &chains, ACTIVITY);
+                        let order: Vec<String> = ReadSettings::new(&cfg, &read)
+                            .voices
+                            .iter()
+                            .map(reads)
+                            .collect();
+                        let mut expected = vec![format!("{main} fr-fr-advisor-3")];
+                        expected.extend(relay.iter().map(|m| format!("{m} fr-fr-advisor-3")));
+                        expected.push(local(voice));
+                        assert_eq!(order, expected);
                     }
                 }
             }
@@ -1110,20 +1232,38 @@ mod tests {
         assert!(tried >= 5, "{tried} choix essayés");
         // Gemini → Pocket → Gemini : les modèles dorment derrière la voix
         // locale, et reviennent.
-        let pocket = Pick::engine(EngineId::Pocket);
-        let (local, _) = catalog::choose(ACTIVITY, &chain, Slot::Voice, pocket);
-        let mut written = cfg.clone();
-        catalog::apply(&mut written, ACTIVITY, &local).unwrap();
-        assert_eq!(written.reader.engine, ReaderEngine::Local);
-        assert_eq!(written.gemini.tts_models, cfg.gemini.tts_models);
-        let back = catalog::from_config(&written, ACTIVITY);
-        let flash = Pick::gemini(GeminiFamily::Speech, "gemini-9-flash-tts");
-        let (gemini, _) = catalog::choose(ACTIVITY, &back, Slot::Voice, flash);
-        catalog::apply(&mut written, ACTIVITY, &gemini).unwrap();
-        assert_eq!(written.reader.engine, ReaderEngine::Gemini);
-        assert_eq!(written.gemini.tts_models, cfg.gemini.tts_models);
-        assert_eq!(written.reader.local_voice, LocalVoice::Pocket);
-        assert_eq!(written.reader.gemini_voice, "fr-fr-advisor-3");
+        let (to_local, _) = catalog::choose(ACTIVITY, &chain, Slot::Voice, pocket.clone());
+        catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, to_local).unwrap();
+        let asleep = catalog::chain_of(&cfg, &chains, ACTIVITY);
+        let step = asleep.step(Slot::Voice).unwrap();
+        assert_eq!(step.pick, pocket);
+        assert_eq!(
+            gemini_models(step),
+            ["gemini-9-flash-tts", "gemini-9-pro-tts"]
+        );
+        // Les modèles dorment : seule la voix locale lit.
+        let order: Vec<String> = ReadSettings::new(&cfg, &asleep)
+            .voices
+            .iter()
+            .map(reads)
+            .collect();
+        assert_eq!(order, [local(LocalVoice::Pocket)]);
+        let (back, _) = catalog::choose(ACTIVITY, &asleep, Slot::Voice, flash);
+        catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, back).unwrap();
+        let order: Vec<String> =
+            ReadSettings::new(&cfg, &catalog::chain_of(&cfg, &chains, ACTIVITY))
+                .voices
+                .iter()
+                .map(reads)
+                .collect();
+        assert_eq!(
+            order,
+            [
+                "gemini-9-flash-tts fr-fr-advisor-3".to_owned(),
+                "gemini-9-pro-tts fr-fr-advisor-3".to_owned(),
+                local(LocalVoice::Pocket),
+            ]
+        );
     }
 
     #[test]

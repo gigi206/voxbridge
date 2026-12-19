@@ -5,13 +5,13 @@
 //! Le morceau suivant n'est demandé qu'une fois l'attente redescendue sous
 //! [`AHEAD`] (quota par minute, et rien de gaspillé si la lecture est arrêtée).
 //!
-//! Niveau gratuit (choix de l'utilisateur) : 10 requêtes par jour et par
-//! modèle. Les modèles choisis (configuration `gemini.tts_models`) sont
-//! essayés dans l'ordre ; un modèle épuisé est
-//! mémorisé sur le disque jusqu'au retour annoncé par Google. Ensuite (ou si
-//! Google est injoignable), la voix locale prend le relais si elle est
-//! téléchargée. Le flux PipeWire suit la fréquence de chaque moteur (Gemini
-//! et Pocket 24 kHz, siwis 22,05 kHz) : il est rouvert quand elle change.
+//! Les voix de la chaîne de la lecture lisent dans l'ordre : la première,
+//! puis ses relais, chacun prenant la main quand le précédent ne peut plus
+//! lire (et la gardant jusqu'au bout). Gemini, niveau gratuit (choix de
+//! l'utilisateur) : 10 requêtes par jour et par modèle ; un modèle épuisé
+//! est mémorisé sur le disque jusqu'au retour annoncé par Google. Le flux
+//! PipeWire suit la fréquence de chaque moteur (Gemini et Pocket 24 kHz,
+//! siwis 22,05 kHz) : il est rouvert quand elle change.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -22,7 +22,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use voxbridge_audio_pw::SpeechStats;
-use voxbridge_core::config::{LocalVoice, ReaderEngine};
+use voxbridge_core::catalog::{self, Activity, Chain, EngineId, GeminiFamily, Pick, Place, Slot};
+use voxbridge_core::config::{AppConfig, Lang, LocalVoice};
 use voxbridge_gemini::models;
 use voxbridge_gemini::tts::{self, Pacer, QuotaPeriod, TTS_RATE, TtsError};
 
@@ -113,20 +114,121 @@ fn unix_now() -> u64 {
 
 const POLL: Duration = Duration::from_millis(20);
 
-#[derive(Debug, Clone)]
+/// Réglages d'une lecture : les voix de la chaîne, dans l'ordre (la
+/// première, puis ses relais), et la sortie.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReadSettings {
-    pub engine: ReaderEngine,
-    /// Modèles Gemini essayés dans l'ordre quand le quota du jour est épuisé.
-    pub models: Vec<String>,
-    /// Voix Gemini.
-    pub voice: String,
-    /// Voix locale téléchargée, dans la langue du texte
-    /// (`local_voice::installed`) : moteur local, ou relais de Gemini.
-    pub local_voice: Option<(Speaker, PathBuf)>,
+    pub voices: Vec<ReadVoice>,
     /// `node.name` de la sortie (défaut : sortie par défaut).
     pub output: Option<String>,
     /// Taille maximale d'un morceau (caractères).
     pub chunk_chars: usize,
+}
+
+/// Une voix de la chaîne, telle qu'elle lit.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReadVoice {
+    /// Modèle Gemini TTS et voix de sa bibliothèque.
+    Gemini { model: String, voice: String },
+    /// Voix de cet ordinateur ; `dir` : `None` tant qu'elle n'est pas
+    /// téléchargée.
+    Local {
+        speaker: Speaker,
+        dir: Option<PathBuf>,
+    },
+    /// Choix que la lecture ne fait pas : son nom.
+    Unsupported(String),
+}
+
+impl ReadSettings {
+    /// D'après `chain`, la chaîne de la lecture ([`catalog::chain_of`]), telle
+    /// qu'elle sert ([`catalog::active`] : siwis hors du français cède sa
+    /// place à Pocket, les relais d'une voix locale dorment).
+    pub fn new(cfg: &AppConfig, chain: &Chain) -> Self {
+        let r = &cfg.reader;
+        let langs = catalog::langs(cfg, Activity::Reading);
+        let voices = catalog::active(Activity::Reading, chain, &langs, false)
+            .iter()
+            .filter(|s| s.slot == Slot::Voice)
+            .flat_map(|s| s.picks().map(|p| ReadVoice::of(s, p, &r.language)))
+            .collect();
+        Self {
+            voices,
+            output: r.output.clone(),
+            chunk_chars: tts::MAX_CHUNK_CHARS,
+        }
+    }
+
+    /// Seulement les voix de ce lieu (« Écouter » une voix : Gemini ne
+    /// passe pas à la voix locale).
+    pub fn only(mut self, place: Place) -> Self {
+        self.voices.retain(|v| v.place() == place);
+        self
+    }
+}
+
+impl ReadVoice {
+    fn of(step: &catalog::Step, pick: &Pick, lang: &Lang) -> Self {
+        let voice = || step.voice_or_default(pick).unwrap_or_default();
+        match (&pick.engine, pick.engine.local_voice()) {
+            (EngineId::Gemini(GeminiFamily::Speech), _) if pick.model.is_some() => Self::Gemini {
+                model: pick.model.clone().unwrap_or_default(),
+                voice: voice(),
+            },
+            (_, Some(local)) => {
+                let pocket = step
+                    .voice_or_default(&Pick::engine(EngineId::Pocket))
+                    .unwrap_or_default();
+                match Speaker::new(local, lang, &pocket) {
+                    Some(speaker) => Self::Local {
+                        speaker,
+                        dir: local_voice::installed(local, lang, &pocket).map(|(_, dir)| dir),
+                    },
+                    None => Self::Unsupported(local.label().to_owned()),
+                }
+            }
+            (engine, _) => Self::Unsupported(
+                voxbridge_core::usages::engine_name(engine)
+                    .map_or_else(|| engine.to_string(), str::to_owned),
+            ),
+        }
+    }
+
+    fn place(&self) -> Place {
+        match self {
+            Self::Gemini { .. } => Place::Google,
+            Self::Local { .. } => Place::Local,
+            Self::Unsupported(_) => Place::Service,
+        }
+    }
+
+    /// « Gemini 2.5 Flash TTS », « Pocket Estelle ».
+    pub fn name(&self) -> String {
+        match self {
+            Self::Gemini { model, .. } => models::label(model),
+            Self::Local { speaker, .. } => speaker.label(),
+            Self::Unsupported(name) => name.clone(),
+        }
+    }
+
+    /// Pourquoi cette voix ne peut pas lire, s'il y a lieu.
+    fn standby(&self, key: bool) -> Option<String> {
+        match self {
+            Self::Gemini { .. } if !key => Some(crate::i18n::no_gemini_key().to_owned()),
+            Self::Local { dir: None, .. } => Some(local_missing().to_owned()),
+            Self::Unsupported(name) => Some(tr(
+                format!("{name} ne lit pas encore à voix haute"),
+                format!("{name} can't read aloud yet"),
+                format!("{name} 暂不能朗读"),
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// Première voix prête à partir de `from`, et son rang.
+fn ready_from(voices: &[ReadVoice], from: usize, key: bool) -> Option<usize> {
+    (from..voices.len()).find(|&i| voices[i].standby(key).is_none())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -234,14 +336,11 @@ pub fn start(
             "没有可朗读的内容：文本为空",
         )
     );
-    if settings.engine == ReaderEngine::Local {
-        anyhow::ensure!(settings.local_voice.is_some(), "{}", local_missing());
-    } else {
-        anyhow::ensure!(
-            api_key.is_some() || settings.local_voice.is_some(),
-            "{}",
-            crate::i18n::no_gemini_key()
-        );
+    let first = settings.voices.first().ok_or_else(|| {
+        anyhow::anyhow!(tr("aucune voix choisie", "no voice chosen", "未选择声音",))
+    })?;
+    if ready_from(&settings.voices, 0, api_key.is_some()).is_none() {
+        anyhow::bail!(first.standby(api_key.is_some()).unwrap_or_default());
     }
     let shared = Arc::new(Shared::default());
     let (blocks_tx, blocks_rx) = mpsc::channel::<Block>();
@@ -326,7 +425,7 @@ fn wait(delay: Duration, cancel: &AtomicBool) -> bool {
     !cancel.load(Ordering::Relaxed)
 }
 
-/// Gemini ne peut pas lire ce morceau : raison, pour le relais local.
+/// Gemini ne peut pas lire ce morceau : raison, pour le relais.
 enum Gemini {
     Done,
     Cancelled,
@@ -342,17 +441,30 @@ fn synthesize(
     send: &impl Fn(ReaderEvent),
 ) -> Result<(), String> {
     let mut exhausted = Exhausted::load();
-    let mut local: Option<Voice> = None;
-    let local_name = settings
-        .local_voice
-        .as_ref()
-        .map_or(String::new(), |(v, _)| v.label());
-    let mut use_local = settings.engine == ReaderEngine::Local;
-    if !use_local && api_key.is_none() {
-        use_local = true;
-        send(ReaderEvent::NoKey {
-            local: local_name.clone(),
-        });
+    let voices = &settings.voices;
+    let key = api_key.is_some();
+    // Voix de cet ordinateur chargées, par rang.
+    let mut loaded: Vec<Option<Voice>> = voices.iter().map(|_| None).collect();
+    // La voix qui lit ; un relais qui a pris la main la garde.
+    let Some(mut at) = ready_from(voices, 0, key) else {
+        return Err(local_missing().into());
+    };
+    if at > 0 {
+        let name = voices[at].name();
+        match voices[0].standby(key) {
+            // Prévu d'avance : l'interface le dit déjà.
+            Some(_) if matches!(voices[0], ReadVoice::Gemini { .. }) && !key => {
+                send(ReaderEvent::NoKey { local: name });
+            }
+            why => {
+                let why = why.unwrap_or_default();
+                send(ReaderEvent::Notice(tr(
+                    format!("{why} : {name} lit à sa place"),
+                    format!("{why}: {name} reads instead"),
+                    format!("{why}：由 {name} 代读"),
+                )));
+            }
+        }
     }
     for (i, chunk) in chunks.iter().enumerate() {
         while ahead(shared) > AHEAD {
@@ -364,168 +476,170 @@ fn synthesize(
             index: i + 1,
             total: chunks.len(),
         });
-        if !use_local && let Some(key) = api_key {
-            match gemini_chunk(key, chunk, settings, &mut exhausted, shared, blocks, send) {
-                Gemini::Done => continue,
-                Gemini::Cancelled => return Ok(()),
-                Gemini::Unavailable(reason) if settings.local_voice.is_some() => {
-                    use_local = true;
-                    send(ReaderEvent::Notice(tr(
-                        format!("{reason} : la voix locale {local_name} prend le relais"),
-                        format!("{reason}: the local voice {local_name} takes over"),
-                        format!("{reason}：由本地语音 {local_name} 接替"),
-                    )));
+        loop {
+            let reason = match &voices[at] {
+                ReadVoice::Gemini { model, voice } => {
+                    let key = api_key.unwrap_or_default();
+                    let gemini = GeminiVoice { key, model, voice };
+                    match gemini.chunk(chunk, &mut exhausted, shared, blocks, send) {
+                        Gemini::Done => break,
+                        Gemini::Cancelled => return Ok(()),
+                        Gemini::Unavailable(reason) => reason,
+                    }
                 }
-                Gemini::Unavailable(reason) => {
-                    return Err(tr(
-                        format!("{reason} (voix locale non téléchargée)"),
-                        format!("{reason} (local voice not downloaded)"),
-                        format!("{reason}（本地语音未下载）"),
-                    ));
+                ReadVoice::Local { speaker, dir } => {
+                    if loaded[at].is_none() {
+                        let dir = dir.as_ref().ok_or(local_missing())?;
+                        loaded[at] = Some(Voice::load(*speaker, dir)?);
+                    }
+                    let voice = loaded[at].as_mut().expect("voix chargée juste avant");
+                    local_chunk(voice, chunk, shared, blocks)?;
+                    if shared.cancelled() {
+                        return Ok(());
+                    }
+                    break;
                 }
-            }
-        }
-        if local.is_none() {
-            let (voice, dir) = settings.local_voice.as_ref().ok_or(local_missing())?;
-            local = Some(Voice::load(*voice, dir)?);
-        }
-        let voice = local.as_mut().expect("voix chargée juste avant");
-        let rate = voice.sample_rate();
-        let (shared_cb, blocks_cb) = (shared.clone(), blocks.clone());
-        voice.speak(chunk, move |samples| {
-            shared_cb
-                .pending
-                .fetch_add(samples.len(), Ordering::Relaxed);
-            let sent = blocks_cb.send(Block {
-                rate,
-                samples: samples.to_vec(),
-            });
-            sent.is_ok() && !shared_cb.cancelled()
-        })?;
-        if shared.cancelled() {
-            return Ok(());
+                ReadVoice::Unsupported(_) => voices[at].standby(key).unwrap_or_default(),
+            };
+            // Au relais suivant qui peut lire.
+            let Some(next) = ready_from(voices, at + 1, key) else {
+                return Err(match voices.get(at + 1).and_then(|v| v.standby(key)) {
+                    Some(why) => format!("{reason} ({why})"),
+                    None => reason,
+                });
+            };
+            at = next;
+            let name = voices[at].name();
+            send(ReaderEvent::Notice(tr(
+                format!("{reason} : {name} prend le relais"),
+                format!("{reason}: {name} takes over"),
+                format!("{reason}：由 {name} 接替"),
+            )));
         }
     }
     Ok(())
 }
 
-/// Lit `chunk` avec Gemini (modèles dans l'ordre, quotas gérés).
-fn gemini_chunk(
-    api_key: &str,
+/// Lit `chunk` avec une voix de cet ordinateur.
+fn local_chunk(
+    voice: &mut Voice,
     chunk: &str,
-    settings: &ReadSettings,
-    exhausted: &mut Exhausted,
-    shared: &Shared,
+    shared: &Arc<Shared>,
     blocks: &mpsc::Sender<Block>,
-    send: &impl Fn(ReaderEvent),
-) -> Gemini {
-    if settings.models.is_empty() {
-        return Gemini::Unavailable(
-            tr(
-                "aucun modèle Gemini TTS choisi",
-                "no Gemini TTS model chosen",
-                "未选择 Gemini TTS 模型",
-            )
-            .into(),
-        );
-    }
-    let mut attempt = 1;
-    loop {
-        let now = unix_now();
-        let Some(model) = settings
-            .models
-            .iter()
-            .find(|m| exhausted.remaining(m, now).is_zero())
-        else {
-            let back = settings
-                .models
-                .iter()
-                .map(|m| exhausted.remaining(m, now))
-                .min()
-                .unwrap_or_default();
-            let back = hours_minutes(back);
-            return Gemini::Unavailable(tr(
-                format!("quota gratuit du jour épuisé pour Gemini TTS (retour dans {back})"),
-                format!("free daily quota used up for Gemini TTS (back in {back})"),
-                format!("Gemini TTS 的每日免费配额已用完（{back}后恢复）"),
-            ));
+) -> Result<(), String> {
+    let rate = voice.sample_rate();
+    let (shared, blocks) = (shared.clone(), blocks.clone());
+    voice.speak(chunk, move |samples| {
+        shared.pending.fetch_add(samples.len(), Ordering::Relaxed);
+        let sent = blocks.send(Block {
+            rate,
+            samples: samples.to_vec(),
+        });
+        sent.is_ok() && !shared.cancelled()
+    })
+}
+
+/// Un modèle Gemini TTS, sa voix et la clé.
+struct GeminiVoice<'a> {
+    key: &'a str,
+    model: &'a str,
+    voice: &'a str,
+}
+
+impl GeminiVoice<'_> {
+    /// Lit `chunk` (quotas gérés) ; sinon, pourquoi ce modèle ne peut pas.
+    fn chunk(
+        &self,
+        chunk: &str,
+        exhausted: &mut Exhausted,
+        shared: &Shared,
+        blocks: &mpsc::Sender<Block>,
+        send: &impl Fn(ReaderEvent),
+    ) -> Gemini {
+        let model = self.model;
+        let daily = |until: Duration| {
+            let (name, back) = (models::label(model), hours_minutes(until));
+            Gemini::Unavailable(tr(
+                format!("quota du jour de {name} épuisé (retour dans {back})"),
+                format!("daily quota for {name} used up (back in {back})"),
+                format!("{name} 的每日配额已用完（{back}后恢复）"),
+            ))
         };
-        let delay = with_pacer(model, |p| p.delay(Instant::now()));
-        if !delay.is_zero() {
-            send(ReaderEvent::Waiting {
-                seconds: delay.as_secs_f64().ceil() as u64,
-            });
-            if !wait(delay, &shared.cancel) {
-                return Gemini::Cancelled;
-            }
+        let back = exhausted.remaining(model, unix_now());
+        if !back.is_zero() {
+            return daily(back);
         }
-        with_pacer(model, |p| p.record(Instant::now()));
-        let result = tts::speak(
-            api_key,
-            model,
-            &settings.voice,
-            chunk,
-            &shared.cancel,
-            |samples| {
-                shared.pending.fetch_add(samples.len(), Ordering::Relaxed);
-                let _ = blocks.send(Block {
-                    rate: TTS_RATE,
-                    samples: samples.to_vec(),
-                });
-            },
-        );
-        // Un refus pour quota arrive avant tout audio : relancer le morceau
-        // (même modèle ou suivant) ne répète rien.
-        match result {
-            Ok(()) => return Gemini::Done,
-            Err(TtsError::Cancelled) => return Gemini::Cancelled,
-            // Quota du jour : modèle suivant, sans attendre.
-            Err(TtsError::RateLimited {
-                retry_after,
-                quota: Some((_, QuotaPeriod::Day)),
-                ..
-            }) => {
-                let until = retry_after.map_or(DAY_FALLBACK, |d| d.as_secs());
-                exhausted.mark(model, unix_now() + until);
-                exhausted.save();
-                let (name, back) = (
-                    models::label(model),
-                    hours_minutes(Duration::from_secs(until)),
-                );
-                send(ReaderEvent::Notice(tr(
-                    format!("quota du jour de {name} épuisé (retour dans {back})"),
-                    format!("daily quota for {name} used up (back in {back})"),
-                    format!("{name} 的每日配额已用完（{back}后恢复）"),
-                )));
-            }
-            // Quota par minute : le régulateur apprend la limite et règle
-            // l'attente ; le délai annoncé par le serveur sert de plancher.
-            Err(TtsError::RateLimited {
-                retry_after,
-                message,
-                ..
-            }) if attempt < QUOTA_ATTEMPTS => {
-                with_pacer(model, |p| p.learn(&message));
-                let floor = retry_after.unwrap_or_default().max(QUOTA_MIN_WAIT);
-                let delay = with_pacer(model, |p| p.delay(Instant::now())).max(floor);
+        let mut attempt = 1;
+        loop {
+            let delay = with_pacer(model, |p| p.delay(Instant::now()));
+            if !delay.is_zero() {
                 send(ReaderEvent::Waiting {
                     seconds: delay.as_secs_f64().ceil() as u64,
                 });
                 if !wait(delay, &shared.cancel) {
                     return Gemini::Cancelled;
                 }
-                attempt += 1;
             }
-            // Réseau : le passage est repris par la voix locale (son début
-            // peut être entendu deux fois).
-            Err(TtsError::Network(e)) => {
-                return Gemini::Unavailable(tr(
-                    format!("Google injoignable ({e})"),
-                    format!("Google unreachable ({e})"),
-                    format!("无法连接 Google（{e}）"),
-                ));
+            with_pacer(model, |p| p.record(Instant::now()));
+            let result = tts::speak(
+                self.key,
+                model,
+                self.voice,
+                chunk,
+                &shared.cancel,
+                |samples| {
+                    shared.pending.fetch_add(samples.len(), Ordering::Relaxed);
+                    let _ = blocks.send(Block {
+                        rate: TTS_RATE,
+                        samples: samples.to_vec(),
+                    });
+                },
+            );
+            // Un refus pour quota arrive avant tout audio : relancer le morceau
+            // (même modèle ou suivant) ne répète rien.
+            match result {
+                Ok(()) => return Gemini::Done,
+                Err(TtsError::Cancelled) => return Gemini::Cancelled,
+                // Quota du jour : au relais, sans attendre.
+                Err(TtsError::RateLimited {
+                    retry_after,
+                    quota: Some((_, QuotaPeriod::Day)),
+                    ..
+                }) => {
+                    let until = retry_after.map_or(DAY_FALLBACK, |d| d.as_secs());
+                    exhausted.mark(model, unix_now() + until);
+                    exhausted.save();
+                    return daily(Duration::from_secs(until));
+                }
+                // Quota par minute : le régulateur apprend la limite et règle
+                // l'attente ; le délai annoncé par le serveur sert de plancher.
+                Err(TtsError::RateLimited {
+                    retry_after,
+                    message,
+                    ..
+                }) if attempt < QUOTA_ATTEMPTS => {
+                    with_pacer(model, |p| p.learn(&message));
+                    let floor = retry_after.unwrap_or_default().max(QUOTA_MIN_WAIT);
+                    let delay = with_pacer(model, |p| p.delay(Instant::now())).max(floor);
+                    send(ReaderEvent::Waiting {
+                        seconds: delay.as_secs_f64().ceil() as u64,
+                    });
+                    if !wait(delay, &shared.cancel) {
+                        return Gemini::Cancelled;
+                    }
+                    attempt += 1;
+                }
+                // Réseau : le passage est repris par le relais (son début peut
+                // être entendu deux fois).
+                Err(TtsError::Network(e)) => {
+                    return Gemini::Unavailable(tr(
+                        format!("Google injoignable ({e})"),
+                        format!("Google unreachable ({e})"),
+                        format!("无法连接 Google（{e}）"),
+                    ));
+                }
+                Err(e) => return Gemini::Unavailable(e.to_string()),
             }
-            Err(e) => return Gemini::Unavailable(e.to_string()),
         }
     }
 }
@@ -891,18 +1005,14 @@ mod tests {
             .unwrap();
         let module = String::from_utf8(load.stdout).unwrap().trim().to_owned();
         let pw: SharedPw = Arc::new(Mutex::new(voxbridge_audio_pw::PwThread::spawn().unwrap()));
+        let (speaker, dir) =
+            local_voice::installed(LocalVoice::Pocket, &Lang::new("fr"), "estelle")
+                .expect("voix absente");
         let settings = ReadSettings {
-            engine: ReaderEngine::Local,
-            models: Vec::new(),
-            voice: String::new(),
-            local_voice: Some(
-                local_voice::installed(
-                    LocalVoice::Pocket,
-                    &voxbridge_core::config::Lang::new("fr"),
-                    "estelle",
-                )
-                .expect("voix absente"),
-            ),
+            voices: vec![ReadVoice::Local {
+                speaker,
+                dir: Some(dir),
+            }],
             output: Some("voxtest_stop".into()),
             chunk_chars: tts::MAX_CHUNK_CHARS,
         };

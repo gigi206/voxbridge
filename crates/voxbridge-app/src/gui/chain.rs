@@ -3,11 +3,11 @@
 //! Démarrer, étapes dessinées et leur liste de choix, ce qui manque pour
 //! démarrer, ce qui part en ligne, phrases en direct.
 //!
-//! Tout part de la chaîne du registre ([`catalog::from_config`]) : un choix
+//! Tout part de la chaîne du registre ([`catalog::chain_of`]) : un choix
 //! passe par [`catalog::choose`] ou [`catalog::switch`], puis
-//! [`catalog::apply`] l'écrit dans la configuration, qui reste la seule
-//! source. Ce que la configuration ne sait pas dire n'est pas écrit : la page
-//! le dit.
+//! [`catalog::set_chain`] la garde (dictée, lecture) ou l'écrit dans la
+//! configuration (les autres activités). Ce que la configuration ne sait pas
+//! dire n'est pas écrit : la page le dit.
 
 use std::collections::HashMap;
 
@@ -579,7 +579,7 @@ impl VoxApp {
         app: bool,
         running: bool,
     ) -> ChainState {
-        let chain = catalog::from_config(&self.cfg, activity);
+        let chain = self.chain(activity);
         let langs = catalog::langs(&self.cfg, activity);
         let world = self.world(activity, &langs);
         let steps = catalog::active(activity, &chain, &langs, app);
@@ -652,7 +652,7 @@ impl VoxApp {
     /// fiches), résumé, côte à côte, sans liaisons.
     pub(super) fn assistant_state(&mut self, running: bool) -> ChainState {
         let activity = Activity::Conversation;
-        let chain = catalog::from_config(&self.cfg, activity);
+        let chain = self.chain(activity);
         let langs = catalog::langs(&self.cfg, activity);
         let world = self.world(activity, &langs);
         let a = &self.cfg.assistant;
@@ -747,10 +747,10 @@ impl VoxApp {
                     })
                 }
                 (Slot::Voice, EngineId::Pocket) => {
-                    local_models::pocket_voice_label(if cs.activity == Activity::Reading {
-                        &self.cfg.reader.pocket_voice
+                    local_models::pocket_voice_label(&if cs.activity == Activity::Reading {
+                        self.reading_pocket_voice()
                     } else {
-                        &self.cfg.incoming.local_voice
+                        self.cfg.incoming.local_voice.clone()
                     })
                 }
                 _ => engine_detail(cs.activity, &pick.engine)
@@ -856,7 +856,7 @@ impl VoxApp {
         &mut self,
         activity: Activity,
     ) -> Result<catalog::Chain, catalog::NotLocal> {
-        let chain = catalog::from_config(&self.cfg, activity);
+        let chain = self.chain(activity);
         let langs = catalog::langs(&self.cfg, activity);
         let app = self.cfg.subtitles.app.is_some();
         let world = self.world(activity, &langs);
@@ -900,7 +900,7 @@ impl VoxApp {
                 &self.cfg.incoming.local_voice,
             ),
             Activity::Reading => {
-                LocalModel::pocket_voice(&self.cfg.reader.language, &self.cfg.reader.pocket_voice)
+                LocalModel::pocket_voice(&self.cfg.reader.language, &self.reading_pocket_voice())
             }
             _ => None,
         };
@@ -1017,8 +1017,23 @@ impl VoxApp {
         }
     }
 
-    /// Écrit la chaîne si la configuration sait la dire, et note ce qui a
-    /// changé en plus (ou pourquoi rien n'a changé).
+    /// Chaîne d'une activité telle qu'elle tourne.
+    pub(super) fn chain(&self, activity: Activity) -> Chain {
+        catalog::chain_of(&self.cfg, &self.chains, activity)
+    }
+
+    /// Donne sa chaîne à une activité ([`catalog::set_chain`]) : rien ne
+    /// change si la configuration ne sait pas la dire.
+    pub(super) fn set_chain(
+        &mut self,
+        activity: Activity,
+        chain: Chain,
+    ) -> Result<(), Unrepresentable> {
+        catalog::set_chain(&mut self.cfg, &mut self.chains, activity, chain)
+    }
+
+    /// Garde ou écrit la chaîne, et note ce qui a changé en plus (ou
+    /// pourquoi rien n'a changé).
     pub(super) fn apply_chain(&mut self, activity: Activity, chain: &Chain, changes: &[Change]) {
         self.apply_chain_on(self.cfg.clone(), activity, chain, changes);
     }
@@ -1033,9 +1048,11 @@ impl VoxApp {
         chain: &Chain,
         changes: &[Change],
     ) {
-        match catalog::apply(&mut next, activity, chain) {
+        let mut chains = self.chains.clone();
+        match catalog::set_chain(&mut next, &mut chains, activity, chain.clone()) {
             Ok(()) => {
                 self.cfg = next;
+                self.chains = chains;
                 let text: Vec<String> =
                     changes.iter().filter_map(|c| self.change_text(c)).collect();
                 self.chain_views.get(activity).note =
@@ -1111,12 +1128,6 @@ impl VoxApp {
                     format!("使用口译时不需要{stage}：未做任何更改。"),
                 )
             }
-            Unrepresentable::SharedTranscribeModel => tr(
-                "Ce choix toucherait aussi une autre activité : rien n'a changé.",
-                "This choice would also affect another activity: nothing changed.",
-                "此选择会影响其他功能：未做任何更改。",
-            )
-            .to_owned(),
         }
     }
 
@@ -1443,7 +1454,7 @@ impl VoxApp {
         opened: bool,
     ) {
         // Relue telle qu'écrite : rien de ce que la page montre à la place.
-        let chain = catalog::from_config(&self.cfg, cs.activity);
+        let chain = self.chain(cs.activity);
         let Some(step) = chain.step(slot).cloned() else {
             return;
         };

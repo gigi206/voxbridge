@@ -7,6 +7,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use voxbridge_core::catalog::Activity;
 
 use super::VoxApp;
 use crate::dictation::portal::PortalEvent;
@@ -219,7 +220,7 @@ impl VoxApp {
     /// ses événements (appelé à chaque image).
     pub(super) fn drain_dictation(&mut self, ctx: &egui::Context) {
         let wanted = self.cfg.dictation.enabled;
-        let settings = DictationSettings::from_config(&self.cfg);
+        let settings = DictationSettings::new(&self.cfg, &self.chain(Activity::Dictation));
         let tail = self.key_tail.clone();
         let d = &mut self.dictation;
         match (&d.service, wanted) {
@@ -255,13 +256,10 @@ impl VoxApp {
             (Some(service), true) => {
                 if d.applied.as_ref() != Some(&(settings.clone(), tail.clone())) {
                     let key = secrets::gemini_api_key().map(|(key, _)| key);
-                    let reload = d.applied.as_ref().is_none_or(|(old, old_tail)| {
-                        old.engine != settings.engine
-                            || old.language != settings.language
-                            || old.smart != settings.smart
-                            || old.transcribe_model != settings.transcribe_model
-                            || *old_tail != tail
-                    });
+                    let reload = d
+                        .applied
+                        .as_ref()
+                        .is_none_or(|(old, old_tail)| old.reloads(&settings) || *old_tail != tail);
                     service.reconfigure(settings.clone(), key);
                     if reload {
                         d.phase = Phase::Loading;

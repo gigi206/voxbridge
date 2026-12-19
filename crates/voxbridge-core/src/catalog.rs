@@ -5,9 +5,11 @@
 //! sert ou reste en mémoire, avec les choix possibles et leur état. Aucun
 //! libellé ici : des identifiants stables et des états typés, que
 //! l'interface traduit. Les moteurs se construisent dans l'appli : le core ne
-//! dépend d'aucun d'eux. Jusqu'à la nouvelle configuration, les chaînes se
-//! lisent dans `config.toml` ([`Chains::from_config`]) et s'y projettent
-//! ([`Chains::apply`]) : l'exécution lit encore [`AppConfig`].
+//! dépend d'aucun d'eux. La dictée et la lecture tournent sur leur chaîne
+//! ([`Activity::runs_on_chain`], [`chain_of`]) ; les autres activités se
+//! projettent encore dans [`AppConfig`] ([`Chains::project`]), que leur
+//! exécution lit. Un `config.toml` se reprend en chaînes
+//! ([`Chains::from_config`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,10 +18,10 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    AppConfig, Capability, DEFAULT_TEXT_MODEL, DEFAULT_TRANSCRIBE_MODEL, DEFAULT_TRANSLATE_MODEL,
-    DEFAULT_TTS_MODELS, DecisionEndpoint, DecisionRef, DictationEngine, EngineKind, HibikiWeights,
-    Lang, LocalAsr, LocalVoice, ReaderEngine, ServiceConfig, Side, SpeakerEngine, SubtitleEngine,
-    TriageConfig, TriageProtocol,
+    AppConfig, Capability, DEFAULT_GEMINI_VOICE, DEFAULT_TEXT_MODEL, DEFAULT_TRANSCRIBE_MODEL,
+    DEFAULT_TRANSLATE_MODEL, DEFAULT_TTS_MODELS, DecisionEndpoint, DecisionRef, DictationEngine,
+    EngineKind, HibikiWeights, Lang, LocalAsr, LocalVoice, POCKET_DEFAULT_VOICE, ReaderEngine,
+    ServiceConfig, Side, SpeakerEngine, SubtitleEngine, TriageConfig, TriageProtocol,
 };
 use crate::local_decision::managed_port;
 use crate::offers::{self, State};
@@ -126,6 +128,14 @@ impl Activity {
             Self::Dictation => slot == Slot::Correct,
             Self::Reading => false,
         }
+    }
+
+    /// Tourne sur sa chaîne enregistrée, dans l'interface comme à
+    /// l'exécution : ses choix ne passent plus par l'ancienne configuration,
+    /// qui ne sait pas dire un service. Les autres activités y sont encore
+    /// projetées ([`Chains::project`]).
+    pub fn runs_on_chain(self) -> bool {
+        matches!(self, Self::Dictation | Self::Reading)
     }
 
     /// Emplacements de cette activité, dans l'ordre de la chaîne.
@@ -585,9 +595,58 @@ pub struct Step {
     /// retrouver en y revenant).
     #[serde(default, rename = "models", skip_serializing_if = "BTreeMap::is_empty")]
     pub remembered: BTreeMap<EngineId, String>,
-    /// Voix choisie ici, par moteur (Pocket : « estelle »).
+    /// Voix choisie ici, par moteur ou modèle ([`VoiceKey`]) : celle du
+    /// choix, de ses relais et des moteurs retenus en sommeil.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub voices: BTreeMap<EngineId, String>,
+    pub voices: BTreeMap<VoiceKey, String>,
+}
+
+/// Ce à quoi se rattache une voix choisie : un moteur intégré a la même
+/// liste de voix pour tous ses modèles (Gemini, Pocket), un service une par
+/// modèle. Écrit « moteur » ou « moteur/modèle » (un identifiant de moteur
+/// n'a pas de « / »).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(into = "String", from = "String")]
+pub struct VoiceKey {
+    engine: EngineId,
+    model: Option<String>,
+}
+
+impl VoiceKey {
+    pub fn of(pick: &Pick) -> Self {
+        let model = match pick.engine {
+            EngineId::Service(_) => pick.model.clone(),
+            _ => None,
+        };
+        Self {
+            engine: pick.engine.clone(),
+            model,
+        }
+    }
+}
+
+impl From<VoiceKey> for String {
+    fn from(k: VoiceKey) -> Self {
+        match k.model {
+            Some(m) => format!("{}/{m}", k.engine),
+            None => k.engine.to_string(),
+        }
+    }
+}
+
+impl From<String> for VoiceKey {
+    fn from(s: String) -> Self {
+        match s.split_once('/') {
+            Some((engine, model)) => Self {
+                engine: EngineId::from(engine.to_owned()),
+                model: Some(model.to_owned()),
+            },
+            None => Self {
+                engine: EngineId::from(s),
+                model: None,
+            },
+        }
+    }
 }
 
 impl Step {
@@ -604,6 +663,33 @@ impl Step {
 
     fn with_backups(self, backups: Vec<Pick>) -> Self {
         Self { backups, ..self }
+    }
+
+    /// Voix choisie pour ce choix (le sien, un relais ou un moteur en
+    /// sommeil).
+    pub fn voice(&self, pick: &Pick) -> Option<&str> {
+        self.voices.get(&VoiceKey::of(pick)).map(String::as_str)
+    }
+
+    pub fn set_voice(&mut self, pick: &Pick, voice: impl Into<String>) {
+        self.voices.insert(VoiceKey::of(pick), voice.into());
+    }
+
+    /// Voix de ce choix : celle choisie, sinon celle de départ de son
+    /// moteur (Gemini, Pocket) ; aucune si elle reste à choisir.
+    pub fn voice_or_default(&self, pick: &Pick) -> Option<String> {
+        self.voice(pick)
+            .map(str::to_owned)
+            .or_else(|| match pick.engine {
+                EngineId::Gemini(GeminiFamily::Speech) => Some(DEFAULT_GEMINI_VOICE.to_owned()),
+                EngineId::Pocket => Some(POCKET_DEFAULT_VOICE.to_owned()),
+                _ => None,
+            })
+    }
+
+    /// Le choix, puis ses relais.
+    pub fn picks(&self) -> impl Iterator<Item = &Pick> {
+        std::iter::once(&self.pick).chain(&self.backups)
     }
 
     pub fn role(&self) -> Role {
@@ -725,9 +811,6 @@ pub enum Unrepresentable {
     Missing(Slot),
     /// Cette étape sert en même temps que l'interprète.
     WithInterpreter(Slot),
-    /// Dictée et sous-titres n'ont qu'un modèle de transcription Gemini :
-    /// les deux s'en servent, avec un modèle différent.
-    SharedTranscribeModel,
 }
 
 impl Chains {
@@ -763,80 +846,27 @@ impl Chains {
         }
     }
 
-    /// Projette chaque activité dans `cfg` (ce qu'elle ne sait pas dire :
-    /// activité laissée telle quelle, et signalée).
-    ///
-    /// Le modèle de transcription Gemini est commun à la dictée et aux
-    /// sous-titres : celui qui sert s'écrit ; s'ils servent tous deux avec
-    /// des modèles différents, rien n'est écrit du tout.
-    pub fn apply(&self, cfg: &mut AppConfig) -> Result<(), Vec<(Activity, Unrepresentable)>> {
-        if self.transcribe_conflict() {
-            return Err(vec![(
-                Activity::Conversation,
-                Unrepresentable::SharedTranscribeModel,
-            )]);
-        }
-        let errors = self.project(cfg);
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
-        }
-    }
-
-    /// Projection tolérante, à la lecture d'un fichier : chaque activité qui
-    /// sait se dire est écrite, les autres gardent ce que `cfg` en dit et
-    /// sont signalées. Deux modèles de transcription Gemini qui servent :
-    /// celui de la dictée l'emporte, les sous-titres sont signalés.
+    /// Projection tolérante, à la lecture d'un fichier : chaque activité
+    /// encore projetée qui sait se dire est écrite dans `cfg`, les autres
+    /// gardent ce que `cfg` en dit et sont signalées. Celles qui tournent sur
+    /// leur chaîne n'ont rien à projeter.
     pub fn project(&self, cfg: &mut AppConfig) -> Vec<(Activity, Unrepresentable)> {
-        let mut errors = Vec::new();
-        if self.transcribe_conflict() {
-            errors.push((
-                Activity::Conversation,
-                Unrepresentable::SharedTranscribeModel,
-            ));
-        }
-        let listening = |c: &Chain| transcribe_model(c.on(Slot::Listen)?);
-        // La dictée après les sous-titres : son modèle l'emporte.
-        for activity in Activity::ALL {
-            if let Err(e) = apply(cfg, activity, self.get(activity)) {
-                errors.push((activity, e));
-            }
-        }
-        // Aucune ne s'en sert : celui retenu en sommeil (la dictée d'abord).
-        let used = [&self.dictation, &self.conversation]
+        Activity::ALL
             .into_iter()
-            .any(|c| listening(c).is_some());
-        let dormant = [&self.dictation, &self.conversation]
-            .into_iter()
-            .find_map(|c| {
-                c.step(Slot::Listen)
-                    .and_then(|s| s.gemini_model(GeminiFamily::Transcribe))
-            });
-        if !used && let Some(m) = dormant {
-            cfg.gemini.transcribe_model = m;
-        }
-        errors
+            .filter(|a| !a.runs_on_chain())
+            .filter_map(|a| apply(cfg, a, self.get(a)).err().map(|e| (a, e)))
+            .collect()
     }
 
-    /// La dictée et les sous-titres écoutent tous deux avec Gemini, chacun
-    /// son modèle.
-    fn transcribe_conflict(&self) -> bool {
-        let listening = |c: &Chain| transcribe_model(c.on(Slot::Listen)?);
-        matches!(
-            (listening(&self.dictation), listening(&self.conversation)),
-            (Some(d), Some(c)) if d != c
-        )
-    }
-
-    /// Chaînes à enregistrer après des réglages changés ailleurs (l'ancienne
-    /// interface change `AppConfig`) : une activité inchangée entre `before`
+    /// Chaînes à enregistrer après des réglages changés dans `AppConfig`
+    /// (activités encore projetées) : une activité inchangée entre `before`
     /// et `now` garde sa chaîne telle quelle (moteur inconnu, étape
     /// illisible, réglages en sommeil compris), une activité changée prend
-    /// celle de `now` et garde ses étapes illisibles.
+    /// celle de `now` et garde ses étapes illisibles. Celles qui tournent sur
+    /// leur chaîne la gardent : `AppConfig` n'en dit rien.
     pub fn refresh(&self, before: &AppConfig, now: &AppConfig) -> Chains {
         let mut next = self.clone();
-        for activity in Activity::ALL {
+        for activity in Activity::ALL.into_iter().filter(|a| !a.runs_on_chain()) {
             let then = from_config(before, activity);
             let fresh = from_config(now, activity);
             if then != fresh {
@@ -849,17 +879,41 @@ impl Chains {
     }
 }
 
-fn asr(a: LocalAsr) -> EngineId {
-    match a {
-        LocalAsr::Cohere => EngineId::Cohere,
-        LocalAsr::Nemotron => EngineId::Nemotron,
+impl From<LocalAsr> for EngineId {
+    fn from(a: LocalAsr) -> Self {
+        match a {
+            LocalAsr::Cohere => Self::Cohere,
+            LocalAsr::Nemotron => Self::Nemotron,
+        }
     }
 }
 
-fn reader(v: LocalVoice) -> EngineId {
-    match v {
-        LocalVoice::Pocket => EngineId::Pocket,
-        LocalVoice::Siwis => EngineId::Siwis,
+impl From<LocalVoice> for EngineId {
+    fn from(v: LocalVoice) -> Self {
+        match v {
+            LocalVoice::Pocket => Self::Pocket,
+            LocalVoice::Siwis => Self::Siwis,
+        }
+    }
+}
+
+impl EngineId {
+    /// Reconnaissance de cet ordinateur que fait tourner ce moteur.
+    pub fn local_asr(&self) -> Option<LocalAsr> {
+        match self {
+            Self::Nemotron => Some(LocalAsr::Nemotron),
+            Self::Cohere => Some(LocalAsr::Cohere),
+            _ => None,
+        }
+    }
+
+    /// Voix de cet ordinateur que fait parler ce moteur.
+    pub fn local_voice(&self) -> Option<LocalVoice> {
+        match self {
+            Self::Pocket => Some(LocalVoice::Pocket),
+            Self::Siwis => Some(LocalVoice::Siwis),
+            _ => None,
+        }
     }
 }
 
@@ -938,7 +992,10 @@ fn flow_chain(cfg: &AppConfig, side: Side) -> Chain {
         // Ma voix en local n'a jamais été essayée : la chaîne de l'appli.
         let incoming = &cfg.incoming;
         let (listen, voice) = match side {
-            Side::Incoming => (asr(incoming.local_asr), reader(incoming.local_reader)),
+            Side::Incoming => (
+                EngineId::from(incoming.local_asr),
+                EngineId::from(incoming.local_reader),
+            ),
             Side::Outgoing => (EngineId::Nemotron, EngineId::Pocket),
         };
         let parts = [
@@ -950,8 +1007,7 @@ fn flow_chain(cfg: &AppConfig, side: Side) -> Chain {
             let mut step = Step::new(slot, Pick::engine(engine));
             step.on = local;
             if slot == Slot::Voice && side == Side::Incoming {
-                step.voices
-                    .insert(EngineId::Pocket, cfg.incoming.local_voice.clone());
+                step.set_voice(&Pick::engine(EngineId::Pocket), &cfg.incoming.local_voice);
             }
             chain.steps.push(step);
         }
@@ -970,9 +1026,43 @@ fn listen_step(pick: Pick, transcribe_model: &str) -> Step {
     step
 }
 
-/// Chaîne d'une activité d'après la configuration actuelle, réglages en
-/// sommeil compris (modèle Gemini derrière un moteur local, relais d'un
-/// moteur local, moteur d'une case décochée…).
+/// Chaîne d'une activité : celle enregistrée si elle tourne sur la sienne,
+/// sinon celle que dit la configuration.
+pub fn chain_of(cfg: &AppConfig, chains: &Chains, activity: Activity) -> Chain {
+    if !activity.runs_on_chain() {
+        return from_config(cfg, activity);
+    }
+    let mut chain = chains.get(activity).clone();
+    // Écrite éteinte à la main, une étape qui sert toujours (l'écoute de la
+    // dictée, la voix de la lecture) sert quand même.
+    for step in &mut chain.steps {
+        step.on |= !activity.can_turn_off(step.slot);
+    }
+    chain
+}
+
+/// Donne sa chaîne à une activité : gardée telle quelle si elle tourne sur
+/// la sienne, sinon projetée dans `cfg` (rien n'est écrit si l'ancienne
+/// configuration ne sait pas la dire).
+pub fn set_chain(
+    cfg: &mut AppConfig,
+    chains: &mut Chains,
+    activity: Activity,
+    chain: Chain,
+) -> Result<(), Unrepresentable> {
+    if activity.runs_on_chain() {
+        *chains.get_mut(activity) = chain;
+        Ok(())
+    } else {
+        apply(cfg, activity, &chain)
+    }
+}
+
+/// Chaîne d'une activité d'après la configuration, réglages en sommeil
+/// compris (modèle Gemini derrière un moteur local, relais d'un moteur
+/// local, moteur d'une case décochée…). Pour une activité qui tourne sur sa
+/// chaîne, seulement la reprise d'un `config.toml` et les réglages par
+/// défaut.
 pub fn from_config(cfg: &AppConfig, activity: Activity) -> Chain {
     let g = &cfg.gemini;
     match activity {
@@ -1082,7 +1172,7 @@ pub fn from_config(cfg: &AppConfig, activity: Activity) -> Chain {
             };
             let relays = d
                 .fallback
-                .map(|a| Pick::engine(asr(a)))
+                .map(|a| Pick::engine(a.into()))
                 .into_iter()
                 .collect();
             Chain {
@@ -1103,10 +1193,7 @@ pub fn from_config(cfg: &AppConfig, activity: Activity) -> Chain {
             let r = &cfg.reader;
             // Le choix tel quel : siwis hors du français est remplacé à
             // l'usage ([`active`]), pas ici.
-            let local = Pick::engine(match r.local_voice {
-                LocalVoice::Pocket => EngineId::Pocket,
-                LocalVoice::Siwis => EngineId::Siwis,
-            });
+            let local = Pick::engine(r.local_voice.into());
             let tts: Vec<Pick> = g
                 .tts_models
                 .iter()
@@ -1125,10 +1212,10 @@ pub fn from_config(cfg: &AppConfig, activity: Activity) -> Chain {
                 // Les modèles Gemini dorment derrière la voix locale.
                 ReaderEngine::Local => Step::new(Slot::Voice, local).with_backups(tts),
             };
-            step.voices.insert(EngineId::Pocket, r.pocket_voice.clone());
-            step.voices.insert(
-                EngineId::Gemini(GeminiFamily::Speech),
-                r.gemini_voice.clone(),
+            step.set_voice(&Pick::engine(EngineId::Pocket), &r.pocket_voice);
+            step.set_voice(
+                &Pick::engine(EngineId::Gemini(GeminiFamily::Speech)),
+                &r.gemini_voice,
             );
             Chain {
                 steps: vec![step],
@@ -1204,7 +1291,7 @@ fn apply_flow(cfg: &mut AppConfig, side: Side, c: &Chain) -> Result<(), Unrepres
     let pocket = incoming
         .then(|| c.step(Slot::Voice))
         .flatten()
-        .and_then(|s| s.voices.get(&EngineId::Pocket));
+        .and_then(|s| s.voice(&Pick::engine(EngineId::Pocket)));
     match side {
         Side::Incoming => {
             let i = &mut cfg.incoming;
@@ -1213,7 +1300,7 @@ fn apply_flow(cfg: &mut AppConfig, side: Side, c: &Chain) -> Result<(), Unrepres
                 cfg.gemini.model = m;
             }
             if let Some(v) = pocket {
-                i.local_voice = v.clone();
+                i.local_voice = v.to_owned();
             }
             if let Some(a) = listen {
                 i.local_asr = a;
@@ -1270,12 +1357,6 @@ fn serving(c: &Chain, slot: Slot) -> Result<&Step, Unrepresentable> {
 
 /// Modèle de transcription Gemini, s'il sert (en sommeil, il ne s'écrit
 /// pas : la dictée et les sous-titres le partagent, [`Chains::apply`]).
-fn transcribe_model(listen: &Step) -> Option<String> {
-    (listen.pick.engine == EngineId::Gemini(GeminiFamily::Transcribe))
-        .then(|| listen.pick.model.clone())
-        .flatten()
-}
-
 fn apply_conversation(cfg: &mut AppConfig, c: &Chain) -> Result<(), Unrepresentable> {
     let listen = serving(c, Slot::Listen)?;
     let engine = match listen.pick.engine {
@@ -1386,7 +1467,8 @@ fn apply_conversation(cfg: &mut AppConfig, c: &Chain) -> Result<(), Unrepresenta
     } else {
         sub.speakers = false;
     }
-    if let Some(m) = transcribe_model(listen) {
+    // Choisi, sinon retenu derrière un moteur local.
+    if let Some(m) = listen.gemini_model(GeminiFamily::Transcribe) {
         cfg.gemini.transcribe_model = m;
     }
     if let Some(m) = live.and_then(|l| l.pick.model.clone()) {
@@ -1423,87 +1505,9 @@ fn apply_conversation(cfg: &mut AppConfig, c: &Chain) -> Result<(), Unrepresenta
     Ok(())
 }
 
-fn apply_dictation(cfg: &mut AppConfig, c: &Chain) -> Result<(), Unrepresentable> {
-    let listen = serving(c, Slot::Listen)?;
-    let engine = match listen.pick.engine {
-        EngineId::Gemini(GeminiFamily::Transcribe) => DictationEngine::Gemini,
-        EngineId::Cohere => DictationEngine::Cohere,
-        EngineId::Nemotron => DictationEngine::Nemotron,
-        _ => return Err(wrong(Slot::Listen, &listen.pick)),
-    };
-    let fallback = match listen.backups.as_slice() {
-        [] => None,
-        [b] if b.engine == EngineId::Cohere => Some(LocalAsr::Cohere),
-        [b] if b.engine == EngineId::Nemotron => Some(LocalAsr::Nemotron),
-        _ => return Err(Unrepresentable::Relays(Slot::Listen)),
-    };
-    let correct = match c.step(Slot::Correct) {
-        Some(s) if s.pick.engine == EngineId::Gemini(GeminiFamily::Text) => {
-            no_relays(s)?;
-            Some((s.on, s.pick.model.clone()))
-        }
-        Some(s) => return Err(wrong(Slot::Correct, &s.pick)),
-        None => None,
-    };
-    let d = &mut cfg.dictation;
-    d.engine = engine;
-    d.fallback = fallback;
-    d.correction = correct.as_ref().is_some_and(|(on, _)| *on);
-    if let Some(m) = transcribe_model(listen) {
-        cfg.gemini.transcribe_model = m;
-    }
-    if let Some((_, Some(m))) = correct {
-        cfg.gemini.text_model = m;
-    }
-    Ok(())
-}
-
-fn local_voice(e: &EngineId) -> Option<LocalVoice> {
-    match e {
-        EngineId::Pocket => Some(LocalVoice::Pocket),
-        EngineId::Siwis => Some(LocalVoice::Siwis),
-        _ => None,
-    }
-}
-
-fn apply_reading(cfg: &mut AppConfig, c: &Chain) -> Result<(), Unrepresentable> {
-    let v = serving(c, Slot::Voice)?;
-    let speech = EngineId::Gemini(GeminiFamily::Speech);
-    let mut tts = Vec::new();
-    let mut local = None;
-    let (engine, relays) = if v.pick.engine == speech {
-        tts.extend(v.pick.model.clone());
-        (ReaderEngine::Gemini, v.backups.as_slice())
-    } else {
-        local = Some(local_voice(&v.pick.engine).ok_or_else(|| wrong(Slot::Voice, &v.pick))?);
-        (ReaderEngine::Local, v.backups.as_slice())
-    };
-    // Les modèles Gemini, puis (après Gemini) la voix locale, en dernier.
-    for (i, b) in relays.iter().enumerate() {
-        if b.engine == speech {
-            tts.extend(b.model.clone());
-        } else if engine == ReaderEngine::Gemini && i + 1 == relays.len() {
-            local = Some(local_voice(&b.engine).ok_or(Unrepresentable::Relays(Slot::Voice))?);
-        } else {
-            return Err(Unrepresentable::Relays(Slot::Voice));
-        }
-    }
-    let local = local.ok_or(Unrepresentable::Relays(Slot::Voice))?;
-    let r = &mut cfg.reader;
-    r.engine = engine;
-    r.local_voice = local;
-    if let Some(p) = v.voices.get(&EngineId::Pocket) {
-        r.pocket_voice = p.clone();
-    }
-    if let Some(g) = v.voices.get(&speech) {
-        r.gemini_voice = g.clone();
-    }
-    cfg.gemini.tts_models = tts;
-    Ok(())
-}
-
 /// Projette la chaîne d'une activité dans `cfg` : n'écrit que ce qu'elle
 /// dit, et rien du tout si l'ancienne configuration ne sait pas le dire.
+/// Une activité qui tourne sur sa chaîne n'a rien à projeter.
 pub fn apply(
     cfg: &mut AppConfig,
     activity: Activity,
@@ -1514,8 +1518,7 @@ pub fn apply(
         Activity::MyVoice => apply_flow(&mut next, Side::Outgoing, chain)?,
         Activity::AppAudio => apply_flow(&mut next, Side::Incoming, chain)?,
         Activity::Conversation => apply_conversation(&mut next, chain)?,
-        Activity::Dictation => apply_dictation(&mut next, chain)?,
-        Activity::Reading => apply_reading(&mut next, chain)?,
+        Activity::Dictation | Activity::Reading => {}
     }
     *cfg = next;
     Ok(())
@@ -1611,15 +1614,6 @@ pub fn assistant(chain: &Chain) -> Vec<Step> {
 }
 
 /// Étapes du son qui servent d'après la configuration actuelle.
-pub fn current(cfg: &AppConfig, activity: Activity) -> Vec<Step> {
-    active(
-        activity,
-        &from_config(cfg, activity),
-        &langs(cfg, activity),
-        cfg.subtitles.app.is_some(),
-    )
-}
-
 /// Langues d'une activité d'après la configuration actuelle.
 pub fn langs(cfg: &AppConfig, activity: Activity) -> Langs {
     let flow = |side| {
@@ -1738,25 +1732,22 @@ fn put_reading_voice(c: &mut Chain, pick: Pick) {
         c.steps.push(Step::new(Slot::Voice, pick));
         return;
     };
-    let speech = EngineId::Gemini(GeminiFamily::Speech);
     let all: Vec<Pick> = std::iter::once(step.pick.clone())
         .chain(step.backups.iter().cloned())
         .collect();
-    let mut gemini: Vec<Pick> = all
+    let local = |p: &Pick| p.engine.place() == Place::Local;
+    let mut online: Vec<Pick> = all
         .iter()
-        .filter(|p| p.engine == speech && p.model.is_some())
+        .filter(|p| !local(p) && p.model.is_some())
         .cloned()
         .collect();
-    let old_local = all
-        .iter()
-        .find(|p| local_voice(&p.engine).is_some())
-        .cloned();
-    if local_voice(&pick.engine).is_some() {
-        step.backups = gemini;
+    let old_local = all.iter().find(|p| local(p)).cloned();
+    if local(&pick) {
+        step.backups = online;
     } else {
-        gemini.retain(|p| !p.same_choice(&pick));
-        gemini.extend(old_local);
-        step.backups = gemini;
+        online.retain(|p| !p.same_choice(&pick));
+        online.extend(old_local);
+        step.backups = online;
     }
     step.pick = pick;
     step.on = true;
@@ -2329,6 +2320,17 @@ pub(crate) mod tests {
     use crate::usages::{self, Usage};
     use crate::validate::{Issue, ValidationContext, validate};
 
+    /// Étapes qui servent d'après une configuration d'essai (ses chaînes
+    /// telles qu'elle les dit).
+    fn current(cfg: &AppConfig, activity: Activity) -> Vec<Step> {
+        active(
+            activity,
+            &from_config(cfg, activity),
+            &langs(cfg, activity),
+            cfg.subtitles.app.is_some(),
+        )
+    }
+
     /// Machine et comptes d'un essai.
     struct World {
         key: bool,
@@ -2686,7 +2688,7 @@ pub(crate) mod tests {
     /// Mêmes modèles locaux, mêmes destinations et mêmes services que
     /// `usages`.
     fn agrees_with_usages(cfg: &AppConfig) {
-        let list = usages::usages(cfg);
+        let list = usages::usages(cfg, &Chains::from_config(cfg));
         let usage = |name: &str| list.iter().find(|u| u.name == name).unwrap();
         let mut pairs = vec![
             (Activity::AppAudio, usage("Traduction entrante")),
@@ -2705,7 +2707,7 @@ pub(crate) mod tests {
         let set = |v: Vec<LocalPart>| v.into_iter().collect::<HashSet<_>>();
         assert_eq!(
             catalog_parts(cfg, Activity::Dictation),
-            set(usages::dictation_parts(&cfg.dictation))
+            set(usages::dictation_parts(cfg, &Chains::from_config(cfg)))
         );
         assert_eq!(
             catalog_parts(cfg, Activity::Conversation),
@@ -2851,16 +2853,32 @@ pub(crate) mod tests {
         x
     }
 
+    /// Les champs que seules les activités sur leur chaîne possédaient,
+    /// repris de `from` : plus rien ne les projette.
+    pub(crate) fn with_chain_run_fields(mut x: AppConfig, from: &AppConfig) -> AppConfig {
+        x.dictation.engine = from.dictation.engine;
+        x.dictation.fallback = from.dictation.fallback;
+        x.dictation.correction = from.dictation.correction;
+        x.reader.engine = from.reader.engine;
+        x.reader.local_voice = from.reader.local_voice;
+        x.reader.gemini_voice = from.reader.gemini_voice.clone();
+        x.reader.pocket_voice = from.reader.pocket_voice.clone();
+        x.gemini.tts_models = from.gemini.tts_models.clone();
+        x.gemini.text_model = from.gemini.text_model.clone();
+        x
+    }
+
     /// Configuration → chaînes → fichier → chaînes → configuration : rien ne
-    /// se perd, réglages en sommeil compris.
+    /// se perd, réglages en sommeil compris (la dictée et la lecture restent
+    /// dans leur chaîne).
     fn round_trips(cfg: &AppConfig) {
         let chains = Chains::from_config(cfg);
         let text = toml::to_string(&chains).unwrap();
         let back: Chains = toml::from_str(&text).unwrap();
         assert_eq!(back, chains, "{text}");
         let mut rebuilt = scrubbed(cfg);
-        assert_eq!(back.apply(&mut rebuilt), Ok(()));
-        assert_eq!(&rebuilt, cfg, "{text}");
+        assert_eq!(back.project(&mut rebuilt), []);
+        assert_eq!(&with_chain_run_fields(rebuilt, cfg), cfg, "{text}");
     }
 
     #[test]
@@ -2986,8 +3004,9 @@ engine = "x"
 
     /// « Tout sur cet ordinateur » depuis la configuration de départ, puis
     /// l'assistant éteint.
-    fn all_local(world: &World) -> (AppConfig, Vec<(Activity, NotLocal)>) {
+    fn all_local(world: &World) -> (AppConfig, Chains, Vec<(Activity, NotLocal)>) {
         let mut cfg = AppConfig::default();
+        let mut chains = Chains::default();
         let mut stuck = Vec::new();
         let app = cfg.subtitles.app.is_some();
         for a in [
@@ -2996,23 +3015,33 @@ engine = "x"
             Activity::Dictation,
             Activity::Reading,
         ] {
-            let chain = from_config(&cfg, a);
+            let chain = chain_of(&cfg, &chains, a);
             let langs = langs(&cfg, a);
             match world.with(|cx| keep_local(a, &chain, &langs, app, cx)) {
-                Ok(chain) => apply(&mut cfg, a, &chain).unwrap(),
+                Ok(chain) => set_chain(&mut cfg, &mut chains, a, chain).unwrap(),
                 Err(why) => stuck.push((a, why)),
             }
         }
         cfg.assistant.solicited = false;
         cfg.assistant.auto = false;
-        (cfg, stuck)
+        (cfg, chains, stuck)
+    }
+
+    /// Moteur qui sert à `slot`.
+    fn serving_engine(cfg: &AppConfig, chains: &Chains, a: Activity, slot: Slot) -> EngineId {
+        chain_of(cfg, chains, a)
+            .on(slot)
+            .unwrap()
+            .pick
+            .engine
+            .clone()
     }
 
     /// Rien de ce qui passe sur cet ordinateur ne partira en ligne, même
     /// une fois une clé ajoutée.
     #[test]
     fn going_local_sends_nothing_online_even_with_a_key() {
-        let (cfg, stuck) = all_local(&World::ready());
+        let (cfg, chains, stuck) = all_local(&World::ready());
         assert_eq!(stuck, vec![]);
         for names in [
             &[usages::INCOMING][..],
@@ -3024,21 +3053,21 @@ engine = "x"
             &[usages::DICTATION, usages::DICTATION_FIX],
             &[usages::READING],
         ] {
-            let online = usages::online(&cfg, names, |_| true);
+            let online = usages::online(&cfg, &chains, names, |_| true);
             assert_eq!(online, usages::Online::default(), "{names:?}");
         }
-        for u in usages::usages(&cfg) {
+        for u in usages::usages(&cfg, &chains) {
             if u.name.starts_with("Assistant") {
                 assert!(!u.active, "{}", u.name);
             }
         }
         // Seule exception : le résumé, fait sur demande, garde son modèle
         // de texte en ligne (aucun ne tourne ici).
-        let recap = usages::online(&cfg, &[usages::RECAP], |_| true);
+        let recap = usages::online(&cfg, &chains, &[usages::RECAP], |_| true);
         assert_eq!(recap.main, vec!["Google".to_owned()]);
         // Aucun relais vers lui-même : celui de la dictée ne sert que
         // derrière Gemini.
-        let dictation = usages::usages(&cfg)
+        let dictation = usages::usages(&cfg, &chains)
             .into_iter()
             .find(|u| u.name == usages::DICTATION)
             .unwrap();
@@ -3046,8 +3075,15 @@ engine = "x"
         // Le premier moteur local de chaque étape (le plus léger).
         assert_eq!(cfg.incoming.flow.engine, EngineKind::Local);
         assert_eq!(cfg.subtitles.engine, SubtitleEngine::Nemotron);
-        assert_eq!(cfg.dictation.engine, DictationEngine::Nemotron);
-        assert_eq!(cfg.reader.engine, ReaderEngine::Local);
+        let (d, r) = (Activity::Dictation, Activity::Reading);
+        assert_eq!(
+            serving_engine(&cfg, &chains, d, Slot::Listen),
+            EngineId::Nemotron
+        );
+        assert_eq!(
+            serving_engine(&cfg, &chains, r, Slot::Voice).place(),
+            Place::Local
+        );
         // Rien n'est allumé au passage.
         let start = AppConfig::default();
         assert_eq!(cfg.dictation.enabled, start.dictation.enabled);
@@ -3060,7 +3096,7 @@ engine = "x"
             Activity::Dictation,
             Activity::Reading,
         ] {
-            let chain = from_config(&cfg, a);
+            let chain = chain_of(&cfg, &chains, a);
             let again = World::ready()
                 .with(|cx| keep_local(a, &chain, &langs(&cfg, a), app, cx))
                 .unwrap();
@@ -3076,7 +3112,7 @@ engine = "x"
             gpu: false,
             ..World::ready()
         };
-        let (cfg, stuck) = all_local(&world);
+        let (cfg, chains, stuck) = all_local(&world);
         assert_eq!(
             stuck,
             vec![(
@@ -3088,7 +3124,8 @@ engine = "x"
             )]
         );
         assert_ne!(cfg.incoming.flow.engine, EngineKind::Local);
-        assert_eq!(cfg.reader.engine, ReaderEngine::Local);
+        let voice = serving_engine(&cfg, &chains, Activity::Reading, Slot::Voice);
+        assert_eq!(voice.place(), Place::Local);
     }
 
     fn offers_for(cfg: &AppConfig, a: Activity, slot: Slot, world: &World) -> Vec<Offer> {
@@ -3458,27 +3495,54 @@ engine = "x"
         let cfg = AppConfig::default();
         let r = Activity::Reading;
         let chain = from_config(&cfg, r);
-        let (local, _) = choose(r, &chain, Slot::Voice, Pick::engine(EngineId::Pocket));
-        let mut x = cfg.clone();
-        apply(&mut x, r, &local).unwrap();
-        assert_eq!(x.reader.engine, ReaderEngine::Local);
-        assert_eq!(x.gemini.tts_models, cfg.gemini.tts_models);
-        let (second, _) = choose(
-            r,
-            &local,
-            Slot::Voice,
-            Pick::gemini(GeminiFamily::Speech, &cfg.gemini.tts_models[1]),
-        );
-        apply(&mut x, r, &second).unwrap();
-        assert_eq!(x.reader.engine, ReaderEngine::Gemini);
+        let tts: Vec<Pick> = cfg
+            .gemini
+            .tts_models
+            .iter()
+            .map(|m| Pick::gemini(GeminiFamily::Speech, m))
+            .collect();
+        let pocket = Pick::engine(EngineId::Pocket);
+        let voice = |c: &Chain| {
+            let s = c.step(Slot::Voice).unwrap();
+            (s.pick.clone(), s.backups.clone())
+        };
+        // La voix locale en tête : les modèles Gemini dorment derrière.
+        let (local, _) = choose(r, &chain, Slot::Voice, pocket.clone());
+        assert_eq!(voice(&local), (pocket.clone(), tts.clone()));
+        // Un modèle Gemini : les autres puis la voix locale le relaient.
+        let (second, _) = choose(r, &local, Slot::Voice, tts[1].clone());
         assert_eq!(
-            x.gemini.tts_models,
-            vec![
-                cfg.gemini.tts_models[1].clone(),
-                cfg.gemini.tts_models[0].clone()
-            ]
+            voice(&second),
+            (tts[1].clone(), vec![tts[0].clone(), pocket.clone()])
         );
-        assert_eq!(x.reader.local_voice, LocalVoice::Pocket);
+        // Un service : les voix en ligne, puis la voix locale, en dernier.
+        let service = Pick::new(EngineId::Service("s1".into()), Some("voix".into()));
+        let (third, _) = choose(r, &second, Slot::Voice, service.clone());
+        assert_eq!(
+            voice(&third),
+            (service, vec![tts[1].clone(), tts[0].clone(), pocket])
+        );
+    }
+
+    #[test]
+    fn voices_belong_to_an_engine_or_to_a_service_model() {
+        let mut step = Step::new(Slot::Voice, Pick::engine(EngineId::Pocket));
+        let gemini = |m: &str| Pick::gemini(GeminiFamily::Speech, m);
+        let service = |m: &str| Pick::new(EngineId::Service("s1".into()), Some(m.into()));
+        step.set_voice(&gemini("flash"), "Kore");
+        step.set_voice(&service("kokoro"), "ff_siwis");
+        step.set_voice(&service("hexgrad/kokoro-82m"), "af_bella");
+        // Une voix Gemini vaut pour tous ses modèles, pas celle d'un service.
+        assert_eq!(step.voice(&gemini("pro")), Some("Kore"));
+        assert_eq!(step.voice(&service("kokoro")), Some("ff_siwis"));
+        assert_eq!(step.voice(&service("eleven")), None);
+        // Relue telle quelle, « / » d'un modèle compris.
+        let text = toml::to_string(&step).unwrap();
+        assert!(
+            text.contains("\"service:s1/hexgrad/kokoro-82m\" = \"af_bella\""),
+            "{text}"
+        );
+        assert_eq!(toml::from_str::<Step>(&text).unwrap(), step);
     }
 
     /// Tout choix mesuré (ni « non essayé », ni langue, ni réservé) se
@@ -3491,7 +3555,7 @@ engine = "x"
         };
         let mut checked = 0;
         for cfg in configs().into_iter().step_by(37) {
-            for a in Activity::ALL {
+            for a in Activity::ALL.into_iter().filter(|a| !a.runs_on_chain()) {
                 let chain = from_config(&cfg, a);
                 for &slot in a.slots() {
                     for o in offers_for(&cfg, a, slot, &world) {
@@ -3522,48 +3586,43 @@ engine = "x"
     }
 
     #[test]
-    fn one_transcription_model_for_dictation_and_subtitles() {
+    fn dictation_and_subtitles_each_keep_their_transcription_model() {
         let mut cfg = AppConfig::default();
         cfg.dictation.engine = DictationEngine::Gemini;
         cfg.subtitles.engine = SubtitleEngine::Gemini;
         let d = Activity::Dictation;
-        let other = |chains: &Chains| {
-            let mut chains = chains.clone();
-            let (c, _) = choose(
-                d,
-                chains.get(d),
-                Slot::Listen,
-                Pick::gemini(GeminiFamily::Transcribe, "gemini-autre"),
-            );
-            *chains.get_mut(d) = c;
-            chains
-        };
-        // Les deux s'en servent, avec deux modèles : rien n'est écrit.
-        let chains = other(&Chains::from_config(&cfg));
+        let mut chains = Chains::from_config(&cfg);
+        let pick = Pick::gemini(GeminiFamily::Transcribe, "gemini-autre");
+        *chains.get_mut(d) = choose(d, chains.get(d), Slot::Listen, pick.clone()).0;
+        // La projection n'écrit que celui des sous-titres.
         let mut x = cfg.clone();
-        assert_eq!(
-            chains.apply(&mut x),
-            Err(vec![(
-                Activity::Conversation,
-                Unrepresentable::SharedTranscribeModel
-            )])
-        );
+        assert_eq!(chains.project(&mut x), []);
         assert_eq!(x, cfg);
-        // Les sous-titres écoutent en local : le modèle de la dictée gagne,
-        // celui retenu en sommeil derrière Nemotron ne l'écrase pas.
-        for subtitles in [SubtitleEngine::Nemotron, SubtitleEngine::Cohere] {
-            cfg.subtitles.engine = subtitles;
-            let mut x = cfg.clone();
-            assert_eq!(other(&Chains::from_config(&cfg)).apply(&mut x), Ok(()));
-            assert_eq!(x.gemini.transcribe_model, "gemini-autre");
-            let c = Activity::Conversation;
-            assert_eq!(apply(&mut x, c, &from_config(&cfg, c)), Ok(()));
-            assert_eq!(x.gemini.transcribe_model, "gemini-autre");
-        }
+        // Un autre modèle pour les sous-titres : la dictée garde le sien.
+        let mut now = x.clone();
+        now.gemini.transcribe_model = "gemini-sous-titres".into();
+        let next = chains.refresh(&x, &now);
+        assert_eq!(next.get(d).step(Slot::Listen).unwrap().pick, pick);
+        assert_eq!(chain_of(&now, &next, d), *next.get(d));
+        let c = Activity::Conversation;
+        let listen = chain_of(&now, &next, c)
+            .step(Slot::Listen)
+            .unwrap()
+            .pick
+            .clone();
+        assert_eq!(
+            listen,
+            Pick::gemini(GeminiFamily::Transcribe, "gemini-sous-titres")
+        );
+        // Derrière un moteur local, celui retenu en sommeil s'écrit.
+        cfg.subtitles.engine = SubtitleEngine::Nemotron;
+        let mut x = scrubbed(&cfg);
+        assert_eq!(apply(&mut x, c, &from_config(&cfg, c)), Ok(()));
+        assert_eq!(x.gemini.transcribe_model, cfg.gemini.transcribe_model);
     }
 
     /// Une étape qui sert : emplacement, choix, relais effectifs et voix.
-    type Serving = (Slot, Pick, Vec<Pick>, BTreeMap<EngineId, String>);
+    type Serving = (Slot, Pick, Vec<Pick>, BTreeMap<VoiceKey, String>);
 
     /// Ce qui sert d'une chaîne (les modèles retenus en sommeil ne comptent
     /// pas).
@@ -3591,7 +3650,7 @@ engine = "x"
         grid.push(AppConfig::default());
         let (mut compared, mut refused) = (0, 0);
         for cfg in &grid {
-            for a in Activity::ALL {
+            for a in Activity::ALL.into_iter().filter(|a| !a.runs_on_chain()) {
                 let chain = from_config(cfg, a);
                 for &slot in a.slots() {
                     let mut results: Vec<(Chain, bool)> = offers_for(cfg, a, slot, &world)
@@ -3637,9 +3696,16 @@ engine = "x"
         ] {
             let chain = from_config(&cfg, a);
             assert_eq!(switch(a, &chain, slot, false), (chain.clone(), Vec::new()));
-            // Écrite éteinte à la main : jamais projetée.
+            // Écrite éteinte à la main : jamais projetée, ou elle sert quand
+            // même (activité sur sa chaîne).
             let mut off = chain.clone();
             off.step_mut(slot).unwrap().on = false;
+            if a.runs_on_chain() {
+                let mut chains = Chains::default();
+                *chains.get_mut(a) = off;
+                assert_eq!(chain_of(&cfg, &chains, a), chain);
+                continue;
+            }
             let mut x = cfg.clone();
             assert_eq!(apply(&mut x, a, &off), Err(Unrepresentable::Missing(slot)));
             assert_eq!(x, cfg);

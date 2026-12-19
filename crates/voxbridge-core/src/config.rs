@@ -309,12 +309,14 @@ pub struct GeminiConfig {
     /// Traduction des sous-titres.
     pub subtitles_model: String,
     /// Lecture à voix haute : le suivant prend le relais quand le quota du
-    /// jour du précédent est épuisé.
-    pub tts_models: Vec<String>,
-    /// Dictée (transcription en direct).
+    /// jour du précédent est épuisé. Reprise seulement : la chaîne de la
+    /// lecture fait foi ([`crate::catalog::chain_of`]).
+    pub(crate) tts_models: Vec<String>,
+    /// Transcription en direct : sous-titres et conversation (la dictée :
+    /// reprise seulement, sa chaîne fait foi).
     pub transcribe_model: String,
-    /// Correction de la dictée.
-    pub text_model: String,
+    /// Correction de la dictée. Reprise seulement : la chaîne fait foi.
+    pub(crate) text_model: String,
 }
 
 impl Default for GeminiConfig {
@@ -402,21 +404,22 @@ impl LocalVoice {
     }
 }
 
-/// Lecture à voix haute.
+/// Lecture à voix haute. Moteur et voix : reprise seulement, la chaîne de la
+/// lecture fait foi ([`crate::catalog::chain_of`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReaderConfig {
-    pub engine: ReaderEngine,
+    pub(crate) engine: ReaderEngine,
     /// Voix locale choisie, jamais remplacée par une autre (siwis : français
     /// seulement, Pocket lit ailleurs).
-    pub local_voice: LocalVoice,
+    pub(crate) local_voice: LocalVoice,
     /// Voix de la bibliothèque Gemini TTS (`voxbridge voices`).
-    pub gemini_voice: String,
+    pub(crate) gemini_voice: String,
     /// Langue du texte lu : une de [`POCKET_LANGUAGES`], variante régionale
     /// possible (« pt-PT ») pour les voix Gemini.
     pub language: Lang,
     /// Voix Pocket (nom Kyutai, « estelle »).
-    pub pocket_voice: String,
+    pub(crate) pocket_voice: String,
     /// `node.name` de la sortie (défaut : sortie par défaut).
     pub output: Option<String>,
 }
@@ -523,22 +526,24 @@ impl LocalAsr {
 }
 
 /// Dictée : maintenir le raccourci, parler, relâcher ; le texte est tapé
-/// dans la fenêtre active.
+/// dans la fenêtre active. Moteur, relais et correction : reprise
+/// seulement, la chaîne de la dictée fait foi
+/// ([`crate::catalog::chain_of`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DictationConfig {
     /// Raccourci actif.
     pub enabled: bool,
-    pub engine: DictationEngine,
+    pub(crate) engine: DictationEngine,
     /// Moteur local qui prend le relais quand Gemini échoue (réseau, refus),
     /// s'il est installé.
-    pub fallback: Option<LocalAsr>,
+    pub(crate) fallback: Option<LocalAsr>,
     /// Langue parlée (BCP-47, ou « auto »).
     pub language: Lang,
     /// Gemini : mise en forme (SMART) au lieu du mot à mot (VERBATIM).
     pub smart: bool,
     /// Correction du texte par un modèle texte Gemini (`gemini.text_model`).
-    pub correction: bool,
+    pub(crate) correction: bool,
     /// Attente maximale de la correction, puis texte brut.
     pub correction_timeout_ms: u32,
     /// `node.name` du micro (défaut : source par défaut).

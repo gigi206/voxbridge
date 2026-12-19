@@ -454,7 +454,7 @@ impl VoxApp {
             |_| {},
         );
         ui.add_space(12.0);
-        let list = usages::usages(&self.cfg);
+        let list = usages::usages(&self.cfg, &self.chains);
         let ready = self.engine_ready();
         let services = self.cfg.services.clone();
         // Où part ce moteur : Google, le nom du service, cet ordinateur.

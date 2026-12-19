@@ -397,7 +397,7 @@ impl VoxApp {
             ),
         );
         ui.add_space(26.0);
-        let list = usages::usages(&self.cfg);
+        let list = usages::usages(&self.cfg, &self.chains);
         self.online_part(ui, ctx, &list);
         ui.add_space(34.0);
         self.local_part(ui, ctx, &list);
@@ -1356,7 +1356,8 @@ mod tests {
             assert!(usage_page(name).is_some(), "{name}");
         }
         // Les usages que la configuration produit : tous connus.
-        for u in usages::usages(&voxbridge_core::config::AppConfig::default()) {
+        let cfg = voxbridge_core::config::AppConfig::default();
+        for u in usages::usages(&cfg, &voxbridge_core::catalog::Chains::default()) {
             assert!(usage_page(u.name).is_some(), "{}", u.name);
         }
     }

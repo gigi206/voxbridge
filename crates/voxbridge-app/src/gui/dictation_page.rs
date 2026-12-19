@@ -4,8 +4,8 @@
 //! Le service lui-même : [`super::dictation`].
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Ui, vec2};
-use voxbridge_core::catalog::{Activity, Availability, EngineId, Pick, Slot};
-use voxbridge_core::config::{DictationEngine, LocalAsr};
+use voxbridge_core::catalog::{Activity, Availability, EngineId, GeminiFamily, Pick, Slot};
+use voxbridge_core::config::LocalAsr;
 use voxbridge_core::offers::State;
 
 use super::VoxApp;
@@ -13,7 +13,9 @@ use super::chain::{ChainState, Need, Part, Tile, TileKind};
 use super::dictation::Phase;
 use super::languages;
 use super::local_models::LocalModel;
-use crate::dictation::{CorrectionResult, Outcome, Skip, launcher, portal};
+use crate::dictation::{
+    CorrectionResult, DictationSettings, Outcome, Skip, launcher, listener_name, portal,
+};
 use crate::i18n::{self, number, tr};
 use crate::icons;
 use crate::kit::{self, Button};
@@ -116,6 +118,11 @@ pub(super) fn setup_items(i: &SetupInputs) -> Vec<SetupItem> {
 }
 
 impl VoxApp {
+    /// La dictée telle que sa chaîne la fait tourner.
+    fn dictation_settings(&self) -> DictationSettings {
+        DictationSettings::new(&self.cfg, &self.chain(ACTIVITY))
+    }
+
     /// La page entière.
     pub(super) fn dictation_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         // Micros, lanceur et autorisation se relisent d'eux-mêmes.
@@ -231,8 +238,9 @@ impl VoxApp {
 
     fn dictation_language(&mut self, ui: &mut Ui) {
         let p = pal();
+        let s = self.dictation_settings();
+        let local = s.listen.as_ref().and_then(|l| l.engine.local_asr());
         let d = &mut self.cfg.dictation;
-        let local = d.engine.local();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(
@@ -249,9 +257,9 @@ impl VoxApp {
                 );
             });
         });
-        // Le relais ne sert que derrière Gemini : il doit connaître la langue.
-        if local.is_none()
-            && let Some(relay) = d.fallback
+        // Le relais ne sert que derrière un moteur en ligne : il doit
+        // connaître la langue.
+        if let Some(relay) = local_relay(&s)
             && relay.language(&d.language).is_none()
         {
             ui.add_space(6.0);
@@ -286,11 +294,10 @@ impl VoxApp {
     fn dictation_tiles(&mut self, cs: &ChainState) -> Vec<Tile> {
         let mut tiles = vec![self.mic_tile(self.cfg.dictation.mic.as_ref())];
         let mut engines = self.engine_tiles(cs);
-        let d = &self.cfg.dictation;
+        let s = self.dictation_settings();
         for tile in &mut engines {
             if tile.kind == TileKind::Engine(Slot::Listen)
-                && d.engine == DictationEngine::Gemini
-                && let Some(relay) = d.fallback
+                && let Some(relay) = local_relay(&s)
             {
                 let name = relay.name();
                 tile.detail = tr(
@@ -302,7 +309,7 @@ impl VoxApp {
         }
         tiles.extend(engines);
         // Correction éteinte : son étape reste là, pour la rallumer.
-        if !d.correction {
+        if s.correction.is_none() {
             tiles.push(Tile {
                 kind: TileKind::Engine(Slot::Correct),
                 icon: icons::PENCIL_SIMPLE,
@@ -359,8 +366,9 @@ impl VoxApp {
     /// Sous la liste de l'écoute : la forme du texte et le relais (Gemini),
     /// ou comment bien commencer (Nemotron).
     fn listen_options(&mut self, ui: &mut Ui) {
-        match self.cfg.dictation.engine {
-            DictationEngine::Gemini => {
+        let listen = self.dictation_settings().listen.map(|p| p.engine);
+        match listen {
+            Some(EngineId::Gemini(GeminiFamily::Transcribe)) => {
                 ui.add_space(6.0);
                 kit::list_label(ui, tr("Texte écrit", "Written text", "写出的文字"));
                 let smart = &mut self.cfg.dictation.smart;
@@ -394,7 +402,7 @@ impl VoxApp {
                 );
                 self.relay_rows(ui);
             }
-            DictationEngine::Nemotron => {
+            Some(EngineId::Nemotron) => {
                 ui.add_space(6.0);
                 kit::list_note(
                     ui,
@@ -405,7 +413,7 @@ impl VoxApp {
                     ),
                 );
             }
-            DictationEngine::Cohere => {}
+            _ => {}
         }
     }
 
@@ -421,7 +429,7 @@ impl VoxApp {
             ),
         );
         let cs = self.registry_state(ACTIVITY, false, false);
-        let current = self.cfg.dictation.fallback;
+        let current = local_relay(&self.dictation_settings());
         let mut chosen = None;
         if kit::choice(
             ui,
@@ -441,8 +449,7 @@ impl VoxApp {
             chosen = Some(None);
         }
         for relay in [LocalAsr::Nemotron, LocalAsr::Cohere] {
-            let engine = relay_engine(relay);
-            let badge = self.pick_badge(&cs, Slot::Listen, &Pick::engine(engine.clone()));
+            let badge = self.pick_badge(&cs, Slot::Listen, &Pick::engine(relay.into()));
             let detail = match relay {
                 LocalAsr::Nemotron => tr("Le plus rapide.", "The fastest.", "最快。"),
                 LocalAsr::Cohere => tr(
@@ -466,7 +473,11 @@ impl VoxApp {
             }
         }
         if let Some(relay) = chosen {
-            self.cfg.dictation.fallback = relay;
+            let mut chain = self.chain(ACTIVITY);
+            if let Some(step) = chain.steps.iter_mut().find(|s| s.slot == Slot::Listen) {
+                step.backups = relay.map(|r| Pick::engine(r.into())).into_iter().collect();
+            }
+            self.apply_chain(ACTIVITY, &chain, &[]);
         }
         kit::list_note(
             ui,
@@ -480,10 +491,13 @@ impl VoxApp {
 
     /// En tête de la liste de la correction : l'allumer ou l'éteindre.
     fn correction_switch(&mut self, ui: &mut Ui) {
-        let d = &mut self.cfg.dictation;
+        let mut chain = self.chain(ACTIVITY);
+        let Some(step) = chain.steps.iter_mut().find(|s| s.slot == Slot::Correct) else {
+            return;
+        };
         if kit::check(
             ui,
-            d.correction,
+            step.on,
             tr("Allumée", "On", "开启"),
             tr(
                 "Orthographe, accords et ponctuation revus avant d'être écrits. Relisez : un mot mal reconnu peut devenir un autre mot plausible.",
@@ -494,14 +508,15 @@ impl VoxApp {
         )
         .clicked()
         {
-            d.correction = !d.correction;
+            step.on = !step.on;
+            self.apply_chain(ACTIVITY, &chain, &[]);
         }
         ui.add_space(4.0);
     }
 
     /// Sous la liste de la correction : combien l'attendre.
     fn correction_wait(&mut self, ui: &mut Ui) {
-        if !self.cfg.dictation.correction {
+        if self.dictation_settings().correction.is_none() {
             return;
         }
         let p = pal();
@@ -646,16 +661,15 @@ impl VoxApp {
         Some((text, no_key))
     }
 
-    /// Modèles du relais choisi qui manquent (Gemini écoute).
+    /// Modèles du relais choisi qui manquent (écoute en ligne).
     fn relay_missing(&mut self) -> Vec<LocalModel> {
-        let d = &self.cfg.dictation;
-        let Some(relay) = d.fallback.filter(|_| d.engine == DictationEngine::Gemini) else {
+        let Some(relay) = local_relay(&self.dictation_settings()) else {
             return Vec::new();
         };
         let langs = voxbridge_core::catalog::langs(&self.cfg, ACTIVITY);
         let hibiki = self.cfg.hibiki.weights;
         let mut out = Vec::new();
-        for (part, _) in relay_engine(relay).parts(ACTIVITY, &langs, hibiki) {
+        for (part, _) in EngineId::from(relay).parts(ACTIVITY, &langs, hibiki) {
             for model in LocalModel::of_part(part) {
                 if !out.contains(&model) && !self.local_model_present(model) {
                     out.push(model);
@@ -887,7 +901,8 @@ impl VoxApp {
                     }
                     if let Some(engine) = &d.engine
                         && self.cfg.dictation.enabled
-                        && *engine != engine_name(self.cfg.dictation.engine)
+                        && let Some(listen) = self.dictation_settings().listen
+                        && *engine != listener_name(&listen)
                     {
                         ui.add_space(6.0);
                         ui.label(
@@ -1222,19 +1237,9 @@ fn outcome_view(ui: &mut Ui, o: &Outcome) {
 }
 
 /// Nom du moteur tel que le service le donne quand il est prêt.
-fn engine_name(engine: DictationEngine) -> &'static str {
-    match engine {
-        DictationEngine::Gemini => "Gemini",
-        DictationEngine::Cohere => "Cohere",
-        DictationEngine::Nemotron => "Nemotron",
-    }
-}
-
-fn relay_engine(relay: LocalAsr) -> EngineId {
-    match relay {
-        LocalAsr::Nemotron => EngineId::Nemotron,
-        LocalAsr::Cohere => EngineId::Cohere,
-    }
+/// Premier relais de cet ordinateur derrière l'écoute.
+fn local_relay(s: &DictationSettings) -> Option<LocalAsr> {
+    s.relays.iter().find_map(|p| p.engine.local_asr())
 }
 
 /// Développement : la mise en route vue comme chez l'utilisateur, tout
@@ -1343,10 +1348,10 @@ mod tests {
         assert_eq!(keys().status(), Status::Done);
     }
 
-    /// Tout ce que les listes de la Dictée laissent prendre s'écrit dans la
-    /// configuration et s'y relit : écoute, correction, relais.
+    /// Tout ce que les listes de la Dictée laissent prendre se garde dans sa
+    /// chaîne et sert tel quel : écoute, correction, relais.
     #[test]
-    fn every_dictation_pick_is_written_and_read_back() {
+    fn every_dictation_pick_is_kept_and_served() {
         let listing = [
             GeminiModel {
                 id: "gemini-9-transcribe-live".into(),
@@ -1371,48 +1376,54 @@ mod tests {
             gpu_fits: &|_| true,
             hibiki: Default::default(),
         };
-        let cfg = AppConfig::default();
+        let mut cfg = AppConfig::default();
+        let mut chains = catalog::Chains::default();
         let mut tried = 0;
         for slot in [Slot::Listen, Slot::Correct] {
-            let chain = catalog::from_config(&cfg, ACTIVITY);
+            let chain = catalog::chain_of(&cfg, &chains, ACTIVITY);
             let langs = catalog::langs(&cfg, ACTIVITY);
             let offers: Vec<Offer> = catalog::offers(ACTIVITY, slot, &chain, &langs, false, &cx);
             for offer in offers
                 .iter()
                 .filter(|o| super::super::chain::selectable(&o.availability))
             {
-                let chain = catalog::from_config(&cfg, ACTIVITY);
-                let (next, _) = catalog::choose(ACTIVITY, &chain, slot, offer.pick.clone());
-                let mut written = cfg.clone();
-                catalog::apply(&mut written, ACTIVITY, &next)
+                let chain = catalog::chain_of(&cfg, &chains, ACTIVITY);
+                let (mut next, _) = catalog::choose(ACTIVITY, &chain, slot, offer.pick.clone());
+                for step in &mut next.steps {
+                    step.on = true;
+                }
+                catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, next)
                     .unwrap_or_else(|e| panic!("{slot:?} {:?} : {e:?}", offer.pick));
-                let read = catalog::from_config(&written, ACTIVITY);
-                let step = read.on(slot).expect("l'étape choisie sert");
+                let s = DictationSettings::new(&cfg, &catalog::chain_of(&cfg, &chains, ACTIVITY));
+                let served = match slot {
+                    Slot::Listen => s.listen.clone(),
+                    _ => s.correction.as_ref().map(|c| c.pick.clone()),
+                };
                 assert!(
-                    step.pick.same_choice(&offer.pick),
-                    "{slot:?} : {:?} relu {:?}",
-                    offer.pick,
-                    step.pick
+                    served.as_ref().is_some_and(|p| p.same_choice(&offer.pick)),
+                    "{slot:?} : {:?} sert {served:?}",
+                    offer.pick
                 );
                 tried += 1;
-                // Le relais de Gemini, aux trois valeurs que la liste propose.
-                if slot == Slot::Listen && written.dictation.engine == DictationEngine::Gemini {
+                // Les relais, aux trois valeurs que la liste propose : ils ne
+                // servent que derrière une écoute en ligne.
+                if slot == Slot::Listen {
                     for relay in [None, Some(LocalAsr::Nemotron), Some(LocalAsr::Cohere)] {
-                        written.dictation.fallback = relay;
-                        let read = catalog::from_config(&written, ACTIVITY);
-                        let mut again = written.clone();
-                        catalog::apply(&mut again, ACTIVITY, &read).unwrap();
-                        assert_eq!(again.dictation.fallback, relay);
-                        let backups: Vec<EngineId> = read
-                            .step(Slot::Listen)
-                            .unwrap()
-                            .backups
-                            .iter()
-                            .map(|p| p.engine.clone())
-                            .collect();
+                        let mut chain = catalog::chain_of(&cfg, &chains, ACTIVITY);
+                        chain.steps[0].backups =
+                            relay.map(|r| Pick::engine(r.into())).into_iter().collect();
+                        catalog::set_chain(&mut cfg, &mut chains, ACTIVITY, chain).unwrap();
+                        let chain = catalog::chain_of(&cfg, &chains, ACTIVITY);
+                        let s = DictationSettings::new(&cfg, &chain);
+                        let online = s
+                            .listen
+                            .as_ref()
+                            .is_some_and(|p| p.engine.local_asr().is_none());
                         assert_eq!(
-                            backups,
-                            relay.map(relay_engine).into_iter().collect::<Vec<_>>()
+                            local_relay(&s),
+                            relay.filter(|_| online),
+                            "{:?}",
+                            offer.pick
                         );
                     }
                 }

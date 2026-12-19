@@ -1,7 +1,7 @@
 //! Dictée : maintenir le raccourci, parler, relâcher. Le micro n'est ouvert
-//! que pendant l'appui ; le texte vient de Gemini en direct (un moteur local
-//! prend le relais s'il échoue) ou d'un moteur local, puis d'une correction
-//! facultative par un modèle texte.
+//! que pendant l'appui ; le texte vient du moteur d'écoute de la chaîne de la
+//! dictée (Gemini en direct, ses relais dans l'ordre s'il échoue, ou un
+//! moteur local), puis d'une correction facultative par un modèle texte.
 
 pub mod keymap;
 pub mod launcher;
@@ -13,7 +13,8 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use voxbridge_core::config::{AppConfig, DictationEngine, Lang, LocalAsr};
+use voxbridge_core::catalog::{self, Activity, Chain, EngineId, GeminiFamily, Pick, Slot};
+use voxbridge_core::config::{AppConfig, Lang, LocalAsr};
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_gemini::text::{self, TextError};
@@ -45,14 +46,18 @@ const STOP_WAIT: Duration = Duration::from_secs(1);
 /// Correction suspendue après un refus pour quota sans délai annoncé.
 const QUOTA_PAUSE: Duration = Duration::from_secs(3600);
 
-/// Réglages de la dictée (tirés de la configuration).
+/// Réglages de la dictée : sa chaîne telle qu'elle sert (écoute et relais,
+/// correction), et ce que la configuration garde à côté (langue, forme du
+/// texte, micro).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DictationSettings {
-    pub engine: DictationEngine,
-    pub fallback: Option<LocalAsr>,
+    /// Choix de l'écoute ; aucun : la dictée ne peut pas écouter.
+    pub listen: Option<Pick>,
+    /// Relais de l'écoute, dans l'ordre (aucun derrière un moteur de cet
+    /// ordinateur).
+    pub relays: Vec<Pick>,
     pub language: Lang,
     pub smart: bool,
-    pub transcribe_model: String,
     pub correction: Option<Correction>,
     /// `node.name` du micro ; `None` : source par défaut.
     pub mic: Option<String>,
@@ -60,25 +65,48 @@ pub struct DictationSettings {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Correction {
-    pub model: String,
+    pub pick: Pick,
     pub timeout: Duration,
 }
 
 impl DictationSettings {
-    pub fn from_config(cfg: &AppConfig) -> Self {
+    /// D'après `chain`, la chaîne de la dictée ([`catalog::chain_of`]).
+    pub fn new(cfg: &AppConfig, chain: &Chain) -> Self {
         let d = &cfg.dictation;
+        let langs = catalog::langs(cfg, Activity::Dictation);
+        let steps = catalog::active(Activity::Dictation, chain, &langs, false);
+        let step = |slot| steps.iter().find(|s: &&catalog::Step| s.slot == slot);
+        let listen = step(Slot::Listen);
         Self {
-            engine: d.engine,
-            fallback: d.fallback,
+            listen: listen.map(|s| s.pick.clone()),
+            relays: listen.map(|s| s.backups.clone()).unwrap_or_default(),
             language: d.language.clone(),
             smart: d.smart,
-            transcribe_model: cfg.gemini.transcribe_model.clone(),
-            correction: d.correction.then(|| Correction {
-                model: cfg.gemini.text_model.clone(),
+            correction: step(Slot::Correct).map(|s| Correction {
+                pick: s.pick.clone(),
                 timeout: Duration::from_millis(u64::from(d.correction_timeout_ms)),
             }),
             mic: d.mic.clone(),
         }
+    }
+
+    /// Passer à `next` recharge le moteur d'écoute (le relais qui le
+    /// remplace sans clé compris).
+    pub fn reloads(&self, next: &Self) -> bool {
+        self.listen != next.listen
+            || self.relays != next.relays
+            || self.language != next.language
+            || self.smart != next.smart
+    }
+}
+
+/// Nom du moteur que la dictée annonce pour ce choix d'écoute.
+pub fn listener_name(pick: &Pick) -> String {
+    match (&pick.engine, pick.engine.local_asr()) {
+        (_, Some(kind)) => kind.name().to_owned(),
+        (EngineId::Gemini(_), None) => "Gemini".to_owned(),
+        (engine, None) => voxbridge_core::usages::engine_name(engine)
+            .map_or_else(|| engine.to_string(), str::to_owned),
     }
 }
 
@@ -197,7 +225,7 @@ impl Dictation {
                     events,
                     notify,
                     primary: Primary::None(String::new()),
-                    fallback: None,
+                    relays: Vec::new(),
                     correction_paused: None,
                 };
                 worker.load();
@@ -219,8 +247,8 @@ impl Dictation {
     }
 
     /// Nouveaux réglages ou nouvelle clé (appliqués après l'appui en cours) ;
-    /// le moteur n'est rechargé que si le moteur, la langue, le mode, le
-    /// modèle de transcription ou la clé changent.
+    /// le moteur n'est rechargé que si l'écoute, ses relais, la langue, le
+    /// mode ou la clé changent ([`DictationSettings::reloads`]).
     pub fn update(&self, settings: DictationSettings, key: Option<String>) {
         let _ = self.tx.send(Cmd::Update(Box::new(settings), key));
     }
@@ -289,8 +317,9 @@ struct Worker {
     events: mpsc::Sender<DictationEvent>,
     notify: Arc<dyn Fn() + Send + Sync>,
     primary: Primary,
-    /// Relais de Gemini, chargé au premier échec.
-    fallback: Option<Result<LocalEngine, String>>,
+    /// Relais de l'écoute (dans l'ordre de `settings.relays`), chargés au
+    /// premier échec.
+    relays: Vec<Option<Result<LocalEngine, String>>>,
     /// Correction suspendue jusqu'à cet instant (quota du jour).
     correction_paused: Option<Instant>,
 }
@@ -301,12 +330,42 @@ impl Worker {
         (self.notify)();
     }
 
+    /// Premier relais de cet ordinateur.
+    fn local_relay(&self) -> Option<LocalAsr> {
+        self.settings
+            .relays
+            .iter()
+            .find_map(|p| p.engine.local_asr())
+    }
+
     fn load(&mut self) {
-        let local = match (self.settings.engine.local(), &self.key) {
+        self.relays = self.settings.relays.iter().map(|_| None).collect();
+        let Some(pick) = self.settings.listen.clone() else {
+            return self.unavailable(
+                tr(
+                    "aucun moteur d'écoute choisi",
+                    "no listening engine chosen",
+                    "未选择听写引擎",
+                )
+                .into(),
+            );
+        };
+        let gemini = pick.engine == EngineId::Gemini(GeminiFamily::Transcribe);
+        let local = match (pick.engine.local_asr(), &self.key) {
             (Some(kind), _) => kind,
-            (None, Some(key)) => {
+            (None, Some(key)) if gemini => {
+                let Some(model) = pick.model.clone() else {
+                    return self.unavailable(
+                        tr(
+                            "aucun modèle Gemini choisi pour l'écoute",
+                            "no Gemini model chosen for listening",
+                            "未为听写选择 Gemini 模型",
+                        )
+                        .into(),
+                    );
+                };
                 let config = TranscribeConfig {
-                    model: self.settings.transcribe_model.clone(),
+                    model,
                     languages: gemini_languages(&self.settings.language),
                     smart: self.settings.smart,
                 };
@@ -324,7 +383,7 @@ impl Worker {
                 }
                 return;
             }
-            (None, None) => match self.settings.fallback {
+            (None, None) if gemini => match self.local_relay() {
                 Some(kind) => {
                     self.send(DictationEvent::Notice(
                         tr(
@@ -341,6 +400,14 @@ impl Worker {
                     return;
                 }
             },
+            (None, _) => {
+                let name = listener_name(&pick);
+                return self.unavailable(tr(
+                    format!("{name} n'écoute pas encore pour la dictée"),
+                    format!("{name} can't listen for dictation yet"),
+                    format!("{name} 暂不能用于听写"),
+                ));
+            }
         };
         match LocalEngine::load(local) {
             Ok((engine, took)) => {
@@ -356,21 +423,13 @@ impl Worker {
     }
 
     fn apply_update(&mut self, settings: DictationSettings, key: Option<String>) {
-        let s = &self.settings;
-        let reload = settings.engine != s.engine
-            || settings.language != s.language
-            || settings.smart != s.smart
-            || settings.transcribe_model != s.transcribe_model
-            || key != self.key;
-        if settings.fallback != s.fallback {
-            self.fallback = None;
-        }
+        let reload = self.settings.reloads(&settings) || key != self.key;
         self.settings = settings;
         self.key = key;
         if reload {
             // L'ancien moteur part avant que le nouveau ne charge (mémoire).
             self.primary = Primary::None("rechargement".into());
-            self.fallback = None;
+            self.relays.clear();
             self.load();
         }
     }
@@ -620,39 +679,60 @@ impl Worker {
         }));
     }
 
-    /// Gemini a échoué : le moteur local de relais transcrit l'énoncé gardé.
+    /// Gemini a échoué : ses relais, dans l'ordre, transcrivent l'énoncé
+    /// gardé ; le premier qui rend un texte l'écrit.
     fn relay(
         &mut self,
         error: String,
         kept: &[f32],
         lang: &Lang,
     ) -> (Result<String, String>, String) {
-        let Some(kind) = self.settings.fallback else {
-            return (Err(error), "Gemini".to_owned());
-        };
-        if let Err(e) = local::language(kind, lang) {
-            return (Err(relay_failed(&error, &e)), "Gemini".to_owned());
-        }
-        if self.fallback.is_none() {
-            self.send(DictationEvent::Notice(tr(
-                format!("{error} ; chargement du moteur local de relais"),
-                format!("{error}; loading the local relay engine"),
-                format!("{error}；正在加载本地接替引擎"),
-            )));
-            self.fallback = Some(LocalEngine::load(kind).map(|(engine, _)| engine));
-        }
-        match self.fallback.as_ref().expect("relais chargé") {
-            Ok(engine) => {
-                let name = engine.name();
-                self.send(DictationEvent::Notice(tr(
-                    format!("{error} ; texte de {name} (relais)"),
-                    format!("{error}; text from {name} (backup)"),
-                    format!("{error}；文本来自 {name}（备用）"),
-                )));
-                (engine.transcribe(kept, lang), crate::i18n::as_relay(name))
+        let mut failure = error.clone();
+        for i in 0..self.settings.relays.len() {
+            let pick = &self.settings.relays[i];
+            let Some(kind) = pick.engine.local_asr() else {
+                let name = listener_name(pick);
+                failure = relay_failed(
+                    &error,
+                    &tr(
+                        format!("{name} ne prend pas encore le relais"),
+                        format!("{name} can't take over yet"),
+                        format!("{name} 暂不能接替"),
+                    ),
+                );
+                continue;
+            };
+            if let Err(e) = local::language(kind, lang) {
+                failure = relay_failed(&error, &e);
+                continue;
             }
-            Err(e) => (Err(relay_failed(&error, e)), "Gemini".to_owned()),
+            if self.relays[i].is_none() {
+                self.send(DictationEvent::Notice(tr(
+                    format!("{error} ; chargement du moteur local de relais"),
+                    format!("{error}; loading the local relay engine"),
+                    format!("{error}；正在加载本地接替引擎"),
+                )));
+                self.relays[i] = Some(LocalEngine::load(kind).map(|(engine, _)| engine));
+            }
+            match self.relays[i].as_ref().expect("relais chargé") {
+                Ok(engine) => {
+                    let name = engine.name();
+                    match engine.transcribe(kept, lang) {
+                        Ok(text) => {
+                            self.send(DictationEvent::Notice(tr(
+                                format!("{error} ; texte de {name} (relais)"),
+                                format!("{error}; text from {name} (backup)"),
+                                format!("{error}；文本来自 {name}（备用）"),
+                            )));
+                            return (Ok(text), crate::i18n::as_relay(name));
+                        }
+                        Err(e) => failure = relay_failed(&error, &e),
+                    }
+                }
+                Err(e) => failure = relay_failed(&error, e),
+            }
         }
+        (Err(failure), "Gemini".to_owned())
     }
 
     fn correct(&mut self, text: &mut String) -> CorrectionResult {
@@ -668,7 +748,20 @@ impl Worker {
             }
             self.correction_paused = None;
         }
-        let (model, timeout, key) = (correction.model.clone(), correction.timeout, key.clone());
+        let model = match (&correction.pick.engine, &correction.pick.model) {
+            (EngineId::Gemini(GeminiFamily::Text), Some(model)) => model.clone(),
+            _ => {
+                return CorrectionResult::Skipped(Skip::Failed(
+                    tr(
+                        "ce modèle ne corrige pas encore la dictée",
+                        "this model can't correct dictation yet",
+                        "此模型暂不能纠正听写",
+                    )
+                    .into(),
+                ));
+            }
+        };
+        let (timeout, key) = (correction.timeout, key.clone());
         self.send(DictationEvent::Correcting);
         let t = Instant::now();
         match text::correct(&key, &model, text, self.settings.language.as_str(), timeout) {
@@ -748,21 +841,41 @@ mod tests {
         assert!((level(&[a, -a, a, -a]) - 0.5).abs() < 0.01);
     }
 
+    /// Les réglages suivent la chaîne de la dictée, pas le modèle de
+    /// transcription de la configuration (celui des sous-titres).
     #[test]
-    fn settings_follow_the_configuration() {
+    fn settings_follow_the_chain() {
         let mut cfg = AppConfig::default();
-        let s = DictationSettings::from_config(&cfg);
-        assert_eq!(s.correction, None);
-        assert_eq!(s.transcribe_model, cfg.gemini.transcribe_model);
-        cfg.dictation.correction = true;
+        cfg.gemini.transcribe_model = "gemini-b".into();
         cfg.dictation.correction_timeout_ms = 2_500;
-        let s = DictationSettings::from_config(&cfg);
+        let mut chain = Chain::default();
+        let listen = Pick::gemini(GeminiFamily::Transcribe, "gemini-a");
+        let relay = Pick::engine(EngineId::Nemotron);
+        let mut step = catalog::Step::new(Slot::Listen, listen.clone());
+        step.backups = vec![relay.clone()];
+        chain.steps.push(step);
+        let fix = Pick::gemini(GeminiFamily::Text, "gemini-fix");
+        let mut correct = catalog::Step::new(Slot::Correct, fix.clone());
+        correct.on = false;
+        chain.steps.push(correct);
+        let s = DictationSettings::new(&cfg, &chain);
+        assert_eq!((&s.listen, &s.relays), (&Some(listen), &vec![relay]));
+        assert_eq!(s.correction, None);
+        chain.steps[1].on = true;
+        let s = DictationSettings::new(&cfg, &chain);
         assert_eq!(
             s.correction,
             Some(Correction {
-                model: cfg.gemini.text_model.clone(),
+                pick: fix,
                 timeout: Duration::from_millis(2_500),
             })
+        );
+        // Derrière un moteur de cet ordinateur, les relais dorment.
+        chain.steps[0].pick = Pick::engine(EngineId::Cohere);
+        let s = DictationSettings::new(&cfg, &chain);
+        assert_eq!(
+            (s.listen, s.relays),
+            (Some(Pick::engine(EngineId::Cohere)), Vec::new())
         );
     }
 }

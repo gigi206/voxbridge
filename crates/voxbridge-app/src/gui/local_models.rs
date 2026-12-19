@@ -579,11 +579,11 @@ impl VoxApp {
             ));
         }
         // Voix Pocket de la lecture à voix haute : sa langue et sa voix.
-        let reader = &self.cfg.reader;
+        let pocket_voice = self.reading_pocket_voice();
         let reading_voice = model.pocket_language().is_some_and(|l| {
-            Some(l) == Language::from_code(reader.language.as_str())
+            Some(l) == Language::from_code(self.cfg.reader.language.as_str())
                 && match model {
-                    LocalModel::PocketVoice(_, v) => v == reader.pocket_voice,
+                    LocalModel::PocketVoice(_, v) => *v == pocket_voice,
                     _ => true,
                 }
         });
@@ -610,7 +610,7 @@ impl VoxApp {
                 "正在朗读：请先停止。",
             )),
             LocalModel::Asr(m) => {
-                let used = usages::dictation_parts(&self.cfg.dictation).contains(&model.part());
+                let used = usages::dictation_parts(&self.cfg, &self.chains).contains(&model.part());
                 if self.dictation.running() && used {
                     Some(crate::i18n::tr(
                         "La dictée s'en sert : la désactiver d'abord.",
@@ -671,7 +671,7 @@ impl VoxApp {
 
     /// Le tri de l'assistant passe par le d3-mini que voxbridge lance.
     fn triage_runs_d3_mini(&self) -> bool {
-        usages::usages(&self.cfg)
+        usages::usages(&self.cfg, &self.chains)
             .iter()
             .any(|u| u.active && u.uses(LocalPart::D3Mini))
     }
@@ -749,7 +749,7 @@ impl VoxApp {
         };
         let title = model.title();
         let freed = crate::i18n::size(removable);
-        let list = usages::usages(&self.cfg);
+        let list = usages::usages(&self.cfg, &self.chains);
         let pages = super::models_page::used_pages(&list, |e| {
             model.parts().iter().any(|part| e.parts.contains(part))
         });

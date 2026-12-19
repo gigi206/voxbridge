@@ -1,12 +1,12 @@
-//! Usages de voxbridge d'après la configuration : pour chaque fonction, le
-//! moteur choisi, ses secours, où partent les données et les modèles locaux
-//! qu'il lui faut. Source unique de « quels modèles locaux cette
-//! configuration utilise » (onglets et page Options).
+//! Usages de voxbridge d'après la configuration et les chaînes : pour
+//! chaque fonction, le moteur choisi, ses secours, où partent les données et
+//! les modèles locaux qu'il lui faut. Source unique de « quels modèles
+//! locaux ces réglages utilisent » (onglets et page Options).
 
+use crate::catalog::{self, Activity, Chains, EngineId, Langs, Pick, Role, Slot};
 use crate::config::{
-    AppConfig, DecisionEndpoint, DictationConfig, EndpointError, EngineKind, HibikiWeights,
-    LocalAsr, LocalVoice, ReaderEngine, ServiceConfig, SpeakerEngine, SubtitleEngine,
-    SubtitlesConfig, TextEndpoint, TriageConfig,
+    AppConfig, DecisionEndpoint, EndpointError, EngineKind, HibikiWeights, LocalAsr, LocalVoice,
+    ServiceConfig, SpeakerEngine, SubtitleEngine, SubtitlesConfig, TextEndpoint, TriageConfig,
 };
 use crate::i18n::tr;
 
@@ -111,14 +111,6 @@ fn local(label: &str, parts: &[LocalPart]) -> Engine {
 
 fn hibiki(w: HibikiWeights) -> Engine {
     local(w.label(), &[LocalPart::Hibiki(w)])
-}
-
-fn local_asr(asr: LocalAsr) -> Engine {
-    match asr {
-        // Cohere attend la fin de la phrase : il lui faut Silero.
-        LocalAsr::Cohere => local("Cohere Transcribe", &[LocalPart::Cohere, LocalPart::Silero]),
-        LocalAsr::Nemotron => local("Nemotron", &[LocalPart::Nemotron]),
-    }
 }
 
 /// Hôte de `url` (`https://hôte:port/chemin` → `hôte`).
@@ -234,15 +226,100 @@ fn hundredths(v: u8) -> String {
     format!("{:.2}", f64::from(v) / 100.0).replace('.', ",")
 }
 
-/// Dictée : moteur choisi, puis le local qui prend le relais quand Gemini
-/// échoue (seulement avec Gemini).
-fn dictation(d: &DictationConfig, transcribe_model: &str) -> (Engine, Vec<Engine>) {
-    match d.engine.local() {
-        Some(asr) => (local_asr(asr), Vec::new()),
-        None => (
-            gemini(transcribe_model),
-            d.fallback.map(local_asr).into_iter().collect(),
+/// Nom d'un moteur intégré qui n'a pas de modèle à choisir ; aucun pour
+/// Gemini (son modèle le nomme), un service, un serveur ou un moteur
+/// inconnu.
+pub fn engine_name(e: &EngineId) -> Option<&'static str> {
+    Some(match e {
+        EngineId::Nemotron => "Nemotron",
+        EngineId::Cohere => "Cohere Transcribe",
+        EngineId::HyMt3 => "Hy-MT3",
+        EngineId::Pocket => "Pocket",
+        EngineId::Siwis => "siwis",
+        EngineId::Hibiki => "Hibiki",
+        EngineId::TitaNet => "TitaNet",
+        EngineId::Diarizer => "Nemotron Diarization",
+        EngineId::D3Mini => "d3-mini",
+        EngineId::Gemini(_) | EngineId::Service(_) | EngineId::Server | EngineId::Unknown(_) => {
+            return None;
+        }
+    })
+}
+
+/// Moteur d'un choix d'une chaîne : Gemini et son modèle, un modèle d'un
+/// service, ou un moteur de cette machine et ses modèles locaux.
+fn pick_engine(activity: Activity, pick: &Pick, langs: &Langs, cfg: &AppConfig) -> Engine {
+    let model = pick.model.as_deref().unwrap_or_default();
+    match &pick.engine {
+        EngineId::Gemini(_) => gemini(model),
+        EngineId::Service(id) => match cfg.services.iter().find(|s| &s.id == id) {
+            Some(s) => Engine {
+                label: format!("{model} · {}", s.name),
+                sink: sink_of(&s.base_url),
+                parts: Vec::new(),
+                service: Some(id.clone()),
+            },
+            None => Engine {
+                label: service_gone().to_owned(),
+                sink: Sink::Nowhere,
+                parts: Vec::new(),
+                service: None,
+            },
+        },
+        other => {
+            let name = engine_name(other).map_or_else(|| other.to_string(), str::to_owned);
+            let label = if pick.engine.roles().contains(&Role::Voice) {
+                tr(
+                    format!("Voix {name}"),
+                    format!("{name} voice"),
+                    format!("{name} 语音"),
+                )
+            } else {
+                name
+            };
+            let parts: Vec<LocalPart> = other
+                .parts(activity, langs, cfg.hibiki.weights)
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect();
+            local(&label, &parts)
+        }
+    }
+}
+
+/// Choix et relais qui servent à `slot` d'une activité (siwis remplacé hors
+/// du français, relais endormis derrière un moteur local écartés), et si
+/// l'étape sert.
+fn chain_usage(
+    cfg: &AppConfig,
+    chains: &Chains,
+    activity: Activity,
+    slot: Slot,
+) -> (bool, Engine, Vec<Engine>) {
+    let chain = catalog::chain_of(cfg, chains, activity);
+    let langs = catalog::langs(cfg, activity);
+    let engine = |p: &Pick| pick_engine(activity, p, &langs, cfg);
+    let serving = catalog::active(activity, &chain, &langs, false)
+        .into_iter()
+        .find(|s| s.slot == slot);
+    match (serving, chain.step(slot)) {
+        (Some(s), _) => (
+            true,
+            engine(&s.pick),
+            s.backups.iter().map(engine).collect(),
         ),
+        (None, Some(s)) => (false, engine(&s.pick), Vec::new()),
+        (None, None) => (false, nothing(), Vec::new()),
+    }
+}
+
+/// Étape absente de sa chaîne.
+fn nothing() -> Engine {
+    Engine {
+        label: tr("aucun choix", "no choice", "未选择").into(),
+        sink: Sink::Nowhere,
+        parts: Vec::new(),
+        service: None,
     }
 }
 
@@ -308,8 +385,8 @@ fn subtitles_translated(s: &SubtitlesConfig, model: &str) -> (Engine, Vec<Engine
 }
 
 /// Modèles locaux de la dictée (choix et relais).
-pub fn dictation_parts(d: &DictationConfig) -> Vec<LocalPart> {
-    let (choice, backups) = dictation(d, "");
+pub fn dictation_parts(cfg: &AppConfig, chains: &Chains) -> Vec<LocalPart> {
+    let (_, choice, backups) = chain_usage(cfg, chains, Activity::Dictation, Slot::Listen);
     parts_of(&choice, &backups)
 }
 
@@ -365,31 +442,8 @@ pub fn pocket_part(lang: &crate::config::Lang) -> LocalPart {
     }
 }
 
-/// Voix locale de la lecture, dans sa langue.
-fn reader_local_voice(reader: &crate::config::ReaderConfig) -> Engine {
-    match reader.preferred_local_voice() {
-        LocalVoice::Pocket => local(
-            tr("Voix Pocket", "Pocket voice", "Pocket 语音"),
-            &[pocket_part(&reader.language)],
-        ),
-        voice => local_voice(voice),
-    }
-}
-
-fn local_voice(voice: LocalVoice) -> Engine {
-    let name = voice.label();
-    local(
-        &tr(
-            format!("Voix {name}"),
-            format!("{name} voice"),
-            format!("{name} 语音"),
-        ),
-        &[LocalPart::Voice(voice)],
-    )
-}
-
 /// Tous les usages, dans l'ordre des onglets.
-pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
+pub fn usages(cfg: &AppConfig, chains: &Chains) -> Vec<Usage> {
     let g = &cfg.gemini;
     let flow = |engine: EngineKind| match engine {
         EngineKind::Gemini => gemini(&g.model),
@@ -416,23 +470,12 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
             local(&name, &parts)
         }
     };
-    let reading = match cfg.reader.engine {
-        ReaderEngine::Gemini => {
-            let mut models = g.tts_models.iter();
-            let choice = models.next().map_or_else(
-                || Engine {
-                    label: tr("aucun modèle de voix", "no voice model", "没有语音模型").into(),
-                    ..gemini("")
-                },
-                |m| gemini(m),
-            );
-            let mut backups: Vec<Engine> = models.map(|m| gemini(m)).collect();
-            backups.push(reader_local_voice(&cfg.reader));
-            (choice, backups)
-        }
-        ReaderEngine::Local => (reader_local_voice(&cfg.reader), Vec::new()),
-    };
-    let (dictation_choice, dictation_backups) = dictation(&cfg.dictation, &g.transcribe_model);
+    let (_, reading_choice, reading_backups) =
+        chain_usage(cfg, chains, Activity::Reading, Slot::Voice);
+    let (_, dictation_choice, dictation_backups) =
+        chain_usage(cfg, chains, Activity::Dictation, Slot::Listen);
+    let (correction, correction_choice, correction_backups) =
+        chain_usage(cfg, chains, Activity::Dictation, Slot::Correct);
     let s = &cfg.subtitles;
     let (subtitles_choice, subtitles_backups) = subtitles(s, &g.transcribe_model);
     let (translated_choice, translated_backups) = subtitles_translated(s, &g.subtitles_model);
@@ -460,8 +503,8 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
         Usage {
             name: READING,
             active: true,
-            choice: reading.0,
-            backups: reading.1,
+            choice: reading_choice,
+            backups: reading_backups,
         },
         Usage {
             name: DICTATION,
@@ -471,9 +514,9 @@ pub fn usages(cfg: &AppConfig) -> Vec<Usage> {
         },
         Usage {
             name: DICTATION_FIX,
-            active: cfg.dictation.enabled && cfg.dictation.correction,
-            choice: gemini(&g.text_model),
-            backups: Vec::new(),
+            active: cfg.dictation.enabled && correction,
+            choice: correction_choice,
+            backups: correction_backups,
         },
         Usage {
             name: SUBTITLES,
@@ -556,7 +599,12 @@ pub struct Online {
 /// premier compte toujours (moteur de la page, même arrêté), les suivants
 /// s'ils sont activés. `has_key` : la clé d'un moteur est trouvée (sans
 /// elle, il est écarté au lancement et rien ne lui part).
-pub fn online(cfg: &AppConfig, names: &[&str], has_key: impl Fn(&Engine) -> bool) -> Online {
+pub fn online(
+    cfg: &AppConfig,
+    chains: &Chains,
+    names: &[&str],
+    has_key: impl Fn(&Engine) -> bool,
+) -> Online {
     let mut out = Online::default();
     let push = |list: &mut Vec<String>, e: &Engine| {
         if matches!(e.sink, Sink::Google | Sink::Remote(_))
@@ -566,7 +614,7 @@ pub fn online(cfg: &AppConfig, names: &[&str], has_key: impl Fn(&Engine) -> bool
             list.push(d);
         }
     };
-    for u in usages(cfg) {
+    for u in usages(cfg, chains) {
         let Some(at) = names.iter().position(|n| *n == u.name) else {
             continue;
         };
@@ -590,7 +638,9 @@ pub fn online(cfg: &AppConfig, names: &[&str], has_key: impl Fn(&Engine) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AssistantConfig, DictationEngine, TriageProtocol};
+    use crate::config::{
+        AssistantConfig, DictationConfig, DictationEngine, ReaderEngine, TriageProtocol,
+    };
 
     /// Logique d'avant (onglets), gardée comme référence.
     fn old_dictation(d: &DictationConfig, m: LocalPart) -> bool {
@@ -646,7 +696,11 @@ mod tests {
                     fallback,
                     ..DictationConfig::default()
                 };
-                let parts = dictation_parts(&d);
+                let cfg = AppConfig {
+                    dictation: d.clone(),
+                    ..AppConfig::default()
+                };
+                let parts = dictation_parts(&cfg, &Chains::from_config(&cfg));
                 for m in ASR_PARTS {
                     assert_eq!(parts.contains(&m), old_dictation(&d, m), "{d:?} {m:?}");
                 }
@@ -696,7 +750,7 @@ mod tests {
 
     #[test]
     fn defaults_go_to_google_with_local_relays() {
-        let u = usages(&AppConfig::default());
+        let u = usages(&AppConfig::default(), &Chains::default());
         let reading = find(&u, "Lecture à voix haute");
         assert_eq!(reading.choice.sink, Sink::Google);
         assert_eq!(reading.backups.last().unwrap().label, "Voix Pocket");
@@ -736,7 +790,7 @@ mod tests {
             },
             ..AssistantConfig::default()
         };
-        let u = usages(&cfg);
+        let u = usages(&cfg, &Chains::from_config(&cfg));
         // Le relais de la dictée ne vaut qu'avec Gemini : aucun ici.
         let dictation = find(&u, "Dictée");
         assert_eq!(dictation.choice.label, "Cohere Transcribe");
@@ -757,7 +811,7 @@ mod tests {
         );
         // Avec une application et un moteur local : Hy-MT3, sur cette machine.
         cfg.subtitles.app = Some("Firefox".into());
-        let u = usages(&cfg);
+        let u = usages(&cfg, &Chains::from_config(&cfg));
         let translated = find(&u, "Sous-titres traduits");
         assert!(translated.active);
         assert_eq!(translated.choice.sink, Sink::Local);
@@ -765,7 +819,7 @@ mod tests {
         assert!(subtitles_parts(&cfg.subtitles).contains(&LocalPart::HyMt3));
         // Avec Gemini : Gemini, et Hy-MT3 pour le relais lancé au démarrage.
         cfg.subtitles.engine = SubtitleEngine::Gemini;
-        let u = usages(&cfg);
+        let u = usages(&cfg, &Chains::from_config(&cfg));
         let translated = find(&u, "Sous-titres traduits");
         assert_eq!(translated.choice.sink, Sink::Google);
         assert!(translated.uses(LocalPart::HyMt3));
@@ -784,7 +838,7 @@ mod tests {
         cfg.assistant.model = "ministral-14b-2512".into();
         cfg.assistant.service = Some("m1".into());
         cfg.assistant.backup_model = Some("gemini-3.5-flash-lite".into());
-        let u = usages(&cfg);
+        let u = usages(&cfg, &Chains::from_config(&cfg));
         let text = find(&u, "Assistant · texte");
         assert_eq!(text.choice.label, "ministral-14b-2512 · Mistral");
         assert_eq!(text.choice.sink, Sink::Remote("api.mistral.ai".into()));
@@ -794,7 +848,7 @@ mod tests {
         // Un modèle par mode : deux lignes, chacune active avec son mode.
         cfg.assistant.per_mode = true;
         cfg.assistant.ask_model = "gemini-3.5-flash-lite".into();
-        let u = usages(&cfg);
+        let u = usages(&cfg, &Chains::from_config(&cfg));
         let names: Vec<&str> = u.iter().map(|u| u.name).collect();
         let at = names
             .iter()
@@ -808,7 +862,7 @@ mod tests {
         assert_eq!(u[at + 1].choice.sink, Sink::Google);
         // Service retiré : rien ne part.
         cfg.services.clear();
-        let u = usages(&cfg);
+        let u = usages(&cfg, &Chains::from_config(&cfg));
         assert_eq!(find(&u, "Assistant · fiches").choice.sink, Sink::Nowhere);
     }
 
@@ -819,8 +873,14 @@ mod tests {
         cfg.incoming.flow.engine = EngineKind::Local;
         // Le moteur de la page compte même arrêté (flux désactivé).
         cfg.outgoing.flow.enabled = false;
-        assert_eq!(online(&cfg, &[OUTGOING], |_| true).main, ["Google"]);
-        assert_eq!(online(&cfg, &[INCOMING], |_| true), Online::default());
+        assert_eq!(
+            online(&cfg, &Chains::from_config(&cfg), &[OUTGOING], |_| true).main,
+            ["Google"]
+        );
+        assert_eq!(
+            online(&cfg, &Chains::from_config(&cfg), &[INCOMING], |_| true),
+            Online::default()
+        );
         // Conversation : transcription locale, texte chez Mistral, Google en secours.
         cfg.subtitles.engine = SubtitleEngine::Nemotron;
         cfg.services.push(ServiceConfig {
@@ -838,7 +898,7 @@ mod tests {
         cfg.assistant.recap_service = Some("m1".into());
         let page = [SUBTITLES, ASSISTANT_TEXT, RECAP];
         assert_eq!(
-            online(&cfg, &page, |_| true),
+            online(&cfg, &Chains::from_config(&cfg), &page, |_| true),
             Online {
                 main: vec!["Mistral (api.mistral.ai)".into()],
                 backup: vec!["Google".into()],
@@ -847,7 +907,7 @@ mod tests {
         // Clé de Mistral absente : rien n'y part, le secours sert.
         let no_mistral = |e: &Engine| e.service.is_none();
         assert_eq!(
-            online(&cfg, &page, no_mistral),
+            online(&cfg, &Chains::from_config(&cfg), &page, no_mistral),
             Online {
                 main: vec!["Google".into()],
                 backup: Vec::new(),
@@ -857,12 +917,20 @@ mod tests {
         cfg.assistant.auto = false;
         cfg.assistant.solicited = false;
         assert_eq!(
-            online(&cfg, &[SUBTITLES, ASSISTANT_TEXT], |_| true),
+            online(
+                &cfg,
+                &Chains::from_config(&cfg),
+                &[SUBTITLES, ASSISTANT_TEXT],
+                |_| true
+            ),
             Online::default()
         );
         // Aucune clé : rien ne part.
         cfg.subtitles.engine = SubtitleEngine::Gemini;
-        assert_eq!(online(&cfg, &[SUBTITLES], |_| false), Online::default());
+        assert_eq!(
+            online(&cfg, &Chains::from_config(&cfg), &[SUBTITLES], |_| false),
+            Online::default()
+        );
     }
 
     #[test]
@@ -916,7 +984,7 @@ mod tests {
             }),
             ..via.clone()
         };
-        let u = usages(&cfg);
+        let u = usages(&cfg, &Chains::from_config(&cfg));
         let tri = find(&u, "Assistant · tri");
         assert_eq!(tri.backups.len(), 1);
         assert_eq!(

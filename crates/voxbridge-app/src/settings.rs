@@ -8,7 +8,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use voxbridge_core::catalog::{Activity, Chains, Unrepresentable};
+use voxbridge_core::catalog::{self, Activity, Chain, Chains};
 use voxbridge_core::config::AppConfig;
 use voxbridge_core::settings::{self as file, Settings};
 
@@ -33,6 +33,22 @@ pub fn settings_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join(NEW))
 }
 
+/// Réglages qui tournent : la configuration, et les chaînes qui font foi
+/// pour les activités qui tournent sur la leur
+/// ([`Activity::runs_on_chain`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Live {
+    pub cfg: AppConfig,
+    pub chains: Chains,
+}
+
+impl Live {
+    /// Chaîne d'une activité ([`catalog::chain_of`]).
+    pub fn chain(&self, activity: Activity) -> Chain {
+        catalog::chain_of(&self.cfg, &self.chains, activity)
+    }
+}
+
 /// Ce qu'il faut garder entre deux enregistrements.
 pub struct Stored {
     /// Chaînes telles que lues ou enregistrées.
@@ -44,11 +60,11 @@ pub struct Stored {
 /// Réglages au lancement de l'interface, et un avertissement s'il y a lieu.
 /// Un `settings.toml` illisible est mis de côté (`settings.toml.bak`) et
 /// les réglages repris de `config.toml`.
-pub fn load() -> (AppConfig, Stored, Option<String>) {
+pub fn load() -> (Live, Stored, Option<String>) {
     match config_dir() {
         Some(dir) => load_from(&dir, true),
         None => (
-            AppConfig::default(),
+            Live::default(),
             Stored {
                 chains: Chains::default(),
                 newer: false,
@@ -59,22 +75,29 @@ pub fn load() -> (AppConfig, Stored, Option<String>) {
 }
 
 /// Réglages pour les commandes en ligne : rien n'est écrit ni déplacé.
-pub fn peek() -> AppConfig {
-    config_dir().map_or_else(AppConfig::default, |dir| load_from(&dir, false).0)
+pub fn peek() -> Live {
+    config_dir().map_or_else(Live::default, |dir| load_from(&dir, false).0)
 }
 
-/// Enregistre `cfg` (`before` : les réglages du dernier enregistrement ou
-/// du lancement). Une activité inchangée garde sa chaîne telle que lue.
-pub fn save(before: &AppConfig, cfg: &AppConfig, stored: &mut Stored) -> Result<(), String> {
+/// Enregistre `cfg` et `chains` (`before` : la configuration du dernier
+/// enregistrement ou du lancement). Une activité projetée inchangée garde
+/// sa chaîne telle que lue ; celles qui tournent sur leur chaîne
+/// s'écrivent telles que `chains` les dit.
+pub fn save(
+    before: &AppConfig,
+    cfg: &AppConfig,
+    chains: &Chains,
+    stored: &mut Stored,
+) -> Result<(), String> {
     let dir = config_dir().ok_or(tr(
         "dossier de configuration introuvable",
         "configuration folder not found",
         "找不到配置文件夹",
     ))?;
-    save_to(&dir, before, cfg, stored)
+    save_to(&dir, before, cfg, chains, stored)
 }
 
-fn load_from(dir: &Path, set_aside: bool) -> (AppConfig, Stored, Option<String>) {
+fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
     let path = dir.join(NEW);
     let mut warnings = Vec::new();
     let settings = match std::fs::read_to_string(&path) {
@@ -163,9 +186,13 @@ fn load_from(dir: &Path, set_aside: bool) -> (AppConfig, Stored, Option<String>)
     let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
     let stored = Stored {
         newer: settings.newer(),
+        chains: settings.chains.clone(),
+    };
+    let live = Live {
+        cfg: settings.cfg,
         chains: settings.chains,
     };
-    (settings.cfg, stored, warning)
+    (live, stored, warning)
 }
 
 /// Réglages repris de `config.toml`, sans rien y toucher.
@@ -214,23 +241,12 @@ fn activity_name(a: Activity) -> &'static str {
 /// Ce que l'utilisateur doit savoir des réglages lus.
 fn describe(settings: &Settings) -> Vec<String> {
     let mut lines = Vec::new();
-    let (shared, other): (Vec<_>, Vec<_>) = settings
-        .unprojected
-        .iter()
-        .partition(|(_, e)| *e == Unrepresentable::SharedTranscribeModel);
-    if !shared.is_empty() {
-        lines.push(
-            tr(
-                "Les sous-titres prennent le modèle de transcription Gemini de la dictée (un seul \
-                 pour les deux).",
-                "Subtitles use dictation's Gemini transcription model (one for both).",
-                "字幕使用听写的 Gemini 转写模型（两者共用一个）。",
-            )
-            .to_owned(),
-        );
-    }
-    if !other.is_empty() {
-        let names: Vec<&str> = other.iter().map(|(a, _)| activity_name(*a)).collect();
+    if !settings.unprojected.is_empty() {
+        let names: Vec<&str> = settings
+            .unprojected
+            .iter()
+            .map(|(a, _)| activity_name(*a))
+            .collect();
         let names = names.join(tr(", ", ", ", "、"));
         lines.push(tr(
             format!(
@@ -251,6 +267,7 @@ fn save_to(
     dir: &Path,
     before: &AppConfig,
     cfg: &AppConfig,
+    chains: &Chains,
     stored: &mut Stored,
 ) -> Result<(), String> {
     if stored.newer {
@@ -264,6 +281,9 @@ fn save_to(
     // Les chaînes suivent `cfg` même si l'écriture échoue : le prochain
     // enregistrement part de là.
     stored.chains = stored.chains.refresh(before, cfg);
+    for activity in Activity::ALL.into_iter().filter(|a| a.runs_on_chain()) {
+        *stored.chains.get_mut(activity) = chains.get(activity).clone();
+    }
     let text = file::to_text(cfg, &stored.chains).map_err(|e| e.to_string())?;
     write_atomic(&dir.join(NEW), &text).map_err(|e| e.to_string())
 }
@@ -356,8 +376,8 @@ mod tests {
     #[test]
     fn missing_files_give_defaults_silently() {
         let dir = temp_dir("settings-absent");
-        let (cfg, _, warning) = load_from(&dir, true);
-        assert_eq!((cfg, warning), (AppConfig::default(), None));
+        let (live, _, warning) = load_from(&dir, true);
+        assert_eq!((live.cfg, warning), (AppConfig::default(), None));
         assert!(names(&dir).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -369,9 +389,9 @@ mod tests {
         let dir = temp_dir("settings-reprise");
         write_old(&dir, &old_config());
         let before = snapshot(&dir);
-        let (cfg, _, warning) = load_from(&dir, true);
-        assert_eq!((&cfg, warning), (&old_config(), None));
-        assert_eq!(load_from(&dir, false).0, old_config());
+        let (live, _, warning) = load_from(&dir, true);
+        assert_eq!((&live.cfg, warning), (&old_config(), None));
+        assert_eq!(peek_from(&dir), old_config());
         assert_eq!(snapshot(&dir), before);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -381,8 +401,8 @@ mod tests {
         let dir = temp_dir("settings-ancien-illisible");
         std::fs::write(dir.join(OLD), "[outgoing\nmic = 3").unwrap();
         let before = snapshot(&dir);
-        let (cfg, _, warning) = load_from(&dir, true);
-        assert_eq!(cfg, AppConfig::default());
+        let (live, _, warning) = load_from(&dir, true);
+        assert_eq!(live.cfg, AppConfig::default());
         assert!(warning.unwrap().contains("laissé tel quel"));
         assert_eq!(snapshot(&dir), before);
         std::fs::remove_dir_all(dir).unwrap();
@@ -398,8 +418,8 @@ mod tests {
         let before = snapshot(&dir);
         assert_eq!(peek_from(&dir), old_config());
         assert_eq!(snapshot(&dir), before);
-        let (cfg, _, warning) = load_from(&dir, true);
-        assert_eq!(cfg, old_config());
+        let (live, _, warning) = load_from(&dir, true);
+        assert_eq!(live.cfg, old_config());
         let warning = warning.unwrap();
         assert!(warning.contains("settings.toml.bak"), "{warning}");
         assert_eq!(names(&dir), ["config.toml", "settings.toml.bak"]);
@@ -411,7 +431,7 @@ mod tests {
     }
 
     fn peek_from(dir: &Path) -> AppConfig {
-        load_from(dir, false).0
+        load_from(dir, false).0.cfg
     }
 
     /// Le premier réglage changé écrit `settings.toml`, jamais
@@ -422,18 +442,19 @@ mod tests {
         write_old(&dir, &old_config());
         let old = std::fs::read(dir.join(OLD)).unwrap();
         let (before, mut stored, _) = load_from(&dir, true);
-        let mut cfg = before.clone();
+        let mut cfg = before.cfg.clone();
         cfg.subtitles.engine = SubtitleEngine::Cohere;
         cfg.outgoing.mic = Some("alsa_input.autre".into());
-        save_to(&dir, &before, &cfg, &mut stored).unwrap();
+        save_to(&dir, &before.cfg, &cfg, &before.chains, &mut stored).unwrap();
         assert_eq!(names(&dir), ["config.toml", "settings.toml"]);
         assert_eq!(std::fs::read(dir.join(OLD)).unwrap(), old);
         let (again, _, warning) = load_from(&dir, true);
-        assert_eq!((&again, warning), (&cfg, None));
+        assert_eq!((&again.cfg, warning), (&cfg, None));
+        assert_eq!(again.chains.dictation, before.chains.dictation);
         assert_eq!(peek_from(&dir), cfg);
         // Un nouveau `config.toml` (l'ancienne version) n'y change plus rien.
         write_old(&dir, &AppConfig::default());
-        assert_eq!(load_from(&dir, true).0, cfg);
+        assert_eq!(peek_from(&dir), cfg);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -451,11 +472,11 @@ mod tests {
             );
         std::fs::write(dir.join(NEW), &text).unwrap();
         let (read, mut stored, warning) = load_from(&dir, true);
-        assert_eq!(read, cfg);
+        assert_eq!(read.cfg, cfg);
         assert!(warning.unwrap().contains("plus récente"));
-        let mut changed = read.clone();
+        let mut changed = read.cfg.clone();
         changed.outgoing.mic = None;
-        assert!(save_to(&dir, &read, &changed, &mut stored).is_err());
+        assert!(save_to(&dir, &read.cfg, &changed, &read.chains, &mut stored).is_err());
         assert_eq!(std::fs::read_to_string(dir.join(NEW)).unwrap(), text);
         // Illisible ici (un réglage qu'elle seule connaît) : ni mis de côté,
         // ni réécrit ; les réglages viennent de `config.toml`.
@@ -464,9 +485,9 @@ mod tests {
         std::fs::write(dir.join(NEW), &unknown).unwrap();
         write_old(&dir, &cfg);
         let (read, mut stored, warning) = load_from(&dir, true);
-        assert_eq!(read, cfg);
+        assert_eq!(read.cfg, cfg);
         assert!(warning.unwrap().contains("illisible ici"));
-        assert!(save_to(&dir, &read, &changed, &mut stored).is_err());
+        assert!(save_to(&dir, &read.cfg, &changed, &read.chains, &mut stored).is_err());
         assert_eq!(std::fs::read_to_string(dir.join(NEW)).unwrap(), unknown);
         assert!(!dir.join(format!("{NEW}.bak")).exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -488,12 +509,12 @@ mod tests {
         let warning = warning.unwrap();
         assert!(warning.contains("ma voix traduite"), "{warning}");
         assert_eq!(
-            read.outgoing.flow.engine,
+            read.cfg.outgoing.flow.engine,
             AppConfig::default().outgoing.flow.engine
         );
-        let mut changed = read.clone();
+        let mut changed = read.cfg.clone();
         changed.dictation.language = Lang::new("de");
-        save_to(&dir, &read, &changed, &mut stored).unwrap();
+        save_to(&dir, &read.cfg, &changed, &read.chains, &mut stored).unwrap();
         assert!(
             std::fs::read_to_string(dir.join(NEW))
                 .unwrap()
@@ -502,14 +523,62 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// La dictée garde son modèle de transcription Gemini et les
+    /// sous-titres le leur, à travers deux enregistrements et une relecture.
+    #[test]
+    fn dictation_and_subtitles_keep_their_own_model_through_the_file() {
+        let dir = temp_dir("settings-deux-modeles");
+        let (start, mut stored, _) = load_from(&dir, true);
+        let mut live = start.clone();
+        live.cfg.subtitles.engine = SubtitleEngine::Gemini;
+        live.cfg.gemini.transcribe_model = "gemini-b".into();
+        let d = Activity::Dictation;
+        let a = catalog::Pick::gemini(catalog::GeminiFamily::Transcribe, "gemini-a");
+        let chain = catalog::choose(d, &live.chain(d), catalog::Slot::Listen, a.clone()).0;
+        catalog::set_chain(&mut live.cfg, &mut live.chains, d, chain).unwrap();
+        save_to(&dir, &start.cfg, &live.cfg, &live.chains, &mut stored).unwrap();
+        // Un réglage sans rapport, enregistré à part.
+        let before = live.cfg.clone();
+        live.cfg.outgoing.mic = Some("alsa_input.usb".into());
+        save_to(&dir, &before, &live.cfg, &live.chains, &mut stored).unwrap();
+        let (again, _, warning) = load_from(&dir, true);
+        assert_eq!(warning, None);
+        let listen = |l: &Live, activity| {
+            let chain = l.chain(activity);
+            chain.step(catalog::Slot::Listen).unwrap().pick.clone()
+        };
+        assert_eq!(listen(&again, d), a);
+        assert_eq!(
+            listen(&again, Activity::Conversation),
+            catalog::Pick::gemini(catalog::GeminiFamily::Transcribe, "gemini-b")
+        );
+        // Ce qui tourne, relu : la configuration et chaque chaîne.
+        assert_eq!(again.cfg, live.cfg);
+        for activity in Activity::ALL {
+            assert_eq!(again.chain(activity), live.chain(activity), "{activity:?}");
+        }
+        // La dictée écoute avec son modèle, pas celui des sous-titres.
+        let dictation = crate::dictation::DictationSettings::new(&again.cfg, &again.chain(d));
+        assert_eq!(dictation.listen, Some(a));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn save_replaces_the_file_atomically() {
         let dir = temp_dir("settings-atomique");
         let sub = dir.join("sous-dossier");
         let (before, mut stored, _) = load_from(&sub, true);
-        save_to(&sub, &before, &AppConfig::default(), &mut stored).unwrap();
-        save_to(&sub, &before, &old_config(), &mut stored).unwrap();
-        assert_eq!(load_from(&sub, true).0, old_config());
+        let chains = &before.chains;
+        save_to(
+            &sub,
+            &before.cfg,
+            &AppConfig::default(),
+            chains,
+            &mut stored,
+        )
+        .unwrap();
+        save_to(&sub, &before.cfg, &old_config(), chains, &mut stored).unwrap();
+        assert_eq!(peek_from(&sub), old_config());
         assert_eq!(names(&sub), ["settings.toml"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -525,11 +594,11 @@ mod tests {
         let dir = temp_dir("settings-reelle");
         std::fs::copy(&path, dir.join(OLD)).unwrap();
         let old = std::fs::read(dir.join(OLD)).unwrap();
-        let (cfg, mut stored, warning) = load_from(&dir, true);
+        let (live, mut stored, warning) = load_from(&dir, true);
         assert_eq!(warning, None);
-        save_to(&dir, &cfg, &cfg, &mut stored).unwrap();
+        save_to(&dir, &live.cfg, &live.cfg, &live.chains, &mut stored).unwrap();
         let (again, _, warning) = load_from(&dir, true);
-        assert_eq!((&again, warning), (&cfg, None));
+        assert_eq!((&again, warning), (&live, None));
         assert_eq!(std::fs::read(dir.join(OLD)).unwrap(), old);
         std::fs::remove_dir_all(dir).unwrap();
     }

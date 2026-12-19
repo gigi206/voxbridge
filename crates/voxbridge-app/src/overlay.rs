@@ -929,7 +929,7 @@ fn watch_settings(tx: mpsc::Sender<Msg>, ctx: egui::Context) {
                 continue;
             }
             last = now;
-            let look = crate::settings::peek().interface.overlay;
+            let look = crate::settings::peek().cfg.interface.overlay;
             if tx.send(Msg::Look(look)).is_err() {
                 return;
             }
@@ -943,7 +943,7 @@ pub fn run() -> Result<()> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         bail!("la superposition se lance sans WAYLAND_DISPLAY (X11 par XWayland)");
     }
-    let geo = Geometry::of(crate::settings::peek().interface.overlay);
+    let geo = Geometry::of(crate::settings::peek().cfg.interface.overlay);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("voxbridge-sous-titres")

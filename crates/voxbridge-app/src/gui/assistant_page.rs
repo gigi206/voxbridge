@@ -6,7 +6,8 @@
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke, Ui};
 use voxbridge_core::assistant::CardKind;
 use voxbridge_core::calibration;
-use voxbridge_core::catalog::{self, Activity, EngineId, Slot};
+use voxbridge_core::catalog::{Activity, Availability, EngineId, Slot};
+use voxbridge_core::offers::State;
 use voxbridge_core::recap::{self, Line, Piece};
 
 use super::assistant::Tuning;
@@ -21,8 +22,6 @@ use crate::kit::{self, Button};
 use crate::overlay::{Answer, AnswerState};
 use crate::subtitles::lock_transcript;
 use crate::theme::{pal, regular, semibold};
-use voxbridge_core::catalog::Availability;
-use voxbridge_core::offers::State;
 
 /// Réponses et fiches montrées au plus (les plus récentes).
 const SHOWN: usize = 30;
@@ -342,7 +341,7 @@ impl VoxApp {
     /// Réglages du tri sous ses choix : seuil, réglage, essai, secours.
     fn triage_tools(&mut self, ui: &mut Ui) {
         let p = pal();
-        let chain = catalog::from_config(&self.cfg, Activity::Conversation);
+        let chain = self.chain(Activity::Conversation);
         let engine = chain.step(Slot::Triage).map(|s| s.pick.engine.clone());
         let local = engine == Some(EngineId::D3Mini);
         let t = &mut self.cfg.assistant.triage;

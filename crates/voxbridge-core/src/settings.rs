@@ -196,8 +196,8 @@ pub fn from_text(text: &str) -> Result<Settings, toml::de::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::tests::{configs, scrubbed, service};
-    use crate::catalog::{EngineId, Slot, from_config};
+    use crate::catalog::tests::{configs, scrubbed, service, with_chain_run_fields};
+    use crate::catalog::{EngineId, Pick, Slot, from_config};
     use crate::config::{
         EngineKind, InterfaceLanguage, Lang, LocalAsr, OverlayPosition, OverlaySize,
         SubtitleEngine, ThemeChoice,
@@ -209,7 +209,8 @@ mod tests {
         let back = from_text(&text).unwrap();
         assert_eq!(back.unprojected, vec![], "{text}");
         assert_eq!(back.chains, chains, "{text}");
-        assert_eq!(&back.cfg, cfg, "{text}");
+        // La dictée et la lecture ne vivent que dans leur chaîne.
+        assert_eq!(&with_chain_run_fields(back.cfg, cfg), cfg, "{text}");
         assert_eq!(back.version, VERSION);
     }
 
@@ -319,16 +320,17 @@ mod tests {
         assert_eq!(read.cfg.subtitles.engine, defaults.subtitles.engine);
         assert_eq!(read.cfg.dictation.language, Lang::new("de"));
         assert_eq!(read.cfg.services, cfg.services);
-        // Un autre réglage change, puis la lecture à voix haute : enregistré.
+        // Un autre réglage change, puis la voix de la lecture : enregistré.
         let mut now = read.cfg.clone();
         now.outgoing.mic = Some("alsa_input.usb".into());
-        now.reader.pocket_voice = "javert".into();
-        let chains = read.chains.refresh(&read.cfg, &now);
+        let mut chains = read.chains.refresh(&read.cfg, &now);
+        let pocket = Pick::engine(EngineId::Pocket);
+        chains.reading.steps[0].set_voice(&pocket, "javert");
         let again = from_text(&to_text(&now, &chains).unwrap()).unwrap();
         assert_eq!(again.chains.app_audio, read.chains.app_audio);
         assert_eq!(again.chains.conversation, read.chains.conversation);
         assert_eq!(again.chains.reading.unread, read.chains.reading.unread);
-        assert_eq!(again.cfg.reader.pocket_voice, "javert");
+        assert_eq!(again.chains.reading.steps[0].voice(&pocket), Some("javert"));
         assert_eq!(again.cfg.outgoing.mic.as_deref(), Some("alsa_input.usb"));
         assert_eq!(again.unprojected, read.unprojected);
         // L'activité changée prend la chaîne de la configuration.

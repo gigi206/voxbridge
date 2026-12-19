@@ -36,7 +36,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
-use voxbridge_core::config::{HibikiWeights, LocalVoice, ReaderEngine};
+use voxbridge_core::catalog::{self, Activity, EngineId, GeminiFamily, Pick, Slot};
+use voxbridge_core::config::{HibikiWeights, Lang, LocalVoice};
 
 /// Attente des modèles locaux à la sortie : chargement ou calcul en cours,
 /// plus long lu à froid depuis le disque.
@@ -280,20 +281,22 @@ impl From<LocalVoiceArg> for LocalVoice {
     }
 }
 
+/// Options de `voxbridge read` : la chaîne de la lecture, retouchée.
 #[derive(Debug, clap::Args)]
 struct ReadArgs {
-    /// Moteur : gemini (voix locale en relais si elle est téléchargée) ou local.
-    #[arg(long, value_enum, default_value_t = ReaderArg::Gemini)]
-    engine: ReaderArg,
-    /// Voix locale (défaut : celle de la configuration ; jamais remplacée par
-    /// une autre ; siwis : français seulement, Pocket lit ailleurs).
+    /// Voix en tête : gemini (ses relais derrière) ou local (défaut : celle
+    /// de la chaîne de la lecture).
+    #[arg(long, value_enum)]
+    engine: Option<ReaderArg>,
+    /// Voix locale (défaut : celle de la chaîne ; siwis : français
+    /// seulement, Pocket lit ailleurs).
     #[arg(long, value_enum)]
     local_voice: Option<LocalVoiceArg>,
-    /// Langue du texte, pour la voix locale (défaut : celle de la
-    /// configuration ; en, fr, de, es, it, pt, nl).
+    /// Langue du texte (défaut : celle des réglages ; en, fr, de, es, it,
+    /// pt, nl).
     #[arg(long)]
     lang: Option<String>,
-    /// Voix Pocket (défaut : celle de la configuration ; estelle, alba…).
+    /// Voix Pocket (défaut : celle de la chaîne ; estelle, alba…).
     #[arg(long)]
     pocket_voice: Option<String>,
     /// Texte à lire (sinon `--file`).
@@ -302,10 +305,10 @@ struct ReadArgs {
     /// Fichier texte à lire.
     #[arg(long)]
     file: Option<std::path::PathBuf>,
-    /// Voix Gemini (voir `voxbridge voices`).
-    #[arg(long, default_value = voxbridge_core::config::DEFAULT_GEMINI_VOICE)]
-    voice: String,
-    /// Modèle Gemini TTS (défaut : ceux de la configuration, le suivant
+    /// Voix Gemini (défaut : celle de la chaîne ; voir `voxbridge voices`).
+    #[arg(long)]
+    voice: Option<String>,
+    /// Modèle Gemini TTS en tête (défaut : ceux de la chaîne, le suivant
     /// prenant le relais quand le quota du jour du précédent est épuisé ;
     /// voir `voxbridge models`).
     #[arg(long)]
@@ -344,33 +347,7 @@ fn main() -> Result<()> {
                 Some(path) => std::fs::read_to_string(path)?,
                 None => args.text.join(" "),
             };
-            reader::run_cli(
-                &text,
-                reader::ReadSettings {
-                    engine: match args.engine {
-                        ReaderArg::Gemini => ReaderEngine::Gemini,
-                        ReaderArg::Local => ReaderEngine::Local,
-                    },
-                    local_voice: {
-                        let reader = settings::peek().reader;
-                        local_voice::installed(
-                            args.local_voice.map_or(reader.local_voice, Into::into),
-                            &args
-                                .lang
-                                .as_deref()
-                                .map_or(reader.language, voxbridge_core::config::Lang::new),
-                            args.pocket_voice.as_deref().unwrap_or(&reader.pocket_voice),
-                        )
-                    },
-                    models: match args.model {
-                        Some(model) => vec![model],
-                        None => settings::peek().gemini.tts_models,
-                    },
-                    voice: args.voice,
-                    output: args.output.or_else(|| settings::peek().reader.output),
-                    chunk_chars: args.chunk_chars,
-                },
-            )
+            reader::run_cli(&text, read_settings(&args)?)
         }
         Some(Cmd::DownloadVoice { voice }) => reader::download_voice_cli(voice.into()),
         Some(Cmd::Models) => list_models(),
@@ -393,6 +370,69 @@ fn main() -> Result<()> {
     result
 }
 
+/// Réglages de `voxbridge read` : la chaîne de la lecture, retouchée par
+/// les options.
+fn read_settings(args: &ReadArgs) -> Result<reader::ReadSettings> {
+    let live = settings::peek();
+    let mut cfg = live.cfg.clone();
+    let mut chain = live.chain(Activity::Reading);
+    if let Some(lang) = &args.lang {
+        cfg.reader.language = Lang::new(lang);
+    }
+    if args.output.is_some() {
+        cfg.reader.output.clone_from(&args.output);
+    }
+    let picks: Vec<Pick> = chain
+        .step(Slot::Voice)
+        .map(|s| s.picks().cloned().collect())
+        .unwrap_or_default();
+    let speech = EngineId::Gemini(GeminiFamily::Speech);
+    let gemini = match &args.model {
+        Some(model) => Some(Pick::gemini(GeminiFamily::Speech, model)),
+        None => picks.iter().find(|p| p.engine == speech).cloned(),
+    };
+    let is_local = |p: &Pick| p.engine.local_voice().is_some();
+    let local = args
+        .local_voice
+        .map(|v| Pick::engine(LocalVoice::from(v).into()))
+        .or_else(|| {
+            matches!(args.engine, Some(ReaderArg::Local)).then(|| {
+                let chosen = picks.iter().find(|p| is_local(p)).cloned();
+                chosen.unwrap_or_else(|| Pick::engine(EngineId::Pocket))
+            })
+        });
+    // Une voix en ligne reprise en tête : Gemini demandé, ou celle qui y
+    // était quand seule la voix locale change.
+    let online = match args.engine {
+        Some(ReaderArg::Gemini) => Some(gemini.ok_or_else(|| {
+            anyhow::anyhow!("aucun modèle Gemini TTS dans la chaîne de la lecture : --model")
+        })?),
+        Some(ReaderArg::Local) => None,
+        None if args.model.is_some() => gemini,
+        None => picks
+            .first()
+            .filter(|p| !is_local(p) && local.is_some())
+            .cloned(),
+    };
+    // Une voix locale prise passe en tête ; la voix en ligne, prise
+    // ensuite, la remet en dernier relais.
+    for pick in [local, online].into_iter().flatten() {
+        chain = catalog::choose(Activity::Reading, &chain, Slot::Voice, pick).0;
+    }
+    if let Some(step) = chain.steps.iter_mut().find(|s| s.slot == Slot::Voice) {
+        if let Some(voice) = &args.voice {
+            step.set_voice(&Pick::engine(speech), voice);
+        }
+        if let Some(voice) = &args.pocket_voice {
+            step.set_voice(&Pick::engine(EngineId::Pocket), voice);
+        }
+    }
+    Ok(reader::ReadSettings {
+        chunk_chars: args.chunk_chars,
+        ..reader::ReadSettings::new(&cfg, &chain)
+    })
+}
+
 /// Modèles Gemini par usage : « ← choisi » (configuration), « conseillé »
 /// (défaut essayé). La liste lue sert aussi de cache à l'interface.
 fn list_models() -> Result<()> {
@@ -402,7 +442,19 @@ fn list_models() -> Result<()> {
         anyhow::anyhow!("clé Gemini absente : variable d'environnement GEMINI_API_KEY ou trousseau")
     })?;
     let all = models::list_models(&key).map_err(anyhow::Error::msg)?;
-    let cfg = settings::peek().gemini;
+    let live = settings::peek();
+    let cfg = &live.cfg.gemini;
+    // Lecture : les modèles de sa chaîne, dans l'ordre.
+    let speech: Vec<String> = live
+        .chain(Activity::Reading)
+        .step(Slot::Voice)
+        .map(|s| {
+            s.picks()
+                .filter(|p| p.engine == EngineId::Gemini(GeminiFamily::Speech))
+                .filter_map(|p| p.model.clone())
+                .collect()
+        })
+        .unwrap_or_default();
     let translate = [
         (&cfg.model, "← entrant"),
         (&cfg.outgoing_model, "← sortant"),
@@ -411,7 +463,7 @@ fn list_models() -> Result<()> {
     let families = [
         (Family::Translate, "Traduction en direct", vec![]),
         (Family::Transcribe, "Transcription en direct", vec![]),
-        (Family::Speech, "Lecture à voix haute", cfg.tts_models),
+        (Family::Speech, "Lecture à voix haute", speech),
         (Family::Text, "Texte (correction)", vec![]),
     ];
     for (family, title, chosen) in families {

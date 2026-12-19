@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use eframe::egui::{self, CornerRadius, Margin};
 use voxbridge_audio_pw::{AudioError, NodeInfo, PwThread};
+use voxbridge_core::catalog::Chains;
 use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, OnScreen, OriginalMix, Side};
 use voxbridge_core::engine::{EngineEvent, EngineStatus};
 use voxbridge_core::latency::Percentiles;
@@ -252,6 +253,10 @@ enum KeyCheck {
 struct VoxApp {
     cfg: AppConfig,
     saved_cfg: AppConfig,
+    /// Chaînes des activités ; font foi pour celles qui tournent sur la
+    /// leur ([`voxbridge_core::catalog::chain_of`]).
+    chains: Chains,
+    saved_chains: Chains,
     /// Chaînes des activités lues ou enregistrées, réécrites telles quelles
     /// tant que leur activité ne change pas.
     stored: settings::Stored,
@@ -370,8 +375,8 @@ impl VoxApp {
         let stale_cleaned = pw.stale_redirects_cleaned;
         // La langue d'abord : les avertissements du chargement sont écrits
         // dedans (`peek` ne fait que lire).
-        crate::i18n::apply(settings::peek().interface.language);
-        let (cfg, stored, load_warning) = settings::load();
+        crate::i18n::apply(settings::peek().cfg.interface.language);
+        let (settings::Live { cfg, chains }, stored, load_warning) = settings::load();
         let ui = crate::i18n::apply(cfg.interface.language);
         if ui == crate::i18n::Ui::Zh || crate::i18n::config_needs_cjk(&cfg) {
             theme::need_cjk(&cc.egui_ctx);
@@ -389,6 +394,8 @@ impl VoxApp {
         });
         let mut app = Self {
             saved_cfg: cfg.clone(),
+            saved_chains: chains.clone(),
+            chains,
             stored,
             cfg,
             changed_at: None,
@@ -562,8 +569,20 @@ impl VoxApp {
         }
     }
 
+    /// Réglages ou chaînes changés depuis le dernier enregistrement.
+    fn unsaved(&self) -> bool {
+        self.cfg != self.saved_cfg || self.chains != self.saved_chains
+    }
+
+    fn save(&mut self) -> Result<(), String> {
+        let saved = settings::save(&self.saved_cfg, &self.cfg, &self.chains, &mut self.stored);
+        self.saved_cfg = self.cfg.clone();
+        self.saved_chains = self.chains.clone();
+        saved
+    }
+
     fn autosave(&mut self, ctx: &egui::Context) {
-        if self.cfg != self.saved_cfg {
+        if self.unsaved() {
             match self.changed_at {
                 None => {
                     // Langue CJK choisie : la police avant le premier texte.
@@ -573,9 +592,7 @@ impl VoxApp {
                     self.changed_at = Some(Instant::now());
                 }
                 Some(t) if t.elapsed() >= SAVE_DELAY => {
-                    self.save_error =
-                        settings::save(&self.saved_cfg, &self.cfg, &mut self.stored).err();
-                    self.saved_cfg = self.cfg.clone();
+                    self.save_error = self.save().err();
                     self.changed_at = None;
                 }
                 Some(_) => {}
@@ -766,8 +783,8 @@ impl Drop for VoxApp {
         // PipeWire, arrêts déjà lancés compris.
         Slots::stop_all(&self.slots);
         // Réglage modifié juste avant la fermeture (`SAVE_DELAY` pas écoulé).
-        if self.cfg != self.saved_cfg {
-            let _ = settings::save(&self.saved_cfg, &self.cfg, &mut self.stored);
+        if self.unsaved() {
+            let _ = self.save();
         }
     }
 }
@@ -1227,7 +1244,7 @@ impl VoxApp {
     /// compris : vrai si quelque chose part, et la phrase qui le dit.
     pub(super) fn online_text(&mut self, names: &[&str]) -> (bool, String) {
         let ready = self.engine_ready();
-        let online = usages::online(&self.cfg, names, ready);
+        let online = usages::online(&self.cfg, &self.chains, names, ready);
         let text = match (online.main.join(", "), online.backup.join(", ")) {
             (main, _) if main.is_empty() => tr(
                 "Rien ne quitte cet ordinateur.",
@@ -1415,7 +1432,7 @@ mod tests {
         assert_eq!(key(&cfg, Side::Incoming), key(&base, Side::Incoming));
 
         // Modèle de traduction : le flux de son sens redémarre, pas l'autre ;
-        // modèles de la lecture à voix haute et des sous-titres : aucun.
+        // celui des sous-titres : aucun.
         let mut model = base.clone();
         model.gemini.model = "gemini-9.9-live-translate".into();
         assert_ne!(key(&model, Side::Incoming), key(&base, Side::Incoming));
@@ -1428,9 +1445,5 @@ mod tests {
         model.gemini.subtitles_model = "gemini-9.9-live-translate".into();
         assert_eq!(key(&model, Side::Incoming), key(&base, Side::Incoming));
         assert_eq!(key(&model, Side::Outgoing), key(&base, Side::Outgoing));
-        let mut tts = base.clone();
-        tts.gemini.tts_models = vec!["gemini-9.9-flash-tts".into()];
-        assert_eq!(key(&tts, Side::Incoming), key(&base, Side::Incoming));
-        assert_eq!(key(&tts, Side::Outgoing), key(&base, Side::Outgoing));
     }
 }

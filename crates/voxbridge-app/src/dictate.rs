@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use clap::ValueEnum;
 use voxbridge_audio_pw::PwThread;
-use voxbridge_core::config::{DictationEngine, Lang, LocalAsr};
+use voxbridge_core::catalog::{self, Activity, EngineId, GeminiFamily, Pick, Slot};
+use voxbridge_core::config::{Lang, LocalAsr};
 
 use crate::bubble::BubbleProcess;
 use crate::dictation::keymap::Keymap;
@@ -35,10 +36,10 @@ pub enum FallbackArg {
 
 #[derive(Debug, clap::Args)]
 pub struct DictateArgs {
-    /// Moteur (défaut : celui de la configuration).
+    /// Moteur d'écoute (défaut : celui de la chaîne de la dictée).
     #[arg(long, value_enum)]
     engine: Option<EngineArg>,
-    /// Relais de Gemini (défaut : celui de la configuration).
+    /// Relais d'une écoute en ligne (défaut : ceux de la chaîne).
     #[arg(long, value_enum)]
     fallback: Option<FallbackArg>,
     /// Micro (`node.name` ; défaut : configuration, puis source par défaut).
@@ -50,7 +51,7 @@ pub struct DictateArgs {
     /// Gemini : mise en forme (SMART).
     #[arg(long)]
     smart: bool,
-    /// Correction par le modèle texte de la configuration.
+    /// Correction par le modèle de la chaîne, même éteinte.
     #[arg(long)]
     correct: bool,
     /// Attente maximale de la correction (ms).
@@ -84,20 +85,38 @@ pub fn run(args: DictateArgs) -> Result<()> {
         println!("introuvables : {missing:?}");
         return Ok(());
     }
-    let mut cfg = settings::peek();
+    let live = settings::peek();
+    let mut cfg = live.cfg.clone();
+    let mut chain = live.chain(Activity::Dictation);
     if let Some(engine) = args.engine {
-        cfg.dictation.engine = match engine {
-            EngineArg::Gemini => DictationEngine::Gemini,
-            EngineArg::Cohere => DictationEngine::Cohere,
-            EngineArg::Nemotron => DictationEngine::Nemotron,
+        let engine = match engine {
+            EngineArg::Gemini => EngineId::Gemini(GeminiFamily::Transcribe),
+            EngineArg::Cohere => EngineId::Cohere,
+            EngineArg::Nemotron => EngineId::Nemotron,
         };
+        // Gemini : le modèle choisi ou retenu dans la chaîne.
+        chain = catalog::choose(
+            Activity::Dictation,
+            &chain,
+            Slot::Listen,
+            Pick::engine(engine),
+        )
+        .0;
     }
-    if let Some(fallback) = args.fallback {
-        cfg.dictation.fallback = match fallback {
+    if let Some(fallback) = args.fallback
+        && let Some(listen) = chain.steps.iter_mut().find(|s| s.slot == Slot::Listen)
+    {
+        let relay = match fallback {
             FallbackArg::Aucun => None,
             FallbackArg::Cohere => Some(LocalAsr::Cohere),
             FallbackArg::Nemotron => Some(LocalAsr::Nemotron),
         };
+        listen.backups = relay.map(|r| Pick::engine(r.into())).into_iter().collect();
+    }
+    if args.correct
+        && let Some(correct) = chain.steps.iter_mut().find(|s| s.slot == Slot::Correct)
+    {
+        correct.on = true;
     }
     if args.mic.is_some() {
         cfg.dictation.mic = args.mic;
@@ -106,7 +125,6 @@ pub fn run(args: DictateArgs) -> Result<()> {
         cfg.dictation.language = Lang::new(lang);
     }
     cfg.dictation.smart |= args.smart;
-    cfg.dictation.correction |= args.correct;
     if let Some(ms) = args.correct_timeout {
         cfg.dictation.correction_timeout_ms = ms;
     }
@@ -116,7 +134,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
     let t0 = Instant::now();
     let dictation = Arc::new(Dictation::spawn(
         pw,
-        DictationSettings::from_config(&cfg),
+        DictationSettings::new(&cfg, &chain),
         key,
         tx,
         Arc::new(|| {}),

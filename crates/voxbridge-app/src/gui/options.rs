@@ -401,9 +401,12 @@ fn model_row(
             if !usable(m)
                 && kit::button(ui, "", tr("Essayer", "Try", "测试"), Button::Small, true)
                     .on_hover_text(tr(
-                        "Un appel au service, avec une phrase d'essai.",
-                        "One call to the service, with a test sentence.",
-                        "调用一次服务，发送一句测试语句。",
+                        "Relit la liste du service, qui dit les modèles d'écoute et de voix ; \
+                         sinon un appel avec une phrase d'essai.",
+                        "Reads the service's list again, which tells listening and voice models \
+                         apart; otherwise one call with a test sentence.",
+                        "重新读取服务的模型列表（其中标明语音识别和语音模型）；否则调用一次服务，\
+                         发送一句测试语句。",
                     ))
                     .clicked()
             {

@@ -1406,7 +1406,7 @@ fn partial_sentence(ui: &mut Ui, l: &PartialLine) {
 
 /// Le moteur d'écoute choisi.
 fn catalog_listen(app: &VoxApp) -> Option<EngineId> {
-    voxbridge_core::catalog::from_config(&app.cfg, ACTIVITY)
+    app.chain(ACTIVITY)
         .step(Slot::Listen)
         .map(|s| s.pick.engine.clone())
 }

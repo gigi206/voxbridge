@@ -69,9 +69,11 @@ impl VoxApp {
     pub(super) fn recap_destination(&mut self) -> Option<String> {
         let keys = self.service_keys();
         let gemini = self.key.is_some();
-        let online = usages::online(&self.cfg, &[usages::RECAP], |e| match &e.service {
-            Some(id) => keys.get(id).copied().unwrap_or(false),
-            None => e.sink != Sink::Google || gemini,
+        let online = usages::online(&self.cfg, &self.chains, &[usages::RECAP], |e| {
+            match &e.service {
+                Some(id) => keys.get(id).copied().unwrap_or(false),
+                None => e.sink != Sink::Google || gemini,
+            }
         });
         match (
             online.main.join(tr(", ", ", ", "、")),
