@@ -304,6 +304,11 @@ impl LocalSubtitles {
         self.limits = limits;
     }
 
+    /// Langue des phrases suivantes ; celle en cours garde la sienne.
+    pub fn set_lang(&mut self, lang: &str) {
+        self.lang = lang.to_owned();
+    }
+
     /// Sépare le texte de chaque voix : il faut alors appeler [`Self::cut`]
     /// régulièrement.
     pub fn set_by_voice(&mut self, on: bool) -> Vec<SttEvent> {
