@@ -45,6 +45,9 @@ const OPENING_MAX_FRAMES: u64 = 12;
 
 /// Largeur des listes qui s'ouvrent sous une étape.
 pub(super) const POPUP_WIDTH: f32 = 390.0;
+/// Ce qu'une liste qui s'ouvre laisse de la hauteur de la fenêtre : son
+/// cadre et un peu d'air au bord.
+const POPUP_MARGIN: f32 = 40.0;
 /// Écart entre deux étapes de la chaîne.
 const GAP: f32 = 22.0;
 /// Largeur d'une étape en dessous de laquelle la chaîne passe en colonne.
@@ -204,7 +207,109 @@ pub(super) enum TileKind {
 }
 
 /// Au-delà de ce nombre de choix, la liste a un champ de recherche.
-const SEARCH_FROM: usize = 8;
+pub(super) const SEARCH_FROM: usize = 8;
+
+/// La liste `key` vient de s'ouvrir : vrai à ses deux premières images (la
+/// première d'une fenêtre surgissante ne sert qu'à la mesurer, un
+/// défilement demandé là se perd). Sa recherche repart de zéro, le choix en
+/// place revient en vue.
+pub(super) fn opened_now(ui: &Ui, key: &str) -> bool {
+    let id = ui.id().with(("ouverte", key));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let (first, last): (u64, u64) = ui.data(|d| d.get_temp(id)).unwrap_or((frame, frame));
+    let first = if last + 1 < frame { frame } else { first };
+    ui.data_mut(|d| d.insert_temp(id, (first, frame)));
+    frame <= first + 1
+}
+
+/// Longue liste de choix d'un menu (voix, relais) : cherchée au-delà de
+/// [`SEARCH_FROM`] lignes, bornée en hauteur ; le choix en place revient en
+/// vue à l'ouverture.
+pub(super) struct SearchedList<'a> {
+    /// Nom de la liste : son état et sa recherche.
+    pub(super) key: &'a str,
+    pub(super) hint: &'a str,
+    /// Dit quand rien ne correspond à la recherche.
+    pub(super) none: &'a str,
+    pub(super) height: f32,
+}
+
+impl SearchedList<'_> {
+    /// `text` : ce que la recherche lit d'un élément ; `row` dessine sa
+    /// ligne et dit si c'est le choix en place. Rend l'élément cliqué.
+    pub(super) fn show<'t, T>(
+        &self,
+        ui: &mut Ui,
+        items: &'t [T],
+        text: impl Fn(&T) -> String,
+        mut row: impl FnMut(&mut Ui, &T) -> (egui::Response, bool),
+    ) -> Option<&'t T> {
+        let fresh = opened_now(ui, self.key);
+        let words = if items.len() > SEARCH_FROM {
+            self.search(ui, fresh)
+        } else {
+            Vec::new()
+        };
+        let mut clicked = None;
+        egui::ScrollArea::vertical()
+            .id_salt(("liste_cherchee", self.key))
+            .max_height(self.height)
+            .show(ui, |ui| {
+                let mut any = false;
+                for item in items {
+                    let found = fold(&text(item));
+                    if !words.iter().all(|w| found.contains(w.as_str())) {
+                        continue;
+                    }
+                    any = true;
+                    let (response, selected) = row(ui, item);
+                    if selected && fresh {
+                        response.scroll_to_me(Some(Align::Center));
+                    }
+                    if response.clicked() {
+                        clicked = Some(item);
+                    }
+                }
+                if !any {
+                    kit::list_note(ui, self.none);
+                }
+            });
+        clicked
+    }
+
+    /// Le champ de recherche ; les mots cherchés, sans accents ni
+    /// majuscules.
+    fn search(&self, ui: &mut Ui, fresh: bool) -> Vec<String> {
+        let id = ui.id().with(("recherche", self.key));
+        let mut query: String = if fresh {
+            String::new()
+        } else {
+            ui.data(|d| d.get_temp(id)).unwrap_or_default()
+        };
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(10, 2))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut query)
+                        .hint_text(self.hint)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        ui.add_space(4.0);
+        let words = fold(&query).split_whitespace().map(str::to_owned).collect();
+        ui.data_mut(|d| d.insert_temp(id, query));
+        words
+    }
+}
+
+/// Indication de la recherche d'une liste de moteurs.
+pub(super) fn engine_search_hint() -> &'static str {
+    tr(
+        "Chercher un modèle, un service",
+        "Search a model, a service",
+        "搜索模型或服务",
+    )
+}
 
 /// Clavier d'une longue liste, à cette image.
 struct Nav {
@@ -1379,19 +1484,29 @@ impl VoxApp {
                 }
                 // Les étapes de moteur : la liste du registre, puis ce que la
                 // page y ajoute.
-                match kind {
-                    TileKind::Engine(slot) => {
-                        self.engine_list(ui, cs, slot, opened, |app, ui| {
-                            list(app, ui, kind, Part::Top)
-                        });
-                    }
-                    // Le relais de la lecture (modèles Gemini, puis voix
-                    // locale) : la page le dit entier.
-                    TileKind::Backup(_) if cs.activity == Activity::Reading => {}
-                    TileKind::Backup(slot) => self.backup_list(ui, cs, slot, opened),
-                    _ => {}
+                if let TileKind::Engine(slot) = kind {
+                    self.engine_list(ui, cs, slot, opened, |app, ui| {
+                        list(app, ui, kind, Part::Top)
+                    });
+                    list(self, ui, kind, Part::Bottom);
+                    return;
                 }
-                list(self, ui, kind, Part::Bottom);
+                // Le reste ne se mesure pas d'avance (relais de la lecture :
+                // voix en ligne puis locales, dites par la page) : jamais
+                // plus haut que la fenêtre, quitte à défiler en entier.
+                let max = ui.ctx().content_rect().height() - POPUP_MARGIN;
+                egui::ScrollArea::vertical()
+                    .id_salt(("liste_page", cs.activity, kind.dev_name()))
+                    .auto_shrink([false, true])
+                    .max_height(max)
+                    .show(ui, |ui| {
+                        if let TileKind::Backup(slot) = kind
+                            && cs.activity != Activity::Reading
+                        {
+                            self.backup_list(ui, cs, slot, opened);
+                        }
+                        list(self, ui, kind, Part::Bottom);
+                    });
             });
             // Ce qui ne défile pas (titre, recherche, réglages dessous) : la
             // partie qui défile laisse sa place à l'image suivante, pour que
@@ -1624,11 +1739,7 @@ impl VoxApp {
         let field = ui.add(
             egui::TextEdit::singleline(&mut query)
                 .id(field_id)
-                .hint_text(tr(
-                    "Chercher un modèle, un service",
-                    "Search a model, a service",
-                    "搜索模型或服务",
-                ))
+                .hint_text(engine_search_hint())
                 .desired_width(f32::INFINITY),
         );
         if fresh && take_focus {

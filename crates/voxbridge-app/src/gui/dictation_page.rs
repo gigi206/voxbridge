@@ -9,7 +9,7 @@ use voxbridge_core::config::LocalAsr;
 use voxbridge_core::offers::State;
 
 use super::VoxApp;
-use super::chain::{ChainState, Need, Part, Tile, TileKind};
+use super::chain::{ChainState, Need, Part, SearchedList, Tile, TileKind, engine_search_hint};
 use super::dictation::Phase;
 use super::languages;
 use super::local_models::LocalModel;
@@ -480,30 +480,55 @@ impl VoxApp {
         {
             relays.push((c.clone(), false));
         }
-        for (relay, usable) in relays {
-            let selected = current.as_ref().is_some_and(|c| c.same_choice(&relay));
-            if !(usable || selected) || listening.as_ref().is_some_and(|l| l.same_choice(&relay)) {
-                continue;
-            }
-            let badge = self.pick_badge(&cs, Slot::Listen, &relay);
-            let detail = match relay.engine.local_asr() {
-                Some(LocalAsr::Nemotron) => tr("Le plus rapide.", "The fastest.", "最快。"),
-                Some(LocalAsr::Cohere) => tr(
-                    "Plus juste, plus de mémoire.",
-                    "More accurate, more memory.",
-                    "更准确，占用更多内存。",
-                ),
-                None => tr(
-                    "L'énoncé entier, envoyé au relâchement.",
-                    "The whole utterance, sent on release.",
-                    "松开后发送整段话。",
-                ),
-            };
-            let name = self.pick_name(&relay);
-            let row = kit::choice(ui, selected, &name, detail, badge.as_ref(), None, usable);
-            if row.clicked() {
-                chosen = Some(Some(relay));
-            }
+        let is_current = |relay: &Pick| current.as_ref().is_some_and(|c| c.same_choice(relay));
+        relays.retain(|(relay, usable)| {
+            (*usable || is_current(relay))
+                && !listening.as_ref().is_some_and(|l| l.same_choice(relay))
+        });
+        // Un service peut écouter avec des dizaines de modèles.
+        let list = SearchedList {
+            key: "relais_dictee",
+            hint: engine_search_hint(),
+            none: tr(
+                "Aucun relais ne correspond.",
+                "No backup matches.",
+                "没有匹配的备用。",
+            ),
+            height: 180.0,
+        };
+        let relays: Vec<(Pick, bool, String)> = relays
+            .into_iter()
+            .map(|(relay, usable)| {
+                let name = self.pick_name(&relay);
+                (relay, usable, name)
+            })
+            .collect();
+        let clicked = list.show(
+            ui,
+            &relays,
+            |(_, _, name)| name.clone(),
+            |ui, (relay, usable, name)| {
+                let selected = is_current(relay);
+                let badge = self.pick_badge(&cs, Slot::Listen, relay);
+                let detail = match relay.engine.local_asr() {
+                    Some(LocalAsr::Nemotron) => tr("Le plus rapide.", "The fastest.", "最快。"),
+                    Some(LocalAsr::Cohere) => tr(
+                        "Plus juste, plus de mémoire.",
+                        "More accurate, more memory.",
+                        "更准确，占用更多内存。",
+                    ),
+                    None => tr(
+                        "L'énoncé entier, envoyé au relâchement.",
+                        "The whole utterance, sent on release.",
+                        "松开后发送整段话。",
+                    ),
+                };
+                let row = kit::choice(ui, selected, name, detail, badge.as_ref(), None, *usable);
+                (row, selected)
+            },
+        );
+        if let Some((relay, ..)) = clicked {
+            chosen = Some(Some(relay.clone()));
         }
         if let Some(relay) = chosen {
             let mut chain = chain.clone();

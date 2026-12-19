@@ -13,11 +13,13 @@ use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
 use voxbridge_pocket::Language;
 
 use super::VoxApp;
-use super::chain::{ChainState, Need, Part, Tile, TileKind, selectable};
+use super::chain::{
+    ChainState, Need, Part, SearchedList, Tile, TileKind, engine_search_hint, opened_now,
+    selectable,
+};
 use super::languages;
 use super::local_models::{self, LocalModel, voices_for};
 use super::reading::{Status, VoiceList, preview_text, speaks, voice_name, voice_traits};
-use super::text_models::fold;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
@@ -26,8 +28,6 @@ use crate::theme::{pal, regular, semibold};
 
 const ACTIVITY: Activity = Activity::Reading;
 const LANG_W: f32 = 190.0;
-/// Au-delà de ce nombre de voix, la liste a un champ de recherche.
-const SEARCH_FROM: usize = 8;
 
 /// Le modèle Gemini des voix de la bibliothèque.
 fn gemini_speech() -> Pick {
@@ -650,46 +650,24 @@ impl VoxApp {
                 )
             })
             .collect();
-        let (fresh, words) = if rows.len() > SEARCH_FROM {
-            voice_search(ui)
-        } else {
-            (opened_now(ui, "voix_gemini"), Vec::new())
-        };
-        let mut chosen = None;
-        egui::ScrollArea::vertical()
-            .id_salt("voix_gemini_liste")
-            .max_height(240.0)
-            .show(ui, |ui| {
-                let mut any = false;
-                let current = self.gemini_voice();
-                for (id, name, traits, description) in &rows {
-                    let text = fold(&format!("{name} {traits} {description}"));
-                    if !words.iter().all(|w| text.contains(w.as_str())) {
-                        continue;
-                    }
-                    any = true;
-                    let selected = *id == current;
-                    let row = kit::choice(ui, selected, name, traits, None, None, true)
-                        .on_hover_text(description);
-                    if selected && fresh {
-                        row.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if row.clicked() {
-                        chosen = Some(id.clone());
-                    }
-                }
-                if !any {
-                    kit::list_note(
-                        ui,
-                        tr(
-                            "Aucune voix ne correspond.",
-                            "No voice matches.",
-                            "没有匹配的声音。",
-                        ),
-                    );
-                }
-            });
-        if let Some(id) = chosen {
+        let current = self.gemini_voice();
+        let hint = tr(
+            "Chercher : femme, grave, advisor…",
+            "Search: woman, low, advisor…",
+            "搜索：女声、低音、advisor…",
+        );
+        let chosen = voice_list("voix_gemini", hint).show(
+            ui,
+            &rows,
+            |(_, name, traits, description)| format!("{name} {traits} {description}"),
+            |ui, (id, name, traits, description)| {
+                let row = kit::choice(ui, *id == current, name, traits, None, None, true)
+                    .on_hover_text(description);
+                (row, *id == current)
+            },
+        );
+        if let Some((id, ..)) = chosen {
+            let id = id.clone();
             self.edit_reading(|s| s.set_voice(&gemini_speech(), id));
         }
         self.preview_row(
@@ -745,41 +723,16 @@ impl VoxApp {
                 chosen = Some(text);
             }
         } else {
-            let (fresh, words) = if listed.len() > SEARCH_FROM {
-                voice_search(ui)
-            } else {
-                (opened_now(ui, "voix_service"), Vec::new())
-            };
-            egui::ScrollArea::vertical()
-                .id_salt("voix_service_liste")
-                .max_height(240.0)
-                .show(ui, |ui| {
-                    let mut any = false;
-                    for voice in &listed {
-                        if !words.iter().all(|w| fold(voice).contains(w.as_str())) {
-                            continue;
-                        }
-                        any = true;
-                        let selected = current.as_deref() == Some(voice.as_str());
-                        let row = kit::choice(ui, selected, voice, "", None, None, true);
-                        if selected && fresh {
-                            row.scroll_to_me(Some(egui::Align::Center));
-                        }
-                        if row.clicked() {
-                            chosen = Some(voice.clone());
-                        }
-                    }
-                    if !any {
-                        kit::list_note(
-                            ui,
-                            tr(
-                                "Aucune voix ne correspond.",
-                                "No voice matches.",
-                                "没有匹配的声音。",
-                            ),
-                        );
-                    }
+            let hint = tr("Chercher une voix", "Search a voice", "搜索声音");
+            let clicked =
+                voice_list("voix_service", hint).show(ui, &listed, String::clone, |ui, voice| {
+                    let selected = current.as_deref() == Some(voice.as_str());
+                    (
+                        kit::choice(ui, selected, voice, "", None, None, true),
+                        selected,
+                    )
                 });
+            chosen = clicked.cloned();
         }
         if let Some(voice) = chosen {
             self.edit_reading(|s| s.set_voice(&pick, voice));
@@ -961,27 +914,48 @@ impl VoxApp {
         {
             chosen = Some(None);
         }
-        for offer in cs.offers(Slot::Voice) {
-            let (pick, availability) = (offer.pick, offer.availability);
-            if !online(&pick) || pick.model.is_none() || pick.same_choice(&step.pick) {
-                continue;
-            }
-            let badge = self.pick_badge(&cs, Slot::Voice, &pick);
-            let name = self.pick_name(&pick);
-            let selected = relay.as_ref().is_some_and(|r| r.same_choice(&pick));
-            if kit::choice(
-                ui,
-                selected,
-                &name,
-                "",
-                badge.as_ref(),
-                None,
-                selected || selectable(&availability),
-            )
-            .clicked()
-            {
-                chosen = Some(Some(pick));
-            }
+        // Les autres voix en ligne : un service peut en avoir des dizaines.
+        let others: Vec<(Pick, bool, String)> = cs
+            .offers(Slot::Voice)
+            .into_iter()
+            .filter(|o| online(&o.pick) && o.pick.model.is_some())
+            .filter(|o| !o.pick.same_choice(&step.pick))
+            .map(|o| {
+                let name = self.pick_name(&o.pick);
+                (o.pick, selectable(&o.availability), name)
+            })
+            .collect();
+        let list = SearchedList {
+            key: "relais_lecture",
+            hint: engine_search_hint(),
+            none: tr(
+                "Aucune voix ne correspond.",
+                "No voice matches.",
+                "没有匹配的声音。",
+            ),
+            height: 240.0,
+        };
+        let clicked = list.show(
+            ui,
+            &others,
+            |(_, _, name)| name.clone(),
+            |ui, (pick, usable, name)| {
+                let badge = self.pick_badge(&cs, Slot::Voice, pick);
+                let selected = relay.as_ref().is_some_and(|r| r.same_choice(pick));
+                let row = kit::choice(
+                    ui,
+                    selected,
+                    name,
+                    "",
+                    badge.as_ref(),
+                    None,
+                    selected || *usable,
+                );
+                (row, selected)
+            },
+        );
+        if let Some((pick, ..)) = clicked {
+            chosen = Some(Some(pick.clone()));
         }
         if let Some(choice) = chosen {
             self.edit_reading(|s| set_online_relay(s, choice));
@@ -1196,45 +1170,19 @@ fn short_voice_id(id: &str) -> &str {
     }
 }
 
-/// La liste `key` vient de s'ouvrir : vrai à ses deux premières images (la
-/// première d'une fenêtre surgissante ne sert qu'à la mesurer, un
-/// défilement demandé là se perd).
-fn opened_now(ui: &Ui, key: &str) -> bool {
-    let id = ui.id().with(("ouverte", key));
-    let frame = ui.ctx().cumulative_frame_nr();
-    let (first, last): (u64, u64) = ui.data(|d| d.get_temp(id)).unwrap_or((frame, frame));
-    let first = if last + 1 < frame { frame } else { first };
-    ui.data_mut(|d| d.insert_temp(id, (first, frame)));
-    frame <= first + 1
-}
-
-/// Champ de recherche des voix Gemini : la liste vient-elle de s'ouvrir, et
-/// les mots cherchés.
-fn voice_search(ui: &mut Ui) -> (bool, Vec<String>) {
-    let fresh = opened_now(ui, "voix_gemini");
-    let id = ui.id().with("recherche_voix");
-    let mut query: String = if fresh {
-        String::new()
-    } else {
-        ui.data(|d| d.get_temp(id)).unwrap_or_default()
-    };
-    egui::Frame::new()
-        .inner_margin(Margin::symmetric(10, 2))
-        .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut query)
-                    .hint_text(tr(
-                        "Chercher : femme, grave, advisor…",
-                        "Search: woman, low, advisor…",
-                        "搜索：女声、低音、advisor…",
-                    ))
-                    .desired_width(f32::INFINITY),
-            );
-        });
-    ui.add_space(4.0);
-    let words = fold(&query).split_whitespace().map(str::to_owned).collect();
-    ui.data_mut(|d| d.insert_temp(id, query));
-    (fresh, words)
+/// Liste des voix d'un modèle (Gemini, service), cherchée quand elle est
+/// longue.
+fn voice_list<'a>(key: &'a str, hint: &'a str) -> SearchedList<'a> {
+    SearchedList {
+        key,
+        hint,
+        none: tr(
+            "Aucune voix ne correspond.",
+            "No voice matches.",
+            "没有匹配的声音。",
+        ),
+        height: 240.0,
+    }
 }
 
 #[cfg(test)]
