@@ -5,7 +5,6 @@
 use eframe::egui::{self, Align, Layout, Margin, RichText, Ui, vec2};
 use voxbridge_core::config::{HibikiWeights, LocalVoice};
 use voxbridge_core::usages::{self, Sink, Usage};
-use voxbridge_fetch::human_size;
 use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
 
@@ -847,7 +846,7 @@ impl VoxApp {
             220.0,
             |ui| {
                 if total > 0 {
-                    let size = human_size(total);
+                    let size = crate::i18n::size(total);
                     ui.label(
                         RichText::new(tr(
                             format!("{size} sur le disque"),
@@ -1130,7 +1129,11 @@ impl VoxApp {
                                         tr("Connexion…", "Connecting…", "正在连接…").to_owned()
                                     }
                                     Some((done, total)) => {
-                                        format!("{} / {}", human_size(*done), human_size(*total))
+                                        format!(
+                                            "{} / {}",
+                                            crate::i18n::size(*done),
+                                            crate::i18n::size(*total)
+                                        )
                                     }
                                 };
                                 ui.allocate_ui_with_layout(
@@ -1146,7 +1149,7 @@ impl VoxApp {
                                 );
                             }
                             Fetch::Present => {
-                                let freed = human_size(self.local_models.removable(model));
+                                let freed = crate::i18n::size(self.local_models.removable(model));
                                 let delete = kit::button(
                                     ui,
                                     icons::TRASH,
@@ -1165,7 +1168,7 @@ impl VoxApp {
                                 }
                                 if let Some(size) = size {
                                     ui.label(
-                                        RichText::new(human_size(size))
+                                        RichText::new(crate::i18n::size(size))
                                             .font(regular(12.8))
                                             .color(p.sub),
                                     );
@@ -1179,9 +1182,9 @@ impl VoxApp {
                             } => {
                                 let label = match size {
                                     Some(s) => tr(
-                                        format!("Télécharger · {}", human_size(*s)),
-                                        format!("Download · {}", human_size(*s)),
-                                        format!("下载 · {}", human_size(*s)),
+                                        format!("Télécharger · {}", crate::i18n::size(*s)),
+                                        format!("Download · {}", crate::i18n::size(*s)),
+                                        format!("下载 · {}", crate::i18n::size(*s)),
                                     ),
                                     None => tr("Télécharger", "Download", "下载").to_owned(),
                                 };

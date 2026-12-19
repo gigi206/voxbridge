@@ -19,7 +19,7 @@ use voxbridge_core::catalog::{
     self, Activity, Availability, Chain, Change, EngineId, GeminiFamily, Langs, Offer, Pick, Slot,
     Unrepresentable,
 };
-use voxbridge_core::config::{EngineKind, HibikiWeights, Lang, Side, VIRTUAL_MIC_DESCRIPTION};
+use voxbridge_core::config::{EngineKind, HibikiWeights, Lang, Side, virtual_mic_description};
 use voxbridge_core::engine::EngineStatus;
 use voxbridge_core::offers::State;
 use voxbridge_core::usages::{LocalPart, Sink};
@@ -2597,15 +2597,14 @@ fn issue_text(issue: &Issue) -> String {
             "声音相似度超出范围（1 到 10）。",
         )
         .into(),
-        Issue::OutgoingMicIsVirtual => tr(
-            format!(
-                "Le micro choisi est « {VIRTUAL_MIC_DESCRIPTION} » lui-même : choisissez votre vrai micro."
-            ),
-            format!(
-                "The chosen microphone is “{VIRTUAL_MIC_DESCRIPTION}” itself: pick your real microphone."
-            ),
-            format!("所选麦克风就是“{VIRTUAL_MIC_DESCRIPTION}”本身：请选择您的真实麦克风。"),
-        ),
+        Issue::OutgoingMicIsVirtual => {
+            let mic = virtual_mic_description();
+            tr(
+                format!("Le micro choisi est « {mic} » lui-même : choisissez votre vrai micro."),
+                format!("The chosen microphone is “{mic}” itself: pick your real microphone."),
+                format!("所选麦克风就是“{mic}”本身：请选择您的真实麦克风。"),
+            )
+        }
         Issue::LocalOnOutgoing => tr(
             "La traduction étape par étape ne sert pas encore pour votre voix.",
             "Step-by-step translation isn't available for your voice yet.",

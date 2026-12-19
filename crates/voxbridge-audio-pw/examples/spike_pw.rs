@@ -23,7 +23,7 @@ use pw::properties::properties;
 use pw::spa;
 use pw::spa::pod::Pod;
 use pw::types::ObjectType;
-use voxbridge_core::config::{VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME};
+use voxbridge_core::config::{VIRTUAL_MIC_NODE_NAME, virtual_mic_description};
 use voxbridge_core::pcm;
 
 /// Null sink privé de la méthode M1.
@@ -253,7 +253,7 @@ fn mic(secs: u64, freq: f32, tone_secs: u64) -> Result<()> {
             *pw::keys::MEDIA_ROLE => "Communication",
             *pw::keys::MEDIA_CLASS => "Audio/Source",
             *pw::keys::NODE_NAME => VIRTUAL_MIC_NODE_NAME,
-            *pw::keys::NODE_DESCRIPTION => VIRTUAL_MIC_DESCRIPTION,
+            *pw::keys::NODE_DESCRIPTION => virtual_mic_description(),
         },
     )?;
     let rt = stats.clone();
@@ -332,7 +332,8 @@ fn mic(secs: u64, freq: f32, tone_secs: u64) -> Result<()> {
     );
 
     println!(
-        "Micro virtuel « {VIRTUAL_MIC_DESCRIPTION} » ({VIRTUAL_MIC_NODE_NAME}) actif {secs} s : {freq} Hz pendant {tone_secs} s, puis silence."
+        "Micro virtuel « {} » ({VIRTUAL_MIC_NODE_NAME}) actif {secs} s : {freq} Hz pendant {tone_secs} s, puis silence.",
+        virtual_mic_description()
     );
     run_for(&pw, secs);
     let frames = stats.frames.load(Ordering::Relaxed);

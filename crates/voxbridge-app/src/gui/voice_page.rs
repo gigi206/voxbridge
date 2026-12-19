@@ -5,8 +5,8 @@
 use eframe::egui::{self, Color32, Margin, RichText, Ui, vec2};
 use voxbridge_core::catalog::{Activity, EngineId, Slot};
 use voxbridge_core::config::{
-    AppConfig, EngineKind, HIBIKI_CFG_RANGE, OWN_APP_NAME, Side, VIRTUAL_MIC_DESCRIPTION,
-    VIRTUAL_MIC_NODE_NAME,
+    AppConfig, EngineKind, HIBIKI_CFG_RANGE, OWN_APP_NAME, Side, VIRTUAL_MIC_NODE_NAME,
+    virtual_mic_description,
 };
 
 use super::chain::{ChainState, Part, Tile, TileKind};
@@ -164,7 +164,7 @@ impl VoxApp {
             kind: TileKind::Output,
             icon: icons::WAVEFORM,
             stage: tr("Vers l'appel", "To the call", "送往通话").into(),
-            name: VIRTUAL_MIC_DESCRIPTION.into(),
+            name: virtual_mic_description().into(),
             detail: tr(
                 "À choisir comme micro dans l'appli d'appel.",
                 "Pick it as the microphone in your call app.",
@@ -316,7 +316,7 @@ impl VoxApp {
 fn translated_mic_help(ui: &mut Ui) {
     kit::popup_title(
         ui,
-        VIRTUAL_MIC_DESCRIPTION,
+        virtual_mic_description(),
         tr(
             "Le micro que voxbridge crée pour vos appels.",
             "The microphone voxbridge creates for your calls.",
@@ -327,11 +327,12 @@ fn translated_mic_help(ui: &mut Ui) {
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
+            let mic = virtual_mic_description();
             for text in [
                 tr(
-                    format!("Dans l'appli d'appel (Zoom, Teams, Meet, Discord…), choisissez « {VIRTUAL_MIC_DESCRIPTION} » comme micro."),
-                    format!("In your call app (Zoom, Teams, Meet, Discord…), pick “{VIRTUAL_MIC_DESCRIPTION}” as the microphone."),
-                    format!("在通话应用（Zoom、Teams、Meet、Discord 等）中，把“{VIRTUAL_MIC_DESCRIPTION}”选为麦克风。"),
+                    format!("Dans l'appli d'appel (Zoom, Teams, Meet, Discord…), choisissez « {mic} » comme micro."),
+                    format!("In your call app (Zoom, Teams, Meet, Discord…), pick “{mic}” as the microphone."),
+                    format!("在通话应用（Zoom、Teams、Meet、Discord 等）中，把“{mic}”选为麦克风。"),
                 ),
                 tr(
                     "Il n'existe que pendant la traduction : démarrez-la d'abord.".to_owned(),

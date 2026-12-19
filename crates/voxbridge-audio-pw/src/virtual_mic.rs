@@ -10,7 +10,7 @@ use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
 use pw::spa::pod::Pod;
-use voxbridge_core::config::{OWN_APP_NAME, VIRTUAL_MIC_DESCRIPTION, VIRTUAL_MIC_NODE_NAME};
+use voxbridge_core::config::{OWN_APP_NAME, VIRTUAL_MIC_NODE_NAME, virtual_mic_description};
 use voxbridge_core::playout::{PlayoutBuffer, PlayoutConfig, PlayoutStats};
 
 use crate::format;
@@ -80,7 +80,7 @@ pub(crate) fn start(
             *pw::keys::MEDIA_CLASS => "Audio/Source",
             *pw::keys::NODE_NAME => VIRTUAL_MIC_NODE_NAME,
             *pw::keys::APP_NAME => OWN_APP_NAME,
-            *pw::keys::NODE_DESCRIPTION => VIRTUAL_MIC_DESCRIPTION,
+            *pw::keys::NODE_DESCRIPTION => virtual_mic_description(),
         },
     )?;
     let counters = Arc::new(PlayoutCounters::default());

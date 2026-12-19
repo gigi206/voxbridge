@@ -14,7 +14,7 @@ use std::sync::{Arc, mpsc};
 use eframe::egui;
 use voxbridge_core::config::{EngineKind, HibikiWeights, Lang, LocalVoice};
 use voxbridge_core::usages::{self, LocalPart};
-use voxbridge_fetch::{DownloadProgress, EXTRACTING, human_size};
+use voxbridge_fetch::{DownloadProgress, EXTRACTING};
 use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
 
@@ -748,12 +748,12 @@ impl VoxApp {
             _ => None,
         };
         let title = model.title();
-        let freed = human_size(removable);
+        let freed = crate::i18n::size(removable);
         let list = usages::usages(&self.cfg);
         let pages = super::models_page::used_pages(&list, |e| {
             model.parts().iter().any(|part| e.parts.contains(part))
         });
-        let again = model.sizes().map(|(d, _)| human_size(d));
+        let again = model.sizes().map(|(d, _)| crate::i18n::size(d));
         let answer = crate::kit::confirm(
             ctx,
             "supprimer-modele-local",
@@ -834,7 +834,7 @@ impl VoxApp {
             match result {
                 Ok(freed) => {
                     self.local_models.errors.remove(&model);
-                    let freed = human_size(freed);
+                    let freed = crate::i18n::size(freed);
                     self.local_models.notices.insert(
                         model,
                         tr(

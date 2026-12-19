@@ -7,8 +7,12 @@ use serde::{Deserialize, Serialize};
 pub const OWN_APP_NAME: &str = "voxbridge";
 /// `node.name` du micro virtuel exposé par voxbridge.
 pub const VIRTUAL_MIC_NODE_NAME: &str = "translated_mic";
-/// Description affichée par les mixeurs pour le micro virtuel.
-pub const VIRTUAL_MIC_DESCRIPTION: &str = "Micro traduit";
+/// Description affichée par les mixeurs et les applis d'appel pour le micro
+/// virtuel, dans la langue de l'interface au moment où il est créé. Les
+/// applis retiennent le micro par son `node.name`, pas par ce libellé.
+pub fn virtual_mic_description() -> &'static str {
+    crate::i18n::tr("Micro traduit", "Translated mic", "翻译麦克风")
+}
 
 /// Code de langue BCP-47 (ex. `fr`, `en`, `pt-BR`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
