@@ -222,14 +222,20 @@ impl ServiceDialog {
             (Some(Declared::Service(_)), _) => {
                 tr("Modifier le service", "Edit the service", "编辑服务")
             }
-            (None, [Kind::Gemini]) => tr(
-                "Ajouter Google Gemini",
-                "Add Google Gemini",
-                "添加 Google Gemini",
-            ),
+            (None, [Kind::Gemini]) => add_gemini_label(),
             (None, _) => tr("Ajouter un service", "Add a service", "添加服务"),
         }
     }
+}
+
+/// L'action qui ouvre la fenêtre de la clé Gemini, du même nom partout
+/// (accueil, activités, Modèles et services) et en titre de cette fenêtre.
+pub(super) fn add_gemini_label() -> &'static str {
+    tr(
+        "Ajouter une clé Gemini",
+        "Add a Gemini key",
+        "添加 Gemini 密钥",
+    )
 }
 
 /// Lit chez Google, dans son fil, les modèles que `key` ouvre.

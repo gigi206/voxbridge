@@ -460,11 +460,7 @@ impl VoxApp {
             if kit::button(
                 ui,
                 icons::KEY,
-                tr(
-                    "Ajouter Google Gemini",
-                    "Add Google Gemini",
-                    "添加 Google Gemini",
-                ),
+                super::options::add_gemini_label(),
                 Button::Quiet,
                 true,
             )

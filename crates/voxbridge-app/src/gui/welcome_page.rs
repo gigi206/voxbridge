@@ -453,11 +453,7 @@ impl VoxApp {
             if kit::button(
                 ui,
                 icons::KEY,
-                tr(
-                    "Ajouter ma clé Gemini",
-                    "Add my Gemini key",
-                    "添加我的 Gemini 密钥",
-                ),
+                super::options::add_gemini_label(),
                 Button::Primary,
                 true,
             )

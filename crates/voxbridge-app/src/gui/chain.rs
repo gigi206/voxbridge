@@ -2128,18 +2128,20 @@ impl VoxApp {
                 p.sub,
                 if cs.activity == Activity::Reading {
                     tr(
-                        "Pas de clé Gemini : la voix sur cet ordinateur lit à sa place. Ajoutez une clé dans « Modèles et services » pour Gemini.",
-                        "No Gemini key: the voice on this computer reads instead. Add a key in “Models and services” for Gemini.",
-                        "没有 Gemini 密钥：由本机语音代为朗读。如需使用 Gemini，请在“模型与服务”中添加密钥。",
+                        "Pas de clé Gemini : la voix sur cet ordinateur lit à sa place.",
+                        "No Gemini key: the voice on this computer reads instead.",
+                        "没有 Gemini 密钥：由本机语音代为朗读。",
                     )
                 } else {
                     tr(
-                        "Pas de clé Gemini : le relais sur cet ordinateur écrit à sa place. Ajoutez une clé dans « Modèles et services » pour Gemini.",
-                        "No Gemini key: the backup on this computer writes instead. Add a key in “Models and services” for Gemini.",
-                        "没有 Gemini 密钥：由本机备用引擎代为转写。如需使用 Gemini，请在“模型与服务”中添加密钥。",
+                        "Pas de clé Gemini : le relais sur cet ordinateur écrit à sa place.",
+                        "No Gemini key: the backup on this computer writes instead.",
+                        "没有 Gemini 密钥：由本机备用引擎代为转写。",
                     )
                 },
             );
+            ui.add_space(6.0);
+            self.add_key_button(ui);
             ui.add_space(6.0);
         }
         // Conversation et dictée : relais et clés comptés ([`usages`]).
@@ -2166,14 +2168,16 @@ impl VoxApp {
         });
     }
 
+    /// Vers la clé qui manque : celle de Gemini dans sa fenêtre (avec le
+    /// lien pour en créer une chez Google), sinon la page où se déclarent les
+    /// services.
     pub(super) fn add_key_button(&mut self, ui: &mut Ui) {
-        let open = kit::button(
-            ui,
-            icons::KEY,
-            tr("Ajouter une clé", "Add a key", "添加密钥"),
-            Button::Quiet,
-            true,
-        );
+        let label = if self.key.is_none() {
+            super::options::add_gemini_label()
+        } else {
+            tr("Ajouter une clé", "Add a key", "添加密钥")
+        };
+        let open = kit::button(ui, icons::KEY, label, Button::Quiet, true);
         if open.clicked() {
             self.page = Page::Models;
             // La clé manquante peut être celle d'un service (sa ligne a
