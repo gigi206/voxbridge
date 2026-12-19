@@ -9,7 +9,7 @@ use voxbridge_core::config::LocalAsr;
 use voxbridge_core::offers::State;
 
 use super::VoxApp;
-use super::chain::{ChainState, Need, Part, SearchedList, Tile, TileKind, engine_search_hint};
+use super::chain::{ChainState, Need, Part, SearchedList, Tile, TileKind, relay_search_hint};
 use super::dictation::Phase;
 use super::languages;
 use super::local_models::LocalModel;
@@ -488,7 +488,7 @@ impl VoxApp {
         // Un service peut écouter avec des dizaines de modèles.
         let list = SearchedList {
             key: "relais_dictee",
-            hint: engine_search_hint(),
+            hint: relay_search_hint(),
             none: tr(
                 "Aucun relais ne correspond.",
                 "No backup matches.",
@@ -496,18 +496,19 @@ impl VoxApp {
             ),
             height: 180.0,
         };
-        let relays: Vec<(Pick, bool, String)> = relays
+        let relays: Vec<(Pick, bool, String, String)> = relays
             .into_iter()
             .map(|(relay, usable)| {
                 let name = self.pick_name(&relay);
-                (relay, usable, name)
+                let searched = self.searched(&relay);
+                (relay, usable, name, searched)
             })
             .collect();
         let clicked = list.show(
             ui,
             &relays,
-            |(_, _, name)| name.clone(),
-            |ui, (relay, usable, name)| {
+            |(.., searched)| searched.clone(),
+            |ui, (relay, usable, name, _)| {
                 let selected = is_current(relay);
                 let badge = self.pick_badge(&cs, Slot::Listen, relay);
                 let detail = match relay.engine.local_asr() {

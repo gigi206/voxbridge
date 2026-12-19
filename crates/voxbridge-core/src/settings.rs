@@ -354,6 +354,12 @@ mod tests {
         let newer = from_text(&text.replacen(&current, &later, 1)).unwrap();
         assert!(newer.newer());
         assert_eq!(newer.cfg, cfg);
+        // Une version 1 (sans modèles d'écoute ni de voix des services) se
+        // lit, puis se réécrit en version courante.
+        let older = from_text(&text.replacen(&current, "version = 1\n", 1)).unwrap();
+        assert_eq!(older.version, 1);
+        assert!(!older.newer());
+        assert_eq!(older.cfg, cfg);
         assert_eq!(written_version(&text), Some(VERSION));
         assert_eq!(written_version("version = 9\ntheme = 3\n"), Some(9));
         assert_eq!(written_version("theme = \"dark\""), None);

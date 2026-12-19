@@ -14,8 +14,7 @@ use voxbridge_pocket::Language;
 
 use super::VoxApp;
 use super::chain::{
-    ChainState, Need, Part, SearchedList, Tile, TileKind, engine_search_hint, opened_now,
-    selectable,
+    ChainState, Need, Part, SearchedList, Tile, TileKind, relay_search_hint, selectable,
 };
 use super::languages;
 use super::local_models::{self, LocalModel, voices_for};
@@ -791,33 +790,37 @@ impl VoxApp {
             ),
         );
         let language = Language::from_code(self.cfg.reader.language.as_str());
-        let fresh = opened_now(ui, "voix_pocket_lecture");
         let current = self.reading_pocket_voice();
-        let mut chosen = None;
-        egui::ScrollArea::vertical()
-            .id_salt("voix_pocket_lecture_liste")
-            .max_height(220.0)
-            .show(ui, |ui| {
-                for voice in voices_for(language) {
-                    let here =
-                        language.is_some_and(|l| voxbridge_pocket::installed(l, voice).is_some());
-                    let detail = if here {
-                        tr("Téléchargée", "Downloaded", "已下载")
-                    } else {
-                        ""
-                    };
-                    let selected = current == voice;
-                    let label = local_models::pocket_voice_label(voice);
-                    let row = kit::choice(ui, selected, &label, detail, None, None, true);
-                    if selected && fresh {
-                        row.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if row.clicked() {
-                        chosen = Some(voice);
-                    }
-                }
-            });
-        if let Some(voice) = chosen {
+        let voices: Vec<(&'static str, String, &str)> = voices_for(language)
+            .into_iter()
+            .map(|voice| {
+                let here =
+                    language.is_some_and(|l| voxbridge_pocket::installed(l, voice).is_some());
+                let detail = if here {
+                    tr("Téléchargée", "Downloaded", "已下载")
+                } else {
+                    ""
+                };
+                (voice, local_models::pocket_voice_label(voice), detail)
+            })
+            .collect();
+        let list = voice_list(
+            "voix_pocket_lecture",
+            tr("Chercher une voix", "Search a voice", "搜索声音"),
+        );
+        let clicked = list.show(
+            ui,
+            &voices,
+            |(_, label, detail)| format!("{label} {detail}"),
+            |ui, (voice, label, detail)| {
+                let selected = current == *voice;
+                (
+                    kit::choice(ui, selected, label, detail, None, None, true),
+                    selected,
+                )
+            },
+        );
+        if let Some(&(voice, ..)) = clicked {
             self.edit_reading(|s| s.set_voice(&Pick::engine(EngineId::Pocket), voice));
         }
     }
@@ -915,19 +918,20 @@ impl VoxApp {
             chosen = Some(None);
         }
         // Les autres voix en ligne : un service peut en avoir des dizaines.
-        let others: Vec<(Pick, bool, String)> = cs
+        let others: Vec<(Pick, bool, String, String)> = cs
             .offers(Slot::Voice)
             .into_iter()
             .filter(|o| online(&o.pick) && o.pick.model.is_some())
             .filter(|o| !o.pick.same_choice(&step.pick))
             .map(|o| {
                 let name = self.pick_name(&o.pick);
-                (o.pick, selectable(&o.availability), name)
+                let searched = self.searched(&o.pick);
+                (o.pick, selectable(&o.availability), name, searched)
             })
             .collect();
         let list = SearchedList {
             key: "relais_lecture",
-            hint: engine_search_hint(),
+            hint: relay_search_hint(),
             none: tr(
                 "Aucune voix ne correspond.",
                 "No voice matches.",
@@ -938,8 +942,8 @@ impl VoxApp {
         let clicked = list.show(
             ui,
             &others,
-            |(_, _, name)| name.clone(),
-            |ui, (pick, usable, name)| {
+            |(.., searched)| searched.clone(),
+            |ui, (pick, usable, name, _)| {
                 let badge = self.pick_badge(&cs, Slot::Voice, pick);
                 let selected = relay.as_ref().is_some_and(|r| r.same_choice(pick));
                 let row = kit::choice(

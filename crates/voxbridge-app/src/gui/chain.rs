@@ -213,13 +213,24 @@ pub(super) const SEARCH_FROM: usize = 8;
 /// première d'une fenêtre surgissante ne sert qu'à la mesurer, un
 /// défilement demandé là se perd). Sa recherche repart de zéro, le choix en
 /// place revient en vue.
-pub(super) fn opened_now(ui: &Ui, key: &str) -> bool {
+fn opened_now(ui: &Ui, key: &str) -> bool {
     let id = ui.id().with(("ouverte", key));
     let frame = ui.ctx().cumulative_frame_nr();
     let (first, last): (u64, u64) = ui.data(|d| d.get_temp(id)).unwrap_or((frame, frame));
     let first = if last + 1 < frame { frame } else { first };
     ui.data_mut(|d| d.insert_temp(id, (first, frame)));
     frame <= first + 1
+}
+
+/// Les mots cherchés dans `query`, sans accents ni majuscules.
+pub(super) fn search_words(query: &str) -> Vec<String> {
+    fold(query).split_whitespace().map(str::to_owned).collect()
+}
+
+/// `text` contient-il chacun des mots cherchés, dans n'importe quel ordre ?
+pub(super) fn found(words: &[String], text: &str) -> bool {
+    let text = fold(text);
+    words.iter().all(|w| text.contains(w.as_str()))
 }
 
 /// Longue liste de choix d'un menu (voix, relais) : cherchée au-delà de
@@ -245,20 +256,23 @@ impl SearchedList<'_> {
         mut row: impl FnMut(&mut Ui, &T) -> (egui::Response, bool),
     ) -> Option<&'t T> {
         let fresh = opened_now(ui, self.key);
-        let words = if items.len() > SEARCH_FROM {
+        let searched = items.len() > SEARCH_FROM;
+        let words = if searched {
             self.search(ui, fresh)
         } else {
             Vec::new()
         };
         let mut clicked = None;
+        // Cherchée, elle garde sa hauteur pendant la frappe : la fenêtre
+        // surgissante qui rapetisse serait replacée ailleurs à chaque lettre.
         egui::ScrollArea::vertical()
             .id_salt(("liste_cherchee", self.key))
+            .auto_shrink([true, !searched])
             .max_height(self.height)
             .show(ui, |ui| {
                 let mut any = false;
                 for item in items {
-                    let found = fold(&text(item));
-                    if !words.iter().all(|w| found.contains(w.as_str())) {
+                    if !found(&words, &text(item)) {
                         continue;
                     }
                     any = true;
@@ -296,19 +310,15 @@ impl SearchedList<'_> {
                 );
             });
         ui.add_space(4.0);
-        let words = fold(&query).split_whitespace().map(str::to_owned).collect();
+        let words = search_words(&query);
         ui.data_mut(|d| d.insert_temp(id, query));
         words
     }
 }
 
-/// Indication de la recherche d'une liste de moteurs.
-pub(super) fn engine_search_hint() -> &'static str {
-    tr(
-        "Chercher un modèle, un service",
-        "Search a model, a service",
-        "搜索模型或服务",
-    )
+/// Indication de la recherche d'une liste de relais.
+pub(super) fn relay_search_hint() -> &'static str {
+    tr("Chercher un relais", "Search a backup", "搜索备用")
 }
 
 /// Clavier d'une longue liste, à cette image.
@@ -1498,6 +1508,9 @@ impl VoxApp {
                 egui::ScrollArea::vertical()
                     .id_salt(("liste_page", cs.activity, kind.dev_name()))
                     .auto_shrink([false, true])
+                    // Demandée, pas seulement permise : à sa première image,
+                    // une fenêtre surgissante n'offre que 400 points.
+                    .min_scrolled_height(max)
                     .max_height(max)
                     .show(ui, |ui| {
                         if let TileKind::Backup(slot) = kind
@@ -1663,9 +1676,9 @@ impl VoxApp {
 
     /// Ce que la recherche lit d'un choix : nom, identifiant, alias,
     /// fournisseur.
-    fn searched(&self, o: &Offer) -> String {
-        let model = o.pick.model.as_deref().unwrap_or_default();
-        let aliases = match &o.pick.engine {
+    pub(super) fn searched(&self, pick: &Pick) -> String {
+        let model = pick.model.as_deref().unwrap_or_default();
+        let aliases = match &pick.engine {
             EngineId::Service(id) => self
                 .cfg
                 .services
@@ -1676,11 +1689,11 @@ impl VoxApp {
                 .unwrap_or_default(),
             _ => String::new(),
         };
-        fold(&format!(
+        format!(
             "{} {model} {aliases} {}",
-            self.pick_name(&o.pick),
-            self.provider(&o.pick)
-        ))
+            self.pick_name(pick),
+            self.provider(pick)
+        )
     }
 
     /// Longue liste (modèles de texte) : triée par fournisseur puis par nom
@@ -1739,19 +1752,20 @@ impl VoxApp {
         let field = ui.add(
             egui::TextEdit::singleline(&mut query)
                 .id(field_id)
-                .hint_text(engine_search_hint())
+                .hint_text(tr(
+                    "Chercher un modèle, un service",
+                    "Search a model, a service",
+                    "搜索模型或服务",
+                ))
                 .desired_width(f32::INFINITY),
         );
         if fresh && take_focus {
             field.request_focus();
         }
         ui.add_space(4.0);
-        let words: Vec<String> = fold(&query).split_whitespace().map(str::to_owned).collect();
+        let words = search_words(&query);
         if !words.is_empty() {
-            offers.retain(|o| {
-                let text = self.searched(o);
-                words.iter().all(|w| text.contains(w.as_str()))
-            });
+            offers.retain(|o| found(&words, &self.searched(&o.pick)));
             if offers.is_empty() {
                 kit::hint(
                     ui,
@@ -2997,6 +3011,25 @@ mod tests {
     /// Flèches d'une longue liste : à l'ouverture, la surbrillance part du
     /// choix actuel ; une recherche la ramène en tête ; elle s'arrête aux
     /// deux bouts ; sans rien d'allumé, ↓ allume la première ligne.
+    #[test]
+    fn a_search_wants_every_word_in_any_order_without_accents() {
+        let words = search_words("  Fran ESTEL ");
+        assert_eq!(words, ["fran", "estel"]);
+        assert!(found(&words, "Estelle · français"));
+        assert!(!found(&words, "Estelle · anglais"));
+        assert!(found(&search_words("é"), "voix grave, éteinte"));
+        assert!(found(
+            &search_words("kokoro openrouter"),
+            "hexgrad/kokoro-82m · openrouter openrouter.ai"
+        ));
+        assert!(!found(
+            &search_words("kokoro google"),
+            "hexgrad/kokoro-82m · openrouter"
+        ));
+        // Rien de cherché : tout reste.
+        assert!(found(&search_words(" "), "n'importe quoi"));
+    }
+
     #[test]
     fn the_lit_row_follows_the_keys() {
         let nav = |fresh, changed, down, up| Nav {
