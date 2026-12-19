@@ -73,15 +73,21 @@ pub type KeyEvents = Vec<(u32, bool)>;
 impl Keymap {
     /// Lit la disposition active sur XWayland (`DISPLAY`).
     pub fn load() -> Result<Self, String> {
-        let (conn, _) = x11rb::connect(None).map_err(|e| format!("XWayland : {e}"))?;
-        let err = |e: &dyn std::fmt::Display| format!("XKB : {e}");
+        let colon = crate::i18n::colon();
+        let (conn, _) = x11rb::connect(None).map_err(|e| format!("XWayland{colon}{e}"))?;
+        let err = |e: &dyn std::fmt::Display| format!("XKB{colon}{e}");
         let ext = conn
             .xkb_use_extension(1, 0)
             .map_err(|e| err(&e))?
             .reply()
             .map_err(|e| err(&e))?;
         if !ext.supported {
-            return Err("XKB absent de XWayland".into());
+            return Err(crate::i18n::tr(
+                "XKB absent de XWayland",
+                "XKB missing from XWayland",
+                "XWayland 中没有 XKB",
+            )
+            .into());
         }
         let device = ID::USE_CORE_KBD.into();
         let state = conn
@@ -114,11 +120,16 @@ impl Keymap {
             .map_err(|e| err(&e))?
             .reply()
             .map_err(|e| err(&e))?;
-        let types = reply
-            .map
-            .types_rtrn
-            .ok_or("XKB : types de touches absents")?;
-        let syms = reply.map.syms_rtrn.ok_or("XKB : symboles absents")?;
+        let types = reply.map.types_rtrn.ok_or(crate::i18n::tr(
+            "XKB : types de touches absents",
+            "XKB: key types missing",
+            "XKB：缺少按键类型",
+        ))?;
+        let syms = reply.map.syms_rtrn.ok_or(crate::i18n::tr(
+            "XKB : symboles absents",
+            "XKB: symbols missing",
+            "XKB：缺少符号",
+        ))?;
         let group = usize::from(u8::from(state.group));
         let mut keys = Vec::new();
         for (i, km) in syms.iter().enumerate() {

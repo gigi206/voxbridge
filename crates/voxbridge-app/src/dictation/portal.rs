@@ -37,6 +37,14 @@ use crate::i18n::tr;
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 /// Identifiant du raccourci (celui de l'essai du spike, déjà connu de GNOME).
 const SHORTCUT_ID: &str = "dictee-espace";
+fn typing_error(e: &ashpd::Error) -> String {
+    tr(
+        format!("frappe : {e}"),
+        format!("typing: {e}"),
+        format!("输入：{e}"),
+    )
+}
+
 fn shortcut_description() -> &'static str {
     tr(
         "Dictée voxbridge (maintenir pour parler)",
@@ -320,8 +328,10 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
         && let Err(e) = ashpd::register_host_app(id).await
         && !e.to_string().contains("already associated")
     {
-        send(PortalEvent::Notice(format!(
-            "enregistrement de l'appli : {e}"
+        send(PortalEvent::Notice(tr(
+            format!("enregistrement de l'appli : {e}"),
+            format!("registering the app: {e}"),
+            format!("注册应用：{e}"),
         )));
     }
     let (mut activated, mut deactivated, mut changed, _session) = if shortcut {
@@ -427,7 +437,13 @@ async fn bind_shortcuts() -> Result<Bound, String> {
                 .into(),
         );
     }
-    let e = |e: ashpd::Error| format!("raccourci global : {e}");
+    let e = |e: ashpd::Error| {
+        tr(
+            format!("raccourci global : {e}"),
+            format!("global shortcut: {e}"),
+            format!("全局快捷键：{e}"),
+        )
+    };
     let proxy = GlobalShortcuts::new().await.map_err(e)?;
     let session = proxy.create_session(Default::default()).await.map_err(e)?;
     // Toujours les deux (voir l'en-tête du module).
@@ -502,7 +518,7 @@ type KeyboardSession = (
 /// Session clavier ouverte (jeton relu, puis renouvelé) et durée de
 /// l'ouverture (longue si GNOME a montré sa fenêtre d'autorisation).
 async fn open_keyboard() -> Result<KeyboardSession, String> {
-    let e = |e: ashpd::Error| format!("frappe : {e}");
+    let e = |e: ashpd::Error| typing_error(&e);
     let opened = Instant::now();
     let proxy = RemoteDesktop::new().await.map_err(e)?;
     let token_file = token_path();
@@ -567,7 +583,7 @@ async fn type_text(text: &str, guard: Option<Instant>) -> Result<(usize, Vec<cha
     if events.is_empty() {
         return Ok((0, missing));
     }
-    let e = |e: ashpd::Error| format!("frappe : {e}");
+    let e = |e: ashpd::Error| typing_error(&e);
     let (proxy, session, took) = open_keyboard().await?;
     if took >= DIALOG_SUSPECTED {
         let _ = session.close().await;

@@ -131,7 +131,7 @@ pub fn desktop_entry(exec: &Path) -> Result<String, String> {
 pub fn install() -> Result<PathBuf, String> {
     let (desktop, icon) = desktop_path()
         .zip(icon_path())
-        .ok_or("dossier personnel introuvable")?;
+        .ok_or_else(crate::i18n::no_home)?;
     let entry = desktop_entry(&exec_target()?)?;
     for (path, content) in [(&icon, ICON), (&desktop, entry.as_str())] {
         if let Some(dir) = path.parent() {

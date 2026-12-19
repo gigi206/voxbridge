@@ -610,10 +610,10 @@ impl Worker {
                 keep
             }
             None => {
-                let message = outcome
-                    .failures
-                    .last()
-                    .map_or_else(|| "aucun serveur".to_owned(), |(_, e)| e.clone());
+                let message = outcome.failures.last().map_or_else(
+                    || tr("aucun serveur", "no server", "没有服务器").to_owned(),
+                    |(_, e)| e.clone(),
+                );
                 self.emit(AssistantEvent::TriageFailed { message, at });
                 true
             }

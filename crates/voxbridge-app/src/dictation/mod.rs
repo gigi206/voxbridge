@@ -320,7 +320,7 @@ impl Worker {
                             load: Duration::ZERO,
                         });
                     }
-                    Err(e) => self.unavailable(format!("Gemini : {e}")),
+                    Err(e) => self.unavailable(format!("Gemini{}{e}", crate::i18n::colon())),
                 }
                 return;
             }
@@ -501,7 +501,11 @@ impl Worker {
             if let Primary::Gemini(stt, _) = &self.primary {
                 stt.end();
             }
-            self.send(DictationEvent::Failed(format!("micro : {e}")));
+            self.send(DictationEvent::Failed(tr(
+                format!("micro : {e}"),
+                format!("microphone: {e}"),
+                format!("麦克风：{e}"),
+            )));
             return None;
         }
         self.send(DictationEvent::Listening);
@@ -589,7 +593,10 @@ impl Worker {
                     Err(e) => Err(e),
                 }
             }
-            _ => Ok((Err("aucun moteur".to_owned()), String::new())),
+            _ => Ok((
+                Err(tr("aucun moteur", "no engine", "没有引擎").to_owned()),
+                String::new(),
+            )),
         };
         let (result, engine) = match got {
             Ok(got) => got,
@@ -624,10 +631,7 @@ impl Worker {
             return (Err(error), "Gemini".to_owned());
         };
         if let Err(e) = local::language(kind, lang) {
-            return (
-                Err(format!("{error} ; relais impossible : {e}")),
-                "Gemini".to_owned(),
-            );
+            return (Err(relay_failed(&error, &e)), "Gemini".to_owned());
         }
         if self.fallback.is_none() {
             self.send(DictationEvent::Notice(tr(
@@ -639,19 +643,15 @@ impl Worker {
         }
         match self.fallback.as_ref().expect("relais chargé") {
             Ok(engine) => {
-                self.send(DictationEvent::Notice(format!(
-                    "{error} ; texte de {} (relais)",
-                    engine.name()
+                let name = engine.name();
+                self.send(DictationEvent::Notice(tr(
+                    format!("{error} ; texte de {name} (relais)"),
+                    format!("{error}; text from {name} (backup)"),
+                    format!("{error}；文本来自 {name}（备用）"),
                 )));
-                (
-                    engine.transcribe(kept, lang),
-                    format!("{} (relais)", engine.name()),
-                )
+                (engine.transcribe(kept, lang), crate::i18n::as_relay(name))
             }
-            Err(e) => (
-                Err(format!("{error} ; relais impossible : {e}")),
-                "Gemini".to_owned(),
-            ),
+            Err(e) => (Err(relay_failed(&error, e)), "Gemini".to_owned()),
         }
     }
 
@@ -722,6 +722,15 @@ fn level(samples: &[f32]) -> f32 {
     let mean = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
     let db = 10.0 * mean.max(1e-12).log10();
     ((db + 55.0) / 45.0).clamp(0.0, 1.0)
+}
+
+/// Gemini a échoué et le relais local ne peut pas prendre la suite.
+fn relay_failed(error: &str, why: &dyn std::fmt::Display) -> String {
+    tr(
+        format!("{error} ; relais impossible : {why}"),
+        format!("{error}; backup unavailable: {why}"),
+        format!("{error}；无法改用备用引擎：{why}"),
+    )
 }
 
 #[cfg(test)]

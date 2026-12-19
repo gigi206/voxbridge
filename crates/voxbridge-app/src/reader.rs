@@ -519,7 +519,11 @@ fn gemini_chunk(
             // Réseau : le passage est repris par la voix locale (son début
             // peut être entendu deux fois).
             Err(TtsError::Network(e)) => {
-                return Gemini::Unavailable(format!("Google injoignable ({e})"));
+                return Gemini::Unavailable(tr(
+                    format!("Google injoignable ({e})"),
+                    format!("Google unreachable ({e})"),
+                    format!("无法连接 Google（{e}）"),
+                ));
             }
             Err(e) => return Gemini::Unavailable(e.to_string()),
         }

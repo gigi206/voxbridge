@@ -413,7 +413,11 @@ impl Engine {
     fn name(&self) -> &'static str {
         match self {
             Engine::Turns(..) | Engine::Gemini(..) => "Gemini",
-            Engine::Translate(_) => "Gemini (traduction)",
+            Engine::Translate(_) => tr(
+                "Gemini (traduction)",
+                "Gemini (translation)",
+                "Gemini（翻译）",
+            ),
             Engine::Local(_, name) => name,
         }
     }
@@ -591,7 +595,7 @@ impl VoiceWorker {
     fn relay(&self) -> Result<Engine, String> {
         self.cohere().or_else(|cohere| {
             self.nemotron()
-                .map_err(|nemotron| format!("{cohere} ; {nemotron}"))
+                .map_err(|nemotron| format!("{cohere}{}{nemotron}", i18n::then()))
         })
     }
 
@@ -970,7 +974,11 @@ impl VoiceWorker {
                     Some(Err(relay_error)) => {
                         self.send(SubtitleEvent::Failed {
                             voice: self.voice,
-                            message: format!("{error} ; relais : {relay_error}"),
+                            message: tr(
+                                format!("{error} ; relais : {relay_error}"),
+                                format!("{error}; backup: {relay_error}"),
+                                format!("{error}；备用：{relay_error}"),
+                            ),
                         });
                         return;
                     }

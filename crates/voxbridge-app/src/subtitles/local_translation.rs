@@ -51,7 +51,7 @@ pub fn download_gguf(
     progress: &mut dyn FnMut(&DownloadProgress),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let dir = own_gguf_dir().ok_or("dossier personnel introuvable")?;
+    let dir = own_gguf_dir().ok_or_else(i18n::no_home)?;
     voxbridge_fetch::install(
         &dir,
         &GGUF_FILES,
@@ -255,8 +255,10 @@ impl Worker {
         let (mut child, log) = match launched {
             Ok(launched) => launched,
             Err(why) => {
-                self.notice(format!(
-                    "traduction locale impossible ({why}) : sous-titres sans traduction"
+                self.notice(tr(
+                    format!("traduction locale impossible ({why}) : sous-titres sans traduction"),
+                    format!("local translation unavailable ({why}): subtitles without translation"),
+                    format!("本机翻译不可用（{why}）：字幕不翻译"),
                 ));
                 return self.pass_through();
             }
@@ -419,9 +421,13 @@ impl Server {
         if status != 200 {
             return Err(format!("HTTP {status}"));
         }
-        let value: Value =
-            serde_json::from_str(&text).map_err(|_| "réponse illisible".to_owned())?;
-        let content = value["content"].as_str().ok_or("réponse sans texte")?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|_| tr("réponse illisible", "unreadable answer", "无法读取响应").to_owned())?;
+        let content = value["content"].as_str().ok_or(tr(
+            "réponse sans texte",
+            "answer without text",
+            "响应中没有文本",
+        ))?;
         Ok(mt::completed(&job.prefix, content))
     }
 }

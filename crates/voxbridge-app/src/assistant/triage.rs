@@ -302,9 +302,14 @@ pub fn calibrate(
         if cancel.load(Ordering::Relaxed) {
             return Err(tr("réglage interrompu", "tuning interrupted", "调整已中断").into());
         }
-        let p = client
-            .judge(&sample.state)
-            .map_err(|e| format!("phrase d'essai {} : {e}", i + 1))?;
+        let p = client.judge(&sample.state).map_err(|e| {
+            let n = i + 1;
+            tr(
+                format!("phrase d'essai {n} : {e}"),
+                format!("test sentence {n}: {e}"),
+                format!("测试句 {n}：{e}"),
+            )
+        })?;
         scores.push(p);
         progress(i + 1, samples.len());
     }

@@ -99,7 +99,9 @@ impl std::fmt::Display for EngineKind {
         f.write_str(match self {
             EngineKind::Gemini => "Gemini",
             EngineKind::Hibiki => "Hibiki",
-            EngineKind::Local => "la traduction locale",
+            EngineKind::Local => {
+                crate::i18n::tr("la traduction locale", "local translation", "本机翻译")
+            }
         })
     }
 }

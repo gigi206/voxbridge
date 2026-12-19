@@ -463,8 +463,11 @@ fn hibiki_engine(cfg: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
 
     let device = DeviceChoice::Cuda(0);
     check_realtime_device(device).map_err(anyhow::Error::msg)?;
-    let dir =
-        voxbridge_hibiki::weights::local_dir(cfg.hibiki.weights).context("poids Hibiki absents")?;
+    let dir = voxbridge_hibiki::weights::local_dir(cfg.hibiki.weights).context(crate::i18n::tr(
+        "poids Hibiki absents",
+        "Hibiki weights missing",
+        "缺少 Hibiki 权重",
+    ))?;
     Ok(Box::new(HibikiEngine {
         files: HibikiFiles::from_dir(&dir)?,
         device,
@@ -477,7 +480,14 @@ fn hibiki_engine(cfg: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
 
 #[cfg(not(feature = "hibiki"))]
 fn hibiki_engine(_: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
-    bail!("voxbridge a été compilé sans Hibiki (feature `hibiki`)")
+    bail!(
+        "{}",
+        crate::i18n::tr(
+            "voxbridge a été compilé sans Hibiki (feature `hibiki`)",
+            "voxbridge was built without Hibiki (feature `hibiki`)",
+            "此 voxbridge 版本未包含 Hibiki（feature `hibiki`）",
+        )
+    )
 }
 
 /// Pour un flux, une config où seul ce sens est actif (validation par sens).

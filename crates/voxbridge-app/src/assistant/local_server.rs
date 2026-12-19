@@ -103,7 +103,7 @@ pub fn download_gguf(
     progress: &mut dyn FnMut(&DownloadProgress),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let dir = own_gguf_dir().ok_or("dossier personnel introuvable")?;
+    let dir = own_gguf_dir().ok_or_else(crate::i18n::no_home)?;
     voxbridge_fetch::install(
         &dir,
         &GGUF_FILES,
@@ -120,7 +120,7 @@ pub fn download_server(
     progress: &mut dyn FnMut(&DownloadProgress),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let dir = own_server_dir().ok_or("dossier personnel introuvable")?;
+    let dir = own_server_dir().ok_or_else(crate::i18n::no_home)?;
     voxbridge_fetch::install_archive(
         &dir,
         &SERVER_ARCHIVE,
@@ -372,19 +372,6 @@ fn nvidia_device(server: &Path) -> Option<String> {
         .or_else(|| gpu_device(&String::from_utf8_lossy(&out.stderr)))
 }
 
-/// 3670 → « 3 670 ».
-fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(' ');
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// Journal du serveur lancé, `~/.local/state/voxbridge/<nom>.log`
 /// (remplacé à chaque lancement).
 fn log_path(name: &str) -> Option<PathBuf> {
@@ -450,19 +437,19 @@ pub fn launch(
     }
     let free = free_vram()?;
     if free < vram_needed {
-        let (free, needed) = (grouped(free), grouped(vram_needed));
+        // Ce qu'il faut, sans les chiffres de cette machine.
+        let needed = crate::i18n::size(vram_needed * 1024 * 1024);
         return Err(tr(
             format!(
-                "carte graphique : {free} Mio libres, {needed} nécessaires (Hibiki, d3-mini, \
-                 Hy-MT3 ou un autre programme s'en sert)"
+                "pas assez de mémoire libre sur la carte graphique ({needed} nécessaires) : \
+                 Hibiki, d3-mini, Hy-MT3 ou un autre programme s'en sert"
             ),
             format!(
-                "graphics card: {free} MiB free, {needed} needed (Hibiki, d3-mini, Hy-MT3 or \
-                 another program is using it)"
+                "not enough free memory on the graphics card ({needed} needed): Hibiki, \
+                 d3-mini, Hy-MT3 or another program is using it"
             ),
             format!(
-                "显卡：空闲 {free} MiB，需要 {needed} MiB（Hibiki、d3-mini、Hy-MT3 或其他程序\
-                 正在使用）"
+                "显卡空闲内存不足（需要 {needed}）：Hibiki、d3-mini、Hy-MT3 或其他程序正在使用"
             ),
         ));
     }
@@ -507,7 +494,14 @@ pub fn launch(
         .stderr(stderr)
         .spawn()
         .map(|child| (child, log))
-        .map_err(|e| format!("lancement de {} : {e}", server.display()))
+        .map_err(|e| {
+            let server = server.display();
+            tr(
+                format!("lancement de {server} : {e}"),
+                format!("starting {server}: {e}"),
+                format!("启动 {server}：{e}"),
+            )
+        })
 }
 
 /// Dernière ligne du journal d'un serveur lancé par [`launch`].
@@ -715,14 +709,6 @@ mod tests {
         assert_eq!(last_log_line(Some(&dir.join("absent.log"))), None);
         assert_eq!(last_log_line(None), None);
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn thousands_are_spaced() {
-        assert_eq!(
-            [grouped(146), grouped(3670), grouped(12_345_678)],
-            ["146", "3 670", "12 345 678"]
-        );
     }
 
     /// Essai réel des boutons Télécharger : `VOXBRIDGE_TEST_D3_DOWNLOAD=

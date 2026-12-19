@@ -168,6 +168,30 @@ pub fn hy_mt3_model() -> &'static str {
     )
 }
 
+/// Erreur : pas de dossier personnel où ranger un modèle ou un fichier.
+pub fn no_home() -> String {
+    tr(
+        "dossier personnel introuvable",
+        "home folder not found",
+        "找不到个人文件夹",
+    )
+    .to_owned()
+}
+
+/// « (relais) » après le nom du moteur qui a pris le relais.
+pub fn as_relay(engine: &str) -> String {
+    tr(
+        format!("{engine} (relais)"),
+        format!("{engine} (backup)"),
+        format!("{engine}（备用）"),
+    )
+}
+
+/// Deux raisons à la suite : « a ; b ».
+pub fn then() -> &'static str {
+    tr(" ; ", "; ", "；")
+}
+
 pub fn no_mic() -> &'static str {
     tr("aucun micro trouvé", "no microphone found", "未找到麦克风")
 }

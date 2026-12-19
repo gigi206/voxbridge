@@ -372,7 +372,7 @@ fn save(
     ext: &str,
     wording: Wording,
 ) -> Result<PathBuf, String> {
-    let dir = export_dir().ok_or_else(super::local_models::no_home)?;
+    let dir = export_dir().ok_or_else(crate::i18n::no_home)?;
     let content = match ext {
         "srt" => transcript.to_srt(wording),
         _ => transcript.to_text(wording),

@@ -466,7 +466,11 @@ fn speak(
             return;
         }
         Err(why) => {
-            let _ = loaded.send(Err(format!("voix {label} : {why}")));
+            let _ = loaded.send(Err(tr(
+                format!("voix {label} : {why}"),
+                format!("voice {label}: {why}"),
+                format!("{label} 语音：{why}"),
+            )));
             return;
         }
     };

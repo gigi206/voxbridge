@@ -46,7 +46,7 @@ pub fn remove(weights: HibikiWeights) -> Result<u64, String> {
     #[cfg(not(feature = "hibiki"))]
     {
         let _ = weights;
-        Err("voxbridge a été compilé sans Hibiki".into())
+        Err(without_hibiki())
     }
 }
 
@@ -99,5 +99,15 @@ fn run(
     _: &AtomicBool,
     _: &dyn Fn(),
 ) -> Result<(), String> {
-    Err("voxbridge a été compilé sans Hibiki".into())
+    Err(without_hibiki())
+}
+
+#[cfg(not(feature = "hibiki"))]
+fn without_hibiki() -> String {
+    crate::i18n::tr(
+        "voxbridge a été compilé sans Hibiki",
+        "voxbridge was built without Hibiki",
+        "此 voxbridge 版本未包含 Hibiki",
+    )
+    .to_owned()
 }
