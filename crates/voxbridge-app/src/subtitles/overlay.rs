@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use eframe::egui::Color32;
-use voxbridge_core::transcript::{Speaker, Transcript, Voice, display_label};
+use voxbridge_core::transcript::{Speaker, Track, Transcript, Voice, display_label};
 
 use super::{SharedTranscript, SubtitleEvent, lock_transcript};
 use crate::overlay::{Line, Order, OverlayError, SharedOverlay};
@@ -60,9 +60,16 @@ pub fn voice_color(voice: Voice, p: Pal) -> Color32 {
 
 /// Couleur du nom d'un segment : par voie, et par voix quand plusieurs
 /// interlocuteurs sont distingués (voix pas encore confirmée : grisée).
-pub fn speaker_color(t: &Transcript, voice: Voice, speaker: Option<Speaker>, p: Pal) -> Color32 {
+pub fn speaker_color(
+    t: &Transcript,
+    track: impl Into<Track>,
+    speaker: Option<Speaker>,
+    p: Pal,
+) -> Color32 {
+    let track = track.into();
+    let voice = track.voice();
     match speaker {
-        _ if voice == Voice::Me || !t.distinguished(voice) => voice_color(voice, p),
+        _ if voice == Voice::Me || !t.distinguished(track) => voice_color(voice, p),
         Some(Speaker::Number(n)) => {
             let colors = speaker_colors(p);
             colors[(n - 1) % colors.len()]
@@ -88,7 +95,7 @@ pub fn select(t: &Transcript, two_voices: bool) -> Vec<Line> {
             e.arrived,
             Line {
                 label: named.then(|| display_label(&t.label(e), true)),
-                color: speaker_color(t, e.voice, t.speaker(e), dark),
+                color: speaker_color(t, e.track, t.speaker(e), dark),
                 text: e.text.clone(),
             },
         ));

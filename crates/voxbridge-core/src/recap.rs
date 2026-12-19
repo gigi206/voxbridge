@@ -4,7 +4,7 @@
 //! 2026-12-17, une heure sur trois qu'il écrivait lui-même n'existait pas
 //! dans la transcription. L'heure affichée est celle de la ligne citée.
 
-use crate::transcript::{Entry, Transcript, Voice};
+use crate::transcript::{Entry, Track, Transcript, Voice};
 
 /// Consigne commune au résumé et aux questions.
 pub const SYSTEM: &str = "Tu aides une personne à relire une conversation. Tu reçois sa transcription \
@@ -30,7 +30,7 @@ la conversation, dis-le simplement, sans deviner.";
 /// Ligne citée : la phrase de l'historique et son heure à l'envoi.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Line {
-    pub voice: Voice,
+    pub track: Track,
     pub id: u64,
     pub at: f64,
 }
@@ -41,7 +41,7 @@ impl Line {
     pub fn find(&self, phrases: &[Entry]) -> Option<usize> {
         phrases
             .iter()
-            .position(|e| e.voice == self.voice && e.id == self.id)
+            .position(|e| e.track == self.track && e.id == self.id)
             .or_else(|| phrases.iter().rposition(|e| e.at() <= self.at + 0.05))
     }
 }
@@ -72,20 +72,25 @@ pub fn question(t: &Transcript, question: &str) -> Option<Request> {
 
 fn request(t: &Transcript, task: &str) -> Option<Request> {
     let phrases = t.phrases();
-    if phrases.is_empty() {
+    // Le texte dans ma langue ; rien : couvert par la phrase précédente.
+    let said: Vec<(&Entry, &str)> = phrases
+        .iter()
+        .filter_map(|e| Some((e, e.mine()?.trim())))
+        .filter(|(_, text)| !text.is_empty())
+        .collect();
+    if said.is_empty() {
         return None;
     }
     let mut prompt = String::from("<conversation>\n");
-    for (i, e) in phrases.iter().enumerate() {
-        let text = e.text.trim();
+    for (i, (e, text)) in said.iter().enumerate() {
         prompt.push_str(&format!("{}. {} : {text}\n", i + 1, t.neutral_label(e)));
     }
     prompt.push_str("</conversation>\n\n");
     prompt.push_str(task);
-    let lines = phrases
+    let lines = said
         .iter()
-        .map(|e| Line {
-            voice: e.voice,
+        .map(|(e, _)| Line {
+            track: e.track,
             id: e.id,
             at: e.at(),
         })
@@ -430,7 +435,7 @@ mod tests {
     fn a_cited_line_is_found_again_after_a_merge() {
         let phrases = conversation().phrases();
         let gone = Line {
-            voice: Voice::Them,
+            track: Voice::Them.into(),
             id: 77,
             at: 12.0,
         };

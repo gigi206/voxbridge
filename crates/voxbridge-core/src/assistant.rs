@@ -18,10 +18,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::transcript::{Transcript, Voice};
+use crate::transcript::{Track, Transcript, Voice};
 
-/// Segment de la transcription : voie et identifiant donné par son moteur.
-pub type SegmentKey = (Voice, u64);
+/// Segment de la transcription : piste et identifiant donné par son moteur.
+pub type SegmentKey = (Track, u64);
 
 /// Répliques envoyées au plus (contexte) ; la numérotation reste celle de
 /// toute la conversation. Au-delà des 20 répliques du dialogue d'essai, qui
@@ -98,13 +98,16 @@ pub fn replies(t: &Transcript) -> Vec<Reply> {
 
 fn replies_with(t: &Transcript, partial: bool) -> Vec<Reply> {
     let mut out: Vec<Reply> = Vec::new();
-    for e in t.entries().iter().filter(|e| !e.text.trim().is_empty()) {
+    for e in t.entries() {
+        let Some(text) = e.mine().filter(|text| !text.trim().is_empty()) else {
+            continue;
+        };
         push_text(
             &mut out,
-            e.voice,
+            e.voice(),
             t.neutral_label(e),
-            &e.text,
-            Some((e.voice, e.id)),
+            text,
+            Some((e.track, e.id)),
             e.provisional,
             (e.start, e.end),
         );
@@ -430,7 +433,7 @@ impl Auto {
         let arrived: HashMap<SegmentKey, f64> = t
             .entries()
             .iter()
-            .map(|e| ((e.voice, e.id), e.arrived))
+            .map(|e| ((e.track, e.id), e.arrived))
             .collect();
         // Plus vieux texte non analysé d'une réplique.
         let oldest = |r: &Reply| {
@@ -583,7 +586,7 @@ fn settled(t: &Transcript, voice: Voice) -> bool {
     t.entries()
         .iter()
         .rev()
-        .find(|e| e.voice == voice)
+        .find(|e| e.track == Track::from(voice))
         .is_some_and(|e| e.end.map_or(e.arrived >= end, |x| x >= end - END_TOLERANCE))
 }
 
@@ -600,7 +603,7 @@ fn current_text(t: &Transcript) -> bool {
         .entries()
         .iter()
         .rev()
-        .find(|e| e.voice == Voice::Them)
+        .find(|e| e.track == Track::from(Voice::Them))
         .map_or(f64::NEG_INFINITY, |e| e.end.unwrap_or(e.arrived));
     let uncovered = t
         .speech_ends(Voice::Them)
@@ -1051,7 +1054,8 @@ mod tests {
             r[2].text,
             "Tu sais quoi ? La tour Eiffel mesure 500 mètres."
         );
-        assert_eq!(r[2].segments, [(Voice::Them, 1), (Voice::Them, 2)]);
+        let them = Track::from(Voice::Them);
+        assert_eq!(r[2].segments, [(them, 1), (them, 2)]);
         assert_eq!((r[1].number, r[1].name.as_str()), (2, "Moi"));
         // Phrase en cours de l'interlocuteur : ajoutée à sa réplique.
         t.apply(Voice::Them, &partial(3, "C'est bien ça"), 10.0);

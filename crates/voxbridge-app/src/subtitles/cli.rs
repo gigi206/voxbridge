@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use clap::ValueEnum;
 use voxbridge_audio_pw::PwThread;
 use voxbridge_core::config::{Lang, SpeakerEngine, SubtitleEngine};
-use voxbridge_core::transcript::{Transcript, Voice, Wording};
+use voxbridge_core::transcript::{Track, Transcript, Voice, Wording};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::{
@@ -245,7 +245,7 @@ pub(crate) fn run_with(
     let transcript = session.transcript();
     // Dernier texte et nom affichés par segment (voie, id) : le nom change
     // quand une voix est confirmée.
-    let mut shown: BTreeMap<(Voice, u64), (String, String)> = BTreeMap::new();
+    let mut shown: BTreeMap<(Track, u64), (String, String)> = BTreeMap::new();
     let mut partials: BTreeMap<Voice, String> = BTreeMap::new();
     let mut failed = 0;
     let mut linked = None;
@@ -304,7 +304,7 @@ pub(crate) fn run_with(
         }
         let t = lock_transcript(&transcript);
         for e in t.entries() {
-            let key = (e.voice, e.id);
+            let key = (e.track, e.id);
             let label = t.label(e);
             if shown.get(&key) != Some(&(e.text.clone(), label.clone())) && !e.text.is_empty() {
                 let span = match (e.start, e.end) {

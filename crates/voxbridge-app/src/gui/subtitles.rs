@@ -204,7 +204,7 @@ impl SubtitlesUi {
                 cited: at == Some(from + i),
                 entry: e.clone(),
                 label: shown_label(t.label(e)),
-                color: speaker_color(&t, e.voice, t.speaker(e), p),
+                color: speaker_color(&t, e.track, t.speaker(e), p),
             })
             .collect();
         let partials = Voice::ALL

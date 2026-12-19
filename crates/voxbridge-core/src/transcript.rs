@@ -1,8 +1,9 @@
-//! Transcription d'une conversation (sous-titres, assistant) : deux voies,
-//! l'interlocuteur (son d'une application) et moi (micro), chacune transcrite
-//! par son moteur. Tout est rapporté à l'horloge de la session (secondes depuis
-//! son démarrage) ; les segments sont rangés par début de parole, les deux
-//! voies entremêlées.
+//! Transcription d'une séance (sous-titres, assistant) : des pistes
+//! ([`Track`]), celles de la Conversation — l'interlocuteur (son d'une
+//! application) et moi (micro) — et celles des flux traduits, chacune
+//! transcrite par son moteur. Tout est rapporté à l'horloge de la session
+//! (secondes depuis son démarrage) ; les segments sont rangés par début de
+//! parole, toutes les pistes entremêlées.
 //!
 //! Les fins d'énoncé du moteur Gemini tombent ≈ 1,5 s après la vraie fin
 //! (spike S-i) : une détection locale de la parole donne des fins plus justes
@@ -15,7 +16,7 @@
 use crate::i18n::tr;
 use crate::stt::SttEvent;
 
-/// Voie de la conversation.
+/// Qui parle : l'interlocuteur (le son d'une appli) ou moi (le micro).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Voice {
     /// L'interlocuteur : son de l'application choisie.
@@ -42,11 +43,53 @@ impl Voice {
     }
 }
 
+/// Piste de la séance : ce qu'écrit la Conversation (le son de son appli et
+/// le micro) ou un flux traduit (« Traduire une appli », « Traduire ma
+/// voix »), chacun avec sa voix. Une piste de la Conversation se donne aussi
+/// par sa seule [`Voice`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Track {
+    Conversation(Voice),
+    Flow(Voice),
+}
+
+impl Track {
+    pub fn voice(self) -> Voice {
+        match self {
+            Track::Conversation(voice) | Track::Flow(voice) => voice,
+        }
+    }
+
+    /// Nom de l'activité, dans la langue de l'interface.
+    pub fn name(self) -> &'static str {
+        match self {
+            Track::Conversation(_) => tr("Conversation", "Conversation", "对话"),
+            Track::Flow(Voice::Them) => {
+                tr("Traduire une appli", "Translate an app", "翻译应用声音")
+            }
+            Track::Flow(Voice::Me) => tr("Traduire ma voix", "Translate my voice", "翻译我的声音"),
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Track::Conversation(voice) => voice.index(),
+            Track::Flow(voice) => 2 + voice.index(),
+        }
+    }
+}
+
+impl From<Voice> for Track {
+    fn from(voice: Voice) -> Self {
+        Track::Conversation(voice)
+    }
+}
+
 /// Segment (énoncé) transcrit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
-    pub voice: Voice,
-    /// Identifiant donné par le moteur de la voie.
+    pub track: Track,
+    /// Identifiant donné par le moteur de la voie (unique dans sa piste).
     pub id: u64,
     /// Bornes sur l'horloge de la session, si elles sont connues.
     pub start: Option<f64>,
@@ -69,6 +112,20 @@ pub enum Wording {
 }
 
 impl Entry {
+    pub fn voice(&self) -> Voice {
+        self.track.voice()
+    }
+
+    /// Texte dans la langue de l'utilisateur : ce qu'il a dit lui-même (le
+    /// texte d'origine de ses phrases traduites), sinon ce qui se lit. Rien :
+    /// couvert par la phrase précédente.
+    pub fn mine(&self) -> Option<&str> {
+        self.wording(match self.voice() {
+            Voice::Me => Wording::Original,
+            Voice::Them => Wording::Translated,
+        })
+    }
+
     /// Instant qui range le segment : son début, sinon son arrivée.
     pub fn at(&self) -> f64 {
         self.start.unwrap_or(self.arrived)
@@ -268,7 +325,8 @@ impl Lane {
 #[derive(Debug, Default)]
 pub struct Transcript {
     entries: Vec<Entry>,
-    lanes: [Lane; 2],
+    /// Une voie par [`Track`].
+    lanes: [Lane; 4],
 }
 
 impl Transcript {
@@ -276,15 +334,24 @@ impl Transcript {
         Self::default()
     }
 
-    /// Début du flux de `voice` sur l'horloge de la session : les bornes
-    /// données par son moteur (temps du flux) y sont décalées.
-    pub fn set_origin(&mut self, voice: Voice, origin: f64) {
-        self.lanes[voice.index()].origin = origin;
+    fn lane(&self, track: impl Into<Track>) -> &Lane {
+        &self.lanes[track.into().index()]
     }
 
-    /// Applique un événement du moteur de `voice`, arrivé à `now`.
-    pub fn apply(&mut self, voice: Voice, event: &SttEvent, now: f64) {
-        let lane = &mut self.lanes[voice.index()];
+    fn lane_mut(&mut self, track: impl Into<Track>) -> &mut Lane {
+        &mut self.lanes[track.into().index()]
+    }
+
+    /// Début du flux de `track` sur l'horloge de la session : les bornes
+    /// données par son moteur (temps du flux) y sont décalées.
+    pub fn set_origin(&mut self, track: impl Into<Track>, origin: f64) {
+        self.lane_mut(track).origin = origin;
+    }
+
+    /// Applique un événement du moteur de `track`, arrivé à `now`.
+    pub fn apply(&mut self, track: impl Into<Track>, event: &SttEvent, now: f64) {
+        let track = track.into();
+        let lane = &mut self.lanes[track.index()];
         match event {
             SttEvent::Partial { id, text } => {
                 lane.partial = Some(Partial {
@@ -309,10 +376,10 @@ impl Transcript {
                 let original = self
                     .entries
                     .iter()
-                    .find(|e| e.voice == voice && e.id == *id)
+                    .find(|e| e.track == track && e.id == *id)
                     .and_then(|e| e.original.clone());
                 let entry = Entry {
-                    voice,
+                    track,
                     id: *id,
                     start,
                     end,
@@ -328,7 +395,7 @@ impl Transcript {
                 if let Some(e) = self
                     .entries
                     .iter_mut()
-                    .rfind(|e| e.voice == voice && e.id == *id)
+                    .rfind(|e| e.track == track && e.id == *id)
                 {
                     e.original = Some(text.trim().to_owned());
                 }
@@ -341,9 +408,9 @@ impl Transcript {
         }
     }
 
-    /// Détection locale de la parole de `voice` : début (`true`) ou fin à `at`.
-    pub fn speech(&mut self, voice: Voice, started: bool, at: f64) {
-        let lane = &mut self.lanes[voice.index()];
+    /// Détection locale de la parole de `track` : début (`true`) ou fin à `at`.
+    pub fn speech(&mut self, track: impl Into<Track>, started: bool, at: f64) {
+        let lane = self.lane_mut(track);
         if started {
             lane.speaking_since.get_or_insert(at);
         } else if lane.speaking_since.take().is_some() {
@@ -354,32 +421,33 @@ impl Transcript {
         }
     }
 
-    /// Plage de parole de `voice` (horloge de la session) attribuée à la voix
-    /// `cluster` du regroupement ; les plages arrivent dans l'ordre.
-    pub fn speaker_span(&mut self, voice: Voice, start: f64, end: f64, cluster: u32) {
-        self.lanes[voice.index()].spans.push(Span {
+    /// Plage de parole de `track` (horloge de la session) attribuée à la
+    /// voix `cluster` du regroupement ; les plages arrivent dans l'ordre.
+    pub fn speaker_span(&mut self, track: impl Into<Track>, start: f64, end: f64, cluster: u32) {
+        self.lane_mut(track).spans.push(Span {
             start,
             end,
             cluster,
         });
     }
 
-    /// La voix `cluster` de `voice` est confirmée : elle reçoit le numéro suivant.
-    pub fn confirm_speaker(&mut self, voice: Voice, cluster: u32) {
-        let lane = &mut self.lanes[voice.index()];
+    /// La voix `cluster` de `track` est confirmée : elle reçoit le numéro
+    /// suivant.
+    pub fn confirm_speaker(&mut self, track: impl Into<Track>, cluster: u32) {
+        let lane = self.lane_mut(track);
         if !lane.confirmed.contains(&cluster) {
             lane.confirmed.push(cluster);
         }
     }
 
-    /// Voix confirmées de `voice`.
-    pub fn speakers(&self, voice: Voice) -> usize {
-        self.lanes[voice.index()].confirmed.len()
+    /// Voix confirmées de `track`.
+    pub fn speakers(&self, track: impl Into<Track>) -> usize {
+        self.lane(track).confirmed.len()
     }
 
     /// Nom donné à la voix confirmée `number` (1, 2…) ; vide : aucun.
-    pub fn speaker_name(&self, voice: Voice, number: usize) -> &str {
-        let names = &self.lanes[voice.index()].names;
+    pub fn speaker_name(&self, track: impl Into<Track>, number: usize) -> &str {
+        let names = &self.lane(track).names;
         number
             .checked_sub(1)
             .and_then(|i| names.get(i))
@@ -388,28 +456,28 @@ impl Transcript {
 
     /// Nomme la voix confirmée `number` (1, 2…), phrases déjà écrites
     /// comprises ; vide : de nouveau son numéro.
-    pub fn name_speaker(&mut self, voice: Voice, number: usize, name: &str) {
-        let lane = &mut self.lanes[voice.index()];
+    pub fn name_speaker(&mut self, track: impl Into<Track>, number: usize, name: &str) {
+        let lane = self.lane_mut(track);
         if (1..=lane.confirmed.len()).contains(&number) {
             lane.names.resize(lane.confirmed.len(), String::new());
             lane.names[number - 1] = name.to_owned();
         }
     }
 
-    /// Les phrases de `voice` portent un nom ou un numéro de voix.
-    pub fn distinguished(&self, voice: Voice) -> bool {
-        let lane = &self.lanes[voice.index()];
+    /// Les phrases de `track` portent un nom ou un numéro de voix.
+    pub fn distinguished(&self, track: impl Into<Track>) -> bool {
+        let lane = self.lane(track);
         lane.confirmed.len() >= 2 || lane.given(0).is_some()
     }
 
     /// Voix du segment, si les voix de sa voie sont distinguées.
     pub fn speaker(&self, e: &Entry) -> Option<Speaker> {
-        self.heard(e).map(|s| self.lanes[e.voice.index()].shown(s))
+        self.heard(e).map(|s| self.lane(e.track).shown(s))
     }
 
     /// Voix du segment, sans tenir compte des noms donnés.
     fn heard(&self, e: &Entry) -> Option<Speaker> {
-        let lane = &self.lanes[e.voice.index()];
+        let lane = self.lane(e.track);
         if lane.spans.is_empty() {
             return None;
         }
@@ -423,21 +491,22 @@ impl Transcript {
     /// « Interlocuteur 2 » / « Interlocuteur ? » dès que deux voix sont
     /// confirmées.
     pub fn label(&self, e: &Entry) -> String {
-        self.name(e.voice, self.speaker(e))
+        self.name(e.track, self.speaker(e))
     }
 
     /// Comme [`Self::label`], mais toujours « Interlocuteur 2 », jamais le nom
     /// donné : pour l'assistant (un nom partirait en ligne avec la
     /// conversation, et le changer ferait réexaminer d'anciennes répliques).
     pub fn neutral_label(&self, e: &Entry) -> String {
-        Self::numbered(e.voice, self.heard(e), self.speakers(e.voice) >= 2)
+        Self::numbered(e.voice(), self.heard(e), self.speakers(e.track) >= 2)
     }
 
-    /// [`Self::neutral_label`] de la phrase en cours de `voice`.
-    pub fn neutral_partial_label(&self, voice: Voice) -> String {
-        let lane = &self.lanes[voice.index()];
+    /// [`Self::neutral_label`] de la phrase en cours de `track`.
+    pub fn neutral_partial_label(&self, track: impl Into<Track>) -> String {
+        let track = track.into();
+        let lane = self.lane(track);
         let speaker = lane.spans.last().map(|s| lane.number(s.cluster));
-        Self::numbered(voice, speaker, self.speakers(voice) >= 2)
+        Self::numbered(track.voice(), speaker, self.speakers(track) >= 2)
     }
 
     /// Nom à afficher pour un nom neutre : celui donné à la voix, sinon lui-même.
@@ -452,27 +521,28 @@ impl Transcript {
             .to_owned()
     }
 
-    /// Voix de la phrase en cours de `voice` : celle de la dernière plage.
-    pub fn partial_speaker(&self, voice: Voice) -> Option<Speaker> {
-        let lane = &self.lanes[voice.index()];
+    /// Voix de la phrase en cours de `track` : celle de la dernière plage.
+    pub fn partial_speaker(&self, track: impl Into<Track>) -> Option<Speaker> {
+        let lane = self.lane(track);
         lane.spans
             .last()
             .map(|s| lane.shown(lane.number(s.cluster)))
     }
 
-    /// Nom affiché de la phrase en cours de `voice`.
-    pub fn partial_label(&self, voice: Voice) -> String {
-        self.name(voice, self.partial_speaker(voice))
+    /// Nom affiché de la phrase en cours de `track`.
+    pub fn partial_label(&self, track: impl Into<Track>) -> String {
+        let track = track.into();
+        self.name(track, self.partial_speaker(track))
     }
 
-    fn name(&self, voice: Voice, speaker: Option<Speaker>) -> String {
-        let lane = &self.lanes[voice.index()];
+    fn name(&self, track: Track, speaker: Option<Speaker>) -> String {
+        let lane = self.lane(track);
         if let Some(Speaker::Number(n)) = speaker
             && let Some(name) = lane.given(n - 1)
         {
             return name.to_owned();
         }
-        Self::numbered(voice, speaker, self.distinguished(voice))
+        Self::numbered(track.voice(), speaker, self.distinguished(track))
     }
 
     fn numbered(voice: Voice, speaker: Option<Speaker>, distinguished: bool) -> String {
@@ -483,37 +553,39 @@ impl Transcript {
         }
     }
 
-    /// `voice` parle en ce moment (détection locale) : depuis quand.
-    pub fn speaking(&self, voice: Voice) -> Option<f64> {
-        self.lanes[voice.index()].speaking_since
+    /// `track` parle en ce moment (détection locale) : depuis quand.
+    pub fn speaking(&self, track: impl Into<Track>) -> Option<f64> {
+        self.lane(track).speaking_since
     }
 
-    /// Dernière fin de parole de `voice` (détection locale).
-    pub fn last_speech_end(&self, voice: Voice) -> Option<f64> {
-        self.lanes[voice.index()].ends.last().copied()
+    /// Dernière fin de parole de `track` (détection locale).
+    pub fn last_speech_end(&self, track: impl Into<Track>) -> Option<f64> {
+        self.lane(track).ends.last().copied()
     }
 
-    /// Fins de parole récentes de `voice` (détection locale), dans l'ordre.
-    pub fn speech_ends(&self, voice: Voice) -> &[f64] {
-        &self.lanes[voice.index()].ends
+    /// Fins de parole récentes de `track` (détection locale), dans l'ordre.
+    pub fn speech_ends(&self, track: impl Into<Track>) -> &[f64] {
+        &self.lane(track).ends
     }
 
-    pub fn partial(&self, voice: Voice) -> Option<&Partial> {
-        self.lanes[voice.index()].partial.as_ref()
+    pub fn partial(&self, track: impl Into<Track>) -> Option<&Partial> {
+        self.lane(track).partial.as_ref()
     }
 
-    /// Sous-titres traduits : texte d'origine de la phrase en cours de `voice`.
-    pub fn original_partial(&self, voice: Voice) -> Option<&str> {
-        self.lanes[voice.index()].original_partial.as_deref()
+    /// Sous-titres traduits : texte d'origine de la phrase en cours de
+    /// `track`.
+    pub fn original_partial(&self, track: impl Into<Track>) -> Option<&str> {
+        self.lane(track).original_partial.as_deref()
     }
 
-    /// La voie `voice` a des textes d'origine (sous-titres traduits).
-    pub fn translated(&self, voice: Voice) -> bool {
-        self.original_partial(voice).is_some()
+    /// La voie `track` a des textes d'origine (traduite).
+    pub fn translated(&self, track: impl Into<Track>) -> bool {
+        let track = track.into();
+        self.original_partial(track).is_some()
             || self
                 .entries
                 .iter()
-                .any(|e| e.voice == voice && e.original.is_some())
+                .any(|e| e.track == track && e.original.is_some())
     }
 
     /// Segments rangés par début de parole.
@@ -529,7 +601,7 @@ impl Transcript {
         for e in self.entries.iter().filter(|e| !e.text.trim().is_empty()) {
             let speaker = self.speaker(e);
             if let Some((last, voice)) = out.last_mut()
-                && last.voice == e.voice
+                && last.track == e.track
                 && *voice == speaker
                 && speaker != Some(Speaker::Unknown)
                 && !last.provisional
@@ -569,12 +641,12 @@ impl Transcript {
         self.entries.is_empty() && self.lanes.iter().all(|l| l.partial.is_none())
     }
 
-    /// Remplace le segment de même voie et même id, ou l'insère à son rang.
+    /// Remplace le segment de même piste et même id, ou l'insère à son rang.
     fn upsert(&mut self, entry: Entry) -> usize {
         if let Some(i) = self
             .entries
             .iter()
-            .position(|e| e.voice == entry.voice && e.id == entry.id)
+            .position(|e| e.track == entry.track && e.id == entry.id)
         {
             self.entries.remove(i);
         }
@@ -592,7 +664,7 @@ impl Transcript {
         let Some((i, last)) = self.entries[..at]
             .iter()
             .enumerate()
-            .rfind(|(_, e)| e.voice == next.voice)
+            .rfind(|(_, e)| e.track == next.track)
         else {
             return;
         };
@@ -613,14 +685,36 @@ impl Transcript {
         }
     }
 
-    /// Nom d'un segment dans un fichier exporté, dans la langue de l'interface.
-    fn exported_label(&self, e: &Entry) -> String {
-        display_label(&self.label(e), false)
+    /// Nom d'un segment dans un fichier exporté, dans la langue de
+    /// l'interface ; avec son activité si une autre a écrit la même voix
+    /// (`shared`, de [`Self::shared_voices`]).
+    fn exported_label(&self, e: &Entry, shared: [bool; 2]) -> String {
+        let label = display_label(&self.label(e), false);
+        if shared[e.voice().index()] {
+            format!("{label} ({})", e.track.name())
+        } else {
+            label
+        }
+    }
+
+    /// Par voix : plusieurs pistes l'ont écrite.
+    fn shared_voices(&self) -> [bool; 2] {
+        Voice::ALL.map(|voice| {
+            let mut tracks = self
+                .entries
+                .iter()
+                .filter(|e| e.voice() == voice)
+                .map(|e| e.track);
+            tracks
+                .next()
+                .is_some_and(|first| tracks.any(|s| s != first))
+        })
     }
 
     /// Sous-titres au format SubRip : un par segment, pour rester courts ;
     /// phrases traduites dans la version `wording`.
     pub fn to_srt(&self, wording: Wording) -> String {
+        let shared = self.shared_voices();
         let mut out = String::new();
         let texts = self
             .entries
@@ -635,7 +729,7 @@ impl Transcript {
                 n + 1,
                 srt_time(start),
                 srt_time(end),
-                self.exported_label(e),
+                self.exported_label(e, shared),
                 label_separator(),
                 text
             ));
@@ -646,6 +740,7 @@ impl Transcript {
     /// Texte brut : une ligne par phrase, heure de la session en tête ;
     /// phrases traduites dans la version `wording`.
     pub fn to_text(&self, wording: Wording) -> String {
+        let shared = self.shared_voices();
         self.phrases()
             .iter()
             .filter_map(|e| {
@@ -653,7 +748,7 @@ impl Transcript {
                 Some(format!(
                     "[{}] {}{}{}\n",
                     clock(e.at()),
-                    self.exported_label(e),
+                    self.exported_label(e, shared),
                     label_separator(),
                     text
                 ))
@@ -1166,7 +1261,7 @@ mod tests {
         let phrases: Vec<String> = t
             .phrases()
             .iter()
-            .map(|e| format!("{:?} {} {} / {:?}", e.voice, e.id, e.text, e.original))
+            .map(|e| format!("{:?} {} {} / {:?}", e.voice(), e.id, e.text, e.original))
             .collect();
         assert_eq!(
             phrases,
@@ -1187,23 +1282,86 @@ mod tests {
              3. Moi : Oui, très bien.\n\
              4. Interlocuteur : I wanted to check in.\n"
         );
-        let lines: Vec<(Voice, u64, f64)> = summary
+        let lines: Vec<(Track, u64, f64)> = summary
             .lines
             .iter()
-            .map(|l| (l.voice, l.id, l.at))
+            .map(|l| (l.track, l.id, l.at))
             .collect();
+        let (them, me) = (Track::from(Voice::Them), Track::from(Voice::Me));
         assert_eq!(
             lines,
-            [
-                (Voice::Them, 0, 0.5),
-                (Voice::Them, 1, 1.5),
-                (Voice::Me, 0, 3.5),
-                (Voice::Them, 3, 6.5)
-            ]
+            [(them, 0, 0.5), (them, 1, 1.5), (me, 0, 3.5), (them, 3, 6.5)]
         );
         assert_eq!(t.original_partial(Voice::Them), Some("Je voulais"));
         assert_eq!(t.last_speech_end(Voice::Me), Some(5.25));
         assert!(t.translated(Voice::Them) && !t.translated(Voice::Me));
+    }
+
+    #[test]
+    fn each_track_keeps_its_own_lines_and_lane() {
+        let mut t = Transcript::new();
+        let flow_me = Track::Flow(Voice::Me);
+        // Même numéro dans deux pistes : deux lignes.
+        t.apply(Voice::Them, &fin(0, "Bonjour", 0.5, 1.0), 2.0);
+        t.apply(Track::Flow(Voice::Them), &fin(0, "Hello", 1.6, 2.0), 2.5);
+        assert_eq!(t.entries().len(), 2);
+        // Sans fin de phrase ni pause, les morceaux d'une piste se
+        // réunissent ; le suivant, d'une autre piste de la même voix, reste à
+        // part.
+        t.apply(Voice::Them, &fin(1, "à tous", 1.1, 1.5), 2.5);
+        let texts: Vec<String> = t.phrases().iter().map(|e| e.text.clone()).collect();
+        assert_eq!(texts, ["Bonjour à tous", "Hello"]);
+        // Les voies ne se mélangent pas.
+        t.speech(flow_me, true, 3.0);
+        assert_eq!(t.speaking(flow_me), Some(3.0));
+        assert_eq!(t.speaking(Voice::Me), None);
+        t.apply(flow_me, &SttEvent::OriginalPartial("Je dis".into()), 3.5);
+        assert_eq!(t.original_partial(Voice::Me), None);
+        assert!(t.translated(flow_me) && !t.translated(Voice::Me));
+    }
+
+    #[test]
+    fn my_translated_lines_read_in_my_language() {
+        let mut t = Transcript::new();
+        let flow_me = Track::Flow(Voice::Me);
+        t.apply(flow_me, &fin(0, "Good morning.", 0.5, 1.0), 2.0);
+        t.apply(flow_me, &original(0, "Bonjour."), 2.0);
+        t.apply(flow_me, &fin(1, "Thanks.", 1.5, 2.0), 3.0);
+        t.apply(flow_me, &original(1, ""), 3.0);
+        t.apply(Voice::Them, &fin(0, "Ça va.", 2.5, 3.0), 4.0);
+        t.apply(Voice::Them, &original(0, "Fine."), 4.0);
+        let mine: Vec<Option<&str>> = t.entries().iter().map(Entry::mine).collect();
+        // Moi : ce que j'ai dit (couvert : rien) ; eux : la traduction.
+        assert_eq!(mine, [Some("Bonjour."), None, Some("Ça va.")]);
+        let prompt = crate::recap::summary(&t).unwrap().prompt;
+        let conversation = prompt.split("</conversation>").next().unwrap();
+        // La phrase couverte ne fait pas de ligne vide.
+        assert_eq!(
+            conversation,
+            "<conversation>\n1. Moi : Bonjour.\n2. Interlocuteur : Ça va.\n"
+        );
+    }
+
+    #[test]
+    fn exports_name_the_track_only_when_two_write_the_same_voice() {
+        let mut t = Transcript::new();
+        t.apply(Voice::Them, &fin(0, "Salut.", 0.5, 1.0), 2.0);
+        t.apply(Track::Flow(Voice::Me), &fin(0, "Hi.", 1.5, 2.0), 3.0);
+        assert_eq!(
+            t.to_text(Wording::Translated),
+            "[00:00:00] Interlocuteur : Salut.\n[00:00:01] Moi : Hi.\n"
+        );
+        t.apply(Track::Flow(Voice::Them), &fin(0, "Hello.", 2.5, 3.0), 4.0);
+        assert_eq!(
+            t.to_text(Wording::Translated),
+            "[00:00:00] Interlocuteur (Conversation) : Salut.\n\
+             [00:00:01] Moi : Hi.\n\
+             [00:00:02] Interlocuteur (Traduire une appli) : Hello.\n"
+        );
+        assert!(
+            t.to_srt(Wording::Translated)
+                .contains("Interlocuteur (Traduire une appli) : Hello.")
+        );
     }
 
     #[test]
