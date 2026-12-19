@@ -1061,16 +1061,17 @@ impl VoxApp {
         title: (&str, &str),
         blocked: bool,
     ) {
-        self.page_title(ui, title, 170.0, |app, ui| {
+        self.page_title(ui, Activity::from(side), title, 170.0, |app, ui| {
             app.start_button(ui, ctx, side, blocked);
         });
     }
 
-    /// Titre, ce que fait la page, et ses boutons à droite (`buttons` :
-    /// place qu'ils prennent).
+    /// Titre et profil de la page d'`activity`, ce qu'elle fait, et ses
+    /// boutons à droite (`buttons` : place qu'ils prennent).
     pub(super) fn page_title(
         &mut self,
         ui: &mut Ui,
+        activity: Activity,
         (title, sub): (&str, &str),
         buttons: f32,
         add: impl FnOnce(&mut VoxApp, &mut Ui),
@@ -1080,7 +1081,11 @@ impl VoxApp {
             let room = (ui.available_width() - buttons).max(200.0);
             ui.vertical(|ui| {
                 ui.set_max_width(room);
-                ui.label(RichText::new(title).font(semibold(25.0)).color(p.text));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.label(RichText::new(title).font(semibold(25.0)).color(p.text));
+                    self.profile_picker(ui, activity);
+                });
                 ui.add_space(2.0);
                 ui.add(
                     egui::Label::new(RichText::new(sub).font(regular(14.5)).color(p.sub)).wrap(),
@@ -1088,6 +1093,7 @@ impl VoxApp {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(self, ui));
         });
+        self.profile_error(ui, activity);
     }
 
     fn start_button(&mut self, ui: &mut Ui, ctx: &egui::Context, side: Side, blocked: bool) {

@@ -81,7 +81,7 @@ impl VoxApp {
             self.live_area(ui, ctx);
             return;
         }
-        self.page_title(ui, title, 170.0, |app, ui| {
+        self.page_title(ui, ACTIVITY, title, 170.0, |app, ui| {
             app.conversation_button(ui, ctx, blocked);
         });
         // Session finie : elle reste devant (résumé, questions,

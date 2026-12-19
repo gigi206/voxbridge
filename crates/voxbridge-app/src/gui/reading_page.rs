@@ -149,6 +149,7 @@ impl VoxApp {
         let blocked = cs.blocked;
         self.page_title(
             ui,
+            ACTIVITY,
             (
                 tr("Lecture à voix haute", "Read aloud", "朗读"),
                 tr(

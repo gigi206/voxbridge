@@ -110,6 +110,16 @@ pub enum Activity {
     Reading,
 }
 
+/// Activité d'un sens de traduction.
+impl From<Side> for Activity {
+    fn from(side: Side) -> Self {
+        match side {
+            Side::Incoming => Self::AppAudio,
+            Side::Outgoing => Self::MyVoice,
+        }
+    }
+}
+
 impl Activity {
     pub const ALL: [Self; 5] = [
         Self::MyVoice,
@@ -2606,13 +2616,6 @@ pub(crate) mod tests {
         )
     }
 
-    fn activity(side: Side) -> Activity {
-        match side {
-            Side::Incoming => Activity::AppAudio,
-            Side::Outgoing => Activity::MyVoice,
-        }
-    }
-
     /// Le registre refuse exactement ce que `validate` refuse, pour les deux
     /// sens de traduction. Langues parlées connues de Nemotron : une autre
     /// n'échoue qu'au démarrage aujourd'hui, le registre la refuse avant.
@@ -2650,7 +2653,7 @@ pub(crate) mod tests {
                                 installed: present,
                                 ..World::ready()
                             };
-                            let a = activity(side);
+                            let a = Activity::from(side);
                             let usable = world.with(|ctx| {
                                 check_chain(a, &current(&cfg, a), &langs(&cfg, a), ctx)
                                     .iter()

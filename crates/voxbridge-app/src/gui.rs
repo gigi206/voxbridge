@@ -37,6 +37,7 @@ mod local_models;
 mod models;
 mod models_page;
 mod options;
+mod profiles;
 mod reading;
 mod reading_page;
 mod recap;
@@ -254,6 +255,9 @@ struct VoxApp {
     /// Chaînes des activités lues ou enregistrées, réécrites telles quelles
     /// tant que leur activité ne change pas.
     stored: settings::Stored,
+    /// Les autres profils (`profiles.toml`).
+    profiles: settings::ProfileStore,
+    profile_ui: profiles::ProfileUi,
     changed_at: Option<Instant>,
     save_error: Option<String>,
     /// Réglages illisibles ou en partie inconnus au lancement.
@@ -385,6 +389,8 @@ impl VoxApp {
             saved_chains: chains.clone(),
             chains,
             stored,
+            profiles: settings::load_profiles(),
+            profile_ui: Default::default(),
             cfg,
             changed_at: None,
             save_error: None,
@@ -936,6 +942,7 @@ impl eframe::App for VoxApp {
         self.service_dialog(&ctx);
         self.service_remove_modal(&ctx);
         self.local_delete_modal(&ctx);
+        self.profile_modals(&ctx);
         theme::window_edges(&ctx);
     }
 

@@ -206,10 +206,7 @@ impl VoxApp {
 
     /// Voix Pocket de la lecture (sa chaîne).
     pub(super) fn reading_pocket_voice(&self) -> String {
-        self.chain(Activity::Reading)
-            .step(Slot::Voice)
-            .and_then(|s| s.voice_or_default(&Pick::engine(EngineId::Pocket), &self.cfg.services))
-            .unwrap_or_default()
+        reading_pocket_voice(&self.cfg, &self.chains)
     }
 
     /// Lit `text`. `preview` : l'essai d'une voix, avec les voix de ce lieu
@@ -248,6 +245,17 @@ impl VoxApp {
             Err(e) => self.reading.error = Some(format!("{e:#}")),
         }
     }
+}
+
+/// Voix Pocket de la lecture de ces réglages (sa chaîne).
+pub(super) fn reading_pocket_voice(
+    cfg: &voxbridge_core::config::AppConfig,
+    chains: &voxbridge_core::catalog::Chains,
+) -> String {
+    voxbridge_core::catalog::chain_of(cfg, chains, Activity::Reading)
+        .step(Slot::Voice)
+        .and_then(|s| s.voice_or_default(&Pick::engine(EngineId::Pocket), &cfg.services))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -419,6 +419,19 @@ pub fn field(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).margin(Margin::symmetric(10, 5))
 }
 
+/// Donne le focus au champ `field` et en sélectionne tout le texte (`text`) :
+/// ce qu'on tape remplace la valeur proposée.
+pub fn focus_all(ctx: &egui::Context, field: &egui::Response, text: &str) {
+    use egui::text::{CCursor, CCursorRange};
+    field.request_focus();
+    let mut state = egui::TextEdit::load_state(ctx, field.id).unwrap_or_default();
+    let end = CCursor::new(text.chars().count());
+    state
+        .cursor
+        .set_char_range(Some(CCursorRange::two(CCursor::new(0), end)));
+    state.store(ctx, field.id);
+}
+
 /// Largeur des listes et curseurs dans la colonne de droite d'une grille de
 /// réglages : la place restante, dans des bornes raisonnables.
 pub fn field_width(ui: &egui::Ui) -> f32 {

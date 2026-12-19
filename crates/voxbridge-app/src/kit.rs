@@ -444,6 +444,19 @@ pub fn modal_text(ui: &mut Ui, text: &str, faint: bool) {
     ui.add(egui::Label::new(RichText::new(text).font(regular(size)).color(color)).wrap());
 }
 
+/// Mise en garde d'une fenêtre : icône orange, puis le texte (ce qui ne
+/// marchera plus après l'action).
+pub fn modal_warning(ui: &mut Ui, text: &str) {
+    ui.horizontal_top(|ui| {
+        ui.label(
+            RichText::new(crate::icons::WARNING)
+                .font(regular(14.0))
+                .color(pal().warn),
+        );
+        modal_text(ui, text, true);
+    });
+}
+
 /// Titre d'une liste qui s'ouvre : ce qu'on choisit, et en quelques mots ce
 /// que c'est.
 pub fn popup_title(ui: &mut Ui, title: &str, sub: &str) {

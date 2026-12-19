@@ -153,7 +153,7 @@ impl VoxApp {
             ),
         );
         let blocked = cs.blocked;
-        self.page_title(ui, (title.0, &title.1), 280.0, |app, ui| {
+        self.page_title(ui, ACTIVITY, (title.0, &title.1), 280.0, |app, ui| {
             app.dictation_switch(ui, blocked);
         });
         ui.add_space(22.0);

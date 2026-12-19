@@ -10,11 +10,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Align, Layout, RichText};
 use voxbridge_core::config::{Capability, ServiceConfig, ServiceModel, TriageProtocol};
-use voxbridge_core::usages::{self, Sink, Usage, sink_of};
+use voxbridge_core::usages::{self, Sink, sink_of};
 use voxbridge_gemini::models::{self as gemini_models, Family, ModelCache, ModelInfo};
 
 use super::VoxApp;
 use super::models_page::{block, line, unused, used_by, used_pages};
+use super::profiles::Uses;
 use super::text_models::fold;
 use crate::i18n::tr;
 use crate::icons;
@@ -39,6 +40,14 @@ const KEY_PAGE: &str = "https://aistudio.google.com/apikey";
 pub(super) enum Declared {
     Gemini,
     Service(String),
+}
+
+/// Le moteur `e` passe par ce qui est déclaré.
+fn declared_serves(declared: &Declared, e: &usages::Engine) -> bool {
+    match declared {
+        Declared::Gemini => e.sink == Sink::Google,
+        Declared::Service(id) => e.service.as_deref() == Some(id.as_str()),
+    }
 }
 
 /// Type choisi dans la fenêtre : Google Gemini (une clé, adresse connue)
@@ -1029,7 +1038,7 @@ impl VoxApp {
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         row: &RowView,
-        list: &[Usage],
+        uses: &Uses,
     ) {
         let p = pal();
         let service = match &row.declared {
@@ -1040,10 +1049,10 @@ impl VoxApp {
             Some(s) => service_badge(s),
             None => gemini_badge(self.key),
         };
-        let used = match &row.declared {
-            Declared::Gemini => used_by(list, |e| e.sink == Sink::Google),
-            Declared::Service(id) => used_by(list, |e| e.service.as_deref() == Some(id.as_str())),
-        };
+        let serves = |e: &usages::Engine| declared_serves(&row.declared, e);
+        let used = uses.with_others(used_by(&uses.list, serves), |o| {
+            used_pages(&o.list, serves).is_some()
+        });
         let open_id = egui::Id::new(("service_ouvert", &row.declared));
         let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
         let running = match &row.declared {
@@ -1674,7 +1683,6 @@ impl VoxApp {
             self.services_ui.remove = None;
             return;
         };
-        let p = pal();
         let a = &self.cfg.assistant;
         let is = |s: Option<&String>| s.map(String::as_str) == Some(id.as_str());
         let used = is(a.triage.service.as_ref())
@@ -1683,16 +1691,11 @@ impl VoxApp {
         // Seulement le secours : c'est lui qui disparaît.
         let backup_only = !text_used && is(a.backup_service.as_ref());
         let recap_used = is(a.recap_service.as_ref());
-        let warn = |ui: &mut egui::Ui, text: &str| {
-            ui.horizontal_top(|ui| {
-                ui.label(
-                    RichText::new(icons::WARNING)
-                        .font(regular(14.0))
-                        .color(p.warn),
-                );
-                kit::modal_text(ui, text, true);
-            });
-        };
+        let declared = Declared::Service(id.clone());
+        let also = self
+            .uses()
+            .also(|o| used_pages(&o.list, |e| declared_serves(&declared, e)).is_some());
+        let warn = kit::modal_warning;
         let answer = kit::confirm(
             ctx,
             "retirer-service",
@@ -1752,6 +1755,9 @@ impl VoxApp {
                         ),
                     );
                 }
+                if let Some(also) = &also {
+                    warn(ui, also);
+                }
             },
         );
         if answer == Some(true) {
@@ -1782,9 +1788,9 @@ impl VoxApp {
     fn gemini_remove_modal(&mut self, ctx: &egui::Context) {
         let tail = self.key_tail.clone().unwrap_or_default();
         let env = self.key_env;
-        let list = usages::usages(&self.cfg, &self.chains);
-        let pages = used_pages(&list, |e| e.sink == Sink::Google);
-        let p = pal();
+        let uses = self.uses();
+        let pages = used_pages(&uses.list, |e| e.sink == Sink::Google);
+        let also = uses.also(|o| used_pages(&o.list, |e| e.sink == Sink::Google).is_some());
         let answer = kit::confirm(
             ctx,
             "retirer-gemini",
@@ -1818,14 +1824,9 @@ impl VoxApp {
                         ),
                         true,
                     );
-                } else if let Some(pages) = &pages {
-                    ui.horizontal_top(|ui| {
-                        ui.label(
-                            RichText::new(icons::WARNING)
-                                .font(regular(14.0))
-                                .color(p.warn),
-                        );
-                        kit::modal_text(
+                } else {
+                    if let Some(pages) = &pages {
+                        kit::modal_warning(
                             ui,
                             &tr(
                                 format!(
@@ -1834,11 +1835,15 @@ impl VoxApp {
                                 format!(
                                     "Used by: {pages}. These choices will stay; their backups will take over if they have any, otherwise another key will be needed."
                                 ),
-                                format!("正在使用它：{pages}。这些选择会保留；如有备用将由备用接替，否则需要另一个密钥。"),
+                                format!(
+                                    "正在使用它：{pages}。这些选择会保留；如有备用将由备用接替，否则需要另一个密钥。"
+                                ),
                             ),
-                            true,
                         );
-                    });
+                    }
+                    if let Some(also) = &also {
+                        kit::modal_warning(ui, also);
+                    }
                 }
             },
         );

@@ -11,6 +11,7 @@ use voxbridge_sherpa::asr::AsrModel;
 use super::VoxApp;
 use super::local_models::{Fetch, LocalModel};
 use super::models::ago;
+use super::profiles::Uses;
 use super::shell::Page;
 use crate::i18n::tr;
 use crate::icons;
@@ -220,7 +221,7 @@ fn pocket_language(l: Language) -> &'static str {
 }
 
 /// Page de l'usage `name` (nom de [`usages`]).
-fn usage_page(name: &str) -> Option<Page> {
+pub(super) fn usage_page(name: &str) -> Option<Page> {
     Some(match name {
         usages::OUTGOING => Page::Voice,
         usages::INCOMING => Page::App,
@@ -402,15 +403,15 @@ impl VoxApp {
             ),
         );
         ui.add_space(26.0);
-        let list = usages::usages(&self.cfg, &self.chains);
-        self.online_part(ui, ctx, &list);
+        let uses = self.uses();
+        self.online_part(ui, ctx, &uses);
         ui.add_space(34.0);
-        self.local_part(ui, ctx, &list);
+        self.local_part(ui, ctx, &uses);
     }
 
     /// En ligne : les services déclarés (Google Gemini compris), chacun sur
     /// sa ligne ; aucun : ce qu'on peut ajouter.
-    fn online_part(&mut self, ui: &mut Ui, ctx: &egui::Context, list: &[Usage]) {
+    fn online_part(&mut self, ui: &mut Ui, ctx: &egui::Context, uses: &Uses) {
         let mut add = false;
         kit::section_head(
             ui,
@@ -446,7 +447,7 @@ impl VoxApp {
         let wanted = self
             .key
             .is_none()
-            .then(|| used_pages(list, |e| e.sink == Sink::Google))
+            .then(|| used_pages(&uses.list, |e| e.sink == Sink::Google))
             .flatten();
         if let Some(pages) = &wanted {
             kit::callout(
@@ -500,7 +501,7 @@ impl VoxApp {
                     if i > 0 {
                         kit::divider(ui);
                     }
-                    self.online_row(ui, ctx, row, list);
+                    self.online_row(ui, ctx, row, uses);
                 }
             });
         }
@@ -569,7 +570,7 @@ impl VoxApp {
     }
 
     /// Sur cet ordinateur : les modèles par rôle, la place prise.
-    fn local_part(&mut self, ui: &mut Ui, ctx: &egui::Context, list: &[Usage]) {
+    fn local_part(&mut self, ui: &mut Ui, ctx: &egui::Context, uses: &Uses) {
         let total = self.local_disk_total();
         kit::section_head(
             ui,
@@ -620,23 +621,23 @@ impl VoxApp {
                     if i > 0 {
                         kit::divider(ui);
                     }
-                    self.local_line(ui, ctx, model, list, 0);
+                    self.local_line(ui, ctx, model, uses, 0);
                     if model == LocalModel::Voice(LocalVoice::Pocket) {
-                        self.downloaded_voices(ui, ctx, Language::French, list, 1);
+                        self.downloaded_voices(ui, ctx, Language::French, uses, 1);
                         kit::divider(ui);
-                        self.pocket_languages(ui, ctx, list);
+                        self.pocket_languages(ui, ctx, uses);
                     }
                 }
             });
         }
-        self.servers_part(ui, ctx, list);
+        self.servers_part(ui, ctx, uses);
     }
 
     /// Serveurs lancés par l'utilisateur sur cet ordinateur (pas ceux que
     /// voxbridge fait tourner, comme llama.cpp) : des services comme les
     /// autres (même fenêtre, même ligne), à une adresse de cette machine,
     /// souvent sans clé ; ce qu'ils traitent n'en sort pas.
-    fn servers_part(&mut self, ui: &mut Ui, ctx: &egui::Context, list: &[Usage]) {
+    fn servers_part(&mut self, ui: &mut Ui, ctx: &egui::Context, uses: &Uses) {
         ui.add_space(18.0);
         let mut add = false;
         ui.horizontal(|ui| {
@@ -693,7 +694,7 @@ impl VoxApp {
                 if i > 0 {
                     kit::divider(ui);
                 }
-                self.online_row(ui, ctx, row, list);
+                self.online_row(ui, ctx, row, uses);
             }
         });
     }
@@ -740,7 +741,7 @@ impl VoxApp {
 
     /// Les autres langues de Pocket, repliées : le nombre téléchargé, puis
     /// une ligne par langue une fois dépliées.
-    fn pocket_languages(&mut self, ui: &mut Ui, ctx: &egui::Context, list: &[Usage]) {
+    fn pocket_languages(&mut self, ui: &mut Ui, ctx: &egui::Context, uses: &Uses) {
         let p = pal();
         let id = ui.id().with("pocket_autres_langues");
         let present = POCKET_OTHERS
@@ -757,7 +758,7 @@ impl VoxApp {
         // pour que sa ligne orange se voie.
         let needed = POCKET_OTHERS.iter().any(|&l| {
             let model = LocalModel::PocketLanguage(l);
-            !self.local_models.present(model) && self.model_pages(model, list).is_some()
+            !self.local_models.present(model) && self.model_pages(model, &uses.list).is_some()
         });
         let mut open: bool = ui.data(|d| d.get_temp(id)).unwrap_or(busy || needed);
         let toggle = egui::Frame::new()
@@ -805,8 +806,8 @@ impl VoxApp {
         if open {
             for language in POCKET_OTHERS {
                 kit::divider(ui);
-                self.local_line(ui, ctx, LocalModel::PocketLanguage(language), list, 1);
-                self.downloaded_voices(ui, ctx, language, list, 2);
+                self.local_line(ui, ctx, LocalModel::PocketLanguage(language), uses, 1);
+                self.downloaded_voices(ui, ctx, language, uses, 2);
             }
         }
     }
@@ -819,7 +820,7 @@ impl VoxApp {
         ui: &mut Ui,
         ctx: &egui::Context,
         language: Language,
-        list: &[Usage],
+        uses: &Uses,
         depth: u8,
     ) {
         for voice in voxbridge_pocket::VOICES {
@@ -828,7 +829,7 @@ impl VoxApp {
                 continue;
             }
             kit::divider(ui);
-            self.local_line(ui, ctx, model, list, depth);
+            self.local_line(ui, ctx, model, uses, depth);
         }
     }
 
@@ -841,7 +842,7 @@ impl VoxApp {
         ui: &mut Ui,
         ctx: &egui::Context,
         model: LocalModel,
-        list: &[Usage],
+        uses: &Uses,
         depth: u8,
     ) {
         let nested = depth > 0;
@@ -849,7 +850,11 @@ impl VoxApp {
         let state = self.fetch_state(model);
         let in_use = self.local_model_in_use(model);
         let foreign = model.foreign();
-        let used = self.model_pages(model, list).map(|pages| serves(&pages));
+        let used = uses.with_others(
+            self.model_pages(model, &uses.list)
+                .map(|pages| serves(&pages)),
+            |o| super::local_models::model_pages(&o.cfg, &o.chains, model, &o.list).is_some(),
+        );
         let size = match model {
             LocalModel::PocketLanguage(_) if matches!(state, Fetch::Present) => {
                 Some(self.local_models.removable(model))

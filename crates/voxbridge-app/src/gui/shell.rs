@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, RichText, Stroke};
+use voxbridge_core::catalog::Activity;
 use voxbridge_core::config::{InterfaceLanguage, OverlayPosition, OverlaySize, ThemeChoice};
 use voxbridge_core::usages::{self, Sink};
 
@@ -49,6 +50,17 @@ impl Page {
             Page::Models => tr("Modèles et services", "Models and services", "模型与服务"),
             Page::Settings => tr("Réglages", "Settings", "设置"),
             Page::Welcome => tr("Bienvenue", "Welcome", "欢迎"),
+        }
+    }
+
+    /// Page d'une activité.
+    pub(super) fn of(activity: Activity) -> Self {
+        match activity {
+            Activity::MyVoice => Self::Voice,
+            Activity::AppAudio => Self::App,
+            Activity::Conversation => Self::Conversation,
+            Activity::Dictation => Self::Dictation,
+            Activity::Reading => Self::Reading,
         }
     }
 

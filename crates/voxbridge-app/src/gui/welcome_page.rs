@@ -74,16 +74,6 @@ fn activity_name(activity: Activity) -> (&'static str, &'static str) {
     }
 }
 
-fn activity_page(activity: Activity) -> Page {
-    match activity {
-        Activity::MyVoice => Page::Voice,
-        Activity::AppAudio => Page::App,
-        Activity::Conversation => Page::Conversation,
-        Activity::Dictation => Page::Dictation,
-        Activity::Reading => Page::Reading,
-    }
-}
-
 /// Pourquoi une activité reste en ligne, en mots simples.
 fn stays_online(why: Option<&NotLocal>) -> String {
     let Some(why) = why else {
@@ -653,7 +643,7 @@ impl VoxApp {
                     start = Some(
                         plan.local
                             .first()
-                            .map_or(Page::Voice, |(a, _)| activity_page(*a)),
+                            .map_or(Page::Voice, |(a, _)| Page::of(*a)),
                     );
                 }
                 if !running && left {

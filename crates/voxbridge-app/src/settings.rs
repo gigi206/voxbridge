@@ -4,18 +4,24 @@
 //! pas. `config.toml` n'est jamais écrit ni déplacé : l'ancienne version
 //! continue de s'en servir. La reprise s'enregistre avec le premier réglage
 //! changé ; jusque-là, cette version suit `config.toml`.
+//!
+//! Profils de chaque activité ([`ProfileStore`]) : `settings.toml` porte le
+//! profil actif de chacune, son nom compris ; les autres sont dans
+//! `profiles.toml`, écrit seulement quand on crée, quitte, renomme ou
+//! supprime un profil.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use voxbridge_core::catalog::{self, Activity, Chain, Chains};
 use voxbridge_core::config::AppConfig;
-use voxbridge_core::settings::{self as file, Settings};
+use voxbridge_core::settings::{self as file, Active, Profile, Profiles, Settings};
 
 use crate::i18n::tr;
 
 const OLD: &str = "config.toml";
 const NEW: &str = "settings.toml";
+const PROFILES: &str = "profiles.toml";
 
 fn config_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "voxbridge").map(|d| d.config_dir().to_owned())
@@ -55,6 +61,15 @@ pub struct Stored {
     chains: Chains,
     /// Fichier d'une version plus récente : jamais réécrit.
     newer: bool,
+    /// Profil actif de chaque activité (nom écrit dans le fichier).
+    active: Active,
+}
+
+impl Stored {
+    /// Profil actif de `activity` ; aucun : ses réglages n'ont pas de nom.
+    pub fn profile(&self, activity: Activity) -> Option<&str> {
+        self.active.get(activity)
+    }
 }
 
 /// Réglages au lancement de l'interface, et un avertissement s'il y a lieu.
@@ -68,6 +83,7 @@ pub fn load() -> (Live, Stored, Option<String>) {
             Stored {
                 chains: Chains::default(),
                 newer: false,
+                active: Active::default(),
             },
             None,
         ),
@@ -89,12 +105,18 @@ pub fn save(
     chains: &Chains,
     stored: &mut Stored,
 ) -> Result<(), String> {
-    let dir = config_dir().ok_or(tr(
-        "dossier de configuration introuvable",
-        "configuration folder not found",
-        "找不到配置文件夹",
-    ))?;
-    save_to(&dir, before, cfg, chains, stored)
+    save_to(&dir()?, before, cfg, chains, stored)
+}
+
+fn dir() -> Result<PathBuf, String> {
+    config_dir().ok_or_else(|| {
+        tr(
+            "dossier de configuration introuvable",
+            "configuration folder not found",
+            "找不到配置文件夹",
+        )
+        .to_owned()
+    })
 }
 
 fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
@@ -187,6 +209,7 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
     let stored = Stored {
         newer: settings.newer(),
         chains: settings.chains.clone(),
+        active: settings.active.clone(),
     };
     let live = Live {
         cfg: settings.cfg,
@@ -271,12 +294,7 @@ fn save_to(
     stored: &mut Stored,
 ) -> Result<(), String> {
     if stored.newer {
-        return Err(tr(
-            "réglages écrits par une version plus récente de voxbridge : non enregistrés",
-            "settings written by a newer version of voxbridge: not saved",
-            "设置由较新版本的 voxbridge 写入：未保存",
-        )
-        .into());
+        return Err(newer_settings().into());
     }
     // Les chaînes suivent `cfg` même si l'écriture échoue : le prochain
     // enregistrement part de là.
@@ -284,8 +302,325 @@ fn save_to(
     for activity in Activity::ALL.into_iter().filter(|a| a.runs_on_chain()) {
         *stored.chains.get_mut(activity) = chains.get(activity).clone();
     }
-    let text = file::to_text(cfg, &stored.chains).map_err(|e| e.to_string())?;
+    write_settings(dir, cfg, &stored.chains, &stored.active)
+}
+
+fn newer_settings() -> &'static str {
+    tr(
+        "réglages écrits par une version plus récente de voxbridge : non enregistrés",
+        "settings written by a newer version of voxbridge: not saved",
+        "设置由较新版本的 voxbridge 写入：未保存",
+    )
+}
+
+fn write_settings(
+    dir: &Path,
+    cfg: &AppConfig,
+    chains: &Chains,
+    active: &Active,
+) -> Result<(), String> {
+    let text = file::to_text(cfg, chains, active).map_err(|e| e.to_string())?;
     write_atomic(&dir.join(NEW), &text).map_err(|e| e.to_string())
+}
+
+/// Les profils de chaque activité : ceux de `profiles.toml`, et ce qui
+/// empêche de les changer. Chaque changement écrit d'abord `profiles.toml`
+/// (le profil quitté y est gardé), puis `settings.toml` : un échec au second
+/// laisse les réglages sous leur ancien nom, rien n'est perdu.
+pub struct ProfileStore {
+    dir: Option<PathBuf>,
+    profiles: Profiles,
+    /// Aucun changement possible, et pourquoi : fichier d'une version plus
+    /// récente, ou illisible (laissé tel quel).
+    pub locked: Option<String>,
+    /// Profils qui ne se lisent pas : leur activité, leur nom, pourquoi.
+    /// Vérifié une fois, sur les réglages par défaut : un profil ne touche
+    /// que son activité.
+    unreadable: Vec<(Activity, String, String)>,
+}
+
+/// Les profils de `profiles` qui ne se lisent pas.
+fn unreadable_of(profiles: &Profiles) -> Vec<(Activity, String, String)> {
+    let (cfg, chains) = (AppConfig::default(), Chains::default());
+    let mut out = Vec::new();
+    for activity in Activity::ALL {
+        for p in profiles.list(activity) {
+            if let Err(e) = p.apply(activity, &cfg, &chains) {
+                let why = unreadable_profile(&p.name, e.message());
+                out.push((activity, p.name.clone(), why));
+            }
+        }
+    }
+    out
+}
+
+fn unreadable_profile(name: &str, why: &str) -> String {
+    tr(
+        format!("profil « {name} » illisible ({why}) : il ne peut qu'être supprimé"),
+        format!("profile “{name}” unreadable ({why}): it can only be deleted"),
+        format!("配置方案“{name}”无法读取（{why}）：只能删除"),
+    )
+}
+
+/// Profils du dossier de configuration ; rien n'est écrit.
+pub fn load_profiles() -> ProfileStore {
+    match config_dir() {
+        Some(dir) => load_profiles_from(dir),
+        None => ProfileStore {
+            dir: None,
+            profiles: Profiles::default(),
+            locked: None,
+            unreadable: Vec::new(),
+        },
+    }
+}
+
+fn load_profiles_from(dir: PathBuf) -> ProfileStore {
+    let (profiles, locked) = match std::fs::read_to_string(dir.join(PROFILES)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (Profiles::default(), None),
+        Err(e) => (
+            Profiles::default(),
+            Some(unreadable_profiles(&e.to_string())),
+        ),
+        Ok(text) => match file::profiles_from_text(&text) {
+            Ok(p) if p.newer() => (p, Some(newer_profiles().to_owned())),
+            Ok(p) => (p, None),
+            Err(_) if file::written_version(&text).is_some_and(|v| v > file::VERSION) => {
+                (Profiles::default(), Some(newer_profiles().to_owned()))
+            }
+            Err(e) => (Profiles::default(), Some(unreadable_profiles(e.message()))),
+        },
+    };
+    ProfileStore {
+        dir: Some(dir),
+        unreadable: unreadable_of(&profiles),
+        profiles,
+        locked,
+    }
+}
+
+fn newer_profiles() -> &'static str {
+    tr(
+        "profils écrits par une version plus récente de voxbridge : ils ne changent pas ici",
+        "profiles written by a newer version of voxbridge: they can't be changed here",
+        "配置方案由较新版本的 voxbridge 写入：此处无法更改",
+    )
+}
+
+fn unreadable_profiles(why: &str) -> String {
+    tr(
+        format!("{PROFILES} illisible ({why}) : profils inchangeables, fichier laissé tel quel"),
+        format!("{PROFILES} unreadable ({why}): profiles can't be changed, file left as is"),
+        format!("无法读取 {PROFILES}（{why}）：配置方案无法更改，文件保持原样"),
+    )
+}
+
+impl ProfileStore {
+    /// Noms à montrer pour `activity`, l'actif compris.
+    pub fn names<'a>(&'a self, activity: Activity, stored: &'a Stored) -> Vec<&'a str> {
+        self.profiles.names(activity, stored.profile(activity))
+    }
+
+    /// Pourquoi ce profil ne se lit pas, s'il ne se lit pas.
+    pub fn unreadable(&self, activity: Activity, name: &str) -> Option<&str> {
+        self.unreadable
+            .iter()
+            .find(|(a, n, _)| *a == activity && n == name)
+            .map(|(_, _, why)| why.as_str())
+    }
+
+    /// Les profils inactifs lisibles : leur activité, leur nom, et les
+    /// réglages courants (`cfg`) où ils remplaceraient leur activité.
+    pub fn others<'a>(
+        &'a self,
+        cfg: &AppConfig,
+        stored: &Stored,
+    ) -> Vec<(Activity, &'a str, Settings)> {
+        let mut out = Vec::new();
+        for activity in Activity::ALL {
+            for p in self.profiles.list(activity) {
+                if stored.profile(activity) == Some(p.name.as_str()) {
+                    continue;
+                }
+                if let Ok(settings) = p.apply(activity, cfg, &stored.chains) {
+                    out.push((activity, p.name.as_str(), settings));
+                }
+            }
+        }
+        out
+    }
+
+    /// Dossier où écrire, si rien ne l'empêche.
+    fn writable(&self, stored: &Stored) -> Result<PathBuf, String> {
+        if stored.newer {
+            return Err(newer_settings().into());
+        }
+        if let Some(why) = &self.locked {
+            return Err(why.clone());
+        }
+        self.dir.clone().ok_or_else(|| {
+            tr(
+                "dossier de configuration introuvable",
+                "configuration folder not found",
+                "找不到配置文件夹",
+            )
+            .to_owned()
+        })
+    }
+
+    /// Écrit `next` s'il diffère, puis le garde.
+    fn write(&mut self, dir: &Path, next: Profiles) -> Result<(), String> {
+        if next != self.profiles {
+            let text = file::profiles_to_text(&next).map_err(|e| e.to_string())?;
+            write_atomic(&dir.join(PROFILES), &text).map_err(|e| e.to_string())?;
+            self.unreadable = unreadable_of(&next);
+            self.profiles = next;
+        }
+        Ok(())
+    }
+
+    /// Les profils, celui de `activity` gardé tel qu'il est maintenant.
+    fn with_active(
+        &self,
+        activity: Activity,
+        cfg: &AppConfig,
+        stored: &Stored,
+    ) -> Result<Profiles, String> {
+        let mut next = self.profiles.clone();
+        if let Some(active) = stored.profile(activity) {
+            let now = Profile::capture(active, activity, cfg, &stored.chains);
+            next.put(activity, now.map_err(|e| e.to_string())?);
+        }
+        Ok(next)
+    }
+
+    /// Enregistre `stored` sous ses nouveaux noms ; un échec remet les
+    /// anciens (`before`).
+    fn save_names(
+        dir: &Path,
+        cfg: &AppConfig,
+        chains: &Chains,
+        stored: &mut Stored,
+        before: Active,
+    ) -> Result<(), String> {
+        save_to(dir, cfg, cfg, chains, stored).inspect_err(|_| stored.active = before)
+    }
+
+    /// Nouveau profil `name` (déjà vérifié) de `activity` : ses réglages
+    /// enregistrés (`cfg`, `chains`), sous ce nom ; il devient l'actif.
+    pub fn create(
+        &mut self,
+        activity: Activity,
+        name: &str,
+        cfg: &AppConfig,
+        chains: &Chains,
+        stored: &mut Stored,
+    ) -> Result<(), String> {
+        let dir = self.writable(stored)?;
+        let mut next = self.with_active(activity, cfg, stored)?;
+        let profile = Profile::capture(name, activity, cfg, &stored.chains);
+        next.put(activity, profile.map_err(|e| e.to_string())?);
+        self.write(&dir, next)?;
+        let before = stored.active.clone();
+        stored.active.set(activity, Some(name));
+        Self::save_names(&dir, cfg, chains, stored, before)
+    }
+
+    /// Passe `activity` au profil `to` : l'actif est gardé tel qu'il est,
+    /// puis `to` remplace sa chaîne et ses réglages ; le reste ne change pas.
+    /// Rend les réglages et ce qui en est à signaler.
+    pub fn switch(
+        &mut self,
+        activity: Activity,
+        to: &str,
+        cfg: &AppConfig,
+        stored: &mut Stored,
+    ) -> Result<(Live, Option<String>), String> {
+        let dir = self.writable(stored)?;
+        if stored.profile(activity) == Some(to) {
+            return Err(tr(
+                "profil déjà actif",
+                "profile already active",
+                "已是当前方案",
+            )
+            .into());
+        }
+        let Some(profile) = self.profiles.get(activity, to) else {
+            return Err(tr(
+                format!("profil « {to} » introuvable"),
+                format!("profile “{to}” not found"),
+                format!("找不到配置方案“{to}”"),
+            ));
+        };
+        let mut target = profile
+            .apply(activity, cfg, &stored.chains)
+            .map_err(|e| unreadable_profile(to, e.message()))?;
+        let next = self.with_active(activity, cfg, stored)?;
+        self.write(&dir, next)?;
+        let mut active = stored.active.clone();
+        active.set(activity, Some(to));
+        write_settings(&dir, &target.cfg, &target.chains, &active)?;
+        *stored = Stored {
+            chains: target.chains.clone(),
+            newer: false,
+            active,
+        };
+        // Seulement ce qui touche l'activité changée : le reste a été dit au
+        // lancement.
+        target.unprojected.retain(|(a, _)| *a == activity);
+        let notes = describe(&target);
+        let warning = (!notes.is_empty()).then(|| notes.join("\n"));
+        Ok((
+            Live {
+                cfg: target.cfg,
+                chains: target.chains,
+            },
+            warning,
+        ))
+    }
+
+    /// Renomme `from` en `to` (déjà vérifié).
+    pub fn rename(
+        &mut self,
+        activity: Activity,
+        from: &str,
+        to: &str,
+        cfg: &AppConfig,
+        chains: &Chains,
+        stored: &mut Stored,
+    ) -> Result<(), String> {
+        let dir = self.writable(stored)?;
+        let mut next = self.profiles.clone();
+        next.rename(activity, from, to);
+        self.write(&dir, next)?;
+        if stored.profile(activity) == Some(from) {
+            let before = stored.active.clone();
+            stored.active.set(activity, Some(to));
+            Self::save_names(&dir, cfg, chains, stored, before)?;
+        }
+        Ok(())
+    }
+
+    /// Supprime `name` ; l'actif : ses réglages restent, sans nom.
+    pub fn delete(
+        &mut self,
+        activity: Activity,
+        name: &str,
+        cfg: &AppConfig,
+        chains: &Chains,
+        stored: &mut Stored,
+    ) -> Result<(), String> {
+        let dir = self.writable(stored)?;
+        let mut next = self.profiles.clone();
+        next.remove(activity, name);
+        self.write(&dir, next)?;
+        if stored.profile(activity) == Some(name) {
+            let before = stored.active.clone();
+            stored.active.set(activity, None);
+            Self::save_names(&dir, cfg, chains, stored, before)?;
+        }
+        Ok(())
+    }
 }
 
 /// Écriture atomique : fichier temporaire synchronisé puis renommé ; un
@@ -434,6 +769,223 @@ mod tests {
         load_from(dir, false).0.cfg
     }
 
+    /// Un réglage changé puis enregistré, comme le fait la fenêtre.
+    fn change(dir: &Path, live: &mut Live, stored: &mut Stored, edit: impl FnOnce(&mut AppConfig)) {
+        let before = live.cfg.clone();
+        edit(&mut live.cfg);
+        save_to(dir, &before, &live.cfg, &live.chains, stored).unwrap();
+    }
+
+    fn written(dir: &Path) -> Active {
+        file::from_text(&std::fs::read_to_string(dir.join(NEW)).unwrap())
+            .unwrap()
+            .active
+    }
+
+    /// Créer, changer, passer de l'un à l'autre, renommer, supprimer, pour
+    /// une activité : le profil actif vit dans `settings.toml`, les autres
+    /// dans `profiles.toml` ; les autres activités, les services et
+    /// l'interface ne bougent pas ; une étape inconnue survit.
+    #[test]
+    fn profiles_keep_each_their_settings() {
+        use voxbridge_core::config::Lang;
+        let reading = Activity::Reading;
+        let dir = temp_dir("settings-profils");
+        let mut cfg = old_config();
+        cfg.interface.theme = voxbridge_core::config::ThemeChoice::Dark;
+        let mut text = file::to_text(&cfg, &Chains::from_config(&cfg), &Active::default()).unwrap();
+        text.push_str("\n[[chains.reading.steps]]\nslot = \"lip-sync\"\nengine = \"x\"\n");
+        std::fs::write(dir.join(NEW), &text).unwrap();
+        let (mut live, mut stored, _) = load_from(&dir, true);
+        let mut store = load_profiles_from(dir.clone());
+        assert!(store.names(reading, &stored).is_empty());
+        assert_eq!(stored.profile(reading), None);
+        // Le premier profil de la lecture : ses réglages, sous un nom.
+        store
+            .create(reading, "Français", &live.cfg, &live.chains, &mut stored)
+            .unwrap();
+        assert_eq!(written(&dir).get(reading), Some("Français"));
+        assert_eq!(written(&dir).get(Activity::Dictation), None);
+        assert_eq!(store.names(reading, &stored), ["Français"]);
+        assert!(store.names(Activity::Dictation, &stored).is_empty());
+        change(&dir, &mut live, &mut stored, |c| {
+            c.reader.output = Some("casque".into())
+        });
+        // Un second, copie du premier tel qu'il est devenu.
+        store
+            .create(reading, "Allemand", &live.cfg, &live.chains, &mut stored)
+            .unwrap();
+        assert_eq!(store.names(reading, &stored), ["Français", "Allemand"]);
+        change(&dir, &mut live, &mut stored, |c| {
+            c.reader.language = Lang::new("de");
+            c.reader.output = None;
+        });
+        // Pendant « Allemand » : une autre activité et les déclarations
+        // changent ; elles ne suivent aucun profil de la lecture.
+        change(&dir, &mut live, &mut stored, |c| {
+            c.outgoing.mic = Some("autre".into());
+            c.services.push(voxbridge_core::config::ServiceConfig {
+                id: "maison".into(),
+                name: "Maison".into(),
+                protocol: Default::default(),
+                base_url: "http://127.0.0.1:8931/v1".into(),
+                models: Vec::new(),
+                keyless: true,
+            });
+            c.interface.theme = voxbridge_core::config::ThemeChoice::Light;
+        });
+        let german = live.cfg.clone();
+        // Retour à « Français » : la lecture d'alors, le reste d'aujourd'hui.
+        let (back, warning) = store
+            .switch(reading, "Français", &live.cfg, &mut stored)
+            .unwrap();
+        assert_eq!(warning, None);
+        assert_eq!(back.cfg.reader.output.as_deref(), Some("casque"));
+        assert_eq!(back.cfg.reader.language, cfg.reader.language);
+        assert_eq!(back.cfg.outgoing, german.outgoing);
+        assert_eq!(back.cfg.services, german.services);
+        assert_eq!(back.cfg.interface, german.interface);
+        assert_eq!(back.chains.reading.unread, live.chains.reading.unread);
+        assert!(!back.chains.reading.unread.is_empty());
+        assert_eq!(written(&dir).get(reading), Some("Français"));
+        assert_eq!(load_from(&dir, false).0, back);
+        live = back;
+        // « Allemand » a été gardé tel qu'il était en le quittant.
+        let (again, _) = store
+            .switch(reading, "Allemand", &live.cfg, &mut stored)
+            .unwrap();
+        assert_eq!(again.cfg, german);
+        live = again;
+        assert!(
+            store
+                .switch(reading, "Allemand", &live.cfg, &mut stored)
+                .is_err()
+        );
+        assert!(
+            store
+                .switch(reading, "Inconnu", &live.cfg, &mut stored)
+                .is_err()
+        );
+        let dictation = Activity::Dictation;
+        assert!(
+            store
+                .switch(dictation, "Allemand", &live.cfg, &mut stored)
+                .is_err()
+        );
+        // Un profil d'une autre activité, du même nom : à part.
+        store
+            .create(dictation, "Allemand", &live.cfg, &live.chains, &mut stored)
+            .unwrap();
+        assert_eq!(written(&dir).get(dictation), Some("Allemand"));
+        // Renommer l'actif, puis l'autre.
+        store
+            .rename(
+                reading,
+                "Allemand",
+                "Deutsch",
+                &live.cfg,
+                &live.chains,
+                &mut stored,
+            )
+            .unwrap();
+        assert_eq!(written(&dir).get(reading), Some("Deutsch"));
+        assert_eq!(written(&dir).get(dictation), Some("Allemand"));
+        store
+            .rename(
+                reading,
+                "Français",
+                "FR",
+                &live.cfg,
+                &live.chains,
+                &mut stored,
+            )
+            .unwrap();
+        assert_eq!(store.names(reading, &stored), ["FR", "Deutsch"]);
+        // Supprimer l'autre, puis l'actif : ses réglages restent, sans nom.
+        store
+            .delete(reading, "FR", &live.cfg, &live.chains, &mut stored)
+            .unwrap();
+        assert_eq!(store.names(reading, &stored), ["Deutsch"]);
+        store
+            .delete(reading, "Deutsch", &live.cfg, &live.chains, &mut stored)
+            .unwrap();
+        assert!(store.names(reading, &stored).is_empty());
+        assert_eq!(written(&dir).get(reading), None);
+        assert_eq!(load_from(&dir, false).0, live);
+        // Relu depuis le disque : seul le profil de la dictée reste.
+        let reread = load_profiles_from(dir.clone());
+        assert!(reread.names(reading, &stored).is_empty());
+        assert_eq!(reread.names(dictation, &stored), ["Allemand"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Réglages ou profils d'une version plus récente : aucun changement de
+    /// profil, aucun fichier réécrit.
+    #[test]
+    fn newer_files_lock_the_profiles() {
+        let dir = temp_dir("settings-profils-recents");
+        let cfg = old_config();
+        let a = Activity::Conversation;
+        let text = file::to_text(&cfg, &Chains::from_config(&cfg), &Active::default()).unwrap();
+        std::fs::write(dir.join(NEW), text).unwrap();
+        let (live, mut stored, _) = load_from(&dir, true);
+        let mut store = load_profiles_from(dir.clone());
+        store
+            .create(a, "A", &live.cfg, &live.chains, &mut stored)
+            .unwrap();
+        store
+            .create(a, "B", &live.cfg, &live.chains, &mut stored)
+            .unwrap();
+        let (now, later) = (file::VERSION, file::VERSION + 1);
+        let profiles = std::fs::read_to_string(dir.join(PROFILES))
+            .unwrap()
+            .replacen(
+                &format!("version = {now}"),
+                &format!("version = {later}"),
+                1,
+            );
+        std::fs::write(dir.join(PROFILES), &profiles).unwrap();
+        let before = snapshot(&dir);
+        let mut store = load_profiles_from(dir.clone());
+        assert!(store.locked.as_deref().unwrap().contains("plus récente"));
+        assert_eq!(store.names(a, &stored), ["A", "B"]);
+        assert!(store.switch(a, "A", &live.cfg, &mut stored).is_err());
+        assert!(
+            store
+                .create(a, "C", &live.cfg, &live.chains, &mut stored)
+                .is_err()
+        );
+        assert!(
+            store
+                .rename(a, "A", "Z", &live.cfg, &live.chains, &mut stored)
+                .is_err()
+        );
+        assert!(
+            store
+                .delete(a, "A", &live.cfg, &live.chains, &mut stored)
+                .is_err()
+        );
+        assert_eq!(snapshot(&dir), before);
+        // Illisible : même chose, fichier laissé tel quel.
+        std::fs::write(dir.join(PROFILES), "[[reading]\n").unwrap();
+        let mut store = load_profiles_from(dir.clone());
+        assert!(store.locked.as_deref().unwrap().contains("illisible"));
+        assert!(store.switch(a, "A", &live.cfg, &mut stored).is_err());
+        let left = || std::fs::read_to_string(dir.join(PROFILES)).unwrap();
+        assert_eq!(left(), "[[reading]\n");
+        // Réglages plus récents : rien non plus.
+        let mut store = load_profiles_from(dir.clone());
+        store.locked = None;
+        stored.newer = true;
+        assert!(
+            store
+                .create(a, "C", &live.cfg, &live.chains, &mut stored)
+                .is_err()
+        );
+        assert_eq!(left(), "[[reading]\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Le premier réglage changé écrit `settings.toml`, jamais
     /// `config.toml` ; ensuite, cette version lit `settings.toml`.
     #[test]
@@ -463,7 +1015,7 @@ mod tests {
         let dir = temp_dir("settings-plus-recent");
         let cfg = old_config();
         let (now, later) = (file::VERSION, file::VERSION + 1);
-        let text = file::to_text(&cfg, &Chains::from_config(&cfg))
+        let text = file::to_text(&cfg, &Chains::from_config(&cfg), &Active::default())
             .unwrap()
             .replacen(
                 &format!("version = {now}"),
@@ -497,7 +1049,7 @@ mod tests {
     fn unknown_engines_are_announced_and_kept() {
         let dir = temp_dir("settings-inconnus");
         let cfg = old_config();
-        let text = file::to_text(&cfg, &Chains::from_config(&cfg))
+        let text = file::to_text(&cfg, &Chains::from_config(&cfg), &Active::default())
             .unwrap()
             .replace("engine = \"hibiki\"", "engine = \"hibiki-2\"")
             .replace(

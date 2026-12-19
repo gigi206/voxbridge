@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui;
-use voxbridge_core::config::{EngineKind, HibikiWeights, Lang, LocalVoice};
+use voxbridge_core::catalog::Chains;
+use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, Lang, LocalVoice};
 use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_fetch::{DownloadProgress, EXTRACTING};
 use voxbridge_pocket::Language;
@@ -558,41 +559,15 @@ impl VoxApp {
         model.foreign().is_some() || self.local_models.status(model).0
     }
 
-    /// Raison pour laquelle le modèle ne peut pas être supprimé maintenant.
     /// Les pages que `model` sert, d'après `list` (« Dictée, Lecture à voix
     /// haute (relais) ») : celles dont un moteur passe par ses pièces ; pour
     /// une voix de Pocket, seulement là où elle est choisie (sa langue sert
     /// aussi aux autres voix).
     pub(super) fn model_pages(&self, model: LocalModel, list: &[usages::Usage]) -> Option<String> {
-        let list: Vec<usages::Usage> = list
-            .iter()
-            .filter(|u| match model {
-                LocalModel::PocketVoice(l, v) => self.pocket_voice_serves(u.name, l, v),
-                _ => true,
-            })
-            .cloned()
-            .collect();
-        super::models_page::used_pages(&list, |e| {
-            model.parts().iter().any(|part| e.parts.contains(part))
-        })
+        model_pages(&self.cfg, &self.chains, model, list)
     }
 
-    /// La voix `voice` de Pocket en `language` est celle de l'usage `usage`
-    /// (son nom dans [`usages`]) : la traduction d'une appli (sa langue
-    /// d'arrivée et sa voix) ou la lecture (sa langue et sa voix). Les
-    /// autres voix téléchargées attendent qu'on les choisisse.
-    pub(super) fn pocket_voice_serves(&self, usage: &str, language: Language, voice: &str) -> bool {
-        let (lang, chosen) = match usage {
-            usages::INCOMING => (
-                &self.cfg.incoming.flow.target_lang,
-                self.cfg.incoming.local_voice.clone(),
-            ),
-            usages::READING => (&self.cfg.reader.language, self.reading_pocket_voice()),
-            _ => return false,
-        };
-        Language::from_code(lang.as_str()) == Some(language) && voice == chosen
-    }
-
+    /// Raison pour laquelle le modèle ne peut pas être supprimé maintenant.
     pub(super) fn local_model_in_use(&self, model: LocalModel) -> Option<&'static str> {
         let incoming_local =
             self.incoming.running() && self.cfg.incoming.flow.engine == EngineKind::Local;
@@ -783,8 +758,9 @@ impl VoxApp {
         };
         let title = model.title();
         let freed = crate::i18n::size(removable);
-        let list = usages::usages(&self.cfg, &self.chains);
-        let pages = self.model_pages(model, &list);
+        let uses = self.uses();
+        let pages = self.model_pages(model, &uses.list);
+        let also = uses.also(|o| model_pages(&o.cfg, &o.chains, model, &o.list).is_some());
         let again = model.sizes().map(|(d, _)| crate::i18n::size(d));
         let answer = crate::kit::confirm(
             ctx,
@@ -827,22 +803,25 @@ impl VoxApp {
                 if let Some(pages) = &pages
                     && foreign.is_none()
                 {
-                    ui.horizontal_top(|ui| {
-                        ui.label(
-                            egui::RichText::new(crate::icons::WARNING)
-                                .font(crate::theme::regular(14.0))
-                                .color(crate::theme::pal().warn),
-                        );
-                        crate::kit::modal_text(
-                            ui,
-                            &tr(
-                                format!("En service dans : {pages}. Elles ne pourront plus s'en servir avant un nouveau téléchargement."),
-                                format!("In use by: {pages}. They won't be able to use it until it is downloaded again."),
-                                format!("正在使用它的功能：{pages}。重新下载之前，这些功能无法使用它。"),
+                    crate::kit::modal_warning(
+                        ui,
+                        &tr(
+                            format!(
+                                "En service dans : {pages}. Elles ne pourront plus s'en servir avant un nouveau téléchargement."
                             ),
-                            true,
-                        );
-                    });
+                            format!(
+                                "In use by: {pages}. They won't be able to use it until it is downloaded again."
+                            ),
+                            format!(
+                                "正在使用它的功能：{pages}。重新下载之前，这些功能无法使用它。"
+                            ),
+                        ),
+                    );
+                }
+                if let Some(also) = &also
+                    && foreign.is_none()
+                {
+                    crate::kit::modal_warning(ui, also);
                 }
                 if shared {
                     crate::kit::modal_text(
@@ -905,6 +884,51 @@ pub(super) fn home_relative(path: &std::path::Path) -> String {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
+}
+
+/// [`VoxApp::model_pages`] pour d'autres réglages (`list` : leurs usages).
+pub(super) fn model_pages(
+    cfg: &AppConfig,
+    chains: &Chains,
+    model: LocalModel,
+    list: &[usages::Usage],
+) -> Option<String> {
+    let list: Vec<usages::Usage> = list
+        .iter()
+        .filter(|u| match model {
+            LocalModel::PocketVoice(l, v) => pocket_voice_serves(cfg, chains, u.name, l, v),
+            _ => true,
+        })
+        .cloned()
+        .collect();
+    super::models_page::used_pages(&list, |e| {
+        model.parts().iter().any(|part| e.parts.contains(part))
+    })
+}
+
+/// La voix `voice` de Pocket en `language` est celle de l'usage `usage`
+/// (son nom dans [`usages`]) de ces réglages : la traduction d'une appli (sa
+/// langue d'arrivée et sa voix) ou la lecture (sa langue et sa voix). Les
+/// autres voix téléchargées attendent qu'on les choisisse.
+fn pocket_voice_serves(
+    cfg: &AppConfig,
+    chains: &Chains,
+    usage: &str,
+    language: Language,
+    voice: &str,
+) -> bool {
+    let (lang, chosen) = match usage {
+        usages::INCOMING => (
+            &cfg.incoming.flow.target_lang,
+            cfg.incoming.local_voice.clone(),
+        ),
+        usages::READING => (
+            &cfg.reader.language,
+            super::reading::reading_pocket_voice(cfg, chains),
+        ),
+        _ => return false,
+    };
+    Language::from_code(lang.as_str()) == Some(language) && voice == chosen
 }
 
 #[cfg(test)]
