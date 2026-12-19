@@ -437,12 +437,14 @@ impl ProfileStore {
         stored: &Stored,
     ) -> Vec<(Activity, &'a str, Settings)> {
         let mut out = Vec::new();
+        let mut base = None;
         for activity in Activity::ALL {
             for p in self.profiles.list(activity) {
                 if stored.profile(activity) == Some(p.name.as_str()) {
                     continue;
                 }
-                if let Ok(settings) = p.apply(activity, cfg, &stored.chains) {
+                let base = base.get_or_insert_with(|| file::Base::new(cfg, &stored.chains));
+                if let Ok(settings) = p.apply_on(activity, base) {
                     out.push((activity, p.name.as_str(), settings));
                 }
             }

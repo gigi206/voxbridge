@@ -224,9 +224,12 @@ impl VoxApp {
         }
     }
 
-    /// L'activité travaille : son profil ne change pas. La dictée prête à
-    /// l'écoute ne compte pas (ses réglages se changent aussi à la main),
-    /// seulement celle qui écoute ou écrit.
+    /// L'activité travaille : son profil ne change pas. Comme le gel de sa
+    /// page (séance ouverte, dictée en cours), plus ce qui tourne sans geler
+    /// la page : un flux, l'assistant, le résumé, une lecture. La dictée
+    /// prête, ou qui charge son modèle, ne compte pas : ses réglages se
+    /// changent aussi à la main (le point de la barre latérale, lui, dit
+    /// qu'elle est prête).
     fn activity_busy(&self, activity: Activity) -> bool {
         match activity {
             Activity::MyVoice => self.outgoing.running(),
@@ -234,7 +237,7 @@ impl VoxApp {
             Activity::Conversation => {
                 self.subtitles.busy() || self.assistant.busy() || self.subtitles.recap.running()
             }
-            Activity::Dictation => self.dictation.busy(),
+            Activity::Dictation => self.dictation.dictating(),
             Activity::Reading => self.reading.running(),
         }
     }
@@ -272,7 +275,7 @@ impl VoxApp {
                 if warning.is_some() {
                     self.load_warning = warning;
                 }
-                self.chain_views = Default::default();
+                *self.chain_views.get(activity) = Default::default();
                 if crate::i18n::config_needs_cjk(&self.cfg) {
                     theme::need_cjk(ctx);
                 }
@@ -325,6 +328,8 @@ impl VoxApp {
             .iter()
             .map(|n| self.profiles.unreadable(activity, n).is_some())
             .collect();
+        // Un profil où aller : sans lui, « Arrêtez cette page » ne dit rien.
+        let elsewhere = names.iter().any(|n| active.as_deref() != Some(n.as_str()));
         let (mut picked, mut new, mut manage) = (None, false, false);
         egui::Popup::from_toggle_button_response(&resp)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -337,7 +342,7 @@ impl VoxApp {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 let sub = match (&locked, busy) {
                     (Some(why), _) => why.as_str(),
-                    (None, true) if names.len() > 1 => stopped_first(),
+                    (None, true) if elsewhere => stopped_first(),
                     _ => tr(
                         "Chacun garde les réglages de cette page. Services et modèles restent \
                          communs.",

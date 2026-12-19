@@ -344,24 +344,46 @@ impl Profile {
         cfg: &AppConfig,
         chains: &Chains,
     ) -> Result<Settings, toml::de::Error> {
-        let current = rest_of(cfg).expect("configuration sérialisable");
-        let mut table = current.clone();
+        self.apply_on(activity, &Base::new(cfg, chains))
+    }
+
+    /// [`Self::apply`] sur des réglages déjà écrits en table (plusieurs
+    /// profils sur les mêmes réglages : une seule écriture).
+    pub fn apply_on(&self, activity: Activity, base: &Base) -> Result<Settings, toml::de::Error> {
+        let mut table = base.rest.clone();
         for section in sections(activity) {
             if let Some(value) = self.choices.get(*section) {
                 table.insert((*section).to_owned(), value.clone());
             }
         }
         for path in SWITCHES {
-            match get(&current, path) {
+            match get(&base.rest, path) {
                 Some(value) => put(&mut table, path, value.clone()),
                 None => remove(&mut table, path),
             }
         }
-        let mut chains = chains.clone();
+        let mut chains = base.chains.clone();
         if let Some(chain) = self.choices.get("chain") {
             *chains.get_mut(activity) = Chain::deserialize(chain.clone())?;
         }
         assemble(table, chains)
+    }
+}
+
+/// Réglages courants prêts à recevoir un profil ([`Profile::apply_on`]) :
+/// la configuration hors chaînes, écrite une fois, et les chaînes telles
+/// qu'écrites.
+pub struct Base {
+    rest: toml::Table,
+    chains: Chains,
+}
+
+impl Base {
+    pub fn new(cfg: &AppConfig, chains: &Chains) -> Self {
+        Self {
+            rest: rest_of(cfg).expect("configuration sérialisable"),
+            chains: chains.clone(),
+        }
     }
 }
 
