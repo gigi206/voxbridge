@@ -77,7 +77,8 @@ enum Cmd {
     Outgoing(OutgoingArgs),
     /// Traduit le son d'une application dans ton casque.
     Incoming(IncomingArgs),
-    /// Lit un texte à voix haute (Gemini TTS ou voix locale).
+    /// Lit un texte à voix haute avec la voix de la chaîne de la lecture
+    /// (Gemini, service déclaré ou voix locale), ses relais derrière.
     Read(ReadArgs),
     /// Télécharge une voix locale : pocket (227 Mo) ou siwis (70 Mo), SHA-256
     /// vérifiés.
