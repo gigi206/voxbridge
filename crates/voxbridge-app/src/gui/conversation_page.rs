@@ -64,7 +64,7 @@ impl VoxApp {
             );
         }
         let title = (
-            tr("Conversation", "Conversation", "对话"),
+            ACTIVITY.title(),
             tr(
                 "Ce qui se dit pendant un appel, écrit en direct ; l'assistant vous aide à répondre.",
                 "What is said during a call, written live; the assistant helps you answer.",

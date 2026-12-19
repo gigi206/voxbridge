@@ -44,7 +44,7 @@ impl VoxApp {
         }
         let hibiki = self.voice_on_hibiki(&cs);
         let title = (
-            tr("Traduire ma voix", "Translate my voice", "翻译我的声音"),
+            ACTIVITY.title(),
             tr(
                 "Votre voix traduite, comme micro de vos appels.",
                 "Your voice, translated, as the microphone of your calls.",

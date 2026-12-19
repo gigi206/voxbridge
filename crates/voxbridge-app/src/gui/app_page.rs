@@ -48,7 +48,7 @@ impl VoxApp {
             );
         }
         let title = (
-            tr("Traduire une appli", "Translate an app", "翻译应用声音"),
+            ACTIVITY.title(),
             tr(
                 "Le son de l'appli choisie, traduit dans votre casque.",
                 "The sound of the app you pick, translated in your headphones.",

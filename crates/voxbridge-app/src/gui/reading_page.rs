@@ -151,7 +151,7 @@ impl VoxApp {
             ui,
             ACTIVITY,
             (
-                tr("Lecture à voix haute", "Read aloud", "朗读"),
+                ACTIVITY.title(),
                 tr(
                     "Collez un texte : voxbridge le lit avec la voix choisie.",
                     "Paste a text: voxbridge reads it with the chosen voice.",

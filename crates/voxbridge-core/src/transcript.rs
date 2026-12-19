@@ -13,6 +13,7 @@
 //! plages de parole reçoivent une voix ([`Transcript::speaker_span`]) ; un
 //! segment prend la voix qui en couvre le plus ([`Transcript::label`]).
 
+use crate::catalog::Activity;
 use crate::i18n::tr;
 use crate::stt::SttEvent;
 
@@ -60,14 +61,12 @@ impl Track {
         }
     }
 
-    /// Nom de l'activité, dans la langue de l'interface.
-    pub fn name(self) -> &'static str {
+    /// Activité qui écrit la piste.
+    pub fn activity(self) -> Activity {
         match self {
-            Track::Conversation(_) => tr("Conversation", "Conversation", "对话"),
-            Track::Flow(Voice::Them) => {
-                tr("Traduire une appli", "Translate an app", "翻译应用声音")
-            }
-            Track::Flow(Voice::Me) => tr("Traduire ma voix", "Translate my voice", "翻译我的声音"),
+            Track::Conversation(_) => Activity::Conversation,
+            Track::Flow(Voice::Them) => Activity::AppAudio,
+            Track::Flow(Voice::Me) => Activity::MyVoice,
         }
     }
 
@@ -691,7 +690,7 @@ impl Transcript {
     fn exported_label(&self, e: &Entry, shared: [bool; 2]) -> String {
         let label = display_label(&self.label(e), false);
         if shared[e.voice().index()] {
-            format!("{label} ({})", e.track.name())
+            format!("{label} ({})", e.track.activity().title())
         } else {
             label
         }

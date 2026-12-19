@@ -23,6 +23,7 @@ use crate::config::{
     EngineKind, HibikiWeights, Lang, LocalAsr, LocalVoice, POCKET_DEFAULT_VOICE, ReaderEngine,
     ServiceConfig, ServiceModel, Side, SpeakerEngine, SubtitleEngine, TriageConfig, TriageProtocol,
 };
+use crate::i18n::tr;
 use crate::local_decision::managed_port;
 use crate::offers::{self, State};
 use crate::usages::{LocalPart, Sink, pocket_part, sink_of};
@@ -128,6 +129,17 @@ impl Activity {
         Self::Dictation,
         Self::Reading,
     ];
+
+    /// Nom de l'activité (titre de sa page), dans la langue de l'interface.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::MyVoice => tr("Traduire ma voix", "Translate my voice", "翻译我的声音"),
+            Self::AppAudio => tr("Traduire une appli", "Translate an app", "翻译应用声音"),
+            Self::Conversation => tr("Conversation", "Conversation", "对话"),
+            Self::Dictation => tr("Dictée", "Dictation", "听写"),
+            Self::Reading => tr("Lecture à voix haute", "Read aloud", "朗读"),
+        }
+    }
 
     /// Étape qu'on peut éteindre (l'interprète et la chaîne étage par étage
     /// s'échangent ; l'écoute, les fiches et la voix de lecture, jamais).

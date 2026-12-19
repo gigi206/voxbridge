@@ -42,11 +42,11 @@ impl Page {
     /// Nom de la page dans la barre latérale.
     pub(super) fn label(self) -> &'static str {
         match self {
-            Page::Voice => tr("Traduire ma voix", "Translate my voice", "翻译我的声音"),
-            Page::App => tr("Traduire une appli", "Translate an app", "翻译应用声音"),
-            Page::Conversation => tr("Conversation", "Conversation", "对话"),
-            Page::Dictation => tr("Dictée", "Dictation", "听写"),
-            Page::Reading => tr("Lecture à voix haute", "Read aloud", "朗读"),
+            Page::Voice => Activity::MyVoice.title(),
+            Page::App => Activity::AppAudio.title(),
+            Page::Conversation => Activity::Conversation.title(),
+            Page::Dictation => Activity::Dictation.title(),
+            Page::Reading => Activity::Reading.title(),
             Page::Models => tr("Modèles et services", "Models and services", "模型与服务"),
             Page::Settings => tr("Réglages", "Settings", "设置"),
             Page::Welcome => tr("Bienvenue", "Welcome", "欢迎"),
@@ -391,7 +391,7 @@ impl VoxApp {
             shortcut_row(
                 ui,
                 icons::KEYBOARD,
-                tr("Dictée", "Dictation", "听写"),
+                Activity::Dictation.title(),
                 tr(
                     "Maintenir, parler, relâcher : le texte s'écrit là où se trouve le curseur.",
                     "Hold, speak, let go: the text is written where the cursor is.",

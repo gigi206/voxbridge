@@ -143,7 +143,7 @@ impl VoxApp {
         }
         let keys = self.dictation_keys();
         let title = (
-            tr("Dictée", "Dictation", "听写"),
+            ACTIVITY.title(),
             tr(
                 format!(
                     "Maintenez {keys}, parlez, relâchez : le texte s'écrit là où se trouve le curseur."
