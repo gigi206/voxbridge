@@ -626,7 +626,7 @@ pub(super) fn speech_lang_combo(
     let automatic = Lang::new(Lang::AUTO);
     let detects = knows(engines, &automatic);
     let mut choice = (!value.is_auto()).then(|| value.clone());
-    let automatic_label = tr("automatique", "automatic", "自动");
+    let automatic_label = tr("automatique", "Automatic", "自动");
     let label = if value.is_auto() {
         automatic_label.to_owned()
     } else {

@@ -104,7 +104,7 @@ impl VoxApp {
                         ui,
                         "voix_de",
                         &mut self.cfg.outgoing.flow.source_lang,
-                        tr("reconnu tout seul", "recognised automatically", "自动识别"),
+                        tr("reconnu tout seul", "Detected automatically", "自动识别"),
                     );
                 });
             }

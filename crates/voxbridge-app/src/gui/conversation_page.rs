@@ -826,7 +826,7 @@ impl VoxApp {
                         ui,
                         "conv_traduire_en",
                         &mut choice,
-                        tr("pas de traduction", "no translation", "不翻译"),
+                        tr("pas de traduction", "No translation", "不翻译"),
                     );
                     s.translate = choice.is_some();
                     if let Some(lang) = choice {
