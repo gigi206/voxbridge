@@ -315,7 +315,7 @@ impl World {
 }
 
 /// Nom d'une étape.
-fn stage_name(slot: Slot) -> String {
+pub(super) fn stage_name(slot: Slot) -> String {
     match slot {
         Slot::Interpret => tr("Interprète", "Interpreter", "口译"),
         Slot::Listen => tr("Écoute", "Listening", "识别"),
@@ -847,6 +847,26 @@ impl VoxApp {
             installed,
             hibiki,
         }
+    }
+
+    /// « Tout sur cet ordinateur » pour `activity` (accueil du premier
+    /// lancement) : [`catalog::keep_local`] avec ce que cette machine a.
+    pub(super) fn keep_local(
+        &mut self,
+        activity: Activity,
+    ) -> Result<catalog::Chain, catalog::NotLocal> {
+        let chain = catalog::from_config(&self.cfg, activity);
+        let langs = catalog::langs(&self.cfg, activity);
+        let app = self.cfg.subtitles.app.is_some();
+        let world = self.world(activity, &langs);
+        world.with(|cx| catalog::keep_local(activity, &chain, &langs, app, cx))
+    }
+
+    /// Modèles qui manquent à `activity` telle qu'elle est réglée, comme sa
+    /// page les compte.
+    pub(super) fn models_missing(&mut self, activity: Activity) -> Vec<LocalModel> {
+        let app = self.cfg.subtitles.app.is_some();
+        self.registry_state(activity, app, false).missing
     }
 
     /// Modèles locaux qui manquent aux étapes choisies, sans doublon.
@@ -2228,51 +2248,7 @@ impl VoxApp {
                         kit::divider(ui);
                     }
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(29.0);
-                        ui.label(
-                            RichText::new(model.title())
-                                .font(regular(13.5))
-                                .color(p.text),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match fetch {
-                            Fetch::Present => {
-                                ui.label(RichText::new(icons::CHECK).color(p.local));
-                            }
-                            Fetch::Running { fraction, done } => {
-                                let text = match done {
-                                    Some((d, t)) if *t > 0 => {
-                                        format!("{} / {}", i18n::size(*d), i18n::size(*t))
-                                    }
-                                    Some(_) => tr("connexion…", "connecting…", "正在连接…").into(),
-                                    None => tr("extraction…", "extracting…", "正在解压…").into(),
-                                };
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.set_max_width(300.0);
-                                    kit::progress(ui, *fraction, &text);
-                                });
-                            }
-                            Fetch::Absent { size, blocked, .. } => {
-                                let (text, color) = match (blocked, size) {
-                                    (Some(why), _) => (why.clone(), p.warn),
-                                    (None, Some(s)) => (i18n::size(*s), p.sub),
-                                    (None, None) => (String::new(), p.sub),
-                                };
-                                ui.label(RichText::new(text).font(regular(12.8)).color(color));
-                            }
-                        });
-                    });
-                    if let Fetch::Absent { error: Some(e), .. } = fetch {
-                        ui.horizontal(|ui| {
-                            ui.add_space(29.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(e).font(regular(12.5)).color(p.live),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    }
+                    fetch_row(ui, *model, fetch, 29.0);
                     ui.add_space(6.0);
                 }
             });
@@ -2843,6 +2819,52 @@ fn hibiki_version(w: HibikiWeights) -> (String, &'static str) {
             ),
         ),
         HibikiWeights::Q6k => ("q6k".into(), tr("Plus légère.", "Lighter.", "更轻量。")),
+    }
+}
+
+/// Un modèle à télécharger : son nom (décalé de `indent`), puis sa taille,
+/// sa progression ou une coche ; l'erreur du dernier essai dessous.
+pub(super) fn fetch_row(ui: &mut Ui, model: LocalModel, fetch: &Fetch, indent: f32) {
+    let p = pal();
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        ui.label(
+            RichText::new(model.title())
+                .font(regular(13.5))
+                .color(p.text),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match fetch {
+            Fetch::Present => {
+                ui.label(RichText::new(icons::CHECK).color(p.local));
+            }
+            Fetch::Running { fraction, done } => {
+                let text = match done {
+                    Some((d, t)) if *t > 0 => {
+                        format!("{} / {}", i18n::size(*d), i18n::size(*t))
+                    }
+                    Some(_) => tr("connexion…", "connecting…", "正在连接…").into(),
+                    None => tr("extraction…", "extracting…", "正在解压…").into(),
+                };
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_max_width(300.0);
+                    kit::progress(ui, *fraction, &text);
+                });
+            }
+            Fetch::Absent { size, blocked, .. } => {
+                let (text, color) = match (blocked, size) {
+                    (Some(why), _) => (why.clone(), p.warn),
+                    (None, Some(s)) => (i18n::size(*s), p.sub),
+                    (None, None) => (String::new(), p.sub),
+                };
+                ui.label(RichText::new(text).font(regular(12.8)).color(color));
+            }
+        });
+    });
+    if let Fetch::Absent { error: Some(e), .. } = fetch {
+        ui.horizontal(|ui| {
+            ui.add_space(indent);
+            ui.add(egui::Label::new(RichText::new(e).font(regular(12.5)).color(p.live)).wrap());
+        });
     }
 }
 

@@ -43,6 +43,7 @@ mod shell;
 mod subtitles;
 mod text_models;
 mod voice_page;
+mod welcome_page;
 
 /// Ce qui part en ligne pendant une conversation : sous sa chaîne.
 const CONVERSATION_USAGES: &[&str] = &[
@@ -317,6 +318,7 @@ struct VoxApp {
     /// Modèles locaux : téléchargements et suppressions.
     local_models: LocalModels,
     services_ui: options::ServicesUi,
+    welcome: welcome_page::WelcomeUi,
     dictation: dictation::DictationUi,
     subtitles: subtitles::SubtitlesUi,
     assistant: assistant::AssistantUi,
@@ -434,6 +436,7 @@ impl VoxApp {
             chain_views: Default::default(),
             local_models: LocalModels::default(),
             services_ui: options::ServicesUi::default(),
+            welcome: Default::default(),
             dictation: dictation::DictationUi::default(),
             subtitles: subtitles::SubtitlesUi::default(),
             assistant: assistant::AssistantUi::default(),
@@ -452,11 +455,20 @@ impl VoxApp {
             }
         }
         app.refresh_key();
-        // Aucune clé au lancement : la page où la saisir (sauf page demandée
-        // pour les essais).
-        if app.key.is_none() && std::env::var_os("VOXBRIDGE_TAB").is_none() {
-            app.page = Page::Models;
-            app.key_focus = true;
+        // Page de départ (sauf page demandée pour les essais) : l'accueil
+        // tant que rien n'est prêt ; sans clé ni accueil passé, la page où
+        // la saisir (comme avant l'accueil).
+        if std::env::var_os("VOXBRIDGE_TAB").is_none() {
+            let models = app.any_local_model();
+            let welcomed = app.cfg.interface.welcomed;
+            let services = !app.cfg.services.is_empty();
+            let key = app.key.is_some();
+            if welcome_page::should_welcome(welcomed, key, models, services) {
+                app.page = Page::Welcome;
+            } else if !key && !welcomed {
+                app.page = Page::Models;
+                app.key_focus = true;
+            }
         }
         app.follow_theme(&cc.egui_ctx);
         // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming|sous-titres|assistant. Ici
@@ -1160,6 +1172,7 @@ impl VoxApp {
             Page::Dictation => self.dictation_page(ui, ctx),
             Page::Reading => self.reading_page(ui, ctx),
             Page::Models => self.models_page(ui, ctx),
+            Page::Welcome => self.welcome_page(ui, ctx),
         }
     }
 
@@ -1183,7 +1196,8 @@ impl VoxApp {
             | Page::Conversation
             | Page::Dictation
             | Page::Reading
-            | Page::Models => {
+            | Page::Models
+            | Page::Welcome => {
                 return String::new();
             }
             Page::Settings => {

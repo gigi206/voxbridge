@@ -233,6 +233,9 @@ mod tests {
                 round_trips(&cfg);
             }
         }
+        let mut cfg = AppConfig::default();
+        cfg.interface.welcomed = true;
+        round_trips(&cfg);
     }
 
     /// Aucun champ que les chaînes possèdent ne reste dans les autres

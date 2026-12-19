@@ -557,7 +557,7 @@ impl VoxApp {
     }
 
     /// Champ de la clé : Enregistrer, Essayer (la clé tapée), Annuler.
-    fn key_form(&mut self, ui: &mut Ui, ctx: &egui::Context, focus: bool) {
+    pub(super) fn key_form(&mut self, ui: &mut Ui, ctx: &egui::Context, focus: bool) {
         let typed = !self.key_input.trim().is_empty();
         let testing = matches!(self.key_check, Some(KeyCheck::Running(_)));
         let mut save = false;
@@ -682,7 +682,7 @@ impl VoxApp {
     }
 
     /// Résultat de l'essai de la clé, erreur du trousseau.
-    fn key_feedback(&mut self, ui: &mut Ui) {
+    pub(super) fn key_feedback(&mut self, ui: &mut Ui) {
         let p = pal();
         match &self.key_check {
             Some(KeyCheck::Running(_)) => {
@@ -923,6 +923,16 @@ impl VoxApp {
             }
         }
         total
+    }
+
+    /// Un modèle de cette page est sur cet ordinateur (copie d'un autre
+    /// programme comprise).
+    pub(super) fn any_local_model(&mut self) -> bool {
+        let listed: Vec<LocalModel> = ROLES.iter().flat_map(|r| r.models()).copied().collect();
+        listed.into_iter().any(|m| self.local_model_present(m))
+            || POCKET_OTHERS
+                .iter()
+                .any(|&l| self.local_models.present(LocalModel::PocketLanguage(l)))
     }
 
     /// Les autres langues de Pocket, repliées : le nombre téléchargé, puis

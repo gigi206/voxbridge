@@ -33,6 +33,8 @@ pub(super) enum Page {
     Models,
     /// Langue, thème, superposition, raccourcis, ce qui part en ligne.
     Settings,
+    /// Premier lancement : en ligne ou sur cet ordinateur (hors de la barre).
+    Welcome,
 }
 
 impl Page {
@@ -46,6 +48,7 @@ impl Page {
             Page::Reading => tr("Lecture à voix haute", "Read aloud", "朗读"),
             Page::Models => tr("Modèles et services", "Models and services", "模型与服务"),
             Page::Settings => tr("Réglages", "Settings", "设置"),
+            Page::Welcome => tr("Bienvenue", "Welcome", "欢迎"),
         }
     }
 
@@ -60,6 +63,7 @@ impl Page {
             "lecture" => Self::Reading,
             "modeles" | "options" => Self::Models,
             "reglages" => Self::Settings,
+            "accueil" => Self::Welcome,
             _ => return None,
         })
     }

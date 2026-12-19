@@ -1939,6 +1939,86 @@ pub fn switch(activity: Activity, chain: &Chain, slot: Slot, on: bool) -> (Chain
     finish(c, slot, changes)
 }
 
+/// Pourquoi une activité ne peut pas tourner tout entière sur cette
+/// machine : l'étape en cause et l'état du meilleur moteur local pour elle
+/// (aucun : pas de moteur local à cet emplacement).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotLocal {
+    pub slot: Slot,
+    pub local: Option<Availability>,
+}
+
+/// Premier lancement, « tout sur cet ordinateur » : chaque étape du son en
+/// service passe au premier moteur local qui peut servir (prêt ou à
+/// télécharger), l'interprète laisse la place à l'étage par étage, une étape
+/// facultative sans moteur local s'éteint, et les relais en ligne s'en vont.
+/// L'assistant n'est pas touché (aucun modèle de texte ne tourne ici) : il
+/// s'éteint à part. Rend la chaîne, ou l'étape qui ne peut pas rester ici.
+pub fn keep_local(
+    activity: Activity,
+    chain: &Chain,
+    langs: &Langs,
+    app: bool,
+    cx: &Context,
+) -> Result<Chain, NotLocal> {
+    let can_serve = |a: &Availability| matches!(a, Availability::Ready | Availability::Download(_));
+    let here = |slot: Slot, pick: &Pick| {
+        pick.sink(cx.services) == Sink::Local && can_serve(&check(activity, slot, pick, langs, cx))
+    };
+    // Une étape facultative s'éteint ; celles de l'étage par étage non (les
+    // éteindre ramènerait l'interprète en ligne).
+    let optional = |slot: Slot| {
+        slot == Slot::Interpret
+            || matches!(activity, Activity::Conversation | Activity::Dictation)
+                && activity.can_turn_off(slot)
+    };
+    let mut c = chain.clone();
+    for &slot in activity.slots() {
+        if slot.is_assistant() {
+            continue;
+        }
+        let Some(step) = c.on(slot) else {
+            continue;
+        };
+        if here(slot, &step.pick) {
+            continue;
+        }
+        let local: Vec<Offer> = offers(activity, slot, &c, langs, app, cx)
+            .into_iter()
+            .filter(|o| o.sink == Sink::Local)
+            .collect();
+        c = match local.iter().find(|o| can_serve(&o.availability)) {
+            Some(o) => choose(activity, &c, slot, o.pick.clone()).0,
+            None if optional(slot) => switch(activity, &c, slot, false).0,
+            None => {
+                return Err(NotLocal {
+                    slot,
+                    local: local.first().map(|o| o.availability.clone()),
+                });
+            }
+        };
+    }
+    for step in &mut c.steps {
+        if !step.slot.is_assistant() {
+            step.backups.retain(|b| b.sink(cx.services) == Sink::Local);
+        }
+    }
+    // Ce qui sert, relais compris, tourne ici.
+    for step in active(activity, &c, langs, app) {
+        let local = step
+            .backups
+            .iter()
+            .all(|b| b.sink(cx.services) == Sink::Local);
+        if !step.slot.is_assistant() && !(here(step.slot, &step.pick) && local) {
+            return Err(NotLocal {
+                slot: step.slot,
+                local: None,
+            });
+        }
+    }
+    Ok(c)
+}
+
 /// Modèle Gemini lu chez Google, rangé dans sa famille.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeminiModel {
@@ -2882,6 +2962,97 @@ engine = "x"
 
     fn find<'a>(offers: &'a [Offer], engine: &str) -> &'a Availability {
         &offer(offers, engine).availability
+    }
+
+    /// « Tout sur cet ordinateur » depuis la configuration de départ, puis
+    /// l'assistant éteint.
+    fn all_local(world: &World) -> (AppConfig, Vec<(Activity, NotLocal)>) {
+        let mut cfg = AppConfig::default();
+        let mut stuck = Vec::new();
+        let app = cfg.subtitles.app.is_some();
+        for a in [
+            Activity::AppAudio,
+            Activity::Conversation,
+            Activity::Dictation,
+            Activity::Reading,
+        ] {
+            let chain = from_config(&cfg, a);
+            let langs = langs(&cfg, a);
+            match world.with(|cx| keep_local(a, &chain, &langs, app, cx)) {
+                Ok(chain) => apply(&mut cfg, a, &chain).unwrap(),
+                Err(why) => stuck.push((a, why)),
+            }
+        }
+        cfg.assistant.solicited = false;
+        cfg.assistant.auto = false;
+        (cfg, stuck)
+    }
+
+    /// Rien de ce qui passe sur cet ordinateur ne partira en ligne, même
+    /// une fois une clé ajoutée.
+    #[test]
+    fn going_local_sends_nothing_online_even_with_a_key() {
+        let (cfg, stuck) = all_local(&World::ready());
+        assert_eq!(stuck, vec![]);
+        for names in [
+            &[usages::INCOMING][..],
+            &[
+                usages::SUBTITLES,
+                usages::SUBTITLES_TRANSLATED,
+                usages::SPEAKERS,
+            ],
+            &[usages::DICTATION, usages::DICTATION_FIX],
+            &[usages::READING],
+        ] {
+            let online = usages::online(&cfg, names, |_| true);
+            assert_eq!(online, usages::Online::default(), "{names:?}");
+        }
+        for u in usages::usages(&cfg) {
+            if u.name.starts_with("Assistant") {
+                assert!(!u.active, "{}", u.name);
+            }
+        }
+        // Le premier moteur local de chaque étape (le plus léger).
+        assert_eq!(cfg.incoming.flow.engine, EngineKind::Local);
+        assert_eq!(cfg.subtitles.engine, SubtitleEngine::Nemotron);
+        assert_eq!(cfg.dictation.engine, DictationEngine::Nemotron);
+        assert_eq!(cfg.reader.engine, ReaderEngine::Local);
+        // Rien n'est allumé au passage.
+        let start = AppConfig::default();
+        assert_eq!(cfg.dictation.enabled, start.dictation.enabled);
+        assert_eq!(cfg.incoming.flow.enabled, start.incoming.flow.enabled);
+        // Déjà sur cette machine : rien ne change.
+        let app = cfg.subtitles.app.is_some();
+        for a in [Activity::AppAudio, Activity::Dictation, Activity::Reading] {
+            let chain = from_config(&cfg, a);
+            let again = World::ready()
+                .with(|cx| keep_local(a, &chain, &langs(&cfg, a), app, cx))
+                .unwrap();
+            assert_eq!(again, chain, "{a:?}");
+        }
+    }
+
+    /// Sans carte graphique assez grande, le son d'une appli reste en ligne
+    /// (Hy-MT3 ne tournerait pas) ; le reste passe quand même ici.
+    #[test]
+    fn going_local_without_a_card_keeps_the_app_online() {
+        let world = World {
+            gpu: false,
+            ..World::ready()
+        };
+        let (cfg, stuck) = all_local(&world);
+        assert_eq!(
+            stuck,
+            vec![(
+                Activity::AppAudio,
+                NotLocal {
+                    slot: Slot::Translate,
+                    local: Some(Availability::Gpu),
+                }
+            )]
+        );
+        assert_ne!(cfg.incoming.flow.engine, EngineKind::Local);
+        assert_eq!(cfg.reader.engine, ReaderEngine::Local);
     }
 
     fn offers_for(cfg: &AppConfig, a: Activity, slot: Slot, world: &World) -> Vec<Offer> {

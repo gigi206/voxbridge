@@ -573,6 +573,9 @@ pub struct InterfaceConfig {
     pub language: InterfaceLanguage,
     pub theme: ThemeChoice,
     pub overlay: OverlayLook,
+    /// Accueil du premier lancement passé : un choix fait (en ligne ou sur
+    /// cet ordinateur) ou « Passer ». Il ne revient plus.
+    pub welcomed: bool,
 }
 
 /// Superposition (sous-titres et réponses par-dessus les fenêtres) : taille
