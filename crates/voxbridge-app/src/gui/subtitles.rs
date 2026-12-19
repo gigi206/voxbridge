@@ -71,6 +71,8 @@ pub(super) struct SubtitlesUi {
     pub(super) recap: RecapUi,
     /// Passage cité montré dans l'historique, au lieu des dernières phrases.
     cited: Option<recap::Line>,
+    /// Le passage cité vient d'être choisi : la liste doit s'y placer.
+    scroll_to_cited: bool,
     /// Voies de la session et leur source.
     voices: Vec<(Voice, Source)>,
     states: [VoiceState; 2],
@@ -90,6 +92,7 @@ impl Default for SubtitlesUi {
             transcript: None,
             recap: RecapUi::default(),
             cited: None,
+            scroll_to_cited: false,
             voices: Vec::new(),
             states: Default::default(),
             error: None,
@@ -117,6 +120,125 @@ pub(super) enum Phase {
 }
 
 impl SubtitlesUi {
+    /// Voies de la session (en cours ou finie) et leur état.
+    pub(super) fn voice_views(&self) -> Vec<VoiceView> {
+        let session = self.session();
+        self.voices
+            .iter()
+            .map(|(voice, source)| {
+                let state = &self.states[slot(*voice)];
+                let speakers = self
+                    .transcript
+                    .as_ref()
+                    .map_or(0, |t| lock_transcript(t).speakers(*voice));
+                let db = session.map(|s| {
+                    let peak = s.level(*voice);
+                    if peak > 0.0 {
+                        20.0 * peak.log10()
+                    } else {
+                        -200.0
+                    }
+                });
+                VoiceView {
+                    voice: *voice,
+                    source: source.clone(),
+                    engine: state.engine,
+                    failed: state.failed.clone(),
+                    notice: state.notice.clone(),
+                    silent: state.heard.is_none_or(|t| t.elapsed() >= SOUND_HOLD),
+                    speakers,
+                    db,
+                    no_stream: *voice == Voice::Them
+                        && session.is_some_and(|s| s.app_streams() == Some(0)),
+                }
+            })
+            .collect()
+    }
+
+    /// Erreur au démarrage de la session.
+    pub(super) fn start_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Passage cité choisi dans une réponse ; `None` : les dernières phrases.
+    pub(super) fn cite(&mut self, line: Option<recap::Line>) {
+        self.scroll_to_cited = line.is_some();
+        self.cited = line;
+    }
+
+    /// Le passage cité vient d'être choisi : la liste s'y place (une fois).
+    pub(super) fn take_cited_scroll(&mut self) -> bool {
+        std::mem::take(&mut self.scroll_to_cited)
+    }
+
+    pub(super) fn cited(&self) -> bool {
+        self.cited.is_some()
+    }
+
+    /// Dernier enregistrement : son chemin, ou pourquoi il a échoué.
+    pub(super) fn saved(&self) -> Option<&Result<PathBuf, String>> {
+        self.saved.as_ref()
+    }
+
+    /// Enregistre la conversation (`ext` : srt ou txt).
+    pub(super) fn save_as(&mut self, ext: &str, wording: Wording) {
+        if let Some(t) = &self.transcript {
+            self.saved = Some(save(
+                &lock_transcript(t),
+                &file_stem(self.started),
+                ext,
+                wording,
+            ));
+        }
+    }
+
+    /// Phrases à montrer : les `SHOWN` dernières, ou autour du passage
+    /// cité ; phrases en cours si la session tourne et que la vue est en bas.
+    pub(super) fn history(&self, view: TranslatedView, p: theme::Pal) -> HistoryView {
+        let Some(t) = &self.transcript else {
+            return HistoryView::default();
+        };
+        let running = matches!(self.session, Session::Running(_));
+        let t = lock_transcript(t);
+        let translated = Voice::ALL.iter().any(|v| t.translated(*v));
+        let all = t.phrases();
+        let at = self.cited.and_then(|c| c.find(&all));
+        let last = all.len().saturating_sub(SHOWN);
+        let from = at.map_or(last, |i| last.min(i.saturating_sub(ABOVE_CITED)));
+        let to = all.len().min(from + SHOWN);
+        let lines = all[from..to]
+            .iter()
+            .enumerate()
+            .map(|(i, e)| Line {
+                cited: at == Some(from + i),
+                entry: e.clone(),
+                label: shown_label(t.label(e)),
+                color: speaker_color(&t, e.voice, t.speaker(e), p),
+            })
+            .collect();
+        let partials = Voice::ALL
+            .iter()
+            .filter(|_| running && to == all.len())
+            .filter_map(|v| {
+                let original = t.original_partial(*v);
+                let (text, below) = partial_texts(t.partial(*v), original, view, t.translated(*v))?;
+                Some(PartialLine {
+                    label: shown_label(t.partial_label(*v)),
+                    color: speaker_color(&t, *v, t.partial_speaker(*v), p),
+                    text,
+                    below,
+                })
+            })
+            .collect();
+        HistoryView {
+            lines,
+            partials,
+            before: from,
+            total: all.len(),
+            translated,
+        }
+    }
+
     pub(super) fn phase(&self) -> Phase {
         match self.session {
             Session::Idle => Phase::Idle,
@@ -296,17 +418,67 @@ fn save(
 }
 
 /// Une phrase de l'historique, avec le nom et la couleur de sa voix.
-struct Line {
-    entry: Entry,
-    label: String,
-    color: Color32,
+pub(super) struct Line {
+    pub(super) entry: Entry,
+    pub(super) label: String,
+    pub(super) color: Color32,
     /// Passage cité à montrer.
-    cited: bool,
+    pub(super) cited: bool,
+}
+
+/// Nom d'une voix à l'écran de voxbridge : « Moi » (des enregistrements)
+/// devient « Vous », comme dans le reste de la page.
+fn shown_label(label: String) -> String {
+    if label == Voice::Me.label() {
+        crate::i18n::tr("Vous", "You", "您").to_owned()
+    } else if label == Voice::Them.label() {
+        crate::i18n::tr("Interlocuteur", "Other side", "对方").to_owned()
+    } else {
+        label
+    }
+}
+
+/// Phrase en cours d'une voie : nom, couleur, texte, traduction dessous.
+pub(super) struct PartialLine {
+    pub(super) label: String,
+    pub(super) color: Color32,
+    pub(super) text: String,
+    pub(super) below: Option<String>,
+}
+
+/// Ce que montre la conversation : copie des dernières phrases (ou du
+/// passage cité), verrou relâché.
+#[derive(Default)]
+pub(super) struct HistoryView {
+    pub(super) lines: Vec<Line>,
+    pub(super) partials: Vec<PartialLine>,
+    /// Phrases plus anciennes, non montrées.
+    pub(super) before: usize,
+    pub(super) total: usize,
+    /// Des phrases ont un texte d'origine (sous-titres traduits).
+    pub(super) translated: bool,
+}
+
+/// État affiché d'une voie, pour la page.
+pub(super) struct VoiceView {
+    pub(super) voice: Voice,
+    pub(super) source: Source,
+    pub(super) engine: Option<&'static str>,
+    pub(super) failed: Option<String>,
+    pub(super) notice: Option<String>,
+    /// Rien entendu depuis un moment.
+    pub(super) silent: bool,
+    /// Voix reconnues (interlocuteurs distingués).
+    pub(super) speakers: usize,
+    /// Crête en dBFS (session en cours).
+    pub(super) db: Option<f32>,
+    /// Plus aucun flux de l'appli.
+    pub(super) no_stream: bool,
 }
 
 /// Textes d'une phrase à montrer : le principal, et la traduction en dessous
 /// (« Les deux ») ; rien : original couvert par la phrase précédente.
-fn shown_texts(e: &Entry, view: TranslatedView) -> Option<(&str, Option<&str>)> {
+pub(super) fn shown_texts(e: &Entry, view: TranslatedView) -> Option<(&str, Option<&str>)> {
     match view {
         TranslatedView::Translated => Some((&e.text, None)),
         TranslatedView::Original => e.wording(Wording::Original).map(|o| (o, None)),

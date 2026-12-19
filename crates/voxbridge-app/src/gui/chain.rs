@@ -126,7 +126,13 @@ impl TileKind {
             TileKind::Engine(Slot::Interpret) => "interprete",
             TileKind::Engine(Slot::Listen) => "ecoute",
             TileKind::Engine(Slot::Voice) => "voix",
-            TileKind::Engine(_) => "traduction",
+            TileKind::Engine(Slot::Translate | Slot::LiveTranslate) => "traduction",
+            TileKind::Engine(Slot::Speakers) => "interlocuteurs",
+            TileKind::Engine(Slot::Cards) => "fiches",
+            TileKind::Engine(Slot::Ask) => "a-dire",
+            TileKind::Engine(Slot::Recap) => "resume",
+            TileKind::Engine(Slot::Triage) => "tri",
+            TileKind::Engine(Slot::Correct) => "correction",
         }
     }
 }

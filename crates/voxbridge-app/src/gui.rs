@@ -278,6 +278,9 @@ struct VoxApp {
     screenshot: Option<(String, Instant, bool)>,
     /// Développement : démarre `outgoing` ou `incoming` au lancement.
     autostart: Option<String>,
+    /// Développement : arrêt de la conversation à cette heure
+    /// (`VOXBRIDGE_AUTOSTOP`, en secondes après le lancement).
+    autostop: Option<Instant>,
     slots: Arc<Mutex<Slots>>,
     page: Page,
     /// Thème du système (portail du bureau).
@@ -385,6 +388,10 @@ impl VoxApp {
                 .ok()
                 .map(|p| (p, Instant::now(), false)),
             autostart: std::env::var("VOXBRIDGE_AUTOSTART").ok(),
+            autostop: std::env::var("VOXBRIDGE_AUTOSTOP")
+                .ok()
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|s| Instant::now() + Duration::from_secs_f64(s)),
             slots,
             page: std::env::var("VOXBRIDGE_TAB")
                 .ok()
@@ -726,6 +733,10 @@ impl eframe::App for VoxApp {
         self.drain_reading();
         self.drain_models(ctx);
         self.drain_dictation(ctx);
+        if self.autostop.is_some_and(|t| Instant::now() >= t) {
+            self.autostop = None;
+            self.subtitles.request_stop();
+        }
         self.drain_subtitles();
         self.drain_assistant(ctx);
         self.drain_shortcuts(ctx);

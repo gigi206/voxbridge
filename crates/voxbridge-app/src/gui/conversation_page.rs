@@ -3,21 +3,33 @@
 //! l'assistant, qui lit la conversation. Chaîne et listes de choix :
 //! [`super::chain`].
 
-use eframe::egui::{self, Color32, Ui, vec2};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Ui, vec2,
+};
 use voxbridge_core::catalog::{Activity, EngineId, GeminiFamily, Slot};
+use voxbridge_core::config::TranslatedView;
+use voxbridge_core::transcript::{Voice, Wording};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::chain::{ChainState, Tile, TileKind};
-use super::subtitles::Phase;
+use super::subtitles::{HistoryView, Line, PartialLine, Phase, VoiceView, clock, shown_texts};
 use super::{VoxApp, languages};
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
-use crate::theme::{pal, regular};
+use crate::subtitles::overlay::{speaker_colors, voice_color};
+use crate::subtitles::{Source, lock_transcript};
+use crate::theme::{pal, regular, semibold};
 
 const ACTIVITY: Activity = Activity::Conversation;
+/// Largeur des listes ouvertes par un bouton.
+const POPUP_WIDTH: f32 = 360.0;
 /// Largeur d'une liste de langues.
 const LANG_W: f32 = 190.0;
+/// Place gardée sous la liste des phrases (enregistrement, marges).
+const BELOW_HISTORY: f32 = 118.0;
+/// Hauteur minimale de la liste des phrases.
+const HISTORY_MIN: f32 = 140.0;
 
 impl VoxApp {
     /// La page entière.
@@ -57,27 +69,545 @@ impl VoxApp {
             ),
         );
         let blocked = cs.blocked;
-        self.page_title(ui, title, 170.0, |app, ui| {
-            app.conversation_button(ui, ctx, blocked);
-        });
-        ui.add_space(22.0);
-        ui.add_enabled_ui(!cs.frozen, |ui| self.conversation_languages(ui));
-        ui.add_space(14.0);
         let tiles = self.conversation_tiles(&cs);
-        self.draw_chain(ui, &cs, &tiles, VoxApp::conversation_list);
-        ui.add_space(12.0);
         if cs.frozen {
+            // Session ouverte : la chaîne (figée) tient sur une ligne sous le
+            // titre, la conversation prend la place.
+            self.frozen_title(ui, ctx, title.0, &tiles);
+        } else {
+            self.page_title(ui, title, 170.0, |app, ui| {
+                app.conversation_button(ui, ctx, blocked);
+            });
+            ui.add_space(22.0);
+            self.conversation_languages(ui);
+            ui.add_space(14.0);
+            self.draw_chain(ui, &cs, &tiles, VoxApp::conversation_list);
+            ui.add_space(12.0);
+            self.chain_status(ui, ctx, &cs);
+        }
+        if cs.frozen || self.subtitles.transcript.is_some() {
+            ui.add_space(18.0);
+            self.conversation_live(ui);
+        }
+    }
+
+    /// Titre pendant la session : la chaîne en cours sur une ligne, à la
+    /// place de ce que fait la page.
+    fn frozen_title(&mut self, ui: &mut Ui, ctx: &egui::Context, title: &str, tiles: &[Tile]) {
+        let p = pal();
+        ui.horizontal(|ui| {
+            let room = (ui.available_width() - 170.0).max(200.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(room);
+                ui.label(RichText::new(title).font(semibold(25.0)).color(p.text));
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let shown = tiles.iter().filter(|t| t.kind != TileKind::Output);
+                    for (n, tile) in shown.enumerate() {
+                        if n > 0 {
+                            ui.label(
+                                RichText::new(icons::CARET_RIGHT)
+                                    .font(regular(11.0))
+                                    .color(p.faint),
+                            );
+                        }
+                        ui.label(RichText::new(tile.icon).font(regular(13.5)).color(p.faint))
+                            .on_hover_text(&tile.stage);
+                        ui.label(RichText::new(&tile.name).font(regular(13.5)).color(p.sub));
+                    }
+                });
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.conversation_button(ui, ctx, false);
+            });
+        });
+    }
+
+    // ---- La conversation en direct ----
+
+    fn conversation_live(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let phase = self.subtitles.phase();
+        if let Some(e) = self.subtitles.start_error() {
+            kit::callout(ui, p.warn, e);
+            ui.add_space(10.0);
+        }
+        let voices = self.subtitles.voice_views();
+        // Session finie : pourquoi une voie s'est arrêtée.
+        if phase == Phase::Idle {
+            for v in &voices {
+                if let Some(e) = &v.failed {
+                    kit::callout(ui, p.warn, &format!("{} : {e}", self.voice_name(v)));
+                    ui.add_space(6.0);
+                }
+            }
+        }
+        let view = self.cfg.subtitles.translated_view;
+        let history = self.subtitles.history(view, p);
+        egui::Frame::new()
+            .fill(p.surface)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(18, 14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.live_header(ui, phase, history.translated);
+                if phase != Phase::Idle {
+                    ui.add_space(6.0);
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for v in &voices {
+                            self.voice_row(ui, v);
+                        }
+                    });
+                }
+                self.speaker_names_row(ui);
+                ui.add_space(8.0);
+                self.history_list(ui, &history);
+                ui.add_space(10.0);
+                self.save_row(ui, phase, &history);
+            });
+    }
+
+    fn live_header(&mut self, ui: &mut Ui, phase: Phase, translated: bool) {
+        let p = pal();
+        ui.horizontal(|ui| {
+            if phase == Phase::Running {
+                let (r, _) = ui.allocate_exact_size(vec2(12.0, 20.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.0, p.live);
+            }
+            let title = match phase {
+                Phase::Idle => tr("Dernière conversation", "Last conversation", "上一次对话"),
+                Phase::Starting => tr("Démarrage…", "Starting…", "正在启动…"),
+                Phase::Running => tr("En direct", "Live", "实时"),
+                Phase::Stopping => tr("Arrêt…", "Stopping…", "正在停止…"),
+            };
+            ui.label(RichText::new(title).font(semibold(16.0)).color(p.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let resp = kit::button(
+                    ui,
+                    icons::SUBTITLES,
+                    tr("Affichage", "Display", "显示"),
+                    Button::Quiet,
+                    true,
+                );
+                popup_under(&resp, |ui| self.display_options(ui, translated));
+            });
+        });
+        if let Some(why) = self.subtitles.overlay_error() {
+            ui.add_space(6.0);
+            kit::callout(ui, p.warn, why);
+        }
+    }
+
+    /// L'affichage : à l'écran ou non, et le texte des phrases traduites.
+    fn display_options(&mut self, ui: &mut Ui, translated: bool) {
+        self.display_list(ui);
+        if !translated {
+            return;
+        }
+        ui.add_space(6.0);
+        kit::list_label(
+            ui,
+            tr("Phrases traduites", "Translated sentences", "已翻译的句子"),
+        );
+        let view = &mut self.cfg.subtitles.translated_view;
+        for (value, name, detail) in [
+            (
+                TranslatedView::Both,
+                tr("Les deux", "Both", "两者"),
+                tr(
+                    "Ce qui est dit, et sa traduction dessous.",
+                    "What is said, and its translation below.",
+                    "原话，下方附译文。",
+                ),
+            ),
+            (
+                TranslatedView::Translated,
+                tr("La traduction", "The translation", "译文"),
+                tr(
+                    "Seulement la traduction.",
+                    "Only the translation.",
+                    "只显示译文。",
+                ),
+            ),
+            (
+                TranslatedView::Original,
+                tr("L'original", "The original", "原文"),
+                tr(
+                    "Ce qui est dit, sans traduction.",
+                    "What is said, without translation.",
+                    "只显示原话。",
+                ),
+            ),
+        ] {
+            if kit::choice(ui, *view == value, name, detail, None, None, true).clicked() {
+                *view = value;
+            }
+        }
+    }
+
+    /// Nom d'une voie : l'appli, ou vous.
+    fn voice_name(&self, v: &VoiceView) -> String {
+        match &v.source {
+            Source::App(app) => app.clone(),
+            Source::Mic(_) => tr("Vous", "You", "您").to_owned(),
+        }
+    }
+
+    /// Une voie : qui, d'où, le moteur, le son ; ce qu'elle signale dessous.
+    fn voice_row(&self, ui: &mut Ui, v: &VoiceView) {
+        let p = pal();
+        let color = voice_color(v.voice, p);
+        let detail = match &v.source {
+            Source::App(_) if self.cfg.subtitles.speakers => match v.speakers {
+                0 => tr(
+                    "aucune voix reconnue pour l'instant",
+                    "no voice recognised yet",
+                    "尚未识别出声音",
+                )
+                .to_owned(),
+                1 => tr("1 voix reconnue", "1 voice recognised", "已识别 1 个声音").to_owned(),
+                n => tr(
+                    format!("{n} voix reconnues"),
+                    format!("{n} voices recognised"),
+                    format!("已识别 {n} 个声音"),
+                ),
+            },
+            Source::App(_) => String::new(),
+            Source::Mic(Some(mic)) => self
+                .nodes
+                .iter()
+                .find(|n| &n.name == mic)
+                .map_or_else(|| mic.clone(), |n| n.description.clone()),
+            Source::Mic(None) => {
+                tr("micro par défaut", "default microphone", "默认麦克风").to_owned()
+            }
+        };
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(12.0, 20.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 4.0, color);
+            ui.label(
+                RichText::new(self.voice_name(v))
+                    .font(semibold(13.5))
+                    .color(p.text),
+            );
+            if !detail.is_empty() {
+                ui.label(RichText::new(detail).font(regular(12.8)).color(p.sub));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (text, tone) = match (&v.failed, v.engine) {
+                    (Some(_), _) => (tr("arrêtée", "stopped", "已停止").to_owned(), p.warn),
+                    (None, Some(engine)) => (engine.to_owned(), p.sub),
+                    (None, None) => (tr("chargement…", "loading…", "加载中…").to_owned(), p.warn),
+                };
+                if let Some(db) = v.db.filter(|_| v.failed.is_none()) {
+                    mini_meter(ui, db);
+                    ui.add_space(4.0);
+                }
+                ui.label(RichText::new(text).font(regular(12.8)).color(tone));
+            });
+        });
+        let hint = |ui: &mut Ui, text: &str, color| {
+            ui.horizontal(|ui| {
+                ui.add_space(20.0);
+                ui.add(
+                    egui::Label::new(RichText::new(text).font(regular(12.5)).color(color)).wrap(),
+                );
+            });
+        };
+        if let Some(e) = &v.failed {
+            hint(ui, e, p.warn);
+        } else if v.no_stream {
+            hint(
+                ui,
+                tr(
+                    "Aucun son de cette appli pour l'instant : lecture arrêtée, ou appli fermée.",
+                    "No sound from this app for now: playback stopped, or app closed.",
+                    "该应用暂时没有声音：播放已停止，或应用已关闭。",
+                ),
+                p.warn,
+            );
+        } else if v.silent && v.engine.is_some() {
+            hint(ui, tr("Silence.", "Silence.", "静音。"), p.faint);
+        }
+        if let Some(notice) = &v.notice {
+            hint(ui, notice, p.faint);
+        }
+    }
+
+    /// Un champ par voix reconnue de l'appli, pour lui donner un nom.
+    fn speaker_names_row(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let Some(t) = &self.subtitles.transcript else {
+            return;
+        };
+        let mut names: Vec<String> = {
+            let t = lock_transcript(t);
+            (1..=t.speakers(Voice::Them))
+                .map(|n| t.speaker_name(Voice::Them, n).to_owned())
+                .collect()
+        };
+        if names.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(tr("Noms", "Names", "名字")).font(regular(13.0)).color(p.sub))
+                .on_hover_text(tr(
+                    "Le nom remplace « Interlocuteur 1 » partout : dans la conversation, à l'écran, dans l'enregistrement et sur les fiches de l'assistant. Il n'est jamais envoyé en ligne. Le même nom donné à deux voix les réunit.",
+                    "The name replaces “Interlocuteur 1” everywhere: in the conversation, on screen, in the saved file and on the assistant's cards. It is never sent online. Giving two voices the same name merges them.",
+                    "名字会在所有地方替换“Interlocuteur 1”：对话中、屏幕上、保存的文件和助手的提示卡上。名字从不发送到网上。给两个声音起同一个名字会将它们合并。",
+                ));
+            let colors = speaker_colors(p);
+            for (i, name) in names.iter_mut().enumerate() {
+                let color = colors[i % colors.len()];
+                let visuals = ui.visuals_mut();
+                visuals.weak_text_color = Some(kit::mix(p.surface, color, 0.7));
+                visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, kit::mix(p.surface, color, 0.5));
+                visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, color);
+                visuals.widgets.active.bg_stroke = Stroke::new(1.0, color);
+                visuals.selection.stroke.color = color;
+                visuals.selection.bg_fill = kit::mix(p.surface, color, 0.25);
+                let field = egui::TextEdit::singleline(name)
+                    .id_salt(("conv_nom", i))
+                    .hint_text(format!("Interlocuteur {}", i + 1))
+                    .char_limit(40)
+                    .desired_width(130.0)
+                    .text_color(color);
+                if ui.add(field).changed() {
+                    lock_transcript(t).name_speaker(Voice::Them, i + 1, name);
+                }
+            }
+        });
+    }
+
+    /// Les phrases : heure, voix quand elle change, texte et traduction.
+    fn history_list(&mut self, ui: &mut Ui, h: &HistoryView) {
+        let p = pal();
+        let view = self.cfg.subtitles.translated_view;
+        let cited = self.subtitles.cited();
+        let mut back = false;
+        if cited {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr("Passage cité", "Quoted passage", "引用的段落"))
+                        .font(regular(12.8))
+                        .color(p.sub),
+                );
+                back = kit::button(
+                    ui,
+                    "",
+                    tr(
+                        "Revenir aux dernières phrases",
+                        "Back to the latest sentences",
+                        "回到最新的句子",
+                    ),
+                    Button::Quiet,
+                    true,
+                )
+                .clicked();
+            });
+            ui.add_space(4.0);
+        }
+        if back {
+            self.subtitles.cite(None);
+        }
+        let room = ui.clip_rect().bottom() - ui.cursor().top() - BELOW_HISTORY;
+        egui::Frame::new()
+            .fill(p.well)
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("conv_historique")
+                    .max_height(room.max(HISTORY_MIN))
+                    .min_scrolled_height(HISTORY_MIN)
+                    .stick_to_bottom(!cited)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if h.before > 0 {
+                            faint(
+                                ui,
+                                &tr(
+                                    format!(
+                                        "{} phrases plus anciennes : dans l'enregistrement.",
+                                        h.before
+                                    ),
+                                    format!("{} older sentences: in the saved file.", h.before),
+                                    format!("还有 {} 句更早的句子：见保存的文件。", h.before),
+                                ),
+                            );
+                        }
+                        if h.lines.is_empty() && h.partials.is_empty() {
+                            faint(
+                                ui,
+                                tr(
+                                    "Les phrases s'écrivent ici, au fil de la conversation.",
+                                    "Sentences are written here as the conversation goes.",
+                                    "对话进行时，句子会写在这里。",
+                                ),
+                            );
+                        }
+                        let scroll = self.subtitles.take_cited_scroll();
+                        let mut previous: Option<(&str, f64)> = None;
+                        for line in &h.lines {
+                            let Some((text, below)) = shown_texts(&line.entry, view) else {
+                                continue;
+                            };
+                            // La voix seulement quand elle change (ou après
+                            // un long silence).
+                            let at = line.entry.at();
+                            let named = previous
+                                .is_none_or(|(label, t)| label != line.label || at - t > 60.0);
+                            previous = Some((&line.label, at));
+                            let resp = sentence(ui, line, named, text, below);
+                            if line.cited && scroll {
+                                resp.scroll_to_me(Some(Align::Center));
+                            }
+                        }
+                        let after = h.total - h.before - h.lines.len();
+                        if after > 0 {
+                            faint(
+                                ui,
+                                &tr(
+                                    format!("{after} phrases plus récentes."),
+                                    format!("{after} more recent sentences."),
+                                    format!("还有 {after} 句更新的句子。"),
+                                ),
+                            );
+                        }
+                        for partial in &h.partials {
+                            partial_sentence(ui, partial);
+                        }
+                        if back {
+                            ui.scroll_to_cursor(Some(Align::BOTTOM));
+                        }
+                    });
+            });
+    }
+
+    /// Enregistrer (.txt ou .srt), le nombre de phrases, le résultat.
+    fn save_row(&mut self, ui: &mut Ui, phase: Phase, h: &HistoryView) {
+        let p = pal();
+        // Pendant l'ouverture ou l'arrêt, la transcription n'est pas complète.
+        let can_save = h.total > 0 && matches!(phase, Phase::Idle | Phase::Running);
+        let mut wanted = None;
+        ui.horizontal(|ui| {
+            let resp = kit::button(
+                ui,
+                icons::FLOPPY_DISK,
+                tr("Enregistrer", "Save", "保存"),
+                Button::Quiet,
+                can_save,
+            );
+            popup_under(&resp, |ui| {
+                kit::popup_title(
+                    ui,
+                    tr("Enregistrer", "Save", "保存"),
+                    tr(
+                        "Dans Documents (sinon le dossier personnel), sans rien remplacer.",
+                        "In Documents (or else the home folder), without replacing anything.",
+                        "保存在“文档”中（否则为主目录），不会覆盖任何文件。",
+                    ),
+                );
+                for (ext, name, detail) in [
+                    (
+                        "txt",
+                        tr("Texte (.txt)", "Text (.txt)", "文本 (.txt)"),
+                        tr(
+                            "Une ligne par phrase, avec l'heure et la voix.",
+                            "One line per sentence, with time and voice.",
+                            "每句一行，包含时间和说话人。",
+                        ),
+                    ),
+                    (
+                        "srt",
+                        tr("Sous-titres (.srt)", "Subtitles (.srt)", "字幕 (.srt)"),
+                        tr(
+                            "Horodatés, pour un lecteur vidéo.",
+                            "Timed, for a video player.",
+                            "带时间轴，适用于视频播放器。",
+                        ),
+                    ),
+                ] {
+                    if kit::choice(ui, false, name, detail, None, None, true).clicked() {
+                        wanted = Some(ext);
+                        ui.close();
+                    }
+                }
+                if h.translated {
+                    ui.add_space(6.0);
+                    let s = &mut self.cfg.subtitles;
+                    if kit::check(
+                        ui,
+                        s.export_translated,
+                        tr("Avec la traduction", "With the translation", "使用译文"),
+                        tr(
+                            "Sinon, ce qui a été dit, sans traduction.",
+                            "Otherwise, what was said, untranslated.",
+                            "否则保存原话，不含译文。",
+                        ),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        s.export_translated = !s.export_translated;
+                    }
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let count = match h.total {
+                    0 => String::new(),
+                    1 => tr("1 phrase", "1 sentence", "1 句").to_owned(),
+                    n => tr(
+                        format!("{n} phrases"),
+                        format!("{n} sentences"),
+                        format!("{n} 句"),
+                    ),
+                };
+                ui.label(RichText::new(count).font(regular(12.8)).color(p.faint));
+            });
+        });
+        if let Some(ext) = wanted {
+            let wording = if self.cfg.subtitles.export_translated {
+                Wording::Translated
+            } else {
+                Wording::Original
+            };
+            self.subtitles.save_as(ext, wording);
+        }
+        match self.subtitles.saved() {
+            Some(Ok(path)) => {
+                ui.add_space(6.0);
+                kit::hint(
+                    ui,
+                    &tr(
+                        format!("Enregistré : {}", path.display()),
+                        format!("Saved: {}", path.display()),
+                        format!("已保存：{}", path.display()),
+                    ),
+                );
+            }
+            Some(Err(e)) => {
+                ui.add_space(6.0);
+                kit::callout(ui, p.warn, e);
+            }
+            None => {}
+        }
+        if phase == Phase::Idle && h.total > 0 {
+            ui.add_space(4.0);
             kit::hint(
                 ui,
                 tr(
-                    "Réglages figés pendant la session, sauf l'affichage.",
-                    "Settings are locked during the session, except the display.",
-                    "会话期间设置已锁定，显示方式除外。",
+                    "Gardée en mémoire jusqu'au prochain démarrage : rien n'est écrit sur le disque sans « Enregistrer ».",
+                    "Kept in memory until the next start: nothing is written to disk without “Save”.",
+                    "保留在内存中直到下次开始：不点“保存”就不会写入磁盘。",
                 ),
             );
-            ui.add_space(6.0);
         }
-        self.chain_status(ui, ctx, &cs);
     }
 
     fn conversation_button(&mut self, ui: &mut Ui, ctx: &egui::Context, blocked: bool) {
@@ -315,9 +845,9 @@ impl VoxApp {
                 )
             } else {
                 tr(
-                    "Les phrases s'écrivent ci-dessous.",
-                    "Sentences are written below.",
-                    "句子显示在下方。",
+                    "Seulement dans voxbridge.",
+                    "Only in voxbridge.",
+                    "只在 voxbridge 中。",
                 )
             }
             .into(),
@@ -525,9 +1055,9 @@ impl VoxApp {
             !s.overlay,
             tr("Cette fenêtre", "This window", "本窗口"),
             tr(
-                "Les phrases s'écrivent sous la chaîne.",
-                "Sentences are written below the chain.",
-                "句子显示在流程下方。",
+                "Les phrases s'écrivent seulement dans voxbridge.",
+                "Sentences are written only in voxbridge.",
+                "句子只显示在 voxbridge 中。",
             ),
             None,
             None,
@@ -639,6 +1169,137 @@ impl VoxApp {
             s.speakers_gpu = true;
         }
     }
+}
+
+/// Liste qui s'ouvre sous un bouton.
+fn popup_under(resp: &egui::Response, add: impl FnOnce(&mut Ui)) {
+    egui::Popup::from_toggle_button_response(resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .align(egui::RectAlign::BOTTOM_START)
+        .gap(6.0)
+        .frame(kit::popup_frame())
+        .width(POPUP_WIDTH)
+        .show(|ui| {
+            ui.set_width(POPUP_WIDTH);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            add(ui);
+        });
+}
+
+/// Jauge du son d'une voie, en petit (−60 à 0 dBFS).
+fn mini_meter(ui: &mut Ui, db: f32) {
+    let p = pal();
+    let (r, _) = ui.allocate_exact_size(vec2(90.0, 6.0), Sense::hover());
+    ui.painter().rect_filled(r, CornerRadius::same(3), p.well);
+    let fraction = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+    if fraction > 0.0 {
+        let mut fill = r;
+        fill.set_width(r.width() * fraction);
+        ui.painter()
+            .rect_filled(fill, CornerRadius::same(3), p.local);
+    }
+}
+
+fn faint(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(pal().faint)).wrap());
+}
+
+/// Une phrase : l'heure (de la session), la voix si elle change, le texte
+/// et, dessous, sa traduction.
+fn sentence(
+    ui: &mut Ui,
+    line: &Line,
+    named: bool,
+    text: &str,
+    below: Option<&str>,
+) -> egui::Response {
+    let p = pal();
+    let e = &line.entry;
+    for t in std::iter::once(text).chain(below) {
+        crate::theme::note_text(ui.ctx(), t);
+    }
+    if named {
+        ui.add_space(8.0);
+    }
+    let resp = ui.horizontal_top(|ui| {
+        ui.add_sized(
+            vec2(62.0, 18.0),
+            egui::Label::new(
+                RichText::new(clock(e.at()))
+                    .font(regular(12.0))
+                    .color(p.faint),
+            ),
+        );
+        ui.vertical(|ui| {
+            if named {
+                ui.label(
+                    RichText::new(&line.label)
+                        .font(semibold(12.8))
+                        .color(line.color),
+                );
+            }
+            // Avec sa traduction dessous : le texte d'origine, plus discret.
+            let (size, color) = match (below, e.provisional) {
+                (Some(_), _) => (13.0, p.sub),
+                (None, true) => (14.0, p.sub),
+                (None, false) => (14.0, p.text),
+            };
+            if !text.is_empty() {
+                let mut rich = RichText::new(text).font(regular(size)).color(color);
+                if line.cited {
+                    rich = rich.background_color(kit::mix(p.well, p.warn, 0.3));
+                }
+                ui.add(egui::Label::new(rich).wrap());
+            }
+            if let Some(t) = below {
+                ui.add(egui::Label::new(RichText::new(t).font(regular(14.0)).color(p.text)).wrap());
+            }
+        });
+    });
+    resp.response
+}
+
+/// Phrase en cours d'une voie, en italique.
+fn partial_sentence(ui: &mut Ui, l: &PartialLine) {
+    let p = pal();
+    for t in std::iter::once(l.text.as_str()).chain(l.below.as_deref()) {
+        crate::theme::note_text(ui.ctx(), t);
+    }
+    ui.add_space(8.0);
+    ui.horizontal_top(|ui| {
+        ui.add_sized(
+            vec2(62.0, 18.0),
+            egui::Label::new(RichText::new("…").font(regular(12.0)).color(p.faint)),
+        );
+        ui.vertical(|ui| {
+            ui.label(RichText::new(&l.label).font(semibold(12.8)).color(l.color));
+            let (size, color) = if l.below.is_some() {
+                (13.0, p.sub)
+            } else {
+                (14.0, p.sub)
+            };
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("{}…", l.text))
+                        .font(regular(size))
+                        .color(color)
+                        .italics(),
+                )
+                .wrap(),
+            );
+            if let Some(t) = &l.below {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{t}…"))
+                            .font(regular(14.0))
+                            .color(p.text)
+                            .italics(),
+                    )
+                    .wrap(),
+                );
+            }
+        });
+    });
 }
 
 /// Le moteur d'écoute choisi.
