@@ -902,14 +902,16 @@ impl VoxApp {
                 "先换另一个在线声音",
             ),
         );
-        kit::list_note(
-            ui,
-            tr(
-                "Un autre modèle Gemini a son propre quota du jour.",
-                "Another Gemini model has its own daily quota.",
-                "另一个 Gemini 模型有单独的每日配额。",
-            ),
-        );
+        if gemini_first(&step) {
+            kit::list_note(
+                ui,
+                tr(
+                    "Un autre modèle Gemini a son propre quota du jour.",
+                    "Another Gemini model has its own daily quota.",
+                    "另一个 Gemini 模型有单独的每日配额。",
+                ),
+            );
+        }
         let mut chosen: Option<Option<Pick>> = None;
         if kit::choice(
             ui,

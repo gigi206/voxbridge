@@ -314,9 +314,9 @@ pub enum ReaderEvent {
     Waiting { seconds: u64 },
     /// Information (changement de modèle ou de moteur).
     Notice(String),
-    /// Pas de clé Gemini : la voix locale `local` lit dès le début (prévu
-    /// d'avance, l'interface le dit déjà).
-    NoKey { local: String },
+    /// Pas de clé Gemini : le relais `reader` (voix locale ou service) lit
+    /// dès le début (prévu d'avance, l'interface le dit déjà).
+    NoKey { reader: String },
     /// Tout a été lu.
     Finished,
     /// Échec de la synthèse : ce qui a déjà été reçu est encore lu, puis
@@ -529,7 +529,7 @@ fn synthesize(
         match voices[0].standby(key) {
             // Prévu d'avance : l'interface le dit déjà.
             Some(_) if matches!(voices[0], ReadVoice::Gemini { .. }) && !key => {
-                send(ReaderEvent::NoKey { local: name });
+                send(ReaderEvent::NoKey { reader: name });
             }
             why => {
                 let why = why.unwrap_or_default();
@@ -950,8 +950,8 @@ fn describe(event: &ReaderEvent) -> String {
             format!("quota Gemini atteint : nouvel essai dans {seconds} s")
         }
         ReaderEvent::Notice(message) => message.clone(),
-        ReaderEvent::NoKey { local } => {
-            format!("clé Gemini absente : lecture avec la voix locale {local}")
+        ReaderEvent::NoKey { reader } => {
+            format!("clé Gemini absente : {reader} lit à sa place")
         }
         ReaderEvent::Finished => "lecture terminée".into(),
         ReaderEvent::Failed(message) => format!("échec : {message}"),

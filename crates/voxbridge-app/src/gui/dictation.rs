@@ -36,8 +36,8 @@ pub(super) struct Typed {
 pub(super) struct DictationUi {
     service: Option<DictationService>,
     rx: Option<mpsc::Receiver<ServiceEvent>>,
-    /// Réglages et fin de clé du moteur en marche.
-    applied: Option<(DictationSettings, Option<String>)>,
+    /// Réglages et clés du moteur en marche.
+    applied: Option<(DictationSettings, Keys)>,
     pub(super) phase: Phase,
     /// Moteur en marche (le relais quand Gemini ne peut pas servir).
     pub(super) engine: Option<String>,
@@ -215,13 +215,25 @@ impl DictationUi {
     }
 }
 
+/// Les clés que le moteur en marche a lues : la fin de celle de Gemini
+/// (changée : rechargement) et le compte des clés de service changées
+/// (relues sans recharger).
+#[derive(Debug, Clone, PartialEq)]
+struct Keys {
+    gemini_tail: Option<String>,
+    service_changes: u64,
+}
+
 impl VoxApp {
     /// Démarre, met à jour ou arrête le service selon les réglages, puis lit
     /// ses événements (appelé à chaque image).
     pub(super) fn drain_dictation(&mut self, ctx: &egui::Context) {
         let wanted = self.cfg.dictation.enabled;
         let settings = DictationSettings::new(&self.cfg, &self.chain(Activity::Dictation));
-        let tail = self.key_tail.clone();
+        let keys = Keys {
+            gemini_tail: self.key_tail.clone(),
+            service_changes: self.service_key_changes,
+        };
         let d = &mut self.dictation;
         match (&d.service, wanted) {
             (None, true) => {
@@ -236,7 +248,7 @@ impl VoxApp {
                     Arc::new(move || ctx.request_repaint()),
                 ));
                 d.rx = Some(rx);
-                d.applied = Some((settings, tail));
+                d.applied = Some((settings, keys));
                 d.phase = Phase::Loading;
                 d.engine = None;
                 d.error = None;
@@ -254,17 +266,18 @@ impl VoxApp {
                 d.authorizing = false;
             }
             (Some(service), true) => {
-                if d.applied.as_ref() != Some(&(settings.clone(), tail.clone())) {
+                if d.applied.as_ref() != Some(&(settings.clone(), keys.clone())) {
+                    // Les mêmes réglages (une clé de service changée) : le
+                    // moteur relit les clés des services, sans recharger.
                     let key = secrets::gemini_api_key().map(|(key, _)| key);
-                    let reload = d
-                        .applied
-                        .as_ref()
-                        .is_none_or(|(old, old_tail)| old.reloads(&settings) || *old_tail != tail);
+                    let reload = d.applied.as_ref().is_none_or(|(old, old_keys)| {
+                        old.reloads(&settings) || old_keys.gemini_tail != keys.gemini_tail
+                    });
                     service.reconfigure(settings.clone(), key);
                     if reload {
                         d.phase = Phase::Loading;
                     }
-                    d.applied = Some((settings, tail));
+                    d.applied = Some((settings, keys));
                 }
             }
             (None, false) => {}

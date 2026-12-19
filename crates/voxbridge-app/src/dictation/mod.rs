@@ -285,8 +285,8 @@ pub(crate) fn gemini_languages(lang: &Lang) -> Vec<String> {
 enum Primary {
     Gemini(GeminiStt, mpsc::Receiver<SttEvent>),
     Local(LocalEngine),
-    /// Service : l'énoncé entier au relâchement ; son nom.
-    Service(Box<Hosted>, String),
+    /// Service : l'énoncé entier au relâchement.
+    Service(Box<Hosted>),
     /// Aucun moteur utilisable (raison).
     None(String),
 }
@@ -372,9 +372,10 @@ impl Worker {
                 Err(e) => self.unavailable(e),
             },
             Listener::Service(s) => {
-                self.primary = Primary::Service(Box::new(Hosted::new(&s)), s.name.clone());
+                let engine = s.name.clone();
+                self.primary = Primary::Service(Box::new(Hosted::new(s)));
                 self.send(DictationEvent::Ready {
-                    engine: s.name,
+                    engine,
                     load: Duration::ZERO,
                 });
             }
@@ -410,7 +411,7 @@ impl Worker {
         match &self.primary {
             Primary::Gemini(..) => "Gemini".to_owned(),
             Primary::Local(engine) => engine.name().to_owned(),
-            Primary::Service(_, name) => name.clone(),
+            Primary::Service(hosted) => hosted.name().to_owned(),
             Primary::None(_) => String::new(),
         }
     }
@@ -424,6 +425,13 @@ impl Worker {
             self.primary = Primary::None("rechargement".into());
             self.relays = Relays::new(Vec::new());
             self.load();
+        } else {
+            // La clé d'un service a pu changer (l'interface envoie alors
+            // les mêmes réglages) : relue, sans recharger un moteur local.
+            if let Primary::Service(hosted) = &mut self.primary {
+                hosted.reread_key();
+            }
+            self.relays.reread_keys();
         }
     }
 
@@ -655,11 +663,16 @@ impl Worker {
                 }
             }
             // Rien d'audible : rien n'est envoyé.
-            (Primary::Service(_, name), _) if silent => Ok((Ok(String::new()), name.clone())),
-            (Primary::Service(hosted, name), _) => match hosted.transcribe(&l.kept, &lang) {
-                Ok(text) => Ok((Ok(text), name.clone())),
-                Err(e) => Err(format!("{name}{}{e}", crate::i18n::colon())),
-            },
+            (Primary::Service(hosted), _) if silent => {
+                Ok((Ok(String::new()), hosted.name().to_owned()))
+            }
+            (Primary::Service(hosted), _) => {
+                let name = hosted.name().to_owned();
+                match hosted.transcribe(&l.kept, &lang) {
+                    Ok(text) => Ok((Ok(text), name)),
+                    Err(e) => Err(format!("{name}{}{e}", crate::i18n::colon())),
+                }
+            }
             _ => Ok((
                 Err(tr("aucun moteur", "no engine", "没有引擎").to_owned()),
                 String::new(),

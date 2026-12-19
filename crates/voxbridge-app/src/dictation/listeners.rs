@@ -116,17 +116,26 @@ impl Listener {
 
 /// Modèle d'écoute d'un service, prêt à transcrire.
 pub(super) struct Hosted {
+    listener: ServiceListener,
     audio: AudioService,
-    model: String,
 }
 
 impl Hosted {
     /// Sa clé est lue dans le trousseau.
-    pub(super) fn new(s: &ServiceListener) -> Self {
-        Self {
-            audio: AudioService::new(&s.address, secrets::service_key(&s.id)),
-            model: s.model.clone(),
-        }
+    pub(super) fn new(listener: ServiceListener) -> Self {
+        let audio = AudioService::new(&listener.address, secrets::service_key(&listener.id));
+        Self { listener, audio }
+    }
+
+    /// « modèle · service ».
+    pub(super) fn name(&self) -> &str {
+        &self.listener.name
+    }
+
+    /// Relit sa clé (enregistrée ou remplacée depuis).
+    pub(super) fn reread_key(&mut self) {
+        let key = secrets::service_key(&self.listener.id);
+        self.audio = AudioService::new(&self.listener.address, key);
     }
 
     /// Texte de `samples` (mono, 16 kHz) ; la langue en deux lettres
@@ -135,7 +144,7 @@ impl Hosted {
     pub(super) fn transcribe(&self, samples: &[f32], lang: &Lang) -> Result<String, String> {
         let lang = (!lang.is_auto()).then(|| lang.primary());
         self.audio
-            .transcribe(&self.model, lang.as_deref(), samples, STT_RATE)
+            .transcribe(&self.listener.model, lang.as_deref(), samples, STT_RATE)
             .map_err(|e| e.to_string())
     }
 }
@@ -152,7 +161,7 @@ impl Batch {
             Listener::Local(kind) => {
                 LocalEngine::load(*kind).map(|(engine, _)| Self::Local(engine))
             }
-            Listener::Service(s) => Ok(Self::Service(Box::new(Hosted::new(s)))),
+            Listener::Service(s) => Ok(Self::Service(Box::new(Hosted::new(s.clone())))),
             Listener::Gemini(_) => Err(tr(
                 "Gemini n'écoute qu'en direct",
                 "Gemini only listens live",
@@ -182,6 +191,17 @@ impl Relays {
     pub(super) fn new(listeners: Vec<Listener>) -> Self {
         let loaded = listeners.iter().map(|_| None).collect();
         Self { listeners, loaded }
+    }
+
+    /// Les clés des services ont pu changer : leurs relais sont refaits à
+    /// leur prochain usage (sans frais) ; ceux de cet ordinateur restent
+    /// chargés.
+    pub(super) fn reread_keys(&mut self) {
+        for (listener, loaded) in self.listeners.iter().zip(&mut self.loaded) {
+            if matches!(listener, Listener::Service(_)) {
+                *loaded = None;
+            }
+        }
     }
 
     /// L'écoute a échoué (`error`) : texte du premier relais qui en rend
@@ -326,6 +346,12 @@ mod tests {
         assert!(notices.borrow().last().unwrap().contains("whisper"));
         let sent = rx.recv().unwrap().body_text();
         assert!(sent.contains("name=\"language\"\r\n\r\nfr\r\n"), "{sent}");
+        // Une clé de service changée : le service sera refait, avec elle ;
+        // le reste garde son état.
+        assert!(relays.loaded[1].is_some());
+        relays.reread_keys();
+        assert!(relays.loaded[1].is_none());
+        assert!(relays.loaded[0].is_some());
     }
 
     /// Tous les relais échouent : la raison de l'écoute et celle du dernier.

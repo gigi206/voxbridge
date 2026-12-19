@@ -463,19 +463,26 @@ impl VoxApp {
             chosen = Some(None);
         }
         // Les moteurs de cet ordinateur, puis les modèles d'écoute des
-        // services (Gemini n'écoute qu'en direct : pas en relais).
-        let mut relays: Vec<Pick> = [LocalAsr::Nemotron, LocalAsr::Cohere]
-            .map(|r| Pick::engine(r.into()))
+        // services (Gemini n'écoute qu'en direct : pas en relais), chacun
+        // avec « utilisable ». Le relais en place reste montré, grisé, s'il
+        // ne l'est plus (clé retirée, service retiré).
+        let mut relays: Vec<(Pick, bool)> = [LocalAsr::Nemotron, LocalAsr::Cohere]
+            .map(|r| (Pick::engine(r.into()), true))
             .into();
         relays.extend(
             cs.offers(Slot::Listen)
                 .into_iter()
                 .filter(|o| matches!(o.pick.engine, EngineId::Service(_)))
-                .filter(|o| super::chain::selectable(&o.availability))
-                .map(|o| o.pick),
+                .map(|o| (o.pick, super::chain::selectable(&o.availability))),
         );
-        for relay in relays {
-            if listening.as_ref().is_some_and(|l| l.same_choice(&relay)) {
+        if let Some(c) = &current
+            && !relays.iter().any(|(r, _)| r.same_choice(c))
+        {
+            relays.push((c.clone(), false));
+        }
+        for (relay, usable) in relays {
+            let selected = current.as_ref().is_some_and(|c| c.same_choice(&relay));
+            if !(usable || selected) || listening.as_ref().is_some_and(|l| l.same_choice(&relay)) {
                 continue;
             }
             let badge = self.pick_badge(&cs, Slot::Listen, &relay);
@@ -492,9 +499,9 @@ impl VoxApp {
                     "松开后发送整段话。",
                 ),
             };
-            let selected = current.as_ref().is_some_and(|c| c.same_choice(&relay));
             let name = self.pick_name(&relay);
-            if kit::choice(ui, selected, &name, detail, badge.as_ref(), None, true).clicked() {
+            let row = kit::choice(ui, selected, &name, detail, badge.as_ref(), None, usable);
+            if row.clicked() {
                 chosen = Some(Some(relay));
             }
         }

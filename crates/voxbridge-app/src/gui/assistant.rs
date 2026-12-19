@@ -314,6 +314,13 @@ impl VoxApp {
         }
     }
 
+    /// Une clé de service vient d'être enregistrée ou retirée : sa présence
+    /// est relue, et ce qui en garde une la relit (la dictée).
+    pub(super) fn service_key_changed(&mut self) {
+        self.assistant.keys_changed();
+        self.service_key_changes += 1;
+    }
+
     /// Clé trouvée pour chaque service (trousseau lu une fois).
     pub(super) fn service_keys(&mut self) -> HashMap<String, bool> {
         let ids: Vec<String> = self.cfg.services.iter().map(|s| s.id.clone()).collect();

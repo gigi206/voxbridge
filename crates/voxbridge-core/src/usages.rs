@@ -638,8 +638,10 @@ pub fn online(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::GeminiFamily;
     use crate::config::{
-        AssistantConfig, DictationConfig, DictationEngine, ReaderEngine, TriageProtocol,
+        AssistantConfig, DEFAULT_TRANSCRIBE_MODEL, DictationConfig, DictationEngine, ReaderEngine,
+        TriageProtocol,
     };
 
     /// Logique d'avant (onglets), gardée comme référence.
@@ -929,6 +931,60 @@ mod tests {
         cfg.subtitles.engine = SubtitleEngine::Gemini;
         assert_eq!(
             online(&cfg, &Chains::from_config(&cfg), &[SUBTITLES], |_| false),
+            Online::default()
+        );
+    }
+
+    /// Un relais en ligne de la dictée ou de la lecture (le modèle d'un
+    /// service) est dit comme secours ; derrière un moteur de cette
+    /// machine, il dort et rien ne lui part.
+    #[test]
+    fn a_service_relay_is_said_as_a_backup() {
+        let mut cfg = AppConfig::default();
+        cfg.services.push(ServiceConfig {
+            id: "h1".into(),
+            name: "Hébergeur".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "https://audio.example/v1".into(),
+            ..ServiceConfig::default()
+        });
+        let mut chains = Chains::from_config(&cfg);
+        let hosted = |m: &str| Pick::new(EngineId::Service("h1".into()), Some(m.into()));
+        // `slot` de `activity` : `front` en tête, `relay` derrière.
+        fn with_relay(
+            cfg: &mut AppConfig,
+            chains: &mut Chains,
+            (activity, slot): (Activity, Slot),
+            front: Pick,
+            relay: Pick,
+        ) {
+            let mut chain = catalog::chain_of(cfg, chains, activity);
+            let step = chain
+                .steps
+                .iter_mut()
+                .find(|s| s.slot == slot)
+                .expect("l'étape existe");
+            step.pick = front;
+            step.backups = vec![relay];
+            catalog::set_chain(cfg, chains, activity, chain).unwrap();
+        }
+        let listen = (Activity::Dictation, Slot::Listen);
+        let gemini = Pick::gemini(GeminiFamily::Transcribe, DEFAULT_TRANSCRIBE_MODEL);
+        with_relay(&mut cfg, &mut chains, listen, gemini, hosted("whisper"));
+        let speech = Pick::gemini(GeminiFamily::Speech, "gemini-tts");
+        let voice = (Activity::Reading, Slot::Voice);
+        with_relay(&mut cfg, &mut chains, voice, speech, hosted("tts"));
+        let said = Online {
+            main: vec!["Google".into()],
+            backup: vec!["Hébergeur (audio.example)".into()],
+        };
+        assert_eq!(online(&cfg, &chains, &[DICTATION], |_| true), said);
+        assert_eq!(online(&cfg, &chains, &[READING], |_| true), said);
+        // Derrière Nemotron, le relais dort.
+        let nemotron = Pick::engine(EngineId::Nemotron);
+        with_relay(&mut cfg, &mut chains, listen, nemotron, hosted("whisper"));
+        assert_eq!(
+            online(&cfg, &chains, &[DICTATION], |_| true),
             Online::default()
         );
     }

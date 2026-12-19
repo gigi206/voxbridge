@@ -1017,7 +1017,7 @@ impl VoxApp {
                     self.services_ui.tails.remove(&id);
                     self.services_ui.lists.remove(&id);
                     self.services_ui.message = None;
-                    self.assistant.keys_changed();
+                    self.service_key_changed();
                 }
             }
         } else if !(cancel || closed) {
@@ -1139,7 +1139,7 @@ impl VoxApp {
                     self.cfg.services.retain(|s| s.id != id);
                     self.services_ui.tails.remove(&id);
                     self.services_ui.rediscover.remove(&id);
-                    self.assistant.keys_changed();
+                    self.service_key_changed();
                 }
                 Err(e) => {
                     self.services_ui.message = Some(tr(

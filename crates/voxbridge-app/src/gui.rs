@@ -282,6 +282,9 @@ struct VoxApp {
     key: Option<KeySource>,
     /// 4 derniers caractères de la clé utilisée (la reconnaître sans l'afficher).
     key_tail: Option<String>,
+    /// Clés de service enregistrées ou retirées depuis le lancement : ce
+    /// qui en garde une la relit quand ce compte change.
+    service_key_changes: u64,
     /// Une clé est aussi dans `GEMINI_API_KEY` (secours si le trousseau est vide).
     key_env: bool,
     key_input: String,
@@ -415,6 +418,7 @@ impl VoxApp {
             last_refresh: None,
             key: None,
             key_tail: None,
+            service_key_changes: 0,
             key_env: false,
             key_input: String::new(),
             key_message: None,
