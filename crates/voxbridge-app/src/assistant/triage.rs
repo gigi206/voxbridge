@@ -476,7 +476,10 @@ fn group(listed: Vec<Listed>) -> (Vec<ServiceModel>, usize) {
 
 /// Modèles annoncés par le service (`GET <adresse>/models`) : sonde sans
 /// texte de conversation, redirection refusée, réponse en 2 s au plus.
-pub fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
+/// Plus appelée par l'interface (le registre juge les serveurs) : garde le
+/// test de la liste, qui refuse les redirections.
+#[cfg(test)]
+fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
     let listed = catalog(TriageProtocol::Chat, base_url, key, TRIAGE_TIMEOUT)?;
     Ok(listed.into_iter().map(|m| m.id).collect())
 }

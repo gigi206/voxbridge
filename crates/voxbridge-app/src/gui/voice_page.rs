@@ -9,7 +9,7 @@ use voxbridge_core::config::{
     VIRTUAL_MIC_NODE_NAME,
 };
 
-use super::chain::{ChainState, Tile, TileKind};
+use super::chain::{ChainState, Part, Tile, TileKind};
 use super::{VoxApp, languages};
 use crate::i18n::{self, number, tr};
 use crate::icons;
@@ -207,11 +207,14 @@ impl VoxApp {
 
     /// Listes des extrémités : le micro, et ce qu'il faut faire du micro
     /// traduit.
-    fn voice_list(&mut self, ui: &mut Ui, kind: TileKind) {
+    fn voice_list(&mut self, ui: &mut Ui, kind: TileKind, part: Part) {
+        if part == Part::Top {
+            return;
+        }
         match kind {
             TileKind::Source => self.mic_list(ui),
             TileKind::Output => translated_mic_help(ui),
-            TileKind::Engine(_) => {}
+            TileKind::Engine(_) | TileKind::Backup(_) => {}
         }
     }
 

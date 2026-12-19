@@ -107,7 +107,7 @@ fn chosen_voice(
         LocalVoice::Siwis => local_voice::dir(LocalVoice::Siwis)
             .map(|dir| (Speaker::Siwis, dir))
             .ok_or_else(|| {
-                "voix siwis absente (Options, modèles locaux, « Télécharger »)".to_owned()
+                "voix siwis absente : à télécharger dans « Modèles et services »".to_owned()
             }),
     }
 }
@@ -118,7 +118,7 @@ pub fn missing(incoming: &IncomingConfig) -> Option<String> {
     let model = |m: AsrModel, name: &str| {
         m.local_dir()
             .is_none()
-            .then(|| format!("{name} absent (Options, modèles locaux, « Télécharger »)"))
+            .then(|| format!("{name} absent : à télécharger dans « Modèles et services »"))
     };
     let listen = match incoming.local_asr {
         LocalAsr::Nemotron => model(AsrModel::Nemotron, "modèle Nemotron"),
@@ -129,7 +129,7 @@ pub fn missing(incoming: &IncomingConfig) -> Option<String> {
         .or_else(|| model(AsrModel::Silero, "détecteur de parole Silero"))
         .or_else(|| {
             hy_mt3::own_gguf().is_none().then(|| {
-                "modèle de traduction Hy-MT3 absent (Options, modèles locaux, « Télécharger »)"
+                "modèle de traduction Hy-MT3 absent : à télécharger dans « Modèles et services »"
                     .to_owned()
             })
         })
@@ -224,7 +224,7 @@ impl TranslationEngine for LocalEngine {
 fn installed(model: AsrModel, name: &str) -> Result<PathBuf, String> {
     model
         .local_dir()
-        .ok_or_else(|| format!("{name} absent (Options, modèles locaux, « Télécharger »)"))
+        .ok_or_else(|| format!("{name} absent : à télécharger dans « Modèles et services »"))
 }
 
 /// Écoute jusqu'à l'arrêt ; `Err` : erreur qui arrête la traduction.

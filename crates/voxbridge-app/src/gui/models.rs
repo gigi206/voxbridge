@@ -74,13 +74,6 @@ impl ModelList {
     }
 
     /// Avertissement si `id` n'est plus proposé par Google pour cet usage.
-    /// Identifiants des modèles de `family`, si la liste a été lue.
-    pub(super) fn ids(&self, family: Family) -> Option<Vec<String>> {
-        self.cache
-            .is_some()
-            .then(|| self.of(family).iter().map(|m| m.id.clone()).collect())
-    }
-
     pub(super) fn missing_note(&self, family: Family, id: &str) -> Option<String> {
         let known = self.cache.is_some() && !id.is_empty();
         (known && !self.of(family).iter().any(|m| m.id == id)).then(|| {

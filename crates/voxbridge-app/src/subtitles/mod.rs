@@ -462,7 +462,7 @@ fn installed(model: AsrModel) -> Result<std::path::PathBuf, String> {
             AsrModel::Speakers => "le modèle d'empreinte de voix TitaNet",
             AsrModel::Diarizer => "le modèle de suivi des voix Nemotron 3 Diarization",
         };
-        format!("{name} n'est pas installé (onglet Conversation, « Télécharger »)")
+        format!("{name} n'est pas installé : à télécharger dans « Modèles et services »")
     })
 }
 

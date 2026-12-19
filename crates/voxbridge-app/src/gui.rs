@@ -26,6 +26,7 @@ use crate::{appearance, kit, settings, theme};
 
 mod app_page;
 mod assistant;
+mod assistant_page;
 mod chain;
 mod conversation_page;
 mod dictation;
@@ -873,7 +874,10 @@ impl VoxApp {
     /// l'assistant démarré, appuis donnés aux services en marche (appelé à
     /// chaque image ; les appuis eux-mêmes ne passent pas par ici).
     fn drain_shortcuts(&mut self, ctx: &egui::Context) {
-        let wanted = self.cfg.dictation.enabled || self.assistant.wants_shortcut();
+        // Le raccourci de l'assistant ne sert qu'à « Demander » : rien à
+        // déclarer pour les fiches seules.
+        let wanted = self.cfg.dictation.enabled
+            || (self.assistant.wants_shortcut() && self.cfg.assistant.solicited);
         match (&self.shortcuts, wanted) {
             (None, true) => {
                 let ctx = ctx.clone();
@@ -1176,16 +1180,7 @@ impl VoxApp {
             Page::Settings => self.settings_page(ui),
             Page::Voice => self.voice_page(ui, ctx),
             Page::App => self.app_page(ui, ctx),
-            // Page refaite, montrée seulement pour les essais tant qu'elle
-            // n'est pas complète.
-            Page::Conversation if std::env::var_os("VOXBRIDGE_NOUVELLE").is_some() => {
-                self.conversation_page(ui, ctx)
-            }
-            Page::Conversation => {
-                theme::card(ui, |ui| self.subtitles_card(ui, ctx));
-                ui.add_space(16.0);
-                theme::card(ui, |ui| self.assistant_card(ui, ctx));
-            }
+            Page::Conversation => self.conversation_page(ui, ctx),
             Page::Dictation => theme::card(ui, |ui| self.dictation_card(ui)),
             Page::Reading => theme::card(ui, |ui| self.reading_card(ui, ctx)),
             Page::Models => theme::card(ui, |ui| self.options_card(ui)),
@@ -1195,11 +1190,9 @@ impl VoxApp {
     /// Pied de page : ce qui sort de l'ordinateur sur la page choisie,
     /// d'après les moteurs choisis et les clés trouvées.
     fn footer(&mut self) -> String {
-        let conversation = [CONVERSATION_USAGES, ASSISTANT_USAGES].concat();
         let names: &[&str] = match self.page {
             // Ces pages disent elles-mêmes ce qui part en ligne, sous la chaîne.
-            Page::Voice | Page::App => return String::new(),
-            Page::Conversation => &conversation,
+            Page::Voice | Page::App | Page::Conversation => return String::new(),
             Page::Dictation => &[usages::DICTATION, usages::DICTATION_FIX],
             Page::Reading => &[usages::READING],
             Page::Models => {

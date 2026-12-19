@@ -193,19 +193,6 @@ pub fn find_servers() -> Vec<PathBuf> {
     found
 }
 
-/// Carte, modèle et llama.cpp utilisable présents : voxbridge peut lancer
-/// d3-mini. Sans attendre (fil de l'interface) : faux tant que le
-/// `llama-server` d'un autre programme est en cours de vérification.
-pub fn startable() -> bool {
-    card_fits().is_ok() && find_gguf().is_some() && server_ready_now()
-}
-
-/// Un `llama-server` servira, d'après ce qui est déjà su : celui de
-/// voxbridge, ou celui d'un autre programme qui voit la carte NVIDIA.
-pub fn server_ready_now() -> bool {
-    own_server().is_some() || matches!(foreign_server_now(), Foreign::Usable(_))
-}
-
 /// `llama-server` d'un autre programme, vu de l'interface.
 pub enum Foreign {
     /// Le premier, dans l'ordre essayé, qui voit la carte NVIDIA.

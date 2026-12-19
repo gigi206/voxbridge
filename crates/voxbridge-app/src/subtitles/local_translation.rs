@@ -72,7 +72,8 @@ pub fn missing(target: &voxbridge_core::config::Lang) -> Option<String> {
     }
     if own_gguf().is_none() {
         return Some(
-            "modèle de traduction Hy-MT3 absent (Options, modèles locaux, « Télécharger »)".into(),
+            "modèle de traduction Hy-MT3 absent : à télécharger dans « Modèles et services »"
+                .into(),
         );
     }
     // La carte d'abord : sans elle, « Télécharger » est grisé.
@@ -81,7 +82,7 @@ pub fn missing(target: &voxbridge_core::config::Lang) -> Option<String> {
     }
     if !local_server::usable_server_exists() {
         return Some(
-            "llama.cpp absent ou sans la carte NVIDIA (Options, modèles locaux, « Télécharger »)"
+            "llama.cpp absent ou sans la carte NVIDIA : à télécharger dans « Modèles et services »"
                 .into(),
         );
     }

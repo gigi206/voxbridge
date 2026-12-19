@@ -27,6 +27,7 @@ use voxbridge_core::validate::{Issue, Severity};
 use voxbridge_pocket::Language;
 
 use super::local_models::{self, Fetch, LocalModel};
+use super::text_models::fold;
 use super::{FlowUi, Page, VoxApp, languages};
 use crate::captions::Captions;
 use crate::flows::FlowStats;
@@ -106,9 +107,29 @@ pub(super) struct ChainState {
     optional: Vec<LocalModel>,
     /// « Démarrer » grisé.
     pub(super) blocked: bool,
+    /// Étapes reliées (une chaîne) ; sinon côte à côte (l'assistant).
+    pub(super) linked: bool,
+    /// Choix coché dans la liste d'une étape, à la place du sien : aucun
+    /// (« comme un autre » coché par la page), ou celui qui sert vraiment.
+    pub(super) shown_pick: Vec<(Slot, Option<Pick>)>,
 }
 
 impl ChainState {
+    /// Modèles à télécharger avant de démarrer.
+    pub(super) fn missing(&self) -> &[LocalModel] {
+        &self.missing
+    }
+
+    /// Étapes qui ne peuvent pas tourner, dites en clair.
+    pub(super) fn stuck(&self) -> &[String] {
+        &self.stuck
+    }
+
+    /// Une étape attend une clé, sans relais prêt.
+    pub(super) fn needs_key(&self) -> bool {
+        self.no_key
+    }
+
     /// Ce que la page sait de plus et qui empêche de démarrer (un appareil
     /// débranché) : dit sous la chaîne, « Démarrer » grisé.
     pub(super) fn block(&mut self, why: String) {
@@ -133,6 +154,7 @@ impl TileKind {
             TileKind::Engine(Slot::Recap) => "resume",
             TileKind::Engine(Slot::Triage) => "tri",
             TileKind::Engine(Slot::Correct) => "correction",
+            TileKind::Backup(_) => "secours",
         }
     }
 }
@@ -154,6 +176,30 @@ pub(super) enum TileKind {
     Source,
     Engine(Slot),
     Output,
+    /// Secours d'une étape, choisi à part (assistant).
+    Backup(Slot),
+}
+
+/// Au-delà de ce nombre de choix, la liste a un champ de recherche.
+const SEARCH_FROM: usize = 8;
+
+/// Ce qu'un téléchargement permet (boîte des modèles qui manquent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Need {
+    /// Rien ne démarre sans.
+    Required,
+    /// Conseillé (relais, découpage des phrases).
+    Optional,
+    /// L'assistant ne démarre pas sans ; la conversation, si.
+    Assistant,
+}
+
+/// Où la page ajoute à la liste d'une étape de moteur : sous son titre
+/// (avant les choix) ou après.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Part {
+    Top,
+    Bottom,
 }
 
 /// Machine et comptes, de quoi juger chaque choix ([`catalog::Context`]).
@@ -474,11 +520,94 @@ impl VoxApp {
             relayed,
             optional,
             blocked,
+            linked: true,
+            shown_pick: Vec::new(),
         }
     }
 
     /// La page d'un flux (ma voix, une appli) : le registre, plus la
     /// validation du flux.
+    /// L'assistant de la conversation : « à dire », fiches, tri (avec les
+    /// fiches), résumé, côte à côte. Seuls les modes allumés peuvent
+    /// bloquer son démarrage (jamais celui de la conversation).
+    pub(super) fn assistant_state(&mut self, running: bool) -> ChainState {
+        let activity = Activity::Conversation;
+        let chain = catalog::from_config(&self.cfg, activity);
+        let langs = catalog::langs(&self.cfg, activity);
+        let world = self.world(activity, &langs);
+        let a = &self.cfg.assistant;
+        let (solicited, auto, per_mode) = (a.solicited, a.auto, a.per_mode);
+        let serving = catalog::assistant(&chain);
+        let pick_of = |slot| {
+            serving
+                .iter()
+                .find(|s: &&catalog::Step| s.slot == slot)
+                .cloned()
+        };
+        let mut steps: Vec<catalog::Step> = [Slot::Ask, Slot::Cards, Slot::Triage, Slot::Recap]
+            .into_iter()
+            .filter(|&slot| slot != Slot::Triage || auto)
+            .filter_map(pick_of)
+            .collect();
+        // Tri éteint : sa tuile le dit, il ne bloque rien.
+        for step in &mut steps {
+            if step.slot == Slot::Triage {
+                step.on = a.triage.enabled;
+            }
+        }
+        let mut shown_pick = Vec::new();
+        if !per_mode {
+            // Avec les fiches : « Comme les fiches » coché par la page ; sans
+            // elles, le modèle qui répond vraiment.
+            let serving = (!auto)
+                .then(|| pick_of(Slot::Ask).map(|s| s.pick))
+                .flatten();
+            shown_pick.push((Slot::Ask, serving));
+        }
+        if chain.on(Slot::Recap).is_none() {
+            shown_pick.push((Slot::Recap, None));
+        }
+        let states = world.with(|cx| catalog::check_chain(activity, &steps, &langs, cx));
+        let active = |step: &catalog::Step| match step.slot {
+            Slot::Ask => solicited,
+            Slot::Cards => auto,
+            Slot::Triage => auto && step.on,
+            _ => false,
+        };
+        let (on_steps, on_states): (Vec<catalog::Step>, Vec<Availability>) = steps
+            .iter()
+            .zip(&states)
+            .filter(|(s, _)| active(s))
+            .map(|(s, a)| (s.clone(), a.clone()))
+            .unzip();
+        let missing = self.missing_models(activity, &on_steps, &on_states);
+        let stuck = self.stuck_steps(&on_steps, &on_states, false);
+        let no_key = on_states
+            .iter()
+            .any(|a| matches!(a, Availability::Model(State::NoKey)));
+        let blocked = !missing.is_empty() || !stuck.is_empty() || no_key;
+        ChainState {
+            activity,
+            running,
+            app: self.cfg.subtitles.app.is_some(),
+            frozen: false,
+            chain,
+            langs,
+            world,
+            steps,
+            states,
+            issues: Vec::new(),
+            missing,
+            stuck,
+            no_key,
+            relayed: false,
+            optional: Vec::new(),
+            blocked,
+            linked: false,
+            shown_pick,
+        }
+    }
+
     pub(super) fn chain_state(&mut self, activity: Activity, side: Side) -> ChainState {
         let running = self.flow_ui(side).running();
         let mut cs = self.registry_state(activity, false, running);
@@ -857,7 +986,7 @@ impl VoxApp {
 
     /// Nom d'un choix : modèle Gemini (nom donné par Google), service et
     /// modèle, moteur.
-    fn pick_name(&self, pick: &Pick) -> String {
+    pub(super) fn pick_name(&self, pick: &Pick) -> String {
         match &pick.engine {
             EngineId::Gemini(_) => pick
                 .model
@@ -980,7 +1109,7 @@ impl VoxApp {
         ui: &mut Ui,
         cs: &ChainState,
         tiles: &[Tile],
-        list: fn(&mut VoxApp, &mut Ui, TileKind),
+        list: fn(&mut VoxApp, &mut Ui, TileKind, Part),
     ) {
         let n = tiles.len();
         let width = ui.available_width();
@@ -1017,7 +1146,7 @@ impl VoxApp {
                 rects.push(rect);
                 clicked.push((tile.kind, resp));
             }
-            for pair in rects.windows(2) {
+            for pair in rects.windows(2).filter(|_| cs.linked) {
                 wire(
                     ui,
                     pair[0].right_center() + vec2(1.0, 0.0),
@@ -1034,7 +1163,7 @@ impl VoxApp {
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
                 paint_row(ui, rect, tile, resp.hovered(), open);
-                if let Some(prev) = rects.last() {
+                if let Some(prev) = rects.last().filter(|_| cs.linked) {
                     let x = rect.left() + 26.0;
                     wire(
                         ui,
@@ -1056,8 +1185,11 @@ impl VoxApp {
                 RectAlign::BOTTOM_START
             };
             let view = self.chain_views.get(cs.activity);
+            // Liste qui s'ouvre : son choix est amené en vue.
+            let mut opened = resp.clicked();
             if view.open.as_deref() == Some(kind.dev_name()) {
                 view.open = None;
+                opened = true;
                 Popup::open_id(ui.ctx(), Popup::default_response_id(&resp));
             }
             let popup = Popup::from_toggle_button_response(&resp)
@@ -1075,10 +1207,16 @@ impl VoxApp {
                 }
                 // Les étapes de moteur : la liste du registre, puis ce que la
                 // page y ajoute.
-                if let TileKind::Engine(slot) = kind {
-                    self.engine_list(ui, cs, slot);
+                match kind {
+                    TileKind::Engine(slot) => {
+                        self.engine_list(ui, cs, slot, opened, |app, ui| {
+                            list(app, ui, kind, Part::Top)
+                        });
+                    }
+                    TileKind::Backup(slot) => self.backup_list(ui, cs, slot, opened),
+                    _ => {}
                 }
-                list(self, ui, kind);
+                list(self, ui, kind, Part::Bottom);
             });
         }
         if let Some((text, refused)) = &self.chain_views.get(cs.activity).note {
@@ -1088,12 +1226,166 @@ impl VoxApp {
         }
     }
 
-    fn engine_list(&mut self, ui: &mut Ui, cs: &ChainState, slot: Slot) {
+    /// Secours d'une étape (l'assistant) : aucun, ou un autre des choix
+    /// possibles ; il sert quand le choix ne répond pas.
+    fn backup_list(&mut self, ui: &mut Ui, cs: &ChainState, slot: Slot, opened: bool) {
+        kit::popup_title(
+            ui,
+            tr("Secours", "Backup", "备用"),
+            tr(
+                "Répond quand le modèle choisi ne répond pas : à dire, fiches et résumé.",
+                "Answers when the chosen model doesn't: what to say, cards and summary.",
+                "当所选模型无响应时代为回答：回答建议、提示卡和摘要。",
+            ),
+        );
+        self.backup_rows(ui, cs, slot, opened);
+    }
+
+    /// « Aucun », puis les autres choix possibles : le secours de l'étape.
+    pub(super) fn backup_rows(&mut self, ui: &mut Ui, cs: &ChainState, slot: Slot, opened: bool) {
+        // Relue telle qu'écrite : rien de ce que la page montre à la place.
+        let chain = catalog::from_config(&self.cfg, cs.activity);
+        let Some(step) = chain.step(slot).cloned() else {
+            return;
+        };
+        let mut offers: Vec<Offer> = cs
+            .world
+            .with(|cx| catalog::offers(cs.activity, slot, &chain, &cs.langs, cs.app, cx));
+        offers.retain(|o| selectable(&o.availability) && !o.pick.same_choice(&step.pick));
+        self.offer_search(ui, ("secours", cs.activity, slot), &mut offers, opened);
+        let current = step.backups.first().cloned();
+        let mut chosen: Option<Option<Pick>> = None;
+        let none = if slot == Slot::Triage {
+            tr(
+                "Si le modèle ne répond pas, la réplique part comme sans tri.",
+                "If the model doesn't answer, the line is sent as without triage.",
+                "如果模型无响应，句子会像未筛选时一样发送。",
+            )
+        } else {
+            tr(
+                "Une demande en échec n'est pas refaite ailleurs.",
+                "A failed request isn't retried elsewhere.",
+                "失败的请求不会改用其他模型重试。",
+            )
+        };
+        if kit::choice(
+            ui,
+            current.is_none(),
+            tr("Aucun", "None", "无"),
+            none,
+            None,
+            None,
+            true,
+        )
+        .clicked()
+        {
+            chosen = Some(None);
+        }
+        let max = ui.ctx().content_rect().height() * 0.4;
+        egui::ScrollArea::vertical()
+            .id_salt(("secours", slot))
+            .max_height(max)
+            .show(ui, |ui| {
+                for offer in &offers {
+                    let selected = current.as_ref().is_some_and(|c| c.same_choice(&offer.pick));
+                    let badge = place_badge(&offer.sink);
+                    let name = self.pick_name(&offer.pick);
+                    let resp = kit::choice(ui, selected, &name, "", Some(&badge), None, true);
+                    if selected && opened {
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if resp.clicked() {
+                        chosen = Some(Some(offer.pick.clone()));
+                    }
+                }
+            });
+        if let Some(pick) = chosen {
+            let mut next = chain.clone();
+            if let Some(s) = next.steps.iter_mut().find(|s| s.slot == slot) {
+                s.backups = pick.into_iter().collect();
+            }
+            self.apply_chain(cs.activity, &next, &[]);
+            ui.close();
+        }
+    }
+
+    /// Longue liste (modèles de texte) : un champ pour la réduire, vidé à
+    /// l'ouverture.
+    fn offer_search(
+        &self,
+        ui: &mut Ui,
+        key: impl std::hash::Hash + std::fmt::Debug,
+        offers: &mut Vec<Offer>,
+        opened: bool,
+    ) {
+        if offers.len() <= SEARCH_FROM {
+            return;
+        }
+        let id = ui.id().with(("recherche", key));
+        let mut query: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+        if opened {
+            query.clear();
+        }
+        ui.add_space(4.0);
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut query)
+                .hint_text(tr(
+                    "Chercher un modèle, un service",
+                    "Search a model, a service",
+                    "搜索模型或服务",
+                ))
+                .desired_width(f32::INFINITY),
+        );
+        if opened {
+            field.request_focus();
+        }
+        ui.add_space(4.0);
+        let words: Vec<String> = fold(&query).split_whitespace().map(str::to_owned).collect();
+        if !words.is_empty() {
+            offers.retain(|o| {
+                let text = fold(&format!(
+                    "{} {} {}",
+                    self.pick_name(&o.pick),
+                    o.pick.model.as_deref().unwrap_or_default(),
+                    place_badge(&o.sink).text
+                ));
+                words.iter().all(|w| text.contains(w.as_str()))
+            });
+            if offers.is_empty() {
+                kit::hint(
+                    ui,
+                    &tr(
+                        format!("Aucun choix ne correspond à « {} ».", query.trim()),
+                        format!("No choice matches “{}”.", query.trim()),
+                        format!("没有与“{}”匹配的选项。", query.trim()),
+                    ),
+                );
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(id, query));
+    }
+
+    /// `top` : ce que la page met sous le titre, avant les choix ;
+    /// `opened` : la liste vient de s'ouvrir.
+    fn engine_list(
+        &mut self,
+        ui: &mut Ui,
+        cs: &ChainState,
+        slot: Slot,
+        opened: bool,
+        top: impl FnOnce(&mut VoxApp, &mut Ui),
+    ) {
         kit::popup_title(ui, &stage_name(slot), stage_role(slot));
-        let offers: Vec<Offer> = cs
+        top(self, ui);
+        let mut offers: Vec<Offer> = cs
             .world
             .with(|cx| catalog::offers(cs.activity, slot, &cs.chain, &cs.langs, cs.app, cx));
-        let current = cs.chain.step(slot).map(|s| s.pick.clone());
+        let long = offers.len() > SEARCH_FROM;
+        self.offer_search(ui, (cs.activity, slot), &mut offers, opened);
+        let current = match cs.shown_pick.iter().find(|(s, _)| *s == slot) {
+            Some((_, pick)) => pick.clone(),
+            None => cs.chain.step(slot).map(|s| s.pick.clone()),
+        };
         // Jamais essayés ici : une ligne en bas, pas une rangée chacun (ils
         // ne peuvent pas servir avant un essai).
         let (untried, shown): (Vec<&Offer>, Vec<&Offer>) = offers
@@ -1108,7 +1400,10 @@ impl VoxApp {
         let (local, online): (Vec<&Offer>, Vec<&Offer>) = shown
             .into_iter()
             .partition(|o| o.pick.engine.place() == Place::Local);
-        let max = ui.ctx().content_rect().height() * 0.6;
+        // Une longue liste se réduit par la recherche : moins haute, la
+        // fenêtre garde la place des réglages de la page.
+        let share = if long { 0.4 } else { 0.6 };
+        let max = ui.ctx().content_rect().height() * share;
         egui::ScrollArea::vertical()
             .id_salt(("liste_etape", cs.activity, slot))
             .max_height(max)
@@ -1121,8 +1416,14 @@ impl VoxApp {
                         continue;
                     }
                     kit::list_label(ui, title);
+                    // Une explication n'est redite que si elle change d'une
+                    // ligne à l'autre (vingt modèles de Google : une fois).
+                    let mut said = "";
                     for offer in group {
-                        self.offer_row(ui, cs, slot, offer, current.as_ref());
+                        let detail = engine_detail(cs.activity, &offer.pick.engine);
+                        let repeated = detail == said;
+                        said = detail;
+                        self.offer_row(ui, cs, slot, offer, current.as_ref(), repeated, opened);
                     }
                 }
                 let engine = current.as_ref().map(|c| &c.engine);
@@ -1158,6 +1459,9 @@ impl VoxApp {
         }
     }
 
+    /// `repeated` : même explication qu'à la ligne d'avant, tue ;
+    /// `opened` : la liste s'ouvre, le choix actuel est amené en vue.
+    #[allow(clippy::too_many_arguments)]
     fn offer_row(
         &mut self,
         ui: &mut Ui,
@@ -1165,6 +1469,8 @@ impl VoxApp {
         slot: Slot,
         offer: &Offer,
         current: Option<&Pick>,
+        repeated: bool,
+        opened: bool,
     ) {
         let selected = current.is_some_and(|c| c.same_choice(&offer.pick));
         // Hibiki ne traduit que du français vers l'anglais : le choisir
@@ -1196,15 +1502,23 @@ impl VoxApp {
         }
         let note = (!changes.is_empty()).then(|| changes.join(" "));
         let name = self.pick_name(&offer.pick);
+        let detail = if repeated {
+            ""
+        } else {
+            engine_detail(cs.activity, &offer.pick.engine)
+        };
         let resp = kit::choice(
             ui,
             selected,
             &name,
-            engine_detail(cs.activity, &offer.pick.engine),
+            detail,
             badge.as_ref(),
             note.as_deref(),
             enabled,
         );
+        if selected && opened {
+            resp.scroll_to_me(Some(egui::Align::Center));
+        }
         if resp.clicked() && !selected {
             let mut base = self.cfg.clone();
             if hibiki_langs {
@@ -1282,7 +1596,7 @@ impl VoxApp {
             .filter(|i| alone && missing.is_empty() || !absent(i))
             .collect();
         if !missing.is_empty() {
-            self.download_box(ui, ctx, missing, true);
+            self.download_box(ui, ctx, missing, Need::Required);
             ui.add_space(8.0);
         }
         let key_said = errors
@@ -1313,7 +1627,7 @@ impl VoxApp {
             ui.add_space(6.0);
         }
         if !cs.optional.is_empty() && !cs.frozen && errors.is_empty() && stuck.is_empty() {
-            self.download_box(ui, ctx, &cs.optional, false);
+            self.download_box(ui, ctx, &cs.optional, Need::Optional);
             ui.add_space(8.0);
         }
         if !errors.is_empty() || !missing.is_empty() || !stuck.is_empty() || cs.no_key {
@@ -1347,7 +1661,7 @@ impl VoxApp {
         });
     }
 
-    fn add_key_button(&mut self, ui: &mut Ui) {
+    pub(super) fn add_key_button(&mut self, ui: &mut Ui) {
         let open = kit::button(
             ui,
             icons::KEY,
@@ -1364,15 +1678,19 @@ impl VoxApp {
     /// chacun, et un seul bouton pour tout.
     /// `required` faux : modèles conseillés (relais, découpage), sans
     /// lesquels on démarre quand même.
-    fn download_box(
+    pub(super) fn download_box(
         &mut self,
         ui: &mut Ui,
         ctx: &egui::Context,
         missing: &[LocalModel],
-        required: bool,
+        need: Need,
     ) {
         let p = pal();
-        let tone = if required { p.warn } else { p.sub };
+        let tone = if need == Need::Optional {
+            p.sub
+        } else {
+            p.warn
+        };
         let states: Vec<(LocalModel, Fetch)> =
             missing.iter().map(|&m| (m, self.fetch_state(m))).collect();
         let running = states
@@ -1418,7 +1736,7 @@ impl VoxApp {
                             .color(tone),
                     );
                     ui.vertical(|ui| {
-                        let (title, sub) = if required {
+                        let (title, sub) = if need == Need::Required {
                             (
                                 tr(
                                     "À télécharger avant de démarrer",
@@ -1429,6 +1747,19 @@ impl VoxApp {
                                     "Une seule fois : ensuite tout reste sur cet ordinateur.",
                                     "Only once: then everything stays on this computer.",
                                     "只需一次：之后全部保留在本机。",
+                                ),
+                            )
+                        } else if need == Need::Assistant {
+                            (
+                                tr(
+                                    "À télécharger pour l'assistant",
+                                    "To download for the assistant",
+                                    "助手需要下载",
+                                ),
+                                tr(
+                                    "Sans lui, la conversation démarre sans l'assistant. Une seule fois : ensuite tout reste sur cet ordinateur.",
+                                    "Without it, the conversation starts without the assistant. Only once: then everything stays on this computer.",
+                                    "没有它，对话会在没有助手的情况下开始。只需一次：之后全部保留在本机。",
                                 ),
                             )
                         } else {

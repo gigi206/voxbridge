@@ -10,7 +10,7 @@ use voxbridge_core::config::{
 };
 use voxbridge_pocket::Language;
 
-use super::chain::{Tile, TileKind};
+use super::chain::{Part, Tile, TileKind};
 use super::{VoxApp, languages};
 use crate::i18n::{self, number, tr};
 use crate::kit;
@@ -82,11 +82,14 @@ impl VoxApp {
     }
 
     /// Listes des extrémités de la chaîne : l'appli, la sortie.
-    fn app_list(&mut self, ui: &mut Ui, kind: TileKind) {
+    fn app_list(&mut self, ui: &mut Ui, kind: TileKind, part: Part) {
+        if part == Part::Top {
+            return;
+        }
         match kind {
             TileKind::Source => self.source_list(ui),
             TileKind::Output => self.output_list(ui),
-            TileKind::Engine(_) => {}
+            TileKind::Engine(_) | TileKind::Backup(_) => {}
         }
     }
 

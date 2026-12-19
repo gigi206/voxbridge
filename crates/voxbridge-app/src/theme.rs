@@ -646,34 +646,6 @@ pub fn segmented<T: PartialEq + Clone>(
         });
 }
 
-/// Barre de niveau en dBFS (−60 à 0), arrondie, avec la valeur à droite.
-pub fn meter(ui: &mut egui::Ui, label: &str, dbfs: f32) {
-    let level = ((dbfs + 60.0) / 60.0).clamp(0.0, 1.0);
-    ui.horizontal(|ui| {
-        ui.add_sized([52.0, 16.0], egui::Label::new(hint(label)));
-        let width = (ui.available_width() - 64.0).max(60.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(3), col::sunken());
-        if level > 0.0 {
-            let mut fill = rect;
-            fill.set_width(rect.width() * level);
-            let color = if dbfs > -3.0 {
-                col::warning()
-            } else {
-                col::accent()
-            };
-            painter.rect_filled(fill, CornerRadius::same(3), color);
-        }
-        let value = if dbfs <= -199.0 {
-            "—".to_owned()
-        } else {
-            format!("{dbfs:.0} dB")
-        };
-        ui.label(RichText::new(value).monospace().color(col::text_sub()));
-    });
-}
-
 /// Avancement d'un téléchargement : barre fine, le texte à côté (jamais
 /// par-dessus le remplissage, où il devenait illisible). Sans fraction
 /// connue (extraction), un segment va et vient.

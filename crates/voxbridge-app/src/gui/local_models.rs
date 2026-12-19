@@ -670,11 +670,8 @@ impl VoxApp {
                 .status
                 .retain(|m, _| m.pocket_language() != Some(language));
         }
-        match model {
-            LocalModel::Hibiki(_) => self.refresh_hibiki_present(true),
-            // L'onglet Assistant relit ce que voxbridge peut lancer.
-            LocalModel::D3Mini | LocalModel::LlamaCpp => self.assistant.local_files_changed(),
-            _ => {}
+        if let LocalModel::Hibiki(_) = model {
+            self.refresh_hibiki_present(true);
         }
     }
 

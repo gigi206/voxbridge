@@ -11,7 +11,7 @@ use voxbridge_core::config::TranslatedView;
 use voxbridge_core::transcript::{Voice, Wording};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
-use super::chain::{ChainState, Tile, TileKind};
+use super::chain::{ChainState, Part, Tile, TileKind};
 use super::subtitles::{HistoryView, Line, PartialLine, Phase, VoiceView, clock, shown_texts};
 use super::{VoxApp, languages};
 use crate::i18n::tr;
@@ -28,6 +28,9 @@ const POPUP_WIDTH: f32 = 360.0;
 const LANG_W: f32 = 190.0;
 /// Place gardée sous la liste des phrases (enregistrement, marges).
 const BELOW_HISTORY: f32 = 118.0;
+/// Largeur à partir de laquelle l'assistant se met à côté de la conversation.
+const TWO_COLUMNS: f32 = 860.0;
+const COLUMN_GAP: f32 = 16.0;
 /// Hauteur minimale de la liste des phrases.
 const HISTORY_MIN: f32 = 140.0;
 
@@ -74,21 +77,72 @@ impl VoxApp {
             // Session ouverte : la chaîne (figée) tient sur une ligne sous le
             // titre, la conversation prend la place.
             self.frozen_title(ui, ctx, title.0, &tiles);
-        } else {
-            self.page_title(ui, title, 170.0, |app, ui| {
-                app.conversation_button(ui, ctx, blocked);
-            });
-            ui.add_space(22.0);
-            self.conversation_languages(ui);
-            ui.add_space(14.0);
-            self.draw_chain(ui, &cs, &tiles, VoxApp::conversation_list);
-            ui.add_space(12.0);
-            self.chain_status(ui, ctx, &cs);
-        }
-        if cs.frozen || self.subtitles.transcript.is_some() {
             ui.add_space(18.0);
-            self.conversation_live(ui);
+            self.live_area(ui, ctx);
+            return;
         }
+        self.page_title(ui, title, 170.0, |app, ui| {
+            app.conversation_button(ui, ctx, blocked);
+        });
+        // Session finie : elle reste devant (résumé, questions,
+        // enregistrement) jusqu'au prochain démarrage ; les réglages suivent.
+        if self.subtitles.transcript.is_some() {
+            ui.add_space(18.0);
+            self.live_area(ui, ctx);
+            ui.add_space(30.0);
+            ui.label(
+                RichText::new(tr(
+                    "Prochaine conversation",
+                    "Next conversation",
+                    "下一次对话",
+                ))
+                .font(semibold(18.0))
+                .color(pal().text),
+            );
+            ui.add_space(12.0);
+        } else {
+            ui.add_space(22.0);
+        }
+        self.conversation_languages(ui);
+        ui.add_space(14.0);
+        self.draw_chain(ui, &cs, &tiles, VoxApp::conversation_list);
+        ui.add_space(12.0);
+        self.chain_status(ui, ctx, &cs);
+        self.assistant_section(ui, ctx);
+    }
+
+    /// La conversation, et l'assistant à côté (en dessous si la page est
+    /// étroite).
+    fn live_area(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let width = ui.available_width();
+        if width < TWO_COLUMNS {
+            self.conversation_live(ui);
+            ui.add_space(14.0);
+            self.assistant_panel(ui, ctx, false);
+            return;
+        }
+        let right = (width * 0.4).clamp(300.0, 460.0);
+        let left = width - right - COLUMN_GAP;
+        let top = ui.cursor().min;
+        let column = |x: f32, w: f32| {
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_size(
+                    egui::pos2(x, top.y),
+                    egui::vec2(w, f32::MAX / 4.0),
+                ))
+                .layout(Layout::top_down(Align::Min))
+        };
+        let a = ui
+            .scope_builder(column(top.x, left), |ui| self.conversation_live(ui))
+            .response
+            .rect;
+        let b = ui
+            .scope_builder(column(top.x + left + COLUMN_GAP, right), |ui| {
+                self.assistant_panel(ui, ctx, true)
+            })
+            .response
+            .rect;
+        ui.advance_cursor_after_rect(a.union(b));
     }
 
     /// Titre pendant la session : la chaîne en cours sur une ligne, à la
@@ -630,7 +684,14 @@ impl VoxApp {
                     start
                 };
                 if start.clicked() {
-                    self.start_subtitles(ctx);
+                    // L'assistant part avec elle s'il le peut ; sinon la
+                    // conversation démarre seule (la raison est dite plus bas).
+                    if self.assistant_ready() {
+                        self.start_assistant(ctx);
+                    } else {
+                        self.assistant.forget();
+                        self.start_subtitles(ctx);
+                    }
                 }
             }
             Phase::Starting => {
@@ -858,13 +919,16 @@ impl VoxApp {
     }
 
     /// Listes des extrémités, et ce qui s'ajoute sous celles des moteurs.
-    fn conversation_list(&mut self, ui: &mut Ui, kind: TileKind) {
+    fn conversation_list(&mut self, ui: &mut Ui, kind: TileKind, part: Part) {
+        if part == Part::Top {
+            return;
+        }
         match kind {
             TileKind::Source => self.who_list(ui),
             TileKind::Output => self.display_list(ui),
             TileKind::Engine(Slot::Listen) => self.listen_extras(ui),
             TileKind::Engine(Slot::Speakers) => self.speakers_extras(ui),
-            TileKind::Engine(_) => {}
+            TileKind::Engine(_) | TileKind::Backup(_) => {}
         }
     }
 
