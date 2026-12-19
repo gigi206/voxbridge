@@ -22,9 +22,13 @@ use crate::services::http::{Answer, Client, Failure, unreadable};
 /// Fréquence de la voix quand le service ne la donne pas (celle d'OpenAI).
 pub const DEFAULT_SPEECH_RATE: u32 = 24_000;
 
-/// Requête d'écoute entière : un énoncé de dictée est transcrit en 1 à 2 s
-/// (essai S-n) ; au-delà, le relais prend la main.
+/// Requête d'écoute entière, hors envoi : un énoncé de dictée est transcrit
+/// en 1 à 2 s, 160 s de parole en 1,9 s (essais S-n) ; au-delà, le relais
+/// prend la main.
 const LISTEN_TIMEOUT: Duration = Duration::from_secs(20);
+/// Débit montant le plus lent prévu (1 Mbit/s) : l'envoi d'un long énoncé
+/// (5 min : 9,6 Mo) s'ajoute au délai de l'écoute.
+const SLOW_UPLINK_BYTES_PER_S: f64 = 125_000.0;
 /// Requête de voix entière : un morceau de lecture arrive bien plus vite
 /// qu'il ne se lit (20 s d'audio en 1,4 s au plus, essai S-n).
 const SPEAK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -61,12 +65,14 @@ impl AudioService {
             fields.push(("language", lang));
         }
         let boundary = boundary();
+        let body = multipart(&boundary, &fields, &wav(samples, rate));
         let answer = self
             .listen
-            .post(
+            .post_within(
                 &format!("{}/audio/transcriptions", self.base),
                 &format!("multipart/form-data; boundary={boundary}"),
-                &multipart(&boundary, &fields, &wav(samples, rate)),
+                &body,
+                listen_timeout(body.len()),
             )?
             .json()?;
         answer["text"]
@@ -113,6 +119,12 @@ impl AudioService {
             }
         }
     }
+}
+
+/// Délai d'une écoute qui envoie `bytes` : celui de la réponse, plus
+/// l'envoi à débit lent.
+fn listen_timeout(bytes: usize) -> Duration {
+    LISTEN_TIMEOUT + Duration::from_secs_f64(bytes as f64 / SLOW_UPLINK_BYTES_PER_S)
 }
 
 /// Forme de l'audio reçu.
@@ -324,6 +336,16 @@ mod tests {
 
     fn pcm(samples: &[i16]) -> Vec<u8> {
         samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+    }
+
+    /// Un appui court garde à peu près le délai de base ; 5 min de parole
+    /// (9,6 Mo) ont le temps de partir à 1 Mbit/s.
+    #[test]
+    fn a_long_take_gets_time_to_be_sent() {
+        let short = listen_timeout(wav(&[0.0; 16_000 * 5], 16_000).len());
+        assert!(short < LISTEN_TIMEOUT + Duration::from_secs(2), "{short:?}");
+        let long = listen_timeout(wav(&[0.0; 16_000 * 300], 16_000).len());
+        assert!(long > LISTEN_TIMEOUT + Duration::from_secs(76), "{long:?}");
     }
 
     /// Voix reçue : mono, à `rate`.

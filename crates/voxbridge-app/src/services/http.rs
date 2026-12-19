@@ -83,15 +83,28 @@ impl Client {
         for (name, value) in self.auth() {
             req = req.header(name, value);
         }
-        self.answer(req.call())
+        self.answer(req.call(), self.timeout)
     }
 
     pub fn post(&self, url: &str, content_type: &str, body: &[u8]) -> Result<Answer, Failure> {
+        self.post_within(url, content_type, body, self.timeout)
+    }
+
+    /// Comme [`Self::post`], la requête entière dans `timeout` (un envoi
+    /// plus gros que d'habitude), connexion toujours réutilisée.
+    pub fn post_within(
+        &self,
+        url: &str,
+        content_type: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<Answer, Failure> {
         let mut req = self.agent.post(url).header("content-type", content_type);
         for (name, value) in self.auth() {
             req = req.header(name, value);
         }
-        self.answer(req.send(body))
+        let req = req.config().timeout_global(Some(timeout)).build();
+        self.answer(req.send(body), timeout)
     }
 
     /// En-têtes de la clé, selon le protocole.
@@ -113,8 +126,9 @@ impl Client {
     fn answer(
         &self,
         sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        timeout: Duration,
     ) -> Result<Answer, Failure> {
-        let response = sent.map_err(|e| self.network(e))?;
+        let response = sent.map_err(|e| self.network(e, timeout))?;
         let status = response.status().as_u16();
         let zero_limit = status == 429 && refused_for_key(response.headers());
         let content_type = response
@@ -127,7 +141,7 @@ impl Client {
             content_type,
             reader: response.into_body().into_reader(),
             key: self.key.clone(),
-            timeout: self.timeout,
+            timeout,
         };
         if (200..300).contains(&status) {
             return Ok(answer);
@@ -163,9 +177,9 @@ impl Client {
         })
     }
 
-    fn network(&self, e: ureq::Error) -> Failure {
+    fn network(&self, e: ureq::Error, timeout: Duration) -> Failure {
         Failure::Other(match e {
-            ureq::Error::Timeout(_) => no_answer_within(self.timeout),
+            ureq::Error::Timeout(_) => no_answer_within(timeout),
             other => hide(other.to_string(), self.key.as_deref()),
         })
     }
@@ -481,6 +495,25 @@ mod tests {
         let e = Client::new(TriageProtocol::Chat, None, Duration::from_millis(300))
             .get(&url)
             .and_then(Answer::text)
+            .err()
+            .unwrap();
+        assert!(e.to_string().starts_with("pas de réponse en 0,3 s"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// Le délai d'une requête l'emporte sur celui du client, plus long ou
+    /// plus court, et c'est lui que dit le message.
+    #[test]
+    fn a_request_can_have_its_own_time() {
+        let client = Client::new(TriageProtocol::Chat, None, Duration::from_millis(200));
+        let (url, _rx) = serve_after(vec![http("200 OK", "", "{}")], Duration::from_millis(600));
+        let answer = client.post_within(&url, "application/json", b"{}", Duration::from_secs(3));
+        assert_eq!(answer.and_then(Answer::text).unwrap(), "{}");
+        let client = Client::new(TriageProtocol::Chat, None, Duration::from_secs(10));
+        let (url, _rx) = serve_after(vec![http("200 OK", "", "{}")], Duration::from_secs(2));
+        let started = std::time::Instant::now();
+        let e = client
+            .post_within(&url, "application/json", b"{}", Duration::from_millis(300))
             .err()
             .unwrap();
         assert!(e.to_string().starts_with("pas de réponse en 0,3 s"), "{e}");

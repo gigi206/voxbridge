@@ -1,7 +1,9 @@
 //! `voxbridge transcribe` : essai des moteurs de reconnaissance sur des
 //! fichiers WAV, au rythme réel (comme un micro). Dictée : un fichier = un
-//! appui, texte et délai après le relâchement. Sous-titres : fichiers
-//! enchaînés (silences entre eux), partiels et finals horodatés.
+//! appui, texte et délai après le relâchement ; un service déclaré reçoit
+//! le fichier entier, comme la dictée le lui envoie au relâchement.
+//! Sous-titres : fichiers enchaînés (silences entre eux), partiels et finals
+//! horodatés.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -11,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
+use voxbridge_core::catalog::{EngineId, Pick};
 use voxbridge_core::config::{Lang, LocalAsr};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_gemini::models::Family;
@@ -18,8 +21,9 @@ use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, NemotronStream, Vad};
 use voxbridge_sherpa::stt::{self as local, CohereDictation, LocalSubtitles, SubtitleModels};
 
+use crate::dictation::listeners::{Hosted, Listener};
 use crate::dictation::{gemini_languages, local::language};
-use crate::secrets;
+use crate::{secrets, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum EngineArg {
@@ -27,6 +31,9 @@ pub enum EngineArg {
     Nemotron,
     /// En sous-titres : Cohere Nano en direct, Cohere pour le texte définitif.
     Cohere,
+    /// Modèle d'écoute d'un service déclaré (`--service`, `--model`) ;
+    /// dictée seulement.
+    Service,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -49,9 +56,13 @@ pub struct TranscribeArgs {
     /// Gemini : mode SMART (mise en forme) au lieu de VERBATIM.
     #[arg(long)]
     smart: bool,
-    /// Gemini : modèle de transcription (voir `voxbridge models`).
+    /// Gemini : modèle de transcription (voir `voxbridge models`) ; service :
+    /// son modèle d'écoute.
     #[arg(long)]
     model: Option<String>,
+    /// Service déclaré (nom ou identifiant) pour `--engine service`.
+    #[arg(long)]
+    service: Option<String>,
     /// Dossier des modèles locaux (défaut : ~/.cache/voxbridge/models/sherpa).
     #[arg(long)]
     models_dir: Option<PathBuf>,
@@ -129,6 +140,28 @@ fn gemini(args: &TranscribeArgs, mode: Mode) -> Result<(GeminiStt, mpsc::Receive
     Ok((stt, rx))
 }
 
+/// Le modèle d'écoute du service déclaré, tel que la dictée l'appelle.
+fn hosted(args: &TranscribeArgs) -> Result<Hosted> {
+    let wanted = args
+        .service
+        .as_deref()
+        .context("--service : nom ou identifiant")?;
+    let model = args
+        .model
+        .clone()
+        .context("--model : modèle d'écoute du service")?;
+    let services = settings::peek().cfg.services;
+    let service = services
+        .iter()
+        .find(|s| s.id == wanted || s.name.eq_ignore_ascii_case(wanted))
+        .with_context(|| format!("service « {wanted} » non déclaré"))?;
+    let pick = Pick::new(EngineId::Service(service.id.clone()), Some(model));
+    match Listener::of(&pick, &services) {
+        Listener::Service(listener) => Ok(Hosted::new(listener)),
+        other => bail!("{}", other.name()),
+    }
+}
+
 fn cohere(args: &TranscribeArgs) -> Result<(CohereWorker, PathBuf)> {
     let lang = local_lang(args, LocalAsr::Cohere)?;
     let worker = CohereWorker::spawn(
@@ -162,7 +195,9 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
     let mut gemini_stt = None;
     let mut nemotron = None;
     let mut cohere_worker = None;
+    let mut service = None;
     match args.engine {
+        EngineArg::Service => service = Some(hosted(args)?),
         EngineArg::Gemini => gemini_stt = Some(gemini(args, Mode::Dictation)?),
         EngineArg::Nemotron => {
             nemotron = Some(
@@ -220,6 +255,16 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
                 let text = dictation.finish().map_err(anyhow::Error::msg)?;
                 (text, t.elapsed())
             }
+            // L'énoncé entier part au relâchement : rien à rejouer au rythme
+            // réel, le délai est celui de la requête.
+            EngineArg::Service => {
+                let hosted = service.as_ref().expect("service prêt");
+                let t = Instant::now();
+                let text = hosted
+                    .transcribe(&samples, &Lang::new(args.lang.clone()))
+                    .unwrap_or_else(|e| format!("[échec : {e}]"));
+                (text, t.elapsed())
+            }
         };
         let name = clip_name(path);
         let line = format!(
@@ -271,6 +316,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
     }
     // Moteur prêt (modèles chargés, connexion lancée) avant l'horloge.
     let mut runner = match args.engine {
+        EngineArg::Service => bail!("un service n'écrit que la dictée (--mode dictee)"),
         EngineArg::Gemini => {
             let (stt, rx) = gemini(args, Mode::Subtitles)?;
             Runner::Gemini(stt, rx)

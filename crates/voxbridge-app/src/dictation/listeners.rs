@@ -115,14 +115,14 @@ impl Listener {
 }
 
 /// Modèle d'écoute d'un service, prêt à transcrire.
-pub(super) struct Hosted {
+pub(crate) struct Hosted {
     listener: ServiceListener,
     audio: AudioService,
 }
 
 impl Hosted {
     /// Sa clé est lue dans le trousseau.
-    pub(super) fn new(listener: ServiceListener) -> Self {
+    pub(crate) fn new(listener: ServiceListener) -> Self {
         let audio = AudioService::new(&listener.address, secrets::service_key(&listener.id));
         Self { listener, audio }
     }
@@ -141,7 +141,7 @@ impl Hosted {
     /// Texte de `samples` (mono, 16 kHz) ; la langue en deux lettres
     /// (Cohere hébergé refuse `fr-FR`, essai S-n), aucune en détection
     /// automatique.
-    pub(super) fn transcribe(&self, samples: &[f32], lang: &Lang) -> Result<String, String> {
+    pub(crate) fn transcribe(&self, samples: &[f32], lang: &Lang) -> Result<String, String> {
         let lang = (!lang.is_auto()).then(|| lang.primary());
         self.audio
             .transcribe(&self.listener.model, lang.as_deref(), samples, STT_RATE)
