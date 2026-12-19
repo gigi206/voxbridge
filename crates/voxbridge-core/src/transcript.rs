@@ -501,6 +501,16 @@ impl Transcript {
         );
     }
 
+    /// La voix provisoire `from` de `track` était la voix `into` : sa
+    /// parole passe sous elle.
+    pub fn same_speaker(&mut self, track: impl Into<Track>, from: u32, into: u32) {
+        self.lane_mut(track)
+            .spans
+            .iter_mut()
+            .filter(|s| s.cluster == from)
+            .for_each(|s| s.cluster = into);
+    }
+
     /// La voix `cluster` de `track` est confirmée : elle reçoit le numéro
     /// suivant.
     pub fn confirm_speaker(&mut self, track: impl Into<Track>, cluster: u32) {
@@ -1401,6 +1411,28 @@ mod tests {
         t.apply(flow_me, &SttEvent::OriginalPartial("Je dis".into()), 3.5);
         assert_eq!(t.original_partial(Voice::Me), None);
         assert!(t.translated(flow_me) && !t.translated(Voice::Me));
+    }
+
+    #[test]
+    fn a_waiting_voice_reads_unknown_then_takes_its_number() {
+        let mut t = Transcript::new();
+        let voices = t.voices_mut(Voice::Them);
+        let (a, b) = (voices.fresh(), voices.fresh());
+        let waiting = voices.provisional();
+        t.apply(Voice::Them, &fin(0, "Je parle.", 0.0, 3.0), 3.0);
+        t.apply(Voice::Them, &fin(1, "Oui.", 2.8, 5.0), 5.0);
+        t.speaker_span(Voice::Them, 0.0, 3.0, a);
+        t.confirm_speaker(Voice::Them, a);
+        t.confirm_speaker(Voice::Them, b);
+        // Voix pas encore reconnue : sa ligne, qui touche A de 0,2 s, se lit
+        // « ? », jamais « A ».
+        t.speaker_span(Voice::Them, 3.0, 5.0, waiting);
+        let reply = &t.entries()[1];
+        assert_eq!(t.speaker(reply), Some(Speaker::Unknown));
+        // Reconnue : c'était B.
+        t.same_speaker(Voice::Them, waiting, b);
+        assert_eq!(t.speaker(&t.entries()[1]), Some(Speaker::Number(2)));
+        assert_eq!(t.speaker(&t.entries()[0]), Some(Speaker::Number(1)));
     }
 
     #[test]

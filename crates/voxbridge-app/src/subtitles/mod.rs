@@ -46,7 +46,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use voxbridge_core::config::{AppConfig, Lang, LocalAsr, SpeakerEngine, SubtitleEngine};
-use voxbridge_core::speakers::{Assignment, Bridge, Clusters, Turns};
+use voxbridge_core::speakers::{Assignment, Bridge, Clusters, Settled, Turns};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_core::transcript::{Transcript, Voice};
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
@@ -967,14 +967,14 @@ impl VoiceWorker {
                 let mut voices = match &mut split {
                     Some(VoiceSplit::Tracked { bridge, .. }) => bridge.settle(known),
                     Some(VoiceSplit::Prints(_)) => assign(known, printed),
-                    None => Attributed::new(),
+                    None => Settled::default(),
                 };
                 if let Some(mut bridge) = retired {
                     voices.extend(bridge.settle(known));
                     bridge.learn(known);
                 }
-                changed |= !voices.is_empty();
-                attribute(&mut transcript, self.voice, &voices, origin);
+                changed |= !voices.spans.is_empty() || !voices.same.is_empty();
+                attribute(&mut transcript, self.voice, voices, origin);
                 let at = self.t0.elapsed().as_secs_f64();
                 for event in out {
                     match shift(event, id_base, (engine_from as f64) / RATE as f64) {
@@ -1076,7 +1076,7 @@ impl VoiceWorker {
         if let (Some(origin), Some(mut bridge)) = (origin, bridge) {
             let mut transcript = self.writer.lock();
             let voices = bridge.settle(transcript.voices_mut(self.voice));
-            attribute(&mut transcript, self.voice, &voices, origin);
+            attribute(&mut transcript, self.voice, voices, origin);
             bridge.learn(transcript.voices_mut(self.voice));
         }
         let last = match &mut engine {
@@ -1126,28 +1126,30 @@ impl VoiceWorker {
 /// Voix de la parole (échantillons de la voie, dont le flux commence à
 /// `origin`).
 /// Voix de la séance (`known`) de chaque phrase et son empreinte.
-fn assign(known: &mut Clusters, printed: Vec<(Range<usize>, Vec<f32>)>) -> Attributed {
-    printed
+fn assign(known: &mut Clusters, printed: Vec<(Range<usize>, Vec<f32>)>) -> Settled {
+    let spans = printed
         .into_iter()
         .map(|(r, e)| {
             let at = known.assign(&e, r.len() as f64 / RATE as f64);
             (r, at)
         })
-        .collect()
+        .collect();
+    Settled {
+        spans,
+        same: Vec::new(),
+    }
 }
 
-fn attribute(
-    transcript: &mut Transcript,
-    voice: Voice,
-    voices: &[(Range<usize>, Assignment)],
-    origin: f64,
-) {
+fn attribute(transcript: &mut Transcript, voice: Voice, voices: Settled, origin: f64) {
     let clock = |at: usize| origin + at as f64 / RATE as f64;
-    for (r, at) in voices {
+    for (r, at) in voices.spans {
         transcript.speaker_span(voice, clock(r.start), clock(r.end), at.cluster);
         if at.confirmed_now {
             transcript.confirm_speaker(voice, at.cluster);
         }
+    }
+    for (from, into) in voices.same {
+        transcript.same_speaker(voice, from, into);
     }
 }
 

@@ -129,14 +129,26 @@ impl Clusters {
             .map(|(i, _)| i as u32)
     }
 
+    /// Voix provisoire, sans empreinte ni confirmation : la parole d'une voix
+    /// suivie pas encore reconnue s'écrit sous elle (« ? »).
+    pub fn provisional(&mut self) -> u32 {
+        self.centres.push(Centre::default());
+        (self.centres.len() - 1) as u32
+    }
+
+    /// La voix `cluster` est confirmée (par un suivi en continu).
+    pub fn confirm(&mut self, cluster: u32) {
+        if let Some(centre) = self.centres.get_mut(cluster as usize) {
+            centre.confirmed = true;
+        }
+    }
+
     /// Voix nouvelle, confirmée par un suivi en continu ; sans empreinte tant
     /// que [`Self::remember`] ne lui en donne pas.
     pub fn fresh(&mut self) -> u32 {
-        self.centres.push(Centre {
-            confirmed: true,
-            ..Centre::default()
-        });
-        (self.centres.len() - 1) as u32
+        let cluster = self.provisional();
+        self.confirm(cluster);
+        cluster
     }
 
     /// Empreinte `print` de `seconds` de parole de la voix `cluster`.
@@ -171,8 +183,10 @@ const SEGMENT_MAX: usize = 10 * RATE;
 /// Rattache les voix d'un suivi en continu (Nemotron 3 Diarization, qui
 /// numérote de zéro à chaque démarrage) aux voix de la séance. Une voix
 /// suivie confirmée est reconnue à l'empreinte de ses [`CONFIRM_SECONDS`]
-/// premières secondes, ou devient une voix nouvelle ; sa parole n'est écrite
-/// qu'ensuite. Deux voix d'une même relance ne deviennent jamais une seule
+/// premières secondes, ou devient une voix nouvelle ; en attendant, sa
+/// parole s'écrit sous une voix provisoire (« ? », jamais sous une voisine),
+/// qui passe ensuite sous la voix décidée. Deux voix d'une même relance ne
+/// deviennent jamais une seule
 /// (le suivi les a distinguées). En fin de relance, chaque voix laisse
 /// l'empreinte de sa personne majoritaire (ses morceaux ≥ 1 s regroupés, le
 /// plus gros groupe) : un suivi qui mêle deux personnes dans une voix n'en
@@ -193,11 +207,29 @@ pub struct Bridge {
     out: Vec<(Range<usize>, Assignment)>,
 }
 
+/// Ce que les voix entendues font écrire dans la séance.
+#[derive(Debug, Default)]
+pub struct Settled {
+    /// Parole et sa voix (confirmée à ce moment ou non).
+    pub spans: Vec<(Range<usize>, Assignment)>,
+    /// Voix provisoires reconnues, à remplacer : (provisoire, voix).
+    pub same: Vec<(u32, u32)>,
+}
+
+impl Settled {
+    pub fn extend(&mut self, other: Settled) {
+        self.spans.extend(other.spans);
+        self.same.extend(other.same);
+    }
+}
+
 #[derive(Debug, Default)]
 struct Followed {
     /// Voix de la séance, une fois reconnue ou déclarée nouvelle.
     id: Option<u32>,
-    /// Parole en attente de cette décision (et sa confirmation).
+    /// Voix provisoire de la séance d'ici là.
+    provisional: Option<u32>,
+    /// Parole pas encore écrite (et sa confirmation).
     held: Vec<(Range<usize>, bool)>,
     /// Son de ses premières secondes, pour la reconnaître.
     first: Vec<f32>,
@@ -294,40 +326,62 @@ impl Bridge {
         self.listen(&[], usize::MAX, audio, embed);
     }
 
-    /// Décide des voix en attente avec `known`, les voix de la séance ; rend
+    /// Décide des voix confirmées avec `known`, les voix de la séance ; rend
     /// la parole à écrire, avec les numéros de la séance.
-    pub fn settle(&mut self, known: &mut Clusters) -> Vec<(Range<usize>, Assignment)> {
+    pub fn settle(&mut self, known: &mut Clusters) -> Settled {
         let recognize = self.recognize;
         let mut taken: Vec<u32> = self.voices.iter().filter_map(|v| v.id).collect();
-        let mut out = std::mem::take(&mut self.out);
+        let mut settled = Settled {
+            spans: std::mem::take(&mut self.out),
+            same: Vec::new(),
+        };
         for voice in &mut self.voices {
             if voice.id.is_some() || voice.held.is_empty() {
                 continue;
             }
-            let cluster = if recognize {
-                let Some(print) = voice.print.take() else {
-                    continue;
-                };
-                print
-                    .and_then(|p| known.recognize(&p, &taken))
-                    .unwrap_or_else(|| known.fresh())
-            } else {
-                known.fresh()
-            };
-            taken.push(cluster);
-            voice.id = Some(cluster);
-            voice.first = Vec::new();
-            out.extend(voice.held.drain(..).map(|(range, confirmed_now)| {
-                (
-                    range,
-                    Assignment {
-                        cluster,
-                        confirmed_now,
+            let decided = match (recognize, voice.print.take()) {
+                (false, _) => Some(known.fresh()),
+                // Pas encore confirmée.
+                (true, None) => None,
+                (true, Some(print)) => Some(
+                    match (
+                        print.and_then(|p| known.recognize(&p, &taken)),
+                        voice.provisional,
+                    ) {
+                        (Some(id), provisional) => {
+                            settled.same.extend(provisional.map(|p| (p, id)));
+                            id
+                        }
+                        (None, Some(p)) => {
+                            known.confirm(p);
+                            p
+                        }
+                        (None, None) => known.fresh(),
                     },
-                )
-            }));
+                ),
+            };
+            let cluster = match decided {
+                Some(id) => {
+                    taken.push(id);
+                    voice.id = Some(id);
+                    voice.first = Vec::new();
+                    id
+                }
+                None => *voice.provisional.get_or_insert_with(|| known.provisional()),
+            };
+            settled
+                .spans
+                .extend(voice.held.drain(..).map(|(range, confirmed_now)| {
+                    (
+                        range,
+                        Assignment {
+                            cluster,
+                            confirmed_now,
+                        },
+                    )
+                }));
         }
-        out
+        settled
     }
 
     /// Fin de la relance : chaque voix rattachée laisse à `known`
@@ -610,6 +664,15 @@ mod tests {
         let mut tracker = Turns::default();
         let mut bridge = Bridge::new(recognize);
         let mut written: Vec<(Range<usize>, Assignment)> = Vec::new();
+        let mut write = |s: Settled| {
+            written.extend(s.spans);
+            for (from, into) in s.same {
+                written
+                    .iter_mut()
+                    .filter(|w| w.1.cluster == from)
+                    .for_each(|w| w.1.cluster = into);
+            }
+        };
         let at = |s: f64| (s * RATE as f64) as usize;
         let spans: Vec<(Range<usize>, u32)> =
             turns.iter().map(|t| (at(t.0)..at(t.1), t.2)).collect();
@@ -618,12 +681,12 @@ mod tests {
         for upto in (RATE..=end).step_by(RATE).chain([end]) {
             let heard = tracker.update(&spans, upto);
             bridge.listen(&heard, upto, |r| world.audio(r), World::embed);
-            written.extend(bridge.settle(known));
+            write(bridge.settle(known));
         }
         bridge.end(|r| world.audio(r), World::embed);
-        written.extend(bridge.settle(known));
+        write(bridge.settle(known));
         bridge.learn(known);
-        // Voix de la séance de chaque vraie voix (parole écrite seulement).
+        // Voix de la séance de chaque vraie voix.
         let mut out: Vec<(usize, u32)> = Vec::new();
         for (r, a) in &written {
             let who = World::embed(&world.audio(r.clone()))
@@ -635,6 +698,11 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    /// Voix de la séance de la vraie voix `who`.
+    fn of(run: &[(usize, u32)], who: usize) -> Vec<u32> {
+        run.iter().filter(|r| r.0 == who).map(|r| r.1).collect()
     }
 
     #[test]
@@ -651,7 +719,8 @@ mod tests {
             ],
             true,
         );
-        assert_eq!(first, [(0, 0), (1, 1)]);
+        let (a, b) = (of(&first, 0), of(&first, 1));
+        assert!(a.len() == 1 && b.len() == 1 && a != b, "{first:?}");
         // Relance 2 : le suivi renumérote ; B parle d'abord, puis C, nouvelle,
         // puis A revient après eux.
         let second = run(
@@ -666,30 +735,48 @@ mod tests {
             ],
             true,
         );
-        assert_eq!(second, [(0, 0), (1, 1), (2, 2)]);
+        let c = of(&second, 2);
+        assert_eq!((of(&second, 0), of(&second, 1)), (a.clone(), b.clone()));
+        assert!(c.len() == 1 && c != a && c != b, "{second:?}");
         // Le suivi compte A deux fois dans une relance : deux voix, jamais
         // une seule.
         let third = run(&mut known, &[(0.0, 6.0, 0, 0), (6.5, 12.5, 1, 0)], true);
-        assert_eq!(third, [(0, 0), (0, 3)]);
+        let twice = of(&third, 0);
+        assert_eq!(twice.len(), 2, "{third:?}");
+        assert!(twice.contains(&a[0]) && !twice.contains(&b[0]) && !twice.contains(&c[0]));
     }
 
     #[test]
-    fn nothing_is_written_before_the_voice_is_known() {
+    fn an_undecided_voice_is_written_as_unknown_never_as_its_neighbour() {
+        let mut known = Clusters::new();
+        // A parle 6 s (reconnue) ; B ne dit qu'une réponse brève de 2 s.
+        let done = run(&mut known, &[(0.0, 6.0, 0, 0), (6.0, 8.0, 1, 1)], true);
+        let (a, b) = (of(&done, 0), of(&done, 1));
+        assert!(a.len() == 1 && b.len() == 1 && a != b, "{done:?}");
+        // B reste une voix provisoire, jamais confirmée : « ? ».
+        assert_eq!(known.confirmed(), 1);
+    }
+
+    #[test]
+    fn a_voice_waits_under_a_provisional_number() {
         let mut known = Clusters::new();
         let world = World::new(&[(0.0, 4.0, 0)]);
         let mut tracker = Turns::default();
         let mut bridge = Bridge::new(true);
-        // 4 s : pas encore confirmée, rien d'écrit.
+        // 4 s : pas encore confirmée, écrite sous une voix provisoire.
         let heard = tracker.update(&[(0..4 * RATE, 0)], 4 * RATE);
         bridge.listen(&heard, 4 * RATE, |r| world.audio(r), World::embed);
-        assert!(bridge.settle(&mut known).is_empty());
+        let waiting = bridge.settle(&mut known);
+        assert_eq!(waiting.spans.len(), 1);
+        assert!(waiting.same.is_empty() && !waiting.spans[0].1.confirmed_now);
+        assert_eq!(known.confirmed(), 0);
         // Sans modèle d'empreinte : une voix nouvelle dès sa première parole,
         // confirmée par le suivi comme avant.
         let mut bridge = Bridge::new(false);
         bridge.listen(&heard, 4 * RATE, |r| world.audio(r), |_| None);
-        let written = bridge.settle(&mut known);
+        let written = bridge.settle(&mut known).spans;
         assert_eq!(written.len(), 1);
-        assert_eq!(written[0].1.cluster, 0);
+        assert_eq!(written[0].1.cluster, 1);
         assert!(!written[0].1.confirmed_now);
     }
 
