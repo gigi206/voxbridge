@@ -21,6 +21,7 @@ mod outgoing;
 mod overlay;
 mod reader;
 mod recap;
+mod seance;
 mod secrets;
 mod services;
 mod settings;

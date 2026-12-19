@@ -394,6 +394,14 @@ impl Auto {
         }
     }
 
+    /// Répliques déjà écrites au démarrage (la séance continue d'un arrêt à
+    /// l'autre) : vues, jamais réexaminées ; seules les suivantes comptent.
+    pub fn seen(&mut self, t: &Transcript) {
+        for r in replies_with(t, false) {
+            self.analysed.extend(r.segments);
+        }
+    }
+
     /// Sans tri : la demande à envoyer à `now`, s'il y en a une.
     pub fn next(&mut self, t: &Transcript, now: f64) -> Option<CardsRequest> {
         debug_assert!(self.triage.is_none(), "avec tri, passer par step");
@@ -1202,6 +1210,20 @@ mod tests {
         assert!(auto.next(&t, 11.9).is_none());
         let req = auto.next(&t, 12.0).expect("attente maximale");
         assert_eq!((req.from, req.upto), (1, 1));
+    }
+
+    #[test]
+    fn replies_already_there_at_the_start_are_not_analysed_again() {
+        let mut t = Transcript::new();
+        t.apply(Voice::Them, &fin(0, "Avant l'arrêt.", 0.0, 3.0), 4.0);
+        let mut auto = Auto::with_triage();
+        auto.seen(&t);
+        // Bien après l'attente maximale : rien à juger.
+        assert!(matches!(auto.step(&t, 60.0), AutoStep::Wait));
+        t.apply(Voice::Them, &fin(1, "Après la reprise.", 70.0, 72.0), 73.0);
+        let items = judged(auto.step(&t, 90.0));
+        let segments: Vec<&[SegmentKey]> = items.iter().map(|i| i.segments.as_slice()).collect();
+        assert_eq!(segments, [[(Track::from(Voice::Them), 1)].as_slice()]);
     }
 
     fn judged(step: AutoStep) -> Vec<TriageItem> {

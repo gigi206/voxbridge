@@ -14,11 +14,12 @@ use serde_json::{Value, json};
 use voxbridge_core::config::{DecisionRef, EndpointError, TextEndpoint, TriageConfig};
 use voxbridge_core::transcript::Voice;
 
-use super::runner::{AssistantRunner, RunnerOptions, lock_view};
+use super::runner::{AssistantRunner, RunnerOptions, SharedView, lock_view};
 use super::screen::kind_label;
 use super::{AssistantEvent, AssistantSettings, Source, TextAccess};
+use crate::seance::lock_transcript;
+use crate::subtitles::Subtitles;
 use crate::subtitles::cli::{Companion, SubtitlesArgs, run_with};
-use crate::subtitles::{Subtitles, lock_transcript};
 use crate::{secrets, settings};
 
 #[derive(Debug, clap::Args)]
@@ -487,7 +488,8 @@ impl Companion for AssistantCli {
                 forward: Some(tx),
                 notify: Arc::new(|| {}),
             };
-            match AssistantRunner::start(Source::of(session), settings, options) {
+            let view = SharedView::default();
+            match AssistantRunner::start(Source::of(session), settings, options, view) {
                 Ok(r) => {
                     self.runner = Some(r);
                     self.events = Some(rx);

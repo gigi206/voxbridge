@@ -30,7 +30,7 @@ pub const NOTICE_HIDE_AFTER: f64 = 6.0;
 /// réunies.
 const CARD_BATCH: f64 = 1.0;
 /// Réponses montrées gardées au plus (les plus anciennes partent).
-const MAX_GIVEN: usize = 100;
+pub(crate) const MAX_GIVEN: usize = 100;
 
 pub fn kind_label(kind: CardKind) -> &'static str {
     match kind {

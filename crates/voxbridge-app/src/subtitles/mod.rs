@@ -37,7 +37,7 @@ mod translated;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,7 @@ use crate::dictation::{gemini_languages, local::language};
 use crate::flows::{SharedPw, lock};
 use crate::i18n::{self, tr};
 use crate::overlay::SharedOverlay;
+use crate::seance::{Access, SharedTranscript, Writer};
 
 const RATE: usize = STT_RATE as usize;
 /// Bloc donné aux moteurs : 100 ms.
@@ -185,8 +186,6 @@ pub enum SubtitleEvent {
     Overlay(String),
 }
 
-pub type SharedTranscript = Arc<Mutex<Transcript>>;
-
 /// Crête du son reçu au dernier passage, par voie (bits d'un f32, 0 à 1) ;
 /// le silence ajouté pour tenir l'horloge n'y compte pas.
 type Levels = Arc<[AtomicU32; 2]>;
@@ -196,10 +195,6 @@ fn level_slot(voice: Voice) -> usize {
         Voice::Them => 0,
         Voice::Me => 1,
     }
-}
-
-pub fn lock_transcript(t: &SharedTranscript) -> MutexGuard<'_, Transcript> {
-    t.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Session en cours : captures et fils des voies.
@@ -224,11 +219,13 @@ pub struct Subtitles {
 }
 
 impl Subtitles {
-    /// Démarre les captures puis un fil par voie (le moteur s'y charge).
-    /// `notify` est appelé à chaque changement de la transcription.
+    /// Démarre les captures puis un fil par voie (le moteur s'y charge),
+    /// qui écrit dans la séance. `notify` est appelé à chaque changement de
+    /// la transcription.
     pub fn start(
         pw: SharedPw,
         settings: SubtitleSettings,
+        seance: Access,
         key: Option<String>,
         events: mpsc::Sender<SubtitleEvent>,
         notify: Arc<dyn Fn() + Send + Sync>,
@@ -241,9 +238,9 @@ impl Subtitles {
             )
             .into());
         }
-        let transcript: SharedTranscript = Arc::default();
+        let transcript = seance.transcript();
         let stop = Arc::new(AtomicBool::new(false));
-        let t0 = Instant::now();
+        let t0 = seance.t0();
         let has_app = settings
             .voices
             .iter()
@@ -286,11 +283,12 @@ impl Subtitles {
                 }
             }
             session.captures.push(source.clone());
+            let translate = settings.translate.clone().filter(|_| *voice == Voice::Them);
             let worker = VoiceWorker {
                 voice: *voice,
                 lang: lang.clone(),
                 consumer,
-                transcript: transcript.clone(),
+                writer: seance.writer(*voice, translate.is_some()),
                 events: events.clone(),
                 notify: notify.clone(),
                 stop: stop.clone(),
@@ -302,7 +300,7 @@ impl Subtitles {
                 engine: settings.engine,
                 fallback: settings.fallback,
                 model: settings.transcribe_model.clone(),
-                translate: settings.translate.clone().filter(|_| *voice == Voice::Them),
+                translate,
                 translate_model: settings.translate_model.clone(),
                 key: key.clone(),
             };
@@ -445,7 +443,8 @@ struct VoiceWorker {
     voice: Voice,
     lang: Lang,
     consumer: rtrb::Consumer<f32>,
-    transcript: SharedTranscript,
+    /// Sa piste dans la séance.
+    writer: Writer,
     events: mpsc::Sender<SubtitleEvent>,
     notify: Arc<dyn Fn() + Send + Sync>,
     stop: Arc<AtomicBool>,
@@ -772,7 +771,7 @@ impl VoiceWorker {
                 // Début du flux : premier son reçu (ou entrée muette au départ).
                 None if !pending.is_empty() || now - last_input >= GAP_GRACE => {
                     let at = (session - pending.len() as f64 / RATE as f64).max(0.0);
-                    lock_transcript(&self.transcript).set_origin(self.voice, at);
+                    self.writer.lock().set_origin(self.voice, at);
                     origin = Some(at);
                     at
                 }
@@ -906,7 +905,7 @@ impl VoiceWorker {
             let mut changed = !marks.is_empty() || !voices.is_empty();
             let mut failed = None;
             {
-                let mut transcript = lock_transcript(&self.transcript);
+                let mut transcript = self.writer.lock();
                 for (started, at) in marks {
                     transcript.speech(self.voice, started, at);
                 }
@@ -1001,7 +1000,7 @@ impl VoiceWorker {
             voices = heard(diarizer.finish(VOICES_FINISH), turns).0;
         }
         if let Some(origin) = origin {
-            let mut transcript = lock_transcript(&self.transcript);
+            let mut transcript = self.writer.lock();
             attribute(&mut transcript, self.voice, &voices, origin);
         }
         let last = match &mut engine {
@@ -1039,7 +1038,7 @@ impl VoiceWorker {
         };
         if !last.is_empty() {
             let at = self.t0.elapsed().as_secs_f64();
-            let mut transcript = lock_transcript(&self.transcript);
+            let mut transcript = self.writer.lock();
             for event in last {
                 let event = shift(event, id_base, (engine_from as f64) / RATE as f64);
                 transcript.apply(self.voice, &event, at);

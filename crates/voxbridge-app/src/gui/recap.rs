@@ -9,7 +9,7 @@ use voxbridge_core::usages::{self, Sink};
 use super::VoxApp;
 use crate::i18n::tr;
 use crate::recap::{Recap, targets};
-use crate::subtitles::lock_transcript;
+use crate::seance::lock_transcript;
 
 pub(super) struct Exchange {
     /// Aucune question : un résumé.
@@ -43,9 +43,7 @@ impl VoxApp {
     /// Demande un résumé (`question` vide) ou pose une question sur la
     /// conversation ; la réponse s'ajoute aux échanges.
     pub(super) fn recap_ask(&mut self, question: Option<String>, ctx: &egui::Context) {
-        let Some(transcript) = self.subtitles.transcript.clone() else {
-            return;
-        };
+        let transcript = self.seance.transcript();
         let request: Option<Request> = {
             let t = lock_transcript(&transcript);
             match &question {

@@ -17,8 +17,9 @@ use super::{VoxApp, languages};
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
+use crate::seance::lock_transcript;
+use crate::subtitles::Source;
 use crate::subtitles::overlay::{speaker_colors, voice_color};
-use crate::subtitles::{Source, lock_transcript};
 use crate::theme::{pal, regular, semibold};
 
 const ACTIVITY: Activity = Activity::Conversation;
@@ -84,17 +85,17 @@ impl VoxApp {
         self.page_title(ui, ACTIVITY, title, 170.0, |app, ui| {
             app.conversation_button(ui, ctx, blocked);
         });
-        // Session finie : elle reste devant (résumé, questions,
-        // enregistrement) jusqu'au prochain démarrage ; les réglages suivent.
-        if self.subtitles.transcript.is_some() {
+        // Séance arrêtée : elle reste devant (résumé, questions,
+        // enregistrement) jusqu'à « Nouvelle séance » ; les réglages suivent.
+        if self.seance.started_at().is_some() {
             ui.add_space(18.0);
             self.live_area(ui, ctx);
             ui.add_space(30.0);
             ui.label(
                 RichText::new(tr(
-                    "Prochaine conversation",
-                    "Next conversation",
-                    "下一次对话",
+                    "Reprendre la conversation",
+                    "Resume the conversation",
+                    "继续对话",
                 ))
                 .font(semibold(18.0))
                 .color(pal().text),
@@ -217,7 +218,7 @@ impl VoxApp {
             kit::callout(ui, p.warn, e);
             ui.add_space(10.0);
         }
-        let voices = self.subtitles.voice_views();
+        let voices = self.subtitles.voice_views(&self.seance);
         // Session finie : pourquoi une voie s'est arrêtée.
         if phase == Phase::Idle {
             for v in &voices {
@@ -228,7 +229,7 @@ impl VoxApp {
             }
         }
         let view = self.cfg.subtitles.translated_view;
-        let history = self.subtitles.history(view, p);
+        let history = self.subtitles.history(&self.seance, view, p);
         egui::Frame::new()
             .fill(p.surface)
             .stroke(Stroke::new(1.0, p.border))
@@ -262,7 +263,7 @@ impl VoxApp {
                 ui.painter().circle_filled(r.center(), 4.0, p.live);
             }
             let title = match phase {
-                Phase::Idle => tr("Dernière conversation", "Last conversation", "上一次对话"),
+                Phase::Idle => tr("Séance en pause", "Session paused", "会话已暂停"),
                 Phase::Starting => tr("Démarrage…", "Starting…", "正在启动…"),
                 Phase::Running => tr("En direct", "Live", "实时"),
                 Phase::Stopping => tr("Arrêt…", "Stopping…", "正在停止…"),
@@ -424,11 +425,9 @@ impl VoxApp {
     /// Un champ par voix reconnue de l'appli, pour lui donner un nom.
     fn speaker_names_row(&mut self, ui: &mut Ui) {
         let p = pal();
-        let Some(t) = &self.subtitles.transcript else {
-            return;
-        };
+        let t = self.seance.transcript();
         let mut names: Vec<String> = {
-            let t = lock_transcript(t);
+            let t = lock_transcript(&t);
             (1..=t.speakers(Voice::Them))
                 .map(|n| t.speaker_name(Voice::Them, n).to_owned())
                 .collect()
@@ -465,7 +464,7 @@ impl VoxApp {
                     .desired_width(130.0)
                     .text_color(color);
                 if ui.add(field).changed() {
-                    lock_transcript(t).name_speaker(Voice::Them, i + 1, name);
+                    lock_transcript(&t).name_speaker(Voice::Them, i + 1, name);
                 }
             }
         });
@@ -577,12 +576,14 @@ impl VoxApp {
             });
     }
 
-    /// Enregistrer (.txt ou .srt), le nombre de phrases, le résultat.
+    /// Enregistrer (.txt ou .srt), « Nouvelle séance », le nombre de
+    /// phrases, le résultat.
     fn save_row(&mut self, ui: &mut Ui, phase: Phase, h: &HistoryView) {
         let p = pal();
         // Pendant l'ouverture ou l'arrêt, la transcription n'est pas complète.
         let can_save = h.total > 0 && matches!(phase, Phase::Idle | Phase::Running);
         let mut wanted = None;
+        let mut renew = false;
         ui.horizontal(|ui| {
             let resp = kit::button(
                 ui,
@@ -646,6 +647,7 @@ impl VoxApp {
                     }
                 }
             });
+            renew = new_seance_button(ui, phase == Phase::Idle);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let count = match h.total {
                     0 => String::new(),
@@ -665,7 +667,11 @@ impl VoxApp {
             } else {
                 Wording::Original
             };
-            self.subtitles.save_as(ext, wording);
+            self.subtitles.save_as(&self.seance, ext, wording);
+        }
+        if renew {
+            self.new_seance();
+            return;
         }
         match self.subtitles.saved() {
             Some(Ok(path)) => {
@@ -690,9 +696,9 @@ impl VoxApp {
             kit::hint(
                 ui,
                 tr(
-                    "Gardée en mémoire jusqu'au prochain démarrage : rien n'est écrit sur le disque sans « Enregistrer ».",
-                    "Kept in memory until the next start: nothing is written to disk without “Save”.",
-                    "保留在内存中直到下次开始：不点“保存”就不会写入磁盘。",
+                    "Gardée en mémoire jusqu'à « Nouvelle séance », arrêts et reprises compris : rien n'est écrit sur le disque sans « Enregistrer ».",
+                    "Kept in memory until “New session”, through stops and restarts: nothing is written to disk without “Save”.",
+                    "保留在内存中直到点“新会话”，停止和重新开始都不影响：不点“保存”就不会写入磁盘。",
                 ),
             );
         }
@@ -1409,6 +1415,58 @@ fn catalog_listen(app: &VoxApp) -> Option<EngineId> {
     app.chain(ACTIVITY)
         .step(Slot::Listen)
         .map(|s| s.pick.engine.clone())
+}
+
+/// « Nouvelle séance », confirmée dans sa bulle ; `idle` : rien ne tourne.
+/// Vrai : effacer la séance.
+fn new_seance_button(ui: &mut Ui, idle: bool) -> bool {
+    let mut confirmed = false;
+    let resp = kit::button(
+        ui,
+        icons::PLUS,
+        tr("Nouvelle séance", "New session", "新会话"),
+        Button::Quiet,
+        idle,
+    )
+    .on_disabled_hover_text(tr(
+        "Arrêtez d'abord la conversation : d'ici là, la séance continue.",
+        "Stop the conversation first: until then, the session goes on.",
+        "请先停止对话：在此之前，会话会继续。",
+    ));
+    popup_under(&resp, |ui| {
+        kit::popup_title(
+            ui,
+            tr("Nouvelle séance", "New session", "新会话"),
+            tr(
+                "Les phrases, le résumé, les questions et les réponses de l'assistant sont effacés de la mémoire. Enregistrez d'abord ce que vous voulez garder.",
+                "The sentences, summary, questions and assistant answers are cleared from memory. Save first what you want to keep.",
+                "句子、摘要、提问和助手的回答都会从内存中清除。请先保存想保留的内容。",
+            ),
+        );
+        if kit::choice(
+            ui,
+            false,
+            tr(
+                "Effacer et repartir de zéro",
+                "Clear and start over",
+                "清除并重新开始",
+            ),
+            tr(
+                "La prochaine conversation commence une séance vide.",
+                "The next conversation starts an empty session.",
+                "下一次对话将从空白会话开始。",
+            ),
+            None,
+            None,
+            true,
+        )
+        .clicked()
+        {
+            confirmed = true;
+            ui.close();
+        }
+    });
+    confirmed
 }
 
 #[cfg(test)]

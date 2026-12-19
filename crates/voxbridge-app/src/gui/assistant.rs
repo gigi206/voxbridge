@@ -54,6 +54,12 @@ pub(super) struct AssistantUi {
 }
 
 impl AssistantUi {
+    /// Nouvelle séance : l'historique de l'assistant repart de zéro.
+    pub(super) fn new_seance(&mut self) {
+        self.view = None;
+        self.error = None;
+    }
+
     /// Une clé a changé : relire le trousseau, refaire l'essai du tri.
     pub(super) fn keys_changed(&mut self) {
         self.keys.clear();
@@ -280,11 +286,10 @@ impl VoxApp {
                 };
                 let settings =
                     AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
-                match AssistantRunner::start(Source::of(session), settings, options) {
-                    Ok(runner) => {
-                        a.view = Some(runner.view());
-                        a.runner = Some(runner);
-                    }
+                // L'historique de la séance continue d'un lancement à l'autre.
+                let view = a.view.get_or_insert_with(SharedView::default).clone();
+                match AssistantRunner::start(Source::of(session), settings, options, view) {
+                    Ok(runner) => a.runner = Some(runner),
                     Err(e) => a.error = Some(e),
                 }
             }
@@ -308,7 +313,6 @@ impl VoxApp {
     pub(super) fn start_assistant(&mut self, ctx: &egui::Context) {
         let a = &mut self.assistant;
         a.error = None;
-        a.view = None;
         a.pending = true;
         if !self.subtitles.busy() {
             self.start_subtitles(ctx);

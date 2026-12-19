@@ -321,6 +321,8 @@ struct VoxApp {
     welcome: welcome_page::WelcomeUi,
     dictation: dictation::DictationUi,
     subtitles: subtitles::SubtitlesUi,
+    /// Ce qui s'est dit depuis « Nouvelle séance » (la Conversation l'écrit).
+    seance: crate::seance::Seance,
     assistant: assistant::AssistantUi,
     /// Raccourcis globaux (dictée, assistant) : ouverts tant que l'une des
     /// deux fonctions tourne.
@@ -441,6 +443,7 @@ impl VoxApp {
             welcome: Default::default(),
             dictation: dictation::DictationUi::default(),
             subtitles: subtitles::SubtitlesUi::default(),
+            seance: Default::default(),
             assistant: assistant::AssistantUi::default(),
             shortcuts: None,
             tray: None,

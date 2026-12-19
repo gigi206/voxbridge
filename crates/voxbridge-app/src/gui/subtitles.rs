@@ -20,10 +20,10 @@ use voxbridge_sherpa::asr::AsrModel;
 use super::VoxApp;
 use super::local_models::LocalModel;
 use super::recap::RecapUi;
+use crate::seance::{Seance, lock_transcript};
 use crate::subtitles::overlay::speaker_color;
 use crate::subtitles::{
-    SOUND_HOLD, SOUND_PEAK, SharedTranscript, Source, SubtitleEvent, SubtitleSettings, Subtitles,
-    lock_transcript,
+    SOUND_HOLD, SOUND_PEAK, Source, SubtitleEvent, SubtitleSettings, Subtitles,
 };
 use crate::{secrets, theme};
 
@@ -56,9 +56,7 @@ struct VoiceState {
 pub(super) struct SubtitlesUi {
     session: Session,
     events: Option<mpsc::Receiver<SubtitleEvent>>,
-    /// Transcription de la dernière session, gardée après l'arrêt.
-    pub(super) transcript: Option<SharedTranscript>,
-    /// Résumés et questions sur cette transcription.
+    /// Résumés et questions sur la séance.
     pub(super) recap: RecapUi,
     /// Passage cité montré dans l'historique, au lieu des dernières phrases.
     cited: Option<recap::Line>,
@@ -71,8 +69,6 @@ pub(super) struct SubtitlesUi {
     /// Superposition impossible ou arrêtée.
     overlay: Option<String>,
     saved: Option<Result<PathBuf, String>>,
-    /// Démarrage de la session (heure locale) : nom des enregistrements.
-    started: Option<chrono::DateTime<chrono::Local>>,
 }
 
 impl Default for SubtitlesUi {
@@ -80,7 +76,6 @@ impl Default for SubtitlesUi {
         Self {
             session: Session::Idle,
             events: None,
-            transcript: None,
             recap: RecapUi::default(),
             cited: None,
             scroll_to_cited: false,
@@ -89,7 +84,6 @@ impl Default for SubtitlesUi {
             error: None,
             overlay: None,
             saved: None,
-            started: None,
         }
     }
 }
@@ -112,16 +106,14 @@ pub(super) enum Phase {
 
 impl SubtitlesUi {
     /// Voies de la session (en cours ou finie) et leur état.
-    pub(super) fn voice_views(&self) -> Vec<VoiceView> {
+    pub(super) fn voice_views(&self, seance: &Seance) -> Vec<VoiceView> {
         let session = self.session();
+        let transcript = seance.transcript();
         self.voices
             .iter()
             .map(|(voice, source)| {
                 let state = &self.states[slot(*voice)];
-                let speakers = self
-                    .transcript
-                    .as_ref()
-                    .map_or(0, |t| lock_transcript(t).speakers(*voice));
+                let speakers = lock_transcript(&transcript).speakers(*voice);
                 let db = session.map(|s| {
                     let peak = s.level(*voice);
                     if peak > 0.0 {
@@ -171,26 +163,27 @@ impl SubtitlesUi {
         self.saved.as_ref()
     }
 
-    /// Enregistre la conversation (`ext` : srt ou txt).
-    pub(super) fn save_as(&mut self, ext: &str, wording: Wording) {
-        if let Some(t) = &self.transcript {
-            self.saved = Some(save(
-                &lock_transcript(t),
-                &file_stem(self.started),
-                ext,
-                wording,
-            ));
-        }
+    /// Enregistre la séance (`ext` : srt ou txt).
+    pub(super) fn save_as(&mut self, seance: &Seance, ext: &str, wording: Wording) {
+        self.saved = Some(save(
+            &lock_transcript(&seance.transcript()),
+            &file_stem(seance.started_at()),
+            ext,
+            wording,
+        ));
     }
 
     /// Phrases à montrer : les `SHOWN` dernières, ou autour du passage
     /// cité ; phrases en cours si la session tourne et que la vue est en bas.
-    pub(super) fn history(&self, view: TranslatedView, p: theme::Pal) -> HistoryView {
-        let Some(t) = &self.transcript else {
-            return HistoryView::default();
-        };
+    pub(super) fn history(
+        &self,
+        seance: &Seance,
+        view: TranslatedView,
+        p: theme::Pal,
+    ) -> HistoryView {
         let running = matches!(self.session, Session::Running(_));
-        let t = lock_transcript(t);
+        let t = seance.transcript();
+        let t = lock_transcript(&t);
         let translated = Voice::ALL.iter().any(|v| t.translated(*v));
         let all = t.phrases();
         let at = self.cited.and_then(|c| c.find(&all));
@@ -212,7 +205,8 @@ impl SubtitlesUi {
             .filter(|_| running && to == all.len())
             .filter_map(|v| {
                 let original = t.original_partial(*v);
-                let (text, below) = partial_texts(t.partial(*v), original, view, t.translated(*v))?;
+                let (text, below) =
+                    partial_texts(t.partial(*v), original, view, t.translating(*v))?;
                 Some(PartialLine {
                     label: shown_label(t.partial_label(*v)),
                     color: speaker_color(&t, *v, t.partial_speaker(*v), p),
@@ -476,10 +470,7 @@ impl VoxApp {
         let s = &mut self.subtitles;
         match &s.session {
             Session::Starting(rx) => match rx.try_recv() {
-                Ok(Ok(session)) => {
-                    s.transcript = Some(session.transcript());
-                    s.session = Session::Running(session);
-                }
+                Ok(Ok(session)) => s.session = Session::Running(session),
                 Ok(Err(e)) => {
                     s.error = Some(e);
                     s.session = Session::Idle;
@@ -530,6 +521,8 @@ impl VoxApp {
 
     pub(super) fn start_subtitles(&mut self, ctx: &egui::Context) {
         let settings = SubtitleSettings::from_config(&self.cfg);
+        // La séance continue : lignes, résumé et passage cité restent.
+        let seance = self.seance.access();
         let s = &mut self.subtitles;
         s.voices = settings
             .voices
@@ -540,10 +533,6 @@ impl VoxApp {
         s.error = None;
         s.overlay = None;
         s.saved = None;
-        s.started = Some(chrono::Local::now());
-        s.transcript = None;
-        s.recap = RecapUi::default();
-        s.cited = None;
         let (events, rx) = mpsc::channel();
         let (done, started) = mpsc::channel();
         let pw = self.pw.clone();
@@ -551,12 +540,24 @@ impl VoxApp {
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
         std::thread::spawn(move || {
             let key = secrets::gemini_api_key().map(|(key, _)| key);
-            let session = Subtitles::start(pw, settings, key, events, notify.clone());
+            let session = Subtitles::start(pw, settings, seance, key, events, notify.clone());
             let _ = done.send(session);
             notify();
         });
         s.events = Some(rx);
         s.session = Session::Starting(started);
+    }
+
+    /// Nouvelle séance (rien ne tourne) : lignes, résumé, réponses de
+    /// l'assistant et horloge repartent de zéro.
+    pub(super) fn new_seance(&mut self) {
+        debug_assert!(!self.subtitles.busy(), "séance en cours d'écriture");
+        self.seance = Seance::default();
+        let s = &mut self.subtitles;
+        s.recap = RecapUi::default();
+        s.cited = None;
+        s.saved = None;
+        self.assistant.new_seance();
     }
 
     /// Le modèle local sert aux sous-titres en cours (arrêt compris : le

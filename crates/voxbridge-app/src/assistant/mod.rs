@@ -31,7 +31,8 @@ use voxbridge_gemini::text::TextError;
 
 use crate::i18n::tr;
 use crate::overlay::SharedOverlay;
-use crate::subtitles::{SharedTranscript, Subtitles, lock_transcript};
+use crate::seance::{SharedTranscript, lock_transcript};
+use crate::subtitles::Subtitles;
 use triage::TriageClient;
 
 /// Passage du fil de l'assistant.
@@ -417,16 +418,21 @@ impl Assistant {
             .collect();
         let (commands, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
+        let auto = settings.auto.then(|| {
+            let mut auto = if judges.is_empty() {
+                Auto::new()
+            } else {
+                Auto::with_triage()
+            };
+            // Séance reprise : ses répliques d'avant ne sont pas réexaminées
+            // (sinon toutes, en retard, partiraient au tri d'un coup).
+            auto.seen(&lock_transcript(&source.transcript));
+            auto
+        });
         let worker = Worker {
             transcript: source.transcript.clone(),
             t0: source.t0,
-            auto: settings.auto.then(|| {
-                if !judges.is_empty() {
-                    Auto::with_triage()
-                } else {
-                    Auto::new()
-                }
-            }),
+            auto,
             judges,
             anticipation: settings
                 .solicited

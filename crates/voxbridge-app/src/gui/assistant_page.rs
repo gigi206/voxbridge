@@ -20,7 +20,7 @@ use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
 use crate::overlay::{Answer, AnswerState};
-use crate::subtitles::lock_transcript;
+use crate::seance::lock_transcript;
 use crate::theme::{pal, regular, semibold};
 
 /// Réponses et fiches montrées au plus (les plus récentes).
@@ -827,12 +827,9 @@ impl VoxApp {
         let view = self.assistant.view();
         let phase = self.subtitles.phase();
         // Noms comme dans la conversation : ceux donnés aux voix, « Vous ».
-        let transcript = self.subtitles.transcript.clone();
+        let transcript = self.seance.transcript();
         let names = move |name: &str| {
-            let given = match &transcript {
-                Some(t) => recap::with_names(&lock_transcript(t), name),
-                None => name.to_owned(),
-            };
+            let given = recap::with_names(&lock_transcript(&transcript), name);
             shown_label(given)
         };
         egui::Frame::new()
@@ -1024,11 +1021,7 @@ impl VoxApp {
             ui,
             tr("Résumé et questions", "Summary and questions", "摘要与提问"),
         );
-        let written = self
-            .subtitles
-            .transcript
-            .as_ref()
-            .is_some_and(|t| !lock_transcript(t).is_empty());
+        let written = !lock_transcript(&self.seance.transcript()).is_empty();
         let ready = matches!(self.subtitles.phase(), Phase::Idle | Phase::Running);
         let blocked = self.recap_blocked();
         let sent = self.recap_destination().map(|d| {
@@ -1133,9 +1126,7 @@ impl VoxApp {
     }
 
     fn recap_exchanges(&mut self, ui: &mut Ui, p: crate::theme::Pal) {
-        let Some(transcript) = self.subtitles.transcript.clone() else {
-            return;
-        };
+        let transcript = self.seance.transcript();
         if self.subtitles.recap.exchanges.is_empty() {
             return;
         }

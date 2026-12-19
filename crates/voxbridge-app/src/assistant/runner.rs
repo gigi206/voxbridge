@@ -14,7 +14,7 @@ use voxbridge_core::config::TriageProtocol;
 use voxbridge_core::local_decision;
 
 use super::local_server::{self, Start};
-use super::screen::{AnswerScreen, Given};
+use super::screen::{AnswerScreen, Given, MAX_GIVEN};
 use super::{Assistant, AssistantEvent, AssistantSettings, Source, TextAccess, TriageAccess};
 use crate::i18n::tr;
 use crate::overlay::{Answer, Order, OverlayError};
@@ -67,6 +67,19 @@ pub struct TriageView {
     pub server: Option<String>,
 }
 
+impl AssistantView {
+    /// Nouvel assistant sur la même séance : réponses, fiches et appels du
+    /// jour restent, le reste repart de zéro.
+    fn resume(&mut self) {
+        *self = Self {
+            given: std::mem::take(&mut self.given),
+            cards: std::mem::take(&mut self.cards),
+            calls: self.calls.take(),
+            ..Self::default()
+        };
+    }
+}
+
 pub type SharedView = Arc<Mutex<AssistantView>>;
 
 pub fn lock_view(view: &SharedView) -> MutexGuard<'_, AssistantView> {
@@ -95,14 +108,15 @@ pub struct AssistantRunner {
 }
 
 impl AssistantRunner {
+    /// `view` : celle de la séance (ses réponses d'avant restent en tête).
     pub fn start(
         source: Source,
         settings: AssistantSettings,
         options: RunnerOptions,
+        view: SharedView,
     ) -> Result<Self, String> {
         let (presses, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let view = SharedView::default();
         let (flag, shared) = (stop.clone(), view.clone());
         let join = std::thread::Builder::new()
             .name("assistant-ecran".into())
@@ -192,6 +206,14 @@ fn run(
     view: &SharedView,
 ) {
     let notify = options.notify.clone();
+    // Réponses des assistants d'avant dans la séance : gardées en tête.
+    let earlier: Vec<Given> = {
+        let mut v = lock_view(view);
+        v.resume();
+        let extra = v.given.len().saturating_sub(MAX_GIVEN);
+        v.given.drain(..extra);
+        v.given.clone()
+    };
     let fail = |message: String| {
         lock_view(view).error = Some(message);
         notify();
@@ -386,8 +408,12 @@ fn run(
             }
             let mut v = lock_view(view);
             v.answer = answer;
-            v.given = screen.given().to_vec();
-            v.given_on_screen = screen.given().iter().rposition(|g| screen.on_screen(g));
+            v.given = earlier.iter().chain(screen.given()).cloned().collect();
+            v.given_on_screen = screen
+                .given()
+                .iter()
+                .rposition(|g| screen.on_screen(g))
+                .map(|i| earlier.len() + i);
         }
         if changed || screen_changed {
             notify();

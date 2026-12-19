@@ -257,6 +257,15 @@ pub enum Speaker {
 struct Lane {
     /// Début du flux de la voie sur l'horloge de la session.
     origin: f64,
+    /// Numéros de l'écrivain en cours (lignes, voix) : les siens, décalés
+    /// d'autant, suivent ceux des écrivains d'avant.
+    id_base: u64,
+    cluster_base: u32,
+    /// Premiers numéros libres, pour l'écrivain suivant.
+    next_id: u64,
+    next_cluster: u32,
+    /// L'écrivain en cours traduit (son texte n'est pas l'entendu).
+    translating: bool,
     partial: Option<Partial>,
     /// Sous-titres traduits : texte d'origine de la phrase en cours.
     original_partial: Option<String>,
@@ -271,6 +280,21 @@ struct Lane {
 }
 
 impl Lane {
+    /// Rien de l'écrivain précédent ne reste en cours.
+    fn release(&mut self) {
+        self.partial = None;
+        self.original_partial = None;
+        self.speaking_since = None;
+        self.ends.clear();
+    }
+
+    /// Voix `cluster` de l'écrivain en cours, numérotée pour la voie.
+    fn cluster(&mut self, cluster: u32) -> u32 {
+        let cluster = cluster + self.cluster_base;
+        self.next_cluster = self.next_cluster.max(cluster + 1);
+        cluster
+    }
+
     fn number(&self, cluster: u32) -> Speaker {
         self.confirmed
             .iter()
@@ -341,6 +365,23 @@ impl Transcript {
         &mut self.lanes[track.into().index()]
     }
 
+    /// Un écrivain (re)commence sur `track` (la séance continue d'un arrêt à
+    /// l'autre) : ses numéros de lignes et de voix suivent ceux d'avant ;
+    /// `translating` : son texte est une traduction.
+    pub fn open(&mut self, track: impl Into<Track>, translating: bool) {
+        let lane = self.lane_mut(track);
+        lane.release();
+        lane.id_base = lane.next_id;
+        lane.cluster_base = lane.next_cluster;
+        lane.translating = translating;
+    }
+
+    /// L'écrivain de `track` s'arrête : plus rien n'y est en cours (phrase,
+    /// parole), ses lignes et ses voix restent.
+    pub fn close(&mut self, track: impl Into<Track>) {
+        self.lane_mut(track).release();
+    }
+
     /// Début du flux de `track` sur l'horloge de la session : les bornes
     /// données par son moteur (temps du flux) y sont décalées.
     pub fn set_origin(&mut self, track: impl Into<Track>, origin: f64) {
@@ -351,22 +392,31 @@ impl Transcript {
     pub fn apply(&mut self, track: impl Into<Track>, event: &SttEvent, now: f64) {
         let track = track.into();
         let lane = &mut self.lanes[track.index()];
+        let base = lane.id_base;
+        let id = |n: &u64| *n + base;
+        if let SttEvent::Partial { id: n, .. }
+        | SttEvent::Final { id: n, .. }
+        | SttEvent::Original { id: n, .. } = event
+        {
+            lane.next_id = lane.next_id.max(id(n) + 1);
+        }
         match event {
-            SttEvent::Partial { id, text } => {
+            SttEvent::Partial { id: n, text } => {
                 lane.partial = Some(Partial {
-                    id: *id,
+                    id: id(n),
                     text: text.clone(),
                     arrived: now,
                 });
             }
             SttEvent::Final {
-                id,
+                id: n,
                 text,
                 start,
                 end,
                 provisional,
             } => {
-                if lane.partial.as_ref().is_some_and(|p| p.id == *id) {
+                let id = id(n);
+                if lane.partial.as_ref().is_some_and(|p| p.id == id) {
                     lane.partial = None;
                 }
                 let start = start.map(|s| s + lane.origin);
@@ -375,11 +425,11 @@ impl Transcript {
                 let original = self
                     .entries
                     .iter()
-                    .find(|e| e.track == track && e.id == *id)
+                    .find(|e| e.track == track && e.id == id)
                     .and_then(|e| e.original.clone());
                 let entry = Entry {
                     track,
-                    id: *id,
+                    id,
                     start,
                     end,
                     text: text.clone(),
@@ -390,11 +440,12 @@ impl Transcript {
                 let at = self.upsert(entry);
                 self.drop_repeat(at);
             }
-            SttEvent::Original { id, text } => {
+            SttEvent::Original { id: n, text } => {
+                let id = id(n);
                 if let Some(e) = self
                     .entries
                     .iter_mut()
-                    .rfind(|e| e.track == track && e.id == *id)
+                    .rfind(|e| e.track == track && e.id == id)
                 {
                     e.original = Some(text.trim().to_owned());
                 }
@@ -423,7 +474,9 @@ impl Transcript {
     /// Plage de parole de `track` (horloge de la session) attribuée à la
     /// voix `cluster` du regroupement ; les plages arrivent dans l'ordre.
     pub fn speaker_span(&mut self, track: impl Into<Track>, start: f64, end: f64, cluster: u32) {
-        self.lane_mut(track).spans.push(Span {
+        let lane = self.lane_mut(track);
+        let cluster = lane.cluster(cluster);
+        lane.spans.push(Span {
             start,
             end,
             cluster,
@@ -434,6 +487,7 @@ impl Transcript {
     /// suivant.
     pub fn confirm_speaker(&mut self, track: impl Into<Track>, cluster: u32) {
         let lane = self.lane_mut(track);
+        let cluster = lane.cluster(cluster);
         if !lane.confirmed.contains(&cluster) {
             lane.confirmed.push(cluster);
         }
@@ -575,6 +629,12 @@ impl Transcript {
     /// `track`.
     pub fn original_partial(&self, track: impl Into<Track>) -> Option<&str> {
         self.lane(track).original_partial.as_deref()
+    }
+
+    /// L'écrivain en cours de `track` traduit : sa phrase en cours a un
+    /// texte d'origine à part.
+    pub fn translating(&self, track: impl Into<Track>) -> bool {
+        self.lane(track).translating
     }
 
     /// La voie `track` a des textes d'origine (traduite).
@@ -1129,6 +1189,13 @@ mod tests {
         }
     }
 
+    fn partial(id: u64, text: &str) -> SttEvent {
+        SttEvent::Partial {
+            id,
+            text: text.into(),
+        }
+    }
+
     #[test]
     fn a_translated_sentence_keeps_its_original() {
         let mut t = Transcript::new();
@@ -1317,6 +1384,51 @@ mod tests {
         t.apply(flow_me, &SttEvent::OriginalPartial("Je dis".into()), 3.5);
         assert_eq!(t.original_partial(Voice::Me), None);
         assert!(t.translated(flow_me) && !t.translated(Voice::Me));
+    }
+
+    #[test]
+    fn a_restarted_writer_continues_the_track() {
+        let mut t = Transcript::new();
+        // Premier écrivain : une ligne, une voix nommée, une phrase et une
+        // parole en cours à l'arrêt.
+        t.open(Voice::Them, false);
+        t.apply(Voice::Them, &fin(0, "Bonjour.", 0.5, 1.0), 2.0);
+        t.speaker_span(Voice::Them, 0.5, 1.0, 0);
+        t.confirm_speaker(Voice::Them, 0);
+        t.name_speaker(Voice::Them, 1, "Ana");
+        t.speech(Voice::Them, false, 1.0);
+        t.speech(Voice::Them, true, 3.0);
+        t.apply(Voice::Them, &partial(1, "Et puis"), 3.5);
+        t.close(Voice::Them);
+        // Rien ne reste en cours : l'assistant voit le silence.
+        assert_eq!(t.speaking(Voice::Them), None);
+        assert_eq!(t.last_speech_end(Voice::Them), None);
+        assert!(t.partial(Voice::Them).is_none());
+        // Le suivant repart de 0, traduit, sur une autre voix.
+        t.open(Voice::Them, true);
+        assert!(t.translating(Voice::Them));
+        t.set_origin(Voice::Them, 60.0);
+        t.apply(Voice::Them, &fin(0, "Encore.", 0.5, 1.0), 62.0);
+        t.speaker_span(Voice::Them, 60.5, 61.0, 0);
+        t.confirm_speaker(Voice::Them, 0);
+        let lines: Vec<(u64, &str, Option<f64>)> = t
+            .entries()
+            .iter()
+            .map(|e| (e.id, e.text.as_str(), e.start))
+            .collect();
+        // La ligne d'avant reste ; la nouvelle a son heure et un numéro
+        // après tous ceux d'avant (1 : la phrase en cours à l'arrêt).
+        assert_eq!(
+            lines,
+            [(0, "Bonjour.", Some(0.5)), (2, "Encore.", Some(60.5))]
+        );
+        // Sa voix n'est pas « Ana » : une voix de plus.
+        assert_eq!(t.speakers(Voice::Them), 2);
+        let labels: Vec<String> = t.entries().iter().map(|e| t.label(e)).collect();
+        assert_eq!(labels, ["Ana", "Interlocuteur 2"]);
+        // Une phrase en cours du nouvel écrivain : son numéro suit aussi.
+        t.apply(Voice::Them, &partial(1, "Et"), 63.0);
+        assert_eq!(t.partial(Voice::Them).map(|p| p.id), Some(3));
     }
 
     #[test]

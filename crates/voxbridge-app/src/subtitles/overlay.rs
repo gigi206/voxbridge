@@ -13,8 +13,9 @@ use std::time::Duration;
 use eframe::egui::Color32;
 use voxbridge_core::transcript::{Speaker, Track, Transcript, Voice, display_label};
 
-use super::{SharedTranscript, SubtitleEvent, lock_transcript};
+use super::SubtitleEvent;
 use crate::overlay::{Line, Order, OverlayError, SharedOverlay};
+use crate::seance::{SharedTranscript, lock_transcript};
 use crate::theme::{self, Pal};
 
 /// Lecture de la transcription.

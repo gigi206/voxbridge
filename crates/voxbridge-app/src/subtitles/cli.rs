@@ -15,9 +15,8 @@ use voxbridge_core::config::{Lang, SpeakerEngine, SubtitleEngine};
 use voxbridge_core::transcript::{Track, Transcript, Voice, Wording};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
-use super::{
-    SOUND_HOLD, SOUND_PEAK, Source, SubtitleEvent, SubtitleSettings, Subtitles, lock_transcript,
-};
+use super::{SOUND_HOLD, SOUND_PEAK, Source, SubtitleEvent, SubtitleSettings, Subtitles};
+use crate::seance::{Seance, lock_transcript};
 use crate::{monitor, secrets, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -239,9 +238,11 @@ pub(crate) fn run_with(
     let pw = Arc::new(Mutex::new(PwThread::spawn()?));
     let key = secrets::gemini_api_key().map(|(key, _)| key);
     let (tx, rx) = mpsc::channel();
-    let t0 = Instant::now();
-    let session =
-        Subtitles::start(pw, settings, key, tx, Arc::new(|| {})).map_err(anyhow::Error::msg)?;
+    // Séance de la commande, le temps de son exécution.
+    let seance = Seance::default().access();
+    let t0 = seance.t0();
+    let session = Subtitles::start(pw, settings, seance, key, tx, Arc::new(|| {}))
+        .map_err(anyhow::Error::msg)?;
     let transcript = session.transcript();
     // Dernier texte et nom affichés par segment (voie, id) : le nom change
     // quand une voix est confirmée.
