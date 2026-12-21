@@ -1749,6 +1749,69 @@ mod tests {
         assert!(auto.next(&t, 4.6).is_some());
     }
 
+    #[test]
+    fn a_heard_sentence_left_empty_does_not_hold_the_reply() {
+        // Chaîne locale réelle : une toux entendue juste après la réplique,
+        // que la reconnaissance rend vide ; sa phrase traduite vide la clôt.
+        let mut t = flow_seance();
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
+        let mut chain = crate::local_translation::Streaming::new();
+        let mut feed = |t: &mut Transcript, event: SttEvent, now: f64| {
+            let mut out: Vec<SttEvent> = chain.push(event).into_iter().collect();
+            while let Some(job) = chain.next_job() {
+                let fr = if job.text.is_empty() {
+                    String::new()
+                } else {
+                    format!("FR {}", job.text)
+                };
+                out.extend(chain.done(&job, fr));
+            }
+            for e in &out {
+                t.apply(FLOW, e, now);
+            }
+        };
+        feed(&mut t, partial(0, "Hello everyone"), 0.5);
+        feed(&mut t, fin(0, "Hello everyone.", 0.0, 2.0), 2.0);
+        feed(&mut t, partial(1, "hm"), 2.4);
+        assert!(a.poll(&t, 2.75).is_none(), "il parle");
+        feed(&mut t, fin(1, "", 2.3, 2.6), 2.8);
+        assert!(a.poll(&t, 3.4).is_none());
+        let req = asked(a.poll(&t, 3.6));
+        assert!(req.prompt.contains("Hello everyone."));
+        for now in [5.0, 30.0] {
+            assert!(a.poll(&t, now).is_none(), "une demande par réplique");
+        }
+    }
+
+    #[test]
+    fn one_request_when_the_flow_hands_the_sound_to_the_conversation() {
+        // Écoute partagée : l'assistant lancé sur la traduction, puis la
+        // Conversation démarre en pleine phrase ; la phrase garde son
+        // écrivain (le flux), les suivantes sont à la Conversation.
+        let mut t = flow_seance();
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
+        t.apply(FLOW, &fin(0, "Bonjour à tous.", 0.0, 2.0), 2.3);
+        let first = asked(a.poll(&t, 3.1));
+        t.apply(FLOW, &heard(1, "Today we"), 4.0);
+        t.speech(Voice::Them, true, 4.5);
+        assert!(a.poll(&t, 4.6).is_none());
+        t.apply(FLOW, &heard(1, ""), 4.8);
+        t.apply(FLOW, &fin(1, "Aujourd'hui nous", 3.5, 4.8), 5.2);
+        t.apply(Voice::Them, &partial(0, "will talk"), 5.5);
+        t.speech(Voice::Them, false, 6.0);
+        assert!(a.poll(&t, 6.2).is_none(), "la Conversation vient de finir");
+        t.apply(
+            Voice::Them,
+            &fin(0, "will talk about the budget.", 4.5, 6.0),
+            6.4,
+        );
+        assert!(a.poll(&t, 6.6).is_none());
+        let next = asked(a.poll(&t, 6.8));
+        assert!(next.id > first.id);
+        assert!(next.prompt.contains("Aujourd'hui nous") && next.prompt.contains("budget."));
+        assert!(a.poll(&t, 12.0).is_none());
+    }
+
     fn asked(action: Option<Action>) -> AskRequest {
         match action {
             Some(Action::Ask(req)) => req,
