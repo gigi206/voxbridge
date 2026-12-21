@@ -12,12 +12,14 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::viewport::X11WindowType;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2, ViewportCommand,
 };
 
 use crate::i18n::tr;
+use crate::theme;
 use crate::x11_child::{self, X11Child};
 
 const W: f32 = 220.0;
@@ -196,19 +198,13 @@ impl Bubble {
                 } else {
                     Color32::from_gray(200)
                 };
-                let shown: String = text.chars().take(26).collect();
-                let shown = if shown.len() < text.len() {
-                    format!("{shown}…")
-                } else {
-                    shown
-                };
-                p.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    shown,
-                    FontId::proportional(14.0),
-                    color,
-                );
+                // Coupé à la largeur, et non à un nombre de signes : un signe
+                // chinois est bien plus large.
+                let mut job =
+                    LayoutJob::simple_singleline(text.clone(), FontId::proportional(14.0), color);
+                job.wrap = TextWrapping::truncate_at_width(W - 24.0);
+                let line = p.layout_job(job);
+                p.galley(rect.center() - line.size() / 2.0, line, color);
             }
             Show::Hidden => {}
         }
@@ -284,11 +280,13 @@ pub fn run() -> Result<()> {
         "voxbridge-bulle",
         options,
         Box::new(|cc| {
+            theme::apply(&cc.egui_ctx);
             let (tx, rx) = mpsc::channel();
             let ctx = cc.egui_ctx.clone();
             std::thread::spawn(move || {
                 for line in std::io::stdin().lock().lines() {
                     let Ok(line) = line else { break };
+                    theme::note_text(&ctx, &line);
                     if let Some(order) = Order::parse(line.trim_end())
                         && tx.send(Some(order)).is_err()
                     {

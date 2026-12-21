@@ -141,6 +141,11 @@ fn cjk_face() -> Option<FontData> {
 /// ([`set_dark`]). Les fenêtres annexes (superposition, bulle) restent en
 /// sombre : elles passent sur des vidéos.
 pub fn apply(ctx: &egui::Context) {
+    // Interface en chinois : la police CJK d'emblée, dans tout processus qui
+    // dessine (les fenêtres annexes ont la langue dès leur lancement).
+    if crate::i18n::ui() == crate::i18n::Ui::Zh {
+        CJK_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     ctx.set_fonts(fonts());
     ctx.style_mut_of(egui::Theme::Dark, |s| style(s, DARK));
     ctx.style_mut_of(egui::Theme::Light, |s| style(s, LIGHT));
