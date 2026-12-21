@@ -20,8 +20,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use voxbridge_core::assistant::{
-    ANTICIPATION_DELAY, Action, Anticipation, AskRequest, Auto, AutoStep, Card, CardsRequest,
-    DailyCalls, EarlyPress, RawCard, Readiness, Reply, TriageItem, with_context,
+    Action, Anticipation, AskRequest, Auto, AutoStep, Card, CardsRequest, DailyCalls, EarlyPress,
+    RawCard, Reply, TriageItem, with_context,
 };
 use voxbridge_core::config::{
     AssistantConfig, DecisionEndpoint, EndpointError, ServiceConfig, TextEndpoint, TriageProtocol,
@@ -355,8 +355,6 @@ pub struct Source {
     pub transcript: SharedTranscript,
     /// Origine de l'horloge de la transcription.
     pub t0: Instant,
-    /// Voie Interlocuteur traduite.
-    pub translated: bool,
     /// Superposition de la séance (réponse à l'écran).
     pub overlay: Screen,
 }
@@ -366,7 +364,6 @@ impl Source {
         Self {
             transcript: session.transcript(),
             t0: session.started(),
-            translated: session.them_translated(),
             overlay: session.screen(),
         }
     }
@@ -390,13 +387,6 @@ impl Assistant {
         triage: Vec<TriageAccess>,
         events: mpsc::Sender<AssistantEvent>,
     ) -> Result<Self, String> {
-        let readiness = if source.translated {
-            Readiness::Settled
-        } else {
-            Readiness::AfterEnd {
-                delay: ANTICIPATION_DELAY,
-            }
-        };
         let calls = shared_calls();
         let client = Arc::new(Client::with_chains(text.cards, text.ask, calls.clone()));
         let judges: Vec<Judge> = settings
@@ -436,7 +426,7 @@ impl Assistant {
             judges,
             anticipation: settings
                 .solicited
-                .then(|| Anticipation::new(readiness, settings.early)),
+                .then(|| Anticipation::new(settings.early)),
             settings,
             client,
             calls,

@@ -287,6 +287,9 @@ struct Lane {
     /// Sous-titres traduits : texte d'origine de la phrase en cours, et son
     /// numéro quand le moteur le donne.
     original_partial: Option<(Option<u64>, String)>,
+    /// Dernière arrivée d'un texte en cours (phrase pas finie, entendu) :
+    /// plus récente que la dernière phrase, sa traduction est attendue.
+    heard_at: Option<f64>,
     speaking_since: Option<f64>,
     ends: Vec<f64>,
     /// Voix entendues dans la séance (plusieurs interlocuteurs) : leurs
@@ -305,6 +308,7 @@ impl Lane {
     fn release(&mut self) {
         self.partial = None;
         self.original_partial = None;
+        self.heard_at = None;
         self.speaking_since = None;
         self.ends.clear();
     }
@@ -415,6 +419,9 @@ impl Transcript {
         }
         match event {
             SttEvent::Partial { id: n, text } => {
+                if !text.trim().is_empty() {
+                    lane.heard_at = Some(now);
+                }
                 lane.partial = Some(Partial {
                     id: id(n),
                     text: text.clone(),
@@ -467,6 +474,9 @@ impl Transcript {
             }
             SttEvent::OriginalPartial { id: n, text } => {
                 let text = text.trim();
+                if !text.is_empty() {
+                    lane.heard_at = Some(now);
+                }
                 lane.original_partial =
                     (!text.is_empty()).then(|| (n.as_ref().map(id), text.to_owned()));
             }
@@ -654,6 +664,12 @@ impl Transcript {
     /// Fins de parole récentes de `track` (détection locale), dans l'ordre.
     pub fn speech_ends(&self, track: impl Into<Track>) -> &[f64] {
         &self.lane(track).ends
+    }
+
+    /// Dernière arrivée d'un texte en cours sur `track` (phrase pas finie,
+    /// entendu pas encore traduit), depuis que son écrivain a commencé.
+    pub fn last_heard(&self, track: impl Into<Track>) -> Option<f64> {
+        self.lane(track).heard_at
     }
 
     pub fn partial(&self, track: impl Into<Track>) -> Option<&Partial> {

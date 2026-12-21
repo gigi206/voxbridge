@@ -53,7 +53,9 @@ const RETRY_MAX: f64 = 60.0;
 /// E1 (deux essais, 16 réponses par instant) : à 0,3 s, 9 justes (texte
 /// incomplet, réponses parfois hors sujet) ; à 1 s, 16 ; à 2 s, 14 (texte
 /// définitif mal reconnu). Premiers mots en ≈ 0,5 s : réponse prête ≈ 1,5 s
-/// après la fin.
+/// après la fin. Une piste sans détection locale (un flux traduit) attend
+/// autant après l'arrivée de sa dernière phrase : la suivante, si la parole
+/// continue, a commencé avant.
 pub const ANTICIPATION_DELAY: f64 = 1.0;
 
 /// Appui « attendre » : au plus tant, puis demande avec le texte du moment
@@ -112,18 +114,24 @@ fn replies_with(t: &Transcript, partial: bool) -> Vec<Reply> {
             (e.start, e.end),
         );
     }
-    if partial && let Some(p) = t.partial(Voice::Them).filter(|p| !p.text.trim().is_empty()) {
-        push_text(
-            &mut out,
-            Voice::Them,
-            t.neutral_partial_label(Voice::Them),
-            &p.text,
-            None,
-            false,
-            (None, None),
-        );
-        if let Some(r) = out.last_mut() {
-            r.in_progress = true;
+    if partial {
+        // Phrase en cours de l'interlocuteur, sur chacune de ses pistes.
+        for track in tracks_of(Voice::Them) {
+            let Some(p) = t.partial(track).filter(|p| !p.text.trim().is_empty()) else {
+                continue;
+            };
+            push_text(
+                &mut out,
+                Voice::Them,
+                t.neutral_partial_label(track),
+                &p.text,
+                None,
+                false,
+                (None, None),
+            );
+            if let Some(r) = out.last_mut() {
+                r.in_progress = true;
+            }
         }
     }
     out
@@ -579,52 +587,184 @@ impl Auto {
     }
 }
 
-/// La transcription de `voice` est à jour : elle ne parle pas, pas de texte
+/// Pistes d'une voix : sa voie de la Conversation et sa traduction (« Ma
+/// voix », une appli).
+fn tracks_of(voice: Voice) -> [Track; 2] {
+    [Track::Conversation(voice), Track::Flow(voice)]
+}
+
+/// La piste a une détection locale de la parole (Silero, voie de la
+/// Conversation) : elle a signalé une prise de parole depuis que son
+/// écrivain a commencé (un écrivain qui s'arrête l'efface). Sinon (un flux
+/// traduit, Silero absent), sa parole se lit dans son texte.
+fn detects_speech(t: &Transcript, track: Track) -> bool {
+    t.speaking(track).is_some() || t.last_speech_end(track).is_some()
+}
+
+/// Arrivée de la dernière phrase définitive de `track`.
+fn last_final(t: &Transcript, track: Track) -> Option<f64> {
+    t.entries()
+        .iter()
+        .filter(|e| e.track == track && !e.provisional)
+        .map(|e| e.arrived)
+        .reduce(f64::max)
+}
+
+/// Texte en cours sur `track` : une phrase pas finie, de l'entendu, ou de
+/// l'entendu fini dont la traduction n'est pas encore arrivée (la chaîne
+/// locale efface l'entendu d'une phrase dès qu'elle est finie, sa traduction
+/// suit). Une phrase provisoire attend sa réécriture, qui ne peut manquer
+/// que jusqu'à la phrase définitive suivante.
+fn text_pending(t: &Transcript, track: Track) -> bool {
+    let heard_since = t
+        .last_heard(track)
+        .is_some_and(|heard| last_final(t, track).is_none_or(|end| heard > end));
+    heard_since
+        || t.partial(track).is_some_and(|p| !p.text.trim().is_empty())
+        || t.original_partial(track).is_some()
+}
+
+/// La transcription de `track` est à jour : elle ne parle pas, pas de texte
 /// provisoire, et son dernier segment va jusqu'à sa dernière fin de parole.
 /// Juste après la fin, le partiel du dernier segment peut ne pas être encore
 /// là (1 à 2 s de retard en E1) : l'absence de partiel ne suffit pas.
-fn settled(t: &Transcript, voice: Voice) -> bool {
-    if t.speaking(voice).is_some() || t.partial(voice).is_some() {
+fn track_settled(t: &Transcript, track: Track) -> bool {
+    if t.speaking(track).is_some() || t.partial(track).is_some() {
         return false;
     }
-    let Some(end) = t.last_speech_end(voice) else {
-        // Sans détection locale de la parole : rien de plus à vérifier.
-        return true;
+    let Some(end) = t.last_speech_end(track) else {
+        // Sans détection locale de la parole : plus rien en cours.
+        return !text_pending(t, track);
     };
     t.entries()
         .iter()
         .rev()
-        .find(|e| e.track == Track::from(voice))
+        .find(|e| e.track == track)
         .is_some_and(|e| e.end.map_or(e.arrived >= end, |x| x >= end - END_TOLERANCE))
 }
 
-/// La dernière prise de parole de l'interlocuteur a du texte. Les fins de
-/// parole locales que son dernier segment ne couvre pas (segments vides
-/// compris : toux, bruit) attendent leur transcription. S'il n'y en a
-/// qu'une, plus éventuellement la parole en cours (le texte provisoire suit
-/// la parole de 1 à 2 s, E1), le texte provisoire en tient lieu ; s'il y en
-/// a davantage, la transcription a du retard et son texte provisoire est
-/// celui d'une prise de parole plus ancienne (essai de bout en bout du
-/// 2026-10-20 : Gemini muet 80 s, puis tous les textes d'un coup).
-fn current_text(t: &Transcript) -> bool {
+/// La transcription de `voice` est à jour sur chacune de ses pistes.
+fn settled(t: &Transcript, voice: Voice) -> bool {
+    tracks_of(voice)
+        .into_iter()
+        .all(|track| track_settled(t, track))
+}
+
+/// La dernière prise de parole de `track` a du texte. Les fins de parole
+/// locales que son dernier segment ne couvre pas (segments vides compris :
+/// toux, bruit) attendent leur transcription. S'il n'y en a qu'une, plus
+/// éventuellement la parole en cours (le texte provisoire suit la parole de 1
+/// à 2 s, E1), le texte provisoire en tient lieu ; s'il y en a davantage, la
+/// transcription a du retard et son texte provisoire est celui d'une prise de
+/// parole plus ancienne (essai de bout en bout du 2026-10-20 : Gemini muet
+/// 80 s, puis tous les textes d'un coup). Sans détection locale, rien n'est
+/// en attente.
+fn track_current_text(t: &Transcript, track: Track) -> bool {
     let covered = t
         .entries()
         .iter()
         .rev()
-        .find(|e| e.track == Track::from(Voice::Them))
+        .find(|e| e.track == track)
         .map_or(f64::NEG_INFINITY, |e| e.end.unwrap_or(e.arrived));
     let uncovered = t
-        .speech_ends(Voice::Them)
+        .speech_ends(track)
         .iter()
         .filter(|&&end| end > covered + END_TOLERANCE)
         .count();
-    let speaking = t.speaking(Voice::Them).is_some();
+    let speaking = t.speaking(track).is_some();
     match (uncovered, speaking) {
         (0, false) => true,
-        (0 | 1, _) => t
-            .partial(Voice::Them)
-            .is_some_and(|p| !p.text.trim().is_empty()),
+        (0 | 1, _) => t.partial(track).is_some_and(|p| !p.text.trim().is_empty()),
         _ => false,
+    }
+}
+
+/// La dernière prise de parole de l'interlocuteur a du texte, sur chacune
+/// de ses pistes.
+fn current_text(t: &Transcript) -> bool {
+    tracks_of(Voice::Them)
+        .into_iter()
+        .all(|track| track_current_text(t, track))
+}
+
+/// Où en est la parole d'une piste de l'interlocuteur.
+#[derive(Debug, Clone, Copy)]
+struct Turn {
+    track: Track,
+    speaking: bool,
+    /// Fin de sa dernière réplique.
+    end: Option<f64>,
+    readiness: Readiness,
+}
+
+impl Turn {
+    /// `delay` : attente après la fin d'une réplique ([`ANTICIPATION_DELAY`]).
+    fn of(t: &Transcript, track: Track, delay: f64) -> Self {
+        if detects_speech(t, track) {
+            return Self {
+                track,
+                speaking: t.speaking(track).is_some(),
+                end: t.last_speech_end(track),
+                readiness: if t.translating(track) {
+                    Readiness::Settled
+                } else {
+                    Readiness::AfterEnd { delay }
+                },
+            };
+        }
+        // Sans détection : la réplique se termine à l'arrivée de sa dernière
+        // phrase définitive (sa traduction), si rien ne suit dans le délai.
+        Self {
+            track,
+            speaking: text_pending(t, track),
+            end: last_final(t, track),
+            readiness: Readiness::AfterEnd { delay },
+        }
+    }
+
+    /// Texte assez sûr, à `now`, pour calculer la réponse d'avance.
+    fn ready(&self, t: &Transcript, now: f64) -> bool {
+        match (self.readiness, self.end) {
+            (_, None) => false,
+            (Readiness::AfterEnd { delay }, Some(end)) => now >= end + delay && current_text(t),
+            (Readiness::Settled, Some(_)) => track_settled(t, self.track),
+        }
+    }
+}
+
+/// La parole de l'interlocuteur, ses pistes réunies (la Conversation et la
+/// traduction d'une appli se passent la main sur un même son, ou en écoutent
+/// deux) : il parle si l'une parle ; sa réplique est celle de la piste qui
+/// parle, sinon de celle qui a fini en dernier.
+struct Them {
+    speaking: bool,
+    current: Turn,
+}
+
+impl Them {
+    fn of(t: &Transcript, delay: f64) -> Self {
+        let turns = tracks_of(Voice::Them).map(|track| Turn::of(t, track, delay));
+        let rank = |turn: &Turn| {
+            if turn.speaking {
+                f64::INFINITY
+            } else {
+                turn.end.unwrap_or(f64::NEG_INFINITY)
+            }
+        };
+        let [first, second] = turns;
+        Self {
+            speaking: first.speaking || second.speaking,
+            current: if rank(&second) > rank(&first) {
+                second
+            } else {
+                first
+            },
+        }
+    }
+
+    /// Fin de sa dernière réplique, et sa piste.
+    fn end(&self) -> Option<(Track, f64)> {
+        self.current.end.map(|end| (self.current.track, end))
     }
 }
 
@@ -639,15 +779,15 @@ fn normalized(text: &str) -> String {
 
 // ---------- mode sollicité ----------
 
-/// Quand le texte de la dernière réplique de l'interlocuteur est assez sûr
-/// pour calculer la réponse d'avance.
+/// Quand le texte de la dernière réplique d'une piste de l'interlocuteur
+/// est assez sûr pour calculer la réponse d'avance.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Readiness {
-    /// Texte du moment (partiel compris), `delay` s après la fin de parole
-    /// locale ([`ANTICIPATION_DELAY`]).
+enum Readiness {
+    /// Texte du moment (partiel compris), `delay` s après la fin de la
+    /// réplique ([`ANTICIPATION_DELAY`]).
     AfterEnd { delay: f64 },
-    /// Texte terminé ([`settled`]) : sous-titres traduits, dont le texte suit
-    /// la parole de plusieurs secondes ; ou calcul sur le seul définitif.
+    /// Texte terminé ([`track_settled`]) : sous-titres traduits, dont le
+    /// texte suit la parole de plusieurs secondes.
     Settled,
 }
 
@@ -709,13 +849,14 @@ pub enum Action {
 /// attente croissante entre deux calculs d'avance.
 #[derive(Debug)]
 pub struct Anticipation {
-    readiness: Readiness,
+    /// Attente après la fin d'une réplique ([`ANTICIPATION_DELAY`]).
+    delay: f64,
     early: EarlyPress,
-    /// Fin de parole couverte par la dernière demande.
-    done_for: Option<f64>,
-    /// Fin de parole dont la réponse à l'écran vient d'un texte provisoire
+    /// Fin de réplique couverte par la dernière demande, et sa piste.
+    done_for: Option<(Track, f64)>,
+    /// Fin de réplique dont la réponse à l'écran vient d'un texte provisoire
     /// (sous-titres traduits) : le texte définitif la met à jour.
-    provisional_for: Option<f64>,
+    provisional_for: Option<(Track, f64)>,
     /// Dernière demande sans échec connu, et son texte.
     latest: Option<(u64, String)>,
     next_id: u64,
@@ -728,9 +869,13 @@ pub struct Anticipation {
 }
 
 impl Anticipation {
-    pub fn new(readiness: Readiness, early: EarlyPress) -> Self {
+    pub fn new(early: EarlyPress) -> Self {
+        Self::with_delay(ANTICIPATION_DELAY, early)
+    }
+
+    fn with_delay(delay: f64, early: EarlyPress) -> Self {
         Self {
-            readiness,
+            delay,
             early,
             done_for: None,
             provisional_for: None,
@@ -745,10 +890,11 @@ impl Anticipation {
 
     /// À appeler régulièrement : calcul d'avance ou fin d'une attente.
     pub fn poll(&mut self, t: &Transcript, now: f64) -> Option<Action> {
-        let quiet = t.speaking(Voice::Them).is_none();
+        let them = Them::of(t, self.delay);
+        let quiet = !them.speaking;
         // Sous-titres traduits sans texte encore : l'appui attend le texte,
         // et le dit au bout de WAIT_MAX.
-        let text_wait = self.readiness == Readiness::Settled && !current_text(t);
+        let text_wait = them.current.readiness == Readiness::Settled && !current_text(t);
         if let Some(since) = self.waiting_since
             && text_wait
             && now - since >= WAIT_MAX
@@ -763,15 +909,15 @@ impl Anticipation {
             self.waiting_since = None;
             let action = self.ask(t, true);
             if quiet && action != Action::NoText {
-                self.cover(t, t.last_speech_end(Voice::Them));
+                self.cover(t, &them);
             }
             return Some(action);
         }
         if !quiet || now < self.retry_at {
             return None;
         }
-        let end = t.last_speech_end(Voice::Them)?;
-        if self.done_for == Some(end) || !self.ready(t, end, now) {
+        let end = them.end()?;
+        if self.done_for == Some(end) || !them.current.ready(t, now) {
             return None;
         }
         self.done_for = Some(end);
@@ -788,30 +934,25 @@ impl Anticipation {
         }
     }
 
-    /// La réponse à l'écran couvre la fin de parole `end`. Sous-titres
-    /// traduits : seulement si son texte est définitif ; sinon, le texte
-    /// définitif la mettra à jour (essai du 2026-10-21 : appui pendant la
-    /// réplique, demande sur le texte provisoire au bout de [`WAIT_MAX`],
-    /// définitif arrivé 2,3 s après sans nouvelle demande).
-    fn cover(&mut self, t: &Transcript, end: Option<f64>) {
-        if self.readiness == Readiness::Settled && !settled(t, Voice::Them) {
-            self.provisional_for = end;
+    /// La réponse à l'écran couvre la dernière réplique de l'interlocuteur.
+    /// Sous-titres traduits : seulement si son texte est définitif ; sinon,
+    /// le texte définitif la mettra à jour (essai du 2026-10-21 : appui
+    /// pendant la réplique, demande sur le texte provisoire au bout de
+    /// [`WAIT_MAX`], définitif arrivé 2,3 s après sans nouvelle demande).
+    fn cover(&mut self, t: &Transcript, them: &Them) {
+        let turn = &them.current;
+        if turn.readiness == Readiness::Settled && !track_settled(t, turn.track) {
+            self.provisional_for = them.end();
         } else {
-            self.done_for = end;
-        }
-    }
-
-    fn ready(&self, t: &Transcript, end: f64, now: f64) -> bool {
-        match self.readiness {
-            Readiness::AfterEnd { delay } => now >= end + delay && current_text(t),
-            Readiness::Settled => settled(t, Voice::Them),
+            self.done_for = them.end();
         }
     }
 
     /// Appui de l'utilisateur à `now`.
     pub fn press(&mut self, t: &Transcript, now: f64) -> Action {
-        let quiet = t.speaking(Voice::Them).is_none();
-        let end = t.last_speech_end(Voice::Them);
+        let them = Them::of(t, self.delay);
+        let quiet = !them.speaking;
+        let end = them.end();
         if quiet
             && end.is_some()
             && self.done_for == end
@@ -828,7 +969,7 @@ impl Anticipation {
         {
             let id = *id;
             if quiet {
-                self.cover(t, end);
+                self.cover(t, &them);
             }
             return Action::Show(id);
         }
@@ -840,7 +981,7 @@ impl Anticipation {
         }
         let action = self.ask(t, true);
         if quiet && action != Action::NoText {
-            self.cover(t, end);
+            self.cover(t, &them);
         }
         action
     }
@@ -1484,6 +1625,130 @@ mod tests {
         t.speech(Voice::Them, false, end);
     }
 
+    /// Séance dont la voie de l'interlocuteur est traduite.
+    fn translated() -> Transcript {
+        let mut t = Transcript::new();
+        t.open(Voice::Them, true);
+        t
+    }
+
+    /// Traduction d'une appli : l'interlocuteur, sans détection de la parole.
+    const FLOW: Track = Track::Flow(Voice::Them);
+
+    fn flow_seance() -> Transcript {
+        let mut t = Transcript::new();
+        t.open(FLOW, true);
+        t
+    }
+
+    /// Entendu en cours (vide : la phrase entendue est finie).
+    fn heard(id: u64, text: &str) -> SttEvent {
+        SttEvent::OriginalPartial {
+            id: Some(id),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn a_flow_reply_ends_with_its_last_translation() {
+        // Chaîne locale : l'entendu d'une phrase s'efface à sa fin, sa
+        // traduction arrive ensuite.
+        let mut t = flow_seance();
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
+        t.apply(FLOW, &heard(0, "What is the difference"), 1.0);
+        assert!(a.poll(&t, 1.5).is_none(), "il parle");
+        t.apply(FLOW, &heard(0, ""), 2.2);
+        assert!(a.poll(&t, 3.0).is_none(), "traduction attendue");
+        t.apply(FLOW, &fin(0, "Quelle est la différence", 0.0, 2.0), 3.1);
+        // La suivante est entendue avant la fin du délai : la réplique continue.
+        t.apply(FLOW, &heard(1, "between TCP and UDP?"), 3.5);
+        assert!(a.poll(&t, 3.9).is_none());
+        // Entendue jusqu'au bout, pas encore traduite : rien ne part, même
+        // bien après la phrase d'avant.
+        t.apply(FLOW, &heard(1, ""), 4.6);
+        assert!(a.poll(&t, 4.9).is_none());
+        t.apply(FLOW, &fin(1, "entre TCP et UDP ?", 2.2, 4.0), 5.0);
+        assert!(a.poll(&t, 5.6).is_none());
+        let req = asked(a.poll(&t, 5.75));
+        assert!(!req.wanted);
+        assert!(req.prompt.contains("TCP et UDP ?\n\nMoi demande"));
+        assert!(a.poll(&t, 9.0).is_none(), "une demande par réplique");
+        assert_eq!(a.press(&t, 9.5), Action::Show(req.id));
+    }
+
+    #[test]
+    fn a_flow_reply_waits_for_its_rewritten_text() {
+        let mut t = flow_seance();
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
+        t.apply(FLOW, &heard(0, "Is it ready"), 1.0);
+        t.apply(FLOW, &heard(0, ""), 1.8);
+        let rough = SttEvent::Final {
+            id: 0,
+            text: "Est-ce prêt".into(),
+            start: Some(0.0),
+            end: Some(1.5),
+            provisional: true,
+        };
+        t.apply(FLOW, &rough, 2.0);
+        assert!(a.poll(&t, 3.5).is_none(), "texte réécrit attendu");
+        t.apply(FLOW, &fin(0, "Est-ce que c'est prêt ?", 0.0, 1.5), 4.0);
+        assert!(a.poll(&t, 4.6).is_none());
+        assert!(asked(a.poll(&t, 4.7)).prompt.contains("c'est prêt ?"));
+    }
+
+    #[test]
+    fn one_request_when_the_conversation_hands_the_sound_to_the_flow() {
+        // Écoute partagée : la Conversation (Silero) écrit, puis s'arrête ;
+        // le flux écrit la suite.
+        let mut t = flow_seance();
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
+        them_speaks(&mut t, 0, "Bonjour à tous", 0.0, 2.0);
+        t.apply(Voice::Them, &fin(0, "Bonjour à tous", 0.0, 2.0), 2.3);
+        let first = asked(a.poll(&t, 2.8));
+        // Arrêt : rien de nouveau, rien ne part.
+        t.close(Voice::Them);
+        for now in [3.0, 4.0, 5.0] {
+            assert!(a.poll(&t, now).is_none());
+        }
+        t.apply(FLOW, &heard(1, "Today we will"), 6.0);
+        assert!(a.poll(&t, 6.5).is_none());
+        t.apply(FLOW, &heard(1, ""), 7.0);
+        t.apply(FLOW, &fin(1, "Aujourd'hui nous allons", 5.5, 7.0), 7.4);
+        assert!(a.poll(&t, 8.0).is_none());
+        let next = asked(a.poll(&t, 8.2));
+        assert!(next.id > first.id && next.prompt.contains("allons"));
+        assert!(a.poll(&t, 12.0).is_none());
+    }
+
+    #[test]
+    fn the_interlocutor_speaks_while_one_of_his_tracks_does() {
+        // Deux sons : une appli traduite, et la Conversation sur un autre.
+        let mut t = flow_seance();
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
+        t.apply(FLOW, &fin(0, "Premier son.", 0.0, 1.0), 2.0);
+        t.speech(Voice::Them, true, 2.2);
+        assert!(a.poll(&t, 3.0).is_none(), "l'autre son parle");
+        t.apply(Voice::Them, &partial(0, "Second son"), 3.2);
+        t.speech(Voice::Them, false, 3.5);
+        t.apply(Voice::Them, &fin(0, "Second son.", 2.2, 3.5), 3.8);
+        assert!(a.poll(&t, 4.1).is_none());
+        let req = asked(a.poll(&t, 4.3));
+        assert!(req.prompt.contains("Premier son.") && req.prompt.contains("Second son."));
+    }
+
+    #[test]
+    fn a_flow_reply_is_finished_once_translated() {
+        let mut t = flow_seance();
+        let mut auto = Auto::new();
+        t.apply(FLOW, &fin(0, "Le budget est voté.", 0.0, 2.0), 3.0);
+        t.apply(FLOW, &heard(1, "And the"), 3.4);
+        assert!(auto.next(&t, 3.5).is_none(), "la réplique continue");
+        t.apply(FLOW, &heard(1, ""), 4.0);
+        assert!(auto.next(&t, 4.1).is_none(), "traduction attendue");
+        t.apply(FLOW, &fin(1, "Et le calendrier ?", 3.0, 4.0), 4.5);
+        assert!(auto.next(&t, 4.6).is_some());
+    }
+
     fn asked(action: Option<Action>) -> AskRequest {
         match action {
             Some(Action::Ask(req)) => req,
@@ -1494,7 +1759,7 @@ mod tests {
     #[test]
     fn a_request_quotes_the_reply_it_answers() {
         let mut t = Transcript::new();
-        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         them_speaks(&mut t, 0, "Tu sais ce que ça veut dire ?", 0.0, 2.0);
         // Moi a parlé ensuite : la demande répond quand même à l'interlocuteur.
         t.speech(Voice::Me, true, 2.5);
@@ -1510,7 +1775,7 @@ mod tests {
     #[test]
     fn anticipation_waits_for_the_delay_and_is_cancelled_by_new_speech() {
         let mut t = Transcript::new();
-        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         them_speaks(&mut t, 0, "Quelle est la différence entre TCP", 0.0, 3.0);
         assert!(a.poll(&t, 3.6).is_none());
         // Reprise avant le délai : rien ne part.
@@ -1544,7 +1809,7 @@ mod tests {
     #[test]
     fn anticipation_needs_some_text() {
         let mut t = Transcript::new();
-        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         t.speech(Voice::Them, true, 0.0);
         t.speech(Voice::Them, false, 2.0);
         assert!(a.poll(&t, 3.0).is_none(), "pas encore de texte");
@@ -1554,8 +1819,8 @@ mod tests {
 
     #[test]
     fn settled_readiness_waits_for_the_final_text() {
-        let mut t = Transcript::new();
-        let mut a = Anticipation::new(Readiness::Settled, EarlyPress::AskNow);
+        let mut t = translated();
+        let mut a = Anticipation::new(EarlyPress::AskNow);
         t.speech(Voice::Them, true, 0.0);
         t.speech(Voice::Them, false, 3.0);
         // Traduction : le texte suit la parole de plusieurs secondes.
@@ -1575,8 +1840,8 @@ mod tests {
     /// Essai du 2026-10-21 (traduit) : appui pendant la 2ᵉ phrase, demande
     /// sur le texte provisoire au bout de [`WAIT_MAX`], définitif plus tard.
     fn answer_on_provisional_text() -> (Transcript, Anticipation, AskRequest) {
-        let mut t = Transcript::new();
-        let mut a = Anticipation::new(Readiness::Settled, EarlyPress::Wait);
+        let mut t = translated();
+        let mut a = Anticipation::new(EarlyPress::Wait);
         t.speech(Voice::Them, true, 0.0);
         t.speech(Voice::Them, false, 2.0);
         t.speech(Voice::Them, true, 2.3);
@@ -1639,7 +1904,7 @@ mod tests {
         let mut t = Transcript::new();
         them_speaks(&mut t, 0, "Le RGPD est entré en application en", 0.0, 3.0);
         // Appui à +0,3 s, avant le délai.
-        let mut now = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        let mut now = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         let Action::Ask(req) = now.press(&t, 3.3) else {
             panic!("demande attendue")
         };
@@ -1648,22 +1913,19 @@ mod tests {
         assert!(now.poll(&t, 3.75).is_none());
         assert_eq!(now.press(&t, 4.0), Action::Show(req.id));
 
-        let mut wait = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::Wait);
+        let mut wait = Anticipation::with_delay(0.7, EarlyPress::Wait);
         assert_eq!(wait.press(&t, 3.3), Action::Wait);
         assert!(wait.poll(&t, 3.65).is_none());
         assert!(asked(wait.poll(&t, 3.75)).wanted);
         // Rien à attendre (l'interlocuteur n'a pas parlé) : demande immédiate.
-        let mut idle = Anticipation::new(Readiness::Settled, EarlyPress::Wait);
-        assert!(matches!(
-            idle.press(&Transcript::new(), 1.0),
-            Action::Ask(_)
-        ));
+        let mut idle = Anticipation::new(EarlyPress::Wait);
+        assert!(matches!(idle.press(&translated(), 1.0), Action::Ask(_)));
     }
 
     #[test]
     fn waiting_is_bounded() {
         let mut t = Transcript::new();
-        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::Wait);
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::Wait);
         t.speech(Voice::Them, true, 0.0);
         t.apply(Voice::Them, &partial(0, "Et donc, pour le budget"), 1.0);
         // Il parle toujours : l'appui attend, au plus 3 s.
@@ -1679,8 +1941,8 @@ mod tests {
         // Essai du 2026-10-21 : appui 2 s après la fin, texte traduit arrivé
         // plus de 3 s après l'appui ; avant, « pas encore transcrite » et appui
         // perdu.
-        let mut t = Transcript::new();
-        let mut a = Anticipation::new(Readiness::Settled, EarlyPress::Wait);
+        let mut t = translated();
+        let mut a = Anticipation::new(EarlyPress::Wait);
         t.speech(Voice::Them, true, 0.0);
         t.speech(Voice::Them, false, 2.0);
         assert_eq!(a.press(&t, 4.0), Action::Wait);
@@ -1708,7 +1970,7 @@ mod tests {
     fn a_noise_without_text_keeps_the_answer() {
         for early in [EarlyPress::AskNow, EarlyPress::Wait] {
             let mut t = Transcript::new();
-            let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, early);
+            let mut a = Anticipation::with_delay(0.7, early);
             them_speaks(&mut t, 0, "Tu crois que c'est bon ?", 0.0, 3.0);
             let req = asked(a.poll(&t, 4.0));
             t.apply(
@@ -1729,7 +1991,7 @@ mod tests {
     fn a_lagging_transcription_never_answers_an_older_reply() {
         for early in [EarlyPress::AskNow, EarlyPress::Wait] {
             let mut t = Transcript::new();
-            let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, early);
+            let mut a = Anticipation::with_delay(0.7, early);
             them_speaks(&mut t, 0, "Quelle heure est-il ?", 0.0, 2.0);
             t.apply(Voice::Them, &fin(0, "Quelle heure est-il ?", 0.0, 2.0), 3.0);
             asked(a.poll(&t, 3.1));
@@ -1768,7 +2030,7 @@ mod tests {
     #[test]
     fn a_failed_anticipation_is_never_shown_and_is_retried() {
         let mut t = Transcript::new();
-        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         them_speaks(&mut t, 0, "Combien de temps de panne par an ?", 0.0, 3.0);
         let first = asked(a.poll(&t, 3.75));
         a.failed(first.id, 4.0);
@@ -1793,7 +2055,7 @@ mod tests {
     #[test]
     fn an_anticipation_never_replaces_what_is_on_screen() {
         let mut t = Transcript::new();
-        let mut a = Anticipation::new(Readiness::AfterEnd { delay: 0.7 }, EarlyPress::AskNow);
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         t.speech(Voice::Them, true, 0.0);
         t.apply(Voice::Them, &partial(0, "Le RGPD est entré"), 1.0);
         // Appui pendant qu'il parle : demande voulue, à l'écran.

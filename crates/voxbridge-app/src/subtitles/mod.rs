@@ -181,8 +181,6 @@ pub struct Subtitles {
     screen: Screen,
     /// Origine de l'horloge de la session (celle de la transcription).
     t0: Instant,
-    /// Voie Interlocuteur traduite.
-    translated: bool,
 }
 
 impl Subtitles {
@@ -206,10 +204,6 @@ impl Subtitles {
         }
         let t0 = seance.t0();
         let listenings = seance.listenings();
-        let has_app = settings
-            .voices
-            .iter()
-            .any(|(_, source, _)| matches!(source, Source::App(_)));
         let mut session = Self {
             transcript: seance.transcript(),
             listenings: Vec::new(),
@@ -218,7 +212,6 @@ impl Subtitles {
             shown: None,
             screen: seance.screen(),
             t0,
-            translated: settings.translate.is_some() && has_app,
         };
         for (voice, source, lang) in &settings.voices {
             let translate = settings.translate.clone().filter(|_| *voice == Voice::Them);
@@ -284,11 +277,6 @@ impl Subtitles {
     /// Origine de l'horloge de la transcription (secondes depuis cet instant).
     pub fn started(&self) -> Instant {
         self.t0
-    }
-
-    /// Voie Interlocuteur traduite : son texte suit la parole de plusieurs secondes.
-    pub fn them_translated(&self) -> bool {
-        self.translated
     }
 
     pub fn transcript(&self) -> SharedTranscript {
