@@ -1454,11 +1454,7 @@ impl VoxApp {
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(KEY_PAGE);
         if link.clicked() {
-            self.services_ui.link_error = std::process::Command::new("xdg-open")
-                .arg(KEY_PAGE)
-                .spawn()
-                .err()
-                .map(|e| format!("xdg-open{}{e} ({KEY_PAGE})", crate::i18n::colon()));
+            self.services_ui.link_error = crate::open_outside(KEY_PAGE).err();
         }
         if let Some(e) = &self.services_ui.link_error {
             ui.add(egui::Label::new(RichText::new(e).font(regular(12.5)).color(p.warn)).wrap());

@@ -1361,9 +1361,28 @@ pub struct SubtitlesConfig {
     pub translate_language: Lang,
     /// Historique : texte des phrases traduites à montrer.
     pub translated_view: TranslatedView,
-    /// Enregistrement : la traduction des phrases traduites, sinon leur
-    /// texte d'origine.
-    pub export_translated: bool,
+    /// Séance enregistrée : texte des phrases traduites, le résumé et les
+    /// questions, ce que l'assistant a proposé.
+    #[serde(alias = "export_translated", deserialize_with = "export_text")]
+    pub export_text: TranslatedView,
+    pub export_recap: bool,
+    pub export_assistant: bool,
+}
+
+/// L'ancien réglage (`export_translated`) était une case : cochée, la
+/// traduction seule ; sinon (aussi le défaut), le nouveau défaut.
+fn export_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TranslatedView, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        View(TranslatedView),
+        Translated(bool),
+    }
+    Ok(match Written::deserialize(d)? {
+        Written::View(view) => view,
+        Written::Translated(true) => TranslatedView::Translated,
+        Written::Translated(false) => SubtitlesConfig::default().export_text,
+    })
 }
 
 impl Default for SubtitlesConfig {
@@ -1383,7 +1402,9 @@ impl Default for SubtitlesConfig {
             translate: false,
             translate_language: Lang::new("fr"),
             translated_view: TranslatedView::Translated,
-            export_translated: false,
+            export_text: TranslatedView::Both,
+            export_recap: true,
+            export_assistant: false,
         }
     }
 }
@@ -1443,6 +1464,22 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// L'ancienne case « Avec la traduction » se lit encore : cochée, elle
+    /// reste ; sinon, le nouveau défaut.
+    #[test]
+    fn the_old_export_choice_is_read() {
+        let read = |text: &str| toml::from_str::<SubtitlesConfig>(text).unwrap();
+        let old = read("export_translated = true");
+        assert_eq!(old.export_text, TranslatedView::Translated);
+        let unchecked = read("export_translated = false");
+        assert_eq!(unchecked, SubtitlesConfig::default());
+        let now = read("export_text = \"original\"");
+        assert_eq!(now.export_text, TranslatedView::Original);
+        let written = toml::to_string(&now).unwrap();
+        assert!(!written.contains("export_translated"));
+        assert_eq!(read(&written), now);
+    }
 
     #[test]
     fn a_model_named_by_its_file_shows_the_file_name() {

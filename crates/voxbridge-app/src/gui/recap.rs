@@ -4,6 +4,7 @@
 
 use eframe::egui;
 use voxbridge_core::recap::{self, Request};
+use voxbridge_core::transcript::{Transcript, clock};
 use voxbridge_core::usages::{self, Sink};
 
 use super::VoxApp;
@@ -23,6 +24,16 @@ pub(super) struct RecapUi {
     /// Une demande vient de partir : la liste doit montrer sa réponse.
     pub(super) show_latest: bool,
     pub(super) exchanges: Vec<Exchange>,
+}
+
+impl Exchange {
+    /// La réponse telle qu'elle se lit, se copie et s'enregistre : noms
+    /// donnés aux voix, heures citées.
+    pub(super) fn readable(&self, t: &Transcript, text: &str) -> String {
+        let text = recap::with_names(t, text);
+        let pieces = recap::pieces(&text, &self.recap.lines, true);
+        recap::to_text(&pieces, clock)
+    }
 }
 
 impl RecapUi {

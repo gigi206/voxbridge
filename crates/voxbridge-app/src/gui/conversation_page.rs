@@ -8,11 +8,11 @@ use eframe::egui::{
 };
 use voxbridge_core::catalog::{Activity, EngineId, GeminiFamily, Slot};
 use voxbridge_core::config::TranslatedView;
-use voxbridge_core::transcript::{Track, Voice, Wording};
+use voxbridge_core::transcript::{Track, Voice, clock};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::chain::{ChainState, Part, Tile, TileKind};
-use super::subtitles::{HistoryView, Line, PartialLine, Phase, VoiceView, clock, shown_texts};
+use super::subtitles::{HistoryView, Line, PartialLine, Phase, VoiceView};
 use super::{VoxApp, languages};
 use crate::i18n::tr;
 use crate::icons;
@@ -109,6 +109,8 @@ impl VoxApp {
             );
             ui.add_space(12.0);
         } else {
+            // La précédente, toute enregistrée, vient d'être effacée.
+            self.saved_line(ui);
             ui.add_space(22.0);
         }
         self.conversation_languages(ui);
@@ -638,79 +640,13 @@ impl VoxApp {
             });
     }
 
-    /// Enregistrer (.txt ou .srt), « Nouvelle séance », le nombre de
-    /// phrases, le résultat.
+    /// « Enregistrer », « Nouvelle séance », le nombre de phrases, et où en
+    /// est l'enregistrement.
     fn save_row(&mut self, ui: &mut Ui, phase: Phase, h: &HistoryView) {
         let p = pal();
-        // Pendant l'ouverture ou l'arrêt, la transcription n'est pas complète.
-        let can_save = h.total > 0 && matches!(phase, Phase::Idle | Phase::Running);
-        let mut wanted = None;
-        let mut renew = false;
         ui.horizontal(|ui| {
-            let resp = kit::button(
-                ui,
-                icons::FLOPPY_DISK,
-                tr("Enregistrer", "Save", "保存"),
-                Button::Quiet,
-                can_save,
-            );
-            popup_under(&resp, |ui| {
-                kit::popup_title(
-                    ui,
-                    tr("Enregistrer", "Save", "保存"),
-                    tr(
-                        "Dans Documents (sinon le dossier personnel), sans rien remplacer.",
-                        "In Documents (or else the home folder), without replacing anything.",
-                        "保存在“文档”中（否则为主目录），不会覆盖任何文件。",
-                    ),
-                );
-                for (ext, name, detail) in [
-                    (
-                        "txt",
-                        tr("Texte (.txt)", "Text (.txt)", "文本 (.txt)"),
-                        tr(
-                            "Une ligne par phrase, avec l'heure et la voix.",
-                            "One line per sentence, with time and voice.",
-                            "每句一行，包含时间和说话人。",
-                        ),
-                    ),
-                    (
-                        "srt",
-                        tr("Sous-titres (.srt)", "Subtitles (.srt)", "字幕 (.srt)"),
-                        tr(
-                            "Horodatés, pour un lecteur vidéo.",
-                            "Timed, for a video player.",
-                            "带时间轴，适用于视频播放器。",
-                        ),
-                    ),
-                ] {
-                    if kit::choice(ui, false, name, detail, None, None, true).clicked() {
-                        wanted = Some(ext);
-                        ui.close();
-                    }
-                }
-                if h.translated {
-                    ui.add_space(6.0);
-                    let s = &mut self.cfg.subtitles;
-                    if kit::check(
-                        ui,
-                        s.export_translated,
-                        tr("Avec la traduction", "With the translation", "使用译文"),
-                        tr(
-                            "Sinon, ce qui a été dit, sans traduction.",
-                            "Otherwise, what was said, untranslated.",
-                            "否则保存原话，不含译文。",
-                        ),
-                        true,
-                    )
-                    .clicked()
-                    {
-                        s.export_translated = !s.export_translated;
-                    }
-                }
-            });
-            let started = self.seance.started_at().is_some();
-            renew = started && new_seance_button(ui, !self.seance_busy());
+            self.save_button(ui, h.total, h.translated);
+            self.new_seance_button(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let count = match h.total {
                     0 => String::new(),
@@ -724,38 +660,8 @@ impl VoxApp {
                 ui.label(RichText::new(count).font(regular(12.8)).color(p.faint));
             });
         });
-        if let Some(ext) = wanted {
-            let wording = if self.cfg.subtitles.export_translated {
-                Wording::Translated
-            } else {
-                Wording::Original
-            };
-            self.subtitles.save_as(&self.seance, ext, wording);
-        }
-        // Une traduction a pu démarrer pendant que la bulle était ouverte.
-        if renew && !self.seance_busy() {
-            self.new_seance();
-            return;
-        }
-        match self.subtitles.saved() {
-            Some(Ok(path)) => {
-                ui.add_space(6.0);
-                kit::hint(
-                    ui,
-                    &tr(
-                        format!("Enregistré : {}", path.display()),
-                        format!("Saved: {}", path.display()),
-                        format!("已保存：{}", path.display()),
-                    ),
-                );
-            }
-            Some(Err(e)) => {
-                ui.add_space(6.0);
-                kit::callout(ui, p.warn, e);
-            }
-            None => {}
-        }
-        if phase == Phase::Idle && h.total > 0 {
+        self.saved_line(ui);
+        if phase == Phase::Idle && h.total > 0 && !self.saved_once() {
             ui.add_space(4.0);
             kit::hint(
                 ui,
@@ -776,7 +682,7 @@ impl VoxApp {
             if self.assistant_ready() {
                 self.start_assistant();
             } else {
-                self.assistant.forget();
+                self.assistant.forget_errors();
             }
         }
         self.start_subtitles(ctx);
@@ -1400,7 +1306,7 @@ impl VoxApp {
 }
 
 /// Liste qui s'ouvre sous un bouton.
-fn popup_under(resp: &egui::Response, add: impl FnOnce(&mut Ui)) {
+pub(super) fn popup_under(resp: &egui::Response, add: impl FnOnce(&mut Ui)) {
     egui::Popup::from_toggle_button_response(resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .align(egui::RectAlign::BOTTOM_START)
@@ -1440,7 +1346,7 @@ fn faint(ui: &mut Ui, text: &str) {
 pub(super) fn history_lines(ui: &mut Ui, h: &HistoryView, view: TranslatedView, scroll: bool) {
     let mut previous: Option<(&str, f64)> = None;
     for line in &h.lines {
-        let Some((text, below)) = shown_texts(&line.entry, view) else {
+        let Some((text, below)) = line.entry.reading(view) else {
             continue;
         };
         let at = line.entry.at();
@@ -1557,58 +1463,6 @@ fn catalog_listen(app: &VoxApp) -> Option<EngineId> {
     app.chain(ACTIVITY)
         .step(Slot::Listen)
         .map(|s| s.pick.engine.clone())
-}
-
-/// « Nouvelle séance », confirmée dans sa bulle ; `idle` : rien ne tourne.
-/// Vrai : effacer la séance.
-fn new_seance_button(ui: &mut Ui, idle: bool) -> bool {
-    let mut confirmed = false;
-    let resp = kit::button(
-        ui,
-        icons::PLUS,
-        tr("Nouvelle séance", "New session", "新会话"),
-        Button::Quiet,
-        idle,
-    )
-    .on_disabled_hover_text(tr(
-        "Arrêtez d'abord la conversation et les traductions : d'ici là, la séance continue.",
-        "Stop the conversation and the translations first: until then, the session goes on.",
-        "请先停止对话和翻译：在此之前，会话会继续。",
-    ));
-    popup_under(&resp, |ui| {
-        kit::popup_title(
-            ui,
-            tr("Nouvelle séance", "New session", "新会话"),
-            tr(
-                "Les phrases, le résumé, les questions et les réponses de l'assistant sont effacés de la mémoire. Enregistrez d'abord ce que vous voulez garder.",
-                "The sentences, summary, questions and assistant answers are cleared from memory. Save first what you want to keep.",
-                "句子、摘要、提问和助手的回答都会从内存中清除。请先保存想保留的内容。",
-            ),
-        );
-        if kit::choice(
-            ui,
-            false,
-            tr(
-                "Effacer et repartir de zéro",
-                "Clear and start over",
-                "清除并重新开始",
-            ),
-            tr(
-                "La prochaine conversation commence une séance vide.",
-                "The next conversation starts an empty session.",
-                "下一次对话将从空白会话开始。",
-            ),
-            None,
-            None,
-            true,
-        )
-        .clicked()
-        {
-            confirmed = true;
-            ui.close();
-        }
-    });
-    confirmed
 }
 
 #[cfg(test)]

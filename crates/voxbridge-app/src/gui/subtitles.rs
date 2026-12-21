@@ -1,12 +1,9 @@
 //! Onglet « Conversation » (sous-titres) : ce que disent l'interlocuteur (son d'une
 //! application) et moi (micro), écrit au fil de la conversation. La session
 //! tourne dans ses propres fils (la fenêtre peut être cachée) ; l'onglet en
-//! montre l'état et l'historique, et l'enregistre dans le dossier Documents.
-//! La transcription reste en mémoire jusqu'au démarrage suivant.
+//! montre l'état et l'historique. Les lignes restent dans la séance jusqu'à
+//! « Nouvelle séance » ; les enregistrer : [`super::keep`].
 
-use std::fs::OpenOptions;
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -14,7 +11,7 @@ use std::time::Instant;
 use eframe::egui::{self, Color32};
 use voxbridge_core::config::TranslatedView;
 use voxbridge_core::recap;
-use voxbridge_core::transcript::{Entry, Partial, Track, Transcript, Voice, Wording};
+use voxbridge_core::transcript::{Entry, Partial, Track, Transcript, Voice};
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
@@ -68,7 +65,6 @@ pub(super) struct SubtitlesUi {
     error: Option<String>,
     /// Superposition impossible ou arrêtée.
     overlay: Option<String>,
-    saved: Option<Result<PathBuf, String>>,
 }
 
 impl Default for SubtitlesUi {
@@ -83,7 +79,6 @@ impl Default for SubtitlesUi {
             states: Default::default(),
             error: None,
             overlay: None,
-            saved: None,
         }
     }
 }
@@ -162,21 +157,6 @@ impl SubtitlesUi {
 
     pub(super) fn cited(&self) -> bool {
         self.cited.is_some()
-    }
-
-    /// Dernier enregistrement : son chemin, ou pourquoi il a échoué.
-    pub(super) fn saved(&self) -> Option<&Result<PathBuf, String>> {
-        self.saved.as_ref()
-    }
-
-    /// Enregistre la séance (`ext` : srt ou txt).
-    pub(super) fn save_as(&mut self, seance: &Seance, ext: &str, wording: Wording) {
-        self.saved = Some(save(
-            &lock_transcript(&seance.transcript()),
-            &file_stem(seance.started_at()),
-            ext,
-            wording,
-        ));
     }
 
     /// Toute la séance à montrer : les `SHOWN` dernières phrases, ou autour
@@ -290,75 +270,6 @@ impl SubtitlesUi {
     }
 }
 
-/// Heure de la session : 00:01:23.
-pub(super) fn clock(t: f64) -> String {
-    let s = t.max(0.0) as u64;
-    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
-/// Dossier des enregistrements : Documents, sinon le dossier personnel.
-fn export_dir() -> Option<PathBuf> {
-    let dirs = directories::UserDirs::new()?;
-    Some(
-        dirs.document_dir()
-            .filter(|d| d.is_dir())
-            .unwrap_or(dirs.home_dir())
-            .to_path_buf(),
-    )
-}
-
-/// Nom d'un enregistrement : date et heure du démarrage de la session.
-fn file_stem(started: Option<chrono::DateTime<chrono::Local>>) -> String {
-    let stem = crate::i18n::tr("sous-titres", "subtitles", "字幕");
-    started.map_or_else(
-        || stem.to_owned(),
-        |t| format!("{stem}-{}", t.format("%Y-%m-%d-%Hh%M")),
-    )
-}
-
-/// Écrit `content` dans `dir` sous un nom libre (`stem`.srt, `stem`-2.srt…) :
-/// jamais par-dessus un fichier existant.
-fn save_new(dir: &Path, stem: &str, ext: &str, content: &str) -> Result<PathBuf, String> {
-    for n in 1..1000 {
-        let name = if n == 1 {
-            format!("{stem}.{ext}")
-        } else {
-            format!("{stem}-{n}.{ext}")
-        };
-        let path = dir.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                return file
-                    .write_all(content.as_bytes())
-                    .map(|()| path.clone())
-                    .map_err(|e| format!("{} : {e}", path.display()));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("{} : {e}", path.display())),
-        }
-    }
-    let dir = dir.display();
-    Err(crate::i18n::tr(
-        format!("trop de fichiers « {stem} » dans {dir}"),
-        format!("too many “{stem}” files in {dir}"),
-        format!("{dir} 中的“{stem}”文件过多"),
-    ))
-}
-
-fn save(
-    transcript: &Transcript,
-    stem: &str,
-    ext: &str,
-    wording: Wording,
-) -> Result<PathBuf, String> {
-    let dir = export_dir().ok_or_else(crate::i18n::no_home)?;
-    let content = match ext {
-        "srt" => transcript.to_srt(wording),
-        _ => transcript.to_text(wording),
-    };
-    save_new(&dir, stem, ext, &content)
-}
-
 /// Phrases de `tracks` à montrer : les `SHOWN` dernières, ou autour du
 /// passage `cited` ; quand la vue est en bas, leurs phrases en cours (une
 /// piste n'en a que tant que son écrivain tourne).
@@ -466,26 +377,6 @@ pub(super) struct VoiceView {
     pub(super) no_stream: bool,
 }
 
-/// Textes d'une phrase à montrer : le principal, et la traduction en dessous
-/// (« Les deux ») ; rien : original couvert par la phrase précédente.
-pub(super) fn shown_texts(e: &Entry, view: TranslatedView) -> Option<(&str, Option<&str>)> {
-    match view {
-        // Ma voix traduite l'est dans leur langue : ce que j'ai dit se lit
-        // dans la mienne (rien tant que l'original n'est pas arrivé).
-        TranslatedView::Translated if e.voice() == Voice::Me && e.translated => {
-            e.mine().map(|mine| (mine, None))
-        }
-        TranslatedView::Translated => Some((&e.text, None)),
-        TranslatedView::Original => e.wording(Wording::Original).map(|o| (o, None)),
-        // Suite de la traduction d'une phrase déjà écrite : en dessous seulement.
-        TranslatedView::Both if e.original.as_deref() == Some("") => Some(("", Some(&e.text))),
-        TranslatedView::Both => Some(match e.distinct_original() {
-            Some(original) => (original, Some(e.text.as_str())),
-            None => (&e.text, None),
-        }),
-    }
-}
-
 /// Phrase en cours d'une voie à montrer : (texte, traduction en dessous).
 /// `translating` : la voie a des textes d'origine (sous-titres traduits).
 fn partial_texts(
@@ -574,7 +465,6 @@ impl VoxApp {
         s.states = Default::default();
         s.error = None;
         s.overlay = None;
-        s.saved = None;
         let (events, rx) = mpsc::channel();
         let (done, started) = mpsc::channel();
         let pw = self.pw.clone();
@@ -594,12 +484,14 @@ impl VoxApp {
     /// l'assistant et horloge repartent de zéro.
     pub(super) fn new_seance(&mut self) {
         debug_assert!(!self.seance_busy(), "séance en cours d'écriture");
+        // Avant d'effacer : après, il n'y a plus rien à comparer.
+        let saved = !self.seance_unsaved();
         self.seance = Seance::default();
         let s = &mut self.subtitles;
         s.recap = RecapUi::default();
         s.cited = None;
-        s.saved = None;
         self.assistant.new_seance();
+        self.keep.new_seance(saved);
     }
 
     /// Le modèle local sert aux sous-titres en cours (arrêt compris : le
@@ -623,54 +515,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saving_never_overwrites_an_existing_file() {
-        let dir = std::env::temp_dir().join(format!("voxbridge-st-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let first = save_new(&dir, "sous-titres", "srt", "un").unwrap();
-        let second = save_new(&dir, "sous-titres", "srt", "deux").unwrap();
-        assert_eq!(first.file_name().unwrap(), "sous-titres.srt");
-        assert_eq!(second.file_name().unwrap(), "sous-titres-2.srt");
-        assert_eq!(std::fs::read_to_string(&first).unwrap(), "un");
-        assert_eq!(std::fs::read_to_string(&second).unwrap(), "deux");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn file_names_carry_the_session_start() {
-        use chrono::TimeZone as _;
-        let t = chrono::Local
-            .with_ymd_and_hms(2026, 10, 19, 23, 5, 0)
-            .unwrap();
-        assert_eq!(file_stem(Some(t)), "sous-titres-2026-10-19-23h05");
-        assert_eq!(file_stem(None), "sous-titres");
-    }
-
-    #[test]
-    fn my_translated_voice_reads_in_my_language() {
-        let line = |track, text: &str, original: Option<&str>| Entry {
-            track,
-            id: 0,
-            start: Some(1.0),
-            end: Some(2.0),
-            text: text.into(),
-            provisional: false,
-            arrived: 3.0,
-            original: original.map(str::to_owned),
-            translated: true,
-        };
-        let me = line(Track::Flow(Voice::Me), "Hello.", Some("Bonjour."));
-        let them = line(Track::Flow(Voice::Them), "Merci.", Some("Thanks."));
-        let waiting = line(Track::Flow(Voice::Me), "Hello.", None);
-        use TranslatedView::{Both, Original, Translated};
-        assert_eq!(shown_texts(&me, Translated), Some(("Bonjour.", None)));
-        assert_eq!(shown_texts(&me, Original), Some(("Bonjour.", None)));
-        assert_eq!(shown_texts(&me, Both), Some(("Bonjour.", Some("Hello."))));
-        assert_eq!(shown_texts(&them, Translated), Some(("Merci.", None)));
-        // Original pas encore là : rien de faux sous « Vous ».
-        assert_eq!(shown_texts(&waiting, Translated), None);
-    }
-
-    #[test]
     fn only_voices_that_write_are_listening() {
         let (_done, started) = mpsc::channel();
         let mut s = SubtitlesUi {
@@ -691,12 +535,5 @@ mod tests {
         // traduction de l'appli doit écrire son texte elle-même.
         s.states[slot(Voice::Them)].failed = Some("plus de son".into());
         assert_eq!(s.listening(), [(Voice::Me, Source::Mic(None))]);
-    }
-
-    #[test]
-    fn session_clock_is_hours_minutes_seconds() {
-        assert_eq!(clock(83.7), "00:01:23");
-        assert_eq!(clock(3725.0), "01:02:05");
-        assert_eq!(clock(-1.0), "00:00:00");
     }
 }

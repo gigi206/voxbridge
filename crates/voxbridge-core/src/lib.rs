@@ -12,6 +12,7 @@ pub use voxbridge_i18n as i18n;
 pub mod latency;
 pub mod local_decision;
 pub mod local_translation;
+pub mod minutes;
 pub mod mix;
 pub mod offers;
 pub mod pcm;

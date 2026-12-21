@@ -55,6 +55,19 @@ pub(crate) fn before_exit() {
     }
 }
 
+/// Ouvre une adresse ou un fichier dans l'appli du bureau faite pour ; ou
+/// pourquoi c'est impossible.
+pub(crate) fn open_outside(what: &str) -> Result<(), String> {
+    let mut child = std::process::Command::new("xdg-open")
+        .arg(what)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("xdg-open{}{e} ({what})", i18n::colon()))?;
+    // Attendu à part : sinon il resterait dans la liste des processus.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 #[derive(Debug, Parser)]
 #[command(name = "voxbridge", about = "Traduction vocale temps réel")]
 struct Cli {

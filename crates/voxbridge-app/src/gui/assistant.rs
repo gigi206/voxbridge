@@ -121,11 +121,15 @@ impl AssistantUi {
             .collect()
     }
 
-    /// Nouvelle conversation sans l'assistant : ce qu'il avait produit
-    /// pour la précédente disparaît.
-    pub(super) fn forget(&mut self) {
-        self.view = None;
+    /// Conversation démarrée sans l'assistant : ses erreurs d'avant ne la
+    /// concernent pas ; ce qu'il a produit dans la séance reste.
+    pub(super) fn forget_errors(&mut self) {
         self.error = None;
+        if let Some(view) = &self.view {
+            let mut view = lock_view(view);
+            view.error = None;
+            view.cards_error = None;
+        }
     }
 
     /// Arrêt de l'assistant seul : la conversation continue.

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use clap::ValueEnum;
 use voxbridge_audio_pw::PwThread;
-use voxbridge_core::config::{Lang, SpeakerEngine, SubtitleEngine};
-use voxbridge_core::transcript::{Track, Transcript, Voice, Wording};
+use voxbridge_core::config::{Lang, SpeakerEngine, SubtitleEngine, TranslatedView};
+use voxbridge_core::transcript::{Track, Transcript, Voice};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::{SOUND_HOLD, SOUND_PEAK, Source, SubtitleEvent, SubtitleSettings, Subtitles};
@@ -338,16 +338,16 @@ pub(crate) fn run_with(
     // Arrêt : captures fermées, derniers segments du moteur local.
     drop(session);
     let t = lock_transcript(&transcript);
-    let wording = if args.traduit {
-        Wording::Translated
+    let view = if args.traduit {
+        TranslatedView::Translated
     } else {
-        Wording::Original
+        TranslatedView::Original
     };
     if let Some(path) = &args.srt {
-        std::fs::write(path, t.to_srt(wording))?;
+        std::fs::write(path, t.to_srt(view))?;
     }
     if let Some(path) = &args.text {
-        std::fs::write(path, t.to_text(wording))?;
+        std::fs::write(path, t.to_text(view))?;
     }
     if let Some(path) = &args.tsv {
         std::fs::write(path, tsv(&t))?;

@@ -14,6 +14,7 @@
 //! segment prend la voix qui en couvre le plus ([`Transcript::label`]).
 
 use crate::catalog::Activity;
+use crate::config::TranslatedView;
 use crate::i18n::tr;
 use crate::speakers::Clusters;
 use crate::stt::SttEvent;
@@ -114,13 +115,6 @@ pub struct Entry {
     pub translated: bool,
 }
 
-/// Texte d'une phrase traduite à montrer ou enregistrer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Wording {
-    Original,
-    Translated,
-}
-
 impl Entry {
     pub fn voice(&self) -> Voice {
         self.track.voice()
@@ -133,8 +127,32 @@ impl Entry {
     pub fn mine(&self) -> Option<&str> {
         match self.voice() {
             Voice::Me if self.translated => self.original.as_deref().filter(|o| !o.is_empty()),
-            Voice::Me => self.wording(Wording::Original),
-            Voice::Them => self.wording(Wording::Translated),
+            Voice::Me => self.heard(),
+            Voice::Them => Some(&self.text),
+        }
+    }
+
+    /// Textes à lire, à l'écran comme dans un fichier : le principal, et la
+    /// traduction en dessous (« Les deux ») ; rien : original couvert par la
+    /// phrase précédente.
+    pub fn reading(&self, view: TranslatedView) -> Option<(&str, Option<&str>)> {
+        match view {
+            // Ma voix traduite l'est dans leur langue : ce que j'ai dit se
+            // lit dans la mienne (rien tant que l'original n'est pas arrivé).
+            TranslatedView::Translated if self.voice() == Voice::Me && self.translated => {
+                self.mine().map(|mine| (mine, None))
+            }
+            TranslatedView::Translated => Some((&self.text, None)),
+            TranslatedView::Original => self.heard().map(|o| (o, None)),
+            // Suite de la traduction d'une phrase déjà écrite : en dessous
+            // seulement.
+            TranslatedView::Both if self.original.as_deref() == Some("") => {
+                Some(("", Some(&self.text)))
+            }
+            TranslatedView::Both => Some(match self.distinct_original() {
+                Some(original) => (original, Some(self.text.as_str())),
+                None => (&self.text, None),
+            }),
         }
     }
 
@@ -143,13 +161,13 @@ impl Entry {
         self.start.unwrap_or(self.arrived)
     }
 
-    /// Texte dans la version demandée ; sans texte d'origine connu, le seul
-    /// texte. Rien : original couvert par la phrase précédente.
-    pub fn wording(&self, wording: Wording) -> Option<&str> {
-        match (wording, self.original.as_deref()) {
-            (Wording::Original, Some("")) => None,
-            (Wording::Original, Some(original)) => Some(original),
-            _ => Some(&self.text),
+    /// Ce qui a été dit ; sans texte d'origine connu, le seul texte. Rien :
+    /// couvert par la phrase précédente.
+    pub fn heard(&self) -> Option<&str> {
+        match self.original.as_deref() {
+            Some("") => None,
+            Some(original) => Some(original),
+            None => Some(&self.text),
         }
     }
 
@@ -833,15 +851,20 @@ impl Transcript {
     }
 
     /// Sous-titres au format SubRip : un par segment, pour rester courts ;
-    /// phrases traduites dans la version `wording`.
-    pub fn to_srt(&self, wording: Wording) -> String {
+    /// « Les deux » : la traduction sur une seconde ligne.
+    pub fn to_srt(&self, view: TranslatedView) -> String {
         let shared = self.shared_voices();
         let mut out = String::new();
-        let texts = self
-            .entries
-            .iter()
-            .filter_map(|e| Some((e, e.wording(wording)?)))
-            .filter(|(_, text)| !text.is_empty());
+        let texts = self.entries.iter().filter_map(|e| {
+            let (text, below) = e.reading(view)?;
+            let lines: Vec<String> = [Some(text), below]
+                .into_iter()
+                .flatten()
+                .map(one_line)
+                .filter(|t| !t.is_empty())
+                .collect();
+            (!lines.is_empty()).then(|| (e, lines.join("\n")))
+        });
         for (n, (e, text)) in texts.enumerate() {
             let start = e.start.unwrap_or((e.arrived - 2.0).max(0.0));
             let end = e.end.unwrap_or(e.arrived).max(start + 0.5);
@@ -859,23 +882,41 @@ impl Transcript {
     }
 
     /// Texte brut : une ligne par phrase, heure de la session en tête ;
-    /// phrases traduites dans la version `wording`.
-    pub fn to_text(&self, wording: Wording) -> String {
+    /// « Les deux » : la traduction dessous, en retrait.
+    pub fn to_text(&self, view: TranslatedView) -> String {
         let shared = self.shared_voices();
         self.phrases()
             .iter()
             .filter_map(|e| {
-                let text = e.wording(wording).filter(|t| !t.is_empty())?;
-                Some(format!(
-                    "[{}] {}{}{}\n",
+                let (text, below) = e.reading(view)?;
+                let text = one_line(text);
+                let below = below.map(one_line).filter(|t| !t.is_empty());
+                if text.is_empty() && below.is_none() {
+                    return None;
+                }
+                let head = format!(
+                    "[{}] {}{}{}",
                     clock(e.at()),
                     self.exported_label(e, shared),
                     label_separator(),
                     text
-                ))
+                );
+                let below = below.map_or_else(String::new, |t| format!("    {t}\n"));
+                Some(format!("{}\n{below}", head.trim_end()))
             })
             .collect()
     }
+}
+
+/// Une réplique tient sur une ligne : un retour à la ligne la couperait, et
+/// une ligne vide couperait le fichier de sous-titres.
+fn one_line(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines.join(" ")
 }
 
 /// Fin d'un segment : la dernière fin de parole locale comprise entre son
@@ -903,7 +944,8 @@ fn srt_time(t: f64) -> String {
     )
 }
 
-fn clock(t: f64) -> String {
+/// Heure de la séance : 00:01:23.
+pub fn clock(t: f64) -> String {
     let s = t.max(0.0) as u64;
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
@@ -1054,7 +1096,7 @@ mod tests {
         t.apply(Voice::Me, &fin(0, "Oui.", 5.0, 5.5), 6.0);
         assert_eq!(t.label(&t.entries()[3]), "Moi");
         assert!(
-            t.to_text(Wording::Translated)
+            t.to_text(TranslatedView::Translated)
                 .contains("[00:00:02] Interlocuteur 2 : Salut.")
         );
     }
@@ -1194,7 +1236,10 @@ mod tests {
         assert_eq!(display_label("Paul", true), "Paul");
         // Même nom, même voix (même couleur).
         assert_eq!(t.speaker(&t.entries()[2]), Some(Speaker::Number(1)));
-        assert!(t.to_text(Wording::Translated).contains("Paul : Oui."));
+        assert!(
+            t.to_text(TranslatedView::Translated)
+                .contains("Paul : Oui.")
+        );
         t.name_speaker(Voice::Them, 1, "");
         t.name_speaker(Voice::Them, 3, "");
         assert_eq!(
@@ -1234,12 +1279,12 @@ mod tests {
             3_725.5,
         );
         assert_eq!(
-            t.to_srt(Wording::Translated),
+            t.to_srt(TranslatedView::Translated),
             "1\n00:00:00,500 --> 00:00:01,250\nInterlocuteur : Salut.\n\n\
              2\n01:02:03,500 --> 01:02:05,500\nMoi : Oui.\n\n"
         );
         assert_eq!(
-            t.to_text(Wording::Translated),
+            t.to_text(TranslatedView::Translated),
             "[00:00:00] Interlocuteur : Salut.\n[01:02:05] Moi : Oui.\n"
         );
     }
@@ -1273,24 +1318,112 @@ mod tests {
         t.apply(Voice::Me, &fin(0, "Oui.", 9.0, 9.5), 10.0);
         assert!(t.translated(Voice::Them) && !t.translated(Voice::Me));
         assert_eq!(
-            t.to_text(Wording::Original),
+            t.to_text(TranslatedView::Original),
             "[00:00:00] Interlocuteur : Bonjour.\n\
              [00:00:01] Interlocuteur : Comment ça va ?\n\
              [00:00:05] Interlocuteur : Je voulais faire le point.\n\
              [00:00:09] Moi : Oui.\n"
         );
         assert!(
-            t.to_srt(Wording::Original)
+            t.to_srt(TranslatedView::Original)
                 .contains("Interlocuteur : Bonjour.\n")
         );
-        assert!(!t.to_srt(Wording::Original).contains("to check in"));
+        assert!(!t.to_srt(TranslatedView::Original).contains("to check in"));
         assert!(
-            t.to_srt(Wording::Translated)
+            t.to_srt(TranslatedView::Translated)
                 .contains("Interlocuteur : to check in.\n")
         );
         // Texte réécrit : l'original reste.
         t.apply(Voice::Them, &fin(0, "Hi.", 0.5, 1.0), 9.0);
         assert_eq!(t.entries()[0].original.as_deref(), Some("Bonjour."));
+    }
+
+    #[test]
+    fn my_translated_voice_reads_in_my_language() {
+        let line = |track, text: &str, original: Option<&str>| Entry {
+            track,
+            id: 0,
+            start: Some(1.0),
+            end: Some(2.0),
+            text: text.into(),
+            provisional: false,
+            arrived: 3.0,
+            original: original.map(str::to_owned),
+            translated: true,
+        };
+        let me = line(Track::Flow(Voice::Me), "Hello.", Some("Bonjour."));
+        let them = line(Track::Flow(Voice::Them), "Merci.", Some("Thanks."));
+        let waiting = line(Track::Flow(Voice::Me), "Hello.", None);
+        use TranslatedView::{Both, Original, Translated};
+        assert_eq!(me.reading(Translated), Some(("Bonjour.", None)));
+        assert_eq!(me.reading(Original), Some(("Bonjour.", None)));
+        assert_eq!(me.reading(Both), Some(("Bonjour.", Some("Hello."))));
+        assert_eq!(them.reading(Translated), Some(("Merci.", None)));
+        // Original pas encore là : rien de faux sous « Vous ».
+        assert_eq!(waiting.reading(Translated), None);
+    }
+
+    /// « Les deux » : ce qui est dit, sa traduction dessous ; une traduction
+    /// sans texte à elle (couverte) garde sa ligne, un texte déjà dans la
+    /// bonne langue ne s'écrit qu'une fois.
+    #[test]
+    fn both_texts_are_exported_together() {
+        let mut t = Transcript::new();
+        t.apply(Voice::Them, &fin(0, "Bonjour.", 0.5, 1.0), 2.0);
+        t.apply(Voice::Them, &original(0, "Hello."), 2.0);
+        t.apply(
+            Voice::Them,
+            &fin(1, "Je voulais faire le point.", 5.0, 6.0),
+            7.0,
+        );
+        t.apply(
+            Voice::Them,
+            &original(1, "I wanted to check in. How are you?"),
+            7.0,
+        );
+        t.apply(Voice::Them, &fin(2, "Ça va ?", 6.0, 7.0), 8.0);
+        t.apply(Voice::Them, &original(2, ""), 8.0);
+        t.apply(Voice::Them, &fin(3, "Merci.", 9.0, 9.5), 10.0);
+        t.apply(Voice::Them, &original(3, "merci"), 10.0);
+        assert_eq!(
+            t.to_text(TranslatedView::Both),
+            "[00:00:00] Interlocuteur : Hello.\n    Bonjour.\n\
+             [00:00:05] Interlocuteur : I wanted to check in. How are you?\n    \
+             Je voulais faire le point.\n\
+             [00:00:06] Interlocuteur :\n    Ça va ?\n\
+             [00:00:09] Interlocuteur : Merci.\n"
+        );
+        let srt = t.to_srt(TranslatedView::Both);
+        assert!(
+            srt.contains("Interlocuteur : Hello.\nBonjour.\n\n"),
+            "{srt}"
+        );
+        assert!(srt.contains("Interlocuteur : Ça va ?\n\n4\n"), "{srt}");
+        assert!(srt.contains("Interlocuteur : Merci.\n\n"), "{srt}");
+    }
+
+    /// Un texte à plusieurs lignes ne coupe ni le fichier de sous-titres ni
+    /// la ligne du texte.
+    #[test]
+    fn line_breaks_never_split_an_exported_line() {
+        let mut t = Transcript::new();
+        t.apply(Voice::Them, &fin(0, "Oui.\n\nVoilà.\r\n", 0.5, 1.0), 2.0);
+        t.apply(Voice::Them, &original(0, "Yes.\nThere."), 2.0);
+        assert_eq!(
+            t.to_srt(TranslatedView::Both),
+            "1\n00:00:00,500 --> 00:00:01,000\nInterlocuteur : Yes. There.\nOui. Voilà.\n\n"
+        );
+        assert_eq!(
+            t.to_text(TranslatedView::Both),
+            "[00:00:00] Interlocuteur : Yes. There.\n    Oui. Voilà.\n"
+        );
+    }
+
+    #[test]
+    fn session_clock_is_hours_minutes_seconds() {
+        assert_eq!(clock(83.7), "00:01:23");
+        assert_eq!(clock(3725.0), "01:02:05");
+        assert_eq!(clock(-1.0), "00:00:00");
     }
 
     #[test]
@@ -1361,21 +1494,21 @@ mod tests {
     fn a_mixed_session_reads_as_before() {
         let t = mixed_session();
         assert_eq!(
-            t.to_text(Wording::Translated),
+            t.to_text(TranslatedView::Translated),
             "[00:00:00] Interlocuteur : Hi.\n\
              [00:00:01] Interlocuteur : How are you?\n\
              [00:00:03] Moi : Oui, très bien.\n\
              [00:00:06] Interlocuteur : I wanted to check in.\n"
         );
         assert_eq!(
-            t.to_text(Wording::Original),
+            t.to_text(TranslatedView::Original),
             "[00:00:00] Interlocuteur : Bonjour.\n\
              [00:00:01] Interlocuteur : Comment ça va ?\n\
              [00:00:03] Moi : Oui, très bien.\n\
              [00:00:06] Interlocuteur : Je voulais faire le point.\n"
         );
         assert_eq!(
-            t.to_srt(Wording::Translated),
+            t.to_srt(TranslatedView::Translated),
             "1\n00:00:00,500 --> 00:00:01,000\nInterlocuteur : Hi.\n\n\
              2\n00:00:01,500 --> 00:00:02,500\nInterlocuteur : How are\n\n\
              3\n00:00:02,600 --> 00:00:03,100\nInterlocuteur : you?\n\n\
@@ -1383,7 +1516,7 @@ mod tests {
              5\n00:00:06,500 --> 00:00:08,000\nInterlocuteur : I wanted to check in.\n\n"
         );
         assert_eq!(
-            t.to_srt(Wording::Original),
+            t.to_srt(TranslatedView::Original),
             "1\n00:00:00,500 --> 00:00:01,000\nInterlocuteur : Bonjour.\n\n\
              2\n00:00:01,500 --> 00:00:02,500\nInterlocuteur : Comment ça va ?\n\n\
              3\n00:00:03,500 --> 00:00:05,250\nMoi : Oui, très bien.\n\n\
@@ -1588,18 +1721,18 @@ mod tests {
         t.apply(Voice::Them, &fin(0, "Salut.", 0.5, 1.0), 2.0);
         t.apply(Track::Flow(Voice::Me), &fin(0, "Hi.", 1.5, 2.0), 3.0);
         assert_eq!(
-            t.to_text(Wording::Translated),
+            t.to_text(TranslatedView::Translated),
             "[00:00:00] Interlocuteur : Salut.\n[00:00:01] Moi : Hi.\n"
         );
         t.apply(Track::Flow(Voice::Them), &fin(0, "Hello.", 2.5, 3.0), 4.0);
         assert_eq!(
-            t.to_text(Wording::Translated),
+            t.to_text(TranslatedView::Translated),
             "[00:00:00] Interlocuteur (Conversation) : Salut.\n\
              [00:00:01] Moi : Hi.\n\
              [00:00:02] Interlocuteur (Traduire une appli) : Hello.\n"
         );
         assert!(
-            t.to_srt(Wording::Translated)
+            t.to_srt(TranslatedView::Translated)
                 .contains("Interlocuteur (Traduire une appli) : Hello.")
         );
     }

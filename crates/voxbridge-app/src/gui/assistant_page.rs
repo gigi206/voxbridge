@@ -9,11 +9,12 @@ use voxbridge_core::calibration;
 use voxbridge_core::catalog::{Activity, Availability, EngineId, Slot};
 use voxbridge_core::offers::State;
 use voxbridge_core::recap::{self, Line, Piece};
+use voxbridge_core::transcript::clock;
 
 use super::assistant::Tuning;
 use super::chain::{ChainState, Need, Part, Tile, TileKind};
 use super::conversation_page::{CARD, Place};
-use super::subtitles::{Phase, clock, shown_label};
+use super::subtitles::{Phase, shown_label};
 use super::text_models::TrialOutcome;
 use super::{ASSISTANT_USAGES, VoxApp};
 use crate::dictation::launcher;
@@ -1182,9 +1183,7 @@ impl VoxApp {
                                 )
                                 .clicked()
                             {
-                                let text = recap::with_names(&t, &a.text);
-                                let pieces = recap::pieces(&text, &e.recap.lines, true);
-                                ui.ctx().copy_text(recap::to_text(&pieces, clock));
+                                ui.ctx().copy_text(e.readable(&t, &a.text));
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.add(
@@ -1536,7 +1535,7 @@ fn cards(
     }
 }
 
-fn card_kind(kind: CardKind) -> &'static str {
+pub(super) fn card_kind(kind: CardKind) -> &'static str {
     match kind {
         CardKind::Question => tr("Question", "Question", "问题"),
         CardKind::Verification => tr("Vérification", "Check", "核实"),

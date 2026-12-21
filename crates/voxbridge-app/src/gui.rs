@@ -33,6 +33,7 @@ mod chain;
 mod conversation_page;
 mod dictation;
 mod dictation_page;
+mod keep;
 mod languages;
 mod local_models;
 mod models;
@@ -378,6 +379,8 @@ struct VoxApp {
     last_frames: egui::ViewportIdMap<Instant>,
     /// La séance détachée dans sa fenêtre.
     seance_window: seance_window::SeanceWindow,
+    /// La séance enregistrée, ou à enregistrer avant de quitter.
+    keep: keep::Keep,
 }
 
 impl VoxApp {
@@ -496,6 +499,7 @@ impl VoxApp {
             hiding: false,
             last_frames: Default::default(),
             seance_window: Default::default(),
+            keep: Default::default(),
         };
         // Icône seulement avec une fenêtre X11 (sinon elle ne pourrait pas la
         // réafficher) ; affichée par la zone de notification (extension AppIndicator).
@@ -827,30 +831,40 @@ impl VoxApp {
 impl VoxApp {
     /// Icône de la barre du haut : réafficher ou quitter ; croix de la fenêtre
     /// (et Alt+F4) : cacher, tant que l'icône est affichée pour la réafficher
-    /// (sinon fermer : jamais de fenêtre cachée sans moyen de la retrouver).
+    /// (sinon fermer, en proposant d'abord de garder la séance : jamais de
+    /// fenêtre cachée sans moyen de la retrouver).
     fn tray_orders(&mut self, ctx: &egui::Context) {
         while let Ok(order) = self.tray_rx.try_recv() {
             match order {
-                TrayOrder::Show => {
-                    (self.hidden, self.hiding) = (false, false);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                TrayOrder::Quit => {
-                    self.quit.store(true, Ordering::Relaxed);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+                TrayOrder::Show => self.show_main(ctx),
+                TrayOrder::Quit => self.ask_to_quit(ctx),
             }
         }
-        if self.tray.as_ref().is_some_and(tray::Tray::shown)
-            && !self.quit.load(Ordering::Relaxed)
-            && ctx.input(|i| i.viewport().close_requested())
-        {
+        if self.quit.load(Ordering::Relaxed) || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        if self.tray.as_ref().is_some_and(tray::Tray::shown) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.hiding = true;
+        } else if self.seance_unsaved() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask_to_quit(ctx);
         }
+    }
+
+    /// La fenêtre principale, devant.
+    fn show_main(&mut self, ctx: &egui::Context) {
+        (self.hidden, self.hiding) = (false, false);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// Ferme voxbridge, sans plus rien demander.
+    fn quit_now(&mut self, ctx: &egui::Context) {
+        self.quit.store(true, Ordering::Relaxed);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// Attend que [`FRAME`] soit passé depuis l'image précédente de cette
@@ -961,6 +975,7 @@ impl VoxApp {
         self.autosave(ctx);
         self.apply_settings_changes(ctx);
         self.handle_screenshot(ctx);
+        self.finish_quit(ctx);
         self.seance_window.follow(ctx);
         if self.outgoing.running()
             || self.incoming.running()
@@ -1088,6 +1103,7 @@ impl VoxApp {
         self.service_remove_modal(ctx);
         self.local_delete_modal(ctx);
         self.profile_modals(ctx);
+        self.quit_modal(ctx);
         theme::window_edges(ctx);
     }
 
