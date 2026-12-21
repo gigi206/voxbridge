@@ -88,16 +88,11 @@ impl VoxApp {
         theme::title_bar_drag(ui, ui.max_rect());
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(
-                RichText::new(icons::WAVEFORM)
-                    .font(theme::regular(20.0))
-                    .color(p.text),
-            );
-            ui.label(
-                RichText::new("voxbridge")
-                    .font(theme::semibold(15.5))
-                    .color(p.text),
-            );
+            let logo = RichText::new(icons::WAVEFORM)
+                .font(theme::regular(20.0))
+                .color(p.text);
+            ui.add(egui::Label::new(logo).selectable(false));
+            theme::title_bar_name(ui, "voxbridge");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 theme::window_buttons(ui);

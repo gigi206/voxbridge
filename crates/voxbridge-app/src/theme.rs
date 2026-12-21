@@ -539,6 +539,13 @@ pub fn title_bar_drag(ui: &mut egui::Ui, rect: Rect) {
     }
 }
 
+/// Nom dans la barre de titre ; pas sélectionnable, pour que glisser ou
+/// double-cliquer dessus agisse sur la fenêtre.
+pub fn title_bar_name(ui: &mut egui::Ui, name: &str) {
+    let name = RichText::new(name).font(semibold(15.5)).color(pal().text);
+    ui.add(egui::Label::new(name).selectable(false));
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum WindowIcon {
     Minimize,

@@ -970,9 +970,14 @@ impl eframe::App for VoxApp {
                 .show(ui, |ui| kit::hint(ui, &footer));
         }
         // Derrière le coin arrondi du contenu : la couleur de la barre, pas
-        // le fond transparent de la fenêtre.
+        // le fond transparent de la fenêtre. Sans pied de page, il a aussi
+        // le coin de la fenêtre.
+        let corner = CornerRadius {
+            se: if footer.is_empty() { radius } else { 0 },
+            ..CornerRadius::ZERO
+        };
         ui.painter()
-            .rect_filled(ui.available_rect_before_wrap(), 0.0, p.sidebar);
+            .rect_filled(ui.available_rect_before_wrap(), corner, p.sidebar);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -981,14 +986,11 @@ impl eframe::App for VoxApp {
                         left: 34,
                         right: 0,
                         top: 28,
-                        bottom: 0,
+                        // Le fondu du défilement, un rectangle, s'arrête
+                        // avant le coin.
+                        bottom: corner.se as i8,
                     })
-                    .corner_radius(CornerRadius {
-                        nw: 14,
-                        // Sans pied de page, le coin de la fenêtre.
-                        se: if footer.is_empty() { radius } else { 0 },
-                        ..CornerRadius::ZERO
-                    }),
+                    .corner_radius(CornerRadius { nw: 14, ..corner }),
             )
             .show(ui, |ui| {
                 // La barre de la page tient dans la marge de droite, que la

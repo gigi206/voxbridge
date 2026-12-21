@@ -320,7 +320,10 @@ pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool)
     let resp = if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
-        resp
+        // Grisé pour egui aussi : les bulles qui disent pourquoi
+        // (`on_disabled_hover_text`) en dépendent.
+        ui.new_child(egui::UiBuilder::new().max_rect(rect).disabled())
+            .interact(rect, resp.id.with("grisé"), sense)
     };
     let hovered = enabled && resp.hovered();
     let radius = CornerRadius::same(match kind {
@@ -834,6 +837,22 @@ mod tests {
                 }
             }
             assert!(contrast(p.on_primary, p.primary) >= 4.5);
+        }
+    }
+
+    /// Un bouton grisé l'est pour egui : ses bulles « pourquoi pas » s'y
+    /// montrent, et il ne se clique pas.
+    #[test]
+    fn a_greyed_button_is_disabled_for_egui() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        for enabled in [true, false] {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let resp = button(ui, "", "Essai", Button::Quiet, enabled);
+                assert_eq!(resp.enabled(), enabled);
+                assert_eq!(resp.sense.senses_click(), enabled);
+            });
+            output.textures_delta.clear();
         }
     }
 

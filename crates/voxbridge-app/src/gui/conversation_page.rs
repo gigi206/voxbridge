@@ -750,7 +750,7 @@ impl VoxApp {
                     !blocked,
                 );
                 let start = if blocked {
-                    start.on_hover_text(tr(
+                    start.on_disabled_hover_text(tr(
                         "Il manque quelque chose : voir sous la chaîne.",
                         "Something is missing: see below the chain.",
                         "还缺少一些设置：请看流程下方。",
