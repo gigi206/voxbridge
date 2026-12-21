@@ -34,6 +34,48 @@ const THREAD_MIN: f32 = 400.0;
 const MARGIN: i8 = 14;
 const GAP: i8 = 6;
 
+/// Place de l'assistant dans la fenêtre, en proportion : elle suit la
+/// taille de la fenêtre (egui retiendrait des points, et un panneau rétréci
+/// avec elle le resterait).
+struct Split {
+    share: f32,
+    /// Longueur partagée et place de l'assistant, à la dernière image.
+    room: f32,
+    shown: f32,
+}
+
+impl Default for Split {
+    fn default() -> Self {
+        Self {
+            share: 0.4,
+            room: 0.0,
+            shown: 0.0,
+        }
+    }
+}
+
+impl Split {
+    /// Place voulue sur `room` points ; vrai : la fenêtre a changé de
+    /// taille, la remettre.
+    fn wanted(&mut self, room: f32) -> (f32, bool) {
+        let resized = room != self.room;
+        self.room = room;
+        if resized {
+            self.shown = 0.0;
+        }
+        (room * self.share, resized)
+    }
+
+    /// Place montrée : si elle bouge sans la fenêtre, on a tiré la
+    /// séparation.
+    fn show(&mut self, size: f32) {
+        if self.shown > 0.0 && (size - self.shown).abs() > 0.5 {
+            self.share = size / self.room;
+        }
+        self.shown = size;
+    }
+}
+
 /// La fenêtre de la séance : ouverte ou non, et sa dernière place.
 #[derive(Default)]
 pub(super) struct SeanceWindow {
@@ -47,6 +89,9 @@ pub(super) struct SeanceWindow {
     last: Option<Rect>,
     /// Taille de la première ouverture : [`SIZE`], ou ce que l'écran permet.
     size: egui::Vec2,
+    /// L'assistant dessous, ou à côté.
+    below: Split,
+    beside: Split,
 }
 
 impl SeanceWindow {
@@ -173,32 +218,43 @@ impl VoxApp {
         // séparation se règle à la souris.
         let room = ui.available_size();
         let wide = room.x >= TWO_COLUMNS;
+        let (id, length, split) = if wide {
+            (
+                "seance_assistant_cote",
+                room.x,
+                &mut self.seance_window.beside,
+            )
+        } else {
+            (
+                "seance_assistant_dessous",
+                room.y,
+                &mut self.seance_window.below,
+            )
+        };
+        let id = egui::Id::new(id);
+        let (size, resized) = split.wanted(length);
+        if resized {
+            ctx.data_mut(|d| d.remove::<egui::PanelState>(id));
+        }
         let (panel, margin) = if wide {
             (
-                egui::Panel::right("seance_assistant_cote")
-                    .default_size(room.x * 0.4)
-                    .size_range(320.0..=room.x - 360.0),
+                egui::Panel::right(id).size_range(320.0..=room.x - 360.0),
                 Margin {
                     left: GAP,
-                    right: MARGIN,
-                    top: MARGIN,
-                    bottom: MARGIN,
+                    ..Margin::same(MARGIN)
                 },
             )
         } else {
             (
-                egui::Panel::bottom("seance_assistant_dessous")
-                    .default_size(room.y * 0.4)
-                    .size_range(150.0..=(room.y - THREAD_MIN).max(151.0)),
+                egui::Panel::bottom(id).size_range(150.0..=(room.y - THREAD_MIN).max(151.0)),
                 Margin {
-                    left: MARGIN,
-                    right: MARGIN,
                     top: GAP,
-                    bottom: MARGIN,
+                    ..Margin::same(MARGIN)
                 },
             )
         };
-        panel
+        let shown = panel
+            .default_size(size)
             .resizable(true)
             .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(margin))
@@ -206,7 +262,15 @@ impl VoxApp {
                 scrolled(ui, "seance_assistant", |ui| {
                     self.assistant_panel(ui, ctx, Some(Place::Window));
                 });
-            });
+            })
+            .response
+            .rect;
+        let w = &mut self.seance_window;
+        if wide {
+            w.beside.show(shown.width());
+        } else {
+            w.below.show(shown.height());
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(Margin {
                 left: MARGIN,
@@ -345,6 +409,29 @@ fn scrolled(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 mod tests {
     use super::*;
     use eframe::egui::pos2;
+
+    /// La séparation suit la fenêtre en proportion, même passée par une
+    /// taille où l'assistant était à l'étroit ; la tirer change la
+    /// proportion.
+    #[test]
+    fn the_split_follows_the_window() {
+        let mut s = Split::default();
+        assert_eq!(s.wanted(800.0), (320.0, true));
+        s.show(320.0);
+        assert_eq!(s.wanted(800.0), (320.0, false));
+        s.show(320.0);
+        // Fenêtre réduite : egui borne l'assistant à 180.
+        assert_eq!(s.wanted(500.0), (200.0, true));
+        s.show(180.0);
+        s.wanted(500.0);
+        s.show(180.0);
+        assert_eq!(s.wanted(800.0), (320.0, true));
+        s.show(320.0);
+        // Tirée.
+        s.wanted(800.0);
+        s.show(400.0);
+        assert_eq!(s.wanted(1000.0), (500.0, true));
+    }
 
     /// Rouverte, la fenêtre revient à sa place ; pendant qu'elle est
     /// ouverte, la déplacer ne change pas la place demandée (egui l'y
