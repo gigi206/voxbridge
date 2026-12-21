@@ -958,6 +958,11 @@ impl Core {
             }
             for leave in self.leaves.try_iter().collect::<Vec<_>>() {
                 if leave.last {
+                    // Plus rien n'est entendu ici après cet instant : une
+                    // autre écoute de ce son écrit dès maintenant ce qui
+                    // commence, sans attendre la fin du moteur (Cohere finit
+                    // sa dernière phrase en quelques secondes).
+                    self.writes(false);
                     last = Some(leave.left);
                     break;
                 }
@@ -1135,7 +1140,7 @@ enum Writer {
 }
 
 /// Qui écrit chaque phrase : la Conversation si elle écoute ce son quand la
-/// phrase commence, sinon le flux. Une phrase garde son écrivain jusqu'à sa
+/// phrase commence (à son premier événement), sinon le flux. Une phrase garde son écrivain jusqu'à sa
 /// fin ; celles encore en cours d'une page qui s'en va passent à l'autre
 /// (une phrase finie, provisoire en attendant ses voix, reste écrite par
 /// celle qui l'a écrite). Une phrase, un texte.
