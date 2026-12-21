@@ -98,6 +98,10 @@ pub struct Screen(Arc<Inner>);
 struct Inner {
     overlay: SharedOverlay,
     state: Mutex<State>,
+    /// Arrivées et départs l'un après l'autre : une page qui s'inscrit
+    /// pendant que la dernière s'en va attend que la fenêtre soit arrêtée,
+    /// puis en relance une (sinon l'arrêt tuerait la sienne).
+    turns: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -136,8 +140,13 @@ impl Screen {
         self.0.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn turn(&self) -> MutexGuard<'_, ()> {
+        self.0.turns.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Inscrit une page jusqu'à ce que la garde rendue soit lâchée.
     pub fn show(&self, shown: Shown) -> ScreenHold {
+        let _turn = self.turn();
         let mut state = self.state();
         let id = state.next;
         state.next += 1;
@@ -178,6 +187,7 @@ impl Screen {
     }
 
     fn leave(&self, id: u64) {
+        let _turn = self.turn();
         let feed = {
             let mut state = self.state();
             state.shown.remove(&id);
@@ -186,7 +196,8 @@ impl Screen {
             }
             state.feed.take()
         };
-        // Hors du verrou : le fil le prend à chaque passage.
+        // Hors du verrou de l'état (le fil le prend à chaque passage) ; une
+        // page qui s'inscrit attend son tour.
         if let Some((stop, join)) = feed {
             stop.store(true, Ordering::Relaxed);
             let _ = join.join();
@@ -603,6 +614,38 @@ mod tests {
         assert_eq!(newest(&t).as_deref(), Some("Then we left"));
         t.apply(APP, &heard(3, "and came back"), 4.4);
         assert_eq!(newest(&t), None);
+    }
+
+    fn quiet(text: SharedTranscript) -> Shown {
+        Shown {
+            text,
+            own: false,
+            tracks: vec![(THEM, None)],
+            switch: ScreenSwitch::default(),
+            since: 0.0,
+            report: Box::new(|_| {}),
+        }
+    }
+
+    /// La dernière page s'en va pendant qu'une autre arrive : chacune son
+    /// tour, et la nouvelle garde son fil de lecture.
+    #[test]
+    fn a_page_arriving_while_the_last_one_leaves_keeps_the_screen() {
+        let screen = Screen::default();
+        let text = SharedTranscript::default();
+        for _ in 0..5 {
+            let leaving = screen.show(quiet(text.clone()));
+            let gone = std::thread::spawn(move || drop(leaving));
+            let staying = screen.show(quiet(text.clone()));
+            gone.join().unwrap();
+            {
+                let state = screen.state();
+                assert_eq!(state.shown.len(), 1);
+                assert!(state.feed.is_some());
+            }
+            drop(staying);
+            assert!(screen.state().feed.is_none());
+        }
     }
 
     fn snap(own: bool, tracks: &[(Track, &str)], mode: OnScreen) -> Snap {
