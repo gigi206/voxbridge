@@ -18,7 +18,7 @@ use voxbridge_core::recap;
 use voxbridge_core::transcript::{Track, Transcript, display_label};
 
 use super::VoxApp;
-use super::assistant::quote_tail;
+use super::assistant::about_reply;
 use super::assistant_page::card_kind;
 use super::conversation_page::popup_under;
 use super::subtitles::Phase;
@@ -302,13 +302,7 @@ impl VoxApp {
             .map(|g| {
                 let about = g.about.as_ref().map_or_else(
                     || tr("À dire", "What to say", "回答建议").to_owned(),
-                    |r| {
-                        tr(
-                            format!("{} : « {} »", name(&r.name), quote_tail(&r.text)),
-                            format!("{}: “{}”", name(&r.name), quote_tail(&r.text)),
-                            format!("{}：“{}”", name(&r.name), quote_tail(&r.text)),
-                        )
-                    },
+                    |r| about_reply(&name(&r.name), &r.text),
                 );
                 let unfinished = match g.answer.state {
                     AnswerState::Incomplete => Some(tr("incomplète", "incomplete", "不完整")),

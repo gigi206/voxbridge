@@ -99,7 +99,8 @@ static CJK_FACE: std::sync::OnceLock<Option<FontData>> = std::sync::OnceLock::ne
 /// Une fois chargée, elle le reste jusqu'à la fermeture.
 pub fn need_cjk(ctx: &egui::Context) {
     if !CJK_WANTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        add_cjk(ctx);
+        // Les polices sont refaites, la CJK à sa place ([`fonts`]).
+        ctx.set_fonts(fonts());
     }
 }
 
@@ -110,21 +111,12 @@ pub fn note_text(ctx: &egui::Context, text: &str) {
     }
 }
 
-/// Ajout aux polices en service. Jamais juste après un `set_fonts` : egui
-/// n'ajoute pas une police que les polices en service ont déjà, et elles
-/// seraient remplacées à l'image suivante (d'où la face dans [`fonts`]).
-fn add_cjk(ctx: &egui::Context) {
-    let Some(data) = CJK_FACE.get_or_init(cjk_face).clone() else {
-        return;
-    };
-    let families = [FontFamily::Proportional, FontFamily::Name(SEMIBOLD.into())]
-        .into_iter()
-        .map(|family| egui::epaint::text::InsertFontFamily {
-            family,
-            priority: egui::epaint::text::FontPriority::Lowest,
-        })
-        .collect();
-    ctx.add_font(egui::epaint::text::FontInsert::new("cjk", data, families));
+/// Place la police CJK avant celle des emoji d'egui : celle-ci dessine aussi
+/// des « ！（）？ » et des chiffres pleine largeur, qui passeraient sinon devant
+/// ceux du chinois. Les symboles des autres polices gardent leur place.
+fn before_emoji(family: &mut Vec<String>, name: &str) {
+    let at = family.iter().position(|f| f == "emoji-icon-font");
+    family.insert(at.unwrap_or(family.len()), name.to_owned());
 }
 
 fn cjk_face() -> Option<FontData> {
@@ -300,7 +292,7 @@ fn fonts() -> FontDefinitions {
         fonts.font_data.insert("cjk".into(), Arc::new(data));
         for family in [FontFamily::Proportional, FontFamily::Name(SEMIBOLD.into())] {
             if let Some(list) = fonts.families.get_mut(&family) {
-                list.push("cjk".into());
+                before_emoji(list, "cjk");
             }
         }
     }
@@ -653,4 +645,20 @@ pub fn ppm(image: &egui::ColorImage) -> Vec<u8> {
         ppm.extend_from_slice(&[p.r(), p.g(), p.b()]);
     }
     ppm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La ponctuation chinoise ne vient pas de la police des emoji, et les
+    /// symboles des polices d'egui gardent leur place.
+    #[test]
+    fn the_cjk_face_comes_before_the_emoji_font() {
+        let mut list = FontDefinitions::default().families[&FontFamily::Proportional].clone();
+        before_emoji(&mut list, "cjk");
+        let at = |name: &str| list.iter().position(|f| f == name).expect(name);
+        assert!(at("Ubuntu-Light") < at("cjk") && at("NotoEmoji-Regular") < at("cjk"));
+        assert!(at("cjk") < at("emoji-icon-font"));
+    }
 }

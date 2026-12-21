@@ -257,8 +257,19 @@ pub(super) enum Tuning {
     },
 }
 
+/// « Nom : « fin de la réplique » » au-dessus d'une réponse, à l'écran et
+/// dans le compte rendu, dans la langue de l'interface.
+pub(super) fn about_reply(name: &str, text: &str) -> String {
+    let tail = quote_tail(text);
+    tr(
+        format!("{name} : « {tail} »"),
+        format!("{name}: “{tail}”"),
+        format!("{name}：“{tail}”"),
+    )
+}
+
 /// Fin d'une réplique (la question y est le plus souvent), à un mot près.
-pub(super) fn quote_tail(text: &str) -> String {
+fn quote_tail(text: &str) -> String {
     let text = text.trim();
     let n = text.chars().count();
     if n <= QUOTE_CHARS {

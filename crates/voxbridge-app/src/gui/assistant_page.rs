@@ -1412,11 +1412,7 @@ fn answers(
         // Temps écoulé, comme la conversation et le résumé.
         let mut head = vec![clock(given.at)];
         if let Some(r) = &given.about {
-            head.push(format!(
-                "{} : « {} »",
-                names(&r.name),
-                super::assistant::quote_tail(&r.text)
-            ));
+            head.push(super::assistant::about_reply(&names(&r.name), &r.text));
         }
         ui.horizontal_wrapped(|ui| {
             if view.given_on_screen == Some(i) {
