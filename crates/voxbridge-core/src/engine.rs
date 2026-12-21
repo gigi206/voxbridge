@@ -26,6 +26,8 @@ pub struct EngineCaps {
     pub input_chunk: usize,
     /// Tampon de sortie (ms) : préremplissage, cible, plafond.
     pub playout_ms: (u32, u32, u32),
+    /// Écrit ce qu'il entend et ce qu'il traduit (Hibiki : la voix seule).
+    pub text: bool,
 }
 
 impl EngineCaps {
@@ -52,6 +54,7 @@ impl EngineKind {
                 // Audio reçu par rafales réseau : marge large, plafond haut
                 // pour ne pas jeter de parole (à ajuster d'après les mesures J1).
                 playout_ms: (300, 300, 1_500),
+                text: true,
             },
             // Mimi 24 kHz, un pas = 80 ms ; Hibiki ne traduit que fr → en.
             EngineKind::Hibiki => EngineCaps {
@@ -63,6 +66,7 @@ impl EngineKind {
                 // ~130 ms de marge quand la machine est chargée (2 pas
                 // donnaient des trous pendant l'endurance J1).
                 playout_ms: (240, 240, 480),
+                text: false,
             },
             // Nemotron à 16 kHz, voix Pocket à 24 kHz. Langues : voir
             // `validate` (vers le français seulement, voix installée).
@@ -74,6 +78,7 @@ impl EngineKind {
                 // Voix calculée plus vite que le temps réel et écrite à
                 // mesure : le plafond n'est jamais atteint.
                 playout_ms: (300, 300, 1_500),
+                text: true,
             },
         }
     }
@@ -114,6 +119,9 @@ pub enum EngineEvent {
     Segment {
         side: Side,
         event: crate::stt::SttEvent,
+        /// Phrase que ce flux écrit ; sinon, une autre page qui entend le
+        /// même son l'écrit, et le flux ne fait que la montrer.
+        own: bool,
     },
     /// Durée d'un pas d'inférence local (Hibiki).
     StepTime {

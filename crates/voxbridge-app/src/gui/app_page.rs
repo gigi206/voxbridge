@@ -13,9 +13,9 @@ use voxbridge_pocket::Language;
 use super::chain::{Part, Tile, TileKind};
 use super::{VoxApp, languages};
 use crate::i18n::{self, number, tr};
+use crate::icons;
 use crate::kit;
 use crate::theme::{pal, regular};
-use crate::{icons, overlay};
 
 const ACTIVITY: Activity = Activity::AppAudio;
 /// Largeur d'une liste de langues.
@@ -582,31 +582,22 @@ impl VoxApp {
                 tr("Avec l'original", "With original", "原文和译文"),
             ),
         ];
-        let paused = overlay::conversation_shown() && self.cfg.incoming.on_screen != OnScreen::Off;
-        let sub = if paused {
-            tr(
-                "En pause : les sous-titres d'une conversation occupent la place.",
-                "Paused: a conversation's subtitles are using the spot.",
-                "已暂停：对话字幕正在显示。",
-            )
-        } else {
-            match self.cfg.incoming.on_screen {
-                OnScreen::Off => tr(
-                    "En bas de l'écran, par-dessus les fenêtres.",
-                    "At the bottom of the screen, above other windows.",
-                    "显示在屏幕底部、所有窗口之上。",
-                ),
-                OnScreen::Translation => tr(
-                    "La traduction en bas de l'écran, par-dessus les fenêtres.",
-                    "The translation at the bottom of the screen, above other windows.",
-                    "在屏幕底部、所有窗口之上显示译文。",
-                ),
-                OnScreen::WithOriginal => tr(
-                    "Le texte entendu, en petit, au-dessus de sa traduction.",
-                    "The text heard, small, above its translation.",
-                    "在译文上方以小字显示原文。",
-                ),
-            }
+        let sub = match self.cfg.incoming.on_screen {
+            OnScreen::Off => tr(
+                "En bas de l'écran, par-dessus les fenêtres.",
+                "At the bottom of the screen, above other windows.",
+                "显示在屏幕底部、所有窗口之上。",
+            ),
+            OnScreen::Translation => tr(
+                "La traduction en bas de l'écran, par-dessus les fenêtres.",
+                "The translation at the bottom of the screen, above other windows.",
+                "在屏幕底部、所有窗口之上显示译文。",
+            ),
+            OnScreen::WithOriginal => tr(
+                "Le texte entendu, en petit, au-dessus de sa traduction.",
+                "The text heard, small, above its translation.",
+                "在译文上方以小字显示原文。",
+            ),
         };
         let width = kit::segmented_width(ui, &labels.map(|(_, l)| l));
         let mut chosen = self.cfg.incoming.on_screen;

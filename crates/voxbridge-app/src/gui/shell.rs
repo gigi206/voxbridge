@@ -314,6 +314,7 @@ impl VoxApp {
                 "这是字幕的大小和位置。",
             )
             .to_owned(),
+            heard: None,
         };
         let answer = Answer {
             state: AnswerState::Done,

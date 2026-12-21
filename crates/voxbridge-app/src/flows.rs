@@ -21,9 +21,10 @@ use voxbridge_gemini::engine::{Fault, GeminiEngine};
 use voxbridge_gemini::protocol::Compression;
 use voxbridge_gemini::reconnect::ReconnectConfig;
 
-use crate::captions::{Arrival, Feed, ScreenSwitch};
-use crate::flow_text::{Covered, FlowText};
+use crate::flow_text::{Arrival, Covered, FlowText};
+use crate::screen::{ScreenHold, ScreenSwitch, Shown};
 use crate::seance::Access;
+use crate::subtitles::Source;
 use crate::subtitles::listening::Listenings;
 
 /// Durée des rings entre PipeWire et le moteur.
@@ -114,40 +115,48 @@ pub fn start(
                     .map_or_else(Instant::now, |(access, _)| access.t0()),
                 listenings: seance.as_ref().map(|(access, _)| access.listenings()),
             };
-            let feed = RefCell::new(screen.map(|s| Feed::new(s, arrival)));
-            let text = RefCell::new(
-                seance.map(|(access, covered)| FlowText::new(&access, side, arrival, covered)),
-            );
+            let text =
+                RefCell::new(seance.as_ref().map(|(access, covered)| {
+                    FlowText::new(access, side, arrival, covered.clone())
+                }));
+            let shown = RefCell::new(match (&seance, screen) {
+                (Some((access, _)), Some(switch)) if cfg.flow(side).engine.caps().text => Some(
+                    show(access, side, &cfg, &pw, arrival, switch, &out, &notify),
+                ),
+                _ => None,
+            });
             let post = |event| {
                 let _ = out.send(FlowMsg { side, event });
                 notify();
             };
             let send = |event: FlowEvent| {
-                if let (FlowEvent::Engine(e), Some(text)) = (&event, text.borrow_mut().as_mut()) {
-                    text.on_event(e);
+                if let FlowEvent::Engine(e) = &event {
+                    if let Some(text) = text.borrow_mut().as_mut() {
+                        text.on_event(e);
+                    }
+                    if let Some((text, _)) = shown.borrow_mut().as_mut() {
+                        text.on_event(e);
+                    }
                 }
-                let failed = match (&event, feed.borrow_mut().as_mut()) {
-                    (FlowEvent::Engine(e), Some(feed)) => feed.on_event(e),
-                    _ => None,
-                };
                 post(event);
-                if let Some(why) = failed {
-                    post(FlowEvent::ScreenFailed(why));
-                }
             };
             // Une phrase se ferme aussi sur un silence.
             let tick = || {
-                if text.borrow_mut().as_mut().is_some_and(FlowText::tick) {
+                let written = text.borrow_mut().as_mut().is_some_and(FlowText::tick);
+                if let Some((text, _)) = shown.borrow_mut().as_mut() {
+                    text.tick();
+                }
+                if written {
                     notify();
                 }
             };
             if let Err(e) = run(side, &cfg, api_key, &pw, heard, &s, &send, &tick) {
                 send(FlowEvent::Failed(format!("{e:#}")));
             }
-            // Phrase en cours écrite et superposition fermée avant d'annoncer
-            // la fin.
+            // Phrase en cours écrite, et le flux ne se montre plus, avant
+            // d'annoncer la fin.
             drop(text.take());
-            drop(feed.take());
+            drop(shown.take());
             send(FlowEvent::Finished);
         })
         .expect("création du thread de flux");
@@ -155,6 +164,46 @@ pub fn start(
         stop,
         join: Some(join),
     }
+}
+
+/// Le flux s'inscrit à l'écran de la séance tant qu'il tourne : toute sa
+/// traduction, réglée par `switch` ; un échec de la superposition est dit à
+/// sa page.
+#[allow(clippy::too_many_arguments)]
+fn show(
+    access: &Access,
+    side: Side,
+    cfg: &AppConfig,
+    pw: &SharedPw,
+    arrival: Arrival,
+    switch: ScreenSwitch,
+    out: &mpsc::Sender<FlowMsg>,
+    notify: &Arc<dyn Fn() + Send + Sync>,
+) -> (FlowText, ScreenHold) {
+    let (flow, text) = FlowText::own(access, side, arrival);
+    // Le même son que la Conversation : le micro par défaut est nommé.
+    let sound = crate::flow_text::heard(cfg, side).and_then(|source| {
+        let default = matches!(source, Source::Mic(None))
+            .then(|| lock(pw).default_source().ok().flatten())
+            .flatten();
+        source.key(default.as_deref())
+    });
+    let (out, notify) = (out.clone(), notify.clone());
+    let hold = access.screen().show(Shown {
+        text,
+        own: true,
+        tracks: vec![(crate::flow_text::track(side), sound)],
+        switch,
+        since: access.now(),
+        report: Box::new(move |why| {
+            let _ = out.send(FlowMsg {
+                side,
+                event: FlowEvent::ScreenFailed(why),
+            });
+            notify();
+        }),
+    });
+    (flow, hold)
 }
 
 /// Comment le moteur envoie son texte : Gemini et Hibiki par fragments, la

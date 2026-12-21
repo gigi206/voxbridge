@@ -8,17 +8,17 @@
 //! bulle : fenêtre `override_redirect`, transparente, clics traversants,
 //! jamais active. Il lit ses ordres sur l'entrée standard (lancé par
 //! [`SharedOverlay`]) et s'arrête quand elle se ferme. La plus récente
-//! phrase prend jusqu'à deux lignes (sa fin est gardée) ; la précédente
-//! occupe la première ligne s'il reste de la place. Sans texte nouveau
-//! pendant [`HIDE_AFTER`], les sous-titres se cachent ; la réponse reste
-//! jusqu'à ce que l'appli la retire.
+//! phrase prend jusqu'à deux lignes (sa fin est gardée), sous son texte
+//! d'origine en petit s'il est demandé ; la précédente occupe la première
+//! ligne s'il reste de la place. Sans texte nouveau pendant [`HIDE_AFTER`],
+//! les sous-titres se cachent ; la réponse reste jusqu'à ce que l'appli la
+//! retire.
 //!
 //! Essais : `VOXBRIDGE_OVERLAY_SCREENSHOT=fichier.ppm` (capture de la fenêtre
 //! après `VOXBRIDGE_OVERLAY_SCREENSHOT_DELAY` s, 1,5 par défaut) ;
 //! `VOXBRIDGE_OVERLAY_LOG=fichier` (ordres reçus, datés).
 
 use std::io::{BufRead as _, Write as _};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -42,14 +42,14 @@ const FONT: f32 = 22.0;
 const PAD: Vec2 = Vec2::new(16.0, 8.0);
 /// Deux lignes de texte et la marge.
 const H: f32 = 76.0;
-/// Texte entendu (une ligne) au-dessus de sa traduction (deux lignes), et la
-/// marge : 91 px mesurés à la taille moyenne.
+/// Texte d'origine (une ligne, en petit) au-dessus de sa traduction (deux
+/// lignes), et la marge : 91 px mesurés à la taille moyenne.
 const H_PAIRED: f32 = 94.0;
 /// Réponse de l'assistant : titre, quatre lignes et la marge.
 const ANSWER_H: f32 = 150.0;
 const ANSWER_ROWS: usize = 4;
 const LABEL_FONT: f32 = 16.0;
-/// Texte entendu au-dessus de sa traduction ([`Order::Pair`]).
+/// Texte d'origine au-dessus de sa traduction ([`Line::heard`]).
 const HEARD_FONT: f32 = 18.0;
 /// Écart entre la réponse et les sous-titres.
 const GAP: f32 = 8.0;
@@ -67,12 +67,14 @@ const LINE_SEP: char = '\u{1e}';
 const FIELD_SEP: char = '\u{1f}';
 
 /// Une phrase affichée : nom de la voix (s'il y en a plusieurs), couleur du
-/// nom, texte.
+/// nom, texte, et ce qui a été entendu quand on le demande (au-dessus, en
+/// petit ; montré pour la plus récente).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub label: Option<String>,
     pub color: Color32,
     pub text: String,
+    pub heard: Option<String>,
 }
 
 /// Où en est la réponse de l'assistant à l'écran.
@@ -180,12 +182,6 @@ impl Answer {
 pub enum Order {
     /// Phrases à afficher, la plus récente en dernier.
     Lines(Vec<Line>),
-    /// Sous-titres d'un flux traduit : le texte entendu (une ligne, plus
-    /// petit et estompé) au-dessus de sa traduction (deux lignes).
-    Pair {
-        heard: Line,
-        translation: Line,
-    },
     Hide,
     /// Réponse de l'assistant (remplace la précédente).
     Answer(Answer),
@@ -198,16 +194,17 @@ fn clean(s: &str) -> String {
     s.replace(['\n', '\r', LINE_SEP, FIELD_SEP], " ")
 }
 
-/// Lignes d'un ordre : `RRGGBB␟nom␟texte`, séparées par `␞`.
-fn items(lines: &[&Line]) -> String {
+/// Lignes d'un ordre : `RRGGBB␟nom␟texte␟entendu`, séparées par `␞`.
+fn items(lines: &[Line]) -> String {
     let items: Vec<String> = lines
         .iter()
         .map(|l| {
             let [r, g, b, _] = l.color.to_array();
             format!(
-                "{r:02x}{g:02x}{b:02x}{FIELD_SEP}{}{FIELD_SEP}{}",
+                "{r:02x}{g:02x}{b:02x}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}",
                 l.label.as_deref().map(clean).unwrap_or_default(),
-                clean(&l.text)
+                clean(&l.text),
+                l.heard.as_deref().map(clean).unwrap_or_default(),
             )
         })
         .collect();
@@ -215,19 +212,22 @@ fn items(lines: &[&Line]) -> String {
 }
 
 fn parse_items(rest: &str) -> Option<Vec<Line>> {
+    let some = |s: &str| (!s.is_empty()).then(|| s.to_owned());
     rest.split(LINE_SEP)
         .map(|item| {
-            let mut f = item.splitn(3, FIELD_SEP);
+            let mut f = item.splitn(4, FIELD_SEP);
             let hex = f.next()?;
             let rgb = u32::from_str_radix(hex, 16)
                 .ok()
                 .filter(|_| hex.len() == 6)?;
             let label = f.next()?;
             let text = f.next()?;
+            let heard = f.next()?;
             Some(Line {
-                label: (!label.is_empty()).then(|| label.to_owned()),
+                label: some(label),
                 color: Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
                 text: text.to_owned(),
+                heard: some(heard),
             })
         })
         .collect()
@@ -236,13 +236,7 @@ fn parse_items(rest: &str) -> Option<Vec<Line>> {
 impl Order {
     pub(crate) fn line(&self) -> String {
         match self {
-            Order::Lines(lines) => {
-                let lines: Vec<&Line> = lines.iter().collect();
-                format!("lignes {}", items(&lines))
-            }
-            Order::Pair { heard, translation } => {
-                format!("paire {}", items(&[heard, translation]))
-            }
+            Order::Lines(lines) => format!("lignes {}", items(lines)),
             Order::Hide => "cacher".into(),
             Order::Answer(a) => format!(
                 "reponse {}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}",
@@ -260,15 +254,6 @@ impl Order {
         Some(match word {
             "lignes" if rest.is_empty() => Order::Lines(Vec::new()),
             "lignes" => Order::Lines(parse_items(rest)?),
-            "paire" => {
-                let mut lines = parse_items(rest)?.into_iter();
-                let (Some(heard), Some(translation), None) =
-                    (lines.next(), lines.next(), lines.next())
-                else {
-                    return None;
-                };
-                Order::Pair { heard, translation }
-            }
             "cacher" => Order::Hide,
             "reponse" => {
                 let mut f = rest.splitn(4, FIELD_SEP);
@@ -307,35 +292,13 @@ impl OverlayProcess {
     }
 }
 
-/// Sous-titres d'une conversation à l'écran : un flux traduit n'affiche pas
-/// les siens à la même place.
-static CONVERSATION_SHOWN: AtomicBool = AtomicBool::new(false);
-
-pub fn conversation_shown() -> bool {
-    CONVERSATION_SHOWN.load(Ordering::Relaxed)
-}
-
-/// Tenu par le fil des sous-titres d'une conversation tant qu'il tourne.
-pub struct ConversationShown(());
-
-impl ConversationShown {
-    pub fn hold() -> Self {
-        CONVERSATION_SHOWN.store(true, Ordering::Relaxed);
-        Self(())
-    }
-}
-
-impl Drop for ConversationShown {
-    fn drop(&mut self) {
-        CONVERSATION_SHOWN.store(false, Ordering::Relaxed);
-    }
-}
-
-/// Superposition d'une session, partagée par le fil des sous-titres et
-/// l'assistant : lancée au premier ordre, fermée à la fin de la session
-/// ([`SharedOverlay::close`]). Un lancement raté ou une fenêtre arrêtée ne
-/// sont pas relancés d'eux-mêmes (le fil des sous-titres envoie toutes les
-/// 150 ms) ; [`SharedOverlay::retry`] le permet de nouveau.
+/// Une superposition, partagée par ceux qui lui envoient des ordres (celle
+/// de la séance : ses sous-titres et l'assistant) : lancée au premier ordre,
+/// arrêtée quand plus personne ne s'en sert ([`SharedOverlay::stop`], relancée
+/// au besoin) ou fermée pour de bon ([`SharedOverlay::close`]). Un lancement
+/// raté ou une fenêtre arrêtée ne sont pas relancés d'eux-mêmes (les
+/// sous-titres envoient toutes les 150 ms) ; [`SharedOverlay::retry`] le
+/// permet de nouveau.
 #[derive(Clone, Default)]
 pub struct SharedOverlay(Arc<Mutex<OverlayWindow>>);
 
@@ -395,11 +358,22 @@ impl SharedOverlay {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).failed = None;
     }
 
-    /// Fin de la session : superposition fermée, plus aucun ordre.
+    /// Fin : superposition fermée, plus aucun ordre.
     pub fn close(&self) {
+        self.end(true);
+    }
+
+    /// Plus personne ne s'en sert : fenêtre arrêtée ; le prochain ordre la
+    /// relance (un échec passé compris).
+    pub fn stop(&self) {
+        self.end(false);
+    }
+
+    fn end(&self, closed: bool) {
         let process = {
             let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            w.closed = true;
+            w.closed = closed;
+            w.failed = None;
             w.process.take()
         };
         // Arrêt (jusqu'à 0,5 s) hors du verrou.
@@ -443,7 +417,8 @@ impl Geometry {
         W * self.k
     }
 
-    /// Hauteur de la fenêtre : sous-titres (les plus hauts), écart, réponse.
+    /// Hauteur de la fenêtre : sous-titres (les plus hauts : avec le texte
+    /// d'origine), écart, réponse.
     fn win_h(self) -> f32 {
         (H_PAIRED + GAP + ANSWER_H) * self.k
     }
@@ -454,9 +429,9 @@ impl Geometry {
     }
 
     /// Haut du cadre de la réponse, haut `size_y` : du côté opposé au bord,
-    /// après la place des sous-titres (`paired` : entendu et traduction).
-    fn answer_top(self, size_y: f32, paired: bool) -> f32 {
-        let lines = (if paired { H_PAIRED } else { H } + GAP) * self.k;
+    /// après la place des sous-titres (`heard` : avec le texte d'origine).
+    fn answer_top(self, size_y: f32, heard: bool) -> f32 {
+        let lines = (if heard { H_PAIRED } else { H } + GAP) * self.k;
         if self.top {
             lines
         } else {
@@ -488,11 +463,10 @@ struct Overlay {
     rx: mpsc::Receiver<Msg>,
     geo: Geometry,
     lines: Vec<Line>,
-    /// Lignes venues d'un ordre `Pair` : entendu, puis traduction.
-    paired: bool,
-    /// Un ordre `Pair` est déjà venu (flux traduit) : la réponse se tient
-    /// à la place des sous-titres traduits, sans bouger quand ils se cachent.
-    pairs: bool,
+    /// Un texte d'origine est déjà venu : la réponse se tient au-dessus de
+    /// sa place, sans bouger quand il manque ou que les sous-titres se
+    /// cachent.
+    heard_seen: bool,
     /// Dernier changement des sous-titres.
     changed: Instant,
     answer: Option<Answer>,
@@ -645,17 +619,9 @@ fn fit(painter: &egui::Painter, line: &Line, width: f32, rows: usize, look: Look
 
 impl Overlay {
     fn apply(&mut self, order: Order) {
-        let (lines, paired) = match order {
-            Order::Lines(lines) => (lines, false),
-            Order::Pair { heard, translation } => {
-                self.pairs = true;
-                if heard.text.trim().is_empty() && translation.text.trim().is_empty() {
-                    (Vec::new(), false)
-                } else {
-                    (vec![heard, translation], true)
-                }
-            }
-            Order::Hide => (Vec::new(), false),
+        let lines = match order {
+            Order::Lines(lines) => lines,
+            Order::Hide => Vec::new(),
             Order::Answer(answer) => {
                 self.answer = Some(answer);
                 return;
@@ -665,9 +631,9 @@ impl Overlay {
                 return;
             }
         };
-        if lines != self.lines || paired != self.paired {
+        self.heard_seen |= lines.iter().any(|l| l.heard.is_some());
+        if lines != self.lines {
             self.lines = lines;
-            self.paired = paired;
             self.changed = Instant::now();
         }
     }
@@ -727,7 +693,7 @@ impl Overlay {
         let frame = Rect::from_min_size(
             Pos2::new(
                 (self.width - size.x) / 2.0,
-                geo.answer_top(size.y, self.pairs),
+                geo.answer_top(size.y, self.heard_seen),
             ),
             size,
         );
@@ -759,54 +725,53 @@ impl Overlay {
         let Some((newest, older)) = self.lines.split_last() else {
             return;
         };
-        let mut galleys = Vec::new();
-        if self.paired {
-            // Entendu sur une ligne au-dessus de sa traduction ; l'un ou
-            // l'autre peut manquer encore.
-            let [heard, translation] = &self.lines[..] else {
-                return;
-            };
-            if !heard.text.trim().is_empty() {
-                galleys.push(fit(painter, heard, width, 1, Look::heard(geo)));
-            }
-            if !translation.text.trim().is_empty() {
-                galleys.push(fit(painter, translation, width, MAX_ROWS, Look::main(geo)));
-            }
-        } else {
-            let mut last = fit(painter, newest, width, MAX_ROWS, Look::main(geo));
-            if last.rows.len() < MAX_ROWS
-                && let Some(previous) = older.last()
-            {
-                galleys.push(fit(
+        // Chaque morceau et l'air au-dessus de lui.
+        let mut galleys: Vec<(Arc<Galley>, f32)> = Vec::new();
+        let mut last = fit(painter, newest, width, MAX_ROWS, Look::main(geo));
+        if last.rows.len() < MAX_ROWS
+            && let Some(previous) = older.last()
+        {
+            galleys.push((
+                fit(
                     painter,
                     previous,
                     width,
                     MAX_ROWS - last.rows.len(),
                     Look::main(geo),
-                ));
-                // Même voix sur les deux lignes : son nom une seule fois.
-                if previous.label.is_some() && previous.label == newest.label {
-                    let unnamed = Line {
-                        label: None,
-                        ..newest.clone()
-                    };
-                    last = fit(painter, &unnamed, width, 1, Look::main(geo));
-                }
+                ),
+                0.0,
+            ));
+            // Même voix sur les deux lignes : son nom une seule fois.
+            if previous.label.is_some() && previous.label == newest.label {
+                let unnamed = Line {
+                    label: None,
+                    ..newest.clone()
+                };
+                last = fit(painter, &unnamed, width, 1, Look::main(geo));
             }
-            galleys.push(last);
         }
-        if galleys.is_empty() {
-            return;
-        }
-        // Un peu d'air entre l'entendu et sa traduction.
-        let between = if galleys.len() == 2 && self.paired {
-            4.0 * geo.k
+        // Ce qui a été entendu, en petit, juste au-dessus de sa traduction ;
+        // un peu d'air au-dessus de lui s'il suit une autre phrase, et entre
+        // les deux.
+        if let Some(heard) = newest.heard.as_deref().filter(|h| !h.trim().is_empty()) {
+            let heard = Line {
+                label: None,
+                color: newest.color,
+                text: heard.to_owned(),
+                heard: None,
+            };
+            let above = if galleys.is_empty() { 0.0 } else { 4.0 * geo.k };
+            galleys.push((fit(painter, &heard, width, 1, Look::heard(geo)), above));
+            galleys.push((last, 4.0 * geo.k));
         } else {
-            0.0
-        };
+            galleys.push((last, 0.0));
+        }
         let text = Vec2::new(
-            galleys.iter().map(|g| g.size().x).fold(0.0, f32::max),
-            galleys.iter().map(|g| g.size().y).sum::<f32>() + between,
+            galleys.iter().map(|(g, _)| g.size().x).fold(0.0, f32::max),
+            galleys
+                .iter()
+                .map(|(g, above)| g.size().y + above)
+                .sum::<f32>(),
         );
         // Cadre contre le bord de l'écran, centré, à la taille du texte.
         let size = text + 2.0 * pad;
@@ -820,10 +785,11 @@ impl Overlay {
             Color32::from_rgba_unmultiplied(12, 12, 14, 215),
         );
         let mut y = frame.top() + pad.y;
-        for g in galleys {
+        for (g, above) in galleys {
+            y += above;
             let h = g.size().y;
             painter.galley(Pos2::new(self.width / 2.0, y), g, theme::col::text());
-            y += h + between;
+            y += h;
         }
     }
 
@@ -1007,8 +973,7 @@ pub fn run() -> Result<()> {
                 rx,
                 geo,
                 lines: Vec::new(),
-                paired: false,
-                pairs: false,
+                heard_seen: false,
                 changed: Instant::now(),
                 answer: None,
                 home: None,
@@ -1090,18 +1055,16 @@ mod tests {
                 label: Some("Interlocuteur 2".into()),
                 color: Color32::from_rgb(0xb1, 0x8c, 0xff),
                 text: "Bonjour à tous.".into(),
+                heard: Some("Hello everyone.".into()),
             },
             Line {
                 label: None,
                 color: theme::col::accent(),
                 text: "Oui, d'accord".into(),
+                heard: None,
             },
         ];
         let mut orders = vec![
-            Order::Pair {
-                heard: lines[0].clone(),
-                translation: lines[1].clone(),
-            },
             Order::Lines(lines),
             Order::Lines(Vec::new()),
             Order::Hide,
@@ -1149,6 +1112,7 @@ mod tests {
             label: Some("a\u{1f}b".into()),
             color: theme::col::accent(),
             text: "x\ny\u{1e}z".into(),
+            heard: Some("h\u{1e}i".into()),
         }]);
         let line = dirty.line();
         assert!(!line.contains('\n'));
@@ -1158,17 +1122,13 @@ mod tests {
                 label: Some("a b".into()),
                 color: theme::col::accent(),
                 text: "x y z".into(),
+                heard: Some("h i".into()),
             }]))
         );
         assert_eq!(Order::parse("inconnu"), None);
-        // Une paire, c'est deux lignes.
-        let one = "e9ecf2\u{1f}\u{1f}texte";
-        assert_eq!(Order::parse(&format!("paire {one}")), None);
-        assert_eq!(
-            Order::parse(&format!("paire {one}\u{1e}{one}\u{1e}{one}")),
-            None
-        );
-        assert!(Order::parse(&format!("paire {one}\u{1e}{one}")).is_some());
-        assert_eq!(Order::parse("lignes zz\u{1f}\u{1f}t"), None);
+        // Chaque ligne a ses quatre champs.
+        assert_eq!(Order::parse("lignes e9ecf2\u{1f}\u{1f}texte"), None);
+        assert!(Order::parse("lignes e9ecf2\u{1f}\u{1f}texte\u{1f}").is_some());
+        assert_eq!(Order::parse("lignes zz\u{1f}\u{1f}t\u{1f}"), None);
     }
 }

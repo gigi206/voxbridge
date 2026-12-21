@@ -156,16 +156,22 @@ impl Entry {
     /// Texte d'origine différent de la traduction (sinon : parole déjà dans
     /// la langue d'arrivée, écrite une fois).
     pub fn distinct_original(&self) -> Option<&str> {
-        let simple = |t: &str| -> String {
-            t.chars()
-                .filter(|c| c.is_alphanumeric())
-                .flat_map(char::to_lowercase)
-                .collect()
-        };
         self.original
             .as_deref()
-            .filter(|o| !o.is_empty() && simple(o) != simple(&self.text))
+            .filter(|o| !o.is_empty() && !same_words(o, &self.text))
     }
+}
+
+/// Mêmes mots, à la casse et à la ponctuation près : un texte d'origine déjà
+/// dans la langue de sa traduction.
+pub fn same_words(a: &str, b: &str) -> bool {
+    let simple = |t: &str| -> String {
+        t.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    simple(a) == simple(b)
 }
 
 /// Réunit les textes d'origine de deux morceaux d'une même phrase.
@@ -278,8 +284,9 @@ struct Lane {
     /// L'écrivain en cours traduit (son texte n'est pas l'entendu).
     translating: bool,
     partial: Option<Partial>,
-    /// Sous-titres traduits : texte d'origine de la phrase en cours.
-    original_partial: Option<String>,
+    /// Sous-titres traduits : texte d'origine de la phrase en cours, et son
+    /// numéro quand le moteur le donne.
+    original_partial: Option<(Option<u64>, String)>,
     speaking_since: Option<f64>,
     ends: Vec<f64>,
     /// Voix entendues dans la séance (plusieurs interlocuteurs) : leurs
@@ -458,9 +465,10 @@ impl Transcript {
                     e.original = Some(text.trim().to_owned());
                 }
             }
-            SttEvent::OriginalPartial { text, .. } => {
+            SttEvent::OriginalPartial { id: n, text } => {
                 let text = text.trim();
-                lane.original_partial = (!text.is_empty()).then(|| text.to_owned());
+                lane.original_partial =
+                    (!text.is_empty()).then(|| (n.as_ref().map(id), text.to_owned()));
             }
             SttEvent::Notice(_) | SttEvent::Failed(_) => {}
         }
@@ -655,7 +663,18 @@ impl Transcript {
     /// Sous-titres traduits : texte d'origine de la phrase en cours de
     /// `track`.
     pub fn original_partial(&self, track: impl Into<Track>) -> Option<&str> {
-        self.lane(track).original_partial.as_deref()
+        let original = self.lane(track).original_partial.as_ref();
+        original.map(|(_, text)| text.as_str())
+    }
+
+    /// Texte d'origine en cours de la phrase `id` de `track` : pas celui de
+    /// la phrase suivante, déjà entendue pendant que `id` se traduit (sans
+    /// numéro donné, il vaut pour la phrase en cours).
+    pub fn original_of(&self, track: impl Into<Track>, id: u64) -> Option<&str> {
+        let original = self.lane(track).original_partial.as_ref();
+        original
+            .filter(|(of, _)| of.is_none_or(|of| of == id))
+            .map(|(_, text)| text.as_str())
     }
 
     /// L'écrivain en cours de `track` traduit : sa phrase en cours a un
@@ -1591,5 +1610,36 @@ mod tests {
             2.0,
         );
         assert_eq!(t.original_partial(Voice::Them), None);
+    }
+
+    /// Numéro donné : l'original en cours n'est qu'à sa phrase (celui d'un
+    /// second écrivain, décalé comme ses phrases).
+    #[test]
+    fn the_original_in_progress_belongs_to_its_sentence() {
+        let mut t = Transcript::new();
+        let heard = |id| SttEvent::OriginalPartial {
+            id,
+            text: "Then we left".into(),
+        };
+        t.apply(Voice::Them, &heard(None), 1.0);
+        assert_eq!(t.original_of(Voice::Them, 7), Some("Then we left"));
+        t.apply(Voice::Them, &heard(Some(2)), 1.0);
+        assert_eq!(t.original_of(Voice::Them, 2), Some("Then we left"));
+        assert_eq!(t.original_of(Voice::Them, 1), None);
+        assert_eq!(t.original_partial(Voice::Them), Some("Then we left"));
+        // Un second écrivain reprend après les phrases du premier.
+        let fin = SttEvent::Final {
+            id: 2,
+            text: "Puis nous sommes partis.".into(),
+            start: None,
+            end: None,
+            provisional: false,
+        };
+        t.apply(Voice::Them, &fin, 2.0);
+        t.open(Voice::Them, true);
+        t.apply(Voice::Them, &heard(Some(0)), 3.0);
+        // Sa phrase 0 porte le numéro 3 (après la 2 du premier).
+        assert_eq!(t.original_of(Voice::Them, 3), Some("Then we left"));
+        assert_eq!(t.original_of(Voice::Them, 0), None);
     }
 }

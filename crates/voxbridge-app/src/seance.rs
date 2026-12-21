@@ -11,6 +11,7 @@ use std::time::Instant;
 use chrono::{DateTime, Local};
 use voxbridge_core::transcript::{Track, Transcript};
 
+use crate::screen::Screen;
 use crate::subtitles::listening::Listenings;
 
 pub type SharedTranscript = Arc<Mutex<Transcript>>;
@@ -29,6 +30,8 @@ pub struct Seance {
     /// Écoutes en cours, que les pages partagent quand elles entendent le
     /// même son.
     listenings: Listenings,
+    /// Superposition : ce que les pages montrent à l'écran.
+    screen: Screen,
 }
 
 impl Seance {
@@ -50,6 +53,7 @@ impl Seance {
             transcript: self.transcript.clone(),
             t0,
             listenings: self.listenings.clone(),
+            screen: self.screen.clone(),
         }
     }
 }
@@ -60,6 +64,7 @@ pub struct Access {
     transcript: SharedTranscript,
     t0: Instant,
     listenings: Listenings,
+    screen: Screen,
 }
 
 impl Access {
@@ -77,15 +82,20 @@ impl Access {
         self.listenings.clone()
     }
 
+    /// Superposition de la séance.
+    pub fn screen(&self) -> Screen {
+        self.screen.clone()
+    }
+
+    /// Instant présent sur l'horloge de la séance (s).
+    pub fn now(&self) -> f64 {
+        self.t0.elapsed().as_secs_f64()
+    }
+
     /// La piste `track` reçoit un écrivain ; `translating` : son texte est une
     /// traduction. Il la tient jusqu'à ce qu'il soit lâché.
     pub fn writer(&self, track: impl Into<Track>, translating: bool) -> Writer {
-        let track = track.into();
-        lock_transcript(&self.transcript).open(track, translating);
-        Writer {
-            transcript: self.transcript.clone(),
-            track,
-        }
+        Writer::new(self.transcript.clone(), track, translating)
     }
 }
 
@@ -96,6 +106,14 @@ pub struct Writer {
 }
 
 impl Writer {
+    /// Écrivain de la piste `track` de `transcript` (la séance, ou le texte
+    /// à lui d'un flux).
+    pub fn new(transcript: SharedTranscript, track: impl Into<Track>, translating: bool) -> Self {
+        let track = track.into();
+        lock_transcript(&transcript).open(track, translating);
+        Self { transcript, track }
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, Transcript> {
         lock_transcript(&self.transcript)
     }

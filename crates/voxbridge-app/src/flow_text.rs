@@ -1,5 +1,6 @@
 //! Texte d'un flux traduit (« Traduire ma voix », « Traduire une appli »),
-//! écrit dans sa piste de la séance. Deux façons d'arriver :
+//! écrit dans sa piste de la séance, et en entier dans un texte à lui pour
+//! l'écran ([`FlowText::own`]). Deux façons d'arriver :
 //! - par fragments (Gemini) : rangés en phrases traduites avec leur texte
 //!   d'origine, comme les sous-titres traduits de la Conversation
 //!   ([`Pairing`]) ;
@@ -22,10 +23,18 @@ use voxbridge_core::engine::{EngineEvent, TranscriptKind};
 use voxbridge_core::stt::SttEvent;
 use voxbridge_core::transcript::{Track, Voice};
 
-use crate::captions::Arrival;
-use crate::seance::{Access, Writer};
+use crate::seance::{Access, SharedTranscript, Writer};
 use crate::subtitles::Source;
 use crate::subtitles::translated::Pairing;
+
+/// Comment le moteur envoie son texte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrival {
+    /// Quelques mots à la fois (Gemini), l'entendu un peu avant sa traduction.
+    Fragments,
+    /// Chaque phrase numérotée et bornée (chaîne locale).
+    Sentences,
+}
 
 /// Piste d'un sens de traduction : ma voix traduite, ou celle de l'appli.
 pub fn track(side: Side) -> Track {
@@ -48,16 +57,15 @@ pub fn heard(cfg: &AppConfig, side: Side) -> Option<Source> {
     }
 }
 
-/// La Conversation (ses voies en cours) écoute-t-elle le son du flux ? Une
-/// appli se reconnaît à son nom (comme à la capture), un micro à son nœud,
-/// celui par défaut (`default_mic`) quand aucun n'est choisi.
+/// La Conversation (ses voies en cours) écoute-t-elle le son du flux ? Même
+/// clé ([`Source::key`], `default_mic` : le micro par défaut).
 pub fn covered(conversation: &[(Voice, Source)], flow: &Source, default_mic: Option<&str>) -> bool {
-    let mic = |m: &Option<String>| m.as_deref().or(default_mic).map(str::to_owned);
-    conversation.iter().any(|(_, source)| match (source, flow) {
-        (Source::App(a), Source::App(b)) => a == b,
-        (Source::Mic(a), Source::Mic(b)) => mic(a) == mic(b),
-        _ => false,
-    })
+    let Some(heard) = flow.key(default_mic) else {
+        return false;
+    };
+    conversation
+        .iter()
+        .any(|(_, source)| source.key(default_mic).as_ref() == Some(&heard))
 }
 
 /// Vrai tant que la Conversation écoute le même son que le flux : le texte
@@ -80,6 +88,9 @@ impl Covered {
 pub struct FlowText {
     writer: Writer,
     track: Track,
+    /// Toutes les phrases du flux (son texte à lui), ou seulement celles
+    /// qu'il écrit dans la séance.
+    all: bool,
     covered: Covered,
     /// La Conversation a pris le texte : plus rien en cours ici.
     paused: bool,
@@ -92,10 +103,33 @@ pub struct FlowText {
 }
 
 impl FlowText {
+    /// Texte du flux dans la séance : ses phrases, et rien tant que la
+    /// Conversation écrit ce son à sa place.
     pub fn new(seance: &Access, side: Side, arrival: Arrival, covered: Covered) -> Self {
+        let writer = seance.writer(track(side), true);
+        Self::with(writer, seance, side, arrival, covered, false)
+    }
+
+    /// Texte à lui du flux, pour l'écran : toute sa traduction, phrases que
+    /// la Conversation écrit dans la séance comprises (sur l'horloge de la
+    /// séance).
+    pub fn own(seance: &Access, side: Side, arrival: Arrival) -> (Self, SharedTranscript) {
+        let text = SharedTranscript::default();
+        let writer = Writer::new(text.clone(), track(side), true);
+        let flow = Self::with(writer, seance, side, arrival, Covered::default(), true);
+        (flow, text)
+    }
+
+    fn with(
+        writer: Writer,
+        seance: &Access,
+        side: Side,
+        arrival: Arrival,
+        covered: Covered,
+        all: bool,
+    ) -> Self {
         let track = track(side);
-        let writer = seance.writer(track, true);
-        let origin = seance.t0().elapsed().as_secs_f64();
+        let origin = seance.now();
         // L'écoute de la chaîne locale borne ses phrases sur l'horloge de la
         // séance ; les autres moteurs, depuis le début du flux.
         let bounds = match arrival {
@@ -106,6 +140,7 @@ impl FlowText {
         Self {
             writer,
             track,
+            all,
             covered,
             paused: false,
             began: Instant::now(),
@@ -143,7 +178,9 @@ impl FlowText {
                 }
                 TranscriptKind::Translation => self.pairing.translated(text, now),
             },
-            (Arrival::Sentences, EngineEvent::Segment { event, .. }) => vec![event.clone()],
+            (Arrival::Sentences, EngineEvent::Segment { event, own, .. }) if *own || self.all => {
+                vec![event.clone()]
+            }
             _ => Vec::new(),
         };
         self.write(&events, now);
@@ -227,7 +264,11 @@ mod tests {
     }
 
     fn segment(event: SttEvent) -> EngineEvent {
-        EngineEvent::Segment { side: APP, event }
+        EngineEvent::Segment {
+            side: APP,
+            event,
+            own: true,
+        }
     }
 
     fn ready() -> EngineEvent {
@@ -315,6 +356,58 @@ mod tests {
             text.tick_at(now);
             now += 0.1;
         }
+    }
+
+    fn texts(t: &SharedTranscript) -> Vec<String> {
+        let t = lock_transcript(t);
+        let partial = Track::ALL.iter().filter_map(|&k| t.partial(k));
+        t.entries()
+            .iter()
+            .map(|e| e.text.clone())
+            .chain(partial.map(|p| p.text.clone()))
+            .collect()
+    }
+
+    /// L'écran montre toute la traduction du flux ; la séance n'a que ce
+    /// qu'il écrit (le reste, la Conversation l'écrit).
+    #[test]
+    fn the_screen_text_has_every_phrase_and_the_seance_only_the_flows() {
+        let mut seance = Seance::default();
+        let access = seance.access();
+        let mut text = FlowText::new(&access, APP, Arrival::Sentences, Covered::default());
+        let (mut shown, own) = FlowText::own(&access, APP, Arrival::Sentences);
+        let fin = |id, text: &str| SttEvent::Final {
+            id,
+            text: text.into(),
+            start: Some(1.0),
+            end: Some(2.0),
+            provisional: false,
+        };
+        for (event, own) in [(fin(1, "Un."), true), (fin(2, "Deux."), false)] {
+            let event = EngineEvent::Segment {
+                side: APP,
+                event,
+                own,
+            };
+            text.on_event(&event);
+            shown.on_event(&event);
+        }
+        assert_eq!(texts(&seance.transcript()), ["Un."]);
+        assert_eq!(texts(&own), ["Un.", "Deux."]);
+        // Gemini couvert par la Conversation : la séance se tait, l'écran
+        // garde la traduction.
+        let covered = Covered::default();
+        let mut seance = Seance::default();
+        let access = seance.access();
+        let mut text = FlowText::new(&access, APP, Arrival::Fragments, covered.clone());
+        let (mut shown, own) = FlowText::own(&access, APP, Arrival::Fragments);
+        covered.set(true);
+        for flow in [&mut text, &mut shown] {
+            flow.on_event_at(&transcript(TranscriptKind::Source, "Hello."), 1.0);
+            flow.on_event_at(&transcript(TranscriptKind::Translation, "Bonjour."), 1.2);
+        }
+        assert!(texts(&seance.transcript()).is_empty());
+        assert_eq!(texts(&own), ["Bonjour."]);
     }
 
     #[test]

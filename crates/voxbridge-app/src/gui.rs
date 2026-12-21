@@ -16,11 +16,11 @@ use voxbridge_core::latency::Percentiles;
 use voxbridge_core::usages::{self, Sink};
 use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 
-use crate::captions::ScreenSwitch;
 use crate::flow_text::{self, Covered};
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
 use crate::i18n::tr;
 use crate::instance;
+use crate::screen::ScreenSwitch;
 use crate::secrets::{self, KeySource};
 use crate::shortcuts::{self, ShortcutState};
 use crate::tray::{self, TrayOrder};

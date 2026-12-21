@@ -841,7 +841,7 @@ mod tests {
     /// des pages et des cartes, dans les deux palettes.
     #[test]
     fn accent_and_speaker_names_stay_readable() {
-        use crate::subtitles::overlay::speaker_colors;
+        use crate::subtitles::colors::speaker_colors;
         use crate::theme::col::accent_of;
         for p in [DARK, LIGHT] {
             for bg in [p.canvas, p.surface] {

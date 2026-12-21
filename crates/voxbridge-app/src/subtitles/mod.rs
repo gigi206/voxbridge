@@ -33,20 +33,19 @@
 //!   machine ([`local_translation`]) s'il est installé.
 
 pub mod cli;
+pub mod colors;
 mod lane;
 pub mod listening;
 pub mod local_translation;
 mod originals;
-pub mod overlay;
 pub mod translated;
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use voxbridge_core::config::{AppConfig, Lang, SpeakerEngine, SubtitleEngine};
-use voxbridge_core::transcript::Voice;
+use voxbridge_core::config::{AppConfig, Lang, OnScreen, SpeakerEngine, SubtitleEngine};
+use voxbridge_core::transcript::{Track, Voice};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 use voxbridge_sherpa::stt::SUBTITLE_LIMITS;
 
@@ -54,7 +53,7 @@ use self::lane::{Lane, LaneSetup};
 use self::listening::{Hearing, Kind, Listening, Subscriber};
 use crate::flows::SharedPw;
 use crate::i18n::tr;
-use crate::overlay::SharedOverlay;
+use crate::screen::{Screen, ScreenHold, ScreenSwitch, Shown};
 use crate::seance::{Access, SharedTranscript};
 
 /// Crête au-delà de laquelle une voie reçoit du son (≈ −50 dBFS), et durée
@@ -69,6 +68,22 @@ pub enum Source {
     App(String),
     /// `node.name` du micro (aucun : source par défaut).
     Mic(Option<String>),
+}
+
+impl Source {
+    /// Clé du son entendu : une appli à son nom (comme à la capture), un
+    /// micro à son nœud, `default_mic` (celui par défaut) quand aucun n'est
+    /// choisi ; rien s'il n'est pas connu. Deux pages entendent le même son
+    /// quand leurs clés sont égales (écoutes partagées, écriture, écran).
+    pub fn key(&self, default_mic: Option<&str>) -> Option<String> {
+        match self {
+            Source::App(app) => Some(format!("app:{app}")),
+            Source::Mic(mic) => mic
+                .as_deref()
+                .or(default_mic)
+                .map(|mic| format!("micro:{mic}")),
+        }
+    }
 }
 
 /// Réglages d'une session de sous-titres.
@@ -152,21 +167,18 @@ fn level_slot(voice: Voice) -> usize {
     }
 }
 
-/// Session en cours : une écoute par voie, et la superposition.
+/// Session en cours : une écoute par voie, et sa place à l'écran.
 pub struct Subtitles {
     transcript: SharedTranscript,
     /// Abonnement de chaque voie à son écoute (partagée avec une page qui
     /// entend le même son).
     listenings: Vec<Listening>,
-    /// Fils à rejoindre à la fin (superpositions arrêtées).
-    workers: Vec<JoinHandle<()>>,
     levels: Levels,
-    /// Sous-titres en superposition : drapeau d'arrêt et fil.
-    overlay: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
-    /// Superposition de la session (sous-titres et réponse de l'assistant).
-    window: SharedOverlay,
-    two_voices: bool,
-    events: mpsc::Sender<SubtitleEvent>,
+    /// Sous-titres à l'écran : réglage, et inscription à la superposition
+    /// de la séance (tenue même sans écran : la réponse de l'assistant).
+    overlay: ScreenSwitch,
+    shown: Option<ScreenHold>,
+    screen: Screen,
     /// Origine de l'horloge de la session (celle de la transcription).
     t0: Instant,
     /// Voie Interlocuteur traduite.
@@ -201,12 +213,10 @@ impl Subtitles {
         let mut session = Self {
             transcript: seance.transcript(),
             listenings: Vec::new(),
-            workers: Vec::new(),
             levels: Arc::default(),
-            overlay: None,
-            window: SharedOverlay::default(),
-            two_voices: settings.voices.len() == 2,
-            events: events.clone(),
+            overlay: ScreenSwitch::new(OnScreen::Off),
+            shown: None,
+            screen: seance.screen(),
             t0,
             translated: settings.translate.is_some() && has_app,
         };
@@ -243,7 +253,31 @@ impl Subtitles {
                 .map_err(|e| format!("{} : {e}", voice.label()))?;
             session.listenings.push(listening);
         }
-        session.set_overlay(settings.overlay)?;
+        // Chaque voie avec son son : celui qu'un flux montre déjà ne se
+        // montre plus par elle.
+        let tracks = settings
+            .voices
+            .iter()
+            .zip(&session.listenings)
+            .map(|((voice, _, _), listening)| {
+                (Track::from(*voice), Some(listening.sound().to_owned()))
+            })
+            .collect();
+        session.set_overlay(settings.overlay);
+        session.shown = Some(seance.screen().show(Shown {
+            text: seance.transcript(),
+            own: false,
+            tracks,
+            switch: session.overlay.clone(),
+            since: seance.now(),
+            report: Box::new(move |why| {
+                let _ = events.send(SubtitleEvent::Overlay(tr(
+                    format!("sous-titres en superposition : {why}"),
+                    format!("subtitle overlay: {why}"),
+                    format!("悬浮字幕：{why}"),
+                )));
+            }),
+        }));
         Ok(session)
     }
 
@@ -261,40 +295,24 @@ impl Subtitles {
         self.transcript.clone()
     }
 
-    /// Sous-titres en superposition demandés (lancés, ou en échec signalé).
+    /// Sous-titres à l'écran demandés.
     pub fn overlay(&self) -> bool {
-        self.overlay.is_some()
+        self.overlay.get() != OnScreen::Off
     }
 
-    /// Superposition de la session, pour la réponse de l'assistant.
-    pub fn overlay_window(&self) -> SharedOverlay {
-        self.window.clone()
+    /// Superposition de la séance, pour la réponse de l'assistant.
+    pub fn screen(&self) -> Screen {
+        self.screen.clone()
     }
 
-    /// Affiche ou cache les sous-titres en superposition pendant la session.
-    /// L'arrêt n'attend pas : le fil est rejoint à la fin de la session.
-    pub fn set_overlay(&mut self, on: bool) -> Result<(), String> {
-        if on == self.overlay.is_some() {
-            return Ok(());
-        }
-        if let Some((stop, join)) = self.overlay.take() {
-            stop.store(true, Ordering::Relaxed);
-            self.workers.push(join);
-            return Ok(());
-        }
-        // Superposition arrêtée plus tôt dans la session : relancée.
-        self.window.retry();
-        let stop = Arc::new(AtomicBool::new(false));
-        let join = overlay::spawn_feed(
-            self.transcript.clone(),
-            self.window.clone(),
-            stop.clone(),
-            self.two_voices,
-            self.events.clone(),
-        )
-        .map_err(|e| e.to_string())?;
-        self.overlay = Some((stop, join));
-        Ok(())
+    /// Montre ou cache les sous-titres à l'écran pendant la session (un échec
+    /// passé est réessayé quand on les redemande).
+    pub fn set_overlay(&mut self, on: bool) {
+        self.overlay.set(if on {
+            OnScreen::Translation
+        } else {
+            OnScreen::Off
+        });
     }
 
     /// Crête du son reçu sur `voice` au dernier passage (0 à 1).
@@ -311,17 +329,14 @@ impl Subtitles {
 
 impl Drop for Subtitles {
     fn drop(&mut self) {
-        let _ = self.set_overlay(false);
         // Les voies partent ensemble (chacune finit sa phrase, ses voix et
         // ses traductions) ; une écoute que personne d'autre n'entend s'arrête.
         for listening in &mut self.listenings {
             listening.leave();
         }
         self.listenings.clear();
-        for join in self.workers.drain(..) {
-            let _ = join.join();
-        }
-        self.window.close();
+        // Puis la session ne se montre plus.
+        self.shown = None;
     }
 }
 

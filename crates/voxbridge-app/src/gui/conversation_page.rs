@@ -19,7 +19,7 @@ use crate::icons;
 use crate::kit::{self, Button};
 use crate::seance::lock_transcript;
 use crate::subtitles::Source;
-use crate::subtitles::overlay::{speaker_colors, voice_color};
+use crate::subtitles::colors::{speaker_colors, voice_color};
 use crate::theme::{pal, regular, semibold};
 
 const ACTIVITY: Activity = Activity::Conversation;

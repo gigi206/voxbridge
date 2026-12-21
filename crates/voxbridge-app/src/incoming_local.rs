@@ -458,9 +458,10 @@ fn relay(
     // (réécrite plus tard) attend la définitive, pour n'être montré qu'une fois.
     let mut said = None;
     for event in translated {
-        if !matches!(event, SttEvent::Notice(_) | SttEvent::Failed(_)) && written.writes(&event) {
+        if !matches!(event, SttEvent::Notice(_) | SttEvent::Failed(_)) {
             let _ = events.send(EngineEvent::Segment {
                 side,
+                own: written.writes(&event),
                 event: event.clone(),
             });
         }
@@ -648,14 +649,24 @@ mod tests {
         let (say, said) = std::sync::mpsc::channel();
         let translated = vec![partial(1), fin(1, "Un."), partial(2), fin(2, "Deux.")];
         relay(translated, Side::Incoming, &events, Some(&say), &written).unwrap();
-        let segments: Vec<Option<u64>> = rx
+        // Toutes ses phrases (l'écran les montre), chacune dite à qui
+        // l'écrit dans la séance.
+        let segments: Vec<(Option<u64>, bool)> = rx
             .try_iter()
             .filter_map(|e| match e {
-                EngineEvent::Segment { event, .. } => Some(event.id()),
+                EngineEvent::Segment { event, own, .. } => Some((event.id(), own)),
                 _ => None,
             })
             .collect();
-        assert_eq!(segments, [Some(1), Some(1)]);
+        assert_eq!(
+            segments,
+            [
+                (Some(1), true),
+                (Some(1), true),
+                (Some(2), false),
+                (Some(2), false)
+            ]
+        );
         assert_eq!(said.try_iter().collect::<Vec<_>>(), ["Un.", "Deux."]);
     }
 

@@ -21,7 +21,7 @@ use super::VoxApp;
 use super::local_models::LocalModel;
 use super::recap::RecapUi;
 use crate::seance::{Seance, lock_transcript};
-use crate::subtitles::overlay::speaker_color;
+use crate::subtitles::colors::speaker_color;
 use crate::subtitles::{
     SOUND_HOLD, SOUND_PEAK, Source, SubtitleEvent, SubtitleSettings, Subtitles,
 };
@@ -536,9 +536,7 @@ impl VoxApp {
             if overlay {
                 s.overlay = None;
             }
-            if let Err(e) = session.set_overlay(overlay) {
-                s.overlay = Some(e);
-            }
+            session.set_overlay(overlay);
         }
         if let Session::Running(session) = &s.session {
             for (voice, _) in &s.voices {

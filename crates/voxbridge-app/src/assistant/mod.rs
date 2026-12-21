@@ -30,7 +30,7 @@ use voxbridge_gemini::assist::{Backend, Client, Target};
 use voxbridge_gemini::text::TextError;
 
 use crate::i18n::tr;
-use crate::overlay::SharedOverlay;
+use crate::screen::Screen;
 use crate::seance::{SharedTranscript, lock_transcript};
 use crate::subtitles::Subtitles;
 use triage::TriageClient;
@@ -357,8 +357,8 @@ pub struct Source {
     pub t0: Instant,
     /// Voie Interlocuteur traduite.
     pub translated: bool,
-    /// Superposition de la session (réponse à l'écran).
-    pub overlay: SharedOverlay,
+    /// Superposition de la séance (réponse à l'écran).
+    pub overlay: Screen,
 }
 
 impl Source {
@@ -367,7 +367,7 @@ impl Source {
             transcript: session.transcript(),
             t0: session.started(),
             translated: session.them_translated(),
-            overlay: session.overlay_window(),
+            overlay: session.screen(),
         }
     }
 }

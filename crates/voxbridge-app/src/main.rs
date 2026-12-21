@@ -4,7 +4,6 @@
 mod appearance;
 mod assistant;
 mod bubble;
-mod captions;
 mod dictate;
 mod dictation;
 mod flow_text;
@@ -22,6 +21,7 @@ mod outgoing;
 mod overlay;
 mod reader;
 mod recap;
+mod screen;
 mod seance;
 mod secrets;
 mod services;

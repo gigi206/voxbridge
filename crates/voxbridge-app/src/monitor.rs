@@ -13,8 +13,10 @@ use voxbridge_core::engine::{EngineEvent, TranscriptKind};
 use voxbridge_core::latency::Percentiles;
 use voxbridge_core::validate::{Severity, ValidationContext, validate};
 
-use crate::captions::ScreenSwitch;
+use crate::flow_text::Covered;
 use crate::flows::{self, FlowEvent, FlowStats};
+use crate::screen::ScreenSwitch;
+use crate::seance::Seance;
 
 const STATS_PERIOD: Duration = Duration::from_secs(5);
 
@@ -357,8 +359,19 @@ pub fn run_cli(
     let (tx, rx) = mpsc::channel();
     let screen = (side == Side::Incoming && cfg.incoming.on_screen != OnScreen::Off)
         .then(|| ScreenSwitch::new(cfg.incoming.on_screen));
-    // Ligne de commande : le texte s'affiche, sans séance.
-    let handle = flows::start(side, cfg, api_key, pw, tx, Arc::new(|| {}), screen, None);
+    // Une séance le temps de la commande : l'écran la lit.
+    let mut seance = Seance::default();
+    let access = (seance.access(), Covered::default());
+    let handle = flows::start(
+        side,
+        cfg,
+        api_key,
+        pw,
+        tx,
+        Arc::new(|| {}),
+        screen,
+        Some(access),
+    );
     let stop = stop_flag()?;
     let deadline = duration.map(|d| Instant::now() + Duration::from_secs(d));
     let mut monitor = Monitor::new();

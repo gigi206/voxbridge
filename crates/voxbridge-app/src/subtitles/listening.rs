@@ -455,6 +455,8 @@ struct Running {
     join: Option<JoinHandle<()>>,
     /// Capture d'une appli : son numéro et ses compteurs ; aucune : le micro.
     capture: Option<(u32, Arc<AppCaptureStats>)>,
+    /// Son entendu ([`Source::key`]).
+    sound: String,
 }
 
 impl Running {
@@ -475,7 +477,7 @@ impl Running {
                 let capture = lock(&pw)
                     .start_app_capture(app, STT_RATE, producer)
                     .map_err(|e| e.to_string())?;
-                (Some((capture.id, capture.stats)), format!("app:{app}"))
+                (Some((capture.id, capture.stats)), hearing.source.key(None))
             }
             Source::Mic(mic) => {
                 let target = match mic {
@@ -488,9 +490,11 @@ impl Running {
                 lock(&pw)
                     .start_subtitle_mic(&target, STT_RATE, producer)
                     .map_err(|e| e.to_string())?;
-                (None, format!("micro:{target}"))
+                (None, hearing.source.key(Some(&target)))
             }
         };
+        // Toujours connu ici : l'appli, ou le micro trouvé.
+        let sound = sound.unwrap_or_default();
         let (joins, joining) = mpsc::channel();
         let (leaves, leaving) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -505,6 +509,7 @@ impl Running {
             leaves,
             join: None,
             capture,
+            sound: sound.clone(),
         };
         let name = match &subscriber.kind {
             Kind::Lane(lane) => format!("ecoute-{}", lane.voice().label()),
@@ -660,6 +665,11 @@ impl Listening {
             left,
         });
         self.left = Some(wait);
+    }
+
+    /// Son entendu ([`Source::key`]).
+    pub fn sound(&self) -> &str {
+        &self.running.sound
     }
 
     /// Flux de l'application reliés en ce moment : 0 si elle ne joue pas, ou
