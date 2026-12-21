@@ -13,6 +13,11 @@
 //! `--immediat` : la Séance en fenêtre immédiate (dessinée pendant la passe
 //! de la principale) au lieu de différée.
 //!
+//! `--mesure` : la Séance ouverte d'emblée, sans scénario ; chaque seconde,
+//! les images de chaque fenêtre et le plus long trou entre deux images de
+//! la Séance. `--continu` : la Séance se redessine sans arrêt (un
+//! défilement) ; `--sans-vsync` : l'affichage n'attend pas l'écran.
+//!
 //! `--manuel` : les mêmes gestes à la main (glisser, redimensionner,
 //! agrandir, fermer), pour un essai à la souris.
 //!
@@ -40,6 +45,10 @@ struct Shared {
     /// Fenêtre immédiate (dessinée dans la passe de la principale) plutôt
     /// que différée.
     immediate: bool,
+    /// La Séance se redessine sans arrêt.
+    nonstop: bool,
+    /// Dernière image de la Séance, plus long trou depuis le relevé.
+    gap: Mutex<(Instant, f32)>,
     /// La Séance est montrée.
     open: AtomicBool,
     /// La principale est cachée.
@@ -82,20 +91,50 @@ const SCRIPT: &[(f32, &str)] = &[
 ];
 
 fn main() -> eframe::Result {
-    let manual = std::env::args().any(|a| a == "--manuel");
-    let immediate = std::env::args().any(|a| a == "--immediat");
+    let flag = |name: &str| std::env::args().any(|a| a == name);
+    let measure = flag("--mesure");
+    let manual = flag("--manuel") || measure;
+    let immediate = flag("--immediat");
     let shared = Arc::new(Shared {
         start: Instant::now(),
         manual,
         immediate,
-        open: AtomicBool::new(false),
+        nonstop: flag("--continu"),
+        gap: Mutex::new((Instant::now(), 0.0)),
+        open: AtomicBool::new(measure),
         main_hidden: AtomicBool::new(false),
         main_frames: AtomicU64::new(0),
         seance_frames: AtomicU64::new(0),
         step: Mutex::new(0),
         shot: Mutex::new(None),
     });
+    if measure {
+        let s = shared.clone();
+        std::thread::spawn(move || {
+            let mut before = (0, 0);
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let now = (
+                    s.main_frames.load(Ordering::Relaxed),
+                    s.seance_frames.load(Ordering::Relaxed),
+                );
+                let gap = std::mem::take(&mut s.gap.lock().unwrap().1);
+                eprintln!(
+                    "[{:5.1}] images/s : principale {:3}, séance {:3} ; plus long trou {:4.0} ms",
+                    s.t(),
+                    now.0 - before.0,
+                    now.1 - before.1,
+                    gap * 1000.0
+                );
+                before = now;
+            }
+        });
+    }
     let options = eframe::NativeOptions {
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: !flag("--sans-vsync"),
+            ..Default::default()
+        },
         viewport: ViewportBuilder::default()
             .with_title("voxbridge (essai)")
             .with_inner_size([640.0, 420.0])
@@ -174,6 +213,11 @@ impl eframe::App for Main {
 /// La fenêtre « Séance ».
 fn seance(ui: &mut egui::Ui, s: &Arc<Shared>) {
     s.seance_frames.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut gap = s.gap.lock().unwrap();
+        gap.1 = gap.1.max(gap.0.elapsed().as_secs_f32());
+        gap.0 = Instant::now();
+    }
     let ctx = ui.ctx().clone();
     if ctx.input(|i| i.viewport().close_requested()) {
         s.open.store(false, Ordering::Relaxed);
@@ -202,6 +246,9 @@ fn seance(ui: &mut egui::Ui, s: &Arc<Shared>) {
             hide_main(&ctx, s, !hidden);
         }
     });
+    if s.nonstop {
+        ctx.request_repaint();
+    }
     ctx.request_repaint_after(std::time::Duration::from_millis(100));
 }
 
