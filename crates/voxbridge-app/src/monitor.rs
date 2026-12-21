@@ -357,8 +357,8 @@ pub fn run_cli(
     }
     let pw = Arc::new(Mutex::new(pw));
     let (tx, rx) = mpsc::channel();
-    let screen = (side == Side::Incoming && cfg.incoming.on_screen != OnScreen::Off)
-        .then(|| ScreenSwitch::new(cfg.incoming.on_screen));
+    let screen =
+        (cfg.on_screen(side) != OnScreen::Off).then(|| ScreenSwitch::new(cfg.on_screen(side)));
     // Une séance le temps de la commande : l'écran la lit.
     let mut seance = Seance::default();
     let access = (seance.access(), Covered::default());

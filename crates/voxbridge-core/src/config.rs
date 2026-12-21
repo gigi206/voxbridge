@@ -217,6 +217,9 @@ pub struct OutgoingConfig {
     pub flow: FlowConfig,
     /// `node.name` du micro physique ; `None` = source par défaut au démarrage.
     pub mic: Option<String>,
+    /// Sous-titres de ma voix traduite à l'écran, par-dessus les fenêtres
+    /// (réglables en marche).
+    pub on_screen: OnScreen,
 }
 
 impl Default for OutgoingConfig {
@@ -229,6 +232,7 @@ impl Default for OutgoingConfig {
                 target_lang: Lang::new("en"),
             },
             mic: None,
+            on_screen: OnScreen::Off,
         }
     }
 }
@@ -1419,6 +1423,21 @@ impl AppConfig {
             Side::Outgoing => &self.outgoing.flow,
         }
     }
+
+    /// Sous-titres d'un sens à l'écran.
+    pub fn on_screen(&self, side: Side) -> OnScreen {
+        match side {
+            Side::Incoming => self.incoming.on_screen,
+            Side::Outgoing => self.outgoing.on_screen,
+        }
+    }
+
+    pub fn on_screen_mut(&mut self, side: Side) -> &mut OnScreen {
+        match side {
+            Side::Incoming => &mut self.incoming.on_screen,
+            Side::Outgoing => &mut self.outgoing.on_screen,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1847,9 +1866,18 @@ mod tests {
         assert_eq!(cfg.incoming.original_mix, OriginalMix::Muted);
         assert_eq!(cfg.incoming.app, Some(AppSelector::Name("Firefox".into())));
         assert_eq!(cfg.outgoing, OutgoingConfig::default());
+        // Ma voix à l'écran : absente des anciens fichiers, Non par défaut.
+        assert_eq!(cfg.on_screen(Side::Outgoing), OnScreen::Off);
 
         let back: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(back, cfg);
+
+        let text = "[outgoing]\non_screen = \"with_original\"\n";
+        let mut cfg: AppConfig = toml::from_str(text).unwrap();
+        assert_eq!(cfg.on_screen(Side::Outgoing), OnScreen::WithOriginal);
+        assert_eq!(cfg.on_screen(Side::Incoming), OnScreen::Off);
+        *cfg.on_screen_mut(Side::Incoming) = OnScreen::Translation;
+        assert_eq!(cfg.incoming.on_screen, OnScreen::Translation);
     }
 
     #[test]

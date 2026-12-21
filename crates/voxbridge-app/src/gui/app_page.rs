@@ -6,7 +6,7 @@ use eframe::egui::{self, Color32, Margin, Popup, RichText, Ui, vec2};
 use voxbridge_audio_pw::REDIRECT_SINK;
 use voxbridge_core::catalog::{self, Activity, Chain, Slot};
 use voxbridge_core::config::{
-    AppSelector, Lang, OWN_APP_NAME, OnScreen, OriginalMix, POCKET_LANGUAGES, Side,
+    AppSelector, Lang, OWN_APP_NAME, OriginalMix, POCKET_LANGUAGES, Side,
 };
 use voxbridge_pocket::Language;
 
@@ -463,20 +463,9 @@ impl VoxApp {
         kit::group(ui, |ui| {
             self.original_row(ui);
             kit::divider(ui);
-            self.screen_row(ui);
+            self.screen_row(ui, Side::Incoming);
         });
-        if let Some(e) = &self.incoming.screen_error {
-            ui.add_space(8.0);
-            kit::callout(
-                ui,
-                pal().warn,
-                &tr(
-                    format!("Les sous-titres ne peuvent pas s'afficher : {e}"),
-                    format!("Subtitles can't be shown: {e}"),
-                    format!("无法显示字幕：{e}"),
-                ),
-            );
-        }
+        self.screen_failure(ui, Side::Incoming);
     }
 
     fn original_row(&mut self, ui: &mut Ui) {
@@ -567,53 +556,6 @@ impl VoxApp {
                         *level = percent / 100.0;
                     });
                 });
-        }
-    }
-
-    fn screen_row(&mut self, ui: &mut Ui) {
-        let labels = [
-            (OnScreen::Off, tr("Non", "Off", "关闭")),
-            (
-                OnScreen::Translation,
-                tr("Traduction", "Translation", "译文"),
-            ),
-            (
-                OnScreen::WithOriginal,
-                tr("Avec l'original", "With original", "原文和译文"),
-            ),
-        ];
-        let sub = match self.cfg.incoming.on_screen {
-            OnScreen::Off => tr(
-                "En bas de l'écran, par-dessus les fenêtres.",
-                "At the bottom of the screen, above other windows.",
-                "显示在屏幕底部、所有窗口之上。",
-            ),
-            OnScreen::Translation => tr(
-                "La traduction en bas de l'écran, par-dessus les fenêtres.",
-                "The translation at the bottom of the screen, above other windows.",
-                "在屏幕底部、所有窗口之上显示译文。",
-            ),
-            OnScreen::WithOriginal => tr(
-                "Le texte entendu, en petit, au-dessus de sa traduction.",
-                "The text heard, small, above its translation.",
-                "在译文上方以小字显示原文。",
-            ),
-        };
-        let width = kit::segmented_width(ui, &labels.map(|(_, l)| l));
-        let mut chosen = self.cfg.incoming.on_screen;
-        kit::row(
-            ui,
-            icons::SUBTITLES,
-            tr("Sous-titres à l'écran", "On-screen subtitles", "屏幕字幕"),
-            sub,
-            width,
-            |ui| {
-                kit::segmented(ui, &mut chosen, &labels);
-            },
-        );
-        if chosen != self.cfg.incoming.on_screen {
-            self.cfg.incoming.on_screen = chosen;
-            self.incoming.screen_error = None;
         }
     }
 }

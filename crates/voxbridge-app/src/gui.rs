@@ -194,6 +194,8 @@ struct FlowUi {
     tokens: (u64, u64),
     /// La Conversation écoute le même son : le texte est le sien.
     covered: Covered,
+    /// Sous-titres à l'écran, lus en marche par le flux.
+    screen: ScreenSwitch,
     /// Sous-titres à l'écran impossibles.
     screen_error: Option<String>,
     /// Dernière information de fonctionnement (rotation, entrée muette…).
@@ -209,6 +211,7 @@ impl FlowUi {
     fn reset_live(&mut self) {
         *self = FlowUi {
             covered: std::mem::take(&mut self.covered),
+            screen: std::mem::take(&mut self.screen),
             ..FlowUi::default()
         };
     }
@@ -269,8 +272,6 @@ struct VoxApp {
     /// Connexion au serveur PipeWire perdue : relancer voxbridge.
     pw_lost: Arc<AtomicBool>,
     stale_cleaned: usize,
-    /// Sous-titres du son d'une appli à l'écran, lus en marche par le flux.
-    screen: ScreenSwitch,
     tx: mpsc::Sender<FlowMsg>,
     rx: mpsc::Receiver<FlowMsg>,
     outgoing: FlowUi,
@@ -401,7 +402,6 @@ impl VoxApp {
             pw_lost: pw.lost_flag(),
             pw: Arc::new(Mutex::new(pw)),
             stale_cleaned,
-            screen: ScreenSwitch::new(OnScreen::Off),
             tx,
             rx,
             outgoing: FlowUi::default(),
@@ -629,7 +629,8 @@ impl VoxApp {
     fn start(&mut self, side: Side, ctx: &egui::Context) {
         let api_key = secrets::gemini_api_key().map(|(key, _)| key);
         let ctx = ctx.clone();
-        self.screen.set(self.cfg.incoming.on_screen);
+        let screen = self.flow_ui(side).screen.clone();
+        screen.set(self.cfg.on_screen(side));
         // Le texte va dans la séance, sauf quand la Conversation écoute déjà
         // le même son (dès le départ, puis à chaque image).
         let covered = Covered::default();
@@ -641,7 +642,7 @@ impl VoxApp {
             self.pw.clone(),
             self.tx.clone(),
             Arc::new(move || ctx.request_repaint()),
-            (side == Side::Incoming).then(|| self.screen.clone()),
+            Some(screen),
             Some((self.seance.access(), covered.clone())),
         );
         *lock_slots(&self.slots).get(side) = Some(handle);
@@ -659,7 +660,9 @@ impl VoxApp {
     /// l'ancien entièrement nettoyé (jamais deux redirections de l'appli à la
     /// fois). Un réglage invalide laisse tourner le flux en cours.
     fn apply_settings_changes(&mut self, ctx: &egui::Context) {
-        self.screen.set(self.cfg.incoming.on_screen);
+        for side in [Side::Outgoing, Side::Incoming] {
+            self.flow_ui(side).screen.set(self.cfg.on_screen(side));
+        }
         for side in [Side::Outgoing, Side::Incoming] {
             let key = restart_key(&self.cfg, side);
             let blocked = self
@@ -1038,8 +1041,9 @@ fn window_size() -> [f32; 2] {
 }
 
 /// Réglages d'un sens dont le changement impose de redémarrer le flux. Le
-/// niveau de l'original (mode Baissé) n'en fait pas partie : réglé en direct.
-/// Des modèles Gemini, seul celui de la traduction compte.
+/// niveau de l'original (mode Baissé) et les sous-titres à l'écran n'en font
+/// pas partie : réglés en marche. Des modèles Gemini, seul celui de la
+/// traduction compte.
 fn restart_key(cfg: &AppConfig, side: Side) -> String {
     let model = cfg.translate_model(side);
     match side {
@@ -1048,11 +1052,14 @@ fn restart_key(cfg: &AppConfig, side: Side) -> String {
             if let OriginalMix::Ducked { level } = &mut inc.original_mix {
                 *level = 0.0;
             }
-            // Sous-titres à l'écran : réglés en marche.
             inc.on_screen = OnScreen::Off;
             format!("{inc:?} {model}")
         }
-        Side::Outgoing => format!("{:?} {:?} {model}", cfg.outgoing, cfg.hibiki),
+        Side::Outgoing => {
+            let mut out = cfg.outgoing.clone();
+            out.on_screen = OnScreen::Off;
+            format!("{out:?} {:?} {model}", cfg.hibiki)
+        }
     }
 }
 
@@ -1334,9 +1341,11 @@ mod tests {
         assert_eq!(key(&level, Side::Incoming), key(&base, Side::Incoming));
 
         // Sous-titres à l'écran : réglés en marche, pas de redémarrage.
-        let mut screen = base.clone();
-        screen.incoming.on_screen = OnScreen::WithOriginal;
-        assert_eq!(key(&screen, Side::Incoming), key(&base, Side::Incoming));
+        for side in [Side::Incoming, Side::Outgoing] {
+            let mut screen = base.clone();
+            *screen.on_screen_mut(side) = OnScreen::WithOriginal;
+            assert_eq!(key(&screen, side), key(&base, side));
+        }
 
         // Changement de mode : redémarrage du flux entrant seulement.
         let mut mode = base.clone();

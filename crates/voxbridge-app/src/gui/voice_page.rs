@@ -74,10 +74,15 @@ impl VoxApp {
             ui.add_space(26.0);
         }
         self.live_section(ui, Side::Outgoing, empty);
-        if hibiki {
-            ui.add_space(if shown { 26.0 } else { 18.0 });
-            kit::group(ui, |ui| self.likeness_row(ui));
-        }
+        ui.add_space(if shown { 26.0 } else { 18.0 });
+        kit::group(ui, |ui| {
+            self.screen_row(ui, Side::Outgoing);
+            if hibiki {
+                kit::divider(ui);
+                self.likeness_row(ui);
+            }
+        });
+        self.screen_failure(ui, Side::Outgoing);
     }
 
     fn voice_on_hibiki(&self, cs: &ChainState) -> bool {

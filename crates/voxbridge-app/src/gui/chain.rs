@@ -20,7 +20,8 @@ use voxbridge_core::catalog::{
     Unrepresentable,
 };
 use voxbridge_core::config::{
-    EngineKind, HibikiWeights, Lang, ServiceConfig, Side, TranslatedView, virtual_mic_description,
+    EngineKind, HibikiWeights, Lang, OnScreen, ServiceConfig, Side, TranslatedView,
+    virtual_mic_description,
 };
 use voxbridge_core::engine::EngineStatus;
 use voxbridge_core::offers::State;
@@ -2444,6 +2445,85 @@ impl VoxApp {
                     ui.add_space(6.0);
                 }
             });
+    }
+
+    /// « Sous-titres à l'écran » d'un sens, réglable en marche ; éteint
+    /// quand son moteur ne donne pas de texte.
+    pub(super) fn screen_row(&mut self, ui: &mut Ui, side: Side) {
+        let labels = [
+            (OnScreen::Off, tr("Non", "Off", "关闭")),
+            (
+                OnScreen::Translation,
+                tr("Traduction", "Translation", "译文"),
+            ),
+            (
+                OnScreen::WithOriginal,
+                tr("Avec l'original", "With original", "原文和译文"),
+            ),
+        ];
+        let text = self.cfg.flow(side).engine.caps().text;
+        let sub = match (text, self.cfg.on_screen(side), side) {
+            (false, ..) => tr(
+                "Hibiki traduit la voix sans passer par du texte : rien à afficher.",
+                "Hibiki translates speech without going through text: nothing to show.",
+                "Hibiki 直接翻译语音，不经过文字：没有可显示的内容。",
+            ),
+            (true, OnScreen::Off, _) => tr(
+                "En bas de l'écran, par-dessus les fenêtres.",
+                "At the bottom of the screen, above other windows.",
+                "显示在屏幕底部、所有窗口之上。",
+            ),
+            (true, OnScreen::Translation, _) => tr(
+                "La traduction en bas de l'écran, par-dessus les fenêtres.",
+                "The translation at the bottom of the screen, above other windows.",
+                "在屏幕底部、所有窗口之上显示译文。",
+            ),
+            (true, OnScreen::WithOriginal, Side::Incoming) => tr(
+                "Le texte entendu, en petit, au-dessus de sa traduction.",
+                "The text heard, small, above its translation.",
+                "在译文上方以小字显示原文。",
+            ),
+            (true, OnScreen::WithOriginal, Side::Outgoing) => tr(
+                "Ce que vous dites, en petit, au-dessus de sa traduction.",
+                "What you say, small, above its translation.",
+                "在译文上方以小字显示您说的话。",
+            ),
+        };
+        let width = kit::segmented_width(ui, &labels.map(|(_, l)| l));
+        // Sans texte, rien ne s'affiche : « Non », le choix gardé pour un
+        // autre moteur.
+        let kept = self.cfg.on_screen(side);
+        let mut chosen = if text { kept } else { OnScreen::Off };
+        kit::row(
+            ui,
+            icons::SUBTITLES,
+            tr("Sous-titres à l'écran", "On-screen subtitles", "屏幕字幕"),
+            sub,
+            width,
+            |ui| {
+                ui.add_enabled_ui(text, |ui| kit::segmented(ui, &mut chosen, &labels));
+            },
+        );
+        if text && chosen != kept {
+            *self.cfg.on_screen_mut(side) = chosen;
+            self.flow_mut(side).screen_error = None;
+        }
+    }
+
+    /// Les sous-titres d'un sens ne peuvent pas s'afficher : pourquoi.
+    pub(super) fn screen_failure(&self, ui: &mut Ui, side: Side) {
+        if let Some(e) = &self.flow_ui(side).screen_error {
+            ui.add_space(8.0);
+            kit::callout(
+                ui,
+                pal().warn,
+                &tr(
+                    format!("Les sous-titres ne peuvent pas s'afficher : {e}"),
+                    format!("Subtitles can't be shown: {e}"),
+                    format!("无法显示字幕：{e}"),
+                ),
+            );
+        }
     }
 
     /// Phrases entendues et traduites, avec l'heure ; `empty` : ce que dit

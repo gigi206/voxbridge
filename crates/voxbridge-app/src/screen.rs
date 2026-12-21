@@ -46,6 +46,12 @@ const SCAN: usize = 20;
 #[derive(Clone)]
 pub struct ScreenSwitch(Arc<AtomicU8>);
 
+impl Default for ScreenSwitch {
+    fn default() -> Self {
+        Self::new(OnScreen::Off)
+    }
+}
+
 impl ScreenSwitch {
     pub fn new(value: OnScreen) -> Self {
         let switch = Self(Arc::new(AtomicU8::new(0)));
