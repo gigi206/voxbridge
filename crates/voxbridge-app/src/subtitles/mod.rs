@@ -53,7 +53,7 @@ use self::lane::{Lane, LaneSetup};
 use self::listening::{Hearing, Kind, Listening, Subscriber};
 use crate::flows::SharedPw;
 use crate::i18n::tr;
-use crate::screen::{Screen, ScreenHold, ScreenSwitch, Shown};
+use crate::screen::{ScreenHold, ScreenSwitch, Shown};
 use crate::seance::{Access, SharedTranscript};
 
 /// Crête au-delà de laquelle une voie reçoit du son (≈ −50 dBFS), et durée
@@ -169,18 +169,15 @@ fn level_slot(voice: Voice) -> usize {
 
 /// Session en cours : une écoute par voie, et sa place à l'écran.
 pub struct Subtitles {
-    transcript: SharedTranscript,
+    seance: Access,
     /// Abonnement de chaque voie à son écoute (partagée avec une page qui
     /// entend le même son).
     listenings: Vec<Listening>,
     levels: Levels,
-    /// Sous-titres à l'écran : réglage, et inscription à la superposition
-    /// de la séance (tenue même sans écran : la réponse de l'assistant).
+    /// Sous-titres à l'écran : réglage (changé en marche), et inscription à
+    /// la superposition de la séance.
     overlay: ScreenSwitch,
     shown: Option<ScreenHold>,
-    screen: Screen,
-    /// Origine de l'horloge de la session (celle de la transcription).
-    t0: Instant,
 }
 
 impl Subtitles {
@@ -205,13 +202,11 @@ impl Subtitles {
         let t0 = seance.t0();
         let listenings = seance.listenings();
         let mut session = Self {
-            transcript: seance.transcript(),
+            seance: seance.clone(),
             listenings: Vec::new(),
             levels: Arc::default(),
             overlay: ScreenSwitch::new(OnScreen::Off),
             shown: None,
-            screen: seance.screen(),
-            t0,
         };
         for (voice, source, lang) in &settings.voices {
             let translate = settings.translate.clone().filter(|_| *voice == Voice::Them);
@@ -276,21 +271,21 @@ impl Subtitles {
 
     /// Origine de l'horloge de la transcription (secondes depuis cet instant).
     pub fn started(&self) -> Instant {
-        self.t0
+        self.seance.t0()
     }
 
     pub fn transcript(&self) -> SharedTranscript {
-        self.transcript.clone()
+        self.seance.transcript()
+    }
+
+    /// La séance où la session écrit.
+    pub fn seance(&self) -> &Access {
+        &self.seance
     }
 
     /// Sous-titres à l'écran demandés.
     pub fn overlay(&self) -> bool {
         self.overlay.get() != OnScreen::Off
-    }
-
-    /// Superposition de la séance, pour la réponse de l'assistant.
-    pub fn screen(&self) -> Screen {
-        self.screen.clone()
     }
 
     /// Montre ou cache les sous-titres à l'écran pendant la session (un échec

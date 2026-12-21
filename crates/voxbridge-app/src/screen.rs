@@ -173,6 +173,20 @@ impl Screen {
         }
     }
 
+    /// Tient la superposition sans rien y inscrire (l'assistant : ses
+    /// réponses passent tant qu'il tourne, même quand plus aucune page n'en
+    /// montre) ; la fenêtre ne s'ouvre qu'au premier ordre.
+    pub fn keep(&self) -> ScreenHold {
+        self.show(Shown {
+            text: SharedTranscript::default(),
+            own: false,
+            tracks: Vec::new(),
+            switch: ScreenSwitch::default(),
+            since: 0.0,
+            report: Box::new(|_| ()),
+        })
+    }
+
     /// Nouvel essai permis après un échec (l'assistant redémarre).
     pub fn retry(&self) {
         self.0.overlay.retry();
@@ -646,6 +660,21 @@ mod tests {
             drop(staying);
             assert!(screen.state().feed.is_none());
         }
+    }
+
+    /// L'assistant tient l'écran : une traduction relancée (sa page part,
+    /// puis revient) ne le lui retire pas, et il n'y montre rien.
+    #[test]
+    fn the_assistant_keeps_the_screen_while_pages_come_and_go() {
+        let screen = Screen::default();
+        let kept = screen.keep();
+        let page = screen.show(quiet(SharedTranscript::default()));
+        drop(page);
+        assert_eq!(screen.state().shown.len(), 1);
+        assert!(screen.state().feed.is_some());
+        assert!(lines_of(&screen.snapshot()).is_empty());
+        drop(kept);
+        assert!(screen.state().feed.is_none());
     }
 
     fn snap(own: bool, tracks: &[(Track, &str)], mode: OnScreen) -> Snap {

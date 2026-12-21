@@ -19,7 +19,7 @@ use crate::assistant::runner::{
     AssistantRunner, AssistantView, RunnerOptions, SharedView, lock_view,
 };
 use crate::assistant::triage::{self, TriageClient};
-use crate::assistant::{AssistantSettings, Source, TextAccess};
+use crate::assistant::{AssistantSettings, TextAccess};
 use crate::i18n::tr;
 use crate::secrets;
 
@@ -103,7 +103,7 @@ impl AssistantUi {
             .unwrap_or_default()
     }
 
-    /// Lancé (il lit la session), ou en train de se brancher.
+    /// Lancé (il lit la séance).
     pub(super) fn launched(&self) -> bool {
         self.runner.is_some()
     }
@@ -261,62 +261,59 @@ pub(super) fn quote_tail(text: &str) -> String {
 }
 
 impl VoxApp {
-    /// Branche l'assistant demandé sur la conversation dès qu'elle tourne ;
-    /// l'arrête avec elle.
+    /// Branche l'assistant demandé sur la séance dès que quelque chose y
+    /// écrit (la Conversation, une traduction) ; l'arrête quand plus rien
+    /// n'y écrit (une traduction relancée ne l'arrête pas).
     pub(super) fn drain_assistant(&mut self, ctx: &egui::Context) {
         // Un seuil réglé s'écrit dès qu'il est trouvé, liste fermée ou non.
         let _ = self.tuning();
-        let session = self.subtitles.session();
-        let a = &mut self.assistant;
-        if session.is_none() && a.runner.is_some() {
-            a.stop();
+        let reads = self.assistant_reads();
+        let writing = self.subtitles.busy() || self.flow_writes(true);
+        if !writing && self.assistant.runner.is_some() {
+            self.assistant.stop();
         }
-        if !a.pending {
+        if !self.assistant.pending {
             return;
         }
-        match session {
-            Some(session) => {
-                a.pending = false;
-                let ctx = ctx.clone();
-                let options = RunnerOptions {
-                    key: None,
-                    screen: true,
-                    forward: None,
-                    notify: Arc::new(move || ctx.request_repaint()),
-                };
-                let settings =
-                    AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
-                // L'historique de la séance continue d'un lancement à l'autre.
-                let view = a.view.get_or_insert_with(SharedView::default).clone();
-                match AssistantRunner::start(Source::of(session), settings, options, view) {
-                    Ok(runner) => a.runner = Some(runner),
-                    Err(e) => a.error = Some(e),
-                }
+        if reads {
+            let ctx = ctx.clone();
+            let options = RunnerOptions {
+                key: None,
+                screen: true,
+                forward: None,
+                notify: Arc::new(move || ctx.request_repaint()),
+            };
+            let settings = AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
+            let seance = self.seance.access();
+            let a = &mut self.assistant;
+            a.pending = false;
+            // L'historique de la séance continue d'un lancement à l'autre.
+            let view = a.view.get_or_insert_with(SharedView::default).clone();
+            match AssistantRunner::start(seance, settings, options, view) {
+                Ok(runner) => a.runner = Some(runner),
+                Err(e) => a.error = Some(e),
             }
+        } else if !writing {
             // Conversation pas démarrée (la raison est dite avec elle).
-            None if !self.subtitles.busy() => {
-                a.pending = false;
-                a.error = Some(
-                    tr(
-                        "La conversation n'a pas démarré : l'assistant non plus.",
-                        "The conversation didn't start: neither did the assistant.",
-                        "对话未开始，助手也未启动。",
-                    )
-                    .into(),
-                );
-            }
-            None => {}
+            let a = &mut self.assistant;
+            a.pending = false;
+            a.error = Some(
+                tr(
+                    "La conversation n'a pas démarré : l'assistant non plus.",
+                    "The conversation didn't start: neither did the assistant.",
+                    "对话未开始，助手也未启动。",
+                )
+                .into(),
+            );
         }
     }
 
-    /// Lance l'assistant : avec la conversation, ou sur celle qui tourne.
-    pub(super) fn start_assistant(&mut self, ctx: &egui::Context) {
+    /// Lance l'assistant sur la séance : il part dès que quelque chose y
+    /// écrit.
+    pub(super) fn start_assistant(&mut self) {
         let a = &mut self.assistant;
         a.error = None;
         a.pending = true;
-        if !self.subtitles.busy() {
-            self.start_subtitles(ctx);
-        }
     }
 
     /// Une clé de service vient d'être enregistrée ou retirée : sa présence

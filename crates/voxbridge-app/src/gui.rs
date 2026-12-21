@@ -475,16 +475,22 @@ impl VoxApp {
             }
         }
         app.follow_theme(&cc.egui_ctx);
-        // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming|sous-titres|assistant. Ici
-        // plutôt que dans `logic` : la création a lieu même quand la fenêtre
-        // est masquée.
-        match app.autostart.take().as_deref() {
-            Some("outgoing") => app.start(Side::Outgoing, &cc.egui_ctx),
-            Some("incoming") => app.start(Side::Incoming, &cc.egui_ctx),
-            Some("sous-titres") => app.start_subtitles(&cc.egui_ctx),
-            // Comme « Démarrer » : l'assistant s'il le peut.
-            Some("assistant") => app.start_conversation(&cc.egui_ctx),
-            _ => {}
+        // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming|sous-titres|assistant|lancer,
+        // plusieurs séparés par des virgules (« incoming,lancer » : l'assistant
+        // sur la traduction de l'appli). Ici plutôt que dans `logic` : la
+        // création a lieu même quand la fenêtre est masquée.
+        let autostart = app.autostart.take().unwrap_or_default();
+        for what in autostart.split(',') {
+            match what.trim() {
+                "outgoing" => app.start(Side::Outgoing, &cc.egui_ctx),
+                "incoming" => app.start(Side::Incoming, &cc.egui_ctx),
+                "sous-titres" => app.start_subtitles(&cc.egui_ctx),
+                // Comme « Démarrer » : l'assistant s'il le peut.
+                "assistant" => app.start_conversation(&cc.egui_ctx),
+                // Comme « Lancer » : l'assistant sur la séance en cours.
+                "lancer" => app.start_assistant(),
+                _ => {}
+            }
         }
         Ok(app)
     }
@@ -505,6 +511,22 @@ impl VoxApp {
         for side in [Side::Outgoing, Side::Incoming] {
             self.flow_ui(side).covered.set(self.covered(side));
         }
+    }
+
+    /// Une traduction qui écrit du texte dans la séance tourne (Hibiki n'en
+    /// a pas) ; `busy` : ou démarre, s'arrête, se relance.
+    fn flow_writes(&self, busy: bool) -> bool {
+        [Side::Outgoing, Side::Incoming].into_iter().any(|side| {
+            let f = self.flow_ui(side);
+            let on = f.running || (busy && (f.stopping || f.restart_pending));
+            on && self.cfg.flow(side).engine.caps().text
+        })
+    }
+
+    /// L'assistant a de quoi lire : la Conversation, ou une traduction qui
+    /// écrit du texte, tourne.
+    fn assistant_reads(&self) -> bool {
+        self.subtitles.session().is_some() || self.flow_writes(false)
     }
 
     /// Quelque chose écrit dans la séance (ou va y écrire, ou finit) :

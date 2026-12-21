@@ -41,9 +41,9 @@ impl VoxApp {
         ui.add(
             egui::Label::new(
                 RichText::new(tr(
-                    "Il lit la conversation et vous aide à répondre ; il démarre avec elle.",
-                    "It reads the conversation and helps you answer; it starts with it.",
-                    "它阅读对话并帮您回答；随对话一起启动。",
+                    "Il lit la conversation et les traductions, et vous aide à répondre ; il démarre avec la conversation, ou avec « Lancer » sur la séance en cours.",
+                    "It reads the conversation and the translations, and helps you answer; it starts with the conversation, or with “Start” on the current session.",
+                    "它阅读对话和翻译并帮您回答；随对话一起启动，或在当前会话中点“启动”。",
                 ))
                 .font(regular(13.5))
                 .color(p.sub),
@@ -825,7 +825,6 @@ impl VoxApp {
     pub(super) fn assistant_panel(&mut self, ui: &mut Ui, ctx: &egui::Context, fill: bool) {
         let p = pal();
         let view = self.assistant.view();
-        let phase = self.subtitles.phase();
         // Noms comme dans la conversation : ceux donnés aux voix, « Vous ».
         let transcript = self.seance.transcript();
         let names = move |name: &str| {
@@ -871,14 +870,14 @@ impl VoxApp {
                                 true,
                             )
                             .on_hover_text(tr(
-                                "Arrête l'assistant seul : la conversation continue.",
-                                "Stops the assistant only: the conversation goes on.",
-                                "只停止助手：对话继续。",
+                                "Arrête l'assistant seul : la séance continue.",
+                                "Stops the assistant only: the session goes on.",
+                                "只停止助手：会话继续。",
                             ));
                             if stop.clicked() {
                                 self.assistant.request_stop();
                             }
-                        } else if phase == Phase::Running
+                        } else if self.assistant_reads()
                             && (self.cfg.assistant.solicited || self.cfg.assistant.auto)
                         {
                             let ready = self.assistant_ready();
@@ -890,12 +889,12 @@ impl VoxApp {
                                 ready,
                             )
                             .on_hover_text(tr(
-                                "Lit la conversation en cours, sans la redémarrer.",
-                                "Reads the current conversation, without restarting it.",
-                                "读取当前对话，不会重新开始。",
+                                "Lit la séance en cours (conversation, traductions), sans rien redémarrer.",
+                                "Reads the current session (conversation, translations), without restarting anything.",
+                                "读取当前会话（对话、翻译），不会重新开始任何内容。",
                             ));
                             if start.clicked() {
-                                self.start_assistant(ctx);
+                                self.start_assistant();
                             }
                         }
                     });
@@ -914,9 +913,9 @@ impl VoxApp {
                     ui.add_space(6.0);
                     kit::hint(ui, n);
                 }
-                // Pas lancé pendant la session : ses modes, et pourquoi il
+                // Pas lancé pendant la séance : ses modes, et pourquoi il
                 // ne peut pas démarrer.
-                if phase == Phase::Running && !launched_now(&self.assistant) {
+                if self.assistant_reads() && !launched_now(&self.assistant) {
                     self.assistant_modes(ui);
                 }
                 ui.add_space(8.0);

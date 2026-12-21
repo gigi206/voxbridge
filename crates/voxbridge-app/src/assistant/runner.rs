@@ -15,9 +15,10 @@ use voxbridge_core::local_decision;
 
 use super::local_server::{self, Start};
 use super::screen::{AnswerScreen, Given, MAX_GIVEN};
-use super::{Assistant, AssistantEvent, AssistantSettings, Source, TextAccess, TriageAccess};
+use super::{Assistant, AssistantEvent, AssistantSettings, TextAccess, TriageAccess};
 use crate::i18n::tr;
 use crate::overlay::{Answer, Order, OverlayError};
+use crate::seance::Access;
 use crate::secrets;
 
 /// Attente d'un appui entre deux passages : une réponse prête est à l'écran
@@ -110,7 +111,7 @@ pub struct AssistantRunner {
 impl AssistantRunner {
     /// `view` : celle de la séance (ses réponses d'avant restent en tête).
     pub fn start(
-        source: Source,
+        seance: Access,
         settings: AssistantSettings,
         options: RunnerOptions,
         view: SharedView,
@@ -120,7 +121,7 @@ impl AssistantRunner {
         let (flag, shared) = (stop.clone(), view.clone());
         let join = std::thread::Builder::new()
             .name("assistant-ecran".into())
-            .spawn(move || run(source, settings, options, &rx, &flag, &shared))
+            .spawn(move || run(seance, settings, options, &rx, &flag, &shared))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             presses,
@@ -198,7 +199,7 @@ fn note(view: &mut AssistantView, event: &AssistantEvent) {
 }
 
 fn run(
-    source: Source,
+    seance: Access,
     settings: AssistantSettings,
     options: RunnerOptions,
     presses: &mpsc::Receiver<()>,
@@ -307,7 +308,7 @@ fn run(
     }
     let (tx, events) = mpsc::channel();
     let cards_on_screen = settings.cards_on_screen;
-    let assistant = match Assistant::start(&source, settings, text, triage, tx) {
+    let assistant = match Assistant::start(&seance, settings, text, triage, tx) {
         Ok(a) => a,
         Err(e) => {
             fail(tr(
@@ -322,7 +323,7 @@ fn run(
         let mut v = lock_view(view);
         v.running = true;
         v.triage = triage_on.then(TriageView::default);
-        v.clock = chrono::TimeDelta::from_std(source.t0.elapsed())
+        v.clock = chrono::TimeDelta::from_std(seance.t0().elapsed())
             .ok()
             .map(|since| chrono::Local::now() - since);
     }
@@ -334,7 +335,7 @@ fn run(
     let server_event = |message: String| {
         let event = AssistantEvent::TriageServer {
             message,
-            at: source.t0.elapsed().as_secs_f64(),
+            at: seance.now(),
         };
         note(&mut lock_view(view), &event);
         forward(event);
@@ -346,7 +347,7 @@ fn run(
             // Plus de tri : une remarque générale, pas des chiffres de tri.
             let event = AssistantEvent::Notice {
                 message,
-                at: source.t0.elapsed().as_secs_f64(),
+                at: seance.now(),
             };
             note(&mut lock_view(view), &event);
             forward(event);
@@ -355,7 +356,7 @@ fn run(
     for message in text_notes {
         let event = AssistantEvent::Notice {
             message,
-            at: source.t0.elapsed().as_secs_f64(),
+            at: seance.now(),
         };
         note(&mut lock_view(view), &event);
         forward(event);
@@ -363,10 +364,14 @@ fn run(
     notify();
     let mut screen = AnswerScreen::new(cards_on_screen);
     let mut on_screen = options.screen;
-    if on_screen {
+    let overlay = seance.screen();
+    // Tenue tant qu'il tourne : une page qui s'arrête (une traduction
+    // relancée, la Conversation) ne lui retire pas l'écran.
+    let held = on_screen.then(|| {
         // Superposition arrêtée plus tôt dans la session : relancée.
-        source.overlay.retry();
-    }
+        overlay.retry();
+        overlay.keep()
+    });
     while !stop.load(Ordering::Relaxed) {
         match presses.recv_timeout(TICK) {
             Ok(()) => assistant.press(),
@@ -387,14 +392,14 @@ fn run(
                 changed = true;
             }
         }
-        screen_changed |= screen.tick(source.t0.elapsed().as_secs_f64());
+        screen_changed |= screen.tick(seance.now());
         if screen_changed {
             let answer = screen.view().cloned();
             if on_screen {
                 let order = answer.clone().map_or(Order::NoAnswer, Order::Answer);
-                match source.overlay.send(&order) {
+                match overlay.send(&order) {
                     Ok(()) => {}
-                    // Session finie juste avant l'arrêt de l'assistant.
+                    // voxbridge se ferme.
                     Err(OverlayError::Closed) => on_screen = false,
                     Err(OverlayError::Failed(e)) => {
                         lock_view(view).error = Some(tr(
@@ -428,8 +433,9 @@ fn run(
         forward(event);
     }
     if on_screen && screen.view().is_some() {
-        let _ = source.overlay.send(&Order::NoAnswer);
+        let _ = overlay.send(&Order::NoAnswer);
     }
+    drop(held);
     let mut v = lock_view(view);
     v.running = false;
     v.answer = None;

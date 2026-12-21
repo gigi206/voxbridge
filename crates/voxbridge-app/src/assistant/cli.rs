@@ -16,7 +16,7 @@ use voxbridge_core::transcript::Voice;
 
 use super::runner::{AssistantRunner, RunnerOptions, SharedView, lock_view};
 use super::screen::kind_label;
-use super::{AssistantEvent, AssistantSettings, Source, TextAccess};
+use super::{AssistantEvent, AssistantSettings, TextAccess};
 use crate::seance::lock_transcript;
 use crate::subtitles::Subtitles;
 use crate::subtitles::cli::{Companion, SubtitlesArgs, run_with};
@@ -489,7 +489,7 @@ impl Companion for AssistantCli {
                 notify: Arc::new(|| {}),
             };
             let view = SharedView::default();
-            match AssistantRunner::start(Source::of(session), settings, options, view) {
+            match AssistantRunner::start(session.seance().clone(), settings, options, view) {
                 Ok(r) => {
                     self.runner = Some(r);
                     self.events = Some(rx);

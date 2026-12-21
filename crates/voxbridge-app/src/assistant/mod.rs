@@ -30,9 +30,7 @@ use voxbridge_gemini::assist::{Backend, Client, Target};
 use voxbridge_gemini::text::TextError;
 
 use crate::i18n::tr;
-use crate::screen::Screen;
-use crate::seance::{SharedTranscript, lock_transcript};
-use crate::subtitles::Subtitles;
+use crate::seance::{Access, SharedTranscript, lock_transcript};
 use triage::TriageClient;
 
 /// Passage du fil de l'assistant.
@@ -349,26 +347,6 @@ fn run_chain(order: &[usize], ask: impl Fn(usize) -> Result<f64, String>) -> Cha
     }
 }
 
-/// Ce que l'assistant lit d'une session de sous-titres.
-#[derive(Clone)]
-pub struct Source {
-    pub transcript: SharedTranscript,
-    /// Origine de l'horloge de la transcription.
-    pub t0: Instant,
-    /// Superposition de la séance (réponse à l'écran).
-    pub overlay: Screen,
-}
-
-impl Source {
-    pub fn of(session: &Subtitles) -> Self {
-        Self {
-            transcript: session.transcript(),
-            t0: session.started(),
-            overlay: session.screen(),
-        }
-    }
-}
-
 /// Assistant en cours : son fil.
 pub struct Assistant {
     commands: mpsc::Sender<Command>,
@@ -377,11 +355,11 @@ pub struct Assistant {
 }
 
 impl Assistant {
-    /// Branche l'assistant sur la transcription de `source`. `text` :
-    /// modèles de texte et leurs clés ; `triage` : accès à chaque serveur du
-    /// tri, dans l'ordre.
+    /// Branche l'assistant sur la séance : ce qu'y écrivent la Conversation
+    /// et les traductions. `text` : modèles de texte et leurs clés ;
+    /// `triage` : accès à chaque serveur du tri, dans l'ordre.
     pub fn start(
-        source: &Source,
+        seance: &Access,
         settings: AssistantSettings,
         text: TextAccess,
         triage: Vec<TriageAccess>,
@@ -416,12 +394,12 @@ impl Assistant {
             };
             // Séance reprise : ses répliques d'avant ne sont pas réexaminées
             // (sinon toutes, en retard, partiraient au tri d'un coup).
-            auto.seen(&lock_transcript(&source.transcript));
+            auto.seen(&lock_transcript(&seance.transcript()));
             auto
         });
         let worker = Worker {
-            transcript: source.transcript.clone(),
-            t0: source.t0,
+            transcript: seance.transcript(),
+            t0: seance.t0(),
             auto,
             judges,
             anticipation: settings

@@ -82,8 +82,11 @@ impl VoxApp {
             self.live_area(ui, ctx);
             return;
         }
-        self.page_title(ui, ACTIVITY, title, 170.0, |app, ui| {
+        // L'assistant peut tourner sans la conversation (sur une traduction).
+        let buttons = self.title_buttons();
+        self.page_title(ui, ACTIVITY, title, buttons, |app, ui| {
             app.conversation_button(ui, ctx, blocked);
+            app.ask_button(ui);
         });
         // Séance arrêtée : elle reste devant (résumé, questions,
         // enregistrement) jusqu'à « Nouvelle séance » ; les réglages suivent.
@@ -158,11 +161,7 @@ impl VoxApp {
     /// place de ce que fait la page.
     fn frozen_title(&mut self, ui: &mut Ui, ctx: &egui::Context, title: &str, tiles: &[Tile]) {
         let p = pal();
-        // « Demander » à portée, même quand le panneau de l'assistant est
-        // sous la conversation.
-        let ask = self.assistant.launched() && self.cfg.assistant.solicited;
-        let ready = self.assistant.view().running;
-        let buttons = if ask { 310.0 } else { 170.0 };
+        let buttons = self.title_buttons();
         ui.horizontal(|ui| {
             let room = (ui.available_width() - buttons).max(200.0);
             ui.vertical(|ui| {
@@ -195,24 +194,7 @@ impl VoxApp {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.conversation_button(ui, ctx, false);
-                if ask {
-                    let asked = kit::button(
-                        ui,
-                        icons::LIGHTBULB,
-                        tr("Demander", "Ask", "询问"),
-                        Button::Quiet,
-                        ready,
-                    )
-                    .on_hover_text(tr(
-                        "Ce que vous pouvez répondre à la dernière réplique, aussi à l'écran.",
-                        "What you could answer to the last line, also on screen.",
-                        "可以如何回答最后一句话，也会显示在屏幕上。",
-                    ))
-                    .clicked();
-                    if asked {
-                        self.assistant.ask();
-                    }
-                }
+                self.ask_button(ui);
             });
         });
     }
@@ -710,14 +692,51 @@ impl VoxApp {
     }
 
     /// « Démarrer » : l'assistant part avec la conversation s'il le peut ;
-    /// sinon elle démarre seule (la raison est dite sous l'assistant).
+    /// sinon elle démarre seule (la raison est dite sous l'assistant). Déjà
+    /// lancé sur la séance (une traduction), il lira aussi la conversation.
     pub(super) fn start_conversation(&mut self, ctx: &egui::Context) {
-        if self.assistant_ready() {
-            self.start_assistant(ctx);
-        } else {
-            self.assistant.forget();
-            self.start_subtitles(ctx);
+        if !self.assistant.busy() {
+            if self.assistant_ready() {
+                self.start_assistant();
+            } else {
+                self.assistant.forget();
+            }
         }
+        self.start_subtitles(ctx);
+    }
+
+    /// « Demander », à portée même quand le panneau de l'assistant est sous
+    /// la conversation ; rien si l'assistant n'est pas lancé en mode
+    /// sollicité.
+    fn ask_button(&mut self, ui: &mut Ui) {
+        if !self.can_ask() {
+            return;
+        }
+        let asked = kit::button(
+            ui,
+            icons::LIGHTBULB,
+            tr("Demander", "Ask", "询问"),
+            Button::Quiet,
+            self.assistant.view().running,
+        )
+        .on_hover_text(tr(
+            "Ce que vous pouvez répondre à la dernière réplique, aussi à l'écran.",
+            "What you could answer to the last line, also on screen.",
+            "可以如何回答最后一句话，也会显示在屏幕上。",
+        ))
+        .clicked();
+        if asked {
+            self.assistant.ask();
+        }
+    }
+
+    fn can_ask(&self) -> bool {
+        self.assistant.launched() && self.cfg.assistant.solicited
+    }
+
+    /// Place des boutons du titre.
+    fn title_buttons(&self) -> f32 {
+        if self.can_ask() { 310.0 } else { 170.0 }
     }
 
     fn conversation_button(&mut self, ui: &mut Ui, ctx: &egui::Context, blocked: bool) {
