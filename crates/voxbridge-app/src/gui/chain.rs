@@ -2548,6 +2548,9 @@ impl VoxApp {
             };
             ui.label(RichText::new(title).font(semibold(16.0)).color(p.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if empty.is_some() {
+                    self.seance_button(ui);
+                }
                 let cost = self.gemini_cost(side);
                 let state = self.live_state(side);
                 if let Some(cost) = &cost {

@@ -20,6 +20,8 @@ pub(super) struct Exchange {
 #[derive(Default)]
 pub(super) struct RecapUi {
     pub(super) question: String,
+    /// Une demande vient de partir : la liste doit montrer sa réponse.
+    pub(super) show_latest: bool,
     pub(super) exchanges: Vec<Exchange>,
 }
 
@@ -54,7 +56,7 @@ impl VoxApp {
         if let Some(request) = request {
             let chain = self.cfg.assistant.recap_chain(&self.cfg.services);
             let ctx = ctx.clone();
-            let recap = Recap::start(request, chain, move || ctx.request_repaint());
+            let recap = Recap::start(request, chain, move || super::wake(&ctx));
             self.subtitles
                 .recap
                 .exchanges

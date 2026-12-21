@@ -245,7 +245,7 @@ impl VoxApp {
                     settings.clone(),
                     key,
                     tx,
-                    Arc::new(move || ctx.request_repaint()),
+                    Arc::new(move || super::wake(&ctx)),
                 ));
                 d.rx = Some(rx);
                 d.applied = Some((settings, keys));

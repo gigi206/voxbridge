@@ -298,7 +298,7 @@ fn spawn_gemini_check(key: String, ctx: &egui::Context) -> GeminiSlot {
         if let Ok(mut s) = out.lock() {
             *s = Some(result);
         }
-        ctx.request_repaint();
+        super::wake(&ctx);
     });
     slot
 }
@@ -347,7 +347,7 @@ fn spawn_discovery(
         if let Ok(mut r) = out.lock() {
             *r = Some(result);
         }
-        ctx.request_repaint();
+        super::wake(&ctx);
     });
     slot
 }
@@ -529,7 +529,7 @@ impl ModelList {
             if let Ok(mut s) = slot.lock() {
                 *s = Some(done);
             }
-            ctx.request_repaint();
+            super::wake(&ctx);
         });
     }
 }

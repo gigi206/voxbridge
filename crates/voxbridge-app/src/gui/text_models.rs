@@ -142,7 +142,7 @@ impl TrialRun {
             if let Ok(mut r) = out.lock() {
                 *r = Some(result);
             }
-            ctx.request_repaint();
+            super::wake(&ctx);
         });
         Self { tried, slot }
     }

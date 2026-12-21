@@ -42,7 +42,7 @@ struct Item {
 impl Item {
     fn order(&self, order: TrayOrder) {
         let _ = self.tx.send(order);
-        self.ctx.request_repaint();
+        crate::gui::wake(&self.ctx);
     }
 }
 
@@ -74,14 +74,14 @@ impl ksni::Tray for Item {
 
     fn watcher_online(&self) {
         self.shown.store(true, Ordering::Relaxed);
-        self.ctx.request_repaint();
+        crate::gui::wake(&self.ctx);
     }
 
     /// Zone de notification absente (écran verrouillé, extension coupée) :
     /// l'icône reste prête et se réinscrit à son retour.
     fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
         self.shown.store(false, Ordering::Relaxed);
-        self.ctx.request_repaint();
+        crate::gui::wake(&self.ctx);
         true
     }
 

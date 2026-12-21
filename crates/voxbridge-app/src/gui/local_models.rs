@@ -722,7 +722,7 @@ impl VoxApp {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let ctx = ctx.clone();
-        model.spawn_download(tx, cancel.clone(), Arc::new(move || ctx.request_repaint()));
+        model.spawn_download(tx, cancel.clone(), Arc::new(move || super::wake(&ctx)));
         self.local_models.errors.remove(&model);
         self.local_models.notices.remove(&model);
         self.local_models.downloads.insert(

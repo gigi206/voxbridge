@@ -264,6 +264,57 @@ pub fn hint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(pal().faint)).wrap());
 }
 
+/// Liste qui prend toute la place jusqu'au bas visible, sauf celle de ce
+/// qui la suit : mesurée à l'image d'avant, elle change (un message, une
+/// rangée de plus). [`Fill::new`], la liste, [`Fill::listed`], la suite,
+/// [`Fill::done`].
+pub struct Fill {
+    id: egui::Id,
+    /// Hauteur de ce qui suit la liste.
+    after: f32,
+    list_bottom: f32,
+}
+
+impl Fill {
+    pub fn new(ui: &Ui, id: &str) -> Self {
+        let id = ui.id().with(id);
+        Self {
+            id,
+            after: ui.data(|d| d.get_temp(id)).unwrap_or_default(),
+            list_bottom: 0.0,
+        }
+    }
+
+    /// Hauteur de la liste à partir d'ici ; `margin` : les marges des
+    /// cadres, sous la liste et sous ce qui la suit. La même que la zone
+    /// soit défilée ou non : sinon la liste grandirait à mesure, et ce qui
+    /// la suit resterait hors d'atteinte.
+    pub fn room(&self, ui: &Ui, margin: f32) -> f32 {
+        let area = ui.clip_rect();
+        let scrolled = ui
+            .stack()
+            .iter()
+            .find(|s| s.kind() == Some(egui::UiKind::ScrollArea))
+            .map_or(0.0, |s| area.top() - s.max_rect.top());
+        // Un point de jeu : un arrondi ferait défiler la zone pour rien.
+        area.bottom() - ui.cursor().top() - scrolled - self.after - margin - 1.0
+    }
+
+    /// La liste est dessinée.
+    pub fn listed(&mut self, ui: &Ui) {
+        self.list_bottom = ui.cursor().top();
+    }
+
+    /// Ce qui la suit aussi : sa hauteur sert à l'image suivante.
+    pub fn done(self, ui: &Ui) {
+        let after = ui.cursor().top() - self.list_bottom;
+        if (after - self.after).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(self.id, after));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 /// Rôle d'un bouton.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -854,6 +905,52 @@ mod tests {
             });
             output.textures_delta.clear();
         }
+    }
+
+    /// La liste laisse visible ce qui la suit, et s'ajuste à l'image
+    /// d'après quand cela grandit (un message sous les boutons) ; défiler
+    /// la page ne change pas sa hauteur.
+    #[test]
+    fn a_filling_list_leaves_room_for_what_follows() {
+        let ctx = egui::Context::default();
+        let frame = |after: f32, scrolled: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 600.0))),
+                ..Default::default()
+            };
+            let (mut list, mut end) = (0.0, 0.0);
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical()
+                    .vertical_scroll_offset(scrolled)
+                    .show(ui, |ui| {
+                        let mut fill = Fill::new(ui, "essai");
+                        let room = fill.room(ui, 34.0);
+                        list = ui
+                            .allocate_exact_size(vec2(200.0, room), Sense::hover())
+                            .0
+                            .height();
+                        fill.listed(ui);
+                        end = ui
+                            .allocate_exact_size(vec2(200.0, after), Sense::hover())
+                            .0
+                            .bottom();
+                        fill.done(ui);
+                        // Le reste de la page, plus bas.
+                        ui.add_space(900.0);
+                    });
+            });
+            output.textures_delta.clear();
+            (list, end)
+        };
+        frame(40.0, 0.0);
+        let (tall, end) = frame(40.0, 0.0);
+        assert!((end - 565.0).abs() <= 1.0, "fin à {end}");
+        let (scrolled, _) = frame(40.0, 200.0);
+        assert!((scrolled - tall).abs() <= 1.0, "{tall} puis {scrolled}");
+        frame(100.0, 0.0);
+        let (short, end) = frame(100.0, 0.0);
+        assert!((end - 565.0).abs() <= 1.0, "fin à {end}");
+        assert!((tall - short - 60.0).abs() <= 1.0, "{tall} puis {short}");
     }
 
     /// Accent et noms des interlocuteurs : du texte, donc 4,5 sur le fond

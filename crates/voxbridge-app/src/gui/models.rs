@@ -172,7 +172,7 @@ impl VoxApp {
                 models,
             });
             let _ = tx.send(result);
-            ctx.request_repaint();
+            super::wake(&ctx);
         });
         self.models.loading = Some(rx);
     }

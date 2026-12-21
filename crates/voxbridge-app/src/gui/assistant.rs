@@ -112,8 +112,13 @@ impl AssistantUi {
         self.pending
     }
 
-    pub(super) fn start_error(&self) -> Option<&str> {
-        self.error.as_deref()
+    /// Pourquoi il n'a pas démarré, ou s'est arrêté.
+    pub(super) fn errors(&self) -> Vec<String> {
+        self.error
+            .iter()
+            .cloned()
+            .chain(self.view().error)
+            .collect()
     }
 
     /// Nouvelle conversation sans l'assistant : ce qu'il avait produit
@@ -212,13 +217,13 @@ impl CalibrationRun {
                 if let Ok(mut s) = slot.lock() {
                     (s.done, s.total) = (done, total);
                 }
-                ctx.request_repaint();
+                super::wake(&ctx);
             };
             let result = triage::calibrate(&ep, key, &mut progress, &cancel);
             if let Ok(mut s) = slot.lock() {
                 s.result = Some(result);
             }
-            ctx.request_repaint();
+            super::wake(&ctx);
         });
         run
     }
@@ -281,7 +286,7 @@ impl VoxApp {
                 key: None,
                 screen: true,
                 forward: None,
-                notify: Arc::new(move || ctx.request_repaint()),
+                notify: Arc::new(move || super::wake(&ctx)),
             };
             let settings = AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
             let seance = self.seance.access();
@@ -421,7 +426,7 @@ impl VoxApp {
             if let Ok(mut r) = out.lock() {
                 *r = Some(result);
             }
-            ctx.request_repaint();
+            super::wake(&ctx);
         });
         let tried = (ep.model.clone(), ep.service.clone());
         self.assistant.triage_check = Some((tried, slot));

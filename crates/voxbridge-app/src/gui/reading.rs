@@ -199,7 +199,7 @@ impl VoxApp {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(tts::list_voices(&key, VOICE_LANGUAGES).map_err(|e| e.to_string()));
-            ctx.request_repaint();
+            super::wake(&ctx);
         });
         self.reading.voices = VoiceList::Loading(rx);
     }
@@ -234,7 +234,7 @@ impl VoxApp {
             text,
             settings,
             tx,
-            Arc::new(move || ctx.request_repaint()),
+            Arc::new(move || super::wake(&ctx)),
         ) {
             Ok(handle) => {
                 self.reading.handle = Some(handle);

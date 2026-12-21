@@ -42,6 +42,7 @@ mod profiles;
 mod reading;
 mod reading_page;
 mod recap;
+mod seance_window;
 mod shell;
 mod subtitles;
 mod text_models;
@@ -78,6 +79,8 @@ const REFRESH_PERIOD: Duration = Duration::from_secs(2);
 /// nouveau changement (on ne redémarre pas à chaque clic).
 const RESTART_DEBOUNCE: Duration = Duration::from_millis(600);
 
+/// Marge sous le contenu d'une page.
+const PAGE_BOTTOM: i8 = 20;
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 /// Temps au moins entre deux images : la cadence, puisque l'affichage
 /// n'attend pas l'écran (voir [`run`]).
@@ -128,8 +131,8 @@ pub fn run() -> Result<()> {
         }),
         // Sans attendre l'écran : XWayland ne rend la main qu'une fois par
         // seconde à une fenêtre invisible (autre bureau, session
-        // verrouillée), et ce fil relève tout ce qui arrive. Cadence :
-        // [`FRAME`].
+        // verrouillée), et toutes les fenêtres partagent ce fil : la Séance
+        // se figeait avec la principale (mesuré). Cadence : [`FRAME`].
         glow_options: eframe::egui_glow::GlowConfiguration {
             vsync: false,
             ..Default::default()
@@ -139,9 +142,29 @@ pub fn run() -> Result<()> {
     eframe::run_native(
         "voxbridge",
         options,
-        Box::new(|cc| Ok(Box::new(VoxApp::new(cc, listener)?))),
+        Box::new(|cc| {
+            let app = VoxApp::new(cc, listener)?;
+            Ok(Box::new(Windows(Arc::new(Mutex::new(app)))))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("interface graphique : {e}"))
+}
+
+/// Réveille la fenêtre principale, de n'importe quel fil : elle relève ce
+/// qui est arrivé, et la Séance suit. Un simple `request_repaint` viserait
+/// la fenêtre en train de se dessiner, qui peut être la Séance.
+pub(crate) fn wake(ctx: &egui::Context) {
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
+}
+
+/// L'appli, partagée entre ses deux fenêtres : la Séance se dessine
+/// d'elle-même (fenêtre « différée » d'egui), même la principale réduite.
+/// Toutes deux sur le fil de la fenêtre, jamais l'une pendant l'autre : le
+/// verrou n'attend pas.
+struct Windows(Arc<Mutex<VoxApp>>);
+
+fn lock_app(app: &Mutex<VoxApp>) -> std::sync::MutexGuard<'_, VoxApp> {
+    app.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Flux en cours, partagés avec le gestionnaire de signaux : SIGINT/SIGTERM
@@ -347,8 +370,14 @@ struct VoxApp {
     _instance: Option<instance::Serving>,
     /// Fermeture voulue (menu « Quitter », signal) : la croix ne cache plus.
     quit: Arc<AtomicBool>,
-    /// Début de la dernière image (voir [`FRAME`]).
-    last_frame: Instant,
+    /// La croix a caché la fenêtre principale dans la barre du haut ;
+    /// `hiding` : elle le sera après cette image.
+    hidden: bool,
+    hiding: bool,
+    /// Début de la dernière image de chaque fenêtre (voir [`FRAME`]).
+    last_frames: egui::ViewportIdMap<Instant>,
+    /// La séance détachée dans sa fenêtre.
+    seance_window: seance_window::SeanceWindow,
 }
 
 impl VoxApp {
@@ -369,8 +398,8 @@ impl VoxApp {
             // Fermeture voulue : la fenêtre ne doit pas se cacher dans la barre.
             q.store(true, Ordering::Relaxed);
             Slots::stop_all(&s);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            ctx.request_repaint();
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            wake(&ctx);
             std::thread::sleep(SIGNAL_CLOSE_GRACE);
             crate::before_exit();
             std::process::exit(0);
@@ -378,7 +407,7 @@ impl VoxApp {
         theme::apply(&cc.egui_ctx);
         // `llama-server` d'un autre programme vérifié en arrière-plan.
         let ctx = cc.egui_ctx.clone();
-        crate::assistant::local_server::on_checked(move || ctx.request_repaint());
+        crate::assistant::local_server::on_checked(move || wake(&ctx));
         let _ = crate::assistant::local_server::foreign_server_now();
         let pw = PwThread::spawn()?;
         let stale_cleaned = pw.stale_redirects_cleaned;
@@ -398,7 +427,7 @@ impl VoxApp {
             let (tx, ctx) = (tray_tx.clone(), cc.egui_ctx.clone());
             instance::serve(listener, move || {
                 let _ = tx.send(TrayOrder::Show);
-                ctx.request_repaint();
+                wake(&ctx);
             })
         });
         let mut app = Self {
@@ -446,7 +475,7 @@ impl VoxApp {
                 .unwrap_or(Page::Voice),
             system_theme: {
                 let ctx = cc.egui_ctx.clone();
-                appearance::System::watch(move || ctx.request_repaint())
+                appearance::System::watch(move || wake(&ctx))
             },
             reading: ReadingUi::default(),
             models: ModelList::default(),
@@ -463,7 +492,10 @@ impl VoxApp {
             tray_rx,
             _instance: instance,
             quit,
-            last_frame: Instant::now(),
+            hidden: false,
+            hiding: false,
+            last_frames: Default::default(),
+            seance_window: Default::default(),
         };
         // Icône seulement avec une fenêtre X11 (sinon elle ne pourrait pas la
         // réafficher) ; affichée par la zone de notification (extension AppIndicator).
@@ -677,7 +709,7 @@ impl VoxApp {
             api_key,
             self.pw.clone(),
             self.tx.clone(),
-            Arc::new(move || ctx.request_repaint()),
+            Arc::new(move || wake(&ctx)),
             Some(screen),
             Some((self.seance.access(), covered.clone())),
         );
@@ -800,6 +832,7 @@ impl VoxApp {
         while let Ok(order) = self.tray_rx.try_recv() {
             match order {
                 TrayOrder::Show => {
+                    (self.hidden, self.hiding) = (false, false);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -816,16 +849,17 @@ impl VoxApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hiding = true;
         }
     }
-}
 
-impl VoxApp {
-    /// Attend que [`FRAME`] soit passé depuis l'image précédente ; rien
-    /// après un temps mort.
-    fn pace(&mut self) {
-        std::thread::sleep(FRAME.saturating_sub(self.last_frame.elapsed()));
-        self.last_frame = Instant::now();
+    /// Attend que [`FRAME`] soit passé depuis l'image précédente de cette
+    /// fenêtre ; rien après un temps mort.
+    fn pace(&mut self, window: egui::ViewportId) {
+        if let Some(last) = self.last_frames.get(&window) {
+            std::thread::sleep(FRAME.saturating_sub(last.elapsed()));
+        }
+        self.last_frames.insert(window, Instant::now());
     }
 }
 
@@ -850,10 +884,36 @@ impl Drop for VoxApp {
     }
 }
 
-impl eframe::App for VoxApp {
-    /// Une fois par image, avant tout le reste.
+impl eframe::App for Windows {
+    /// Une fois par image de chaque fenêtre, avant tout le reste.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        self.pace();
+        let mut app = lock_app(&self.0);
+        app.pace(raw_input.viewport_id);
+        if raw_input.viewport_id == egui::ViewportId::ROOT {
+            app.dev_input(ctx, raw_input);
+        }
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        lock_app(&self.0).logic(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let mut app = lock_app(&self.0);
+        app.ui(ui);
+        app.seance_window.declare(ui.ctx(), &self.0);
+    }
+
+    /// Fenêtre transparente hors des panneaux : coins arrondis.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+}
+
+impl VoxApp {
+    /// Développement : les touches et clics de `VOXBRIDGE_KEYS`, à leur
+    /// heure, dans la fenêtre principale.
+    fn dev_input(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         if self.dev_keys.is_empty() {
             return;
         }
@@ -868,7 +928,9 @@ impl eframe::App for VoxApp {
         self.dev_keys = later;
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    /// Relève ce qui est arrivé, à chaque image de la principale (même
+    /// cachée ou réduite).
+    fn logic(&mut self, ctx: &egui::Context) {
         self.tray_orders(ctx);
         self.drain_messages(ctx);
         self.drain_local_models();
@@ -899,6 +961,7 @@ impl eframe::App for VoxApp {
         self.autosave(ctx);
         self.apply_settings_changes(ctx);
         self.handle_screenshot(ctx);
+        self.seance_window.follow(ctx);
         if self.outgoing.running()
             || self.incoming.running()
             || self.changed_at.is_some()
@@ -916,26 +979,30 @@ impl eframe::App for VoxApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Une image de la principale.
+    fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.follow_theme(&ctx);
         self.overlay_preview_tick(&ctx);
+        // Cachée ou réduite, elle n'a rien à dessiner (egui la passe quand
+        // même en revue tant que la Séance est visible).
+        if !self.hidden && ctx.input(|i| i.viewport().visible() != Some(false)) {
+            self.main_window(ui, &ctx);
+        }
+        if std::mem::take(&mut self.hiding) {
+            self.hidden = true;
+        }
+    }
+
+    /// La fenêtre principale : barre de titre, activités, page.
+    fn main_window(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = theme::pal();
         // Coins arrondis de la fenêtre (le reste est transparent) : en haut
         // pour la barre de titre, en bas pour la barre latérale et le pied.
-        let radius = theme::window_radius(&ctx);
+        let radius = theme::window_radius(ctx);
         egui::Panel::top("titre")
-            .exact_size(46.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(p.sidebar)
-                    .inner_margin(Margin::symmetric(18, 0))
-                    .corner_radius(CornerRadius {
-                        nw: radius,
-                        ne: radius,
-                        ..CornerRadius::ZERO
-                    }),
-            )
+            .exact_size(theme::TITLE_BAR)
+            .frame(theme::title_bar_frame(radius, 18))
             .show(ui, |ui| self.title_bar(ui));
         egui::Panel::left("navigation")
             .exact_size(228.0)
@@ -1003,7 +1070,7 @@ impl eframe::App for VoxApp {
                     .auto_shrink([false, false])
                     .content_margin(Margin {
                         right: 34,
-                        bottom: 20,
+                        bottom: PAGE_BOTTOM,
                         ..Margin::ZERO
                     });
                 if let Some(y) = dev_scroll() {
@@ -1012,25 +1079,18 @@ impl eframe::App for VoxApp {
                 area.show(ui, |ui| {
                     ui.spacing_mut().scroll = scroll;
                     self.notices(ui);
-                    self.page_content(ui, &ctx);
+                    self.page_content(ui, ctx);
                 });
             });
         // Fenêtres des services, ouvertes de toute page (l'accueil, une
         // chaîne sans clé).
-        self.service_dialog(&ctx);
-        self.service_remove_modal(&ctx);
-        self.local_delete_modal(&ctx);
-        self.profile_modals(&ctx);
-        theme::window_edges(&ctx);
+        self.service_dialog(ctx);
+        self.service_remove_modal(ctx);
+        self.local_delete_modal(ctx);
+        self.profile_modals(ctx);
+        theme::window_edges(ctx);
     }
 
-    /// Fenêtre transparente hors des panneaux : coins arrondis.
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0; 4]
-    }
-}
-
-impl VoxApp {
     /// Raccourcis globaux : ouverts tant que la dictée est activée ou
     /// l'assistant démarré, appuis donnés aux services en marche (appelé à
     /// chaque image ; les appuis eux-mêmes ne passent pas par ici).
@@ -1042,9 +1102,7 @@ impl VoxApp {
         match (&self.shortcuts, wanted) {
             (None, true) => {
                 let ctx = ctx.clone();
-                self.shortcuts = Some(shortcuts::Shortcuts::spawn(Arc::new(move || {
-                    ctx.request_repaint()
-                })));
+                self.shortcuts = Some(shortcuts::Shortcuts::spawn(Arc::new(move || wake(&ctx))));
             }
             (Some(_), false) => {
                 // Fermeture du portail (jusqu'à 1 s) hors du fil de la fenêtre.

@@ -525,6 +525,22 @@ pub fn window_edges(ctx: &egui::Context) {
     }
 }
 
+/// Hauteur d'une barre de titre.
+pub const TITLE_BAR: f32 = 46.0;
+
+/// Cadre d'une barre de titre : les coins du haut de la fenêtre, `side` de
+/// chaque côté.
+pub fn title_bar_frame(radius: u8, side: i8) -> egui::Frame {
+    egui::Frame::new()
+        .fill(pal().sidebar)
+        .inner_margin(Margin::symmetric(side, 0))
+        .corner_radius(CornerRadius {
+            nw: radius,
+            ne: radius,
+            ..CornerRadius::ZERO
+        })
+}
+
 /// Barre de titre : glisser pour déplacer, double-clic pour agrandir. À
 /// appeler avant le contenu de la barre, dont les boutons restent prioritaires.
 pub fn title_bar_drag(ui: &mut egui::Ui, rect: Rect) {

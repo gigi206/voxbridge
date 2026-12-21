@@ -60,8 +60,8 @@ pub(super) struct SubtitlesUi {
     pub(super) recap: RecapUi,
     /// Passage cité montré dans l'historique, au lieu des dernières phrases.
     cited: Option<recap::Line>,
-    /// Le passage cité vient d'être choisi : la liste doit s'y placer.
-    scroll_to_cited: bool,
+    /// La liste doit se placer : sur le passage cité, sinon en bas.
+    to_place: bool,
     /// Voies de la session et leur source.
     voices: Vec<(Voice, Source)>,
     states: [VoiceState; 2],
@@ -78,7 +78,7 @@ impl Default for SubtitlesUi {
             events: None,
             recap: RecapUi::default(),
             cited: None,
-            scroll_to_cited: false,
+            to_place: false,
             voices: Vec::new(),
             states: Default::default(),
             error: None,
@@ -145,13 +145,19 @@ impl SubtitlesUi {
 
     /// Passage cité choisi dans une réponse ; `None` : les dernières phrases.
     pub(super) fn cite(&mut self, line: Option<recap::Line>) {
-        self.scroll_to_cited = line.is_some();
         self.cited = line;
+        self.to_place = true;
     }
 
-    /// Le passage cité vient d'être choisi : la liste s'y place (une fois).
-    pub(super) fn take_cited_scroll(&mut self) -> bool {
-        std::mem::take(&mut self.scroll_to_cited)
+    /// La liste change d'endroit (page, fenêtre) : elle s'y place de même.
+    pub(super) fn place_list(&mut self) {
+        self.to_place = true;
+    }
+
+    /// La liste doit se placer (une fois) : sur le passage cité, sinon en
+    /// bas.
+    pub(super) fn take_place(&mut self) -> bool {
+        std::mem::take(&mut self.to_place)
     }
 
     pub(super) fn cited(&self) -> bool {
@@ -573,7 +579,7 @@ impl VoxApp {
         let (done, started) = mpsc::channel();
         let pw = self.pw.clone();
         let ctx = ctx.clone();
-        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || super::wake(&ctx));
         std::thread::spawn(move || {
             let key = secrets::gemini_api_key().map(|(key, _)| key);
             let session = Subtitles::start(pw, settings, seance, key, events, notify.clone());

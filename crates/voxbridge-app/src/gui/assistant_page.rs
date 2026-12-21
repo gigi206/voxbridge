@@ -3,7 +3,7 @@
 //! session, ce qu'il a produit (réponses, fiches, résumés et questions).
 //! Logique : [`super::assistant`] et [`super::recap`].
 
-use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke, Ui};
+use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Stroke, Ui, vec2};
 use voxbridge_core::assistant::CardKind;
 use voxbridge_core::calibration;
 use voxbridge_core::catalog::{Activity, Availability, EngineId, Slot};
@@ -12,6 +12,7 @@ use voxbridge_core::recap::{self, Line, Piece};
 
 use super::assistant::Tuning;
 use super::chain::{ChainState, Need, Part, Tile, TileKind};
+use super::conversation_page::{CARD, Place};
 use super::subtitles::{Phase, clock, shown_label};
 use super::text_models::TrialOutcome;
 use super::{ASSISTANT_USAGES, VoxApp};
@@ -25,6 +26,11 @@ use crate::theme::{pal, regular, semibold};
 
 /// Réponses et fiches montrées au plus (les plus récentes).
 const SHOWN: usize = 30;
+/// Largeur à partir de laquelle la question et « Résumer » tiennent sur
+/// une ligne.
+const ONE_ROW: f32 = 400.0;
+/// Hauteur minimale de la liste des réponses.
+const LIST_MIN: f32 = 80.0;
 
 impl VoxApp {
     /// Les réglages de l'assistant, sous la chaîne (hors session).
@@ -821,8 +827,14 @@ impl VoxApp {
     // ---- Pendant et après la session ----
 
     /// Ce que l'assistant a produit, et le résumé ; `fill` : le panneau
-    /// descend jusqu'au bas de la fenêtre (à côté de la conversation).
-    pub(super) fn assistant_panel(&mut self, ui: &mut Ui, ctx: &egui::Context, fill: bool) {
+    /// peut descendre jusqu'au bas de cet endroit (sinon, sous la
+    /// conversation, la page défile).
+    pub(super) fn assistant_panel(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        fill: Option<Place>,
+    ) {
         let p = pal();
         let view = self.assistant.view();
         // Noms comme dans la conversation : ceux donnés aux voix, « Vous ».
@@ -835,7 +847,7 @@ impl VoxApp {
             .fill(p.surface)
             .stroke(Stroke::new(1.0, p.border))
             .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(18, 14))
+            .inner_margin(CARD)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -899,15 +911,9 @@ impl VoxApp {
                         }
                     });
                 });
-                for e in self
-                    .assistant
-                    .start_error()
-                    .map(str::to_owned)
-                    .iter()
-                    .chain(view.error.iter())
-                {
+                for e in self.assistant.errors() {
                     ui.add_space(6.0);
-                    kit::callout(ui, p.warn, e);
+                    kit::callout(ui, p.warn, &e);
                 }
                 for n in &view.notices {
                     ui.add_space(6.0);
@@ -919,16 +925,16 @@ impl VoxApp {
                     self.assistant_modes(ui);
                 }
                 ui.add_space(8.0);
-                // Le bas du cadre et la marge de la page.
-                let room = if fill {
-                    (ui.clip_rect().bottom() - ui.cursor().top() - 34.0).max(200.0)
-                } else {
-                    480.0
-                };
+                let mut below = kit::Fill::new(ui, "sous_les_reponses");
+                let room = fill.map_or(480.0, |place| {
+                    let margin = f32::from(CARD.bottom) + place.margin();
+                    below.room(ui, margin)
+                });
+                let top = ui.cursor().top();
                 let launched = self.assistant.launched();
                 egui::ScrollArea::vertical()
                     .id_salt("assistant_panneau")
-                    .max_height(room)
+                    .max_height(room.max(LIST_MIN))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         let a = &self.cfg.assistant;
@@ -939,7 +945,7 @@ impl VoxApp {
                         if (launched && auto) || !view.cards.is_empty() {
                             cards(ui, &view, &names);
                         }
-                        self.recap_section(ui, ctx);
+                        self.recap_answers(ui);
                         if let Some((model, today)) = &view.calls {
                             ui.add_space(8.0);
                             let text = if *today > 1 {
@@ -958,6 +964,15 @@ impl VoxApp {
                             faint(ui, &text);
                         }
                     });
+                // Dans la fenêtre, le cadre va jusqu'en bas, la question avec.
+                if fill == Some(Place::Window) {
+                    let list = ui.cursor().top() - top - ui.spacing().item_spacing.y;
+                    ui.add_space((room - list).max(0.0));
+                }
+                below.listed(ui);
+                ui.add_space(10.0);
+                self.recap_row(ui, ctx);
+                below.done(ui);
             });
     }
 
@@ -1012,14 +1027,10 @@ impl VoxApp {
         }
     }
 
-    /// Résumer, ou poser une question sur la conversation ; les réponses,
-    /// dont les heures mènent au passage cité.
-    fn recap_section(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let p = pal();
-        section(
-            ui,
-            tr("Résumé et questions", "Summary and questions", "摘要与提问"),
-        );
+    /// Poser une question sur la conversation, ou la résumer : sous les
+    /// réponses, toujours à portée. Sur deux lignes si le panneau est
+    /// étroit.
+    fn recap_row(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let written = !lock_transcript(&self.seance.transcript()).is_empty();
         let ready = matches!(self.subtitles.phase(), Phase::Idle | Phase::Running);
         let blocked = self.recap_blocked();
@@ -1034,8 +1045,8 @@ impl VoxApp {
         });
         let running = self.subtitles.recap.running();
         let can_ask = ready && written && blocked.is_none() && !running;
-        let why_not = match &blocked {
-            Some(e) => e.clone(),
+        let why_not = match blocked {
+            Some(e) => e,
             None if running => tr(
                 "Une réponse est en cours.",
                 "An answer is coming.",
@@ -1055,32 +1066,37 @@ impl VoxApp {
             )
             .to_owned(),
         };
-        let mut wanted: Option<Option<String>> = None;
-        ui.horizontal(|ui| {
-            let summary = kit::button(
-                ui,
-                icons::NOTE,
-                tr("Résumer", "Summarise", "总结"),
-                Button::Quiet,
-                can_ask,
-            );
-            let summary = match (&sent, can_ask) {
-                (Some(s), true) => summary.on_hover_text(s),
-                (_, false) => summary.on_disabled_hover_text(&why_not),
-                _ => summary,
-            };
-            if summary.clicked() {
-                wanted = Some(None);
+        // Bouton d'envoi : où part le texte, ou pourquoi il ne part pas.
+        let send_button = |ui: &mut Ui, icon: &str, label: &str, on: bool| {
+            let button = kit::button(ui, icon, label, Button::Quiet, on);
+            match &sent {
+                _ if !can_ask => button.on_disabled_hover_text(&why_not),
+                Some(s) => button.on_hover_text(s),
+                None => button,
             }
-        });
-        ui.add_space(6.0);
+            .clicked()
+        };
         let r = &mut self.subtitles.recap;
         let asked = !r.question.trim().is_empty();
+        let mut summary = false;
         let mut send = false;
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 100.0).max(120.0);
+        let mut summary_button = |ui: &mut Ui| {
+            summary = send_button(ui, icons::NOTE, tr("Résumer", "Summarise", "总结"), can_ask);
+        };
+        let one_row = ui.available_width() >= ONE_ROW;
+        let row = vec2(ui.available_width(), 32.0);
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+            if one_row {
+                summary_button(ui);
+            }
+            send = send_button(
+                ui,
+                icons::CHAT_TEXT,
+                tr("Envoyer", "Send", "发送"),
+                can_ask && asked,
+            );
             let field = ui.add(
-                egui::TextEdit::singleline(&mut r.question)
+                crate::theme::field(&mut r.question)
                     .id_salt("conversation_question")
                     .hint_text(tr(
                         "Une question sur la conversation",
@@ -1088,40 +1104,43 @@ impl VoxApp {
                         "关于对话的问题",
                     ))
                     .char_limit(500)
-                    .desired_width(width),
+                    .desired_width(ui.available_width()),
             );
             send |= can_ask
                 && asked
                 && field.lost_focus()
                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let button = kit::button(
-                ui,
-                icons::CHAT_TEXT,
-                tr("Envoyer", "Send", "发送"),
-                Button::Quiet,
-                can_ask && asked,
-            );
-            let button = if can_ask {
-                match &sent {
-                    Some(s) => button.on_hover_text(s),
-                    None => button,
-                }
-            } else {
-                button.on_disabled_hover_text(&why_not)
-            };
-            send |= button.clicked();
         });
-        if send {
-            wanted = Some(Some(std::mem::take(&mut r.question)));
+        if !one_row {
+            summary_button(ui);
         }
-        if let Some(e) = &blocked {
-            ui.add_space(4.0);
-            kit::hint(ui, e);
-        }
-        if let Some(question) = wanted {
+        let question = send.then(|| std::mem::take(&mut r.question));
+        if summary || question.is_some() {
+            r.show_latest = true;
             self.recap_ask(question, ctx);
         }
-        self.recap_exchanges(ui, p);
+    }
+
+    /// Résumés et réponses aux questions, dont les heures mènent au passage
+    /// cité ; pourquoi aucune demande ne peut partir.
+    fn recap_answers(&mut self, ui: &mut Ui) {
+        let blocked = self.recap_blocked();
+        let r = &mut self.subtitles.recap;
+        if r.exchanges.is_empty() && blocked.is_none() {
+            return;
+        }
+        // Une demande vient de partir : sa réponse, en tête, devant.
+        if std::mem::take(&mut r.show_latest) {
+            ui.scroll_to_cursor(Some(Align::Min));
+        }
+        section(
+            ui,
+            tr("Résumé et questions", "Summary and questions", "摘要与提问"),
+        );
+        if let Some(e) = &blocked {
+            kit::hint(ui, e);
+        }
+        self.recap_exchanges(ui, pal());
     }
 
     fn recap_exchanges(&mut self, ui: &mut Ui, p: crate::theme::Pal) {

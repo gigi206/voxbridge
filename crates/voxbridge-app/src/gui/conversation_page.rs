@@ -27,43 +27,39 @@ const ACTIVITY: Activity = Activity::Conversation;
 const POPUP_WIDTH: f32 = 360.0;
 /// Largeur d'une liste de langues.
 const LANG_W: f32 = 190.0;
-/// Place gardée sous la liste des phrases (enregistrement, marges).
-const BELOW_HISTORY: f32 = 118.0;
 /// Largeur à partir de laquelle l'assistant se met à côté de la conversation.
-const TWO_COLUMNS: f32 = 860.0;
+pub(super) const TWO_COLUMNS: f32 = 860.0;
 const COLUMN_GAP: f32 = 16.0;
 /// Hauteur minimale de la liste des phrases.
 const HISTORY_MIN: f32 = 140.0;
+
+/// Où la séance se montre : dans la page, ou détachée dans sa fenêtre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    Page,
+    Window,
+}
+
+impl Place {
+    /// Marge gardée sous la séance (la page a la sienne ; dans la fenêtre,
+    /// elle est autour des panneaux).
+    pub(super) fn margin(self) -> f32 {
+        match self {
+            Place::Page => f32::from(super::PAGE_BOTTOM),
+            Place::Window => 0.0,
+        }
+    }
+}
+
+/// Marges intérieures des deux cadres de la séance.
+pub(super) const CARD: Margin = Margin::symmetric(18, 14);
 
 impl VoxApp {
     /// La page entière.
     pub(super) fn conversation_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         // Les listes des applis et des micros se relisent d'elles-mêmes.
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
-        let phase = self.subtitles.phase();
-        let app = self.cfg.subtitles.app.is_some();
-        let mut cs = self.registry_state(ACTIVITY, app, phase == Phase::Running);
-        cs.frozen = phase != Phase::Idle;
-        if !app && !self.cfg.subtitles.mic_enabled {
-            cs.block(
-                tr(
-                    "Choisissez qui écouter : cliquez sur « Qui ».",
-                    "Choose who to listen to: click “Who”.",
-                    "请选择要听的声音：点击“谁”。",
-                )
-                .to_owned(),
-            );
-        }
-        if self.conversation_mic_absent() {
-            cs.block(
-                tr(
-                    "Le micro choisi n'est pas branché : rebranchez-le, ou choisissez-en un autre dans « Qui ».",
-                    "The chosen microphone isn't plugged in: plug it back in, or pick another one in “Who”.",
-                    "所选麦克风未连接：请重新连接，或在“谁”中选择其他麦克风。",
-                )
-                .to_owned(),
-            );
-        }
+        let cs = self.conversation_state();
         let title = (
             ACTIVITY.title(),
             tr(
@@ -79,20 +75,20 @@ impl VoxApp {
             // titre, la conversation prend la place.
             self.frozen_title(ui, ctx, title.0, &tiles);
             ui.add_space(18.0);
-            self.live_area(ui, ctx);
+            self.page_seance(ui, ctx);
             return;
         }
         // L'assistant peut tourner sans la conversation (sur une traduction).
         let buttons = self.title_buttons();
         self.page_title(ui, ACTIVITY, title, buttons, |app, ui| {
-            app.conversation_button(ui, ctx, blocked);
+            app.conversation_button(ui, ctx, blocked, Place::Page);
             app.ask_button(ui);
         });
         // Séance arrêtée : elle reste devant (résumé, questions,
         // enregistrement) jusqu'à « Nouvelle séance » ; les réglages suivent.
-        if self.seance.started_at().is_some() {
+        if self.seance.started_at().is_some() || self.seance_window.is_open() {
             ui.add_space(18.0);
-            self.live_area(ui, ctx);
+            self.page_seance(ui, ctx);
             ui.add_space(30.0);
             ui.label(
                 RichText::new(if self.conversation_wrote() {
@@ -123,14 +119,66 @@ impl VoxApp {
         self.assistant_section(ui, ctx);
     }
 
+    /// La chaîne de la conversation, et ce qui l'empêche de démarrer.
+    fn conversation_state(&mut self) -> ChainState {
+        let phase = self.subtitles.phase();
+        let app = self.cfg.subtitles.app.is_some();
+        let mut cs = self.registry_state(ACTIVITY, app, phase == Phase::Running);
+        cs.frozen = phase != Phase::Idle;
+        if !app && !self.cfg.subtitles.mic_enabled {
+            cs.block(
+                tr(
+                    "Choisissez qui écouter : cliquez sur « Qui ».",
+                    "Choose who to listen to: click “Who”.",
+                    "请选择要听的声音：点击“谁”。",
+                )
+                .to_owned(),
+            );
+        }
+        if self.conversation_mic_absent() {
+            cs.block(
+                tr(
+                    "Le micro choisi n'est pas branché : rebranchez-le, ou choisissez-en un autre dans « Qui ».",
+                    "The chosen microphone isn't plugged in: plug it back in, or pick another one in “Who”.",
+                    "所选麦克风未连接：请重新连接，或在“谁”中选择其他麦克风。",
+                )
+                .to_owned(),
+            );
+        }
+        cs
+    }
+
+    /// Il manque quelque chose à la conversation pour démarrer.
+    pub(super) fn conversation_blocked(&mut self) -> bool {
+        self.conversation_state().blocked
+    }
+
+    /// La séance dans la page, ou, détachée, le moyen de la retrouver et
+    /// ce qui a empêché ou arrêté la conversation (on vient de cliquer ici).
+    fn page_seance(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        if !self.seance_window.is_open() {
+            self.live_area(ui, ctx);
+            return;
+        }
+        self.conversation_failures(ui);
+        // Ce que la séance dirait dans ses propres cadres.
+        let assistant = self.assistant.errors();
+        let screen = self.subtitles.overlay_error().map(str::to_owned);
+        for e in assistant.iter().chain(&screen) {
+            kit::callout(ui, pal().warn, e);
+            ui.add_space(6.0);
+        }
+        self.detached_row(ui, ctx);
+    }
+
     /// La conversation, et l'assistant à côté (en dessous si la page est
     /// étroite).
     fn live_area(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let width = ui.available_width();
         if width < TWO_COLUMNS {
-            self.conversation_live(ui);
+            self.conversation_live(ui, Place::Page);
             ui.add_space(14.0);
-            self.assistant_panel(ui, ctx, false);
+            self.assistant_panel(ui, ctx, None);
             return;
         }
         let right = (width * 0.4).clamp(300.0, 460.0);
@@ -145,12 +193,14 @@ impl VoxApp {
                 .layout(Layout::top_down(Align::Min))
         };
         let a = ui
-            .scope_builder(column(top.x, left), |ui| self.conversation_live(ui))
+            .scope_builder(column(top.x, left), |ui| {
+                self.conversation_live(ui, Place::Page)
+            })
             .response
             .rect;
         let b = ui
             .scope_builder(column(top.x + left + COLUMN_GAP, right), |ui| {
-                self.assistant_panel(ui, ctx, true)
+                self.assistant_panel(ui, ctx, Some(Place::Page))
             })
             .response
             .rect;
@@ -193,7 +243,7 @@ impl VoxApp {
                 });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.conversation_button(ui, ctx, false);
+                self.conversation_button(ui, ctx, false, Place::Page);
                 self.ask_button(ui);
             });
         });
@@ -201,33 +251,40 @@ impl VoxApp {
 
     // ---- La conversation en direct ----
 
-    fn conversation_live(&mut self, ui: &mut Ui) {
+    /// Pourquoi la conversation n'a pas démarré, ou pourquoi une voie s'est
+    /// arrêtée (session finie ; en marche, sa ligne le dit).
+    fn conversation_failures(&self, ui: &mut Ui) {
         let p = pal();
-        let phase = self.subtitles.phase();
         if let Some(e) = self.subtitles.start_error() {
             kit::callout(ui, p.warn, e);
             ui.add_space(10.0);
         }
-        let voices = self.subtitles.voice_views(&self.seance);
-        // Session finie : pourquoi une voie s'est arrêtée.
-        if phase == Phase::Idle {
-            for v in &voices {
-                if let Some(e) = &v.failed {
-                    kit::callout(ui, p.warn, &format!("{} : {e}", self.voice_name(v)));
-                    ui.add_space(6.0);
-                }
+        if self.subtitles.phase() != Phase::Idle {
+            return;
+        }
+        for v in &self.subtitles.voice_views(&self.seance) {
+            if let Some(e) = &v.failed {
+                kit::callout(ui, p.warn, &format!("{} : {e}", self.voice_name(v)));
+                ui.add_space(6.0);
             }
         }
+    }
+
+    pub(super) fn conversation_live(&mut self, ui: &mut Ui, place: Place) {
+        let p = pal();
+        let phase = self.subtitles.phase();
+        self.conversation_failures(ui);
+        let voices = self.subtitles.voice_views(&self.seance);
         let view = self.cfg.subtitles.translated_view;
         let history = self.subtitles.history(&self.seance, view, p);
         egui::Frame::new()
             .fill(p.surface)
             .stroke(Stroke::new(1.0, p.border))
             .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(18, 14))
+            .inner_margin(CARD)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                self.live_header(ui, phase, history.translated);
+                self.live_header(ui, phase, history.translated, place);
                 if phase != Phase::Idle {
                     ui.add_space(6.0);
                     ui.scope(|ui| {
@@ -239,9 +296,13 @@ impl VoxApp {
                 }
                 self.speaker_names_row(ui);
                 ui.add_space(8.0);
-                self.history_list(ui, &history);
+                let mut fill = kit::Fill::new(ui, "sous_les_phrases");
+                let room = fill.room(ui, f32::from(CARD.bottom) + place.margin());
+                self.history_list(ui, &history, room, place);
+                fill.listed(ui);
                 ui.add_space(10.0);
                 self.save_row(ui, phase, &history);
+                fill.done(ui);
             });
     }
 
@@ -255,7 +316,7 @@ impl VoxApp {
             .any(|e| matches!(e.track, Track::Conversation(_)))
     }
 
-    fn live_header(&mut self, ui: &mut Ui, phase: Phase, translated: bool) {
+    fn live_header(&mut self, ui: &mut Ui, phase: Phase, translated: bool, place: Place) {
         let p = pal();
         ui.horizontal(|ui| {
             if phase == Phase::Running {
@@ -266,6 +327,9 @@ impl VoxApp {
                 // Une traduction peut écrire dans la séance sans elle.
                 Phase::Idle if self.outgoing.running || self.incoming.running => {
                     tr("Séance en cours", "Session in progress", "会话进行中")
+                }
+                Phase::Idle if self.seance.started_at().is_none() => {
+                    tr("Séance vide", "Empty session", "空会话")
                 }
                 Phase::Idle => tr("Séance en pause", "Session paused", "会话已暂停"),
                 Phase::Starting => tr("Démarrage…", "Starting…", "正在启动…"),
@@ -282,6 +346,9 @@ impl VoxApp {
                     true,
                 );
                 popup_under(&resp, |ui| self.display_options(ui, translated));
+                if place == Place::Page {
+                    self.detach_button(ui);
+                }
             });
         });
         if let Some(why) = self.subtitles.overlay_error() {
@@ -474,11 +541,13 @@ impl VoxApp {
         });
     }
 
-    /// Les phrases : heure, voix quand elle change, texte et traduction.
-    fn history_list(&mut self, ui: &mut Ui, h: &HistoryView) {
+    /// Les phrases : heure, voix quand elle change, texte et traduction ;
+    /// sur `room` points de haut, passage cité et cadre compris.
+    fn history_list(&mut self, ui: &mut Ui, h: &HistoryView, room: f32, place: Place) {
         let p = pal();
         let view = self.cfg.subtitles.translated_view;
         let cited = self.subtitles.cited();
+        let top = ui.cursor().top();
         let mut back = false;
         if cited {
             ui.horizontal(|ui| {
@@ -505,18 +574,26 @@ impl VoxApp {
         if back {
             self.subtitles.cite(None);
         }
-        let room = ui.clip_rect().bottom() - ui.cursor().top() - BELOW_HISTORY;
+        // Sur le passage cité ou, sans lui (« Revenir » vient de le
+        // retirer), en bas et d'un coup : en chemin, la liste ne suivrait
+        // plus les nouvelles phrases.
+        let to_place = self.subtitles.take_place();
+        let to_end = to_place && !self.subtitles.cited();
+        let margin = Margin::symmetric(14, 10);
+        let room = room - (ui.cursor().top() - top) - margin.sum().y;
         egui::Frame::new()
             .fill(p.well)
             .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(14, 10))
+            .inner_margin(margin)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("conv_historique")
                     .max_height(room.max(HISTORY_MIN))
                     .min_scrolled_height(HISTORY_MIN)
                     .stick_to_bottom(!cited)
-                    .auto_shrink([false, true])
+                    .animated(!to_end)
+                    // Dans la fenêtre, le cadre va toujours jusqu'en bas.
+                    .auto_shrink([false, place == Place::Page])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         if h.before > 0 {
@@ -542,8 +619,7 @@ impl VoxApp {
                                 ),
                             );
                         }
-                        let scroll = self.subtitles.take_cited_scroll();
-                        history_lines(ui, h, view, scroll);
+                        history_lines(ui, h, view, to_place && !to_end);
                         let after = h.total - h.before - h.lines.len();
                         if after > 0 {
                             faint(
@@ -555,7 +631,7 @@ impl VoxApp {
                                 ),
                             );
                         }
-                        if back {
+                        if to_end {
                             ui.scroll_to_cursor(Some(Align::BOTTOM));
                         }
                     });
@@ -633,7 +709,8 @@ impl VoxApp {
                     }
                 }
             });
-            renew = new_seance_button(ui, !self.seance_busy());
+            let started = self.seance.started_at().is_some();
+            renew = started && new_seance_button(ui, !self.seance_busy());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let count = match h.total {
                     0 => String::new(),
@@ -708,7 +785,7 @@ impl VoxApp {
     /// « Demander », à portée même quand le panneau de l'assistant est sous
     /// la conversation ; rien si l'assistant n'est pas lancé en mode
     /// sollicité.
-    fn ask_button(&mut self, ui: &mut Ui) {
+    pub(super) fn ask_button(&mut self, ui: &mut Ui) {
         if !self.can_ask() {
             return;
         }
@@ -739,22 +816,41 @@ impl VoxApp {
         if self.can_ask() { 310.0 } else { 170.0 }
     }
 
-    fn conversation_button(&mut self, ui: &mut Ui, ctx: &egui::Context, blocked: bool) {
+    /// Démarrer ou arrêter la conversation ; dans la barre de titre de la
+    /// Séance, aux dimensions des autres boutons.
+    pub(super) fn conversation_button(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        blocked: bool,
+        place: Place,
+    ) {
+        let (start_look, stop_look) = match place {
+            Place::Page => (Button::Primary, Button::Stop),
+            Place::Window => (Button::Confirm, Button::Danger),
+        };
         match self.subtitles.phase() {
             Phase::Idle => {
                 let start = kit::button(
                     ui,
                     icons::PLAY,
                     tr("Démarrer", "Start", "开始"),
-                    Button::Primary,
+                    start_look,
                     !blocked,
                 );
                 let start = if blocked {
-                    start.on_disabled_hover_text(tr(
-                        "Il manque quelque chose : voir sous la chaîne.",
-                        "Something is missing: see below the chain.",
-                        "还缺少一些设置：请看流程下方。",
-                    ))
+                    start.on_disabled_hover_text(match place {
+                        Place::Page => tr(
+                            "Il manque quelque chose : voir sous la chaîne.",
+                            "Something is missing: see below the chain.",
+                            "还缺少一些设置：请看流程下方。",
+                        ),
+                        Place::Window => tr(
+                            "Il manque quelque chose : voir la page Conversation.",
+                            "Something is missing: see the Conversation page.",
+                            "还缺少一些设置：请看“对话”页面。",
+                        ),
+                    })
                 } else {
                     start
                 };
@@ -767,7 +863,7 @@ impl VoxApp {
                     ui,
                     icons::PLAY,
                     tr("Démarrage…", "Starting…", "正在启动…"),
-                    Button::Primary,
+                    start_look,
                     false,
                 );
             }
@@ -776,7 +872,7 @@ impl VoxApp {
                     ui,
                     icons::STOP,
                     tr("Arrêter", "Stop", "停止"),
-                    Button::Stop,
+                    stop_look,
                     true,
                 );
                 if stop.clicked() {
@@ -788,7 +884,7 @@ impl VoxApp {
                     ui,
                     icons::STOP,
                     tr("Arrêt…", "Stopping…", "正在停止…"),
-                    Button::Stop,
+                    stop_look,
                     false,
                 );
             }
