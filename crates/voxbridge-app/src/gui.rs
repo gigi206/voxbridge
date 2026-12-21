@@ -79,6 +79,9 @@ const REFRESH_PERIOD: Duration = Duration::from_secs(2);
 const RESTART_DEBOUNCE: Duration = Duration::from_millis(600);
 
 const SAVE_DELAY: Duration = Duration::from_millis(800);
+/// Temps au moins entre deux images : la cadence, puisque l'affichage
+/// n'attend pas l'écran (voir [`run`]).
+const FRAME: Duration = Duration::from_millis(16);
 /// Après SIGINT/SIGTERM, délai laissé à la fenêtre pour se fermer d'elle-même.
 const SIGNAL_CLOSE_GRACE: Duration = Duration::from_secs(3);
 /// Tarif payant Gemini Live Translate, $ par million de jetons audio (pages
@@ -123,6 +126,14 @@ pub fn run() -> Result<()> {
                 },
             ) as eframe::EventLoopBuilderHook
         }),
+        // Sans attendre l'écran : XWayland ne rend la main qu'une fois par
+        // seconde à une fenêtre invisible (autre bureau, session
+        // verrouillée), et ce fil relève tout ce qui arrive. Cadence :
+        // [`FRAME`].
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: false,
+            ..Default::default()
+        },
         ..Default::default()
     };
     eframe::run_native(
@@ -336,6 +347,8 @@ struct VoxApp {
     _instance: Option<instance::Serving>,
     /// Fermeture voulue (menu « Quitter », signal) : la croix ne cache plus.
     quit: Arc<AtomicBool>,
+    /// Début de la dernière image (voir [`FRAME`]).
+    last_frame: Instant,
 }
 
 impl VoxApp {
@@ -450,6 +463,7 @@ impl VoxApp {
             tray_rx,
             _instance: instance,
             quit,
+            last_frame: Instant::now(),
         };
         // Icône seulement avec une fenêtre X11 (sinon elle ne pourrait pas la
         // réafficher) ; affichée par la zone de notification (extension AppIndicator).
@@ -806,6 +820,15 @@ impl VoxApp {
     }
 }
 
+impl VoxApp {
+    /// Attend que [`FRAME`] soit passé depuis l'image précédente ; rien
+    /// après un temps mort.
+    fn pace(&mut self) {
+        std::thread::sleep(FRAME.saturating_sub(self.last_frame.elapsed()));
+        self.last_frame = Instant::now();
+    }
+}
+
 impl Drop for VoxApp {
     fn drop(&mut self) {
         self.local_models.cancel_all();
@@ -828,7 +851,9 @@ impl Drop for VoxApp {
 }
 
 impl eframe::App for VoxApp {
+    /// Une fois par image, avant tout le reste.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.pace();
         if self.dev_keys.is_empty() {
             return;
         }
