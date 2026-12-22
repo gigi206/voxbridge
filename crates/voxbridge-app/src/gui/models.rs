@@ -3,7 +3,7 @@
 //! cache pour démarrer hors ligne. Le choix de l'utilisateur est gardé même
 //! si Google ne le propose plus : un avertissement l'invite à en changer.
 
-use std::sync::mpsc;
+use super::job::Job;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
@@ -15,7 +15,7 @@ use crate::secrets;
 pub(super) struct ModelList {
     /// Dernière liste connue (lue chez Google ou relue du cache).
     cache: Option<ModelCache>,
-    loading: Option<mpsc::Receiver<Result<ModelCache, String>>>,
+    loading: Option<Job<Result<ModelCache, String>>>,
     error: Option<String>,
     /// Liste déjà demandée pour la clé actuelle.
     requested: bool,
@@ -130,10 +130,10 @@ impl VoxApp {
         if self.key.is_some() && !self.models.requested {
             self.refresh_models(ctx);
         }
-        let Some(rx) = &self.models.loading else {
+        let Some(job) = &self.models.loading else {
             return;
         };
-        let Ok(result) = rx.try_recv() else {
+        let Some(result) = job.take() else {
             return;
         };
         self.models.loading = None;
@@ -148,17 +148,7 @@ impl VoxApp {
         let Some((key, _)) = secrets::gemini_api_key() else {
             return;
         };
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = models::list_models(&key).map(|models| ModelCache {
-                fetched_at: unix_now(),
-                models,
-            });
-            let _ = tx.send(result);
-            super::wake(&ctx);
-        });
-        self.models.loading = Some(rx);
+        self.models.loading = Some(Job::spawn(ctx, move || ModelCache::read(&key)));
     }
 }
 

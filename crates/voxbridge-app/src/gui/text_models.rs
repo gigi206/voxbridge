@@ -1,10 +1,10 @@
 //! Aides des listes de choix (recherche sans accents, flèches) et essai des
 //! modèles de texte de l'assistant sur une conversation d'essai fixe.
 
+use super::job::Job;
 use std::cmp::Ordering;
 use std::iter::Peekable;
 use std::str::Chars;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui;
@@ -118,13 +118,10 @@ impl Rows {
     }
 }
 
-/// Résultat d'un essai, vide tant qu'il tourne.
-type TrialSlot = Arc<Mutex<Option<Result<Trial, String>>>>;
-
 /// Essai du choix (fiches, puis « à dire »), pour les modèles essayés.
 pub(super) struct TrialRun {
     tried: (TextChoice, TextChoice),
-    slot: TrialSlot,
+    job: Job<Result<Trial, String>>,
 }
 
 impl TrialRun {
@@ -135,20 +132,12 @@ impl TrialRun {
         tried: (TextChoice, TextChoice),
         ctx: &egui::Context,
     ) -> Self {
-        let slot: TrialSlot = Arc::default();
-        let (out, ctx) = (slot.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let result = trial::run(&cards, &ask);
-            if let Ok(mut r) = out.lock() {
-                *r = Some(result);
-            }
-            super::wake(&ctx);
-        });
-        Self { tried, slot }
+        let job = Job::spawn(ctx, move || trial::run(&cards, &ask));
+        Self { tried, job }
     }
 
     pub(super) fn running(&self) -> bool {
-        self.slot.lock().is_ok_and(|r| r.is_none())
+        self.job.running()
     }
 
     /// Avancement ou résultat, s'il porte sur `current`.
@@ -156,11 +145,9 @@ impl TrialRun {
         if &self.tried != current {
             return None;
         }
-        let result = self.slot.lock().ok()?;
-        Some(match result.as_ref() {
-            None => TrialOutcome::Running,
-            Some(Err(e)) => TrialOutcome::Failed(e.clone()),
-            Some(Ok(t)) => {
+        let done = self.job.with_result(|result| match result {
+            Err(e) => TrialOutcome::Failed(e.clone()),
+            Ok(t) => {
                 let cards = match &t.cards {
                     Ok((n, d)) => {
                         let s = seconds(*d);
@@ -181,7 +168,8 @@ impl TrialRun {
                     ok: t.cards.is_ok() && t.ask.is_ok(),
                 }
             }
-        })
+        });
+        Some(done.unwrap_or(TrialOutcome::Running))
     }
 }
 

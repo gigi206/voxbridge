@@ -4,8 +4,8 @@
 //! d'ajout ou de modification (« Tester et lire ses modèles »), la liste de
 //! leurs modèles avec ses essais, leur retrait.
 
+use super::job::Job;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Align, Layout, RichText};
@@ -25,10 +25,10 @@ use crate::services::discovery::{self, DISCOVER_MAX, Discovery};
 use crate::theme::{self, pal, regular};
 
 /// Découverte en cours (« Tester et découvrir ») : vide tant qu'elle tourne.
-type DiscoverySlot = Arc<Mutex<Option<Result<Discovery, String>>>>;
+type DiscoverySlot = Job<Result<Discovery, String>>;
 
 /// Essai d'une clé Gemini : les modèles qu'elle ouvre, lus chez Google.
-type GeminiSlot = Arc<Mutex<Option<Result<ModelCache, String>>>>;
+type GeminiSlot = Job<Result<ModelCache, String>>;
 
 /// Page de Google où se crée une clé Gemini (vérifiée le 2026-12-19 dans
 /// la documentation de Google, lien « Get API key »).
@@ -219,11 +219,11 @@ impl ServiceDialog {
     }
 
     fn result(&self) -> Option<Result<Discovery, String>> {
-        self.discovery.as_ref().and_then(|d| d.lock().ok()?.clone())
+        self.discovery.as_ref().and_then(Job::result)
     }
 
     fn gemini_result(&self) -> Option<Result<ModelCache, String>> {
-        self.gemini.as_ref().and_then(|d| d.lock().ok()?.clone())
+        self.gemini.as_ref().and_then(Job::result)
     }
 
     /// L'essai porte sur ce qui est saisi maintenant.
@@ -278,21 +278,7 @@ pub(super) fn add_gemini_label() -> &'static str {
 
 /// Lit chez Google, dans son fil, les modèles que `key` ouvre.
 fn spawn_gemini_check(key: String, ctx: &egui::Context) -> GeminiSlot {
-    let slot = GeminiSlot::default();
-    let (out, ctx) = (slot.clone(), ctx.clone());
-    std::thread::spawn(move || {
-        let result = gemini_models::list_models(&key).map(|models| ModelCache {
-            fetched_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs()),
-            models,
-        });
-        if let Ok(mut s) = out.lock() {
-            *s = Some(result);
-        }
-        super::wake(&ctx);
-    });
-    slot
+    Job::spawn(ctx, move || ModelCache::read(&key))
 }
 
 /// « 3 pour la traduction en direct, 2 pour l'écoute, 5 voix, 20 pour le
@@ -319,21 +305,15 @@ fn spawn_discovery(
     known: Vec<ServiceModel>,
     ctx: &egui::Context,
 ) -> DiscoverySlot {
-    let slot = DiscoverySlot::default();
-    let (out, ctx) = (slot.clone(), ctx.clone());
-    std::thread::spawn(move || {
+    Job::spawn(ctx, move || {
         let same_key = key.is_none();
         let key = key.or_else(|| id.as_deref().and_then(secrets::service_key));
         let mut result = discovery::discover(protocol, &base_url, key.as_deref(), model.as_deref());
         if let Ok(d) = &mut result {
             discovery::keep_trials(&mut d.models, &known, same_key);
         }
-        if let Ok(mut r) = out.lock() {
-            *r = Some(result);
-        }
-        super::wake(&ctx);
-    });
-    slot
+        result
+    })
 }
 
 /// Ce que le modèle sait faire d'après son dernier essai, ou pourquoi il n'a
@@ -382,7 +362,7 @@ fn field_label(ui: &mut egui::Ui, text: &str) {
 }
 
 /// Essai d'un modèle en cours : vide tant qu'il tourne.
-type TrialSlot = Arc<Mutex<Option<ServiceModel>>>;
+type TrialSlot = Job<ServiceModel>;
 
 /// Liste des modèles d'un service : recherche, et essais demandés un par un.
 #[derive(Default)]
@@ -396,7 +376,7 @@ impl ModelList {
     fn collect(&mut self, models: &mut [ServiceModel]) -> bool {
         let before = self.trials.len();
         self.trials.retain(|id, slot| {
-            let Some(done) = slot.lock().ok().and_then(|s| s.clone()) else {
+            let Some(done) = slot.result() else {
                 return true;
             };
             if let Some(m) = models.iter_mut().find(|m| m.id == *id) {
@@ -475,17 +455,13 @@ impl ModelList {
         m: ServiceModel,
         ctx: &egui::Context,
     ) {
-        let slot = TrialSlot::default();
-        self.trials.insert(m.id.clone(), slot.clone());
-        let (base_url, ctx) = (base_url.trim().to_owned(), ctx.clone());
-        std::thread::spawn(move || {
+        let base_url = base_url.trim().to_owned();
+        let id_of = m.id.clone();
+        let trial = Job::spawn(ctx, move || {
             let key = key.or_else(|| id.as_deref().and_then(secrets::service_key));
-            let done = discovery::try_model(protocol, &base_url, key.as_deref(), &m);
-            if let Ok(mut s) = slot.lock() {
-                *s = Some(done);
-            }
-            super::wake(&ctx);
+            discovery::try_model(protocol, &base_url, key.as_deref(), &m)
         });
+        self.trials.insert(id_of, trial);
     }
 }
 
@@ -828,7 +804,7 @@ impl VoxApp {
             .services_ui
             .rediscover
             .iter()
-            .filter_map(|(id, slot)| Some((id.clone(), slot.lock().ok()?.clone()?)))
+            .filter_map(|(id, slot)| Some((id.clone(), slot.result()?)))
             .collect();
         for (id, result) in done {
             self.services_ui.rediscover.remove(&id);
@@ -1263,11 +1239,12 @@ impl VoxApp {
             );
         }
         line(ui, tr!("options.the_key_stays_in_the_system_2"), p.faint);
-        if let Some(slot) = &d.discovery
-            && let Ok(mut found) = slot.lock()
-            && let Some(Ok(found)) = found.as_mut()
-        {
-            d.list.collect(&mut found.models);
+        if let Some(job) = &d.discovery {
+            job.with_result(|found| {
+                if let Ok(found) = found {
+                    d.list.collect(&mut found.models);
+                }
+            });
         }
         let result = d.result();
         let testing = d.discovery.is_some() && result.is_none();
@@ -1519,10 +1496,6 @@ mod tests {
         }
     }
 
-    fn slot<T>(result: Option<Result<T, String>>) -> Arc<Mutex<Option<Result<T, String>>>> {
-        Arc::new(Mutex::new(result))
-    }
-
     /// Google Gemini se propose à l'ajout s'il n'est pas déclaré, jamais
     /// pour un service modifié ; Gemini modifié n'a que sa clé. Le type
     /// choisi d'office reste un format d'API (aucun fournisseur d'office).
@@ -1566,18 +1539,18 @@ mod tests {
         d.key = "  clé-a ".into();
         assert!(!d.can_save(), "clé pas essayée");
         d.asked = d.access();
-        d.gemini = Some(slot(None));
+        d.gemini = Some(Job::done(None));
         assert!(!d.can_save(), "essai en cours");
         let found = ModelCache {
             fetched_at: 0,
             models: Vec::new(),
         };
-        d.gemini = Some(slot(Some(Ok(found))));
+        d.gemini = Some(Job::done(Some(Ok(found))));
         assert!(d.can_save(), "ni nom ni adresse pour Gemini");
         d.key = "clé-b".into();
         assert!(!d.can_save(), "une autre clé que celle essayée");
         d.asked = d.access();
-        d.gemini = Some(slot(Some(Err("HTTP 400".into()))));
+        d.gemini = Some(Job::done(Some(Err("HTTP 400".into()))));
         assert!(!d.can_save(), "clé refusée");
 
         let mut d = ServiceDialog::add(false);
@@ -1591,7 +1564,7 @@ mod tests {
             untested: 0,
             without_chat: 0,
         };
-        d.discovery = Some(slot(Some(Ok(found))));
+        d.discovery = Some(Job::done(Some(Ok(found))));
         assert!(d.can_save());
         d.base_url = "https://autre.example/v1".into();
         assert!(!d.can_save(), "essai fait sur une autre adresse");

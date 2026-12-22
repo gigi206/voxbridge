@@ -212,6 +212,17 @@ pub struct ModelCache {
     pub models: Vec<ModelInfo>,
 }
 
+impl ModelCache {
+    /// La liste lue chez Google à l'instant.
+    pub fn read(api_key: &str) -> Result<Self, String> {
+        let models = list_models(api_key)?;
+        let fetched_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Ok(Self { fetched_at, models })
+    }
+}
+
 /// `~/.local/state/voxbridge/gemini-models.json` (aucune donnée secrète).
 pub fn cache_path() -> Option<PathBuf> {
     voxbridge_paths::state_file("gemini-models.json")

@@ -471,7 +471,8 @@ fn list_models() -> Result<()> {
     let (key, _) = secrets::gemini_api_key().ok_or_else(|| {
         anyhow::anyhow!("clé Gemini absente : variable d'environnement GEMINI_API_KEY ou trousseau")
     })?;
-    let all = models::list_models(&key).map_err(anyhow::Error::msg)?;
+    let cache = ModelCache::read(&key).map_err(anyhow::Error::msg)?;
+    let all = &cache.models;
     let live = settings::peek();
     let cfg = &live.cfg.gemini;
     // Lecture : les modèles de sa chaîne, dans l'ordre.
@@ -498,7 +499,7 @@ fn list_models() -> Result<()> {
     ];
     for (family, title, chosen) in families {
         println!("{title} :");
-        for m in models::of_family(&all, family) {
+        for m in models::of_family(all, family) {
             let mut marks = Vec::new();
             if let Some(i) = chosen.iter().position(|c| *c == m.id) {
                 marks.push(if i == 0 { "← choisi" } else { "← relais" });
@@ -512,12 +513,6 @@ fn list_models() -> Result<()> {
             println!("  {:<40} {} {}", m.id, m.display_name, marks.join(" · "));
         }
     }
-    let cache = ModelCache {
-        fetched_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs()),
-        models: all,
-    };
     models::save_cache(&cache)?;
     Ok(())
 }

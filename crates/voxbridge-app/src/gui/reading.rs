@@ -1,6 +1,7 @@
 //! Lecture à voix haute : l'état de la lecture et la liste des voix Gemini
 //! (la page : [`super::reading_page`]).
 
+use super::job::Job;
 use std::sync::{Arc, mpsc};
 
 use eframe::egui;
@@ -45,7 +46,7 @@ pub(super) fn speaks(v: &Voice, lang: &Lang) -> bool {
 /// Liste des voix, lue chez Google à la première ouverture de la page.
 pub(super) enum VoiceList {
     Idle,
-    Loading(mpsc::Receiver<Result<Vec<Voice>, String>>),
+    Loading(Job<Result<Vec<Voice>, String>>),
     Ready(Vec<Voice>),
     Failed(String),
 }
@@ -156,8 +157,8 @@ impl VoxApp {
     /// Événements de la lecture et liste des voix (appelé à chaque image).
     pub(super) fn drain_reading(&mut self) {
         let r = &mut self.reading;
-        if let VoiceList::Loading(rx) = &r.voices
-            && let Ok(result) = rx.try_recv()
+        if let VoiceList::Loading(job) = &r.voices
+            && let Some(result) = job.take()
         {
             r.voices = match result {
                 Ok(voices) => VoiceList::Ready(voices),
@@ -191,13 +192,9 @@ impl VoxApp {
         let Some((key, _)) = secrets::gemini_api_key() else {
             return;
         };
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(tts::list_voices(&key, VOICE_LANGUAGES).map_err(|e| e.to_string()));
-            super::wake(&ctx);
-        });
-        self.reading.voices = VoiceList::Loading(rx);
+        self.reading.voices = VoiceList::Loading(Job::spawn(ctx, move || {
+            tts::list_voices(&key, VOICE_LANGUAGES).map_err(|e| e.to_string())
+        }));
     }
 
     /// Voix Pocket de la lecture (sa chaîne).

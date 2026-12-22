@@ -4,6 +4,7 @@
 //! [`super::assistant_page`]. Le fil (`crate::assistant::runner`) tourne
 //! fenêtre cachée.
 
+use super::job::Job;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,7 +31,7 @@ const QUOTE_CHARS: usize = 90;
 pub(super) type TriageVerdict = Result<(f64, Duration, bool), String>;
 
 /// Essai du modèle de décision, vide tant qu'il tourne.
-type TriageCheck = Arc<Mutex<Option<TriageVerdict>>>;
+type TriageCheck = Job<TriageVerdict>;
 
 #[derive(Default)]
 pub(super) struct AssistantUi {
@@ -418,22 +419,15 @@ impl VoxApp {
         let Ok(ep) = self.cfg.assistant.triage.endpoint(&self.cfg.services) else {
             return;
         };
-        let slot = TriageCheck::default();
-        let (out, ctx, sent) = (slot.clone(), ctx.clone(), ep.clone());
-        std::thread::spawn(move || {
-            let ep = sent;
+        let tried = (ep.model.clone(), ep.service.clone());
+        let check = Job::spawn(ctx, move || {
             let client = TriageClient::new(&ep, KeyRef::of(&ep).resolve());
             let started = Instant::now();
-            let result = client
+            client
                 .judge(triage::SAMPLE)
-                .map(|p| (p, started.elapsed(), client.keeps(p)));
-            if let Ok(mut r) = out.lock() {
-                *r = Some(result);
-            }
-            super::wake(&ctx);
+                .map(|p| (p, started.elapsed(), client.keeps(p)))
         });
-        let tried = (ep.model.clone(), ep.service.clone());
-        self.assistant.triage_check = Some((tried, slot));
+        self.assistant.triage_check = Some((tried, check));
     }
 
     /// Essai du tri, s'il porte sur le modèle choisi : `Some(None)` tant
@@ -444,7 +438,7 @@ impl VoxApp {
         if tried.0 != t.model.trim() || tried.1 != t.service {
             return None;
         }
-        check.lock().ok().map(|r| r.clone())
+        Some(check.result())
     }
 
     /// Règle le seuil du choix, ou de son secours.

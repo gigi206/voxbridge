@@ -36,6 +36,7 @@ mod devices;
 mod dictation;
 mod dictation_page;
 mod file_list;
+mod job;
 mod keep;
 mod languages;
 mod local_models;
