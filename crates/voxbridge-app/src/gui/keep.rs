@@ -22,7 +22,7 @@ use super::assistant::about_reply;
 use super::assistant_page::card_kind;
 use super::conversation_page::popup_under;
 use super::subtitles::Phase;
-use crate::i18n::tr;
+use crate::i18n::{colon, io_reason, tr};
 use crate::icons;
 use crate::kit::{self, Button};
 use crate::overlay::AnswerState;
@@ -148,6 +148,8 @@ pub(super) struct Keep {
     kept: Contents,
     /// Le fichier de `last` n'a pas pu s'ouvrir.
     open_error: Option<String>,
+    /// Une bulle vient de dire l'échec : la ligne sous les boutons se tait.
+    told: bool,
     quit: Quit,
 }
 
@@ -236,6 +238,11 @@ fn file_stem(started: Option<chrono::DateTime<chrono::Local>>) -> String {
     )
 }
 
+/// « chemin : pourquoi ».
+fn file_error(path: &Path, e: &std::io::Error) -> String {
+    format!("{}{}{}", path.display(), colon(), io_reason(e))
+}
+
 /// Écrit `content` dans `dir` sous un nom libre (`stem`.srt, `stem`-2.srt…) :
 /// jamais par-dessus un fichier existant.
 fn save_new(dir: &Path, stem: &str, ext: &str, content: &str) -> Result<PathBuf, String> {
@@ -253,12 +260,12 @@ fn save_new(dir: &Path, stem: &str, ext: &str, content: &str) -> Result<PathBuf,
                     Err(e) => {
                         // Un fichier tronqué ne reste pas sous ce nom.
                         let _ = std::fs::remove_file(&path);
-                        Err(format!("{} : {e}", path.display()))
+                        Err(file_error(&path, &e))
                     }
                 };
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("{} : {e}", path.display())),
+            Err(e) => return Err(file_error(&path, &e)),
         }
     }
     let dir = dir.display();
@@ -650,6 +657,7 @@ impl VoxApp {
             if let Some(Err(e)) = &self.keep.last {
                 ui.add_space(6.0);
                 kit::callout(ui, pal().warn, e);
+                self.keep.told = true;
             }
             ui.add_space(6.0);
             if clear {
@@ -674,8 +682,13 @@ impl VoxApp {
         let path = match &self.keep.last {
             None => return,
             Some(Err(e)) => {
-                ui.add_space(6.0);
-                kit::callout(ui, pal().warn, e);
+                // Une fois suffit : la bulle ou la question de quitter, devant
+                // la page, le disent déjà.
+                let told = std::mem::take(&mut self.keep.told);
+                if !told && self.keep.quit == Quit::No {
+                    ui.add_space(6.0);
+                    kit::callout(ui, pal().warn, e);
+                }
                 return;
             }
             Some(Ok(path)) => path.clone(),

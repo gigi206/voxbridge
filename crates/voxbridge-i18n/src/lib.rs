@@ -92,6 +92,29 @@ pub fn colon() -> &'static str {
     tr(" : ", ": ", "：")
 }
 
+/// Pourquoi un fichier ne s'écrit ou ne se lit pas, dans la langue en
+/// service ; les causes rares gardent le texte du système.
+pub fn io_reason(e: &std::io::Error) -> String {
+    use std::io::ErrorKind as Kind;
+    let known = match e.kind() {
+        Kind::PermissionDenied => tr("accès refusé", "permission denied", "没有访问权限"),
+        Kind::NotFound => tr(
+            "fichier ou dossier introuvable",
+            "file or folder not found",
+            "找不到文件或文件夹",
+        ),
+        Kind::StorageFull => tr("disque plein", "disk full", "磁盘已满"),
+        Kind::QuotaExceeded => tr(
+            "quota de disque dépassé",
+            "disk quota exceeded",
+            "超出磁盘配额",
+        ),
+        Kind::ReadOnlyFilesystem => tr("disque en lecture seule", "read-only disk", "磁盘为只读"),
+        _ => return e.to_string(),
+    };
+    known.to_owned()
+}
+
 /// Nombre écrit dans la langue en service : virgule décimale en français,
 /// point ailleurs.
 pub fn number(value: f64, decimals: usize) -> String {

@@ -9,7 +9,7 @@
 //! manquante ailleurs passe inaperçue.
 
 use voxbridge_core::config::InterfaceLanguage;
-pub use voxbridge_core::i18n::{Ui, colon, number, seconds, tr, ui};
+pub use voxbridge_core::i18n::{Ui, colon, io_reason, number, seconds, tr, ui};
 
 /// Langue choisie (forcée, ou celle du système), mise en service.
 pub fn apply(choice: InterfaceLanguage) -> Ui {
