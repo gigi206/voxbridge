@@ -61,11 +61,7 @@ impl Speaker {
 /// Voix choisie pour un texte en `lang` (siwis hors du français : Pocket,
 /// annoncé à l'écran) ; jamais une autre à sa place.
 pub fn chosen(choice: LocalVoice, lang: &Lang, pocket_voice: &str) -> Option<Speaker> {
-    let choice = match choice {
-        LocalVoice::Siwis if lang.primary() != "fr" => LocalVoice::Pocket,
-        voice => voice,
-    };
-    Speaker::new(choice, lang, pocket_voice)
+    Speaker::new(choice.for_language(lang), lang, pocket_voice)
 }
 
 /// La voix choisie et son dossier, si elle est téléchargée.

@@ -126,7 +126,6 @@ enum Command {
     StopRecordMic(u32, mpsc::Sender<()>),
     StopOutgoing(mpsc::Sender<()>),
     StopIncoming(mpsc::Sender<()>),
-    StopStreams(mpsc::Sender<()>),
     Quit,
 }
 
@@ -380,11 +379,6 @@ impl PwThread {
     /// Arrête le flux entrant ; les applications redirigées retrouvent leur routage.
     pub fn stop_incoming(&self) -> Result<(), AudioError> {
         self.request(Command::StopIncoming)
-    }
-
-    /// Arrête tous les flux ; les applications redirigées retrouvent leur routage.
-    pub fn stop_streams(&self) -> Result<(), AudioError> {
-        self.request(Command::StopStreams)
     }
 }
 
@@ -776,28 +770,6 @@ fn run(
     let streams: Rc<RefCell<Vec<Keepalive>>> = Rc::default();
     // Lecture à voix haute, indépendante des deux sens de traduction.
     let speech: Rc<RefCell<Option<Keepalive>>> = Rc::default();
-    // Arrête tous les flux et rend aux applications leur routage.
-    let release = {
-        let (g, m, sess, mic_c, subs_c, s, speech_c, closing_c) = (
-            graph.clone(),
-            metadata.clone(),
-            session.clone(),
-            mic.clone(),
-            subtitles.clone(),
-            streams.clone(),
-            speech.clone(),
-            closing.clone(),
-        );
-        move || {
-            finish_closing(&g, &closing_c, true);
-            stop_session(&m, &sess);
-            *mic_c.borrow_mut() = Mics::default();
-            subs_c.borrow_mut().running.clear();
-            s.borrow_mut().clear();
-            *speech_c.borrow_mut() = None;
-        }
-    };
-    let release_c = release.clone();
     let speech_c = speech.clone();
     let (ml, core_c, g, s, m, sess, mic_c, closing_c, subs_c) = (
         mainloop.clone(),
@@ -985,14 +957,7 @@ fn run(
             let _ = reply.send(());
         }
         Command::StopIncoming(reply) => begin_stop_incoming(&m, &sess, &g, &closing_c, reply),
-        Command::StopStreams(reply) => {
-            release_c();
-            let _ = reply.send(());
-        }
-        Command::Quit => {
-            release_c();
-            ml.quit();
-        }
+        Command::Quit => ml.quit(),
     });
     // Vérification de secours de l'arrêt différé (délai maximal).
     // Sert aussi à retenter la reconnexion du micro revenu.
@@ -1009,7 +974,12 @@ fn run(
     let _ = ready.send(Ok(cleaned));
     mainloop.run();
     // Après `Quit` ou une perte de connexion : défaire ce qui resterait.
-    release();
+    finish_closing(&graph, &closing, true);
+    stop_session(&metadata, &session);
+    *mic.borrow_mut() = Mics::default();
+    subtitles.borrow_mut().running.clear();
+    streams.borrow_mut().clear();
+    *speech.borrow_mut() = None;
     // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
     let _ = roundtrip(&mainloop, &core, &lost);
 }

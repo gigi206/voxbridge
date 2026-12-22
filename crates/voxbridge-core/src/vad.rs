@@ -101,10 +101,6 @@ impl Vad {
         self.silence_samples * 1000 / u64::from(self.cfg.sample_rate)
     }
 
-    pub fn noise_floor_dbfs(&self) -> f32 {
-        self.floor_dbfs
-    }
-
     pub fn reset(&mut self) {
         *self = Self::new(self.cfg);
     }

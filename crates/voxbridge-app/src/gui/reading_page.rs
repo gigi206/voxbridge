@@ -122,10 +122,9 @@ impl VoxApp {
     /// Pocket lit à sa place ailleurs.
     /// La voix locale qui lirait (Pocket si la chaîne n'en a pas encore).
     fn local_voice_used(&self) -> LocalVoice {
-        match local_choice(&self.reading_step()).unwrap_or(LocalVoice::Pocket) {
-            LocalVoice::Siwis if self.cfg.reader.language.primary() != "fr" => LocalVoice::Pocket,
-            voice => voice,
-        }
+        local_choice(&self.reading_step())
+            .unwrap_or(LocalVoice::Pocket)
+            .for_language(&self.cfg.reader.language)
     }
 
     /// La page entière.
@@ -772,12 +771,11 @@ impl VoxApp {
         }
         ui.add_space(6.0);
         kit::list_label(ui, tr!("reading_page.then_on_this_computer_2"));
-        let french = self.cfg.reader.language.primary() == "fr";
         let current = local_choice(&step);
         for voice in [LocalVoice::Pocket, LocalVoice::Siwis] {
             let engine = EngineId::from(voice);
             let pick = Pick::engine(engine.clone());
-            let usable = voice == LocalVoice::Pocket || french;
+            let usable = voice.for_language(&self.cfg.reader.language) == voice;
             let badge = if usable {
                 self.pick_badge(&cs, Slot::Voice, &pick)
             } else {

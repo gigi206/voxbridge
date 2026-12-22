@@ -572,7 +572,6 @@ pub(super) fn state_text(state: &State) -> String {
         State::NoKey => tr!("chain.key_missing").into(),
         State::NotListed => tr!("chain.no_longer_offered").into(),
         State::Refused => tr!("chain.refused_with_this_key").into(),
-        State::Unreachable(_) => tr!("chain.unreachable").into(),
         State::Incomplete => tr!("chain.incomplete").into(),
         State::ServiceGone => tr!("common.service_removed").into(),
         State::WrongKind => tr!("chain.not_made_for_this").into(),

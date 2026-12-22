@@ -388,6 +388,17 @@ pub enum LocalVoice {
 }
 
 impl LocalVoice {
+    /// La voix qui lit vraiment `lang` : siwis ne lit que le français, Pocket
+    /// la remplace ailleurs.
+    pub fn for_language(self, lang: &Lang) -> Self {
+        match self {
+            Self::Siwis if lang.primary() != "fr" => Self::Pocket,
+            voice => voice,
+        }
+    }
+}
+
+impl LocalVoice {
     pub const ALL: [Self; 2] = [Self::Pocket, Self::Siwis];
 
     pub fn label(self) -> &'static str {
@@ -435,17 +446,6 @@ impl Default for ReaderConfig {
             language: Lang::new("fr"),
             pocket_voice: POCKET_DEFAULT_VOICE.to_owned(),
             output: None,
-        }
-    }
-}
-
-impl ReaderConfig {
-    /// Voix locale préférée pour la langue choisie : siwis ne lit que le
-    /// français, Pocket la remplace ailleurs.
-    pub fn preferred_local_voice(&self) -> LocalVoice {
-        match self.local_voice {
-            LocalVoice::Siwis if self.language.primary() != "fr" => LocalVoice::Pocket,
-            voice => voice,
         }
     }
 }
@@ -1725,12 +1725,18 @@ mod tests {
             local_voice: LocalVoice::Siwis,
             ..ReaderConfig::default()
         };
-        assert_eq!(siwis.preferred_local_voice(), LocalVoice::Siwis);
+        assert_eq!(
+            siwis.local_voice.for_language(&siwis.language),
+            LocalVoice::Siwis
+        );
         let german = ReaderConfig {
             language: Lang::new("de"),
             ..siwis
         };
-        assert_eq!(german.preferred_local_voice(), LocalVoice::Pocket);
+        assert_eq!(
+            german.local_voice.for_language(&german.language),
+            LocalVoice::Pocket
+        );
         assert_eq!(cfg.gemini.model, "gemini-3.5-live-translate-preview");
         assert_eq!(
             cfg.gemini.tts_models,

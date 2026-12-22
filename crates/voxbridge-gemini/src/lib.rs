@@ -17,8 +17,6 @@ macro_rules! rest_base {
     };
 }
 
-pub const API_VERSION: &str = api_version!();
-
 pub mod assist;
 pub mod engine;
 mod http;
