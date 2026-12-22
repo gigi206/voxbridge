@@ -443,11 +443,11 @@ mod tests {
         assert!(local(LocalAsr::Cohere, Some("en")).is_empty());
         assert!(matches!(
             local(LocalAsr::Cohere, None)[..],
-            [Issue::LocalListenNeedsLanguage("Cohere")]
+            [Issue::LocalListenNeedsLanguage("Cohere Transcribe")]
         ));
         assert!(matches!(
             local(LocalAsr::Cohere, Some("ru"))[..],
-            [Issue::LocalListenLanguage("Cohere", _)]
+            [Issue::LocalListenLanguage("Cohere Transcribe", _)]
         ));
         assert!(matches!(
             local(LocalAsr::Nemotron, Some("el"))[..],

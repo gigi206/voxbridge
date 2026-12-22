@@ -140,7 +140,7 @@ impl Hearing {
         let models = SubtitleModels::Nemotron(nemotron);
         Ok(Engine::Local(
             Box::new(LocalSubtitles::new(models, subtitle_vad()?, &lang)),
-            "Nemotron",
+            LocalAsr::Nemotron.name(),
         ))
     }
 
@@ -157,7 +157,7 @@ impl Hearing {
         };
         Ok(Engine::Local(
             Box::new(LocalSubtitles::new(models, vad, &lang)),
-            "Cohere",
+            LocalAsr::Cohere.name(),
         ))
     }
 

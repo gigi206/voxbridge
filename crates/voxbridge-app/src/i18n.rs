@@ -130,8 +130,8 @@ pub fn asr_model(model: voxbridge_sherpa::asr::AsrModel) -> &'static str {
     use voxbridge_sherpa::asr::AsrModel;
     match model {
         AsrModel::Nemotron => "Nemotron",
-        AsrModel::Cohere => "Cohere",
-        AsrModel::CohereNano => "Cohere Nano",
+        AsrModel::Cohere => "Cohere Transcribe",
+        AsrModel::CohereNano => "Cohere Transcribe Nano",
         AsrModel::Silero => tr!("i18n.silero_speech_detector"),
         AsrModel::Speakers => tr!("i18n.titanet_voiceprint_model"),
         AsrModel::Diarizer => tr!("i18n.nemotron_3_diarization_speaker_tracking_model"),

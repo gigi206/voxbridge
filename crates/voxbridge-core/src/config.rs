@@ -474,7 +474,7 @@ pub enum LocalAsr {
 impl LocalAsr {
     pub fn name(self) -> &'static str {
         match self {
-            LocalAsr::Cohere => "Cohere",
+            LocalAsr::Cohere => "Cohere Transcribe",
             LocalAsr::Nemotron => "Nemotron",
         }
     }
