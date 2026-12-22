@@ -448,8 +448,8 @@ fn serving(c: &Chain, slot: Slot) -> Result<&Step, Unrepresentable> {
     c.on(slot).ok_or(Unrepresentable::Missing(slot))
 }
 
-/// Modèle de transcription Gemini, s'il sert (en sommeil, il ne s'écrit
-/// pas : la dictée et les sous-titres le partagent, [`apply`]).
+/// La conversation dans la configuration : écoute, traduction, interlocuteurs
+/// et modèles de l'assistant.
 fn apply_conversation(cfg: &mut AppConfig, c: &Chain) -> Result<(), Unrepresentable> {
     let listen = serving(c, Slot::Listen)?;
     let engine = match listen.pick.engine {

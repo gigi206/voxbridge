@@ -118,9 +118,8 @@ impl VoxApp {
             .unwrap_or_default()
     }
 
-    /// La voix locale qui lit vraiment : siwis ne lit que le français,
-    /// Pocket lit à sa place ailleurs.
-    /// La voix locale qui lirait (Pocket si la chaîne n'en a pas encore).
+    /// La voix locale qui lirait : celle de la chaîne (Pocket si elle n'en a
+    /// pas encore), et Pocket à la place de siwis hors du français.
     fn local_voice_used(&self) -> LocalVoice {
         local_choice(&self.reading_step())
             .unwrap_or(LocalVoice::Pocket)
@@ -881,8 +880,6 @@ fn short_voice_id(id: &str) -> &str {
     }
 }
 
-/// Liste des voix d'un modèle (Gemini, service), cherchée quand elle est
-/// longue.
 /// Les 27 voix Pocket, cherchables, celles de `language` d'abord ; la voix
 /// cliquée.
 pub(super) fn pocket_voice_list(
@@ -919,6 +916,8 @@ pub(super) fn pocket_voice_list(
     clicked.map(|&(voice, ..)| voice)
 }
 
+/// Liste des voix d'un modèle (Gemini, service), cherchée quand elle est
+/// longue.
 fn voice_list<'a>(key: &'a str, hint: &'a str) -> SearchedList<'a> {
     SearchedList {
         key,

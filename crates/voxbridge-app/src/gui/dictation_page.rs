@@ -983,7 +983,6 @@ fn section(ui: &mut Ui, title: &str, sub: &str) {
     ui.add(egui::Label::new(RichText::new(sub).font(regular(13.5)).color(p.sub)).wrap());
 }
 
-/// Une remarque dans une liste ouverte.
 /// Niveau du micro pendant l'appui.
 fn meter(ui: &mut Ui, level: f32) {
     let p = pal();
@@ -1084,7 +1083,6 @@ fn off_tile(slot: Slot) -> Tile {
     }
 }
 
-/// Nom du moteur tel que le service le donne quand il est prêt.
 /// Premier relais de cet ordinateur derrière l'écoute.
 fn local_relay(s: &DictationSettings) -> Option<LocalAsr> {
     s.relays.iter().find_map(Listener::local)

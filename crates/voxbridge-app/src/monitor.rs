@@ -223,7 +223,6 @@ pub fn stats_line(stats: &FlowStats, output_rate: u32) -> String {
     }
 }
 
-/// Fait tourner un sens en ligne de commande jusqu'à Ctrl+C ou l'échéance.
 /// Objets d'un type dans le graphe PipeWire (`pw-cli ls Node`, `ls Link`).
 fn count_pw_objects(kind: &str) -> Result<usize> {
     let out = std::process::Command::new("pw-cli")
@@ -341,6 +340,7 @@ pub fn run_cycles(
     Ok(())
 }
 
+/// Fait tourner un sens en ligne de commande jusqu'à Ctrl+C ou l'échéance.
 pub fn run_cli(
     side: Side,
     cfg: AppConfig,

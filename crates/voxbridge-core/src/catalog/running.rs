@@ -94,7 +94,6 @@ pub fn assistant(chain: &Chain) -> Vec<Step> {
     steps
 }
 
-/// Étapes du son qui servent d'après la configuration actuelle.
 /// Langues d'une activité d'après la configuration actuelle.
 pub fn langs(cfg: &AppConfig, activity: Activity) -> Langs {
     let flow = |side| {

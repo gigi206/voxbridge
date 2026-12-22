@@ -193,7 +193,6 @@ impl VoxApp {
         }
     }
 
-    /// Ce qui manque à un choix, en une pastille.
     /// Pastille d'un choix pris hors des listes du registre (le relais de la
     /// dictée) : où vont ses données s'il peut servir, sinon ce qui manque.
     pub(in crate::gui) fn pick_badge(
@@ -222,6 +221,7 @@ impl VoxApp {
         }
     }
 
+    /// Ce qui manque à un choix, en une pastille.
     pub(in crate::gui) fn availability_badge(
         &mut self,
         a: &Availability,

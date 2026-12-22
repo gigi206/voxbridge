@@ -1153,7 +1153,6 @@ impl VoxApp {
 
 // ------------------------------------------------------------------ vues
 
-/// Taille de la fenêtre au lancement ; développement :
 /// Développement : `VOXBRIDGE_SCROLL=1200` tient la page défilée de tant
 /// de points (captures du bas d'une page longue ; le défilement est figé).
 fn dev_scroll() -> Option<f32> {
@@ -1161,6 +1160,7 @@ fn dev_scroll() -> Option<f32> {
     *Y.get_or_init(|| std::env::var("VOXBRIDGE_SCROLL").ok()?.parse().ok())
 }
 
+/// Taille de la fenêtre au lancement ; développement :
 /// `VOXBRIDGE_WINDOW=900x600` (captures à la taille minimale).
 fn window_size() -> [f32; 2] {
     std::env::var("VOXBRIDGE_WINDOW")

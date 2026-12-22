@@ -820,14 +820,14 @@ impl Transcript {
         }
     }
 
-    /// Nom d'un segment dans un fichier exporté, dans la langue de
-    /// l'interface ; avec son activité si une autre a écrit la même voix
-    /// (`shared`, de [`Self::shared_voices`]).
     /// Qui parle, tel qu'on l'écrit dans un fichier.
     pub fn who(&self, e: &Entry) -> String {
         display_label(&self.label(e), false)
     }
 
+    /// Nom d'un segment dans un fichier exporté, dans la langue de
+    /// l'interface ; avec son activité si une autre a écrit la même voix
+    /// (`shared`, de [`Self::shared_voices`]).
     fn exported_label(&self, e: &Entry, shared: [bool; 2]) -> String {
         let label = display_label(&self.label(e), false);
         if shared[e.voice().index()] {

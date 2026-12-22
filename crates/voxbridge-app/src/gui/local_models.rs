@@ -655,13 +655,13 @@ impl VoxApp {
         }
     }
 
-    /// Le tri de l'assistant passe par le d3-mini que voxbridge lance.
     /// La dictée, activée, traduit avec Hy-MT3.
     fn dictation_translates(&self) -> bool {
         self.dictation.running()
             && usages::dictation_parts(&self.cfg, &self.chains).contains(&LocalPart::HyMt3)
     }
 
+    /// Le tri de l'assistant passe par le d3-mini que voxbridge lance.
     fn triage_runs_d3_mini(&self) -> bool {
         usages::usages(&self.cfg, &self.chains)
             .iter()
@@ -732,7 +732,6 @@ impl VoxApp {
         );
     }
 
-    /// Ligne d'un modèle local : état, Télécharger (tailles) ou Supprimer.
     /// « Supprimer … ? » : la suppression n'a lieu qu'après confirmation.
     pub(super) fn local_delete_modal(&mut self, ctx: &egui::Context) {
         use crate::i18n::tr;
