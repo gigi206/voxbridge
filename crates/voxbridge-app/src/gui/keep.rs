@@ -324,11 +324,14 @@ impl VoxApp {
             let t = self.seance.transcript();
             in_progress(&lock_transcript(&t))
         };
+        if speaking || self.recap_awaited() {
+            return true;
+        }
         let s = &self.cfg.subtitles;
         let wanted = self
             .contents()
             .written(Format::Text, s.export_recap, s.export_assistant);
-        speaking || self.recap_awaited() || !wanted.within(&self.keep.kept)
+        !wanted.within(&self.keep.kept)
     }
 
     /// Ce qu'effacer perdrait sans le compter : non coché, et dans aucun
