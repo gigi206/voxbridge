@@ -109,14 +109,7 @@ impl VoxApp {
             return;
         }
         let Some(folder) = folder(&self.cfg.recording) else {
-            self.recording.errors = vec![
-                tr!(
-                    "Aucun dossier où enregistrer.",
-                    "No folder to record into.",
-                    "没有可用于录音的文件夹。",
-                )
-                .to_owned(),
-            ];
+            self.recording.errors = vec![tr!("gui_record.no_folder_to_record_into").to_owned()];
             return;
         };
         let started = self.seance.started_at().unwrap_or_else(chrono::Local::now);
@@ -146,15 +139,11 @@ impl VoxApp {
             let resp = kit::button(
                 ui,
                 icons::RECORD,
-                tr!("Enregistrer le son", "Record the sound", "录音"),
+                tr!("gui_record.record_the_sound"),
                 Button::Small,
                 true,
             )
-            .on_hover_text(tr!(
-                "Garde le son écouté (micro, application) dans des fichiers, pour le retravailler plus tard.",
-                "Keeps the sound being listened to (microphone, app) in files, to work on it later.",
-                "将正在收听的声音（麦克风、应用）保存为文件，供以后处理。",
-            ));
+            .on_hover_text(tr!("gui_record.keeps_the_sound_being_listened_to"));
             if resp.clicked() {
                 self.recording.asking = Some(place);
             }
@@ -162,15 +151,12 @@ impl VoxApp {
         };
         let text = match recorder.since() {
             Some(since) if recorder.live() > 0 => clock(since.elapsed().as_secs()),
-            _ => tr!("En attente d'un son", "Waiting for sound", "等待声音").to_owned(),
+            _ => tr!("gui_record.waiting_for_sound").to_owned(),
         };
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(500));
-        let resp = kit::button(ui, icons::STOP, &text, Button::SmallStop, true).on_hover_text(tr!(
-            "Le son s'enregistre. Cliquer pour arrêter.",
-            "The sound is being recorded. Click to stop.",
-            "正在录音。点击停止。",
-        ));
+        let resp = kit::button(ui, icons::STOP, &text, Button::SmallStop, true)
+            .on_hover_text(tr!("gui_record.the_sound_is_being_recorded_click"));
         if resp.clicked() {
             self.stop_recording();
         }
@@ -188,52 +174,26 @@ impl VoxApp {
             ctx,
             "enregistrer_le_son",
             420.0,
-            tr!("Enregistrer le son ?", "Record the sound?", "要录音吗？"),
+            tr!("gui_record.record_the_sound_2"),
             |ui| {
                 kit::modal_text(
                     ui,
-                    tr!(
-                        "Tout ce qui est écouté (micro, application) s'enregistre, un fichier par son, jusqu'à ce que vous arrêtiez.",
-                        "Everything listened to (microphone, app) is recorded, one file per sound, until you stop.",
-                        "所有正在收听的声音（麦克风、应用）都会录下，每个声音一个文件，直到您停止。",
-                    ),
+                    tr!("gui_record.everything_listened_to_microphone_app_is"),
                     false,
                 );
-                kit::modal_text(
-                    ui,
-                    &tr!(
-                        format!("{format}, dans {folder} (modifiable dans Réglages)."),
-                        format!("{format}, in {folder} (can be changed in Settings)."),
-                        format!("{format}，保存在 {folder}（可在“设置”中修改）。"),
-                    ),
-                    true,
-                );
-                kit::modal_warning(
-                    ui,
-                    tr!(
-                        "Prévenez les personnes enregistrées : dans beaucoup de pays, dont la France, enregistrer une conversation privée sans leur accord est interdit.",
-                        "Tell the people being recorded: in many countries, including France, recording a private conversation without their consent is illegal.",
-                        "请告知被录音的人：在包括法国在内的许多国家，未经同意录制私人谈话是违法的。",
-                    ),
-                );
+                kit::modal_text(ui, &tr!("gui_record.in_can_be_changed_in_settings"), true);
+                kit::modal_warning(ui, tr!("gui_record.tell_the_people_being_recorded_in"));
             },
             |ui| {
                 let yes = kit::button(
                     ui,
                     icons::RECORD,
-                    tr!("Enregistrer", "Record", "开始录音"),
+                    tr!("gui_record.record"),
                     Button::Confirm,
                     true,
                 )
                 .clicked();
-                let no = kit::button(
-                    ui,
-                    "",
-                    tr!("Annuler", "Cancel", "取消"),
-                    Button::Quiet,
-                    true,
-                )
-                .clicked();
+                let no = kit::button(ui, "", tr!("common.cancel"), Button::Quiet, true).clicked();
                 (yes, no)
             },
         );
@@ -272,36 +232,21 @@ impl VoxApp {
             .parent()
             .map(|f| f.display().to_string())
             .unwrap_or_default();
-        let text = tr!(
-            format!("Son enregistré : {}", names.join(", ")),
-            format!("Sound recorded: {}", names.join(", ")),
-            format!("已录音：{}", names.join("、")),
-        );
+        let files = names.join(tr!("common.list_separator"));
+        let text = tr!("gui_record.sound_recorded", files = files);
         let mut open = false;
         let mut dismiss = false;
         let mut analyze = false;
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                dismiss = kit::button(
-                    ui,
-                    "",
-                    tr!("Fermer", "Dismiss", "关闭"),
-                    Button::Small,
-                    true,
-                )
-                .clicked();
-                open = kit::button(
-                    ui,
-                    "",
-                    tr!("Ouvrir le dossier", "Open the folder", "打开文件夹"),
-                    Button::Small,
-                    true,
-                )
-                .clicked();
+                dismiss =
+                    kit::button(ui, "", tr!("gui_record.dismiss"), Button::Small, true).clicked();
+                open = kit::button(ui, "", tr!("common.open_the_folder"), Button::Small, true)
+                    .clicked();
                 analyze = kit::button(
                     ui,
                     "",
-                    tr!("Analyser", "Analyze", "分析"),
+                    tr!("common.analyze"),
                     Button::Small,
                     !self.analysis.running(),
                 )
@@ -333,12 +278,8 @@ impl VoxApp {
     pub(super) fn recording_section(&mut self, ui: &mut Ui) {
         kit::section_head(
             ui,
-            tr!("Enregistrement du son", "Sound recording", "录音"),
-            tr!(
-                "L'interrupteur est dans la barre de titre ; rien ne s'enregistre de lui-même.",
-                "The switch is in the title bar; nothing records by itself.",
-                "开关位于标题栏；不会自动录音。",
-            ),
+            tr!("gui_record.sound_recording"),
+            tr!("gui_record.the_switch_is_in_the_title"),
             0.0,
             |_| {},
         );
@@ -346,26 +287,14 @@ impl VoxApp {
         let mut cfg = self.cfg.recording.clone();
         kit::group(ui, |ui| {
             let sub = match cfg.format {
-                RecordFormat::Opus => tr!(
-                    "Les fichiers les plus petits, fait pour la voix.",
-                    "The smallest files, made for speech.",
-                    "文件最小，专为语音设计。",
-                ),
-                RecordFormat::Mp3 => tr!(
-                    "Lisible partout, fichiers plus gros qu'en Opus.",
-                    "Plays everywhere, files larger than Opus.",
-                    "到处都能播放，文件比 Opus 大。",
-                ),
-                RecordFormat::Flac => tr!(
-                    "Sans perte : les fichiers les plus gros.",
-                    "Lossless: the largest files.",
-                    "无损：文件最大。",
-                ),
+                RecordFormat::Opus => tr!("gui_record.the_smallest_files_made_for_speech"),
+                RecordFormat::Mp3 => tr!("gui_record.plays_everywhere_files_larger_than_opus"),
+                RecordFormat::Flac => tr!("gui_record.lossless_the_largest_files"),
             };
             kit::row(
                 ui,
                 icons::RECORD,
-                tr!("Format", "Format", "格式"),
+                tr!("gui_record.format"),
                 sub,
                 340.0,
                 |ui| {
@@ -395,12 +324,8 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::HARD_DRIVES,
-                tr!("Dossier", "Folder", "文件夹"),
-                tr!(
-                    "Vide : le dossier Documents. Rien n'y est jamais remplacé.",
-                    "Empty: the Documents folder. Nothing there is ever replaced.",
-                    "留空：“文档”文件夹。其中的文件永远不会被覆盖。",
-                ),
+                tr!("gui_record.folder"),
+                tr!("gui_record.empty_the_documents_folder_nothing_there"),
                 340.0,
                 |ui| {
                     ui.add(

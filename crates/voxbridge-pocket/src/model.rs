@@ -116,12 +116,7 @@ fn voice_state(path: &Path) -> Result<VoiceState, String> {
             .ok()
             .map(i64::from_le_bytes);
         if cache.dtype() != safetensors::Dtype::F32 || used != Some(len as i64) {
-            return Err(tr!(
-                "voix inattendue : format de l'état",
-                "unexpected voice: state format",
-                "语音格式异常：状态格式不符",
-            )
-            .into());
+            return Err(tr!("pocket_model.unexpected_voice_state_format").into());
         }
         let (floats, _) = cache.data().as_chunks::<4>();
         let values: Vec<f32> = floats.iter().map(|b| f32::from_le_bytes(*b)).collect();
@@ -267,13 +262,9 @@ impl PocketVoice {
                 Ok(())
             })();
             drop(tx);
-            let decoded = decoder.join().unwrap_or_else(|_| {
-                Err(xn::Error::msg(tr!(
-                    "le décodeur a planté",
-                    "the decoder crashed",
-                    "解码器崩溃",
-                )))
-            });
+            let decoded = decoder
+                .join()
+                .unwrap_or_else(|_| Err(xn::Error::msg(tr!("pocket_model.the_decoder_crashed"))));
             generated.and(decoded).map_err(error)
         })?;
         Ok(!stopped.into_inner())

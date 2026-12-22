@@ -184,13 +184,9 @@ impl Hearing {
     fn untranslated(&self) -> &'static str {
         match &self.translate {
             Some(target) if local_translation::missing(target).is_some() => {
-                tr!(", sans traduction", ", without translation", "，不翻译")
+                tr!("subtitles_listening.without_translation")
             }
-            Some(_) => tr!(
-                ", traduit sur cette machine (Hy-MT3)",
-                ", translated on this computer (Hy-MT3)",
-                "，在本机翻译（Hy-MT3）",
-            ),
+            Some(_) => tr!("subtitles_listening.translated_on_this_computer_hy_mt3"),
             None => "",
         }
     }
@@ -206,11 +202,7 @@ impl Hearing {
             Err(e) if self.engine == SubtitleEngine::Gemini && self.fallback => {
                 let engine = self.relay().map_err(|l| format!("{e} ; relais : {l}"))?;
                 let (name, rest) = (engine.name(), self.untranslated());
-                notices.push(tr!(
-                    format!("Gemini indisponible ({e}) : {name} prend le relais{rest}"),
-                    format!("Gemini unavailable ({e}): {name} takes over{rest}"),
-                    format!("Gemini 不可用（{e}）：由 {name} 接替{rest}"),
-                ));
+                notices.push(tr!("subtitles_listening.gemini_unavailable_takes_over"));
                 Ok(engine)
             }
             other => other,
@@ -238,11 +230,7 @@ impl Engine {
     fn name(&self) -> &'static str {
         match self {
             Engine::Turns(..) | Engine::Gemini(..) => "Gemini",
-            Engine::Translate(_) => tr!(
-                "Gemini (traduction)",
-                "Gemini (translation)",
-                "Gemini（翻译）",
-            ),
+            Engine::Translate(_) => tr!("subtitles_listening.gemini_translation"),
             Engine::Local(_, name) => name,
         }
     }
@@ -1087,19 +1075,11 @@ impl Core {
                         self.engine_from = fed;
                         self.id_base = self.next_id;
                         let (name, rest) = (engine.name(), self.hearing.untranslated());
-                        self.notice(tr!(
-                            format!("Gemini arrêté ({error}) : {name} prend le relais{rest}"),
-                            format!("Gemini stopped ({error}): {name} takes over{rest}"),
-                            format!("Gemini 已停止（{error}）：由 {name} 接替{rest}"),
-                        ));
+                        self.notice(tr!("subtitles_listening.gemini_stopped_takes_over"));
                         self.engine_started(&mut engine, &mut Vec::new());
                     }
                     Some(Err(relay_error)) => {
-                        return self.fail(tr!(
-                            format!("{error} ; relais : {relay_error}"),
-                            format!("{error}; backup: {relay_error}"),
-                            format!("{error}；备用：{relay_error}"),
-                        ));
+                        return self.fail(tr!("subtitles_listening.backup"));
                     }
                     None => return self.fail(error),
                 }

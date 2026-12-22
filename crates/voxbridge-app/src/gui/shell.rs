@@ -52,11 +52,11 @@ impl Page {
             Page::Conversation => Activity::Conversation.title(),
             Page::Dictation => Activity::Dictation.title(),
             Page::Reading => Activity::Reading.title(),
-            Page::Files => tr!("Fichiers", "Files", "文件"),
-            Page::Workflows => tr!("Workflows", "Workflows", "工作流"),
-            Page::Models => tr!("Modèles et services", "Models and services", "模型与服务"),
-            Page::Settings => tr!("Réglages", "Settings", "设置"),
-            Page::Welcome => tr!("Bienvenue", "Welcome", "欢迎"),
+            Page::Files => tr!("common.files"),
+            Page::Workflows => tr!("common.workflows"),
+            Page::Models => tr!("shell.models_and_services"),
+            Page::Settings => tr!("common.settings"),
+            Page::Welcome => tr!("shell.welcome"),
         }
     }
 
@@ -191,12 +191,8 @@ impl VoxApp {
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
         kit::page_title(
             ui,
-            tr!("Réglages", "Settings", "设置"),
-            tr!(
-                "Langue et thème, le son, la superposition à l'écran, les raccourcis, et ce qui part en ligne.",
-                "Language and theme, sound, the on-screen overlay, the shortcuts, and what goes online.",
-                "语言和主题、声音、屏幕叠加、快捷键，以及哪些内容会上网。",
-            ),
+            tr!("common.settings"),
+            tr!("shell.language_and_theme_sound_the_on"),
         );
         ui.add_space(24.0);
         kit::group(ui, |ui| {
@@ -221,15 +217,9 @@ impl VoxApp {
         let p = theme::pal();
         let showing = self.overlay_preview.is_some();
         let (icon, label) = if showing {
-            (
-                icons::EYE_SLASH,
-                tr!("Cacher l'aperçu", "Hide the preview", "隐藏预览"),
-            )
+            (icons::EYE_SLASH, tr!("shell.hide_the_preview"))
         } else {
-            (
-                icons::EYE,
-                tr!("Voir un aperçu", "Show a preview", "显示预览"),
-            )
+            (icons::EYE, tr!("shell.show_a_preview"))
         };
         // Une session affiche déjà la sienne (qui suit les changements) :
         // pas de seconde fenêtre par-dessus.
@@ -237,27 +227,13 @@ impl VoxApp {
         let mut clicked = false;
         kit::section_head(
             ui,
-            tr!("Superposition", "Overlay", "屏幕叠加"),
-            tr!(
-                "Les sous-titres et les réponses de l'assistant, par-dessus les autres fenêtres, vidéo en plein écran comprise.",
-                "Subtitles and the assistant's answers, on top of other windows, full-screen video included.",
-                "字幕和助手的回答显示在其他窗口之上，包括全屏视频。",
-            ),
+            tr!("shell.overlay"),
+            tr!("shell.subtitles_and_the_assistants_answers_on"),
             190.0,
             |ui| {
-                clicked = kit::button(
-                    ui,
-                    icon,
-                    label,
-                    kit::Button::Quiet,
-                    showing || !session,
-                )
-                .on_disabled_hover_text(tr!(
-                    "Une session est en cours : sa superposition, si elle est affichée, suit vos changements.",
-                    "A session is running: its overlay, if shown, follows your changes.",
-                    "会话正在进行：如果它显示了屏幕叠加，会随您的更改变化。",
-                ))
-                .clicked();
+                clicked = kit::button(ui, icon, label, kit::Button::Quiet, showing || !session)
+                    .on_disabled_hover_text(tr!("shell.a_session_is_running_its_overlay"))
+                    .clicked();
             },
         );
         if clicked {
@@ -269,13 +245,13 @@ impl VoxApp {
         }
         ui.add_space(12.0);
         let sizes = [
-            (OverlaySize::Small, tr!("Petite", "Small", "小")),
-            (OverlaySize::Medium, tr!("Moyenne", "Medium", "中")),
-            (OverlaySize::Large, tr!("Grande", "Large", "大")),
+            (OverlaySize::Small, tr!("shell.small")),
+            (OverlaySize::Medium, tr!("shell.medium")),
+            (OverlaySize::Large, tr!("shell.large")),
         ];
         let positions = [
-            (OverlayPosition::Bottom, tr!("En bas", "Bottom", "底部")),
-            (OverlayPosition::Top, tr!("En haut", "Top", "顶部")),
+            (OverlayPosition::Bottom, tr!("shell.bottom")),
+            (OverlayPosition::Top, tr!("shell.top")),
         ];
         let size_width = kit::segmented_width(ui, &sizes.map(|(_, l)| l));
         let position_width = kit::segmented_width(ui, &positions.map(|(_, l)| l));
@@ -284,12 +260,8 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::TEXT_AA,
-                tr!("Taille", "Size", "大小"),
-                tr!(
-                    "Celle du texte ; la place prise à l'écran suit.",
-                    "The text's; the room taken on screen follows.",
-                    "文字的大小；在屏幕上占用的空间随之变化。",
-                ),
+                tr!("shell.size"),
+                tr!("shell.the_texts_the_room_taken_on"),
                 size_width,
                 |ui| {
                     kit::segmented(ui, &mut look.size, &sizes);
@@ -299,12 +271,8 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::ARROWS_DOWN_UP,
-                tr!("Position", "Position", "位置"),
-                tr!(
-                    "Au centre, contre le bas ou le haut de l'écran ; la réponse de l'assistant se met juste à côté.",
-                    "Centered, against the bottom or the top of the screen; the assistant's answer sits right next to it.",
-                    "居中，靠屏幕底部或顶部；助手的回答紧挨着字幕。",
-                ),
+                tr!("shell.position"),
+                tr!("shell.centered_against_the_bottom_or_the"),
                 position_width,
                 |ui| {
                     kit::segmented(ui, &mut look.position, &positions);
@@ -314,14 +282,7 @@ impl VoxApp {
         ui.add_space(10.0);
         match &self.overlay_preview_error {
             Some(e) => kit::callout(ui, p.warn, e),
-            None => kit::hint(
-                ui,
-                tr!(
-                    "Un changement s'applique aussitôt, même pendant une session.",
-                    "A change applies at once, even during a session.",
-                    "更改会立即生效，会话进行中也一样。",
-                ),
-            ),
+            None => kit::hint(ui, tr!("shell.a_change_applies_at_once_even")),
         }
     }
 
@@ -332,24 +293,14 @@ impl VoxApp {
         let line = Line {
             label: None,
             color: Color32::WHITE,
-            text: tr!(
-                "Voici la taille et la place des sous-titres.",
-                "This is the size and place of the subtitles.",
-                "这是字幕的大小和位置。",
-            )
-            .to_owned(),
+            text: tr!("shell.this_is_the_size_and_place").to_owned(),
             heard: None,
         };
         let answer = Answer {
             state: AnswerState::Done,
             update: false,
             title: String::new(),
-            text: tr!(
-                "Et voici celles des réponses de l'assistant.",
-                "And this is where the assistant's answers go.",
-                "这是助手回答的位置。",
-            )
-            .to_owned(),
+            text: tr!("shell.and_this_is_where_the_assistants").to_owned(),
         };
         let sent = overlay
             .send(&Order::Lines(vec![line]))
@@ -389,12 +340,8 @@ impl VoxApp {
         let p = theme::pal();
         kit::section_head(
             ui,
-            tr!("Raccourcis", "Shortcuts", "快捷键"),
-            tr!(
-                "Ils marchent depuis n'importe quelle fenêtre, si voxbridge a été ouvert depuis le menu des applications.",
-                "They work from any window, if voxbridge was opened from the applications menu.",
-                "只要 voxbridge 是从应用菜单打开的，它们在任何窗口中都可用。",
-            ),
+            tr!("shell.shortcuts"),
+            tr!("shell.they_work_from_any_window_if"),
             200.0,
             |ui| self.change_keys_button(ui),
         );
@@ -417,11 +364,7 @@ impl VoxApp {
                 ui,
                 icons::KEYBOARD,
                 Activity::Dictation.title(),
-                tr!(
-                    "Maintenir, parler, relâcher : le texte s'écrit là où se trouve le curseur.",
-                    "Hold, speak, let go: the text is written where the cursor is.",
-                    "按住、说话、松开：文字会写在光标所在处。",
-                ),
+                tr!("shell.hold_speak_let_go_the_text"),
                 dictation.as_deref(),
                 super::dictation_page::default_keys(),
                 declared,
@@ -430,12 +373,8 @@ impl VoxApp {
             shortcut_row(
                 ui,
                 icons::LIGHTBULB,
-                tr!("Demander à l'assistant", "Ask the assistant", "询问助手"),
-                tr!(
-                    "Une réponse à la dernière réplique, pendant que l'assistant tourne.",
-                    "An answer to the last line, while the assistant runs.",
-                    "助手运行时，针对最后一句话给出回答。",
-                ),
+                tr!("shell.ask_the_assistant"),
+                tr!("shell.an_answer_to_the_last_line"),
                 assistant.as_deref(),
                 "Ctrl+Alt+A",
                 declared,
@@ -446,12 +385,7 @@ impl VoxApp {
             // Pas encore déclarés : les touches proposées à GNOME.
             notes.push((
                 false,
-                tr!(
-                    "Touches proposées : GNOME les reçoit quand la dictée est activée ou l'assistant démarré, et demande votre accord la première fois.",
-                    "Suggested keys: GNOME receives them when dictation is on or the assistant is started, and asks for your consent the first time.",
-                    "建议的按键：开启听写或启动助手时 GNOME 会收到它们，并在第一次请求您同意。",
-                )
-                .to_owned(),
+                tr!("shell.suggested_keys_gnome_receives_them_when").to_owned(),
             ));
         }
         match &self.dictation.launcher_message {
@@ -481,12 +415,8 @@ impl VoxApp {
         let p = theme::pal();
         kit::section_head(
             ui,
-            tr!("Ce qui part en ligne", "What goes online", "哪些内容会上网"),
-            tr!(
-                "Pour chaque activité en service, le moteur qui servira et où vont les données. Un relais ne sert que si le premier choix ne répond pas.",
-                "For each activity in use, the engine that will serve and where the data goes. A backup only serves if the first choice doesn't answer.",
-                "每项启用的功能将使用的引擎及数据去向。只有首选无响应时才会使用备用。",
-            ),
+            tr!("shell.what_goes_online"),
+            tr!("shell.for_each_activity_in_use_the"),
             0.0,
             |_| {},
         );
@@ -527,26 +457,14 @@ impl VoxApp {
                 // clé (en ligne) ; mal réglé, son libellé le dit déjà.
                 let why = match u.choice.sink {
                     Sink::Nowhere => choice.clone(),
-                    Sink::Local => tr!(
-                        format!("{choice} : modèle pas téléchargé"),
-                        format!("{choice}: model not downloaded"),
-                        format!("{choice}：模型未下载"),
-                    ),
-                    _ => tr!(
-                        format!("{choice} : clé manquante"),
-                        format!("{choice}: key missing"),
-                        format!("{choice}：缺少密钥"),
-                    ),
+                    Sink::Local => tr!("shell.model_not_downloaded"),
+                    _ => tr!("shell.key_missing"),
                 };
                 let head = match at {
                     Some(0) => choice.clone(),
                     Some(i) => {
                         let relay = &engines[i].label;
-                        tr!(
-                            format!("{why} ; {relay} prend le relais"),
-                            format!("{why}; {relay} takes over"),
-                            format!("{why}；由 {relay} 接替"),
-                        )
+                        tr!("shell.takes_over")
                     }
                     None => why,
                 };
@@ -563,28 +481,18 @@ impl VoxApp {
                 }
                 let sub = if !later.is_empty() {
                     let later = later.join(", ");
-                    tr!(
-                        format!("{head} ; en secours seulement : {later}."),
-                        format!("{head}; only as a backup: {later}."),
-                        format!("{head}；仅作备用：{later}。"),
-                    )
+                    tr!("shell.only_as_a_backup")
                 } else if at == Some(0) {
                     head
                 } else {
-                    tr!(format!("{head}."), format!("{head}."), format!("{head}。"))
+                    tr!("shell.sentence")
                 };
                 let badge = match (at, &served) {
-                    (None, _) => kit::Badge::new(
-                        icons::WARNING,
-                        tr!("Pas prêt", "Not ready", "未就绪"),
-                        p.faint,
-                    ),
+                    (None, _) => kit::Badge::new(icons::WARNING, tr!("shell.not_ready"), p.faint),
                     (Some(_), Some(d)) => kit::Badge::new(icons::CLOUD, d.clone(), p.warn),
-                    (Some(_), None) => kit::Badge::new(
-                        icons::DESKTOP,
-                        tr!("Cet ordinateur", "This computer", "本机"),
-                        p.local,
-                    ),
+                    (Some(_), None) => {
+                        kit::Badge::new(icons::DESKTOP, tr!("shell.this_computer"), p.local)
+                    }
                 };
                 let width = badge.width(ui);
                 kit::row(
@@ -603,13 +511,9 @@ impl VoxApp {
                     kit::divider(ui);
                 }
                 let badge = if *sends {
-                    kit::Badge::new(icons::CLOUD, tr!("En ligne", "Online", "在线"), p.warn)
+                    kit::Badge::new(icons::CLOUD, tr!("common.online"), p.warn)
                 } else {
-                    kit::Badge::new(
-                        icons::DESKTOP,
-                        tr!("Cet ordinateur", "This computer", "本机"),
-                        p.local,
-                    )
+                    kit::Badge::new(icons::DESKTOP, tr!("shell.this_computer"), p.local)
                 };
                 let width = badge.width(ui);
                 let title = Page::Workflows.label();
@@ -619,14 +523,7 @@ impl VoxApp {
             }
         });
         ui.add_space(10.0);
-        kit::hint(
-            ui,
-            tr!(
-                "Les activités désactivées n'envoient rien et ne sont pas listées.",
-                "Activities turned off send nothing and are not listed.",
-                "已关闭的功能不会发送任何内容，也不在此列出。",
-            ),
-        );
+        kit::hint(ui, tr!("shell.activities_turned_off_send_nothing_and"));
     }
 
     /// Le lanceur dans le menu des applications : les raccourcis globaux en
@@ -634,52 +531,33 @@ impl VoxApp {
     fn launcher_row(&mut self, ui: &mut egui::Ui) {
         let (installed, current) = (launcher::installed(), launcher::up_to_date());
         let sub = match (installed, current) {
-            (false, _) => tr!(
-                "Absent : les raccourcis (dictée, « Demander ») ne marchent pas sans lui.",
-                "Missing: the shortcuts (dictation, “Ask”) don't work without it.",
-                "未安装：没有它，快捷键（听写、“询问”）无法使用。",
-            ),
-            (true, false) => tr!(
-                "Il ouvre une autre copie de voxbridge, ou son icône a changé : à mettre à jour.",
-                "It opens another copy of voxbridge, or its icon changed: update it.",
-                "它打开的是另一份 voxbridge，或其图标已更改：请更新。",
-            ),
-            (true, true) => tr!(
-                "voxbridge s'ouvre depuis le menu ; les raccourcis en ont besoin.",
-                "voxbridge opens from the menu; the shortcuts need it.",
-                "可从菜单打开 voxbridge；快捷键需要它。",
-            ),
+            (false, _) => tr!("shell.missing_the_shortcuts_dictation_ask_dont"),
+            (true, false) => tr!("shell.it_opens_another_copy_of_voxbridge"),
+            (true, true) => tr!("shell.voxbridge_opens_from_the_menu_the"),
         };
         let mut action = None;
         kit::row(
             ui,
             icons::APP_WINDOW,
-            tr!("Lanceur", "Launcher", "启动器"),
+            tr!("shell.launcher"),
             sub,
             240.0,
             |ui| {
                 if installed {
-                    let remove = kit::button(
-                        ui,
-                        "",
-                        tr!("Retirer", "Remove", "移除"),
-                        kit::Button::Quiet,
-                        true,
-                    )
-                    .on_hover_text(tr!(
-                        "Retire voxbridge du menu des applications (le lanceur et son icône).",
-                        "Removes voxbridge from the applications menu (the launcher and its icon).",
-                        "从应用菜单中移除 voxbridge（启动器及其图标）。",
-                    ));
+                    let remove =
+                        kit::button(ui, "", tr!("common.remove"), kit::Button::Quiet, true)
+                            .on_hover_text(tr!(
+                                "shell.removes_voxbridge_from_the_applications_menu"
+                            ));
                     if remove.clicked() {
                         action = Some(false);
                     }
                 }
                 if !(installed && current) {
                     let label = if installed {
-                        tr!("Mettre à jour", "Update", "更新")
+                        tr!("shell.update")
                     } else {
-                        tr!("Installer", "Install", "安装")
+                        tr!("shell.install")
                     };
                     if kit::button(ui, "", label, kit::Button::Quiet, true).clicked() {
                         action = Some(true);
@@ -688,22 +566,14 @@ impl VoxApp {
             },
         );
         self.dictation.launcher_message = match action {
-            Some(true) => Some(launcher::install().map(|_| {
-                tr!(
-                    "Lanceur prêt : fermez voxbridge et rouvrez-le depuis le menu des applications.",
-                    "Launcher ready: close voxbridge and reopen it from the applications menu.",
-                    "启动器已就绪：请关闭 voxbridge，然后从应用菜单重新打开。",
-                )
-                .to_owned()
-            })),
-            Some(false) => Some(launcher::remove().map(|()| {
-                tr!(
-                    "Lanceur retiré du menu des applications.",
-                    "Launcher removed from the applications menu.",
-                    "已从应用菜单中移除启动器。",
-                )
-                .to_owned()
-            })),
+            Some(true) => Some(
+                launcher::install()
+                    .map(|_| tr!("common.launcher_ready_close_voxbridge_and_reopen").to_owned()),
+            ),
+            Some(false) => Some(
+                launcher::remove()
+                    .map(|()| tr!("shell.launcher_removed_from_the_applications_menu").to_owned()),
+            ),
             None => self.dictation.launcher_message.take(),
         };
     }
@@ -711,40 +581,30 @@ impl VoxApp {
     fn language_row(&mut self, ui: &mut egui::Ui) {
         let system = i18n::resolve(InterfaceLanguage::Auto, |n| std::env::var(n).ok());
         let label = |choice: InterfaceLanguage| match choice {
+            InterfaceLanguage::Forced(lang) => lang.native_name().to_owned(),
             InterfaceLanguage::Auto => {
                 let name = system.native_name();
-                tr!(
-                    format!("Celle du système ({name})"),
-                    format!("System language ({name})"),
-                    format!("跟随系统（{name}）"),
-                )
+                tr!("shell.system_language")
             }
-            InterfaceLanguage::Fr => i18n::Ui::Fr.native_name().to_owned(),
-            InterfaceLanguage::En => i18n::Ui::En.native_name().to_owned(),
-            InterfaceLanguage::Zh => i18n::Ui::Zh.native_name().to_owned(),
         };
         let current = self.cfg.interface.language;
         let mut chosen = current;
         kit::row(
             ui,
             icons::TRANSLATE,
-            tr!("Langue", "Language", "语言"),
-            tr!(
-                "Celle des menus et des messages de voxbridge.",
-                "The language of voxbridge's menus and messages.",
-                "voxbridge 菜单和消息使用的语言。",
-            ),
+            tr!("shell.language"),
+            tr!("shell.the_language_of_voxbridges_menus_and"),
             240.0,
             |ui| {
                 let combo = egui::ComboBox::from_id_salt("langue_interface")
                     .width(240.0)
                     .selected_text(label(current))
                     .show_ui(ui, |ui| {
-                        for choice in InterfaceLanguage::ALL {
+                        for choice in InterfaceLanguage::choices() {
                             ui.selectable_value(&mut chosen, choice, label(choice));
                         }
                     });
-                // Le nom du chinois s'écrit en chinois : la police avant la liste.
+                // Les noms du chinois et du japonais : la police avant la liste.
                 if combo.response.hovered() || combo.inner.is_some() {
                     theme::need_cjk(ui.ctx());
                 }
@@ -752,7 +612,7 @@ impl VoxApp {
         );
         if chosen != current {
             self.cfg.interface.language = chosen;
-            if i18n::apply(chosen) == i18n::Ui::Zh {
+            if i18n::apply(chosen).cjk().is_some() {
                 theme::need_cjk(ui.ctx());
             }
         }
@@ -761,31 +621,15 @@ impl VoxApp {
     fn theme_row(&mut self, ui: &mut egui::Ui) {
         let system = self.system_theme.prefers_dark();
         let sub = match (self.cfg.interface.theme, system) {
-            (ThemeChoice::Auto, Some(true)) => tr!(
-                "Celui du système : sombre en ce moment.",
-                "The system's: dark right now.",
-                "跟随系统：当前为深色。",
-            ),
-            (ThemeChoice::Auto, Some(false)) => tr!(
-                "Celui du système : clair en ce moment.",
-                "The system's: light right now.",
-                "跟随系统：当前为浅色。",
-            ),
-            (ThemeChoice::Auto, None) => tr!(
-                "Le bureau ne donne pas son thème : sombre.",
-                "The desktop doesn't share its theme: dark.",
-                "桌面未提供主题：使用深色。",
-            ),
-            _ => tr!(
-                "Imposé, quel que soit le thème du système.",
-                "Forced, whatever the system's theme.",
-                "固定使用，不随系统主题变化。",
-            ),
+            (ThemeChoice::Auto, Some(true)) => tr!("shell.the_systems_dark_right_now"),
+            (ThemeChoice::Auto, Some(false)) => tr!("shell.the_systems_light_right_now"),
+            (ThemeChoice::Auto, None) => tr!("shell.the_desktop_doesnt_share_its_theme"),
+            _ => tr!("shell.forced_whatever_the_systems_theme"),
         };
         let options = [
-            (ThemeChoice::Auto, tr!("Système", "System", "系统")),
-            (ThemeChoice::Light, tr!("Clair", "Light", "浅色")),
-            (ThemeChoice::Dark, tr!("Sombre", "Dark", "深色")),
+            (ThemeChoice::Auto, tr!("shell.system")),
+            (ThemeChoice::Light, tr!("shell.light")),
+            (ThemeChoice::Dark, tr!("shell.dark")),
         ];
         let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
         let width = kit::segmented_width(ui, &labels);
@@ -795,16 +639,9 @@ impl VoxApp {
             icons::SUN
         };
         let mut choice = self.cfg.interface.theme;
-        kit::row(
-            ui,
-            icon,
-            tr!("Thème", "Theme", "主题"),
-            sub,
-            width,
-            |ui| {
-                kit::segmented(ui, &mut choice, &options);
-            },
-        );
+        kit::row(ui, icon, tr!("shell.theme"), sub, width, |ui| {
+            kit::segmented(ui, &mut choice, &options);
+        });
         if choice != self.cfg.interface.theme {
             self.cfg.interface.theme = choice;
             self.follow_theme(ui.ctx());
@@ -855,10 +692,7 @@ fn shortcut_row(
     let p = theme::pal();
     let (text, color) = match keys {
         Some(k) => (k.to_owned(), p.text),
-        None if declared => (
-            tr!("Refusé par GNOME", "Refused by GNOME", "被 GNOME 拒绝").to_owned(),
-            p.warn,
-        ),
+        None if declared => (tr!("shell.refused_by_gnome").to_owned(), p.warn),
         None => (proposed.to_owned(), p.sub),
     };
     kit::row(ui, icon, title, sub, 200.0, |ui| {

@@ -110,11 +110,7 @@ impl FileList {
                     260.0,
                     |ui| {
                         if kit::button(ui, icons::X, "", Button::Small, true)
-                            .on_hover_text(tr!(
-                                "Retirer de la liste",
-                                "Remove from the list",
-                                "从列表中移除",
-                            ))
+                            .on_hover_text(tr!("file_list.remove_from_the_list"))
                             .clicked()
                         {
                             removed = Some(i);
@@ -123,8 +119,8 @@ impl FileList {
                             ui,
                             voice,
                             &[
-                                (Voice::Them, tr!("Les autres", "Others", "他人")),
-                                (Voice::Me, tr!("Moi", "Me", "我")),
+                                (Voice::Them, tr!("file_list.others")),
+                                (Voice::Me, tr!("common.me")),
                             ],
                         );
                     },
@@ -142,7 +138,7 @@ impl FileList {
                         if kit::button(
                             ui,
                             icons::PLUS,
-                            tr!("Ajouter un fichier…", "Add a file…", "添加文件…"),
+                            tr!("file_list.add_a_file"),
                             Button::Quiet,
                             !picking,
                         )
@@ -152,13 +148,9 @@ impl FileList {
                         }
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new(tr!(
-                                "ou glissez-le dans la fenêtre",
-                                "or drop it on the window",
-                                "或拖到窗口中",
-                            ))
-                            .font(regular(12.8))
-                            .color(p.sub),
+                            RichText::new(tr!("file_list.or_drop_it_on_the_window"))
+                                .font(regular(12.8))
+                                .color(p.sub),
                         );
                     });
                     if let Some(why) = self.no_picker.clone() {
@@ -184,13 +176,9 @@ impl FileList {
         ui.add_space(8.0);
         ui.add(
             egui::Label::new(
-                RichText::new(tr!(
-                    "Le sélecteur de fichiers de ce bureau ne répond pas : indiquez le chemin.",
-                    "The file chooser of this desktop does not answer: type the path.",
-                    "本桌面的文件选择器没有响应：请输入路径。",
-                ))
-                .font(regular(12.8))
-                .color(pal().faint),
+                RichText::new(tr!("file_list.the_file_chooser_of_this_desktop"))
+                    .font(regular(12.8))
+                    .color(pal().faint),
             )
             .wrap(),
         )
@@ -209,7 +197,7 @@ impl FileList {
             let clicked = kit::button(
                 ui,
                 "",
-                tr!("Ajouter", "Add", "添加"),
+                tr!("common.add"),
                 Button::Quiet,
                 !self.path_field.trim().is_empty(),
             )
@@ -221,14 +209,7 @@ impl FileList {
                     self.path_field.clear();
                     self.path_error = None;
                 } else {
-                    self.path_error = Some(
-                        tr!(
-                            "Aucun fichier à ce chemin.",
-                            "No file at this path.",
-                            "该路径下没有文件。",
-                        )
-                        .to_owned(),
-                    );
+                    self.path_error = Some(tr!("file_list.no_file_at_this_path").to_owned());
                 }
             }
         });
@@ -256,11 +237,11 @@ pub(super) fn file_path(uri: &str) -> Option<PathBuf> {
 
 /// Le sélecteur de fichiers du bureau.
 async fn ask_files() -> Result<Vec<PathBuf>, ashpd::Error> {
-    let filter = FileFilter::new(tr!("Audio et vidéo", "Audio and video", "音频和视频"))
+    let filter = FileFilter::new(tr!("file_list.audio_and_video"))
         .mimetype("audio/*")
         .mimetype("video/*");
     let request = SelectedFiles::open_file()
-        .title(tr!("Choisir des fichiers", "Choose files", "选择文件"))
+        .title(tr!("file_list.choose_files"))
         .modal(true)
         .multiple(true)
         .filter(filter)

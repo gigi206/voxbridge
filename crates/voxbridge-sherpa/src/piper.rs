@@ -242,14 +242,7 @@ impl PiperVoice {
                 Some(move |samples: &[f32], _progress: f32| on_audio(samples)),
             )
             .map(|_| ())
-            .ok_or_else(|| {
-                tr!(
-                    "échec de la synthèse locale",
-                    "local speech synthesis failed",
-                    "本机语音合成失败",
-                )
-                .to_owned()
-            })
+            .ok_or_else(|| tr!("sherpa_piper.local_speech_synthesis_failed").to_owned())
     }
 }
 

@@ -62,12 +62,7 @@ impl ksni::Tray for Item {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: "voxbridge".into(),
-            description: crate::i18n::tr!(
-                "Clic : afficher ; clic droit : quitter",
-                "Click: show; right-click: quit",
-                "单击：显示；右键单击：退出",
-            )
-            .into(),
+            description: crate::i18n::tr!("tray.click_show_right_click_quit").into(),
             ..Default::default()
         }
     }
@@ -93,15 +88,14 @@ impl ksni::Tray for Item {
         use ksni::menu::{MenuItem, StandardItem};
         vec![
             StandardItem {
-                label: crate::i18n::tr!("Afficher voxbridge", "Show voxbridge", "显示 voxbridge")
-                    .into(),
+                label: crate::i18n::tr!("tray.show_voxbridge").into(),
                 activate: Box::new(|item: &mut Self| item.order(TrayOrder::Show)),
                 ..Default::default()
             }
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: crate::i18n::tr!("Quitter", "Quit", "退出").into(),
+                label: crate::i18n::tr!("tray.quit").into(),
                 icon_name: "application-exit".into(),
                 activate: Box::new(|item: &mut Self| item.order(TrayOrder::Quit)),
                 ..Default::default()

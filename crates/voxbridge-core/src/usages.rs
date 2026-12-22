@@ -145,7 +145,7 @@ pub fn sink_of(base_url: &str) -> Sink {
 
 /// Le service d'un choix a été retiré.
 fn service_gone() -> &'static str {
-    tr!("service retiré", "service removed", "服务已移除")
+    tr!("common.service_removed")
 }
 
 fn triage_engine(t: &TriageConfig, services: &[ServiceConfig]) -> Engine {
@@ -317,11 +317,7 @@ fn engine_with(
         other => {
             let name = engine_name(other).map_or_else(|| other.to_string(), str::to_owned);
             let label = if pick.engine.roles().contains(&Role::Voice) {
-                tr!(
-                    format!("Voix {name}"),
-                    format!("{name} voice"),
-                    format!("{name} 语音"),
-                )
+                tr!("core_usages.voice")
             } else {
                 name
             };
@@ -394,7 +390,7 @@ fn chain_usage(
 /// Étape absente de sa chaîne.
 fn nothing() -> Engine {
     Engine {
-        label: tr!("aucun choix", "no choice", "未选择").into(),
+        label: tr!("core_usages.no_choice").into(),
         sink: Sink::Nowhere,
         parts: Vec::new(),
         service: None,
@@ -412,11 +408,7 @@ fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine
             },
             if s.fallback {
                 vec![local(
-                    tr!(
-                        "relais local · Cohere ou Nemotron",
-                        "local relay · Cohere or Nemotron",
-                        "本地接替 · Cohere 或 Nemotron",
-                    ),
+                    tr!("core_usages.local_relay_cohere_or_nemotron"),
                     &[
                         LocalPart::CohereNano,
                         LocalPart::Cohere,
@@ -450,9 +442,7 @@ fn subtitles_translated(s: &SubtitlesConfig, model: &str) -> (Engine, Vec<Engine
             gemini(model),
             if s.fallback {
                 vec![hy_mt3(tr!(
-                    "relais local · Hy-MT3 (Gemini absent au démarrage)",
-                    "local relay · Hy-MT3 (Gemini unavailable at start)",
-                    "本地接替 · Hy-MT3（启动时 Gemini 不可用）",
+                    "core_usages.local_relay_hy_mt3_gemini_unavailable"
                 ))]
             } else {
                 Vec::new()
@@ -551,11 +541,7 @@ pub fn usages(cfg: &AppConfig, chains: &Chains) -> Vec<Usage> {
                 voice => LocalPart::Voice(voice),
             });
             let (asr, voice) = (i.local_asr.name(), i.local_reader.label());
-            let name = tr!(
-                format!("{asr}, Hy-MT3, voix {voice}"),
-                format!("{asr}, Hy-MT3, {voice} voice"),
-                format!("{asr}、Hy-MT3、{voice} 语音"),
-            );
+            let name = tr!("core_usages.hy_mt3_voice");
             local(&name, &parts)
         }
     };

@@ -57,12 +57,7 @@ impl Listener {
             }
             (EngineId::Gemini(GeminiFamily::Transcribe), None) => Self::Unavailable {
                 name: "Gemini".to_owned(),
-                why: tr!(
-                    "aucun modèle Gemini choisi pour l'écoute",
-                    "no Gemini model chosen for listening",
-                    "未为听写选择 Gemini 模型",
-                )
-                .to_owned(),
+                why: tr!("dictation_listeners.no_gemini_model_chosen_for_listening").to_owned(),
             },
             (EngineId::Service(id), Some(model)) => match services.iter().find(|s| &s.id == id) {
                 Some(s) => Self::Service(ServiceListener {
@@ -74,21 +69,13 @@ impl Listener {
                 }),
                 None => Self::Unavailable {
                     name: model.to_owned(),
-                    why: tr!(
-                        format!("le service de {model} a été retiré"),
-                        format!("the service of {model} was removed"),
-                        format!("{model} 所属的服务已被移除"),
-                    ),
+                    why: tr!("common.the_service_of_was_removed"),
                 },
             },
             (engine, _) => {
                 let name = voxbridge_core::usages::engine_name(engine)
                     .map_or_else(|| engine.to_string(), str::to_owned);
-                let why = tr!(
-                    format!("{name} n'écoute pas pour la dictée"),
-                    format!("{name} doesn't listen for dictation"),
-                    format!("{name} 不能用于听写"),
-                );
+                let why = tr!("dictation_listeners.doesnt_listen_for_dictation");
                 Self::Unavailable { name, why }
             }
         }
@@ -168,12 +155,9 @@ impl Batch {
                 LocalEngine::load(*kind).map(|(engine, _)| Self::Local(engine))
             }
             Listener::Service(s) => Ok(Self::Service(Box::new(Hosted::new(s.clone())))),
-            Listener::Gemini(_) => Err(tr!(
-                "Gemini n'écoute qu'en direct",
-                "Gemini only listens live",
-                "Gemini 只能实时听写",
-            )
-            .to_owned()),
+            Listener::Gemini(_) => {
+                Err(tr!("dictation_listeners.gemini_only_listens_live").to_owned())
+            }
             Listener::Unavailable { why, .. } => Err(why.clone()),
         }
     }
@@ -259,11 +243,7 @@ impl Relays {
             }
             if loaded.is_none() {
                 if listener.local().is_some() {
-                    notice(tr!(
-                        format!("{error} ; chargement du moteur local de relais"),
-                        format!("{error}; loading the local relay engine"),
-                        format!("{error}；正在加载本地接替引擎"),
-                    ));
+                    notice(tr!("dictation_listeners.loading_the_local_relay_engine"));
                 }
                 *loaded = Some(Batch::load(listener));
             }
@@ -273,11 +253,7 @@ impl Relays {
             };
             match text {
                 Ok(text) => {
-                    notice(tr!(
-                        format!("{error} ; texte de {name} (relais)"),
-                        format!("{error}; text from {name} (backup)"),
-                        format!("{error}；文本来自 {name}（备用）"),
-                    ));
+                    notice(tr!("dictation_listeners.text_from_backup"));
                     return Ok((text, crate::i18n::as_relay(&name)));
                 }
                 Err(e) => failure = relay_failed(error, &e),
@@ -289,11 +265,7 @@ impl Relays {
 
 /// L'écoute a échoué et un relais ne peut pas prendre la suite.
 fn relay_failed(error: &str, why: &str) -> String {
-    tr!(
-        format!("{error} ; relais impossible : {why}"),
-        format!("{error}; backup unavailable: {why}"),
-        format!("{error}；无法改用备用引擎：{why}"),
-    )
+    tr!("dictation_listeners.backup_unavailable")
 }
 
 #[cfg(test)]

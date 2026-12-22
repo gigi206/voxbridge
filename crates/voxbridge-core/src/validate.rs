@@ -154,10 +154,7 @@ pub fn validate(cfg: &AppConfig, ctx: &ValidationContext) -> Vec<Issue> {
                 side,
                 engine: flow.engine,
                 from: flow.source_lang.as_ref().map_or_else(
-                    || {
-                        crate::i18n::tr!("détection automatique", "automatic detection", "自动检测")
-                            .to_owned()
-                    },
+                    || crate::i18n::tr!("core_validate.automatic_detection").to_owned(),
                     Lang::to_string,
                 ),
                 target: flow.target_lang.clone(),

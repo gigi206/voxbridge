@@ -146,13 +146,8 @@ struct Page {
 
 /// Une page de la liste : modèles et jeton de la page suivante.
 fn parse_page(body: &str) -> Result<(Vec<ModelInfo>, Option<String>), String> {
-    let page: Page = serde_json::from_str(body).map_err(|e| {
-        tr!(
-            format!("liste des modèles illisible : {e}"),
-            format!("unreadable model list: {e}"),
-            format!("无法读取模型列表：{e}"),
-        )
-    })?;
+    let page: Page =
+        serde_json::from_str(body).map_err(|e| tr!("gemini_models.unreadable_model_list"))?;
     let models = page
         .models
         .into_iter()
@@ -206,12 +201,7 @@ pub fn list_models(api_key: &str) -> Result<Vec<ModelInfo>, String> {
             None => return Ok(models),
         }
     }
-    Err(tr!(
-        "liste des modèles sans fin",
-        "endless model list",
-        "模型列表没有结尾",
-    )
-    .into())
+    Err(tr!("gemini_models.endless_model_list").into())
 }
 
 /// Dernière liste lue, pour démarrer sans réseau.

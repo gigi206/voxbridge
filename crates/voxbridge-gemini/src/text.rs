@@ -52,16 +52,12 @@ pub(crate) fn refuses_thinking(model: &str, e: &TextError) -> bool {
 }
 
 fn quota_reached(message: &str) -> String {
-    tr!(
-        format!("quota atteint : {message}"),
-        format!("quota reached: {message}"),
-        format!("配额已用完：{message}"),
-    )
+    tr!("gemini_text.quota_reached")
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum TextError {
-    #[error("{}", tr!("demande annulée", "request cancelled", "请求已取消"))]
+    #[error("{}", tr!("gemini_text.request_cancelled"))]
     Cancelled,
     #[error("{}", wording::no_answer_in(Duration::from_secs_f32(*.0)))]
     Timeout(f32),
@@ -119,16 +115,7 @@ pub fn parse_response(body: &str) -> Result<String, TextError> {
         serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
     let parts = value["candidates"][0]["content"]["parts"]
         .as_array()
-        .ok_or_else(|| {
-            TextError::Protocol(
-                tr!(
-                    "aucun texte dans la réponse",
-                    "no text in the answer",
-                    "响应中没有文本",
-                )
-                .into(),
-            )
-        })?;
+        .ok_or_else(|| TextError::Protocol(tr!("gemini_text.no_text_in_the_answer").into()))?;
     let text: String = parts
         .iter()
         .filter(|p| !p["thought"].as_bool().unwrap_or(false))

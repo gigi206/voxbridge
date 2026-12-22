@@ -113,23 +113,19 @@ impl ReadingUi {
 /// « femme, 36 ans · médium » : qui parle et à quelle hauteur.
 pub(super) fn voice_traits(v: &Voice) -> String {
     let gender = match v.gender.as_str() {
-        "female" => tr!("femme", "woman", "女声"),
-        "male" => tr!("homme", "man", "男声"),
-        "neutral" => tr!("neutre", "neutral", "中性"),
+        "female" => tr!("reading.woman"),
+        "male" => tr!("reading.man"),
+        "neutral" => tr!("reading.neutral"),
         other => other,
     };
     let pitch = match v.pitch.as_str() {
-        "low" => tr!("grave", "low", "低音"),
-        "medium" => tr!("médium", "medium", "中音"),
-        "high" => tr!("aiguë", "high", "高音"),
+        "low" => tr!("reading.low"),
+        "medium" => tr!("reading.medium"),
+        "high" => tr!("reading.high"),
         other => other,
     };
     let who = match age(&v.description) {
-        Some(age) => tr!(
-            format!("{gender}, {age} ans"),
-            format!("{gender}, {age}"),
-            format!("{gender}，{age} 岁"),
-        ),
+        Some(age) => tr!("reading.gender_and_age"),
         None => gender.to_owned(),
     };
     if pitch.is_empty() {
@@ -223,14 +219,7 @@ impl VoxApp {
         self.reading.notice = None;
         // Un seul flux de voix : une lecture couperait celle du workflow.
         if self.workflows.speaking() {
-            self.reading.error = Some(
-                tr!(
-                    "Un workflow va dire son texte : attendez sa fin ou annulez-le.",
-                    "A workflow is about to say its text: wait for it or cancel it.",
-                    "工作流即将朗读文本：请等待结束或取消。",
-                )
-                .to_owned(),
-            );
+            self.reading.error = Some(tr!("reading.a_workflow_is_about_to_say").to_owned());
             return;
         }
         let key = secrets::gemini_api_key().map(|(key, _)| key);

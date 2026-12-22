@@ -164,37 +164,17 @@ impl TrialRun {
                 let cards = match &t.cards {
                     Ok((n, d)) => {
                         let s = seconds(*d);
-                        tr!(
-                            format!("Fiches lues en {s} ({n})."),
-                            format!("Cards read in {s} ({n})."),
-                            format!("提示卡 {s} 读取完成（{n} 张）。"),
-                        )
+                        tr!("text_models.cards_read_in")
                     }
-                    Err(TextError::Unsupported(why)) => tr!(
-                        format!("Fiches impossibles avec ce modèle : {why}"),
-                        format!("This model can't do cards: {why}"),
-                        format!("此模型无法生成提示卡：{why}"),
-                    ),
-                    Err(e) => tr!(
-                        format!("Fiches en échec : {e}"),
-                        format!("Cards failed: {e}"),
-                        format!("提示卡失败：{e}"),
-                    ),
+                    Err(TextError::Unsupported(why)) => tr!("text_models.this_model_cant_do_cards"),
+                    Err(e) => tr!("text_models.cards_failed"),
                 };
                 let ask = match &t.ask {
                     Ok(d) => {
                         let s = seconds(*d);
-                        tr!(
-                            format!("« À dire » : premiers mots en {s}."),
-                            format!("“What to say”: first words in {s}."),
-                            format!("“回答建议”：{s} 内给出开头。"),
-                        )
+                        tr!("text_models.what_to_say_first_words_in")
                     }
-                    Err(e) => tr!(
-                        format!("« À dire » en échec : {e}"),
-                        format!("“What to say” failed: {e}"),
-                        format!("“回答建议”失败：{e}"),
-                    ),
+                    Err(e) => tr!("text_models.what_to_say_failed"),
                 };
                 TrialOutcome::Done {
                     lines: vec![cards, ask],

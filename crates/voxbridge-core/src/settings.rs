@@ -677,9 +677,8 @@ mod tests {
             round_trips(&cfg);
         }
         round_trips(&AppConfig::default());
-        for (language, theme) in InterfaceLanguage::ALL
-            .into_iter()
-            .zip(ThemeChoice::ALL.into_iter().cycle())
+        for (language, theme) in
+            InterfaceLanguage::choices().zip(ThemeChoice::ALL.into_iter().cycle())
         {
             let mut cfg = AppConfig::default();
             cfg.interface.language = language;

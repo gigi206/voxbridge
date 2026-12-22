@@ -104,10 +104,5 @@ fn run(
 
 #[cfg(not(feature = "hibiki"))]
 fn without_hibiki() -> String {
-    crate::i18n::tr!(
-        "voxbridge a été compilé sans Hibiki",
-        "voxbridge was built without Hibiki",
-        "此 voxbridge 版本未包含 Hibiki",
-    )
-    .to_owned()
+    crate::i18n::tr!("weights_dl.voxbridge_was_built_without_hibiki").to_owned()
 }

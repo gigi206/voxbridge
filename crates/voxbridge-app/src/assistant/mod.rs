@@ -115,11 +115,7 @@ impl TextAccess {
         let mut notes: Vec<String> = Vec::new();
         let mut target = |r: &Result<TextEndpoint, EndpointError>| {
             let why = match r {
-                Err(e) => tr!(
-                    format!("modèle de texte écarté : {e}"),
-                    format!("text model set aside: {e}"),
-                    format!("已排除文本模型：{e}"),
-                ),
+                Err(e) => tr!("common.text_model_set_aside"),
                 Ok(ep) => match Self::target(ep, gemini_key, &service_key) {
                     Ok(t) => return Some(t),
                     Err(why) => why,
@@ -134,21 +130,17 @@ impl TextAccess {
         let ask: Vec<Target> = settings.ask.iter().filter_map(&mut target).collect();
         let empty = |mode: &str| {
             let why = if notes.is_empty() {
-                tr!("aucun choisi", "none chosen", "未选择").to_owned()
+                tr!("assistant.none_chosen").to_owned()
             } else {
-                notes.join(tr!(" ; ", "; ", "；"))
+                notes.join(tr!("common.semicolon"))
             };
-            tr!(
-                format!("aucun modèle de texte pour {mode} ({why})"),
-                format!("no text model for {mode} ({why})"),
-                format!("{mode}没有文本模型（{why}）"),
-            )
+            tr!("assistant.no_text_model_for")
         };
         if settings.auto && cards.is_empty() {
-            return Err(empty(tr!("les fiches", "cards", "卡片")));
+            return Err(empty(tr!("assistant.cards")));
         }
         if settings.solicited && ask.is_empty() {
-            return Err(empty(tr!("« à dire »", "“what to say”", "“回答建议”")));
+            return Err(empty(tr!("assistant.what_to_say")));
         }
         Ok((Self { cards, ask }, notes))
     }
@@ -165,11 +157,7 @@ impl TextAccess {
                 Some(key) => Ok(Target::gemini(&ep.model, key)),
                 None => {
                     let model = &ep.model;
-                    Err(tr!(
-                        format!("{model} écarté : clé Gemini absente"),
-                        format!("{model} set aside: Gemini key missing"),
-                        format!("已排除 {model}：缺少 Gemini 密钥"),
-                    ))
+                    Err(tr!("assistant.set_aside_gemini_key_missing"))
                 }
             },
             Some(s) => {
@@ -190,11 +178,7 @@ impl TextAccess {
                     }),
                     None => {
                         let (model, name) = (&ep.model, &s.name);
-                        Err(tr!(
-                            format!("{model} écarté : aucune clé pour {name}"),
-                            format!("{model} set aside: no key for {name}"),
-                            format!("已排除 {model}：{name} 没有密钥"),
-                        ))
+                        Err(tr!("assistant.set_aside_no_key_for"))
                     }
                 }
             }
@@ -586,10 +570,10 @@ impl Worker {
                 keep
             }
             None => {
-                let message = outcome.failures.last().map_or_else(
-                    || tr!("aucun serveur", "no server", "没有服务器").to_owned(),
-                    |(_, e)| e.clone(),
-                );
+                let message = outcome
+                    .failures
+                    .last()
+                    .map_or_else(|| tr!("assistant.no_server").to_owned(), |(_, e)| e.clone());
                 self.emit(AssistantEvent::TriageFailed { message, at });
                 true
             }

@@ -1,0 +1,337 @@
+# Chinois simplifié : noms des langues de parole, relevés à la main (CLDR, iso-codes).
+
+[languages]
+"af" = "南非荷兰语"
+"af-ZA" = "南非荷兰语"
+"ak" = "阿肯语"
+"am" = "阿姆哈拉语"
+"am-ET" = "阿姆哈拉语"
+"ar" = "阿拉伯语"
+"ar-EG" = "阿拉伯语"
+"as-IN" = "阿萨姆语"
+"az" = "阿塞拜疆语"
+"az-AZ" = "阿塞拜疆语"
+"be" = "白俄罗斯语"
+"be-BY" = "白俄罗斯语"
+"bg" = "保加利亚语"
+"bg-BG" = "保加利亚语"
+"bn" = "孟加拉语"
+"bn-BD" = "孟加拉语（孟加拉国）"
+"bn-IN" = "孟加拉语（印度）"
+"bs-BA" = "波斯尼亚语"
+"ca" = "加泰罗尼亚语"
+"ca-ES" = "加泰罗尼亚语"
+"ceb" = "宿务语"
+"cmn-Hans-CN" = "汉语（官话）"
+"cs" = "捷克语"
+"cs-CZ" = "捷克语"
+"da" = "丹麦语"
+"da-DK" = "丹麦语"
+"de" = "德语"
+"de-DE" = "德语"
+"el" = "希腊语"
+"el-GR" = "希腊语"
+"en" = "英语"
+"en-GB" = "英语（英国）"
+"en-IN" = "英语（印度）"
+"en-US" = "英语（美国）"
+"es" = "西班牙语"
+"es-419" = "西班牙语（拉丁美洲）"
+"es-ES" = "西班牙语（西班牙）"
+"es-US" = "西班牙语（美国）"
+"et" = "爱沙尼亚语"
+"et-EE" = "爱沙尼亚语"
+"eu" = "巴斯克语"
+"fa" = "波斯语"
+"fa-IR" = "波斯语"
+"fi" = "芬兰语"
+"fi-FI" = "芬兰语"
+"fil" = "菲律宾语"
+"fil-PH" = "菲律宾语"
+"fr" = "法语"
+"fr-FR" = "法语"
+"gl" = "加利西亚语"
+"gl-ES" = "加利西亚语"
+"gu" = "古吉拉特语"
+"gu-IN" = "古吉拉特语"
+"ha" = "豪萨语"
+"ha-NG" = "豪萨语"
+"he" = "希伯来语"
+"he-IL" = "希伯来语"
+"hi" = "印地语"
+"hi-IN" = "印地语"
+"hr" = "克罗地亚语"
+"hr-HR" = "克罗地亚语"
+"hu" = "匈牙利语"
+"hu-HU" = "匈牙利语"
+"hy" = "亚美尼亚语"
+"hy-AM" = "亚美尼亚语"
+"id" = "印度尼西亚语"
+"id-ID" = "印度尼西亚语"
+"is" = "冰岛语"
+"is-IS" = "冰岛语"
+"it" = "意大利语"
+"it-IT" = "意大利语"
+"ja" = "日语"
+"ja-JP" = "日语"
+"jv" = "爪哇语"
+"jv-ID" = "爪哇语"
+"ka" = "格鲁吉亚语"
+"ka-GE" = "格鲁吉亚语"
+"kea-CV" = "卡布佛得鲁语"
+"kk" = "哈萨克语"
+"kk-KZ" = "哈萨克语"
+"km" = "高棉语"
+"km-KH" = "高棉语"
+"kn" = "卡纳达语"
+"kn-IN" = "卡纳达语"
+"ko" = "韩语"
+"ko-KR" = "韩语"
+"ky-KG" = "柯尔克孜语"
+"ln-CD" = "林加拉语"
+"lo" = "老挝语"
+"lt" = "立陶宛语"
+"lt-LT" = "立陶宛语"
+"lv" = "拉脱维亚语"
+"lv-LV" = "拉脱维亚语"
+"mk" = "马其顿语"
+"mk-MK" = "马其顿语"
+"ml" = "马拉雅拉姆语"
+"ml-IN" = "马拉雅拉姆语"
+"mn" = "蒙古语"
+"mn-MN" = "蒙古语"
+"mr" = "马拉地语"
+"mr-IN" = "马拉地语"
+"ms" = "马来语"
+"ms-MY" = "马来语"
+"mt-MT" = "马耳他语"
+"my" = "缅甸语"
+"my-MM" = "缅甸语"
+"nb-NO" = "书面挪威语"
+"ne" = "尼泊尔语"
+"ne-NP" = "尼泊尔语"
+"nl" = "荷兰语"
+"nl-NL" = "荷兰语"
+"no" = "挪威语"
+"or-IN" = "奥里亚语"
+"pa" = "旁遮普语"
+"pa-Guru-IN" = "旁遮普语（果鲁穆奇文）"
+"pa-IN" = "旁遮普语"
+"pl" = "波兰语"
+"pl-PL" = "波兰语"
+"pt-BR" = "葡萄牙语（巴西）"
+"pt-PT" = "葡萄牙语（葡萄牙）"
+"ro" = "罗马尼亚语"
+"ro-RO" = "罗马尼亚语"
+"ru" = "俄语"
+"ru-RU" = "俄语"
+"rup-BG" = "阿罗马尼亚语"
+"rw" = "卢旺达语"
+"sd" = "信德语"
+"sd-Arab-IN" = "信德语"
+"si" = "僧伽罗语"
+"sk" = "斯洛伐克语"
+"sk-SK" = "斯洛伐克语"
+"sl" = "斯洛文尼亚语"
+"sl-SI" = "斯洛文尼亚语"
+"sq" = "阿尔巴尼亚语"
+"sr" = "塞尔维亚语"
+"sr-RS" = "塞尔维亚语"
+"su" = "巽他语"
+"sv" = "瑞典语"
+"sv-SE" = "瑞典语"
+"sw" = "斯瓦希里语"
+"sw-KE" = "斯瓦希里语"
+"ta" = "泰米尔语"
+"te" = "泰卢固语"
+"te-IN" = "泰卢固语"
+"tg-TJ" = "塔吉克语"
+"th" = "泰语"
+"th-TH" = "泰语"
+"tr" = "土耳其语"
+"tr-TR" = "土耳其语"
+"uk" = "乌克兰语"
+"uk-UA" = "乌克兰语"
+"ur" = "乌尔都语"
+"uz" = "乌兹别克语"
+"uz-UZ" = "乌兹别克语"
+"vi" = "越南语"
+"vi-VN" = "越南语"
+"yue-Hant-HK" = "粤语"
+"zh-Hans" = "简体中文"
+"zh-Hant" = "繁体中文"
+"zu" = "祖鲁语"
+
+# Dans la liste de la traduction.
+[translated]
+"pt-BR" = "巴西葡萄牙语"
+"pt-PT" = "欧洲葡萄牙语"
+
+# Ordre du pinyin.
+[order]
+translated = [
+    "sq",
+    "ak",
+    "ar",
+    "am",
+    "az",
+    "et",
+    "eu",
+    "pt-BR",
+    "be",
+    "bg",
+    "is",
+    "pl",
+    "fa",
+    "da",
+    "de",
+    "ru",
+    "fr",
+    "zh-Hant",
+    "fil",
+    "fi",
+    "km",
+    "ka",
+    "gu",
+    "kk",
+    "ko",
+    "ha",
+    "nl",
+    "gl",
+    "ca",
+    "zh-Hans",
+    "cs",
+    "kn",
+    "hr",
+    "lv",
+    "lo",
+    "lt",
+    "rw",
+    "ro",
+    "mr",
+    "ml",
+    "ms",
+    "mk",
+    "mn",
+    "bn",
+    "my",
+    "af",
+    "ne",
+    "no",
+    "pt-PT",
+    "pa",
+    "ja",
+    "sv",
+    "sr",
+    "si",
+    "sk",
+    "sl",
+    "sw",
+    "te",
+    "ta",
+    "th",
+    "tr",
+    "ur",
+    "uk",
+    "uz",
+    "he",
+    "el",
+    "es",
+    "sd",
+    "hu",
+    "su",
+    "hy",
+    "it",
+    "hi",
+    "id",
+    "en",
+    "vi",
+    "jv",
+    "zu",
+]
+spoken = [
+    "ar-EG",
+    "rup-BG",
+    "am-ET",
+    "as-IN",
+    "az-AZ",
+    "et-EE",
+    "or-IN",
+    "be-BY",
+    "bg-BG",
+    "is-IS",
+    "pl-PL",
+    "bs-BA",
+    "fa-IR",
+    "da-DK",
+    "de-DE",
+    "ru-RU",
+    "fr-FR",
+    "fil-PH",
+    "fi-FI",
+    "km-KH",
+    "ka-GE",
+    "gu-IN",
+    "kk-KZ",
+    "ko-KR",
+    "cmn-Hans-CN",
+    "ha-NG",
+    "nl-NL",
+    "gl-ES",
+    "ca-ES",
+    "cs-CZ",
+    "kea-CV",
+    "kn-IN",
+    "ky-KG",
+    "hr-HR",
+    "lv-LV",
+    "lt-LT",
+    "ln-CD",
+    "ro-RO",
+    "mt-MT",
+    "mr-IN",
+    "ml-IN",
+    "ms-MY",
+    "mk-MK",
+    "mn-MN",
+    "bn-BD",
+    "bn-IN",
+    "my-MM",
+    "af-ZA",
+    "ne-NP",
+    "pa-IN",
+    "pa-Guru-IN",
+    "pt-BR",
+    "pt-PT",
+    "ja-JP",
+    "sv-SE",
+    "sr-RS",
+    "nb-NO",
+    "sk-SK",
+    "sl-SI",
+    "sw-KE",
+    "ceb",
+    "tg-TJ",
+    "te-IN",
+    "th-TH",
+    "tr-TR",
+    "uk-UA",
+    "uz-UZ",
+    "he-IL",
+    "el-GR",
+    "es-419",
+    "es-US",
+    "es-ES",
+    "sd-Arab-IN",
+    "hu-HU",
+    "hy-AM",
+    "it-IT",
+    "hi-IN",
+    "id-ID",
+    "en-US",
+    "en-IN",
+    "en-GB",
+    "yue-Hant-HK",
+    "vi-VN",
+    "jv-ID",
+]

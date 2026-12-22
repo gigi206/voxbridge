@@ -37,17 +37,11 @@ pub struct Minutes<'a> {
 
 impl Minutes<'_> {
     pub fn to_text(&self) -> String {
-        let session = tr!("Séance", "Session", "会话");
-        let title = self.started.as_ref().map_or_else(
-            || session.to_owned(),
-            |at| {
-                tr!(
-                    format!("Séance du {at}"),
-                    format!("Session of {at}"),
-                    format!("{at} 的会话"),
-                )
-            },
-        );
+        let session = tr!("common.session");
+        let title = self
+            .started
+            .as_ref()
+            .map_or_else(|| session.to_owned(), |at| tr!("core_minutes.session_of"));
         let mut out = heading(&title, '=');
         let sentences = self.transcript.phrases();
         if let Some(end) = sentences
@@ -56,31 +50,20 @@ impl Minutes<'_> {
             .reduce(f64::max)
         {
             let length = clock(end);
-            out.push_str(&tr!(
-                format!("Durée : {length}\n"),
-                format!("Length: {length}\n"),
-                format!("时长：{length}\n"),
-            ));
+            out.push_str(&tr!("core_minutes.length"));
         }
         if !self.exchanges.is_empty() {
             out.push('\n');
-            out.push_str(&heading(
-                tr!("Résumé et questions", "Summary and questions", "摘要与提问"),
-                '-',
-            ));
+            out.push_str(&heading(tr!("common.summary_and_questions"), '-'));
             for (i, e) in self.exchanges.iter().enumerate() {
                 if i > 0 {
                     out.push('\n');
                 }
                 let head = e.question.as_ref().map_or_else(
-                    || tr!("Résumé :", "Summary:", "摘要：").to_owned(),
+                    || tr!("core_minutes.summary").to_owned(),
                     |q| {
                         let q = q.trim();
-                        tr!(
-                            format!("Question : {q}"),
-                            format!("Question: {q}"),
-                            format!("提问：{q}"),
-                        )
+                        tr!("core_minutes.question")
                     },
                 );
                 out.push_str(&head);
@@ -91,7 +74,7 @@ impl Minutes<'_> {
         }
         if !self.notes.is_empty() {
             out.push('\n');
-            out.push_str(&heading(tr!("Assistant", "Assistant", "助手"), '-'));
+            out.push_str(&heading(tr!("common.assistant"), '-'));
             for note in &self.notes {
                 if let Some(at) = note.at {
                     out.push_str(&format!("[{}] ", clock(at)));
@@ -103,7 +86,7 @@ impl Minutes<'_> {
             }
         }
         out.push('\n');
-        out.push_str(&heading(tr!("Conversation", "Conversation", "对话"), '-'));
+        out.push_str(&heading(tr!("common.conversation"), '-'));
         out.push_str(&self.transcript.to_text(self.view));
         out
     }

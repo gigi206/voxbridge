@@ -82,12 +82,7 @@ impl Keymap {
             .reply()
             .map_err(|e| err(&e))?;
         if !ext.supported {
-            return Err(crate::i18n::tr!(
-                "XKB absent de XWayland",
-                "XKB missing from XWayland",
-                "XWayland 中没有 XKB",
-            )
-            .into());
+            return Err(crate::i18n::tr!("dictation_keymap.xkb_missing_from_xwayland").into());
         }
         let device = ID::USE_CORE_KBD.into();
         let state = conn
@@ -120,16 +115,14 @@ impl Keymap {
             .map_err(|e| err(&e))?
             .reply()
             .map_err(|e| err(&e))?;
-        let types = reply.map.types_rtrn.ok_or(crate::i18n::tr!(
-            "XKB : types de touches absents",
-            "XKB: key types missing",
-            "XKB：缺少按键类型",
-        ))?;
-        let syms = reply.map.syms_rtrn.ok_or(crate::i18n::tr!(
-            "XKB : symboles absents",
-            "XKB: symbols missing",
-            "XKB：缺少符号",
-        ))?;
+        let types = reply
+            .map
+            .types_rtrn
+            .ok_or(crate::i18n::tr!("dictation_keymap.xkb_key_types_missing"))?;
+        let syms = reply
+            .map
+            .syms_rtrn
+            .ok_or(crate::i18n::tr!("dictation_keymap.xkb_symbols_missing"))?;
         let group = usize::from(u8::from(state.group));
         let mut keys = Vec::new();
         for (i, km) in syms.iter().enumerate() {

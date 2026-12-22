@@ -158,17 +158,9 @@ pub(crate) fn language(kind: LocalAsr, lang: &Lang) -> Result<String, String> {
     kind.language(lang).ok_or_else(|| {
         let name = kind.name();
         if lang.is_auto() {
-            tr!(
-                format!("{name} ne détecte pas la langue : en choisir une"),
-                format!("{name} doesn't detect the language: pick one"),
-                format!("{name} 无法检测语言：请选择一种"),
-            )
+            tr!("dictation_local.doesnt_detect_the_language_pick_one")
         } else {
-            tr!(
-                format!("{name} ne connaît pas la langue choisie ({lang})"),
-                format!("{name} doesn't know the chosen language ({lang})"),
-                format!("{name} 不支持所选语言（{lang}）"),
-            )
+            tr!("dictation_local.doesnt_know_the_chosen_language")
         }
     })
 }

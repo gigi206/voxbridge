@@ -25,28 +25,15 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn bad_request(e: &str) -> String {
-    tr!(
-        format!("requête WebSocket invalide : {e}"),
-        format!("invalid WebSocket request: {e}"),
-        format!("WebSocket 请求无效：{e}"),
-    )
+    tr!("gemini_session.invalid_websocket_request")
 }
 
 fn websocket(e: &str) -> String {
-    tr!(
-        format!("connexion WebSocket : {e}"),
-        format!("WebSocket connection: {e}"),
-        format!("WebSocket 连接：{e}"),
-    )
+    tr!("gemini_session.websocket_connection")
 }
 
 fn no_reason() -> String {
-    tr!(
-        "connexion fermée sans motif",
-        "connection closed without a reason",
-        "连接无故关闭",
-    )
-    .to_owned()
+    tr!("gemini_session.connection_closed_without_a_reason").to_owned()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -101,16 +88,8 @@ pub(crate) async fn connect_to(url: &str, api_key: &str) -> Result<WsStream, Con
     let mut request = url
         .into_client_request()
         .map_err(|e| ConnectError::Request(e.to_string()))?;
-    let value = HeaderValue::from_str(api_key).map_err(|_| {
-        ConnectError::Request(
-            tr!(
-                "clé API invalide pour un en-tête HTTP",
-                "API key not valid in an HTTP header",
-                "API 密钥无法用作 HTTP 标头",
-            )
-            .into(),
-        )
-    })?;
+    let value = HeaderValue::from_str(api_key)
+        .map_err(|_| ConnectError::Request(tr!("gemini_session.api_key_not_valid_in_an").into()))?;
     request.headers_mut().insert("x-goog-api-key", value);
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))

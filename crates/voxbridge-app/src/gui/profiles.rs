@@ -94,48 +94,23 @@ impl Uses {
 /// « Sert aussi au profil « A » (Dictée). », « Sert aussi aux profils « A »
 /// (Dictée) et « B » (Conversation). »
 fn also_text(profiles: &[(&str, Page)]) -> Option<String> {
-    let fr: Vec<String> = profiles
+    let named: Vec<String> = profiles
         .iter()
-        .map(|(n, p)| format!("« {n} » ({})", p.label()))
+        .map(|(n, p)| tr!("profiles.named_on_page", n = n, page = p.label()))
         .collect();
-    let en: Vec<String> = profiles
-        .iter()
-        .map(|(n, p)| format!("“{n}” ({})", p.label()))
-        .collect();
-    let zh: Vec<String> = profiles
-        .iter()
-        .map(|(n, p)| format!("“{n}”（{}）", p.label()))
-        .collect();
-    match profiles {
+    match named.as_slice() {
         [] => None,
-        [_] => Some(tr!(
-            format!("Sert aussi au profil {}.", fr[0]),
-            format!("Also used by the profile {}.", en[0]),
-            format!("方案{}也在使用。", zh[0]),
-        )),
-        _ => Some(tr!(
-            format!("Sert aussi aux profils {}.", joined(&fr, "et")),
-            format!("Also used by the profiles {}.", joined(&en, "and")),
-            format!("方案{}也在使用。", zh.join("、")),
-        )),
-    }
-}
-
-/// « a, b et c ».
-fn joined(items: &[String], and: &str) -> String {
-    match items.split_last() {
-        None => String::new(),
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} {and} {last}", rest.join(", ")),
+        [one] => Some(tr!("profiles.also_used_by_one", one = one)),
+        [first @ .., last] => {
+            let first = first.join(tr!("common.list_separator"));
+            let list = tr!("common.list_and", first = first, last = last);
+            Some(tr!("profiles.also_used_by_several", list = list))
+        }
     }
 }
 
 fn stopped_first() -> &'static str {
-    tr!(
-        "Arrêtez cette page pour changer de profil.",
-        "Stop this page to switch profiles.",
-        "请先停止本页再切换方案。",
-    )
+    tr!("profiles.stop_this_page_to_switch_profiles")
 }
 
 /// Le bouton de la liste, à côté du titre : le profil actif (ou « Sans
@@ -187,11 +162,7 @@ fn chip(ui: &mut Ui, label: &str, named: bool) -> egui::Response {
         galley,
         color,
     );
-    resp.on_hover_text(tr!(
-        "Profils de cette page",
-        "This page's profiles",
-        "本页方案",
-    ))
+    resp.on_hover_text(tr!("profiles.this_pages_profiles"))
 }
 
 impl VoxApp {
@@ -323,7 +294,7 @@ impl VoxApp {
         let active = self.stored.profile(activity).map(str::to_owned);
         let label = active
             .clone()
-            .unwrap_or_else(|| tr!("Sans profil", "No profile", "无方案").to_owned());
+            .unwrap_or_else(|| tr!("profiles.no_profile").to_owned());
         let resp = chip(ui, &label, active.is_some());
         let busy = self.activity_busy(activity);
         let locked = self.profiles.locked.clone();
@@ -346,18 +317,13 @@ impl VoxApp {
                 let sub = match (&locked, busy) {
                     (Some(why), _) => why.as_str(),
                     (None, true) if elsewhere => stopped_first(),
-                    _ => tr!(
-                        "Chacun garde les réglages de cette page. Services et modèles restent \
-                         communs.",
-                        "Each one keeps this page's settings. Services and models stay shared.",
-                        "每个方案保存本页的设置。服务和模型为共用。",
-                    ),
+                    _ => tr!("profiles.each_one_keeps_this_pages_settings"),
                 };
-                kit::popup_title(ui, tr!("Profils", "Profiles", "方案"), sub);
+                kit::popup_title(ui, tr!("profiles.profiles"), sub);
                 ui.add_space(4.0);
                 if active.is_none() && !names.is_empty() {
-                    let current = tr!("Réglages actuels", "Current settings", "当前设置");
-                    let note = tr!("Sans nom", "Unnamed", "未命名");
+                    let current = tr!("profiles.current_settings");
+                    let note = tr!("profiles.unnamed");
                     if kit::choice(ui, true, current, "", None, Some(note), true).clicked() {
                         ui.close();
                     }
@@ -365,7 +331,7 @@ impl VoxApp {
                 for (name, &unreadable) in names.iter().zip(&unreadable) {
                     let selected = active.as_deref() == Some(name.as_str());
                     let enabled = selected || (!busy && locked.is_none() && !unreadable);
-                    let note = unreadable.then(|| tr!("Illisible", "Unreadable", "无法读取"));
+                    let note = unreadable.then(|| tr!("profiles.unreadable"));
                     if kit::choice(ui, selected, name, "", None, note, enabled).clicked() {
                         if !selected {
                             picked = Some(name.clone());
@@ -376,7 +342,7 @@ impl VoxApp {
                 ui.add_space(if names.is_empty() { 2.0 } else { 8.0 });
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let label = tr!("Nouveau profil", "New profile", "新建方案");
+                    let label = tr!("profiles.new_profile");
                     if kit::button(ui, icons::PLUS, label, Button::Small, locked.is_none())
                         .clicked()
                     {
@@ -384,7 +350,7 @@ impl VoxApp {
                         ui.close();
                     }
                     if !names.is_empty() {
-                        let label = tr!("Gérer", "Manage", "管理");
+                        let label = tr!("profiles.manage");
                         if kit::button(ui, icons::PENCIL_SIMPLE, label, Button::Small, true)
                             .clicked()
                         {
@@ -437,11 +403,7 @@ impl VoxApp {
         let writable = self.profiles.locked.is_none();
         let page = Page::of(activity).label();
         let (mut renaming, mut deleting) = (None, None);
-        let title = tr!(
-            format!("Profils de « {page} »"),
-            format!("“{page}” profiles"),
-            format!("“{page}”的方案"),
-        );
+        let title = tr!("profiles.profiles_2");
         let (close, closed) = kit::modal(
             ctx,
             "gerer-profils",
@@ -459,11 +421,7 @@ impl VoxApp {
                         let is_active = active.as_deref() == Some(name.as_str());
                         let unreadable = self.profiles.unreadable(activity, name);
                         let sub = match (unreadable, is_active) {
-                            (_, true) => tr!(
-                                "Actif : vos changements y sont gardés.",
-                                "Active: your changes are kept in it.",
-                                "当前方案：您的更改会保存在其中。",
-                            ),
+                            (_, true) => tr!("profiles.active_your_changes_are_kept_in"),
                             (Some(why), false) => why,
                             (None, false) => "",
                         };
@@ -476,13 +434,13 @@ impl VoxApp {
                         kit::row(ui, icon, name, sub, 200.0, |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             // De droite à gauche.
-                            let delete = tr!("Supprimer", "Delete", "删除");
+                            let delete = tr!("common.delete");
                             if kit::button(ui, icons::TRASH, delete, Button::Small, writable)
                                 .clicked()
                             {
                                 deleting = Some(name.clone());
                             }
-                            let rename = tr!("Renommer", "Rename", "重命名");
+                            let rename = tr!("profiles.rename");
                             if readable
                                 && kit::button(ui, "", rename, Button::Small, writable).clicked()
                             {
@@ -492,7 +450,7 @@ impl VoxApp {
                     }
                 });
             },
-            |ui| kit::button(ui, "", tr!("Fermer", "Close", "关闭"), Button::Quiet, true).clicked(),
+            |ui| kit::button(ui, "", tr!("common.close"), Button::Quiet, true).clicked(),
         );
         if close || closed {
             self.profile_ui.managing = None;
@@ -521,12 +479,8 @@ impl VoxApp {
         let active = self.stored.profile(activity).map(str::to_owned);
         let page = Page::of(activity).label();
         let title = match &n.renaming {
-            None => tr!("Nouveau profil", "New profile", "新建方案").to_owned(),
-            Some(old) => tr!(
-                format!("Renommer « {old} »"),
-                format!("Rename “{old}”"),
-                format!("重命名“{old}”"),
-            ),
+            None => tr!("profiles.new_profile").to_owned(),
+            Some(old) => tr!("profiles.rename_2"),
         };
         let mut entered = false;
         let ((ok, cancel), closed) = kit::modal(
@@ -536,32 +490,16 @@ impl VoxApp {
             &title,
             |ui| {
                 if n.renaming.is_none() {
-                    let mut text = tr!(
-                        format!(
-                            "Les réglages actuels de « {page} », sous ce nom. Il devient le profil \
-                             actif de la page : vos changements y seront gardés."
-                        ),
-                        format!(
-                            "The current “{page}” settings, under this name. It becomes the \
-                             page's active profile: your changes will be kept in it."
-                        ),
-                        format!(
-                            "以此名称保存“{page}”的当前设置。它将成为本页的当前方案：您的更改会保存在其中。"
-                        ),
-                    );
+                    let mut text = tr!("profiles.the_current_settings_under_this_name");
                     if let Some(a) = &active {
                         text.push(' ');
-                        text.push_str(&tr!(
-                            format!("« {a} » reste tel qu'il est maintenant."),
-                            format!("“{a}” stays as it is now."),
-                            format!("“{a}”保持当前状态。"),
-                        ));
+                        text.push_str(&tr!("profiles.stays_as_it_is_now"));
                     }
                     kit::modal_text(ui, &text, false);
                     ui.add_space(4.0);
                 }
                 ui.label(
-                    egui::RichText::new(tr!("Nom", "Name", "名称"))
+                    egui::RichText::new(tr!("common.name"))
                         .font(regular(13.0))
                         .color(p.sub),
                 );
@@ -572,16 +510,10 @@ impl VoxApp {
                 }
                 entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let problem = match &checked {
-                    Err(NameProblem::TooLong) => Some(tr!(
-                        format!("{} caractères au plus.", file::NAME_MAX),
-                        format!("{} characters at most.", file::NAME_MAX),
-                        format!("最多 {} 个字符。", file::NAME_MAX),
-                    )),
-                    Err(NameProblem::Taken(t)) => Some(tr!(
-                        format!("« {t} » existe déjà sur cette page."),
-                        format!("“{t}” already exists on this page."),
-                        format!("本页已有“{t}”。"),
-                    )),
+                    Err(NameProblem::TooLong) => {
+                        Some(tr!("profiles.characters_at_most", file::NAME_MAX))
+                    }
+                    Err(NameProblem::Taken(t)) => Some(tr!("profiles.already_exists_on_this_page")),
                     Err(NameProblem::Empty) | Ok(_) => None,
                 };
                 if let Some(problem) = problem {
@@ -594,18 +526,12 @@ impl VoxApp {
             },
             |ui| {
                 let action = match n.renaming {
-                    None => tr!("Créer", "Create", "创建"),
-                    Some(_) => tr!("Renommer", "Rename", "重命名"),
+                    None => tr!("profiles.create"),
+                    Some(_) => tr!("profiles.rename"),
                 };
                 let ok = kit::button(ui, "", action, Button::Confirm, checked.is_ok()).clicked();
-                let cancel = kit::button(
-                    ui,
-                    "",
-                    tr!("Annuler", "Cancel", "取消"),
-                    Button::Quiet,
-                    true,
-                )
-                .clicked();
+                let cancel =
+                    kit::button(ui, "", tr!("common.cancel"), Button::Quiet, true).clicked();
                 (ok, cancel)
             },
         );
@@ -647,27 +573,13 @@ impl VoxApp {
         let answer = kit::confirm(
             ctx,
             "supprimer-profil",
-            &tr!(
-                format!("Supprimer le profil « {name} » ?"),
-                format!("Delete the “{name}” profile?"),
-                format!("删除方案“{name}”？"),
-            ),
-            tr!("Supprimer", "Delete", "删除"),
+            &tr!("profiles.delete_the_profile"),
+            tr!("common.delete"),
             |ui| {
                 let text = if active {
-                    tr!(
-                        "Les réglages de cette page restent tels qu'ils sont, sans nom de profil.",
-                        "This page's settings stay as they are, without a profile name.",
-                        "本页设置保持不变，只是不再属于任何方案。",
-                    )
+                    tr!("profiles.this_pages_settings_stay_as_they")
                 } else {
-                    tr!(
-                        "Ses réglages seront perdus. Les autres profils, les services et les \
-                         modèles ne changent pas.",
-                        "Its settings will be lost. Other profiles, services and models don't \
-                         change.",
-                        "其设置将丢失。其他方案、服务和模型不受影响。",
-                    )
+                    tr!("profiles.its_settings_will_be_lost_other")
                 };
                 kit::modal_text(ui, text, false);
             },
@@ -695,29 +607,12 @@ impl VoxApp {
         let answer = kit::confirm(
             ctx,
             "remplacer-reglages",
-            &tr!(
-                format!("Passer au profil « {name} » ?"),
-                format!("Switch to the “{name}” profile?"),
-                format!("切换到方案“{name}”？"),
-            ),
-            tr!("Remplacer", "Replace", "替换"),
+            &tr!("profiles.switch_to_the_profile"),
+            tr!("profiles.replace"),
             |ui| {
                 kit::modal_text(
                     ui,
-                    &tr!(
-                        format!(
-                            "Les réglages actuels de cette page ne sont gardés dans aucun \
-                             profil : ceux de « {name} » les remplaceront. Pour les garder, \
-                             créez d'abord un profil."
-                        ),
-                        format!(
-                            "This page's current settings are kept in no profile: those of \
-                             “{name}” will replace them. To keep them, create a profile first."
-                        ),
-                        format!(
-                            "本页当前设置未保存在任何方案中：将被“{name}”的设置替换。如需保留，请先新建方案。"
-                        ),
-                    ),
+                    &tr!("profiles.this_pages_current_settings_are_kept"),
                     false,
                 );
             },

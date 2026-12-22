@@ -1,35 +1,64 @@
-//! Les catalogues face aux sources : chaque entrée sert à un `tr!`.
+//! Les catalogues entre eux et face aux sources.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use crate::catalog::{self, EXTRA};
-use crate::expand::{self, Text};
+use crate::catalog::{self, REFERENCE};
+use crate::expand::{anonymous, placeholders};
 
 #[test]
-fn every_tr_has_a_key_and_every_entry_is_used() {
-    let mut keys = HashSet::new();
+fn every_catalog_has_the_texts_and_names_of_the_english_one() {
+    let languages = catalog::load().unwrap();
+    let english = languages.iter().find(|l| l.code == REFERENCE).unwrap();
+    let keys = |map: &std::collections::BTreeMap<String, String>| -> BTreeSet<String> {
+        map.keys().cloned().collect()
+    };
+    for language in languages.iter() {
+        let code = &language.code;
+        assert_eq!(keys(&language.texts), keys(&english.texts), "{code}.toml");
+        assert_eq!(
+            keys(&language.languages),
+            keys(&english.languages),
+            "{code}.langues.toml"
+        );
+        // Un ordre imposé place chaque langue de parole, une fois.
+        for (list, codes) in &language.orders {
+            let unique: BTreeSet<_> = codes.iter().collect();
+            assert_eq!(unique.len(), codes.len(), "{code} [order] {list}");
+            assert!(
+                codes.iter().all(|c| language.languages.contains_key(c)),
+                "{code} [order] {list}"
+            );
+        }
+    }
+}
+
+#[test]
+fn variables_are_read_as_format_reads_them() {
+    let read = |text| placeholders(text).into_iter().collect::<Vec<_>>();
+    assert_eq!(read("{} et {nom}, {{pas}} {v:.1}"), ["0:", "nom:", "v:.1"]);
+    assert_eq!((anonymous("{} puis {}"), anonymous("{n} : {}")), (2, 1));
+}
+
+#[test]
+fn every_text_of_the_catalogs_is_used() {
+    let mut used = BTreeSet::new();
     for path in sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("..")) {
         let text = std::fs::read_to_string(&path).unwrap();
         let tokens: TokenStream = text.parse().unwrap_or_else(|e| panic!("{path:?} : {e}"));
-        calls(tokens, &mut |arguments| {
-            let [fr, en, _] = expand::texts(arguments).unwrap_or_else(|e| panic!("{path:?} : {e}"));
-            let (fr, en) = expand::key(&fr, &en).unwrap_or_else(|e| panic!("{path:?} : {e}"));
-            let value = |text: Text| text.lit().value();
-            keys.insert((value(fr), value(en)));
-        });
+        keys_of(tokens, &mut used);
     }
-    assert!(keys.len() > 1000, "{} textes trouvés", keys.len());
-    for &(_, code) in EXTRA {
-        let catalog = catalog::load(code).unwrap();
-        let unused: Vec<_> = catalog.keys().filter(|k| !keys.contains(*k)).collect();
-        assert!(
-            unused.is_empty(),
-            "lang/{code}.toml, entrées sans emploi : {unused:#?}"
-        );
-    }
+    assert!(used.len() > 1000, "{} repères trouvés", used.len());
+    let languages = catalog::load().unwrap();
+    let english = languages.iter().find(|l| l.code == REFERENCE).unwrap();
+    let unused: Vec<_> = english
+        .texts
+        .keys()
+        .filter(|k| !used.contains(*k))
+        .collect();
+    assert!(unused.is_empty(), "textes sans emploi : {unused:#?}");
 }
 
 /// Les `.rs` des `src/` de l'espace de travail.
@@ -53,20 +82,24 @@ fn sources(crates: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Les arguments de chaque `tr!(…)`, où qu'il soit écrit (aussi à
+/// Les repères de chaque `tr!` et `tr_all!`, où qu'ils soient écrits (aussi à
 /// l'intérieur d'une autre macro).
-fn calls(tokens: TokenStream, found: &mut impl FnMut(TokenStream)) {
+fn keys_of(tokens: TokenStream, used: &mut BTreeSet<String>) {
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     for (i, token) in tokens.iter().enumerate() {
         let TokenTree::Group(group) = token else {
             continue;
         };
         let after_tr = i >= 2
-            && matches!(&tokens[i - 2], TokenTree::Ident(name) if name == "tr")
+            && matches!(&tokens[i - 2], TokenTree::Ident(name) if name == "tr" || name == "tr_all")
             && matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == '!');
-        if after_tr && group.delimiter() == Delimiter::Parenthesis {
-            found(group.stream());
+        if after_tr
+            && group.delimiter() == Delimiter::Parenthesis
+            && let Some(first) = group.stream().into_iter().next()
+            && let Ok(key) = syn::parse2::<syn::LitStr>(first.into())
+        {
+            used.insert(key.value());
         }
-        calls(group.stream(), found);
+        keys_of(group.stream(), used);
     }
 }

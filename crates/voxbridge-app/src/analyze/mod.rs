@@ -255,12 +255,7 @@ impl Ears {
                     Err(e) => e,
                 }
             }
-            Ok(_) => tr!(
-                "L'écoute choisie ne répond plus",
-                "The chosen transcription no longer answers",
-                "所选转写引擎已无响应",
-            )
-            .to_owned(),
+            Ok(_) => tr!("analyze.the_chosen_transcription_no_longer_answers").to_owned(),
             Err(why) => why.clone(),
         };
         self.down += 1;
@@ -438,11 +433,7 @@ fn transcribe(
         }
     }
     if lost > 0 {
-        report(Progress::Notice(tr!(
-            format!("Phrases non transcrites : {lost}."),
-            format!("Sentences not transcribed: {lost}."),
-            format!("未能转写的句子：{lost}。"),
-        )));
+        report(Progress::Notice(tr!("analyze.sentences_not_transcribed")));
     }
     let written = voices.len();
     if let Some(translator) = translator {
@@ -455,12 +446,7 @@ fn transcribe(
         );
         if failed.get().is_some() {
             report(Progress::Notice(
-                tr!(
-                    "Une partie n'a pas pu être traduite : elle reste dans sa langue.",
-                    "Part of it could not be translated: it stays in its language.",
-                    "部分内容无法翻译：保留原文。",
-                )
-                .to_owned(),
+                tr!("common.part_of_it_could_not_be").to_owned(),
             ));
         }
     }

@@ -93,20 +93,14 @@ pub fn up_to_date() -> bool {
 /// `` ` ``, `$`, `\`, `%`, saut de ligne) sont refusés ; une espace est
 /// permise (chemin entre guillemets).
 pub fn desktop_entry(exec: &Path) -> Result<String, String> {
-    let path = exec.to_str().ok_or(tr!(
-        "chemin du programme non UTF-8",
-        "program path isn't UTF-8",
-        "程序路径不是 UTF-8",
-    ))?;
+    let path = exec
+        .to_str()
+        .ok_or(tr!("dictation_launcher.program_path_isnt_utf_8"))?;
     if path
         .chars()
         .any(|c| matches!(c, '"' | '`' | '$' | '\\' | '%' | '\n' | '\r'))
     {
-        return Err(tr!(
-            format!("chemin du programme non pris en charge : {path}"),
-            format!("program path not supported: {path}"),
-            format!("不支持的程序路径：{path}"),
-        ));
+        return Err(tr!("dictation_launcher.program_path_not_supported"));
     }
     let exec = if path.contains(' ') {
         format!("\"{path}\"")

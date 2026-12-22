@@ -42,20 +42,12 @@ pub enum AudioError {
     Pipewire(String),
     #[error(
         "{}",
-        tr!(
-            "le thread PipeWire ne répond plus",
-            "the PipeWire thread no longer answers",
-            "PipeWire 线程不再响应"
-        )
+        tr!("audio-pw_thread.the_pipewire_thread_no_longer_answers")
     )]
     ThreadGone,
     #[error(
         "{}",
-        tr!(
-            "connexion à PipeWire perdue (serveur redémarré ?) : relancer voxbridge",
-            "connection to PipeWire lost (server restarted?): restart voxbridge",
-            "与 PipeWire 的连接已断开（服务器重启了？）：请重新启动 voxbridge",
-        )
+        tr!("audio-pw_thread.connection_to_pipewire_lost_server_restarted")
     )]
     Lost,
     #[error("{0}")]
@@ -816,12 +808,7 @@ fn run(
             let result = check_mic_target(&g.borrow(), &target).and_then(|()| {
                 if mic_c.borrow_mut().slot(slot).is_some() {
                     return Err(AudioError::Refused(
-                        tr!(
-                            "un micro est déjà capturé",
-                            "a microphone is already captured",
-                            "已有麦克风正在采集",
-                        )
-                        .into(),
+                        tr!("audio-pw_thread.a_microphone_is_already_captured").into(),
                     ));
                 }
                 let target_id = g
@@ -858,12 +845,7 @@ fn run(
                 })
             } else {
                 Err(AudioError::Refused(
-                    tr!(
-                        "le micro virtuel est déjà actif",
-                        "the virtual microphone is already active",
-                        "虚拟麦克风已在运行",
-                    )
-                    .into(),
+                    tr!("audio-pw_thread.the_virtual_microphone_is_already_active").into(),
                 ))
             };
             let _ = reply.send(result);
@@ -878,12 +860,7 @@ fn run(
             finish_closing(&g, &closing_c, true);
             let result = if sess.borrow().is_some() {
                 Err(AudioError::Refused(
-                    tr!(
-                        "un flux entrant est déjà actif",
-                        "an incoming stream is already active",
-                        "已有传入音频流在运行",
-                    )
-                    .into(),
+                    tr!("audio-pw_thread.an_incoming_stream_is_already_active").into(),
                 ))
             } else {
                 IncomingSession::start(&core_c, setup, engine_producer, translation_consumer).map(
@@ -921,12 +898,7 @@ fn run(
         } => {
             let result = if app == OWN_APP_NAME {
                 Err(AudioError::Refused(
-                    tr!(
-                        "voxbridge ne se capture pas lui-même",
-                        "voxbridge doesn't capture itself",
-                        "voxbridge 不会采集自身",
-                    )
-                    .into(),
+                    tr!("audio-pw_thread.voxbridge_doesnt_capture_itself").into(),
                 ))
             } else {
                 let id = subs_c.borrow().next;
@@ -1041,13 +1013,7 @@ fn run(
 fn check_mic_target(graph: &Graph, target: &str) -> Result<(), AudioError> {
     if target == VIRTUAL_MIC_NODE_NAME {
         return Err(AudioError::Refused(tr!(
-            format!(
-                "« {target} » est le micro virtuel de voxbridge : le capturer créerait une boucle"
-            ),
-            format!(
-                "“{target}” is voxbridge's virtual microphone: capturing it would create a loop"
-            ),
-            format!("“{target}”是 voxbridge 的虚拟麦克风：采集它会形成回路"),
+            "audio-pw_thread.is_voxbridges_virtual_microphone_capturing_it"
         )));
     }
     match graph.nodes.values().find(|n| n.name == target) {
@@ -1055,15 +1021,11 @@ fn check_mic_target(graph: &Graph, target: &str) -> Result<(), AudioError> {
         Some(n) => {
             let class = &n.class;
             Err(AudioError::Refused(tr!(
-                format!("« {target} » n'est pas une source audio ({class})"),
-                format!("“{target}” isn't an audio source ({class})"),
-                format!("“{target}”不是音频源（{class}）"),
+                "audio-pw_thread.isnt_an_audio_source"
             )))
         }
         None => Err(AudioError::Refused(tr!(
-            format!("micro « {target} » introuvable"),
-            format!("microphone “{target}” not found"),
-            format!("找不到麦克风“{target}”"),
+            "audio-pw_thread.microphone_not_found"
         ))),
     }
 }

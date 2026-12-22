@@ -61,13 +61,9 @@ impl ModelList {
     /// Garde une liste lue, dans le cache aussi.
     fn keep(&mut self, cache: ModelCache) {
         // La liste sert quand même ; seul le démarrage hors ligne en pâtit.
-        self.error = models::save_cache(&cache).err().map(|e| {
-            crate::i18n::tr!(
-                format!("lue, mais cache non enregistré ({e})"),
-                format!("read, but the cache was not saved ({e})"),
-                format!("已读取，但缓存未保存（{e}）"),
-            )
-        });
+        self.error = models::save_cache(&cache)
+            .err()
+            .map(|e| crate::i18n::tr!("models.read_but_the_cache_was_not"));
         self.cache = Some(cache);
     }
 
@@ -111,30 +107,18 @@ fn unix_now() -> u64 {
 pub(super) fn ago(seconds: u64) -> String {
     use crate::i18n::tr;
     match seconds {
-        0..60 => tr!("à l'instant", "just now", "刚刚").to_owned(),
+        0..60 => tr!("models.just_now").to_owned(),
         60..3600 => {
             let n = seconds / 60;
-            tr!(
-                format!("il y a {n} min"),
-                format!("{n} min ago"),
-                format!("{n} 分钟前"),
-            )
+            tr!("models.min_ago")
         }
         3600..86400 => {
             let n = seconds / 3600;
-            tr!(
-                format!("il y a {n} h"),
-                format!("{n} h ago"),
-                format!("{n} 小时前"),
-            )
+            tr!("models.h_ago")
         }
         _ => {
             let n = seconds / 86400;
-            tr!(
-                format!("il y a {n} j"),
-                format!("{n} d ago"),
-                format!("{n} 天前"),
-            )
+            tr!("models.d_ago")
         }
     }
 }

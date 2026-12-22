@@ -3,7 +3,8 @@
 //! pastilles, sélecteurs segmentés, barres de niveau, et cadre de fenêtre
 //! maison (barre de titre, boutons, bords de redimensionnement).
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Id,
@@ -78,27 +79,58 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
 }
 
-/// Faces Noto Sans CJK SC connues (fichier, face dans la collection) ;
-/// ailleurs, fontconfig la trouve.
-const CJK_FONTS: &[(&str, u32)] = &[
-    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
-    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2),
-    (
-        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-        2,
-    ),
+/// Fichiers Noto Sans CJK connus ; ailleurs, fontconfig la trouve.
+const CJK_FONTS: &[&str] = &[
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
 ];
-/// Police CJK demandée (elle le reste : remise après chaque `set_fonts`).
-static CJK_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Face lue une seule fois ; aucune : pas de police CJK sur ce système.
-static CJK_FACE: std::sync::OnceLock<Option<FontData>> = std::sync::OnceLock::new();
 
-/// Charge la police CJK (Noto Sans CJK SC : chinois, japonais, coréen ; une
+/// Face demandée d'une police CJK : son rang dans les collections
+/// `NotoSansCJK` connues et la langue pour fontconfig. Les mêmes caractères
+/// s'écrivent autrement en Chine et au Japon.
+type CjkFace = (u32, &'static str);
+
+/// Pour du texte CJK sous une interface qui n'a pas sa propre face : celle du
+/// chinois simplifié.
+const DEFAULT_FACE: CjkFace = (2, "zh-cn");
+
+/// Celle que demande la langue de l'interface (catalogue), sinon
+/// [`DEFAULT_FACE`].
+fn interface_face() -> CjkFace {
+    crate::i18n::ui().cjk().unwrap_or(DEFAULT_FACE)
+}
+
+/// Face CJK demandée (elle le reste : remise après chaque `set_fonts`).
+static CJK_WANTED: Mutex<Option<CjkFace>> = Mutex::new(None);
+/// Chaque face lue une seule fois ; `None` : pas de police CJK sur ce système.
+static CJK_FACES: Mutex<BTreeMap<u32, Option<FontData>>> = Mutex::new(BTreeMap::new());
+
+fn wanted_face() -> Option<CjkFace> {
+    *CJK_WANTED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Retient `face` ; `true` si elle change.
+fn want_face(face: CjkFace) -> bool {
+    let mut wanted = CJK_WANTED.lock().unwrap_or_else(PoisonError::into_inner);
+    wanted.replace(face) != Some(face)
+}
+
+fn cached_face(face: CjkFace) -> Option<FontData> {
+    let mut faces = CJK_FACES.lock().unwrap_or_else(PoisonError::into_inner);
+    faces
+        .entry(face.0)
+        .or_insert_with(|| cjk_face(face))
+        .clone()
+}
+
+/// Charge la police CJK (Noto Sans CJK : chinois, japonais, coréen ; une
 /// face, +57 Mo de mémoire mesurés, donc seulement si besoin), en secours
-/// des autres : interface en chinois, langue CJK choisie, ou texte CJK reçu.
-/// Une fois chargée, elle le reste jusqu'à la fermeture.
+/// des autres : interface d'une de ces langues, langue CJK choisie, ou texte
+/// CJK reçu. Une fois chargée, elle le reste jusqu'à la fermeture ; sa face
+/// suit la langue de l'interface.
 pub fn need_cjk(ctx: &egui::Context) {
-    if !CJK_WANTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    if want_face(interface_face()) {
         // Les polices sont refaites, la CJK à sa place ([`fonts`]).
         ctx.set_fonts(fonts());
     }
@@ -106,7 +138,7 @@ pub fn need_cjk(ctx: &egui::Context) {
 
 /// Appelle [`need_cjk`] si `text` en a besoin.
 pub fn note_text(ctx: &egui::Context, text: &str) {
-    if !CJK_WANTED.load(std::sync::atomic::Ordering::Relaxed) && crate::i18n::has_cjk(text) {
+    if wanted_face().is_none() && crate::i18n::has_cjk(text) {
         need_cjk(ctx);
     }
 }
@@ -119,13 +151,14 @@ fn before_emoji(family: &mut Vec<String>, name: &str) {
     family.insert(at.unwrap_or(family.len()), name.to_owned());
 }
 
-fn cjk_face() -> Option<FontData> {
+fn cjk_face((rank, language): CjkFace) -> Option<FontData> {
     let known = CJK_FONTS
         .iter()
-        .find_map(|&(path, index)| Some((std::fs::read(path).ok()?, index)));
+        .find_map(|path| Some((std::fs::read(path).ok()?, rank)));
     let (bytes, index) = known.or_else(|| {
         let out = std::process::Command::new("fc-match")
-            .args(["-f", "%{file}\n%{index}", "sans-serif:lang=zh-cn"])
+            .args(["-f", "%{file}\n%{index}"])
+            .arg(format!("sans-serif:lang={language}"))
             .output()
             .ok()?;
         let text = String::from_utf8(out.stdout).ok()?;
@@ -141,10 +174,10 @@ fn cjk_face() -> Option<FontData> {
 /// ([`set_dark`]). Les fenêtres annexes (superposition, bulle) restent en
 /// sombre : elles passent sur des vidéos.
 pub fn apply(ctx: &egui::Context) {
-    // Interface en chinois : la police CJK d'emblée, dans tout processus qui
+    // Interface d'une langue CJK : la police d'emblée, dans tout processus qui
     // dessine (les fenêtres annexes ont la langue dès leur lancement).
-    if crate::i18n::ui() == crate::i18n::Ui::Zh {
-        CJK_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(face) = crate::i18n::ui().cjk() {
+        want_face(face);
     }
     ctx.set_fonts(fonts());
     ctx.style_mut_of(egui::Theme::Dark, |s| style(s, DARK));
@@ -291,9 +324,7 @@ fn fonts() -> FontDefinitions {
         .families
         .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
     // Police CJK déjà demandée : `set_fonts` remplace tout, elle en fait partie.
-    if CJK_WANTED.load(std::sync::atomic::Ordering::Relaxed)
-        && let Some(data) = CJK_FACE.get_or_init(cjk_face).clone()
-    {
+    if let Some(data) = wanted_face().and_then(cached_face) {
         fonts.font_data.insert("cjk".into(), Arc::new(data));
         for family in [FontFamily::Proportional, FontFamily::Name(SEMIBOLD.into())] {
             if let Some(list) = fonts.families.get_mut(&family) {
@@ -572,24 +603,18 @@ enum WindowIcon {
 pub fn window_buttons(ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let maximized = is_maximized(&ctx);
-    if window_button(ui, WindowIcon::Close, tr!("Fermer", "Close", "关闭")).clicked() {
+    if window_button(ui, WindowIcon::Close, tr!("common.close")).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
     let (icon, tip) = if maximized {
-        (WindowIcon::Restore, tr!("Restaurer", "Restore", "还原"))
+        (WindowIcon::Restore, tr!("theme.restore"))
     } else {
-        (WindowIcon::Maximize, tr!("Agrandir", "Maximise", "最大化"))
+        (WindowIcon::Maximize, tr!("theme.maximise"))
     };
     if window_button(ui, icon, tip).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
-    if window_button(
-        ui,
-        WindowIcon::Minimize,
-        tr!("Réduire", "Minimise", "最小化"),
-    )
-    .clicked()
-    {
+    if window_button(ui, WindowIcon::Minimize, tr!("theme.minimise")).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
 }

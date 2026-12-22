@@ -59,9 +59,5 @@ pub(crate) fn create_free(dir: &Path, stem: &str, ext: &str) -> Result<(File, Pa
         }
     }
     let dir = dir.display();
-    Err(tr!(
-        format!("trop de fichiers « {stem} » dans {dir}"),
-        format!("too many “{stem}” files in {dir}"),
-        format!("{dir} 中的“{stem}”文件过多"),
-    ))
+    Err(tr!("files.too_many_files_in"))
 }

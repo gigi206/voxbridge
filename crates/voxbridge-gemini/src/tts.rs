@@ -41,7 +41,7 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum TtsError {
-    #[error("{}", tr!("lecture annulée", "reading cancelled", "朗读已取消"))]
+    #[error("{}", tr!("gemini_tts.reading_cancelled"))]
     Cancelled,
     #[error("{}", quota_reached(.message))]
     RateLimited {
@@ -60,11 +60,7 @@ pub enum TtsError {
 }
 
 fn quota_reached(message: &str) -> String {
-    tr!(
-        format!("quota Gemini atteint : {message}"),
-        format!("Gemini quota reached: {message}"),
-        format!("Gemini 配额已用完：{message}"),
-    )
+    tr!("gemini_tts.gemini_quota_reached")
 }
 
 /// Corps de la requête de synthèse (en flux, sans conservation).
@@ -119,14 +115,7 @@ pub fn parse_event(data: &str) -> Result<SseEvent, TtsError> {
         },
         Some("interaction.completed") => Ok(SseEvent::Completed),
         Some("error") => Ok(SseEvent::Error(event.error.map_or_else(
-            || {
-                tr!(
-                    "erreur sans détail",
-                    "error without details",
-                    "无详细信息的错误",
-                )
-                .to_owned()
-            },
+            || tr!("gemini_tts.error_without_details").to_owned(),
             |e| error_message(&e),
         ))),
         _ => Ok(SseEvent::Other),
@@ -323,12 +312,7 @@ pub fn speak(
         }
     }
     Err(TtsError::Network(
-        tr!(
-            "flux interrompu avant la fin",
-            "stream cut before the end",
-            "数据流在结束前中断",
-        )
-        .into(),
+        tr!("gemini_tts.stream_cut_before_the_end").into(),
     ))
 }
 
@@ -400,13 +384,8 @@ pub fn list_voices(api_key: &str, languages: &[&str]) -> Result<Vec<Voice>, TtsE
         if status != 200 {
             return Err(http_error(status, &redact(&body, api_key)));
         }
-        let page: VoicePage = serde_json::from_str(&body).map_err(|e| {
-            TtsError::Protocol(tr!(
-                format!("liste des voix : {e}"),
-                format!("voice list: {e}"),
-                format!("语音列表：{e}"),
-            ))
-        })?;
+        let page: VoicePage = serde_json::from_str(&body)
+            .map_err(|e| TtsError::Protocol(tr!("gemini_tts.voice_list")))?;
         voices.extend(
             page.voices
                 .into_iter()
@@ -421,12 +400,7 @@ pub fn list_voices(api_key: &str, languages: &[&str]) -> Result<Vec<Voice>, TtsE
         }
     }
     Err(TtsError::Protocol(
-        tr!(
-            "liste des voix sans fin",
-            "endless voice list",
-            "语音列表没有结尾",
-        )
-        .into(),
+        tr!("gemini_tts.endless_voice_list").into(),
     ))
 }
 

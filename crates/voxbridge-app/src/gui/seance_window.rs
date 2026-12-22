@@ -150,11 +150,7 @@ impl SeanceWindow {
 
     fn builder(&self) -> ViewportBuilder {
         let builder = ViewportBuilder::default()
-            .with_title(tr!(
-                "Séance – voxbridge",
-                "Session – voxbridge",
-                "会话 – voxbridge",
-            ))
+            .with_title(tr!("seance_window.session_voxbridge"))
             .with_app_id("voxbridge")
             .with_min_inner_size(MIN_SIZE)
             // Même cadre dessiné que la principale.
@@ -299,7 +295,7 @@ impl VoxApp {
         let blocked = idle && button && self.conversation_blocked();
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            theme::title_bar_name(ui, tr!("Séance", "Session", "会话"));
+            theme::title_bar_name(ui, tr!("common.session"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -320,15 +316,11 @@ impl VoxApp {
         let detach = kit::button(
             ui,
             icons::ARROW_SQUARE_OUT,
-            tr!("Détacher", "Detach", "分离"),
+            tr!("seance_window.detach"),
             Button::Quiet,
             true,
         )
-        .on_hover_text(tr!(
-            "La séance dans sa propre fenêtre, à garder à côté de l'appel.",
-            "The session in its own window, to keep next to the call.",
-            "在独立窗口中显示会话，可放在通话旁边。",
-        ));
+        .on_hover_text(tr!("seance_window.the_session_in_its_own_window"));
         if detach.clicked() {
             self.seance_window.show(ui.ctx());
         }
@@ -343,14 +335,12 @@ impl VoxApp {
         let show = kit::button(
             ui,
             icons::CHATS,
-            tr!("Voir la séance", "Show the session", "查看会话"),
+            tr!("seance_window.show_the_session"),
             Button::Small,
             true,
         )
         .on_hover_text(tr!(
-            "Tout ce qui s'écrit, traductions et conversation, dans une fenêtre à part : questions, résumé, enregistrement.",
-            "Everything being written, translations and conversation, in its own window: questions, summary, saving.",
-            "在独立窗口中显示写下的一切（翻译和对话）：提问、摘要、保存。",
+            "seance_window.everything_being_written_translations_and"
         ));
         if show.clicked() {
             self.seance_window.show(ui.ctx());
@@ -365,24 +355,16 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::APP_WINDOW,
-                tr!(
-                    "La séance est dans sa fenêtre",
-                    "The session is in its own window",
-                    "会话显示在独立窗口中",
-                ),
-                tr!(
-                    "Les phrases, l'assistant, le résumé et l'enregistrement y sont.",
-                    "The sentences, the assistant, the summary and saving are there.",
-                    "句子、助手、摘要和保存都在那里。",
-                ),
+                tr!("seance_window.the_session_is_in_its_own"),
+                tr!("seance_window.the_sentences_the_assistant_the_summary"),
                 250.0,
                 |ui| {
-                    show = kit::button(ui, "", tr!("Montrer", "Show", "显示"), Button::Quiet, true)
+                    show = kit::button(ui, "", tr!("seance_window.show"), Button::Quiet, true)
                         .clicked();
                     back = kit::button(
                         ui,
                         "",
-                        tr!("Ramener ici", "Bring back here", "移回此处"),
+                        tr!("seance_window.bring_back_here"),
                         Button::Quiet,
                         true,
                     )

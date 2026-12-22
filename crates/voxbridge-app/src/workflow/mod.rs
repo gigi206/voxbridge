@@ -147,12 +147,7 @@ pub(crate) fn run(
         }
     };
     if phrases.is_empty() && !cancelled() {
-        return Err(tr!(
-            "rien à traiter : aucune parole entendue, ou un texte vide",
-            "nothing to process: no speech heard, or an empty text",
-            "没有可处理的内容：未听到语音，或文本为空",
-        )
-        .to_owned());
+        return Err(tr!("workflow.nothing_to_process_no_speech_heard").to_owned());
     }
     let mut voice = None;
     for (i, step) in workflow.steps.iter().enumerate().skip(next) {
@@ -316,12 +311,7 @@ fn translate(
     }
     if done.failure.is_some() {
         report(Progress::Notice(
-            tr!(
-                "Une partie n'a pas pu être traduite : elle reste dans sa langue.",
-                "Part of it could not be translated: it stays in its language.",
-                "部分内容无法翻译：保留原文。",
-            )
-            .to_owned(),
+            tr!("common.part_of_it_could_not_be").to_owned(),
         ));
     }
     let mut out: Vec<Phrase> = phrases
@@ -382,12 +372,7 @@ fn instruct(
     }
     if cut? {
         report(Progress::Notice(
-            tr!(
-                "Réponse coupée : elle était trop longue.",
-                "Answer cut off: it was too long.",
-                "回答过长，已被截断。",
-            )
-            .to_owned(),
+            tr!("workflow.answer_cut_off_it_was_too").to_owned(),
         ));
     }
     Ok(vec![Phrase {
@@ -472,14 +457,10 @@ fn stem(name: &str, stamp: &str) -> String {
 }
 
 fn folder(setup: &Setup) -> Result<&PathBuf, String> {
-    setup.folder.as_ref().ok_or_else(|| {
-        tr!(
-            "aucun dossier où écrire",
-            "no folder to write to",
-            "没有可写入的文件夹",
-        )
-        .to_owned()
-    })
+    setup
+        .folder
+        .as_ref()
+        .ok_or_else(|| tr!("workflow.no_folder_to_write_to").to_owned())
 }
 
 /// Texte horodaté (.txt) et, s'il est daté, sous-titres (.srt).
@@ -642,54 +623,18 @@ pub(crate) fn describe(problem: &voxbridge_core::workflow::Problem) -> String {
     use voxbridge_core::workflow::Problem as P;
     let n = |step: &usize| step + 1;
     match problem {
-        P::Empty => tr!("ajoutez une étape", "add a step", "请添加步骤").to_owned(),
-        P::Misplaced { step } => tr!(
-            format!("étape {} : elle ne s'enchaîne pas à la précédente", n(step)),
-            format!("step {}: it doesn't follow from the one before", n(step)),
-            format!("第 {} 步：无法接在上一步之后", n(step)),
-        ),
-        P::NoTarget { step } => tr!(
-            format!("étape {} : choisissez la langue d'arrivée", n(step)),
-            format!("step {}: choose the target language", n(step)),
-            format!("第 {} 步：请选择目标语言", n(step)),
-        ),
-        P::NoInstruction { step } => tr!(
-            format!("étape {} : écrivez la consigne", n(step)),
-            format!("step {}: write the instruction", n(step)),
-            format!("第 {} 步：请填写指令", n(step)),
-        ),
-        P::WrongEngine { step, .. } => tr!(
-            format!("étape {} : ce moteur ne fait pas ce travail", n(step)),
-            format!("step {}: this engine doesn't do this job", n(step)),
-            format!("第 {} 步：该引擎无法完成此任务", n(step)),
-        ),
+        P::Empty => tr!("workflow.add_a_step").to_owned(),
+        P::Misplaced { step } => tr!("workflow.step_it_doesnt_follow_from_the", n(step)),
+        P::NoTarget { step } => tr!("workflow.step_choose_the_target_language", n(step)),
+        P::NoInstruction { step } => tr!("workflow.step_write_the_instruction", n(step)),
+        P::WrongEngine { step, .. } => tr!("workflow.step_this_engine_doesnt_do_this", n(step)),
         P::Language { step, lang, .. } => {
             let name = lang.as_str();
-            tr!(
-                format!(
-                    "étape {} : un moteur ne gère pas cette langue ({name})",
-                    n(step)
-                ),
-                format!(
-                    "step {}: an engine doesn't handle this language ({name})",
-                    n(step)
-                ),
-                format!("第 {} 步：某引擎不支持该语言（{name}）", n(step)),
-            )
+            tr!("workflow.step_an_engine_doesnt_handle_this", n(step))
         }
         P::Unfed { output } => match output {
-            Output::Copy | Output::Save => tr!(
-                "aucune étape ne donne de texte à cette sortie",
-                "no step gives this output any text",
-                "没有步骤为该输出提供文本",
-            )
-            .to_owned(),
-            Output::Play | Output::SaveSound => tr!(
-                "ajoutez une étape « Dire » pour avoir une voix",
-                "add a “Speak” step to get a voice",
-                "添加“朗读”步骤以生成语音",
-            )
-            .to_owned(),
+            Output::Copy | Output::Save => tr!("workflow.no_step_gives_this_output_any").to_owned(),
+            Output::Play | Output::SaveSound => tr!("workflow.add_a_speak_step_to_get").to_owned(),
         },
     }
 }

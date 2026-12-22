@@ -42,19 +42,11 @@ pub enum HibikiError {
 
 fn unreadable(path: &Path, source: &std::io::Error) -> String {
     let path = path.display();
-    tr!(
-        format!("lecture de {path} : {source}"),
-        format!("reading {path}: {source}"),
-        format!("读取 {path}：{source}"),
-    )
+    tr!("hibiki_model.reading")
 }
 
 fn bad_config(e: &toml::de::Error) -> String {
-    tr!(
-        format!("config.toml invalide : {e}"),
-        format!("invalid config.toml: {e}"),
-        format!("config.toml 无效：{e}"),
-    )
+    tr!("hibiki_model.invalid_config_toml")
 }
 
 /// `config.toml` publié avec les poids (`kyutai/hibiki-1b-rs-*`).

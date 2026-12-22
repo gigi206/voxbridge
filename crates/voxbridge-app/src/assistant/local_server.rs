@@ -311,21 +311,13 @@ fn nvidia_smi(query: &str) -> Result<u64, String> {
         .stdin(Stdio::null())
         .output()
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => tr!(
-                "aucune carte NVIDIA vue (nvidia-smi absent)",
-                "no NVIDIA card seen (nvidia-smi missing)",
-                "未检测到 NVIDIA 显卡（缺少 nvidia-smi）",
-            )
-            .to_owned(),
+            std::io::ErrorKind::NotFound => {
+                tr!("assistant_local_server.no_nvidia_card_seen_nvidia_smi").to_owned()
+            }
             _ => format!("nvidia-smi{}{e}", crate::i18n::colon()),
         })?;
     vram_mib(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
-        tr!(
-            "mémoire graphique illisible (nvidia-smi)",
-            "graphics memory unreadable (nvidia-smi)",
-            "无法读取显存（nvidia-smi）",
-        )
-        .to_owned()
+        tr!("assistant_local_server.graphics_memory_unreadable_nvidia_smi").to_owned()
     })
 }
 
@@ -347,16 +339,10 @@ pub fn card_fits_for(needed: u64) -> Result<(), String> {
     let gb = needed.div_ceil(1024);
     // Ce qui est dit : ce qu'il faut, sans les chiffres de cette machine.
     match TOTAL.get_or_init(|| nvidia_smi("memory.total")) {
-        Err(why) => Err(tr!(
-            format!("carte NVIDIA d'au moins {gb} Go nécessaire ; {why}"),
-            format!("needs an NVIDIA card with at least {gb} GB; {why}"),
-            format!("需要至少 {gb} GB 显存的 NVIDIA 显卡；{why}"),
-        )),
-        Ok(total) if *total < needed => Err(tr!(
-            format!("carte NVIDIA d'au moins {gb} Go nécessaire : celle-ci en a moins"),
-            format!("needs an NVIDIA card with at least {gb} GB: this one has less"),
-            format!("需要至少 {gb} GB 显存的 NVIDIA 显卡：本机显卡不足"),
-        )),
+        Err(why) => Err(tr!("assistant_local_server.needs_an_nvidia_card_with_at")),
+        Ok(total) if *total < needed => {
+            Err(tr!("assistant_local_server.needs_an_nvidia_card_with_at_2"))
+        }
         Ok(_) => Ok(()),
     }
 }
@@ -402,11 +388,9 @@ pub fn start(port: u16) -> Start {
         return Start::Answering;
     }
     let Some(gguf) = find_gguf() else {
-        return Start::Failed(
-            tr!("il n'est pas téléchargé", "it isn't downloaded", "尚未下载").into(),
-        );
+        return Start::Failed(tr!("assistant_local_server.it_isnt_downloaded").into());
     };
-    let what = tr!("le tri", "triage", "筛选");
+    let what = tr!("assistant_local_server.triage");
     let launched = launch("d3-mini", VRAM_NEEDED_MIB, what, |device| {
         local_decision::server_args(&gguf, port, device)
     });
@@ -428,45 +412,20 @@ pub fn launch(
 ) -> Result<(Child, Option<PathBuf>), String> {
     let servers = find_servers();
     if servers.is_empty() {
-        return Err(tr!(
-            "llama.cpp (llama-server) introuvable",
-            "llama.cpp (llama-server) not found",
-            "找不到 llama.cpp（llama-server）",
-        )
-        .into());
+        return Err(tr!("assistant_local_server.llama_cpp_llama_server_not_found").into());
     }
     let free = free_vram()?;
     if free < vram_needed {
         // Ce qu'il faut, sans les chiffres de cette machine.
         let needed = crate::i18n::size(vram_needed * 1024 * 1024);
-        return Err(tr!(
-            format!(
-                "pas assez de mémoire libre sur la carte graphique ({needed} nécessaires) : \
-                 Hibiki, d3-mini, Hy-MT3 ou un autre programme s'en sert"
-            ),
-            format!(
-                "not enough free memory on the graphics card ({needed} needed): Hibiki, \
-                 d3-mini, Hy-MT3 or another program is using it"
-            ),
-            format!(
-                "显卡空闲内存不足（需要 {needed}）：Hibiki、d3-mini、Hy-MT3 或其他程序正在使用"
-            ),
-        ));
+        return Err(tr!("assistant_local_server.not_enough_free_memory_on_the"));
     }
     let Some((server, device)) = servers
         .into_iter()
         .find_map(|s| device_of(&s, true).map(|d| (s, d)))
     else {
         return Err(tr!(
-            format!(
-                "llama-server ne voit pas la carte NVIDIA (version pour le processeur seul, trop \
-                 lente pour {purpose})"
-            ),
-            format!(
-                "llama-server doesn't see the NVIDIA card (processor-only build, too slow for \
-                 {purpose})"
-            ),
-            format!("llama-server 看不到 NVIDIA 显卡（仅 CPU 版本，用于{purpose}太慢）"),
+            "assistant_local_server.llama_server_doesnt_see_the_nvidia"
         ));
     };
     let log = log_path(name);
@@ -496,11 +455,7 @@ pub fn launch(
         .map(|child| (child, log))
         .map_err(|e| {
             let server = server.display();
-            tr!(
-                format!("lancement de {server} : {e}"),
-                format!("starting {server}: {e}"),
-                format!("启动 {server}：{e}"),
-            )
+            tr!("assistant_local_server.starting")
         })
 }
 
@@ -593,13 +548,7 @@ impl LocalServer {
         if !self.announced && !self.late && self.started.elapsed() >= READY_LATE {
             self.late = true;
             let min = READY_LATE.as_secs() / 60;
-            return Some(tr!(
-                format!(
-                    "d3-mini toujours pas prêt au bout de {min} min ; répliques gardées en attendant"
-                ),
-                format!("d3-mini still not ready after {min} min; lines kept meanwhile"),
-                format!("d3-mini {min} 分钟后仍未就绪；先保留这些语句"),
-            ));
+            return Some(tr!("assistant_local_server.d3_mini_still_not_ready_after"));
         }
         None
     }
@@ -615,13 +564,7 @@ impl LocalServer {
                 let why = last_log_line(self.log.as_deref()).map_or(String::new(), |line| {
                     format!("{}{line}", crate::i18n::colon())
                 });
-                tr!(
-                    format!(
-                        "d3-mini s'est arrêté ({status}){why} ; répliques gardées sans tri local"
-                    ),
-                    format!("d3-mini stopped ({status}){why}; lines kept without local triage"),
-                    format!("d3-mini 已停止（{status}）{why}；保留语句，不做本地筛选"),
-                )
+                tr!("assistant_local_server.d3_mini_stopped_lines_kept_without")
             }
         }
     }

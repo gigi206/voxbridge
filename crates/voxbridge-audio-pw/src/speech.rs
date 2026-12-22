@@ -81,7 +81,7 @@ pub(crate) fn start(
         *pw::keys::MEDIA_CATEGORY => "Playback",
         *pw::keys::MEDIA_ROLE => "Accessibility",
         *pw::keys::NODE_NAME => SPEECH_NODE_NAME,
-        *pw::keys::NODE_DESCRIPTION => tr!("Lecture à voix haute", "Read aloud", "朗读"),
+        *pw::keys::NODE_DESCRIPTION => tr!("common.read_aloud"),
         *pw::keys::APP_NAME => OWN_APP_NAME,
     };
     // Sortie imposée (essais) : jamais déplacée vers une autre sortie si elle

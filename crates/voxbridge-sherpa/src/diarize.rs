@@ -140,11 +140,7 @@ fn run(
         other => {
             if let Some(Err(e)) = other {
                 let _ = output.send(Heard::Notice(tr!(
-                    format!(
-                        "carte graphique indisponible ({e}) : voix distinguées par le processeur"
-                    ),
-                    format!("graphics card unavailable ({e}): voices told apart by the processor"),
-                    format!("显卡不可用（{e}）：改由处理器区分说话人"),
+                    "sherpa_diarize.graphics_card_unavailable_voices_told_apart"
                 )));
             }
             load(file, Backend::Cpu)?

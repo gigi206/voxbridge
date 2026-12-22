@@ -30,11 +30,7 @@ impl VoicePrint {
         })
         .ok_or_else(|| {
             let model = model.display();
-            tr!(
-                format!("modèle d'empreinte de voix illisible : {model}"),
-                format!("unreadable voice print model: {model}"),
-                format!("无法读取声纹模型：{model}"),
-            )
+            tr!("sherpa_speakers.unreadable_voice_print_model")
         })?;
         Ok(Self { extractor })
     }

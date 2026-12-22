@@ -192,12 +192,7 @@ impl Subtitles {
         notify: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
         if settings.voices.is_empty() {
-            return Err(tr!(
-                "aucune source : choisir une application ou le micro",
-                "no source: pick an app or the microphone",
-                "没有音源：请选择应用或麦克风",
-            )
-            .into());
+            return Err(tr!("subtitles.no_source_pick_an_app_or").into());
         }
         let t0 = seance.t0();
         let listenings = seance.listenings();
@@ -259,11 +254,7 @@ impl Subtitles {
             switch: session.overlay.clone(),
             since: seance.now(),
             report: Box::new(move |why| {
-                let _ = events.send(SubtitleEvent::Overlay(tr!(
-                    format!("sous-titres en superposition : {why}"),
-                    format!("subtitle overlay: {why}"),
-                    format!("悬浮字幕：{why}"),
-                )));
+                let _ = events.send(SubtitleEvent::Overlay(tr!("subtitles.subtitle_overlay")));
             }),
         }));
         Ok(session)

@@ -85,11 +85,7 @@ pub fn targets(
     for ep in chain {
         let target = match ep {
             Ok(ep) => TextAccess::target(ep, gemini_key, &service_key),
-            Err(e) => Err(tr!(
-                format!("modèle de texte écarté : {e}"),
-                format!("text model set aside: {e}"),
-                format!("已排除文本模型：{e}"),
-            )),
+            Err(e) => Err(tr!("common.text_model_set_aside")),
         };
         match target {
             Ok(t) => found.push(t),
@@ -99,14 +95,9 @@ pub fn targets(
     if !found.is_empty() {
         Ok(found)
     } else if notes.is_empty() {
-        Err(tr!(
-            "aucun modèle de texte choisi",
-            "no text model chosen",
-            "未选择文本模型",
-        )
-        .into())
+        Err(tr!("recap.no_text_model_chosen").into())
     } else {
-        Err(notes.join(tr!(" ; ", "; ", "；")))
+        Err(notes.join(tr!("common.semicolon")))
     }
 }
 

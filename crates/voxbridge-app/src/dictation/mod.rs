@@ -202,7 +202,7 @@ fn translated(
             took,
             original: std::mem::replace(text, t),
         },
-        Ok(_) => TranslationResult::Skipped(tr!("réponse vide", "empty answer", "回复为空").into()),
+        Ok(_) => TranslationResult::Skipped(tr!("dictation.empty_answer").into()),
         Err(why) => TranslationResult::Skipped(why),
     }
 }
@@ -222,18 +222,8 @@ impl Skip {
     /// En français, pour la ligne de commande.
     pub fn text(&self) -> String {
         match self {
-            Skip::Quota => tr!(
-                "quota du jour de la correction atteint",
-                "daily quota for correction reached",
-                "校正的每日配额已用完",
-            )
-            .into(),
-            Skip::NotACorrection => tr!(
-                "réponse du modèle écartée (pas une correction)",
-                "model answer discarded (not a correction)",
-                "已舍弃模型的回答（不是校正）",
-            )
-            .into(),
+            Skip::Quota => tr!("dictation.daily_quota_for_correction_reached").into(),
+            Skip::NotACorrection => tr!("dictation.model_answer_discarded_not_a_correction").into(),
             Skip::Failed(e) => e.clone(),
         }
     }
@@ -385,14 +375,7 @@ impl Worker {
     fn load(&mut self) {
         self.relays = Relays::new(self.settings.relays.clone());
         let Some(listen) = self.settings.listen.clone() else {
-            return self.unavailable(
-                tr!(
-                    "aucun moteur d'écoute choisi",
-                    "no listening engine chosen",
-                    "未选择听写引擎",
-                )
-                .into(),
-            );
+            return self.unavailable(tr!("dictation.no_listening_engine_chosen").into());
         };
         // Sans clé, le premier relais qui transcrit un énoncé entier écoute
         // à la place de Gemini ; les suivants restent ses relais.
@@ -406,9 +389,7 @@ impl Worker {
                 let others = self.settings.relays.iter().filter(|r| **r != stand_in);
                 self.relays = Relays::new(others.cloned().collect());
                 self.send(DictationEvent::Notice(tr!(
-                    format!("pas de clé Gemini : dictée avec {name}"),
-                    format!("no Gemini key: dictating with {name}"),
-                    format!("没有 Gemini 密钥：使用 {name} 听写"),
+                    "dictation.no_gemini_key_dictating_with"
                 )));
                 stand_in
             }
@@ -544,12 +525,7 @@ impl Worker {
                     }
                     if pressed {
                         self.send(DictationEvent::Notice(
-                            tr!(
-                                "début de l'appui perdu : la dictée précédente était en cours",
-                                "start of the press lost: the previous dictation was still running",
-                                "按下的开头丢失：上一次听写仍在进行",
-                            )
-                            .into(),
+                            tr!("dictation.start_of_the_press_lost_the").into(),
                         ));
                         listening = self.press();
                     }
@@ -619,11 +595,7 @@ impl Worker {
             if let Primary::Gemini(stt, _) = &self.primary {
                 stt.end();
             }
-            self.send(DictationEvent::Failed(tr!(
-                format!("micro : {e}"),
-                format!("microphone: {e}"),
-                format!("麦克风：{e}"),
-            )));
+            self.send(DictationEvent::Failed(tr!("dictation.microphone")));
             return None;
         }
         self.send(DictationEvent::Listening);
@@ -653,12 +625,7 @@ impl Worker {
         Some(if translation.pick.engine == EngineId::HyMt3 {
             LocalTranslator::start(&translation.target)
         } else {
-            Err(tr!(
-                "ce modèle ne traduit pas encore la dictée",
-                "this model can't translate dictation yet",
-                "此模型暂不能翻译听写",
-            )
-            .into())
+            Err(tr!("dictation.this_model_cant_translate_dictation_yet").into())
         })
     }
 
@@ -750,10 +717,7 @@ impl Worker {
                     Err(e) => Err(format!("{name}{}{e}", crate::i18n::colon())),
                 }
             }
-            _ => Ok((
-                Err(tr!("aucun moteur", "no engine", "没有引擎").to_owned()),
-                String::new(),
-            )),
+            _ => Ok((Err(tr!("dictation.no_engine").to_owned()), String::new())),
         };
         let (result, engine) = match got {
             Ok(got) => got,
@@ -815,12 +779,7 @@ impl Worker {
             (EngineId::Gemini(GeminiFamily::Text), Some(model)) => model.clone(),
             _ => {
                 return CorrectionResult::Skipped(Skip::Failed(
-                    tr!(
-                        "ce modèle ne corrige pas encore la dictée",
-                        "this model can't correct dictation yet",
-                        "此模型暂不能纠正听写",
-                    )
-                    .into(),
+                    tr!("dictation.this_model_cant_correct_dictation_yet").into(),
                 ));
             }
         };
@@ -884,12 +843,7 @@ fn wait_gemini(rx: &mpsc::Receiver<SttEvent>) -> Result<String, String> {
             Ok(SttEvent::Failed(e)) => return Err(e),
             Ok(_) => {}
             Err(_) => {
-                return Err(tr!(
-                    "Gemini : pas de réponse",
-                    "Gemini: no answer",
-                    "Gemini：没有响应",
-                )
-                .into());
+                return Err(tr!("dictation.gemini_no_answer").into());
             }
         }
     }

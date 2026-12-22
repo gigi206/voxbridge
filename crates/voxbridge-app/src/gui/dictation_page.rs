@@ -34,7 +34,7 @@ const DEFAULT_KEYS: &str = "Ctrl+Alt+Espace";
 /// Touches proposées à GNOME tant qu'il n'a rien répondu, dans la langue de
 /// l'interface.
 pub(super) fn default_keys() -> &'static str {
-    tr!("Ctrl+Alt+Espace", "Ctrl+Alt+Space", "Ctrl+Alt+空格")
+    tr!("dictation_page.ctrl_alt_space")
 }
 /// Bornes de l'attente de la correction (s).
 const CORRECTION_TIMEOUT: std::ops::RangeInclusive<f32> = 1.0..=15.0;
@@ -135,25 +135,12 @@ impl VoxApp {
         // s'ouvre qu'à l'appui.
         let mut cs = self.registry_state(ACTIVITY, false, enabled && self.dictation.dictating());
         if self.mic_unplugged(self.cfg.dictation.mic.as_ref()) {
-            cs.block(
-                tr!(
-                    "Le micro choisi n'est pas branché : rebranchez-le, ou choisissez-en un autre dans « Micro ».",
-                    "The chosen microphone isn't plugged in: plug it back in, or pick another one in “Microphone”.",
-                    "所选麦克风未连接：请重新连接，或在“麦克风”中选择其他设备。",
-                )
-                .to_owned(),
-            );
+            cs.block(tr!("common.the_chosen_microphone_isnt_plugged_in").to_owned());
         }
         let keys = self.dictation_keys();
         let title = (
             ACTIVITY.title(),
-            tr!(
-                format!(
-                    "Maintenez {keys}, parlez, relâchez : le texte s'écrit là où se trouve le curseur."
-                ),
-                format!("Hold {keys}, speak, let go: the text is written where the cursor is."),
-                format!("按住 {keys}，说话，松开：文字会写在光标所在处。"),
-            ),
+            tr!("dictation_page.hold_speak_let_go_the_text"),
         );
         let blocked = cs.blocked;
         self.page_title(ui, ACTIVITY, (title.0, &title.1), 280.0, |app, ui| {
@@ -196,15 +183,11 @@ impl VoxApp {
             let on = kit::button(
                 ui,
                 icons::POWER,
-                tr!("Activer", "Turn on", "开启"),
+                tr!("dictation_page.turn_on"),
                 Button::Primary,
                 !blocked,
             )
-            .on_disabled_hover_text(tr!(
-                "Ce qui manque est dit sous la chaîne.",
-                "What's missing is shown under the chain.",
-                "缺少的内容显示在流程下方。",
-            ));
+            .on_disabled_hover_text(tr!("common.whats_missing_is_shown_under_the"));
             if on.clicked() {
                 self.cfg.dictation.enabled = true;
             }
@@ -213,7 +196,7 @@ impl VoxApp {
         let off = kit::button(
             ui,
             icons::POWER,
-            tr!("Désactiver", "Turn off", "关闭"),
+            tr!("dictation_page.turn_off"),
             Button::Stop,
             true,
         );
@@ -222,16 +205,13 @@ impl VoxApp {
         }
         ui.add_space(10.0);
         let (color, text) = match self.dictation.phase {
-            Phase::Loading => (p.warn, tr!("Chargement…", "Loading…", "正在加载…")),
-            Phase::Ready => (p.local, tr!("Prête", "Ready", "就绪")),
-            Phase::Listening => (p.live, tr!("Écoute", "Listening", "正在听")),
-            Phase::Transcribing => (
-                p.primary,
-                tr!("Transcription…", "Transcribing…", "正在转写…"),
-            ),
-            Phase::Correcting => (p.primary, tr!("Correction…", "Correcting…", "正在纠正…")),
-            Phase::Translating => (p.primary, tr!("Traduction…", "Translating…", "正在翻译…")),
-            Phase::Unavailable => (p.warn, tr!("Indisponible", "Unavailable", "不可用")),
+            Phase::Loading => (p.warn, tr!("dictation_page.loading")),
+            Phase::Ready => (p.local, tr!("dictation_page.ready")),
+            Phase::Listening => (p.live, tr!("dictation_page.listening")),
+            Phase::Transcribing => (p.primary, tr!("common.transcribing")),
+            Phase::Correcting => (p.primary, tr!("dictation_page.correcting")),
+            Phase::Translating => (p.primary, tr!("common.translating")),
+            Phase::Unavailable => (p.warn, tr!("dictation_page.unavailable")),
         };
         ui.label(RichText::new(text).font(semibold(14.0)).color(color));
         let (r, _) = ui.allocate_exact_size(vec2(10.0, 20.0), Sense::hover());
@@ -248,7 +228,7 @@ impl VoxApp {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(
-                RichText::new(tr!("Je parle", "I speak", "我说"))
+                RichText::new(tr!("common.i_speak"))
                     .font(regular(13.5))
                     .color(p.sub),
             );
@@ -271,23 +251,9 @@ impl VoxApp {
             kit::hint(
                 ui,
                 &if d.language.is_auto() {
-                    tr!(
-                        format!(
-                            "{name} ne reconnaît pas la langue de lui-même : choisissez-la pour qu'il prenne le relais."
-                        ),
-                        format!(
-                            "{name} doesn't recognise the language by itself: pick it so it can take over."
-                        ),
-                        format!("{name} 无法自动识别语言：请选择语言，以便它接替。"),
-                    )
+                    tr!("dictation_page.doesnt_recognise_the_language_by_itself")
                 } else {
-                    tr!(
-                        format!(
-                            "{name} ne connaît pas cette langue : il ne prendra pas le relais."
-                        ),
-                        format!("{name} doesn't know this language: it won't take over."),
-                        format!("{name} 不支持该语言：它不会接替。"),
-                    )
+                    tr!("dictation_page.doesnt_know_this_language_it_wont")
                 },
             );
         }
@@ -305,17 +271,9 @@ impl VoxApp {
             {
                 let name = relay.name();
                 tile.detail = if relay.local().is_some() {
-                    tr!(
-                        format!("Relais : {name}, sur cet ordinateur."),
-                        format!("Backup: {name}, on this computer."),
-                        format!("备用：本机的 {name}。"),
-                    )
+                    tr!("dictation_page.backup_on_this_computer")
                 } else {
-                    tr!(
-                        format!("Relais : {name}."),
-                        format!("Backup: {name}."),
-                        format!("备用：{name}。"),
-                    )
+                    tr!("dictation_page.backup")
                 };
             }
         }
@@ -331,14 +289,9 @@ impl VoxApp {
         tiles.push(Tile {
             kind: TileKind::Output,
             icon: icons::CURSOR_TEXT,
-            stage: tr!("Écrit dans", "Written into", "写入").into(),
-            name: tr!("La fenêtre active", "The active window", "当前窗口").into(),
-            detail: tr!(
-                "Là où se trouve le curseur.",
-                "Where the cursor is.",
-                "光标所在处。",
-            )
-            .into(),
+            stage: tr!("dictation_page.written_into").into(),
+            name: tr!("dictation_page.the_active_window").into(),
+            detail: tr!("dictation_page.where_the_cursor_is").into(),
             badge: None,
             wanting: false,
         });
@@ -351,41 +304,25 @@ impl VoxApp {
             (TileKind::Engine(Slot::Correct), Part::Top) => self.step_switch(
                 ui,
                 Slot::Correct,
-                tr!(
-                    "Orthographe, accords et ponctuation revus avant d'être écrits. Relisez : un mot mal reconnu peut devenir un autre mot plausible.",
-                    "Spelling, agreement and punctuation checked before writing. Read it over: a misheard word can become another plausible one.",
-                    "写出前检查拼写、语法和标点。请复读：听错的词可能被改成另一个看似合理的词。",
-                ),
+                tr!("dictation_page.spelling_agreement_and_punctuation_checked"),
             ),
             (TileKind::Engine(Slot::Translate), Part::Top) => {
                 self.step_switch(
                     ui,
                     Slot::Translate,
-                    tr!(
-                        "Le texte est traduit en anglais sur cet ordinateur avant d'être écrit. La traduction suit les mots de près : un mot mal reconnu peut changer le sens, relisez avant d'envoyer.",
-                        "The text is translated into English on this computer before being written. The translation stays close to the words: a misheard word can change the meaning, read it over before sending.",
-                        "写出前在本机将文字译成英语。译文贴近原文：识别错误的词可能改变意思，发送前请复读。",
-                    ),
+                    tr!("dictation_page.the_text_is_translated_into_english"),
                 );
                 if self.cfg.dictation.language.primary() == DICTATION_TARGET {
                     kit::list_note(
                         ui,
-                        tr!(
-                            "Vous dictez déjà en anglais : rien à traduire.",
-                            "You already dictate in English: nothing to translate.",
-                            "你已在用英语听写：无需翻译。",
-                        ),
+                        tr!("dictation_page.you_already_dictate_in_english_nothing"),
                     );
                 }
             }
             (_, Part::Top) => {}
             (TileKind::Source, _) => self.mic_list(
                 ui,
-                tr!(
-                    "Ouvert seulement pendant l'appui.",
-                    "Only open while you hold the keys.",
-                    "只在按住按键时打开。",
-                ),
+                tr!("dictation_page.only_open_while_you_hold_the"),
                 |cfg| &mut cfg.dictation.mic,
             ),
             (TileKind::Engine(Slot::Listen), _) => self.listen_options(ui),
@@ -402,7 +339,7 @@ impl VoxApp {
         match &listen {
             Some(Listener::Gemini(_)) => {
                 ui.add_space(6.0);
-                kit::list_label(ui, tr!("Texte écrit", "Written text", "写出的文字"));
+                kit::list_label(ui, tr!("dictation_page.written_text"));
                 let smart = &mut self.cfg.dictation.smart;
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(10, 2))
@@ -411,25 +348,17 @@ impl VoxApp {
                             ui,
                             smart,
                             &[
-                                (false, tr!("Mot à mot", "Word for word", "逐字")),
-                                (true, tr!("Mis en forme", "Tidied up", "整理后")),
+                                (false, tr!("dictation_page.word_for_word")),
+                                (true, tr!("dictation_page.tidied_up")),
                             ],
                         );
                     });
                 kit::list_note(
                     ui,
                     if *smart {
-                        tr!(
-                            "Hésitations retirées, ponctuation et nombres soignés.",
-                            "Hesitations removed, punctuation and numbers tidied.",
-                            "去掉犹豫词，整理标点和数字。",
-                        )
+                        tr!("dictation_page.hesitations_removed_punctuation_and_numbers")
                     } else {
-                        tr!(
-                            "Ce qui est dit, tel quel.",
-                            "What is said, as is.",
-                            "按原话写出。",
-                        )
+                        tr!("dictation_page.what_is_said_as_is")
                     },
                 );
                 self.relay_rows(ui, "Gemini", true);
@@ -439,11 +368,7 @@ impl VoxApp {
                 ui.add_space(6.0);
                 kit::list_note(
                     ui,
-                    tr!(
-                        "Commencez à parler un instant après l'appui : le premier mot peut se perdre.",
-                        "Start speaking a moment after pressing: the first word can get lost.",
-                        "按下后稍等片刻再开始说话：第一个词可能会丢失。",
-                    ),
+                    tr!("dictation_page.start_speaking_a_moment_after_pressing"),
                 );
             }
             _ => {}
@@ -455,14 +380,7 @@ impl VoxApp {
     /// Derrière Gemini (`gemini`), il écoute aussi à sa place sans clé.
     fn relay_rows(&mut self, ui: &mut Ui, name: &str, gemini: bool) {
         ui.add_space(6.0);
-        kit::list_label(
-            ui,
-            &tr!(
-                format!("Relais si {name} ne répond pas"),
-                format!("Backup if {name} doesn't answer"),
-                format!("{name} 无响应时的备用"),
-            ),
-        );
+        kit::list_label(ui, &tr!("dictation_page.backup_if_doesnt_answer"));
         let cs = self.registry_state(ACTIVITY, false, false);
         let chain = self.chain(ACTIVITY);
         let step = chain.step(Slot::Listen);
@@ -472,12 +390,8 @@ impl VoxApp {
         if kit::choice(
             ui,
             current.is_none(),
-            tr!("Aucun", "None", "无"),
-            tr!(
-                "Rien n'est écrit ; un message le dit.",
-                "Nothing is written; a message says so.",
-                "不写出任何内容，并显示提示。",
-            ),
+            tr!("common.none"),
+            tr!("dictation_page.nothing_is_written_a_message_says"),
             None,
             None,
             true,
@@ -513,11 +427,7 @@ impl VoxApp {
         let list = SearchedList {
             key: "relais_dictee",
             hint: relay_search_hint(),
-            none: tr!(
-                "Aucun relais ne correspond.",
-                "No backup matches.",
-                "没有匹配的备用。",
-            ),
+            none: tr!("dictation_page.no_backup_matches"),
             height: 180.0,
         };
         let relays: Vec<(Pick, bool, String, String)> = relays
@@ -536,17 +446,9 @@ impl VoxApp {
                 let selected = is_current(relay);
                 let badge = self.pick_badge(&cs, Slot::Listen, relay);
                 let detail = match relay.engine.local_asr() {
-                    Some(LocalAsr::Nemotron) => tr!("Le plus rapide.", "The fastest.", "最快。"),
-                    Some(LocalAsr::Cohere) => tr!(
-                        "Plus juste, plus de mémoire.",
-                        "More accurate, more memory.",
-                        "更准确，占用更多内存。",
-                    ),
-                    None => tr!(
-                        "L'énoncé entier, envoyé au relâchement.",
-                        "The whole utterance, sent on release.",
-                        "松开后发送整段话。",
-                    ),
+                    Some(LocalAsr::Nemotron) => tr!("dictation_page.the_fastest"),
+                    Some(LocalAsr::Cohere) => tr!("dictation_page.more_accurate_more_memory"),
+                    None => tr!("dictation_page.the_whole_utterance_sent_on_release"),
                 };
                 let row = kit::choice(ui, selected, name, detail, badge.as_ref(), None, *usable);
                 (row, selected)
@@ -565,17 +467,9 @@ impl VoxApp {
         kit::list_note(
             ui,
             if gemini {
-                tr!(
-                    "Reprend l'énoncé au premier échec ; sans clé Gemini, écoute dès le départ.",
-                    "Takes over the utterance at the first failure; without a Gemini key, listens from the start.",
-                    "首次出错时接手这段话；没有 Gemini 密钥时从一开始就由它听写。",
-                )
+                tr!("dictation_page.takes_over_the_utterance_at_the")
             } else {
-                tr!(
-                    "Reprend l'énoncé au premier échec.",
-                    "Takes over the utterance at the first failure.",
-                    "首次出错时接手这段话。",
-                )
+                tr!("dictation_page.takes_over_the_utterance_at_the_2")
             },
         );
     }
@@ -584,7 +478,7 @@ impl VoxApp {
     fn step_switch(&mut self, ui: &mut Ui, slot: Slot, what: &str) {
         let chain = self.chain(ACTIVITY);
         let on = chain.on(slot).is_some();
-        if kit::check(ui, on, tr!("Allumée", "On", "开启"), what, true).clicked() {
+        if kit::check(ui, on, tr!("dictation_page.on"), what, true).clicked() {
             let (next, changes) = catalog::switch(ACTIVITY, &chain, slot, !on);
             self.apply_chain(ACTIVITY, &next, &changes);
         }
@@ -604,7 +498,7 @@ impl VoxApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(tr!("Attente maximale", "Longest wait", "最长等待"))
+                        RichText::new(tr!("dictation_page.longest_wait"))
                             .font(regular(13.5))
                             .color(p.text),
                     );
@@ -620,13 +514,9 @@ impl VoxApp {
                 });
                 ui.add(
                     egui::Label::new(
-                        RichText::new(tr!(
-                            "Au-delà, le texte est écrit tel que reconnu.",
-                            "Past that, the text is written as recognised.",
-                            "超过此时间，文字按识别结果写出。",
-                        ))
-                        .font(regular(12.8))
-                        .color(p.sub),
+                        RichText::new(tr!("dictation_page.past_that_the_text_is_written"))
+                            .font(regular(12.8))
+                            .color(p.sub),
                     )
                     .wrap(),
                 );
@@ -637,12 +527,8 @@ impl VoxApp {
     fn output_help(&mut self, ui: &mut Ui) {
         kit::popup_title(
             ui,
-            tr!("La fenêtre active", "The active window", "当前窗口"),
-            tr!(
-                "Le texte s'écrit là où se trouve le curseur, comme au clavier.",
-                "The text is written where the cursor is, as if typed.",
-                "文字像键盘输入一样写在光标所在处。",
-            ),
+            tr!("dictation_page.the_active_window"),
+            tr!("dictation_page.the_text_is_written_where_the"),
         );
         let p = pal();
         egui::Frame::new()
@@ -650,16 +536,8 @@ impl VoxApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 for text in [
-                    tr!(
-                        "Cliquez d'abord là où le texte doit aller, puis maintenez le raccourci.",
-                        "First click where the text should go, then hold the shortcut.",
-                        "先点击文字要写入的位置，再按住快捷键。",
-                    ),
-                    tr!(
-                        "Les caractères que la disposition du clavier n'a pas ne sont pas écrits ; la page les signale.",
-                        "Characters the keyboard layout lacks aren't written; the page points them out.",
-                        "键盘布局中没有的字符不会写出，页面会提示。",
-                    ),
+                    tr!("dictation_page.first_click_where_the_text_should"),
+                    tr!("dictation_page.characters_the_keyboard_layout_lacks_arent"),
                 ] {
                     ui.add(
                         egui::Label::new(RichText::new(text).font(regular(13.5)).color(p.text))
@@ -716,27 +594,16 @@ impl VoxApp {
         let no_key = matches!(state, Availability::Model(State::NoKey)).then(|| step.pick.clone());
         let reason = match &state {
             Availability::Model(s) => super::chain::state_text(s),
-            Availability::Language => tr!(
-                "pas dans cette langue",
-                "not in this language",
-                "不支持此语言",
-            )
-            .into(),
+            Availability::Language => tr!("dictation_page.not_in_this_language").into(),
             _ => String::new(),
         };
         let reason = if reason.is_empty() {
-            tr!("indisponible", "unavailable", "不可用").into()
+            tr!("dictation_page.unavailable_2").into()
         } else {
             reason
         };
         let name = self.pick_name(&step.pick);
-        let text = tr!(
-            format!(
-                "{name} ne peut pas corriger ({reason}) : le texte sera écrit tel que reconnu."
-            ),
-            format!("{name} can't correct ({reason}): the text will be written as recognised."),
-            format!("{name} 无法纠正（{reason}）：文字将按识别结果写出。"),
-        );
+        let text = tr!("dictation_page.cant_correct_the_text_will_be");
         Some((text, no_key))
     }
 
@@ -763,11 +630,7 @@ impl VoxApp {
         kit::callout(
             ui,
             pal().warn,
-            &tr!(
-                format!("{name} ne peut pas traduire ici : le texte sera écrit sans traduction."),
-                format!("{name} can't translate here: the text will be written untranslated."),
-                format!("{name} 无法在此翻译：文字将不经翻译写出。"),
-            ),
+            &tr!("dictation_page.cant_translate_here_the_text_will"),
         );
     }
 
@@ -823,20 +686,11 @@ impl VoxApp {
         let todo = items.iter().filter(|i| i.status() == Status::Todo).count();
         ui.add_space(26.0);
         let sub = if todo == 0 {
-            tr!("Tout est prêt.", "Everything is ready.", "一切就绪。").to_owned()
+            tr!("dictation_page.everything_is_ready").to_owned()
         } else {
-            tr!(
-                "Ce que GNOME demande une fois, avant la première dictée.",
-                "What GNOME asks for once, before the first dictation.",
-                "首次听写前，GNOME 需要的一次性设置。",
-            )
-            .to_owned()
+            tr!("dictation_page.what_gnome_asks_for_once_before").to_owned()
         };
-        section(
-            ui,
-            tr!("Raccourci et frappe", "Shortcut and typing", "快捷键与输入"),
-            &sub,
-        );
+        section(ui, tr!("dictation_page.shortcut_and_typing"), &sub);
         ui.add_space(12.0);
         kit::group(ui, |ui| {
             for (n, item) in items.iter().enumerate() {
@@ -875,22 +729,13 @@ impl VoxApp {
             SetupItem::InstallLauncher | SetupItem::UpdateLauncher => {
                 let install = *item == SetupItem::InstallLauncher;
                 let label = if install {
-                    tr!("Installer le lanceur", "Install the launcher", "安装启动器")
+                    tr!("dictation_page.install_the_launcher")
                 } else {
-                    tr!(
-                        "Mettre à jour le lanceur",
-                        "Update the launcher",
-                        "更新启动器",
-                    )
+                    tr!("dictation_page.update_the_launcher")
                 };
                 if kit::button(ui, icons::DOWNLOAD_SIMPLE, label, Button::Quiet, true).clicked() {
                     self.dictation.launcher_message = Some(launcher::install().map(|_| {
-                        tr!(
-                            "Lanceur prêt : fermez voxbridge et rouvrez-le depuis le menu des applications.",
-                            "Launcher ready: close voxbridge and reopen it from the applications menu.",
-                            "启动器已就绪：请关闭 voxbridge，然后从应用菜单重新打开。",
-                        )
-                        .to_owned()
+                        tr!("common.launcher_ready_close_voxbridge_and_reopen").to_owned()
                     }));
                 }
             }
@@ -900,21 +745,17 @@ impl VoxApp {
             SetupItem::Typing(granted) => {
                 if authorizing {
                     ui.label(
-                        RichText::new(tr!(
-                            "Répondez à la fenêtre de GNOME…",
-                            "Answer GNOME's window…",
-                            "请在 GNOME 窗口中回答…",
-                        ))
-                        .font(regular(13.0))
-                        .color(pal().sub),
+                        RichText::new(tr!("dictation_page.answer_gnomes_window"))
+                            .font(regular(13.0))
+                            .color(pal().sub),
                     );
                     ui.spinner();
                     return;
                 }
                 let label = if *granted {
-                    tr!("Autoriser de nouveau", "Allow again", "重新授权")
+                    tr!("dictation_page.allow_again")
                 } else {
-                    tr!("Autoriser la frappe", "Allow typing", "允许输入")
+                    tr!("dictation_page.allow_typing")
                 };
                 let kind = if *granted {
                     Button::Quiet
@@ -922,11 +763,7 @@ impl VoxApp {
                     Button::Primary
                 };
                 let resp = kit::button(ui, icons::KEYBOARD, label, kind, enabled)
-                    .on_disabled_hover_text(tr!(
-                        "Activez la dictée d'abord.",
-                        "Turn dictation on first.",
-                        "请先开启听写。",
-                    ));
+                    .on_disabled_hover_text(tr!("dictation_page.turn_dictation_on_first"));
                 if resp.clicked() {
                     self.dictation.authorize();
                 }
@@ -940,14 +777,12 @@ impl VoxApp {
         let change = kit::button(
             ui,
             icons::KEYBOARD,
-            tr!("Changer les touches", "Change the keys", "更改按键"),
+            tr!("dictation_page.change_the_keys"),
             Button::Quiet,
             true,
         )
         .on_hover_text(tr!(
-            "Paramètres de GNOME → Applications → voxbridge → Raccourcis globaux.",
-            "GNOME Settings → Apps → voxbridge → Global shortcuts.",
-            "GNOME 设置 → 应用 → voxbridge → 全局快捷键。",
+            "dictation_page.gnome_settings_apps_voxbridge_global_shortcuts"
         ));
         if change.clicked() {
             self.assistant.settings_error = std::process::Command::new("gnome-control-center")
@@ -966,12 +801,8 @@ impl VoxApp {
         ui.add_space(26.0);
         section(
             ui,
-            tr!("Essayer", "Try it", "试一试"),
-            tr!(
-                "Maintenez le bouton et parlez : le texte s'affiche ici, sans être écrit ailleurs.",
-                "Hold the button and speak: the text shows up here, without being written anywhere else.",
-                "按住按钮说话：文字只显示在这里，不会写到别处。",
-            ),
+            tr!("dictation_page.try_it"),
+            tr!("dictation_page.hold_the_button_and_speak_the"),
         );
         ui.add_space(12.0);
         kit::group(ui, |ui| {
@@ -987,21 +818,14 @@ impl VoxApp {
                     }
                     if let Some(t) = &d.typed {
                         ui.add_space(6.0);
-                        let mut text = tr!(
-                            format!("Écrit dans la fenêtre active ({} touches).", t.keys),
-                            format!("Written into the active window ({} keys).", t.keys),
-                            format!("已写入当前窗口（{} 次按键）。", t.keys),
-                        );
+                        let mut text =
+                            tr!("dictation_page.written_into_the_active_window_keys", t.keys);
                         let color = if t.missing.is_empty() {
                             p.sub
                         } else {
                             let chars: String = t.missing.iter().collect();
                             text.push(' ');
-                            text.push_str(&tr!(
-                                format!("Absents du clavier, non écrits : {chars}"),
-                                format!("Not on the keyboard, not written: {chars}"),
-                                format!("键盘上没有、未写出：{chars}"),
-                            ));
+                            text.push_str(&tr!("dictation_page.not_on_the_keyboard_not_written"));
                             p.warn
                         };
                         ui.add(
@@ -1016,13 +840,9 @@ impl VoxApp {
                     {
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new(tr!(
-                                format!("Le relais écrit en ce moment : {engine}."),
-                                format!("The backup is writing right now: {engine}."),
-                                format!("当前由备用引擎写出：{engine}。"),
-                            ))
-                            .font(regular(12.8))
-                            .color(p.sub),
+                            RichText::new(tr!("dictation_page.the_backup_is_writing_right_now"))
+                                .font(regular(12.8))
+                                .color(p.sub),
                         );
                     }
                 });
@@ -1039,19 +859,9 @@ impl VoxApp {
         let level = d.level;
         ui.horizontal(|ui| {
             let (label, kind) = if self.dictation.trial_down {
-                (
-                    tr!(
-                        "Parlez… relâchez pour finir",
-                        "Speak… let go to finish",
-                        "请说话…松开结束",
-                    ),
-                    Button::Stop,
-                )
+                (tr!("dictation_page.speak_let_go_to_finish"), Button::Stop)
             } else {
-                (
-                    tr!("Maintenir pour parler", "Hold to speak", "按住说话"),
-                    Button::Quiet,
-                )
+                (tr!("dictation_page.hold_to_speak"), Button::Quiet)
             };
             let resp = kit::hold_button(ui, icons::MICROPHONE, label, kind, ready);
             let down = ready && resp.is_pointer_button_down_on();
@@ -1061,26 +871,16 @@ impl VoxApp {
                 meter(ui, level);
             } else {
                 let text = match (enabled, self.dictation.phase) {
-                    (false, _) => tr!(
-                        "Activez la dictée pour l'essayer.",
-                        "Turn dictation on to try it.",
-                        "开启听写后即可试用。",
-                    ),
-                    (true, Phase::Loading) => tr!(
-                        "Chargement du moteur…",
-                        "Loading the engine…",
-                        "正在加载引擎…",
-                    ),
+                    (false, _) => tr!("dictation_page.turn_dictation_on_to_try_it"),
+                    (true, Phase::Loading) => tr!("dictation_page.loading_the_engine"),
                     (true, Phase::Transcribing) => {
-                        tr!("Transcription…", "Transcribing…", "正在转写…")
+                        tr!("common.transcribing")
                     }
-                    (true, Phase::Correcting) => tr!("Correction…", "Correcting…", "正在纠正…"),
-                    (true, Phase::Translating) => tr!("Traduction…", "Translating…", "正在翻译…"),
-                    (true, Phase::Unavailable) => tr!(
-                        "Le moteur n'a pas pu démarrer : voir le message plus haut.",
-                        "The engine couldn't start: see the message above.",
-                        "引擎无法启动：请查看上方的消息。",
-                    ),
+                    (true, Phase::Correcting) => tr!("dictation_page.correcting"),
+                    (true, Phase::Translating) => tr!("common.translating"),
+                    (true, Phase::Unavailable) => {
+                        tr!("dictation_page.the_engine_couldnt_start_see_the")
+                    }
                     (true, _) => "",
                 };
                 ui.label(RichText::new(text).font(regular(13.0)).color(p.sub));
@@ -1093,105 +893,46 @@ impl VoxApp {
 fn setup_text(item: &SetupItem) -> (String, String) {
     let (title, sub) = match item {
         SetupItem::InstallLauncher => (
-            tr!(
-                "Ajouter voxbridge au menu des applications",
-                "Add voxbridge to the applications menu",
-                "把 voxbridge 加入应用菜单",
-            ),
-            tr!(
-                "GNOME ne transmet les raccourcis qu'à une appli ouverte depuis son lanceur.",
-                "GNOME only passes shortcuts to an app opened from its launcher.",
-                "GNOME 只把快捷键传给从启动器打开的应用。",
-            ),
+            tr!("dictation_page.add_voxbridge_to_the_applications_menu"),
+            tr!("dictation_page.gnome_only_passes_shortcuts_to_an"),
         ),
         SetupItem::UpdateLauncher => (
-            tr!(
-                "Le lanceur ouvre une autre copie de voxbridge",
-                "The launcher opens another copy of voxbridge",
-                "启动器打开的是另一份 voxbridge",
-            ),
-            tr!(
-                "Ou son icône a changé. À mettre à jour, puis rouvrir voxbridge depuis le menu.",
-                "Or its icon changed. Update it, then reopen voxbridge from the menu.",
-                "或其图标已更改。请更新，然后从菜单重新打开 voxbridge。",
-            ),
+            tr!("dictation_page.the_launcher_opens_another_copy_of"),
+            tr!("dictation_page.or_its_icon_changed_update_it"),
         ),
         SetupItem::ReopenFromMenu => (
-            tr!(
-                "Rouvrir voxbridge depuis le menu",
-                "Reopen voxbridge from the menu",
-                "从菜单重新打开 voxbridge",
-            ),
-            tr!(
-                "Ouvert autrement, il ne reçoit pas les raccourcis : fermez-le et rouvrez-le depuis le menu des applications.",
-                "Opened another way, it doesn't get the shortcuts: close it and reopen it from the applications menu.",
-                "以其他方式打开时收不到快捷键：请关闭后从应用菜单重新打开。",
-            ),
+            tr!("dictation_page.reopen_voxbridge_from_the_menu"),
+            tr!("dictation_page.opened_another_way_it_doesnt_get"),
         ),
         SetupItem::Keys(keys) => {
             return (
-                tr!(
-                    format!("Raccourci : {keys}"),
-                    format!("Shortcut: {keys}"),
-                    format!("快捷键：{keys}"),
-                ),
-                tr!(
-                    "Depuis n'importe quelle fenêtre.",
-                    "From any window.",
-                    "在任何窗口中都可用。",
-                )
-                .to_owned(),
+                tr!("dictation_page.shortcut"),
+                tr!("dictation_page.from_any_window").to_owned(),
             );
         }
         SetupItem::KeysLater => (
-            tr!("Raccourci", "Shortcut", "快捷键"),
-            tr!(
-                "Déclaré à l'activation : GNOME demande votre accord la première fois.",
-                "Declared when you turn it on: GNOME asks for your consent the first time.",
-                "开启时声明：第一次 GNOME 会请求您同意。",
-            ),
+            tr!("common.shortcut"),
+            tr!("dictation_page.declared_when_you_turn_it_on"),
         ),
         SetupItem::KeysWaiting => (
-            tr!("Raccourci", "Shortcut", "快捷键"),
-            tr!(
-                "En attente de GNOME : répondez à sa fenêtre si elle s'est ouverte.",
-                "Waiting for GNOME: answer its window if it opened.",
-                "正在等待 GNOME：如果弹出了窗口，请回答。",
-            ),
+            tr!("common.shortcut"),
+            tr!("dictation_page.waiting_for_gnome_answer_its_window"),
         ),
         SetupItem::KeysRefused(why) => {
-            let title = tr!(
-                "GNOME a refusé le raccourci",
-                "GNOME refused the shortcut",
-                "GNOME 拒绝了快捷键",
-            )
-            .to_owned();
+            let title = tr!("dictation_page.gnome_refused_the_shortcut").to_owned();
             let sub = match why {
                 Some(why) => why.clone(),
-                None => tr!(
-                    "Choisissez d'autres touches dans ses réglages.",
-                    "Pick other keys in its settings.",
-                    "请在其设置中选择其他按键。",
-                )
-                .to_owned(),
+                None => tr!("dictation_page.pick_other_keys_in_its_settings").to_owned(),
             };
             return (title, sub);
         }
         SetupItem::Typing(true) => (
-            tr!("Frappe autorisée", "Typing allowed", "已允许输入"),
-            tr!(
-                "voxbridge ne s'en sert que pour écrire le texte dicté.",
-                "voxbridge only uses it to write the dictated text.",
-                "voxbridge 只用它写出听写的文字。",
-            ),
+            tr!("dictation_page.typing_allowed"),
+            tr!("dictation_page.voxbridge_only_uses_it_to_write"),
         ),
         SetupItem::Typing(false) => (
-            tr!("Autoriser la frappe", "Allow typing", "允许输入"),
-            tr!(
-                "GNOME demande une fois l'accord d'écrire dans les autres fenêtres. Sans lui, sa fenêtre s'ouvre à la première dictée et prend le clavier.",
-                "GNOME asks once for consent to write into other windows. Without it, its window opens at the first dictation and takes the keyboard.",
-                "GNOME 会请求一次在其他窗口中输入的许可。否则首次听写时会弹出其窗口并占用键盘。",
-            ),
+            tr!("dictation_page.allow_typing"),
+            tr!("dictation_page.gnome_asks_once_for_consent_to"),
         ),
     };
     (title.to_owned(), sub.to_owned())
@@ -1264,10 +1005,7 @@ fn outcome_view(ui: &mut Ui, o: &Outcome) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let (text, color) = if o.text.is_empty() {
-                (
-                    tr!("Rien entendu.", "Nothing heard.", "什么也没听到。").to_owned(),
-                    p.sub,
-                )
+                (tr!("dictation_page.nothing_heard").to_owned(), p.sub)
             } else {
                 (o.text.clone(), p.text)
             };
@@ -1275,71 +1013,33 @@ fn outcome_view(ui: &mut Ui, o: &Outcome) {
         });
     ui.add_space(6.0);
     let mut details = tr!(
-        format!(
-            "{} · {} s de parole · texte {} s après le relâchement",
-            o.engine,
-            number(o.speech.as_secs_f64(), 1),
-            number(o.after_release.as_secs_f64(), 2)
-        ),
-        format!(
-            "{} · {} s of speech · text {} s after letting go",
-            o.engine,
-            number(o.speech.as_secs_f64(), 1),
-            number(o.after_release.as_secs_f64(), 2)
-        ),
-        format!(
-            "{} · 语音 {} 秒 · 松开后 {} 秒出字",
-            o.engine,
-            number(o.speech.as_secs_f64(), 1),
-            number(o.after_release.as_secs_f64(), 2)
-        ),
+        "dictation_page.s_of_speech_text_s_after",
+        engine = o.engine,
+        speech = number(o.speech.as_secs_f64(), 1),
+        after = number(o.after_release.as_secs_f64(), 2)
     );
     match &o.correction {
         CorrectionResult::NotAsked => {}
         CorrectionResult::Applied { took, .. } => {
             let took = number(took.as_secs_f64(), 1);
-            details.push_str(&tr!(
-                format!(" · corrigé en {took} s"),
-                format!(" · corrected in {took} s"),
-                format!(" · 纠正用时 {took} 秒"),
-            ));
+            details.push_str(&tr!("dictation_page.corrected_in_s"));
         }
         CorrectionResult::Skipped(why) => {
             let why = match why {
-                Skip::Quota => tr!(
-                    "quota du jour atteint",
-                    "daily quota reached",
-                    "已达每日配额",
-                ),
-                Skip::NotACorrection => tr!("réponse écartée", "answer set aside", "回复已舍弃"),
-                Skip::Failed(_) => tr!(
-                    "le modèle a refusé ou n'a pas répondu",
-                    "the model refused or didn't answer",
-                    "模型拒绝或未响应",
-                ),
+                Skip::Quota => tr!("dictation_page.daily_quota_reached"),
+                Skip::NotACorrection => tr!("dictation_page.answer_set_aside"),
+                Skip::Failed(_) => tr!("dictation_page.the_model_refused_or_didnt_answer"),
             };
-            details.push_str(&tr!(
-                format!(" · non corrigé : {why}"),
-                format!(" · not corrected: {why}"),
-                format!(" · 未纠正：{why}"),
-            ));
+            details.push_str(&tr!("dictation_page.not_corrected"));
         }
     }
     match &o.translation {
         TranslationResult::NotAsked => {}
         TranslationResult::Applied { took, .. } => {
             let took = number(took.as_secs_f64(), 1);
-            details.push_str(&tr!(
-                format!(" · traduit en {took} s"),
-                format!(" · translated in {took} s"),
-                format!(" · 翻译用时 {took} 秒"),
-            ));
+            details.push_str(&tr!("dictation_page.translated_in_s"));
         }
-        TranslationResult::Skipped(why) => details.push_str(&tr!(
-            format!(" · non traduit : {why}"),
-            format!(" · not translated: {why}"),
-            format!(" · 未翻译：{why}"),
-        )),
+        TranslationResult::Skipped(why) => details.push_str(&tr!("dictation_page.not_translated")),
     }
     let line =
         ui.add(egui::Label::new(RichText::new(details).font(regular(12.8)).color(p.sub)).wrap());
@@ -1351,18 +1051,10 @@ fn outcome_view(ui: &mut Ui, o: &Outcome) {
         ui.add(egui::Label::new(RichText::new(label).font(regular(12.8)).color(p.faint)).wrap());
     };
     if let CorrectionResult::Applied { raw, .. } = &o.correction {
-        before(tr!(
-            format!("Avant correction : {raw}"),
-            format!("Before correction: {raw}"),
-            format!("纠正前：{raw}"),
-        ));
+        before(tr!("dictation_page.before_correction"));
     }
     if let TranslationResult::Applied { original, .. } = &o.translation {
-        before(tr!(
-            format!("Avant traduction : {original}"),
-            format!("Before translation: {original}"),
-            format!("翻译前：{original}"),
-        ));
+        before(tr!("dictation_page.before_translation"));
     }
 }
 
@@ -1371,29 +1063,21 @@ fn off_tile(slot: Slot) -> Tile {
     let (icon, stage, detail) = if slot == Slot::Translate {
         (
             icons::TRANSLATE,
-            tr!("Traduction", "Translation", "翻译"),
-            tr!(
-                "Le texte reste dans la langue parlée.",
-                "The text stays in the language spoken.",
-                "文字保持所说的语言。",
-            ),
+            tr!("common.translation"),
+            tr!("dictation_page.the_text_stays_in_the_language"),
         )
     } else {
         (
             icons::PENCIL_SIMPLE,
-            tr!("Correction", "Correction", "纠正"),
-            tr!(
-                "Le texte est écrit tel que reconnu.",
-                "The text is written as recognised.",
-                "文字按识别结果写出。",
-            ),
+            tr!("common.correction"),
+            tr!("dictation_page.the_text_is_written_as_recognised"),
         )
     };
     Tile {
         kind: TileKind::Engine(slot),
         icon,
         stage: stage.into(),
-        name: tr!("Éteinte", "Off", "关闭").into(),
+        name: tr!("dictation_page.off").into(),
         detail: detail.into(),
         badge: None,
         wanting: false,

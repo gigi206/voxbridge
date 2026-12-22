@@ -156,9 +156,7 @@ impl PcmFormat {
                 channels: u16::try_from(param("channels").unwrap_or(1)).unwrap_or(1),
             }),
             other => Err(Failure::Other(tr!(
-                format!("format audio non pris en charge : {other}"),
-                format!("unsupported audio format: {other}"),
-                format!("不支持的音频格式：{other}"),
+                "services_audio.unsupported_audio_format"
             ))),
         }
     }
@@ -231,16 +229,7 @@ impl PcmReader {
 /// En-tête WAV PCM 16 bits : fréquence, voies, début des données ; `None`
 /// s'il n'est pas encore entier.
 fn wav_header(bytes: &[u8]) -> Result<Option<(u32, u16, usize)>, Failure> {
-    let bad = || {
-        Failure::Other(
-            tr!(
-                "WAV reçu illisible (PCM 16 bits attendu)",
-                "unreadable WAV received (16-bit PCM expected)",
-                "收到的 WAV 无法读取（应为 16 位 PCM）",
-            )
-            .into(),
-        )
-    };
+    let bad = || Failure::Other(tr!("services_audio.unreadable_wav_received_16_bit_pcm").into());
     if bytes.len() < 12 {
         return Ok(None);
     }

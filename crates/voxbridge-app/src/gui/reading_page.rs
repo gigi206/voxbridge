@@ -137,14 +137,7 @@ impl VoxApp {
         let running = self.reading.running();
         let mut cs = self.registry_state(ACTIVITY, false, running);
         if self.reading_output_absent() {
-            cs.block(
-                tr!(
-                    "La sortie choisie n'est pas branchée : rebranchez-la, ou choisissez-en une autre dans « Sortie ».",
-                    "The chosen output isn't plugged in: plug it back in, or pick another one in “Output”.",
-                    "所选输出设备未连接：请重新连接，或在“输出”中选择其他设备。",
-                )
-                .to_owned(),
-            );
+            cs.block(tr!("common.the_chosen_output_isnt_plugged_in").to_owned());
         }
         let blocked = cs.blocked;
         self.page_title(
@@ -152,11 +145,7 @@ impl VoxApp {
             ACTIVITY,
             (
                 ACTIVITY.title(),
-                tr!(
-                    "Collez un texte : voxbridge le lit avec la voix choisie.",
-                    "Paste a text: voxbridge reads it with the chosen voice.",
-                    "粘贴文字：voxbridge 用所选声音朗读。",
-                ),
+                tr!("reading_page.paste_a_text_voxbridge_reads_it"),
             ),
             300.0,
             |app, ui| app.read_button(ui, ctx, blocked),
@@ -204,22 +193,14 @@ impl VoxApp {
             let read = kit::button(
                 ui,
                 icons::PLAY,
-                tr!("Lire", "Read", "朗读"),
+                tr!("reading_page.read"),
                 Button::Primary,
                 !blocked && !empty,
             );
             let read = if empty {
-                read.on_disabled_hover_text(tr!(
-                    "Collez d'abord un texte ci-dessous.",
-                    "Paste a text below first.",
-                    "请先在下方粘贴文字。",
-                ))
+                read.on_disabled_hover_text(tr!("reading_page.paste_a_text_below_first"))
             } else {
-                read.on_disabled_hover_text(tr!(
-                    "Ce qui manque est dit sous la chaîne.",
-                    "What's missing is shown under the chain.",
-                    "缺少的内容显示在流程下方。",
-                ))
+                read.on_disabled_hover_text(tr!("common.whats_missing_is_shown_under_the"))
             };
             if read.clicked() {
                 let text = self.reading.text.clone();
@@ -227,21 +208,15 @@ impl VoxApp {
             }
             return;
         }
-        let stop = kit::button(
-            ui,
-            icons::STOP,
-            tr!("Arrêter", "Stop", "停止"),
-            Button::Stop,
-            true,
-        );
+        let stop = kit::button(ui, icons::STOP, tr!("common.stop"), Button::Stop, true);
         if stop.clicked() {
             self.reading.stop();
         }
         ui.add_space(10.0);
         let text = if self.reading.preview {
-            tr!("Essai de la voix", "Trying the voice", "试听声音")
+            tr!("reading_page.trying_the_voice")
         } else {
-            tr!("Lecture", "Reading", "朗读中")
+            tr!("reading_page.reading")
         };
         ui.label(RichText::new(text).font(semibold(14.0)).color(p.live));
         let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 20.0), egui::Sense::hover());
@@ -267,11 +242,7 @@ impl VoxApp {
                     .show(ui, |ui| {
                         let edit = ui.add(
                             egui::TextEdit::multiline(&mut self.reading.text)
-                                .hint_text(tr!(
-                                    "Collez ici le texte à lire…",
-                                    "Paste the text to read here…",
-                                    "在此粘贴要朗读的文字…",
-                                ))
+                                .hint_text(tr!("reading_page.paste_the_text_to_read_here"))
                                 .font(regular(15.0))
                                 .desired_rows(9)
                                 .desired_width(f32::INFINITY)
@@ -297,7 +268,7 @@ impl VoxApp {
                 let clear = kit::button(
                     ui,
                     icons::ERASER,
-                    tr!("Effacer", "Clear", "清空"),
+                    tr!("reading_page.clear"),
                     Button::Quiet,
                     !self.reading.text.is_empty(),
                 );
@@ -314,12 +285,7 @@ impl VoxApp {
         let text = &self.reading.text;
         let chars = text.chars().count();
         if chars == 0 {
-            return tr!(
-                "Ctrl+Entrée lit le texte sans quitter le champ.",
-                "Ctrl+Enter reads the text without leaving the field.",
-                "按 Ctrl+Enter 可直接朗读文字。",
-            )
-            .into();
+            return tr!("reading_page.ctrl_enter_reads_the_text_without").into();
         }
         let reads = if gemini_first(&self.reading_step()) && chars > MAX_CHUNK_CHARS {
             tts::split_text(text, MAX_CHUNK_CHARS).len()
@@ -327,17 +293,9 @@ impl VoxApp {
             1
         };
         if reads > 1 {
-            tr!(
-                format!("{chars} caractères · {reads} lectures du quota Gemini"),
-                format!("{chars} characters · {reads} reads of the Gemini quota"),
-                format!("{chars} 个字符 · 占用 Gemini 配额 {reads} 次"),
-            )
+            tr!("reading_page.characters_reads_of_the_gemini_quota")
         } else {
-            tr!(
-                format!("{chars} caractères"),
-                format!("{chars} characters"),
-                format!("{chars} 个字符"),
-            )
+            tr!("reading_page.characters")
         }
     }
 
@@ -349,7 +307,7 @@ impl VoxApp {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(
-                RichText::new(tr!("Langue du texte", "Text language", "文字语言"))
+                RichText::new(tr!("reading_page.text_language"))
                     .font(regular(13.5))
                     .color(p.sub),
             );
@@ -387,25 +345,11 @@ impl VoxApp {
                 tile.detail = self.gemini_voice_line();
             } else if service {
                 tile.detail = match step.voice_or_default(&step.pick, &self.cfg.services) {
-                    Some(voice) => tr!(
-                        format!("Voix : {voice}."),
-                        format!("Voice: {voice}."),
-                        format!("声音：{voice}。"),
-                    ),
-                    None => tr!(
-                        "Voix à choisir dans la liste.",
-                        "Voice to pick in the list.",
-                        "请在列表中选择声音。",
-                    )
-                    .into(),
+                    Some(voice) => tr!("reading_page.voice"),
+                    None => tr!("reading_page.voice_to_pick_in_the_list").into(),
                 };
             } else if swapped {
-                tile.detail = tr!(
-                    "siwis ne lit que le français : Pocket lit à sa place.",
-                    "siwis only reads French: Pocket reads instead.",
-                    "siwis 只能朗读法语：由 Pocket 代读。",
-                )
-                .into();
+                tile.detail = tr!("reading_page.siwis_only_reads_french_pocket_reads").into();
             }
         }
         if by_service(&step.pick) {
@@ -421,12 +365,7 @@ impl VoxApp {
         match &self.reading.voices {
             VoiceList::Ready(voices) => match voices.iter().find(|v| &v.id == id) {
                 Some(v) => format!("{} · {}", voice_name(v, false), voice_traits(v)),
-                None => tr!(
-                    "Aucune voix Gemini dans cette langue.",
-                    "No Gemini voice in this language.",
-                    "此语言没有 Gemini 声音。",
-                )
-                .into(),
+                None => tr!("reading_page.no_gemini_voice_in_this_language").into(),
             },
             _ => short_voice_id(id).to_owned(),
         }
@@ -454,44 +393,25 @@ impl VoxApp {
         let (name, detail) = match (&relay, local_name) {
             (Some(pick), Some(local_name)) => (
                 self.pick_name(pick),
-                tr!(
-                    format!("Puis {local_name}, sur cet ordinateur."),
-                    format!("Then {local_name}, on this computer."),
-                    format!("然后是本机的 {local_name}。"),
-                ),
+                tr!("reading_page.then_on_this_computer"),
             ),
             (Some(pick), None) => (
                 self.pick_name(pick),
-                tr!(
-                    "Le dernier : aucune voix téléchargée derrière lui.",
-                    "The last one: no downloaded voice behind it.",
-                    "最后一个：其后没有已下载的声音。",
-                )
-                .into(),
+                tr!("reading_page.the_last_one_no_downloaded_voice").into(),
             ),
             (None, Some(local_name)) => (
                 local_name,
-                tr!(
-                    "Quand la voix choisie ne peut plus lire.",
-                    "When the chosen voice can no longer read.",
-                    "所选声音无法朗读时使用。",
-                )
-                .into(),
+                tr!("reading_page.when_the_chosen_voice_can_no").into(),
             ),
             (None, None) => (
-                tr!("Aucun", "None", "无").into(),
-                tr!(
-                    "Si la voix choisie ne peut plus lire, la lecture s'arrête.",
-                    "If the chosen voice can no longer read, reading stops.",
-                    "所选声音无法朗读时，朗读会停止。",
-                )
-                .into(),
+                tr!("common.none").into(),
+                tr!("reading_page.if_the_chosen_voice_can_no").into(),
             ),
         };
         Tile {
             kind: TileKind::Backup(Slot::Voice),
             icon: icons::ARROWS_CLOCKWISE,
-            stage: tr!("Relais", "Backup", "备用").into(),
+            stage: tr!("common.backup_2").into(),
             name,
             detail,
             badge,
@@ -516,7 +436,7 @@ impl VoxApp {
     }
 
     fn reading_output_tile(&self) -> Tile {
-        let system = tr!("Celle du système.", "The system's.", "系统默认的输出。");
+        let system = tr!("common.the_systems");
         self.output_tile(
             icons::SPEAKER_HIGH,
             self.cfg.reader.output.as_ref(),
@@ -553,7 +473,7 @@ impl VoxApp {
     /// Les voix Gemini de la langue du texte, cherchables, et « Écouter ».
     fn gemini_voices(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
-        kit::list_label(ui, tr!("Voix", "Voice", "声音"));
+        kit::list_label(ui, tr!("common.voice"));
         let lang = self.cfg.reader.language.clone();
         let current = self.gemini_voice();
         let Some(chosen) = self.gemini_voice_list(ui, "voix_gemini", &lang, &current) else {
@@ -566,11 +486,7 @@ impl VoxApp {
             ui,
             Place::Google,
             self.key.is_some(),
-            tr!(
-                "Une phrase d'essai : une lecture du quota du jour.",
-                "A test sentence: one read of the daily quota.",
-                "试听一句：占用每日配额一次。",
-            ),
+            tr!("reading_page.a_test_sentence_one_read_of"),
         );
     }
 
@@ -589,18 +505,11 @@ impl VoxApp {
         let voices = match &self.reading.voices {
             VoiceList::Ready(voices) => voices,
             VoiceList::Failed(e) => {
-                kit::list_note(
-                    ui,
-                    &tr!(
-                        format!("La liste des voix n'a pas pu être lue : {e}"),
-                        format!("The voice list couldn't be read: {e}"),
-                        format!("无法读取声音列表：{e}"),
-                    ),
-                );
+                kit::list_note(ui, &tr!("reading_page.the_voice_list_couldnt_be_read"));
                 let retry = kit::button(
                     ui,
                     icons::ARROWS_CLOCKWISE,
-                    tr!("Réessayer", "Try again", "重试"),
+                    tr!("common.try_again"),
                     Button::Quiet,
                     true,
                 );
@@ -613,17 +522,9 @@ impl VoxApp {
                 kit::list_note(
                     ui,
                     if self.key.is_none() {
-                        tr!(
-                            "Les voix de Google se choisissent avec une clé Gemini.",
-                            "Google voices are chosen with a Gemini key.",
-                            "需要 Gemini 密钥才能选择 Google 声音。",
-                        )
+                        tr!("reading_page.google_voices_are_chosen_with_a")
                     } else {
-                        tr!(
-                            "Lecture de la liste des voix…",
-                            "Reading the voice list…",
-                            "正在读取声音列表…",
-                        )
+                        tr!("reading_page.reading_the_voice_list")
                     },
                 );
                 return None;
@@ -631,14 +532,7 @@ impl VoxApp {
         };
         let shown: Vec<&Voice> = voices.iter().filter(|v| speaks(v, lang)).collect();
         if shown.is_empty() {
-            kit::list_note(
-                ui,
-                tr!(
-                    "Aucune voix Gemini dans cette langue.",
-                    "No Gemini voice in this language.",
-                    "此语言没有 Gemini 声音。",
-                ),
-            );
+            kit::list_note(ui, tr!("reading_page.no_gemini_voice_in_this_language"));
             return None;
         }
         let regions = shown
@@ -655,11 +549,7 @@ impl VoxApp {
                 )
             })
             .collect();
-        let hint = tr!(
-            "Chercher : femme, grave, advisor…",
-            "Search: woman, low, advisor…",
-            "搜索：女声、低音、advisor…",
-        );
+        let hint = tr!("reading_page.search_woman_low_advisor");
         let chosen = voice_list(key, hint).show(
             ui,
             &rows,
@@ -681,14 +571,7 @@ impl VoxApp {
         // Nommée d'après le modèle, sous le titre « Voix » de la liste.
         let model = pick.model.as_deref().unwrap_or_default();
         let short = model.rsplit('/').next().unwrap_or(model);
-        kit::list_label(
-            ui,
-            &tr!(
-                format!("Voix de {short}"),
-                format!("{short} voice"),
-                format!("{short} 的声音"),
-            ),
-        );
+        kit::list_label(ui, &tr!("reading_page.voice_2"));
         let current = step.voice_or_default(&pick, &self.cfg.services);
         if let Some(voice) = self.service_voice_list(ui, "voix_service", step, &pick) {
             self.edit_reading(|s| s.set_voice(&pick, voice));
@@ -699,11 +582,7 @@ impl VoxApp {
             ui,
             Place::Service,
             ready,
-            tr!(
-                "Une phrase d'essai, lue par le service.",
-                "A test sentence, read by the service.",
-                "试听一句，由该服务朗读。",
-            ),
+            tr!("reading_page.a_test_sentence_read_by_the"),
         );
     }
 
@@ -721,24 +600,17 @@ impl VoxApp {
             .unwrap_or_default();
         let current = step.voice_or_default(pick, &self.cfg.services);
         if listed.is_empty() {
-            kit::list_note(
-                ui,
-                tr!(
-                    "Le service ne donne pas la liste de ses voix : écrivez le nom de celle à utiliser.",
-                    "The service doesn't list its voices: type the name of the one to use.",
-                    "该服务不提供声音列表：请输入要使用的声音名称。",
-                ),
-            );
+            kit::list_note(ui, tr!("reading_page.the_service_doesnt_list_its_voices"));
             let mut text = step.voice(pick).unwrap_or_default().to_owned();
             let field = ui.add(
                 egui::TextEdit::singleline(&mut text)
                     .id_salt(key)
                     .desired_width(260.0)
-                    .hint_text(tr!("Nom de la voix", "Voice name", "声音名称")),
+                    .hint_text(tr!("reading_page.voice_name")),
             );
             return field.changed().then_some(text);
         }
-        let hint = tr!("Chercher une voix", "Search a voice", "搜索声音");
+        let hint = tr!("reading_page.search_a_voice");
         voice_list(key, hint)
             .show(ui, &listed, String::clone, |ui, voice| {
                 let selected = current.as_deref() == Some(voice.as_str());
@@ -762,17 +634,9 @@ impl VoxApp {
             Place::Local,
             ready,
             if ready {
-                tr!(
-                    "Une phrase d'essai, sur cet ordinateur.",
-                    "A test sentence, on this computer.",
-                    "在本机试听一句。",
-                )
+                tr!("reading_page.a_test_sentence_on_this_computer")
             } else {
-                tr!(
-                    "Téléchargez d'abord la voix (sous la chaîne).",
-                    "Download the voice first (under the chain).",
-                    "请先下载该声音（见流程下方）。",
-                )
+                tr!("reading_page.download_the_voice_first_under_the")
             },
         );
     }
@@ -780,15 +644,8 @@ impl VoxApp {
     /// Les 27 voix Pocket, celles de la langue du texte d'abord.
     fn pocket_voices_rows(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
-        kit::list_label(ui, tr!("Voix Pocket", "Pocket voice", "Pocket 声音"));
-        kit::list_note(
-            ui,
-            tr!(
-                "Chacune garde l'accent de son locuteur ; toutes lisent les sept langues.",
-                "Each keeps its speaker's accent; all read the seven languages.",
-                "每个声音保留其说话人的口音；都能朗读七种语言。",
-            ),
-        );
+        kit::list_label(ui, tr!("reading_page.pocket_voice"));
+        kit::list_note(ui, tr!("reading_page.each_keeps_its_speakers_accent_all"));
         let language = Language::from_code(self.cfg.reader.language.as_str());
         let current = self.reading_pocket_voice();
         if let Some(voice) = pocket_voice_list(ui, "voix_pocket_lecture", language, &current) {
@@ -823,7 +680,7 @@ impl VoxApp {
                     let listen = kit::button(
                         ui,
                         icons::PLAY,
-                        tr!("Écouter", "Listen", "试听"),
+                        tr!("reading_page.listen"),
                         Button::Quiet,
                         ready && !self.reading.running(),
                     );
@@ -845,40 +702,22 @@ impl VoxApp {
     fn relay_list(&mut self, ui: &mut Ui) {
         kit::popup_title(
             ui,
-            tr!("Relais", "Backup", "备用"),
-            tr!(
-                "Quand la voix choisie ne peut plus lire : quota épuisé, réseau ou serveur coupé.",
-                "When the chosen voice can no longer read: quota used up, network or server down.",
-                "所选声音无法朗读时：配额用尽、网络或服务器中断。",
-            ),
+            tr!("common.backup_2"),
+            tr!("reading_page.when_the_chosen_voice_can_no_2"),
         );
         let cs = self.registry_state(ACTIVITY, false, false);
         let step = self.reading_step();
         let picks = service_picks(&step);
         let relay = picks.get(1).cloned();
-        kit::list_label(
-            ui,
-            tr!(
-                "D'abord la voix d'un autre service",
-                "First a voice from another service",
-                "先换另一个服务的声音",
-            ),
-        );
+        kit::list_label(ui, tr!("reading_page.first_a_voice_from_another_service"));
         if gemini_first(&step) {
-            kit::list_note(
-                ui,
-                tr!(
-                    "Un autre modèle Gemini a son propre quota du jour.",
-                    "Another Gemini model has its own daily quota.",
-                    "另一个 Gemini 模型有单独的每日配额。",
-                ),
-            );
+            kit::list_note(ui, tr!("reading_page.another_gemini_model_has_its_own"));
         }
         let mut chosen: Option<Option<Pick>> = None;
         if kit::choice(
             ui,
             relay.is_none(),
-            tr!("Aucun", "None", "无"),
+            tr!("common.none"),
             "",
             None,
             None,
@@ -903,11 +742,7 @@ impl VoxApp {
         let list = SearchedList {
             key: "relais_lecture",
             hint: relay_search_hint(),
-            none: tr!(
-                "Aucune voix ne correspond.",
-                "No voice matches.",
-                "没有匹配的声音。",
-            ),
+            none: tr!("reading_page.no_voice_matches"),
             height: 240.0,
         };
         let clicked = list.show(
@@ -936,14 +771,7 @@ impl VoxApp {
             self.edit_reading(|s| set_service_relay(s, choice));
         }
         ui.add_space(6.0);
-        kit::list_label(
-            ui,
-            tr!(
-                "Puis sur cet ordinateur",
-                "Then on this computer",
-                "然后在本机",
-            ),
-        );
+        kit::list_label(ui, tr!("reading_page.then_on_this_computer_2"));
         let french = self.cfg.reader.language.primary() == "fr";
         let current = local_choice(&step);
         for voice in [LocalVoice::Pocket, LocalVoice::Siwis] {
@@ -955,13 +783,7 @@ impl VoxApp {
             } else {
                 None
             };
-            let note = (!usable).then(|| {
-                tr!(
-                    "Ne lit que le français.",
-                    "Only reads French.",
-                    "只能朗读法语。",
-                )
-            });
+            let note = (!usable).then(|| tr!("reading_page.only_reads_french"));
             let name = self.pick_name(&pick);
             let detail = super::chain::engine_detail(ACTIVITY, &engine);
             if kit::choice(
@@ -987,17 +809,9 @@ impl VoxApp {
             Place::Local,
             ready,
             if ready {
-                tr!(
-                    "Une phrase d'essai, sur cet ordinateur.",
-                    "A test sentence, on this computer.",
-                    "在本机试听一句。",
-                )
+                tr!("reading_page.a_test_sentence_on_this_computer")
             } else {
-                tr!(
-                    "Téléchargez d'abord la voix (sous la chaîne).",
-                    "Download the voice first (under the chain).",
-                    "请先下载该声音（见流程下方）。",
-                )
+                tr!("reading_page.download_the_voice_first_under_the")
             },
         );
     }
@@ -1005,12 +819,8 @@ impl VoxApp {
     fn reading_output_list(&mut self, ui: &mut Ui) {
         self.output_list(
             ui,
-            tr!("Sortie de la lecture", "Reading output", "朗读输出"),
-            tr!(
-                "Haut-parleurs ou casque.",
-                "Speakers or headphones.",
-                "扬声器或耳机。",
-            ),
+            tr!("reading_page.reading_output"),
+            tr!("reading_page.speakers_or_headphones"),
             |cfg| &mut cfg.reader.output,
         );
     }
@@ -1046,17 +856,7 @@ impl VoxApp {
                 kit::callout(
                     ui,
                     p.warn,
-                    &tr!(
-                        format!(
-                            "{names} : pas essayé avec ces voix, il peut les refuser. La voix sur cet ordinateur lit alors à sa place (pas pour « Écouter »)."
-                        ),
-                        format!(
-                            "{names}: not tried with these voices, it may refuse them. The voice on this computer then reads instead (not for “Listen”)."
-                        ),
-                        format!(
-                            "{names}：未用这些声音测试过，可能会拒绝。届时由本机语音代读（“试听”除外）。"
-                        ),
-                    ),
+                    &tr!("reading_page.not_tried_with_these_voices_it"),
                 );
             }
         }
@@ -1075,25 +875,13 @@ impl VoxApp {
 /// Où en est la lecture, en une ligne.
 fn status_text(status: Status, preview: bool) -> String {
     let text = match status {
-        Status::Connecting => tr!("Connexion…", "Connecting…", "正在连接…").to_owned(),
-        Status::Reading { index, total } if total > 1 => tr!(
-            format!("Lecture du morceau {index} sur {total}"),
-            format!("Reading part {index} of {total}"),
-            format!("正在朗读第 {index} 段，共 {total} 段"),
-        ),
-        Status::Reading { .. } => tr!("Lecture…", "Reading…", "正在朗读…").to_owned(),
-        Status::Waiting(seconds) => tr!(
-            format!("Quota par minute atteint : reprise dans {seconds} s"),
-            format!("Per-minute quota reached: resuming in {seconds} s"),
-            format!("已达每分钟配额：{seconds} 秒后继续"),
-        ),
+        Status::Connecting => tr!("common.connecting").to_owned(),
+        Status::Reading { index, total } if total > 1 => tr!("reading_page.reading_part_of"),
+        Status::Reading { .. } => tr!("reading_page.reading_2").to_owned(),
+        Status::Waiting(seconds) => tr!("reading_page.per_minute_quota_reached_resuming_in"),
     };
     if preview {
-        tr!(
-            format!("Essai de la voix · {text}"),
-            format!("Trying the voice · {text}"),
-            format!("试听声音 · {text}"),
-        )
+        tr!("reading_page.trying_the_voice_2")
     } else {
         text
     }
@@ -1123,14 +911,14 @@ pub(super) fn pocket_voice_list(
         .map(|voice| {
             let here = language.is_some_and(|l| voxbridge_pocket::installed(l, voice).is_some());
             let detail = if here {
-                tr!("Téléchargée", "Downloaded", "已下载")
+                tr!("reading_page.downloaded")
             } else {
                 ""
             };
             (voice, local_models::pocket_voice_label(voice), detail)
         })
         .collect();
-    let list = voice_list(key, tr!("Chercher une voix", "Search a voice", "搜索声音"));
+    let list = voice_list(key, tr!("reading_page.search_a_voice"));
     let clicked = list.show(
         ui,
         &voices,
@@ -1150,11 +938,7 @@ fn voice_list<'a>(key: &'a str, hint: &'a str) -> SearchedList<'a> {
     SearchedList {
         key,
         hint,
-        none: tr!(
-            "Aucune voix ne correspond.",
-            "No voice matches.",
-            "没有匹配的声音。",
-        ),
+        none: tr!("reading_page.no_voice_matches"),
         height: 240.0,
     }
 }

@@ -16,7 +16,7 @@ use voxbridge_media::{Format, RECORD_RATE, Writer};
 
 use crate::files::{create_free, documents, file_error};
 use crate::flows::SharedPw;
-use crate::i18n::{self, Ui};
+use crate::i18n::{self, tr, tr_all};
 use crate::subtitles::Source;
 
 /// Anneau entre la capture et l'écriture, en secondes.
@@ -295,32 +295,14 @@ fn drain(
     }
 }
 
-/// L'étiquette du micro dans un nom de fichier, en `lang`.
-fn mic_label_in(lang: Ui) -> &'static str {
-    match lang {
-        Ui::Fr => "micro",
-        Ui::En => "mic",
-        Ui::Zh => "麦克风",
-    }
-}
-
-/// Le premier mot du nom d'un enregistrement de séance, en `lang`.
-fn session_word_in(lang: Ui) -> &'static str {
-    match lang {
-        Ui::Fr => "séance",
-        Ui::En => "session",
-        Ui::Zh => "会话",
-    }
-}
-
 /// Ce mot, dans la langue de l'interface.
 pub fn session_word() -> &'static str {
-    session_word_in(i18n::ui())
+    tr!("record.session_word")
 }
 
 /// Étiquette du micro d'un enregistrement, dans la langue de l'interface.
 pub fn mic_label() -> &'static str {
-    mic_label_in(i18n::ui())
+    tr!("record.mic_label")
 }
 
 /// Un enregistrement retrouvé par son nom : début de la séance (année, mois,
@@ -346,7 +328,7 @@ pub fn recorded(name: &str) -> Option<Recorded> {
     // Un enregistrement garde son nom quand la langue change : toutes sont reconnues.
     parts
         .next()
-        .filter(|&p| Ui::ALL.into_iter().any(|l| session_word_in(l) == p))?;
+        .filter(|p| tr_all!("record.session_word").contains(p))?;
     let digits = |p: &str, n: usize| p.len() == n && p.bytes().all(|b| b.is_ascii_digit());
     let year = parts.next().filter(|p| digits(p, 4))?;
     let month = parts.next().filter(|p| digits(p, 2))?;
@@ -366,7 +348,7 @@ pub fn recorded(name: &str) -> Option<Recorded> {
     Some(Recorded {
         started: format!("{year}-{month}-{day}-{hour}"),
         label: label.to_owned(),
-        mic: Ui::ALL.into_iter().any(|l| mic_label_in(l) == label),
+        mic: tr_all!("record.mic_label").contains(&label),
     })
 }
 

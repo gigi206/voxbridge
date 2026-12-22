@@ -965,25 +965,21 @@ pub fn clock(t: f64) -> String {
 pub fn display_label(label: &str, addressed: bool) -> String {
     if label == Voice::Me.label() {
         return if addressed {
-            tr!("Vous", "You", "您")
+            tr!("common.you")
         } else {
-            tr!("Moi", "Me", "我")
+            tr!("common.me")
         }
         .to_owned();
     }
     let them = Voice::Them.label();
     match label.strip_prefix(them) {
-        Some("") => tr!("Interlocuteur", "Other side", "对方").to_owned(),
+        Some("") => tr!("core_transcript.other_side").to_owned(),
         Some(rest)
             if rest.starts_with(' ')
                 && (rest.trim() == "?" || rest.trim().parse::<usize>().is_ok()) =>
         {
             let n = rest.trim();
-            tr!(
-                format!("{them} {n}"),
-                format!("Speaker {n}"),
-                format!("发言人 {n}"),
-            )
+            tr!("core_transcript.speaker")
         }
         _ => label.to_owned(),
     }

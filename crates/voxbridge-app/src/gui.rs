@@ -432,7 +432,7 @@ impl VoxApp {
         crate::i18n::apply(settings::peek().cfg.interface.language);
         let (settings::Live { cfg, chains }, stored, load_warning) = settings::load();
         let ui = crate::i18n::apply(cfg.interface.language);
-        if ui == crate::i18n::Ui::Zh || crate::i18n::config_needs_cjk(&cfg) {
+        if ui.cjk().is_some() || crate::i18n::config_needs_cjk(&cfg) {
             theme::need_cjk(&cc.egui_ctx);
         }
         let weights = cfg.hibiki.weights;
@@ -778,14 +778,8 @@ impl VoxApp {
                 flow.restart_pending = false;
                 if !blocked {
                     self.start(side, ctx);
-                    self.flow_mut(side).notice = Some(
-                        tr!(
-                            "Redémarré avec les nouveaux réglages.",
-                            "Restarted with the new settings.",
-                            "已按新设置重新启动。",
-                        )
-                        .into(),
-                    );
+                    self.flow_mut(side).notice =
+                        Some(tr!("window.restarted_with_the_new_settings").into());
                 }
                 continue;
             }
@@ -1252,31 +1246,14 @@ impl VoxApp {
             kit::callout(ui, p.live, &AudioError::Lost.to_string());
         }
         if let Some(e) = &self.save_error {
-            kit::callout(
-                ui,
-                p.live,
-                &tr!(
-                    format!("Réglages non enregistrés : {e}"),
-                    format!("Settings not saved: {e}"),
-                    format!("设置未保存：{e}"),
-                ),
-            );
+            kit::callout(ui, p.live, &tr!("window.settings_not_saved"));
         }
         if let Some(warning) = &self.load_warning {
             kit::callout(ui, p.warn, warning);
         }
         if self.stale_cleaned > 0 {
             let n = self.stale_cleaned;
-            kit::hint(
-                ui,
-                &tr!(
-                    format!(
-                        "{n} redirection(s) laissée(s) par un arrêt brutal précédent : effacée(s)"
-                    ),
-                    format!("{n} redirection(s) left by an earlier crash: removed"),
-                    format!("已清除上次异常退出留下的 {n} 个重定向"),
-                ),
-            );
+            kit::hint(ui, &tr!("window.redirection_s_left_by_an_earlier"));
         }
         self.record_notices(ui);
         if ui.cursor().top() > before {
@@ -1333,12 +1310,7 @@ impl VoxApp {
                 return String::new();
             }
             Page::Settings => {
-                return tr!(
-                    "Les réglages s'enregistrent d'eux-mêmes.",
-                    "Settings are saved automatically.",
-                    "设置会自动保存。",
-                )
-                .to_owned();
+                return tr!("window.settings_are_saved_automatically").to_owned();
             }
         };
         self.online_text(names).1
@@ -1361,24 +1333,11 @@ impl VoxApp {
         let ready = self.engine_ready();
         let online = usages::online_among(list, &self.cfg.services, names, ready);
         let text = match (online.main.join(", "), online.backup.join(", ")) {
-            (main, _) if main.is_empty() => tr!(
-                "Rien ne quitte cet ordinateur.",
-                "Nothing leaves this computer.",
-                "所有内容都留在本机。",
-            )
-            .to_owned(),
-            (main, backup) if backup.is_empty() => tr!(
-                format!("Envoyé en ligne : {main}."),
-                format!("Sent online: {main}."),
-                format!("会发送到在线服务：{main}。"),
-            ),
+            (main, _) if main.is_empty() => tr!("common.nothing_leaves_this_computer").to_owned(),
+            (main, backup) if backup.is_empty() => tr!("window.sent_online"),
             // Chaque secours relaie son propre choix, pas forcément le
             // premier nommé : dit sans le nommer.
-            (main, backup) => tr!(
-                format!("Envoyé en ligne : {main} ; {backup} seulement en secours."),
-                format!("Sent online: {main}; {backup} only as a backup."),
-                format!("会发送到在线服务：{main}；{backup} 仅作备用。"),
-            ),
+            (main, backup) => tr!("window.sent_online_only_as_a_backup"),
         };
         (!online.main.is_empty(), text)
     }

@@ -149,31 +149,18 @@ impl Client {
         }
         if (300..400).contains(&status) {
             return Err(Failure::Other(tr!(
-                format!(
-                    "HTTP {status} : redirection refusée (l'adresse doit répondre directement)"
-                ),
-                format!("HTTP {status}: redirect refused (the address must answer directly)"),
-                format!("HTTP {status}：拒绝重定向（该地址必须直接响应）"),
+                "services_http.http_redirect_refused_the_address_must"
             )));
         }
         if zero_limit {
             return Err(Failure::Refused(
-                tr!(
-                    "refusé pour cette clé (0 requête par minute permise)",
-                    "refused for this key (0 requests per minute allowed)",
-                    "此密钥被拒绝（每分钟允许 0 次请求）",
-                )
-                .into(),
+                tr!("services_http.refused_for_this_key_0_requests").into(),
             ));
         }
         let why = error_message(&answer.text()?);
         Err(match status {
             402 => Failure::Refused(format!("{}{}{why}", needs_payment(), crate::i18n::colon())),
-            401 | 403 => Failure::Refused(tr!(
-                format!("refusé pour cette clé : {why}"),
-                format!("refused for this key: {why}"),
-                format!("此密钥被拒绝：{why}"),
-            )),
+            401 | 403 => Failure::Refused(tr!("services_http.refused_for_this_key")),
             _ => Failure::Other(format!("HTTP {status}{}{why}", crate::i18n::colon())),
         })
     }
@@ -226,23 +213,12 @@ impl Answer {
 
 /// Réponse qu'on ne sait pas lire.
 pub fn unreadable() -> Failure {
-    Failure::Other(
-        tr!(
-            "réponse illisible du service",
-            "unreadable answer from the service",
-            "服务的响应无法读取",
-        )
-        .into(),
-    )
+    Failure::Other(tr!("services_http.unreadable_answer_from_the_service").into())
 }
 
 fn no_answer_within(timeout: Duration) -> String {
     let after = crate::i18n::seconds(timeout.as_secs_f64(), 1);
-    tr!(
-        format!("pas de réponse en {after}"),
-        format!("no answer within {after}"),
-        format!("{after}内没有响应"),
-    )
+    tr!("common.no_answer_within")
 }
 
 fn hide(message: String, key: Option<&str>) -> String {

@@ -393,11 +393,7 @@ impl Driver {
                     let cause = self.refusal.take().unwrap_or_default();
                     self.emit(EngineEvent::Error {
                         side: self.side,
-                        message: tr!(
-                            format!("connexion refusée par Gemini : {cause}"),
-                            format!("connection refused by Gemini: {cause}"),
-                            format!("Gemini 拒绝连接：{cause}"),
-                        ),
+                        message: tr!("gemini_engine.connection_refused_by_gemini"),
                         fatal: true,
                     });
                 }
@@ -448,14 +444,7 @@ impl Driver {
         if due > 0 {
             // Avant le premier audio (branchement en cours), rien d'anormal.
             if !was_filling && self.input_seen {
-                self.notice(
-                    tr!(
-                        "entrée muette : du silence est envoyé à sa place",
-                        "input silent: silence is sent in its place",
-                        "输入无声：改为发送静音",
-                    )
-                    .into(),
-                );
+                self.notice(tr!("gemini_engine.input_silent_silence_is_sent_in").into());
             }
             self.pending.resize(self.pending.len() + due, 0.0);
         }
@@ -508,31 +497,12 @@ impl Driver {
                 self.out_queue.clear();
                 self.queued = 0;
                 let hint = match self.side {
-                    Side::Outgoing => tr!(
-                        "aucune appli n'utilise le micro traduit ?",
-                        "no app is using the translated mic?",
-                        "没有应用在使用翻译麦克风？",
-                    ),
-                    Side::Incoming => tr!(
-                        "sortie audio indisponible ?",
-                        "audio output unavailable?",
-                        "音频输出不可用？",
-                    ),
+                    Side::Outgoing => tr!("gemini_engine.no_app_is_using_the_translated"),
+                    Side::Incoming => tr!("gemini_engine.audio_output_unavailable"),
                 };
-                self.notice(tr!(
-                    format!("sortie non lue ({hint}) : la traduction n'est pas mise en attente"),
-                    format!("output not played ({hint}): the translation isn't queued"),
-                    format!("输出未被播放（{hint}）：译文不会排队等待"),
-                ));
+                self.notice(tr!("gemini_engine.output_not_played_the_translation_isnt"));
             }
-            Some(false) => self.notice(
-                tr!(
-                    "sortie de nouveau lue",
-                    "output played again",
-                    "输出已恢复播放",
-                )
-                .into(),
-            ),
+            Some(false) => self.notice(tr!("gemini_engine.output_played_again").into()),
             None => {}
         }
     }
@@ -708,11 +678,7 @@ impl Driver {
                 if (was_live || opening) && !reason.is_empty() && !reason.starts_with("1000") {
                     self.emit(EngineEvent::Error {
                         side: self.side,
-                        message: tr!(
-                            format!("connexion fermée : {reason}"),
-                            format!("connection closed: {reason}"),
-                            format!("连接已关闭：{reason}"),
-                        ),
+                        message: tr!("gemini_engine.connection_closed"),
                         fatal: false,
                     });
                 }
@@ -721,11 +687,7 @@ impl Driver {
                 }
                 if is_language_refusal(&reason) {
                     let lang = &self.engine.target_language;
-                    self.refusal = Some(tr!(
-                        format!("langue « {lang} » non prise en charge"),
-                        format!("language “{lang}” not supported"),
-                        format!("不支持语言“{lang}”"),
-                    ));
+                    self.refusal = Some(tr!("gemini_engine.language_not_supported"));
                     self.handle(Event::Refused { conn });
                 } else if opening && is_refusal_close(&reason) {
                     self.refusal = Some(reason);
@@ -777,11 +739,7 @@ impl Driver {
                 Err(e) => {
                     self.emit(EngineEvent::Error {
                         side: self.side,
-                        message: tr!(
-                            format!("audio reçu illisible : {e}"),
-                            format!("unreadable audio received: {e}"),
-                            format!("收到的音频无法读取：{e}"),
-                        ),
+                        message: tr!("gemini_engine.unreadable_audio_received"),
                         fatal: false,
                     });
                     continue;
@@ -955,11 +913,7 @@ async fn drive(
             side,
             message: {
                 let n = driver.dropped_chunks;
-                tr!(
-                    format!("{n} blocs audio de 100 ms non envoyés"),
-                    format!("{n} audio blocks of 100 ms not sent"),
-                    format!("{n} 个 100 毫秒的音频块未发送"),
-                )
+                tr!("gemini_engine.audio_blocks_of_100_ms_not")
             },
             fatal: false,
         });
@@ -1030,11 +984,7 @@ async fn run_connection(
             outgoing_msg = outgoing.recv() => match outgoing_msg {
                 Some(msg) => {
                     if let Err(e) = sink.send(msg).await {
-                        break tr!(
-                            format!("envoi : {e}"),
-                            format!("sending: {e}"),
-                            format!("发送：{e}"),
-                        );
+                        break tr!("gemini_engine.sending");
                     }
                     continue;
                 }
@@ -1060,12 +1010,8 @@ async fn run_connection(
                     break frame.map_or(String::new(), |f| format!("{} {}", f.code, f.reason));
                 }
                 Some(Ok(_)) => continue,
-                Some(Err(e)) => break tr!(
-                    format!("réception : {e}"),
-                    format!("receiving: {e}"),
-                    format!("接收：{e}"),
-                ),
-                None => break tr!("flux terminé", "stream ended", "数据流已结束").into(),
+                Some(Err(e)) => break tr!("gemini_engine.receiving"),
+                None => break tr!("gemini_engine.stream_ended").into(),
                 }
             },
             _ = ping.tick() => {

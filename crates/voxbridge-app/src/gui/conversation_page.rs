@@ -65,11 +65,7 @@ impl VoxApp {
         let cs = self.conversation_state();
         let title = (
             ACTIVITY.title(),
-            tr!(
-                "Ce qui se dit pendant un appel, écrit en direct ; l'assistant vous aide à répondre.",
-                "What is said during a call, written live; the assistant helps you answer.",
-                "实时写下通话中所说的话；助手帮您回答。",
-            ),
+            tr!("conversation_page.what_is_said_during_a_call"),
         );
         let blocked = cs.blocked;
         let tiles = self.conversation_tiles(&cs);
@@ -95,17 +91,9 @@ impl VoxApp {
             ui.add_space(30.0);
             ui.label(
                 RichText::new(if self.conversation_wrote() {
-                    tr!(
-                        "Reprendre la conversation",
-                        "Resume the conversation",
-                        "继续对话",
-                    )
+                    tr!("conversation_page.resume_the_conversation")
                 } else {
-                    tr!(
-                        "Démarrer la conversation",
-                        "Start the conversation",
-                        "开始对话",
-                    )
+                    tr!("conversation_page.start_the_conversation")
                 })
                 .font(semibold(18.0))
                 .color(pal().text),
@@ -131,24 +119,10 @@ impl VoxApp {
         let mut cs = self.registry_state(ACTIVITY, app, phase == Phase::Running);
         cs.frozen = phase != Phase::Idle;
         if !app && !self.cfg.subtitles.mic_enabled {
-            cs.block(
-                tr!(
-                    "Choisissez qui écouter : cliquez sur « Qui ».",
-                    "Choose who to listen to: click “Who”.",
-                    "请选择要听的声音：点击“谁”。",
-                )
-                .to_owned(),
-            );
+            cs.block(tr!("conversation_page.choose_who_to_listen_to_click").to_owned());
         }
         if self.conversation_mic_absent() {
-            cs.block(
-                tr!(
-                    "Le micro choisi n'est pas branché : rebranchez-le, ou choisissez-en un autre dans « Qui ».",
-                    "The chosen microphone isn't plugged in: plug it back in, or pick another one in “Who”.",
-                    "所选麦克风未连接：请重新连接，或在“谁”中选择其他麦克风。",
-                )
-                .to_owned(),
-            );
+            cs.block(tr!("conversation_page.the_chosen_microphone_isnt_plugged_in").to_owned());
         }
         cs
     }
@@ -330,29 +304,29 @@ impl VoxApp {
             }
             let title = match phase {
                 Phase::Idle if self.analysis.running() => {
-                    tr!("Analyse en cours", "Analyzing", "正在分析")
+                    tr!("conversation_page.analyzing")
                 }
                 Phase::Idle if self.seance.holds_file() => {
-                    tr!("Texte du fichier", "Text of the file", "文件文字")
+                    tr!("conversation_page.text_of_the_file")
                 }
                 // Une traduction peut écrire dans la séance sans elle.
                 Phase::Idle if self.outgoing.running || self.incoming.running => {
-                    tr!("Séance en cours", "Session in progress", "会话进行中")
+                    tr!("conversation_page.session_in_progress")
                 }
                 Phase::Idle if self.seance.started_at().is_none() => {
-                    tr!("Séance vide", "Empty session", "空会话")
+                    tr!("conversation_page.empty_session")
                 }
-                Phase::Idle => tr!("Séance en pause", "Session paused", "会话已暂停"),
-                Phase::Starting => tr!("Démarrage…", "Starting…", "正在启动…"),
-                Phase::Running => tr!("En direct", "Live", "实时"),
-                Phase::Stopping => tr!("Arrêt…", "Stopping…", "正在停止…"),
+                Phase::Idle => tr!("conversation_page.session_paused"),
+                Phase::Starting => tr!("common.starting"),
+                Phase::Running => tr!("common.live"),
+                Phase::Stopping => tr!("common.stopping"),
             };
             ui.label(RichText::new(title).font(semibold(16.0)).color(p.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let resp = kit::button(
                     ui,
                     icons::SUBTITLES,
-                    tr!("Affichage", "Display", "显示"),
+                    tr!("conversation_page.display"),
                     Button::Quiet,
                     true,
                 );
@@ -375,38 +349,23 @@ impl VoxApp {
             return;
         }
         ui.add_space(6.0);
-        kit::list_label(
-            ui,
-            tr!("Phrases traduites", "Translated sentences", "已翻译的句子"),
-        );
+        kit::list_label(ui, tr!("common.translated_sentences"));
         let view = &mut self.cfg.subtitles.translated_view;
         for (value, name, detail) in [
             (
                 TranslatedView::Both,
-                tr!("Les deux", "Both", "两者"),
-                tr!(
-                    "Ce qui est dit, et sa traduction dessous.",
-                    "What is said, and its translation below.",
-                    "原话，下方附译文。",
-                ),
+                tr!("common.both"),
+                tr!("conversation_page.what_is_said_and_its_translation"),
             ),
             (
                 TranslatedView::Translated,
-                tr!("La traduction", "The translation", "译文"),
-                tr!(
-                    "Seulement la traduction.",
-                    "Only the translation.",
-                    "只显示译文。",
-                ),
+                tr!("common.the_translation"),
+                tr!("conversation_page.only_the_translation"),
             ),
             (
                 TranslatedView::Original,
-                tr!("L'original", "The original", "原文"),
-                tr!(
-                    "Ce qui est dit, sans traduction.",
-                    "What is said, without translation.",
-                    "只显示原话。",
-                ),
+                tr!("common.the_original"),
+                tr!("conversation_page.what_is_said_without_translation"),
             ),
         ] {
             if kit::choice(ui, *view == value, name, detail, None, None, true).clicked() {
@@ -419,7 +378,7 @@ impl VoxApp {
     fn voice_name(&self, v: &VoiceView) -> String {
         match &v.source {
             Source::App(app) => app.clone(),
-            Source::Mic(_) => tr!("Vous", "You", "您").to_owned(),
+            Source::Mic(_) => tr!("common.you").to_owned(),
         }
     }
 
@@ -429,18 +388,9 @@ impl VoxApp {
         let color = voice_color(v.voice, p);
         let detail = match &v.source {
             Source::App(_) if self.cfg.subtitles.speakers => match v.speakers {
-                0 => tr!(
-                    "aucune voix reconnue pour l'instant",
-                    "no voice recognised yet",
-                    "尚未识别出声音",
-                )
-                .to_owned(),
-                1 => tr!("1 voix reconnue", "1 voice recognised", "已识别 1 个声音").to_owned(),
-                n => tr!(
-                    format!("{n} voix reconnues"),
-                    format!("{n} voices recognised"),
-                    format!("已识别 {n} 个声音"),
-                ),
+                0 => tr!("conversation_page.no_voice_recognised_yet").to_owned(),
+                1 => tr!("conversation_page.1_voice_recognised").to_owned(),
+                n => tr!("conversation_page.voices_recognised"),
             },
             Source::App(_) => String::new(),
             Source::Mic(Some(mic)) => self
@@ -448,9 +398,7 @@ impl VoxApp {
                 .iter()
                 .find(|n| &n.name == mic)
                 .map_or_else(|| mic.clone(), |n| n.description.clone()),
-            Source::Mic(None) => {
-                tr!("micro par défaut", "default microphone", "默认麦克风").to_owned()
-            }
+            Source::Mic(None) => tr!("conversation_page.default_microphone").to_owned(),
         };
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(12.0, 20.0), Sense::hover());
@@ -465,9 +413,9 @@ impl VoxApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (text, tone) = match (&v.failed, v.engine) {
-                    (Some(_), _) => (tr!("arrêtée", "stopped", "已停止").to_owned(), p.warn),
+                    (Some(_), _) => (tr!("conversation_page.stopped").to_owned(), p.warn),
                     (None, Some(engine)) => (engine.to_owned(), p.sub),
-                    (None, None) => (tr!("chargement…", "loading…", "加载中…").to_owned(), p.warn),
+                    (None, None) => (tr!("conversation_page.loading").to_owned(), p.warn),
                 };
                 if let Some(db) = v.db.filter(|_| v.failed.is_none()) {
                     mini_meter(ui, db);
@@ -489,15 +437,11 @@ impl VoxApp {
         } else if v.no_stream {
             hint(
                 ui,
-                tr!(
-                    "Aucun son de cette appli pour l'instant : lecture arrêtée, ou appli fermée.",
-                    "No sound from this app for now: playback stopped, or app closed.",
-                    "该应用暂时没有声音：播放已停止，或应用已关闭。",
-                ),
+                tr!("conversation_page.no_sound_from_this_app_for"),
                 p.warn,
             );
         } else if v.silent && v.engine.is_some() {
-            hint(ui, tr!("Silence.", "Silence.", "静音。"), p.faint);
+            hint(ui, tr!("conversation_page.silence"), p.faint);
         }
         if let Some(notice) = &v.notice {
             hint(ui, notice, p.faint);
@@ -519,29 +463,28 @@ impl VoxApp {
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(tr!("Noms", "Names", "名字")).font(regular(13.0)).color(p.sub))
-                .on_hover_text(tr!(
-                    "Le nom remplace « Interlocuteur 1 » partout : dans la conversation, à l'écran, dans l'enregistrement et sur les fiches de l'assistant. Il n'est jamais envoyé en ligne. Le même nom donné à deux voix les réunit.",
-                    "The name replaces “Interlocuteur 1” everywhere: in the conversation, on screen, in the saved file and on the assistant's cards. It is never sent online. Giving two voices the same name merges them.",
-                    "名字会在所有地方替换“Interlocuteur 1”：对话中、屏幕上、保存的文件和助手的提示卡上。名字从不发送到网上。给两个声音起同一个名字会将它们合并。",
-                ));
+            ui.label(
+                RichText::new(tr!("conversation_page.names"))
+                    .font(regular(13.0))
+                    .color(p.sub),
+            )
+            .on_hover_text(tr!(
+                "conversation_page.the_name_replaces_interlocuteur_1_everywhere"
+            ));
             let colors = speaker_colors(p);
             for (i, name) in names.iter_mut().enumerate() {
                 let color = colors[i % colors.len()];
                 let visuals = ui.visuals_mut();
                 visuals.weak_text_color = Some(kit::mix(p.surface, color, 0.7));
-                visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, kit::mix(p.surface, color, 0.5));
+                visuals.widgets.inactive.bg_stroke =
+                    Stroke::new(1.0, kit::mix(p.surface, color, 0.5));
                 visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, color);
                 visuals.widgets.active.bg_stroke = Stroke::new(1.0, color);
                 visuals.selection.stroke.color = color;
                 visuals.selection.bg_fill = kit::mix(p.surface, color, 0.25);
                 let field = egui::TextEdit::singleline(name)
                     .id_salt(("conv_nom", i))
-                    .hint_text(tr!(
-                        format!("Interlocuteur {}", i + 1),
-                        format!("Speaker {}", i + 1),
-                        format!("发言人 {}", i + 1),
-                    ))
+                    .hint_text(tr!("conversation_page.speaker", i + 1))
                     .char_limit(40)
                     .desired_width(130.0)
                     .text_color(color);
@@ -563,18 +506,14 @@ impl VoxApp {
         if cited {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(tr!("Passage cité", "Quoted passage", "引用的段落"))
+                    RichText::new(tr!("conversation_page.quoted_passage"))
                         .font(regular(12.8))
                         .color(p.sub),
                 );
                 back = kit::button(
                     ui,
                     "",
-                    tr!(
-                        "Revenir aux dernières phrases",
-                        "Back to the latest sentences",
-                        "回到最新的句子",
-                    ),
+                    tr!("conversation_page.back_to_the_latest_sentences"),
                     Button::Quiet,
                     true,
                 )
@@ -618,36 +557,21 @@ impl VoxApp {
                             faint(
                                 ui,
                                 &tr!(
-                                    format!(
-                                        "{} phrases plus anciennes : dans l'enregistrement.",
-                                        h.before
-                                    ),
-                                    format!("{} older sentences: in the saved file.", h.before),
-                                    format!("还有 {} 句更早的句子：见保存的文件。", h.before),
+                                    "conversation_page.older_sentences_in_the_saved_file",
+                                    h.before
                                 ),
                             );
                         }
                         if h.lines.is_empty() && h.partials.is_empty() {
                             faint(
                                 ui,
-                                tr!(
-                                    "Les phrases s'écrivent ici, au fil de la conversation.",
-                                    "Sentences are written here as the conversation goes.",
-                                    "对话进行时，句子会写在这里。",
-                                ),
+                                tr!("conversation_page.sentences_are_written_here_as_the"),
                             );
                         }
                         history_lines(ui, h, view, to_place && !to_end);
                         let after = h.total - h.before - h.lines.len();
                         if after > 0 {
-                            faint(
-                                ui,
-                                &tr!(
-                                    format!("{after} phrases plus récentes."),
-                                    format!("{after} more recent sentences."),
-                                    format!("还有 {after} 句更新的句子。"),
-                                ),
-                            );
+                            faint(ui, &tr!("conversation_page.more_recent_sentences"));
                         }
                         if to_end {
                             ui.scroll_to_cursor(Some(Align::BOTTOM));
@@ -666,12 +590,8 @@ impl VoxApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let count = match h.total {
                     0 => String::new(),
-                    1 => tr!("1 phrase", "1 sentence", "1 句").to_owned(),
-                    n => tr!(
-                        format!("{n} phrases"),
-                        format!("{n} sentences"),
-                        format!("{n} 句"),
-                    ),
+                    1 => tr!("conversation_page.1_sentence").to_owned(),
+                    n => tr!("conversation_page.sentences"),
                 };
                 ui.label(RichText::new(count).font(regular(12.8)).color(p.faint));
             });
@@ -681,11 +601,7 @@ impl VoxApp {
             ui.add_space(4.0);
             kit::hint(
                 ui,
-                tr!(
-                    "Gardée en mémoire jusqu'à « Nouvelle séance », arrêts et reprises compris : rien n'est écrit sur le disque sans « Enregistrer ».",
-                    "Kept in memory until “New session”, through stops and restarts: nothing is written to disk without “Save”.",
-                    "保留在内存中直到点“新会话”，停止和重新开始都不影响：不点“保存”就不会写入磁盘。",
-                ),
+                tr!("conversation_page.kept_in_memory_until_new_session"),
             );
         }
     }
@@ -717,15 +633,11 @@ impl VoxApp {
         let asked = kit::button(
             ui,
             icons::LIGHTBULB,
-            tr!("Demander", "Ask", "询问"),
+            tr!("conversation_page.ask"),
             Button::Quiet,
             self.assistant.view().running,
         )
-        .on_hover_text(tr!(
-            "Ce que vous pouvez répondre à la dernière réplique, aussi à l'écran.",
-            "What you could answer to the last line, also on screen.",
-            "可以如何回答最后一句话，也会显示在屏幕上。",
-        ))
+        .on_hover_text(tr!("conversation_page.what_you_could_answer_to_the"))
         .clicked();
         if asked {
             self.assistant.ask();
@@ -756,25 +668,13 @@ impl VoxApp {
         };
         match self.subtitles.phase() {
             Phase::Idle => {
-                let start = kit::button(
-                    ui,
-                    icons::PLAY,
-                    tr!("Démarrer", "Start", "开始"),
-                    start_look,
-                    !blocked,
-                );
+                let start = kit::button(ui, icons::PLAY, tr!("common.start"), start_look, !blocked);
                 let start = if blocked {
                     start.on_disabled_hover_text(match place {
-                        Place::Page => tr!(
-                            "Il manque quelque chose : voir sous la chaîne.",
-                            "Something is missing: see below the chain.",
-                            "还缺少一些设置：请看流程下方。",
-                        ),
-                        Place::Window => tr!(
-                            "Il manque quelque chose : voir la page Conversation.",
-                            "Something is missing: see the Conversation page.",
-                            "还缺少一些设置：请看“对话”页面。",
-                        ),
+                        Place::Page => tr!("common.something_is_missing_see_below_the"),
+                        Place::Window => {
+                            tr!("conversation_page.something_is_missing_see_the_conversation")
+                        }
                     })
                 } else {
                     start
@@ -784,34 +684,16 @@ impl VoxApp {
                 }
             }
             Phase::Starting => {
-                kit::button(
-                    ui,
-                    icons::PLAY,
-                    tr!("Démarrage…", "Starting…", "正在启动…"),
-                    start_look,
-                    false,
-                );
+                kit::button(ui, icons::PLAY, tr!("common.starting"), start_look, false);
             }
             Phase::Running => {
-                let stop = kit::button(
-                    ui,
-                    icons::STOP,
-                    tr!("Arrêter", "Stop", "停止"),
-                    stop_look,
-                    true,
-                );
+                let stop = kit::button(ui, icons::STOP, tr!("common.stop"), stop_look, true);
                 if stop.clicked() {
                     self.subtitles.request_stop();
                 }
             }
             Phase::Stopping => {
-                kit::button(
-                    ui,
-                    icons::STOP,
-                    tr!("Arrêt…", "Stopping…", "正在停止…"),
-                    stop_look,
-                    false,
-                );
+                kit::button(ui, icons::STOP, tr!("common.stopping"), stop_look, false);
             }
         }
     }
@@ -833,9 +715,9 @@ impl VoxApp {
             return;
         }
         let labels = [
-            tr!("Sa langue", "Their language", "对方语言"),
-            tr!("Votre langue", "Your language", "您的语言"),
-            tr!("Traduire en", "Translate into", "翻译成"),
+            tr!("conversation_page.their_language"),
+            tr!("conversation_page.your_language"),
+            tr!("conversation_page.translate_into"),
         ];
         let width = |ui: &Ui, text: &str| {
             ui.painter()
@@ -873,7 +755,7 @@ impl VoxApp {
                         ui,
                         "conv_traduire_en",
                         &mut choice,
-                        tr!("pas de traduction", "No translation", "不翻译"),
+                        tr!("conversation_page.no_translation"),
                     );
                     s.translate = choice.is_some();
                     if let Some(lang) = choice {
@@ -922,52 +804,34 @@ impl VoxApp {
         let mics = self.mics();
         let app_state = |app: &str| {
             if apps.iter().any(|a| a == app) {
-                tr!("Joue du son.", "Playing sound.", "正在播放声音。")
+                tr!("common.playing_sound")
             } else {
-                tr!(
-                    "Silencieuse pour l'instant.",
-                    "Silent for now.",
-                    "暂时没有声音。",
-                )
+                tr!("common.silent_for_now")
             }
         };
         let mic_name = || match &s.mic {
             None => Some(self.followed_mic(&mics))
                 .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| {
-                    tr!("Micro par défaut", "Default microphone", "默认麦克风").into()
-                }),
+                .unwrap_or_else(|| tr!("common.default_microphone").into()),
             Some(m) => mics.iter().find(|(n, _)| n == m).map_or_else(
-                || tr!("Micro absent", "Microphone missing", "麦克风未连接").to_owned(),
+                || tr!("common.microphone_missing").to_owned(),
                 |(_, d)| d.clone(),
             ),
         };
         let (name, detail) = match (&s.app, s.mic_enabled) {
-            (Some(app), true) => (
-                tr!(
-                    format!("{app} et vous"),
-                    format!("{app} and you"),
-                    format!("{app} 和您"),
-                ),
-                app_state(app).to_owned(),
-            ),
+            (Some(app), true) => (tr!("conversation_page.and_you"), app_state(app).to_owned()),
             (Some(app), false) => (app.clone(), app_state(app).to_owned()),
-            (None, true) => (tr!("Vous", "You", "您").to_owned(), mic_name()),
+            (None, true) => (tr!("common.you").to_owned(), mic_name()),
             (None, false) => (
-                tr!("À choisir", "Pick one", "请选择").to_owned(),
-                tr!(
-                    "L'appli de l'appel, votre micro, ou les deux.",
-                    "The call app, your microphone, or both.",
-                    "通话应用、您的麦克风，或两者。",
-                )
-                .to_owned(),
+                tr!("common.pick_one").to_owned(),
+                tr!("conversation_page.the_call_app_your_microphone_or").to_owned(),
             ),
         };
         let wanting = (s.app.is_none() && !s.mic_enabled) || self.conversation_mic_absent();
         let mut tiles = vec![Tile {
             kind: TileKind::Source,
             icon: icons::CHATS,
-            stage: tr!("Qui", "Who", "谁").into(),
+            stage: tr!("conversation_page.who").into(),
             name,
             detail,
             badge: None,
@@ -978,25 +842,17 @@ impl VoxApp {
         tiles.push(Tile {
             kind: TileKind::Output,
             icon: icons::SUBTITLES,
-            stage: tr!("Affichage", "Display", "显示").into(),
+            stage: tr!("conversation_page.display").into(),
             name: if overlay {
-                tr!("Fenêtre et écran", "Window and screen", "窗口和屏幕")
+                tr!("conversation_page.window_and_screen")
             } else {
-                tr!("Cette fenêtre", "This window", "本窗口")
+                tr!("conversation_page.this_window")
             }
             .into(),
             detail: if overlay {
-                tr!(
-                    "Aussi en bas de l'écran.",
-                    "Also at the bottom of the screen.",
-                    "也显示在屏幕底部。",
-                )
+                tr!("conversation_page.also_at_the_bottom_of_the")
             } else {
-                tr!(
-                    "Seulement dans voxbridge.",
-                    "Only in voxbridge.",
-                    "只在 voxbridge 中。",
-                )
+                tr!("conversation_page.only_in_voxbridge")
             }
             .into(),
             badge: None,
@@ -1022,12 +878,8 @@ impl VoxApp {
     fn who_list(&mut self, ui: &mut Ui) {
         kit::popup_title(
             ui,
-            tr!("Qui écouter", "Who to listen to", "要听谁"),
-            tr!(
-                "Les voix à écrire : l'appli de l'appel, votre micro, ou les deux.",
-                "The voices to write: the call app, your microphone, or both.",
-                "要写下的声音：通话应用、您的麦克风，或两者。",
-            ),
+            tr!("conversation_page.who_to_listen_to"),
+            tr!("conversation_page.the_voices_to_write_the_call"),
         );
         let apps = self.apps_playing();
         let mics = self.mics();
@@ -1038,23 +890,12 @@ impl VoxApp {
             .id_salt("conv_qui")
             .max_height(max)
             .show(ui, |ui| {
-                kit::list_label(
-                    ui,
-                    tr!(
-                        "L'interlocuteur · le son d'une appli",
-                        "The other side · an app's sound",
-                        "对方 · 应用的声音",
-                    ),
-                );
+                kit::list_label(ui, tr!("conversation_page.the_other_side_an_apps_sound"));
                 if kit::choice(
                     ui,
                     s.app.is_none(),
-                    tr!("Personne", "No one", "无"),
-                    tr!(
-                        "Seulement votre micro.",
-                        "Only your microphone.",
-                        "只用您的麦克风。",
-                    ),
+                    tr!("conversation_page.no_one"),
+                    tr!("conversation_page.only_your_microphone"),
                     None,
                     None,
                     true,
@@ -1068,11 +909,7 @@ impl VoxApp {
                         ui,
                         true,
                         &current,
-                        tr!(
-                            "Silencieuse pour l'instant.",
-                            "Silent for now.",
-                            "暂时没有声音。",
-                        ),
+                        tr!("common.silent_for_now"),
                         None,
                         None,
                         true,
@@ -1084,7 +921,7 @@ impl VoxApp {
                         ui,
                         selected,
                         app,
-                        tr!("Joue du son.", "Playing sound.", "正在播放声音。"),
+                        tr!("common.playing_sound"),
                         None,
                         None,
                         true,
@@ -1095,26 +932,15 @@ impl VoxApp {
                     }
                 }
                 if apps.is_empty() && s.app.is_none() {
-                    kit::hint(
-                        ui,
-                        tr!(
-                            "Aucune appli ne joue de son : lancez l'appel, la liste se met à jour.",
-                            "No app is playing sound: start the call, the list updates itself.",
-                            "没有应用在播放声音：开始通话后列表会自动更新。",
-                        ),
-                    );
+                    kit::hint(ui, tr!("conversation_page.no_app_is_playing_sound_start"));
                 }
                 if s.app.is_some() {
                     ui.add_space(4.0);
                     if kit::check(
                         ui,
                         s.speakers,
-                        tr!("Plusieurs personnes", "Several people", "多人"),
-                        tr!(
-                            "Visio à plusieurs : les voix sont distinguées.",
-                            "Group call: the voices are told apart.",
-                            "多人视频通话：区分不同的声音。",
-                        ),
+                        tr!("conversation_page.several_people"),
+                        tr!("conversation_page.group_call_the_voices_are_told"),
                         true,
                     )
                     .clicked()
@@ -1123,14 +949,11 @@ impl VoxApp {
                     }
                 }
                 ui.add_space(6.0);
-                kit::list_label(
-                    ui,
-                    tr!("Vous · votre micro", "You · your microphone", "您 · 您的麦克风"),
-                );
+                kit::list_label(ui, tr!("conversation_page.you_your_microphone"));
                 if kit::choice(
                     ui,
                     !s.mic_enabled,
-                    tr!("Pas mon micro", "Not my microphone", "不用我的麦克风"),
+                    tr!("conversation_page.not_my_microphone"),
                     "",
                     None,
                     None,
@@ -1148,7 +971,7 @@ impl VoxApp {
                     kit::choice(
                         ui,
                         true,
-                        tr!("Micro absent", "Microphone missing", "麦克风未连接"),
+                        tr!("common.microphone_missing"),
                         &absent,
                         None,
                         None,
@@ -1158,7 +981,7 @@ impl VoxApp {
                 if kit::choice(
                     ui,
                     s.mic_enabled && s.mic.is_none(),
-                    tr!("Micro par défaut", "Default microphone", "默认麦克风"),
+                    tr!("common.default_microphone"),
                     &default,
                     None,
                     None,
@@ -1180,11 +1003,7 @@ impl VoxApp {
                     ui.add_space(4.0);
                     kit::hint(
                         ui,
-                        tr!(
-                            "Gardez un casque : sinon votre micro entend aussi l'interlocuteur.",
-                            "Keep headphones on: otherwise your microphone also hears the other side.",
-                            "请戴耳机：否则您的麦克风也会听到对方。",
-                        ),
+                        tr!("conversation_page.keep_headphones_on_otherwise_your_microphone"),
                     );
                 }
             });
@@ -1193,23 +1012,15 @@ impl VoxApp {
     fn display_list(&mut self, ui: &mut Ui) {
         kit::popup_title(
             ui,
-            tr!("Affichage", "Display", "显示"),
-            tr!(
-                "Où les phrases s'écrivent ; se change aussi en marche.",
-                "Where the sentences are written; can change while running.",
-                "句子显示的位置；运行中也可更改。",
-            ),
+            tr!("conversation_page.display"),
+            tr!("conversation_page.where_the_sentences_are_written_can"),
         );
         let s = &mut self.cfg.subtitles;
         if kit::choice(
             ui,
             !s.overlay,
-            tr!("Cette fenêtre", "This window", "本窗口"),
-            tr!(
-                "Les phrases s'écrivent seulement dans voxbridge.",
-                "Sentences are written only in voxbridge.",
-                "句子只显示在 voxbridge 中。",
-            ),
+            tr!("conversation_page.this_window"),
+            tr!("conversation_page.sentences_are_written_only_in_voxbridge"),
             None,
             None,
             true,
@@ -1222,12 +1033,8 @@ impl VoxApp {
         if kit::choice(
             ui,
             s.overlay,
-            tr!("Aussi à l'écran", "Also on screen", "也显示在屏幕上"),
-            tr!(
-                "Les dernières phrases en bas de l'écran, par-dessus les fenêtres.",
-                "The latest sentences at the bottom of the screen, over the windows.",
-                "最新的句子显示在屏幕底部，位于所有窗口之上。",
-            ),
+            tr!("common.also_on_screen"),
+            tr!("conversation_page.the_latest_sentences_at_the_bottom"),
             None,
             None,
             true,
@@ -1251,21 +1058,13 @@ impl VoxApp {
             return;
         }
         ui.add_space(6.0);
-        kit::list_label(ui, tr!("Relais", "Backup", "备用"));
+        kit::list_label(ui, tr!("common.backup_2"));
         let s = &mut self.cfg.subtitles;
         if kit::check(
             ui,
             s.fallback,
-            tr!(
-                "Sur cet ordinateur si Gemini échoue",
-                "On this computer if Gemini fails",
-                "Gemini 出错时改用本机",
-            ),
-            tr!(
-                "Cohere, sinon Nemotron, prend la suite s'il est installé.",
-                "Cohere, or else Nemotron, takes over if installed.",
-                "如已安装，由 Cohere（或 Nemotron）接替。",
-            ),
+            tr!("conversation_page.on_this_computer_if_gemini_fails"),
+            tr!("conversation_page.cohere_or_else_nemotron_takes_over"),
             true,
         )
         .clicked()
@@ -1283,17 +1082,13 @@ impl VoxApp {
             return;
         }
         ui.add_space(6.0);
-        kit::list_label(ui, tr!("Calcul", "Computed on", "计算位置"));
+        kit::list_label(ui, tr!("conversation_page.computed_on"));
         let s = &mut self.cfg.subtitles;
         if kit::choice(
             ui,
             !s.speakers_gpu,
-            tr!("Processeur", "Processor", "处理器"),
-            tr!(
-                "Quatre cœurs de plus que l'écoute ; avec Cohere, le texte peut arriver plus tard.",
-                "Four more cores than listening; with Cohere, text may arrive later.",
-                "比识别多占用四个核心；使用 Cohere 时文字可能更晚出现。",
-            ),
+            tr!("conversation_page.processor"),
+            tr!("conversation_page.four_more_cores_than_listening_with"),
             None,
             None,
             true,
@@ -1305,12 +1100,8 @@ impl VoxApp {
         if kit::choice(
             ui,
             s.speakers_gpu,
-            tr!("Carte graphique", "Graphics card", "显卡"),
-            tr!(
-                "NVIDIA ; un peu de sa mémoire.",
-                "NVIDIA; a little of its memory.",
-                "NVIDIA；占用少量显存。",
-            ),
+            tr!("conversation_page.graphics_card"),
+            tr!("conversation_page.nvidia_a_little_of_its_memory"),
             None,
             None,
             true,

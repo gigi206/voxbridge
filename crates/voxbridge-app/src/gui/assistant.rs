@@ -261,11 +261,7 @@ pub(super) enum Tuning {
 /// dans le compte rendu, dans la langue de l'interface.
 pub(super) fn about_reply(name: &str, text: &str) -> String {
     let tail = quote_tail(text);
-    tr!(
-        format!("{name} : « {tail} »"),
-        format!("{name}: “{tail}”"),
-        format!("{name}：“{tail}”"),
-    )
+    tr!("gui_assistant.quoted_tail")
 }
 
 /// Fin d'une réplique (la question y est le plus souvent), à un mot près.
@@ -317,14 +313,7 @@ impl VoxApp {
             // Conversation pas démarrée (la raison est dite avec elle).
             let a = &mut self.assistant;
             a.pending = false;
-            a.error = Some(
-                tr!(
-                    "La conversation n'a pas démarré : l'assistant non plus.",
-                    "The conversation didn't start: neither did the assistant.",
-                    "对话未开始，助手也未启动。",
-                )
-                .into(),
-            );
+            a.error = Some(tr!("gui_assistant.the_conversation_didnt_start_neither_did").into());
         }
     }
 

@@ -232,11 +232,7 @@ async fn open_to(
                         || OpenError::passing(wording::connection_closed()),
                         |f| OpenError {
                             permanent: is_refusal_close(&format!("{} {}", f.code, f.reason)),
-                            message: tr!(
-                                format!("refus {} : {}", f.code, f.reason),
-                                format!("refusal {}: {}", f.code, f.reason),
-                                format!("拒绝 {}：{}", f.code, f.reason),
-                            ),
+                            message: tr!("gemini_stt.refusal", code = f.code, reason = f.reason),
                         },
                     ));
                 }
@@ -245,9 +241,7 @@ async fn open_to(
             }
         }
         Err(OpenError::passing(tr!(
-            "connexion fermée avant le setup",
-            "connection closed before the setup",
-            "连接在设置前关闭",
+            "gemini_stt.connection_closed_before_the_setup"
         )))
     })
     .await;
@@ -726,12 +720,7 @@ impl Worker {
         }
         self.sent = self.resume_from.max(self.recent_start);
         self.emit(SttEvent::Notice(
-            tr!(
-                "Gemini : nouvelle session (limite de 10 min)",
-                "Gemini: new session (10 min limit)",
-                "Gemini：新会话（10 分钟上限）",
-            )
-            .into(),
+            tr!("gemini_stt.gemini_new_session_10_min_limit").into(),
         ));
         self.connect();
     }
@@ -770,12 +759,7 @@ impl Worker {
             if u.texts.is_empty() {
                 self.utterance = None;
                 self.emit(SttEvent::Failed(
-                    tr!(
-                        "Gemini : pas de texte reçu dans les 3 s après le relâchement",
-                        "Gemini: no text received within 3 s of letting go",
-                        "Gemini：松开后 3 秒内未收到文本",
-                    )
-                    .into(),
+                    tr!("gemini_stt.gemini_no_text_received_within_3").into(),
                 ));
             } else {
                 self.finish_utterance();

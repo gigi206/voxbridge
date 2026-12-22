@@ -282,9 +282,7 @@ fn run(
             let name = match cfg.mic_of(&cfg.outgoing.mic) {
                 Some(mic) => mic,
                 None => lock(pw).default_source()?.context(crate::i18n::tr!(
-                    "aucune source par défaut : choisir un micro",
-                    "no default source: pick a microphone",
-                    "没有默认音源：请选择麦克风",
+                    "flows.no_default_source_pick_a_microphone"
                 ))?,
             };
             let started = lock(pw).start_virtual_mic(out_consumer, caps.output_rate, playout_cfg);
@@ -374,22 +372,13 @@ fn pump(
     // Cause de l'arrêt annoncée par le moteur, reprise dans l'échec du flux.
     let mut fatal = None;
     let stopped = |fatal: Option<String>| {
-        fatal.unwrap_or_else(|| {
-            crate::i18n::tr!("le moteur s'est arrêté", "the engine stopped", "引擎已停止").into()
-        })
+        fatal.unwrap_or_else(|| crate::i18n::tr!("flows.the_engine_stopped").into())
     };
     while !stop.load(Ordering::Relaxed) {
         tick();
         if pending.is_some() && Instant::now() > deadline {
             let after = crate::i18n::seconds(READY_TIMEOUT.as_secs_f64(), 0);
-            bail!(
-                "{}",
-                crate::i18n::tr!(
-                    format!("moteur pas prêt après {after}"),
-                    format!("engine not ready after {after}"),
-                    format!("引擎在 {after} 后仍未就绪"),
-                )
-            );
+            bail!("{}", crate::i18n::tr!("flows.engine_not_ready_after"));
         }
         if pw_lost.load(Ordering::Relaxed) {
             bail!(AudioError::Lost);
@@ -559,12 +548,8 @@ fn hibiki_engine(cfg: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
 
     let device = DeviceChoice::Cuda(0);
     check_realtime_device(device).map_err(anyhow::Error::msg)?;
-    let dir =
-        voxbridge_hibiki::weights::local_dir(cfg.hibiki.weights).context(crate::i18n::tr!(
-            "poids Hibiki absents",
-            "Hibiki weights missing",
-            "缺少 Hibiki 权重",
-        ))?;
+    let dir = voxbridge_hibiki::weights::local_dir(cfg.hibiki.weights)
+        .context(crate::i18n::tr!("flows.hibiki_weights_missing"))?;
     Ok(Box::new(HibikiEngine {
         files: HibikiFiles::from_dir(&dir)?,
         device,
@@ -579,11 +564,7 @@ fn hibiki_engine(cfg: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
 fn hibiki_engine(_: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
     bail!(
         "{}",
-        crate::i18n::tr!(
-            "voxbridge a été compilé sans Hibiki (feature `hibiki`)",
-            "voxbridge was built without Hibiki (feature `hibiki`)",
-            "此 voxbridge 版本未包含 Hibiki（feature `hibiki`）",
-        )
+        crate::i18n::tr!("flows.voxbridge_was_built_without_hibiki_feature")
     )
 }
 

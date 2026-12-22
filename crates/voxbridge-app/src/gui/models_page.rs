@@ -49,41 +49,21 @@ const POCKET_OTHERS: [Language; 6] = [
 impl Role {
     fn title(self) -> &'static str {
         match self {
-            Role::Listen => tr!("Écoute", "Listening", "语音识别"),
-            Role::Translate => tr!("Traduction", "Translation", "翻译"),
-            Role::Voice => tr!("Voix", "Voices", "语音"),
-            Role::Assistant => tr!("Assistant", "Assistant", "助手"),
-            Role::Shared => tr!("En commun", "Shared", "共用"),
+            Role::Listen => tr!("models_page.listening"),
+            Role::Translate => tr!("common.translation"),
+            Role::Voice => tr!("models_page.voices"),
+            Role::Assistant => tr!("common.assistant"),
+            Role::Shared => tr!("models_page.shared"),
         }
     }
 
     fn sub(self) -> &'static str {
         match self {
-            Role::Listen => tr!(
-                "La parole devient du texte.",
-                "Speech becomes text.",
-                "把语音变成文字。",
-            ),
-            Role::Translate => tr!(
-                "Un texte ou une voix passe dans une autre langue.",
-                "A text or a voice goes into another language.",
-                "把文字或声音译成另一种语言。",
-            ),
-            Role::Voice => tr!(
-                "Le texte est lu à voix haute.",
-                "Text is read aloud.",
-                "朗读文字。",
-            ),
-            Role::Assistant => tr!(
-                "Ce qui aide l'assistant de la conversation.",
-                "What helps the conversation assistant.",
-                "协助对话助手。",
-            ),
-            Role::Shared => tr!(
-                "Ce dont plusieurs modèles ont besoin.",
-                "What several models need.",
-                "多个模型都需要的组件。",
-            ),
+            Role::Listen => tr!("models_page.speech_becomes_text"),
+            Role::Translate => tr!("models_page.a_text_or_a_voice_goes"),
+            Role::Voice => tr!("models_page.text_is_read_aloud"),
+            Role::Assistant => tr!("models_page.what_helps_the_conversation_assistant"),
+            Role::Shared => tr!("models_page.what_several_models_need"),
         }
     }
 
@@ -118,71 +98,33 @@ impl Role {
 /// chiffres propres à cet ordinateur).
 fn about(model: LocalModel) -> &'static str {
     match model {
-        LocalModel::Asr(AsrModel::Nemotron) => tr!(
-            "Le plus rapide : le texte arrive presque aussitôt.",
-            "The fastest: the text comes almost at once.",
-            "最快：文字几乎立即出现。",
-        ),
-        LocalModel::Asr(AsrModel::Cohere) => tr!(
-            "Plus juste, un peu plus lent ; plus de mémoire.",
-            "More accurate, a little slower; more memory.",
-            "更准确，稍慢；占用更多内存。",
-        ),
-        LocalModel::Asr(AsrModel::CohereNano) => tr!(
-            "Plus léger que Cohere Transcribe : le brouillon en direct des sous-titres.",
-            "Lighter than Cohere Transcribe: the live draft of the subtitles.",
-            "比 Cohere Transcribe 更轻：用于字幕的实时草稿。",
-        ),
-        LocalModel::Asr(AsrModel::Silero) => tr!(
-            "Repère quand quelqu'un parle ; les autres modèles d'écoute s'en servent.",
-            "Spots when someone speaks; the other listening models use it.",
-            "检测何时有人说话；其他识别模型会用到它。",
-        ),
-        LocalModel::Asr(AsrModel::Speakers) => tr!(
-            "Distingue les interlocuteurs, légère : une voix par phrase.",
-            "Tells speakers apart, light: one voice per sentence.",
-            "区分说话人（轻量）：每句一个声音。",
-        ),
-        LocalModel::Asr(AsrModel::Diarizer) => tr!(
-            "Distingue les interlocuteurs, précise : voix suivies en continu.",
-            "Tells speakers apart, precise: voices followed continuously.",
-            "区分说话人（精确）：持续跟踪声音。",
-        ),
-        LocalModel::HyMt3 => tr!(
-            "Traduit du texte (sous-titres, dictée) sur cet ordinateur, sur la carte graphique.",
-            "Translates text (subtitles, dictation) on this computer, on the graphics card.",
-            "在本机显卡上翻译文字（字幕、听写）。",
-        ),
-        LocalModel::Hibiki(HibikiWeights::Q8) => tr!(
-            "Traduit votre voix sur cet ordinateur, du français vers l'anglais ; la plus grande version.",
-            "Translates your voice on this computer, from French to English; the larger version.",
-            "在本机把您的声音从法语译成英语；较大的版本。",
-        ),
-        LocalModel::Hibiki(HibikiWeights::Q6k) => tr!(
-            "La même, plus petite : moins de mémoire sur la carte graphique.",
-            "The same, smaller: less memory on the graphics card.",
-            "同上，较小：占用更少显存。",
-        ),
-        LocalModel::Voice(LocalVoice::Pocket) => tr!(
-            "Voix naturelle, sans limite ; les autres langues se téléchargent à part.",
-            "Natural voice, no limit; the other languages download separately.",
-            "自然语音，无次数限制；其他语言需单独下载。",
-        ),
-        LocalModel::Voice(LocalVoice::Siwis) => tr!(
-            "Français seulement ; plus légère, plus mécanique.",
-            "French only; lighter, more mechanical.",
-            "仅限法语；更轻，更机械。",
-        ),
-        LocalModel::D3Mini => tr!(
-            "Trie les répliques pour l'assistant, sur cet ordinateur.",
-            "Sorts the lines for the assistant, on this computer.",
-            "在本机为助手筛选语句。",
-        ),
-        LocalModel::LlamaCpp => tr!(
-            "Fait tourner Hy-MT3 et d3-mini.",
-            "Runs Hy-MT3 and d3-mini.",
-            "运行 Hy-MT3 和 d3-mini。",
-        ),
+        LocalModel::Asr(AsrModel::Nemotron) => tr!("common.the_fastest_the_text_comes_almost"),
+        LocalModel::Asr(AsrModel::Cohere) => tr!("common.more_accurate_a_little_slower_more"),
+        LocalModel::Asr(AsrModel::CohereNano) => {
+            tr!("models_page.lighter_than_cohere_transcribe_the_live")
+        }
+        LocalModel::Asr(AsrModel::Silero) => tr!("models_page.spots_when_someone_speaks_the_other"),
+        LocalModel::Asr(AsrModel::Speakers) => {
+            tr!("models_page.tells_speakers_apart_light_one_voice")
+        }
+        LocalModel::Asr(AsrModel::Diarizer) => {
+            tr!("models_page.tells_speakers_apart_precise_voices_followed")
+        }
+        LocalModel::HyMt3 => tr!("models_page.translates_text_subtitles_dictation_on_this"),
+        LocalModel::Hibiki(HibikiWeights::Q8) => {
+            tr!("models_page.translates_your_voice_on_this_computer")
+        }
+        LocalModel::Hibiki(HibikiWeights::Q6k) => {
+            tr!("models_page.the_same_smaller_less_memory_on")
+        }
+        LocalModel::Voice(LocalVoice::Pocket) => {
+            tr!("models_page.natural_voice_no_limit_the_other")
+        }
+        LocalModel::Voice(LocalVoice::Siwis) => {
+            tr!("models_page.french_only_lighter_more_mechanical")
+        }
+        LocalModel::D3Mini => tr!("models_page.sorts_the_lines_for_the_assistant"),
+        LocalModel::LlamaCpp => tr!("models_page.runs_hy_mt3_and_d3_mini"),
         LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => "",
     }
 }
@@ -197,9 +139,7 @@ fn name(model: LocalModel) -> String {
         LocalModel::HyMt3 => "Hy-MT3".to_owned(),
         LocalModel::D3Mini => "d3-mini".to_owned(),
         LocalModel::Voice(LocalVoice::Siwis) => "siwis".to_owned(),
-        LocalModel::Voice(LocalVoice::Pocket) => {
-            tr!("Pocket, français", "Pocket, French", "Pocket，法语").to_owned()
-        }
+        LocalModel::Voice(LocalVoice::Pocket) => tr!("models_page.pocket_french").to_owned(),
         LocalModel::PocketLanguage(l) => pocket_language(l).to_owned(),
         // Sous sa langue : son nom seul.
         LocalModel::PocketVoice(_, v) => voxbridge_pocket::voice_label(v),
@@ -210,13 +150,13 @@ fn name(model: LocalModel) -> String {
 /// Une langue de Pocket, en titre de ligne.
 fn pocket_language(l: Language) -> &'static str {
     match l {
-        Language::English => tr!("Anglais", "English", "英语"),
-        Language::French => tr!("Français", "French", "法语"),
-        Language::German => tr!("Allemand", "German", "德语"),
-        Language::Spanish => tr!("Espagnol", "Spanish", "西班牙语"),
-        Language::Italian => tr!("Italien", "Italian", "意大利语"),
-        Language::Portuguese => tr!("Portugais", "Portuguese", "葡萄牙语"),
-        Language::Dutch => tr!("Néerlandais", "Dutch", "荷兰语"),
+        Language::English => tr!("models_page.english"),
+        Language::French => tr!("models_page.french"),
+        Language::German => tr!("models_page.german"),
+        Language::Spanish => tr!("models_page.spanish"),
+        Language::Italian => tr!("models_page.italian"),
+        Language::Portuguese => tr!("models_page.portuguese"),
+        Language::Dutch => tr!("models_page.dutch"),
     }
 }
 
@@ -244,51 +184,31 @@ pub(super) fn usage_page(name: &str) -> Option<Page> {
 /// Nom d'un usage de [`usages`] dans la langue de l'interface.
 pub(super) fn usage_title(name: &str) -> &str {
     match name {
-        usages::OUTGOING => tr!(
-            "Traduction de ma voix",
-            "My voice translated",
-            "翻译我的声音",
-        ),
-        usages::INCOMING => tr!(
-            "Traduction d'une appli",
-            "An app translated",
-            "翻译应用声音",
-        ),
-        usages::DICTATION => tr!("Dictée", "Dictation", "听写"),
-        usages::DICTATION_FIX => tr!(
-            "Correction de la dictée",
-            "Dictation correction",
-            "听写校正",
-        ),
-        usages::DICTATION_TRANSLATE => tr!(
-            "Traduction de la dictée",
-            "Dictation translation",
-            "听写翻译",
-        ),
-        usages::READING => tr!("Lecture à voix haute", "Read aloud", "朗读"),
-        usages::SUBTITLES => tr!("Sous-titres", "Subtitles", "字幕"),
+        usages::OUTGOING => tr!("models_page.my_voice_translated"),
+        usages::INCOMING => tr!("models_page.an_app_translated"),
+        usages::DICTATION => tr!("common.dictation"),
+        usages::DICTATION_FIX => tr!("models_page.dictation_correction"),
+        usages::DICTATION_TRANSLATE => tr!("models_page.dictation_translation"),
+        usages::READING => tr!("common.read_aloud"),
+        usages::SUBTITLES => tr!("models_page.subtitles"),
         usages::SUBTITLES_TRANSLATED => {
-            tr!("Sous-titres traduits", "Translated subtitles", "翻译字幕")
+            tr!("models_page.translated_subtitles")
         }
-        usages::SPEAKERS => tr!("Interlocuteurs", "Speakers", "说话人"),
-        usages::ANALYSIS => tr!("Analyse de fichiers", "File analysis", "文件分析"),
-        usages::WORKFLOWS => tr!("Workflows", "Workflows", "工作流"),
-        usages::RECAP => tr!("Résumé et questions", "Summary and questions", "摘要与提问"),
-        usages::ASSISTANT_TEXT => tr!("Assistant", "Assistant", "助手"),
-        usages::ASSISTANT_CARDS => tr!("Assistant : fiches", "Assistant: cards", "助手：卡片"),
-        usages::ASSISTANT_ASK => tr!("Assistant : à dire", "Assistant: to say", "助手：建议说法"),
-        usages::ASSISTANT_TRIAGE => tr!("Assistant : tri", "Assistant: triage", "助手：筛选"),
+        usages::SPEAKERS => tr!("common.speakers"),
+        usages::ANALYSIS => tr!("models_page.file_analysis"),
+        usages::WORKFLOWS => tr!("common.workflows"),
+        usages::RECAP => tr!("common.summary_and_questions"),
+        usages::ASSISTANT_TEXT => tr!("common.assistant"),
+        usages::ASSISTANT_CARDS => tr!("models_page.assistant_cards"),
+        usages::ASSISTANT_ASK => tr!("models_page.assistant_to_say"),
+        usages::ASSISTANT_TRIAGE => tr!("models_page.assistant_triage"),
         other => other,
     }
 }
 
 /// Rien ne s'en sert (pour [`used_by`]).
 pub(super) fn unused() -> &'static str {
-    tr!(
-        "Aucune activité ne s'en sert pour l'instant.",
-        "No activity uses it for now.",
-        "目前没有功能使用它。",
-    )
+    tr!("models_page.no_activity_uses_it_for_now")
 }
 
 /// « Sert à : Dictée, Conversation (relais). » : les pages dont un usage
@@ -300,11 +220,7 @@ pub(super) fn used_by(list: &[Usage], matches: impl Fn(&usages::Engine) -> bool)
 
 /// « Sert à : Dictée, Conversation (relais). »
 fn serves(pages: &str) -> String {
-    tr!(
-        format!("Sert à : {pages}."),
-        format!("Used by: {pages}."),
-        format!("用于：{pages}。"),
-    )
+    tr!("models_page.used_by")
 }
 
 /// Les pages de [`used_by`], seules : « Dictée, Conversation (relais) ».
@@ -333,17 +249,13 @@ pub(super) fn used_pages(
         .iter()
         .map(|(page, backup)| {
             if *backup {
-                tr!(
-                    format!("{} (relais)", page.label()),
-                    format!("{} (backup)", page.label()),
-                    format!("{}（备用）", page.label()),
-                )
+                tr!("models_page.backup", page.label())
             } else {
                 page.label().to_owned()
             }
         })
         .collect();
-    Some(names.join(tr!(", ", ", ", "、")))
+    Some(names.join(tr!("common.list_comma")))
 }
 
 /// Un service en ligne ou un modèle : icône, nom, ce que c'est, pastille
@@ -405,11 +317,7 @@ impl VoxApp {
         kit::page_title(
             ui,
             Page::Models.label(),
-            tr!(
-                "Ce qui fait tourner voxbridge : les services en ligne et les modèles sur cet ordinateur.",
-                "What runs voxbridge: the online services and the models on this computer.",
-                "驱动 voxbridge 的一切：在线服务和本机模型。",
-            ),
+            tr!("models_page.what_runs_voxbridge_the_online_services"),
         );
         ui.add_space(26.0);
         let uses = self.uses();
@@ -424,26 +332,18 @@ impl VoxApp {
         let mut add = false;
         kit::section_head(
             ui,
-            tr!("En ligne", "Online", "在线"),
-            tr!(
-                "Ce qui passe par ces services quitte cet ordinateur. Leurs clés restent dans le trousseau du système, jamais dans un fichier.",
-                "What goes through these services leaves this computer. Their keys stay in the system keyring, never in a file.",
-                "经由这些服务的内容会离开本机。密钥保存在系统密钥环中，绝不写入文件。",
-            ),
+            tr!("common.online"),
+            tr!("models_page.what_goes_through_these_services_leaves"),
             200.0,
             |ui| {
                 add = kit::button(
                     ui,
                     icons::PLUS,
-                    tr!("Ajouter un service", "Add a service", "添加服务"),
+                    tr!("common.add_a_service"),
                     Button::Quiet,
                     true,
                 )
-                .on_hover_text(tr!(
-                    "Google Gemini, un service compatible OpenAI ou Anthropic, ou un serveur System One : ses modèles pourront écouter, lire, traduire, servir l'assistant et le tri.",
-                    "Google Gemini, an OpenAI- or Anthropic-compatible service, or a System One server: its models can then listen, read, translate, and serve the assistant and triage.",
-                    "Google Gemini、兼容 OpenAI 或 Anthropic 的服务，或 System One 服务器：其模型可用于听写、朗读、翻译、助手和筛选。",
-                ))
+                .on_hover_text(tr!("models_page.google_gemini_an_openai_or_anthropic"))
                 .clicked();
             },
         );
@@ -462,15 +362,7 @@ impl VoxApp {
             kit::callout(
                 ui,
                 pal().warn,
-                &tr!(
-                    format!(
-                        "Google Gemini n'est pas déclaré, mais ces activités le choisissent : {pages}."
-                    ),
-                    format!(
-                        "Google Gemini isn't declared, but these activities choose it: {pages}."
-                    ),
-                    format!("Google Gemini 尚未添加，但以下功能选用了它：{pages}。"),
-                ),
+                &tr!("models_page.google_gemini_isnt_declared_but_these"),
             );
             ui.add_space(6.0);
             if kit::button(
@@ -496,12 +388,8 @@ impl VoxApp {
                     block(
                         ui,
                         icons::CLOUD,
-                        tr!("Aucun service pour l'instant", "No service yet", "暂无服务"),
-                        tr!(
-                            "« Ajouter un service » : Google Gemini avec sa clé, ou un service compatible OpenAI ou Anthropic à son adresse.",
-                            "“Add a service”: Google Gemini with its key, or an OpenAI- or Anthropic-compatible service at its address.",
-                            "“添加服务”：使用密钥添加 Google Gemini，或按地址添加兼容 OpenAI 或 Anthropic 的服务。",
-                        ),
+                        tr!("models_page.no_service_yet"),
+                        tr!("models_page.add_a_service_google_gemini_with"),
                         None,
                         |_| {},
                     );
@@ -529,47 +417,30 @@ impl VoxApp {
         ui.horizontal(|ui| {
             if loading {
                 ui.spinner();
-                line(
-                    ui,
-                    tr!(
-                        "Lecture des modèles Google…",
-                        "Reading Google's models…",
-                        "正在读取 Google 模型…",
-                    ),
-                    p.sub,
-                );
+                line(ui, tr!("models_page.reading_googles_models"), p.sub);
                 return;
             }
             let text = match known {
                 Some((n, age)) => {
                     let age = ago(age);
-                    tr!(
-                        format!("{n} modèles Google ouverts par cette clé, lus {age}."),
-                        format!("{n} Google models open to this key, read {age}."),
-                        format!("此密钥可用 {n} 个 Google 模型，读取于{age}。"),
-                    )
+                    tr!("models_page.google_models_open_to_this_key")
                 }
-                None => tr!(
-                    "Liste des modèles Google pas encore lue.",
-                    "Google's model list not read yet.",
-                    "尚未读取 Google 模型列表。",
-                )
-                .to_owned(),
+                None => tr!("models_page.googles_model_list_not_read_yet").to_owned(),
             };
             line(ui, &text, p.sub);
         });
         if let Some(e) = error {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icons::WARNING).font(regular(14.0)).color(p.warn));
+                ui.label(
+                    RichText::new(icons::WARNING)
+                        .font(regular(14.0))
+                        .color(p.warn),
+                );
                 ui.add(
                     egui::Label::new(
-                        RichText::new(tr!(
-                            "Liste des modèles pas relue (détail au survol) ; la dernière connue sert.",
-                            "Model list not read again (details on hover); the last known one is used.",
-                            "模型列表未能重新读取（悬停查看详情）；沿用上次的列表。",
-                        ))
-                        .font(regular(12.8))
-                        .color(p.warn),
+                        RichText::new(tr!("models_page.model_list_not_read_again_details"))
+                            .font(regular(12.8))
+                            .color(p.warn),
                     )
                     .wrap(),
                 )
@@ -583,24 +454,16 @@ impl VoxApp {
         let total = self.local_disk_total();
         kit::section_head(
             ui,
-            tr!("Sur cet ordinateur", "On this computer", "本机"),
-            tr!(
-                "Ce qu'ils traitent ne quitte pas cet ordinateur. Chaque téléchargement est vérifié à l'arrivée.",
-                "What they process doesn't leave this computer. Every download is checked on arrival.",
-                "它们处理的内容不会离开本机。每次下载都会在完成后校验。",
-            ),
+            tr!("common.on_this_computer"),
+            tr!("models_page.what_they_process_doesnt_leave_this"),
             220.0,
             |ui| {
                 if total > 0 {
                     let size = crate::i18n::size(total);
                     ui.label(
-                        RichText::new(tr!(
-                            format!("{size} sur le disque"),
-                            format!("{size} on disk"),
-                            format!("占用磁盘 {size}"),
-                        ))
-                        .font(regular(13.5))
-                        .color(pal().sub),
+                        RichText::new(tr!("models_page.on_disk"))
+                            .font(regular(13.5))
+                            .color(pal().sub),
                     );
                     ui.label(
                         RichText::new(icons::HARD_DRIVES)
@@ -651,18 +514,14 @@ impl VoxApp {
         let mut add = false;
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(tr!("Vos serveurs", "Your servers", "你的服务器"))
+                RichText::new(tr!("models_page.your_servers"))
                     .font(semibold(14.5))
                     .color(pal().text),
             );
             ui.label(
-                RichText::new(tr!(
-                    "Lancés par vous, ils servent leurs modèles à une adresse de cet ordinateur.",
-                    "Started by you, they serve their models at an address on this computer.",
-                    "由你启动，在本机地址上提供模型。",
-                ))
-                .font(regular(12.8))
-                .color(pal().sub),
+                RichText::new(tr!("models_page.started_by_you_they_serve_their"))
+                    .font(regular(12.8))
+                    .color(pal().sub),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 add = kit::button(
@@ -685,16 +544,8 @@ impl VoxApp {
                 block(
                     ui,
                     icons::DESKTOP,
-                    tr!(
-                        "Aucun serveur pour l'instant",
-                        "No server yet",
-                        "暂无服务器",
-                    ),
-                    tr!(
-                        "« Ajouter un serveur » : un programme compatible OpenAI ou Anthropic qui tourne ici, à son adresse. Ses modèles pourront écouter, lire, traduire et servir l'assistant, sans que voxbridge envoie quoi que ce soit en ligne.",
-                        "“Add a server”: an OpenAI- or Anthropic-compatible program running here, at its address. Its models can then listen, read, translate and serve the assistant, without voxbridge sending anything online.",
-                        "“添加服务器”：在本机运行、兼容 OpenAI 或 Anthropic 的程序，按其地址添加。其模型可用于听写、朗读、翻译和助手，voxbridge 不会向网上发送任何内容。",
-                    ),
+                    tr!("models_page.no_server_yet"),
+                    tr!("models_page.add_a_server_an_openai_or"),
                     None,
                     |_| {},
                 );
@@ -785,19 +636,11 @@ impl VoxApp {
                     };
                     ui.label(RichText::new(caret).font(regular(14.0)).color(p.sub));
                     ui.label(
-                        RichText::new(tr!(
-                            "Autres langues de Pocket",
-                            "Other Pocket languages",
-                            "Pocket 的其他语言",
-                        ))
-                        .font(regular(14.0))
-                        .color(p.text),
+                        RichText::new(tr!("models_page.other_pocket_languages"))
+                            .font(regular(14.0))
+                            .color(p.text),
                     );
-                    let count = tr!(
-                        format!("{present} sur {} téléchargées", POCKET_OTHERS.len()),
-                        format!("{present} of {} downloaded", POCKET_OTHERS.len()),
-                        format!("已下载 {present}/{}", POCKET_OTHERS.len()),
-                    );
+                    let count = tr!("models_page.of_downloaded", POCKET_OTHERS.len());
                     ui.label(RichText::new(count).font(regular(12.8)).color(if needed {
                         p.warn
                     } else {
@@ -897,26 +740,14 @@ impl VoxApp {
                                 .color(p.text),
                         );
                         if let Some(source) = model.source() {
-                            name.on_hover_text(tr!(
-                                format!("Téléchargé depuis : {source}"),
-                                format!("Downloaded from: {source}"),
-                                format!("下载来源：{source}"),
-                            ));
+                            name.on_hover_text(tr!("models_page.downloaded_from"));
                         }
                         if !about(model).is_empty() {
                             line(ui, about(model), p.sub);
                         }
                         if let Some((path, true)) = &foreign {
                             let short = super::local_models::short_path(path);
-                            line(
-                                ui,
-                                &tr!(
-                                    format!("Fichier réutilisé : {short}"),
-                                    format!("Reused file: {short}"),
-                                    format!("复用的文件：{short}"),
-                                ),
-                                p.faint,
-                            );
+                            line(ui, &tr!("models_page.reused_file"), p.faint);
                         }
                         // Absent mais attendu : en orange. Présent et
                         // inutilisé : dit, pour décider d'une suppression.
@@ -932,13 +763,9 @@ impl VoxApp {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         if let Some((path, checked)) = &foreign {
                             let text = if *checked {
-                                tr!(
-                                    "Copie d'un autre programme, réutilisée",
-                                    "Another program's copy, reused",
-                                    "复用其他程序的副本",
-                                )
+                                tr!("models_page.another_programs_copy_reused")
                             } else {
-                                tr!("Vérification…", "Checking…", "正在检查…")
+                                tr!("models_page.checking")
                             };
                             ui.label(RichText::new(text).font(regular(12.8)).color(p.sub))
                                 .on_hover_text(super::local_models::home_relative(path));
@@ -946,24 +773,14 @@ impl VoxApp {
                         }
                         match &state {
                             Fetch::Running { fraction, done } => {
-                                if kit::button(
-                                    ui,
-                                    "",
-                                    tr!("Annuler", "Cancel", "取消"),
-                                    Button::Small,
-                                    true,
-                                )
-                                .clicked()
+                                if kit::button(ui, "", tr!("common.cancel"), Button::Small, true)
+                                    .clicked()
                                 {
                                     self.cancel_local_download(model);
                                 }
                                 let text = match done {
-                                    None => {
-                                        tr!("Décompression…", "Unpacking…", "正在解压…").to_owned()
-                                    }
-                                    Some((_, 0)) => {
-                                        tr!("Connexion…", "Connecting…", "正在连接…").to_owned()
-                                    }
+                                    None => tr!("models_page.unpacking").to_owned(),
+                                    Some((_, 0)) => tr!("common.connecting").to_owned(),
                                     Some((done, total)) => {
                                         format!(
                                             "{} / {}",
@@ -989,15 +806,11 @@ impl VoxApp {
                                 let delete = kit::button(
                                     ui,
                                     icons::TRASH,
-                                    tr!("Supprimer", "Delete", "删除"),
+                                    tr!("common.delete"),
                                     Button::Small,
                                     in_use.is_none(),
                                 )
-                                .on_hover_text(tr!(
-                                    format!("Libère {freed} (après confirmation)."),
-                                    format!("Frees {freed} (after confirmation)."),
-                                    format!("释放 {freed}（需确认）。"),
-                                ))
+                                .on_hover_text(tr!("models_page.frees_after_confirmation"))
                                 .on_disabled_hover_text(in_use.unwrap_or_default());
                                 if delete.clicked() {
                                     self.ask_local_delete(model);
@@ -1017,45 +830,30 @@ impl VoxApp {
                                 ..
                             } => {
                                 let label = match size {
-                                    Some(s) => tr!(
-                                        format!("Télécharger · {}", crate::i18n::size(*s)),
-                                        format!("Download · {}", crate::i18n::size(*s)),
-                                        format!("下载 · {}", crate::i18n::size(*s)),
-                                    ),
-                                    None => tr!("Télécharger", "Download", "下载").to_owned(),
+                                    Some(s) => tr!("models_page.download", crate::i18n::size(*s)),
+                                    None => tr!("models_page.download_2").to_owned(),
                                 };
                                 let why = blocked.clone().or_else(|| {
                                     busy.then(|| {
-                                        tr!(
-                                            "Un autre téléchargement de cette langue est en cours.",
-                                            "Another download of this language is under way.",
-                                            "此语言的另一个下载正在进行。",
-                                        )
-                                        .to_owned()
+                                        tr!("models_page.another_download_of_this_language_is")
+                                            .to_owned()
                                     })
                                 });
                                 let enabled = size.is_some() && why.is_none();
-                                let get =
-                                    kit::button(
-                                        ui,
-                                        icons::DOWNLOAD_SIMPLE,
-                                        &label,
-                                        Button::Small,
-                                        enabled,
-                                    )
-                                    .on_hover_text(tr!(
-                                        "Vérifié à l'arrivée ; la place libre est contrôlée avant.",
-                                        "Checked on arrival; free space is checked first.",
-                                        "下载完成后校验；开始前会检查剩余空间。",
-                                    ))
-                                    .on_disabled_hover_text(why.unwrap_or_else(|| {
-                                        tr!(
-                                            "Pas téléchargeable dans cette version de voxbridge.",
-                                            "Not downloadable in this version of voxbridge.",
-                                            "此版本的 voxbridge 无法下载。",
-                                        )
-                                        .to_owned()
-                                    }));
+                                let get = kit::button(
+                                    ui,
+                                    icons::DOWNLOAD_SIMPLE,
+                                    &label,
+                                    Button::Small,
+                                    enabled,
+                                )
+                                .on_hover_text(tr!("models_page.checked_on_arrival_free_space_is"))
+                                .on_disabled_hover_text(
+                                    why.unwrap_or_else(|| {
+                                        tr!("models_page.not_downloadable_in_this_version_of")
+                                            .to_owned()
+                                    }),
+                                );
                                 if get.clicked() {
                                     self.start_local_download(model, ctx);
                                 }

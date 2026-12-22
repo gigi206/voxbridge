@@ -246,14 +246,7 @@ pub fn parse_anthropic_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
 
 /// Le modèle refuse de répondre à cette demande (`stop_reason: refusal`).
 fn declined() -> TextError {
-    TextError::Protocol(
-        tr!(
-            "le modèle a refusé de répondre à cette demande",
-            "the model refused to answer this request",
-            "模型拒绝回答此请求",
-        )
-        .into(),
-    )
+    TextError::Protocol(tr!("gemini_assist.the_model_refused_to_answer_this").into())
 }
 
 fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
@@ -264,11 +257,7 @@ fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
         .and_then(|v| v.get("fiches").and_then(Value::as_array).cloned())
         .ok_or_else(|| {
             let text = short(text);
-            TextError::Protocol(tr!(
-                format!("fiches illisibles : {text}"),
-                format!("unreadable cards: {text}"),
-                format!("无法读取卡片：{text}"),
-            ))
+            TextError::Protocol(tr!("gemini_assist.unreadable_cards"))
         })?;
     Ok(cards
         .into_iter()
@@ -364,11 +353,7 @@ pub const RATE_LIMIT_HEADER: &str = "x-ratelimit-limit-req-minute";
 
 /// Refus HTTP 402 : compte du service sans abonnement ni crédit.
 pub fn needs_payment() -> &'static str {
-    tr!(
-        "abonnement ou crédit requis",
-        "subscription or credit required",
-        "需要订阅或余额",
-    )
+    tr!("gemini_assist.subscription_or_credit_required")
 }
 
 /// Refus HTTP 429 qui annonce une limite de 0 requête par minute.
@@ -662,9 +647,7 @@ impl Client {
         match error {
             Some(TextError::Cancelled) => Err(TextError::Cancelled),
             Some(e) if !text.is_empty() => Err(TextError::Protocol(tr!(
-                format!("flux interrompu après le début de la réponse ({e})"),
-                format!("stream cut after the answer began ({e})"),
-                format!("回答开始后数据流中断（{e}）"),
+                "gemini_assist.stream_cut_after_the_answer_began"
             ))),
             Some(e) => Err(e),
             None => Ok((text.trim().to_owned(), cut)),
@@ -722,34 +705,24 @@ impl Client {
         cancel: Option<&AtomicBool>,
         mut call: impl FnMut(&Slot, bool) -> Result<T, TextError>,
     ) -> Result<T, TextError> {
-        let mut result = Err(TextError::Protocol(
-            tr!("aucun modèle", "no model", "没有模型").into(),
-        ));
+        let mut result = Err(TextError::Protocol(tr!("gemini_assist.no_model").into()));
         for (i, &at) in chain.iter().enumerate() {
             let slot = &self.models[at];
             let model = slot.model();
             let backup_left = i + 1 < chain.len();
             let unusable = if slot.refused.load(Ordering::Relaxed) {
                 Some(TextError::Refused(tr!(
-                    format!("{model} refusé pour cette clé"),
-                    format!("{model} refused for this key"),
-                    format!("此密钥无法使用 {model}"),
+                    "gemini_assist.refused_for_this_key"
                 )))
             } else if cards && slot.no_schema.load(Ordering::Relaxed) {
                 Some(TextError::Unsupported(tr!(
-                    format!("{model} refuse le format des fiches"),
-                    format!("{model} refuses the cards format"),
-                    format!("{model} 不接受卡片格式"),
+                    "gemini_assist.refuses_the_cards_format"
                 )))
             } else if slot.exhausted_today() {
                 Some(TextError::RateLimited {
                     retry_after: None,
                     daily: true,
-                    message: tr!(
-                        format!("quota du jour de {model} déjà atteint"),
-                        format!("{model}'s daily quota already reached"),
-                        format!("{model} 今日配额已用完"),
-                    ),
+                    message: tr!("gemini_assist.s_daily_quota_already_reached"),
                 })
             } else {
                 None
@@ -875,12 +848,7 @@ impl Client {
             Backend::Anthropic { base_url, .. } => (base_url, "messages"),
             Backend::Gemini { .. } => {
                 return Err(TextError::Protocol(
-                    tr!(
-                        "modèle Gemini adressé à un service",
-                        "Gemini model sent to a service",
-                        "Gemini 模型被发往其他服务",
-                    )
-                    .into(),
+                    tr!("gemini_assist.gemini_model_sent_to_a_service").into(),
                 ));
             }
         };
@@ -909,9 +877,7 @@ impl Client {
         if status == 429 && refused_for_key(response.headers()) {
             let model = slot.model();
             return Err(TextError::Refused(tr!(
-                format!("{model} refusé pour cette clé (0 requête par minute permise)"),
-                format!("{model} refused for this key (0 requests per minute allowed)"),
-                format!("此密钥无法使用 {model}（每分钟允许 0 次请求）"),
+                "gemini_assist.refused_for_this_key_0_requests"
             )));
         }
         let mut body = response.into_body();
@@ -919,11 +885,7 @@ impl Client {
             let text = body.read_to_string().unwrap_or_default();
             let (model, pay) = (slot.model(), needs_payment());
             let why = chat_error_message(&self.redact(&text));
-            return Err(TextError::Refused(tr!(
-                format!("{model} refusé : {pay} ({why})"),
-                format!("{model} refused: {pay} ({why})"),
-                format!("{model} 被拒绝：{pay}（{why}）"),
-            )));
+            return Err(TextError::Refused(tr!("gemini_assist.refused")));
         }
         if status != 200 {
             let text = body.read_to_string().unwrap_or_default();
@@ -950,7 +912,7 @@ impl Client {
 fn not_empty((text, cut): (String, bool)) -> Result<(String, bool), TextError> {
     if text.is_empty() {
         return Err(TextError::Protocol(
-            tr!("réponse vide", "empty answer", "空回答").into(),
+            tr!("gemini_assist.empty_answer").into(),
         ));
     }
     Ok((text, cut))
@@ -1013,11 +975,7 @@ fn schema_refusal(model: &str, e: TextError) -> TextError {
             .any(|word| m.contains(word))
         } =>
         {
-            TextError::Unsupported(tr!(
-                format!("{model} refuse le format JSON imposé des fiches ({message})"),
-                format!("{model} refuses the required JSON format for cards ({message})"),
-                format!("{model} 不接受卡片要求的 JSON 格式（{message}）"),
-            ))
+            TextError::Unsupported(tr!("gemini_assist.refuses_the_required_json_format_for"))
         }
         other => other,
     }

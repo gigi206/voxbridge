@@ -50,11 +50,7 @@ pub const SPACE_MARGIN: u64 = 200_000_000;
 /// « 4,6 Go », « 475 Mo », « 12 Ko » (unités décimales) ; « 4.6 GB »… en
 /// anglais et en chinois.
 pub fn human_size(bytes: u64) -> String {
-    let (giga, mega, kilo) = (
-        tr!("Go", "GB", "GB"),
-        tr!("Mo", "MB", "MB"),
-        tr!("Ko", "kB", "KB"),
-    );
+    let (giga, mega, kilo) = (tr!("fetch.gb"), tr!("fetch.mb"), tr!("fetch.kb"));
     if bytes >= 1_000_000_000 {
         format!("{} {giga}", number(bytes as f64 / 1e9, 1))
     } else if bytes >= 1_000_000 {
@@ -66,43 +62,25 @@ pub fn human_size(bytes: u64) -> String {
 
 /// Un téléchargement tient le verrou : rien n'est supprimé.
 fn busy_here() -> String {
-    tr!(
-        "téléchargement en cours : l'annuler d'abord",
-        "download in progress: cancel it first",
-        "正在下载：请先取消",
-    )
-    .to_owned()
+    tr!("fetch.download_in_progress_cancel_it_first").to_owned()
 }
 
 /// Un autre voxbridge télécharge déjà dans ce dossier.
 fn busy_elsewhere() -> String {
-    tr!(
-        "téléchargement déjà en cours dans un autre voxbridge",
-        "download already running in another voxbridge",
-        "另一个 voxbridge 已在下载",
-    )
-    .to_owned()
+    tr!("fetch.download_already_running_in_another_voxbridge").to_owned()
 }
 
 fn bad_destination() -> String {
-    tr!(
-        "dossier de destination invalide",
-        "invalid destination folder",
-        "目标文件夹无效",
-    )
-    .to_owned()
+    tr!("fetch.invalid_destination_folder").to_owned()
 }
 
 /// Octets disponibles sur le disque de `path` (ou de son plus proche dossier
 /// existant).
 pub fn free_space(path: &Path) -> Result<u64, String> {
-    let existing = path.ancestors().find(|p| p.exists()).ok_or_else(|| {
-        tr!(
-            "aucun dossier existant",
-            "no existing folder",
-            "没有现有文件夹",
-        )
-    })?;
+    let existing = path
+        .ancestors()
+        .find(|p| p.exists())
+        .ok_or_else(|| tr!("fetch.no_existing_folder"))?;
     let stat = rustix::fs::statvfs(existing).map_err(|e| e.to_string())?;
     Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
@@ -114,13 +92,7 @@ pub fn check_space(dir: &Path, needed: u64) -> Result<(), String> {
     let wanted = needed.saturating_add(SPACE_MARGIN);
     if wanted > free {
         let (wanted, free) = (human_size(wanted), human_size(free));
-        return Err(tr!(
-            format!(
-                "place insuffisante sur le disque : {wanted} nécessaires (marge comprise), {free} libres"
-            ),
-            format!("not enough disk space: {wanted} needed (margin included), {free} free"),
-            format!("磁盘空间不足：需要 {wanted}（含余量），可用 {free}"),
-        ));
+        return Err(tr!("fetch.not_enough_disk_space_needed_margin"));
     }
     Ok(())
 }
@@ -204,11 +176,7 @@ pub fn add_file(
     }
     if !is_complete(dir, base) {
         let dir = dir.display();
-        return Err(tr!(
-            format!("{dir} incomplet"),
-            format!("{dir} incomplete"),
-            format!("{dir} 不完整"),
-        ));
+        return Err(tr!("fetch.incomplete"));
     }
     let lock = File::create(sibling(dir, "lock")).map_err(|e| e.to_string())?;
     lock.try_lock().map_err(|_| busy_elsewhere())?;
@@ -302,11 +270,7 @@ pub fn install(
     if dir.exists() {
         if partial.exists() {
             let (dir, partial) = (dir.display(), partial.display());
-            return Err(tr!(
-                format!("{dir} incomplet et {partial} présent : supprimer l'un des deux"),
-                format!("{dir} incomplete and {partial} present: delete one of them"),
-                format!("{dir} 不完整且存在 {partial}：请删除其中一个"),
-            ));
+            return Err(tr!("fetch.incomplete_and_present_delete_one_of"));
         }
         std::fs::rename(dir, &partial).map_err(|e| e.to_string())?;
     }
@@ -463,11 +427,7 @@ pub fn install_archive_with(
     finish(&partial, &mut on_progress)?;
     std::fs::remove_file(&archive_path).map_err(|e| e.to_string())?;
     if !is_complete(&partial, archive.check) {
-        return Err(tr!(
-            format!("{name} : fichiers attendus absents après extraction"),
-            format!("{name}: expected files missing after extraction"),
-            format!("{name}：解压后缺少预期的文件"),
-        ));
+        return Err(tr!("fetch.expected_files_missing_after_extraction"));
     }
     std::fs::rename(&partial, dir).map_err(|e| e.to_string())?;
     File::open(parent)
@@ -492,13 +452,7 @@ fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Resu
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
-        let mut entry = entry.map_err(|e| {
-            tr!(
-                format!("archive illisible : {e}"),
-                format!("unreadable archive: {e}"),
-                format!("无法读取压缩包：{e}"),
-            )
-        })?;
+        let mut entry = entry.map_err(|e| tr!("fetch.unreadable_archive"))?;
         let path = entry.path().map_err(|e| e.to_string())?.into_owned();
         let kind = entry.header().entry_type();
         if kind.is_pax_global_extensions() {
@@ -529,11 +483,7 @@ fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Resu
                 .filter(|l| plain_name(l))
                 .ok_or_else(|| {
                     let path = path.display();
-                    tr!(
-                        format!("{path} : lien refusé dans l'archive"),
-                        format!("{path}: link refused in the archive"),
-                        format!("{path}：压缩包中的链接被拒绝"),
-                    )
+                    tr!("fetch.link_refused_in_the_archive")
                 })?
                 .into_owned();
             if let Some(parent) = target.parent() {
@@ -545,11 +495,7 @@ fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Resu
             std::os::unix::fs::symlink(&link, &target).map_err(|e| e.to_string())?;
         } else {
             let path = path.display();
-            return Err(tr!(
-                format!("{path} : type d'entrée refusé dans l'archive ({kind:?})"),
-                format!("{path}: entry type refused in the archive ({kind:?})"),
-                format!("{path}：压缩包中的条目类型被拒绝（{kind:?}）"),
-            ));
+            return Err(tr!("fetch.entry_type_refused_in_the_archive"));
         }
     }
     Ok(())
@@ -569,11 +515,7 @@ fn plain_name(path: &Path) -> bool {
 fn relative_to_root(path: &Path, root: &str) -> Result<Option<PathBuf>, String> {
     let refused = || {
         let path = path.display();
-        tr!(
-            format!("{path} : chemin refusé dans l'archive"),
-            format!("{path}: path refused in the archive"),
-            format!("{path}：压缩包中的路径被拒绝"),
-        )
+        tr!("fetch.path_refused_in_the_archive")
     };
     let mut components = path.components().filter(|c| *c != Component::CurDir);
     match components.next() {
@@ -621,7 +563,7 @@ impl FetchLimits {
 
 /// Erreur rendue quand le téléchargement est annulé.
 pub fn cancelled() -> String {
-    tr!("téléchargement annulé", "download cancelled", "下载已取消").to_owned()
+    tr!("fetch.download_cancelled").to_owned()
 }
 
 enum RangeError {
@@ -676,11 +618,7 @@ pub fn fetch(
             Err(RangeError::Transient(e)) => {
                 stalls += 1;
                 if stalls >= limits.max_stalls {
-                    return Err(tr!(
-                        format!("{url} : {e} ({stalls} essais sans réponse)"),
-                        format!("{url}: {e} ({stalls} attempts without an answer)"),
-                        format!("{url}：{e}（{stalls} 次尝试均无响应）"),
-                    ));
+                    return Err(tr!("fetch.attempts_without_an_answer"));
                 }
                 std::thread::sleep(limits.stall_pause);
             }
@@ -694,11 +632,7 @@ pub fn fetch(
     if got != sha256 {
         let _ = std::fs::remove_file(path);
         let path = path.display();
-        return Err(tr!(
-            format!("{path} : fichier corrompu (SHA-256 {got})"),
-            format!("{path}: corrupted file (SHA-256 {got})"),
-            format!("{path}：文件已损坏（SHA-256 {got}）"),
-        ));
+        return Err(tr!("fetch.corrupted_file_sha_256"));
     }
     Ok(())
 }
@@ -724,21 +658,13 @@ fn read_range(
         Err(ureq::Error::StatusCode(code))
             if (400..500).contains(&code) && !matches!(code, 408 | 429) =>
         {
-            return Err(RangeError::Fatal(tr!(
-                format!("refus HTTP {code}"),
-                format!("HTTP refusal {code}"),
-                format!("HTTP 拒绝 {code}"),
-            )));
+            return Err(RangeError::Fatal(tr!("fetch.http_refusal")));
         }
         Err(e) => return Err(RangeError::Transient(e.to_string())),
     };
     if response.status() != 206 {
         let status = response.status().as_u16();
-        return Err(RangeError::Fatal(tr!(
-            format!("lecture par tranches refusée (HTTP {status})"),
-            format!("range requests refused (HTTP {status})"),
-            format!("不支持分段读取（HTTP {status}）"),
-        )));
+        return Err(RangeError::Fatal(tr!("fetch.range_requests_refused_http")));
     }
     let expected = format!("bytes {start}-{last}/{size}");
     let content_range = response
@@ -747,11 +673,7 @@ fn read_range(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
     if content_range != expected {
-        return Err(RangeError::Fatal(tr!(
-            format!("tranche « {content_range} » reçue au lieu de « {expected} »"),
-            format!("range “{content_range}” received instead of “{expected}”"),
-            format!("收到的分段为“{content_range}”，应为“{expected}”"),
-        )));
+        return Err(RangeError::Fatal(tr!("fetch.range_received_instead_of")));
     }
     let mut reader = response.into_body().into_reader().take(end - start);
     let mut received = 0;

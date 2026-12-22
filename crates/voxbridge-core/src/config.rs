@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Ui;
+
 /// `application.name` de tous les nœuds créés par voxbridge : ils sont exclus
 /// des applications capturables (sinon voxbridge pourrait se capturer).
 pub const OWN_APP_NAME: &str = "voxbridge";
@@ -12,7 +14,7 @@ pub const VIRTUAL_MIC_NODE_NAME: &str = "translated_mic";
 /// n'est qu'un libellé : PulseAudio désigne la source par son `node.name`
 /// ([`VIRTUAL_MIC_NODE_NAME`]), qui ne change pas.
 pub fn virtual_mic_description() -> &'static str {
-    crate::i18n::tr!("Micro traduit", "Translated mic", "翻译麦克风")
+    crate::i18n::tr!("core_config.translated_mic")
 }
 
 /// Code de langue BCP-47 (ex. `fr`, `en`, `pt-BR`).
@@ -100,7 +102,7 @@ impl std::fmt::Display for EngineKind {
             EngineKind::Gemini => "Gemini",
             EngineKind::Hibiki => "Hibiki",
             EngineKind::Local => {
-                crate::i18n::tr!("la traduction locale", "local translation", "本机翻译")
+                crate::i18n::tr!("core_config.local_translation")
             }
         })
     }
@@ -262,11 +264,7 @@ impl HibikiWeights {
     pub fn label(self) -> &'static str {
         match self {
             HibikiWeights::Q8 => "Hibiki 1B q8",
-            HibikiWeights::Q6k => crate::i18n::tr!(
-                "Hibiki 1B q6k (plus léger)",
-                "Hibiki 1B q6k (lighter)",
-                "Hibiki 1B q6k（更轻量）",
-            ),
+            HibikiWeights::Q6k => crate::i18n::tr!("core_config.hibiki_1b_q6k_lighter"),
         }
     }
 }
@@ -753,20 +751,37 @@ impl ThemeChoice {
     pub const ALL: [Self; 3] = [Self::Auto, Self::Light, Self::Dark];
 }
 
-/// Langue de l'interface : celle du système, ou forcée.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// Langue de l'interface : celle du système, ou forcée. Enregistrée par son
+/// étiquette (« auto », « fr »…) ; une étiquette inconnue de cette version
+/// vaut « auto ».
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum InterfaceLanguage {
     #[default]
     Auto,
-    Fr,
-    En,
-    /// Chinois simplifié.
-    Zh,
+    Forced(Ui),
 }
 
 impl InterfaceLanguage {
-    pub const ALL: [Self; 4] = [Self::Auto, Self::Fr, Self::En, Self::Zh];
+    /// Les choix, dans l'ordre de la liste des Réglages.
+    pub fn choices() -> impl Iterator<Item = Self> {
+        std::iter::once(Self::Auto).chain(Ui::ALL.map(Self::Forced))
+    }
+}
+
+impl Serialize for InterfaceLanguage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::Auto => "auto",
+            Self::Forced(lang) => lang.tag(),
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for InterfaceLanguage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let tag = String::deserialize(deserializer)?;
+        Ok(Ui::from_tag(&tag).map_or(Self::Auto, Self::Forced))
+    }
 }
 
 /// Assistant en direct (lit la transcription des sous-titres).
@@ -1116,21 +1131,15 @@ pub enum EndpointError {
 impl std::fmt::Display for EndpointError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            EndpointError::Incomplete => f.write_str(crate::i18n::tr!(
-                "adresse ou modèle manquant",
-                "address or model missing",
-                "缺少地址或模型",
-            )),
-            EndpointError::ServiceGone(id) => f.write_str(&crate::i18n::tr!(
-                format!("service {id} retiré"),
-                format!("service {id} removed"),
-                format!("服务 {id} 已移除"),
-            )),
-            EndpointError::NotText(name) => f.write_str(&crate::i18n::tr!(
-                format!("{name} est un serveur System One, sans modèle de texte"),
-                format!("{name} is a System One server, with no text model"),
-                format!("{name} 是 System One 服务器，没有文本模型"),
-            )),
+            EndpointError::Incomplete => {
+                f.write_str(crate::i18n::tr!("core_config.address_or_model_missing"))
+            }
+            EndpointError::ServiceGone(id) => {
+                f.write_str(&crate::i18n::tr!("core_config.service_removed"))
+            }
+            EndpointError::NotText(name) => {
+                f.write_str(&crate::i18n::tr!("core_config.is_a_system_one_server_with"))
+            }
         }
     }
 }

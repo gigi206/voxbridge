@@ -465,18 +465,10 @@ impl Template {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::DictateTranslated => tr!(
-                "Dicter dans une autre langue",
-                "Dictate in another language",
-                "用另一种语言听写",
-            ),
-            Self::ReadTranslated => tr!(
-                "Traduire un texte et l'écouter",
-                "Translate a text and hear it",
-                "翻译文本并收听",
-            ),
-            Self::SummarizeFile => tr!("Résumer un fichier", "Summarize a file", "总结文件"),
-            Self::Empty => tr!("Vide", "Empty", "空白"),
+            Self::DictateTranslated => tr!("core_workflow.dictate_in_another_language"),
+            Self::ReadTranslated => tr!("core_workflow.translate_a_text_and_hear_it"),
+            Self::SummarizeFile => tr!("core_workflow.summarize_a_file"),
+            Self::Empty => tr!("core_workflow.empty"),
         }
     }
 
@@ -504,7 +496,7 @@ impl Template {
         let mut workflow = Workflow {
             id,
             name: match self {
-                Self::Empty => tr!("Sans titre", "Untitled", "未命名").to_owned(),
+                Self::Empty => tr!("common.untitled").to_owned(),
                 _ => self.title().to_owned(),
             },
             source,
@@ -520,14 +512,8 @@ impl Template {
             match kind {
                 Kind::Translate => step.to = Some(target.clone()),
                 Kind::Instruct => {
-                    step.instruction = Some(
-                        tr!(
-                            "Résume l'essentiel en quelques points.",
-                            "Summarize the essentials in a few points.",
-                            "用几个要点总结主要内容。",
-                        )
-                        .to_owned(),
-                    );
+                    step.instruction =
+                        Some(tr!("common.summarize_the_essentials_in_a_few").to_owned());
                 }
                 Kind::Listen | Kind::Speak => {}
             }

@@ -109,14 +109,7 @@ pub fn save(
 }
 
 fn dir() -> Result<PathBuf, String> {
-    config_dir().ok_or_else(|| {
-        tr!(
-            "dossier de configuration introuvable",
-            "configuration folder not found",
-            "找不到配置文件夹",
-        )
-        .to_owned()
-    })
+    config_dir().ok_or_else(|| tr!("settings.configuration_folder_not_found").to_owned())
 }
 
 fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
@@ -125,26 +118,13 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
     let settings = match std::fs::read_to_string(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => migrate(dir, &mut warnings),
         Err(e) => {
-            warnings.push(tr!(
-                format!("{NEW} illisible ({e}) : réglages repris de {OLD}"),
-                format!("{NEW} unreadable ({e}): settings taken from {OLD}"),
-                format!("无法读取 {NEW}（{e}）：已沿用 {OLD} 中的设置"),
-            ));
+            warnings.push(tr!("settings.unreadable_settings_taken_from"));
             migrate(dir, &mut warnings)
         }
         Ok(text) => match file::from_text(&text) {
             Ok(settings) => {
                 if settings.newer() {
-                    warnings.push(
-                        tr!(
-                            "Réglages écrits par une version plus récente de voxbridge : lus, mais \
-                             aucun changement ne sera enregistré.",
-                            "Settings written by a newer version of voxbridge: read, but no \
-                             change will be saved.",
-                            "设置由较新版本的 voxbridge 写入：已读取，但不会保存任何更改。",
-                        )
-                        .to_owned(),
-                    );
+                    warnings.push(tr!("settings.settings_written_by_a_newer_version").to_owned());
                 }
                 settings
             }
@@ -152,22 +132,7 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
             // fichier reste à elle, rien ne s'y enregistre.
             Err(e) if file::written_version(&text).is_some_and(|v| v > file::VERSION) => {
                 let why = e.message();
-                warnings.push(tr!(
-                    format!(
-                        "{NEW} écrit par une version plus récente de voxbridge, illisible ici \
-                         ({why}) : réglages repris de {OLD}, fichier laissé tel quel ; aucun \
-                         changement ne sera enregistré."
-                    ),
-                    format!(
-                        "{NEW} written by a newer version of voxbridge, unreadable here \
-                         ({why}): settings taken from {OLD}, file left as is; no change will \
-                         be saved."
-                    ),
-                    format!(
-                        "{NEW} 由较新版本的 voxbridge 写入，此处无法读取（{why}）：已沿用 {OLD} \
-                         中的设置，文件保持原样；不会保存任何更改。"
-                    ),
-                ));
+                warnings.push(tr!("settings.written_by_a_newer_version_of"));
                 Settings {
                     version: file::written_version(&text).unwrap_or(file::VERSION),
                     ..migrate(dir, &mut warnings)
@@ -179,27 +144,15 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
                     match std::fs::rename(&path, &backup) {
                         Ok(()) => {
                             let backup = backup.display();
-                            tr!(
-                                format!("ancien fichier gardé dans {backup}"),
-                                format!("old file kept in {backup}"),
-                                format!("旧文件保存在 {backup}"),
-                            )
+                            tr!("settings.old_file_kept_in")
                         }
-                        Err(e) => tr!(
-                            format!("ancien fichier non mis de côté : {e}"),
-                            format!("old file not set aside: {e}"),
-                            format!("旧文件未能另存：{e}"),
-                        ),
+                        Err(e) => tr!("settings.old_file_not_set_aside"),
                     }
                 } else {
-                    tr!("fichier laissé tel quel", "file left as is", "文件保持原样").to_owned()
+                    tr!("settings.file_left_as_is").to_owned()
                 };
                 let why = e.message();
-                warnings.push(tr!(
-                    format!("{NEW} illisible ({why}) : réglages repris de {OLD} ; {kept}"),
-                    format!("{NEW} unreadable ({why}): settings taken from {OLD}; {kept}"),
-                    format!("无法读取 {NEW}（{why}）：已沿用 {OLD} 中的设置；{kept}"),
-                ));
+                warnings.push(tr!("settings.unreadable_settings_taken_from_2"));
                 migrate(dir, &mut warnings)
             }
         },
@@ -223,11 +176,7 @@ fn migrate(dir: &Path, warnings: &mut Vec<String>) -> Settings {
     let cfg = match std::fs::read_to_string(dir.join(OLD)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => AppConfig::default(),
         Err(e) => {
-            warnings.push(tr!(
-                format!("{OLD} illisible ({e}) : réglages par défaut"),
-                format!("{OLD} unreadable ({e}): default settings"),
-                format!("无法读取 {OLD}（{e}）：使用默认设置"),
-            ));
+            warnings.push(tr!("settings.unreadable_default_settings"));
             AppConfig::default()
         }
         Ok(text) => match toml::from_str::<AppConfig>(&text) {
@@ -237,13 +186,7 @@ fn migrate(dir: &Path, warnings: &mut Vec<String>) -> Settings {
             }
             Err(e) => {
                 let why = e.message();
-                warnings.push(tr!(
-                    format!(
-                        "{OLD} illisible ({why}) : réglages par défaut, fichier laissé tel quel"
-                    ),
-                    format!("{OLD} unreadable ({why}): default settings, file left as is"),
-                    format!("无法读取 {OLD}（{why}）：使用默认设置，文件保持原样"),
-                ));
+                warnings.push(tr!("settings.unreadable_default_settings_file_left_as"));
                 AppConfig::default()
             }
         },
@@ -253,11 +196,11 @@ fn migrate(dir: &Path, warnings: &mut Vec<String>) -> Settings {
 
 fn activity_name(a: Activity) -> &'static str {
     match a {
-        Activity::MyVoice => tr!("ma voix traduite", "my translated voice", "翻译我的声音"),
-        Activity::AppAudio => tr!("le son d'une appli", "an app's sound", "应用声音"),
-        Activity::Conversation => tr!("la conversation", "the conversation", "对话"),
-        Activity::Dictation => tr!("la dictée", "dictation", "听写"),
-        Activity::Reading => tr!("la lecture à voix haute", "reading aloud", "朗读"),
+        Activity::MyVoice => tr!("settings.my_translated_voice"),
+        Activity::AppAudio => tr!("settings.an_apps_sound"),
+        Activity::Conversation => tr!("settings.the_conversation"),
+        Activity::Dictation => tr!("settings.dictation"),
+        Activity::Reading => tr!("settings.reading_aloud"),
     }
 }
 
@@ -270,18 +213,8 @@ fn describe(settings: &Settings) -> Vec<String> {
             .iter()
             .map(|(a, _)| activity_name(*a))
             .collect();
-        let names = names.join(tr!(", ", ", ", "、"));
-        lines.push(tr!(
-            format!(
-                "Moteurs de {names} inconnus de cette version : réglages par défaut en attendant, \
-                 ceux du fichier sont gardés."
-            ),
-            format!(
-                "Engines for {names} unknown to this version: default settings for now, those in \
-                 the file are kept."
-            ),
-            format!("此版本无法识别{names}的引擎：暂用默认设置，文件中的设置会保留。"),
-        ));
+        let names = names.join(tr!("common.list_comma"));
+        lines.push(tr!("settings.engines_for_unknown_to_this_version"));
     }
     lines
 }
@@ -306,11 +239,7 @@ fn save_to(
 }
 
 fn newer_settings() -> &'static str {
-    tr!(
-        "réglages écrits par une version plus récente de voxbridge : non enregistrés",
-        "settings written by a newer version of voxbridge: not saved",
-        "设置由较新版本的 voxbridge 写入：未保存",
-    )
+    tr!("settings.settings_written_by_a_newer_version_2")
 }
 
 fn write_settings(
@@ -355,11 +284,7 @@ fn unreadable_of(profiles: &Profiles) -> Vec<(Activity, String, String)> {
 }
 
 fn unreadable_profile(name: &str, why: &str) -> String {
-    tr!(
-        format!("profil « {name} » illisible ({why}) : il ne peut qu'être supprimé"),
-        format!("profile “{name}” unreadable ({why}): it can only be deleted"),
-        format!("配置方案“{name}”无法读取（{why}）：只能删除"),
-    )
+    tr!("settings.profile_unreadable_it_can_only_be")
 }
 
 /// Profils du dossier de configuration ; rien n'est écrit.
@@ -400,19 +325,11 @@ fn load_profiles_from(dir: PathBuf) -> ProfileStore {
 }
 
 fn newer_profiles() -> &'static str {
-    tr!(
-        "profils écrits par une version plus récente de voxbridge : ils ne changent pas ici",
-        "profiles written by a newer version of voxbridge: they can't be changed here",
-        "配置方案由较新版本的 voxbridge 写入：此处无法更改",
-    )
+    tr!("settings.profiles_written_by_a_newer_version")
 }
 
 fn unreadable_profiles(why: &str) -> String {
-    tr!(
-        format!("{PROFILES} illisible ({why}) : profils inchangeables, fichier laissé tel quel"),
-        format!("{PROFILES} unreadable ({why}): profiles can't be changed, file left as is"),
-        format!("无法读取 {PROFILES}（{why}）：配置方案无法更改，文件保持原样"),
-    )
+    tr!("settings.unreadable_profiles_cant_be_changed_file")
 }
 
 impl ProfileStore {
@@ -460,14 +377,9 @@ impl ProfileStore {
         if let Some(why) = &self.locked {
             return Err(why.clone());
         }
-        self.dir.clone().ok_or_else(|| {
-            tr!(
-                "dossier de configuration introuvable",
-                "configuration folder not found",
-                "找不到配置文件夹",
-            )
-            .to_owned()
-        })
+        self.dir
+            .clone()
+            .ok_or_else(|| tr!("settings.configuration_folder_not_found").to_owned())
     }
 
     /// Écrit `next` s'il diffère, puis le garde.
@@ -540,19 +452,10 @@ impl ProfileStore {
     ) -> Result<(Live, Option<String>), String> {
         let dir = self.writable(stored)?;
         if stored.profile(activity) == Some(to) {
-            return Err(tr!(
-                "profil déjà actif",
-                "profile already active",
-                "已是当前方案",
-            )
-            .into());
+            return Err(tr!("settings.profile_already_active").into());
         }
         let Some(profile) = self.profiles.get(activity, to) else {
-            return Err(tr!(
-                format!("profil « {to} » introuvable"),
-                format!("profile “{to}” not found"),
-                format!("找不到配置方案“{to}”"),
-            ));
+            return Err(tr!("settings.profile_not_found"));
         };
         let mut target = profile
             .apply(activity, cfg, &stored.chains)

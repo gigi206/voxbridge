@@ -63,11 +63,7 @@ pub fn voice_rate(reader: LocalVoice) -> u32 {
 pub fn pocket(target: &Lang, voice: &str) -> Result<(Language, PathBuf), String> {
     let language = Language::from_code(target.as_str()).ok_or_else(|| {
         let code = target.as_str();
-        tr!(
-            format!("pas de voix Pocket en « {code} »"),
-            format!("no Pocket voice in “{code}”"),
-            format!("没有“{code}”的 Pocket 语音"),
-        )
+        tr!("incoming_local.no_pocket_voice_in")
     })?;
     if !voxbridge_pocket::VOICES.contains(&voice) {
         return Err(unknown_pocket_voice(voice));
@@ -78,24 +74,10 @@ pub fn pocket(target: &Lang, voice: &str) -> Result<(Language, PathBuf), String>
                 voxbridge_pocket::voice_label(voice),
                 i18n::pocket_language(language),
             );
-            tr!(
-                format!(
-                    "voix Pocket {name} absente en {lang} (à côté de la voix, « Télécharger »)"
-                ),
-                format!(
-                    "Pocket voice {name} not downloaded for {lang} (next to the voice, “Download”)"
-                ),
-                format!("{lang}的 Pocket 语音 {name} 未下载（在语音旁点击“下载”）"),
-            )
+            tr!("incoming_local.pocket_voice_not_downloaded_for_next")
         } else {
             let lang = i18n::pocket_language(language);
-            tr!(
-                format!("voix Pocket en {lang} absente (à côté de la langue, « Télécharger »)"),
-                format!(
-                    "Pocket voice for {lang} not downloaded (next to the language, “Download”)"
-                ),
-                format!("{lang}的 Pocket 语音未下载（在语言旁点击“下载”）"),
-            )
+            tr!("incoming_local.pocket_voice_for_not_downloaded_next")
         }
     })?;
     Ok((language, dir))
@@ -116,15 +98,12 @@ fn chosen_voice(
                 .ok_or_else(|| unknown_pocket_voice(voice))?;
             Ok((Speaker::Pocket(language, name), dir))
         }
-        LocalVoice::Siwis if target.primary() != "fr" => Err(tr!(
-            "la voix siwis ne lit que le français",
-            "the siwis voice only reads French",
-            "siwis 语音只能朗读法语",
-        )
-        .into()),
+        LocalVoice::Siwis if target.primary() != "fr" => {
+            Err(tr!("incoming_local.the_siwis_voice_only_reads_french").into())
+        }
         LocalVoice::Siwis => local_voice::dir(LocalVoice::Siwis)
             .map(|dir| (Speaker::Siwis, dir))
-            .ok_or_else(|| i18n::to_download(tr!("Voix siwis", "siwis voice", "siwis 语音"))),
+            .ok_or_else(|| i18n::to_download(tr!("common.siwis_voice"))),
     }
 }
 
@@ -255,11 +234,7 @@ impl TranslationEngine for LocalEngine {
 }
 
 fn unknown_pocket_voice(voice: &str) -> String {
-    tr!(
-        format!("voix Pocket inconnue : « {voice} »"),
-        format!("unknown Pocket voice: “{voice}”"),
-        format!("未知的 Pocket 语音：“{voice}”"),
-    )
+    tr!("incoming_local.unknown_pocket_voice")
 }
 
 /// Écoute jusqu'à l'arrêt ; `Err` : erreur qui arrête la traduction.
@@ -313,12 +288,7 @@ fn listen(
     };
     let voice_loaded = match loaded.recv() {
         Ok(result) => result,
-        Err(_) => Err(tr!(
-            "voix locale arrêtée au chargement",
-            "the local voice stopped while loading",
-            "本地语音在加载时停止",
-        )
-        .into()),
+        Err(_) => Err(tr!("incoming_local.the_local_voice_stopped_while_loading").into()),
     };
     // Morceaux courts : la voix suit l'orateur de plus près.
     let (tap, heard_rx) = mpsc::channel();
@@ -385,18 +355,13 @@ fn follow(
             Ok(TapEvent::Failed(why)) => return Err(why),
             Err(RecvTimeoutError::Timeout) => Vec::new(),
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(tr!("écoute arrêtée", "listening stopped", "监听已停止").into());
+                return Err(tr!("incoming_local.listening_stopped").into());
             }
         };
         translator.feed(text);
         let translated = translator.poll();
         if translator.untranslated() {
-            return Err(tr!(
-                "traduction locale en panne : traduction arrêtée",
-                "local translation failed: translation stopped",
-                "本地翻译出错：翻译已停止",
-            )
-            .into());
+            return Err(tr!("incoming_local.local_translation_failed_translation_stopped").into());
         }
         relay(translated, side, events, Some(say), written)?;
     }
@@ -507,19 +472,11 @@ fn speak(
         Ok(voice) if voice.sample_rate() == rate => voice,
         Ok(voice) => {
             let got = voice.sample_rate();
-            let _ = loaded.send(Err(tr!(
-                format!("voix {label} à {got} Hz, {rate} attendus"),
-                format!("{label} voice at {got} Hz, {rate} expected"),
-                format!("{label} 语音为 {got} Hz，应为 {rate}"),
-            )));
+            let _ = loaded.send(Err(tr!("incoming_local.voice_at_hz_expected")));
             return;
         }
         Err(why) => {
-            let _ = loaded.send(Err(tr!(
-                format!("voix {label} : {why}"),
-                format!("voice {label}: {why}"),
-                format!("{label} 语音：{why}"),
-            )));
+            let _ = loaded.send(Err(tr!("incoming_local.voice")));
             return;
         }
     };
@@ -560,11 +517,7 @@ fn speak(
         if let Err(why) = spoken {
             let _ = events.send(EngineEvent::Notice {
                 side,
-                message: tr!(
-                    format!("voix {label} : {why} ; phrase sautée"),
-                    format!("{label} voice: {why}; sentence skipped"),
-                    format!("{label} 语音：{why}；已跳过该句"),
-                ),
+                message: tr!("incoming_local.voice_sentence_skipped"),
             });
         }
     }

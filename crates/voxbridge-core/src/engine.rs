@@ -171,11 +171,7 @@ pub enum EngineError {
 }
 
 fn cannot_start(why: &str) -> String {
-    crate::i18n::tr!(
-        format!("démarrage du moteur impossible : {why}"),
-        format!("the engine could not start: {why}"),
-        format!("引擎无法启动：{why}"),
-    )
+    crate::i18n::tr!("core_engine.the_engine_could_not_start")
 }
 
 /// Entrées/sorties audio d'une session.

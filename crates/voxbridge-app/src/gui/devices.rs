@@ -27,32 +27,28 @@ fn described<'a>(devices: &'a Devices, name: &str) -> Option<&'a str> {
 }
 
 fn mic_missing() -> &'static str {
-    tr!("Micro absent", "Microphone missing", "麦克风未连接")
+    tr!("common.microphone_missing")
 }
 
 fn output_missing() -> &'static str {
-    tr!("Appareil absent", "Device missing", "设备未连接")
+    tr!("devices.device_missing")
 }
 
 fn default_mic_name() -> &'static str {
-    tr!("Micro par défaut", "Default microphone", "默认麦克风")
+    tr!("common.default_microphone")
 }
 
 fn default_output_name() -> &'static str {
-    tr!("Sortie par défaut", "Default output", "默认输出")
+    tr!("devices.default_output")
 }
 
 fn system_output() -> &'static str {
-    tr!("Celle du système.", "The system's.", "系统默认的输出。")
+    tr!("common.the_systems")
 }
 
 /// Ce que suit « par défaut » quand un choix commun est fait.
 fn from_settings(description: &str) -> String {
-    tr!(
-        format!("{description} (Réglages)"),
-        format!("{description} (Settings)"),
-        format!("{description}（设置）"),
-    )
+    tr!("devices.settings")
 }
 
 /// Périphériques à choisir : celui qui manque, « par défaut », puis les
@@ -161,29 +157,19 @@ impl VoxApp {
                 Some(description) => (description.to_owned(), String::new()),
                 None => (
                     mic_missing().to_owned(),
-                    tr!(
-                        "Rebranchez-le, ou choisissez un autre micro.",
-                        "Plug it back in, or pick another microphone.",
-                        "请重新连接，或选择其他麦克风。",
-                    )
-                    .to_owned(),
+                    tr!("devices.plug_it_back_in_or_pick").to_owned(),
                 ),
             },
             None if wanting => (
                 mic_missing().to_owned(),
-                tr!(
-                    "Rebranchez-le, ou changez le micro dans les Réglages.",
-                    "Plug it back in, or change the microphone in Settings.",
-                    "请重新连接，或在设置中更换麦克风。",
-                )
-                .to_owned(),
+                tr!("devices.plug_it_back_in_or_change").to_owned(),
             ),
             None => (default_mic_name().to_owned(), self.followed_mic(&mics)),
         };
         Tile {
             kind: TileKind::Source,
             icon: icons::MICROPHONE,
-            stage: tr!("Micro", "Microphone", "麦克风").into(),
+            stage: tr!("devices.microphone").into(),
             name,
             detail,
             badge: None,
@@ -207,22 +193,12 @@ impl VoxApp {
                 Some(description) => (description.to_owned(), advice.to_owned()),
                 None => (
                     output_missing().to_owned(),
-                    tr!(
-                        "Rebranchez-le, ou choisissez une autre sortie.",
-                        "Plug it back in, or pick another output.",
-                        "请重新连接，或选择其他输出。",
-                    )
-                    .to_owned(),
+                    tr!("devices.plug_it_back_in_or_pick_2").to_owned(),
                 ),
             },
             None if wanting => (
                 output_missing().to_owned(),
-                tr!(
-                    "Rebranchez-le, ou changez la sortie dans les Réglages.",
-                    "Plug it back in, or change the output in Settings.",
-                    "请重新连接，或在设置中更换输出。",
-                )
-                .to_owned(),
+                tr!("devices.plug_it_back_in_or_change_2").to_owned(),
             ),
             None => {
                 let detail = match &self.cfg.audio.output {
@@ -235,7 +211,7 @@ impl VoxApp {
         Tile {
             kind: TileKind::Output,
             icon,
-            stage: tr!("Sortie", "Output", "输出").into(),
+            stage: tr!("devices.output").into(),
             name,
             detail,
             badge: None,
@@ -251,7 +227,7 @@ impl VoxApp {
         sub: &str,
         field: fn(&mut AppConfig) -> &mut Option<String>,
     ) {
-        kit::popup_title(ui, tr!("Votre micro", "Your microphone", "您的麦克风"), sub);
+        kit::popup_title(ui, tr!("devices.your_microphone"), sub);
         ui.add_space(4.0);
         let mics = self.mics();
         let followed = self.followed_mic(&mics);
@@ -300,12 +276,8 @@ impl VoxApp {
     pub(super) fn sound_section(&mut self, ui: &mut Ui) {
         kit::section_head(
             ui,
-            tr!("Son", "Sound", "声音"),
-            tr!(
-                "Ce que suivent les activités qui n'ont pas choisi leur micro ou leur sortie.",
-                "What activities follow when they haven't picked their own microphone or output.",
-                "未单独选择麦克风或输出的功能都使用这里的设置。",
-            ),
+            tr!("devices.sound"),
+            tr!("devices.what_activities_follow_when_they_havent"),
             0.0,
             |_| {},
         );
@@ -322,13 +294,13 @@ impl VoxApp {
         let audio = self.cfg.audio.clone();
         let shown = |own: &Option<String>, devices: &Devices, missing: &str| match own {
             Some(name) => described(devices, name).unwrap_or(missing).to_owned(),
-            None => tr!("Celui du système", "The system's", "跟随系统").to_owned(),
+            None => tr!("devices.the_systems").to_owned(),
         };
         let system_mic = self.system_mic(&mics).unwrap_or_default();
         let mic = shown(&audio.mic, &mics, mic_missing());
         let output = match &audio.output {
             Some(_) => shown(&audio.output, &outputs, output_missing()),
-            None => tr!("Celle du système", "The system's", "跟随系统").to_owned(),
+            None => tr!("devices.the_systems_2").to_owned(),
         };
         let mut chosen = AudioConfig::default();
         let (mut set_mic, mut set_output) = (false, false);
@@ -336,12 +308,8 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::MICROPHONE,
-                tr!("Micro", "Microphone", "麦克风"),
-                &tr!(
-                    format!("{voice}, {dictation}, {conversation} et les prises des workflows."),
-                    format!("{voice}, {dictation}, {conversation} and workflow recordings."),
-                    format!("{voice}、{dictation}、{conversation}和工作流录音。"),
-                ),
+                tr!("devices.microphone"),
+                &tr!("devices.and_workflow_recordings"),
                 CONTROL,
                 |ui| {
                     device_combo(ui, "reglages_micro", &mic, |ui| {
@@ -350,10 +318,7 @@ impl VoxApp {
                             audio.mic.as_deref(),
                             &mics,
                             mic_missing(),
-                            (
-                                tr!("Celui du système", "The system's", "跟随系统"),
-                                &system_mic,
-                            ),
+                            (tr!("devices.the_systems"), &system_mic),
                         ) {
                             (chosen.mic, set_mic) = (choice, true);
                             ui.close();
@@ -365,12 +330,8 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::SPEAKER_HIGH,
-                tr!("Sortie", "Output", "输出"),
-                &tr!(
-                    format!("{app}, {reading} et les voix des workflows."),
-                    format!("{app}, {reading} and workflow voices."),
-                    format!("{app}、{reading}和工作流语音。"),
-                ),
+                tr!("devices.output"),
+                &tr!("devices.and_workflow_voices"),
                 CONTROL,
                 |ui| {
                     device_combo(ui, "reglages_sortie", &output, |ui| {
@@ -379,7 +340,7 @@ impl VoxApp {
                             audio.output.as_deref(),
                             &outputs,
                             output_missing(),
-                            (tr!("Celle du système", "The system's", "跟随系统"), ""),
+                            (tr!("devices.the_systems_2"), ""),
                         ) {
                             (chosen.output, set_output) = (choice, true);
                             ui.close();

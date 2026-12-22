@@ -139,7 +139,7 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
             if gap.is_filling() && input_seen {
                 emit(EngineEvent::Notice {
                     side,
-                    message: tr!("entrée rétablie", "input back", "输入已恢复").into(),
+                    message: tr!("common.input_back").into(),
                 });
             }
             gap.on_input(Instant::now());
@@ -151,12 +151,7 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
             if !was_filling && gap.is_filling() && input_seen {
                 emit(EngineEvent::Notice {
                     side,
-                    message: tr!(
-                        "entrée muette : du silence est traduit à sa place",
-                        "input silent: silence is translated in its place",
-                        "输入无声：改为翻译静音",
-                    )
-                    .into(),
+                    message: tr!("hibiki_worker.input_silent_silence_is_translated_in").into(),
                 });
             }
             if gap_due < FRAME {

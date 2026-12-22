@@ -372,20 +372,13 @@ impl Translation {
                     EngineStatus::Reconnecting { attempt } => {
                         self.reconnecting = true;
                         out.push(SttEvent::Notice(crate::i18n::tr!(
-                            format!("Gemini : reconnexion (essai {attempt})"),
-                            format!("Gemini: reconnecting (attempt {attempt})"),
-                            format!("Gemini：正在重新连接（第 {attempt} 次）"),
+                            "subtitles_translated.gemini_reconnecting_attempt"
                         )));
                     }
                     EngineStatus::Ready if self.reconnecting => {
                         self.reconnecting = false;
                         out.push(SttEvent::Notice(
-                            crate::i18n::tr!(
-                                "Gemini : reconnecté",
-                                "Gemini: reconnected",
-                                "Gemini：已重新连接",
-                            )
-                            .into(),
+                            crate::i18n::tr!("subtitles_translated.gemini_reconnected").into(),
                         ));
                     }
                     _ => {}

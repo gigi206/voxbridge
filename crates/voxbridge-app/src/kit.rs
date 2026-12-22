@@ -502,7 +502,7 @@ pub fn confirm(
         let no = button(
             ui,
             "",
-            crate::i18n::tr!("Annuler", "Cancel", "取消"),
+            crate::i18n::tr!("common.cancel"),
             Button::Quiet,
             true,
         )

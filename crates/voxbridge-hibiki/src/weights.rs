@@ -154,12 +154,7 @@ pub fn download(
 }
 
 fn no_home() -> String {
-    tr!(
-        "dossier personnel introuvable",
-        "home folder not found",
-        "找不到个人文件夹",
-    )
-    .to_owned()
+    tr!("common.home_folder_not_found").to_owned()
 }
 
 #[cfg(test)]

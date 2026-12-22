@@ -35,23 +35,9 @@ impl VoxApp {
         // Une sortie débranchée : PipeWire jouerait la traduction sur la
         // sortie par défaut, peut-être les haut-parleurs.
         if self.output_absent() {
-            cs.block(
-                tr!(
-                    "La sortie choisie n'est pas branchée : rebranchez-la, ou choisissez-en une autre dans « Sortie ».",
-                    "The chosen output isn't plugged in: plug it back in, or pick another one in “Output”.",
-                    "所选输出设备未连接：请重新连接，或在“输出”中选择其他设备。",
-                )
-                .to_owned(),
-            );
+            cs.block(tr!("common.the_chosen_output_isnt_plugged_in").to_owned());
         }
-        let title = (
-            ACTIVITY.title(),
-            tr!(
-                "Le son de l'appli choisie, traduit dans votre casque.",
-                "The sound of the app you pick, translated in your headphones.",
-                "将所选应用的声音翻译后播放到耳机。",
-            ),
-        );
+        let title = (ACTIVITY.title(), tr!("app_page.the_sound_of_the_app_you"));
         self.page_header(ui, ctx, Side::Incoming, title, cs.blocked);
         ui.add_space(22.0);
         let locked = self.incoming.stopping || self.incoming.restart_pending;
@@ -68,11 +54,7 @@ impl VoxApp {
         self.live_section(
             ui,
             Side::Incoming,
-            Some(tr!(
-                "Les phrases entendues et leur traduction s'afficheront ici.",
-                "Sentences heard and their translation will show up here.",
-                "听到的句子及其译文会显示在这里。",
-            )),
+            Some(tr!("app_page.sentences_heard_and_their_translation_will")),
         );
         ui.add_space(26.0);
         self.app_options(ui);
@@ -87,12 +69,8 @@ impl VoxApp {
             TileKind::Source => self.source_list(ui),
             TileKind::Output => self.output_list(
                 ui,
-                tr!("Sortie de la traduction", "Translation output", "译文输出"),
-                tr!(
-                    "Un casque : la traduction ne doit pas repartir dans un micro.",
-                    "Headphones: the translation must not go back into a microphone.",
-                    "请用耳机：译文不能再传回麦克风。",
-                ),
+                tr!("app_page.translation_output"),
+                tr!("app_page.headphones_the_translation_must_not_go"),
                 |cfg| &mut cfg.incoming.output,
             ),
             TileKind::Engine(_) | TileKind::Backup(_) => {}
@@ -107,14 +85,8 @@ impl VoxApp {
             Mode::Steps
         };
         let labels = [
-            (
-                Mode::Interpreter,
-                tr!("Interprète en ligne", "Online interpreter", "在线口译"),
-            ),
-            (
-                Mode::Steps,
-                tr!("Étape par étape", "Step by step", "分步处理"),
-            ),
+            (Mode::Interpreter, tr!("app_page.online_interpreter")),
+            (Mode::Steps, tr!("app_page.step_by_step")),
         ];
         let width = ui.available_width();
         let mode_w = kit::segmented_width(ui, &labels.map(|(_, l)| l));
@@ -153,18 +125,14 @@ impl VoxApp {
                 .x
         };
         let from = if mode == Mode::Interpreter {
-            text(tr!(
-                "la langue entendue",
-                "the language heard",
-                "所听到的语言",
-            ))
+            text(tr!("app_page.the_language_heard"))
         } else {
             LANG_W
         };
-        text(tr!("De", "From", "从"))
+        text(tr!("app_page.from"))
             + from
             + text(icons::ARROW_RIGHT)
-            + text(tr!("Vers", "Into", "译成"))
+            + text(tr!("app_page.into"))
             + LANG_W
             + 4.0 * 8.0
     }
@@ -175,25 +143,17 @@ impl VoxApp {
             ui.allocate_ui(vec2(LANG_W, 30.0), |ui| add(ui));
         };
         ui.label(
-            RichText::new(tr!("De", "From", "从"))
+            RichText::new(tr!("app_page.from"))
                 .font(regular(13.5))
                 .color(p.sub),
         );
         if mode == Mode::Interpreter {
             ui.label(
-                RichText::new(tr!(
-                    "la langue entendue",
-                    "the language heard",
-                    "所听到的语言",
-                ))
-                .font(regular(13.5))
-                .color(p.text),
+                RichText::new(tr!("app_page.the_language_heard"))
+                    .font(regular(13.5))
+                    .color(p.text),
             )
-            .on_hover_text(tr!(
-                "L'interprète reconnaît la langue de lui-même.",
-                "The interpreter recognises the language by itself.",
-                "口译会自动识别语言。",
-            ));
+            .on_hover_text(tr!("app_page.the_interpreter_recognises_the_language_by"));
         } else {
             let asr = self.cfg.incoming.local_asr;
             let mut heard = self
@@ -214,7 +174,7 @@ impl VoxApp {
                 .color(p.faint),
         );
         ui.label(
-            RichText::new(tr!("Vers", "Into", "译成"))
+            RichText::new(tr!("app_page.into"))
                 .font(regular(13.5))
                 .color(p.sub),
         );
@@ -288,33 +248,19 @@ impl VoxApp {
         let source = Tile {
             kind: TileKind::Source,
             icon: icons::APP_WINDOW,
-            stage: tr!("Appli", "App", "应用").into(),
-            name: app
-                .clone()
-                .unwrap_or_else(|| tr!("À choisir", "Pick one", "请选择").into()),
+            stage: tr!("app_page.app").into(),
+            name: app.clone().unwrap_or_else(|| tr!("common.pick_one").into()),
             detail: match &app {
-                None => tr!(
-                    "Celle dont le son est à traduire.",
-                    "The one whose sound to translate.",
-                    "要翻译其声音的应用。",
-                )
-                .into(),
-                Some(a) if apps.contains(a) => {
-                    tr!("Joue du son.", "Playing sound.", "正在播放声音。").into()
-                }
-                Some(_) => tr!(
-                    "Silencieuse pour l'instant.",
-                    "Silent for now.",
-                    "暂时没有声音。",
-                )
-                .into(),
+                None => tr!("app_page.the_one_whose_sound_to_translate").into(),
+                Some(a) if apps.contains(a) => tr!("common.playing_sound").into(),
+                Some(_) => tr!("common.silent_for_now").into(),
             },
             badge: None,
             wanting: app.is_none(),
         };
         let mut tiles = vec![source];
         tiles.extend(self.engine_tiles(cs));
-        let headphones = tr!("Casque conseillé.", "Headphones advised.", "建议使用耳机。");
+        let headphones = tr!("app_page.headphones_advised");
         tiles.push(self.output_tile(
             icons::HEADPHONES,
             self.cfg.incoming.output.as_ref(),
@@ -327,43 +273,20 @@ impl VoxApp {
     fn source_list(&mut self, ui: &mut Ui) {
         kit::popup_title(
             ui,
-            tr!("Appli à traduire", "App to translate", "要翻译的应用"),
-            tr!(
-                "Celles qui jouent du son en ce moment.",
-                "Those playing sound right now.",
-                "正在播放声音的应用。",
-            ),
+            tr!("app_page.app_to_translate"),
+            tr!("app_page.those_playing_sound_right_now"),
         );
         ui.add_space(4.0);
         let apps = self.apps_playing();
         let current = self.chosen_app();
         if let Some(c) = current.as_ref().filter(|c| !apps.contains(c)) {
-            kit::choice(
-                ui,
-                true,
-                c,
-                tr!(
-                    "Silencieuse pour l'instant.",
-                    "Silent for now.",
-                    "暂时没有声音。",
-                ),
-                None,
-                None,
-                true,
-            );
+            kit::choice(ui, true, c, tr!("common.silent_for_now"), None, None, true);
         }
         if apps.is_empty() {
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
-                    kit::hint(
-                        ui,
-                        tr!(
-                            "Aucune appli ne joue de son : lancez une vidéo ou un appel, elle apparaîtra ici.",
-                            "No app is playing sound: start a video or a call and it will show up here.",
-                            "没有应用在播放声音：播放视频或开始通话后，它会出现在这里。",
-                        ),
-                    );
+                    kit::hint(ui, tr!("app_page.no_app_is_playing_sound_start"));
                 });
         }
         for app in apps {
@@ -397,33 +320,21 @@ impl VoxApp {
             OriginalMix::Muted => Mix::Muted,
         };
         let labels = [
-            (Mix::Lowered, tr!("Baissé", "Lowered", "降低")),
-            (Mix::Unchanged, tr!("Inchangé", "Unchanged", "不变")),
-            (Mix::Muted, tr!("Coupé", "Muted", "静音")),
+            (Mix::Lowered, tr!("app_page.lowered")),
+            (Mix::Unchanged, tr!("app_page.unchanged")),
+            (Mix::Muted, tr!("app_page.muted")),
         ];
         let sub = match mix_now {
-            Mix::Lowered => tr!(
-                "Baissé pendant que la traduction parle.",
-                "Lowered while the translation speaks.",
-                "译文播放时降低音量。",
-            ),
-            Mix::Unchanged => tr!(
-                "Laissé tel quel, sous la traduction.",
-                "Left as it is, under the translation.",
-                "保持原样，与译文同时播放。",
-            ),
-            Mix::Muted => tr!(
-                "Seule la traduction s'entend.",
-                "Only the translation is heard.",
-                "只播放译文。",
-            ),
+            Mix::Lowered => tr!("app_page.lowered_while_the_translation_speaks"),
+            Mix::Unchanged => tr!("app_page.left_as_it_is_under_the"),
+            Mix::Muted => tr!("app_page.only_the_translation_is_heard"),
         };
         let width = kit::segmented_width(ui, &labels.map(|(_, l)| l));
         let mut chosen = mix_now;
         kit::row(
             ui,
             icons::SPEAKER_SIMPLE_HIGH,
-            tr!("Son original", "Original sound", "原声"),
+            tr!("app_page.original_sound"),
             sub,
             width,
             |ui| {
@@ -453,13 +364,9 @@ impl VoxApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(tr!(
-                                "Pendant la traduction",
-                                "During the translation",
-                                "译文播放时",
-                            ))
-                            .font(regular(13.0))
-                            .color(p.sub),
+                            RichText::new(tr!("app_page.during_the_translation"))
+                                .font(regular(13.0))
+                                .color(p.sub),
                         );
                         let mut percent = *level * 100.0;
                         ui.spacing_mut().slider_width = 180.0;

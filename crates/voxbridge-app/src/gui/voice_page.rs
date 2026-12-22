@@ -30,23 +30,12 @@ impl VoxApp {
         }
         let mut cs = self.chain_state(ACTIVITY, Side::Outgoing);
         if self.mic_absent() {
-            cs.block(
-                tr!(
-                    "Le micro choisi n'est pas branché : rebranchez-le, ou choisissez-en un autre dans « Micro ».",
-                    "The chosen microphone isn't plugged in: plug it back in, or pick another one in “Microphone”.",
-                    "所选麦克风未连接：请重新连接，或在“麦克风”中选择其他设备。",
-                )
-                .to_owned(),
-            );
+            cs.block(tr!("common.the_chosen_microphone_isnt_plugged_in").to_owned());
         }
         let hibiki = self.voice_on_hibiki(&cs);
         let title = (
             ACTIVITY.title(),
-            tr!(
-                "Votre voix traduite, comme micro de vos appels.",
-                "Your voice, translated, as the microphone of your calls.",
-                "将您的声音翻译后，作为通话中的麦克风。",
-            ),
+            tr!("voice_page.your_voice_translated_as_the_microphone"),
         );
         self.page_header(ui, ctx, Side::Outgoing, title, cs.blocked);
         ui.add_space(22.0);
@@ -59,13 +48,7 @@ impl VoxApp {
         });
         ui.add_space(12.0);
         self.chain_status(ui, ctx, &cs);
-        let empty = (!hibiki).then(|| {
-            tr!(
-                "Ce que vous dites et sa traduction s'afficheront ici.",
-                "What you say and its translation will show up here.",
-                "您说的话及其译文会显示在这里。",
-            )
-        });
+        let empty = (!hibiki).then(|| tr!("voice_page.what_you_say_and_its_translation"));
         let shown = empty.is_some() || self.outgoing.running() || self.outgoing.error.is_some();
         if shown {
             ui.add_space(26.0);
@@ -97,27 +80,24 @@ impl VoxApp {
         };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            label(ui, tr!("Je parle", "I speak", "我说"), p.sub);
+            label(ui, tr!("common.i_speak"), p.sub);
             if hibiki {
-                label(ui, tr!("français", "French", "法语"), p.text);
+                label(ui, tr!("voice_page.french"), p.text);
             } else {
                 ui.allocate_ui(vec2(LANG_W, 30.0), |ui| {
                     languages::optional_lang_combo(
                         ui,
                         "voix_de",
                         &mut self.cfg.outgoing.flow.source_lang,
-                        tr!("reconnu tout seul", "Detected automatically", "自动识别"),
+                        tr!("voice_page.detected_automatically"),
                     );
                 });
             }
             label(ui, icons::ARROW_RIGHT, p.faint);
-            label(ui, tr!("Traduit en", "Translated into", "译成"), p.sub);
+            label(ui, tr!("voice_page.translated_into"), p.sub);
             if hibiki {
-                label(ui, tr!("anglais", "English", "英语"), p.text).on_hover_text(tr!(
-                    "Hibiki ne traduit que du français vers l'anglais.",
-                    "Hibiki only translates from French into English.",
-                    "Hibiki 只能从法语译成英语。",
-                ));
+                label(ui, tr!("voice_page.english"), p.text)
+                    .on_hover_text(tr!("voice_page.hibiki_only_translates_from_french_into"));
             } else {
                 ui.allocate_ui(vec2(LANG_W, 30.0), |ui| {
                     languages::lang_combo(ui, "voix_vers", &mut self.cfg.outgoing.flow.target_lang);
@@ -138,14 +118,9 @@ impl VoxApp {
         tiles.push(Tile {
             kind: TileKind::Output,
             icon: icons::WAVEFORM,
-            stage: tr!("Vers l'appel", "To the call", "送往通话").into(),
+            stage: tr!("voice_page.to_the_call").into(),
             name: virtual_mic_description().into(),
-            detail: tr!(
-                "À choisir comme micro dans l'appli d'appel.",
-                "Pick it as the microphone in your call app.",
-                "在通话应用中把它选为麦克风。",
-            )
-            .into(),
+            detail: tr!("voice_page.pick_it_as_the_microphone_in").into(),
             badge: None,
             wanting: false,
         });
@@ -161,11 +136,7 @@ impl VoxApp {
         match kind {
             TileKind::Source => self.mic_list(
                 ui,
-                tr!(
-                    "Celui dont la voix est traduite.",
-                    "The one whose voice is translated.",
-                    "要翻译其声音的麦克风。",
-                ),
+                tr!("voice_page.the_one_whose_voice_is_translated"),
                 |cfg| &mut cfg.outgoing.mic,
             ),
             TileKind::Output => translated_mic_help(ui),
@@ -179,16 +150,8 @@ impl VoxApp {
         kit::row(
             ui,
             icons::USER_SOUND,
-            tr!(
-                "Ressemblance de votre voix",
-                "Likeness to your voice",
-                "与您声音的相似度",
-            ),
-            tr!(
-                "Plus haut, la voix traduite ressemble davantage à la vôtre. 1 : sans ; 3 : conseillé.",
-                "Higher, the translated voice sounds more like yours. 1: none; 3: advised.",
-                "数值越高，译文语音越像您的声音。1：不模仿；3：推荐。",
-            ),
+            tr!("voice_page.likeness_to_your_voice"),
+            tr!("voice_page.higher_the_translated_voice_sounds_more"),
             260.0,
             |ui| {
                 ui.spacing_mut().slider_width = 190.0;
@@ -208,11 +171,7 @@ fn translated_mic_help(ui: &mut Ui) {
     kit::popup_title(
         ui,
         virtual_mic_description(),
-        tr!(
-            "Le micro que voxbridge crée pour vos appels.",
-            "The microphone voxbridge creates for your calls.",
-            "voxbridge 为通话创建的麦克风。",
-        ),
+        tr!("voice_page.the_microphone_voxbridge_creates_for_your"),
     );
     egui::Frame::new()
         .inner_margin(Margin::symmetric(10, 8))
@@ -220,13 +179,9 @@ fn translated_mic_help(ui: &mut Ui) {
             ui.spacing_mut().item_spacing.y = 8.0;
             let mic = virtual_mic_description();
             for text in [
-                tr!(
-                    format!("Dans l'appli d'appel (Zoom, Teams, Meet, Discord…), choisissez « {mic} » comme micro."),
-                    format!("In your call app (Zoom, Teams, Meet, Discord…), pick “{mic}” as the microphone."),
-                    format!("在通话应用（Zoom、Teams、Meet、Discord 等）中，把“{mic}”选为麦克风。"),
-                ),
-                tr!("Il n'existe que pendant la traduction : démarrez-la d'abord.", "It only exists while translating: start the translation first.", "它只在翻译时存在：请先开始翻译。").to_owned(),
-                tr!("Gardez un casque : la voix de vos correspondants ne doit pas repartir dans votre micro.", "Keep headphones on: the other people's voices must not go back into your microphone.", "请戴耳机：对方的声音不能再传回您的麦克风。").to_owned(),
+                tr!("voice_page.in_your_call_app_zoom_teams"),
+                tr!("voice_page.it_only_exists_while_translating_start").to_owned(),
+                tr!("voice_page.keep_headphones_on_the_other_peoples").to_owned(),
             ] {
                 ui.add(
                     egui::Label::new(RichText::new(text).font(regular(13.5)).color(pal().text))

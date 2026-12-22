@@ -196,7 +196,7 @@ enum Choosing {
 fn title_of(w: &Workflow) -> String {
     let name = w.name.trim();
     if name.is_empty() {
-        tr!("Sans titre", "Untitled", "未命名").to_owned()
+        tr!("common.untitled").to_owned()
     } else {
         name.to_owned()
     }
@@ -204,35 +204,19 @@ fn title_of(w: &Workflow) -> String {
 
 fn kind_title(kind: Kind) -> &'static str {
     match kind {
-        Kind::Listen => tr!("Transcrire", "Transcribe", "转写"),
-        Kind::Translate => tr!("Traduire", "Translate", "翻译"),
-        Kind::Instruct => tr!("Appliquer une consigne", "Apply an instruction", "执行指令"),
-        Kind::Speak => tr!("Dire à voix haute", "Say it aloud", "朗读"),
+        Kind::Listen => tr!("workflow_page.transcribe"),
+        Kind::Translate => tr!("workflow_page.translate"),
+        Kind::Instruct => tr!("workflow_page.apply_an_instruction"),
+        Kind::Speak => tr!("workflow_page.say_it_aloud"),
     }
 }
 
 fn kind_about(kind: Kind) -> &'static str {
     match kind {
-        Kind::Listen => tr!(
-            "Le son devient du texte, phrase par phrase.",
-            "Sound becomes text, sentence by sentence.",
-            "声音逐句转为文字。",
-        ),
-        Kind::Translate => tr!(
-            "Le texte passe dans une autre langue.",
-            "The text goes into another language.",
-            "文字译成另一种语言。",
-        ),
-        Kind::Instruct => tr!(
-            "Résumer, reformuler, extraire… d'après votre consigne.",
-            "Summarize, rephrase, extract… following your instruction.",
-            "按您的指令总结、改写、提取等。",
-        ),
-        Kind::Speak => tr!(
-            "Le texte devient une voix ; rien ne suit.",
-            "The text becomes a voice; nothing follows.",
-            "文字变为语音；之后没有步骤。",
-        ),
+        Kind::Listen => tr!("workflow_page.sound_becomes_text_sentence_by_sentence"),
+        Kind::Translate => tr!("workflow_page.the_text_goes_into_another_language"),
+        Kind::Instruct => tr!("workflow_page.summarize_rephrase_extract_following_your"),
+        Kind::Speak => tr!("workflow_page.the_text_becomes_a_voice_nothing"),
     }
 }
 
@@ -267,36 +251,20 @@ fn activity_of(kind: Kind) -> Activity {
 fn output_title(output: Output) -> (&'static str, &'static str) {
     match output {
         Output::Copy => (
-            tr!("Copier le texte", "Copy the text", "复制文字"),
-            tr!(
-                "Dans le presse-papiers, à la fin.",
-                "To the clipboard, at the end.",
-                "完成后放入剪贴板。",
-            ),
+            tr!("workflow_page.copy_the_text"),
+            tr!("workflow_page.to_the_clipboard_at_the_end"),
         ),
         Output::Save => (
-            tr!("Enregistrer le texte", "Save the text", "保存文字"),
-            tr!(
-                "Un fichier .txt, et des sous-titres .srt s'il est daté, dans le dossier des enregistrements.",
-                "A .txt file, plus .srt subtitles when it is timed, in the recordings folder.",
-                "保存到录音文件夹：.txt 文件；带时间时另存 .srt 字幕。",
-            ),
+            tr!("workflow_page.save_the_text"),
+            tr!("workflow_page.a_txt_file_plus_srt_subtitles"),
         ),
         Output::Play => (
-            tr!("Jouer la voix", "Play the voice", "播放语音"),
-            tr!(
-                "Sur la sortie de la lecture à voix haute.",
-                "On the read-aloud output.",
-                "从“朗读”的输出设备播放。",
-            ),
+            tr!("workflow_page.play_the_voice"),
+            tr!("workflow_page.on_the_read_aloud_output"),
         ),
         Output::SaveSound => (
-            tr!("Enregistrer la voix", "Save the voice", "保存语音"),
-            tr!(
-                "Un fichier son au format des enregistrements, dans leur dossier.",
-                "A sound file in the recording format, in their folder.",
-                "按录音格式保存到录音文件夹。",
-            ),
+            tr!("workflow_page.save_the_voice"),
+            tr!("workflow_page.a_sound_file_in_the_recording"),
         ),
     }
 }
@@ -322,12 +290,8 @@ impl VoxApp {
     pub(super) fn workflows_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         kit::page_title(
             ui,
-            tr!("Workflows", "Workflows", "工作流"),
-            tr!(
-                "Vos enchaînements : d'une prise au micro, de fichiers ou d'un texte jusqu'au texte ou à la voix.",
-                "Your own chains: from a mic take, files or a text to text or speech.",
-                "自定义流程：从麦克风录音、文件或文本到文字或语音。",
-            ),
+            tr!("common.workflows"),
+            tr!("workflow_page.your_own_chains_from_a_mic"),
         );
         let p = pal();
         let store = &self.workflows.store;
@@ -340,15 +304,7 @@ impl VoxApp {
             kit::callout(
                 ui,
                 p.warn,
-                &tr!(
-                    format!(
-                        "Workflows non affichés, écrits par une version plus récente et gardés tels quels : {hidden}."
-                    ),
-                    format!(
-                        "Workflows not shown, written by a newer version and kept as they are: {hidden}."
-                    ),
-                    format!("由较新版本写入、原样保留但未显示的工作流：{hidden} 个。"),
-                ),
+                &tr!("workflow_page.workflows_not_shown_written_by_a"),
             );
         }
         if let Some(e) = &self.workflows.save_error {
@@ -368,12 +324,8 @@ impl VoxApp {
         ui.add_space(28.0);
         kit::section_head(
             ui,
-            tr!("Composition", "Composition", "组成"),
-            tr!(
-                "Le départ, les étapes dans l'ordre, et ce qu'on fait du résultat.",
-                "Where it starts, the steps in order, and what happens to the result.",
-                "起点、按顺序执行的步骤，以及结果的处理方式。",
-            ),
+            tr!("workflow_page.composition"),
+            tr!("workflow_page.where_it_starts_the_steps_in"),
             0.0,
             |_| {},
         );
@@ -392,11 +344,7 @@ impl VoxApp {
         match w.source {
             Source::Text => self.workflow_text_input(ui),
             Source::Files => {
-                let together = tr!(
-                    "Traités ensemble, ces fichiers sont pris au même moment : leurs phrases s'entremêlent à l'heure où elles sont dites.",
-                    "Processed together, these files are taken as the same moment: their sentences interleave by the time they are said.",
-                    "一起处理的文件视为同一时间段：句子按说出的时间交错排列。",
-                );
+                let together = tr!("workflow_page.processed_together_these_files_are_taken");
                 self.workflows.files.show(ui, together);
             }
             Source::Microphone => {}
@@ -413,11 +361,7 @@ impl VoxApp {
                 .inner_margin(Margin::symmetric(18, 14))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let hint = tr!(
-                        "Écrivez ou collez le texte…",
-                        "Type or paste the text…",
-                        "输入或粘贴文本…",
-                    );
+                    let hint = tr!("workflow_page.type_or_paste_the_text");
                     egui::ScrollArea::vertical()
                         .id_salt("workflow_texte")
                         .max_height(220.0)
@@ -439,29 +383,13 @@ impl VoxApp {
     /// `workflow_status`.
     fn workflow_blocked(&self, w: &Workflow) -> Option<String> {
         let why = if w.source == Source::Text && self.workflows.text.trim().is_empty() {
-            tr!(
-                "Écrivez ou collez d'abord un texte.",
-                "Type or paste a text first.",
-                "请先输入或粘贴文本。",
-            )
+            tr!("workflow_page.type_or_paste_a_text_first")
         } else if w.source == Source::Files && self.workflows.files.is_empty() {
-            tr!(
-                "Ajoutez d'abord un fichier.",
-                "Add a file first.",
-                "请先添加文件。",
-            )
+            tr!("common.add_a_file_first")
         } else if self.analysis.running() {
-            tr!(
-                "Une analyse de fichier est en cours (page « Fichiers »).",
-                "A file analysis is running (“Files” page).",
-                "正在分析文件（“文件”页面）。",
-            )
+            tr!("workflow_page.a_file_analysis_is_running_files")
         } else if w.outputs.contains(&Output::Play) && self.reading.running() {
-            tr!(
-                "La lecture à voix haute est en cours : arrêtez-la d'abord.",
-                "Reading aloud is running: stop it first.",
-                "正在朗读：请先停止。",
-            )
+            tr!("workflow_page.reading_aloud_is_running_stop_it")
         } else {
             return None;
         };
@@ -477,7 +405,7 @@ impl VoxApp {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(if cancelling {
-                        tr!("Arrêt…", "Stopping…", "正在停止…").to_owned()
+                        tr!("common.stopping").to_owned()
                     } else {
                         text
                     })
@@ -488,7 +416,7 @@ impl VoxApp {
                     cancel = kit::button(
                         ui,
                         icons::STOP,
-                        tr!("Annuler", "Cancel", "取消"),
+                        tr!("common.cancel"),
                         Button::Quiet,
                         !cancelling,
                     )
@@ -512,7 +440,7 @@ impl VoxApp {
             go = kit::button(
                 ui,
                 icons::PLAY,
-                tr!("Lancer", "Run", "运行"),
+                tr!("workflow_page.run"),
                 Button::Primary,
                 ready && blocked.is_none(),
             )
@@ -564,22 +492,14 @@ impl VoxApp {
                         .color(p.live),
                 );
                 let time = format!("{}:{:02}", seconds / 60, seconds % 60);
-                let text = tr!(
-                    format!("Prise en cours pour « {name} » : {time}"),
-                    format!("Recording for “{name}”: {time}"),
-                    format!("正在为“{name}”录音：{time}"),
-                );
+                let text = tr!("workflow_page.recording_for");
                 ui.label(RichText::new(text).font(regular(14.0)).color(p.text));
             });
             if take.elapsed() >= TAKE_MOST {
                 kit::callout(
                     ui,
                     p.warn,
-                    tr!(
-                        "La prise a atteint sa longueur maximale : la suite n'est pas gardée.",
-                        "The recording reached its maximum length: what follows is not kept.",
-                        "录音已达最长时间：之后的内容不再保留。",
-                    ),
+                    tr!("workflow_page.the_recording_reached_its_maximum_length"),
                 );
             }
             ui.add_space(8.0);
@@ -587,7 +507,7 @@ impl VoxApp {
                 if kit::button(
                     ui,
                     icons::PLAY,
-                    tr!("Arrêter et lancer", "Stop and run", "停止并运行"),
+                    tr!("workflow_page.stop_and_run"),
                     Button::Primary,
                     true,
                 )
@@ -595,14 +515,7 @@ impl VoxApp {
                 {
                     order = Some(TakeOrder::Finish);
                 }
-                if kit::button(
-                    ui,
-                    "",
-                    tr!("Abandonner", "Discard", "放弃"),
-                    Button::Quiet,
-                    true,
-                )
-                .clicked()
+                if kit::button(ui, "", tr!("workflow_page.discard"), Button::Quiet, true).clicked()
                 {
                     order = Some(TakeOrder::Abandon);
                 }
@@ -614,14 +527,7 @@ impl VoxApp {
                 if mic.is_none() {
                     Some(i18n::no_mic().to_owned())
                 } else if self.mic_unplugged(mic.as_ref()) {
-                    Some(
-                        tr!(
-                            "Le micro choisi dans les Réglages n'est pas branché.",
-                            "The microphone chosen in Settings is not plugged in.",
-                            "设置中选择的麦克风未连接。",
-                        )
-                        .to_owned(),
-                    )
+                    Some(tr!("workflow_page.the_microphone_chosen_in_settings_is").to_owned())
                 } else {
                     None
                 }
@@ -635,7 +541,7 @@ impl VoxApp {
                 if kit::button(
                     ui,
                     icons::RECORD,
-                    tr!("Prendre au micro", "Record", "开始录音"),
+                    tr!("workflow_page.record"),
                     Button::Primary,
                     ready && blocked.is_none(),
                 )
@@ -647,11 +553,7 @@ impl VoxApp {
                     && kit::button(
                         ui,
                         "",
-                        tr!(
-                            "Relancer la dernière prise",
-                            "Run the last recording again",
-                            "再次运行上次录音",
-                        ),
+                        tr!("workflow_page.run_the_last_recording_again"),
                         Button::Quiet,
                         ready && blocked.is_none(),
                     )
@@ -672,18 +574,11 @@ impl VoxApp {
                 );
             } else if let Some(heard) = heard {
                 let origin = if self.cfg.audio.mic.is_some() {
-                    tr!("Réglages", "Settings", "设置")
+                    tr!("common.settings")
                 } else {
-                    tr!("système", "system", "系统")
+                    tr!("workflow_page.system")
                 };
-                kit::hint(
-                    ui,
-                    &tr!(
-                        format!("Micro : {heard} ({origin})."),
-                        format!("Microphone: {heard} ({origin})."),
-                        format!("麦克风：{heard}（{origin}）。"),
-                    ),
-                );
+                kit::hint(ui, &tr!("workflow_page.microphone"));
             }
         }
         if let Some(e) = &self.workflows.take_error {
@@ -754,11 +649,7 @@ impl VoxApp {
             }
         };
         let (n, name) = (run.step + 1, &run.name);
-        let text = tr!(
-            format!("« {name} », étape {n} sur {total} : {detail}"),
-            format!("“{name}”, step {n} of {total}: {detail}"),
-            format!("“{name}”，第 {n}/{total} 步：{detail}"),
-        );
+        let text = tr!("workflow_page.step_of");
         (text, fraction)
     }
 
@@ -830,12 +721,9 @@ impl VoxApp {
                 Ok(Msg::Done(end)) => break Some(end),
                 Err(TryRecvError::Empty) => break None,
                 Err(TryRecvError::Disconnected) => {
-                    break Some(Err(tr!(
-                        "le workflow s'est arrêté de façon inattendue",
-                        "the workflow stopped unexpectedly",
-                        "工作流意外停止",
-                    )
-                    .to_owned()));
+                    break Some(Err(
+                        tr!("workflow_page.the_workflow_stopped_unexpectedly").to_owned()
+                    ));
                 }
             }
         };
@@ -879,25 +767,14 @@ impl VoxApp {
             Some(Ok(outcome)) => {
                 ui.add_space(8.0);
                 if results.cancelled {
-                    kit::hint(
-                        ui,
-                        tr!(
-                            "Arrêté avant la fin.",
-                            "Stopped before the end.",
-                            "已中途停止。",
-                        ),
-                    );
+                    kit::hint(ui, tr!("workflow_page.stopped_before_the_end"));
                 }
                 if outcome.copy.is_some() {
                     kit::status_line(
                         ui,
                         icons::CHECK_CIRCLE,
                         p.local,
-                        tr!(
-                            "Texte copié dans le presse-papiers.",
-                            "Text copied to the clipboard.",
-                            "文字已复制到剪贴板。",
-                        ),
+                        tr!("workflow_page.text_copied_to_the_clipboard"),
                     );
                 }
                 saved_files(ui, &outcome.saved);
@@ -919,9 +796,7 @@ impl VoxApp {
                     ui.add(
                         egui::Label::new(
                             RichText::new(tr!(
-                                "Un workflow enchaîne ce que voxbridge sait faire : transcrire, traduire, appliquer une consigne, dire à voix haute.",
-                                "A workflow chains what voxbridge can do: transcribe, translate, apply an instruction, say it aloud.",
-                                "工作流将 voxbridge 的能力串联起来：转写、翻译、执行指令、朗读。",
+                                "workflow_page.a_workflow_chains_what_voxbridge_can"
                             ))
                             .font(regular(14.0))
                             .color(p.text),
@@ -929,7 +804,7 @@ impl VoxApp {
                         .wrap(),
                     );
                     ui.label(
-                        RichText::new(tr!("Partir d'un modèle :", "Start from a template:", "从模板开始："))
+                        RichText::new(tr!("workflow_page.start_from_a_template"))
                             .font(semibold(13.5))
                             .color(p.sub),
                     );
@@ -983,23 +858,15 @@ impl VoxApp {
         let mut chosen = None;
         let mut template = None;
         kit::group(ui, |ui| {
-            let title = tr!("Workflow", "Workflow", "工作流");
+            let title = tr!("workflow_page.workflow");
             kit::row(ui, icons::FLOW_ARROW, title, "", CONTROL, |ui| {
-                let delete = tr!(
-                    "Supprimer ce workflow",
-                    "Delete this workflow",
-                    "删除此工作流",
-                );
+                let delete = tr!("workflow_page.delete_this_workflow");
                 // Lancé ou pris au micro : il se supprime après.
                 let busy = self.workflows.busy(&edited.id);
                 if kit::button(ui, icons::TRASH, "", Button::Small, editable && !busy)
                     .on_hover_text(delete)
                     .on_disabled_hover_text(if busy {
-                        tr!(
-                            "Annulez d'abord ce workflow.",
-                            "Cancel this workflow first.",
-                            "请先取消此工作流。",
-                        )
+                        tr!("workflow_page.cancel_this_workflow_first")
                     } else {
                         delete
                     })
@@ -1010,7 +877,7 @@ impl VoxApp {
                 let new = kit::button(
                     ui,
                     icons::PLUS,
-                    tr!("Nouveau", "New", "新建"),
+                    tr!("workflow_page.new"),
                     Button::Small,
                     editable,
                 );
@@ -1039,7 +906,7 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::PENCIL_SIMPLE,
-                tr!("Nom", "Name", "名称"),
+                tr!("common.name"),
                 "",
                 CONTROL,
                 |ui| {
@@ -1063,41 +930,29 @@ impl VoxApp {
             let (icon, about) = match w.source {
                 Source::Microphone => (
                     icons::MICROPHONE,
-                    tr!(
-                        "Une prise au micro : vous parlez, puis vous l'arrêtez.",
-                        "A mic take: you speak, then stop it.",
-                        "麦克风录音：说完后停止。",
-                    ),
+                    tr!("workflow_page.a_mic_take_you_speak_then"),
                 ),
                 Source::Files => (
                     icons::FILE_AUDIO,
-                    tr!(
-                        "Des fichiers audio ou vidéo, choisis au lancement.",
-                        "Audio or video files, chosen at launch.",
-                        "启动时选择音频或视频文件。",
-                    ),
+                    tr!("workflow_page.audio_or_video_files_chosen_at"),
                 ),
                 Source::Text => (
                     icons::TEXT_AA,
-                    tr!(
-                        "Un texte écrit ou collé au lancement.",
-                        "A text typed or pasted at launch.",
-                        "启动时输入或粘贴文本。",
-                    ),
+                    tr!("workflow_page.a_text_typed_or_pasted_at"),
                 ),
             };
             kit::row(
                 ui,
                 icon,
-                tr!("Départ", "Starts from", "起点"),
+                tr!("workflow_page.starts_from"),
                 about,
                 CONTROL,
                 |ui| {
                     let mut source = w.source;
                     let options = [
-                        (Source::Microphone, tr!("Micro", "Mic", "麦克风")),
-                        (Source::Files, tr!("Fichiers", "Files", "文件")),
-                        (Source::Text, tr!("Texte", "Text", "文本")),
+                        (Source::Microphone, tr!("workflow_page.mic")),
+                        (Source::Files, tr!("common.files")),
+                        (Source::Text, tr!("workflow_page.text")),
                     ];
                     if kit::segmented(ui, &mut source, &options) {
                         world.with(|cx| w.set_source(source, cx));
@@ -1110,9 +965,9 @@ impl VoxApp {
             kit::divider(ui);
             let text = w.source == Source::Text;
             let title = if text {
-                tr!("Langue du texte", "Text language", "文本语言")
+                tr!("workflow_page.text_language")
             } else {
-                tr!("Langue parlée", "Spoken language", "所说语言")
+                tr!("common.spoken_language")
             };
             let local = local_asr(w);
             kit::row(ui, icons::GLOBE_SIMPLE, title, "", 220.0, |ui| {
@@ -1143,7 +998,7 @@ impl VoxApp {
         let add = kit::button(
             ui,
             icons::PLUS,
-            tr!("Ajouter une étape", "Add a step", "添加步骤"),
+            tr!("workflow_page.add_a_step"),
             Button::Quiet,
             true,
         );
@@ -1187,7 +1042,7 @@ impl VoxApp {
         kit::group(ui, |ui| {
             let title = format!("{} · {}", i + 1, kind_title(kind));
             kit::row(ui, kind_icon(kind), &title, kind_about(kind), 40.0, |ui| {
-                let remove = tr!("Retirer cette étape", "Remove this step", "移除此步骤");
+                let remove = tr!("workflow_page.remove_this_step");
                 if kit::button(ui, icons::X, "", Button::Small, true)
                     .on_hover_text(remove)
                     .clicked()
@@ -1200,7 +1055,7 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::CUBE,
-                tr!("Moteur", "Engine", "引擎"),
+                tr!("workflow_page.engine"),
                 engine_detail(activity_of(kind), &pick.engine),
                 CONTROL,
                 |ui| {
@@ -1216,11 +1071,11 @@ impl VoxApp {
                     kit::row(
                         ui,
                         icons::GLOBE_SIMPLE,
-                        tr!("Vers", "Into", "译为"),
+                        tr!("workflow_page.into"),
                         "",
                         220.0,
                         |ui| {
-                            let none = tr!("à choisir", "to choose", "请选择");
+                            let none = tr!("workflow_page.to_choose");
                             let salt = format!("workflow_vers_{i}");
                             languages::optional_lang_combo(ui, &salt, &mut w.steps[i].to, none);
                         },
@@ -1243,15 +1098,11 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::SHIELD_CHECK,
-                tr!("En secours", "Backup", "备用"),
-                tr!(
-                    "Sert si ce qui précède ne répond pas.",
-                    "Used if what comes before doesn't answer.",
-                    "前面的选项无响应时使用。",
-                ),
+                tr!("workflow_page.backup"),
+                tr!("workflow_page.used_if_what_comes_before_doesnt"),
                 CONTROL,
                 |ui| {
-                    let remove = tr!("Retirer ce secours", "Remove this backup", "移除此备用");
+                    let remove = tr!("workflow_page.remove_this_backup");
                     if kit::button(ui, icons::X, "", Button::Small, true)
                         .on_hover_text(remove)
                         .clicked()
@@ -1344,7 +1195,7 @@ impl VoxApp {
             None => kit::button(
                 ui,
                 icons::PLUS,
-                tr!("Ajouter un secours", "Add a backup", "添加备用"),
+                tr!("workflow_page.add_a_backup"),
                 Button::Small,
                 true,
             ),
@@ -1426,7 +1277,7 @@ impl VoxApp {
             .voice_or_default(&pick, &self.cfg.services)
             .unwrap_or_default();
         let label = match &pick.engine {
-            _ if current.is_empty() => tr!("à choisir", "to choose", "请选择").to_owned(),
+            _ if current.is_empty() => tr!("workflow_page.to_choose").to_owned(),
             EngineId::Pocket => local_models::pocket_voice_label(&current),
             _ => current.clone(),
         };
@@ -1435,7 +1286,7 @@ impl VoxApp {
         kit::row(
             ui,
             icons::USER_SOUND,
-            tr!("Voix", "Voice", "声音"),
+            tr!("common.voice"),
             "",
             CONTROL,
             |ui| {
@@ -1455,7 +1306,7 @@ impl VoxApp {
                     .show(|ui| {
                         ui.set_width(POPUP_WIDTH);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        kit::popup_title(ui, tr!("Voix", "Voice", "声音"), "");
+                        kit::popup_title(ui, tr!("common.voice"), "");
                         let typed = matches!(pick.engine, EngineId::Service(_))
                             && catalog::service_model(&pick, &self.cfg.services)
                                 .is_none_or(|m| m.voices.is_empty());
@@ -1527,30 +1378,14 @@ impl VoxApp {
                 }
                 Some(Availability::Model(State::NoKey)) => {
                     let why = self.no_key_for(&step.pick);
-                    kit::callout(
-                        ui,
-                        p.warn,
-                        &tr!(
-                            format!("Étape {n} : {why}."),
-                            format!("Step {n}: {why}."),
-                            format!("第 {n} 步：{why}。"),
-                        ),
-                    );
+                    kit::callout(ui, p.warn, &tr!("workflow_page.step"));
                     self.add_key_button(ui, Some(&step.pick));
                 }
                 Some(other) => {
                     let why = self
                         .availability_badge(other, slot_of(step.kind), &w.langs_at(i))
                         .map_or_else(String::new, |badge| badge.text);
-                    kit::callout(
-                        ui,
-                        p.warn,
-                        &tr!(
-                            format!("Étape {n}, {name} : {why}."),
-                            format!("Step {n}, {name}: {why}."),
-                            format!("第 {n} 步，{name}：{why}。"),
-                        ),
-                    );
+                    kit::callout(ui, p.warn, &tr!("workflow_page.step_2"));
                 }
                 None => {}
             }
@@ -1573,20 +1408,12 @@ impl VoxApp {
         let answer = kit::confirm(
             ctx,
             "supprimer_workflow",
-            tr!(
-                "Supprimer ce workflow ?",
-                "Delete this workflow?",
-                "删除此工作流？",
-            ),
-            tr!("Supprimer", "Delete", "删除"),
+            tr!("workflow_page.delete_this_workflow_2"),
+            tr!("common.delete"),
             |ui| {
                 kit::modal_text(
                     ui,
-                    &tr!(
-                        format!("« {name} » sera retiré. Les fichiers qu'il a écrits restent."),
-                        format!("“{name}” will be removed. The files it wrote stay."),
-                        format!("将删除“{name}”。它写出的文件会保留。"),
-                    ),
+                    &tr!("workflow_page.will_be_removed_the_files_it"),
                     false,
                 );
             },
@@ -1621,11 +1448,7 @@ fn problem_text(problem: &Problem) -> String {
     match problem {
         Problem::Language { step, lang, .. } if !lang.is_auto() => {
             let (n, name) = (step + 1, languages::lang_name(lang));
-            tr!(
-                format!("Étape {n} : un moteur ne gère pas cette langue ({name})."),
-                format!("Step {n}: an engine doesn't handle this language ({name})."),
-                format!("第 {n} 步：某引擎不支持该语言（{name}）。"),
-            )
+            tr!("workflow_page.step_an_engine_doesnt_handle_this")
         }
         other => {
             let text = crate::workflow::describe(other);
@@ -1645,7 +1468,7 @@ fn result_card(ui: &mut Ui, step: usize, kind: Kind, text: &str) {
     kit::group(ui, |ui| {
         let title = format!("{} · {}", step + 1, kind_title(kind));
         kit::row(ui, kind_icon(kind), &title, "", 90.0, |ui| {
-            if kit::button(ui, "", tr!("Copier", "Copy", "复制"), Button::Small, true).clicked() {
+            if kit::button(ui, "", tr!("common.copy"), Button::Small, true).clicked() {
                 ui.ctx().copy_text(text.to_owned());
             }
         });
@@ -1678,7 +1501,7 @@ fn saved_files(ui: &mut Ui, saved: &[PathBuf]) {
         && kit::button(
             ui,
             icons::ARROW_SQUARE_OUT,
-            tr!("Ouvrir le dossier", "Open the folder", "打开文件夹"),
+            tr!("common.open_the_folder"),
             Button::Small,
             true,
         )
@@ -1692,22 +1515,16 @@ fn saved_files(ui: &mut Ui, saved: &[PathBuf]) {
 fn listen_options(ui: &mut Ui, step: &mut Step) {
     kit::divider(ui);
     let about = match step.speakers {
-        None => tr!("Une seule voix.", "One voice.", "单一声音。"),
-        Some(SpeakerEngine::Precise) => tr!(
-            "Précise : les voix suivies sur tout le son.",
-            "Precise: voices followed through the whole sound.",
-            "精确：在整段声音中跟踪各个说话人。",
-        ),
-        Some(SpeakerEngine::Light) => tr!(
-            "Légère : une voix par phrase.",
-            "Light: one voice per sentence.",
-            "轻量：每句一个声音。",
-        ),
+        None => tr!("workflow_page.one_voice"),
+        Some(SpeakerEngine::Precise) => {
+            tr!("workflow_page.precise_voices_followed_through_the_whole")
+        }
+        Some(SpeakerEngine::Light) => tr!("common.light_one_voice_per_sentence"),
     };
     kit::row(
         ui,
         icons::USERS,
-        tr!("Interlocuteurs", "Speakers", "说话人"),
+        tr!("common.speakers"),
         about,
         280.0,
         |ui| {
@@ -1723,17 +1540,13 @@ fn instruction_field(ui: &mut Ui, step: &mut Step, i: usize) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new(tr!("Consigne", "Instruction", "指令"))
+                RichText::new(tr!("workflow_page.instruction"))
                     .font(regular(15.0))
                     .color(pal().text),
             );
             ui.add_space(6.0);
             let mut text = step.instruction.clone().unwrap_or_default();
-            let hint = tr!(
-                "Résume l'essentiel en quelques points.",
-                "Summarize the essentials in a few points.",
-                "用几个要点总结主要内容。",
-            );
+            let hint = tr!("common.summarize_the_essentials_in_a_few");
             let field = egui::TextEdit::multiline(&mut text)
                 .id_salt(("workflow_consigne", i))
                 .desired_rows(3)
@@ -1755,12 +1568,8 @@ fn workflow_outputs(ui: &mut Ui, w: &mut Workflow) {
     ui.add_space(24.0);
     kit::section_head(
         ui,
-        tr!("À la fin", "At the end", "完成后"),
-        tr!(
-            "Le résultat s'affiche toujours ici ; en plus :",
-            "The result is always shown here; in addition:",
-            "结果总会显示在此；另外：",
-        ),
+        tr!("workflow_page.at_the_end"),
+        tr!("workflow_page.the_result_is_always_shown_here"),
         0.0,
         |_| {},
     );

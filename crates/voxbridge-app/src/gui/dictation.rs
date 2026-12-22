@@ -211,11 +211,7 @@ impl DictationUi {
                 PortalEvent::Pressed | PortalEvent::Released => {}
             },
             ServiceEvent::NoBubble(e) => {
-                self.notice = Some(tr!(
-                    format!("bulle : {e}"),
-                    format!("bubble: {e}"),
-                    format!("气泡：{e}"),
-                ));
+                self.notice = Some(tr!("gui_dictation.bubble"));
             }
         }
     }

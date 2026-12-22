@@ -77,30 +77,13 @@ fn activity_name(activity: Activity) -> (&'static str, &'static str) {
 /// Pourquoi une activité reste en ligne, en mots simples.
 fn stays_online(why: Option<&NotLocal>) -> String {
     let Some(why) = why else {
-        return tr!(
-            "Elle ne peut pas passer sur cet ordinateur telle qu'elle est réglée.",
-            "It can't move to this computer as it is set up.",
-            "按当前设置无法改为在本机运行。",
-        )
-        .to_owned();
+        return tr!("welcome_page.it_cant_move_to_this_computer").to_owned();
     };
     let stage = stage_name(why.slot);
     match &why.local {
-        Some(Availability::Gpu) => tr!(
-            format!("{stage} : il faudrait une carte graphique plus grande sur cet ordinateur."),
-            format!("{stage}: this computer would need a bigger graphics card."),
-            format!("{stage}：本机需要更大的显卡。"),
-        ),
-        Some(Availability::Language) => tr!(
-            format!("{stage} : pas ces langues sur cet ordinateur."),
-            format!("{stage}: these languages aren't available on this computer."),
-            format!("{stage}：本机不支持这些语言。"),
-        ),
-        _ => tr!(
-            format!("{stage} : aucun moteur ne tourne sur cet ordinateur pour cela."),
-            format!("{stage}: no engine runs on this computer for it."),
-            format!("{stage}：本机没有可用的引擎。"),
-        ),
+        Some(Availability::Gpu) => tr!("welcome_page.this_computer_would_need_a_bigger"),
+        Some(Availability::Language) => tr!("welcome_page.these_languages_arent_available_on_this"),
+        _ => tr!("welcome_page.no_engine_runs_on_this_computer"),
     }
 }
 
@@ -205,35 +188,23 @@ impl VoxApp {
             ui.vertical(|ui| {
                 ui.set_max_width((ui.available_width() - 140.0).max(300.0));
                 ui.label(
-                    RichText::new(tr!(
-                        "Bienvenue dans voxbridge",
-                        "Welcome to voxbridge",
-                        "欢迎使用 voxbridge",
-                    ))
-                    .font(semibold(25.0))
-                    .color(p.text),
+                    RichText::new(tr!("welcome_page.welcome_to_voxbridge"))
+                        .font(semibold(25.0))
+                        .color(p.text),
                 );
                 ui.add_space(2.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(tr!(
-                            "Pour traduire, sous-titrer, dicter et lire à voix haute, voxbridge s'appuie sur des modèles : en ligne chez Google, ou sur cet ordinateur. Par où commencer ?",
-                            "To translate, subtitle, dictate and read aloud, voxbridge relies on models: online at Google, or on this computer. Where would you like to start?",
-                            "翻译、字幕、听写和朗读都依靠模型：可以在线使用 Google，也可以在本机运行。从哪里开始？",
-                        ))
-                        .font(regular(14.5))
-                        .color(p.sub),
+                        RichText::new(tr!("welcome_page.to_translate_subtitle_dictate_and_read"))
+                            .font(regular(14.5))
+                            .color(p.sub),
                     )
                     .wrap(),
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                let skip = kit::button(ui, "", tr!("Passer", "Skip", "跳过"), Button::Quiet, true)
-                    .on_hover_text(tr!(
-                        "Aller aux activités : chacune dit ce qui lui manque, et tout se règle aussi dans « Modèles et services ».",
-                        "Go to the activities: each one says what it lacks, and everything can also be set in “Models and services”.",
-                        "前往各项功能：每项都会说明缺少什么，也可以在“模型与服务”中设置。",
-                    ));
+                let skip = kit::button(ui, "", tr!("welcome_page.skip"), Button::Quiet, true)
+                    .on_hover_text(tr!("welcome_page.go_to_the_activities_each_one"));
                 if skip.clicked() {
                     self.leave_welcome(Page::Voice);
                 }
@@ -277,23 +248,11 @@ impl VoxApp {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             ui.label(
-                RichText::new(tr!(
-                    "Un autre service, compatible OpenAI ? Il s'ajoute dans « Modèles et services ». Tout se change ensuite, activité par activité.",
-                    "Another service, OpenAI-compatible? Add it in “Models and services”. Everything can be changed later, activity by activity.",
-                    "其他兼容 OpenAI 的服务？可在“模型与服务”中添加。之后各项功能都可以单独更改。",
-                ))
-                .font(regular(13.0))
-                .color(p.sub),
+                RichText::new(tr!("welcome_page.another_service_openai_compatible_add_it"))
+                    .font(regular(13.0))
+                    .color(p.sub),
             );
-            if kit::button(
-                ui,
-                icons::CUBE,
-                Page::Models.label(),
-                Button::Quiet,
-                true,
-            )
-            .clicked()
-            {
+            if kit::button(ui, icons::CUBE, Page::Models.label(), Button::Quiet, true).clicked() {
                 self.leave_welcome(Page::Models);
             }
         });
@@ -356,11 +315,7 @@ impl VoxApp {
     fn online_card(&mut self, ui: &mut Ui, filler: f32) -> f32 {
         let p = pal();
         let badge = Badge::new(icons::CLOUD, "Google", p.cloud);
-        let title = tr!(
-            "En ligne, avec Google",
-            "Online, with Google",
-            "在线，使用 Google",
-        );
+        let title = tr!("welcome_page.online_with_google");
         // Après « sur cet ordinateur » : ce qu'une clé ajoute.
         let here: Vec<Activity> = match (&self.welcome.chosen, &self.welcome.plan) {
             (Some(_), Some(plan)) => plan.local.iter().map(|(a, _)| *a).collect(),
@@ -370,28 +325,16 @@ impl VoxApp {
             lead(
                 ui,
                 if here.is_empty() {
-                    tr!(
-                        "Le plus juste aux essais. Tout marche dès la clé enregistrée.",
-                        "The most accurate in our tests. Everything works once the key is saved.",
-                        "测试中最准确。保存密钥后即可使用全部功能。",
-                    )
+                    tr!("welcome_page.the_most_accurate_in_our_tests")
                 } else {
-                    tr!(
-                        "Une clé ajoute ce qui ne tourne pas sur cet ordinateur.",
-                        "A key adds what doesn't run on this computer.",
-                        "密钥可补上本机无法运行的功能。",
-                    )
+                    tr!("welcome_page.a_key_adds_what_doesnt_run")
                 },
-                tr!(
-                    "Votre voix et vos textes partent chez Google pour y être traités.",
-                    "Your voice and your texts are sent to Google to be processed.",
-                    "您的语音和文字会发送到 Google 处理。",
-                ),
+                tr!("welcome_page.your_voice_and_your_texts_are"),
             );
             for activity in ROWS {
                 let (icon, name) = row_name(activity);
                 let end = if activity.is_some_and(|a| here.contains(&a)) {
-                    let text = tr!("sur cet ordinateur", "on this computer", "在本机");
+                    let text = tr!("welcome_page.on_this_computer");
                     End::Text(text.into(), p.local)
                 } else {
                     End::Check(p.cloud)
@@ -409,17 +352,9 @@ impl VoxApp {
                     );
                     ui.label(
                         RichText::new(if here.is_empty() {
-                            tr!(
-                                "Clé enregistrée : tout est prêt.",
-                                "Key saved: everything is ready.",
-                                "密钥已保存：一切就绪。",
-                            )
+                            tr!("welcome_page.key_saved_everything_is_ready")
                         } else {
-                            tr!(
-                                "Clé enregistrée : ce qui ne tourne pas ici passe par elle.",
-                                "Key saved: what doesn't run here goes through it.",
-                                "密钥已保存：本机无法运行的功能将通过它运行。",
-                            )
+                            tr!("welcome_page.key_saved_what_doesnt_run_here")
                         })
                         .font(regular(14.0))
                         .color(p.text),
@@ -429,7 +364,7 @@ impl VoxApp {
                 if kit::button(
                     ui,
                     icons::ARROW_RIGHT,
-                    tr!("Commencer", "Get started", "开始使用"),
+                    tr!("welcome_page.get_started"),
                     Button::Primary,
                     true,
                 )
@@ -468,8 +403,8 @@ impl VoxApp {
     /// ligne, les modèles à télécharger, puis le bouton.
     fn local_card(&mut self, ui: &mut Ui, ctx: &egui::Context, filler: f32) -> f32 {
         let p = pal();
-        let badge = Badge::new(icons::DESKTOP, tr!("Local", "Local", "本机"), p.local);
-        let title = tr!("Sur cet ordinateur", "On this computer", "在本机");
+        let badge = Badge::new(icons::DESKTOP, tr!("welcome_page.local"), p.local);
+        let title = tr!("welcome_page.on_this_computer_2");
         let Some(plan) = self.welcome.plan.take() else {
             return 0.0;
         };
@@ -500,39 +435,20 @@ impl VoxApp {
             if key {
                 lead(
                     ui,
-                    tr!(
-                        "Ce qui le peut tourne ici ; le reste passe par votre clé.",
-                        "What can runs here; the rest goes through your key.",
-                        "能在本机运行的功能在本机运行，其余通过您的密钥。",
-                    ),
-                    tr!(
-                        "Les modèles se téléchargent une seule fois.",
-                        "The models are downloaded only once.",
-                        "模型只需下载一次。",
-                    ),
+                    tr!("welcome_page.what_can_runs_here_the_rest"),
+                    tr!("welcome_page.the_models_are_downloaded_only_once"),
                 );
             } else {
                 lead(
                     ui,
-                    tr!(
-                        "Rien ne quitte cet ordinateur.",
-                        "Nothing leaves this computer.",
-                        "所有内容都留在本机。",
-                    ),
-                    tr!(
-                        "Les modèles se téléchargent une seule fois. Ce qui ne tourne pas ici reste en ligne.",
-                        "The models are downloaded only once. What can't run here stays online.",
-                        "模型只需下载一次。无法在本机运行的功能保持在线。",
-                    ),
+                    tr!("common.nothing_leaves_this_computer"),
+                    tr!("welcome_page.the_models_are_downloaded_only_once_2"),
                 );
             }
             let (online, online_color) = if key {
-                (
-                    tr!("avec votre clé", "with your key", "使用您的密钥"),
-                    p.cloud,
-                )
+                (tr!("welcome_page.with_your_key"), p.cloud)
             } else {
-                (tr!("reste en ligne", "stays online", "保持在线"), p.faint)
+                (tr!("welcome_page.stays_online"), p.faint)
             };
             for activity in ROWS {
                 let (icon, name) = row_name(activity);
@@ -549,11 +465,7 @@ impl VoxApp {
                         activity_row(ui, icon, name, End::Text(online.into(), online_color));
                         note(
                             ui,
-                            tr!(
-                                "Ici, Hibiki ne traduit que du français vers l'anglais : il se choisit dans sa page.",
-                                "Here, Hibiki only translates from French into English: pick it in its page.",
-                                "在本机，Hibiki 只能从法语译成英语：可在其页面中选择。",
-                            ),
+                            tr!("welcome_page.here_hibiki_only_translates_from_french"),
                         );
                     }
                     (Some(_), None, why) => {
@@ -565,16 +477,9 @@ impl VoxApp {
                         activity_row(ui, icon, name, End::Text(online.into(), online_color));
                     }
                     (None, ..) => {
-                        let off = tr!("éteint", "off", "关闭");
+                        let off = tr!("welcome_page.off");
                         activity_row(ui, icon, name, End::Text(off.into(), p.faint));
-                        note(
-                            ui,
-                            tr!(
-                                "Il lui faut un modèle de texte en ligne, comme au résumé, qui ne se fait qu'à votre demande.",
-                                "It needs an online text model, as does the summary, which only runs when you ask.",
-                                "它需要在线文本模型，摘要也一样（仅在您请求时生成）。",
-                            ),
-                        );
+                        note(ui, tr!("welcome_page.it_needs_an_online_text_model"));
                     }
                 }
             }
@@ -582,7 +487,7 @@ impl VoxApp {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(tr!("À télécharger", "To download", "需下载"))
+                        RichText::new(tr!("welcome_page.to_download"))
                             .font(semibold(13.5))
                             .color(p.text),
                     );
@@ -611,13 +516,9 @@ impl VoxApp {
             ui.add_space(14.0);
             if chosen.is_none() {
                 let label = if total > 0 {
-                    format!(
-                        "{} · {}",
-                        tr!("Tout télécharger", "Download all", "全部下载"),
-                        i18n::size(total)
-                    )
+                    format!("{} · {}", tr!("common.download_all"), i18n::size(total))
                 } else {
-                    tr!("Choisir cet ordinateur", "Choose this computer", "选择本机").to_owned()
+                    tr!("welcome_page.choose_this_computer").to_owned()
                 };
                 go = kit::button(
                     ui,
@@ -634,7 +535,7 @@ impl VoxApp {
                 if kit::button(
                     ui,
                     icons::ARROW_RIGHT,
-                    tr!("Commencer", "Get started", "开始使用"),
+                    tr!("welcome_page.get_started"),
                     Button::Primary,
                     true,
                 )
@@ -650,7 +551,7 @@ impl VoxApp {
                     retry = kit::button(
                         ui,
                         icons::ARROWS_CLOCKWISE,
-                        tr!("Réessayer", "Try again", "重试"),
+                        tr!("common.try_again"),
                         Button::Quiet,
                         true,
                     )
@@ -662,9 +563,7 @@ impl VoxApp {
                 ui.add(
                     egui::Label::new(
                         RichText::new(tr!(
-                            "Les téléchargements continuent pendant que vous parcourez voxbridge.",
-                            "Downloads continue while you browse voxbridge.",
-                            "浏览 voxbridge 时下载会继续进行。",
+                            "welcome_page.downloads_continue_while_you_browse_voxbridge"
                         ))
                         .font(regular(12.5))
                         .color(p.sub),
@@ -720,7 +619,7 @@ const ROWS: [Option<Activity>; 6] = [
 fn row_name(activity: Option<Activity>) -> (&'static str, &'static str) {
     match activity {
         Some(a) => activity_name(a),
-        None => (icons::LIGHTBULB, tr!("Assistant", "Assistant", "助手")),
+        None => (icons::LIGHTBULB, tr!("common.assistant")),
     }
 }
 

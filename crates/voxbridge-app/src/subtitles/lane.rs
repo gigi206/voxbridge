@@ -135,13 +135,7 @@ impl Lane {
         };
         lane.split = speakers.and_then(|kind| {
             lane.voice_split(kind, speakers_gpu)
-                .map_err(|e| {
-                    lane.notice(tr!(
-                        format!("{e} : interlocuteurs non distingués"),
-                        format!("{e}: speakers not told apart"),
-                        format!("{e}：不再区分说话人"),
-                    ))
-                })
+                .map_err(|e| lane.notice(tr!("subtitles_lane.speakers_not_told_apart")))
                 .ok()
         });
         let silence = if lane.split.is_some() {
@@ -211,11 +205,7 @@ impl Lane {
                 Some(translator)
             }
             Err(why) => {
-                self.notice(tr!(
-                    format!("{why} : sous-titres sans traduction"),
-                    format!("{why}: subtitles without translation"),
-                    format!("{why}：字幕不翻译"),
-                ));
+                self.notice(tr!("subtitles_lane.subtitles_without_translation"));
                 None
             }
         }
@@ -237,11 +227,7 @@ impl Lane {
                 let prints = installed(AsrModel::Speakers).ok().and_then(|dir| {
                     VoicePrint::load(&dir)
                         .map_err(|e| {
-                            self.notice(tr!(
-                                format!("{e} : voix pas reconnues d'un démarrage à l'autre"),
-                                format!("{e}: voices not recognized from one start to the next"),
-                                format!("{e}：重新开始后无法认出之前的声音"),
-                            ))
+                            self.notice(tr!("subtitles_lane.voices_not_recognized_from_one_start"))
                         })
                         .ok()
                 });
@@ -589,9 +575,7 @@ pub(crate) fn heard(news: Vec<Heard>, turns: &mut Turns) -> (Attributed, Vec<Str
             Heard::Notice(message) => notices.push(message),
             Heard::Failed(e) => {
                 notices.push(tr!(
-                    format!("suivi des voix arrêté ({e}) : interlocuteurs non distingués"),
-                    format!("speaker tracking stopped ({e}): speakers not told apart"),
-                    format!("说话人跟踪已停止（{e}）：不再区分说话人"),
+                    "subtitles_lane.speaker_tracking_stopped_speakers_not_told"
                 ));
                 failed = true;
             }

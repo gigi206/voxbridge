@@ -1,15 +1,17 @@
 //! Langue de l'interface, détectée d'après le système ou forcée dans les
 //! Réglages.
 //!
-//! Chaque texte est écrit à l'endroit où il sert (`tr!("…", "…", "…")` :
-//! français, anglais, chinois) ; les autres langues sont dans les catalogues
-//! de `voxbridge-i18n/lang/`, et une traduction absente ne compile pas. Pas
-//! de bibliothèque : avec `rust-i18n`, une clé absente s'affiche telle quelle ;
-//! avec Fluent (`i18n-embed-fl`), la compilation ne vérifie que la langue de
-//! secours.
+//! Les textes sont dans les catalogues de `voxbridge-i18n/lang/`, un fichier
+//! par langue ; le code ne contient que leurs repères (`tr!("page.nom")`), et
+//! un texte absent d'une langue ne compile pas. Pas de bibliothèque : avec
+//! `rust-i18n`, une clé absente s'affiche telle quelle ; avec Fluent
+//! (`i18n-embed-fl`), la compilation ne vérifie que la langue de secours.
 
 use voxbridge_core::config::InterfaceLanguage;
-pub use voxbridge_core::i18n::{Ui, colon, io_reason, number, seconds, tr, ui};
+pub use voxbridge_core::i18n::{
+    Ui, colon, io_reason, language_order, number, seconds, spoken_name, tr, tr_all,
+    translated_name, ui,
+};
 
 /// Langue choisie (forcée, ou celle du système), mise en service.
 pub fn apply(choice: InterfaceLanguage) -> Ui {
@@ -21,16 +23,14 @@ pub fn apply(choice: InterfaceLanguage) -> Ui {
 /// Langue forcée, ou celle du système.
 pub fn resolve(choice: InterfaceLanguage, env: impl Fn(&str) -> Option<String>) -> Ui {
     match choice {
-        InterfaceLanguage::Fr => Ui::Fr,
-        InterfaceLanguage::En => Ui::En,
-        InterfaceLanguage::Zh => Ui::Zh,
+        InterfaceLanguage::Forced(lang) => lang,
         InterfaceLanguage::Auto => detect(env),
     }
 }
 
 /// Langue du système, dans l'ordre de gettext : `LANGUAGE` (liste par
 /// ordre de préférence, la première connue l'emporte), puis `LC_ALL`,
-/// `LC_MESSAGES`, `LANG`. Ni français ni chinois : l'anglais.
+/// `LC_MESSAGES`, `LANG`. Aucune des langues de l'interface : l'anglais.
 pub fn detect(env: impl Fn(&str) -> Option<String>) -> Ui {
     let known = |tag: &str| {
         let primary = tag
@@ -38,12 +38,7 @@ pub fn detect(env: impl Fn(&str) -> Option<String>) -> Ui {
             .next()
             .unwrap_or_default()
             .to_ascii_lowercase();
-        match primary.as_str() {
-            "fr" => Some(Ui::Fr),
-            "zh" => Some(Ui::Zh),
-            "en" => Some(Ui::En),
-            _ => None,
-        }
+        Ui::from_tag(&primary)
     };
     let set = |name: &str| env(name).filter(|v| !v.is_empty());
     // « C » ou « POSIX » dans une des variables : pas de langue (gettext
@@ -127,11 +122,7 @@ pub fn cjk_language(code: &str) -> bool {
 /// Modèle à télécharger avant de servir : « Nemotron : à télécharger dans
 /// « Modèles et services » ».
 pub fn to_download(what: &str) -> String {
-    tr!(
-        format!("{what} : à télécharger dans « Modèles et services »"),
-        format!("{what}: download it in “Models and services”"),
-        format!("{what}：请在“模型与服务”中下载"),
-    )
+    tr!("i18n.download_it_in_models_and_services")
 }
 
 /// Nom d'un modèle d'écoute local dans les messages.
@@ -141,67 +132,38 @@ pub fn asr_model(model: voxbridge_sherpa::asr::AsrModel) -> &'static str {
         AsrModel::Nemotron => "Nemotron",
         AsrModel::Cohere => "Cohere",
         AsrModel::CohereNano => "Cohere Nano",
-        AsrModel::Silero => tr!(
-            "Détecteur de parole Silero",
-            "Silero speech detector",
-            "Silero 语音检测器",
-        ),
-        AsrModel::Speakers => tr!(
-            "Modèle d'empreinte de voix TitaNet",
-            "TitaNet voiceprint model",
-            "TitaNet 声纹模型",
-        ),
-        AsrModel::Diarizer => tr!(
-            "Modèle de suivi des voix Nemotron 3 Diarization",
-            "Nemotron 3 Diarization speaker-tracking model",
-            "Nemotron 3 Diarization 说话人跟踪模型",
-        ),
+        AsrModel::Silero => tr!("i18n.silero_speech_detector"),
+        AsrModel::Speakers => tr!("i18n.titanet_voiceprint_model"),
+        AsrModel::Diarizer => tr!("i18n.nemotron_3_diarization_speaker_tracking_model"),
     }
 }
 
 /// Le modèle de traduction locale, dans les messages.
 pub fn hy_mt3_model() -> &'static str {
-    tr!(
-        "Modèle de traduction Hy-MT3",
-        "Hy-MT3 translation model",
-        "Hy-MT3 翻译模型",
-    )
+    tr!("i18n.hy_mt3_translation_model")
 }
 
 /// Erreur : pas de dossier personnel où ranger un modèle ou un fichier.
 pub fn no_home() -> String {
-    tr!(
-        "dossier personnel introuvable",
-        "home folder not found",
-        "找不到个人文件夹",
-    )
-    .to_owned()
+    tr!("common.home_folder_not_found").to_owned()
 }
 
 /// « (relais) » après le nom du moteur qui a pris le relais.
 pub fn as_relay(engine: &str) -> String {
-    tr!(
-        format!("{engine} (relais)"),
-        format!("{engine} (backup)"),
-        format!("{engine}（备用）"),
-    )
+    tr!("i18n.backup")
 }
 
 /// Deux raisons à la suite : « a ; b ».
 pub fn then() -> &'static str {
-    tr!(" ; ", "; ", "；")
+    tr!("common.semicolon")
 }
 
 pub fn no_mic() -> &'static str {
-    tr!("aucun micro trouvé", "no microphone found", "未找到麦克风")
+    tr!("i18n.no_microphone_found")
 }
 
 pub fn no_gemini_key() -> &'static str {
-    tr!(
-        "clé Gemini absente",
-        "Gemini key missing",
-        "缺少 Gemini 密钥",
-    )
+    tr!("i18n.gemini_key_missing")
 }
 
 /// Nom d'une langue de Pocket, comme dans les listes de langues.
@@ -227,10 +189,20 @@ mod tests {
         assert_eq!(detect(env(&[("LANG", "zh_CN.UTF-8")])), Ui::Zh);
         assert_eq!(detect(env(&[("LANG", "zh_TW.UTF-8")])), Ui::Zh);
         assert_eq!(detect(env(&[("LANG", "en_US.UTF-8")])), Ui::En);
-        assert_eq!(detect(env(&[("LANG", "de_DE.UTF-8")])), Ui::En);
+        for (locale, lang) in [
+            ("es_ES.UTF-8", Ui::Es),
+            ("de_DE.UTF-8", Ui::De),
+            ("it_IT.UTF-8", Ui::It),
+            ("pt_BR.UTF-8", Ui::Pt),
+            ("ja_JP.UTF-8", Ui::Ja),
+            // Pas une langue de l'interface : l'anglais.
+            ("ko_KR.UTF-8", Ui::En),
+        ] {
+            assert_eq!(detect(env(&[("LANG", locale)])), lang);
+        }
         assert_eq!(detect(env(&[])), Ui::En);
         // LANGUAGE passe devant, première langue connue de la liste.
-        let vars = [("LANGUAGE", "de:zh_CN:fr"), ("LANG", "fr_FR.UTF-8")];
+        let vars = [("LANGUAGE", "ko:zh_CN:fr"), ("LANG", "fr_FR.UTF-8")];
         assert_eq!(detect(env(&vars)), Ui::Zh);
         // LC_ALL passe devant LANG, LC_MESSAGES aussi.
         let vars = [("LC_ALL", "fr_CA.UTF-8"), ("LANG", "en_US.UTF-8")];
@@ -248,8 +220,8 @@ mod tests {
     #[test]
     fn a_forced_language_wins_over_the_system() {
         let system = env(&[("LANG", "fr_FR.UTF-8")]);
-        assert_eq!(resolve(InterfaceLanguage::Zh, &system), Ui::Zh);
-        assert_eq!(resolve(InterfaceLanguage::En, &system), Ui::En);
+        assert_eq!(resolve(InterfaceLanguage::Forced(Ui::Zh), &system), Ui::Zh);
+        assert_eq!(resolve(InterfaceLanguage::Forced(Ui::En), &system), Ui::En);
         assert_eq!(resolve(InterfaceLanguage::Auto, &system), Ui::Fr);
     }
 
