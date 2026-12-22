@@ -12,11 +12,10 @@ use std::time::{Duration, Instant};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
-use pw::spa::pod::Pod;
 
 use voxbridge_core::config::OWN_APP_NAME;
 
-use crate::format;
+use crate::streams;
 use crate::thread::AudioError;
 
 /// Délai avant de retenter une reconnexion qui a échoué.
@@ -96,7 +95,8 @@ impl MicCapture {
     fn reconnect(&mut self) {
         // Un flux jamais reconnecté peut être déjà déconnecté : sans importance.
         let _ = self.stream.disconnect();
-        if connect(&self.stream, self.rate).is_ok() {
+        let input = spa::utils::Direction::Input;
+        if streams::connect(&self.stream, input, true, self.rate, 1).is_ok() {
             self.retry_at = None;
             self.stats.unplugged.store(false, Ordering::Relaxed);
             self.stats.replugs.fetch_add(1, Ordering::Relaxed);
@@ -104,20 +104,6 @@ impl MicCapture {
             self.retry_at = Some(Instant::now() + RETRY_AFTER);
         }
     }
-}
-
-fn connect(stream: &pw::stream::StreamRc, rate: u32) -> Result<(), AudioError> {
-    let format = format::f32(rate, 1);
-    let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
-    stream.connect(
-        spa::utils::Direction::Input,
-        None,
-        pw::stream::StreamFlags::AUTOCONNECT
-            | pw::stream::StreamFlags::MAP_BUFFERS
-            | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
-    Ok(())
 }
 
 /// `node_name` : nom de notre flux (un par emplacement) ; `target_id` : nœud
@@ -152,31 +138,23 @@ pub(crate) fn start(
             stats: stats.clone(),
         })
         .process(|stream, data| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let d = &mut buffer.datas_mut()[0];
-            let (offset, size) = (d.chunk().offset() as usize, d.chunk().size() as usize);
-            let Some(bytes) = d.data() else {
-                return;
-            };
-            let bytes = &bytes[offset.min(bytes.len())..(offset + size).min(bytes.len())];
-            let samples = bytes.as_chunks::<4>().0;
-            let n = samples.len().min(data.producer.slots());
-            if n > 0
-                && let Ok(chunk) = data.producer.write_chunk_uninit(n)
-            {
-                chunk.fill_from_iter(samples[..n].iter().map(|&b| f32::from_le_bytes(b)));
-            }
-            data.stats
-                .frames
-                .fetch_add(samples.len() as u64, Ordering::Relaxed);
-            data.stats
-                .overflow
-                .fetch_add((samples.len() - n) as u64, Ordering::Relaxed);
+            streams::capture(stream, |samples| {
+                let n = samples.len().min(data.producer.slots());
+                if n > 0
+                    && let Ok(chunk) = data.producer.write_chunk_uninit(n)
+                {
+                    chunk.fill_from_iter(samples[..n].iter().map(|&b| f32::from_le_bytes(b)));
+                }
+                data.stats
+                    .frames
+                    .fetch_add(samples.len() as u64, Ordering::Relaxed);
+                data.stats
+                    .overflow
+                    .fetch_add((samples.len() - n) as u64, Ordering::Relaxed);
+            });
         })
         .register()?;
-    connect(&stream, rate)?;
+    streams::connect(&stream, spa::utils::Direction::Input, true, rate, 1)?;
     Ok((
         MicCapture {
             stream,

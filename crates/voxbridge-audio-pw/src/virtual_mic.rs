@@ -9,11 +9,10 @@ use std::time::Instant;
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
-use pw::spa::pod::Pod;
 use voxbridge_core::config::{OWN_APP_NAME, VIRTUAL_MIC_NODE_NAME, virtual_mic_description};
 use voxbridge_core::playout::{PlayoutBuffer, PlayoutConfig, PlayoutStats};
 
-use crate::format;
+use crate::streams;
 use crate::thread::AudioError;
 
 /// Compteurs du tampon de sortie, lisibles depuis n'importe quel thread.
@@ -48,23 +47,6 @@ struct MicData {
     epoch: Instant,
 }
 
-/// Lit `n` échantillons du ring : dans `out` si fourni, sinon les jette.
-fn take(consumer: &mut rtrb::Consumer<f32>, n: usize, out: Option<&mut [u8]>) {
-    if n == 0 {
-        return;
-    }
-    let Ok(chunk) = consumer.read_chunk(n) else {
-        return;
-    };
-    if let Some(out) = out {
-        let (a, b) = chunk.as_slices();
-        for (dst, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(a.iter().chain(b)) {
-            *dst = s.to_le_bytes();
-        }
-    }
-    chunk.commit_all();
-}
-
 pub(crate) fn start(
     core: &pw::core::CoreRc,
     consumer: rtrb::Consumer<f32>,
@@ -92,47 +74,23 @@ pub(crate) fn start(
             epoch: Instant::now(),
         })
         .process(|stream, data| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let requested = buffer.requested() as usize;
-            let d = &mut buffer.datas_mut()[0];
-            let Some(slice) = d.data() else {
-                return;
-            };
-            let capacity = slice.len() / 4;
-            let n = if requested > 0 {
-                requested.min(capacity)
-            } else {
-                capacity.min(1024)
-            };
-            let now_ns = data.epoch.elapsed().as_nanos() as u64;
-            let plan = data.playout.plan(data.consumer.slots(), n, now_ns);
-            take(&mut data.consumer, plan.discard, None);
-            take(
-                &mut data.consumer,
-                plan.play,
-                Some(&mut slice[..plan.play * 4]),
-            );
-            slice[plan.play * 4..n * 4].fill(0);
-            data.counters
-                .delivered
-                .fetch_add(n as u64, Ordering::Relaxed);
-            data.counters
-                .store(data.playout.stats(), data.consumer.slots());
-            let chunk = d.chunk_mut();
-            *chunk.offset_mut() = 0;
-            *chunk.stride_mut() = 4;
-            *chunk.size_mut() = (n * 4) as u32;
+            streams::play(stream, 1, usize::MAX, |out| {
+                let n = out.len();
+                let now_ns = data.epoch.elapsed().as_nanos() as u64;
+                let plan = data.playout.plan(data.consumer.slots(), n, now_ns);
+                streams::read_into(&mut data.consumer, plan.discard, None::<&mut [f32]>, |s| s);
+                let played = Some(&mut out[..plan.play]);
+                streams::read_into(&mut data.consumer, plan.play, played, f32::to_le_bytes);
+                out[plan.play..].fill(0f32.to_le_bytes());
+                data.counters
+                    .delivered
+                    .fetch_add(n as u64, Ordering::Relaxed);
+                data.counters
+                    .store(data.playout.stats(), data.consumer.slots());
+            });
         })
         .register()?;
-    let format = format::f32(rate, 1);
-    let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
-    stream.connect(
-        spa::utils::Direction::Output,
-        None,
-        pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
+    let output = spa::utils::Direction::Output;
+    streams::connect(&stream, output, false, rate, 1)?;
     Ok((Box::new((stream, listener)), counters))
 }

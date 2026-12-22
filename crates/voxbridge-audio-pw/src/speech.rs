@@ -9,11 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
-use pw::spa::pod::Pod;
 use voxbridge_core::config::OWN_APP_NAME;
 use voxbridge_core::i18n::tr;
 
-use crate::format;
+use crate::streams;
 use crate::thread::{AudioError, Keepalive};
 
 /// `node.name` du flux de lecture.
@@ -103,62 +102,30 @@ pub(crate) fn start(
             playing: false,
         })
         .process(|stream, data| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let requested = buffer.requested() as usize;
-            let d = &mut buffer.datas_mut()[0];
-            let Some(slice) = d.data() else {
-                return;
-            };
-            let capacity = slice.len() / 4;
-            let n = if requested > 0 {
-                requested.min(capacity)
-            } else {
-                capacity.min(1024)
-            }
-            .min(SCRATCH);
-            let (play, underrun) = plan(
-                data.consumer.slots(),
-                n,
-                data.prefill,
-                data.input_done.load(Ordering::Acquire),
-                &mut data.playing,
-            );
-            let out = slice.as_chunks_mut::<4>().0;
-            if let Ok(chunk) = data.consumer.read_chunk(play) {
-                let (a, b) = chunk.as_slices();
-                for (dst, s) in out.iter_mut().zip(a.iter().chain(b)) {
-                    *dst = s.to_le_bytes();
+            streams::play(stream, 1, SCRATCH, |out| {
+                let n = out.len();
+                let (play, underrun) = plan(
+                    data.consumer.slots(),
+                    n,
+                    data.prefill,
+                    data.input_done.load(Ordering::Acquire),
+                    &mut data.playing,
+                );
+                let into = Some(&mut out[..play]);
+                streams::read_into(&mut data.consumer, play, into, f32::to_le_bytes);
+                out[play..].fill(0f32.to_le_bytes());
+                data.stats.played.fetch_add(play as u64, Ordering::Relaxed);
+                if underrun {
+                    data.stats.underruns.fetch_add(1, Ordering::Relaxed);
                 }
-                chunk.commit_all();
-            }
-            for dst in &mut out[play..n] {
-                *dst = 0f32.to_le_bytes();
-            }
-            data.stats.played.fetch_add(play as u64, Ordering::Relaxed);
-            if underrun {
-                data.stats.underruns.fetch_add(1, Ordering::Relaxed);
-            }
-            data.stats
-                .queued
-                .store(data.consumer.slots(), Ordering::Relaxed);
-            let chunk = d.chunk_mut();
-            *chunk.offset_mut() = 0;
-            *chunk.stride_mut() = 4;
-            *chunk.size_mut() = (n * 4) as u32;
+                data.stats
+                    .queued
+                    .store(data.consumer.slots(), Ordering::Relaxed);
+            });
         })
         .register()?;
-    let format = format::f32(rate, 1);
-    let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
-    stream.connect(
-        spa::utils::Direction::Output,
-        None,
-        pw::stream::StreamFlags::AUTOCONNECT
-            | pw::stream::StreamFlags::MAP_BUFFERS
-            | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
+    let output = spa::utils::Direction::Output;
+    streams::connect(&stream, output, true, rate, 1)?;
     Ok((Box::new((stream, listener)), stats))
 }
 

@@ -11,12 +11,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
-use pw::spa::pod::Pod;
 use voxbridge_core::config::OWN_APP_NAME;
 
-use crate::format;
 use crate::incoming::PortInfo;
 use crate::mic::CaptureStats;
+use crate::streams;
 use crate::thread::{AudioError, Keepalive, NodeInfo};
 
 /// Début du nom des nœuds de capture des écoutes (suivi de leur numéro).
@@ -171,40 +170,18 @@ impl SubtitleCapture {
                 stats: stats.clone(),
             })
             .process(|stream, data| {
-                let Some(mut buffer) = stream.dequeue_buffer() else {
-                    return;
-                };
-                let d = &mut buffer.datas_mut()[0];
-                let (offset, size) = (d.chunk().offset() as usize, d.chunk().size() as usize);
-                let Some(bytes) = d.data() else {
-                    return;
-                };
-                let bytes = &bytes[offset.min(bytes.len())..(offset + size).min(bytes.len())];
-                let samples = bytes.as_chunks::<4>().0;
-                let frames = samples.len() / CHANNELS;
-                let n = frames.min(data.producer.slots());
-                if n > 0
-                    && let Ok(chunk) = data.producer.write_chunk_uninit(n)
-                {
-                    chunk.fill_from_iter((0..n).map(|i| {
-                        let frame = &samples[i * CHANNELS..(i + 1) * CHANNELS];
-                        frame.iter().map(|&b| f32::from_le_bytes(b)).sum::<f32>() / CHANNELS as f32
-                    }));
-                }
-                let s = &data.stats.capture;
-                s.frames.fetch_add(frames as u64, Ordering::Relaxed);
-                s.overflow.fetch_add((frames - n) as u64, Ordering::Relaxed);
+                streams::capture(stream, |samples| {
+                    let (frames, lost) = streams::push_mono(&mut data.producer, samples, CHANNELS);
+                    let s = &data.stats.capture;
+                    s.frames.fetch_add(frames, Ordering::Relaxed);
+                    s.overflow.fetch_add(lost, Ordering::Relaxed);
+                });
             })
             .register()?;
-        let format = format::f32(rate, CHANNELS);
-        let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
-        // Sans AUTOCONNECT : seuls nos liens vers l'application l'alimentent.
-        stream.connect(
-            spa::utils::Direction::Input,
-            None,
-            pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS,
-            &mut params,
-        )?;
+        // Sans branchement d'office : seuls nos liens vers l'application
+        // l'alimentent.
+        let input = spa::utils::Direction::Input;
+        streams::connect(&stream, input, false, rate, CHANNELS)?;
         Ok((
             Self {
                 app,

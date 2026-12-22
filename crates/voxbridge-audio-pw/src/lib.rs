@@ -9,6 +9,7 @@ mod format;
 mod incoming;
 mod mic;
 mod speech;
+mod streams;
 mod thread;
 mod virtual_mic;
 

@@ -214,6 +214,24 @@ impl PwThread {
         self.request(Command::DefaultSource)
     }
 
+    /// Capture le micro `target` dans l'emplacement `slot`.
+    fn mic(
+        &self,
+        slot: MicSlot,
+        target: &str,
+        rate: u32,
+        producer: rtrb::Producer<f32>,
+    ) -> Result<Arc<CaptureStats>, AudioError> {
+        let target = target.to_owned();
+        self.request(|reply| Command::StartMic {
+            slot,
+            target,
+            rate,
+            producer,
+            reply,
+        })?
+    }
+
     /// Capture le micro `target` (`node.name`) en F32 mono à `rate` Hz.
     pub fn start_mic(
         &self,
@@ -221,14 +239,7 @@ impl PwThread {
         rate: u32,
         producer: rtrb::Producer<f32>,
     ) -> Result<Arc<CaptureStats>, AudioError> {
-        let target = target.to_owned();
-        self.request(|reply| Command::StartMic {
-            slot: MicSlot::Outgoing,
-            target,
-            rate,
-            producer,
-            reply,
-        })?
+        self.mic(MicSlot::Outgoing, target, rate, producer)
     }
 
     /// Capture le micro `target` pour la dictée, à côté de celui du sens
@@ -239,14 +250,7 @@ impl PwThread {
         rate: u32,
         producer: rtrb::Producer<f32>,
     ) -> Result<Arc<CaptureStats>, AudioError> {
-        let target = target.to_owned();
-        self.request(|reply| Command::StartMic {
-            slot: MicSlot::Dictation,
-            target,
-            rate,
-            producer,
-            reply,
-        })?
+        self.mic(MicSlot::Dictation, target, rate, producer)
     }
 
     pub fn stop_dictation_mic(&self) -> Result<(), AudioError> {
@@ -261,14 +265,7 @@ impl PwThread {
         rate: u32,
         producer: rtrb::Producer<f32>,
     ) -> Result<Arc<CaptureStats>, AudioError> {
-        let target = target.to_owned();
-        self.request(|reply| Command::StartMic {
-            slot: MicSlot::Subtitles,
-            target,
-            rate,
-            producer,
-            reply,
-        })?
+        self.mic(MicSlot::Subtitles, target, rate, producer)
     }
 
     pub fn stop_subtitle_mic(&self) -> Result<(), AudioError> {
@@ -779,6 +776,28 @@ fn run(
     let streams: Rc<RefCell<Vec<Keepalive>>> = Rc::default();
     // Lecture à voix haute, indépendante des deux sens de traduction.
     let speech: Rc<RefCell<Option<Keepalive>>> = Rc::default();
+    // Arrête tous les flux et rend aux applications leur routage.
+    let release = {
+        let (g, m, sess, mic_c, subs_c, s, speech_c, closing_c) = (
+            graph.clone(),
+            metadata.clone(),
+            session.clone(),
+            mic.clone(),
+            subtitles.clone(),
+            streams.clone(),
+            speech.clone(),
+            closing.clone(),
+        );
+        move || {
+            finish_closing(&g, &closing_c, true);
+            stop_session(&m, &sess);
+            *mic_c.borrow_mut() = Mics::default();
+            subs_c.borrow_mut().running.clear();
+            s.borrow_mut().clear();
+            *speech_c.borrow_mut() = None;
+        }
+    };
+    let release_c = release.clone();
     let speech_c = speech.clone();
     let (ml, core_c, g, s, m, sess, mic_c, closing_c, subs_c) = (
         mainloop.clone(),
@@ -967,21 +986,11 @@ fn run(
         }
         Command::StopIncoming(reply) => begin_stop_incoming(&m, &sess, &g, &closing_c, reply),
         Command::StopStreams(reply) => {
-            finish_closing(&g, &closing_c, true);
-            stop_session(&m, &sess);
-            *mic_c.borrow_mut() = Mics::default();
-            subs_c.borrow_mut().running.clear();
-            s.borrow_mut().clear();
-            *speech_c.borrow_mut() = None;
+            release_c();
             let _ = reply.send(());
         }
         Command::Quit => {
-            finish_closing(&g, &closing_c, true);
-            stop_session(&m, &sess);
-            *mic_c.borrow_mut() = Mics::default();
-            subs_c.borrow_mut().running.clear();
-            s.borrow_mut().clear();
-            *speech_c.borrow_mut() = None;
+            release_c();
             ml.quit();
         }
     });
@@ -1000,11 +1009,7 @@ fn run(
     let _ = ready.send(Ok(cleaned));
     mainloop.run();
     // Après `Quit` ou une perte de connexion : défaire ce qui resterait.
-    finish_closing(&graph, &closing, true);
-    stop_session(&metadata, &session);
-    *mic.borrow_mut() = Mics::default();
-    streams.borrow_mut().clear();
-    *speech.borrow_mut() = None;
+    release();
     // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
     let _ = roundtrip(&mainloop, &core, &lost);
 }

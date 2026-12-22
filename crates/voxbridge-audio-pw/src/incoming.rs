@@ -19,14 +19,13 @@ use std::time::Instant;
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
-use pw::spa::pod::Pod;
 use voxbridge_core::config::{OWN_APP_NAME, OriginalMix};
 use voxbridge_core::mix::{self, CaptureMethod, Ducker, DuckerTiming};
 use voxbridge_core::playout::{PlayoutBuffer, PlayoutConfig};
 
 use crate::app_capture::{DirectLinks, app_streams};
-use crate::format;
 use crate::mic::CaptureStats;
+use crate::streams;
 use crate::thread::{AudioError, Keepalive, NodeInfo};
 use crate::virtual_mic::PlayoutCounters;
 
@@ -275,14 +274,14 @@ fn start_engine_capture(
     stats: Arc<IncomingStats>,
 ) -> Result<Keepalive, AudioError> {
     let mut props = group_props(CAPTURE_NODE, "Capture");
-    let (channels, flags) = match method {
+    let (channels, autoconnect) = match method {
         CaptureMethod::NullSinkRedirect => {
             props.insert(*pw::keys::TARGET_OBJECT, REDIRECT_SINK);
             props.insert(*pw::keys::STREAM_CAPTURE_SINK, "true");
             props.insert(*pw::keys::NODE_DONT_RECONNECT, "true");
-            (1, pw::stream::StreamFlags::AUTOCONNECT)
+            (1, true)
         }
-        CaptureMethod::DirectLinks => (2, pw::stream::StreamFlags::empty()),
+        CaptureMethod::DirectLinks => (2, false),
     };
     let stream = pw::stream::StreamRc::new(core.clone(), "voxbridge-capture-appli", props)?;
     let listener = stream
@@ -292,40 +291,16 @@ fn start_engine_capture(
             stats,
         })
         .process(|stream, data| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let d = &mut buffer.datas_mut()[0];
-            let (offset, size) = (d.chunk().offset() as usize, d.chunk().size() as usize);
-            let Some(bytes) = d.data() else {
-                return;
-            };
-            let bytes = &bytes[offset.min(bytes.len())..(offset + size).min(bytes.len())];
-            let samples = bytes.as_chunks::<4>().0;
-            let frames = samples.len() / data.channels;
-            let n = frames.min(data.producer.slots());
-            if n > 0
-                && let Ok(chunk) = data.producer.write_chunk_uninit(n)
-            {
-                let channels = data.channels;
-                chunk.fill_from_iter((0..n).map(|i| {
-                    let frame = &samples[i * channels..(i + 1) * channels];
-                    frame.iter().map(|&b| f32::from_le_bytes(b)).sum::<f32>() / channels as f32
-                }));
-            }
-            let s = &data.stats.capture;
-            s.frames.fetch_add(frames as u64, Ordering::Relaxed);
-            s.overflow.fetch_add((frames - n) as u64, Ordering::Relaxed);
+            streams::capture(stream, |samples| {
+                let (frames, lost) = streams::push_mono(&mut data.producer, samples, data.channels);
+                let s = &data.stats.capture;
+                s.frames.fetch_add(frames, Ordering::Relaxed);
+                s.overflow.fetch_add(lost, Ordering::Relaxed);
+            });
         })
         .register()?;
-    let format = format::f32(setup.engine_rate, channels);
-    let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
-    stream.connect(
-        spa::utils::Direction::Input,
-        None,
-        flags | pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
+    let input = spa::utils::Direction::Input;
+    streams::connect(&stream, input, autoconnect, setup.engine_rate, channels)?;
     Ok(Box::new((stream, listener)))
 }
 
@@ -374,55 +349,38 @@ fn start_translation_playback(
             epoch: Instant::now(),
         })
         .process(|stream, data| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let requested = buffer.requested() as usize;
-            let d = &mut buffer.datas_mut()[0];
-            let Some(slice) = d.data() else {
-                return;
-            };
-            let n = frames_to_fill(requested, slice.len() / 4).min(SCRATCH);
-            let plan = data.playout.plan(
-                data.consumer.slots(),
-                n,
-                data.epoch.elapsed().as_nanos() as u64,
-            );
-            read_into(&mut data.consumer, plan.discard, None);
-            let out = &mut data.scratch[..n];
-            read_into(&mut data.consumer, plan.play, Some(&mut out[..plan.play]));
-            out[plan.play..].fill(0.0);
-            if let Some(ducker) = &mut data.ducker {
-                ducker.set_floor(f32::from_bits(
-                    data.stats.duck_floor.load(Ordering::Relaxed),
-                ));
-                let gain = ducker.advance(out);
-                data.stats
-                    .duck_gain
-                    .store(gain.to_bits(), Ordering::Relaxed);
-            }
-            for (dst, s) in slice.as_chunks_mut::<4>().0.iter_mut().zip(out.iter()) {
-                *dst = s.to_le_bytes();
-            }
-            let counters = &data.stats.translation;
-            counters.delivered.fetch_add(n as u64, Ordering::Relaxed);
-            counters.store(data.playout.stats(), data.consumer.slots());
-            let chunk = d.chunk_mut();
-            *chunk.offset_mut() = 0;
-            *chunk.stride_mut() = 4;
-            *chunk.size_mut() = (n * 4) as u32;
+            streams::play(stream, 1, SCRATCH, |out| {
+                let n = out.len();
+                let plan = data.playout.plan(
+                    data.consumer.slots(),
+                    n,
+                    data.epoch.elapsed().as_nanos() as u64,
+                );
+                streams::read_into(&mut data.consumer, plan.discard, None::<&mut [f32]>, |s| s);
+                let mixed = &mut data.scratch[..n];
+                let played = Some(&mut mixed[..plan.play]);
+                streams::read_into(&mut data.consumer, plan.play, played, |s| s);
+                mixed[plan.play..].fill(0.0);
+                if let Some(ducker) = &mut data.ducker {
+                    ducker.set_floor(f32::from_bits(
+                        data.stats.duck_floor.load(Ordering::Relaxed),
+                    ));
+                    let gain = ducker.advance(mixed);
+                    data.stats
+                        .duck_gain
+                        .store(gain.to_bits(), Ordering::Relaxed);
+                }
+                for (dst, s) in out.iter_mut().zip(mixed.iter()) {
+                    *dst = s.to_le_bytes();
+                }
+                let counters = &data.stats.translation;
+                counters.delivered.fetch_add(n as u64, Ordering::Relaxed);
+                counters.store(data.playout.stats(), data.consumer.slots());
+            });
         })
         .register()?;
-    let format = format::f32(setup.translation_rate, 1);
-    let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
-    stream.connect(
-        spa::utils::Direction::Output,
-        None,
-        pw::stream::StreamFlags::AUTOCONNECT
-            | pw::stream::StreamFlags::MAP_BUFFERS
-            | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
+    let output = spa::utils::Direction::Output;
+    streams::connect(&stream, output, true, setup.translation_rate, 1)?;
     Ok(Box::new((stream, listener)))
 }
 
@@ -459,41 +417,25 @@ fn start_original_replay(
             stats: stats.clone(),
         })
         .process(|stream, data| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let d = &mut buffer.datas_mut()[0];
-            let (offset, size) = (d.chunk().offset() as usize, d.chunk().size() as usize);
-            let Some(bytes) = d.data() else {
-                return;
-            };
-            let bytes = &bytes[offset.min(bytes.len())..(offset + size).min(bytes.len())];
-            let samples = bytes.as_chunks::<4>().0;
-            // Trames entières seulement, pour ne jamais décaler les canaux.
-            let n =
-                (samples.len().min(data.producer.slots()) / ORIGINAL_CHANNELS) * ORIGINAL_CHANNELS;
-            if n > 0
-                && let Ok(chunk) = data.producer.write_chunk_uninit(n)
-            {
-                chunk.fill_from_iter(samples[..n].iter().map(|&b| f32::from_le_bytes(b)));
-            }
-            if n < samples.len() {
-                data.stats
-                    .original_capture_overflow
-                    .fetch_add((samples.len() - n) as u64, Ordering::Relaxed);
-            }
+            streams::capture(stream, |samples| {
+                // Trames entières seulement, pour ne jamais décaler les canaux.
+                let n = (samples.len().min(data.producer.slots()) / ORIGINAL_CHANNELS)
+                    * ORIGINAL_CHANNELS;
+                if n > 0
+                    && let Ok(chunk) = data.producer.write_chunk_uninit(n)
+                {
+                    chunk.fill_from_iter(samples[..n].iter().map(|&b| f32::from_le_bytes(b)));
+                }
+                if n < samples.len() {
+                    data.stats
+                        .original_capture_overflow
+                        .fetch_add((samples.len() - n) as u64, Ordering::Relaxed);
+                }
+            });
         })
         .register()?;
-    let format = format::f32(ORIGINAL_RATE, ORIGINAL_CHANNELS);
-    let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
-    capture.connect(
-        spa::utils::Direction::Input,
-        None,
-        pw::stream::StreamFlags::AUTOCONNECT
-            | pw::stream::StreamFlags::MAP_BUFFERS
-            | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
+    let input = spa::utils::Direction::Input;
+    streams::connect(&capture, input, true, ORIGINAL_RATE, ORIGINAL_CHANNELS)?;
 
     // Deux quanta d'avance (~43 ms) : absorbe l'ordre d'exécution des deux flux
     // et, si les horloges différaient malgré node.group, une dérive lente.
@@ -513,84 +455,44 @@ fn start_original_replay(
             epoch: Instant::now(),
         })
         .process(|stream, data| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let requested = buffer.requested() as usize;
-            let d = &mut buffer.datas_mut()[0];
-            let Some(slice) = d.data() else {
-                return;
-            };
-            let capacity = slice.len() / (4 * ORIGINAL_CHANNELS);
-            let n = frames_to_fill(requested, capacity).min(SCRATCH / ORIGINAL_CHANNELS);
-            let plan = data.playout.plan(
-                data.consumer.slots() / ORIGINAL_CHANNELS,
-                n,
-                data.epoch.elapsed().as_nanos() as u64,
-            );
-            let out = &mut data.scratch[..n * ORIGINAL_CHANNELS];
-            read_into(&mut data.consumer, plan.discard * ORIGINAL_CHANNELS, None);
-            let played = plan.play * ORIGINAL_CHANNELS;
-            read_into(&mut data.consumer, played, Some(&mut out[..played]));
-            out[played..].fill(0.0);
-            let target = data.stats.duck_gain();
-            mix::apply_gain_ramp(out, ORIGINAL_CHANNELS, data.gain, target);
-            data.gain = target;
-            for (dst, s) in slice.as_chunks_mut::<4>().0.iter_mut().zip(out.iter()) {
-                *dst = s.to_le_bytes();
-            }
-            let counters = &data.stats.original;
-            counters.delivered.fetch_add(n as u64, Ordering::Relaxed);
-            counters.store(
-                data.playout.stats(),
-                data.consumer.slots() / ORIGINAL_CHANNELS,
-            );
-            let chunk = d.chunk_mut();
-            *chunk.offset_mut() = 0;
-            *chunk.stride_mut() = (4 * ORIGINAL_CHANNELS) as i32;
-            *chunk.size_mut() = (n * 4 * ORIGINAL_CHANNELS) as u32;
+            let max = SCRATCH / ORIGINAL_CHANNELS;
+            streams::play(stream, ORIGINAL_CHANNELS, max, |out| {
+                let n = out.len() / ORIGINAL_CHANNELS;
+                let plan = data.playout.plan(
+                    data.consumer.slots() / ORIGINAL_CHANNELS,
+                    n,
+                    data.epoch.elapsed().as_nanos() as u64,
+                );
+                let discarded = plan.discard * ORIGINAL_CHANNELS;
+                streams::read_into(&mut data.consumer, discarded, None::<&mut [f32]>, |s| s);
+                let mixed = &mut data.scratch[..n * ORIGINAL_CHANNELS];
+                let played = plan.play * ORIGINAL_CHANNELS;
+                let into = Some(&mut mixed[..played]);
+                streams::read_into(&mut data.consumer, played, into, |s| s);
+                mixed[played..].fill(0.0);
+                let target = data.stats.duck_gain();
+                mix::apply_gain_ramp(mixed, ORIGINAL_CHANNELS, data.gain, target);
+                data.gain = target;
+                for (dst, s) in out.iter_mut().zip(mixed.iter()) {
+                    *dst = s.to_le_bytes();
+                }
+                let counters = &data.stats.original;
+                counters.delivered.fetch_add(n as u64, Ordering::Relaxed);
+                counters.store(
+                    data.playout.stats(),
+                    data.consumer.slots() / ORIGINAL_CHANNELS,
+                );
+            });
         })
         .register()?;
-    let mut params = [Pod::from_bytes(&format).expect("pod de format valide")];
-    playback.connect(
-        spa::utils::Direction::Output,
-        None,
-        pw::stream::StreamFlags::AUTOCONNECT
-            | pw::stream::StreamFlags::MAP_BUFFERS
-            | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
+    let output = spa::utils::Direction::Output;
+    streams::connect(&playback, output, true, ORIGINAL_RATE, ORIGINAL_CHANNELS)?;
     Ok(Box::new((
         capture,
         capture_listener,
         playback,
         playback_listener,
     )))
-}
-
-/// Trames à produire : celles demandées, sinon une valeur raisonnable.
-fn frames_to_fill(requested: usize, capacity: usize) -> usize {
-    if requested > 0 {
-        requested.min(capacity)
-    } else {
-        capacity.min(1024)
-    }
-}
-
-/// Lit `n` échantillons du ring dans `out`, ou les jette si `out` est `None`.
-fn read_into(consumer: &mut rtrb::Consumer<f32>, n: usize, out: Option<&mut [f32]>) {
-    if n == 0 {
-        return;
-    }
-    let Ok(chunk) = consumer.read_chunk(n) else {
-        return;
-    };
-    if let Some(out) = out {
-        let (a, b) = chunk.as_slices();
-        out[..a.len()].copy_from_slice(a);
-        out[a.len()..a.len() + b.len()].copy_from_slice(b);
-    }
-    chunk.commit_all();
 }
 
 // ------------------------------------------------- état de redirection (M1)
@@ -654,28 +556,6 @@ pub(crate) fn clean_stale_redirects(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn frames_to_fill_prefers_requested() {
-        assert_eq!(frames_to_fill(480, 8_192), 480);
-        assert_eq!(frames_to_fill(10_000, 8_192), 8_192);
-        assert_eq!(frames_to_fill(0, 8_192), 1_024);
-    }
-
-    #[test]
-    fn read_into_handles_wraparound_and_discard() {
-        let (mut p, mut c) = rtrb::RingBuffer::new(4);
-        for v in [1.0, 2.0, 3.0] {
-            p.push(v).unwrap();
-        }
-        read_into(&mut c, 2, None);
-        for v in [4.0, 5.0, 6.0] {
-            p.push(v).unwrap();
-        }
-        let mut out = [0.0; 4];
-        read_into(&mut c, 4, Some(&mut out));
-        assert_eq!(out, [3.0, 4.0, 5.0, 6.0]);
-    }
 
     #[test]
     fn state_format_roundtrip() {
