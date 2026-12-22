@@ -67,9 +67,6 @@ pub fn parse_number(text: &str) -> Option<f64> {
     text.trim().replace(',', ".").parse().ok()
 }
 
-/// Le texte contient du chinois, du japonais ou du coréen (idéogrammes,
-/// kana, hangûl, ponctuation pleine chasse) : la police CJK doit être
-/// chargée pour l'afficher (elle couvre les trois).
 /// Caractère d'une écriture sans espaces entre les mots (chinois, japonais) :
 /// on peut couper ou joindre un texte avant ou après lui.
 pub fn unspaced(c: char) -> bool {
@@ -83,6 +80,9 @@ pub fn unspaced(c: char) -> bool {
         | 0x20000..=0x2FA1F) // extensions B et suivantes
 }
 
+/// Le texte contient du chinois, du japonais ou du coréen (idéogrammes,
+/// kana, hangûl, ponctuation pleine chasse) : la police CJK doit être
+/// chargée pour l'afficher (elle couvre les trois).
 pub fn has_cjk(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(c as u32,

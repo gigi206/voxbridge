@@ -2128,12 +2128,12 @@ mod tests {
         assert_eq!(a.press(&t, 6.0), Action::Show(later.id));
     }
 
-    /// Vecteurs : `TZ=America/Los_Angeles date -d @…` (tzdata du système).
     /// Date (année, mois, jour) à l'heure du Pacifique.
     fn pacific_date(unix: i64) -> (i64, u32, u32) {
         civil_from_days(quota_day(unix))
     }
 
+    /// Vecteurs : `TZ=America/Los_Angeles date -d @…` (tzdata du système).
     #[test]
     fn quota_days_follow_pacific_time() {
         let cases = [
