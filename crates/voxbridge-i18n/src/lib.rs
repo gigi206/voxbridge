@@ -53,6 +53,25 @@ pub fn set(lang: Ui) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
 }
 
+/// Nom, en français, de la langue dans laquelle les modèles doivent répondre
+/// à une interface en `lang` (leurs consignes sont écrites en français).
+pub fn answer_language(lang: Ui) -> &'static str {
+    let code = match lang.tag() {
+        "pt" => "pt-BR",
+        "zh" => "zh-Hans",
+        tag => tag,
+    };
+    translated_name(Ui::Fr, code)
+        .or_else(|| spoken_name(Ui::Fr, code))
+        .unwrap_or_else(|| lang.native_name())
+}
+
+/// `prompt`, qui demande une réponse « en français », dans la langue en
+/// service ; en français, il part au caractère près.
+pub fn in_answer_language(prompt: &str) -> String {
+    prompt.replace("en français", &format!("en {}", answer_language(ui())))
+}
+
 /// Variable d'environnement qui donne la langue aux processus enfants.
 pub const CHILD_ENV: &str = "VOXBRIDGE_UI_LANG";
 
@@ -94,6 +113,23 @@ pub fn seconds(value: f64, decimals: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_language_is_named_in_french_for_the_models() {
+        assert_eq!(
+            super::Ui::ALL.map(super::answer_language),
+            [
+                "français",
+                "anglais",
+                "espagnol",
+                "allemand",
+                "italien",
+                "portugais du Brésil",
+                "chinois simplifié",
+                "japonais",
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]

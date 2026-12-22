@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use voxbridge_core::assistant::{DailyCalls, RawCard, quota_day};
-use voxbridge_core::i18n::tr;
+use voxbridge_core::i18n::{self, tr};
 
 use crate::session::redact;
 use crate::text::{TextError, http_error, refuses_thinking, thinking_allowed};
@@ -76,6 +76,16 @@ directement ce que Moi peut dire à voix haute : une ou deux phrases courtes et 
 sans préambule ni mise en forme. Si la dernière réplique contient une erreur factuelle, corrige-la \
 d'abord.";
 
+/// [`CARDS_SYSTEM`] dans la langue de l'interface.
+fn cards_system() -> String {
+    i18n::in_answer_language(CARDS_SYSTEM)
+}
+
+/// [`ASK_SYSTEM`] dans la langue de l'interface.
+fn ask_system() -> String {
+    i18n::in_answer_language(ASK_SYSTEM)
+}
+
 fn cards_schema() -> Value {
     json!({
         "type": "object",
@@ -104,7 +114,7 @@ pub fn cards_body(prompt: &str, minimal_thinking: bool) -> String {
     json!({
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": generation,
-        "systemInstruction": {"parts": [{"text": CARDS_SYSTEM}]},
+        "systemInstruction": {"parts": [{"text": cards_system()}]},
     })
     .to_string()
 }
@@ -123,7 +133,7 @@ pub fn chat_cards_body(model: &str, prompt: &str) -> String {
     json!({
         "model": model,
         "messages": [
-            {"role": "system", "content": CARDS_SYSTEM},
+            {"role": "system", "content": cards_system()},
             {"role": "user", "content": prompt},
         ],
         "response_format": {"type": "json_schema", "json_schema": {
@@ -137,7 +147,7 @@ pub fn chat_cards_body(model: &str, prompt: &str) -> String {
 
 /// Corps de la demande « à dire » à un service compatible OpenAI (E9).
 pub fn chat_ask_body(model: &str, prompt: &str) -> String {
-    chat_text_body(model, ASK_SYSTEM, ASK_MAX_TOKENS, prompt)
+    chat_text_body(model, &ask_system(), ASK_MAX_TOKENS, prompt)
 }
 
 fn chat_text_body(model: &str, system: &str, max_tokens: u32, prompt: &str) -> String {
@@ -166,7 +176,7 @@ pub fn anthropic_cards_body(model: &str, prompt: &str) -> String {
     json!({
         "model": model,
         "max_tokens": RECAP_MAX_TOKENS,
-        "system": CARDS_SYSTEM,
+        "system": cards_system(),
         "messages": [{"role": "user", "content": prompt}],
         "output_config": {"format": {
             "type": "json_schema",
@@ -189,7 +199,7 @@ fn anthropic_text_body(model: &str, system: &str, max_tokens: u32, prompt: &str)
 
 /// Corps de la demande « à dire ».
 pub fn ask_body(prompt: &str, minimal_thinking: bool) -> String {
-    text_body(ASK_SYSTEM, ASK_MAX_TOKENS, prompt, minimal_thinking)
+    text_body(&ask_system(), ASK_MAX_TOKENS, prompt, minimal_thinking)
 }
 
 fn text_body(system: &str, max_tokens: u32, prompt: &str, minimal_thinking: bool) -> String {
@@ -558,7 +568,7 @@ impl Client {
         cancel: &AtomicBool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<String, TextError> {
-        self.stream(ASK_SYSTEM, ASK_MAX_TOKENS, prompt, cancel, on_text)
+        self.stream(&ask_system(), ASK_MAX_TOKENS, prompt, cancel, on_text)
             .map(|(text, _)| text)
     }
 
@@ -1015,6 +1025,9 @@ mod tests {
         assert_eq!(ask["systemInstruction"]["parts"][0]["text"], ASK_SYSTEM);
         assert!(CARDS_SYSTEM.contains("Analyse seulement les nouvelles répliques indiquées"));
         assert!(ASK_SYSTEM.ends_with("corrige-la d'abord."));
+        // La langue demandée se remplace : une seule mention par consigne.
+        assert_eq!(CARDS_SYSTEM.matches("en français").count(), 1);
+        assert_eq!(ASK_SYSTEM.matches("en français").count(), 1);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use voxbridge_core::config::{EndpointError, TextEndpoint};
-use voxbridge_core::recap::{Line, Request, SYSTEM};
+use voxbridge_core::recap::{Line, Request, system};
 use voxbridge_gemini::assist::{Client, Target};
 
 use crate::assistant::{TextAccess, save_calls, shared_calls};
@@ -50,8 +50,9 @@ impl Recap {
         let cancel = Arc::new(AtomicBool::new(false));
         let Request { prompt, lines } = request;
         let (out, stop) = (answer.clone(), cancel.clone());
+        let system = system();
         std::thread::spawn(move || {
-            let result = run(SYSTEM, &prompt, &chain, &stop, &mut |piece| {
+            let result = run(&system, &prompt, &chain, &stop, &mut |piece| {
                 lock(&out).text.push_str(piece);
                 notify();
             });
