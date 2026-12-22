@@ -6,9 +6,10 @@ use voxbridge_core::engine::EngineStatus;
 
 use crate::flow_text;
 use crate::flows::FlowStats;
-use crate::gui::VoxApp;
+use crate::gui::chain::ChainState;
 use crate::gui::conversation_page::history_lines;
 use crate::gui::subtitles::history_of;
+use crate::gui::{VoxApp, short_window};
 use crate::i18n::{number, tr};
 use crate::icons;
 use crate::kit;
@@ -104,6 +105,42 @@ impl VoxApp {
             ui.add_space(8.0);
             kit::callout(ui, pal().warn, &tr!("chain.subtitles_cant_be_shown"));
         }
+    }
+
+    /// La chaîne d'un sens (`chain`), ce qui lui manque et ses phrases
+    /// (`empty` : voir [`VoxApp::live_section`]). Fenêtre basse et séance en
+    /// marche, ou en échec : les phrases passent avant la chaîne, sans quoi
+    /// il faudrait défiler pour les lire.
+    pub(in crate::gui) fn chain_and_sentences(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        side: Side,
+        cs: &ChainState,
+        empty: Option<&str>,
+        chain: impl FnOnce(&mut VoxApp, &mut Ui),
+    ) {
+        let flow = self.flow_ui(side);
+        let active = flow.running() || flow.stopping || flow.restart_pending;
+        let shown = empty.is_some() || flow.running() || flow.error.is_some();
+        if short_window(ctx) && (active || flow.error.is_some()) {
+            let top = ui.cursor().top();
+            self.chain_status(ui, ctx, cs);
+            if ui.cursor().top() > top {
+                ui.add_space(12.0);
+            }
+            self.live_section(ui, side, empty);
+            ui.add_space(26.0);
+            chain(self, ui);
+            return;
+        }
+        chain(self, ui);
+        ui.add_space(12.0);
+        self.chain_status(ui, ctx, cs);
+        if shown {
+            ui.add_space(26.0);
+        }
+        self.live_section(ui, side, empty);
     }
 
     /// Phrases entendues et traduites, avec l'heure ; `empty` : ce que dit

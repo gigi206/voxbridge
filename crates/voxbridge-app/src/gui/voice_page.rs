@@ -40,20 +40,16 @@ impl VoxApp {
         self.page_header(ui, ctx, Side::Outgoing, title, cs.blocked);
         ui.add_space(22.0);
         let locked = self.outgoing.stopping || self.outgoing.restart_pending;
-        ui.add_enabled_ui(!locked, |ui| {
-            self.voice_languages(ui, hibiki);
-            ui.add_space(14.0);
-            let tiles = self.voice_tiles(&cs);
-            self.draw_chain(ui, &cs, &tiles, VoxApp::voice_list);
-        });
-        ui.add_space(12.0);
-        self.chain_status(ui, ctx, &cs);
         let empty = (!hibiki).then(|| tr!("voice_page.what_you_say_and_its_translation"));
         let shown = empty.is_some() || self.outgoing.running() || self.outgoing.error.is_some();
-        if shown {
-            ui.add_space(26.0);
-        }
-        self.live_section(ui, Side::Outgoing, empty);
+        self.chain_and_sentences(ui, ctx, Side::Outgoing, &cs, empty, |app, ui| {
+            ui.add_enabled_ui(!locked, |ui| {
+                app.voice_languages(ui, hibiki);
+                ui.add_space(14.0);
+                let tiles = app.voice_tiles(&cs);
+                app.draw_chain(ui, &cs, &tiles, VoxApp::voice_list);
+            });
+        });
         ui.add_space(if shown { 26.0 } else { 18.0 });
         kit::group(ui, |ui| {
             self.screen_row(ui, Side::Outgoing);

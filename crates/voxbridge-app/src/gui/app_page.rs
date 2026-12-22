@@ -41,21 +41,16 @@ impl VoxApp {
         self.page_header(ui, ctx, Side::Incoming, title, cs.blocked);
         ui.add_space(22.0);
         let locked = self.incoming.stopping || self.incoming.restart_pending;
-        ui.add_enabled_ui(!locked, |ui| {
-            self.app_mode_and_languages(ui, &cs.chain);
-            ui.add_space(14.0);
-            let tiles = self.tiles(&cs);
-            self.draw_chain(ui, &cs, &tiles, VoxApp::app_list);
-        });
-        ui.add_space(12.0);
-        self.chain_status(ui, ctx, &cs);
         // Les phrases avant les réglages : c'est ce qu'on regarde en marche.
-        ui.add_space(26.0);
-        self.live_section(
-            ui,
-            Side::Incoming,
-            Some(tr!("app_page.sentences_heard_and_their_translation_will")),
-        );
+        let empty = Some(tr!("app_page.sentences_heard_and_their_translation_will"));
+        self.chain_and_sentences(ui, ctx, Side::Incoming, &cs, empty, |app, ui| {
+            ui.add_enabled_ui(!locked, |ui| {
+                app.app_mode_and_languages(ui, &cs.chain);
+                ui.add_space(14.0);
+                let tiles = app.tiles(&cs);
+                app.draw_chain(ui, &cs, &tiles, VoxApp::app_list);
+            });
+        });
         ui.add_space(26.0);
         self.app_options(ui);
     }
