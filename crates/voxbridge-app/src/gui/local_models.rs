@@ -617,7 +617,7 @@ impl VoxApp {
                     Some(dictation_uses())
                 } else {
                     self.subtitles_use(m).then_some(crate::i18n::tr!(
-                        "local_models.the_subtitles_use_it_stop_them"
+                        "local_models.the_conversation_uses_it_stop_it"
                     ))
                 }
             }
@@ -628,7 +628,7 @@ impl VoxApp {
             LocalModel::HyMt3 => self
                 .subtitles_translate_locally()
                 .then_some(crate::i18n::tr!(
-                    "local_models.the_subtitles_use_it_stop_them"
+                    "local_models.the_conversation_uses_it_stop_it"
                 )),
             // Un llama-server d'un autre programme passe avant celui de voxbridge.
             LocalModel::LlamaCpp
@@ -644,7 +644,7 @@ impl VoxApp {
             LocalModel::LlamaCpp => {
                 if self.subtitles_translate_locally() {
                     Some(crate::i18n::tr!(
-                        "local_models.the_subtitles_use_it_stop_them"
+                        "local_models.the_conversation_uses_it_stop_it"
                     ))
                 } else {
                     (self.assistant.busy() && self.triage_runs_d3_mini()).then_some(

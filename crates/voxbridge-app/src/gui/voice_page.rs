@@ -2,7 +2,7 @@
 //! « Micro traduit », à choisir dans l'appli d'appel. Chaîne, listes de
 //! choix et phrases : [`super::chain`].
 
-use eframe::egui::{self, Color32, Margin, RichText, Ui, vec2};
+use eframe::egui::{self, Color32, Margin, RichText, Ui};
 use voxbridge_core::catalog::{Activity, EngineId, Slot};
 use voxbridge_core::config::{EngineKind, HIBIKI_CFG_RANGE, Side, virtual_mic_description};
 
@@ -14,8 +14,6 @@ use crate::kit;
 use crate::theme::{pal, regular};
 
 const ACTIVITY: Activity = Activity::MyVoice;
-/// Largeur d'une liste de langues.
-const LANG_W: f32 = 190.0;
 
 impl VoxApp {
     /// La page entière.
@@ -74,13 +72,12 @@ impl VoxApp {
         let label = |ui: &mut Ui, text: &str, color: Color32| {
             ui.label(RichText::new(text).font(regular(13.5)).color(color))
         };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+        languages::lang_row(ui, |ui| {
             label(ui, tr!("common.i_speak"), p.sub);
             if hibiki {
                 label(ui, tr!("voice_page.french"), p.text);
             } else {
-                ui.allocate_ui(vec2(LANG_W, 30.0), |ui| {
+                languages::lang_field(ui, |ui| {
                     languages::optional_lang_combo(
                         ui,
                         "voix_de",
@@ -95,7 +92,7 @@ impl VoxApp {
                 label(ui, tr!("voice_page.english"), p.text)
                     .on_hover_text(tr!("voice_page.hibiki_only_translates_from_french_into"));
             } else {
-                ui.allocate_ui(vec2(LANG_W, 30.0), |ui| {
+                languages::lang_field(ui, |ui| {
                     languages::lang_combo(ui, "voix_vers", &mut self.cfg.outgoing.flow.target_lang);
                 });
             }

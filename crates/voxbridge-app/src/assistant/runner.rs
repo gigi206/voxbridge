@@ -452,12 +452,12 @@ mod tests {
         let mut list = vec![access(false), access(true)];
         assert_eq!(prune(&mut endpoints, &mut list).len(), 1);
         assert_eq!(endpoints, ["service"]);
-        assert_eq!(without_d3_mini(0, 1), "Le tri passe par son secours.");
+        assert_eq!(without_d3_mini(0, 1), "Le tri passe par son relais.");
         let mut endpoints = vec!["service", "d3-mini"];
         let mut list = vec![access(true), access(false)];
         assert_eq!(prune(&mut endpoints, &mut list).len(), 1);
         assert_eq!(endpoints, ["service"]);
-        assert_eq!(without_d3_mini(1, 1), "Le tri continue sans son secours.");
+        assert_eq!(without_d3_mini(1, 1), "Le tri continue sans son relais.");
         let mut endpoints = vec!["d3-mini"];
         let mut list = vec![access(false)];
         assert!(prune(&mut endpoints, &mut list).is_empty());

@@ -2,7 +2,7 @@
 //! casque, et sa traduction à l'écran si on le veut. Chaîne, listes de
 //! choix et phrases : [`super::chain`].
 
-use eframe::egui::{self, Color32, Margin, Popup, RichText, Ui, vec2};
+use eframe::egui::{self, Color32, Margin, Popup, RichText, Ui};
 use voxbridge_core::catalog::{self, Activity, Chain, Slot};
 use voxbridge_core::config::{AppSelector, Lang, OriginalMix, POCKET_LANGUAGES, Side};
 use voxbridge_pocket::Language;
@@ -15,8 +15,6 @@ use crate::kit;
 use crate::theme::{pal, regular};
 
 const ACTIVITY: Activity = Activity::AppAudio;
-/// Largeur d'une liste de langues.
-const LANG_W: f32 = 190.0;
 
 /// Façon de traduire : l'interprète fait tout d'un bloc, ou une étape à la
 /// fois.
@@ -99,10 +97,7 @@ impl VoxApp {
         });
         if !one_row {
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                self.app_languages(ui, mode);
-            });
+            languages::lang_row(ui, |ui| self.app_languages(ui, mode));
         }
         if changed {
             let (next, changes) =
@@ -122,20 +117,20 @@ impl VoxApp {
         let from = if mode == Mode::Interpreter {
             text(tr!("app_page.the_language_heard"))
         } else {
-            LANG_W
+            languages::LANG_W
         };
         text(tr!("app_page.from"))
             + from
             + text(icons::ARROW_RIGHT)
             + text(tr!("app_page.into"))
-            + LANG_W
+            + languages::LANG_W
             + 4.0 * 8.0
     }
 
     fn app_languages(&mut self, ui: &mut Ui, mode: Mode) {
         let p = pal();
         let combo = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
-            ui.allocate_ui(vec2(LANG_W, 30.0), |ui| add(ui));
+            languages::lang_field(ui, |ui| add(ui));
         };
         ui.label(
             RichText::new(tr!("app_page.from"))

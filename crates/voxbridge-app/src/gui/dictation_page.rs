@@ -26,8 +26,6 @@ use crate::kit::{self, Button};
 use crate::theme::{pal, regular, semibold};
 
 const ACTIVITY: Activity = Activity::Dictation;
-/// Largeur d'une liste de langues.
-const LANG_W: f32 = 190.0;
 /// Touches proposées à GNOME (tests : telles qu'il les rend).
 #[cfg(test)]
 const DEFAULT_KEYS: &str = "Ctrl+Alt+Espace";
@@ -231,14 +229,13 @@ impl VoxApp {
         let s = self.dictation_settings();
         let local = s.listen.as_ref().and_then(Listener::local);
         let d = &mut self.cfg.dictation;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+        languages::lang_row(ui, |ui| {
             ui.label(
                 RichText::new(tr!("common.i_speak"))
                     .font(regular(13.5))
                     .color(p.sub),
             );
-            ui.allocate_ui(vec2(LANG_W, 30.0), |ui| {
+            languages::lang_field(ui, |ui| {
                 languages::speech_lang_combo(
                     ui,
                     "dictee_langue",

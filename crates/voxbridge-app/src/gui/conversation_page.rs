@@ -26,8 +26,6 @@ use crate::theme::{pal, regular, semibold};
 const ACTIVITY: Activity = Activity::Conversation;
 /// Largeur des listes ouvertes par un bouton.
 const POPUP_WIDTH: f32 = 360.0;
-/// Largeur d'une liste de langues.
-const LANG_W: f32 = 190.0;
 /// Largeur de page à partir de laquelle l'assistant se met à côté de la
 /// conversation. La fenêtre principale l'atteint, sauf barre latérale
 /// dépliée à la main dans une petite fenêtre.
@@ -739,7 +737,7 @@ impl VoxApp {
                 .size()
                 .x
         };
-        let group = |ui: &Ui, i: usize| width(ui, labels[i]) + 8.0 + LANG_W;
+        let group = |ui: &Ui, i: usize| width(ui, labels[i]) + 8.0 + languages::LANG_W;
         let shown: Vec<usize> = [(0, app), (1, mic), (2, app)]
             .into_iter()
             .filter_map(|(i, on)| on.then_some(i))
@@ -753,7 +751,7 @@ impl VoxApp {
         };
         let draw = |ui: &mut Ui, i: usize, s: &mut voxbridge_core::config::SubtitlesConfig| {
             label(ui, labels[i]);
-            ui.allocate_ui(vec2(LANG_W, 30.0), |ui| match i {
+            languages::lang_field(ui, |ui| match i {
                 0 => {
                     languages::speech_lang_combo(ui, "conv_sa_langue", &mut s.app_language, engines)
                 }
@@ -780,8 +778,7 @@ impl VoxApp {
         };
         let s = &mut self.cfg.subtitles;
         if one_row {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+            languages::lang_row(ui, |ui| {
                 for (n, &i) in shown.iter().enumerate() {
                     if n > 0 {
                         ui.add_space(16.0);
@@ -796,8 +793,7 @@ impl VoxApp {
                 if row.is_empty() {
                     continue;
                 }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                languages::lang_row(ui, |ui| {
                     for (n, &i) in row.iter().enumerate() {
                         if n > 0 {
                             ui.add_space(16.0);
@@ -1072,7 +1068,7 @@ impl VoxApp {
             return;
         }
         ui.add_space(6.0);
-        kit::list_label(ui, tr!("common.backup_2"));
+        kit::list_label(ui, tr!("common.backup"));
         let s = &mut self.cfg.subtitles;
         if kit::check(
             ui,

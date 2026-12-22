@@ -188,6 +188,28 @@ fn combo(
     open.response
 }
 
+/// Largeur d'une liste de langue dans une rangée, et sa hauteur.
+pub(super) const LANG_W: f32 = 190.0;
+const LANG_H: f32 = 30.0;
+
+/// Rangée « libellé, liste… » d'une page : haute comme une liste dès le
+/// premier libellé, qui se placerait sinon plus haut que les suivants.
+pub(super) fn lang_row<R>(
+    ui: &mut egui::Ui,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    ui.horizontal(|ui| {
+        ui.set_min_height(LANG_H);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        add(ui)
+    })
+}
+
+/// La place d'une liste de langue dans une rangée.
+pub(super) fn lang_field(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui(egui::vec2(LANG_W, LANG_H), add);
+}
+
 /// Langue imposée.
 pub(super) fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut Lang) {
     let mut choice = Some(value.clone());

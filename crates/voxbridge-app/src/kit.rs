@@ -110,9 +110,12 @@ pub fn divider(ui: &mut Ui) {
         .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, pal().border));
 }
 
+/// Hauteur d'un contrôle au bout d'une ligne de réglage.
+const ROW_CONTROL: f32 = 30.0;
+
 /// Ligne de réglage : icône, titre et explication à gauche, `control` à
 /// droite, dans `control_width` points au plus (le texte passe à la ligne
-/// avant).
+/// avant). Sans explication, le titre est centré sur le contrôle.
 pub fn row(
     ui: &mut Ui,
     icon: &str,
@@ -128,19 +131,32 @@ pub fn row(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
+                // La hauteur d'un contrôle dès le départ : ce qui le précède
+                // se centre dessus.
+                if sub.is_empty() {
+                    ui.set_min_height(ROW_CONTROL);
+                }
                 ui.label(RichText::new(icon).font(regular(19.0)).color(p.sub));
                 ui.add_space(6.0);
                 let text_width = (ui.available_width() - control_width - 24.0).max(120.0);
-                ui.vertical(|ui| {
-                    ui.set_max_width(text_width);
-                    ui.label(RichText::new(title).font(regular(15.0)).color(p.text));
-                    if !sub.is_empty() {
+                let name = RichText::new(title).font(regular(15.0)).color(p.text);
+                if sub.is_empty() {
+                    let size = vec2(text_width, ROW_CONTROL);
+                    let layout = Layout::left_to_right(Align::Center);
+                    ui.allocate_ui_with_layout(size, layout, |ui| {
+                        ui.set_min_width(text_width);
+                        ui.add(egui::Label::new(name).wrap());
+                    });
+                } else {
+                    ui.vertical(|ui| {
+                        ui.set_max_width(text_width);
+                        ui.label(name);
                         ui.add(
                             egui::Label::new(RichText::new(sub).font(regular(12.8)).color(p.sub))
                                 .wrap(),
                         );
-                    }
-                });
+                    });
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), control);
             });
         })

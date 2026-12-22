@@ -5,7 +5,7 @@ use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText,
 use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Langs, Pick, Slot};
 use voxbridge_core::config::{Lang, ServiceConfig, virtual_mic_description};
 use voxbridge_core::offers::State;
-use voxbridge_core::usages::{LocalPart, Reach, Sink};
+use voxbridge_core::usages::{self, LocalPart, Reach, Sink};
 use voxbridge_core::validate::{Issue, Severity};
 
 use super::{ChainState, Need, state_text};
@@ -184,17 +184,9 @@ impl VoxApp {
                     (None, m) => m.clone().unwrap_or_else(|| id.clone()),
                 }
             }
-            EngineId::Nemotron => "Nemotron".into(),
-            EngineId::Cohere => "Cohere Transcribe".into(),
-            EngineId::HyMt3 => "Hy-MT3".into(),
-            EngineId::Pocket => "Pocket".into(),
-            EngineId::Siwis => "siwis".into(),
-            EngineId::Hibiki => "Hibiki".into(),
-            EngineId::TitaNet => "TitaNet".into(),
-            EngineId::Diarizer => "Nemotron Diarization".into(),
-            EngineId::D3Mini => "d3-mini".into(),
             EngineId::Server => tr!("chain.server").into(),
             EngineId::Unknown(name) => name.clone(),
+            builtin => usages::engine_name(builtin).unwrap_or_default().into(),
         }
     }
 

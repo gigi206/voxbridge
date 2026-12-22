@@ -3,6 +3,7 @@
 //! ordinateur, les modèles rangés par rôle, à télécharger ou supprimer.
 
 use eframe::egui::{self, Align, Layout, Margin, RichText, Ui, vec2};
+use voxbridge_core::catalog::Activity;
 use voxbridge_core::config::{HibikiWeights, LocalVoice};
 use voxbridge_core::usages::{self, Sink, Usage};
 use voxbridge_pocket::Language;
@@ -173,18 +174,16 @@ pub(super) fn usage_page(name: &str) -> Option<Page> {
 /// Nom d'un usage de [`usages`] dans la langue de l'interface.
 pub(super) fn usage_title(name: &str) -> &str {
     match name {
-        usages::OUTGOING => tr!("models_page.my_voice_translated"),
-        usages::INCOMING => tr!("models_page.an_app_translated"),
+        usages::OUTGOING => Activity::MyVoice.title(),
+        usages::INCOMING => Activity::AppAudio.title(),
         usages::DICTATION => tr!("common.dictation"),
         usages::DICTATION_FIX => tr!("models_page.dictation_correction"),
         usages::DICTATION_TRANSLATE => tr!("models_page.dictation_translation"),
         usages::READING => tr!("common.read_aloud"),
-        usages::SUBTITLES => tr!("models_page.subtitles"),
-        usages::SUBTITLES_TRANSLATED => {
-            tr!("models_page.translated_subtitles")
-        }
-        usages::SPEAKERS => tr!("common.speakers"),
-        usages::ANALYSIS => tr!("models_page.file_analysis"),
+        usages::SUBTITLES => Activity::Conversation.title(),
+        usages::SUBTITLES_TRANSLATED => tr!("models_page.conversation_translation"),
+        usages::SPEAKERS => tr!("models_page.conversation_speakers"),
+        usages::ANALYSIS => tr!("common.files"),
         usages::WORKFLOWS => tr!("common.workflows"),
         usages::RECAP => tr!("common.summary_and_questions"),
         usages::ASSISTANT_TEXT => tr!("common.assistant"),

@@ -386,7 +386,7 @@ impl VoxApp {
     pub(super) fn analysis_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         kit::page_title(
             ui,
-            tr!("analysis.analyze_a_file"),
+            tr!("common.files"),
             tr!("analysis.text_subtitles_speakers_and_translation_from"),
         );
         let running = self.analysis.running();

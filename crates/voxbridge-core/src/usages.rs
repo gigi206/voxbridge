@@ -247,7 +247,7 @@ pub fn engine_name(e: &EngineId) -> Option<&'static str> {
         EngineId::Siwis => "siwis",
         EngineId::Hibiki => "Hibiki",
         EngineId::TitaNet => "TitaNet",
-        EngineId::Diarizer => "Nemotron Diarization",
+        EngineId::Diarizer => "Nemotron 3 Diarization",
         EngineId::D3Mini => "d3-mini",
         EngineId::Gemini(_) | EngineId::Service(_) | EngineId::Server | EngineId::Unknown(_) => {
             return None;

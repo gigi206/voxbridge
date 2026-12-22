@@ -27,7 +27,6 @@ use crate::local_voice::{self, Speaker};
 use crate::theme::{pal, regular, semibold};
 
 const ACTIVITY: Activity = Activity::Reading;
-const LANG_W: f32 = 190.0;
 
 /// Le modèle Gemini des voix de la bibliothèque.
 fn gemini_speech() -> Pick {
@@ -302,14 +301,13 @@ impl VoxApp {
     /// Langue du texte ; une autre langue prend la voix Pocket de son pays.
     fn reading_language(&mut self, ui: &mut Ui) {
         let p = pal();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+        languages::lang_row(ui, |ui| {
             ui.label(
                 RichText::new(tr!("reading_page.text_language"))
                     .font(regular(13.5))
                     .color(p.sub),
             );
-            ui.allocate_ui(egui::vec2(LANG_W, 30.0), |ui| {
+            languages::lang_field(ui, |ui| {
                 let lang = &mut self.cfg.reader.language;
                 let before = Language::from_code(lang.as_str());
                 languages::lang_combo_among(ui, "lecture_langue", lang, &POCKET_LANGUAGES);
@@ -409,7 +407,7 @@ impl VoxApp {
         Tile {
             kind: TileKind::Backup(Slot::Voice),
             icon: icons::ARROWS_CLOCKWISE,
-            stage: tr!("common.backup_2").into(),
+            stage: tr!("common.backup").into(),
             name,
             detail,
             badge,
@@ -700,7 +698,7 @@ impl VoxApp {
     fn relay_list(&mut self, ui: &mut Ui) {
         kit::popup_title(
             ui,
-            tr!("common.backup_2"),
+            tr!("common.backup"),
             tr!("reading_page.when_the_chosen_voice_can_no_2"),
         );
         let cs = self.registry_state(ACTIVITY, false, false);
