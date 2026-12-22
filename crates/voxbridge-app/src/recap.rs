@@ -3,10 +3,11 @@
 //! envoyé qu'à la demande de l'utilisateur.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use voxbridge_core::config::{EndpointError, TextEndpoint};
 use voxbridge_core::recap::{Line, Request, system};
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_gemini::assist::{Client, Target};
 
 use crate::assistant::{TextAccess, save_calls, shared_calls};
@@ -35,10 +36,6 @@ impl Drop for Recap {
     }
 }
 
-fn lock(answer: &Mutex<Answer>) -> MutexGuard<'_, Answer> {
-    answer.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 impl Recap {
     /// Envoie `request` aux modèles `chain` (choix, puis secours).
     pub fn start(
@@ -53,10 +50,10 @@ impl Recap {
         let system = system();
         std::thread::spawn(move || {
             let result = run(&system, &prompt, &chain, &stop, &mut |piece| {
-                lock(&out).text.push_str(piece);
+                out.locked().text.push_str(piece);
                 notify();
             });
-            lock(&out).done = Some(result);
+            out.locked().done = Some(result);
             notify();
         });
         Self {
@@ -67,11 +64,11 @@ impl Recap {
     }
 
     pub fn answer(&self) -> Answer {
-        lock(&self.answer).clone()
+        self.answer.locked().clone()
     }
 
     pub fn running(&self) -> bool {
-        lock(&self.answer).done.is_none()
+        self.answer.locked().done.is_none()
     }
 }
 

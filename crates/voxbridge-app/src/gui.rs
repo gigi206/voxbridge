@@ -13,6 +13,7 @@ use voxbridge_core::catalog::Chains;
 use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, OnScreen, OriginalMix, Side};
 use voxbridge_core::engine::{EngineEvent, EngineStatus};
 use voxbridge_core::latency::Percentiles;
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::usages::{self, Sink};
 use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 
@@ -175,7 +176,7 @@ pub(crate) fn wake(ctx: &egui::Context) {
 struct Windows(Arc<Mutex<VoxApp>>);
 
 fn lock_app(app: &Mutex<VoxApp>) -> std::sync::MutexGuard<'_, VoxApp> {
-    app.lock().unwrap_or_else(|e| e.into_inner())
+    app.locked()
 }
 
 /// Flux en cours, partagés avec le gestionnaire de signaux : SIGINT/SIGTERM
@@ -217,7 +218,7 @@ impl Slots {
 }
 
 fn lock_slots(slots: &Mutex<Slots>) -> std::sync::MutexGuard<'_, Slots> {
-    slots.lock().unwrap_or_else(|e| e.into_inner())
+    slots.locked()
 }
 
 /// État affiché d'un sens de traduction.

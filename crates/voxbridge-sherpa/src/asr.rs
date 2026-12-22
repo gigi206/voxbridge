@@ -22,6 +22,7 @@ use transcribe_cpp::{
 };
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::STT_RATE;
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
 use crate::gate;
@@ -491,7 +492,7 @@ impl CohereWorker {
                 loop {
                     let job = {
                         let (lock, wake) = &*q;
-                        let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut queue = lock.locked();
                         loop {
                             if queue.stop {
                                 return;
@@ -526,7 +527,7 @@ impl CohereWorker {
             reply,
         };
         let (lock, wake) = &*self.queue;
-        let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut queue = lock.locked();
         if urgent {
             queue.jobs.push_front(job);
         } else {
@@ -539,7 +540,7 @@ impl CohereWorker {
     /// Arrête le thread après le travail en cours (les autres sont abandonnés).
     pub fn stop(&self) {
         let (lock, wake) = &*self.queue;
-        lock.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
+        lock.locked().stop = true;
         wake.notify_one();
     }
 }

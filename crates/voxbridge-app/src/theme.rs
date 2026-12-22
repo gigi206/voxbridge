@@ -4,13 +4,14 @@
 //! maison (barre de titre, boutons, bords de redimensionnement).
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Id,
     LayerId, Margin, Order, Rect, RichText, Sense, Shadow, Stroke, StrokeKind, TextStyle,
     ViewportCommand, vec2, viewport::ResizeDirection,
 };
+use voxbridge_core::sync::LockExt as _;
 
 use crate::i18n::tr;
 
@@ -107,17 +108,17 @@ static CJK_WANTED: Mutex<Option<CjkFace>> = Mutex::new(None);
 static CJK_FACES: Mutex<BTreeMap<u32, Option<FontData>>> = Mutex::new(BTreeMap::new());
 
 fn wanted_face() -> Option<CjkFace> {
-    *CJK_WANTED.lock().unwrap_or_else(PoisonError::into_inner)
+    *CJK_WANTED.locked()
 }
 
 /// Retient `face` ; `true` si elle change.
 fn want_face(face: CjkFace) -> bool {
-    let mut wanted = CJK_WANTED.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut wanted = CJK_WANTED.locked();
     wanted.replace(face) != Some(face)
 }
 
 fn cached_face(face: CjkFace) -> Option<FontData> {
-    let mut faces = CJK_FACES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut faces = CJK_FACES.locked();
     faces
         .entry(face.0)
         .or_insert_with(|| cjk_face(face))

@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use voxbridge_audio_pw::AppCaptureStats;
 use voxbridge_core::config::{Lang, LocalAsr, SubtitleEngine};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_gemini::turns::GeminiTurns;
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, Vad};
@@ -342,7 +343,7 @@ struct Open {
 
 impl Listenings {
     fn lock(&self) -> MutexGuard<'_, Registry> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.locked()
     }
 
     /// La Conversation écrit-elle le texte de `sound` ?

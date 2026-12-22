@@ -12,6 +12,7 @@ use std::time::Duration;
 use voxbridge_core::assistant::Card;
 use voxbridge_core::config::TriageProtocol;
 use voxbridge_core::local_decision;
+use voxbridge_core::sync::LockExt as _;
 
 use super::local_server::{self, Start};
 use super::screen::{AnswerScreen, Given, MAX_GIVEN};
@@ -84,7 +85,7 @@ impl AssistantView {
 pub type SharedView = Arc<Mutex<AssistantView>>;
 
 pub fn lock_view(view: &SharedView) -> MutexGuard<'_, AssistantView> {
-    view.lock().unwrap_or_else(|e| e.into_inner())
+    view.locked()
 }
 
 pub struct RunnerOptions {

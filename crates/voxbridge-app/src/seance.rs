@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use chrono::{DateTime, Local};
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::transcript::{Track, Transcript};
 
 use crate::screen::Screen;
@@ -17,7 +18,7 @@ use crate::subtitles::listening::Listenings;
 pub type SharedTranscript = Arc<Mutex<Transcript>>;
 
 pub fn lock_transcript(t: &SharedTranscript) -> MutexGuard<'_, Transcript> {
-    t.lock().unwrap_or_else(|e| e.into_inner())
+    t.locked()
 }
 
 /// Séance tenue par la fenêtre (ou par une commande, le temps de son

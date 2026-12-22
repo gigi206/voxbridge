@@ -24,6 +24,7 @@ use anyhow::Result;
 use voxbridge_audio_pw::SpeechStats;
 use voxbridge_core::catalog::{self, Activity, Chain, EngineId, GeminiFamily, Pick, Place, Slot};
 use voxbridge_core::config::{AppConfig, Lang, LocalVoice, ServiceConfig};
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_gemini::models;
 use voxbridge_gemini::tts::{self, Pacer, QuotaPeriod, TTS_RATE, TtsError};
 
@@ -49,7 +50,7 @@ const DAY_FALLBACK: u64 = 24 * 3600;
 static PACERS: LazyLock<Mutex<BTreeMap<String, Pacer>>> = LazyLock::new(Mutex::default);
 
 fn with_pacer<T>(model: &str, f: impl FnOnce(&mut Pacer) -> T) -> T {
-    let mut pacers = PACERS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pacers = PACERS.locked();
     f(pacers.entry(model.to_owned()).or_default())
 }
 
@@ -330,7 +331,7 @@ struct Shared {
 
 impl Shared {
     fn stats(&self) -> Option<Arc<SpeechStats>> {
-        self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.stats.locked().clone()
     }
 
     fn cancelled(&self) -> bool {
@@ -966,8 +967,7 @@ fn feed(
                         let Some(new) = Stream::open(pw, output, block.rate, shared)? else {
                             return Ok(false);
                         };
-                        *shared.stats.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(new.stats.clone());
+                        *shared.stats.locked() = Some(new.stats.clone());
                         stream = Some(new);
                     }
                     current = block.samples;

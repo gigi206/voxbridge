@@ -4,7 +4,8 @@
 //! terminé : deux ne tiennent jamais la carte graphique ensemble.
 
 use std::ops::Deref;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use voxbridge_core::sync::LockExt as _;
 
 pub struct OnDemand<T>(Mutex<Slot<T>>);
 
@@ -39,13 +40,9 @@ struct Signal(Arc<Gone>);
 
 impl Drop for Signal {
     fn drop(&mut self) {
-        *lock(&self.0.done) = true;
+        *self.0.done.locked() = true;
         self.0.changed.notify_all();
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl<T> OnDemand<T> {
@@ -65,13 +62,13 @@ impl<T> OnDemand<T> {
         alive: impl Fn(&T) -> bool,
         launch: impl FnOnce() -> Result<T, E>,
     ) -> Result<Arc<Held<T>>, E> {
-        let mut slot = lock(&self.0);
+        let mut slot = self.0.locked();
         match slot.current.upgrade() {
             Some(running) if alive(&running) => return Ok(running),
             Some(_dead) => {}
             None => {
                 if let Some(gone) = &slot.gone {
-                    let mut done = lock(&gone.done);
+                    let mut done = gone.done.locked();
                     while !*done {
                         done = gone.changed.wait(done).unwrap_or_else(|e| e.into_inner());
                     }

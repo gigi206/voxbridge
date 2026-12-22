@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
+use voxbridge_core::sync::LockExt as _;
 
 struct Gate {
     /// Fils dans onnxruntime.
@@ -41,10 +42,7 @@ impl Gate {
 
     fn is_closer(&self) -> bool {
         let me = std::thread::current().id();
-        self.closers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&me)
+        self.closers.locked().contains(&me)
     }
 
     fn enter(&self) -> Busy<'_> {
@@ -60,10 +58,7 @@ impl Gate {
     }
 
     fn quiesce(&self, limit: Duration) -> bool {
-        self.closers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(std::thread::current().id());
+        self.closers.locked().push(std::thread::current().id());
         self.closing.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + limit;
         while self.busy.load(Ordering::SeqCst) > 0 {

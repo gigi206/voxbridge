@@ -21,6 +21,7 @@ use voxbridge_core::local_translation::{
     self as mt, GGUF_NAME, GGUF_SHA256, GGUF_SIZE, Job, Streaming, VRAM_NEEDED_MIB,
 };
 use voxbridge_core::stt::SttEvent;
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile};
 
 use crate::assistant::local_server;
@@ -293,7 +294,7 @@ impl Hosting {
                     if let Ok(Some(status)) = child.try_wait() {
                         let why =
                             local_server::last_line(log.as_deref()).unwrap_or(status.to_string());
-                        *watched.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+                        *watched.locked() = Some(why);
                         return;
                     }
                 }
@@ -318,7 +319,7 @@ impl Hosting {
     }
 
     fn exited(&self) -> Option<String> {
-        self.exit.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.exit.locked().clone()
     }
 }
 

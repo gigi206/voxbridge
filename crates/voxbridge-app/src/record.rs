@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use voxbridge_core::config::{RecordFormat, RecordingConfig};
 use voxbridge_core::stt::STT_RATE;
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_media::{Format, RECORD_RATE, Writer};
 
 use crate::files::{create_free, documents, file_error};
@@ -78,7 +79,7 @@ pub(crate) trait Sounds {
 
 impl Sounds for SharedPw {
     fn capture(&self, source: &Source, producer: rtrb::Producer<f32>) -> Result<Release, String> {
-        let lock = || self.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = || self.locked();
         let pw = self.clone();
         let release: Release = match source {
             Source::App(app) => {
@@ -86,10 +87,7 @@ impl Sounds for SharedPw {
                     .start_app_capture(app, RECORD_RATE, producer)
                     .map_err(|e| e.to_string())?;
                 Box::new(move || {
-                    let _ = pw
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .stop_app_capture(capture.id);
+                    let _ = pw.locked().stop_app_capture(capture.id);
                 })
             }
             Source::Mic(Some(mic)) => return mic_capture(self, mic, RECORD_RATE, producer),
@@ -107,16 +105,12 @@ fn mic_capture(
     producer: rtrb::Producer<f32>,
 ) -> Result<Release, String> {
     let id = pw
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .locked()
         .start_record_mic(mic, rate, producer)
         .map_err(|e| e.to_string())?;
     let pw = pw.clone();
     Ok(Box::new(move || {
-        let _ = pw
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .stop_record_mic(id);
+        let _ = pw.locked().stop_record_mic(id);
     }))
 }
 

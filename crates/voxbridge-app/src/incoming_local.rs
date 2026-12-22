@@ -24,6 +24,7 @@ use voxbridge_core::engine::{
     TranslationEngine, spawn_session,
 };
 use voxbridge_core::stt::SttEvent;
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::voice::OutputSink;
 use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
@@ -472,7 +473,7 @@ fn speak(
         let (output, stop) = (output.clone(), stop.clone());
         let mut block = Vec::new();
         let spoken = voice.speak(&text, move |samples| {
-            let sink = || output.lock().unwrap_or_else(|e| e.into_inner());
+            let sink = || output.locked();
             for slice in samples.chunks(slice_len) {
                 loop {
                     let out = sink();

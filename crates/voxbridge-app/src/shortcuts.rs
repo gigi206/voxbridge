@@ -9,8 +9,10 @@
 //! changer dans les Paramètres de GNOME : Applications → voxbridge →
 //! Raccourcis globaux ; le changement arrive ici (`ShortcutsChanged`).
 
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
+
+use voxbridge_core::sync::LockExt as _;
 
 use crate::dictation::portal::{Portal, PortalEvent, Triggers};
 use crate::dictation::service::ShortcutSink;
@@ -30,10 +32,6 @@ pub struct ShortcutState {
     /// Raccourcis indisponibles, et pourquoi.
     pub error: Option<String>,
     pub notice: Option<String>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub struct Shortcuts {
@@ -69,13 +67,13 @@ impl Shortcuts {
         dictation: Option<ShortcutSink>,
         assistant: Option<mpsc::Sender<()>>,
     ) {
-        let mut t = lock(&self.targets);
+        let mut t = self.targets.locked();
         t.dictation = dictation;
         t.assistant = assistant;
     }
 
     pub fn state(&self) -> ShortcutState {
-        lock(&self.state).clone()
+        self.state.locked().clone()
     }
 }
 
@@ -98,33 +96,33 @@ fn dispatch(
     for event in rx {
         match event {
             PortalEvent::Pressed => {
-                if let Some(d) = &lock(targets).dictation {
+                if let Some(d) = &targets.locked().dictation {
                     d.press();
                 }
             }
             PortalEvent::Released => {
-                if let Some(d) = &lock(targets).dictation {
+                if let Some(d) = &targets.locked().dictation {
                     d.release();
                 }
             }
             PortalEvent::AssistantPressed => {
-                if let Some(a) = &lock(targets).assistant {
+                if let Some(a) = &targets.locked().assistant {
                     let _ = a.send(());
                 }
             }
             PortalEvent::ShortcutsReady(t) | PortalEvent::ShortcutsChanged(t) => {
-                let mut s = lock(state);
+                let mut s = state.locked();
                 s.triggers = Some(t);
                 s.error = None;
                 drop(s);
                 notify();
             }
             PortalEvent::ShortcutUnavailable(e) => {
-                lock(state).error = Some(e);
+                state.locked().error = Some(e);
                 notify();
             }
             PortalEvent::Notice(n) => {
-                lock(state).notice = Some(n);
+                state.locked().notice = Some(n);
                 notify();
             }
             // Frappe : pas par cette session.

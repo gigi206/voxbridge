@@ -24,6 +24,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use voxbridge_core::config::OnScreen;
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::transcript::{Track, Transcript, Voice, display_label, same_words};
 
 use crate::overlay::{Line, Order, OverlayError, SharedOverlay};
@@ -137,11 +138,11 @@ struct Snap {
 
 impl Screen {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.state.locked()
     }
 
     fn turn(&self) -> MutexGuard<'_, ()> {
-        self.0.turns.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.turns.locked()
     }
 
     /// Inscrit une page jusqu'à ce que la garde rendue soit lâchée.

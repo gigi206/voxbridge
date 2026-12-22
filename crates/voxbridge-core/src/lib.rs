@@ -22,6 +22,7 @@ pub mod recap;
 pub mod settings;
 pub mod speakers;
 pub mod stt;
+pub mod sync;
 pub mod transcript;
 pub mod usages;
 pub mod vad;

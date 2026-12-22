@@ -16,6 +16,7 @@ use voxbridge_core::config::{AppConfig, AppSelector, EngineKind, HibikiWeights, 
 use voxbridge_core::engine::{EngineEvent, EngineIo, EngineStatus, TranslationEngine};
 use voxbridge_core::mix;
 use voxbridge_core::playout::PlayoutConfig;
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::{Fault, GeminiEngine};
 use voxbridge_gemini::protocol::Compression;
@@ -216,7 +217,7 @@ pub fn arrival(engine: EngineKind) -> Arrival {
 }
 
 pub(crate) fn lock(pw: &SharedPw) -> std::sync::MutexGuard<'_, PwThread> {
-    pw.lock().unwrap_or_else(|e| e.into_inner())
+    pw.locked()
 }
 
 /// Branchement audio différé jusqu'à ce que le moteur soit prêt (sinon l'audio

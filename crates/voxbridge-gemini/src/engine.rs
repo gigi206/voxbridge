@@ -20,6 +20,7 @@ use voxbridge_core::gapfill::InputGapFiller;
 use voxbridge_core::i18n::{seconds, tr};
 use voxbridge_core::latency::LatencyTap;
 use voxbridge_core::pcm;
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::vad::rms_dbfs;
 use voxbridge_core::voice::ConsumerWatch;
 
@@ -121,7 +122,7 @@ struct ConnDiag {
 type SharedDiag = Arc<Mutex<ConnDiag>>;
 
 fn lock_diag(diag: &SharedDiag) -> std::sync::MutexGuard<'_, ConnDiag> {
-    diag.lock().unwrap_or_else(|e| e.into_inner())
+    diag.locked()
 }
 
 fn age_ms(t: Option<Instant>) -> String {

@@ -28,8 +28,8 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Stroke, StrokeKind, TextFormat, Vec2,
     ViewportCommand,
 };
-
 use voxbridge_core::config::{OverlayLook, OverlayPosition};
+use voxbridge_core::sync::LockExt as _;
 
 use crate::i18n::{tr, unspaced};
 use crate::theme;
@@ -302,7 +302,7 @@ pub enum OverlayError {
 impl SharedOverlay {
     /// Envoie un ordre, en lançant la superposition au besoin.
     pub fn send(&self, order: &Order) -> Result<(), OverlayError> {
-        let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut w = self.0.locked();
         if w.closed {
             return Err(OverlayError::Closed);
         }
@@ -331,7 +331,7 @@ impl SharedOverlay {
     /// Nouvel essai permis après un échec (case de la superposition
     /// recochée, assistant redémarré) : une fenêtre arrêtée est relancée.
     pub fn retry(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).failed = None;
+        self.0.locked().failed = None;
     }
 
     /// Fin : superposition fermée, plus aucun ordre.
@@ -347,7 +347,7 @@ impl SharedOverlay {
 
     fn end(&self, closed: bool) {
         let process = {
-            let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let mut w = self.0.locked();
             w.closed = closed;
             w.failed = None;
             w.process.take()
