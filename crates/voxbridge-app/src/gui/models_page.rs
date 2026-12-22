@@ -11,6 +11,7 @@ use voxbridge_sherpa::asr::AsrModel;
 use super::VoxApp;
 use super::local_models::{Fetch, LocalModel};
 use super::models::ago;
+use super::options::RowView;
 use super::profiles::Uses;
 use super::shell::Page;
 use crate::i18n::tr;
@@ -371,24 +372,12 @@ impl VoxApp {
         // attend Google Gemini).
         let said = rows.is_empty() && wanted.is_some();
         if !said {
-            kit::group(ui, |ui| {
-                if rows.is_empty() {
-                    block(
-                        ui,
-                        icons::CLOUD,
-                        tr!("models_page.no_service_yet"),
-                        tr!("models_page.add_a_service_google_gemini_with"),
-                        None,
-                        |_| {},
-                    );
-                }
-                for (i, row) in rows.iter().enumerate() {
-                    if i > 0 {
-                        kit::divider(ui);
-                    }
-                    self.online_row(ui, ctx, row, uses);
-                }
-            });
+            let empty = (
+                icons::CLOUD,
+                tr!("models_page.no_service_yet"),
+                tr!("models_page.add_a_service_google_gemini_with"),
+            );
+            self.service_group(ui, ctx, &rows, uses, empty);
         }
         if let Some(m) = self.services_message() {
             ui.add_space(8.0);
@@ -527,24 +516,12 @@ impl VoxApp {
         }
         ui.add_space(8.0);
         let rows = self.here_rows();
-        kit::group(ui, |ui| {
-            if rows.is_empty() {
-                block(
-                    ui,
-                    icons::DESKTOP,
-                    tr!("models_page.no_server_yet"),
-                    tr!("models_page.add_a_server_an_openai_or"),
-                    None,
-                    |_| {},
-                );
-            }
-            for (i, row) in rows.iter().enumerate() {
-                if i > 0 {
-                    kit::divider(ui);
-                }
-                self.online_row(ui, ctx, row, uses);
-            }
-        });
+        let empty = (
+            icons::DESKTOP,
+            tr!("models_page.no_server_yet"),
+            tr!("models_page.add_a_server_an_openai_or"),
+        );
+        self.service_group(ui, ctx, &rows, uses, empty);
     }
 
     /// Place prise par les modèles de voxbridge (pas ceux d'un autre
@@ -585,6 +562,29 @@ impl VoxApp {
             || POCKET_OTHERS
                 .iter()
                 .any(|&l| self.local_models.present(LocalModel::PocketLanguage(l)))
+    }
+
+    /// Les services de `rows`, ou `empty` (icône, titre, explication) quand
+    /// il n'y en a pas.
+    fn service_group(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        rows: &[RowView],
+        uses: &Uses,
+        (icon, title, detail): (&str, &str, &str),
+    ) {
+        kit::group(ui, |ui| {
+            if rows.is_empty() {
+                block(ui, icon, title, detail, None, |_| {});
+            }
+            for (i, row) in rows.iter().enumerate() {
+                if i > 0 {
+                    kit::divider(ui);
+                }
+                self.online_row(ui, ctx, row, uses);
+            }
+        });
     }
 
     /// Les autres langues de Pocket, repliées : le nombre téléchargé, puis
