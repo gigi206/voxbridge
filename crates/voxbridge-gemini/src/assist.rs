@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use voxbridge_core::assistant::{DailyCalls, RawCard, quota_day};
 use voxbridge_core::i18n::{self, tr};
+use voxbridge_core::sync::LockExt as _;
 
 use crate::http::{answer_text, error_message, limit_thinking};
 use crate::session::redact;
@@ -430,11 +431,11 @@ impl Slot {
     }
 
     fn exhausted_today(&self) -> bool {
-        *self.exhausted.lock().expect("quota du jour") == Some(quota_day(unix_now()))
+        *self.exhausted.locked() == Some(quota_day(unix_now()))
     }
 
     fn delay(&self) -> Duration {
-        self.pacer.lock().expect("régulateur").delay(Instant::now())
+        self.pacer.locked().delay(Instant::now())
     }
 }
 
@@ -733,10 +734,9 @@ impl Client {
             match &result {
                 Ok(_) => return result,
                 Err(TextError::RateLimited { message, daily, .. }) => {
-                    slot.pacer.lock().expect("régulateur").learn(message);
+                    slot.pacer.locked().learn(message);
                     if *daily {
-                        *slot.exhausted.lock().expect("quota du jour") =
-                            Some(quota_day(unix_now()));
+                        *slot.exhausted.locked() = Some(quota_day(unix_now()));
                     }
                 }
                 Err(TextError::Refused(_)) => slot.refused.store(true, Ordering::Relaxed),
@@ -770,18 +770,12 @@ impl Client {
                     .min(PACE_STEP),
             );
         }
-        slot.pacer
-            .lock()
-            .expect("régulateur")
-            .record(Instant::now());
+        slot.pacer.locked().record(Instant::now());
         Ok(())
     }
 
     fn record(&self, model: &str) {
-        self.calls
-            .lock()
-            .expect("appels du jour")
-            .record(model, unix_now());
+        self.calls.locked().record(model, unix_now());
     }
 
     fn post_gemini(

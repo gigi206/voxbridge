@@ -26,6 +26,7 @@ use voxbridge_core::assistant::{
 use voxbridge_core::config::{
     AssistantConfig, DecisionEndpoint, EndpointError, ServiceConfig, TextEndpoint, TriageProtocol,
 };
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_gemini::assist::{Backend, Client, Target};
 use voxbridge_gemini::text::TextError;
 
@@ -690,7 +691,7 @@ impl Worker {
                 }
             }
         }
-        save_calls(&self.calls.lock().expect("appels du jour"));
+        save_calls(&self.calls.locked());
         self.emit_calls();
     }
 
@@ -698,11 +699,7 @@ impl Worker {
         let Some(main) = self.settings.main_model() else {
             return;
         };
-        let today = self
-            .calls
-            .lock()
-            .expect("appels du jour")
-            .count(&main.model, unix_now());
+        let today = self.calls.locked().count(&main.model, unix_now());
         self.emit(AssistantEvent::Calls {
             model: main.label(),
             today,
@@ -726,7 +723,7 @@ fn calls_path() -> Option<PathBuf> {
 pub(crate) fn shared_calls() -> Arc<Mutex<DailyCalls>> {
     static CALLS: OnceLock<Arc<Mutex<DailyCalls>>> = OnceLock::new();
     let calls = CALLS.get_or_init(Default::default).clone();
-    calls.lock().expect("appels du jour").merge(&load_calls());
+    calls.locked().merge(&load_calls());
     calls
 }
 

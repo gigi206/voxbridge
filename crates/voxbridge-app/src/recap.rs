@@ -117,7 +117,7 @@ pub(crate) fn run(
     let targets = targets(chain, gemini.as_deref(), secrets::service_key)?;
     let calls = shared_calls();
     let result = Client::for_recap(targets, calls.clone()).recap(system, prompt, cancel, on_text);
-    save_calls(&calls.lock().expect("appels du jour"));
+    save_calls(&calls.locked());
     result.map(|(_, cut)| cut).map_err(|e| e.to_string())
 }
 

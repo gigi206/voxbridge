@@ -3,12 +3,13 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use clap::{Args, Subcommand};
 use voxbridge_core::stt::STT_RATE;
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::transcript::Voice;
 use voxbridge_core::workflow::{Output, Source};
 
@@ -98,7 +99,7 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
         Progress::Notice(n) => eprintln!("{n}"),
         Progress::Step { step } => eprintln!("[{:6.1} s] étape {}", at(), step + 1),
         Progress::Text { step, phrases } => {
-            last.lock().expect("textes").insert(step, plain(&phrases));
+            last.locked().insert(step, plain(&phrases));
         }
         Progress::Listening(analyze::Progress::Transcribing { done, total }) if done % 20 == 0 => {
             eprintln!("[{:6.1} s] phrases {done}/{total}", at());
@@ -107,7 +108,7 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
     };
     let outcome = execute(workflow, input, &setup, &AtomicBool::new(false), &report)
         .map_err(anyhow::Error::msg)?;
-    for (step, text) in last.into_inner().expect("textes") {
+    for (step, text) in last.into_inner().unwrap_or_else(PoisonError::into_inner) {
         println!("--- étape {}\n{text}", step + 1);
     }
     if let Some(copy) = outcome.copy {

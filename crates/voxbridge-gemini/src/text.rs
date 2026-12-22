@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use voxbridge_core::i18n::tr;
+use voxbridge_core::sync::LockExt as _;
 
 use crate::http::{answer_text, body_error, limit_thinking};
 use crate::session::redact;
@@ -33,10 +34,7 @@ static NO_THINKING_LEVEL: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Mute
 
 /// `model` accepte `thinkingLevel` (jusqu'à preuve du contraire).
 pub(crate) fn thinking_allowed(model: &str) -> bool {
-    !NO_THINKING_LEVEL
-        .lock()
-        .expect("verrou des modèles")
-        .contains(model)
+    !NO_THINKING_LEVEL.locked().contains(model)
 }
 
 /// Refus de `thinkingLevel` (HTTP 400 qui le cite) : retenu pour `model`.
@@ -44,10 +42,7 @@ pub(crate) fn refuses_thinking(model: &str, e: &TextError) -> bool {
     let refused = matches!(e, TextError::Http { status: 400, message }
         if message.to_ascii_lowercase().contains("thinking"));
     if refused {
-        NO_THINKING_LEVEL
-            .lock()
-            .expect("verrou des modèles")
-            .insert(model.to_owned());
+        NO_THINKING_LEVEL.locked().insert(model.to_owned());
     }
     refused
 }

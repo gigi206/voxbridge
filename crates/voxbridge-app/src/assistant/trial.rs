@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use voxbridge_core::assistant::trial_prompts;
 use voxbridge_core::config::TextEndpoint;
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_gemini::assist::Client;
 use voxbridge_gemini::text::TextError;
 
@@ -41,7 +42,7 @@ pub fn run(cards: &TextEndpoint, ask: &TextEndpoint) -> Result<Trial, String> {
             first.get_or_insert_with(|| t0.elapsed());
         })
         .map(|_| first.unwrap_or_else(|| t0.elapsed()));
-    save_calls(&calls.lock().expect("appels du jour"));
+    save_calls(&calls.locked());
     Ok(Trial { cards, ask })
 }
 
