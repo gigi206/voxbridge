@@ -174,6 +174,7 @@ fn cjk_face((rank, language): CjkFace) -> Option<FontData> {
 /// ([`set_dark`]). Les fenêtres annexes (superposition, bulle) restent en
 /// sombre : elles passent sur des vidéos.
 pub fn apply(ctx: &egui::Context) {
+    crate::focus::install(ctx);
     // Interface d'une langue CJK : la police d'emblée, dans tout processus qui
     // dessine (les fenêtres annexes ont la langue dès leur lancement).
     if let Some(face) = crate::i18n::ui().cjk() {
@@ -572,7 +573,8 @@ pub fn title_bar_frame(radius: u8, side: i8) -> egui::Frame {
 /// Barre de titre : glisser pour déplacer, double-clic pour agrandir. À
 /// appeler avant le contenu de la barre, dont les boutons restent prioritaires.
 pub fn title_bar_drag(ui: &mut egui::Ui, rect: Rect) {
-    let response = ui.interact(rect, Id::new("barre_de_titre"), Sense::click_and_drag());
+    // Sans le clavier : ce serait un arrêt de Tab où rien ne se voit.
+    let response = ui.interact(rect, Id::new("barre_de_titre"), Sense::CLICK | Sense::DRAG);
     let ctx = ui.ctx();
     if response.double_clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized(ctx)));

@@ -11,6 +11,7 @@ mod dictation;
 mod files;
 mod flow_text;
 mod flows;
+mod focus;
 mod gui;
 mod i18n;
 mod icons;
