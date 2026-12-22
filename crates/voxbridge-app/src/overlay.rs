@@ -31,6 +31,7 @@ use eframe::egui::{
 use voxbridge_core::config::{OverlayLook, OverlayPosition};
 use voxbridge_core::sync::LockExt as _;
 
+use crate::dev_shot::DevShot;
 use crate::i18n::{tr, unspaced};
 use crate::theme;
 use crate::x11_child::{self, X11Child};
@@ -451,7 +452,7 @@ struct Overlay {
     home: Option<Pos2>,
     shown: bool,
     width: f32,
-    screenshot: Option<(String, Instant, bool)>,
+    screenshot: Option<DevShot>,
 }
 
 /// Mise en page d'une phrase : nom en couleur, texte en blanc, coupé à
@@ -770,23 +771,8 @@ impl Overlay {
     }
 
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
-        let Some((path, since, requested)) = &mut self.screenshot else {
-            return;
-        };
-        let delay = std::env::var("VOXBRIDGE_OVERLAY_SCREENSHOT_DELAY")
-            .ok()
-            .and_then(|d| d.parse::<f32>().ok())
-            .unwrap_or(1.5);
-        if !*requested && since.elapsed().as_secs_f32() > delay {
-            *requested = true;
-            ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
-        }
-        let image = theme::screenshot_in(ctx);
-        if let Some(image) = image {
-            let _ = std::fs::write(&*path, theme::ppm(&image));
+        if self.screenshot.as_mut().is_some_and(|shot| shot.poll(ctx)) {
             self.screenshot = None;
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 }
@@ -914,9 +900,6 @@ pub fn run() -> Result<()> {
                     Some(Msg::End)
                 }
             });
-            let screenshot = std::env::var("VOXBRIDGE_OVERLAY_SCREENSHOT")
-                .ok()
-                .map(|p| (p, Instant::now(), false));
             Ok(Box::new(Overlay {
                 rx,
                 geo,
@@ -927,7 +910,7 @@ pub fn run() -> Result<()> {
                 home: None,
                 shown: false,
                 width: geo.width(),
-                screenshot,
+                screenshot: DevShot::from_env("VOXBRIDGE_OVERLAY_SCREENSHOT"),
             }))
         }),
     )

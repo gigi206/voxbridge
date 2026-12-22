@@ -17,6 +17,7 @@ use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::usages::{self, Sink};
 use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 
+use crate::dev_shot::DevShot;
 use crate::flow_text::{self, Covered};
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
 use crate::i18n::tr;
@@ -337,7 +338,7 @@ struct VoxApp {
     overlay_preview_error: Option<String>,
     /// Poids Hibiki choisis et leur présence, recalculée quand le choix change.
     hibiki_present: (HibikiWeights, bool),
-    screenshot: Option<(String, Instant, bool)>,
+    screenshot: Option<DevShot>,
     /// Développement : démarre `outgoing` ou `incoming` au lancement.
     autostart: Option<String>,
     /// Développement : arrêt de la conversation à cette heure
@@ -474,11 +475,7 @@ impl VoxApp {
             overlay_preview: None,
             overlay_preview_error: None,
             hibiki_present: (weights, flows::hibiki_weights_present(weights)),
-            // Capture d'écran de développement : VOXBRIDGE_SCREENSHOT=fichier.ppm
-            // (après VOXBRIDGE_SCREENSHOT_DELAY secondes, 1,5 par défaut).
-            screenshot: std::env::var("VOXBRIDGE_SCREENSHOT")
-                .ok()
-                .map(|p| (p, Instant::now(), false)),
+            screenshot: DevShot::from_env("VOXBRIDGE_SCREENSHOT"),
             autostart: std::env::var("VOXBRIDGE_AUTOSTART").ok(),
             autostop: dev_time("VOXBRIDGE_AUTOSTOP"),
             dev_ask: dev_time("VOXBRIDGE_ASK"),
@@ -817,30 +814,11 @@ impl VoxApp {
     }
 
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
-        let Some((path, since, requested)) = &mut self.screenshot else {
-            return;
-        };
-        let delay = std::env::var("VOXBRIDGE_SCREENSHOT_DELAY")
-            .ok()
-            .and_then(|d| d.parse::<f32>().ok())
-            .unwrap_or(1.5);
-        if !*requested && since.elapsed().as_secs_f32() > delay {
-            *requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-        }
-        let image = theme::screenshot_in(ctx);
-        // Fenêtre masquée (Wayland ne la redessine plus) : on n'attend pas indéfiniment.
-        if *requested && since.elapsed().as_secs_f32() > delay + 10.0 {
-            eprintln!("capture impossible (fenêtre masquée ?) : fermeture");
+        if self.screenshot.as_mut().is_some_and(|shot| shot.poll(ctx)) {
+            self.screenshot = None;
             self.quit.store(true, Ordering::Relaxed);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if let Some(image) = image {
-            let _ = std::fs::write(&*path, theme::ppm(&image));
-            self.quit.store(true, Ordering::Relaxed);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        ctx.request_repaint_after(Duration::from_millis(100));
     }
 }
 
