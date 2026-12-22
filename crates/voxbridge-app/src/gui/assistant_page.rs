@@ -551,16 +551,13 @@ impl VoxApp {
                     .map(|(s, _)| s.pick)
             };
             if let Some(e) = self.text_blocked() {
-                kit::callout(
-                    ui,
-                    p.warn,
-                    &tr!("assistant_page.the_assistant_wont_start_the_conversation"),
-                );
+                let text = tr!("assistant_page.the_assistant_wont_start_the_conversation");
+                kit::callout_with(ui, p.warn, &text, |ui| {
+                    if let Some(pick) = no_key(Slot::Ask).or_else(|| no_key(Slot::Cards)) {
+                        self.add_key_button(ui, Some(&pick));
+                    }
+                });
                 ui.add_space(6.0);
-                if let Some(pick) = no_key(Slot::Ask).or_else(|| no_key(Slot::Cards)) {
-                    self.add_key_button(ui, Some(&pick));
-                    ui.add_space(6.0);
-                }
             }
             // Le tri (avec les fiches) : sans lui, l'assistant tourne quand
             // même ; son secours prend le relais, sinon chaque réplique part.
@@ -584,21 +581,27 @@ impl VoxApp {
                 }
                 let relay = backup.filter(|b| acs.usable(Slot::Triage, b));
                 let relay = relay.map(|b| self.pick_name(&b));
-                for w in &why {
+                // La clé qui manque se colle depuis le dernier avertissement.
+                let keyless = no_key(Slot::Triage);
+                for (n, w) in why.iter().enumerate() {
+                    let remedy = keyless.as_ref().filter(|_| n + 1 == why.len());
                     match &relay {
                         Some(name) => {
-                            kit::hint(ui, &tr!("assistant_page.the_chosen_triage_wont_run_its"))
+                            kit::hint(ui, &tr!("assistant_page.the_chosen_triage_wont_run_its"));
+                            if let Some(pick) = remedy {
+                                ui.add_space(6.0);
+                                self.add_key_button(ui, Some(pick));
+                            }
                         }
-                        None => kit::callout(
-                            ui,
-                            p.warn,
-                            &tr!("assistant_page.triage_wont_run_every_line_will"),
-                        ),
+                        None => {
+                            let text = tr!("assistant_page.triage_wont_run_every_line_will");
+                            kit::callout_with(ui, p.warn, &text, |ui| {
+                                if let Some(pick) = remedy {
+                                    self.add_key_button(ui, Some(pick));
+                                }
+                            });
+                        }
                     }
-                    ui.add_space(6.0);
-                }
-                if let Some(pick) = no_key(Slot::Triage) {
-                    self.add_key_button(ui, Some(&pick));
                     ui.add_space(6.0);
                 }
             }

@@ -301,6 +301,11 @@ pub fn nav_item(
 
 /// Message bordé de couleur (erreur : `p.live`, avertissement : `p.warn`).
 pub fn callout(ui: &mut Ui, color: Color32, text: &str) {
+    callout_with(ui, color, text, |_| {});
+}
+
+/// [`callout`] avec, dans le même cadre et sous le texte, ce qui y remédie.
+pub fn callout_with(ui: &mut Ui, color: Color32, text: &str, remedy: impl FnOnce(&mut Ui)) {
     let p = pal();
     egui::Frame::new()
         .fill(mix(p.canvas, color, 0.08))
@@ -309,13 +314,17 @@ pub fn callout(ui: &mut Ui, color: Color32, text: &str) {
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 ui.label(
                     RichText::new(crate::icons::WARNING)
                         .font(regular(16.0))
                         .color(color),
                 );
-                ui.add(egui::Label::new(RichText::new(text).color(p.text)).wrap());
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.add(egui::Label::new(RichText::new(text).color(p.text)).wrap());
+                    remedy(ui);
+                });
             });
         });
 }

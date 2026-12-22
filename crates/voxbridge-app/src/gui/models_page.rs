@@ -347,23 +347,13 @@ impl VoxApp {
             .then(|| used_pages(&uses.list, |e| e.sink == Sink::Google))
             .flatten();
         if let Some(pages) = &wanted {
-            kit::callout(
-                ui,
-                pal().warn,
-                &tr!("models_page.google_gemini_isnt_declared_but_these"),
-            );
-            ui.add_space(6.0);
-            if kit::button(
-                ui,
-                icons::KEY,
-                super::options::add_gemini_label(),
-                Button::Quiet,
-                true,
-            )
-            .clicked()
-            {
-                self.open_add_gemini();
-            }
+            let text = tr!("models_page.google_gemini_isnt_declared_but_these");
+            kit::callout_with(ui, pal().warn, &text, |ui| {
+                let label = super::options::add_gemini_label();
+                if kit::button(ui, icons::KEY, label, Button::Quiet, true).clicked() {
+                    self.open_add_gemini();
+                }
+            });
             ui.add_space(12.0);
         }
         let rows = self.online_rows();

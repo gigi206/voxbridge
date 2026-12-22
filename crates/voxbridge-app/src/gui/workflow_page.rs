@@ -1336,8 +1336,9 @@ impl VoxApp {
                 }
                 Some(Availability::Model(State::NoKey)) => {
                     let why = self.no_key_for(&step.pick);
-                    kit::callout(ui, p.warn, &tr!("workflow_page.step"));
-                    self.add_key_button(ui, Some(&step.pick));
+                    kit::callout_with(ui, p.warn, &tr!("workflow_page.step"), |ui| {
+                        self.add_key_button(ui, Some(&step.pick));
+                    });
                 }
                 Some(other) => {
                     let why = self

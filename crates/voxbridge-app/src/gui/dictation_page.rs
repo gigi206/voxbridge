@@ -558,11 +558,11 @@ impl VoxApp {
         // Correction allumée mais impossible : le texte part tel quel.
         if let Some((why, no_key)) = self.correction_problem(cs) {
             ui.add_space(6.0);
-            kit::callout(ui, p.warn, &why);
-            if let Some(pick) = no_key {
-                ui.add_space(6.0);
-                self.add_key_button(ui, Some(&pick));
-            }
+            kit::callout_with(ui, p.warn, &why, |ui| {
+                if let Some(pick) = no_key {
+                    self.add_key_button(ui, Some(&pick));
+                }
+            });
         }
         // Traduction allumée mais impossible : le texte part sans elle.
         self.translation_status(ui, ctx, cs);

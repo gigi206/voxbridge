@@ -312,11 +312,11 @@ impl VoxApp {
             .iter()
             .any(|i| matches!(i, Issue::GeminiKeyMissing { .. }));
         for issue in &errors {
-            kit::callout(ui, p.warn, &issue_text(issue));
-            if matches!(issue, Issue::GeminiKeyMissing { .. }) {
-                ui.add_space(6.0);
-                self.add_key_button(ui, None);
-            }
+            kit::callout_with(ui, p.warn, &issue_text(issue), |ui| {
+                if matches!(issue, Issue::GeminiKeyMissing { .. }) {
+                    self.add_key_button(ui, None);
+                }
+            });
             ui.add_space(6.0);
         }
         // Sans validation de flux (conversation) : la clé que le registre
@@ -325,9 +325,10 @@ impl VoxApp {
             && !key_said
         {
             let missing = self.no_key_for(pick);
-            kit::callout(ui, p.warn, &tr!("chain.add_it_in_models_and_services"));
-            ui.add_space(6.0);
-            self.add_key_button(ui, Some(pick));
+            let text = tr!("chain.add_it_in_models_and_services");
+            kit::callout_with(ui, p.warn, &text, |ui| {
+                self.add_key_button(ui, Some(pick));
+            });
             ui.add_space(6.0);
         }
         if !cs.optional.is_empty() && !cs.frozen && errors.is_empty() && stuck.is_empty() {
@@ -355,9 +356,9 @@ impl VoxApp {
                     tr!("chain.writes_instead")
                 }
             };
-            kit::callout(ui, p.sub, &text);
-            ui.add_space(6.0);
-            self.add_key_button(ui, Some(pick));
+            kit::callout_with(ui, p.sub, &text, |ui| {
+                self.add_key_button(ui, Some(pick));
+            });
             ui.add_space(6.0);
         }
     }
