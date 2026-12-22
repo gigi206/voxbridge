@@ -13,6 +13,7 @@ use voxbridge_core::usages::{self, Sink, sink_of};
 use voxbridge_gemini::models::{self as gemini_models, Family, ModelCache, ModelInfo};
 
 use super::VoxApp;
+use super::chain::key_missing_badge;
 use super::job::Job;
 use super::models_page::{block, line, unused, used_by, used_pages};
 use super::profiles::Uses;
@@ -719,8 +720,12 @@ impl RowView {
     }
 }
 
-/// Pastille d'un service : ses modèles utilisables, ou ce qui manque.
-fn service_badge(service: &ServiceConfig) -> Badge {
+/// Pastille d'un service : ses modèles utilisables, ou ce qui manque. Sans
+/// la clé qu'il lui faut (`has_key`), aucun de ses modèles ne sert.
+fn service_badge(service: &ServiceConfig, has_key: bool) -> Badge {
+    if service.needs_key() && !has_key {
+        return key_missing_badge();
+    }
     let p = pal();
     let usable = service.models.iter().filter(|m| usable(m)).count();
     match (service.models.is_empty(), usable) {
@@ -857,7 +862,7 @@ impl VoxApp {
             Declared::Gemini => None,
         };
         let badge = match &service {
-            Some(s) => service_badge(s),
+            Some(s) => service_badge(s, self.service_tail(&s.id).is_some()),
             None => gemini_badge(self.key),
         };
         let serves = |e: &usages::Engine| declared_serves(&row.declared, e);
@@ -1501,6 +1506,17 @@ mod tests {
             models: Vec::new(),
             keyless: false,
         }
+    }
+
+    /// Un service dont la clé manque le dit, quels que soient ses modèles ;
+    /// sans clé à avoir, ses modèles comptent.
+    #[test]
+    fn a_service_without_its_key_is_not_shown_usable() {
+        let mut service = hosted();
+        assert_eq!(service_badge(&service, false).icon, icons::KEY);
+        assert_ne!(service_badge(&service, true).icon, icons::KEY);
+        service.keyless = true;
+        assert_ne!(service_badge(&service, false).icon, icons::KEY);
     }
 
     /// Google Gemini se propose à l'ajout s'il n'est pas déclaré, jamais

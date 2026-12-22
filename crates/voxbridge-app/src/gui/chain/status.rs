@@ -162,6 +162,11 @@ fn optional_reasons(models: &[LocalModel]) -> String {
     why.join(" ")
 }
 
+/// Pastille d'un choix ou d'un service dont la clé manque.
+pub(in crate::gui) fn key_missing_badge() -> Badge {
+    Badge::new(icons::KEY, tr!("chain.key_missing"), pal().warn)
+}
+
 impl VoxApp {
     /// Nom d'un choix : modèle Gemini (nom donné par Google), service et
     /// modèle, moteur.
@@ -251,9 +256,7 @@ impl VoxApp {
                 };
                 Badge::new(icons::DOWNLOAD_SIMPLE, text, p.warn)
             }
-            Availability::Model(State::NoKey) => {
-                Badge::new(icons::KEY, tr!("chain.key_missing"), p.warn)
-            }
+            Availability::Model(State::NoKey) => key_missing_badge(),
             Availability::Model(state) if state.unavailable() => {
                 Badge::new(icons::WARNING, state_text(state), p.warn)
             }

@@ -16,7 +16,7 @@ mod state;
 mod status;
 
 pub(super) use picker::{SearchedList, hibiki_languages, relay_search_hint};
-pub(super) use status::fetch_row;
+pub(super) use status::{fetch_row, key_missing_badge};
 
 use std::collections::HashMap;
 
