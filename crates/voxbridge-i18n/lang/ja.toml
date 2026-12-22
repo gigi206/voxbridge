@@ -186,6 +186,7 @@ this_model_cant_correct_dictation_yet = "このモデルはまだ音声入力の
 gemini_no_answer = "Gemini：応答がありません"
 
 [dictation_portal]
+typing_permission_not_kept = "入力の許可を保存できませんでした（{e}）。GNOME がもう一度確認します"
 typing = "文字入力：{e}"
 voxbridge_dictation_hold_to_talk = "voxbridge音声入力（長押しで話す）"
 voxbridge_assistant_what_i_could_answer = "voxbridgeアシスタント（返答案）"

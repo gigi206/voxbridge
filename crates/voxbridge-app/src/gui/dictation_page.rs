@@ -790,11 +790,10 @@ impl VoxApp {
             "dictation_page.gnome_settings_apps_voxbridge_global_shortcuts"
         ));
         if change.clicked() {
-            self.assistant.settings_error = std::process::Command::new("gnome-control-center")
-                .arg("applications")
-                .spawn()
+            let mut settings = std::process::Command::new("gnome-control-center");
+            self.assistant.settings_error = crate::spawn_detached(settings.arg("applications"))
                 .err()
-                .map(|e| format!("gnome-control-center : {e}"));
+                .map(|e| format!("gnome-control-center{}{e}", crate::i18n::colon()));
         }
     }
 

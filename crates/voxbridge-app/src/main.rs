@@ -62,11 +62,13 @@ pub(crate) fn before_exit() {
 /// Ouvre une adresse ou un fichier dans l'appli du bureau faite pour ; ou
 /// pourquoi c'est impossible.
 pub(crate) fn open_outside(what: &str) -> Result<(), String> {
-    let mut child = std::process::Command::new("xdg-open")
-        .arg(what)
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("xdg-open{}{e} ({what})", i18n::colon()))?;
+    spawn_detached(std::process::Command::new("xdg-open").arg(what))
+        .map_err(|e| format!("xdg-open{}{e} ({what})", i18n::colon()))
+}
+
+/// Lance un programme sans l'attendre ici.
+pub(crate) fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<()> {
+    let mut child = command.stdin(std::process::Stdio::null()).spawn()?;
     // Attendu à part : sinon il resterait dans la liste des processus.
     std::thread::spawn(move || child.wait());
     Ok(())

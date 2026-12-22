@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use voxbridge_core::catalog::{EngineId, Pick};
-use voxbridge_core::config::{Lang, LocalAsr};
+use voxbridge_core::config::{Lang, LocalAsr, find_service};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_gemini::models::Family;
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
@@ -151,9 +151,7 @@ fn hosted(args: &TranscribeArgs) -> Result<Hosted> {
         .clone()
         .context("--model : modèle d'écoute du service")?;
     let services = settings::peek().cfg.services;
-    let service = services
-        .iter()
-        .find(|s| s.id == wanted || s.name.eq_ignore_ascii_case(wanted))
+    let service = find_service(&services, wanted)
         .with_context(|| format!("service « {wanted} » non déclaré"))?;
     let pick = Pick::new(EngineId::Service(service.id.clone()), Some(model));
     match Listener::of(&pick, &services) {
@@ -266,9 +264,9 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
                 (text, t.elapsed())
             }
         };
-        let name = clip_name(path);
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
         let line = format!(
-            "{name}_16k.wav : final {:.2} s après le relâchement ({:.1} s de parole)\n   {text}\n",
+            "{file} : final {:.2} s après le relâchement ({:.1} s de parole)\n   {text}\n",
             lag.as_secs_f32(),
             samples.len() as f32 / STT_RATE as f32
         );
@@ -460,11 +458,13 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
             }
             per_clip[k].push_str(&s.text);
         }
+        // Ligne par ligne, et non une table : l'ordre des extraits est gardé,
+        // deux fichiers de même nom aussi.
         let mut json = String::from("{\n");
         for (i, ((name, _), text)) in clips.iter().zip(&per_clip).enumerate() {
-            let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+            let (name, text) = (serde_json::to_string(name)?, serde_json::to_string(text)?);
             let comma = if i + 1 < clips.len() { "," } else { "" };
-            writeln!(json, " \"{name}\": \"{escaped}\"{comma}")?;
+            writeln!(json, " {name}: {text}{comma}")?;
         }
         json.push('}');
         std::fs::write(out, json)?;

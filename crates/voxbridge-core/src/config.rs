@@ -1005,6 +1005,16 @@ pub struct ServiceConfig {
     pub keyless: bool,
 }
 
+/// Service désigné par son identifiant ou par son nom : le nom exact d'abord,
+/// sinon sans tenir compte de la casse.
+pub fn find_service<'a>(services: &'a [ServiceConfig], wanted: &str) -> Option<&'a ServiceConfig> {
+    let lower = wanted.to_lowercase();
+    services
+        .iter()
+        .find(|s| s.id == wanted || s.name == wanted)
+        .or_else(|| services.iter().find(|s| s.name.to_lowercase() == lower))
+}
+
 /// Nom d'un modèle d'un service, partout où il s'affiche : « modèle ·
 /// service », comme le nom d'un modèle Gemini vient en premier.
 fn model_label(model: &str, service: &str) -> String {
@@ -1583,6 +1593,27 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_service_is_found_by_id_or_by_name_whatever_its_case() {
+        let service = |id: &str, name: &str| ServiceConfig {
+            id: id.into(),
+            name: name.into(),
+            ..ServiceConfig::default()
+        };
+        let services = [
+            service("a1", "mistral"),
+            service("b2", "Mistral"),
+            service("c3", "Étoile"),
+        ];
+        let found = |wanted| find_service(&services, wanted).map(|s| s.id.as_str());
+        // Le nom exact d'abord.
+        assert_eq!(found("Mistral"), Some("b2"));
+        assert_eq!(found("MISTRAL"), Some("a1"));
+        assert_eq!(found("c3"), Some("c3"));
+        assert_eq!(found("étoile"), Some("c3"));
+        assert_eq!(found("absent"), None);
+    }
 
     /// Le micro ou la sortie d'une activité : le sien, sinon le commun, sinon
     /// celui du système.

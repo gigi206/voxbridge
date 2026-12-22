@@ -357,12 +357,12 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 Some(Cmd::Authorize) => {
-                    send(PortalEvent::Authorization(authorize().await));
+                    send(PortalEvent::Authorization(authorize(&send).await));
                 }
                 Some(Cmd::Type(text)) => {
                     let guard = released_at.map(|t| t + TYPE_GUARD);
                     let t = Instant::now();
-                    match type_text(&text, guard).await {
+                    match type_text(&text, guard, &send).await {
                         Ok((keys, missing)) => send(PortalEvent::Typed {
                             keys,
                             missing,
@@ -488,7 +488,7 @@ type KeyboardSession = (
 
 /// Session clavier ouverte (jeton relu, puis renouvelé) et durée de
 /// l'ouverture (longue si GNOME a montré sa fenêtre d'autorisation).
-async fn open_keyboard() -> Result<KeyboardSession, String> {
+async fn open_keyboard(send: &impl Fn(PortalEvent)) -> Result<KeyboardSession, String> {
     let e = |e: ashpd::Error| typing_error(&e);
     let opened = Instant::now();
     let proxy = RemoteDesktop::new().await.map_err(e)?;
@@ -520,8 +520,14 @@ async fn open_keyboard() -> Result<KeyboardSession, String> {
             return Err(err);
         }
     };
-    if let (Some(path), Some(new)) = (&token_file, started.restore_token()) {
-        let _ = save_token(path, new);
+    if let (Some(path), Some(new)) = (&token_file, started.restore_token())
+        && let Err(e) = save_token(path, new)
+    {
+        // Sans lui, GNOME redemandera l'autorisation et rien ne sera tapé.
+        send(PortalEvent::Notice(tr!(
+            "dictation_portal.typing_permission_not_kept",
+            e = voxbridge_core::i18n::io_reason(&e)
+        )));
     }
     if !started.devices().contains(DeviceType::Keyboard) {
         let _ = session.close().await;
@@ -531,22 +537,26 @@ async fn open_keyboard() -> Result<KeyboardSession, String> {
 }
 
 /// Autorisation donnée à l'avance (bouton de l'onglet) : rien n'est tapé.
-async fn authorize() -> Result<(), String> {
-    let (_proxy, session, _) = open_keyboard().await?;
+async fn authorize(send: &impl Fn(PortalEvent)) -> Result<(), String> {
+    let (_proxy, session, _) = open_keyboard(send).await?;
     let _ = session.close().await;
     Ok(())
 }
 
 /// Session RemoteDesktop le temps de taper (l'icône de GNOME n'est affichée
 /// que pendant ce temps), fermée ensuite.
-async fn type_text(text: &str, guard: Option<Instant>) -> Result<(usize, Vec<char>), String> {
+async fn type_text(
+    text: &str,
+    guard: Option<Instant>,
+    send: &impl Fn(PortalEvent),
+) -> Result<(usize, Vec<char>), String> {
     let keymap = Keymap::load()?;
     let (events, missing) = keymap.events(text);
     if events.is_empty() {
         return Ok((0, missing));
     }
     let e = |e: ashpd::Error| typing_error(&e);
-    let (proxy, session, took) = open_keyboard().await?;
+    let (proxy, session, took) = open_keyboard(send).await?;
     if took >= DIALOG_SUSPECTED {
         let _ = session.close().await;
         return Err(tr!("dictation_portal.typing_allowed_but_nothing_typed").into());

@@ -1,6 +1,6 @@
 //! `voxbridge analyze` : la même analyse que la page, depuis le terminal.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -95,9 +95,31 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
             ("srt", transcript.to_srt(view)),
             ("txt", transcript.to_text(view)),
         ] {
-            let path = out.with_extension(ext);
+            let path = with_added_extension(&out, ext);
             std::fs::write(&path, text).with_context(|| path.display().to_string())?;
         }
     }
     Ok(())
+}
+
+/// `<out>.<ext>` : l'extension s'ajoute, sans remplacer un « .v2 » du nom.
+fn with_added_extension(out: &Path, ext: &str) -> PathBuf {
+    let mut name = out.as_os_str().to_owned();
+    name.push(".");
+    name.push(ext);
+    name.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dot_in_the_output_name_is_kept() {
+        let out = Path::new("/tmp/reunion.v2");
+        assert_eq!(
+            with_added_extension(out, "srt"),
+            Path::new("/tmp/reunion.v2.srt")
+        );
+    }
 }

@@ -11,7 +11,9 @@ use std::sync::{Arc, mpsc};
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
-use voxbridge_core::config::{DecisionRef, EndpointError, TextEndpoint, TriageConfig};
+use voxbridge_core::config::{
+    DecisionRef, EndpointError, TextEndpoint, TriageConfig, find_service,
+};
 use voxbridge_core::transcript::Voice;
 
 use super::runner::{AssistantRunner, RunnerOptions, SharedView, lock_view};
@@ -107,11 +109,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     let service_id = |name: &Option<String>| -> Result<Option<String>> {
         match name {
             None => Ok(None),
-            Some(name) => match app
-                .services
-                .iter()
-                .find(|s| s.name == *name || s.id == *name)
-            {
+            Some(name) => match find_service(&app.services, name) {
                 Some(s) => Ok(Some(s.id.clone())),
                 None => bail!("aucun service « {name} » dans « Modèles et services »"),
             },
@@ -139,30 +137,12 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     if args.tri_passerelle {
         cfg.triage = TriageConfig::gateway();
     }
-    if let Some(name) = &args.tri_service {
-        let Some(service) = app
-            .services
-            .iter()
-            .find(|s| s.name == *name || s.id == *name)
-        else {
-            bail!("aucun service « {name} » dans « Modèles et services »");
-        };
-        cfg.triage.service = Some(service.id.clone());
+    if args.tri_service.is_some() {
+        cfg.triage.service = service_id(&args.tri_service)?;
     }
     if let Some(model) = &args.tri_secours {
-        let service = match &args.tri_secours_service {
-            Some(name) => match app
-                .services
-                .iter()
-                .find(|s| s.name == *name || s.id == *name)
-            {
-                Some(s) => Some(s.id.clone()),
-                None => bail!("aucun service « {name} » dans « Modèles et services »"),
-            },
-            None => None,
-        };
         cfg.triage.backup = Some(DecisionRef {
-            service,
+            service: service_id(&args.tri_secours_service)?,
             base_url: args
                 .tri_secours_adresse
                 .clone()

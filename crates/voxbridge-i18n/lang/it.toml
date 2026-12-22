@@ -184,6 +184,7 @@ this_model_cant_correct_dictation_yet = "questo modello non corregge ancora la d
 gemini_no_answer = "Gemini: nessuna risposta"
 
 [dictation_portal]
+typing_permission_not_kept = "autorizzazione a digitare non salvata ({e}): GNOME la chiederà di nuovo"
 typing = "digitazione: {e}"
 voxbridge_dictation_hold_to_talk = "Dettatura voxbridge (tieni premuto per parlare)"
 voxbridge_assistant_what_i_could_answer = "Assistente voxbridge (cosa posso rispondere)"
