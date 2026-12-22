@@ -1069,6 +1069,8 @@ show = "Show"
 bring_back_here = "Bring back here"
 
 [shell]
+expand_the_sidebar = "Expand the sidebar (Ctrl+B)"
+collapse_the_sidebar = "Collapse the sidebar (Ctrl+B)"
 models_and_services = "Models and services"
 welcome = "Welcome"
 language_and_theme_sound_the_on = "Language and theme, sound, the on-screen overlay, the shortcuts, and what goes online."

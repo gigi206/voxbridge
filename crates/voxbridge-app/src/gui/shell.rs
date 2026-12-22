@@ -4,9 +4,11 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Color32, CornerRadius, Layout, RichText, Stroke};
+use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke};
 use voxbridge_core::catalog::Activity;
-use voxbridge_core::config::{InterfaceLanguage, OverlayPosition, OverlaySize, ThemeChoice};
+use voxbridge_core::config::{
+    InterfaceLanguage, OverlayPosition, OverlaySize, SidebarChoice, ThemeChoice,
+};
 use voxbridge_core::usages::{self, Sink};
 
 use super::VoxApp;
@@ -113,9 +115,39 @@ impl VoxApp {
         });
     }
 
-    /// Barre latérale : les activités en haut, modèles et réglages en bas ;
-    /// `rail` : réduite à ses icônes.
-    pub(super) fn sidebar(&mut self, ui: &mut egui::Ui, rail: bool) {
+    /// La barre latérale, et ce qui la replie ou la déplie : son bouton et
+    /// Ctrl+B. `radius` : le coin de la fenêtre qu'elle touche.
+    pub(super) fn sidebar_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, radius: u8) {
+        let width = ctx.content_rect().width();
+        let mut toggle = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B));
+        let rail = rail_shown(self.cfg.interface.sidebar, width);
+        egui::Panel::left("navigation")
+            .exact_size(if rail { f32::from(RAIL_W) } else { SIDEBAR_W })
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::pal().sidebar)
+                    .inner_margin(Margin {
+                        left: SIDE,
+                        right: SIDE,
+                        top: 6,
+                        bottom: 14,
+                    })
+                    .corner_radius(CornerRadius {
+                        sw: radius,
+                        ..CornerRadius::ZERO
+                    }),
+            )
+            .show(ui, |ui| toggle |= self.sidebar(ui, rail));
+        if toggle {
+            self.cfg.interface.sidebar = toggled(self.cfg.interface.sidebar, width);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Les activités en haut ; modèles, réglages et le bouton de repli en
+    /// bas. `rail` : réduite à ses icônes. Vrai : le bouton est pressé.
+    fn sidebar(&mut self, ui: &mut egui::Ui, rail: bool) -> bool {
         let items = [
             (
                 Page::Voice,
@@ -166,7 +198,20 @@ impl VoxApp {
                 self.page = page;
             }
         }
+        let mut toggle = false;
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            // Une icône seule, même barre dépliée : ce n'est pas une page.
+            let tip = if rail {
+                tr!("shell.expand_the_sidebar")
+            } else {
+                tr!("shell.collapse_the_sidebar")
+            };
+            let item = f32::from(RAIL_W - 2 * SIDE);
+            ui.allocate_ui(egui::vec2(item, 40.0), |ui| {
+                toggle =
+                    kit::nav_item(ui, icons::SIDEBAR_SIMPLE, tip, false, false, true).clicked();
+            });
+            ui.add_space(6.0);
             let bottom = [
                 (Page::Settings, icons::GEAR_SIX, Page::Settings.label()),
                 (Page::Models, icons::CUBE, Page::Models.label()),
@@ -177,6 +222,7 @@ impl VoxApp {
                 }
             }
         });
+        toggle
     }
 
     /// Thème du moment : forcé ou celui du système ; appliqué s'il change.
@@ -735,9 +781,60 @@ fn usage_icon(name: &str) -> &'static str {
     }
 }
 
+/// Largeur de la barre latérale, avec ses libellés ou réduite à ses icônes,
+/// et ses marges de côté.
+const SIDEBAR_W: f32 = 228.0;
+const RAIL_W: i8 = 64;
+const SIDE: i8 = 12;
+/// Fenêtre plus étroite : barre réduite d'elle-même, pour que la page garde
+/// la place de deux colonnes (la conversation et l'assistant).
+const RAIL_BELOW: f32 = 1040.0;
+
+/// La barre est-elle réduite, avec ce choix et une fenêtre de cette largeur ?
+fn rail_shown(choice: SidebarChoice, width: f32) -> bool {
+    match choice {
+        SidebarChoice::Auto => width < RAIL_BELOW,
+        SidebarChoice::Full => false,
+        SidebarChoice::Rail => true,
+    }
+}
+
+/// Le choix après un appui (bouton ou Ctrl+B) : la barre change d'état ;
+/// revenue à ce que donne la largeur seule, elle redevient automatique.
+fn toggled(choice: SidebarChoice, width: f32) -> SidebarChoice {
+    let rail = !rail_shown(choice, width);
+    if rail == rail_shown(SidebarChoice::Auto, width) {
+        SidebarChoice::Auto
+    } else if rail {
+        SidebarChoice::Rail
+    } else {
+        SidebarChoice::Full
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sidebar_toggles_and_goes_back_to_automatic() {
+        use SidebarChoice::{Auto, Full, Rail};
+        let (narrow, wide) = (900.0, 1200.0);
+        assert!(rail_shown(Auto, narrow) && !rail_shown(Auto, wide));
+        for (width, forced) in [(narrow, Full), (wide, Rail)] {
+            assert_eq!(toggled(Auto, width), forced);
+            assert_eq!(toggled(forced, width), Auto);
+        }
+        // Un choix fait à une largeur tient à l'autre, et un appui y change
+        // toujours l'état de la barre.
+        for choice in [Auto, Full, Rail] {
+            for width in [narrow, wide] {
+                let next = toggled(choice, width);
+                assert_ne!(rail_shown(next, width), rail_shown(choice, width));
+            }
+        }
+        assert!(!rail_shown(Full, narrow) && rail_shown(Rail, wide));
+    }
 
     #[test]
     fn old_tab_names_still_open_their_page() {

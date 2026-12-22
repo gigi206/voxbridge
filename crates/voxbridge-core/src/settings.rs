@@ -572,7 +572,7 @@ mod tests {
     use crate::catalog::tests::{configs, scrubbed, service, with_chain_run_fields};
     use crate::catalog::{EngineId, Pick, Slot, from_config};
     use crate::config::{
-        EngineKind, InterfaceLanguage, Lang, LocalAsr, OverlayPosition, OverlaySize,
+        EngineKind, InterfaceLanguage, Lang, LocalAsr, OverlayPosition, OverlaySize, SidebarChoice,
         SubtitleEngine, ThemeChoice,
     };
 
@@ -686,6 +686,11 @@ mod tests {
             let mut cfg = AppConfig::default();
             cfg.interface.language = language;
             cfg.interface.theme = theme;
+            round_trips(&cfg);
+        }
+        for sidebar in [SidebarChoice::Full, SidebarChoice::Rail] {
+            let mut cfg = AppConfig::default();
+            cfg.interface.sidebar = sidebar;
             round_trips(&cfg);
         }
         for size in [OverlaySize::Small, OverlaySize::Medium, OverlaySize::Large] {

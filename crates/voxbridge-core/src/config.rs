@@ -677,6 +677,7 @@ impl RecordFormat {
 pub struct InterfaceConfig {
     pub language: InterfaceLanguage,
     pub theme: ThemeChoice,
+    pub sidebar: SidebarChoice,
     pub overlay: OverlayLook,
     /// Accueil du premier lancement passé : un choix fait (en ligne ou sur
     /// cet ordinateur) ou « Passer ». Il ne revient plus.
@@ -728,6 +729,17 @@ pub enum ThemeChoice {
     Auto,
     Light,
     Dark,
+}
+
+/// Barre latérale : réduite à ses icônes selon la largeur de la fenêtre, ou
+/// comme on l'a mise (bouton, Ctrl+B).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarChoice {
+    #[default]
+    Auto,
+    Full,
+    Rail,
 }
 
 /// Langue de l'interface : celle du système, ou forcée. Enregistrée par son

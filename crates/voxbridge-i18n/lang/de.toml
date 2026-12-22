@@ -1069,6 +1069,8 @@ show = "Anzeigen"
 bring_back_here = "Hierher zurückholen"
 
 [shell]
+expand_the_sidebar = "Seitenleiste ausklappen (Strg+B)"
+collapse_the_sidebar = "Seitenleiste einklappen (Strg+B)"
 models_and_services = "Modelle und Dienste"
 welcome = "Willkommen"
 language_and_theme_sound_the_on = "Sprache und Design, Ton, die Einblendung am Bildschirm, die Tastenkürzel und was online geht."

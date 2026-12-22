@@ -1071,6 +1071,8 @@ show = "显示"
 bring_back_here = "移回此处"
 
 [shell]
+expand_the_sidebar = "展开侧边栏（Ctrl+B）"
+collapse_the_sidebar = "收起侧边栏（Ctrl+B）"
 models_and_services = "模型与服务"
 welcome = "欢迎"
 language_and_theme_sound_the_on = "语言和主题、声音、屏幕叠加、快捷键，以及哪些内容会上网。"

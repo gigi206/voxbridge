@@ -1071,6 +1071,8 @@ show = "表示"
 bring_back_here = "ここに戻す"
 
 [shell]
+expand_the_sidebar = "サイドバーを広げる（Ctrl+B）"
+collapse_the_sidebar = "サイドバーをたたむ（Ctrl+B）"
 models_and_services = "モデルとサービス"
 welcome = "ようこそ"
 language_and_theme_sound_the_on = "言語とテーマ、サウンド、画面のオーバーレイ、ショートカット、オンラインに送る内容。"

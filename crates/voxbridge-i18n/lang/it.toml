@@ -1069,6 +1069,8 @@ show = "Mostra"
 bring_back_here = "Riporta qui"
 
 [shell]
+expand_the_sidebar = "Espandi la barra laterale (Ctrl+B)"
+collapse_the_sidebar = "Riduci la barra laterale (Ctrl+B)"
 models_and_services = "Modelli e servizi"
 welcome = "Benvenuto"
 language_and_theme_sound_the_on = "Lingua e tema, audio, sovrimpressione a schermo, scorciatoie e ciò che va online."

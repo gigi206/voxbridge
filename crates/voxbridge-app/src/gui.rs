@@ -58,12 +58,6 @@ mod voice_page;
 mod welcome_page;
 mod workflow_page;
 
-/// Largeur de la barre latérale, avec ses libellés ou réduite à ses icônes.
-const SIDEBAR_W: f32 = 228.0;
-const RAIL_W: f32 = 64.0;
-/// Fenêtre plus étroite : barre réduite, pour que la page garde la place de
-/// deux colonnes (la conversation et l'assistant).
-const RAIL_BELOW: f32 = 1040.0;
 /// Fenêtre plus basse : marge et titres réduits, la place va au contenu.
 const SHORT_BELOW: f32 = 700.0;
 
@@ -1040,25 +1034,7 @@ impl VoxApp {
             .exact_size(theme::TITLE_BAR)
             .frame(theme::title_bar_frame(radius, 18))
             .show(ui, |ui| self.title_bar(ui));
-        let rail = ctx.content_rect().width() < RAIL_BELOW;
-        egui::Panel::left("navigation")
-            .exact_size(if rail { RAIL_W } else { SIDEBAR_W })
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(p.sidebar)
-                    .inner_margin(Margin {
-                        left: 12,
-                        right: 12,
-                        top: 6,
-                        bottom: 14,
-                    })
-                    .corner_radius(CornerRadius {
-                        sw: radius,
-                        ..CornerRadius::ZERO
-                    }),
-            )
-            .show(ui, |ui| self.sidebar(ui, rail));
+        self.sidebar_panel(ui, ctx, radius);
         let footer = self.footer();
         if !footer.is_empty() {
             egui::Panel::bottom("pied")
