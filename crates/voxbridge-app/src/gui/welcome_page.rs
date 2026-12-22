@@ -28,6 +28,9 @@ const LOCAL: [Activity; 4] = [
 
 /// Marge intérieure d'une carte.
 const CARD_MARGIN: f32 = 22.0;
+/// Sous chaque ligne d'une carte et sa note : serré, pour que la page tienne
+/// dans la fenêtre par défaut (1180 × 800).
+const ROW_GAP: f32 = 4.0;
 
 /// Largeur à partir de laquelle les deux cartes tiennent côte à côte (une
 /// petite fenêtre, barre repliée, en est là).
@@ -209,7 +212,7 @@ impl VoxApp {
                 }
             });
         });
-        ui.add_space(26.0);
+        ui.add_space(20.0);
         // Côte à côte, les deux cartes s'alignent sur la plus haute (mesurée à
         // l'image précédente) : leurs boutons sont à la même hauteur.
         let side_by_side = ui.available_width() >= SIDE_BY_SIDE;
@@ -252,15 +255,22 @@ impl VoxApp {
             self.welcome.heights = measured;
             ctx.request_repaint();
         }
-        ui.add_space(22.0);
-        ui.horizontal_wrapped(|ui| {
+        ui.add_space(14.0);
+        // Le bouton reste à côté de la phrase, qui passe à la ligne si la
+        // langue est longue : la page tient ainsi dans la fenêtre par défaut.
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            ui.label(
-                RichText::new(tr!("welcome_page.another_service_openai_compatible_add_it"))
-                    .font(regular(13.0))
-                    .color(p.sub),
-            );
-            if kit::button(ui, icons::CUBE, Page::Models.label(), Button::Quiet, true).clicked() {
+            let models = Page::Models.label();
+            let room = ui.available_width()
+                - kit::button_width(ui, icons::CUBE, models, Button::Quiet)
+                - 10.0;
+            ui.vertical(|ui| {
+                ui.set_max_width(room);
+                let text = tr!("welcome_page.another_service_openai_compatible_add_it");
+                let text = RichText::new(text).font(regular(13.0)).color(p.sub);
+                ui.add(egui::Label::new(text).wrap());
+            });
+            if kit::button(ui, icons::CUBE, models, Button::Quiet, true).clicked() {
                 self.leave_welcome(Page::Models);
             }
         });
@@ -666,7 +676,7 @@ fn activity_row(ui: &mut Ui, icon: &str, name: &str, end: End) {
             }
         });
     });
-    ui.add_space(6.0);
+    ui.add_space(ROW_GAP);
 }
 
 /// Pourquoi, sous la ligne d'une activité.
@@ -676,7 +686,7 @@ fn note(ui: &mut Ui, text: &str) {
         ui.add_space(24.0);
         ui.add(egui::Label::new(RichText::new(text).font(regular(12.5)).color(p.faint)).wrap());
     });
-    ui.add_space(6.0);
+    ui.add_space(ROW_GAP);
 }
 
 #[cfg(test)]
