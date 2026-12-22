@@ -463,11 +463,7 @@ impl VoxApp {
             chosen = Some(Some(relay.clone()));
         }
         if let Some(relay) = chosen {
-            let mut chain = chain.clone();
-            if let Some(step) = chain.steps.iter_mut().find(|s| s.slot == Slot::Listen) {
-                step.backups = relay.into_iter().collect();
-            }
-            self.apply_chain(ACTIVITY, &chain, &[]);
+            self.set_backup(ACTIVITY, &chain, Slot::Listen, relay);
         }
         kit::list_note(
             ui,

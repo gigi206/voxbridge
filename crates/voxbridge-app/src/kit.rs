@@ -7,6 +7,8 @@ use eframe::egui::{
     Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
+use crate::i18n::tr;
+use crate::icons;
 use crate::theme::{pal, regular, semibold};
 
 /// Mélange de `color` sur `base` (`amount` de 0 à 1).
@@ -17,6 +19,48 @@ pub fn mix(base: Color32, color: Color32, amount: f32) -> Color32 {
         m(base.g(), color.g()),
         m(base.b(), color.b()),
     )
+}
+
+/// Liste qui s'ouvre au clic d'un bouton et se ferme au clic dehors.
+pub fn popup<R>(
+    button: &Response,
+    align: egui::RectAlign,
+    width: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    egui::Popup::from_toggle_button_response(button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .align(align)
+        .gap(6.0)
+        .frame(popup_frame())
+        .width(width)
+        .show(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            add(ui)
+        })
+}
+
+/// Travail en cours : ce qu'il fait, « Annuler » et sa barre ; vrai quand
+/// l'annulation est demandée.
+pub fn running_row(ui: &mut Ui, text: String, fraction: Option<f32>, cancelling: bool) -> bool {
+    let p = pal();
+    let mut cancel = false;
+    ui.horizontal(|ui| {
+        let text = if cancelling {
+            tr!("common.stopping").to_owned()
+        } else {
+            text
+        };
+        ui.label(RichText::new(text).font(regular(14.0)).color(p.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let label = tr!("common.cancel");
+            cancel = button(ui, icons::STOP, label, Button::Quiet, !cancelling).clicked();
+        });
+    });
+    ui.add_space(6.0);
+    progress_bar(ui, fraction, ui.available_width());
+    cancel
 }
 
 /// Titre de page et sa phrase d'explication.

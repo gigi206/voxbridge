@@ -778,17 +778,7 @@ impl VoxApp {
                                 {
                                     self.cancel_local_download(model);
                                 }
-                                let text = match done {
-                                    None => tr!("models_page.unpacking").to_owned(),
-                                    Some((_, 0)) => tr!("common.connecting").to_owned(),
-                                    Some((done, total)) => {
-                                        format!(
-                                            "{} / {}",
-                                            crate::i18n::size(*done),
-                                            crate::i18n::size(*total)
-                                        )
-                                    }
-                                };
+                                let text = super::local_models::progress_text(*done);
                                 ui.allocate_ui_with_layout(
                                     vec2(150.0, 30.0),
                                     Layout::top_down(Align::Max),

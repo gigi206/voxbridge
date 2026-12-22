@@ -500,8 +500,6 @@ your_voice = "自分の声"
 translated_voice = "翻訳音声"
 the_default_version = "標準版です。"
 lighter = "軽量版です。"
-connecting = "接続中…"
-extracting = "展開中…"
 used_by_the_backup_on_this = "このパソコンの予備と、文の区切りに使います。"
 precise_speaker_tracking_uses_it_to = "高精度の話者追跡で、次の起動時にも声を識別するために使います。"
 

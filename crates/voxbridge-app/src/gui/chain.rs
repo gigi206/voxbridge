@@ -12,8 +12,8 @@
 use std::collections::HashMap;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Layout, Margin, Popup, PopupCloseBehavior, Rect,
-    RectAlign, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    self, Align, Align2, Color32, CornerRadius, Layout, Margin, Popup, Rect, RectAlign, Response,
+    RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use voxbridge_core::catalog::{
     self, Activity, Availability, Chain, Change, EngineId, GeminiFamily, Langs, Offer, Pick, Slot,
@@ -784,16 +784,9 @@ impl VoxApp {
                     .trim_end_matches('.')
                     .to_owned(),
             };
-            let (badge, wanting) = match state {
-                Availability::Ready => (Some(place_badge(&pick.sink(&self.cfg.services))), false),
-                Availability::Model(s) if !s.unavailable() => {
-                    (Some(place_badge(&pick.sink(&self.cfg.services))), false)
-                }
-                other => (
-                    self.availability_badge(other, step.slot, &cs.langs),
-                    !matches!(other, Availability::Untried),
-                ),
-            };
+            let sink = pick.sink(&self.cfg.services);
+            let wanting = !state.usable() && !matches!(state, Availability::Untried);
+            let badge = self.choice_badge(state, &sink, step.slot, &cs.langs);
             tiles.push(Tile {
                 kind: TileKind::Engine(step.slot),
                 icon: stage_icon(step.slot),
@@ -1041,6 +1034,21 @@ impl VoxApp {
 
     /// Garde ou écrit la chaîne, et note ce qui a changé en plus (ou
     /// pourquoi rien n'a changé).
+    /// Remplace le secours de l'étape `slot` (aucun sans `pick`).
+    pub(super) fn set_backup(
+        &mut self,
+        activity: Activity,
+        chain: &Chain,
+        slot: Slot,
+        pick: Option<Pick>,
+    ) {
+        let mut next = chain.clone();
+        if let Some(step) = next.steps.iter_mut().find(|s| s.slot == slot) {
+            step.backups = pick.into_iter().collect();
+        }
+        self.apply_chain(activity, &next, &[]);
+    }
+
     pub(super) fn apply_chain(&mut self, activity: Activity, chain: &Chain, changes: &[Change]) {
         self.apply_chain_on(self.cfg.clone(), activity, chain, changes);
     }
@@ -1146,12 +1154,23 @@ impl VoxApp {
     /// Pastille d'un choix pris hors des listes du registre (le relais de la
     /// dictée) : où vont ses données s'il peut servir, sinon ce qui manque.
     pub(super) fn pick_badge(&mut self, cs: &ChainState, slot: Slot, pick: &Pick) -> Option<Badge> {
-        match cs.availability(slot, pick) {
-            Availability::Ready => Some(place_badge(&pick.sink(&self.cfg.services))),
-            Availability::Model(s) if !s.unavailable() => {
-                Some(place_badge(&pick.sink(&self.cfg.services)))
-            }
-            other => self.availability_badge(&other, slot, &cs.langs),
+        let sink = pick.sink(&self.cfg.services);
+        self.choice_badge(&cs.availability(slot, pick), &sink, slot, &cs.langs)
+    }
+
+    /// Où vont les données d'un choix qui peut servir, sinon ce qui lui
+    /// manque.
+    pub(super) fn choice_badge(
+        &mut self,
+        a: &Availability,
+        sink: &Sink,
+        slot: Slot,
+        langs: &Langs,
+    ) -> Option<Badge> {
+        if a.usable() {
+            Some(place_badge(sink))
+        } else {
+            self.availability_badge(a, slot, langs)
         }
     }
 
@@ -1318,15 +1337,7 @@ impl VoxApp {
             // (ouverte à l'image, ramenée sur son choix jusqu'à)
             let opening: Option<(u64, u64)> = ui.data(|d| d.get_temp(open_id));
             let opened = opening.is_some_and(|(_, at)| frame <= at + OPENING_FRAMES);
-            let popup = Popup::from_toggle_button_response(&resp)
-                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                .align(align)
-                .gap(6.0)
-                .frame(kit::popup_frame())
-                .width(POPUP_WIDTH);
-            let shown = popup.show(|ui| {
-                ui.set_width(POPUP_WIDTH);
-                ui.spacing_mut().item_spacing.y = 2.0;
+            let shown = kit::popup(&resp, align, POPUP_WIDTH, |ui| {
                 // Session en cours : seul l'affichage (la sortie) change.
                 if cs.frozen && kind != TileKind::Output {
                     ui.disable();
@@ -1476,11 +1487,7 @@ impl VoxApp {
                 }
             });
         if let Some(pick) = chosen {
-            let mut next = chain.clone();
-            if let Some(s) = next.steps.iter_mut().find(|s| s.slot == slot) {
-                s.backups = pick.into_iter().collect();
-            }
-            self.apply_chain(cs.activity, &next, &[]);
+            self.set_backup(cs.activity, &chain, slot, pick);
             if alone {
                 ui.close();
             }
@@ -1870,11 +1877,7 @@ impl VoxApp {
     ) -> bool {
         let selected = current.is_some_and(|c| c.same_choice(&offer.pick));
         let enabled = selectable(availability);
-        let badge = match availability {
-            Availability::Ready => Some(place_badge(&offer.sink)),
-            Availability::Model(s) if !s.unavailable() => Some(place_badge(&offer.sink)),
-            other => self.availability_badge(other, slot, langs),
-        };
+        let badge = self.choice_badge(availability, &offer.sink, slot, langs);
         let name = self.pick_name(&offer.pick);
         let resp = kit::choice_lit(
             ui,
@@ -2090,35 +2093,13 @@ impl VoxApp {
         };
         let states: Vec<(LocalModel, Fetch)> =
             missing.iter().map(|&m| (m, self.fetch_state(m))).collect();
-        let running = states
-            .iter()
-            .any(|(_, f)| matches!(f, Fetch::Running { .. }));
+        let running = states.iter().any(|(_, f)| f.running());
         let startable: Vec<LocalModel> = states
             .iter()
-            .filter(|(_, f)| {
-                matches!(
-                    f,
-                    Fetch::Absent {
-                        blocked: None,
-                        busy: false,
-                        size: Some(_),
-                        ..
-                    }
-                )
-            })
+            .filter(|(_, f)| f.startable())
             .map(|(m, _)| *m)
             .collect();
-        let total: u64 = states
-            .iter()
-            .filter_map(|(_, f)| match f {
-                Fetch::Absent {
-                    size: Some(s),
-                    blocked: None,
-                    ..
-                } => Some(*s),
-                _ => None,
-            })
-            .sum();
+        let total: u64 = states.iter().map(|(_, f)| f.missing_bytes()).sum();
         egui::Frame::new()
             .fill(mix(p.canvas, tone, 0.07))
             .stroke(Stroke::new(1.0, mix(p.canvas, tone, 0.4)))
@@ -2136,38 +2117,35 @@ impl VoxApp {
                         // La place du bouton, à droite : le texte se replie avant.
                         ui.set_max_width((ui.available_width() - 250.0).max(180.0));
                         let reasons: String;
-                        let (title, sub) = if need == Need::Required {
-                            (
+                        let (title, sub) = match need {
+                            Need::Required => (
                                 if self.page == Page::Reading {
                                     tr!("chain.to_download_before_reading")
                                 } else {
                                     tr!("chain.to_download_before_starting")
                                 },
                                 tr!("chain.only_once_then_everything_stays_on"),
-                            )
-                        } else if need == Need::Translation {
-                            (
+                            ),
+                            Need::Translation => (
                                 tr!("chain.to_download_to_translate"),
                                 tr!("chain.without_this_download_the_text_is"),
-                            )
-                        } else if need == Need::Relay {
-                            (
+                            ),
+                            Need::Relay => (
                                 tr!("chain.recommended_for_the_backup"),
                                 tr!("chain.without_it_nothing_is_written_when"),
-                            )
-                        } else if need == Need::VoiceRelay {
-                            (
+                            ),
+                            Need::VoiceRelay => (
                                 tr!("chain.recommended_for_the_backup_2"),
                                 tr!("chain.without_it_reading_stops_when_the"),
-                            )
-                        } else if need == Need::Triage {
-                            (
+                            ),
+                            Need::Triage => (
                                 tr!("chain.to_download_for_the_triage"),
                                 tr!("chain.the_chosen_triage_needs_it_only"),
-                            )
-                        } else {
-                            reasons = optional_reasons(missing);
-                            (tr!("chain.recommended_not_required"), reasons.as_str())
+                            ),
+                            Need::Optional => {
+                                reasons = optional_reasons(missing);
+                                (tr!("chain.recommended_not_required"), reasons.as_str())
+                            }
                         };
                         ui.label(RichText::new(title).font(semibold(14.5)).color(p.text));
                         ui.add(
@@ -2200,15 +2178,7 @@ impl VoxApp {
                                 !startable.is_empty(),
                             );
                             if go.clicked() {
-                                for &m in &startable {
-                                    // Deux voix d'une même langue Pocket : une à la fois.
-                                    if !matches!(
-                                        self.fetch_state(m),
-                                        Fetch::Absent { busy: true, .. }
-                                    ) {
-                                        self.start_local_download(m, ctx);
-                                    }
-                                }
+                                self.start_downloads(startable.iter().copied(), ctx);
                             }
                         }
                     });
@@ -2758,13 +2728,7 @@ pub(super) fn fetch_row(ui: &mut Ui, model: LocalModel, fetch: &Fetch, indent: f
                 ui.label(RichText::new(icons::CHECK).color(p.local));
             }
             Fetch::Running { fraction, done } => {
-                let text = match done {
-                    Some((d, t)) if *t > 0 => {
-                        format!("{} / {}", i18n::size(*d), i18n::size(*t))
-                    }
-                    Some(_) => tr!("chain.connecting").into(),
-                    None => tr!("chain.extracting").into(),
-                };
+                let text = local_models::progress_text(*done);
                 // Le texte à droite, la barre dans la place qui reste (une
                 // carte étroite de l'accueil).
                 ui.label(RichText::new(text).font(regular(12.5)).color(p.sub));

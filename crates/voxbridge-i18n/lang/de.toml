@@ -498,8 +498,6 @@ your_voice = "Ihre Stimme"
 translated_voice = "Übersetzte Stimme"
 the_default_version = "Die Standardversion."
 lighter = "Sparsamer."
-connecting = "Verbindung …"
-extracting = "wird entpackt …"
 used_by_the_backup_on_this = "Wird vom Ersatz auf diesem Rechner und zum Trennen der Sätze genutzt."
 precise_speaker_tracking_uses_it_to = "Die genaue Sprecherverfolgung erkennt damit Stimmen von einem Start zum nächsten wieder."
 

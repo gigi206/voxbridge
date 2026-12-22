@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Layout, RichText, Ui};
+use eframe::egui::{self, RichText, Ui};
 use voxbridge_core::catalog::{EngineId, Pick};
 use voxbridge_core::config::{AnalysisEngine, LocalAsr, ServiceConfig, SpeakerEngine};
 use voxbridge_core::offers;
@@ -557,32 +557,7 @@ impl VoxApp {
         let p = pal();
         if let Some(run) = &self.analysis.run {
             let (text, fraction) = progress_text(run.progress.as_ref());
-            let cancelling = self.analysis.cancelled;
-            let mut cancel = false;
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(if cancelling {
-                        tr!("common.stopping").to_owned()
-                    } else {
-                        text
-                    })
-                    .font(regular(14.0))
-                    .color(p.text),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    cancel = kit::button(
-                        ui,
-                        icons::STOP,
-                        tr!("common.cancel"),
-                        Button::Quiet,
-                        !cancelling,
-                    )
-                    .clicked();
-                });
-            });
-            ui.add_space(6.0);
-            kit::progress_bar(ui, fraction, ui.available_width());
-            if cancel {
+            if kit::running_row(ui, text, fraction, self.analysis.cancelled) {
                 self.analysis.cancel();
             }
         } else {

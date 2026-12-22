@@ -305,61 +305,49 @@ impl VoxApp {
         // Un profil où aller : sans lui, « Arrêtez cette page » ne dit rien.
         let elsewhere = names.iter().any(|n| active.as_deref() != Some(n.as_str()));
         let (mut picked, mut new, mut manage) = (None, false, false);
-        egui::Popup::from_toggle_button_response(&resp)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .align(egui::RectAlign::BOTTOM_START)
-            .gap(6.0)
-            .frame(kit::popup_frame())
-            .width(POPUP_WIDTH)
-            .show(|ui| {
-                ui.set_width(POPUP_WIDTH);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let sub = match (&locked, busy) {
-                    (Some(why), _) => why.as_str(),
-                    (None, true) if elsewhere => stopped_first(),
-                    _ => tr!("profiles.each_one_keeps_this_pages_settings"),
-                };
-                kit::popup_title(ui, tr!("profiles.profiles"), sub);
-                ui.add_space(4.0);
-                if active.is_none() && !names.is_empty() {
-                    let current = tr!("profiles.current_settings");
-                    let note = tr!("profiles.unnamed");
-                    if kit::choice(ui, true, current, "", None, Some(note), true).clicked() {
+        kit::popup(&resp, egui::RectAlign::BOTTOM_START, POPUP_WIDTH, |ui| {
+            let sub = match (&locked, busy) {
+                (Some(why), _) => why.as_str(),
+                (None, true) if elsewhere => stopped_first(),
+                _ => tr!("profiles.each_one_keeps_this_pages_settings"),
+            };
+            kit::popup_title(ui, tr!("profiles.profiles"), sub);
+            ui.add_space(4.0);
+            if active.is_none() && !names.is_empty() {
+                let current = tr!("profiles.current_settings");
+                let note = tr!("profiles.unnamed");
+                if kit::choice(ui, true, current, "", None, Some(note), true).clicked() {
+                    ui.close();
+                }
+            }
+            for (name, &unreadable) in names.iter().zip(&unreadable) {
+                let selected = active.as_deref() == Some(name.as_str());
+                let enabled = selected || (!busy && locked.is_none() && !unreadable);
+                let note = unreadable.then(|| tr!("profiles.unreadable"));
+                if kit::choice(ui, selected, name, "", None, note, enabled).clicked() {
+                    if !selected {
+                        picked = Some(name.clone());
+                    }
+                    ui.close();
+                }
+            }
+            ui.add_space(if names.is_empty() { 2.0 } else { 8.0 });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let label = tr!("profiles.new_profile");
+                if kit::button(ui, icons::PLUS, label, Button::Small, locked.is_none()).clicked() {
+                    new = true;
+                    ui.close();
+                }
+                if !names.is_empty() {
+                    let label = tr!("profiles.manage");
+                    if kit::button(ui, icons::PENCIL_SIMPLE, label, Button::Small, true).clicked() {
+                        manage = true;
                         ui.close();
                     }
                 }
-                for (name, &unreadable) in names.iter().zip(&unreadable) {
-                    let selected = active.as_deref() == Some(name.as_str());
-                    let enabled = selected || (!busy && locked.is_none() && !unreadable);
-                    let note = unreadable.then(|| tr!("profiles.unreadable"));
-                    if kit::choice(ui, selected, name, "", None, note, enabled).clicked() {
-                        if !selected {
-                            picked = Some(name.clone());
-                        }
-                        ui.close();
-                    }
-                }
-                ui.add_space(if names.is_empty() { 2.0 } else { 8.0 });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let label = tr!("profiles.new_profile");
-                    if kit::button(ui, icons::PLUS, label, Button::Small, locked.is_none())
-                        .clicked()
-                    {
-                        new = true;
-                        ui.close();
-                    }
-                    if !names.is_empty() {
-                        let label = tr!("profiles.manage");
-                        if kit::button(ui, icons::PENCIL_SIMPLE, label, Button::Small, true)
-                            .clicked()
-                        {
-                            manage = true;
-                            ui.close();
-                        }
-                    }
-                });
             });
+        });
         if let Some(name) = picked {
             self.pick_profile(ui.ctx(), activity, name);
         }

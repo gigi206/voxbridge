@@ -800,20 +800,7 @@ impl VoxApp {
                 self.edit_reading(|s| set_local(s, voice));
             }
         }
-        if self.local_voice_used() == LocalVoice::Pocket {
-            self.pocket_voices_rows(ui);
-        }
-        let ready = self.local_voice_ready();
-        self.preview_row(
-            ui,
-            Place::Local,
-            ready,
-            if ready {
-                tr!("reading_page.a_test_sentence_on_this_computer")
-            } else {
-                tr!("reading_page.download_the_voice_first_under_the")
-            },
-        );
+        self.local_voices(ui);
     }
 
     fn reading_output_list(&mut self, ui: &mut Ui) {

@@ -1115,17 +1115,7 @@ impl VoxApp {
 
 /// Liste qui s'ouvre sous un bouton.
 pub(super) fn popup_under(resp: &egui::Response, add: impl FnOnce(&mut Ui)) {
-    egui::Popup::from_toggle_button_response(resp)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .align(egui::RectAlign::BOTTOM_START)
-        .gap(6.0)
-        .frame(kit::popup_frame())
-        .width(POPUP_WIDTH)
-        .show(|ui| {
-            ui.set_width(POPUP_WIDTH);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            add(ui);
-        });
+    kit::popup(resp, egui::RectAlign::BOTTOM_START, POPUP_WIDTH, add);
 }
 
 /// Jauge du son d'une voie, en petit (−60 à 0 dBFS).

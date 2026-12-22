@@ -498,8 +498,6 @@ your_voice = "Sua voz"
 translated_voice = "Voz traduzida"
 the_default_version = "A versão padrão."
 lighter = "Mais leve."
-connecting = "conectando…"
-extracting = "extraindo…"
 used_by_the_backup_on_this = "Usado pela reserva neste computador e pela divisão das frases."
 precise_speaker_tracking_uses_it_to = "O modo exato de diferenciação dos interlocutores usa isto para reconhecer as vozes de uma inicialização para outra."
 

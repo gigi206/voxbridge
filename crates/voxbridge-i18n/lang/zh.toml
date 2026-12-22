@@ -500,8 +500,6 @@ your_voice = "您的声音"
 translated_voice = "翻译后的声音"
 the_default_version = "默认版本。"
 lighter = "更轻量。"
-connecting = "正在连接…"
-extracting = "正在解压…"
 used_by_the_backup_on_this = "本机备用引擎和断句会用到。"
 precise_speaker_tracking_uses_it_to = "精确区分说话人时，用它在重新开始后认出之前的声音。"
 

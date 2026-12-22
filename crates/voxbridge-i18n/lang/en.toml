@@ -498,8 +498,6 @@ your_voice = "Your voice"
 translated_voice = "Translated voice"
 the_default_version = "The default version."
 lighter = "Lighter."
-connecting = "connecting…"
-extracting = "extracting…"
 used_by_the_backup_on_this = "Used by the backup on this computer and to split sentences."
 precise_speaker_tracking_uses_it_to = "Precise speaker tracking uses it to recognize voices from one start to the next."
 

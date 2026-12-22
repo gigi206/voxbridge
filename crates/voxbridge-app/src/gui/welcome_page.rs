@@ -87,19 +87,6 @@ fn stays_online(why: Option<&NotLocal>) -> String {
     }
 }
 
-/// Peut se lancer d'ici (taille connue, rien ne l'en empêche).
-fn startable(fetch: &Fetch) -> bool {
-    matches!(
-        fetch,
-        Fetch::Absent {
-            blocked: None,
-            busy: false,
-            size: Some(_),
-            ..
-        }
-    )
-}
-
 impl VoxApp {
     /// « Sur cet ordinateur » essayé sur une copie de la configuration :
     /// chaque activité à son tour (comme les pages l'écriraient), puis
@@ -412,21 +399,9 @@ impl VoxApp {
         let models = chosen.clone().unwrap_or_else(|| plan.models.clone());
         let states: Vec<(LocalModel, Fetch)> =
             models.iter().map(|&m| (m, self.fetch_state(m))).collect();
-        let total: u64 = states
-            .iter()
-            .filter_map(|(_, f)| match f {
-                Fetch::Absent {
-                    size: Some(s),
-                    blocked: None,
-                    ..
-                } => Some(*s),
-                _ => None,
-            })
-            .sum();
-        let running = states
-            .iter()
-            .any(|(_, f)| matches!(f, Fetch::Running { .. }));
-        let left = states.iter().any(|(_, f)| startable(f));
+        let total: u64 = states.iter().map(|(_, f)| f.missing_bytes()).sum();
+        let running = states.iter().any(|(_, f)| f.running());
+        let left = states.iter().any(|(_, f)| f.startable());
         let mut go = false;
         let mut retry = false;
         let mut start: Option<Page> = None;
@@ -592,12 +567,7 @@ impl VoxApp {
         }
         self.welcome.plan = Some(plan);
         if go || retry {
-            for (m, _) in &states {
-                // Deux voix d'une même langue Pocket : une à la fois.
-                if startable(&self.fetch_state(*m)) {
-                    self.start_local_download(*m, ctx);
-                }
-            }
+            self.start_downloads(states.iter().map(|(m, _)| *m), ctx);
         }
         if let Some(page) = start {
             self.leave_welcome(page);

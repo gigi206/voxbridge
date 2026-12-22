@@ -21,6 +21,7 @@ use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
 use crate::assistant::local_server;
+use crate::i18n::{self, tr};
 use crate::subtitles::local_translation as hy_mt3;
 use crate::weights_dl::{self, DownloadMsg};
 use crate::{flows, local_voice};
@@ -75,7 +76,6 @@ impl LocalModel {
 
     /// Nom court dans la langue de l'interface (pages refaites).
     pub(super) fn title(self) -> String {
-        use crate::i18n::tr;
         let pocket_in = |l: Language| super::languages::lang_name(&Lang::new(l.code()));
         match self {
             LocalModel::Hibiki(w) => {
@@ -401,6 +401,46 @@ pub(super) enum Fetch {
     },
 }
 
+impl Fetch {
+    /// Peut se lancer d'ici : taille connue, rien ne l'en empêche.
+    pub(super) fn startable(&self) -> bool {
+        matches!(
+            self,
+            Self::Absent {
+                blocked: None,
+                busy: false,
+                size: Some(_),
+                ..
+            }
+        )
+    }
+
+    /// Octets à télécharger pour ce modèle, s'il peut l'être.
+    pub(super) fn missing_bytes(&self) -> u64 {
+        match self {
+            Self::Absent {
+                size: Some(size),
+                blocked: None,
+                ..
+            } => *size,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+}
+
+/// Où en est un téléchargement : ses octets, ou rien pendant l'extraction.
+pub(super) fn progress_text(done: Option<(u64, u64)>) -> String {
+    match done {
+        None => tr!("models_page.unpacking").to_owned(),
+        Some((_, 0)) => tr!("common.connecting").to_owned(),
+        Some((done, total)) => format!("{} / {}", i18n::size(done), i18n::size(total)),
+    }
+}
+
 struct Download {
     rx: mpsc::Receiver<DownloadMsg>,
     cancel: Arc<AtomicBool>,
@@ -658,6 +698,20 @@ impl VoxApp {
     pub(super) fn cancel_local_download(&self, model: LocalModel) {
         if let Some(dl) = self.local_models.downloads.get(&model) {
             dl.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Lance ceux qui peuvent l'être ; deux voix d'une même langue Pocket :
+    /// une à la fois.
+    pub(super) fn start_downloads(
+        &mut self,
+        models: impl IntoIterator<Item = LocalModel>,
+        ctx: &egui::Context,
+    ) {
+        for model in models {
+            if self.fetch_state(model).startable() {
+                self.start_local_download(model, ctx);
+            }
         }
     }
 

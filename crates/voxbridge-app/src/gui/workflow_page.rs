@@ -10,16 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{
-    self, Align, Layout, Margin, Popup, PopupCloseBehavior, RectAlign, RichText, Ui,
-};
+use eframe::egui::{self, Margin, Popup, RectAlign, RichText, Ui};
 use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Langs, Offer, Pick, Slot};
 use voxbridge_core::config::{Lang, LocalAsr, SpeakerEngine};
 use voxbridge_core::offers::State;
 use voxbridge_core::workflow::{Kind, Output, Problem, Source, Step, Template, Workflow, choices};
 use voxbridge_pocket::Language;
 
-use super::chain::{Need, RowView, World, engine_detail, opened_now, place_badge, selectable};
+use super::chain::{Need, RowView, World, engine_detail, opened_now, selectable};
 use super::file_list::FileList;
 use super::local_models::{self, LocalModel};
 use super::reading_page::pocket_voice_list;
@@ -401,31 +399,7 @@ impl VoxApp {
         if let Some(run) = &self.workflows.run {
             let (text, fraction) = self.run_progress(run);
             let cancelling = self.workflows.results.as_ref().is_some_and(|r| r.cancelled);
-            let mut cancel = false;
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(if cancelling {
-                        tr!("common.stopping").to_owned()
-                    } else {
-                        text
-                    })
-                    .font(regular(14.0))
-                    .color(p.text),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    cancel = kit::button(
-                        ui,
-                        icons::STOP,
-                        tr!("common.cancel"),
-                        Button::Quiet,
-                        !cancelling,
-                    )
-                    .clicked();
-                });
-            });
-            ui.add_space(6.0);
-            kit::progress_bar(ui, fraction, ui.available_width());
-            if cancel {
+            if kit::running_row(ui, text, fraction, cancelling) {
                 self.workflows.cancel();
             }
             return;
@@ -1183,10 +1157,8 @@ impl VoxApp {
                 let button = kit::button(ui, icons::CARET_UP_DOWN, &label, Button::Quiet, true);
                 // Où vont les données, ou ce qui manque à ce choix.
                 let availability = world.with(|cx| w.availability(i, pick, cx));
-                let badge = match &availability {
-                    a if a.usable() => Some(place_badge(&pick.sink(&self.cfg.services))),
-                    other => self.availability_badge(other, slot_of(kind), &langs),
-                };
+                let sink = pick.sink(&self.cfg.services);
+                let badge = self.choice_badge(&availability, &sink, slot_of(kind), &langs);
                 if let Some(badge) = badge {
                     badge.show(ui);
                 }
@@ -1201,36 +1173,28 @@ impl VoxApp {
             ),
         };
         let mut chosen = None;
-        Popup::from_toggle_button_response(&button)
-            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-            .align(RectAlign::BOTTOM_END)
-            .gap(6.0)
-            .frame(kit::popup_frame())
-            .width(POPUP_WIDTH)
-            .show(|ui| {
-                ui.set_width(POPUP_WIDTH);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                kit::popup_title(ui, kind_title(kind), kind_about(kind));
-                let opened = opened_now(ui, "workflow_moteurs");
-                let max = (ui.ctx().content_rect().height() * 0.45).max(120.0);
-                let listed = self.offer_groups(
-                    ui,
-                    egui::Id::new(("workflow_moteurs", i, choosing)),
-                    offers,
-                    current.as_ref(),
-                    opened,
-                    |_| max,
-                    |engine| engine_detail(activity_of(kind), engine),
-                    |app, ui, offer, row| {
-                        if app.workflow_offer(ui, kind, &langs, offer, current.as_ref(), &row) {
-                            chosen = Some(offer.pick.clone());
-                            ui.close();
-                        }
-                    },
-                    |_, _| {},
-                );
-                self.untried_line(ui, &listed.untried);
-            });
+        kit::popup(&button, RectAlign::BOTTOM_END, POPUP_WIDTH, |ui| {
+            kit::popup_title(ui, kind_title(kind), kind_about(kind));
+            let opened = opened_now(ui, "workflow_moteurs");
+            let max = (ui.ctx().content_rect().height() * 0.45).max(120.0);
+            let listed = self.offer_groups(
+                ui,
+                egui::Id::new(("workflow_moteurs", i, choosing)),
+                offers,
+                current.as_ref(),
+                opened,
+                |_| max,
+                |engine| engine_detail(activity_of(kind), engine),
+                |app, ui, offer, row| {
+                    if app.workflow_offer(ui, kind, &langs, offer, current.as_ref(), &row) {
+                        chosen = Some(offer.pick.clone());
+                        ui.close();
+                    }
+                },
+                |_, _| {},
+            );
+            self.untried_line(ui, &listed.untried);
+        });
         chosen
     }
 
@@ -1297,37 +1261,29 @@ impl VoxApp {
                     Button::Quiet,
                     true,
                 );
-                Popup::from_toggle_button_response(&button)
-                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                    .align(RectAlign::BOTTOM_END)
-                    .gap(6.0)
-                    .frame(kit::popup_frame())
-                    .width(POPUP_WIDTH)
-                    .show(|ui| {
-                        ui.set_width(POPUP_WIDTH);
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        kit::popup_title(ui, tr!("common.voice"), "");
-                        let typed = matches!(pick.engine, EngineId::Service(_))
-                            && catalog::service_model(&pick, &self.cfg.services)
-                                .is_none_or(|m| m.voices.is_empty());
-                        chosen = match &pick.engine {
-                            EngineId::Pocket => pocket_voice_list(
-                                ui,
-                                "workflow_voix",
-                                Language::from_code(lang.as_str()),
-                                &current,
-                            )
-                            .map(str::to_owned),
-                            EngineId::Gemini(_) => self
-                                .gemini_voice_list(ui, "workflow_voix", &lang, &current)
-                                .flatten(),
-                            _ => self.service_voice_list(ui, "workflow_voix", &voiced, &pick),
-                        };
-                        // Un nom qu'on écrit : la liste reste ouverte.
-                        if chosen.is_some() && !typed {
-                            ui.close();
-                        }
-                    });
+                kit::popup(&button, RectAlign::BOTTOM_END, POPUP_WIDTH, |ui| {
+                    kit::popup_title(ui, tr!("common.voice"), "");
+                    let typed = matches!(pick.engine, EngineId::Service(_))
+                        && catalog::service_model(&pick, &self.cfg.services)
+                            .is_none_or(|m| m.voices.is_empty());
+                    chosen = match &pick.engine {
+                        EngineId::Pocket => pocket_voice_list(
+                            ui,
+                            "workflow_voix",
+                            Language::from_code(lang.as_str()),
+                            &current,
+                        )
+                        .map(str::to_owned),
+                        EngineId::Gemini(_) => self
+                            .gemini_voice_list(ui, "workflow_voix", &lang, &current)
+                            .flatten(),
+                        _ => self.service_voice_list(ui, "workflow_voix", &voiced, &pick),
+                    };
+                    // Un nom qu'on écrit : la liste reste ouverte.
+                    if chosen.is_some() && !typed {
+                        ui.close();
+                    }
+                });
             },
         );
         if let Some(voice) = chosen {
