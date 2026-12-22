@@ -14,6 +14,7 @@ use eframe::egui::{self, Margin, Popup, RectAlign, RichText, Ui};
 use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Langs, Offer, Pick, Slot};
 use voxbridge_core::config::{Lang, LocalAsr, SpeakerEngine};
 use voxbridge_core::offers::State;
+use voxbridge_core::text::capitalized;
 use voxbridge_core::workflow::{Kind, Output, Problem, Source, Step, Template, Workflow, choices};
 use voxbridge_pocket::Language;
 
@@ -1407,16 +1408,7 @@ fn problem_text(problem: &Problem) -> String {
             let (n, name) = (step + 1, lang_name(lang));
             tr!("workflow_page.step_an_engine_doesnt_handle_this")
         }
-        other => {
-            let text = crate::workflow::describe(other);
-            let mut chars = text.chars();
-            let first = chars.next().map(char::to_uppercase);
-            format!(
-                "{}{}.",
-                first.map_or_else(String::new, |c| c.to_string()),
-                chars.as_str()
-            )
-        }
+        other => format!("{}.", capitalized(&crate::workflow::describe(other))),
     }
 }
 

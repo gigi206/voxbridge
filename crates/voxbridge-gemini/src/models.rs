@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use voxbridge_core::i18n::tr;
+use voxbridge_core::text::capitalized;
 
 use crate::session::redact;
 use crate::wording;
@@ -112,15 +113,7 @@ pub fn label(id: &str) -> String {
         .map(|word| match word {
             "tts" => "TTS".to_owned(),
             "it" => "IT".to_owned(),
-            word => {
-                let mut chars = word.chars();
-                match chars.next() {
-                    Some(first) if first.is_alphabetic() => {
-                        first.to_uppercase().chain(chars).collect()
-                    }
-                    _ => word.to_owned(),
-                }
-            }
+            word => capitalized(word),
         })
         .collect::<Vec<_>>()
         .join(" ")

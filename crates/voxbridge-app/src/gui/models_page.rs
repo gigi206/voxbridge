@@ -16,6 +16,7 @@ use super::shell::Page;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Badge, Button};
+use crate::language_names::pocket_title;
 use crate::theme::{pal, regular, semibold};
 
 /// Ce que fait un modèle de cet ordinateur.
@@ -140,23 +141,10 @@ fn name(model: LocalModel) -> String {
         LocalModel::D3Mini => "d3-mini".to_owned(),
         LocalModel::Voice(LocalVoice::Siwis) => "siwis".to_owned(),
         LocalModel::Voice(LocalVoice::Pocket) => tr!("models_page.pocket_french").to_owned(),
-        LocalModel::PocketLanguage(l) => pocket_language(l).to_owned(),
+        LocalModel::PocketLanguage(l) => pocket_title(l),
         // Sous sa langue : son nom seul.
         LocalModel::PocketVoice(_, v) => voxbridge_pocket::voice_label(v),
         _ => model.title(),
-    }
-}
-
-/// Une langue de Pocket, en titre de ligne.
-fn pocket_language(l: Language) -> &'static str {
-    match l {
-        Language::English => tr!("models_page.english"),
-        Language::French => tr!("models_page.french"),
-        Language::German => tr!("models_page.german"),
-        Language::Spanish => tr!("models_page.spanish"),
-        Language::Italian => tr!("models_page.italian"),
-        Language::Portuguese => tr!("models_page.portuguese"),
-        Language::Dutch => tr!("models_page.dutch"),
     }
 }
 

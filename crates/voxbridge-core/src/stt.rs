@@ -1,6 +1,8 @@
 //! Reconnaissance vocale (dictée, sous-titres) : événements communs aux
 //! moteurs (Gemini en direct, Nemotron, Cohere) et mise en forme du texte.
 
+use crate::text::capitalized;
+
 /// Fréquence de l'audio donné aux moteurs de reconnaissance (mono).
 pub const STT_RATE: u32 = 16_000;
 
@@ -85,20 +87,12 @@ pub fn join_segments<S: AsRef<str>>(parts: &[S]) -> String {
         let sentence_end = out.ends_with(['.', '?', '!', '…']);
         out.push(' ');
         if sentence_end {
-            out.push_str(&uppercase_first(&part));
+            out.push_str(&capitalized(&part));
         } else {
             out.push_str(&lowercase_first_word(&part));
         }
     }
     out
-}
-
-/// Majuscule à la première lettre.
-fn uppercase_first(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// Minuscule à la première lettre d'un mot en « Majuscule initiale » ; un

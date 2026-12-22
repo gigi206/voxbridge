@@ -6,6 +6,7 @@
 //! Les noms sont dans les catalogues de `voxbridge-i18n/lang/`.
 
 use voxbridge_core::config::Lang;
+use voxbridge_core::text::capitalized;
 
 use crate::i18n::{self, Ui, spoken_name, translated_name};
 
@@ -179,14 +180,23 @@ pub(crate) fn find(first: List, value: &Lang) -> Option<Entry> {
         .find_map(|list| list.entry(value.as_str()))
 }
 
-/// « français » ; le code pour une langue absente de la liste.
+/// « français » ; un code hors des listes garde le nom que lui donne le
+/// catalogue (« pt », sans variante), sinon reste tel quel.
 pub(crate) fn lang_name(value: &Lang) -> String {
-    find(List::Translated, value).map_or_else(|| value.to_string(), |e| e.name().to_owned())
+    find(List::Translated, value)
+        .map(Entry::name)
+        .or_else(|| translated_name(i18n::ui(), value.as_str()))
+        .map_or_else(|| value.to_string(), str::to_owned)
 }
 
 /// Nom d'une langue de Pocket, comme dans les listes de langues.
 pub(crate) fn pocket_language(language: voxbridge_pocket::Language) -> String {
     lang_name(&Lang::new(language.code()))
+}
+
+/// Le même nom en tête de ligne (« Français »).
+pub(crate) fn pocket_title(language: voxbridge_pocket::Language) -> String {
+    capitalized(&pocket_language(language))
 }
 
 #[cfg(test)]
@@ -205,6 +215,15 @@ mod tests {
                     assert_ne!(entry.name_in(lang), entry.code, "{lang:?}");
                 }
             }
+        }
+    }
+
+    /// Chaque langue de Pocket a un nom, le portugais compris : sans
+    /// variante, il n'est dans aucune des deux listes.
+    #[test]
+    fn every_pocket_language_is_named() {
+        for language in voxbridge_pocket::Language::ALL {
+            assert_ne!(pocket_language(language), language.code());
         }
     }
 }
