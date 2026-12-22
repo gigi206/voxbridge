@@ -9,6 +9,7 @@
 //! L'ordre des règles compte (une date avant un nombre, une heure avant une
 //! décimale).
 
+use crate::rules;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
@@ -909,15 +910,10 @@ type Rule = (
 );
 
 fn rule(p: &str, f: impl Fn(&Tongue, &Captures) -> String + Send + Sync + 'static) -> Rule {
-    // ~ : espace facultative (insécable comprise) ; N : nombre, décimales
-    // comprises (virgule, ou point suivi d'autre chose que trois chiffres).
+    // <N> : décimales à la virgule, ou au point suivi d'autre chose que trois
+    // chiffres.
     (
-        Regex::new(
-            &p.replace('~', r"[^\S\r\n]?")
-                .replace("<N>", r"(\d+(?:,\d+|\.\d{1,2}\b|\.\d{4,})?)")
-                .replace(r"\d", "[0-9]"),
-        )
-        .expect("expression valide"),
+        rules::pattern(p, r"(\d+(?:,\d+|\.\d{1,2}\b|\.\d{4,})?)"),
         Box::new(f),
     )
 }
@@ -1046,9 +1042,7 @@ static DAY_MONTH: LazyLock<Vec<(Language, Regex)>> = LazyLock::new(|| {
 });
 
 fn date(t: &Tongue, day: &str, month: &str, year: &str) -> Option<String> {
-    let (d, m): (u64, usize) = (day.parse().ok()?, month.parse().ok()?);
-    (1..=31).contains(&d).then_some(())?;
-    let month = t.months.get(m.checked_sub(1)?)?;
+    let (d, month) = rules::day_month(day, month, &t.months)?;
     Some((t.date)(&(t.day)(d), month, &integer(t, year)))
 }
 
@@ -1074,17 +1068,7 @@ pub(crate) fn spell_out(text: &str, language: Language) -> String {
             })
             .into_owned();
     }
-    for (re, f) in RULES.iter() {
-        if re.is_match(&s) {
-            s = re.replace_all(&s, |c: &Captures| f(t, c)).into_owned();
-        }
-    }
-    // Chiffres qu'une règle aurait laissés côte à côte.
-    let (last, f) = RULES.last().expect("règles");
-    while last.is_match(&s) {
-        s = last.replace_all(&s, |c: &Captures| f(t, c)).into_owned();
-    }
-    s
+    rules::apply(s, &RULES, |f, c| f(t, c))
 }
 
 static ENGLISH_MONEY: LazyLock<[(Regex, Regex, &'static str); 2]> = LazyLock::new(|| {

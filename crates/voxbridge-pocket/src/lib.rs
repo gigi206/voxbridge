@@ -12,6 +12,7 @@ mod letters;
 mod model;
 mod numbers;
 mod pins;
+mod rules;
 mod text;
 
 #[cfg(test)]

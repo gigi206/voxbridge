@@ -2,6 +2,7 @@
 //! un chiffre laissé au modèle devient du charabia. L'ordre des règles compte
 //! (une date est reconnue avant une fraction, un prix avant un nombre).
 
+use crate::rules;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
@@ -217,22 +218,11 @@ pub(crate) fn spell(word: &str) -> String {
 
 type Rule = (Regex, Box<dyn Fn(&Captures) -> String + Send + Sync>);
 fn rule(p: &str, f: impl Fn(&Captures) -> String + Send + Sync + 'static) -> Rule {
-    // ~ : espace facultative (insécable comprise) ; N : nombre, décimales comprises.
-    (
-        Regex::new(
-            &p.replace('~', r"[^\S\r\n]?")
-                .replace("<N>", r"(\d+(?:,\d+)?)")
-                // Sinon `\d` accepte les chiffres des autres écritures.
-                .replace(r"\d", "[0-9]"),
-        )
-        .unwrap(),
-        Box::new(f),
-    )
+    // <N> : décimales à la virgule.
+    (rules::pattern(p, r"(\d+(?:,\d+)?)"), Box::new(f))
 }
 fn date(d: &str, m: &str, y: &str) -> Option<String> {
-    let (d, m): (u64, usize) = (d.parse().ok()?, m.parse().ok()?);
-    (1..=31).contains(&d).then_some(())?;
-    let month = MONTHS.get(m.checked_sub(1)?)?;
+    let (d, month) = rules::day_month(d, m, &MONTHS)?;
     let day = if d == 1 {
         "premier".into()
     } else {
@@ -517,21 +507,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 /// Écrit en toutes lettres tout ce qui contient un chiffre, et les
 /// abréviations courantes.
 pub(crate) fn spell_out(text: &str) -> String {
-    let mut t = text.to_owned();
-    for (re, f) in RULES.iter() {
-        if re.is_match(&t) {
-            t = re.replace_all(&t, |c: &Captures| f(c)).into_owned();
-        }
-    }
-    // Chiffres qu'une règle aurait laissés côte à côte.
-    let last = &RULES.last().unwrap();
-    while last.0.is_match(&t) {
-        t = last
-            .0
-            .replace_all(&t, |c: &Captures| (last.1)(c))
-            .into_owned();
-    }
-    t
+    rules::apply(text.to_owned(), &RULES, |f, c| f(c))
 }
 
 #[cfg(test)]

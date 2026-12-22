@@ -1,0 +1,46 @@
+//! Ce que partagent les règles de mise en toutes lettres : l'écriture des
+//! motifs, leur application et la lecture d'un jour et d'un mois.
+
+use regex::{Captures, Regex};
+
+/// Motif d'une règle : `~` espace facultative (insécable comprise), `<N>` un
+/// nombre tel que `number` le reconnaît ; `\d` reste aux chiffres 0-9, sans
+/// ceux des autres écritures.
+pub(crate) fn pattern(p: &str, number: &str) -> Regex {
+    Regex::new(
+        &p.replace('~', r"[^\S\r\n]?")
+            .replace("<N>", number)
+            .replace(r"\d", "[0-9]"),
+    )
+    .expect("expression valide")
+}
+
+/// Applique chaque règle dans l'ordre, puis la dernière tant qu'elle trouve :
+/// des chiffres qu'une règle aurait laissés côte à côte.
+pub(crate) fn apply<F>(
+    text: String,
+    rules: &[(Regex, F)],
+    write: impl Fn(&F, &Captures) -> String,
+) -> String {
+    let mut s = text;
+    for (re, f) in rules {
+        if re.is_match(&s) {
+            s = re.replace_all(&s, |c: &Captures| write(f, c)).into_owned();
+        }
+    }
+    if let Some((last, f)) = rules.last() {
+        while last.is_match(&s) {
+            s = last
+                .replace_all(&s, |c: &Captures| write(f, c))
+                .into_owned();
+        }
+    }
+    s
+}
+
+/// Jour (1 à 31) et nom du mois (`months`, de janvier à décembre).
+pub(crate) fn day_month<'a>(day: &str, month: &str, months: &[&'a str]) -> Option<(u64, &'a str)> {
+    let (day, month): (u64, usize) = (day.parse().ok()?, month.parse().ok()?);
+    (1..=31).contains(&day).then_some(())?;
+    Some((day, months.get(month.checked_sub(1)?)?))
+}
