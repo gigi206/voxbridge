@@ -3238,6 +3238,28 @@ engine = "x"
         world.with(|ctx| offers(a, slot, &chain, &langs(cfg, a), app, ctx))
     }
 
+    /// Un modèle de service : connu par son identifiant ou un alias, refusé,
+    /// absent de la liste, ou d'un service retiré depuis.
+    #[test]
+    fn a_service_model_says_why_it_cannot_serve() {
+        let mut mistral = service();
+        mistral.models[0].aliases = vec!["mistral-small-latest".into()];
+        mistral.models[1].refused = true;
+        let world = World {
+            services: vec![mistral],
+            ..World::ready()
+        };
+        let state = |id: &str, model: &str, wanted| {
+            world.with(|ctx| service_state(&id.to_owned(), Some(model), wanted, ctx))
+        };
+        let text = Capability::Text;
+        assert_eq!(state("s1", "mistral-small", text), State::Ready);
+        assert_eq!(state("s1", "mistral-small-latest", text), State::Ready);
+        assert_eq!(state("s1", "dec", Capability::Decision), State::Refused);
+        assert_eq!(state("s1", "retiré-de-la-liste", text), State::NotListed);
+        assert_eq!(state("s2", "mistral-small", text), State::ServiceGone);
+    }
+
     #[test]
     fn dictation_translates_into_english_only_when_asked() {
         let mut cfg = AppConfig::default();
