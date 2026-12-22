@@ -322,7 +322,7 @@ impl SearchedList<'_> {
 
 /// Indication de la recherche d'une liste de relais.
 pub(super) fn relay_search_hint() -> &'static str {
-    tr("Chercher un relais", "Search a backup", "搜索备用")
+    tr!("Chercher un relais", "Search a backup", "搜索备用")
 }
 
 /// Clavier d'une longue liste, à cette image.
@@ -447,16 +447,16 @@ impl World {
 /// Nom d'une étape.
 pub(super) fn stage_name(slot: Slot) -> String {
     match slot {
-        Slot::Interpret => tr("Interprète", "Interpreter", "口译"),
-        Slot::Listen => tr("Écoute", "Listening", "识别"),
-        Slot::Translate | Slot::LiveTranslate => tr("Traduction", "Translation", "翻译"),
-        Slot::Voice => tr("Voix", "Voice", "语音"),
-        Slot::Speakers => tr("Interlocuteurs", "Speakers", "说话人"),
-        Slot::Cards => tr("Fiches", "Cards", "提示卡"),
-        Slot::Ask => tr("À dire", "What to say", "回答建议"),
-        Slot::Recap => tr("Résumé", "Summary", "摘要"),
-        Slot::Triage => tr("Tri", "Triage", "筛选"),
-        Slot::Correct => tr("Correction", "Correction", "纠正"),
+        Slot::Interpret => tr!("Interprète", "Interpreter", "口译"),
+        Slot::Listen => tr!("Écoute", "Listening", "识别"),
+        Slot::Translate | Slot::LiveTranslate => tr!("Traduction", "Translation", "翻译"),
+        Slot::Voice => tr!("Voix", "Voice", "语音"),
+        Slot::Speakers => tr!("Interlocuteurs", "Speakers", "说话人"),
+        Slot::Cards => tr!("Fiches", "Cards", "提示卡"),
+        Slot::Ask => tr!("À dire", "What to say", "回答建议"),
+        Slot::Recap => tr!("Résumé", "Summary", "摘要"),
+        Slot::Triage => tr!("Tri", "Triage", "筛选"),
+        Slot::Correct => tr!("Correction", "Correction", "纠正"),
     }
     .to_owned()
 }
@@ -478,57 +478,57 @@ fn stage_icon(slot: Slot) -> &'static str {
 /// Ce que fait une étape, en quelques mots (titre de sa liste).
 fn stage_role(activity: Activity, slot: Slot) -> &'static str {
     match slot {
-        Slot::Interpret => tr(
+        Slot::Interpret => tr!(
             "Écoute, traduit et parle d'un bloc.",
             "Listens, translates and speaks in one go.",
             "一次完成识别、翻译和朗读。",
         ),
-        Slot::Listen => tr(
+        Slot::Listen => tr!(
             "La parole devient du texte.",
             "Speech becomes text.",
             "把语音转成文字。",
         ),
-        Slot::Translate | Slot::LiveTranslate => tr(
+        Slot::Translate | Slot::LiveTranslate => tr!(
             "Le texte est traduit.",
             "The text is translated.",
             "翻译文字。",
         ),
-        Slot::Voice if activity == Activity::Reading => tr(
+        Slot::Voice if activity == Activity::Reading => tr!(
             "Qui lit le texte, et avec quelle voix.",
             "Who reads the text, and with which voice.",
             "由谁朗读，用哪种声音。",
         ),
-        Slot::Voice => tr(
+        Slot::Voice => tr!(
             "La traduction est lue à voix haute.",
             "The translation is read aloud.",
             "朗读译文。",
         ),
-        Slot::Speakers => tr(
+        Slot::Speakers => tr!(
             "Les voix de l'appli sont distinguées.",
             "The voices in the app are told apart.",
             "区分应用声音中的不同说话人。",
         ),
-        Slot::Cards => tr(
+        Slot::Cards => tr!(
             "Une fiche quand une réplique en appelle une.",
             "A card when a line calls for one.",
             "在需要时为某句话生成提示卡。",
         ),
-        Slot::Ask => tr(
+        Slot::Ask => tr!(
             "Ce que vous pouvez répondre, sur demande.",
             "What you could answer, on request.",
             "按需提供可以回答的内容。",
         ),
-        Slot::Recap => tr(
+        Slot::Recap => tr!(
             "Résume la conversation, répond à vos questions.",
             "Sums up the conversation, answers your questions.",
             "总结对话并回答您的问题。",
         ),
-        Slot::Triage => tr(
+        Slot::Triage => tr!(
             "N'envoie que les répliques utiles.",
             "Only sends the useful lines.",
             "只发送有用的句子。",
         ),
-        Slot::Correct => tr(
+        Slot::Correct => tr!(
             "Le texte dicté est corrigé.",
             "The dictated text is corrected.",
             "纠正听写的文字。",
@@ -539,107 +539,107 @@ fn stage_role(activity: Activity, slot: Slot) -> &'static str {
 /// En quelques mots, ce qui distingue un moteur ici.
 pub(super) fn engine_detail(activity: Activity, engine: &EngineId) -> &'static str {
     match engine {
-        EngineId::Gemini(GeminiFamily::Transcribe) => tr(
+        EngineId::Gemini(GeminiFamily::Transcribe) => tr!(
             "Le plus juste aux essais.",
             "The most accurate in tests.",
             "测试中最准确。",
         ),
-        EngineId::Gemini(GeminiFamily::Text) => tr(
+        EngineId::Gemini(GeminiFamily::Text) => tr!(
             "Modèle de texte de Google.",
             "Google text model.",
             "Google 文本模型。",
         ),
-        EngineId::Gemini(GeminiFamily::Speech) if activity == Activity::Reading => tr(
+        EngineId::Gemini(GeminiFamily::Speech) if activity == Activity::Reading => tr!(
             "Voix de Google très naturelles ; nombre de lectures limité chaque jour.",
             "Very natural Google voices; a limited number of reads each day.",
             "非常自然的 Google 语音；每天朗读次数有限。",
         ),
         EngineId::Gemini(GeminiFamily::Speech) => {
-            tr("Voix de Google.", "Google voice.", "Google 语音。")
+            tr!("Voix de Google.", "Google voice.", "Google 语音。")
         }
-        EngineId::Pocket if activity == Activity::Reading => tr(
+        EngineId::Pocket if activity == Activity::Reading => tr!(
             "Voix naturelle, sept langues ; sans limite.",
             "Natural voice, seven languages; no limit.",
             "自然语音，支持七种语言；不限次数。",
         ),
-        EngineId::Siwis if activity == Activity::Reading => tr(
+        EngineId::Siwis if activity == Activity::Reading => tr!(
             "Français seulement ; plus légère, plus mécanique.",
             "French only; lighter, more mechanical.",
             "仅限法语；更轻量，较机械。",
         ),
-        EngineId::Nemotron if activity == Activity::Dictation => tr(
+        EngineId::Nemotron if activity == Activity::Dictation => tr!(
             "Le plus rapide : le texte arrive presque aussitôt.",
             "The fastest: the text comes almost at once.",
             "最快：文字几乎立即出现。",
         ),
-        EngineId::Cohere if activity == Activity::Dictation => tr(
+        EngineId::Cohere if activity == Activity::Dictation => tr!(
             "Plus juste, un peu plus lent ; plus de mémoire.",
             "More accurate, a little slower; more memory.",
             "更准确，稍慢；占用更多内存。",
         ),
-        EngineId::Nemotron if activity == Activity::Conversation => tr(
+        EngineId::Nemotron if activity == Activity::Conversation => tr!(
             "Rapide et léger, un peu moins juste.",
             "Fast and light, a little less accurate.",
             "快速轻量，准确度略低。",
         ),
-        EngineId::Cohere if activity == Activity::Conversation => tr(
+        EngineId::Cohere if activity == Activity::Conversation => tr!(
             "Plus juste que Nemotron ; la phrase finale arrive plus tard. Plus de mémoire.",
             "More accurate than Nemotron; the final sentence comes later. More memory.",
             "比 Nemotron 更准确；最终句子稍晚出现。占用更多内存。",
         ),
-        EngineId::TitaNet => tr(
+        EngineId::TitaNet => tr!(
             "Légère : une voix par phrase.",
             "Light: one voice per sentence.",
             "轻量：每句一个声音。",
         ),
-        EngineId::Diarizer => tr(
+        EngineId::Diarizer => tr!(
             "Précise : voix suivies en continu, réponses brèves comprises.",
             "Precise: voices followed continuously, short replies included.",
             "精确：持续跟踪声音，包括简短回答。",
         ),
-        EngineId::D3Mini => tr(
+        EngineId::D3Mini => tr!(
             "Petit modèle de tri, sur cet ordinateur.",
             "Small triage model, on this computer.",
             "本机运行的小型筛选模型。",
         ),
         // Sur cet ordinateur ou ailleurs : sa pastille le dit.
-        EngineId::Server => tr(
+        EngineId::Server => tr!(
             "Votre serveur, à l'adresse donnée.",
             "Your server, at the given address.",
             "您的服务器，位于所填地址。",
         ),
-        EngineId::Gemini(GeminiFamily::Translate) => tr(
+        EngineId::Gemini(GeminiFamily::Translate) => tr!(
             "En direct, plus de 70 langues.",
             "Live, more than 70 languages.",
             "实时，支持 70 多种语言。",
         ),
-        EngineId::Hibiki => tr(
+        EngineId::Hibiki => tr!(
             "Peut garder le timbre de votre voix ; français → anglais seulement.",
             "Can keep the tone of your voice; French → English only.",
             "可保留您的音色；仅限法语 → 英语。",
         ),
-        EngineId::Nemotron => tr(
+        EngineId::Nemotron => tr!(
             "En direct, reconnaît la langue.",
             "Live, recognises the language.",
             "实时，自动识别语言。",
         ),
-        EngineId::Cohere => tr(
+        EngineId::Cohere => tr!(
             "Plus juste, phrase par phrase.",
             "More accurate, sentence by sentence.",
             "更准确，逐句处理。",
         ),
-        EngineId::HyMt3 => tr(
+        EngineId::HyMt3 => tr!(
             "Sur la carte graphique.",
             "On the graphics card.",
             "在显卡上运行。",
         ),
-        EngineId::Pocket => tr(
+        EngineId::Pocket => tr!(
             "Voix naturelle, sept langues.",
             "Natural voice, seven languages.",
             "自然语音，支持七种语言。",
         ),
-        EngineId::Siwis => tr("Voix française.", "French voice.", "法语语音。"),
-        EngineId::Service(_) => tr("Votre service.", "Your service.", "您的服务。"),
+        EngineId::Siwis => tr!("Voix française.", "French voice.", "法语语音。"),
+        EngineId::Service(_) => tr!("Votre service.", "Your service.", "您的服务。"),
         _ => "",
     }
 }
@@ -648,12 +648,12 @@ pub(super) fn engine_detail(activity: Activity, engine: &EngineId) -> &'static s
 pub(super) fn place_badge(sink: &Sink) -> Badge {
     let p = pal();
     match sink {
-        Sink::Local => Badge::new(icons::DESKTOP, tr("Local", "Local", "本地"), p.local),
+        Sink::Local => Badge::new(icons::DESKTOP, tr!("Local", "Local", "本地"), p.local),
         Sink::Google => Badge::new(icons::CLOUD, "Google", p.cloud),
         Sink::Remote(host) => Badge::new(icons::CLOUD, host.clone(), p.cloud),
         Sink::Nowhere => Badge::new(
             icons::WARNING,
-            tr("à compléter", "incomplete", "待补全"),
+            tr!("à compléter", "incomplete", "待补全"),
             p.warn,
         ),
     }
@@ -676,18 +676,18 @@ fn fixed_part_id(activity: Activity, slot: Slot) -> egui::Id {
 
 pub(super) fn state_text(state: &State) -> String {
     match state {
-        State::NoKey => tr("clé manquante", "key missing", "缺少密钥").into(),
-        State::NotListed => tr("plus proposé", "no longer offered", "已不再提供").into(),
-        State::Refused => tr(
+        State::NoKey => tr!("clé manquante", "key missing", "缺少密钥").into(),
+        State::NotListed => tr!("plus proposé", "no longer offered", "已不再提供").into(),
+        State::Refused => tr!(
             "refusé avec cette clé",
             "refused with this key",
             "此密钥被拒绝",
         )
         .into(),
-        State::Unreachable(_) => tr("injoignable", "unreachable", "无法连接").into(),
-        State::Incomplete => tr("à compléter", "incomplete", "待补全").into(),
-        State::ServiceGone => tr("service retiré", "service removed", "服务已移除").into(),
-        State::WrongKind => tr("pas fait pour cela", "not made for this", "不适用于此").into(),
+        State::Unreachable(_) => tr!("injoignable", "unreachable", "无法连接").into(),
+        State::Incomplete => tr!("à compléter", "incomplete", "待补全").into(),
+        State::ServiceGone => tr!("service retiré", "service removed", "服务已移除").into(),
+        State::WrongKind => tr!("pas fait pour cela", "not made for this", "不适用于此").into(),
         _ => String::new(),
     }
 }
@@ -788,7 +788,7 @@ impl VoxApp {
         );
         if writes && self.analysis.running() {
             cs.block(
-                tr(
+                tr!(
                     "Une analyse de fichier est en cours : attendez sa fin, ou annulez-la (page « Fichiers »).",
                     "A file analysis is running: wait for it, or cancel it (“Files” page).",
                     "正在分析文件：请等待完成，或在“文件”页面取消。",
@@ -885,7 +885,7 @@ impl VoxApp {
             let detail = match (step.slot, &pick.engine) {
                 (_, EngineId::Hibiki) => {
                     let (version, _) = hibiki_version(self.cfg.hibiki.weights);
-                    tr(
+                    tr!(
                         format!("Français → anglais · version {version}"),
                         format!("French → English · version {version}"),
                         format!("法语 → 英语 · 版本 {version}"),
@@ -945,17 +945,17 @@ impl VoxApp {
             .filter_map(|(step, state)| {
                 let (stage, name) = (stage_name(step.slot), self.pick_name(&step.pick));
                 Some(match state {
-                    Availability::Gpu => tr(
+                    Availability::Gpu => tr!(
                         format!("{stage} : {name} demande une carte graphique plus grande que celle-ci ; choisissez un autre moteur."),
                         format!("{stage}: {name} needs a bigger graphics card than this one; pick another engine."),
                         format!("{stage}：{name} 需要更大的显卡，请选择其他引擎。"),
                     ),
-                    Availability::Language if !validated => tr(
+                    Availability::Language if !validated => tr!(
                         format!("{stage} : {name} ne prend pas en charge ces langues ; changez la langue ou le moteur."),
                         format!("{stage}: {name} doesn't support these languages; change the language or the engine."),
                         format!("{stage}：{name} 不支持这些语言，请更换语言或引擎。"),
                     ),
-                    Availability::Unknown => tr(
+                    Availability::Unknown => tr!(
                         format!("{stage} : moteur inconnu de cette version ; choisissez-en un autre."),
                         format!("{stage}: engine unknown to this version; pick another one."),
                         format!("{stage}：此版本不认识该引擎，请另选一个。"),
@@ -964,7 +964,7 @@ impl VoxApp {
                         if state.unavailable() && *state != State::NoKey =>
                     {
                         let why = state_text(state);
-                        tr(
+                        tr!(
                             format!("{stage} : {name} ({why}) ; choisissez-en un autre."),
                             format!("{stage}: {name} ({why}); pick another one."),
                             format!("{stage}：{name}（{why}），请另选一个。"),
@@ -1138,7 +1138,7 @@ impl VoxApp {
             kit::button(
                 ui,
                 icons::STOP,
-                tr("Arrêt…", "Stopping…", "正在停止…"),
+                tr!("Arrêt…", "Stopping…", "正在停止…"),
                 Button::Stop,
                 false,
             );
@@ -1146,7 +1146,7 @@ impl VoxApp {
             let stop = kit::button(
                 ui,
                 icons::STOP,
-                tr("Arrêter", "Stop", "停止"),
+                tr!("Arrêter", "Stop", "停止"),
                 Button::Stop,
                 true,
             );
@@ -1158,12 +1158,12 @@ impl VoxApp {
             let start = kit::button(
                 ui,
                 icons::PLAY,
-                tr("Démarrer", "Start", "开始"),
+                tr!("Démarrer", "Start", "开始"),
                 Button::Primary,
                 !blocked,
             );
             let start = if blocked {
-                start.on_disabled_hover_text(tr(
+                start.on_disabled_hover_text(tr!(
                     "Il manque quelque chose : voir sous la chaîne.",
                     "Something is missing: see below the chain.",
                     "还缺少一些设置：请看流程下方。",
@@ -1234,7 +1234,7 @@ impl VoxApp {
             Change::Replaced { slot, from, to } => {
                 let (stage, from, to) =
                     (stage_name(*slot), self.pick_name(from), self.pick_name(to));
-                Some(tr(
+                Some(tr!(
                     format!(
                         "{stage} : {from} remplacé par {to}, pour rester une association essayée."
                     ),
@@ -1244,7 +1244,7 @@ impl VoxApp {
             }
             Change::Added { slot, pick } => {
                 let (stage, name) = (stage_name(*slot), self.pick_name(pick));
-                Some(tr(
+                Some(tr!(
                     format!("{stage} ajoutée : {name}."),
                     format!("{stage} added: {name}."),
                     format!("已添加{stage}：{name}。"),
@@ -1260,7 +1260,7 @@ impl VoxApp {
                     stage_name(*slot),
                     self.pick_name(&Pick::engine(engine.clone())),
                 );
-                tr(
+                tr!(
                     format!("{name} ne peut pas encore servir ici ({stage}) : rien n'a changé."),
                     format!("{name} can't be used here yet ({stage}): nothing changed."),
                     format!("{name} 暂时不能用于此处（{stage}）：未做任何更改。"),
@@ -1268,7 +1268,7 @@ impl VoxApp {
             }
             Unrepresentable::Relays(slot) => {
                 let stage = stage_name(*slot);
-                tr(
+                tr!(
                     format!("Pas encore de relais pour {stage} ici : rien n'a changé."),
                     format!("No fallback for {stage} here yet: nothing changed."),
                     format!("此处的{stage}暂不支持备用：未做任何更改。"),
@@ -1276,7 +1276,7 @@ impl VoxApp {
             }
             Unrepresentable::Missing(slot) => {
                 let stage = stage_name(*slot);
-                tr(
+                tr!(
                     format!("Il manque l'étape {stage} : rien n'a changé."),
                     format!("The {stage} step is missing: nothing changed."),
                     format!("缺少{stage}步骤：未做任何更改。"),
@@ -1284,7 +1284,7 @@ impl VoxApp {
             }
             Unrepresentable::WithInterpreter(slot) => {
                 let stage = stage_name(*slot);
-                tr(
+                tr!(
                     format!("{stage} ne sert pas avec l'interprète : rien n'a changé."),
                     format!("{stage} isn't used with the interpreter: nothing changed."),
                     format!("使用口译时不需要{stage}：未做任何更改。"),
@@ -1318,7 +1318,7 @@ impl VoxApp {
             EngineId::TitaNet => "TitaNet".into(),
             EngineId::Diarizer => "Nemotron Diarization".into(),
             EngineId::D3Mini => "d3-mini".into(),
-            EngineId::Server => tr("Serveur", "Server", "服务器").into(),
+            EngineId::Server => tr!("Serveur", "Server", "服务器").into(),
             EngineId::Unknown(name) => name.clone(),
         }
     }
@@ -1349,7 +1349,7 @@ impl VoxApp {
         Some(match a {
             Availability::Language if needs_spoken => Badge::new(
                 icons::WARNING,
-                tr(
+                tr!(
                     "langue entendue à choisir",
                     "pick the language heard",
                     "需选择所听语言",
@@ -1367,13 +1367,13 @@ impl VoxApp {
                 let text = if size > 0 {
                     i18n::size(size)
                 } else {
-                    tr("à télécharger", "to download", "需下载").into()
+                    tr!("à télécharger", "to download", "需下载").into()
                 };
                 Badge::new(icons::DOWNLOAD_SIMPLE, text, p.warn)
             }
             Availability::Model(State::NoKey) => Badge::new(
                 icons::KEY,
-                tr("clé manquante", "key missing", "缺少密钥"),
+                tr!("clé manquante", "key missing", "缺少密钥"),
                 p.warn,
             ),
             Availability::Model(state) if state.unavailable() => {
@@ -1382,7 +1382,7 @@ impl VoxApp {
             Availability::Model(_) => return None,
             Availability::Untried => Badge::new(
                 icons::WARNING,
-                tr(
+                tr!(
                     "pas encore essayé ici",
                     "not tried here yet",
                     "尚未在此测试",
@@ -1391,7 +1391,7 @@ impl VoxApp {
             ),
             Availability::Language => Badge::new(
                 icons::WARNING,
-                tr(
+                tr!(
                     "langue non prise en charge",
                     "language not supported",
                     "不支持该语言",
@@ -1400,7 +1400,7 @@ impl VoxApp {
             ),
             Availability::Gpu => Badge::new(
                 icons::WARNING,
-                tr(
+                tr!(
                     "carte graphique trop petite",
                     "graphics card too small",
                     "显卡内存不足",
@@ -1409,7 +1409,7 @@ impl VoxApp {
             ),
             Availability::Reserved => Badge::new(
                 icons::WARNING,
-                tr(
+                tr!(
                     "réservé à Ma voix",
                     "reserved for My voice",
                     "仅用于“我的语音”",
@@ -1418,7 +1418,7 @@ impl VoxApp {
             ),
             Availability::Unknown => Badge::new(
                 icons::WARNING,
-                tr("moteur inconnu", "unknown engine", "未知引擎"),
+                tr!("moteur inconnu", "unknown engine", "未知引擎"),
                 p.live,
             ),
         })
@@ -1607,8 +1607,8 @@ impl VoxApp {
     fn backup_list(&mut self, ui: &mut Ui, cs: &ChainState, slot: Slot, opened: bool) {
         kit::popup_title(
             ui,
-            tr("Secours", "Backup", "备用"),
-            tr(
+            tr!("Secours", "Backup", "备用"),
+            tr!(
                 "Répond quand le modèle choisi ne répond pas : à dire, fiches et résumé.",
                 "Answers when the chosen model doesn't: what to say, cards and summary.",
                 "当所选模型无响应时代为回答：回答建议、提示卡和摘要。",
@@ -1651,13 +1651,13 @@ impl VoxApp {
         let enter = nav.as_ref().is_some_and(|n| n.enter);
         let mut chosen: Option<Option<Pick>> = None;
         let none = if slot == Slot::Triage {
-            tr(
+            tr!(
                 "Si le modèle ne répond pas, la réplique part comme sans tri.",
                 "If the model doesn't answer, the line is sent as without triage.",
                 "如果模型无响应，句子会像未筛选时一样发送。",
             )
         } else {
-            tr(
+            tr!(
                 "Une demande en échec n'est pas refaite ailleurs.",
                 "A failed request isn't retried elsewhere.",
                 "失败的请求不会改用其他模型重试。",
@@ -1666,7 +1666,7 @@ impl VoxApp {
         if kit::choice(
             ui,
             current.is_none(),
-            tr("Aucun", "None", "无"),
+            tr!("Aucun", "None", "无"),
             none,
             None,
             None,
@@ -1804,7 +1804,7 @@ impl VoxApp {
         let field = ui.add(
             egui::TextEdit::singleline(&mut query)
                 .id(field_id)
-                .hint_text(tr(
+                .hint_text(tr!(
                     "Chercher un modèle, un service",
                     "Search a model, a service",
                     "搜索模型或服务",
@@ -1821,7 +1821,7 @@ impl VoxApp {
             if offers.is_empty() {
                 kit::hint(
                     ui,
-                    &tr(
+                    &tr!(
                         format!("Aucun choix ne correspond à « {} ».", query.trim()),
                         format!("No choice matches “{}”.", query.trim()),
                         format!("没有与“{}”匹配的选项。", query.trim()),
@@ -1969,8 +1969,8 @@ impl VoxApp {
             .max_height(max_height(long))
             .show(ui, |ui| {
                 for (title, group) in [
-                    (tr("Sur cet ordinateur", "On this computer", "本机"), local),
-                    (tr("En ligne", "Online", "在线"), online),
+                    (tr!("Sur cet ordinateur", "On this computer", "本机"), local),
+                    (tr!("En ligne", "Online", "在线"), online),
                 ] {
                     if group.is_empty() {
                         continue;
@@ -2020,13 +2020,9 @@ impl VoxApp {
             .inner_margin(Margin::symmetric(10, 4))
             .show(ui, |ui| {
                 let text = if n == 1 {
-                    tr(
-                        "Un autre choix pas encore essayé dans cette chaîne : son délai n'a pas été mesuré.".to_owned(),
-                        "One other choice not tried in this chain yet: its delay hasn't been measured.".to_owned(),
-                        "另有 1 个选项尚未在此流程中测试：延迟尚未测量。".to_owned(),
-                    )
+                    tr!("Un autre choix pas encore essayé dans cette chaîne : son délai n'a pas été mesuré.", "One other choice not tried in this chain yet: its delay hasn't been measured.", "另有 1 个选项尚未在此流程中测试：延迟尚未测量。").to_owned()
                 } else {
-                    tr(
+                    tr!(
                         format!("{n} autres choix pas encore essayés dans cette chaîne : leur délai n'a pas été mesuré."),
                         format!("{n} other choices not tried in this chain yet: their delay hasn't been measured."),
                         format!("另有 {n} 个选项尚未在此流程中测试：延迟尚未测量。"),
@@ -2067,7 +2063,7 @@ impl VoxApp {
             .collect();
         if hibiki_langs {
             changes.push(
-                tr(
+                tr!(
                     "Passe la traduction en français → anglais.",
                     "Switches the translation to French → English.",
                     "翻译将改为法语 → 英语。",
@@ -2148,21 +2144,21 @@ impl VoxApp {
 
     /// Hibiki : la version des poids (présente, ou sa taille à télécharger).
     fn hibiki_versions(&mut self, ui: &mut Ui) {
-        kit::list_label(ui, tr("Version", "Version", "版本"));
+        kit::list_label(ui, tr!("Version", "Version", "版本"));
         for w in HibikiWeights::ALL {
             let (name, detail) = hibiki_version(w);
             let model = LocalModel::Hibiki(w);
             let badge = if self.local_model_present(model) {
                 Badge::new(
                     icons::DESKTOP,
-                    tr("présente", "present", "已下载"),
+                    tr!("présente", "present", "已下载"),
                     pal().local,
                 )
             } else {
                 let size = model.sizes().map(|(d, _)| i18n::size(d));
                 Badge::new(
                     icons::DOWNLOAD_SIMPLE,
-                    size.unwrap_or_else(|| tr("à télécharger", "to download", "需下载").into()),
+                    size.unwrap_or_else(|| tr!("à télécharger", "to download", "需下载").into()),
                     pal().warn,
                 )
             };
@@ -2175,7 +2171,7 @@ impl VoxApp {
 
     /// Voix Pocket : laquelle, celles de la langue de la traduction d'abord.
     fn pocket_voices(&mut self, ui: &mut Ui) {
-        kit::list_label(ui, tr("Voix", "Voice", "声音"));
+        kit::list_label(ui, tr!("Voix", "Voice", "声音"));
         let language = Language::from_code(self.cfg.incoming.flow.target_lang.as_str());
         for voice in local_models::voices_for(language) {
             let selected = self.cfg.incoming.local_voice == voice;
@@ -2235,7 +2231,7 @@ impl VoxApp {
             kit::callout(
                 ui,
                 p.warn,
-                &tr(
+                &tr!(
                     format!("{missing} : ajoutez-la dans « Modèles et services »."),
                     format!("{missing}: add it in “Models and services”."),
                     format!("{missing}：请在“模型与服务”中添加。"),
@@ -2258,13 +2254,13 @@ impl VoxApp {
             let reads = cs.activity == Activity::Reading;
             let text = if by.sink(&self.cfg.services) == Sink::Local {
                 if reads {
-                    tr(
+                    tr!(
                         format!("{missing} : la voix sur cet ordinateur lit à sa place."),
                         format!("{missing}: the voice on this computer reads instead."),
                         format!("{missing}：由本机语音代为朗读。"),
                     )
                 } else {
-                    tr(
+                    tr!(
                         format!("{missing} : le relais sur cet ordinateur écrit à sa place."),
                         format!("{missing}: the backup on this computer writes instead."),
                         format!("{missing}：由本机备用引擎代为转写。"),
@@ -2273,13 +2269,13 @@ impl VoxApp {
             } else {
                 let by = self.pick_name(by);
                 if reads {
-                    tr(
+                    tr!(
                         format!("{missing} : {by} lit à sa place."),
                         format!("{missing}: {by} reads instead."),
                         format!("{missing}：由 {by} 代为朗读。"),
                     )
                 } else {
-                    tr(
+                    tr!(
                         format!("{missing} : {by} écrit à sa place."),
                         format!("{missing}: {by} writes instead."),
                         format!("{missing}：由 {by} 代为转写。"),
@@ -2316,12 +2312,12 @@ impl VoxApp {
     /// la clé de `pick`.
     pub(super) fn no_key_for(&self, pick: &Pick) -> String {
         match self.service_of(pick) {
-            Some(s) => tr(
+            Some(s) => tr!(
                 format!("Pas de clé pour {}", s.name),
                 format!("No key for {}", s.name),
                 format!("{} 没有密钥", s.name),
             ),
-            None => tr("Pas de clé Gemini", "No Gemini key", "没有 Gemini 密钥").to_owned(),
+            None => tr!("Pas de clé Gemini", "No Gemini key", "没有 Gemini 密钥").to_owned(),
         }
     }
 
@@ -2339,13 +2335,13 @@ impl VoxApp {
     pub(super) fn add_key_button(&mut self, ui: &mut Ui, pick: Option<&Pick>) {
         let service = pick.and_then(|p| self.service_of(p)).cloned();
         let label = match &service {
-            Some(s) => tr(
+            Some(s) => tr!(
                 format!("Ajouter la clé de {}", s.name),
                 format!("Add the {} key", s.name),
                 format!("添加 {} 的密钥", s.name),
             ),
             None if self.key.is_none() => super::options::add_gemini_label().to_owned(),
-            None => tr("Ajouter une clé", "Add a key", "添加密钥").to_owned(),
+            None => tr!("Ajouter une clé", "Add a key", "添加密钥").to_owned(),
         };
         let open = kit::button(ui, icons::KEY, &label, Button::Quiet, true);
         if open.clicked() {
@@ -2426,19 +2422,19 @@ impl VoxApp {
                         let (title, sub) = if need == Need::Required {
                             (
                                 if self.page == Page::Reading {
-                                    tr(
+                                    tr!(
                                         "À télécharger avant de lire",
                                         "To download before reading",
                                         "朗读前需下载",
                                     )
                                 } else {
-                                    tr(
+                                    tr!(
                                         "À télécharger avant de démarrer",
                                         "To download before starting",
                                         "开始前需下载",
                                     )
                                 },
-                                tr(
+                                tr!(
                                     "Une seule fois : ensuite tout reste sur cet ordinateur.",
                                     "Only once: then everything stays on this computer.",
                                     "只需一次：之后全部保留在本机。",
@@ -2446,12 +2442,12 @@ impl VoxApp {
                             )
                         } else if need == Need::Translation {
                             (
-                                tr(
+                                tr!(
                                     "À télécharger pour traduire",
                                     "To download to translate",
                                     "翻译需要下载",
                                 ),
-                                tr(
+                                tr!(
                                     "Sans ce téléchargement, le texte est écrit sans traduction. Une seule fois : ensuite tout reste sur cet ordinateur.",
                                     "Without this download, the text is written untranslated. Only once: then everything stays on this computer.",
                                     "不下载则文字不经翻译写出。只需一次：之后全部保留在本机。",
@@ -2459,12 +2455,12 @@ impl VoxApp {
                             )
                         } else if need == Need::Relay {
                             (
-                                tr(
+                                tr!(
                                     "Conseillé pour le relais",
                                     "Recommended for the backup",
                                     "建议为备用引擎下载",
                                 ),
-                                tr(
+                                tr!(
                                     "Sans lui, rien n'est écrit quand l'écoute choisie ne répond pas. Une seule fois : ensuite tout reste sur cet ordinateur.",
                                     "Without it, nothing is written when the chosen listening doesn't answer. Only once: then everything stays on this computer.",
                                     "没有它，所选识别无响应时不会写出任何内容。只需一次：之后全部保留在本机。",
@@ -2472,12 +2468,12 @@ impl VoxApp {
                             )
                         } else if need == Need::VoiceRelay {
                             (
-                                tr(
+                                tr!(
                                     "Conseillé pour le relais",
                                     "Recommended for the backup",
                                     "建议为备用语音下载",
                                 ),
-                                tr(
+                                tr!(
                                     "Sans elle, la lecture s'arrête quand la voix choisie ne peut plus lire (quota, réseau ou serveur coupé). Une seule fois : ensuite elle reste sur cet ordinateur.",
                                     "Without it, reading stops when the chosen voice can no longer read (quota, network or server down). Only once: then it stays on this computer.",
                                     "没有它，所选声音无法朗读时（配额用尽、网络或服务器中断）朗读会停止。只需一次：之后保留在本机。",
@@ -2485,12 +2481,12 @@ impl VoxApp {
                             )
                         } else if need == Need::Triage {
                             (
-                                tr(
+                                tr!(
                                     "À télécharger pour le tri",
                                     "To download for the triage",
                                     "筛选需要下载",
                                 ),
-                                tr(
+                                tr!(
                                     "Le tri choisi en a besoin. Une seule fois : ensuite tout reste sur cet ordinateur.",
                                     "The chosen triage needs it. Only once: then everything stays on this computer.",
                                     "所选筛选需要它。只需一次：之后全部保留在本机。",
@@ -2499,7 +2495,7 @@ impl VoxApp {
                         } else {
                             reasons = optional_reasons(missing);
                             (
-                                tr(
+                                tr!(
                                     "Conseillé, pas obligatoire",
                                     "Recommended, not required",
                                     "建议下载，非必需",
@@ -2520,7 +2516,7 @@ impl VoxApp {
                             let cancel = kit::button(
                                 ui,
                                 "",
-                                tr("Annuler", "Cancel", "取消"),
+                                tr!("Annuler", "Cancel", "取消"),
                                 Button::Quiet,
                                 true,
                             );
@@ -2535,11 +2531,11 @@ impl VoxApp {
                             let label = if total > 0 {
                                 format!(
                                     "{} · {}",
-                                    tr("Tout télécharger", "Download all", "全部下载"),
+                                    tr!("Tout télécharger", "Download all", "全部下载"),
                                     i18n::size(total)
                                 )
                             } else {
-                                tr("Tout télécharger", "Download all", "全部下载").to_owned()
+                                tr!("Tout télécharger", "Download all", "全部下载").to_owned()
                             };
                             let go = kit::button(
                                 ui,
@@ -2578,39 +2574,39 @@ impl VoxApp {
     /// quand son moteur ne donne pas de texte.
     pub(super) fn screen_row(&mut self, ui: &mut Ui, side: Side) {
         let labels = [
-            (OnScreen::Off, tr("Non", "Off", "关闭")),
+            (OnScreen::Off, tr!("Non", "Off", "关闭")),
             (
                 OnScreen::Translation,
-                tr("Traduction", "Translation", "译文"),
+                tr!("Traduction", "Translation", "译文"),
             ),
             (
                 OnScreen::WithOriginal,
-                tr("Avec l'original", "With original", "原文和译文"),
+                tr!("Avec l'original", "With original", "原文和译文"),
             ),
         ];
         let text = self.cfg.flow(side).engine.caps().text;
         let sub = match (text, self.cfg.on_screen(side), side) {
-            (false, ..) => tr(
+            (false, ..) => tr!(
                 "Hibiki traduit la voix sans passer par du texte : rien à afficher.",
                 "Hibiki translates speech without going through text: nothing to show.",
                 "Hibiki 直接翻译语音，不经过文字：没有可显示的内容。",
             ),
-            (true, OnScreen::Off, _) => tr(
+            (true, OnScreen::Off, _) => tr!(
                 "En bas de l'écran, par-dessus les fenêtres.",
                 "At the bottom of the screen, above other windows.",
                 "显示在屏幕底部、所有窗口之上。",
             ),
-            (true, OnScreen::Translation, _) => tr(
+            (true, OnScreen::Translation, _) => tr!(
                 "La traduction en bas de l'écran, par-dessus les fenêtres.",
                 "The translation at the bottom of the screen, above other windows.",
                 "在屏幕底部、所有窗口之上显示译文。",
             ),
-            (true, OnScreen::WithOriginal, Side::Incoming) => tr(
+            (true, OnScreen::WithOriginal, Side::Incoming) => tr!(
                 "Le texte entendu, en petit, au-dessus de sa traduction.",
                 "The text heard, small, above its translation.",
                 "在译文上方以小字显示原文。",
             ),
-            (true, OnScreen::WithOriginal, Side::Outgoing) => tr(
+            (true, OnScreen::WithOriginal, Side::Outgoing) => tr!(
                 "Ce que vous dites, en petit, au-dessus de sa traduction.",
                 "What you say, small, above its translation.",
                 "在译文上方以小字显示您说的话。",
@@ -2624,7 +2620,7 @@ impl VoxApp {
         kit::row(
             ui,
             icons::SUBTITLES,
-            tr("Sous-titres à l'écran", "On-screen subtitles", "屏幕字幕"),
+            tr!("Sous-titres à l'écran", "On-screen subtitles", "屏幕字幕"),
             sub,
             width,
             |ui| {
@@ -2644,7 +2640,7 @@ impl VoxApp {
             kit::callout(
                 ui,
                 pal().warn,
-                &tr(
+                &tr!(
                     format!("Les sous-titres ne peuvent pas s'afficher : {e}"),
                     format!("Subtitles can't be shown: {e}"),
                     format!("无法显示字幕：{e}"),
@@ -2669,9 +2665,9 @@ impl VoxApp {
                 ui.painter().circle_filled(r.center(), 4.0, p.live);
             }
             let title = if empty.is_some() {
-                tr("Phrases traduites", "Translated sentences", "已翻译的句子")
+                tr!("Phrases traduites", "Translated sentences", "已翻译的句子")
             } else {
-                tr("En direct", "Live", "实时")
+                tr!("En direct", "Live", "实时")
             };
             ui.label(RichText::new(title).font(semibold(16.0)).color(p.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2682,7 +2678,7 @@ impl VoxApp {
                 let state = self.live_state(side);
                 if let Some(cost) = &cost {
                     ui.label(RichText::new(cost).font(regular(12.8)).color(p.faint))
-                        .on_hover_text(tr(
+                        .on_hover_text(tr!(
                             "Estimation d'après ce que Google a compté depuis le démarrage.",
                             "Estimate from what Google counted since the start.",
                             "根据 Google 自开始以来的计数估算。",
@@ -2707,7 +2703,7 @@ impl VoxApp {
         if running && flow.covered.get() {
             kit::hint(
                 ui,
-                tr(
+                tr!(
                     "La Conversation écoute aussi ce son : elle en écrit le texte, dans sa page. \
                      La traduction continue de parler.",
                     "The Conversation is listening to this sound too: it writes the text, on its \
@@ -2767,7 +2763,7 @@ impl VoxApp {
         (gemini && flow.tokens.0 > 0).then(|| {
             let cost = flow.tokens.0 as f64 * super::PRICE_INPUT / 1e6
                 + flow.tokens.1 as f64 * super::PRICE_OUTPUT / 1e6;
-            tr(
+            tr!(
                 format!("environ {} $", number(cost, 3)),
                 format!("about ${}", number(cost, 3)),
                 format!("约 {} 美元", number(cost, 3)),
@@ -2780,7 +2776,7 @@ impl VoxApp {
         let flow = self.flow_ui(side);
         if flow.restart_pending || flow.changed_since.is_some() {
             return Some(
-                tr(
+                tr!(
                     "Redémarrage avec le changement…",
                     "Restarting with the change…",
                     "正在按更改重新启动…",
@@ -2794,14 +2790,14 @@ impl VoxApp {
         if matches!(flow.status, Some(EngineStatus::Connecting) | None) {
             let local = self.cfg.flow(side).engine != EngineKind::Gemini;
             return Some(if local {
-                tr(
+                tr!(
                     "Chargement des modèles…",
                     "Loading the models…",
                     "正在加载模型…",
                 )
                 .into()
             } else {
-                tr("Connexion…", "Connecting…", "正在连接…").into()
+                tr!("Connexion…", "Connecting…", "正在连接…").into()
             });
         }
         if let Some(FlowStats::Incoming(stats)) = &flow.stats
@@ -2814,7 +2810,7 @@ impl VoxApp {
                 .as_ref()
                 .map(|voxbridge_core::config::AppSelector::Name(n)| n.clone())
                 .unwrap_or_default();
-            return Some(tr(
+            return Some(tr!(
                 format!("En attente du son de {app}"),
                 format!("Waiting for sound from {app}"),
                 format!("正在等待 {app} 的声音"),
@@ -2822,7 +2818,7 @@ impl VoxApp {
         }
         let delay = flow.offsets.as_ref().and_then(|o| o.percentile(0.5))?;
         let secs = number(delay.as_secs_f64(), 1);
-        Some(tr(
+        Some(tr!(
             format!("Traduction environ {secs} s après la parole"),
             format!("Translation about {secs} s after speech"),
             format!("译文比原声晚约 {secs} 秒"),
@@ -2849,13 +2845,13 @@ fn privacy(
     };
     if let Some(to) = online(&[Slot::Interpret, Slot::Listen]) {
         let text = if activity == Activity::MyVoice {
-            tr(
+            tr!(
                 format!("Votre voix est envoyée à {to} pendant la traduction."),
                 format!("Your voice is sent to {to} while translating."),
                 format!("翻译期间，您的声音会发送到 {to}。"),
             )
         } else {
-            tr(
+            tr!(
                 format!("Le son de l'appli est envoyé à {to} pendant la traduction."),
                 format!("The app's sound is sent to {to} while translating."),
                 format!("翻译期间，应用声音会发送到 {to}。"),
@@ -2867,7 +2863,7 @@ fn privacy(
         return (
             icons::CLOUD,
             p.cloud,
-            tr(
+            tr!(
                 format!("Le texte entendu est envoyé à {to} ; le son reste ici."),
                 format!("The text heard is sent to {to}; the sound stays here."),
                 format!("识别出的文字会发送到 {to}；声音保留在本机。"),
@@ -2877,7 +2873,7 @@ fn privacy(
     (
         icons::SHIELD_CHECK,
         p.local,
-        tr(
+        tr!(
             "Tout se passe sur cet ordinateur : rien n'est envoyé.",
             "Everything runs on this computer: nothing is sent.",
             "全部在本机处理，不会发送任何内容。",
@@ -2889,19 +2885,19 @@ fn privacy(
 /// Ce qui empêche de démarrer, dit à l'utilisateur.
 fn issue_text(issue: &Issue) -> String {
     match issue {
-        Issue::NoAppSelected => tr(
+        Issue::NoAppSelected => tr!(
             "Choisissez l'appli à traduire : cliquez sur « Appli ».",
             "Pick the app to translate: click “App”.",
             "请选择要翻译的应用：点击“应用”。",
         )
         .into(),
-        Issue::CapturingOwnProcess => tr(
+        Issue::CapturingOwnProcess => tr!(
             "voxbridge ne peut pas traduire son propre son.",
             "voxbridge can't translate its own sound.",
             "voxbridge 不能翻译自己的声音。",
         )
         .into(),
-        Issue::GeminiKeyMissing { .. } => tr(
+        Issue::GeminiKeyMissing { .. } => tr!(
             "L'interprète en ligne demande une clé Gemini.",
             "The online interpreter needs a Gemini key.",
             "在线口译需要 Gemini 密钥。",
@@ -2909,7 +2905,7 @@ fn issue_text(issue: &Issue) -> String {
         .into(),
         Issue::LocalTargetUnsupported(lang) => {
             let name = languages::lang_name(lang);
-            tr(
+            tr!(
                 format!(
                     "La voix locale ne parle pas {name} : choisissez l'anglais, le français, l'allemand, l'espagnol, l'italien, le portugais ou le néerlandais."
                 ),
@@ -2923,13 +2919,13 @@ fn issue_text(issue: &Issue) -> String {
         }
         Issue::LocalVoiceFrenchOnly(lang) => {
             let name = languages::lang_name(lang);
-            tr(
+            tr!(
                 format!("La voix siwis ne lit que le français : choisissez Pocket pour {name}."),
                 format!("The siwis voice only reads French: pick Pocket for {name}."),
                 format!("siwis 语音只能朗读法语：{name}请选择 Pocket。"),
             )
         }
-        Issue::LocalListenNeedsLanguage(engine) => tr(
+        Issue::LocalListenNeedsLanguage(engine) => tr!(
             format!(
                 "{engine} ne reconnaît pas la langue de lui-même : choisissez la langue entendue (« De »)."
             ),
@@ -2940,7 +2936,7 @@ fn issue_text(issue: &Issue) -> String {
         ),
         Issue::LocalListenLanguage(engine, lang) => {
             let name = languages::lang_name(lang);
-            tr(
+            tr!(
                 format!("{engine} ne reconnaît pas {name}."),
                 format!("{engine} doesn't recognise {name}."),
                 format!("{engine} 无法识别{name}。"),
@@ -2948,31 +2944,31 @@ fn issue_text(issue: &Issue) -> String {
         }
         Issue::UnsupportedPair { from, target, .. } => {
             let target = languages::lang_name(target);
-            tr(
+            tr!(
                 format!("Traduction de « {from} » vers {target} non prise en charge."),
                 format!("Translation from “{from}” into {target} isn't supported."),
                 format!("不支持从“{from}”译成{target}。"),
             )
         }
-        Issue::InvalidLang { code, .. } => tr(
+        Issue::InvalidLang { code, .. } => tr!(
             format!("Langue inconnue : « {code} »."),
             format!("Unknown language: “{code}”."),
             format!("未知语言：“{code}”。"),
         ),
-        Issue::DuckingLevelOutOfRange(_) => tr(
+        Issue::DuckingLevelOutOfRange(_) => tr!(
             "Niveau de l'original hors limites.",
             "Original level out of range.",
             "原声音量超出范围。",
         )
         .into(),
         Issue::LocalMissing(what) => what.clone(),
-        Issue::HibikiWeightsMissing { .. } => tr(
+        Issue::HibikiWeightsMissing { .. } => tr!(
             "Les poids d'Hibiki sont à télécharger.",
             "Hibiki's weights need downloading.",
             "需要下载 Hibiki 的权重。",
         )
         .into(),
-        Issue::HibikiCfgOutOfRange(_) => tr(
+        Issue::HibikiCfgOutOfRange(_) => tr!(
             "Ressemblance de la voix hors limites (de 1 à 10).",
             "Voice likeness out of range (1 to 10).",
             "声音相似度超出范围（1 到 10）。",
@@ -2980,19 +2976,19 @@ fn issue_text(issue: &Issue) -> String {
         .into(),
         Issue::OutgoingMicIsVirtual => {
             let mic = virtual_mic_description();
-            tr(
+            tr!(
                 format!("Le micro choisi est « {mic} » lui-même : choisissez votre vrai micro."),
                 format!("The chosen microphone is “{mic}” itself: pick your real microphone."),
                 format!("所选麦克风就是“{mic}”本身：请选择您的真实麦克风。"),
             )
         }
-        Issue::LocalOnOutgoing => tr(
+        Issue::LocalOnOutgoing => tr!(
             "La traduction étape par étape ne sert pas encore pour votre voix.",
             "Step-by-step translation isn't available for your voice yet.",
             "分步翻译暂不支持您的声音。",
         )
         .into(),
-        Issue::HibikiOnIncoming => tr(
+        Issue::HibikiOnIncoming => tr!(
             "Hibiki ne traduit que votre voix.",
             "Hibiki only translates your voice.",
             "Hibiki 只能翻译您的声音。",
@@ -3145,9 +3141,9 @@ fn level_meters(ui: &mut Ui, levels: Option<(f32, f32)>) {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 10.0;
             for (label, db, color) in [
-                (tr("Votre voix", "Your voice", "您的声音"), input, p.sub),
+                (tr!("Votre voix", "Your voice", "您的声音"), input, p.sub),
                 (
-                    tr("Voix traduite", "Translated voice", "翻译后的声音"),
+                    tr!("Voix traduite", "Translated voice", "翻译后的声音"),
                     output,
                     p.primary,
                 ),
@@ -3192,13 +3188,13 @@ fn hibiki_version(w: HibikiWeights) -> (String, &'static str) {
     match w {
         HibikiWeights::Q8 => (
             "q8".into(),
-            tr(
+            tr!(
                 "La version par défaut.",
                 "The default version.",
                 "默认版本。",
             ),
         ),
-        HibikiWeights::Q6k => ("q6k".into(), tr("Plus légère.", "Lighter.", "更轻量。")),
+        HibikiWeights::Q6k => ("q6k".into(), tr!("Plus légère.", "Lighter.", "更轻量。")),
     }
 }
 
@@ -3222,8 +3218,8 @@ pub(super) fn fetch_row(ui: &mut Ui, model: LocalModel, fetch: &Fetch, indent: f
                     Some((d, t)) if *t > 0 => {
                         format!("{} / {}", i18n::size(*d), i18n::size(*t))
                     }
-                    Some(_) => tr("connexion…", "connecting…", "正在连接…").into(),
-                    None => tr("extraction…", "extracting…", "正在解压…").into(),
+                    Some(_) => tr!("connexion…", "connecting…", "正在连接…").into(),
+                    None => tr!("extraction…", "extracting…", "正在解压…").into(),
                 };
                 // Le texte à droite, la barre dans la place qui reste (une
                 // carte étroite de l'accueil).
@@ -3254,14 +3250,14 @@ fn optional_reasons(models: &[LocalModel]) -> String {
     let prints = LocalModel::of_part(LocalPart::Speakers);
     let mut why: Vec<&str> = Vec::new();
     if models.iter().any(|m| !prints.contains(m)) {
-        why.push(tr(
+        why.push(tr!(
             "Le relais sur cet ordinateur et le découpage des phrases s'en servent.",
             "Used by the backup on this computer and to split sentences.",
             "本机备用引擎和断句会用到。",
         ));
     }
     if models.iter().any(|m| prints.contains(m)) {
-        why.push(tr(
+        why.push(tr!(
             "La distinction précise des interlocuteurs s'en sert pour reconnaître les voix d'un démarrage à l'autre.",
             "Precise speaker tracking uses it to recognize voices from one start to the next.",
             "精确区分说话人时，用它在重新开始后认出之前的声音。",

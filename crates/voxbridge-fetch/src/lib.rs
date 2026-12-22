@@ -50,7 +50,11 @@ pub const SPACE_MARGIN: u64 = 200_000_000;
 /// « 4,6 Go », « 475 Mo », « 12 Ko » (unités décimales) ; « 4.6 GB »… en
 /// anglais et en chinois.
 pub fn human_size(bytes: u64) -> String {
-    let (giga, mega, kilo) = tr(("Go", "Mo", "Ko"), ("GB", "MB", "kB"), ("GB", "MB", "KB"));
+    let (giga, mega, kilo) = (
+        tr!("Go", "GB", "GB"),
+        tr!("Mo", "MB", "MB"),
+        tr!("Ko", "kB", "KB"),
+    );
     if bytes >= 1_000_000_000 {
         format!("{} {giga}", number(bytes as f64 / 1e9, 1))
     } else if bytes >= 1_000_000 {
@@ -62,7 +66,7 @@ pub fn human_size(bytes: u64) -> String {
 
 /// Un téléchargement tient le verrou : rien n'est supprimé.
 fn busy_here() -> String {
-    tr(
+    tr!(
         "téléchargement en cours : l'annuler d'abord",
         "download in progress: cancel it first",
         "正在下载：请先取消",
@@ -72,7 +76,7 @@ fn busy_here() -> String {
 
 /// Un autre voxbridge télécharge déjà dans ce dossier.
 fn busy_elsewhere() -> String {
-    tr(
+    tr!(
         "téléchargement déjà en cours dans un autre voxbridge",
         "download already running in another voxbridge",
         "另一个 voxbridge 已在下载",
@@ -81,7 +85,7 @@ fn busy_elsewhere() -> String {
 }
 
 fn bad_destination() -> String {
-    tr(
+    tr!(
         "dossier de destination invalide",
         "invalid destination folder",
         "目标文件夹无效",
@@ -93,7 +97,7 @@ fn bad_destination() -> String {
 /// existant).
 pub fn free_space(path: &Path) -> Result<u64, String> {
     let existing = path.ancestors().find(|p| p.exists()).ok_or_else(|| {
-        tr(
+        tr!(
             "aucun dossier existant",
             "no existing folder",
             "没有现有文件夹",
@@ -110,7 +114,7 @@ pub fn check_space(dir: &Path, needed: u64) -> Result<(), String> {
     let wanted = needed.saturating_add(SPACE_MARGIN);
     if wanted > free {
         let (wanted, free) = (human_size(wanted), human_size(free));
-        return Err(tr(
+        return Err(tr!(
             format!(
                 "place insuffisante sur le disque : {wanted} nécessaires (marge comprise), {free} libres"
             ),
@@ -200,7 +204,7 @@ pub fn add_file(
     }
     if !is_complete(dir, base) {
         let dir = dir.display();
-        return Err(tr(
+        return Err(tr!(
             format!("{dir} incomplet"),
             format!("{dir} incomplete"),
             format!("{dir} 不完整"),
@@ -298,7 +302,7 @@ pub fn install(
     if dir.exists() {
         if partial.exists() {
             let (dir, partial) = (dir.display(), partial.display());
-            return Err(tr(
+            return Err(tr!(
                 format!("{dir} incomplet et {partial} présent : supprimer l'un des deux"),
                 format!("{dir} incomplete and {partial} present: delete one of them"),
                 format!("{dir} 不完整且存在 {partial}：请删除其中一个"),
@@ -459,7 +463,7 @@ pub fn install_archive_with(
     finish(&partial, &mut on_progress)?;
     std::fs::remove_file(&archive_path).map_err(|e| e.to_string())?;
     if !is_complete(&partial, archive.check) {
-        return Err(tr(
+        return Err(tr!(
             format!("{name} : fichiers attendus absents après extraction"),
             format!("{name}: expected files missing after extraction"),
             format!("{name}：解压后缺少预期的文件"),
@@ -489,7 +493,7 @@ fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Resu
             return Err(cancelled());
         }
         let mut entry = entry.map_err(|e| {
-            tr(
+            tr!(
                 format!("archive illisible : {e}"),
                 format!("unreadable archive: {e}"),
                 format!("无法读取压缩包：{e}"),
@@ -525,7 +529,7 @@ fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Resu
                 .filter(|l| plain_name(l))
                 .ok_or_else(|| {
                     let path = path.display();
-                    tr(
+                    tr!(
                         format!("{path} : lien refusé dans l'archive"),
                         format!("{path}: link refused in the archive"),
                         format!("{path}：压缩包中的链接被拒绝"),
@@ -541,7 +545,7 @@ fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Resu
             std::os::unix::fs::symlink(&link, &target).map_err(|e| e.to_string())?;
         } else {
             let path = path.display();
-            return Err(tr(
+            return Err(tr!(
                 format!("{path} : type d'entrée refusé dans l'archive ({kind:?})"),
                 format!("{path}: entry type refused in the archive ({kind:?})"),
                 format!("{path}：压缩包中的条目类型被拒绝（{kind:?}）"),
@@ -565,7 +569,7 @@ fn plain_name(path: &Path) -> bool {
 fn relative_to_root(path: &Path, root: &str) -> Result<Option<PathBuf>, String> {
     let refused = || {
         let path = path.display();
-        tr(
+        tr!(
             format!("{path} : chemin refusé dans l'archive"),
             format!("{path}: path refused in the archive"),
             format!("{path}：压缩包中的路径被拒绝"),
@@ -617,7 +621,7 @@ impl FetchLimits {
 
 /// Erreur rendue quand le téléchargement est annulé.
 pub fn cancelled() -> String {
-    tr("téléchargement annulé", "download cancelled", "下载已取消").to_owned()
+    tr!("téléchargement annulé", "download cancelled", "下载已取消").to_owned()
 }
 
 enum RangeError {
@@ -672,7 +676,7 @@ pub fn fetch(
             Err(RangeError::Transient(e)) => {
                 stalls += 1;
                 if stalls >= limits.max_stalls {
-                    return Err(tr(
+                    return Err(tr!(
                         format!("{url} : {e} ({stalls} essais sans réponse)"),
                         format!("{url}: {e} ({stalls} attempts without an answer)"),
                         format!("{url}：{e}（{stalls} 次尝试均无响应）"),
@@ -690,7 +694,7 @@ pub fn fetch(
     if got != sha256 {
         let _ = std::fs::remove_file(path);
         let path = path.display();
-        return Err(tr(
+        return Err(tr!(
             format!("{path} : fichier corrompu (SHA-256 {got})"),
             format!("{path}: corrupted file (SHA-256 {got})"),
             format!("{path}：文件已损坏（SHA-256 {got}）"),
@@ -720,7 +724,7 @@ fn read_range(
         Err(ureq::Error::StatusCode(code))
             if (400..500).contains(&code) && !matches!(code, 408 | 429) =>
         {
-            return Err(RangeError::Fatal(tr(
+            return Err(RangeError::Fatal(tr!(
                 format!("refus HTTP {code}"),
                 format!("HTTP refusal {code}"),
                 format!("HTTP 拒绝 {code}"),
@@ -730,7 +734,7 @@ fn read_range(
     };
     if response.status() != 206 {
         let status = response.status().as_u16();
-        return Err(RangeError::Fatal(tr(
+        return Err(RangeError::Fatal(tr!(
             format!("lecture par tranches refusée (HTTP {status})"),
             format!("range requests refused (HTTP {status})"),
             format!("不支持分段读取（HTTP {status}）"),
@@ -743,7 +747,7 @@ fn read_range(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
     if content_range != expected {
-        return Err(RangeError::Fatal(tr(
+        return Err(RangeError::Fatal(tr!(
             format!("tranche « {content_range} » reçue au lieu de « {expected} »"),
             format!("range “{content_range}” received instead of “{expected}”"),
             format!("收到的分段为“{content_range}”，应为“{expected}”"),

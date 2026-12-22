@@ -37,11 +37,11 @@ pub struct Minutes<'a> {
 
 impl Minutes<'_> {
     pub fn to_text(&self) -> String {
-        let session = tr("Séance", "Session", "会话");
+        let session = tr!("Séance", "Session", "会话");
         let title = self.started.as_ref().map_or_else(
             || session.to_owned(),
             |at| {
-                tr(
+                tr!(
                     format!("Séance du {at}"),
                     format!("Session of {at}"),
                     format!("{at} 的会话"),
@@ -56,7 +56,7 @@ impl Minutes<'_> {
             .reduce(f64::max)
         {
             let length = clock(end);
-            out.push_str(&tr(
+            out.push_str(&tr!(
                 format!("Durée : {length}\n"),
                 format!("Length: {length}\n"),
                 format!("时长：{length}\n"),
@@ -65,7 +65,7 @@ impl Minutes<'_> {
         if !self.exchanges.is_empty() {
             out.push('\n');
             out.push_str(&heading(
-                tr("Résumé et questions", "Summary and questions", "摘要与提问"),
+                tr!("Résumé et questions", "Summary and questions", "摘要与提问"),
                 '-',
             ));
             for (i, e) in self.exchanges.iter().enumerate() {
@@ -73,10 +73,10 @@ impl Minutes<'_> {
                     out.push('\n');
                 }
                 let head = e.question.as_ref().map_or_else(
-                    || tr("Résumé :", "Summary:", "摘要：").to_owned(),
+                    || tr!("Résumé :", "Summary:", "摘要：").to_owned(),
                     |q| {
                         let q = q.trim();
-                        tr(
+                        tr!(
                             format!("Question : {q}"),
                             format!("Question: {q}"),
                             format!("提问：{q}"),
@@ -91,7 +91,7 @@ impl Minutes<'_> {
         }
         if !self.notes.is_empty() {
             out.push('\n');
-            out.push_str(&heading(tr("Assistant", "Assistant", "助手"), '-'));
+            out.push_str(&heading(tr!("Assistant", "Assistant", "助手"), '-'));
             for note in &self.notes {
                 if let Some(at) = note.at {
                     out.push_str(&format!("[{}] ", clock(at)));
@@ -103,7 +103,7 @@ impl Minutes<'_> {
             }
         }
         out.push('\n');
-        out.push_str(&heading(tr("Conversation", "Conversation", "对话"), '-'));
+        out.push_str(&heading(tr!("Conversation", "Conversation", "对话"), '-'));
         out.push_str(&self.transcript.to_text(self.view));
         out
     }

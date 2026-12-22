@@ -116,7 +116,7 @@ fn voice_state(path: &Path) -> Result<VoiceState, String> {
             .ok()
             .map(i64::from_le_bytes);
         if cache.dtype() != safetensors::Dtype::F32 || used != Some(len as i64) {
-            return Err(tr(
+            return Err(tr!(
                 "voix inattendue : format de l'état",
                 "unexpected voice: state format",
                 "语音格式异常：状态格式不符",
@@ -268,7 +268,7 @@ impl PocketVoice {
             })();
             drop(tx);
             let decoded = decoder.join().unwrap_or_else(|_| {
-                Err(xn::Error::msg(tr(
+                Err(xn::Error::msg(tr!(
                     "le décodeur a planté",
                     "the decoder crashed",
                     "解码器崩溃",

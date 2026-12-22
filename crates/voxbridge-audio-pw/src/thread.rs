@@ -42,7 +42,7 @@ pub enum AudioError {
     Pipewire(String),
     #[error(
         "{}",
-        tr(
+        tr!(
             "le thread PipeWire ne répond plus",
             "the PipeWire thread no longer answers",
             "PipeWire 线程不再响应"
@@ -51,7 +51,7 @@ pub enum AudioError {
     ThreadGone,
     #[error(
         "{}",
-        tr(
+        tr!(
             "connexion à PipeWire perdue (serveur redémarré ?) : relancer voxbridge",
             "connection to PipeWire lost (server restarted?): restart voxbridge",
             "与 PipeWire 的连接已断开（服务器重启了？）：请重新启动 voxbridge",
@@ -816,7 +816,7 @@ fn run(
             let result = check_mic_target(&g.borrow(), &target).and_then(|()| {
                 if mic_c.borrow_mut().slot(slot).is_some() {
                     return Err(AudioError::Refused(
-                        tr(
+                        tr!(
                             "un micro est déjà capturé",
                             "a microphone is already captured",
                             "已有麦克风正在采集",
@@ -858,7 +858,7 @@ fn run(
                 })
             } else {
                 Err(AudioError::Refused(
-                    tr(
+                    tr!(
                         "le micro virtuel est déjà actif",
                         "the virtual microphone is already active",
                         "虚拟麦克风已在运行",
@@ -878,7 +878,7 @@ fn run(
             finish_closing(&g, &closing_c, true);
             let result = if sess.borrow().is_some() {
                 Err(AudioError::Refused(
-                    tr(
+                    tr!(
                         "un flux entrant est déjà actif",
                         "an incoming stream is already active",
                         "已有传入音频流在运行",
@@ -921,7 +921,7 @@ fn run(
         } => {
             let result = if app == OWN_APP_NAME {
                 Err(AudioError::Refused(
-                    tr(
+                    tr!(
                         "voxbridge ne se capture pas lui-même",
                         "voxbridge doesn't capture itself",
                         "voxbridge 不会采集自身",
@@ -1040,7 +1040,7 @@ fn run(
 /// Le micro capturé doit exister, être une source et ne pas être notre micro virtuel.
 fn check_mic_target(graph: &Graph, target: &str) -> Result<(), AudioError> {
     if target == VIRTUAL_MIC_NODE_NAME {
-        return Err(AudioError::Refused(tr(
+        return Err(AudioError::Refused(tr!(
             format!(
                 "« {target} » est le micro virtuel de voxbridge : le capturer créerait une boucle"
             ),
@@ -1054,13 +1054,13 @@ fn check_mic_target(graph: &Graph, target: &str) -> Result<(), AudioError> {
         Some(n) if n.class.starts_with("Audio/Source") => Ok(()),
         Some(n) => {
             let class = &n.class;
-            Err(AudioError::Refused(tr(
+            Err(AudioError::Refused(tr!(
                 format!("« {target} » n'est pas une source audio ({class})"),
                 format!("“{target}” isn't an audio source ({class})"),
                 format!("“{target}”不是音频源（{class}）"),
             )))
         }
-        None => Err(AudioError::Refused(tr(
+        None => Err(AudioError::Refused(tr!(
             format!("micro « {target} » introuvable"),
             format!("microphone “{target}” not found"),
             format!("找不到麦克风“{target}”"),

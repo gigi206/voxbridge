@@ -57,7 +57,7 @@ impl Listener {
             }
             (EngineId::Gemini(GeminiFamily::Transcribe), None) => Self::Unavailable {
                 name: "Gemini".to_owned(),
-                why: tr(
+                why: tr!(
                     "aucun modèle Gemini choisi pour l'écoute",
                     "no Gemini model chosen for listening",
                     "未为听写选择 Gemini 模型",
@@ -74,7 +74,7 @@ impl Listener {
                 }),
                 None => Self::Unavailable {
                     name: model.to_owned(),
-                    why: tr(
+                    why: tr!(
                         format!("le service de {model} a été retiré"),
                         format!("the service of {model} was removed"),
                         format!("{model} 所属的服务已被移除"),
@@ -84,7 +84,7 @@ impl Listener {
             (engine, _) => {
                 let name = voxbridge_core::usages::engine_name(engine)
                     .map_or_else(|| engine.to_string(), str::to_owned);
-                let why = tr(
+                let why = tr!(
                     format!("{name} n'écoute pas pour la dictée"),
                     format!("{name} doesn't listen for dictation"),
                     format!("{name} 不能用于听写"),
@@ -168,7 +168,7 @@ impl Batch {
                 LocalEngine::load(*kind).map(|(engine, _)| Self::Local(engine))
             }
             Listener::Service(s) => Ok(Self::Service(Box::new(Hosted::new(s.clone())))),
-            Listener::Gemini(_) => Err(tr(
+            Listener::Gemini(_) => Err(tr!(
                 "Gemini n'écoute qu'en direct",
                 "Gemini only listens live",
                 "Gemini 只能实时听写",
@@ -259,7 +259,7 @@ impl Relays {
             }
             if loaded.is_none() {
                 if listener.local().is_some() {
-                    notice(tr(
+                    notice(tr!(
                         format!("{error} ; chargement du moteur local de relais"),
                         format!("{error}; loading the local relay engine"),
                         format!("{error}；正在加载本地接替引擎"),
@@ -273,7 +273,7 @@ impl Relays {
             };
             match text {
                 Ok(text) => {
-                    notice(tr(
+                    notice(tr!(
                         format!("{error} ; texte de {name} (relais)"),
                         format!("{error}; text from {name} (backup)"),
                         format!("{error}；文本来自 {name}（备用）"),
@@ -289,7 +289,7 @@ impl Relays {
 
 /// L'écoute a échoué et un relais ne peut pas prendre la suite.
 fn relay_failed(error: &str, why: &str) -> String {
-    tr(
+    tr!(
         format!("{error} ; relais impossible : {why}"),
         format!("{error}; backup unavailable: {why}"),
         format!("{error}；无法改用备用引擎：{why}"),

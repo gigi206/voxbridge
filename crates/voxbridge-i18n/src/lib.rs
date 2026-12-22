@@ -1,13 +1,27 @@
-//! Langue des messages : français, anglais ou chinois (simplifié). L'appli
-//! la met en service (`voxbridge_app::i18n::apply`) ; le français tant
-//! qu'elle ne l'a pas fait (essais, ligne de commande). Crate à part, sans
-//! dépendance : le cœur la ré-exporte (`voxbridge_core::i18n`), le
-//! téléchargement et les moteurs s'en servent directement.
+//! Langue des messages. L'appli la met en service
+//! (`voxbridge_app::i18n::apply`) ; le français tant qu'elle ne l'a pas fait
+//! (essais, ligne de commande). Crate à part, sans dépendance à l'exécution :
+//! le cœur la ré-exporte (`voxbridge_core::i18n`), le téléchargement et les
+//! moteurs s'en servent directement.
 //!
-//! Chaque texte est écrit là où il sert, dans les trois langues à la fois
-//! (`tr("…", "…", "…")`) : une langue oubliée ne compile pas.
+//! Chaque texte est écrit là où il sert, en français, en anglais et en chinois
+//! (`tr!("…", "…", "…")`) ; les autres langues sont dans `lang/`. Une langue
+//! oubliée ne compile pas.
 
 use std::sync::atomic::{AtomicU8, Ordering};
+
+#[doc(hidden)]
+pub use voxbridge_i18n_macros::tr_in;
+
+/// Le texte de la langue en service : `tr!("Fermer", "Close", "关闭")`. Chaque
+/// texte est une chaîne littérale ou un `format!` ; seul celui de la langue en
+/// service est calculé.
+#[macro_export]
+macro_rules! tr {
+    ($($texts:tt)*) => {
+        $crate::tr_in!($crate, $($texts)*)
+    };
+}
 
 /// Langue en service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +32,9 @@ pub enum Ui {
 }
 
 impl Ui {
+    /// Toutes les langues de l'interface, dans l'ordre de la liste des Réglages.
+    pub const ALL: [Self; 3] = [Self::Fr, Self::En, Self::Zh];
+
     /// Nom de la langue dans cette langue (liste des Réglages).
     pub fn native_name(self) -> &'static str {
         match self {
@@ -77,19 +94,10 @@ pub fn set(lang: Ui) {
 /// Variable d'environnement qui donne la langue aux processus enfants.
 pub const CHILD_ENV: &str = "VOXBRIDGE_UI_LANG";
 
-/// Le texte de la langue en service.
-pub fn tr<T>(fr: T, en: T, zh: T) -> T {
-    match ui() {
-        Ui::Fr => fr,
-        Ui::En => en,
-        Ui::Zh => zh,
-    }
-}
-
 /// Deux-points entre un libellé et son détail : « a : b » en français,
 /// « a: b » en anglais, « a：b » en chinois.
 pub fn colon() -> &'static str {
-    tr(" : ", ": ", "：")
+    tr!(" : ", ": ", "：")
 }
 
 /// Pourquoi un fichier ne s'écrit ou ne se lit pas, dans la langue en
@@ -97,19 +105,19 @@ pub fn colon() -> &'static str {
 pub fn io_reason(e: &std::io::Error) -> String {
     use std::io::ErrorKind as Kind;
     let known = match e.kind() {
-        Kind::PermissionDenied => tr("accès refusé", "permission denied", "没有访问权限"),
-        Kind::NotFound => tr(
+        Kind::PermissionDenied => tr!("accès refusé", "permission denied", "没有访问权限"),
+        Kind::NotFound => tr!(
             "fichier ou dossier introuvable",
             "file or folder not found",
             "找不到文件或文件夹",
         ),
-        Kind::StorageFull => tr("disque plein", "disk full", "磁盘已满"),
-        Kind::QuotaExceeded => tr(
+        Kind::StorageFull => tr!("disque plein", "disk full", "磁盘已满"),
+        Kind::QuotaExceeded => tr!(
             "quota de disque dépassé",
             "disk quota exceeded",
             "超出磁盘配额",
         ),
-        Kind::ReadOnlyFilesystem => tr("disque en lecture seule", "read-only disk", "磁盘为只读"),
+        Kind::ReadOnlyFilesystem => tr!("disque en lecture seule", "read-only disk", "磁盘为只读"),
         _ => return e.to_string(),
     };
     known.to_owned()
@@ -132,7 +140,7 @@ pub fn number_in(lang: Ui, value: f64, decimals: usize) -> String {
 /// Durée en secondes (« 2,5 s », « 2.5 s », « 2.5 秒 »).
 pub fn seconds(value: f64, decimals: usize) -> String {
     let n = number(value, decimals);
-    tr(format!("{n} s"), format!("{n} s"), format!("{n} 秒"))
+    tr!(format!("{n} s"), format!("{n} s"), format!("{n} 秒"))
 }
 
 #[cfg(test)]

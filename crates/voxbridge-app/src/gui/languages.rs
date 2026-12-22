@@ -371,7 +371,11 @@ type Entry = &'static Row;
 
 /// Nom dans la langue de l'interface.
 fn name(row: &Row) -> &'static str {
-    tr(row.1, row.2, row.3)
+    match i18n::ui() {
+        Ui::Fr => row.1,
+        Ui::En => row.2,
+        Ui::Zh => row.3,
+    }
 }
 
 /// Les langues de `list` dans l'ordre alphabétique de l'interface.
@@ -498,13 +502,13 @@ fn combo(
             let field = ui.add(
                 theme::field(&mut search.query)
                     .hint_text(if typed {
-                        tr(
+                        tr!(
                             "rechercher une langue, ou taper un code",
                             "search for a language, or type a code",
                             "搜索语言，或输入代码",
                         )
                     } else {
-                        tr("rechercher une langue", "search for a language", "搜索语言")
+                        tr!("rechercher une langue", "search for a language", "搜索语言")
                     })
                     .desired_width(width),
             );
@@ -542,12 +546,12 @@ fn combo(
                     if let Some(code) = &typed {
                         rows.row(
                             ui,
-                            tr(
+                            tr!(
                                 format!("utiliser le code « {code} »"),
                                 format!("use the code “{code}”"),
                                 format!("使用代码“{code}”"),
                             ),
-                            Some(tr(
+                            Some(tr!(
                                 "Langue absente de la liste : le traducteur (Gemini ou Hy-MT3) \
                                  peut la refuser.",
                                 "Not in the list: the translator (Gemini or Hy-MT3) may refuse it.",
@@ -556,7 +560,7 @@ fn combo(
                         );
                     }
                     if all.is_empty() {
-                        ui.label(theme::hint(tr(
+                        ui.label(theme::hint(tr!(
                             "aucune langue trouvée",
                             "no language found",
                             "未找到语言",
@@ -626,7 +630,7 @@ pub(super) fn speech_lang_combo(
     let automatic = Lang::new(Lang::AUTO);
     let detects = knows(engines, &automatic);
     let mut choice = (!value.is_auto()).then(|| value.clone());
-    let automatic_label = tr("automatique", "Automatic", "自动");
+    let automatic_label = tr!("automatique", "Automatic", "自动");
     let label = if value.is_auto() {
         automatic_label.to_owned()
     } else {

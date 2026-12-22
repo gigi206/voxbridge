@@ -83,7 +83,7 @@ pub struct BubbleProcess(X11Child);
 impl BubbleProcess {
     /// Lance `voxbridge bubble` ; sans XWayland (`DISPLAY`), pas de bulle.
     pub fn spawn() -> Result<Self, String> {
-        X11Child::spawn("bubble", tr("la bulle", "the bubble", "气泡")).map(Self)
+        X11Child::spawn("bubble", tr!("la bulle", "the bubble", "气泡")).map(Self)
     }
 
     /// Envoie un ordre ; faux si la bulle s'est arrêtée.
@@ -132,11 +132,11 @@ impl Bubble {
                 self.levels.drain(..excess);
                 return;
             }
-            Order::Transcribe => Show::Busy(tr("Transcription…", "Transcribing…", "正在转写…")),
-            Order::Correct => Show::Busy(tr("Correction…", "Correcting…", "正在校正…")),
-            Order::Translate => Show::Busy(tr("Traduction…", "Translating…", "正在翻译…")),
+            Order::Transcribe => Show::Busy(tr!("Transcription…", "Transcribing…", "正在转写…")),
+            Order::Correct => Show::Busy(tr!("Correction…", "Correcting…", "正在校正…")),
+            Order::Translate => Show::Busy(tr!("Traduction…", "Translating…", "正在翻译…")),
             Order::Nothing => Show::Message {
-                text: tr("Rien entendu", "Nothing heard", "未听到声音").into(),
+                text: tr!("Rien entendu", "Nothing heard", "未听到声音").into(),
                 until: Instant::now() + NOTHING_FOR,
                 error: false,
             },

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/voxbridge-i18n", "crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-fetch", "crates/voxbridge-sherpa", "crates/voxbridge-pocket", "crates/voxbridge-media", "crates/voxbridge-app"]
+members = ["crates/voxbridge-i18n", "crates/voxbridge-i18n-macros", "crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-fetch", "crates/voxbridge-sherpa", "crates/voxbridge-pocket", "crates/voxbridge-media", "crates/voxbridge-app"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 voxbridge-i18n = { path = "crates/voxbridge-i18n" }
+voxbridge-i18n-macros = { path = "crates/voxbridge-i18n-macros" }
 voxbridge-core = { path = "crates/voxbridge-core" }
 voxbridge-fetch = { path = "crates/voxbridge-fetch" }
 voxbridge-sherpa = { path = "crates/voxbridge-sherpa" }
@@ -41,6 +42,10 @@ anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 hound = "3.5.1"
 toml = "1.1.8"
+# Macro `tr!` (déjà dans le lock, via serde et d'autres).
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "2.0.119", features = ["full"] }
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 keyring = "4.2.0"
 directories = "6.0.0"

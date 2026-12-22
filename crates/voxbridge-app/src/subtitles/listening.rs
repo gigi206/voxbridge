@@ -184,9 +184,9 @@ impl Hearing {
     fn untranslated(&self) -> &'static str {
         match &self.translate {
             Some(target) if local_translation::missing(target).is_some() => {
-                tr(", sans traduction", ", without translation", "，不翻译")
+                tr!(", sans traduction", ", without translation", "，不翻译")
             }
-            Some(_) => tr(
+            Some(_) => tr!(
                 ", traduit sur cette machine (Hy-MT3)",
                 ", translated on this computer (Hy-MT3)",
                 "，在本机翻译（Hy-MT3）",
@@ -206,7 +206,7 @@ impl Hearing {
             Err(e) if self.engine == SubtitleEngine::Gemini && self.fallback => {
                 let engine = self.relay().map_err(|l| format!("{e} ; relais : {l}"))?;
                 let (name, rest) = (engine.name(), self.untranslated());
-                notices.push(tr(
+                notices.push(tr!(
                     format!("Gemini indisponible ({e}) : {name} prend le relais{rest}"),
                     format!("Gemini unavailable ({e}): {name} takes over{rest}"),
                     format!("Gemini 不可用（{e}）：由 {name} 接替{rest}"),
@@ -238,7 +238,7 @@ impl Engine {
     fn name(&self) -> &'static str {
         match self {
             Engine::Turns(..) | Engine::Gemini(..) => "Gemini",
-            Engine::Translate(_) => tr(
+            Engine::Translate(_) => tr!(
                 "Gemini (traduction)",
                 "Gemini (translation)",
                 "Gemini（翻译）",
@@ -1087,7 +1087,7 @@ impl Core {
                         self.engine_from = fed;
                         self.id_base = self.next_id;
                         let (name, rest) = (engine.name(), self.hearing.untranslated());
-                        self.notice(tr(
+                        self.notice(tr!(
                             format!("Gemini arrêté ({error}) : {name} prend le relais{rest}"),
                             format!("Gemini stopped ({error}): {name} takes over{rest}"),
                             format!("Gemini 已停止（{error}）：由 {name} 接替{rest}"),
@@ -1095,7 +1095,7 @@ impl Core {
                         self.engine_started(&mut engine, &mut Vec::new());
                     }
                     Some(Err(relay_error)) => {
-                        return self.fail(tr(
+                        return self.fail(tr!(
                             format!("{error} ; relais : {relay_error}"),
                             format!("{error}; backup: {relay_error}"),
                             format!("{error}；备用：{relay_error}"),

@@ -177,19 +177,19 @@ pub fn discover(
     }
     if models.is_empty() {
         return Err(match protocol {
-            TriageProtocol::SystemOne => tr(
+            TriageProtocol::SystemOne => tr!(
                 "nom du modèle à indiquer",
                 "model name needed",
                 "需要填写模型名称",
             )
             .into(),
-            _ if without_chat > 0 => tr(
+            _ if without_chat > 0 => tr!(
                 "aucun modèle de conversation annoncé",
                 "no chat model listed",
                 "未列出对话模型",
             )
             .into(),
-            _ => tr("aucun modèle annoncé", "no model listed", "未列出模型").into(),
+            _ => tr!("aucun modèle annoncé", "no model listed", "未列出模型").into(),
         });
     }
     let mut found = Discovery {

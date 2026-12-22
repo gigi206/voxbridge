@@ -99,11 +99,11 @@ pub(super) fn speakers_choice(ui: &mut Ui, value: &mut Option<SpeakerEngine>) ->
         ui,
         value,
         &[
-            (None, tr("Non", "No", "否")),
-            (Some(SpeakerEngine::Light), tr("Légère", "Light", "轻量")),
+            (None, tr!("Non", "No", "否")),
+            (Some(SpeakerEngine::Light), tr!("Légère", "Light", "轻量")),
             (
                 Some(SpeakerEngine::Precise),
-                tr("Précise", "Precise", "精确"),
+                tr!("Précise", "Precise", "精确"),
             ),
         ],
     )
@@ -138,7 +138,7 @@ fn recordings(dir: &Path) -> Vec<Recording> {
 fn shown_date(started: &str) -> String {
     let parts: Vec<&str> = started.split('-').collect();
     match parts[..] {
-        [y, m, d, h] => tr(
+        [y, m, d, h] => tr!(
             format!("{d}/{m}/{y} à {h}"),
             format!("{y}-{m}-{d} at {h}"),
             format!("{y}-{m}-{d} {h}"),
@@ -160,7 +160,7 @@ fn engines(services: &[ServiceConfig]) -> Vec<Engine> {
         (
             AnalysisEngine::Cohere,
             LocalAsr::Cohere,
-            tr(
+            tr!(
                 "Sur cet ordinateur ; le plus juste.",
                 "On this computer; the most accurate.",
                 "本机运行；最准确。",
@@ -169,7 +169,7 @@ fn engines(services: &[ServiceConfig]) -> Vec<Engine> {
         (
             AnalysisEngine::Nemotron,
             LocalAsr::Nemotron,
-            tr(
+            tr!(
                 "Sur cet ordinateur ; plus rapide et plus léger.",
                 "On this computer; faster and lighter.",
                 "本机运行；更快、更省资源。",
@@ -192,13 +192,13 @@ fn engines(services: &[ServiceConfig]) -> Vec<Engine> {
                 },
                 name: s.label(&m.id),
                 detail: if offers::is_local(&s.base_url) {
-                    tr(
+                    tr!(
                         "Votre serveur, sur cet ordinateur.",
                         "Your server, on this computer.",
                         "您的服务器，位于本机。",
                     )
                 } else {
-                    tr(
+                    tr!(
                         "En ligne : le son part chez ce service.",
                         "Online: the sound is sent to this service.",
                         "在线：声音会发送到该服务。",
@@ -227,7 +227,7 @@ impl VoxApp {
         let a = &self.cfg.analysis;
         if self.analysis.list.is_empty() {
             return Some(
-                tr(
+                tr!(
                     "Ajoutez d'abord un fichier.",
                     "Add a file first.",
                     "请先添加文件。",
@@ -237,7 +237,7 @@ impl VoxApp {
         }
         if self.workflows.running() {
             return Some(
-                tr(
+                tr!(
                     "Un workflow est en cours : attendez sa fin ou annulez-le.",
                     "A workflow is running: wait for it or cancel it.",
                     "工作流正在运行：请等待结束或取消。",
@@ -247,7 +247,7 @@ impl VoxApp {
         }
         if self.writers_busy() {
             return Some(
-                tr(
+                tr!(
                     "Arrêtez d'abord la conversation et les traductions.",
                     "Stop the conversation and the translations first.",
                     "请先停止对话和翻译。",
@@ -266,7 +266,7 @@ impl VoxApp {
                     return Some(e);
                 }
                 if kind.language(&a.language).is_none() {
-                    return Some(tr(
+                    return Some(tr!(
                         format!("{} ne connaît pas la langue choisie.", kind.name()),
                         format!("{} doesn't know the chosen language.", kind.name()),
                         format!("{} 不支持所选语言。", kind.name()),
@@ -401,7 +401,7 @@ impl VoxApp {
                 Ok(Msg::Done(result)) => break Some(result),
                 Err(TryRecvError::Empty) => break None,
                 Err(TryRecvError::Disconnected) => {
-                    break Some(Err(tr(
+                    break Some(Err(tr!(
                         "l'analyse s'est arrêtée de façon inattendue",
                         "the analysis stopped unexpectedly",
                         "分析意外停止",
@@ -434,8 +434,8 @@ impl VoxApp {
     pub(super) fn analysis_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         kit::page_title(
             ui,
-            tr("Analyser un fichier", "Analyze a file", "分析文件"),
-            tr(
+            tr!("Analyser un fichier", "Analyze a file", "分析文件"),
+            tr!(
                 "Texte, sous-titres, interlocuteurs et traduction, à partir d'un enregistrement ou de tout fichier audio ou vidéo.",
                 "Text, subtitles, speakers and translation, from a recording or any audio or video file.",
                 "从录音或任意音频、视频文件中获得文字、字幕、说话人和译文。",
@@ -457,7 +457,7 @@ impl VoxApp {
     }
 
     fn analysis_sources(&mut self, ui: &mut Ui) {
-        let together = tr(
+        let together = tr!(
             "Analysés ensemble, ces fichiers sont pris au même moment : leurs phrases s'entremêlent à l'heure où elles sont dites.",
             "Analyzed together, these files are taken as the same moment: their sentences interleave by the time they are said.",
             "一起分析的文件视为同一时间段：句子按说出的时间交错排列。",
@@ -503,7 +503,7 @@ impl VoxApp {
         }
         ui.add_space(14.0);
         ui.label(
-            RichText::new(tr(
+            RichText::new(tr!(
                 "Enregistrements récents",
                 "Recent recordings",
                 "最近的录音",
@@ -519,7 +519,7 @@ impl VoxApp {
                     kit::divider(ui);
                 }
                 kit::row(ui, icons::RECORD, date, labels, 90.0, |ui| {
-                    if kit::button(ui, "", tr("Ajouter", "Add", "添加"), Button::Small, true)
+                    if kit::button(ui, "", tr!("Ajouter", "Add", "添加"), Button::Small, true)
                         .clicked()
                     {
                         added = Some(files.clone());
@@ -538,7 +538,7 @@ impl VoxApp {
         let (name, detail) = chosen.map_or_else(
             || {
                 (
-                    tr("Service retiré", "Removed service", "已移除的服务").to_owned(),
+                    tr!("Service retiré", "Removed service", "已移除的服务").to_owned(),
                     String::new(),
                 )
             },
@@ -553,7 +553,7 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::EAR,
-                tr("Transcription", "Transcription", "转写"),
+                tr!("Transcription", "Transcription", "转写"),
                 &detail,
                 320.0,
                 |ui| {
@@ -572,7 +572,7 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::GLOBE_SIMPLE,
-                tr("Langue parlée", "Spoken language", "所说语言"),
+                tr!("Langue parlée", "Spoken language", "所说语言"),
                 "",
                 220.0,
                 |ui| languages::speech_lang_combo(ui, "analyse_langue", &mut a.language, &local),
@@ -581,19 +581,19 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::USERS,
-                tr("Interlocuteurs", "Speakers", "说话人"),
+                tr!("Interlocuteurs", "Speakers", "说话人"),
                 match (a.speakers, a.speaker_engine) {
-                    (false, _) => tr(
+                    (false, _) => tr!(
                         "Une seule voix par fichier.",
                         "One voice per file.",
                         "每个文件一个声音。",
                     ),
-                    (true, SpeakerEngine::Precise) => tr(
+                    (true, SpeakerEngine::Precise) => tr!(
                         "Précise : les voix des autres suivies sur tout le fichier.",
                         "Precise: other voices followed through the whole file.",
                         "精确：在整个文件中跟踪他人的声音。",
                     ),
-                    (true, SpeakerEngine::Light) => tr(
+                    (true, SpeakerEngine::Light) => tr!(
                         "Légère : une voix par phrase.",
                         "Light: one voice per sentence.",
                         "轻量：每句一个声音。",
@@ -612,8 +612,8 @@ impl VoxApp {
             kit::row(
                 ui,
                 icons::TRANSLATE,
-                tr("Traduction", "Translation", "翻译"),
-                tr(
+                tr!("Traduction", "Translation", "翻译"),
+                tr!(
                     "Sur cet ordinateur, l'original gardé.",
                     "On this computer, the original kept.",
                     "在本机翻译，保留原文。",
@@ -628,8 +628,8 @@ impl VoxApp {
                         ui,
                         &mut a.translate,
                         &[
-                            (false, tr("Non", "No", "否")),
-                            (true, tr("Vers", "To", "译为")),
+                            (false, tr!("Non", "No", "否")),
+                            (true, tr!("Vers", "To", "译为")),
                         ],
                     );
                 },
@@ -646,7 +646,7 @@ impl VoxApp {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(if cancelling {
-                        tr("Arrêt…", "Stopping…", "正在停止…").to_owned()
+                        tr!("Arrêt…", "Stopping…", "正在停止…").to_owned()
                     } else {
                         text
                     })
@@ -657,7 +657,7 @@ impl VoxApp {
                     cancel = kit::button(
                         ui,
                         icons::STOP,
-                        tr("Annuler", "Cancel", "取消"),
+                        tr!("Annuler", "Cancel", "取消"),
                         Button::Quiet,
                         !cancelling,
                     )
@@ -676,7 +676,7 @@ impl VoxApp {
                 go = kit::button(
                     ui,
                     icons::WAVEFORM,
-                    tr("Analyser", "Analyze", "分析"),
+                    tr!("Analyser", "Analyze", "分析"),
                     Button::Primary,
                     blocked.is_none(),
                 )
@@ -699,24 +699,24 @@ impl VoxApp {
             Some(Ok(n)) => {
                 ui.add_space(10.0);
                 let text = match (*n, self.analysis.cancelled) {
-                    (0, true) => tr(
+                    (0, true) => tr!(
                         "Analyse annulée : rien n'a été écrit.",
                         "Analysis cancelled: nothing was written.",
                         "分析已取消：未写入任何内容。",
                     )
                     .to_owned(),
-                    (n, true) => tr(
+                    (n, true) => tr!(
                         format!("Analyse annulée : {n} phrases écrites avant l'arrêt."),
                         format!("Analysis cancelled: {n} sentences written before stopping."),
                         format!("分析已取消：停止前写入了 {n} 句。"),
                     ),
-                    (0, false) => tr(
+                    (0, false) => tr!(
                         "Aucune parole trouvée dans ces fichiers.",
                         "No speech found in these files.",
                         "这些文件中未找到语音。",
                     )
                     .to_owned(),
-                    (n, false) => tr(
+                    (n, false) => tr!(
                         format!("Analyse terminée : {n} phrases."),
                         format!("Analysis done: {n} sentences."),
                         format!("分析完成：{n} 句。"),
@@ -734,7 +734,7 @@ impl VoxApp {
                 kit::callout(
                     ui,
                     p.warn,
-                    &tr(
+                    &tr!(
                         format!("Analyse impossible : {e}"),
                         format!("Could not analyze: {e}"),
                         format!("无法分析：{e}"),
@@ -776,7 +776,7 @@ impl VoxApp {
 /// Étape en cours, et sa fraction quand elle se compte.
 pub(super) fn progress_text(progress: Option<&Progress>) -> (String, Option<f32>) {
     let loading = || {
-        tr(
+        tr!(
             "Chargement du modèle…",
             "Loading the model…",
             "正在加载模型…",
@@ -784,9 +784,9 @@ pub(super) fn progress_text(progress: Option<&Progress>) -> (String, Option<f32>
         .to_owned()
     };
     match progress {
-        None => (tr("Démarrage…", "Starting…", "正在启动…").to_owned(), None),
+        None => (tr!("Démarrage…", "Starting…", "正在启动…").to_owned(), None),
         Some(Progress::Reading(name)) => (
-            tr(
+            tr!(
                 format!("Lecture de {name}…"),
                 format!("Reading {name}…"),
                 format!("正在读取 {name}…"),
@@ -794,7 +794,7 @@ pub(super) fn progress_text(progress: Option<&Progress>) -> (String, Option<f32>
             None,
         ),
         Some(Progress::Speakers) => (
-            tr(
+            tr!(
                 "Recherche des interlocuteurs…",
                 "Finding the speakers…",
                 "正在识别说话人…",
@@ -804,7 +804,7 @@ pub(super) fn progress_text(progress: Option<&Progress>) -> (String, Option<f32>
         ),
         Some(Progress::Loading) | Some(Progress::Notice(_)) => (loading(), None),
         Some(Progress::Transcribing { done, total }) => (
-            tr(
+            tr!(
                 format!("Transcription : {done} sur {total}"),
                 format!("Transcribing: {done} of {total}"),
                 format!("正在转写：{done}/{total}"),
@@ -812,7 +812,7 @@ pub(super) fn progress_text(progress: Option<&Progress>) -> (String, Option<f32>
             Some(*done as f32 / (*total).max(1) as f32),
         ),
         Some(Progress::Translating) => (
-            tr(
+            tr!(
                 "Dernières traductions…",
                 "Last translations…",
                 "最后的翻译…",

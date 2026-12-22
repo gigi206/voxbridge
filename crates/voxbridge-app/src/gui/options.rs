@@ -253,17 +253,17 @@ impl ServiceDialog {
 
     fn title(&self) -> &'static str {
         match (&self.editing, self.kinds.as_slice()) {
-            (Some(Declared::Gemini), _) => tr(
+            (Some(Declared::Gemini), _) => tr!(
                 "Modifier Google Gemini",
                 "Edit Google Gemini",
                 "编辑 Google Gemini",
             ),
             (Some(Declared::Service(_)), _) => {
-                tr("Modifier le service", "Edit the service", "编辑服务")
+                tr!("Modifier le service", "Edit the service", "编辑服务")
             }
             (None, [Kind::Gemini]) => add_gemini_label(),
             (None, _) if self.here => add_server_label(),
-            (None, _) => tr("Ajouter un service", "Add a service", "添加服务"),
+            (None, _) => tr!("Ajouter un service", "Add a service", "添加服务"),
         }
     }
 }
@@ -271,13 +271,13 @@ impl ServiceDialog {
 /// L'action qui ouvre la fenêtre d'un serveur sur cet ordinateur, en
 /// bouton et en titre.
 pub(super) fn add_server_label() -> &'static str {
-    tr("Ajouter un serveur", "Add a server", "添加服务器")
+    tr!("Ajouter un serveur", "Add a server", "添加服务器")
 }
 
 /// L'action qui ouvre la fenêtre de la clé Gemini, du même nom partout
 /// (accueil, activités, Modèles et services) et en titre de cette fenêtre.
 pub(super) fn add_gemini_label() -> &'static str {
-    tr(
+    tr!(
         "Ajouter une clé Gemini",
         "Add a Gemini key",
         "添加 Gemini 密钥",
@@ -313,7 +313,7 @@ fn gemini_reach(models: &[ModelInfo]) -> String {
         n(Family::Speech),
         n(Family::Text),
     );
-    tr(
+    tr!(
         format!(
             "{live} pour la traduction en direct, {listen} pour l'écoute, {voices} pour la voix, {text} pour le texte"
         ),
@@ -358,7 +358,7 @@ fn capability_label(m: &ServiceModel) -> (String, egui::Color32) {
     let p = pal();
     if m.refused {
         let text = match m.short_error() {
-            "" => tr(
+            "" => tr!(
                 "refusé pour cette clé",
                 "refused for this key",
                 "此密钥被拒绝",
@@ -369,15 +369,15 @@ fn capability_label(m: &ServiceModel) -> (String, egui::Color32) {
     }
     match m.capability {
         Capability::Decision => (
-            tr("tri et texte", "triage and text", "筛选与文本").into(),
+            tr!("tri et texte", "triage and text", "筛选与文本").into(),
             p.local,
         ),
-        Capability::Text => (tr("texte", "text", "文本").into(), p.local),
-        Capability::Transcription => (tr("écoute", "listening", "语音识别").into(), p.local),
+        Capability::Text => (tr!("texte", "text", "文本").into(), p.local),
+        Capability::Transcription => (tr!("écoute", "listening", "语音识别").into(), p.local),
         Capability::Speech => {
             let text = match m.voices.len() {
-                0 => tr("voix", "voice", "语音").into(),
-                n => tr(
+                0 => tr!("voix", "voice", "语音").into(),
+                n => tr!(
                     format!("voix ({n} au choix)"),
                     format!("voice ({n} to choose from)"),
                     format!("语音（{n} 种可选）"),
@@ -386,14 +386,14 @@ fn capability_label(m: &ServiceModel) -> (String, egui::Color32) {
             (text, p.local)
         }
         Capability::Unknown if !m.error.is_empty() => (
-            tr(
+            tr!(
                 format!("pas de réponse : {}", m.short_error()),
                 format!("no answer: {}", m.short_error()),
                 format!("无响应：{}", m.short_error()),
             ),
             p.warn,
         ),
-        Capability::Unknown => (tr("pas essayé", "not tried", "未测试").into(), p.faint),
+        Capability::Unknown => (tr!("pas essayé", "not tried", "未测试").into(), p.faint),
     }
 }
 
@@ -457,7 +457,7 @@ impl ModelList {
             let n = models.len();
             ui.add(
                 theme::field(&mut self.query)
-                    .hint_text(tr(
+                    .hint_text(tr!(
                         format!("Chercher parmi {n} modèles"),
                         format!("Search among {n} models"),
                         format!("在 {n} 个模型中搜索"),
@@ -471,14 +471,14 @@ impl ModelList {
         if shown.is_empty() {
             let query = self.query.trim().to_owned();
             let text = if query.is_empty() {
-                tr(
+                tr!(
                     "Aucun modèle essayé : cherchez celui que vous voulez, puis « Essayer ».",
                     "No model tried yet: search for the one you want, then “Try”.",
                     "尚未测试任何模型：请搜索所需模型，然后点击“测试”。",
                 )
                 .to_owned()
             } else {
-                tr(
+                tr!(
                     format!("Aucun modèle ne correspond à « {query} »."),
                     format!("No model matches “{query}”."),
                     format!("没有与“{query}”匹配的模型。"),
@@ -599,15 +599,15 @@ fn model_row(
         if trying {
             ui.spinner();
             ui.label(
-                RichText::new(tr("essai…", "trying…", "测试中…"))
+                RichText::new(tr!("essai…", "trying…", "测试中…"))
                     .font(regular(12.5))
                     .color(p.sub),
             );
         } else {
             if removable
                 && m.tried()
-                && kit::button(ui, "", tr("Retirer", "Remove", "移除"), Button::Small, true)
-                    .on_hover_text(tr(
+                && kit::button(ui, "", tr!("Retirer", "Remove", "移除"), Button::Small, true)
+                    .on_hover_text(tr!(
                         "Le retire de cette liste et des choix des activités ; une recherche puis « Essayer » le remet.",
                         "Removes it from this list and from the activities' choices; a search then “Try” brings it back.",
                         "从此列表和各功能的选项中移除；搜索后点击“测试”即可恢复。",
@@ -617,8 +617,8 @@ fn model_row(
                 clicked = Some(RowAction::Forget(m.id.clone()));
             }
             if !usable(m)
-                && kit::button(ui, "", tr("Essayer", "Try", "测试"), Button::Small, true)
-                    .on_hover_text(tr(
+                && kit::button(ui, "", tr!("Essayer", "Try", "测试"), Button::Small, true)
+                    .on_hover_text(tr!(
                         "Relit la liste du service, qui dit les modèles d'écoute et de voix ; \
                          sinon un appel avec une phrase d'essai.",
                         "Reads the service's list again, which tells listening and voice models \
@@ -646,14 +646,14 @@ fn model_row(
             }
             let alias = match m.aliases.as_slice() {
                 [] => return,
-                [one] => tr(
+                [one] => tr!(
                     format!("alias {one}"),
                     format!("alias {one}"),
                     format!("别名 {one}"),
                 ),
                 [first, rest @ ..] => {
                     let n = rest.len();
-                    tr(
+                    tr!(
                         format!("alias {first} et {n} autres"),
                         format!("alias {first} and {n} more"),
                         format!("别名 {first} 等 {n} 个"),
@@ -671,8 +671,8 @@ fn model_row(
 /// « Compatible OpenAI », « Compatible Anthropic », « System One ».
 fn protocol_name(p: TriageProtocol) -> &'static str {
     match p {
-        TriageProtocol::Chat => tr("Compatible OpenAI", "OpenAI-compatible", "兼容 OpenAI"),
-        TriageProtocol::Anthropic => tr(
+        TriageProtocol::Chat => tr!("Compatible OpenAI", "OpenAI-compatible", "兼容 OpenAI"),
+        TriageProtocol::Anthropic => tr!(
             "Compatible Anthropic",
             "Anthropic-compatible",
             "兼容 Anthropic",
@@ -691,22 +691,22 @@ fn kind_name(kind: Kind) -> &'static str {
 /// Ce que le type choisi attend, sous le choix du type.
 fn kind_help(kind: Kind) -> &'static str {
     match kind {
-        Kind::Gemini => tr(
+        Kind::Gemini => tr!(
             "Les moteurs de Google : traduction en direct, écoute, voix et texte. Une clé suffit, l'adresse est connue.",
             "Google's engines: live translation, listening, voice and text. A key is enough, the address is known.",
             "Google 的引擎：实时翻译、听写、语音和文本。只需密钥，地址已知。",
         ),
-        Kind::Api(TriageProtocol::Chat) => tr(
+        Kind::Api(TriageProtocol::Chat) => tr!(
             "Le format le plus répandu : le texte va à <adresse>/chat/completions, l'écoute à <adresse>/audio/transcriptions, la voix à <adresse>/audio/speech.",
             "The most common format: text goes to <address>/chat/completions, listening to <address>/audio/transcriptions, voice to <address>/audio/speech.",
             "最常见的格式：文本发送至 <地址>/chat/completions，听写发送至 <地址>/audio/transcriptions，语音发送至 <地址>/audio/speech。",
         ),
-        Kind::Api(TriageProtocol::Anthropic) => tr(
+        Kind::Api(TriageProtocol::Anthropic) => tr!(
             "Les demandes vont à <adresse>/messages. Modèles de texte seulement.",
             "Requests go to <address>/messages. Text models only.",
             "请求发送至 <地址>/messages。仅限文本模型。",
         ),
-        Kind::Api(TriageProtocol::SystemOne) => tr(
+        Kind::Api(TriageProtocol::SystemOne) => tr!(
             "Serveur d'un modèle de décision (tri) : <adresse>/systemone, sans liste de modèles.",
             "Server of a decision (triage) model: <address>/systemone, without a model list.",
             "决策（筛选）模型服务器：<地址>/systemone，无模型列表。",
@@ -717,22 +717,22 @@ fn kind_help(kind: Kind) -> &'static str {
 /// Ce que le service recevra, selon son type.
 fn kind_receives(kind: Kind) -> &'static str {
     match kind {
-        Kind::Gemini => tr(
+        Kind::Gemini => tr!(
             "Ce que Google recevra, pour les activités qui choisissent ses modèles : le son à traduire ou à écrire, le texte à lire, et celui de la conversation pour l'assistant.",
             "What Google will receive, for the activities that choose its models: the sound to translate or write down, the text to read, and the conversation text for the assistant.",
             "对于选用其模型的功能，Google 将收到：要翻译或转写的声音、要朗读的文字，以及助手所用的对话文字。",
         ),
-        Kind::Api(TriageProtocol::SystemOne) => tr(
+        Kind::Api(TriageProtocol::SystemOne) => tr!(
             "Ce que ce service recevra : le texte de chaque réplique jugée (tri).",
             "What this service will receive: the text of each line judged (triage).",
             "此服务将收到：每条被判断语句的文字（筛选）。",
         ),
-        Kind::Api(TriageProtocol::Anthropic) => tr(
+        Kind::Api(TriageProtocol::Anthropic) => tr!(
             "Ce que ce service recevra, si vous choisissez un de ses modèles : le texte de la conversation à chaque demande (fiches, réponse « à dire », résumé, question).",
             "What this service will receive, if you choose one of its models: the conversation text with each request (cards, “to say” answer, summary, question).",
             "如果选用它的模型，此服务将在每次请求时收到对话文字（卡片、建议说法、摘要、提问）。",
         ),
-        Kind::Api(TriageProtocol::Chat) => tr(
+        Kind::Api(TriageProtocol::Chat) => tr!(
             "Ce que ce service recevra, selon les modèles que vous choisissez : le son de la dictée (écoute), le texte à lire (voix), le texte de chaque réplique jugée (tri) et celui de la conversation pour l'assistant (fiches, réponse « à dire », résumé, question).",
             "What this service will receive, depending on the models you choose: the dictation sound (listening), the text to read (voice), the text of each line judged (triage) and the conversation text for the assistant (cards, “to say” answer, summary, question).",
             "根据您选用的模型，此服务将收到：听写的声音（听写）、要朗读的文字（语音）、每条被判断语句的文字（筛选），以及助手所用的对话文字（卡片、建议说法、摘要、提问）。",
@@ -747,7 +747,7 @@ fn discovery_notes(ui: &mut egui::Ui, d: &Discovery) {
         let n = d.untested;
         line(
             ui,
-            &tr(
+            &tr!(
                 format!(
                     "{n} modèles annoncés : chaque essai est un appel, aucun n'est fait d'office. Essayez ceux que vous voulez utiliser ; un modèle n'est vérifié avec votre clé qu'à son essai."
                 ),
@@ -765,7 +765,7 @@ fn discovery_notes(ui: &mut egui::Ui, d: &Discovery) {
         let n = d.without_chat;
         line(
             ui,
-            &tr(
+            &tr!(
                 format!(
                     "{n} écartés : d'après le service, ils ne conversent pas en direct (plongements, images, voix, traitement différé…)."
                 ),
@@ -798,7 +798,7 @@ pub(super) struct RowView {
 
 /// « Clé dans le trousseau du système ; elle se termine par « abcd ». »
 fn keyring_line(tail: &str) -> String {
-    tr(
+    tr!(
         format!("Clé dans le trousseau du système ; elle se termine par « {tail} »."),
         format!("Key in the system keyring; it ends with “{tail}”."),
         format!("密钥位于系统密钥环中，以“{tail}”结尾。"),
@@ -813,7 +813,7 @@ impl RowView {
             KeySource::Keyring => (
                 keyring_line(tail),
                 env.then(|| {
-                    tr(
+                    tr!(
                         "La variable GEMINI_API_KEY prendrait le relais si vous retiriez cette clé.",
                         "The GEMINI_API_KEY variable would take over if you removed this key.",
                         "如果移除此密钥，将改用 GEMINI_API_KEY 变量。",
@@ -822,19 +822,19 @@ impl RowView {
                 None,
             ),
             KeySource::Environment => (
-                tr(
+                tr!(
                     format!(
                         "Clé lue dans la variable GEMINI_API_KEY ; elle se termine par « {tail} »."
                     ),
                     format!("Key read from the GEMINI_API_KEY variable; it ends with “{tail}”."),
                     format!("密钥读取自 GEMINI_API_KEY 变量，以“{tail}”结尾。"),
                 ),
-                Some(tr(
+                Some(tr!(
                     "Une clé enregistrée ici (« Modifier ») passe avant elle.",
                     "A key saved here (“Edit”) comes first.",
                     "在此保存的密钥（“编辑”）优先使用。",
                 )),
-                Some(tr(
+                Some(tr!(
                     "Cette clé vient de la variable GEMINI_API_KEY : elle se retire là où la variable est définie.",
                     "This key comes from the GEMINI_API_KEY variable: remove it where the variable is set.",
                     "此密钥来自 GEMINI_API_KEY 变量：需在定义该变量的地方移除。",
@@ -845,7 +845,7 @@ impl RowView {
             declared: Declared::Gemini,
             icon: icons::CLOUD,
             name: "Google Gemini".into(),
-            sub: tr(
+            sub: tr!(
                 "Traduction en direct, écoute, voix et texte de Google.",
                 "Google's live translation, listening, voices and text.",
                 "Google 的实时翻译、语音识别、语音和文本。",
@@ -866,8 +866,8 @@ impl RowView {
         };
         let key = match tail {
             Some(tail) => keyring_line(tail),
-            None if !s.needs_key() => tr("Sans clé.", "No key.", "无密钥。").into(),
-            None => tr(
+            None if !s.needs_key() => tr!("Sans clé.", "No key.", "无密钥。").into(),
+            None => tr!(
                 "Clé introuvable dans le trousseau : « Modifier » pour la coller.",
                 "Key not found in the keyring: “Edit” to paste it.",
                 "密钥环中找不到密钥：点击“编辑”粘贴。",
@@ -894,22 +894,22 @@ fn service_badge(service: &ServiceConfig) -> Badge {
     match (service.models.is_empty(), usable) {
         (true, ..) => Badge::new(
             icons::CLOCK,
-            tr("Pas encore essayé", "Not tried yet", "尚未测试"),
+            tr!("Pas encore essayé", "Not tried yet", "尚未测试"),
             p.faint,
         ),
         (false, 0) if !service.models.iter().any(ServiceModel::tried) => Badge::new(
             icons::WARNING,
-            tr("Modèles à essayer", "Models to try", "模型待测试"),
+            tr!("Modèles à essayer", "Models to try", "模型待测试"),
             p.warn,
         ),
         (false, 0) => Badge::new(
             icons::WARNING,
-            tr("Aucun modèle utilisable", "No usable model", "没有可用模型"),
+            tr!("Aucun modèle utilisable", "No usable model", "没有可用模型"),
             p.warn,
         ),
         (false, n) => Badge::new(
             icons::CHECK_CIRCLE,
-            tr(
+            tr!(
                 format!("{n} modèle{} utilisable{}", plural(n), plural(n)),
                 format!("{n} usable model{}", plural(n)),
                 format!("{n} 个可用模型"),
@@ -922,12 +922,12 @@ fn service_badge(service: &ServiceConfig) -> Badge {
 /// Pastille de Google Gemini : d'où vient sa clé.
 fn gemini_badge(key: Option<KeySource>) -> Badge {
     let text = match key {
-        Some(KeySource::Environment) => tr(
+        Some(KeySource::Environment) => tr!(
             "Clé de l'environnement",
             "Key from the environment",
             "来自环境变量的密钥",
         ),
-        _ => tr("Clé enregistrée", "Key saved", "已保存密钥"),
+        _ => tr!("Clé enregistrée", "Key saved", "已保存密钥"),
     };
     Badge::new(icons::KEY, text, pal().local)
 }
@@ -1079,7 +1079,7 @@ impl VoxApp {
                     } else {
                         icons::CARET_RIGHT
                     };
-                    let label = tr(
+                    let label = tr!(
                         format!("Modèles ({n})"),
                         format!("Models ({n})"),
                         format!("模型（{n}）"),
@@ -1091,17 +1091,17 @@ impl VoxApp {
                 let reread = kit::button(
                     ui,
                     icons::ARROWS_CLOCKWISE,
-                    tr("Relire ses modèles", "Read its models again", "重新读取模型"),
+                    tr!("Relire ses modèles", "Read its models again", "重新读取模型"),
                     Button::Quiet,
                     !running,
                 )
                 .on_hover_text(match &service {
-                    None => tr(
+                    None => tr!(
                         "Relit chez Google les modèles que la clé peut utiliser.",
                         "Reads again from Google the models the key can use.",
                         "重新从 Google 读取此密钥可用的模型。",
                     ),
-                    Some(_) => tr(
+                    Some(_) => tr!(
                         "Demande au service la liste de ses modèles ; s'il y en a peu, essaie chacun avec une phrase d'essai.",
                         "Asks the service for its model list; if there are few, tries each one with a test sentence.",
                         "向服务获取模型列表；若数量不多，会用一句测试语句逐个测试。",
@@ -1119,7 +1119,7 @@ impl VoxApp {
                 if kit::button(
                     ui,
                     icons::PENCIL_SIMPLE,
-                    tr("Modifier", "Edit", "编辑"),
+                    tr!("Modifier", "Edit", "编辑"),
                     Button::Quiet,
                     true,
                 )
@@ -1133,17 +1133,17 @@ impl VoxApp {
                 let remove = kit::button(
                     ui,
                     icons::TRASH,
-                    tr("Retirer", "Remove", "移除"),
+                    tr!("Retirer", "Remove", "移除"),
                     Button::Quiet,
                     row.locked.is_none(),
                 )
                 .on_hover_text(match &service {
-                    None => tr(
+                    None => tr!(
                         "Retire Google Gemini : sa clé est effacée du trousseau du système (après confirmation).",
                         "Removes Google Gemini: its key is erased from the system keyring (after confirmation).",
                         "移除 Google Gemini：其密钥将从系统密钥环中删除（需确认）。",
                     ),
-                    Some(_) => tr(
+                    Some(_) => tr!(
                         "Retire le service et sa clé (après confirmation).",
                         "Removes the service and its key (after confirmation).",
                         "移除该服务及其密钥（需确认）。",
@@ -1235,7 +1235,7 @@ impl VoxApp {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         if d.kinds.len() > 1 {
-                            field_label(ui, tr("Type", "Type", "类型"));
+                            field_label(ui, tr!("Type", "Type", "类型"));
                             let kinds: Vec<(Kind, &str)> =
                                 d.kinds.iter().map(|k| (*k, kind_name(*k))).collect();
                             kit::segmented(ui, &mut d.kind, &kinds);
@@ -1266,7 +1266,7 @@ impl VoxApp {
                         ui,
                         icons::SHIELD_CHECK,
                         p.local,
-                        tr(
+                        tr!(
                             "Adresse de cet ordinateur : voxbridge n'envoie rien en ligne pour ce serveur.",
                             "An address on this computer: voxbridge sends nothing online for this server.",
                             "本机地址：voxbridge 不会为此服务器向网上发送任何内容。",
@@ -1280,28 +1280,33 @@ impl VoxApp {
             },
             |ui| {
                 let label = if editing {
-                    tr("Enregistrer", "Save", "保存")
+                    tr!("Enregistrer", "Save", "保存")
                 } else {
-                    tr("Ajouter", "Add", "添加")
+                    tr!("Ajouter", "Add", "添加")
                 };
                 let save = kit::button(ui, "", label, Button::Confirm, can_save.get())
                     .on_disabled_hover_text(if gemini.get() {
-                        tr(
+                        tr!(
                             "Collez la clé, puis « Tester et lire ses modèles ».",
                             "Paste the key, then “Test and read its models”.",
                             "粘贴密钥，然后点击“测试并读取模型”。",
                         )
                     } else {
-                        tr(
+                        tr!(
                             "Un nom, une adresse, puis « Tester et lire ses modèles ».",
                             "A name, an address, then “Test and read its models”.",
                             "填写名称和地址，然后点击“测试并读取模型”。",
                         )
                     })
                     .clicked();
-                let cancel =
-                    kit::button(ui, "", tr("Annuler", "Cancel", "取消"), Button::Quiet, true)
-                        .clicked();
+                let cancel = kit::button(
+                    ui,
+                    "",
+                    tr!("Annuler", "Cancel", "取消"),
+                    Button::Quiet,
+                    true,
+                )
+                .clicked();
                 (save, cancel)
             },
         );
@@ -1313,7 +1318,7 @@ impl VoxApp {
             match saved {
                 Ok(()) => self.services_ui.message = None,
                 Err(e) => {
-                    self.services_ui.message = Some(tr(
+                    self.services_ui.message = Some(tr!(
                         format!("Trousseau du système : {e}"),
                         format!("System keyring: {e}"),
                         format!("系统密钥环：{e}"),
@@ -1333,18 +1338,18 @@ impl VoxApp {
     fn gemini_fields(&mut self, ui: &mut egui::Ui, d: &mut ServiceDialog) {
         let p = pal();
         let width = ui.available_width();
-        field_label(ui, tr("Clé", "Key", "密钥"));
+        field_label(ui, tr!("Clé", "Key", "密钥"));
         ui.add(
             theme::field(&mut d.key)
                 .password(true)
                 .hint_text(if d.has_key {
-                    tr(
+                    tr!(
                         "Collez la nouvelle clé",
                         "Paste the new key",
                         "粘贴新的密钥",
                     )
                 } else {
-                    tr(
+                    tr!(
                         "Collez la clé Gemini",
                         "Paste the Gemini key",
                         "粘贴 Gemini 密钥",
@@ -1358,7 +1363,7 @@ impl VoxApp {
         }
         line(
             ui,
-            tr(
+            tr!(
                 "La clé reste dans le trousseau du système, jamais dans un fichier. Le test lit chez Google les modèles qu'elle ouvre.",
                 "The key stays in the system keyring, never in a file. The test reads from Google the models it opens.",
                 "密钥保存在系统密钥环中，绝不写入文件。测试会从 Google 读取此密钥可用的模型。",
@@ -1373,7 +1378,7 @@ impl VoxApp {
             let test = kit::button(
                 ui,
                 "",
-                tr(
+                tr!(
                     "Tester et lire ses modèles",
                     "Test and read its models",
                     "测试并读取模型",
@@ -1381,7 +1386,7 @@ impl VoxApp {
                 Button::Quiet,
                 typed && !testing,
             )
-            .on_disabled_hover_text(tr(
+            .on_disabled_hover_text(tr!(
                 "Collez d'abord la clé.",
                 "Paste the key first.",
                 "请先粘贴密钥。",
@@ -1406,7 +1411,7 @@ impl VoxApp {
                     );
                     ui.add(
                         egui::Label::new(
-                            RichText::new(tr(
+                            RichText::new(tr!(
                                 format!("Google accepte cette clé : {n} modèles, dont {reach}."),
                                 format!("Google accepts this key: {n} models, including {reach}."),
                                 format!("Google 接受此密钥：共 {n} 个模型，其中{reach}。"),
@@ -1421,7 +1426,7 @@ impl VoxApp {
             Some(Err(e)) => kit::callout(
                 ui,
                 p.warn,
-                &tr(
+                &tr!(
                     format!("Échec de l'essai : {e}"),
                     format!("The test failed: {e}"),
                     format!("测试失败：{e}"),
@@ -1439,7 +1444,7 @@ impl VoxApp {
                 egui::Label::new(
                     RichText::new(format!(
                         "{}  {}",
-                        tr(
+                        tr!(
                             "Pas encore de clé ? En créer une sur Google AI Studio",
                             "No key yet? Create one on Google AI Studio",
                             "还没有密钥？在 Google AI Studio 创建一个",
@@ -1481,13 +1486,13 @@ impl VoxApp {
         };
         let p = pal();
         let width = ui.available_width();
-        field_label(ui, tr("Nom", "Name", "名称"));
+        field_label(ui, tr!("Nom", "Name", "名称"));
         ui.add(
             theme::field(&mut d.name)
-                .hint_text(tr("Nom affiché", "Display name", "显示名称"))
+                .hint_text(tr!("Nom affiché", "Display name", "显示名称"))
                 .desired_width(width),
         );
-        field_label(ui, tr("Adresse", "Address", "地址"));
+        field_label(ui, tr!("Adresse", "Address", "地址"));
         ui.add(
             theme::field(&mut d.base_url)
                 .hint_text(if d.here {
@@ -1497,18 +1502,18 @@ impl VoxApp {
                 })
                 .desired_width(width),
         );
-        field_label(ui, tr("Clé", "Key", "密钥"));
+        field_label(ui, tr!("Clé", "Key", "密钥"));
         ui.add(
             theme::field(&mut d.key)
                 .password(true)
                 .hint_text(if d.has_key {
-                    tr(
+                    tr!(
                         "Vide : la clé enregistrée reste",
                         "Empty: the saved key stays",
                         "留空：保留已保存的密钥",
                     )
                 } else {
-                    tr(
+                    tr!(
                         "Collez la clé (si le service en demande une)",
                         "Paste the key (if the service needs one)",
                         "粘贴密钥（如服务需要）",
@@ -1517,16 +1522,16 @@ impl VoxApp {
                 .desired_width(width),
         );
         if protocol == TriageProtocol::SystemOne {
-            field_label(ui, tr("Modèle", "Model", "模型"));
+            field_label(ui, tr!("Modèle", "Model", "模型"));
             ui.add(
                 theme::field(&mut d.model)
-                    .hint_text(tr("Nom du modèle", "Model name", "模型名称"))
+                    .hint_text(tr!("Nom du modèle", "Model name", "模型名称"))
                     .desired_width(width),
             );
         }
         line(
             ui,
-            tr(
+            tr!(
                 "La clé reste dans le trousseau du système, jamais dans un fichier. Le test demande au service sa liste de modèles ; s'il en a peu, chacun reçoit une phrase d'essai.",
                 "The key stays in the system keyring, never in a file. The test asks the service for its model list; if there are few, each one gets a test sentence.",
                 "密钥保存在系统密钥环中，绝不写入文件。测试会向服务获取模型列表；若数量不多，每个模型会收到一句测试语句。",
@@ -1547,7 +1552,7 @@ impl VoxApp {
             let test = kit::button(
                 ui,
                 "",
-                tr(
+                tr!(
                     "Tester et lire ses modèles",
                     "Test and read its models",
                     "测试并读取模型",
@@ -1555,7 +1560,7 @@ impl VoxApp {
                 Button::Quiet,
                 ready && !testing,
             )
-            .on_disabled_hover_text(tr(
+            .on_disabled_hover_text(tr!(
                 "Donnez d'abord son adresse.",
                 "Give its address first.",
                 "请先填写地址。",
@@ -1695,16 +1700,16 @@ impl VoxApp {
         let answer = kit::confirm(
             ctx,
             "retirer-service",
-            &tr(
+            &tr!(
                 format!("Retirer « {name} » ?"),
                 format!("Remove “{name}”?"),
                 format!("移除“{name}”？"),
             ),
-            tr("Retirer", "Remove", "移除"),
+            tr!("Retirer", "Remove", "移除"),
             |ui| {
                 kit::modal_text(
                     ui,
-                    tr(
+                    tr!(
                         "Le service disparaît de la liste et sa clé est effacée du trousseau du système.",
                         "The service disappears from the list and its key is erased from the system keyring.",
                         "该服务将从列表中移除，其密钥也将从系统密钥环中移除。",
@@ -1714,7 +1719,7 @@ impl VoxApp {
                 if used {
                     warn(
                         ui,
-                        tr(
+                        tr!(
                             "Le tri s'en sert : votre choix restera, et ce service ne répondra plus jusqu'à ce que vous en choisissiez un autre.",
                             "Triage uses it: your choice will stay, and this service will no longer answer until you choose another one.",
                             "筛选正在使用它：您的选择会保留，但在您另选服务之前它不会再响应。",
@@ -1724,7 +1729,7 @@ impl VoxApp {
                 if text_used {
                     warn(
                         ui,
-                        tr(
+                        tr!(
                             "L'assistant s'en sert pour le texte : votre choix restera ; son secours prendra le relais s'il y en a un, sinon l'assistant ne démarrera pas tant que vous n'aurez pas choisi un autre modèle.",
                             "The assistant uses it for text: your choice will stay; its backup will take over if there is one, otherwise the assistant won't start until you choose another model.",
                             "助手正在用它生成文本：您的选择会保留；如有备用将由备用接替，否则在您另选模型之前助手无法启动。",
@@ -1734,7 +1739,7 @@ impl VoxApp {
                 if backup_only {
                     warn(
                         ui,
-                        tr(
+                        tr!(
                             "Il sert de secours à l'assistant : il n'y aura plus de secours tant que vous n'en aurez pas choisi un autre.",
                             "It is the assistant's backup: there will be no backup until you choose another one.",
                             "它是助手的备用：在您另选之前将没有备用。",
@@ -1744,7 +1749,7 @@ impl VoxApp {
                 if recap_used {
                     warn(
                         ui,
-                        tr(
+                        tr!(
                             "Le résumé et les questions s'en servent : votre choix restera ; leur secours prendra le relais s'il y en a un.",
                             "The summary and questions use it: your choice will stay; their backup will take over if there is one.",
                             "摘要与提问正在使用它：您的选择会保留；如有备用将由备用接替。",
@@ -1765,7 +1770,7 @@ impl VoxApp {
                     self.service_key_changed();
                 }
                 Err(e) => {
-                    self.services_ui.message = Some(tr(
+                    self.services_ui.message = Some(tr!(
                         format!("Trousseau du système : {e}"),
                         format!("System keyring: {e}"),
                         format!("系统密钥环：{e}"),
@@ -1790,16 +1795,16 @@ impl VoxApp {
         let answer = kit::confirm(
             ctx,
             "retirer-gemini",
-            tr(
+            tr!(
                 "Retirer Google Gemini ?",
                 "Remove Google Gemini?",
                 "移除 Google Gemini？",
             ),
-            tr("Retirer", "Remove", "移除"),
+            tr!("Retirer", "Remove", "移除"),
             |ui| {
                 kit::modal_text(
                     ui,
-                    &tr(
+                    &tr!(
                         format!(
                             "Sa clé, qui se termine par « {tail} », est effacée du trousseau du système."
                         ),
@@ -1813,7 +1818,7 @@ impl VoxApp {
                 if env {
                     kit::modal_text(
                         ui,
-                        tr(
+                        tr!(
                             "La variable GEMINI_API_KEY prendra le relais.",
                             "The GEMINI_API_KEY variable will take over.",
                             "之后将改用 GEMINI_API_KEY 变量。",
@@ -1824,7 +1829,7 @@ impl VoxApp {
                     if let Some(pages) = &pages {
                         kit::modal_warning(
                             ui,
-                            &tr(
+                            &tr!(
                                 format!(
                                     "S'en servent : {pages}. Ces choix resteront ; leurs relais prendront la suite s'ils en ont, sinon il faudra une autre clé."
                                 ),
@@ -1851,7 +1856,7 @@ impl VoxApp {
                     self.services_ui.message = None;
                 }
                 Err(e) => {
-                    self.services_ui.message = Some(tr(
+                    self.services_ui.message = Some(tr!(
                         format!("Trousseau du système : {e}"),
                         format!("System keyring: {e}"),
                         format!("系统密钥环：{e}"),

@@ -154,7 +154,7 @@ pub fn download(
 }
 
 fn no_home() -> String {
-    tr(
+    tr!(
         "dossier personnel introuvable",
         "home folder not found",
         "找不到个人文件夹",

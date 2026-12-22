@@ -63,7 +63,7 @@ pub fn voice_rate(reader: LocalVoice) -> u32 {
 pub fn pocket(target: &Lang, voice: &str) -> Result<(Language, PathBuf), String> {
     let language = Language::from_code(target.as_str()).ok_or_else(|| {
         let code = target.as_str();
-        tr(
+        tr!(
             format!("pas de voix Pocket en « {code} »"),
             format!("no Pocket voice in “{code}”"),
             format!("没有“{code}”的 Pocket 语音"),
@@ -78,7 +78,7 @@ pub fn pocket(target: &Lang, voice: &str) -> Result<(Language, PathBuf), String>
                 voxbridge_pocket::voice_label(voice),
                 i18n::pocket_language(language),
             );
-            tr(
+            tr!(
                 format!(
                     "voix Pocket {name} absente en {lang} (à côté de la voix, « Télécharger »)"
                 ),
@@ -89,7 +89,7 @@ pub fn pocket(target: &Lang, voice: &str) -> Result<(Language, PathBuf), String>
             )
         } else {
             let lang = i18n::pocket_language(language);
-            tr(
+            tr!(
                 format!("voix Pocket en {lang} absente (à côté de la langue, « Télécharger »)"),
                 format!(
                     "Pocket voice for {lang} not downloaded (next to the language, “Download”)"
@@ -116,7 +116,7 @@ fn chosen_voice(
                 .ok_or_else(|| unknown_pocket_voice(voice))?;
             Ok((Speaker::Pocket(language, name), dir))
         }
-        LocalVoice::Siwis if target.primary() != "fr" => Err(tr(
+        LocalVoice::Siwis if target.primary() != "fr" => Err(tr!(
             "la voix siwis ne lit que le français",
             "the siwis voice only reads French",
             "siwis 语音只能朗读法语",
@@ -124,7 +124,7 @@ fn chosen_voice(
         .into()),
         LocalVoice::Siwis => local_voice::dir(LocalVoice::Siwis)
             .map(|dir| (Speaker::Siwis, dir))
-            .ok_or_else(|| i18n::to_download(tr("Voix siwis", "siwis voice", "siwis 语音"))),
+            .ok_or_else(|| i18n::to_download(tr!("Voix siwis", "siwis voice", "siwis 语音"))),
     }
 }
 
@@ -255,7 +255,7 @@ impl TranslationEngine for LocalEngine {
 }
 
 fn unknown_pocket_voice(voice: &str) -> String {
-    tr(
+    tr!(
         format!("voix Pocket inconnue : « {voice} »"),
         format!("unknown Pocket voice: “{voice}”"),
         format!("未知的 Pocket 语音：“{voice}”"),
@@ -313,7 +313,7 @@ fn listen(
     };
     let voice_loaded = match loaded.recv() {
         Ok(result) => result,
-        Err(_) => Err(tr(
+        Err(_) => Err(tr!(
             "voix locale arrêtée au chargement",
             "the local voice stopped while loading",
             "本地语音在加载时停止",
@@ -385,13 +385,13 @@ fn follow(
             Ok(TapEvent::Failed(why)) => return Err(why),
             Err(RecvTimeoutError::Timeout) => Vec::new(),
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(tr("écoute arrêtée", "listening stopped", "监听已停止").into());
+                return Err(tr!("écoute arrêtée", "listening stopped", "监听已停止").into());
             }
         };
         translator.feed(text);
         let translated = translator.poll();
         if translator.untranslated() {
-            return Err(tr(
+            return Err(tr!(
                 "traduction locale en panne : traduction arrêtée",
                 "local translation failed: translation stopped",
                 "本地翻译出错：翻译已停止",
@@ -507,7 +507,7 @@ fn speak(
         Ok(voice) if voice.sample_rate() == rate => voice,
         Ok(voice) => {
             let got = voice.sample_rate();
-            let _ = loaded.send(Err(tr(
+            let _ = loaded.send(Err(tr!(
                 format!("voix {label} à {got} Hz, {rate} attendus"),
                 format!("{label} voice at {got} Hz, {rate} expected"),
                 format!("{label} 语音为 {got} Hz，应为 {rate}"),
@@ -515,7 +515,7 @@ fn speak(
             return;
         }
         Err(why) => {
-            let _ = loaded.send(Err(tr(
+            let _ = loaded.send(Err(tr!(
                 format!("voix {label} : {why}"),
                 format!("voice {label}: {why}"),
                 format!("{label} 语音：{why}"),
@@ -560,7 +560,7 @@ fn speak(
         if let Err(why) = spoken {
             let _ = events.send(EngineEvent::Notice {
                 side,
-                message: tr(
+                message: tr!(
                     format!("voix {label} : {why} ; phrase sautée"),
                     format!("{label} voice: {why}; sentence skipped"),
                     format!("{label} 语音：{why}；已跳过该句"),

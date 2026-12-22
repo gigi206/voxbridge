@@ -131,10 +131,12 @@ pub(crate) enum Unreadable {
 impl std::fmt::Display for Unreadable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Unreadable::Malformed => {
-                f.write_str(tr("réponse illisible", "unreadable answer", "响应无法读取"))
-            }
-            Unreadable::Prose => f.write_str(tr(
+            Unreadable::Malformed => f.write_str(tr!(
+                "réponse illisible",
+                "unreadable answer",
+                "响应无法读取"
+            )),
+            Unreadable::Prose => f.write_str(tr!(
                 "réponse sans probabilité (modèle de texte)",
                 "answer without a probability (text model)",
                 "响应中没有概率（文本模型）",
@@ -142,7 +144,7 @@ impl std::fmt::Display for Unreadable {
             Unreadable::Refused(why) => write!(
                 f,
                 "{}{}{why}",
-                tr("question refusée", "question refused", "问题被拒绝"),
+                tr!("question refusée", "question refused", "问题被拒绝"),
                 crate::i18n::colon()
             ),
         }
@@ -163,11 +165,11 @@ pub fn calibrate(
     let mut scores = Vec::with_capacity(samples.len());
     for (i, sample) in samples.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            return Err(tr("réglage interrompu", "tuning interrupted", "调整已中断").into());
+            return Err(tr!("réglage interrompu", "tuning interrupted", "调整已中断").into());
         }
         let p = client.judge(&sample.state).map_err(|e| {
             let n = i + 1;
-            tr(
+            tr!(
                 format!("phrase d'essai {n} : {e}"),
                 format!("test sentence {n}: {e}"),
                 format!("测试句 {n}：{e}"),

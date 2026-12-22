@@ -184,7 +184,7 @@ fn note(view: &mut AssistantView, event: &AssistantEvent) {
             t.error = Some(message.clone());
         }
         AssistantEvent::TriagePaused { model, .. } => {
-            view.triage.get_or_insert_default().error = Some(tr(
+            view.triage.get_or_insert_default().error = Some(tr!(
                 format!("{model} sauté 1 min après 3 échecs de suite"),
                 format!("{model} skipped for 1 min after 3 failures in a row"),
                 format!("{model} 连续失败 3 次，暂停 1 分钟"),
@@ -276,7 +276,7 @@ fn run(
             let ready = match local_decision::managed_port(ep).map(local_server::start) {
                 Some(Start::Running(server)) => {
                     server_notes.push(
-                        tr(
+                        tr!(
                             "d3-mini : chargement sur la carte graphique…",
                             "d3-mini: loading onto the graphics card…",
                             "d3-mini：正在加载到显卡…",
@@ -300,7 +300,7 @@ fn run(
     let triage_on = !settings.triage.is_empty();
     if let Some((at, why)) = failed {
         let then = without_d3_mini(at, settings.triage.len());
-        server_notes.push(tr(
+        server_notes.push(tr!(
             format!("d3-mini ne peut pas être lancé : {why}. {then}"),
             format!("d3-mini can't be started: {why}. {then}"),
             format!("无法启动 d3-mini：{why}。{then}"),
@@ -311,7 +311,7 @@ fn run(
     let assistant = match Assistant::start(&seance, settings, text, triage, tx) {
         Ok(a) => a,
         Err(e) => {
-            fail(tr(
+            fail(tr!(
                 format!("démarrage impossible : {e}"),
                 format!("can't start: {e}"),
                 format!("无法启动：{e}"),
@@ -402,7 +402,7 @@ fn run(
                     // voxbridge se ferme.
                     Err(OverlayError::Closed) => on_screen = false,
                     Err(OverlayError::Failed(e)) => {
-                        lock_view(view).error = Some(tr(
+                        lock_view(view).error = Some(tr!(
                             format!("réponse à l'écran : {e}"),
                             format!("on-screen answer: {e}"),
                             format!("屏幕上的回答：{e}"),
@@ -456,17 +456,17 @@ fn prune<E>(endpoints: &mut Vec<E>, access: &mut Vec<Option<TriageAccess>>) -> V
 /// ne peut pas être lancé et qu'il en reste `left`.
 fn without_d3_mini(at: usize, left: usize) -> &'static str {
     match (at, left) {
-        (_, 0) => tr(
+        (_, 0) => tr!(
             "Chaque réplique part, sans tri.",
             "Every line is sent, without triage.",
             "每句话都会发送，不做筛选。",
         ),
-        (0, _) => tr(
+        (0, _) => tr!(
             "Le tri passe par son secours.",
             "Triage goes through its backup.",
             "筛选改由备用模型进行。",
         ),
-        _ => tr(
+        _ => tr!(
             "Le tri continue sans son secours.",
             "Triage carries on without its backup.",
             "筛选继续，但不使用备用模型。",

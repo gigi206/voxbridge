@@ -25,7 +25,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn bad_request(e: &str) -> String {
-    tr(
+    tr!(
         format!("requête WebSocket invalide : {e}"),
         format!("invalid WebSocket request: {e}"),
         format!("WebSocket 请求无效：{e}"),
@@ -33,7 +33,7 @@ fn bad_request(e: &str) -> String {
 }
 
 fn websocket(e: &str) -> String {
-    tr(
+    tr!(
         format!("connexion WebSocket : {e}"),
         format!("WebSocket connection: {e}"),
         format!("WebSocket 连接：{e}"),
@@ -41,7 +41,7 @@ fn websocket(e: &str) -> String {
 }
 
 fn no_reason() -> String {
-    tr(
+    tr!(
         "connexion fermée sans motif",
         "connection closed without a reason",
         "连接无故关闭",
@@ -103,7 +103,7 @@ pub(crate) async fn connect_to(url: &str, api_key: &str) -> Result<WsStream, Con
         .map_err(|e| ConnectError::Request(e.to_string()))?;
     let value = HeaderValue::from_str(api_key).map_err(|_| {
         ConnectError::Request(
-            tr(
+            tr!(
                 "clé API invalide pour un en-tête HTTP",
                 "API key not valid in an HTTP header",
                 "API 密钥无法用作 HTTP 标头",

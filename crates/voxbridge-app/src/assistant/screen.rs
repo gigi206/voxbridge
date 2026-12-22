@@ -34,9 +34,9 @@ pub(crate) const MAX_GIVEN: usize = 100;
 
 pub fn kind_label(kind: CardKind) -> &'static str {
     match kind {
-        CardKind::Question => tr("question", "question", "问题"),
-        CardKind::Verification => tr("vérification", "fact check", "核实"),
-        CardKind::Term => tr("terme", "term", "术语"),
+        CardKind::Question => tr!("question", "question", "问题"),
+        CardKind::Verification => tr!("vérification", "fact check", "核实"),
+        CardKind::Term => tr!("terme", "term", "术语"),
     }
 }
 

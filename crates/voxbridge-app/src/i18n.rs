@@ -1,12 +1,12 @@
-//! Langue de l'interface : français, anglais ou chinois (simplifié), détectée
-//! d'après le système ou forcée dans les Réglages.
+//! Langue de l'interface, détectée d'après le système ou forcée dans les
+//! Réglages.
 //!
-//! Chaque texte est écrit à l'endroit où il sert, dans les trois langues à la
-//! fois (`tr("…", "…", "…")`) : une langue oubliée ne compile pas. Pas de
-//! bibliothèque : avec `rust-i18n`, une clé absente s'affiche telle quelle
-//! (aucune vérification à la compilation) ; avec Fluent (`i18n-embed-fl`),
-//! la compilation ne vérifie que la langue de secours, une traduction
-//! manquante ailleurs passe inaperçue.
+//! Chaque texte est écrit à l'endroit où il sert (`tr!("…", "…", "…")` :
+//! français, anglais, chinois) ; les autres langues sont dans les catalogues
+//! de `voxbridge-i18n/lang/`, et une traduction absente ne compile pas. Pas
+//! de bibliothèque : avec `rust-i18n`, une clé absente s'affiche telle quelle ;
+//! avec Fluent (`i18n-embed-fl`), la compilation ne vérifie que la langue de
+//! secours.
 
 use voxbridge_core::config::InterfaceLanguage;
 pub use voxbridge_core::i18n::{Ui, colon, io_reason, number, seconds, tr, ui};
@@ -127,7 +127,7 @@ pub fn cjk_language(code: &str) -> bool {
 /// Modèle à télécharger avant de servir : « Nemotron : à télécharger dans
 /// « Modèles et services » ».
 pub fn to_download(what: &str) -> String {
-    tr(
+    tr!(
         format!("{what} : à télécharger dans « Modèles et services »"),
         format!("{what}: download it in “Models and services”"),
         format!("{what}：请在“模型与服务”中下载"),
@@ -141,17 +141,17 @@ pub fn asr_model(model: voxbridge_sherpa::asr::AsrModel) -> &'static str {
         AsrModel::Nemotron => "Nemotron",
         AsrModel::Cohere => "Cohere",
         AsrModel::CohereNano => "Cohere Nano",
-        AsrModel::Silero => tr(
+        AsrModel::Silero => tr!(
             "Détecteur de parole Silero",
             "Silero speech detector",
             "Silero 语音检测器",
         ),
-        AsrModel::Speakers => tr(
+        AsrModel::Speakers => tr!(
             "Modèle d'empreinte de voix TitaNet",
             "TitaNet voiceprint model",
             "TitaNet 声纹模型",
         ),
-        AsrModel::Diarizer => tr(
+        AsrModel::Diarizer => tr!(
             "Modèle de suivi des voix Nemotron 3 Diarization",
             "Nemotron 3 Diarization speaker-tracking model",
             "Nemotron 3 Diarization 说话人跟踪模型",
@@ -161,7 +161,7 @@ pub fn asr_model(model: voxbridge_sherpa::asr::AsrModel) -> &'static str {
 
 /// Le modèle de traduction locale, dans les messages.
 pub fn hy_mt3_model() -> &'static str {
-    tr(
+    tr!(
         "Modèle de traduction Hy-MT3",
         "Hy-MT3 translation model",
         "Hy-MT3 翻译模型",
@@ -170,7 +170,7 @@ pub fn hy_mt3_model() -> &'static str {
 
 /// Erreur : pas de dossier personnel où ranger un modèle ou un fichier.
 pub fn no_home() -> String {
-    tr(
+    tr!(
         "dossier personnel introuvable",
         "home folder not found",
         "找不到个人文件夹",
@@ -180,7 +180,7 @@ pub fn no_home() -> String {
 
 /// « (relais) » après le nom du moteur qui a pris le relais.
 pub fn as_relay(engine: &str) -> String {
-    tr(
+    tr!(
         format!("{engine} (relais)"),
         format!("{engine} (backup)"),
         format!("{engine}（备用）"),
@@ -189,15 +189,15 @@ pub fn as_relay(engine: &str) -> String {
 
 /// Deux raisons à la suite : « a ; b ».
 pub fn then() -> &'static str {
-    tr(" ; ", "; ", "；")
+    tr!(" ; ", "; ", "；")
 }
 
 pub fn no_mic() -> &'static str {
-    tr("aucun micro trouvé", "no microphone found", "未找到麦克风")
+    tr!("aucun micro trouvé", "no microphone found", "未找到麦克风")
 }
 
 pub fn no_gemini_key() -> &'static str {
-    tr(
+    tr!(
         "clé Gemini absente",
         "Gemini key missing",
         "缺少 Gemini 密钥",

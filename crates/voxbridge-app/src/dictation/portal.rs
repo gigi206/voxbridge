@@ -38,7 +38,7 @@ static REGISTERED: AtomicBool = AtomicBool::new(false);
 /// Identifiant du raccourci (celui de l'essai du spike, déjà connu de GNOME).
 const SHORTCUT_ID: &str = "dictee-espace";
 fn typing_error(e: &ashpd::Error) -> String {
-    tr(
+    tr!(
         format!("frappe : {e}"),
         format!("typing: {e}"),
         format!("输入：{e}"),
@@ -46,7 +46,7 @@ fn typing_error(e: &ashpd::Error) -> String {
 }
 
 fn shortcut_description() -> &'static str {
-    tr(
+    tr!(
         "Dictée voxbridge (maintenir pour parler)",
         "voxbridge dictation (hold to talk)",
         "voxbridge 听写（按住说话）",
@@ -57,7 +57,7 @@ const PREFERRED_TRIGGER: &str = "CTRL+ALT+space";
 /// Raccourci de l'assistant : un appui montre ce que je peux répondre.
 const ASSISTANT_ID: &str = "assistant";
 fn assistant_description() -> &'static str {
-    tr(
+    tr!(
         "Assistant voxbridge (ce que je peux répondre)",
         "voxbridge assistant (what I could answer)",
         "voxbridge 助手（我可以怎么回答）",
@@ -328,7 +328,7 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
         && let Err(e) = ashpd::register_host_app(id).await
         && !e.to_string().contains("already associated")
     {
-        send(PortalEvent::Notice(tr(
+        send(PortalEvent::Notice(tr!(
             format!("enregistrement de l'appli : {e}"),
             format!("registering the app: {e}"),
             format!("注册应用：{e}"),
@@ -423,7 +423,7 @@ type Bound = (
 
 async fn bind_shortcuts() -> Result<Bound, String> {
     if !launcher::installed() {
-        return Err(tr(
+        return Err(tr!(
             "lanceur absent : voxbridge n'est pas dans le menu des applications",
             "no launcher: voxbridge isn't in the applications menu",
             "没有启动器：voxbridge 不在应用程序菜单中",
@@ -438,7 +438,7 @@ async fn bind_shortcuts() -> Result<Bound, String> {
         );
     }
     let e = |e: ashpd::Error| {
-        tr(
+        tr!(
             format!("raccourci global : {e}"),
             format!("global shortcut: {e}"),
             format!("全局快捷键：{e}"),
@@ -460,7 +460,7 @@ async fn bind_shortcuts() -> Result<Bound, String> {
         .map_err(e)?;
     let triggers = Triggers::of(bound.shortcuts());
     if triggers.dictation.is_none() && triggers.assistant.is_none() {
-        return Err(tr("raccourcis refusés", "shortcuts refused", "快捷键被拒绝").into());
+        return Err(tr!("raccourcis refusés", "shortcuts refused", "快捷键被拒绝").into());
     }
     let activated = proxy
         .receive_activated()
@@ -538,7 +538,7 @@ async fn open_keyboard() -> Result<KeyboardSession, String> {
         .map_err(e)?;
     let started = match proxy.start(&session, None, Default::default()).await {
         Ok(request) => request.response().map_err(|err| {
-            tr(
+            tr!(
                 format!("frappe non autorisée ({err})"),
                 format!("typing not allowed ({err})"),
                 format!("不允许输入（{err}）"),
@@ -558,7 +558,7 @@ async fn open_keyboard() -> Result<KeyboardSession, String> {
     }
     if !started.devices().contains(DeviceType::Keyboard) {
         let _ = session.close().await;
-        return Err(tr(
+        return Err(tr!(
             "clavier non autorisé pour la frappe",
             "keyboard not allowed for typing",
             "不允许使用键盘输入",

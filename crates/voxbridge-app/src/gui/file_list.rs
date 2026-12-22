@@ -110,7 +110,7 @@ impl FileList {
                     260.0,
                     |ui| {
                         if kit::button(ui, icons::X, "", Button::Small, true)
-                            .on_hover_text(tr(
+                            .on_hover_text(tr!(
                                 "Retirer de la liste",
                                 "Remove from the list",
                                 "从列表中移除",
@@ -123,8 +123,8 @@ impl FileList {
                             ui,
                             voice,
                             &[
-                                (Voice::Them, tr("Les autres", "Others", "他人")),
-                                (Voice::Me, tr("Moi", "Me", "我")),
+                                (Voice::Them, tr!("Les autres", "Others", "他人")),
+                                (Voice::Me, tr!("Moi", "Me", "我")),
                             ],
                         );
                     },
@@ -142,7 +142,7 @@ impl FileList {
                         if kit::button(
                             ui,
                             icons::PLUS,
-                            tr("Ajouter un fichier…", "Add a file…", "添加文件…"),
+                            tr!("Ajouter un fichier…", "Add a file…", "添加文件…"),
                             Button::Quiet,
                             !picking,
                         )
@@ -152,7 +152,7 @@ impl FileList {
                         }
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new(tr(
+                            RichText::new(tr!(
                                 "ou glissez-le dans la fenêtre",
                                 "or drop it on the window",
                                 "或拖到窗口中",
@@ -184,7 +184,7 @@ impl FileList {
         ui.add_space(8.0);
         ui.add(
             egui::Label::new(
-                RichText::new(tr(
+                RichText::new(tr!(
                     "Le sélecteur de fichiers de ce bureau ne répond pas : indiquez le chemin.",
                     "The file chooser of this desktop does not answer: type the path.",
                     "本桌面的文件选择器没有响应：请输入路径。",
@@ -209,7 +209,7 @@ impl FileList {
             let clicked = kit::button(
                 ui,
                 "",
-                tr("Ajouter", "Add", "添加"),
+                tr!("Ajouter", "Add", "添加"),
                 Button::Quiet,
                 !self.path_field.trim().is_empty(),
             )
@@ -222,7 +222,7 @@ impl FileList {
                     self.path_error = None;
                 } else {
                     self.path_error = Some(
-                        tr(
+                        tr!(
                             "Aucun fichier à ce chemin.",
                             "No file at this path.",
                             "该路径下没有文件。",
@@ -256,11 +256,11 @@ pub(super) fn file_path(uri: &str) -> Option<PathBuf> {
 
 /// Le sélecteur de fichiers du bureau.
 async fn ask_files() -> Result<Vec<PathBuf>, ashpd::Error> {
-    let filter = FileFilter::new(tr("Audio et vidéo", "Audio and video", "音频和视频"))
+    let filter = FileFilter::new(tr!("Audio et vidéo", "Audio and video", "音频和视频"))
         .mimetype("audio/*")
         .mimetype("video/*");
     let request = SelectedFiles::open_file()
-        .title(tr("Choisir des fichiers", "Choose files", "选择文件"))
+        .title(tr!("Choisir des fichiers", "Choose files", "选择文件"))
         .modal(true)
         .multiple(true)
         .filter(filter)

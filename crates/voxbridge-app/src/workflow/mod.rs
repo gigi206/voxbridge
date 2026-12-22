@@ -147,7 +147,7 @@ pub(crate) fn run(
         }
     };
     if phrases.is_empty() && !cancelled() {
-        return Err(tr(
+        return Err(tr!(
             "rien à traiter : aucune parole entendue, ou un texte vide",
             "nothing to process: no speech heard, or an empty text",
             "没有可处理的内容：未听到语音，或文本为空",
@@ -316,7 +316,7 @@ fn translate(
     }
     if done.failure.is_some() {
         report(Progress::Notice(
-            tr(
+            tr!(
                 "Une partie n'a pas pu être traduite : elle reste dans sa langue.",
                 "Part of it could not be translated: it stays in its language.",
                 "部分内容无法翻译：保留原文。",
@@ -382,7 +382,7 @@ fn instruct(
     }
     if cut? {
         report(Progress::Notice(
-            tr(
+            tr!(
                 "Réponse coupée : elle était trop longue.",
                 "Answer cut off: it was too long.",
                 "回答过长，已被截断。",
@@ -473,7 +473,7 @@ fn stem(name: &str, stamp: &str) -> String {
 
 fn folder(setup: &Setup) -> Result<&PathBuf, String> {
     setup.folder.as_ref().ok_or_else(|| {
-        tr(
+        tr!(
             "aucun dossier où écrire",
             "no folder to write to",
             "没有可写入的文件夹",
@@ -642,30 +642,30 @@ pub(crate) fn describe(problem: &voxbridge_core::workflow::Problem) -> String {
     use voxbridge_core::workflow::Problem as P;
     let n = |step: &usize| step + 1;
     match problem {
-        P::Empty => tr("ajoutez une étape", "add a step", "请添加步骤").to_owned(),
-        P::Misplaced { step } => tr(
+        P::Empty => tr!("ajoutez une étape", "add a step", "请添加步骤").to_owned(),
+        P::Misplaced { step } => tr!(
             format!("étape {} : elle ne s'enchaîne pas à la précédente", n(step)),
             format!("step {}: it doesn't follow from the one before", n(step)),
             format!("第 {} 步：无法接在上一步之后", n(step)),
         ),
-        P::NoTarget { step } => tr(
+        P::NoTarget { step } => tr!(
             format!("étape {} : choisissez la langue d'arrivée", n(step)),
             format!("step {}: choose the target language", n(step)),
             format!("第 {} 步：请选择目标语言", n(step)),
         ),
-        P::NoInstruction { step } => tr(
+        P::NoInstruction { step } => tr!(
             format!("étape {} : écrivez la consigne", n(step)),
             format!("step {}: write the instruction", n(step)),
             format!("第 {} 步：请填写指令", n(step)),
         ),
-        P::WrongEngine { step, .. } => tr(
+        P::WrongEngine { step, .. } => tr!(
             format!("étape {} : ce moteur ne fait pas ce travail", n(step)),
             format!("step {}: this engine doesn't do this job", n(step)),
             format!("第 {} 步：该引擎无法完成此任务", n(step)),
         ),
         P::Language { step, lang, .. } => {
             let name = lang.as_str();
-            tr(
+            tr!(
                 format!(
                     "étape {} : un moteur ne gère pas cette langue ({name})",
                     n(step)
@@ -678,13 +678,13 @@ pub(crate) fn describe(problem: &voxbridge_core::workflow::Problem) -> String {
             )
         }
         P::Unfed { output } => match output {
-            Output::Copy | Output::Save => tr(
+            Output::Copy | Output::Save => tr!(
                 "aucune étape ne donne de texte à cette sortie",
                 "no step gives this output any text",
                 "没有步骤为该输出提供文本",
             )
             .to_owned(),
-            Output::Play | Output::SaveSound => tr(
+            Output::Play | Output::SaveSound => tr!(
                 "ajoutez une étape « Dire » pour avoir une voix",
                 "add a “Speak” step to get a voice",
                 "添加“朗读”步骤以生成语音",

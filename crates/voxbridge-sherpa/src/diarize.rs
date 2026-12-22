@@ -139,7 +139,7 @@ fn run(
         Some(Ok(session)) => session,
         other => {
             if let Some(Err(e)) = other {
-                let _ = output.send(Heard::Notice(tr(
+                let _ = output.send(Heard::Notice(tr!(
                     format!(
                         "carte graphique indisponible ({e}) : voix distinguées par le processeur"
                     ),

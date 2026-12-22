@@ -247,7 +247,7 @@ pub fn parse_anthropic_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
 /// Le modèle refuse de répondre à cette demande (`stop_reason: refusal`).
 fn declined() -> TextError {
     TextError::Protocol(
-        tr(
+        tr!(
             "le modèle a refusé de répondre à cette demande",
             "the model refused to answer this request",
             "模型拒绝回答此请求",
@@ -264,7 +264,7 @@ fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
         .and_then(|v| v.get("fiches").and_then(Value::as_array).cloned())
         .ok_or_else(|| {
             let text = short(text);
-            TextError::Protocol(tr(
+            TextError::Protocol(tr!(
                 format!("fiches illisibles : {text}"),
                 format!("unreadable cards: {text}"),
                 format!("无法读取卡片：{text}"),
@@ -364,7 +364,7 @@ pub const RATE_LIMIT_HEADER: &str = "x-ratelimit-limit-req-minute";
 
 /// Refus HTTP 402 : compte du service sans abonnement ni crédit.
 pub fn needs_payment() -> &'static str {
-    tr(
+    tr!(
         "abonnement ou crédit requis",
         "subscription or credit required",
         "需要订阅或余额",
@@ -661,7 +661,7 @@ impl Client {
         let (text, error) = self.read_stream(body, cancel, parse, &mut cut, on_text);
         match error {
             Some(TextError::Cancelled) => Err(TextError::Cancelled),
-            Some(e) if !text.is_empty() => Err(TextError::Protocol(tr(
+            Some(e) if !text.is_empty() => Err(TextError::Protocol(tr!(
                 format!("flux interrompu après le début de la réponse ({e})"),
                 format!("stream cut after the answer began ({e})"),
                 format!("回答开始后数据流中断（{e}）"),
@@ -723,20 +723,20 @@ impl Client {
         mut call: impl FnMut(&Slot, bool) -> Result<T, TextError>,
     ) -> Result<T, TextError> {
         let mut result = Err(TextError::Protocol(
-            tr("aucun modèle", "no model", "没有模型").into(),
+            tr!("aucun modèle", "no model", "没有模型").into(),
         ));
         for (i, &at) in chain.iter().enumerate() {
             let slot = &self.models[at];
             let model = slot.model();
             let backup_left = i + 1 < chain.len();
             let unusable = if slot.refused.load(Ordering::Relaxed) {
-                Some(TextError::Refused(tr(
+                Some(TextError::Refused(tr!(
                     format!("{model} refusé pour cette clé"),
                     format!("{model} refused for this key"),
                     format!("此密钥无法使用 {model}"),
                 )))
             } else if cards && slot.no_schema.load(Ordering::Relaxed) {
-                Some(TextError::Unsupported(tr(
+                Some(TextError::Unsupported(tr!(
                     format!("{model} refuse le format des fiches"),
                     format!("{model} refuses the cards format"),
                     format!("{model} 不接受卡片格式"),
@@ -745,7 +745,7 @@ impl Client {
                 Some(TextError::RateLimited {
                     retry_after: None,
                     daily: true,
-                    message: tr(
+                    message: tr!(
                         format!("quota du jour de {model} déjà atteint"),
                         format!("{model}'s daily quota already reached"),
                         format!("{model} 今日配额已用完"),
@@ -875,7 +875,7 @@ impl Client {
             Backend::Anthropic { base_url, .. } => (base_url, "messages"),
             Backend::Gemini { .. } => {
                 return Err(TextError::Protocol(
-                    tr(
+                    tr!(
                         "modèle Gemini adressé à un service",
                         "Gemini model sent to a service",
                         "Gemini 模型被发往其他服务",
@@ -908,7 +908,7 @@ impl Client {
         let status = response.status().as_u16();
         if status == 429 && refused_for_key(response.headers()) {
             let model = slot.model();
-            return Err(TextError::Refused(tr(
+            return Err(TextError::Refused(tr!(
                 format!("{model} refusé pour cette clé (0 requête par minute permise)"),
                 format!("{model} refused for this key (0 requests per minute allowed)"),
                 format!("此密钥无法使用 {model}（每分钟允许 0 次请求）"),
@@ -919,7 +919,7 @@ impl Client {
             let text = body.read_to_string().unwrap_or_default();
             let (model, pay) = (slot.model(), needs_payment());
             let why = chat_error_message(&self.redact(&text));
-            return Err(TextError::Refused(tr(
+            return Err(TextError::Refused(tr!(
                 format!("{model} refusé : {pay} ({why})"),
                 format!("{model} refused: {pay} ({why})"),
                 format!("{model} 被拒绝：{pay}（{why}）"),
@@ -950,7 +950,7 @@ impl Client {
 fn not_empty((text, cut): (String, bool)) -> Result<(String, bool), TextError> {
     if text.is_empty() {
         return Err(TextError::Protocol(
-            tr("réponse vide", "empty answer", "空回答").into(),
+            tr!("réponse vide", "empty answer", "空回答").into(),
         ));
     }
     Ok((text, cut))
@@ -1013,7 +1013,7 @@ fn schema_refusal(model: &str, e: TextError) -> TextError {
             .any(|word| m.contains(word))
         } =>
         {
-            TextError::Unsupported(tr(
+            TextError::Unsupported(tr!(
                 format!("{model} refuse le format JSON imposé des fiches ({message})"),
                 format!("{model} refuses the required JSON format for cards ({message})"),
                 format!("{model} 不接受卡片要求的 JSON 格式（{message}）"),

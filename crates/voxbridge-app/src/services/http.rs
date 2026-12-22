@@ -148,7 +148,7 @@ impl Client {
             return Ok(answer);
         }
         if (300..400).contains(&status) {
-            return Err(Failure::Other(tr(
+            return Err(Failure::Other(tr!(
                 format!(
                     "HTTP {status} : redirection refusée (l'adresse doit répondre directement)"
                 ),
@@ -158,7 +158,7 @@ impl Client {
         }
         if zero_limit {
             return Err(Failure::Refused(
-                tr(
+                tr!(
                     "refusé pour cette clé (0 requête par minute permise)",
                     "refused for this key (0 requests per minute allowed)",
                     "此密钥被拒绝（每分钟允许 0 次请求）",
@@ -169,7 +169,7 @@ impl Client {
         let why = error_message(&answer.text()?);
         Err(match status {
             402 => Failure::Refused(format!("{}{}{why}", needs_payment(), crate::i18n::colon())),
-            401 | 403 => Failure::Refused(tr(
+            401 | 403 => Failure::Refused(tr!(
                 format!("refusé pour cette clé : {why}"),
                 format!("refused for this key: {why}"),
                 format!("此密钥被拒绝：{why}"),
@@ -227,7 +227,7 @@ impl Answer {
 /// Réponse qu'on ne sait pas lire.
 pub fn unreadable() -> Failure {
     Failure::Other(
-        tr(
+        tr!(
             "réponse illisible du service",
             "unreadable answer from the service",
             "服务的响应无法读取",
@@ -238,7 +238,7 @@ pub fn unreadable() -> Failure {
 
 fn no_answer_within(timeout: Duration) -> String {
     let after = crate::i18n::seconds(timeout.as_secs_f64(), 1);
-    tr(
+    tr!(
         format!("pas de réponse en {after}"),
         format!("no answer within {after}"),
         format!("{after}内没有响应"),

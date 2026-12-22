@@ -164,18 +164,18 @@ impl TrialRun {
                 let cards = match &t.cards {
                     Ok((n, d)) => {
                         let s = seconds(*d);
-                        tr(
+                        tr!(
                             format!("Fiches lues en {s} ({n})."),
                             format!("Cards read in {s} ({n})."),
                             format!("提示卡 {s} 读取完成（{n} 张）。"),
                         )
                     }
-                    Err(TextError::Unsupported(why)) => tr(
+                    Err(TextError::Unsupported(why)) => tr!(
                         format!("Fiches impossibles avec ce modèle : {why}"),
                         format!("This model can't do cards: {why}"),
                         format!("此模型无法生成提示卡：{why}"),
                     ),
-                    Err(e) => tr(
+                    Err(e) => tr!(
                         format!("Fiches en échec : {e}"),
                         format!("Cards failed: {e}"),
                         format!("提示卡失败：{e}"),
@@ -184,13 +184,13 @@ impl TrialRun {
                 let ask = match &t.ask {
                     Ok(d) => {
                         let s = seconds(*d);
-                        tr(
+                        tr!(
                             format!("« À dire » : premiers mots en {s}."),
                             format!("“What to say”: first words in {s}."),
                             format!("“回答建议”：{s} 内给出开头。"),
                         )
                     }
-                    Err(e) => tr(
+                    Err(e) => tr!(
                         format!("« À dire » en échec : {e}"),
                         format!("“What to say” failed: {e}"),
                         format!("“回答建议”失败：{e}"),

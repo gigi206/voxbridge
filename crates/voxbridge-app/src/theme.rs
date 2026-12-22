@@ -572,13 +572,13 @@ enum WindowIcon {
 pub fn window_buttons(ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let maximized = is_maximized(&ctx);
-    if window_button(ui, WindowIcon::Close, tr("Fermer", "Close", "关闭")).clicked() {
+    if window_button(ui, WindowIcon::Close, tr!("Fermer", "Close", "关闭")).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
     let (icon, tip) = if maximized {
-        (WindowIcon::Restore, tr("Restaurer", "Restore", "还原"))
+        (WindowIcon::Restore, tr!("Restaurer", "Restore", "还原"))
     } else {
-        (WindowIcon::Maximize, tr("Agrandir", "Maximise", "最大化"))
+        (WindowIcon::Maximize, tr!("Agrandir", "Maximise", "最大化"))
     };
     if window_button(ui, icon, tip).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
@@ -586,7 +586,7 @@ pub fn window_buttons(ui: &mut egui::Ui) {
     if window_button(
         ui,
         WindowIcon::Minimize,
-        tr("Réduire", "Minimise", "最小化"),
+        tr!("Réduire", "Minimise", "最小化"),
     )
     .clicked()
     {

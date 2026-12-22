@@ -779,7 +779,7 @@ impl VoxApp {
                 if !blocked {
                     self.start(side, ctx);
                     self.flow_mut(side).notice = Some(
-                        tr(
+                        tr!(
                             "Redémarré avec les nouveaux réglages.",
                             "Restarted with the new settings.",
                             "已按新设置重新启动。",
@@ -1255,7 +1255,7 @@ impl VoxApp {
             kit::callout(
                 ui,
                 p.live,
-                &tr(
+                &tr!(
                     format!("Réglages non enregistrés : {e}"),
                     format!("Settings not saved: {e}"),
                     format!("设置未保存：{e}"),
@@ -1269,7 +1269,7 @@ impl VoxApp {
             let n = self.stale_cleaned;
             kit::hint(
                 ui,
-                &tr(
+                &tr!(
                     format!(
                         "{n} redirection(s) laissée(s) par un arrêt brutal précédent : effacée(s)"
                     ),
@@ -1333,7 +1333,7 @@ impl VoxApp {
                 return String::new();
             }
             Page::Settings => {
-                return tr(
+                return tr!(
                     "Les réglages s'enregistrent d'eux-mêmes.",
                     "Settings are saved automatically.",
                     "设置会自动保存。",
@@ -1361,20 +1361,20 @@ impl VoxApp {
         let ready = self.engine_ready();
         let online = usages::online_among(list, &self.cfg.services, names, ready);
         let text = match (online.main.join(", "), online.backup.join(", ")) {
-            (main, _) if main.is_empty() => tr(
+            (main, _) if main.is_empty() => tr!(
                 "Rien ne quitte cet ordinateur.",
                 "Nothing leaves this computer.",
                 "所有内容都留在本机。",
             )
             .to_owned(),
-            (main, backup) if backup.is_empty() => tr(
+            (main, backup) if backup.is_empty() => tr!(
                 format!("Envoyé en ligne : {main}."),
                 format!("Sent online: {main}."),
                 format!("会发送到在线服务：{main}。"),
             ),
             // Chaque secours relaie son propre choix, pas forcément le
             // premier nommé : dit sans le nommer.
-            (main, backup) => tr(
+            (main, backup) => tr!(
                 format!("Envoyé en ligne : {main} ; {backup} seulement en secours."),
                 format!("Sent online: {main}; {backup} only as a backup."),
                 format!("会发送到在线服务：{main}；{backup} 仅作备用。"),

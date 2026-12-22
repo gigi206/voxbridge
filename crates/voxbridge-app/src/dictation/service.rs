@@ -141,7 +141,7 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
         DictationEvent::Translating => Order::Translate,
         DictationEvent::Done(o) if o.text.is_empty() => Order::Nothing,
         DictationEvent::Done(o) if matches!(o.translation, TranslationResult::Skipped(_)) => {
-            Order::Error(tr("Non traduit", "Not translated", "未翻译").into())
+            Order::Error(tr!("Non traduit", "Not translated", "未翻译").into())
         }
         DictationEvent::Done(_) => Order::Hide,
         DictationEvent::Failed(e) => Order::Error(e.clone()),
@@ -203,7 +203,7 @@ fn run(
                 {
                     bubble = None;
                     show(ServiceEvent::NoBubble(
-                        crate::i18n::tr(
+                        crate::i18n::tr!(
                             "la bulle s'est arrêtée",
                             "the bubble stopped",
                             "气泡已停止",

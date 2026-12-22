@@ -213,17 +213,17 @@ fn in_progress(t: &Transcript) -> bool {
 fn left_out_text(recap: bool, notes: bool) -> Option<&'static str> {
     match (recap, notes) {
         (false, false) => None,
-        (true, false) => Some(tr(
+        (true, false) => Some(tr!(
             "Le résumé et les questions ne sont pas cochés dans « Enregistrer » : ils s'effacent aussi.",
             "The summary and questions are not ticked in “Save”: they are cleared too.",
             "“保存”中未勾选摘要与提问：它们也会被清除。",
         )),
-        (false, true) => Some(tr(
+        (false, true) => Some(tr!(
             "Les propositions de l'assistant ne sont pas cochées dans « Enregistrer » : elles s'effacent aussi.",
             "The assistant's suggestions are not ticked in “Save”: they are cleared too.",
             "“保存”中未勾选助手的建议：它们也会被清除。",
         )),
-        (true, true) => Some(tr(
+        (true, true) => Some(tr!(
             "Le résumé, les questions et les propositions de l'assistant ne sont pas cochés dans « Enregistrer » : ils s'effacent aussi.",
             "The summary, questions and assistant's suggestions are not ticked in “Save”: they are cleared too.",
             "“保存”中未勾选摘要、提问和助手的建议：它们也会被清除。",
@@ -272,12 +272,12 @@ impl VoxApp {
             .filter(|g| g.answer.state != AnswerState::Failed)
             .map(|g| {
                 let about = g.about.as_ref().map_or_else(
-                    || tr("À dire", "What to say", "回答建议").to_owned(),
+                    || tr!("À dire", "What to say", "回答建议").to_owned(),
                     |r| about_reply(&name(&r.name), &r.text),
                 );
                 let unfinished = match g.answer.state {
-                    AnswerState::Incomplete => Some(tr("incomplète", "incomplete", "不完整")),
-                    AnswerState::Streaming => Some(tr("en cours", "in progress", "进行中")),
+                    AnswerState::Incomplete => Some(tr!("incomplète", "incomplete", "不完整")),
+                    AnswerState::Streaming => Some(tr!("en cours", "in progress", "进行中")),
                     _ => None,
                 };
                 Note {
@@ -371,7 +371,7 @@ impl VoxApp {
                 Format::Srt => t.to_srt(s.export_text),
                 Format::Text => Minutes {
                     started: started.map(|at| {
-                        let day = tr("%d/%m/%Y à %H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M");
+                        let day = tr!("%d/%m/%Y à %H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M");
                         at.format(day).to_string()
                     }),
                     transcript: &t,
@@ -394,7 +394,7 @@ impl VoxApp {
             .ok_or_else(crate::i18n::no_home)
             .and_then(|dir| save_new(&dir, &file_stem(started), format.extension(), &content))
             .map_err(|e| {
-                tr(
+                tr!(
                     format!("Enregistrement impossible : {e}"),
                     format!("Could not save: {e}"),
                     format!("无法保存：{e}"),
@@ -434,15 +434,15 @@ impl VoxApp {
         let resp = kit::button(
             ui,
             icons::FLOPPY_DISK,
-            tr("Enregistrer", "Save", "保存"),
+            tr!("Enregistrer", "Save", "保存"),
             Button::Quiet,
             self.can_save(total),
         );
         popup_under(&resp, |ui| {
             kit::popup_title(
                 ui,
-                tr("Enregistrer la séance", "Save the session", "保存会话"),
-                tr(
+                tr!("Enregistrer la séance", "Save the session", "保存会话"),
+                tr!(
                     "Dans Documents (sinon le dossier personnel), sans rien remplacer.",
                     "In Documents (or else the home folder), without replacing anything.",
                     "保存在“文档”中（否则为主目录），不会覆盖任何文件。",
@@ -458,18 +458,18 @@ impl VoxApp {
                 let text = kit::button(
                     ui,
                     "",
-                    tr("Compte rendu (.txt)", "Minutes (.txt)", "记录 (.txt)"),
+                    tr!("Compte rendu (.txt)", "Minutes (.txt)", "记录 (.txt)"),
                     Button::Confirm,
                     true,
                 );
                 let srt = kit::button(
                     ui,
                     "",
-                    tr("Sous-titres (.srt)", "Subtitles (.srt)", "字幕 (.srt)"),
+                    tr!("Sous-titres (.srt)", "Subtitles (.srt)", "字幕 (.srt)"),
                     Button::Quiet,
                     true,
                 )
-                .on_hover_text(tr(
+                .on_hover_text(tr!(
                     "Les phrases seulement, horodatées pour un lecteur vidéo.",
                     "The sentences only, timed for a video player.",
                     "仅含句子，带时间轴，适用于视频播放器。",
@@ -490,7 +490,7 @@ impl VoxApp {
     fn export_text_choice(&mut self, ui: &mut Ui) {
         kit::list_label(
             ui,
-            tr("Phrases traduites", "Translated sentences", "已翻译的句子"),
+            tr!("Phrases traduites", "Translated sentences", "已翻译的句子"),
         );
         ui.horizontal(|ui| {
             ui.add_space(8.0);
@@ -498,14 +498,14 @@ impl VoxApp {
                 ui,
                 &mut self.cfg.subtitles.export_text,
                 &[
-                    (TranslatedView::Both, tr("Les deux", "Both", "两者")),
+                    (TranslatedView::Both, tr!("Les deux", "Both", "两者")),
                     (
                         TranslatedView::Translated,
-                        tr("La traduction", "The translation", "译文"),
+                        tr!("La traduction", "The translation", "译文"),
                     ),
                     (
                         TranslatedView::Original,
-                        tr("L'original", "The original", "原文"),
+                        tr!("L'original", "The original", "原文"),
                     ),
                 ],
             );
@@ -521,8 +521,8 @@ impl VoxApp {
             (self.kept_exchanges(&t).len(), self.kept_notes(&t).len())
         };
         let count = |n: usize| match n {
-            0 => tr("Rien pour l'instant.", "Nothing yet.", "暂时没有。").to_owned(),
-            n => tr(
+            0 => tr!("Rien pour l'instant.", "Nothing yet.", "暂时没有。").to_owned(),
+            n => tr!(
                 format!("{n} dans cette séance."),
                 format!("{n} in this session."),
                 format!("本次会话中有 {n} 条。"),
@@ -530,7 +530,7 @@ impl VoxApp {
         };
         kit::list_label(
             ui,
-            tr(
+            tr!(
                 "Dans le compte rendu, avec les phrases",
                 "In the minutes, with the sentences",
                 "记录中除句子外还包含",
@@ -540,12 +540,12 @@ impl VoxApp {
         for (on, name, n) in [
             (
                 &mut s.export_recap,
-                tr("Résumé et questions", "Summary and questions", "摘要与提问"),
+                tr!("Résumé et questions", "Summary and questions", "摘要与提问"),
                 exchanges,
             ),
             (
                 &mut s.export_assistant,
-                tr(
+                tr!(
                     "Propositions de l'assistant",
                     "The assistant's suggestions",
                     "助手的建议",
@@ -568,11 +568,11 @@ impl VoxApp {
         let resp = kit::button(
             ui,
             icons::PLUS,
-            tr("Nouvelle séance", "New session", "新会话"),
+            tr!("Nouvelle séance", "New session", "新会话"),
             Button::Quiet,
             !self.seance_busy(),
         )
-        .on_disabled_hover_text(tr(
+        .on_disabled_hover_text(tr!(
             "Arrêtez d'abord la conversation, les traductions et l'analyse : d'ici là, la séance continue.",
             "Stop the conversation, the translations and the analysis first: until then, the session goes on.",
             "请先停止对话、翻译和分析：在此之前，会话会继续。",
@@ -583,15 +583,15 @@ impl VoxApp {
             let awaited = self.recap_awaited();
             kit::popup_title(
                 ui,
-                tr("Nouvelle séance", "New session", "新会话"),
+                tr!("Nouvelle séance", "New session", "新会话"),
                 if unsaved {
-                    tr(
+                    tr!(
                         "Celle-ci s'efface de la mémoire, et tout n'en est pas enregistré.",
                         "This one is cleared from memory, and not all of it is saved.",
                         "当前会话将从内存中清除，且尚未全部保存。",
                     )
                 } else {
-                    tr(
+                    tr!(
                         "Celle-ci s'efface de la mémoire ; ce qui est enregistré reste.",
                         "This one is cleared from memory; what is saved stays.",
                         "当前会话将从内存中清除；已保存的内容会保留。",
@@ -608,11 +608,11 @@ impl VoxApp {
                     clear = kit::button(
                         ui,
                         "",
-                        tr("Enregistrer et effacer", "Save and clear", "保存并清除"),
+                        tr!("Enregistrer et effacer", "Save and clear", "保存并清除"),
                         Button::Confirm,
                         !awaited,
                     )
-                    .on_disabled_hover_text(tr(
+                    .on_disabled_hover_text(tr!(
                         "Un résumé ou une réponse arrive : attendez-le, ou effacez.",
                         "A summary or an answer is coming: wait for it, or clear.",
                         "摘要或回答即将生成：请等待，或直接清除。",
@@ -621,9 +621,9 @@ impl VoxApp {
                         && self.save_seance(Format::Text);
                 }
                 let label = if unsaved {
-                    tr("Effacer", "Clear", "清除")
+                    tr!("Effacer", "Clear", "清除")
                 } else {
-                    tr(
+                    tr!(
                         "Effacer et repartir de zéro",
                         "Clear and start over",
                         "清除并重新开始",
@@ -674,17 +674,17 @@ impl VoxApp {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let text = match saved_state(&self.keep.kept, self.seance_unsaved()) {
-            Saved::Previous => tr(
+            Saved::Previous => tr!(
                 format!("Séance précédente enregistrée : {shown}"),
                 format!("Previous session saved: {shown}"),
                 format!("上一个会话已保存：{shown}"),
             ),
-            Saved::Partly => tr(
+            Saved::Partly => tr!(
                 format!("Enregistré, mais pas tout : {shown}"),
                 format!("Saved, but not all of it: {shown}"),
                 format!("已保存（不完整）：{shown}"),
             ),
-            Saved::All => tr(
+            Saved::All => tr!(
                 format!("Enregistré : {shown}"),
                 format!("Saved: {shown}"),
                 format!("已保存：{shown}"),
@@ -693,7 +693,7 @@ impl VoxApp {
         ui.add_space(6.0);
         let row = vec2(ui.available_width(), 26.0);
         ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-            let open = kit::button(ui, "", tr("Ouvrir", "Open", "打开"), Button::Small, true);
+            let open = kit::button(ui, "", tr!("Ouvrir", "Open", "打开"), Button::Small, true);
             if open.clicked() {
                 self.keep.open_error = crate::open_outside(&path.to_string_lossy()).err();
             }
@@ -766,13 +766,13 @@ impl VoxApp {
             "remplacer_seance",
             560.0,
             if analyze {
-                tr(
+                tr!(
                     "Garder la séance avant d'analyser ?",
                     "Keep the session before analyzing?",
                     "分析前要保存当前会话吗？",
                 )
             } else {
-                tr(
+                tr!(
                     "Garder le texte du fichier avant d'écouter en direct ?",
                     "Keep the file's text before listening live?",
                     "实时收听前要保存文件文字吗？",
@@ -780,13 +780,13 @@ impl VoxApp {
             },
             |ui| {
                 let what = if analyze {
-                    tr(
+                    tr!(
                         "Le texte du fichier prend la place de la séance.",
                         "The text of the file takes the place of the session.",
                         "文件文字将取代当前会话。",
                     )
                 } else {
-                    tr(
+                    tr!(
                         "Le direct ouvre une nouvelle séance.",
                         "Live listening opens a new session.",
                         "实时收听将开始新的会话。",
@@ -796,7 +796,7 @@ impl VoxApp {
                 if unsaved {
                     kit::modal_text(
                         ui,
-                        tr(
+                        tr!(
                             "Tout n'en est pas enregistré.",
                             "Not all of it is saved.",
                             "当前会话尚未全部保存。",
@@ -817,13 +817,13 @@ impl VoxApp {
                         ui,
                         "",
                         if analyze {
-                            tr(
+                            tr!(
                                 "Enregistrer puis analyser",
                                 "Save, then analyze",
                                 "保存后分析",
                             )
                         } else {
-                            tr(
+                            tr!(
                                 "Enregistrer puis démarrer",
                                 "Save, then start",
                                 "保存后开始",
@@ -834,18 +834,18 @@ impl VoxApp {
                     )
                     .clicked();
                 let label = match (analyze, unsaved) {
-                    (true, true) => tr(
+                    (true, true) => tr!(
                         "Analyser sans enregistrer",
                         "Analyze without saving",
                         "不保存直接分析",
                     ),
-                    (true, false) => tr("Analyser", "Analyze", "分析"),
-                    (false, true) => tr(
+                    (true, false) => tr!("Analyser", "Analyze", "分析"),
+                    (false, true) => tr!(
                         "Démarrer sans enregistrer",
                         "Start without saving",
                         "不保存直接开始",
                     ),
-                    (false, false) => tr("Démarrer", "Start", "开始"),
+                    (false, false) => tr!("Démarrer", "Start", "开始"),
                 };
                 let kind = if unsaved {
                     Button::Danger
@@ -853,9 +853,14 @@ impl VoxApp {
                     Button::Confirm
                 };
                 let go = kit::button(ui, "", label, kind, true).clicked();
-                let cancel =
-                    kit::button(ui, "", tr("Annuler", "Cancel", "取消"), Button::Quiet, true)
-                        .clicked();
+                let cancel = kit::button(
+                    ui,
+                    "",
+                    tr!("Annuler", "Cancel", "取消"),
+                    Button::Quiet,
+                    true,
+                )
+                .clicked();
                 (save, go, cancel)
             },
         );
@@ -930,20 +935,20 @@ impl VoxApp {
             ctx,
             "quitter_seance",
             560.0,
-            tr(
+            tr!(
                 "Garder la séance avant de quitter ?",
                 "Keep the session before quitting?",
                 "退出前要保存会话吗？",
             ),
             |ui| {
                 let state = if nothing {
-                    tr(
+                    tr!(
                         "Il n'y a plus rien à enregistrer.",
                         "There is nothing left to save.",
                         "已没有需要保存的内容。",
                     )
                 } else {
-                    tr(
+                    tr!(
                         "Tout n'en est pas enregistré, et quitter l'efface.",
                         "Not all of it is saved, and quitting clears it.",
                         "会话尚未全部保存，退出会将其清除。",
@@ -957,13 +962,13 @@ impl VoxApp {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         let text = if busy {
-                            tr(
+                            tr!(
                                 "Arrêt en cours, pour écrire les dernières phrases…",
                                 "Stopping, to write the last sentences…",
                                 "正在停止，以写入最后的句子…",
                             )
                         } else {
-                            tr(
+                            tr!(
                                 "Un résumé ou une réponse arrive, pour l'écrire aussi…",
                                 "A summary or an answer is coming, to write it too…",
                                 "摘要或回答即将生成，以一并写入…",
@@ -974,7 +979,7 @@ impl VoxApp {
                 } else if busy {
                     kit::modal_text(
                         ui,
-                        tr(
+                        tr!(
                             "Ce qui tourne s'arrête d'abord, pour garder les dernières phrases.",
                             "What is running stops first, to keep the last sentences.",
                             "正在运行的内容会先停止，以保留最后的句子。",
@@ -984,7 +989,7 @@ impl VoxApp {
                 } else if awaited {
                     kit::modal_text(
                         ui,
-                        tr(
+                        tr!(
                             "Un résumé ou une réponse arrive : « Enregistrer et quitter » l'attend.",
                             "A summary or an answer is coming: “Save and quit” waits for it.",
                             "摘要或回答即将生成：“保存并退出”会等待它。",
@@ -1000,7 +1005,7 @@ impl VoxApp {
                 let save = kit::button(
                     ui,
                     "",
-                    tr("Enregistrer et quitter", "Save and quit", "保存并退出"),
+                    tr!("Enregistrer et quitter", "Save and quit", "保存并退出"),
                     Button::Confirm,
                     !saving,
                 )
@@ -1008,7 +1013,7 @@ impl VoxApp {
                 let leave = kit::button(
                     ui,
                     "",
-                    tr(
+                    tr!(
                         "Quitter sans enregistrer",
                         "Quit without saving",
                         "不保存直接退出",
@@ -1017,9 +1022,14 @@ impl VoxApp {
                     true,
                 )
                 .clicked();
-                let cancel =
-                    kit::button(ui, "", tr("Annuler", "Cancel", "取消"), Button::Quiet, true)
-                        .clicked();
+                let cancel = kit::button(
+                    ui,
+                    "",
+                    tr!("Annuler", "Cancel", "取消"),
+                    Button::Quiet,
+                    true,
+                )
+                .clicked();
                 (save, leave, cancel)
             },
         );

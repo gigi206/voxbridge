@@ -223,7 +223,7 @@ impl ReadVoice {
                 },
                 None => Self::Unavailable {
                     name: local.label().to_owned(),
-                    why: tr(
+                    why: tr!(
                         format!("{} ne lit pas cette langue", local.label()),
                         format!("{} doesn't read this language", local.label()),
                         format!("{} 不能朗读这种语言", local.label()),
@@ -240,7 +240,7 @@ impl ReadVoice {
                 let Some(service) = services.iter().find(|s| &s.id == id) else {
                     return Self::Unavailable {
                         name: model.to_owned(),
-                        why: tr(
+                        why: tr!(
                             format!("le service de {model} a été retiré"),
                             format!("the service of {model} was removed"),
                             format!("{model} 所属的服务已被移除"),
@@ -258,7 +258,7 @@ impl ReadVoice {
                         name,
                     }),
                     None => Self::Unavailable {
-                        why: tr(
+                        why: tr!(
                             format!("aucune voix choisie pour {name}"),
                             format!("no voice chosen for {name}"),
                             format!("未为 {name} 选择声音"),
@@ -269,7 +269,7 @@ impl ReadVoice {
             }
             (engine, None) if engine.place() != Place::Local => Self::Unavailable {
                 name: engine_name(engine),
-                why: tr(
+                why: tr!(
                     format!("aucun modèle choisi pour {}", engine_name(engine)),
                     format!("no model chosen for {}", engine_name(engine)),
                     format!("未为 {} 选择模型", engine_name(engine)),
@@ -277,7 +277,7 @@ impl ReadVoice {
             },
             (engine, _) => {
                 let name = engine_name(engine);
-                let why = tr(
+                let why = tr!(
                     format!("{name} ne lit pas à voix haute"),
                     format!("{name} doesn't read aloud"),
                     format!("{name} 不能朗读"),
@@ -420,14 +420,14 @@ pub fn start(
     anyhow::ensure!(
         !chunks.is_empty(),
         "{}",
-        tr(
+        tr!(
             "rien à lire : le texte est vide",
             "nothing to read: the text is empty",
             "没有可朗读的内容：文本为空",
         )
     );
     let first = settings.voices.first().ok_or_else(|| {
-        anyhow::anyhow!(tr("aucune voix choisie", "no voice chosen", "未选择声音",))
+        anyhow::anyhow!(tr!("aucune voix choisie", "no voice chosen", "未选择声音",))
     })?;
     if ready_from(&settings.voices, 0, api_key.is_some()).is_none() {
         anyhow::bail!(first.standby(api_key.is_some()).unwrap_or_default());
@@ -506,7 +506,7 @@ pub(crate) fn render(
     let first = settings
         .voices
         .first()
-        .ok_or_else(|| tr("aucune voix choisie", "no voice chosen", "未选择声音").to_owned())?;
+        .ok_or_else(|| tr!("aucune voix choisie", "no voice chosen", "未选择声音").to_owned())?;
     if ready_from(&settings.voices, 0, api_key.is_some()).is_none() {
         return Err(first.standby(api_key.is_some()).unwrap_or_default());
     }
@@ -624,7 +624,7 @@ impl Drop for Player {
 }
 
 fn local_missing() -> &'static str {
-    tr(
+    tr!(
         "voix locale choisie absente : la télécharger",
         "the chosen local voice is missing: download it",
         "缺少所选的本地语音：请下载",
@@ -686,7 +686,7 @@ fn synthesize(
             }
             why => {
                 let why = why.unwrap_or_default();
-                send(ReaderEvent::Notice(tr(
+                send(ReaderEvent::Notice(tr!(
                     format!("{why} : {name} lit à sa place"),
                     format!("{why}: {name} reads instead"),
                     format!("{why}：由 {name} 代读"),
@@ -753,7 +753,7 @@ fn synthesize(
             };
             at = next;
             let name = voices[at].name();
-            send(ReaderEvent::Notice(tr(
+            send(ReaderEvent::Notice(tr!(
                 format!("{reason} : {name} prend le relais"),
                 format!("{reason}: {name} takes over"),
                 format!("{reason}：由 {name} 接替"),
@@ -837,7 +837,7 @@ impl GeminiVoice<'_> {
         let model = self.model;
         let daily = |until: Duration| {
             let (name, back) = (models::label(model), hours_minutes(until));
-            Gemini::Unavailable(tr(
+            Gemini::Unavailable(tr!(
                 format!("quota du jour de {name} épuisé (retour dans {back})"),
                 format!("daily quota for {name} used up (back in {back})"),
                 format!("{name} 的每日配额已用完（{back}后恢复）"),
@@ -910,7 +910,7 @@ impl GeminiVoice<'_> {
                 // Réseau : le passage est repris par le relais (son début peut
                 // être entendu deux fois).
                 Err(TtsError::Network(e)) => {
-                    return Gemini::Unavailable(tr(
+                    return Gemini::Unavailable(tr!(
                         format!("Google injoignable ({e})"),
                         format!("Google unreachable ({e})"),
                         format!("无法连接 Google（{e}）"),
@@ -927,8 +927,8 @@ fn hours_minutes(d: Duration) -> String {
     let secs = d.as_secs();
     match (secs / 3600, secs % 3600 / 60) {
         (0, 0) => crate::i18n::seconds(secs as f64, 0),
-        (0, m) => tr(format!("{m} min"), format!("{m} min"), format!("{m} 分钟")),
-        (h, m) => tr(
+        (0, m) => tr!(format!("{m} min"), format!("{m} min"), format!("{m} 分钟")),
+        (h, m) => tr!(
             format!("{h} h {m:02} min"),
             format!("{h} h {m:02} min"),
             format!("{h} 小时 {m:02} 分钟"),

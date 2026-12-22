@@ -371,7 +371,7 @@ impl Translation {
                 EngineEvent::Status { status, .. } => match status {
                     EngineStatus::Reconnecting { attempt } => {
                         self.reconnecting = true;
-                        out.push(SttEvent::Notice(crate::i18n::tr(
+                        out.push(SttEvent::Notice(crate::i18n::tr!(
                             format!("Gemini : reconnexion (essai {attempt})"),
                             format!("Gemini: reconnecting (attempt {attempt})"),
                             format!("Gemini：正在重新连接（第 {attempt} 次）"),
@@ -380,7 +380,7 @@ impl Translation {
                     EngineStatus::Ready if self.reconnecting => {
                         self.reconnecting = false;
                         out.push(SttEvent::Notice(
-                            crate::i18n::tr(
+                            crate::i18n::tr!(
                                 "Gemini : reconnecté",
                                 "Gemini: reconnected",
                                 "Gemini：已重新连接",

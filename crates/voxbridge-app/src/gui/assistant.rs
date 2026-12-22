@@ -261,7 +261,7 @@ pub(super) enum Tuning {
 /// dans le compte rendu, dans la langue de l'interface.
 pub(super) fn about_reply(name: &str, text: &str) -> String {
     let tail = quote_tail(text);
-    tr(
+    tr!(
         format!("{name} : « {tail} »"),
         format!("{name}: “{tail}”"),
         format!("{name}：“{tail}”"),
@@ -318,7 +318,7 @@ impl VoxApp {
             let a = &mut self.assistant;
             a.pending = false;
             a.error = Some(
-                tr(
+                tr!(
                     "La conversation n'a pas démarré : l'assistant non plus.",
                     "The conversation didn't start: neither did the assistant.",
                     "对话未开始，助手也未启动。",

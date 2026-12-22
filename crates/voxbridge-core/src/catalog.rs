@@ -133,11 +133,11 @@ impl Activity {
     /// Nom de l'activité (titre de sa page), dans la langue de l'interface.
     pub fn title(self) -> &'static str {
         match self {
-            Self::MyVoice => tr("Traduire ma voix", "Translate my voice", "翻译我的声音"),
-            Self::AppAudio => tr("Traduire une appli", "Translate an app", "翻译应用声音"),
-            Self::Conversation => tr("Conversation", "Conversation", "对话"),
-            Self::Dictation => tr("Dictée", "Dictation", "听写"),
-            Self::Reading => tr("Lecture à voix haute", "Read aloud", "朗读"),
+            Self::MyVoice => tr!("Traduire ma voix", "Translate my voice", "翻译我的声音"),
+            Self::AppAudio => tr!("Traduire une appli", "Translate an app", "翻译应用声音"),
+            Self::Conversation => tr!("Conversation", "Conversation", "对话"),
+            Self::Dictation => tr!("Dictée", "Dictation", "听写"),
+            Self::Reading => tr!("Lecture à voix haute", "Read aloud", "朗读"),
         }
     }
 
@@ -278,7 +278,7 @@ pub enum EngineId {
 pub struct UnknownEngine(pub String);
 
 fn unknown_engine(id: &str) -> String {
-    crate::i18n::tr(
+    crate::i18n::tr!(
         format!("moteur inconnu : « {id} »"),
         format!("unknown engine: “{id}”"),
         format!("未知引擎：“{id}”"),

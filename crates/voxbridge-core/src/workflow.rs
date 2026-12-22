@@ -465,18 +465,18 @@ impl Template {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::DictateTranslated => tr(
+            Self::DictateTranslated => tr!(
                 "Dicter dans une autre langue",
                 "Dictate in another language",
                 "用另一种语言听写",
             ),
-            Self::ReadTranslated => tr(
+            Self::ReadTranslated => tr!(
                 "Traduire un texte et l'écouter",
                 "Translate a text and hear it",
                 "翻译文本并收听",
             ),
-            Self::SummarizeFile => tr("Résumer un fichier", "Summarize a file", "总结文件"),
-            Self::Empty => tr("Vide", "Empty", "空白"),
+            Self::SummarizeFile => tr!("Résumer un fichier", "Summarize a file", "总结文件"),
+            Self::Empty => tr!("Vide", "Empty", "空白"),
         }
     }
 
@@ -504,7 +504,7 @@ impl Template {
         let mut workflow = Workflow {
             id,
             name: match self {
-                Self::Empty => tr("Sans titre", "Untitled", "未命名").to_owned(),
+                Self::Empty => tr!("Sans titre", "Untitled", "未命名").to_owned(),
                 _ => self.title().to_owned(),
             },
             source,
@@ -521,7 +521,7 @@ impl Template {
                 Kind::Translate => step.to = Some(target.clone()),
                 Kind::Instruct => {
                     step.instruction = Some(
-                        tr(
+                        tr!(
                             "Résume l'essentiel en quelques points.",
                             "Summarize the essentials in a few points.",
                             "用几个要点总结主要内容。",

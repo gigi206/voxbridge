@@ -25,7 +25,7 @@ impl X11Child {
     /// erreurs. Sans XWayland (`DISPLAY`), rien n'est lancé.
     pub fn spawn(subcommand: &str, name: &str) -> Result<Self, String> {
         if std::env::var_os("DISPLAY").is_none() {
-            return Err(crate::i18n::tr(
+            return Err(crate::i18n::tr!(
                 format!("pas d'affichage X11 (XWayland) pour {name}"),
                 format!("no X11 display (XWayland) for {name}"),
                 format!("{name}没有 X11 显示（XWayland）"),
@@ -41,7 +41,7 @@ impl X11Child {
             .spawn()
             .map_err(|e| format!("{name} : {e}"))?;
         let stdin = child.stdin.take().ok_or_else(|| {
-            crate::i18n::tr(
+            crate::i18n::tr!(
                 format!("{name} : entrée absente"),
                 format!("{name}: no input"),
                 format!("{name}：没有输入"),

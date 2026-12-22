@@ -82,7 +82,7 @@ impl Keymap {
             .reply()
             .map_err(|e| err(&e))?;
         if !ext.supported {
-            return Err(crate::i18n::tr(
+            return Err(crate::i18n::tr!(
                 "XKB absent de XWayland",
                 "XKB missing from XWayland",
                 "XWayland 中没有 XKB",
@@ -120,12 +120,12 @@ impl Keymap {
             .map_err(|e| err(&e))?
             .reply()
             .map_err(|e| err(&e))?;
-        let types = reply.map.types_rtrn.ok_or(crate::i18n::tr(
+        let types = reply.map.types_rtrn.ok_or(crate::i18n::tr!(
             "XKB : types de touches absents",
             "XKB: key types missing",
             "XKB：缺少按键类型",
         ))?;
-        let syms = reply.map.syms_rtrn.ok_or(crate::i18n::tr(
+        let syms = reply.map.syms_rtrn.ok_or(crate::i18n::tr!(
             "XKB : symboles absents",
             "XKB: symbols missing",
             "XKB：缺少符号",

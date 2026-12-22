@@ -255,7 +255,7 @@ impl Ears {
                     Err(e) => e,
                 }
             }
-            Ok(_) => tr(
+            Ok(_) => tr!(
                 "L'écoute choisie ne répond plus",
                 "The chosen transcription no longer answers",
                 "所选转写引擎已无响应",
@@ -438,7 +438,7 @@ fn transcribe(
         }
     }
     if lost > 0 {
-        report(Progress::Notice(tr(
+        report(Progress::Notice(tr!(
             format!("Phrases non transcrites : {lost}."),
             format!("Sentences not transcribed: {lost}."),
             format!("未能转写的句子：{lost}。"),
@@ -455,7 +455,7 @@ fn transcribe(
         );
         if failed.get().is_some() {
             report(Progress::Notice(
-                tr(
+                tr!(
                     "Une partie n'a pas pu être traduite : elle reste dans sa langue.",
                     "Part of it could not be translated: it stays in its language.",
                     "部分内容无法翻译：保留原文。",

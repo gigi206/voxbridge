@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# À la compilation seulement : la macro `tr!`.
+voxbridge-i18n-macros.workspace = true
 
 [lints]
 workspace = true

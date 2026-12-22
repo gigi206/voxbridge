@@ -17,7 +17,7 @@ use crate::asr::{CohereWorker, Nemotron, NemotronStream, Vad, VadEvent};
 
 /// Le fil de Cohere s'est arrêté avant de rendre son texte.
 pub fn cohere_stopped() -> String {
-    tr("Cohere arrêté", "Cohere stopped", "Cohere 已停止").to_owned()
+    tr!("Cohere arrêté", "Cohere stopped", "Cohere 已停止").to_owned()
 }
 
 const RATE: usize = STT_RATE as usize;

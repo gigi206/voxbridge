@@ -80,7 +80,7 @@ pub fn missing(target: &voxbridge_core::config::Lang) -> Option<String> {
         return Some(why);
     }
     if !local_server::usable_server_exists() {
-        return Some(tr(
+        return Some(tr!(
             "llama.cpp absent ou sans la carte NVIDIA : à télécharger dans « Modèles et services »",
             "llama.cpp missing or without NVIDIA card support: download it in “Models and services”",
             "缺少 llama.cpp 或其不支持 NVIDIA 显卡：请在“模型与服务”中下载",
@@ -179,7 +179,7 @@ impl LocalTranslator {
         }
         let failure = failure.get().cloned().or_else(|| {
             done.iter().any(Option::is_none).then(|| {
-                tr(
+                tr!(
                     "pas de réponse à temps",
                     "no answer in time",
                     "未能及时响应",
@@ -275,7 +275,7 @@ impl Hosting {
 
     fn launch(gguf: PathBuf) -> Result<Self, String> {
         let port = free_port()
-            .ok_or_else(|| tr("aucun port libre", "no free port", "没有空闲端口").to_owned())?;
+            .ok_or_else(|| tr!("aucun port libre", "no free port", "没有空闲端口").to_owned())?;
         let (quit, stopped) = mpsc::channel::<()>();
         let (launched_tx, launched) = mpsc::channel();
         let exit = Arc::new(Mutex::new(None));
@@ -283,7 +283,7 @@ impl Hosting {
         let join = std::thread::Builder::new()
             .name("serveur-hy-mt3".into())
             .spawn(move || {
-                let what = tr("la traduction", "translation", "翻译");
+                let what = tr!("la traduction", "translation", "翻译");
                 let started = local_server::launch("hy-mt3", VRAM_NEEDED_MIB, what, |device| {
                     mt::server_args(&gguf, port, device)
                 });
@@ -321,7 +321,7 @@ impl Hosting {
                 let _ = join.join();
                 Err(match failed {
                     Ok(Err(why)) => why,
-                    _ => tr(
+                    _ => tr!(
                         "serveur perdu au lancement",
                         "server lost while starting",
                         "服务器在启动时丢失",
@@ -436,7 +436,7 @@ impl Worker {
         let hosting = match Hosting::get(gguf) {
             Ok(hosting) => hosting,
             Err(why) => {
-                self.notice(tr(
+                self.notice(tr!(
                     format!("traduction locale impossible ({why}) : sous-titres sans traduction"),
                     format!("local translation unavailable ({why}): subtitles without translation"),
                     format!("本机翻译不可用（{why}）：字幕不翻译"),
@@ -451,7 +451,7 @@ impl Worker {
                 break;
             }
             if let Some(why) = hosting.exited() {
-                self.notice(tr(
+                self.notice(tr!(
                     format!("traduction locale arrêtée ({why}) : sous-titres sans traduction"),
                     format!("local translation stopped ({why}): subtitles without translation"),
                     format!("本地翻译已停止（{why}）：字幕不翻译"),
@@ -461,7 +461,7 @@ impl Worker {
             }
             if started.elapsed() > READY_WAIT {
                 self.notice(
-                    tr(
+                    tr!(
                         "traduction locale pas prête au bout de 2 min : sous-titres sans traduction",
                         "local translation not ready after 2 min: subtitles without translation",
                         "本地翻译 2 分钟后仍未就绪：字幕不翻译",
@@ -469,7 +469,7 @@ impl Worker {
                     .into(),
                 );
                 drop(hosting);
-                return self.drain_untranslated(tr(
+                return self.drain_untranslated(tr!(
                     "pas prête au bout de 2 min",
                     "not ready after 2 min",
                     "2 分钟后仍未就绪",
@@ -478,7 +478,7 @@ impl Worker {
             self.receive(Duration::from_millis(200));
         }
         let took = i18n::seconds(started.elapsed().as_secs_f64(), 0);
-        self.notice(tr(
+        self.notice(tr!(
             format!("traduction locale prête (Hy-MT3, {took})"),
             format!("local translation ready (Hy-MT3, {took})"),
             format!("本地翻译已就绪（Hy-MT3，{took}）"),
@@ -493,7 +493,7 @@ impl Worker {
                     }
                     Err(why) => {
                         if !failing {
-                            self.notice(tr(
+                            self.notice(tr!(
                                 format!("traduction locale : {why} ; phrase laissée telle quelle"),
                                 format!("local translation: {why}; sentence left as is"),
                                 format!("本地翻译：{why}；该句保留原文"),
@@ -503,7 +503,7 @@ impl Worker {
                         self.mark_untranslated(&why);
                         if hosting.exited().is_some() {
                             self.notice(
-                                tr(
+                                tr!(
                                     "serveur de traduction arrêté : sous-titres sans traduction",
                                     "translation server stopped: subtitles without translation",
                                     "翻译服务器已停止：字幕不翻译",
@@ -606,9 +606,10 @@ impl Server {
         if status != 200 {
             return Err(format!("HTTP {status}"));
         }
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|_| tr("réponse illisible", "unreadable answer", "无法读取响应").to_owned())?;
-        let content = value["content"].as_str().ok_or(tr(
+        let value: Value = serde_json::from_str(&text).map_err(|_| {
+            tr!("réponse illisible", "unreadable answer", "无法读取响应").to_owned()
+        })?;
+        let content = value["content"].as_str().ok_or(tr!(
             "réponse sans texte",
             "answer without text",
             "响应中没有文本",
@@ -619,7 +620,7 @@ impl Server {
 
 fn no_target(target: &voxbridge_core::config::Lang) -> String {
     let code = target.as_str();
-    tr(
+    tr!(
         format!("Hy-MT3 ne traduit pas vers « {code} »"),
         format!("Hy-MT3 doesn't translate into “{code}”"),
         format!("Hy-MT3 无法译成“{code}”"),

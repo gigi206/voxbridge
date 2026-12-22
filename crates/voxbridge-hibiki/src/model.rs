@@ -42,7 +42,7 @@ pub enum HibikiError {
 
 fn unreadable(path: &Path, source: &std::io::Error) -> String {
     let path = path.display();
-    tr(
+    tr!(
         format!("lecture de {path} : {source}"),
         format!("reading {path}: {source}"),
         format!("读取 {path}：{source}"),
@@ -50,7 +50,7 @@ fn unreadable(path: &Path, source: &std::io::Error) -> String {
 }
 
 fn bad_config(e: &toml::de::Error) -> String {
-    tr(
+    tr!(
         format!("config.toml invalide : {e}"),
         format!("invalid config.toml: {e}"),
         format!("config.toml 无效：{e}"),

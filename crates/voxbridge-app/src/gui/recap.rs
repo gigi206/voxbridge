@@ -87,12 +87,12 @@ impl VoxApp {
             }
         });
         match (
-            online.main.join(tr(", ", ", ", "、")),
-            online.backup.join(tr(" ou ", " or ", "或")),
+            online.main.join(tr!(", ", ", ", "、")),
+            online.backup.join(tr!(" ou ", " or ", "或")),
         ) {
             (main, _) if main.is_empty() => None,
             (main, backup) if backup.is_empty() => Some(main),
-            (main, backup) => Some(tr(
+            (main, backup) => Some(tr!(
                 format!("{main}, ou {backup} en secours"),
                 format!("{main}, or {backup} as a backup"),
                 format!("{main}，备用：{backup}"),

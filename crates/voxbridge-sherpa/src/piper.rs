@@ -243,7 +243,7 @@ impl PiperVoice {
             )
             .map(|_| ())
             .ok_or_else(|| {
-                tr(
+                tr!(
                     "échec de la synthèse locale",
                     "local speech synthesis failed",
                     "本机语音合成失败",

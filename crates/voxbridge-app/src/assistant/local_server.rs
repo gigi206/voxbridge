@@ -311,7 +311,7 @@ fn nvidia_smi(query: &str) -> Result<u64, String> {
         .stdin(Stdio::null())
         .output()
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => tr(
+            std::io::ErrorKind::NotFound => tr!(
                 "aucune carte NVIDIA vue (nvidia-smi absent)",
                 "no NVIDIA card seen (nvidia-smi missing)",
                 "未检测到 NVIDIA 显卡（缺少 nvidia-smi）",
@@ -320,7 +320,7 @@ fn nvidia_smi(query: &str) -> Result<u64, String> {
             _ => format!("nvidia-smi{}{e}", crate::i18n::colon()),
         })?;
     vram_mib(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
-        tr(
+        tr!(
             "mémoire graphique illisible (nvidia-smi)",
             "graphics memory unreadable (nvidia-smi)",
             "无法读取显存（nvidia-smi）",
@@ -347,12 +347,12 @@ pub fn card_fits_for(needed: u64) -> Result<(), String> {
     let gb = needed.div_ceil(1024);
     // Ce qui est dit : ce qu'il faut, sans les chiffres de cette machine.
     match TOTAL.get_or_init(|| nvidia_smi("memory.total")) {
-        Err(why) => Err(tr(
+        Err(why) => Err(tr!(
             format!("carte NVIDIA d'au moins {gb} Go nécessaire ; {why}"),
             format!("needs an NVIDIA card with at least {gb} GB; {why}"),
             format!("需要至少 {gb} GB 显存的 NVIDIA 显卡；{why}"),
         )),
-        Ok(total) if *total < needed => Err(tr(
+        Ok(total) if *total < needed => Err(tr!(
             format!("carte NVIDIA d'au moins {gb} Go nécessaire : celle-ci en a moins"),
             format!("needs an NVIDIA card with at least {gb} GB: this one has less"),
             format!("需要至少 {gb} GB 显存的 NVIDIA 显卡：本机显卡不足"),
@@ -403,10 +403,10 @@ pub fn start(port: u16) -> Start {
     }
     let Some(gguf) = find_gguf() else {
         return Start::Failed(
-            tr("il n'est pas téléchargé", "it isn't downloaded", "尚未下载").into(),
+            tr!("il n'est pas téléchargé", "it isn't downloaded", "尚未下载").into(),
         );
     };
-    let what = tr("le tri", "triage", "筛选");
+    let what = tr!("le tri", "triage", "筛选");
     let launched = launch("d3-mini", VRAM_NEEDED_MIB, what, |device| {
         local_decision::server_args(&gguf, port, device)
     });
@@ -428,7 +428,7 @@ pub fn launch(
 ) -> Result<(Child, Option<PathBuf>), String> {
     let servers = find_servers();
     if servers.is_empty() {
-        return Err(tr(
+        return Err(tr!(
             "llama.cpp (llama-server) introuvable",
             "llama.cpp (llama-server) not found",
             "找不到 llama.cpp（llama-server）",
@@ -439,7 +439,7 @@ pub fn launch(
     if free < vram_needed {
         // Ce qu'il faut, sans les chiffres de cette machine.
         let needed = crate::i18n::size(vram_needed * 1024 * 1024);
-        return Err(tr(
+        return Err(tr!(
             format!(
                 "pas assez de mémoire libre sur la carte graphique ({needed} nécessaires) : \
                  Hibiki, d3-mini, Hy-MT3 ou un autre programme s'en sert"
@@ -457,7 +457,7 @@ pub fn launch(
         .into_iter()
         .find_map(|s| device_of(&s, true).map(|d| (s, d)))
     else {
-        return Err(tr(
+        return Err(tr!(
             format!(
                 "llama-server ne voit pas la carte NVIDIA (version pour le processeur seul, trop \
                  lente pour {purpose})"
@@ -496,7 +496,7 @@ pub fn launch(
         .map(|child| (child, log))
         .map_err(|e| {
             let server = server.display();
-            tr(
+            tr!(
                 format!("lancement de {server} : {e}"),
                 format!("starting {server}: {e}"),
                 format!("启动 {server}：{e}"),
@@ -593,7 +593,7 @@ impl LocalServer {
         if !self.announced && !self.late && self.started.elapsed() >= READY_LATE {
             self.late = true;
             let min = READY_LATE.as_secs() / 60;
-            return Some(tr(
+            return Some(tr!(
                 format!(
                     "d3-mini toujours pas prêt au bout de {min} min ; répliques gardées en attendant"
                 ),
@@ -615,7 +615,7 @@ impl LocalServer {
                 let why = last_log_line(self.log.as_deref()).map_or(String::new(), |line| {
                     format!("{}{line}", crate::i18n::colon())
                 });
-                tr(
+                tr!(
                     format!(
                         "d3-mini s'est arrêté ({status}){why} ; répliques gardées sans tri local"
                     ),

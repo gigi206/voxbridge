@@ -25,7 +25,7 @@ impl Store {
             return Ok(());
         }
         let path = path().ok_or_else(|| {
-            tr(
+            tr!(
                 "aucun dossier de configuration",
                 "no configuration folder",
                 "没有配置文件夹",
@@ -47,7 +47,7 @@ pub(crate) fn load() -> Store {
     };
     let failed = |why: String| Store {
         workflows: Workflows::default(),
-        read_only: Some(tr(
+        read_only: Some(tr!(
             format!("{NAME} illisible ({why}) : laissé tel quel, rien ne s'y enregistre"),
             format!("{NAME} unreadable ({why}): left as is, nothing is saved to it"),
             format!("无法读取 {NAME}（{why}）：保持原样，不会向其中保存"),
@@ -59,7 +59,7 @@ pub(crate) fn load() -> Store {
         Ok(text) => match Workflows::from_text(&text) {
             Ok(workflows) => Store {
                 read_only: workflows.newer().then(|| {
-                    tr(
+                    tr!(
                         "Workflows écrits par une version plus récente de voxbridge : rien ne \
                          s'enregistre.",
                         "Workflows written by a newer version of voxbridge: nothing is saved.",

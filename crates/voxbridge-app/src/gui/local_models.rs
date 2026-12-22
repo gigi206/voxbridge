@@ -83,64 +83,64 @@ impl LocalModel {
                     HibikiWeights::Q8 => "q8",
                     HibikiWeights::Q6k => "q6k",
                 };
-                tr(
+                tr!(
                     format!("Hibiki, version {version}"),
                     format!("Hibiki, version {version}"),
                     format!("Hibiki，版本 {version}"),
                 )
             }
-            LocalModel::Voice(LocalVoice::Pocket) => tr(
+            LocalModel::Voice(LocalVoice::Pocket) => tr!(
                 "Voix Pocket, français",
                 "Pocket voice, French",
                 "Pocket 语音，法语",
             )
             .to_owned(),
             LocalModel::Voice(LocalVoice::Siwis) => {
-                tr("Voix siwis", "siwis voice", "siwis 语音").to_owned()
+                tr!("Voix siwis", "siwis voice", "siwis 语音").to_owned()
             }
             LocalModel::Asr(AsrModel::Nemotron) => {
-                tr("Écoute Nemotron", "Nemotron listening", "Nemotron 识别").to_owned()
+                tr!("Écoute Nemotron", "Nemotron listening", "Nemotron 识别").to_owned()
             }
-            LocalModel::Asr(AsrModel::Cohere) => tr(
+            LocalModel::Asr(AsrModel::Cohere) => tr!(
                 "Écoute Cohere Transcribe",
                 "Cohere Transcribe listening",
                 "Cohere Transcribe 识别",
             )
             .to_owned(),
-            LocalModel::Asr(AsrModel::CohereNano) => tr(
+            LocalModel::Asr(AsrModel::CohereNano) => tr!(
                 "Écoute Cohere Transcribe Nano",
                 "Cohere Transcribe Nano listening",
                 "Cohere Transcribe Nano 识别",
             )
             .to_owned(),
-            LocalModel::Asr(AsrModel::Silero) => tr(
+            LocalModel::Asr(AsrModel::Silero) => tr!(
                 "Détection de la parole (Silero)",
                 "Speech detection (Silero)",
                 "语音检测（Silero）",
             )
             .to_owned(),
-            LocalModel::Asr(AsrModel::Speakers) => tr(
+            LocalModel::Asr(AsrModel::Speakers) => tr!(
                 "Empreinte de voix (TitaNet)",
                 "Voice print (TitaNet)",
                 "声纹（TitaNet）",
             )
             .to_owned(),
-            LocalModel::Asr(AsrModel::Diarizer) => tr(
+            LocalModel::Asr(AsrModel::Diarizer) => tr!(
                 "Suivi des voix (Nemotron 3 Diarization)",
                 "Voice tracking (Nemotron 3 Diarization)",
                 "说话人跟踪（Nemotron 3 Diarization）",
             )
             .to_owned(),
-            LocalModel::D3Mini => tr("Modèle d3-mini", "d3-mini model", "d3-mini 模型").to_owned(),
+            LocalModel::D3Mini => tr!("Modèle d3-mini", "d3-mini model", "d3-mini 模型").to_owned(),
             LocalModel::LlamaCpp => {
-                tr("Serveur llama.cpp", "llama.cpp server", "llama.cpp 服务器").to_owned()
+                tr!("Serveur llama.cpp", "llama.cpp server", "llama.cpp 服务器").to_owned()
             }
             LocalModel::HyMt3 => {
-                tr("Traduction Hy-MT3", "Hy-MT3 translation", "Hy-MT3 翻译").to_owned()
+                tr!("Traduction Hy-MT3", "Hy-MT3 translation", "Hy-MT3 翻译").to_owned()
             }
             LocalModel::PocketLanguage(l) => {
                 let lang = pocket_in(l);
-                tr(
+                tr!(
                     format!("Voix Pocket, {lang}"),
                     format!("Pocket voice, {lang}"),
                     format!("Pocket 语音，{lang}"),
@@ -148,7 +148,7 @@ impl LocalModel {
             }
             LocalModel::PocketVoice(l, v) => {
                 let (lang, name) = (pocket_in(l), voxbridge_pocket::voice_label(v));
-                tr(
+                tr!(
                     format!("Voix Pocket {name}, {lang}"),
                     format!("Pocket voice {name}, {lang}"),
                     format!("Pocket 语音 {name}，{lang}"),
@@ -275,7 +275,7 @@ impl LocalModel {
                 Some("Hugging Face, handy-computer/Nemotron-3-Diarization-gguf (OpenMDW-1.1)")
             }
             LocalModel::D3Mini => Some("Hugging Face, ggml-org/vllm-d3-mini-GGUF (Apache-2.0)"),
-            LocalModel::LlamaCpp => Some(crate::i18n::tr(
+            LocalModel::LlamaCpp => Some(crate::i18n::tr!(
                 "GitHub, llama.cpp officiel b11815, version Vulkan (MIT)",
                 "GitHub, official llama.cpp b11815, Vulkan build (MIT)",
                 "GitHub，官方 llama.cpp b11815，Vulkan 版本（MIT）",
@@ -581,7 +581,7 @@ impl VoxApp {
             && (LocalModel::INCOMING_LOCAL.contains(&model)
                 || model.pocket_language().is_some_and(|l| Some(l) == target) && same_voice)
         {
-            return Some(crate::i18n::tr(
+            return Some(crate::i18n::tr!(
                 "Le son d'une appli est traduit avec : l'arrêter d'abord.",
                 "An app's sound is being translated with it: stop that first.",
                 "正在用它翻译应用声音：请先停止。",
@@ -597,7 +597,7 @@ impl VoxApp {
                 }
         });
         if reading_voice && self.reading.running() {
-            return Some(crate::i18n::tr(
+            return Some(crate::i18n::tr!(
                 "Une lecture est en cours : l'arrêter d'abord.",
                 "A reading is under way: stop it first.",
                 "正在朗读：请先停止。",
@@ -608,12 +608,12 @@ impl VoxApp {
             // variante n'est supprimée pendant qu'Hibiki traduit.
             LocalModel::Hibiki(_) => (self.outgoing.running()
                 && self.cfg.outgoing.flow.engine == EngineKind::Hibiki)
-                .then_some(crate::i18n::tr(
+                .then_some(crate::i18n::tr!(
                     "Hibiki traduit en ce moment : l'arrêter d'abord.",
                     "Hibiki is translating right now: stop it first.",
                     "Hibiki 正在翻译：请先停止。",
                 )),
-            LocalModel::Voice(_) => self.reading.running().then_some(crate::i18n::tr(
+            LocalModel::Voice(_) => self.reading.running().then_some(crate::i18n::tr!(
                 "Une lecture est en cours : l'arrêter d'abord.",
                 "A reading is under way: stop it first.",
                 "正在朗读：请先停止。",
@@ -623,7 +623,7 @@ impl VoxApp {
                 if self.dictation.running() && used {
                     Some(dictation_uses())
                 } else {
-                    self.subtitles_use(m).then_some(crate::i18n::tr(
+                    self.subtitles_use(m).then_some(crate::i18n::tr!(
                         "Les sous-titres s'en servent : les arrêter d'abord.",
                         "The subtitles use it: stop them first.",
                         "字幕正在使用它：请先停止字幕。",
@@ -631,7 +631,7 @@ impl VoxApp {
                 }
             }
             LocalModel::D3Mini => {
-                (self.assistant.busy() && self.triage_runs_d3_mini()).then_some(crate::i18n::tr(
+                (self.assistant.busy() && self.triage_runs_d3_mini()).then_some(crate::i18n::tr!(
                     "Le tri de l'assistant s'en sert : l'arrêter d'abord.",
                     "The assistant's triage uses it: stop it first.",
                     "助手的筛选正在使用它：请先停止。",
@@ -640,7 +640,7 @@ impl VoxApp {
             LocalModel::HyMt3 if self.dictation_translates() => Some(dictation_uses()),
             LocalModel::HyMt3 => self
                 .subtitles_translate_locally()
-                .then_some(crate::i18n::tr(
+                .then_some(crate::i18n::tr!(
                     "Les sous-titres s'en servent : les arrêter d'abord.",
                     "The subtitles use it: stop them first.",
                     "字幕正在使用它：请先停止字幕。",
@@ -658,14 +658,14 @@ impl VoxApp {
             LocalModel::LlamaCpp if self.dictation_translates() => Some(dictation_uses()),
             LocalModel::LlamaCpp => {
                 if self.subtitles_translate_locally() {
-                    Some(crate::i18n::tr(
+                    Some(crate::i18n::tr!(
                         "Les sous-titres s'en servent : les arrêter d'abord.",
                         "The subtitles use it: stop them first.",
                         "字幕正在使用它：请先停止字幕。",
                     ))
                 } else {
                     (self.assistant.busy() && self.triage_runs_d3_mini()).then_some(
-                        crate::i18n::tr(
+                        crate::i18n::tr!(
                             "Le tri de l'assistant s'en sert : l'arrêter d'abord.",
                             "The assistant's triage uses it: stop it first.",
                             "助手的筛选正在使用它：请先停止。",
@@ -769,16 +769,16 @@ impl VoxApp {
         let answer = crate::kit::confirm(
             ctx,
             "supprimer-modele-local",
-            &tr(
+            &tr!(
                 format!("Supprimer « {title} » ?"),
                 format!("Delete “{title}”?"),
                 format!("删除“{title}”？"),
             ),
-            tr("Supprimer", "Delete", "删除"),
+            tr!("Supprimer", "Delete", "删除"),
             |ui| {
                 crate::kit::modal_text(
                     ui,
-                    &tr(
+                    &tr!(
                         format!("{freed} seront libérés sur le disque."),
                         format!("{freed} will be freed on disk."),
                         format!("将释放 {freed} 磁盘空间。"),
@@ -788,13 +788,13 @@ impl VoxApp {
                 let after = match (&foreign, &again) {
                     (Some(path), _) => {
                         let path = home_relative(path);
-                        tr(
+                        tr!(
                             format!("La copie d'un autre programme servira ensuite ({path})."),
                             format!("Another program's copy will be used afterwards ({path})."),
                             format!("之后将使用其他程序的副本（{path}）。"),
                         )
                     }
-                    (None, Some(size)) => tr(
+                    (None, Some(size)) => tr!(
                         format!("Pour s'en servir de nouveau, il faudra le télécharger ({size})."),
                         format!("To use it again, you will have to download it ({size})."),
                         format!("如需再次使用，需要重新下载（{size}）。"),
@@ -809,7 +809,7 @@ impl VoxApp {
                 {
                     crate::kit::modal_warning(
                         ui,
-                        &tr(
+                        &tr!(
                             format!(
                                 "En service dans : {pages}. Elles ne pourront plus s'en servir avant un nouveau téléchargement."
                             ),
@@ -830,7 +830,7 @@ impl VoxApp {
                 if shared {
                     crate::kit::modal_text(
                         ui,
-                        tr(
+                        tr!(
                             "Les fichiers communs avec l'autre version de Hibiki restent.",
                             "The files shared with the other Hibiki version stay.",
                             "与另一 Hibiki 版本共用的文件会保留。",
@@ -852,7 +852,7 @@ impl VoxApp {
                     let freed = crate::i18n::size(freed);
                     self.local_models.notices.insert(
                         model,
-                        tr(
+                        tr!(
                             format!("Supprimé : {freed} libérés."),
                             format!("Deleted: {freed} freed."),
                             format!("已删除：释放了 {freed}。"),
@@ -937,7 +937,7 @@ fn pocket_voice_serves(
 
 /// Pourquoi un modèle de la dictée en marche reste là.
 fn dictation_uses() -> &'static str {
-    crate::i18n::tr(
+    crate::i18n::tr!(
         "La dictée s'en sert : la désactiver d'abord.",
         "Dictation uses it: turn dictation off first.",
         "听写正在使用它：请先关闭听写。",

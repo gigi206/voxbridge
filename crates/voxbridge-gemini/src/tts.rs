@@ -41,7 +41,7 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum TtsError {
-    #[error("{}", tr("lecture annulée", "reading cancelled", "朗读已取消"))]
+    #[error("{}", tr!("lecture annulée", "reading cancelled", "朗读已取消"))]
     Cancelled,
     #[error("{}", quota_reached(.message))]
     RateLimited {
@@ -60,7 +60,7 @@ pub enum TtsError {
 }
 
 fn quota_reached(message: &str) -> String {
-    tr(
+    tr!(
         format!("quota Gemini atteint : {message}"),
         format!("Gemini quota reached: {message}"),
         format!("Gemini 配额已用完：{message}"),
@@ -120,7 +120,7 @@ pub fn parse_event(data: &str) -> Result<SseEvent, TtsError> {
         Some("interaction.completed") => Ok(SseEvent::Completed),
         Some("error") => Ok(SseEvent::Error(event.error.map_or_else(
             || {
-                tr(
+                tr!(
                     "erreur sans détail",
                     "error without details",
                     "无详细信息的错误",
@@ -323,7 +323,7 @@ pub fn speak(
         }
     }
     Err(TtsError::Network(
-        tr(
+        tr!(
             "flux interrompu avant la fin",
             "stream cut before the end",
             "数据流在结束前中断",
@@ -401,7 +401,7 @@ pub fn list_voices(api_key: &str, languages: &[&str]) -> Result<Vec<Voice>, TtsE
             return Err(http_error(status, &redact(&body, api_key)));
         }
         let page: VoicePage = serde_json::from_str(&body).map_err(|e| {
-            TtsError::Protocol(tr(
+            TtsError::Protocol(tr!(
                 format!("liste des voix : {e}"),
                 format!("voice list: {e}"),
                 format!("语音列表：{e}"),
@@ -421,7 +421,7 @@ pub fn list_voices(api_key: &str, languages: &[&str]) -> Result<Vec<Voice>, TtsE
         }
     }
     Err(TtsError::Protocol(
-        tr(
+        tr!(
             "liste des voix sans fin",
             "endless voice list",
             "语音列表没有结尾",
