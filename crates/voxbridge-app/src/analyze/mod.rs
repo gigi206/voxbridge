@@ -27,8 +27,8 @@ use crate::subtitles::lane::{assign, attribute, heard, print_of};
 use crate::subtitles::listening::installed;
 use crate::subtitles::local_translation::LocalTranslator;
 
-/// Plus longue phrase transcrite d'un bloc (s) : au-delà, elle est coupée.
-const MAX_PHRASE: f32 = 15.0;
+/// Lots de suite non transcrits avant d'abandonner (service en panne).
+const GIVE_UP: usize = 3;
 /// Le suivi précis des voix lit tout le fichier ; au plus ce temps.
 const SPEAKERS_LIMIT: Duration = Duration::from_secs(1800);
 /// Dernières traductions attendues, au plus.
@@ -82,10 +82,11 @@ fn name_of(path: &Path) -> String {
     )
 }
 
-/// Phrases de `samples` (Silero) : bornes en échantillons.
+/// Phrases de `samples` (Silero, réglé comme les sous-titres) : bornes en
+/// échantillons.
 fn phrases(samples: &[f32]) -> Result<Vec<Range<usize>>, String> {
     let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
-    let mut vad = Vad::load(&silero, local::SUBTITLE_SILENCE, MAX_PHRASE)?;
+    let mut vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
     let mut out = Vec::new();
     let mut keep = |events: &[VadEvent]| {
         for event in events {
@@ -239,14 +240,7 @@ fn transcribe(
             tell_apart(read, speakers, transcript, cancel, report)?;
         }
     }
-    // Les phrases de tous les fichiers, dans l'ordre du temps.
-    let mut order: Vec<(usize, Range<usize>)> = reads
-        .iter()
-        .enumerate()
-        .flat_map(|(i, r)| r.phrases.iter().map(move |p| (i, p.clone())))
-        .collect();
-    order.sort_by_key(|(i, r)| (r.start, *i));
-    let total = order.len();
+    let total: usize = reads.iter().map(|r| r.phrases.len()).sum();
     if total == 0 || cancelled() {
         return Ok(0);
     }
@@ -257,34 +251,69 @@ fn transcribe(
         .as_ref()
         .map(LocalTranslator::start)
         .transpose()?;
-    // Voix de chaque phrase, par son numéro.
-    let voices: Vec<Voice> = order.iter().map(|(i, _)| reads[*i].voice).collect();
-    let mut written = 0;
-    for (id, (i, range)) in order.iter().enumerate() {
+    // Les lots de phrases de tous les fichiers, dans l'ordre du temps.
+    let mut order: Vec<(usize, Range<usize>)> = reads
+        .iter()
+        .enumerate()
+        .flat_map(|(i, r)| engine.groups(&r.phrases).into_iter().map(move |g| (i, g)))
+        .collect();
+    order.sort_by_key(|(i, g)| (reads[*i].phrases[g.start].start, *i));
+    // Voix de chaque phrase écrite, par son numéro.
+    let mut voices: Vec<Voice> = Vec::new();
+    let (mut done, mut failures, mut lost) = (0, 0, 0);
+    for (i, group) in order {
         if cancelled() {
             break;
         }
-        report(Progress::Transcribing { done: id, total });
-        let text = engine.transcribe(&reads[*i].samples[range.clone()], &job.language)?;
-        let text = text.trim();
-        if !text.is_empty() {
-            written += 1;
-            let event = SttEvent::Final {
-                id: id as u64,
-                text: text.to_owned(),
-                start: Some(seconds(range.start)),
-                end: Some(seconds(range.end)),
-                provisional: false,
-            };
-            match &translator {
-                Some(translator) => translator.feed(vec![event]),
-                None => write(transcript, &voices, vec![event]),
+        report(Progress::Transcribing { done, total });
+        let size = group.len();
+        done += size;
+        let read = &reads[i];
+        let heard = engine.recording(&read.samples, &read.phrases, group, &job.language);
+        let events = match heard {
+            Ok(phrases) => {
+                failures = 0;
+                phrases
+                    .into_iter()
+                    .filter(|(_, text)| !text.trim().is_empty())
+                    .map(|(range, text)| {
+                        voices.push(read.voice);
+                        SttEvent::Final {
+                            id: voices.len() as u64 - 1,
+                            text: text.trim().to_owned(),
+                            start: Some(seconds(range.start)),
+                            end: Some(seconds(range.end)),
+                            provisional: false,
+                        }
+                    })
+                    .collect()
             }
-        }
-        if let Some(translator) = &translator {
-            write(transcript, &voices, translator.poll());
+            Err(e) => {
+                failures += 1;
+                lost += size;
+                if failures == GIVE_UP {
+                    return Err(e);
+                }
+                report(Progress::Notice(e));
+                Vec::new()
+            }
+        };
+        match &translator {
+            Some(translator) => {
+                translator.feed(events);
+                write(transcript, &voices, translator.poll());
+            }
+            None => write(transcript, &voices, events),
         }
     }
+    if lost > 0 {
+        report(Progress::Notice(tr(
+            format!("Phrases non transcrites : {lost}."),
+            format!("Sentences not transcribed: {lost}."),
+            format!("未能转写的句子：{lost}。"),
+        )));
+    }
+    let written = voices.len();
     if let Some(translator) = translator {
         report(Progress::Translating);
         let failed = translator.untranslated();

@@ -3,11 +3,13 @@
 //! l'énoncé entier au relâchement ([`crate::services::audio`]). Les relais
 //! reprennent l'énoncé gardé, dans l'ordre, quand l'écoute échoue.
 
+use std::ops::Range;
+
 use voxbridge_core::catalog::{EngineId, GeminiFamily, Pick};
 use voxbridge_core::config::{Lang, LocalAsr, ServiceConfig};
 use voxbridge_core::stt::STT_RATE;
 
-use super::local::{self, LocalEngine};
+use super::local::{self, LocalEngine, surroundings};
 use crate::i18n::tr;
 use crate::secrets;
 use crate::services::audio::AudioService;
@@ -173,6 +175,34 @@ impl Batch {
             )
             .to_owned()),
             Listener::Unavailable { why, .. } => Err(why.clone()),
+        }
+    }
+
+    /// Enregistrement : lots de phrases lues ensemble, et leur texte (voir
+    /// [`LocalEngine::groups`]) ; un service les lit une à une.
+    pub(crate) fn groups(&self, phrases: &[Range<usize>]) -> Vec<Range<usize>> {
+        match self {
+            Self::Local(engine) => engine.groups(phrases),
+            Self::Service(_) => (0..phrases.len()).map(|i| i..i + 1).collect(),
+        }
+    }
+
+    pub(crate) fn recording(
+        &self,
+        samples: &[f32],
+        phrases: &[Range<usize>],
+        group: Range<usize>,
+        lang: &Lang,
+    ) -> Result<Vec<(Range<usize>, String)>, String> {
+        match self {
+            Self::Local(engine) => engine.recording(samples, phrases, group, lang),
+            Self::Service(hosted) => group
+                .map(|i| {
+                    let heard = surroundings(phrases, i, samples.len());
+                    let text = hosted.transcribe(&samples[heard], lang)?;
+                    Ok((phrases[i].clone(), text))
+                })
+                .collect(),
         }
     }
 

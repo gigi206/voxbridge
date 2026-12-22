@@ -1,6 +1,7 @@
 //! Moteurs locaux de la dictée : Nemotron (flux, texte dès le relâchement) et
 //! Cohere (morceaux transcrits pendant l'appui, découpés par Silero).
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -45,13 +46,56 @@ impl LocalEngine {
                 worker
                     .submit(vec![0.0; STT_RATE as usize], "fr", true)
                     .recv()
-                    .map_err(|_| {
-                        tr("Cohere arrêté", "Cohere stopped", "Cohere 已停止").to_owned()
-                    })??;
+                    .map_err(|_| local::cohere_stopped())??;
                 LocalEngine::Cohere { worker, silero }
             }
         };
         Ok((engine, t.elapsed()))
+    }
+
+    /// Enregistrement : lots de phrases voisines lues ensemble (indices dans
+    /// `phrases`). Nemotron les lit d'un seul flux, Cohere une à une.
+    pub(crate) fn groups(&self, phrases: &[Range<usize>]) -> Vec<Range<usize>> {
+        match self {
+            LocalEngine::Nemotron(_) => local::groups(phrases),
+            LocalEngine::Cohere { .. } => (0..phrases.len()).map(|i| i..i + 1).collect(),
+        }
+    }
+
+    /// Texte de chaque phrase de `phrases[group]` dans le son entier.
+    pub(crate) fn recording(
+        &self,
+        samples: &[f32],
+        phrases: &[Range<usize>],
+        group: Range<usize>,
+        lang: &Lang,
+    ) -> Result<Vec<(Range<usize>, String)>, String> {
+        match self {
+            LocalEngine::Nemotron(model) => {
+                let lang = language(self.kind(), lang)?;
+                Ok(local::nemotron_phrases(
+                    model,
+                    &lang,
+                    samples,
+                    &phrases[group],
+                ))
+            }
+            // Cohere reçoit la phrase élargie, sans second découpage.
+            LocalEngine::Cohere { worker, .. } => {
+                let lang = language(self.kind(), lang)?;
+                group
+                    .map(|i| {
+                        let range = phrases[i].clone();
+                        let heard = surroundings(phrases, i, samples.len());
+                        let text = worker
+                            .submit(samples[heard].to_vec(), &lang, true)
+                            .recv()
+                            .map_err(|_| local::cohere_stopped())??;
+                        Ok((range, text))
+                    })
+                    .collect()
+            }
+        }
     }
 
     pub(crate) fn name(&self) -> &'static str {
@@ -99,6 +143,14 @@ impl Drop for LocalEngine {
             worker.stop();
         }
     }
+}
+
+/// Audio à lire pour la phrase `i` d'un enregistrement (voir
+/// [`local::widened`]).
+pub(crate) fn surroundings(phrases: &[Range<usize>], i: usize, len: usize) -> Range<usize> {
+    let previous = i.checked_sub(1).map(|p| phrases[p].end);
+    let next = phrases.get(i + 1).map(|p| p.start);
+    local::widened(&phrases[i], previous, next, len)
 }
 
 /// Code de `lang` pour ce moteur, ou pourquoi il ne peut pas la transcrire.

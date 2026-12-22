@@ -16,7 +16,7 @@ use voxbridge_core::stt::{STT_RATE, SttEvent, join_segments};
 use crate::asr::{CohereWorker, Nemotron, NemotronStream, Vad, VadEvent};
 
 /// Le fil de Cohere s'est arrêté avant de rendre son texte.
-fn cohere_stopped() -> String {
+pub fn cohere_stopped() -> String {
     tr("Cohere arrêté", "Cohere stopped", "Cohere 已停止").to_owned()
 }
 
@@ -149,6 +149,82 @@ fn cut_at(text: &str, words: &[(usize, usize)], at: usize) -> usize {
         .iter()
         .find(|(_, time)| *time >= at + WORD_LAG)
         .map_or(text.len(), |(byte, _)| *byte)
+}
+
+/// Écart à partir duquel Nemotron repart d'un flux neuf sur un enregistrement,
+/// et durée au-delà de laquelle un flux est fermé à la pause suivante.
+const GROUP_PAUSE: usize = RATE * 2;
+const GROUP_LEN: usize = RATE * 60;
+
+/// Enregistrement : phrases voisines que Nemotron lit d'un seul flux (indices
+/// dans `phrases`, triées par début).
+pub fn groups(phrases: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut groups = Vec::new();
+    let mut first = 0;
+    for i in 1..=phrases.len() {
+        if i == phrases.len()
+            || phrases[i].start.saturating_sub(phrases[i - 1].end) >= GROUP_PAUSE
+            || (phrases[i].end.saturating_sub(phrases[first].start) > GROUP_LEN
+                && phrases[i].start > phrases[i - 1].end)
+        {
+            groups.push(first..i);
+            first = i;
+        }
+    }
+    groups
+}
+
+/// Texte de chacune des phrases voisines `phrases` de `samples`, lues d'un seul
+/// flux : Nemotron garde son contexte, puis le texte est réparti aux mots
+/// datés. Une phrase sans aucun mot n'est pas rendue.
+pub fn nemotron_phrases(
+    model: &Arc<Nemotron>,
+    lang: &str,
+    samples: &[f32],
+    phrases: &[Range<usize>],
+) -> Vec<(Range<usize>, String)> {
+    let (Some(first), Some(last)) = (phrases.first(), phrases.last()) else {
+        return Vec::new();
+    };
+    let from = first.start.saturating_sub(PRE_ROLL);
+    let to = (last.end + MARGIN_AFTER).min(samples.len());
+    let mut stream = NemotronStream::new(model.clone(), lang);
+    for chunk in samples[from.min(to)..to].chunks(RATE / 10) {
+        stream.accept(chunk);
+    }
+    let (text, words) = stream.finish_words();
+    let whole = Ended {
+        id: 0,
+        range: first.start..last.end,
+        words: stream_words(words, from),
+        text,
+        cut_before: false,
+        cut_after: false,
+    };
+    split_text(&whole, phrases)
+        .into_iter()
+        .filter(|(_, text)| !text.is_empty())
+        .collect()
+}
+
+/// Enregistrement : audio à donner à un moteur qui lit une phrase à la fois,
+/// élargi d'une avance et d'une traîne sans dépasser le milieu de l'écart avec
+/// la phrase d'avant (`previous_end`) et celle d'après (`next_start`).
+pub fn widened(
+    range: &Range<usize>,
+    previous_end: Option<usize>,
+    next_start: Option<usize>,
+    len: usize,
+) -> Range<usize> {
+    let mut start = range.start.saturating_sub(MARGIN_BEFORE);
+    if let Some(end) = previous_end {
+        start = start.max(end.midpoint(range.start).min(range.start));
+    }
+    let mut end = range.end + MARGIN_AFTER;
+    if let Some(next) = next_start {
+        end = end.min(range.end.midpoint(next).max(range.end));
+    }
+    start.min(len)..end.min(len)
 }
 
 /// Segment en attente de Cohere, en autant de parties que de voix.
@@ -982,6 +1058,37 @@ mod tests {
             Some(5 * RATE - WORD_LAG)
         );
         assert_eq!(sentence_start(text, &words, RATE..4 * RATE), None);
+    }
+
+    #[test]
+    fn a_recording_is_read_in_groups_cut_at_pauses() {
+        let s = |a: usize, b: usize| a * RATE..b * RATE;
+        assert_eq!(groups(&[]), Vec::<Range<usize>>::new());
+        // Pause de 3 s : deux flux.
+        assert_eq!(groups(&[s(0, 4), s(5, 9), s(12, 15)]), vec![0..2, 2..3]);
+        // Flux trop long : fermé à une pause, jamais entre deux voix collées.
+        assert_eq!(
+            groups(&[s(0, 30), s(31, 59), s(59, 70), s(71, 80)]),
+            vec![0..3, 3..4]
+        );
+    }
+
+    #[test]
+    fn a_sentence_is_widened_up_to_the_middle_of_the_gap() {
+        let range = 2 * RATE..3 * RATE;
+        let alone = widened(&range, None, None, 10 * RATE);
+        assert_eq!(alone, range.start - MARGIN_BEFORE..range.end + MARGIN_AFTER);
+        // Voisines collées (changement de voix) : aucune marge.
+        let tight = widened(&range, Some(range.start), Some(range.end), 10 * RATE);
+        assert_eq!(tight, range);
+        let near = widened(
+            &range,
+            Some(range.start - 1000),
+            Some(range.end + 1000),
+            10 * RATE,
+        );
+        assert_eq!(near, range.start - 500..range.end + 500);
+        assert_eq!(widened(&(0..RATE), None, None, RATE), 0..RATE);
     }
 
     #[test]
