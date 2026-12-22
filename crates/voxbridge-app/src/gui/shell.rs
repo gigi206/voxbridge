@@ -10,6 +10,7 @@ use voxbridge_core::config::{InterfaceLanguage, OverlayPosition, OverlaySize, Th
 use voxbridge_core::usages::{self, Sink};
 
 use super::VoxApp;
+use super::record::Asked;
 use crate::dictation::launcher;
 use crate::i18n::{self, tr};
 use crate::overlay::{Answer, AnswerState, Line, Order, OverlayError, SharedOverlay};
@@ -94,8 +95,12 @@ impl VoxApp {
             ui.add(egui::Label::new(logo).selectable(false));
             theme::title_bar_name(ui, "voxbridge");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                theme::window_buttons(ui);
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    theme::window_buttons(ui);
+                });
+                ui.add_space(6.0);
+                self.record_button(ui, Asked::Main);
             });
         });
     }
@@ -183,6 +188,8 @@ impl VoxApp {
         self.overlay_section(ui);
         ui.add_space(34.0);
         self.shortcuts_section(ui);
+        ui.add_space(34.0);
+        self.recording_section(ui);
         ui.add_space(34.0);
         self.online_usages(ui);
     }

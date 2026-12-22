@@ -11,7 +11,7 @@
 //! profil actif de chaque activité ([`Active`]), et ses réglages sont ceux de
 //! ce profil (une seule source) ; les autres vivent dans `profiles.toml`
 //! ([`Profiles`]), écrit seulement quand on crée, quitte, renomme ou
-//! supprime un profil. Services et interface restent communs.
+//! supprime un profil. Services, interface et enregistrement restent communs.
 
 use std::collections::BTreeMap;
 
@@ -274,7 +274,7 @@ impl Active {
 
 /// Sections de `settings.toml` propres à une activité : son profil les
 /// garde avec sa chaîne. Hibiki ne sert qu'à « ma voix ». Les autres
-/// (services et interface) sont communes à toutes.
+/// (services, interface et enregistrement) sont communes à toutes.
 pub fn sections(activity: Activity) -> &'static [&'static str] {
     match activity {
         Activity::MyVoice => &["outgoing", "hibiki"],
@@ -693,6 +693,16 @@ mod tests {
                 round_trips(&cfg);
             }
         }
+        for format in crate::config::RecordFormat::ALL {
+            let mut cfg = AppConfig::default();
+            cfg.recording = crate::config::RecordingConfig {
+                format,
+                opus_kbps: 64,
+                mp3_kbps: 320,
+                folder: Some("/srv/sons".into()),
+            };
+            round_trips(&cfg);
+        }
         let mut cfg = AppConfig::default();
         cfg.interface.welcomed = true;
         round_trips(&cfg);
@@ -818,7 +828,7 @@ mod tests {
     }
 
     /// Sections communes à toutes les activités : jamais dans un profil.
-    const SHARED: &[&str] = &["services", "interface"];
+    const SHARED: &[&str] = &["services", "interface", "recording"];
 
     /// Chaque section des réglages appartient à une seule activité, ou à
     /// toutes : une section nouvelle doit être classée ici ou dans

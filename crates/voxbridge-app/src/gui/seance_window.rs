@@ -15,6 +15,7 @@ use eframe::egui::{
 };
 
 use super::conversation_page::{Place, TWO_COLUMNS};
+use super::record::Asked;
 use super::subtitles::Phase;
 use super::{FRAME, VoxApp, lock_app, wake};
 use crate::i18n::tr;
@@ -180,6 +181,7 @@ impl VoxApp {
             self.subtitles.place_list();
         }
         self.seance_panels(ui, &ctx);
+        self.record_question(&ctx, Asked::Seance);
         let (place, closed, acted) = ctx.input(|i| {
             let acted = |e: &egui::Event| {
                 use egui::Event::{Key, Paste, PointerButton, Text};
@@ -308,6 +310,7 @@ impl VoxApp {
                     self.conversation_button(ui, ctx, blocked, Place::Window);
                 }
                 self.ask_button(ui);
+                self.record_button(ui, Asked::Seance);
             });
         });
     }

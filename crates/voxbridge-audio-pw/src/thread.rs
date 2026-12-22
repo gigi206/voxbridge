@@ -125,6 +125,13 @@ enum Command {
     StopSpeech(mpsc::Sender<()>),
     StopDictationMic(mpsc::Sender<()>),
     StopSubtitleMic(mpsc::Sender<()>),
+    StartRecordMic {
+        target: String,
+        rate: u32,
+        producer: rtrb::Producer<f32>,
+        reply: mpsc::Sender<Result<u32, AudioError>>,
+    },
+    StopRecordMic(u32, mpsc::Sender<()>),
     StopOutgoing(mpsc::Sender<()>),
     StopIncoming(mpsc::Sender<()>),
     StopStreams(mpsc::Sender<()>),
@@ -274,6 +281,27 @@ impl PwThread {
 
     pub fn stop_subtitle_mic(&self) -> Result<(), AudioError> {
         self.request(Command::StopSubtitleMic)
+    }
+
+    /// Capture un micro pour l'enregistrement, à côté de ceux qui l'écoutent
+    /// déjà ; autant qu'il en faut, chacun rendu par son numéro.
+    pub fn start_record_mic(
+        &self,
+        target: &str,
+        rate: u32,
+        producer: rtrb::Producer<f32>,
+    ) -> Result<u32, AudioError> {
+        let target = target.to_owned();
+        self.request(|reply| Command::StartRecordMic {
+            target,
+            rate,
+            producer,
+            reply,
+        })?
+    }
+
+    pub fn stop_record_mic(&self, id: u32) -> Result<(), AudioError> {
+        self.request(|reply| Command::StopRecordMic(id, reply))
     }
 
     /// Capture le son de l'application `app` (`application.name`) pour une
@@ -518,6 +546,10 @@ struct Mics {
     outgoing: Option<MicCapture>,
     dictation: Option<MicCapture>,
     subtitles: Option<MicCapture>,
+    /// Captures de l'enregistrement, par numéro.
+    recording: BTreeMap<u32, MicCapture>,
+    /// Numéro de la prochaine.
+    next_recording: u32,
 }
 
 impl Mics {
@@ -534,6 +566,7 @@ impl Mics {
             .iter_mut()
             .chain(self.dictation.iter_mut())
             .chain(self.subtitles.iter_mut())
+            .chain(self.recording.values_mut())
     }
 }
 
@@ -912,6 +945,39 @@ fn run(
         }
         Command::StopSubtitleMic(reply) => {
             mic_c.borrow_mut().subtitles = None;
+            let _ = reply.send(());
+        }
+        Command::StartRecordMic {
+            target,
+            rate,
+            producer,
+            reply,
+        } => {
+            let result = check_mic_target(&g.borrow(), &target).and_then(|()| {
+                let target_id = g
+                    .borrow()
+                    .nodes
+                    .values()
+                    .find(|n| n.name == target)
+                    .map(|n| n.id);
+                let id = mic_c.borrow().next_recording;
+                let (capture, _) = mic::start(
+                    &core_c,
+                    &format!("voxbridge_record_mic_{id}"),
+                    &target,
+                    target_id,
+                    rate,
+                    producer,
+                )?;
+                let mut mics = mic_c.borrow_mut();
+                mics.next_recording += 1;
+                mics.recording.insert(id, capture);
+                Ok(id)
+            });
+            let _ = reply.send(result);
+        }
+        Command::StopRecordMic(id, reply) => {
+            mic_c.borrow_mut().recording.remove(&id);
             let _ = reply.send(());
         }
         Command::StopSpeech(reply) => {

@@ -5668,6 +5668,7 @@ dependencies = [
  "voxbridge-fetch",
  "voxbridge-gemini",
  "voxbridge-hibiki",
+ "voxbridge-media",
  "voxbridge-pocket",
  "voxbridge-sherpa",
  "winit",

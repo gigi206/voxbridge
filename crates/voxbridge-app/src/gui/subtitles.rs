@@ -208,6 +208,19 @@ impl SubtitlesUi {
             .collect()
     }
 
+    /// Sons que la session écoute, ou va écouter (modèle en chargement
+    /// compris) ; aucun quand elle est arrêtée.
+    pub(super) fn heard(&self) -> Vec<Source> {
+        if !self.busy() {
+            return Vec::new();
+        }
+        self.voices
+            .iter()
+            .filter(|(voice, _)| self.states[slot(*voice)].failed.is_none())
+            .map(|(_, source)| source.clone())
+            .collect()
+    }
+
     /// Session ouverte, en cours d'ouverture ou d'arrêt.
     pub(super) fn busy(&self) -> bool {
         !matches!(self.session, Session::Idle)
@@ -486,6 +499,8 @@ impl VoxApp {
         debug_assert!(!self.seance_busy(), "séance en cours d'écriture");
         // Avant d'effacer : après, il n'y a plus rien à comparer.
         let saved = !self.seance_unsaved();
+        // L'enregistrement appartient à la séance qui s'efface.
+        self.stop_recording();
         self.seance = Seance::default();
         let s = &mut self.subtitles;
         s.recap = RecapUi::default();

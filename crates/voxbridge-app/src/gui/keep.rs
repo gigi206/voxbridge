@@ -6,7 +6,6 @@
 //! les cases cochées, moins ce que les fichiers écrits ont reçu.
 
 use std::collections::HashSet;
-use std::fs::OpenOptions;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -22,7 +21,8 @@ use super::assistant::about_reply;
 use super::assistant_page::card_kind;
 use super::conversation_page::popup_under;
 use super::subtitles::Phase;
-use crate::i18n::{colon, io_reason, tr};
+use crate::files::{create_free, documents, file_error};
+use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
 use crate::overlay::AnswerState;
@@ -218,19 +218,8 @@ fn left_out_text(recap: bool, notes: bool) -> Option<&'static str> {
     }
 }
 
-/// Dossier des enregistrements : Documents, sinon le dossier personnel.
-fn folder() -> Option<PathBuf> {
-    let dirs = directories::UserDirs::new()?;
-    Some(
-        dirs.document_dir()
-            .filter(|d| d.is_dir())
-            .unwrap_or(dirs.home_dir())
-            .to_path_buf(),
-    )
-}
-
 /// Nom d'un enregistrement : date et heure du début de la séance.
-fn file_stem(started: Option<chrono::DateTime<chrono::Local>>) -> String {
+pub(super) fn file_stem(started: Option<chrono::DateTime<chrono::Local>>) -> String {
     let stem = tr("séance", "session", "会话");
     started.map_or_else(
         || stem.to_owned(),
@@ -238,42 +227,18 @@ fn file_stem(started: Option<chrono::DateTime<chrono::Local>>) -> String {
     )
 }
 
-/// « chemin : pourquoi ».
-fn file_error(path: &Path, e: &std::io::Error) -> String {
-    format!("{}{}{}", path.display(), colon(), io_reason(e))
-}
-
 /// Écrit `content` dans `dir` sous un nom libre (`stem`.srt, `stem`-2.srt…) :
 /// jamais par-dessus un fichier existant.
 fn save_new(dir: &Path, stem: &str, ext: &str, content: &str) -> Result<PathBuf, String> {
-    for n in 1..1000 {
-        let name = if n == 1 {
-            format!("{stem}.{ext}")
-        } else {
-            format!("{stem}-{n}.{ext}")
-        };
-        let path = dir.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                return match file.write_all(content.as_bytes()) {
-                    Ok(()) => Ok(path),
-                    Err(e) => {
-                        // Un fichier tronqué ne reste pas sous ce nom.
-                        let _ = std::fs::remove_file(&path);
-                        Err(file_error(&path, &e))
-                    }
-                };
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(file_error(&path, &e)),
+    let (mut file, path) = create_free(dir, stem, ext)?;
+    match file.write_all(content.as_bytes()) {
+        Ok(()) => Ok(path),
+        Err(e) => {
+            // Un fichier tronqué ne reste pas sous ce nom.
+            let _ = std::fs::remove_file(&path);
+            Err(file_error(&path, &e))
         }
     }
-    let dir = dir.display();
-    Err(tr(
-        format!("trop de fichiers « {stem} » dans {dir}"),
-        format!("too many “{stem}” files in {dir}"),
-        format!("{dir} 中的“{stem}”文件过多"),
-    ))
 }
 
 impl VoxApp {
@@ -426,7 +391,7 @@ impl VoxApp {
                 .to_text(),
             }
         };
-        let saved = folder()
+        let saved = documents()
             .ok_or_else(crate::i18n::no_home)
             .and_then(|dir| save_new(&dir, &file_stem(started), format.extension(), &content))
             .map_err(|e| {

@@ -584,6 +584,49 @@ pub struct AppConfig {
     pub services: Vec<ServiceConfig>,
     /// Langue et apparence de l'interface.
     pub interface: InterfaceConfig,
+    /// Enregistrement du son d'une séance.
+    pub recording: RecordingConfig,
+}
+
+/// Enregistrement du son : format et dossier. L'interrupteur n'est pas gardé,
+/// l'enregistrement ne se lance jamais seul.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordingConfig {
+    pub format: RecordFormat,
+    /// Débit Opus, en kbit/s.
+    pub opus_kbps: u32,
+    /// Débit MP3, en kbit/s.
+    pub mp3_kbps: u32,
+    /// Aucun : le dossier Documents (à défaut, personnel).
+    pub folder: Option<String>,
+}
+
+impl Default for RecordingConfig {
+    fn default() -> Self {
+        Self {
+            format: RecordFormat::Opus,
+            opus_kbps: 32,
+            mp3_kbps: 128,
+            folder: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordFormat {
+    /// Le plus compact.
+    #[default]
+    Opus,
+    /// Lisible partout.
+    Mp3,
+    /// Sans perte.
+    Flac,
+}
+
+impl RecordFormat {
+    pub const ALL: [Self; 3] = [Self::Opus, Self::Mp3, Self::Flac];
 }
 
 /// Langue et apparence de l'interface.

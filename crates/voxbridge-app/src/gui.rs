@@ -43,6 +43,7 @@ mod profiles;
 mod reading;
 mod reading_page;
 mod recap;
+mod record;
 mod seance_window;
 mod shell;
 mod subtitles;
@@ -381,6 +382,8 @@ struct VoxApp {
     seance_window: seance_window::SeanceWindow,
     /// La séance enregistrée, ou à enregistrer avant de quitter.
     keep: keep::Keep,
+    /// Enregistrement du son.
+    recording: record::Recording,
 }
 
 impl VoxApp {
@@ -500,6 +503,7 @@ impl VoxApp {
             last_frames: Default::default(),
             seance_window: Default::default(),
             keep: Default::default(),
+            recording: Default::default(),
         };
         // Icône seulement avec une fenêtre X11 (sinon elle ne pourrait pas la
         // réafficher) ; affichée par la zone de notification (extension AppIndicator).
@@ -529,6 +533,7 @@ impl VoxApp {
         // plusieurs séparés par des virgules (« incoming,lancer » : l'assistant
         // sur la traduction de l'appli). Ici plutôt que dans `logic` : la
         // création a lieu même quand la fenêtre est masquée.
+        app.record_at_launch();
         let autostart = app.autostart.take().unwrap_or_default();
         for what in autostart.split(',') {
             match what.trim() {
@@ -863,6 +868,8 @@ impl VoxApp {
 
     /// Ferme voxbridge, sans plus rien demander.
     fn quit_now(&mut self, ctx: &egui::Context) {
+        // Les fichiers finis proprement avant de partir.
+        self.stop_recording();
         self.quit.store(true, Ordering::Relaxed);
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
@@ -887,6 +894,7 @@ impl Drop for VoxApp {
         self.dictation.shutdown();
         // L'assistant lit les sous-titres : arrêté avant eux.
         self.assistant.shutdown();
+        self.stop_recording();
         self.subtitles.shutdown();
         // Arrête proprement les flux (rend aux applis leur routage) avant
         // PipeWire, arrêts déjà lancés compris.
@@ -968,6 +976,7 @@ impl VoxApp {
         }
         self.drain_subtitles();
         self.sync_covered();
+        self.follow_recording();
         self.drain_assistant(ctx);
         self.drain_shortcuts(ctx);
         self.refresh_hibiki_present(false);
@@ -1099,6 +1108,7 @@ impl VoxApp {
             });
         // Fenêtres des services, ouvertes de toute page (l'accueil, une
         // chaîne sans clé).
+        self.record_question(ctx, record::Asked::Main);
         self.service_dialog(ctx);
         self.service_remove_modal(ctx);
         self.local_delete_modal(ctx);
@@ -1234,6 +1244,7 @@ impl VoxApp {
                 ),
             );
         }
+        self.record_notices(ui);
         if ui.cursor().top() > before {
             ui.add_space(12.0);
         }

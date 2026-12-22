@@ -1,0 +1,445 @@
+//! Enregistrement du son entendu par les activités en marche : sa propre
+//! capture, à côté des moteurs, un fichier par son, écrit au fil de l'eau hors
+//! du fil temps réel. Rien n'est enregistré tant que l'utilisateur n'a pas mis
+//! l'interrupteur.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use voxbridge_media::{Format, RECORD_RATE, Writer};
+
+use crate::files::{create_free, file_error};
+use crate::flows::SharedPw;
+use crate::i18n;
+use crate::subtitles::Source;
+
+/// Anneau entre la capture et l'écriture, en secondes.
+const RING_SECS: usize = 5;
+/// Rythme de l'écriture.
+const PERIOD: Duration = Duration::from_millis(50);
+/// Retard sur l'horloge au-delà duquel le fichier est complété par du silence
+/// (une appli qui se tait n'envoie rien) : les fichiers restent calés entre
+/// eux.
+const SILENCE_AFTER: Duration = Duration::from_millis(500);
+/// Retard laissé après le silence ajouté : le son qui arrive encore.
+const SILENCE_MARGIN: Duration = Duration::from_millis(100);
+
+/// Un son à enregistrer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Wanted {
+    /// Clé du son ([`Source::key`]) : un son, un fichier.
+    pub key: String,
+    /// Micro désigné (`Source::Mic(Some(_))`) ou appli.
+    pub source: Source,
+    /// Dans le nom du fichier.
+    pub label: String,
+}
+
+/// Rend la capture.
+pub(crate) type Release = Box<dyn FnOnce() + Send>;
+
+/// D'où vient le son.
+pub(crate) trait Sounds {
+    /// Capture `source` dans `producer`, mono à [`RECORD_RATE`].
+    fn capture(&self, source: &Source, producer: rtrb::Producer<f32>) -> Result<Release, String>;
+}
+
+impl Sounds for SharedPw {
+    fn capture(&self, source: &Source, producer: rtrb::Producer<f32>) -> Result<Release, String> {
+        let lock = || self.lock().unwrap_or_else(|e| e.into_inner());
+        let pw = self.clone();
+        let release: Release = match source {
+            Source::App(app) => {
+                let capture = lock()
+                    .start_app_capture(app, RECORD_RATE, producer)
+                    .map_err(|e| e.to_string())?;
+                Box::new(move || {
+                    let _ = pw
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .stop_app_capture(capture.id);
+                })
+            }
+            Source::Mic(Some(mic)) => {
+                let id = lock()
+                    .start_record_mic(mic, RECORD_RATE, producer)
+                    .map_err(|e| e.to_string())?;
+                Box::new(move || {
+                    let _ = pw
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .stop_record_mic(id);
+                })
+            }
+            Source::Mic(None) => return Err(i18n::no_mic().to_string()),
+        };
+        Ok(release)
+    }
+}
+
+/// Un fichier en cours d'écriture.
+struct Track {
+    path: PathBuf,
+    release: Option<Release>,
+    stop: Arc<AtomicBool>,
+    writing: Option<JoinHandle<std::io::Result<()>>>,
+}
+
+impl Track {
+    /// L'écriture s'est arrêtée d'elle-même (disque plein…).
+    fn broken(&self) -> bool {
+        self.writing.as_ref().is_some_and(JoinHandle::is_finished)
+    }
+
+    /// Rend la capture et écrit la fin ; l'erreur d'écriture s'il y en a eu.
+    fn close(&mut self) -> Option<String> {
+        if let Some(release) = self.release.take() {
+            release();
+        }
+        self.stop.store(true, Ordering::Release);
+        match self.writing.take()?.join() {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(file_error(&self.path, &e)),
+            Err(_) => Some(format!("{} : arrêt inattendu", self.path.display())),
+        }
+    }
+}
+
+impl Drop for Track {
+    fn drop(&mut self) {
+        if let Some(e) = self.close() {
+            eprintln!("voxbridge : {e}");
+        }
+    }
+}
+
+/// Écrit ce qui arrive de la capture jusqu'à `stop`, puis la fin.
+fn drain(
+    mut input: rtrb::Consumer<f32>,
+    mut writer: Writer,
+    stop: &AtomicBool,
+) -> std::io::Result<()> {
+    let samples = |d: Duration| (d.as_secs_f64() * f64::from(RECORD_RATE)) as u64;
+    let start = Instant::now();
+    let mut written = 0u64;
+    let mut chunk = Vec::new();
+    loop {
+        let stopping = stop.load(Ordering::Acquire);
+        chunk.clear();
+        let n = input.slots();
+        if n > 0
+            && let Ok(read) = input.read_chunk(n)
+        {
+            let (a, b) = read.as_slices();
+            chunk.extend_from_slice(a);
+            chunk.extend_from_slice(b);
+            read.commit_all();
+        }
+        // Le temps où rien n'arrive (appli muette, micro débranché).
+        let due = samples(start.elapsed());
+        let have = written + chunk.len() as u64;
+        // À la fin, jusqu'à l'instant de l'arrêt ; en route, avec de la marge
+        // pour le son qui arrive encore.
+        let silence = if stopping {
+            due.saturating_sub(have)
+        } else if due > have + samples(SILENCE_AFTER) {
+            due - have - samples(SILENCE_MARGIN)
+        } else {
+            0
+        };
+        chunk.resize(chunk.len() + silence as usize, 0.0);
+        if !chunk.is_empty() {
+            writer.write(&chunk)?;
+            written += chunk.len() as u64;
+        }
+        if stopping {
+            return writer.finish();
+        }
+        std::thread::sleep(PERIOD);
+    }
+}
+
+/// Le nom d'un son dans un nom de fichier.
+fn file_label(label: &str) -> String {
+    let clean: String = label
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => '-',
+            c => c,
+        })
+        .take(40)
+        .collect();
+    clean.trim_matches([' ', '.']).to_owned()
+}
+
+/// Un enregistrement en cours : l'interrupteur est mis.
+pub(crate) struct Recorder {
+    format: Format,
+    folder: PathBuf,
+    /// Début des noms de fichiers.
+    stem: String,
+    tracks: BTreeMap<String, Track>,
+    /// Sons dont la capture ou l'écriture a échoué : pas retentés tant qu'ils
+    /// restent demandés.
+    failed: BTreeSet<String>,
+    errors: Vec<String>,
+    /// Fichiers écrits ou en cours, dans l'ordre.
+    files: Vec<PathBuf>,
+    /// Premier son capturé.
+    since: Option<Instant>,
+}
+
+impl Recorder {
+    pub(crate) fn new(format: Format, folder: PathBuf, stem: String) -> Self {
+        Self {
+            format,
+            folder,
+            stem,
+            tracks: BTreeMap::new(),
+            failed: BTreeSet::new(),
+            errors: Vec::new(),
+            files: Vec::new(),
+            since: None,
+        }
+    }
+
+    /// Ajuste les captures à ce qui s'écoute : un son nouveau a son fichier,
+    /// un son qui n'est plus entendu ferme le sien.
+    pub(crate) fn follow(&mut self, sounds: &dyn Sounds, wanted: &[Wanted]) {
+        let done: Vec<String> = self
+            .tracks
+            .iter()
+            .filter(|(key, track)| track.broken() || !wanted.iter().any(|w| &w.key == *key))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in done {
+            if let Some(mut track) = self.tracks.remove(&key)
+                && let Some(e) = track.close()
+            {
+                self.failed.insert(key);
+                self.errors.push(e);
+            }
+        }
+        self.failed
+            .retain(|key| wanted.iter().any(|w| &w.key == key));
+        for w in wanted {
+            if self.tracks.contains_key(&w.key) || self.failed.contains(&w.key) {
+                continue;
+            }
+            match self.open(sounds, w) {
+                Ok(track) => {
+                    self.since.get_or_insert_with(Instant::now);
+                    self.files.push(track.path.clone());
+                    self.tracks.insert(w.key.clone(), track);
+                }
+                Err(e) => {
+                    self.failed.insert(w.key.clone());
+                    self.errors.push(e);
+                }
+            }
+        }
+    }
+
+    fn open(&self, sounds: &dyn Sounds, wanted: &Wanted) -> Result<Track, String> {
+        std::fs::create_dir_all(&self.folder).map_err(|e| file_error(&self.folder, &e))?;
+        let stem = format!("{}-{}", self.stem, file_label(&wanted.label));
+        let (file, path) = create_free(&self.folder, &stem, self.format.extension())?;
+        // Rien ne reste d'un fichier qui n'a pas commencé.
+        let dropped = |e: String, path: &Path| {
+            let _ = std::fs::remove_file(path);
+            e
+        };
+        let writer =
+            Writer::create(file, self.format).map_err(|e| dropped(file_error(&path, &e), &path))?;
+        let (producer, input) = rtrb::RingBuffer::new(RECORD_RATE as usize * RING_SECS);
+        let release = sounds
+            .capture(&wanted.source, producer)
+            .map_err(|e| dropped(e, &path))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut track = Track {
+            path,
+            release: Some(release),
+            stop: stop.clone(),
+            writing: None,
+        };
+        track.writing = Some(
+            std::thread::Builder::new()
+                .name("enregistrement".into())
+                .spawn(move || drain(input, writer, &stop))
+                .map_err(|e| e.to_string())?,
+        );
+        Ok(track)
+    }
+
+    /// Ferme tous les fichiers ; les rend, avec les erreurs.
+    pub(crate) fn finish(mut self) -> (Vec<PathBuf>, Vec<String>) {
+        for (_, mut track) in std::mem::take(&mut self.tracks) {
+            if let Some(e) = track.close() {
+                self.errors.push(e);
+            }
+        }
+        (self.files, self.errors)
+    }
+
+    /// Fichiers en cours d'écriture.
+    pub(crate) fn live(&self) -> usize {
+        self.tracks.len()
+    }
+
+    /// Depuis quand du son s'enregistre.
+    pub(crate) fn since(&self) -> Option<Instant> {
+        self.since
+    }
+
+    pub(crate) fn errors(&self) -> &[String] {
+        &self.errors
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::f32::consts::TAU;
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+
+    /// Fausse capture : envoie 0,2 s d'un la, puis se tait.
+    #[derive(Default)]
+    struct Fake {
+        released: Arc<AtomicUsize>,
+        asked: RefCell<Vec<Source>>,
+        /// Appli qui refuse.
+        refuse: Option<String>,
+    }
+
+    impl Sounds for Fake {
+        fn capture(
+            &self,
+            source: &Source,
+            mut producer: rtrb::Producer<f32>,
+        ) -> Result<Release, String> {
+            self.asked.borrow_mut().push(source.clone());
+            if matches!(source, Source::App(app) if Some(app) == self.refuse.as_ref()) {
+                return Err("refus".into());
+            }
+            for i in 0..RECORD_RATE / 5 {
+                let t = i as f32 / RECORD_RATE as f32;
+                producer.push((TAU * 440.0 * t).sin() * 0.5).unwrap();
+            }
+            let released = self.released.clone();
+            Ok(Box::new(move || {
+                released.fetch_add(1, Ordering::Relaxed);
+                drop(producer);
+            }))
+        }
+    }
+
+    fn mic() -> Wanted {
+        Wanted {
+            key: "micro:a".into(),
+            source: Source::Mic(Some("a".into())),
+            label: "micro".into(),
+        }
+    }
+
+    fn app(name: &str) -> Wanted {
+        Wanted {
+            key: format!("app:{name}"),
+            source: Source::App(name.into()),
+            label: name.into(),
+        }
+    }
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("voxbridge-record-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn seconds(path: &Path) -> f64 {
+        voxbridge_media::decode(path, 16_000, &mut |_, _| true).expect("relire")
+    }
+
+    #[test]
+    fn one_file_per_sound_kept_in_step() {
+        let folder = Folder::new("un-par-son");
+        let fake = Fake::default();
+        let mut recorder = Recorder::new(Format::Flac, folder.0.clone(), "s".into());
+        recorder.follow(&fake, &[mic(), app("Fire/fox")]);
+        assert_eq!(recorder.live(), 2);
+        assert!(recorder.since().is_some());
+        // Inchangé : rien de nouveau.
+        recorder.follow(&fake, &[mic(), app("Fire/fox")]);
+        assert_eq!(fake.asked.borrow().len(), 2);
+        std::thread::sleep(Duration::from_millis(900));
+        // L'appli n'est plus entendue : sa capture est rendue, le micro reste.
+        recorder.follow(&fake, &[mic()]);
+        assert_eq!(recorder.live(), 1);
+        assert_eq!(fake.released.load(Ordering::Relaxed), 1);
+        std::thread::sleep(Duration::from_millis(600));
+        let (files, errors) = recorder.finish();
+        assert_eq!(fake.released.load(Ordering::Relaxed), 2);
+        assert!(errors.is_empty(), "{errors:?}");
+        let names: Vec<_> = files
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["s-micro.flac", "s-Fire-fox.flac"]);
+        // 0,2 s de son, puis le silence ajouté : la durée réelle.
+        let (mic_s, app_s) = (seconds(&files[0]), seconds(&files[1]));
+        assert!((1.35..=1.9).contains(&mic_s), "{mic_s}");
+        assert!((0.75..=1.3).contains(&app_s), "{app_s}");
+    }
+
+    #[test]
+    fn a_refused_sound_is_said_once_and_leaves_no_file() {
+        let folder = Folder::new("refus");
+        let fake = Fake {
+            refuse: Some("x".into()),
+            ..Fake::default()
+        };
+        let mut recorder = Recorder::new(Format::Opus(32), folder.0.clone(), "s".into());
+        recorder.follow(&fake, &[app("x")]);
+        recorder.follow(&fake, &[app("x")]);
+        assert_eq!(fake.asked.borrow().len(), 1);
+        assert_eq!(recorder.errors(), ["refus"]);
+        assert_eq!(recorder.live(), 0);
+        assert!(recorder.since().is_none());
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
+        // Disparu puis revenu : retenté.
+        recorder.follow(&fake, &[]);
+        recorder.follow(&fake, &[app("x")]);
+        assert_eq!(fake.asked.borrow().len(), 2);
+    }
+
+    #[test]
+    fn never_writes_over_a_recording() {
+        let folder = Folder::new("sans-ecraser");
+        let fake = Fake::default();
+        for _ in 0..2 {
+            let mut recorder = Recorder::new(Format::Mp3(128), folder.0.clone(), "s".into());
+            recorder.follow(&fake, &[mic()]);
+            let (files, errors) = recorder.finish();
+            assert_eq!((files.len(), errors.len()), (1, 0));
+        }
+        assert!(folder.0.join("s-micro.mp3").is_file());
+        assert!(folder.0.join("s-micro-2.mp3").is_file());
+    }
+}

@@ -326,6 +326,8 @@ pub enum Button {
     Stop,
     /// Petite action dans une ligne de liste (bordée, basse).
     Small,
+    /// Arrêter ce qui tourne, à la taille de `Small` (barre de titre).
+    SmallStop,
     /// Valider une fenêtre ou un formulaire : plein comme `Primary`, à la
     /// taille de `Quiet` qu'il côtoie.
     Confirm,
@@ -339,7 +341,7 @@ pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool)
     let p = pal();
     let (height, font) = match kind {
         Button::Quiet | Button::Confirm | Button::Danger => (32.0, semibold(13.5)),
-        Button::Small => (26.0, regular(12.5)),
+        Button::Small | Button::SmallStop => (26.0, regular(12.5)),
         Button::Primary | Button::Stop => (40.0, semibold(15.0)),
     };
     let text = if icon.is_empty() {
@@ -357,7 +359,7 @@ pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool)
         text_w
             + match kind {
                 Button::Quiet | Button::Confirm | Button::Danger => 26.0,
-                Button::Small => 18.0,
+                Button::Small | Button::SmallStop => 18.0,
                 Button::Primary | Button::Stop => 40.0,
             },
         height,
@@ -379,7 +381,7 @@ pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool)
     let hovered = enabled && resp.hovered();
     let radius = CornerRadius::same(match kind {
         Button::Quiet | Button::Confirm | Button::Danger => 8,
-        Button::Small => 6,
+        Button::Small | Button::SmallStop => 6,
         Button::Primary | Button::Stop => 10,
     });
     let (fill, stroke, fg) = match kind {
@@ -398,7 +400,7 @@ pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool)
             Stroke::new(1.0, p.border_strong),
             p.text,
         ),
-        Button::Stop | Button::Danger => (
+        Button::Stop | Button::SmallStop | Button::Danger => (
             mix(p.canvas, p.live, if hovered { 0.18 } else { 0.10 }),
             Stroke::new(1.0, mix(p.canvas, p.live, 0.7)),
             p.live,
