@@ -11,12 +11,9 @@
 //! coup. Les décalages de `voiceActivity` repartent de zéro à chaque session.
 
 use std::collections::VecDeque;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::sync::mpsc as tmpsc;
 use tokio::time::Instant;
@@ -24,35 +21,23 @@ use tokio_tungstenite::tungstenite::Message;
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 
-use crate::protocol::WS_ENDPOINT;
+use crate::live::{
+    self, BLOCK, Backoff, Connecting, FINAL_TIMEOUT, IDLE_CLOSE, Incoming, KEEP_SECONDS,
+    OPEN_TIMEOUT, OpenError, ROTATE_AFTER, incoming, message_text, next_message, poll_connecting,
+    sleep_until,
+};
 use crate::protocol::{self, ServerMessage};
-use crate::session::{self, ConnectError, WsStream, is_permanent_http, is_refusal_close, redact};
+use crate::session::{WsStream, redact};
 use crate::wording;
 
-/// Bloc envoyé : 100 ms.
-const BLOCK: usize = STT_RATE as usize / 10;
-/// Dictée : attente du texte après le relâchement (mesuré : 0,42-0,74 s).
-const FINAL_TIMEOUT: Duration = Duration::from_secs(3);
-/// Dictée : connexion gardée entre deux appuis (le serveur ferme à 60 s).
-const IDLE_CLOSE: Duration = Duration::from_secs(50);
-/// Sous-titres : nouvelle session à la première fin d'énoncé passé ce délai,
-/// d'office passé le second (limite de 10 min par session). 1 min 40 entre
-/// les deux : un énoncé de 40 s finit avant (vérifié sur 10 min de lecture).
-const ROTATE_AFTER: Duration = Duration::from_secs(8 * 60);
+/// Sous-titres : nouvelle session à la première fin d'énoncé passé
+/// [`ROTATE_AFTER`], d'office passé ce second délai (limite de 10 min par
+/// session). 1 min 40 entre les deux : un énoncé de 40 s finit avant (vérifié
+/// sur 10 min de lecture).
 const ROTATE_FORCE: Duration = Duration::from_secs(9 * 60 + 40);
-/// Audio gardé pour renvoyer l'énoncé en cours à une nouvelle session
-/// (rotation forcée, coupure) : 30 s en perdait le début (énoncé de 40 s).
-const KEEP_SECONDS: usize = 90;
-/// Ouverture entière : connexion (TLS, montée en WebSocket) et `setupComplete`,
-/// 0,25 à 0,56 s d'habitude (mesuré pour la traduction, même délai qu'elle).
-/// Le 2026-10-20, connexions TLS restées sans réponse 14 à 82 s (alors sans
-/// limite) : voie muette, sans erreur ; un nouvel essai aboutit en général.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(4);
 /// Dictée : appui sans son audible (crête sous −50 dBFS) : texte vide tout
 /// de suite (Gemini ne répond rien à du silence, vérifié).
 const SILENT_PEAK: f32 = 0.003;
-/// Reconnexion après une coupure (sous-titres) : 1 s, puis doublé jusqu'à 30 s.
-const RETRY_MAX: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscribeConfig {
@@ -121,24 +106,9 @@ impl GeminiStt {
         events: mpsc::Sender<SttEvent>,
         notify: Arc<dyn Fn() + Send + Sync>,
     ) -> std::io::Result<Self> {
-        let (tx, rx) = tmpsc::unbounded_channel();
-        std::thread::Builder::new()
-            .name("gemini-stt".into())
-            .spawn(move || {
-                let runtime = match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(runtime) => runtime,
-                    Err(e) => {
-                        let _ = events.send(SttEvent::Failed(e.to_string()));
-                        notify();
-                        return;
-                    }
-                };
-                let worker = Worker::new(api_key, config, mode, events, notify);
-                runtime.block_on(worker.run(rx));
-            })?;
+        let tx = live::spawn_worker("gemini-stt", events, notify, move |events, notify, rx| {
+            Worker::new(api_key, config, mode, events, notify).run(rx)
+        })?;
         Ok(Self { tx })
     }
 
@@ -166,124 +136,6 @@ impl Drop for GeminiStt {
     fn drop(&mut self) {
         let _ = self.tx.send(Cmd::Stop);
     }
-}
-
-type Connecting = Pin<Box<dyn Future<Output = Result<WsStream, OpenError>>>>;
-
-/// Échec d'ouverture d'une connexion. `permanent` : refus définitif de
-/// Google (clé invalide, setup refusé, HTTP 4xx hors délai, conflit et
-/// limite de débit) ; réessayer ne servirait à rien.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct OpenError {
-    pub(crate) message: String,
-    pub(crate) permanent: bool,
-}
-
-impl OpenError {
-    fn passing(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            permanent: false,
-        }
-    }
-}
-
-impl std::fmt::Display for OpenError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-/// Connexion et setup ; `Ok` au `setupComplete`, échec passé [`OPEN_TIMEOUT`].
-pub(crate) async fn open(api_key: String, setup: String) -> Result<WsStream, OpenError> {
-    open_to(WS_ENDPOINT, api_key, setup, OPEN_TIMEOUT).await
-}
-
-async fn open_to(
-    url: &str,
-    api_key: String,
-    setup: String,
-    limit: Duration,
-) -> Result<WsStream, OpenError> {
-    let deadline = Instant::now() + limit;
-    let silent = |connecting: bool| OpenError::passing(wording::no_answer_when(connecting, limit));
-    let mut ws = tokio::time::timeout_at(deadline, session::connect_to(url, &api_key))
-        .await
-        .map_err(|_| silent(true))?
-        .map_err(|e| OpenError {
-            permanent: matches!(e, ConnectError::Http { status, .. } if is_permanent_http(status)),
-            message: e.to_string(),
-        })?;
-    let answer = tokio::time::timeout_at(deadline, async {
-        ws.send(Message::text(setup)).await.map_err(|e| {
-            OpenError::passing(wording::sending_setup(&redact(&e.to_string(), &api_key)))
-        })?;
-        while let Some(message) = ws.next().await {
-            match message {
-                // Le serveur envoie ses messages en trames binaires (JSON).
-                Ok(m @ (Message::Text(_) | Message::Binary(_))) => {
-                    let text = message_text(&m);
-                    if ServerMessage::parse(&text).is_ok_and(|m| m.setup_complete.is_some()) {
-                        return Ok(());
-                    }
-                }
-                Ok(Message::Close(frame)) => {
-                    return Err(frame.map_or_else(
-                        || OpenError::passing(wording::connection_closed()),
-                        |f| OpenError {
-                            permanent: is_refusal_close(&format!("{} {}", f.code, f.reason)),
-                            message: tr!("gemini_stt.refusal", code = f.code, reason = f.reason),
-                        },
-                    ));
-                }
-                Ok(_) => {}
-                Err(e) => return Err(OpenError::passing(redact(&e.to_string(), &api_key))),
-            }
-        }
-        Err(OpenError::passing(tr!(
-            "gemini_stt.connection_closed_before_the_setup"
-        )))
-    })
-    .await;
-    match answer {
-        Ok(Ok(())) => Ok(ws),
-        Ok(Err(e)) => Err(e),
-        Err(_) => Err(silent(false)),
-    }
-}
-
-/// Ce qu'un message du serveur apporte à la transcription.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Incoming {
-    Interim(String),
-    Final(String),
-    Start(Option<f64>),
-    End(Option<f64>),
-    Complete,
-}
-
-pub(crate) fn incoming(message: &ServerMessage) -> Vec<Incoming> {
-    let mut out = Vec::new();
-    if let Some(content) = &message.server_content {
-        if let Some(t) = &content.interim_input_transcription {
-            out.push(Incoming::Interim(t.text.clone()));
-        }
-        if let Some(t) = &content.input_transcription {
-            out.push(Incoming::Final(t.text.clone()));
-        }
-        if content.generation_complete || content.turn_complete {
-            out.push(Incoming::Complete);
-        }
-    }
-    if let Some(activity) = &message.voice_activity {
-        let offset = activity.offset().map(|d| d.as_secs_f64());
-        if activity.is_start() {
-            out.push(Incoming::Start(offset));
-        } else if activity.is_end() {
-            out.push(Incoming::End(offset));
-        }
-    }
-    out
 }
 
 struct Conn {
@@ -316,7 +168,7 @@ struct Worker {
     conn: Option<Conn>,
     connecting: Option<Connecting>,
     retry_at: Option<Instant>,
-    retry_delay: Duration,
+    backoff: Backoff,
     /// Sous-titres : refus définitif de Google, plus aucune connexion.
     refused: bool,
     /// Échantillons reçus depuis le début (temps du flux).
@@ -359,7 +211,7 @@ impl Worker {
             conn: None,
             connecting: None,
             retry_at: None,
-            retry_delay: Duration::from_secs(1),
+            backoff: Backoff::default(),
             refused: false,
             fed: 0,
             recent: VecDeque::new(),
@@ -385,7 +237,7 @@ impl Worker {
     fn connect(&mut self) {
         if self.connecting.is_none() && !self.refused {
             let setup = setup_message(&self.config, self.mode);
-            self.connecting = Some(Box::pin(open(self.key.clone(), setup)));
+            self.connecting = Some(Box::pin(live::open(self.key.clone(), setup)));
         }
     }
 
@@ -406,12 +258,17 @@ impl Worker {
                     self.connecting = None;
                     self.on_connected(result).await;
                 }
-                message = next_message(&mut self.conn) => self.on_message(message).await,
+                message = next_message(self.conn.as_mut().map(|c| &mut c.ws)) => self.on_message(message).await,
                 () = sleep_until(deadline) => self.on_deadline().await,
             }
         }
-        if let Some(mut conn) = self.conn.take() {
-            let _ = conn.ws.close(None).await;
+        self.hang_up().await;
+    }
+
+    /// Ferme la connexion, s'il y en a une.
+    async fn hang_up(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            live::close(conn.ws).await;
         }
     }
 
@@ -484,10 +341,10 @@ impl Worker {
         let Some(conn) = &mut self.conn else {
             return false;
         };
-        match conn.ws.send(Message::text(text)).await {
+        match live::send(&mut conn.ws, text).await {
             Ok(()) => true,
             Err(e) => {
-                let reason = redact(&e.to_string(), &self.key);
+                let reason = redact(&e, &self.key);
                 self.lost(reason).await;
                 false
             }
@@ -579,7 +436,7 @@ impl Worker {
     async fn on_connected(&mut self, result: Result<WsStream, OpenError>) {
         match result {
             Ok(ws) => {
-                self.retry_delay = Duration::from_secs(1);
+                self.backoff.reset();
                 // Le décalage du serveur part du premier échantillon envoyé.
                 let first = match self.mode {
                     Mode::Subtitles => self.resume_from.max(self.recent_start),
@@ -608,9 +465,9 @@ impl Worker {
                     self.refused = true;
                     self.emit(SttEvent::Failed(wording::gemini(&e)));
                 } else {
-                    self.emit(SttEvent::Notice(wording::retry_in(&e, self.retry_delay)));
-                    self.retry_at = Some(Instant::now() + self.retry_delay);
-                    self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
+                    let wait = self.backoff.advance();
+                    self.emit(SttEvent::Notice(wording::retry_in(&e, wait)));
+                    self.retry_at = Some(Instant::now() + wait);
                 }
             }
         }
@@ -715,9 +572,7 @@ impl Worker {
     /// la dernière fin d'énoncé) y est renvoyé, rien n'est perdu.
     async fn rotate_session(&mut self) {
         self.rotate = false;
-        if let Some(mut conn) = self.conn.take() {
-            let _ = conn.ws.close(None).await;
-        }
+        self.hang_up().await;
         self.sent = self.resume_from.max(self.recent_start);
         self.emit(SttEvent::Notice(
             tr!("gemini_stt.gemini_new_session_10_min_limit").into(),
@@ -776,9 +631,7 @@ impl Worker {
         };
         match self.mode {
             Mode::Dictation if self.utterance.is_none() && self.idle_since + IDLE_CLOSE <= now => {
-                if let Some(mut conn) = self.conn.take() {
-                    let _ = conn.ws.close(None).await;
-                }
+                self.hang_up().await;
             }
             Mode::Subtitles if conn.opened + ROTATE_FORCE <= now => {
                 // Pas de fin d'énoncé depuis 40 s : rotation d'office.
@@ -806,109 +659,16 @@ impl Worker {
                     &reason,
                 )));
                 self.sent = self.resume_from.max(self.recent_start);
-                self.retry_at = Some(Instant::now() + self.retry_delay);
-                self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
+                self.retry_at = Some(Instant::now() + self.backoff.advance());
             }
         }
-    }
-}
-
-/// Texte JSON d'une trame (texte ou binaire).
-pub(crate) fn message_text(message: &Message) -> String {
-    match message {
-        Message::Text(text) => text.to_string(),
-        Message::Binary(bytes) => String::from_utf8_lossy(bytes).into_owned(),
-        _ => String::new(),
-    }
-}
-
-async fn poll_connecting(connecting: &mut Option<Connecting>) -> Result<WsStream, OpenError> {
-    match connecting {
-        Some(future) => future.await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn next_message(conn: &mut Option<Conn>) -> Option<Result<Message, String>> {
-    match conn {
-        Some(conn) => conn.ws.next().await.map(|r| r.map_err(|e| e.to_string())),
-        None => std::future::pending().await,
-    }
-}
-
-async fn sleep_until(deadline: Option<Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending().await,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::tests::serve_setup;
     use serde_json::Value;
-
-    #[tokio::test]
-    async fn only_a_refused_key_or_setup_is_permanent() {
-        let refused = open_to_owned(serve_setup(Err((1007, "API key not valid."))).await)
-            .await
-            .unwrap_err();
-        assert!(refused.permanent, "{refused}");
-        assert_eq!(refused.message, "refus 1007 : API key not valid.");
-        // Erreur interne de Google : passagère, nouvel essai.
-        let internal = open_to_owned(serve_setup(Err((1011, "Internal error"))).await)
-            .await
-            .unwrap_err();
-        assert!(!internal.permanent, "{internal}");
-        assert!(
-            open_to_owned(serve_setup(Ok(r#"{"setupComplete": {}}"#)).await)
-                .await
-                .is_ok()
-        );
-    }
-
-    async fn open_to_owned(url: String) -> Result<WsStream, OpenError> {
-        open_to(
-            &url,
-            "cle-de-test".into(),
-            r#"{"setup": {}}"#.into(),
-            OPEN_TIMEOUT,
-        )
-        .await
-    }
-
-    #[tokio::test]
-    async fn a_silent_server_fails_the_opening_in_time() {
-        let limit = Duration::from_millis(200);
-        let open = |url: String| async move {
-            let t = std::time::Instant::now();
-            let e = open_to(&url, "cle-de-test".into(), r#"{"setup": {}}"#.into(), limit)
-                .await
-                .unwrap_err();
-            assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
-            assert!(!e.permanent, "{e}");
-            e.message
-        };
-        // Connexion TCP acceptée, puis plus rien (pas de montée en WebSocket).
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move {
-            let (_stream, _) = listener.accept().await.unwrap();
-            std::future::pending::<()>().await;
-        });
-        assert_eq!(open(url).await, "pas de réponse à la connexion en 0,2 s");
-        // WebSocket ouvert, setup reçu, jamais de `setupComplete`.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let _setup = ws.next().await;
-            std::future::pending::<()>().await;
-        });
-        assert_eq!(open(url).await, "pas de réponse au setup en 0,2 s");
-    }
 
     fn config() -> TranscribeConfig {
         TranscribeConfig {
@@ -959,29 +719,6 @@ mod tests {
         assert_eq!(
             activity_message(false),
             r#"{"realtimeInput":{"activityEnd":{}}}"#
-        );
-    }
-
-    #[test]
-    fn incoming_items_in_server_order() {
-        let parse = |s: &str| incoming(&ServerMessage::parse(s).unwrap());
-        assert_eq!(
-            parse(
-                r#"{"serverContent": {"inputTranscription": {"text": "vont troubler la douceur de leur vie."}}}"#
-            ),
-            [Incoming::Final(
-                "vont troubler la douceur de leur vie.".into()
-            )]
-        );
-        assert_eq!(
-            parse(r#"{"serverContent": {"generationComplete": true}}"#),
-            [Incoming::Complete]
-        );
-        assert_eq!(
-            parse(
-                r#"{"serverContent": {}, "voiceActivity": {"type": "ACTIVITY_END", "audioOffset": "3.360s"}}"#
-            ),
-            [Incoming::End(Some(3.36))]
         );
     }
 }

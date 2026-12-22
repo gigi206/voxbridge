@@ -18,47 +18,30 @@
 //! dans une file. Les bornes des segments sont celles de l'appelant (exactes).
 
 use std::collections::VecDeque;
-use std::future::Future;
 use std::ops::Range;
-use std::pin::Pin;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc as tmpsc;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 
+use crate::live::{
+    self, BLOCK, Backoff, Connecting, FINAL_TIMEOUT, IDLE_CLOSE, Incoming, KEEP_SECONDS, OpenError,
+    RETRY_MAX, ROTATE_AFTER, incoming, message_text, next_message, poll_connecting, sleep_until,
+};
 use crate::protocol::{self, ServerMessage};
 use crate::session::{WsStream, redact};
-use crate::stt::{
-    Incoming, Mode, OpenError, TranscribeConfig, activity_message, incoming, message_text, open,
-    setup_message,
-};
+use crate::stt::{Mode, TranscribeConfig, activity_message, setup_message};
 use crate::wording;
 
 const RATE: usize = STT_RATE as usize;
-/// Bloc envoyé : 100 ms.
-const BLOCK: usize = RATE / 10;
-/// Attente du texte d'un tour après son `activityEnd` (mesuré : 0,25-0,8 s).
-const FINAL_TIMEOUT: Duration = Duration::from_secs(3);
-/// Connexion fermée après ce délai sans tour (le serveur ferme à 60 s).
-const IDLE_CLOSE: Duration = Duration::from_secs(50);
-/// Nouvelle session entre deux tours passé ce délai (limite de 10 min).
-const ROTATE_AFTER: Duration = Duration::from_secs(8 * 60);
-/// Audio gardé (tours en attente, renvoi après une coupure).
-const KEEP_SECONDS: usize = 90;
 const KEEP: usize = KEEP_SECONDS * RATE;
 /// Connexion figée : tour ouvert sans aucun message du serveur. Google répond
 /// à chaque `activityStart` en 10 ms (`voiceActivity`), bruit sans texte
 /// compris (sonde du 2026-10-21) ; le tour repart sur une nouvelle connexion.
 const STALL_TIMEOUT: Duration = Duration::from_secs(3);
-/// Envoi d'un message : au-delà, connexion tenue pour perdue (un envoi bloqué
-/// sur une connexion morte empêcherait aussi le chien de garde).
-const SEND_TIMEOUT: Duration = Duration::from_secs(3);
-/// Reconnexion après une coupure : 1 s, puis doublé jusqu'à 30 s.
-const RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// Ce que la file demande au pilote réseau.
 #[derive(Debug, Clone, PartialEq)]
@@ -365,24 +348,9 @@ impl GeminiTurns {
         events: mpsc::Sender<SttEvent>,
         notify: Arc<dyn Fn() + Send + Sync>,
     ) -> std::io::Result<Self> {
-        let (tx, rx) = tmpsc::unbounded_channel();
-        std::thread::Builder::new()
-            .name("gemini-tours".into())
-            .spawn(move || {
-                let runtime = match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(runtime) => runtime,
-                    Err(e) => {
-                        let _ = events.send(SttEvent::Failed(e.to_string()));
-                        notify();
-                        return;
-                    }
-                };
-                let driver = Driver::new(api_key, config, events, notify);
-                runtime.block_on(driver.run(rx));
-            })?;
+        let tx = live::spawn_worker("gemini-tours", events, notify, move |events, notify, rx| {
+            Driver::new(api_key, config, events, notify).run(rx)
+        })?;
         Ok(Self { tx })
     }
 
@@ -408,8 +376,6 @@ impl Drop for GeminiTurns {
     }
 }
 
-type Connecting = Pin<Box<dyn Future<Output = Result<WsStream, OpenError>>>>;
-
 struct Conn {
     ws: WsStream,
     opened: Instant,
@@ -424,7 +390,7 @@ struct Driver {
     turns: Turns,
     conn: Option<Conn>,
     connecting: Option<Connecting>,
-    retry_delay: Duration,
+    backoff: Backoff,
     /// Refus définitif de Google : plus aucune connexion.
     refused: bool,
     recent: VecDeque<f32>,
@@ -448,7 +414,7 @@ impl Driver {
             turns: Turns::default(),
             conn: None,
             connecting: None,
-            retry_delay: Duration::from_secs(1),
+            backoff: Backoff::default(),
             refused: false,
             recent: VecDeque::new(),
             recent_start: 0,
@@ -478,13 +444,13 @@ impl Driver {
                     self.connecting = None;
                     self.on_connected(result)
                 }
-                message = next_message(&mut self.conn) => self.on_message(message),
+                message = next_message(self.conn.as_mut().map(|c| &mut c.ws)) => self.on_message(message),
                 () = sleep_until(deadline) => self.on_deadline().await,
             };
             self.apply(actions).await;
         }
-        if let Some(mut conn) = self.conn.take() {
-            let _ = conn.ws.close(None).await;
+        if let Some(conn) = self.conn.take() {
+            live::close(conn.ws).await;
         }
     }
 
@@ -523,10 +489,10 @@ impl Driver {
                 && (c.opened + ROTATE_AFTER <= now
                     || (self.turns.is_empty() && self.idle_since + IDLE_CLOSE <= now))
         });
-        if rotate && let Some(mut conn) = self.conn.take() {
+        if rotate && let Some(conn) = self.conn.take() {
             // Entre deux tours : rien à renvoyer, la prochaine connexion
             // s'ouvrira avec le prochain tour.
-            let _ = conn.ws.close(None).await;
+            live::close(conn.ws).await;
             self.turns.lost(None);
         }
         self.turns.tick(now)
@@ -536,7 +502,7 @@ impl Driver {
         let now = Instant::now();
         match result {
             Ok(ws) => {
-                self.retry_delay = Duration::from_secs(1);
+                self.backoff.reset();
                 self.conn = Some(Conn { ws, opened: now });
                 self.turns.connected(now)
             }
@@ -548,9 +514,9 @@ impl Driver {
                 Vec::new()
             }
             Err(e) => {
-                self.emit(SttEvent::Notice(wording::retry_in(&e, self.retry_delay)));
-                self.turns.connect_failed(now + self.retry_delay);
-                self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
+                let wait = self.backoff.advance();
+                self.emit(SttEvent::Notice(wording::retry_in(&e, wait)));
+                self.turns.connect_failed(now + wait);
                 Vec::new()
             }
         }
@@ -596,8 +562,8 @@ impl Driver {
         self.emit(SttEvent::Notice(wording::connection_lost_reconnecting(
             &reason,
         )));
-        self.turns.lost(Some(Instant::now() + self.retry_delay));
-        self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
+        self.turns
+            .lost(Some(Instant::now() + self.backoff.advance()));
         Vec::new()
     }
 
@@ -607,7 +573,7 @@ impl Driver {
                 Action::Connect => {
                     if self.connecting.is_none() && !self.refused {
                         self.connecting =
-                            Some(Box::pin(open(self.key.clone(), self.setup.clone())));
+                            Some(Box::pin(live::open(self.key.clone(), self.setup.clone())));
                     }
                     true
                 }
@@ -657,31 +623,7 @@ impl Driver {
         let Some(conn) = &mut self.conn else {
             return false;
         };
-        matches!(
-            tokio::time::timeout(SEND_TIMEOUT, conn.ws.send(Message::text(text))).await,
-            Ok(Ok(()))
-        )
-    }
-}
-
-async fn poll_connecting(connecting: &mut Option<Connecting>) -> Result<WsStream, OpenError> {
-    match connecting {
-        Some(future) => future.await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn next_message(conn: &mut Option<Conn>) -> Option<Result<Message, String>> {
-    match conn {
-        Some(conn) => conn.ws.next().await.map(|r| r.map_err(|e| e.to_string())),
-        None => std::future::pending().await,
-    }
-}
-
-async fn sleep_until(deadline: Option<Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending().await,
+        live::send(&mut conn.ws, text).await.is_ok()
     }
 }
 
