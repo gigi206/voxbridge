@@ -2,6 +2,7 @@
 //! l'erreur dite dans sa langue.
 
 use std::fs::{File, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::i18n::{colon, io_reason, tr};
@@ -20,6 +21,25 @@ pub(crate) fn documents() -> Option<PathBuf> {
 /// « chemin : pourquoi ».
 pub(crate) fn file_error(path: &Path, e: &std::io::Error) -> String {
     format!("{}{}{}", path.display(), colon(), io_reason(e))
+}
+
+/// Écrit `content` dans `dir` sous un nom libre (`stem`.`ext`, `stem`-2.…) :
+/// jamais par-dessus un fichier existant ; un fichier écrit à moitié est
+/// retiré.
+pub(crate) fn save_new(
+    dir: &Path,
+    stem: &str,
+    ext: &str,
+    content: &str,
+) -> Result<PathBuf, String> {
+    let (mut file, path) = create_free(dir, stem, ext)?;
+    match file.write_all(content.as_bytes()) {
+        Ok(()) => Ok(path),
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            Err(file_error(&path, &e))
+        }
+    }
 }
 
 /// Crée dans `dir` un fichier vide sous un nom libre (`stem`.`ext`,

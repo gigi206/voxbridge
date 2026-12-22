@@ -180,6 +180,18 @@ impl ReadSettings {
         }
     }
 
+    /// Les voix d'une étape (choix puis relais), dans cette langue.
+    pub fn of_step(step: &catalog::Step, lang: &Lang, services: &[ServiceConfig]) -> Self {
+        Self {
+            voices: step
+                .picks()
+                .map(|p| ReadVoice::of(step, p, lang, services))
+                .collect(),
+            output: None,
+            chunk_chars: tts::MAX_CHUNK_CHARS,
+        }
+    }
+
     /// Seulement les voix de ce lieu (« Écouter » une voix : Gemini ne
     /// passe pas à la voix locale).
     pub fn only(mut self, place: Place) -> Self {
@@ -471,6 +483,144 @@ pub fn start(
         threads: vec![synth, feeder],
         pw,
     })
+}
+
+/// Reçoit un bloc de voix : sa fréquence et ses échantillons.
+pub(crate) type Sink<'a> = &'a mut dyn FnMut(u32, &[f32]) -> Result<(), String>;
+
+/// Synthétise `text` sans le jouer : chaque bloc (fréquence, échantillons)
+/// va à `sink` dès qu'il arrive, avec les relais et les quotas de la
+/// lecture. `stop` arrête.
+pub(crate) fn render(
+    api_key: Option<&str>,
+    text: &str,
+    settings: &ReadSettings,
+    stop: &dyn Fn() -> bool,
+    notice: &dyn Fn(String),
+    sink: Sink<'_>,
+) -> Result<(), String> {
+    let chunks = tts::split_text(text, settings.chunk_chars);
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    let first = settings
+        .voices
+        .first()
+        .ok_or_else(|| tr("aucune voix choisie", "no voice chosen", "未选择声音").to_owned())?;
+    if ready_from(&settings.voices, 0, api_key.is_some()).is_none() {
+        return Err(first.standby(api_key.is_some()).unwrap_or_default());
+    }
+    let shared = Arc::new(Shared::default());
+    let (blocks_tx, blocks) = mpsc::channel::<Block>();
+    let (events_tx, events) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let synth = {
+            let (shared, chunks) = (shared.clone(), &chunks);
+            scope.spawn(move || {
+                let send = move |event| {
+                    let _ = events_tx.send(event);
+                };
+                synthesize(api_key, chunks, settings, &shared, &blocks_tx, &send)
+            })
+        };
+        let mut failure = None;
+        loop {
+            let block = blocks.recv_timeout(POLL);
+            for event in events.try_iter() {
+                match event {
+                    ReaderEvent::Notice(message) => notice(message),
+                    ReaderEvent::NoKey { reader } => {
+                        notice(describe(&ReaderEvent::NoKey { reader }))
+                    }
+                    _ => {}
+                }
+            }
+            if stop() {
+                shared.cancel.store(true, Ordering::Relaxed);
+            }
+            match block {
+                Ok(block) => {
+                    shared
+                        .pending
+                        .fetch_sub(block.samples.len(), Ordering::Relaxed);
+                    if !shared.cancelled()
+                        && let Err(e) = sink(block.rate, &block.samples)
+                    {
+                        failure = Some(e);
+                        shared.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let synthesized = synth
+            .join()
+            .unwrap_or_else(|_| Err("synthèse interrompue".to_owned()));
+        failure.map_or(synthesized, Err)
+    })
+}
+
+/// Lecteur de blocs produits au fil de l'eau (voir [`render`]).
+pub(crate) struct Player {
+    blocks: Option<mpsc::Sender<Block>>,
+    shared: Arc<Shared>,
+    join: Option<JoinHandle<Result<bool, String>>>,
+    pw: SharedPw,
+}
+
+impl Player {
+    pub(crate) fn start(pw: SharedPw, output: Option<String>) -> Self {
+        let shared = Arc::new(Shared::default());
+        let (blocks, rx) = mpsc::channel();
+        let join = {
+            let (shared, pw) = (shared.clone(), pw.clone());
+            std::thread::spawn(move || feed(&pw, output.as_deref(), rx, &shared))
+        };
+        Self {
+            blocks: Some(blocks),
+            shared,
+            join: Some(join),
+            pw,
+        }
+    }
+
+    pub(crate) fn push(&self, rate: u32, samples: &[f32]) {
+        if let Some(blocks) = &self.blocks {
+            self.shared
+                .pending
+                .fetch_add(samples.len(), Ordering::Relaxed);
+            let _ = blocks.send(Block {
+                rate,
+                samples: samples.to_vec(),
+            });
+        }
+    }
+
+    /// Attend la fin de la lecture, ou la coupe dès que `stop` le dit.
+    pub(crate) fn finish(mut self, stop: &dyn Fn() -> bool) -> Result<(), String> {
+        self.blocks = None;
+        while self.join.as_ref().is_some_and(|j| !j.is_finished()) {
+            if stop() {
+                return Ok(());
+            }
+            std::thread::sleep(POLL);
+        }
+        match self.join.take().map(JoinHandle::join) {
+            Some(Ok(result)) => result.map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        // Abandonné en cours de lecture : le son se coupe.
+        if self.join.is_some() {
+            self.shared.cancel.store(true, Ordering::Relaxed);
+            let _ = crate::flows::lock(&self.pw).stop_speech();
+        }
+    }
 }
 
 fn local_missing() -> &'static str {

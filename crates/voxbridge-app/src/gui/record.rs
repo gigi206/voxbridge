@@ -15,7 +15,7 @@ use crate::flow_text;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
-use crate::record::{Recorder, Wanted, mic_label};
+use crate::record::{Recorder, Wanted, folder, format, mic_label};
 use crate::subtitles::Source;
 use crate::theme::{self, pal, regular};
 
@@ -37,38 +37,12 @@ pub(super) struct Recording {
     open_error: Option<String>,
 }
 
-/// Format du réglage, avec son débit.
-fn format(cfg: &RecordingConfig) -> Format {
-    // Un débit écrit à la main et hors liste : le plus proche qui existe.
-    let nearest = |wanted: u32, list: &[u32]| {
-        list.iter()
-            .copied()
-            .min_by_key(|&k| k.abs_diff(wanted))
-            .unwrap_or(wanted)
-    };
-    match cfg.format {
-        RecordFormat::Opus => Format::Opus(nearest(cfg.opus_kbps, &Format::OPUS_KBPS)),
-        RecordFormat::Mp3 => Format::Mp3(nearest(cfg.mp3_kbps, &Format::MP3_KBPS)),
-        RecordFormat::Flac => Format::Flac,
-    }
-}
-
 fn format_name(format: Format) -> String {
     match format {
         Format::Opus(k) => format!("Opus {k} kbit/s"),
         Format::Mp3(k) => format!("MP3 {k} kbit/s"),
         Format::Flac => "FLAC".to_owned(),
     }
-}
-
-/// Dossier des enregistrements : celui choisi, sinon Documents.
-pub(super) fn folder(cfg: &RecordingConfig) -> Option<PathBuf> {
-    cfg.folder
-        .as_deref()
-        .map(str::trim)
-        .filter(|f| !f.is_empty())
-        .map(PathBuf::from)
-        .or_else(documents)
 }
 
 /// Durée affichée : « 3:07 », « 1:02:09 ».
@@ -458,34 +432,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_setting_picks_a_bitrate_that_exists() {
-        let cfg = |format, opus_kbps, mp3_kbps| RecordingConfig {
-            format,
-            opus_kbps,
-            mp3_kbps,
-            folder: None,
-        };
-        assert_eq!(format(&cfg(RecordFormat::Opus, 32, 128)), Format::Opus(32));
-        assert_eq!(format(&cfg(RecordFormat::Opus, 20, 128)), Format::Opus(16));
-        assert_eq!(format(&cfg(RecordFormat::Mp3, 32, 9999)), Format::Mp3(320));
-        assert_eq!(format(&cfg(RecordFormat::Flac, 0, 0)), Format::Flac);
-    }
-
-    #[test]
     fn durations_read_like_a_clock() {
         assert_eq!(clock(0), "0:00");
         assert_eq!(clock(187), "3:07");
         assert_eq!(clock(3729), "1:02:09");
-    }
-
-    #[test]
-    fn an_empty_folder_means_documents() {
-        let mut cfg = RecordingConfig {
-            folder: Some("  ".into()),
-            ..RecordingConfig::default()
-        };
-        assert_eq!(folder(&cfg), documents());
-        cfg.folder = Some("/srv/sons".into());
-        assert_eq!(folder(&cfg), Some(PathBuf::from("/srv/sons")));
     }
 }

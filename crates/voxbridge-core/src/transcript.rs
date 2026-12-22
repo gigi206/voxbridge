@@ -827,6 +827,11 @@ impl Transcript {
     /// Nom d'un segment dans un fichier exporté, dans la langue de
     /// l'interface ; avec son activité si une autre a écrit la même voix
     /// (`shared`, de [`Self::shared_voices`]).
+    /// Qui parle, tel qu'on l'écrit dans un fichier.
+    pub fn who(&self, e: &Entry) -> String {
+        display_label(&self.label(e), false)
+    }
+
     fn exported_label(&self, e: &Entry, shared: [bool; 2]) -> String {
         let label = display_label(&self.label(e), false);
         if shared[e.voice().index()] {
@@ -933,7 +938,8 @@ fn refine_end(start: Option<f64>, engine_end: f64, ends: &[f64]) -> f64 {
         .unwrap_or(engine_end)
 }
 
-fn srt_time(t: f64) -> String {
+/// Heure d'un fichier de sous-titres : 00:01:23,456.
+pub fn srt_time(t: f64) -> String {
     let ms = (t.max(0.0) * 1000.0).round() as u64;
     format!(
         "{:02}:{:02}:{:02},{:03}",

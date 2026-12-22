@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use voxbridge_core::config::{RecordFormat, RecordingConfig};
 use voxbridge_media::{Format, RECORD_RATE, Writer};
 
-use crate::files::{create_free, file_error};
+use crate::files::{create_free, documents, file_error};
 use crate::flows::SharedPw;
 use crate::i18n::{self, tr};
 use crate::subtitles::Source;
@@ -27,6 +28,32 @@ const PERIOD: Duration = Duration::from_millis(50);
 const SILENCE_AFTER: Duration = Duration::from_millis(500);
 /// Retard laissé après le silence ajouté : le son qui arrive encore.
 const SILENCE_MARGIN: Duration = Duration::from_millis(100);
+
+/// Format du réglage, avec son débit.
+pub(crate) fn format(cfg: &RecordingConfig) -> Format {
+    // Un débit écrit à la main et hors liste : le plus proche qui existe.
+    let nearest = |wanted: u32, list: &[u32]| {
+        list.iter()
+            .copied()
+            .min_by_key(|&k| k.abs_diff(wanted))
+            .unwrap_or(wanted)
+    };
+    match cfg.format {
+        RecordFormat::Opus => Format::Opus(nearest(cfg.opus_kbps, &Format::OPUS_KBPS)),
+        RecordFormat::Mp3 => Format::Mp3(nearest(cfg.mp3_kbps, &Format::MP3_KBPS)),
+        RecordFormat::Flac => Format::Flac,
+    }
+}
+
+/// Dossier des enregistrements : celui choisi, sinon Documents.
+pub(crate) fn folder(cfg: &RecordingConfig) -> Option<PathBuf> {
+    cfg.folder
+        .as_deref()
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .map(PathBuf::from)
+        .or_else(documents)
+}
 
 /// Un son à enregistrer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -446,6 +473,31 @@ mod tests {
 
     fn seconds(path: &Path) -> f64 {
         voxbridge_media::decode(path, 16_000, &mut |_, _| true).expect("relire")
+    }
+
+    #[test]
+    fn the_setting_picks_a_bitrate_that_exists() {
+        let cfg = |format, opus_kbps, mp3_kbps| RecordingConfig {
+            format,
+            opus_kbps,
+            mp3_kbps,
+            folder: None,
+        };
+        assert_eq!(format(&cfg(RecordFormat::Opus, 32, 128)), Format::Opus(32));
+        assert_eq!(format(&cfg(RecordFormat::Opus, 20, 128)), Format::Opus(16));
+        assert_eq!(format(&cfg(RecordFormat::Mp3, 32, 9999)), Format::Mp3(320));
+        assert_eq!(format(&cfg(RecordFormat::Flac, 0, 0)), Format::Flac);
+    }
+
+    #[test]
+    fn an_empty_folder_means_documents() {
+        let mut cfg = RecordingConfig {
+            folder: Some("  ".into()),
+            ..RecordingConfig::default()
+        };
+        assert_eq!(folder(&cfg), documents());
+        cfg.folder = Some("/srv/sons".into());
+        assert_eq!(folder(&cfg), Some(PathBuf::from("/srv/sons")));
     }
 
     #[test]

@@ -627,7 +627,7 @@ impl ProfileStore {
 
 /// Écriture atomique : fichier temporaire synchronisé puis renommé ; un
 /// plantage laisse l'ancienne version ou la nouvelle, jamais un fichier tronqué.
-fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("chemin sans dossier"))?;

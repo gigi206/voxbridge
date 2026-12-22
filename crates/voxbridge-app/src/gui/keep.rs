@@ -7,8 +7,7 @@
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, RichText, Ui, vec2};
 use voxbridge_core::config::{Side, TranslatedView};
@@ -21,7 +20,7 @@ use super::assistant::about_reply;
 use super::assistant_page::card_kind;
 use super::conversation_page::popup_under;
 use super::subtitles::Phase;
-use crate::files::{create_free, documents, file_error};
+use crate::files::{documents, save_new};
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
@@ -239,20 +238,6 @@ pub(super) fn file_stem(started: Option<chrono::DateTime<chrono::Local>>) -> Str
         || stem.to_owned(),
         |t| format!("{stem}-{}", t.format("%Y-%m-%d-%Hh%M")),
     )
-}
-
-/// Écrit `content` dans `dir` sous un nom libre (`stem`.srt, `stem`-2.srt…) :
-/// jamais par-dessus un fichier existant.
-fn save_new(dir: &Path, stem: &str, ext: &str, content: &str) -> Result<PathBuf, String> {
-    let (mut file, path) = create_free(dir, stem, ext)?;
-    match file.write_all(content.as_bytes()) {
-        Ok(()) => Ok(path),
-        Err(e) => {
-            // Un fichier tronqué ne reste pas sous ce nom.
-            let _ = std::fs::remove_file(&path);
-            Err(file_error(&path, &e))
-        }
-    }
 }
 
 impl VoxApp {

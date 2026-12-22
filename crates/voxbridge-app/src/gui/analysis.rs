@@ -24,7 +24,7 @@ use voxbridge_sherpa::diarize::GPU_BUILD;
 use super::conversation_page::{CARD, Place};
 use super::keep::Then;
 use super::{VoxApp, languages, wake};
-use crate::analyze::{self, Job, Progress, Speakers};
+use crate::analyze::{self, Job, Progress, Sound, Speakers};
 use crate::dictation::listeners::Listener;
 use crate::i18n::tr;
 use crate::icons;
@@ -354,12 +354,13 @@ impl VoxApp {
     fn analysis_job(&self) -> Job {
         let a = &self.cfg.analysis;
         Job {
-            files: self
+            sounds: self
                 .analysis
                 .files
                 .iter()
-                .map(|f| (f.path.clone(), f.voice))
+                .map(|f| (Sound::File(f.path.clone()), f.voice))
                 .collect(),
+            backups: Vec::new(),
             listener: self.analysis_listener(),
             language: a.language.clone(),
             speakers: a.speakers.then_some(Speakers {
@@ -670,7 +671,7 @@ impl VoxApp {
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() > RECENT_AGE);
         if stale {
-            let dir = super::record::folder(&self.cfg.recording);
+            let dir = crate::record::folder(&self.cfg.recording);
             let found = dir.map_or_else(Vec::new, |d| recordings(&d));
             self.analysis.recent = Some((Instant::now(), found));
         }

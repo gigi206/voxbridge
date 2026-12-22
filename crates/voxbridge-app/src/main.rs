@@ -36,6 +36,7 @@ mod theme;
 mod transcribe;
 mod tray;
 mod weights_dl;
+mod workflow;
 mod x11_child;
 
 use std::time::Duration;
@@ -112,6 +113,8 @@ enum Cmd {
     /// Analyse des fichiers audio ou vidéo : sous-titres (.srt) et texte, avec
     /// les interlocuteurs et la traduction au besoin.
     Analyze(analyze::cli::AnalyzeArgs),
+    /// Workflows composés par l'utilisateur, depuis le terminal.
+    Workflow(workflow::cli::WorkflowArgs),
     /// Sous-titres d'une conversation dans le terminal : l'interlocuteur
     /// (son d'une application) et/ou toi (micro).
     Subtitles(subtitles::cli::SubtitlesArgs),
@@ -376,6 +379,7 @@ fn main() -> Result<()> {
         Some(Cmd::Models) => list_models(),
         Some(Cmd::Transcribe(args)) => transcribe::run(args),
         Some(Cmd::Analyze(args)) => analyze::cli::run(args),
+        Some(Cmd::Workflow(args)) => workflow::cli::run(args),
         Some(Cmd::Subtitles(args)) => subtitles::cli::run(args),
         Some(Cmd::Assistant(args)) => assistant::cli::run(*args),
         Some(Cmd::Dictate(args)) => dictate::run(args),

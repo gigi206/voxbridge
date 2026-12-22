@@ -336,6 +336,34 @@ fn sentences(rest: &str) -> Vec<(String, usize)> {
     out
 }
 
+/// Morceaux d'un texte donné à traduire, phrase par phrase : une demande
+/// trop longue serait coupée par la limite de réponse du modèle. Une phrase
+/// sans fin est coupée entre deux mots au-delà de [`PIECE_MAX`] caractères.
+pub fn pieces(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut piece = String::new();
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            piece.push(c);
+            let ended = matches!(c, '。' | '？' | '！')
+                || (matches!(c, '.' | '?' | '!') && chars.peek().is_none_or(|n| n.is_whitespace()))
+                || (piece.chars().count() >= PIECE_MAX && c.is_whitespace());
+            if ended {
+                out.push(std::mem::take(&mut piece));
+            }
+        }
+        out.push(piece);
+    }
+    out.iter()
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// Caractères d'un morceau sans ponctuation, au plus (à un mot près).
+const PIECE_MAX: usize = 300;
+
 fn normalize(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -625,6 +653,25 @@ mod tests {
             id,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn a_given_text_is_cut_into_sentences() {
+        assert_eq!(
+            pieces("Un. Deux ? Version 2.5 du jeu\n\n好。再见！ fin"),
+            [
+                "Un.",
+                "Deux ?",
+                "Version 2.5 du jeu",
+                "好。",
+                "再见！",
+                "fin"
+            ]
+        );
+        let long = "mot ".repeat(200);
+        let cut = pieces(&long);
+        assert!(cut.len() > 2 && cut.iter().all(|c| c.chars().count() <= 304));
+        assert_eq!(cut.join(" "), long.trim());
     }
 
     #[test]

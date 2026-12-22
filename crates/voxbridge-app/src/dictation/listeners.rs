@@ -216,13 +216,13 @@ impl Batch {
 }
 
 /// Relais de l'écoute, chargés au premier échec et essayés dans l'ordre.
-pub(super) struct Relays {
+pub(crate) struct Relays {
     listeners: Vec<Listener>,
     loaded: Vec<Option<Result<Batch, String>>>,
 }
 
 impl Relays {
-    pub(super) fn new(listeners: Vec<Listener>) -> Self {
+    pub(crate) fn new(listeners: Vec<Listener>) -> Self {
         let loaded = listeners.iter().map(|_| None).collect();
         Self { listeners, loaded }
     }
@@ -241,12 +241,12 @@ impl Relays {
     /// L'écoute a échoué (`error`) : texte du premier relais qui en rend
     /// un, et son nom ; sinon, pourquoi aucun n'a pu. `notice` dit le
     /// chargement d'un moteur et qui a écrit le texte.
-    pub(super) fn take_over(
+    pub(crate) fn take_over(
         &mut self,
         error: &str,
         kept: &[f32],
         lang: &Lang,
-        notice: impl Fn(String),
+        mut notice: impl FnMut(String),
     ) -> Result<(String, String), String> {
         let mut failure = error.to_owned();
         for (listener, loaded) in self.listeners.iter().zip(&mut self.loaded) {

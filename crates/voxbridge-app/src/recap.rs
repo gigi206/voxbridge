@@ -51,7 +51,7 @@ impl Recap {
         let Request { prompt, lines } = request;
         let (out, stop) = (answer.clone(), cancel.clone());
         std::thread::spawn(move || {
-            let result = run(&prompt, &chain, &stop, &mut |piece| {
+            let result = run(SYSTEM, &prompt, &chain, &stop, &mut |piece| {
                 lock(&out).text.push_str(piece);
                 notify();
             });
@@ -110,7 +110,10 @@ pub fn targets(
     }
 }
 
-fn run(
+/// Une demande au modèle de texte (choix puis secours) : `true` si la
+/// réponse a été coupée (trop longue).
+pub(crate) fn run(
+    system: &str,
     prompt: &str,
     chain: &[Result<TextEndpoint, EndpointError>],
     cancel: &AtomicBool,
@@ -124,7 +127,7 @@ fn run(
         .map(|(key, _)| key);
     let targets = targets(chain, gemini.as_deref(), secrets::service_key)?;
     let calls = shared_calls();
-    let result = Client::for_recap(targets, calls.clone()).recap(SYSTEM, prompt, cancel, on_text);
+    let result = Client::for_recap(targets, calls.clone()).recap(system, prompt, cancel, on_text);
     save_calls(&calls.lock().expect("appels du jour"));
     result.map(|(_, cut)| cut).map_err(|e| e.to_string())
 }

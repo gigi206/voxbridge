@@ -6,6 +6,7 @@
 
 pub(crate) mod cli;
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +21,8 @@ use voxbridge_sherpa::diarize::Diarizer;
 use voxbridge_sherpa::speakers::VoicePrint;
 use voxbridge_sherpa::stt as local;
 
-use crate::dictation::listeners::{Batch, Listener};
+use crate::dictation::listeners::{Batch, Listener, Relays};
+use crate::dictation::local::surroundings;
 use crate::i18n::{colon, tr};
 use crate::seance::{SharedTranscript, lock_transcript};
 use crate::subtitles::lane::{assign, attribute, heard, print_of};
@@ -40,11 +42,20 @@ pub(crate) struct Speakers {
     pub gpu: bool,
 }
 
+/// Un son à analyser.
+pub(crate) enum Sound {
+    File(PathBuf),
+    /// Une prise au micro (mono, 16 kHz).
+    Take(Vec<f32>),
+}
+
 /// Ce qu'on demande d'analyser.
 pub(crate) struct Job {
-    /// Chaque fichier et qui y parle.
-    pub files: Vec<(PathBuf, Voice)>,
+    /// Chaque son et qui y parle.
+    pub sounds: Vec<(Sound, Voice)>,
     pub listener: Listener,
+    /// Écoutes de secours, dans l'ordre où elles prennent la main.
+    pub backups: Vec<Listener>,
     pub language: Lang,
     /// Distinguer les interlocuteurs (jamais pour « Moi »).
     pub speakers: Option<Speakers>,
@@ -190,6 +201,85 @@ fn tell_apart(
     Ok(())
 }
 
+/// L'écoute choisie et ses secours. Après [`GIVE_UP`] échecs de suite, le
+/// choix n'est plus essayé : les secours gardent la main.
+struct Ears {
+    chosen: Result<Batch, String>,
+    relays: Relays,
+    /// Échecs de suite du choix.
+    down: usize,
+    /// Avis de relais déjà donnés.
+    said: HashSet<String>,
+}
+
+impl Ears {
+    fn load(job: &Job) -> Result<Self, String> {
+        let chosen = Batch::load(&job.listener);
+        if let Err(why) = &chosen
+            && job.backups.is_empty()
+        {
+            return Err(why.clone());
+        }
+        Ok(Self {
+            chosen,
+            relays: Relays::new(job.backups.clone()),
+            down: 0,
+            said: HashSet::new(),
+        })
+    }
+
+    fn groups(&self, phrases: &[Range<usize>]) -> Vec<Range<usize>> {
+        match &self.chosen {
+            Ok(engine) => engine.groups(phrases),
+            Err(_) => (0..phrases.len()).map(|i| i..i + 1).collect(),
+        }
+    }
+
+    /// Texte de chaque phrase du lot.
+    fn hear(
+        &mut self,
+        samples: &[f32],
+        phrases: &[Range<usize>],
+        group: Range<usize>,
+        lang: &Lang,
+        report: &dyn Fn(Progress),
+    ) -> Result<Vec<(Range<usize>, String)>, String> {
+        let failure = match &self.chosen {
+            Ok(engine) if self.down < GIVE_UP => {
+                match engine.recording(samples, phrases, group.clone(), lang) {
+                    Ok(heard) => {
+                        self.down = 0;
+                        return Ok(heard);
+                    }
+                    Err(e) => e,
+                }
+            }
+            Ok(_) => tr(
+                "L'écoute choisie ne répond plus",
+                "The chosen transcription no longer answers",
+                "所选转写引擎已无响应",
+            )
+            .to_owned(),
+            Err(why) => why.clone(),
+        };
+        self.down += 1;
+        group
+            .map(|i| {
+                let around = surroundings(phrases, i, samples.len());
+                let said = &mut self.said;
+                let (text, _) =
+                    self.relays
+                        .take_over(&failure, &samples[around], lang, |notice| {
+                            if said.insert(notice.clone()) {
+                                report(Progress::Notice(notice));
+                            }
+                        })?;
+                Ok((phrases[i].clone(), text))
+            })
+            .collect()
+    }
+}
+
 /// Écrit `events` dans la piste de `voices` qui porte la phrase.
 fn write(transcript: &SharedTranscript, voices: &[Voice], events: Vec<SttEvent>) {
     let mut transcript = lock_transcript(transcript);
@@ -220,14 +310,20 @@ pub(crate) fn run(
     let cancelled = || cancel.load(Ordering::Relaxed);
     // Lecture, découpe, voix : rien n'est encore transcrit.
     let mut sounds = Vec::new();
-    for (path, voice) in &job.files {
-        report(Progress::Reading(name_of(path)));
-        let mut samples = Vec::new();
-        voxbridge_media::decode(path, STT_RATE, &mut |block, _| {
-            samples.extend_from_slice(block);
-            !cancelled()
-        })
-        .map_err(|e| format!("{}{}{e}", name_of(path), colon()))?;
+    for (sound, voice) in &job.sounds {
+        let samples = match sound {
+            Sound::Take(samples) => samples.clone(),
+            Sound::File(path) => {
+                report(Progress::Reading(name_of(path)));
+                let mut samples = Vec::new();
+                voxbridge_media::decode(path, STT_RATE, &mut |block, _| {
+                    samples.extend_from_slice(block);
+                    !cancelled()
+                })
+                .map_err(|e| format!("{}{}{e}", name_of(path), colon()))?;
+                samples
+            }
+        };
         if cancelled() {
             return Ok(0);
         }
@@ -279,7 +375,7 @@ fn transcribe(
         return Ok(0);
     }
     report(Progress::Loading);
-    let engine = Batch::load(&job.listener)?;
+    let mut ears = Ears::load(job)?;
     let translator = job
         .translate
         .as_ref()
@@ -289,7 +385,7 @@ fn transcribe(
     let mut order: Vec<(usize, Range<usize>)> = reads
         .iter()
         .enumerate()
-        .flat_map(|(i, r)| engine.groups(&r.phrases).into_iter().map(move |g| (i, g)))
+        .flat_map(|(i, r)| ears.groups(&r.phrases).into_iter().map(move |g| (i, g)))
         .collect();
     order.sort_by_key(|(i, g)| (reads[*i].phrases[g.start].start, *i));
     // Voix de chaque phrase écrite, par son numéro.
@@ -303,7 +399,7 @@ fn transcribe(
         let size = group.len();
         done += size;
         let read = &reads[i];
-        let heard = engine.recording(&read.samples, &read.phrases, group, &job.language);
+        let heard = ears.hear(&read.samples, &read.phrases, group, &job.language, report);
         let events = match heard {
             Ok(phrases) => {
                 failures = 0;

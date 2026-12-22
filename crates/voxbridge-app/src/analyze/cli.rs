@@ -9,7 +9,7 @@ use clap::{Args, ValueEnum};
 use voxbridge_core::config::{Lang, LocalAsr, SpeakerEngine, TranslatedView};
 use voxbridge_core::transcript::Voice;
 
-use super::{Job, Progress, Speakers, run as analyze};
+use super::{Job, Progress, Sound, Speakers, run as analyze};
 use crate::dictation::listeners::Listener;
 use crate::seance::{SharedTranscript, lock_transcript};
 use voxbridge_sherpa::diarize::GPU_BUILD;
@@ -58,7 +58,11 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
         .collect();
     anyhow::ensure!(!files.is_empty(), "aucun fichier");
     let job = Job {
-        files,
+        sounds: files
+            .into_iter()
+            .map(|(path, voice)| (Sound::File(path), voice))
+            .collect(),
+        backups: Vec::new(),
         listener: Listener::Local(match args.engine {
             EngineArg::Cohere => LocalAsr::Cohere,
             EngineArg::Nemotron => LocalAsr::Nemotron,
