@@ -1234,16 +1234,17 @@ impl VoxApp {
                     _ => 0.95,
                 })
                 .collect();
-            let unit = (width - GAP * (n - 1) as f32) / weights.iter().sum::<f32>();
+            let mins: Vec<f32> = tiles.iter().map(|t| tile_min_width(ui, t)).collect();
+            let widths = shares(width - GAP * (n - 1) as f32, &weights, &mins);
             let height = tiles
                 .iter()
-                .zip(&weights)
-                .map(|(t, w)| tile_height(ui, t, unit * w))
+                .zip(&widths)
+                .map(|(t, &w)| tile_height(ui, t, w))
                 .fold(108.0_f32, f32::max);
             let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             let mut x = area.left();
-            for (tile, w) in tiles.iter().zip(&weights) {
-                let rect = Rect::from_min_size(pos2(x, area.top()), vec2(unit * w, height));
+            for (tile, &w) in tiles.iter().zip(&widths) {
+                let rect = Rect::from_min_size(pos2(x, area.top()), vec2(w, height));
                 x += rect.width() + GAP;
                 let resp = ui
                     // L'activité distingue deux chaînes d'une même page
@@ -2563,6 +2564,50 @@ fn paint_tile(ui: &Ui, rect: Rect, tile: &Tile, hovered: bool, open: bool) {
     }
 }
 
+/// Largeur sous laquelle une case couperait un mot de son nom, ou écrirait
+/// son étape sur la flèche.
+fn tile_min_width(ui: &Ui, tile: &Tile) -> f32 {
+    let width = |text: String, size| {
+        let galley = ui.painter().layout_no_wrap(text, semibold(size), pal().sub);
+        galley.size().x
+    };
+    let head = width(format!("{}  {}", tile.icon, tile.stage), 12.5) + 20.0;
+    tile.name
+        .split_whitespace()
+        .map(|word| width(word.to_owned(), 15.5))
+        .fold(head, f32::max)
+        .ceil()
+        + 28.0
+}
+
+/// `total` partagé au prorata de `weights`, aucune part sous son minimum
+/// (`mins`) : ce qu'une case prend en plus, les autres le cèdent.
+fn shares(total: f32, weights: &[f32], mins: &[f32]) -> Vec<f32> {
+    let mut at_min = vec![false; weights.len()];
+    loop {
+        let (mut free, mut weight) = (total, 0.0);
+        for (i, &fixed) in at_min.iter().enumerate() {
+            if fixed {
+                free -= mins[i];
+            } else {
+                weight += weights[i];
+            }
+        }
+        let share = |i: usize| free * weights[i] / weight;
+        let short: Vec<usize> = (0..weights.len())
+            .filter(|&i| !at_min[i] && share(i) < mins[i])
+            .collect();
+        if short.is_empty() {
+            return (0..weights.len())
+                .map(|i| if at_min[i] { mins[i] } else { share(i) })
+                .collect();
+        }
+        for i in short {
+            at_min[i] = true;
+        }
+    }
+}
+
 /// Début du texte d'une rangée : après le plus long nom d'étape, pour que
 /// les chaînes d'une page restent alignées. Sa longueur dépend de la langue.
 fn row_text_x(ui: &Ui, tiles: &[Tile]) -> f32 {
@@ -2760,6 +2805,17 @@ fn optional_reasons(models: &[LocalModel]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tile_gets_its_minimum_at_the_expense_of_the_others() {
+        let widths = |mins: &[f32]| shares(400.0, &[1.0, 2.0, 1.0], mins);
+        assert_eq!(widths(&[10.0, 10.0, 10.0]), [100.0, 200.0, 100.0]);
+        assert_eq!(widths(&[130.0, 10.0, 10.0]), [130.0, 180.0, 90.0]);
+        // Une case rabotée passe à son tour à son minimum.
+        assert_eq!(widths(&[130.0, 10.0, 95.0]), [130.0, 175.0, 95.0]);
+        // Plus de minimums que de place : chacun garde le sien.
+        assert_eq!(widths(&[200.0, 200.0, 200.0]), [200.0, 200.0, 200.0]);
+    }
 
     /// Flèches d'une longue liste : à l'ouverture, la surbrillance part du
     /// choix actuel ; une recherche la ramène en tête ; elle s'arrête aux
