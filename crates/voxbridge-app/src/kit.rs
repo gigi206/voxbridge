@@ -11,15 +11,7 @@ use crate::i18n::tr;
 use crate::icons;
 use crate::theme::{pal, regular, semibold};
 
-/// Mélange de `color` sur `base` (`amount` de 0 à 1).
-pub fn mix(base: Color32, color: Color32, amount: f32) -> Color32 {
-    let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
-    Color32::from_rgb(
-        m(base.r(), color.r()),
-        m(base.g(), color.g()),
-        m(base.b(), color.b()),
-    )
-}
+pub use crate::theme::mix;
 
 /// Liste qui s'ouvre au clic d'un bouton et se ferme au clic dehors.
 pub fn popup<R>(
@@ -717,17 +709,7 @@ pub fn choice(
     note: Option<&str>,
     enabled: bool,
 ) -> Response {
-    list_row(
-        ui,
-        Mark::Radio,
-        selected,
-        false,
-        name,
-        detail,
-        badge,
-        note,
-        enabled,
-    )
+    choice_lit(ui, selected, false, name, detail, badge, note, enabled)
 }
 
 /// Comme [`choice`], `lit` : la ligne est en surbrillance (flèches du

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use voxbridge_core::config::{EngineKind, IncomingConfig, Lang, LocalAsr, LocalVoice, Side};
 use voxbridge_core::engine::{
     EngineError, EngineEvent, EngineIo, EngineStatus, SessionControl, TranscriptKind,
-    TranslationEngine,
+    TranslationEngine, spawn_session,
 };
 use voxbridge_core::stt::SttEvent;
 use voxbridge_core::voice::OutputSink;
@@ -179,20 +179,6 @@ impl LocalEngine {
     }
 }
 
-struct Session {
-    stop: Arc<AtomicBool>,
-    join: Option<JoinHandle<()>>,
-}
-
-impl SessionControl for Session {
-    fn stop(mut self: Box<Self>) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-    }
-}
-
 impl TranslationEngine for LocalEngine {
     fn kind(&self) -> EngineKind {
         EngineKind::Local
@@ -203,33 +189,24 @@ impl TranslationEngine for LocalEngine {
         io: EngineIo,
         events: Sender<EngineEvent>,
     ) -> Result<Box<dyn SessionControl>, EngineError> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let join = std::thread::Builder::new()
-            .name("local-ecoute".into())
-            .spawn(move || {
-                let side = io.side;
-                let _ = events.send(EngineEvent::Status {
+        spawn_session("local-ecoute", move |flag| {
+            let side = io.side;
+            let _ = events.send(EngineEvent::Status {
+                side,
+                status: EngineStatus::Connecting,
+            });
+            if let Err(message) = listen(*self, io, &events, &flag) {
+                let _ = events.send(EngineEvent::Error {
                     side,
-                    status: EngineStatus::Connecting,
+                    message,
+                    fatal: true,
                 });
-                if let Err(message) = listen(*self, io, &events, &flag) {
-                    let _ = events.send(EngineEvent::Error {
-                        side,
-                        message,
-                        fatal: true,
-                    });
-                }
-                let _ = events.send(EngineEvent::Status {
-                    side,
-                    status: EngineStatus::Stopped,
-                });
-            })
-            .map_err(|e| EngineError::Start(e.to_string()))?;
-        Ok(Box::new(Session {
-            stop,
-            join: Some(join),
-        }))
+            }
+            let _ = events.send(EngineEvent::Status {
+                side,
+                status: EngineStatus::Stopped,
+            });
+        })
     }
 }
 

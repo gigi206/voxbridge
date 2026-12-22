@@ -667,6 +667,16 @@ fn window_button(ui: &mut egui::Ui, icon: WindowIcon, tip: &str) -> egui::Respon
     response.on_hover_text(tip)
 }
 
+/// L'image de l'écran demandée à egui, arrivée à cette image-ci.
+pub fn screenshot_in(ctx: &egui::Context) -> Option<Arc<egui::ColorImage>> {
+    ctx.input(|i| {
+        i.raw.events.iter().find_map(|e| match e {
+            egui::Event::Screenshot { image, .. } => Some(image.clone()),
+            _ => None,
+        })
+    })
+}
+
 /// Image en PPM (P6, sans transparence) : captures d'écran des essais.
 pub fn ppm(image: &egui::ColorImage) -> Vec<u8> {
     let [w, h] = image.size;

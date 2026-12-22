@@ -829,12 +829,7 @@ impl VoxApp {
             *requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         }
-        let image = ctx.input(|i| {
-            i.raw.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
+        let image = theme::screenshot_in(ctx);
         // Fenêtre masquée (Wayland ne la redessine plus) : on n'attend pas indéfiniment.
         if *requested && since.elapsed().as_secs_f32() > delay + 10.0 {
             eprintln!("capture impossible (fenêtre masquée ?) : fermeture");

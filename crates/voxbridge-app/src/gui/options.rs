@@ -276,6 +276,18 @@ pub(super) fn add_gemini_label() -> &'static str {
     tr!("options.add_a_gemini_key")
 }
 
+/// La clé, masquée.
+fn key_field(ui: &mut egui::Ui, key: &mut String, hint: &str) {
+    let width = ui.available_width();
+    field_label(ui, tr!("options.key"));
+    ui.add(
+        theme::field(key)
+            .password(true)
+            .hint_text(hint)
+            .desired_width(width),
+    );
+}
+
 /// Lit chez Google, dans son fil, les modèles que `key` ouvre.
 fn spawn_gemini_check(key: String, ctx: &egui::Context) -> GeminiSlot {
     Job::spawn(ctx, move || ModelCache::read(&key))
@@ -1094,17 +1106,14 @@ impl VoxApp {
     /// qu'elle ouvre, lus chez Google).
     fn gemini_fields(&mut self, ui: &mut egui::Ui, d: &mut ServiceDialog) {
         let p = pal();
-        let width = ui.available_width();
-        field_label(ui, tr!("options.key"));
-        ui.add(
-            theme::field(&mut d.key)
-                .password(true)
-                .hint_text(if d.has_key {
-                    tr!("options.paste_the_new_key")
-                } else {
-                    tr!("options.paste_the_gemini_key")
-                })
-                .desired_width(width),
+        key_field(
+            ui,
+            &mut d.key,
+            if d.has_key {
+                tr!("options.paste_the_new_key")
+            } else {
+                tr!("options.paste_the_gemini_key")
+            },
         );
         // Une clé à remplacer existe déjà : le lien ne sert qu'à l'ajout.
         if !d.has_key {
@@ -1219,16 +1228,14 @@ impl VoxApp {
                 })
                 .desired_width(width),
         );
-        field_label(ui, tr!("options.key"));
-        ui.add(
-            theme::field(&mut d.key)
-                .password(true)
-                .hint_text(if d.has_key {
-                    tr!("options.empty_the_saved_key_stays")
-                } else {
-                    tr!("options.paste_the_key_if_the_service")
-                })
-                .desired_width(width),
+        key_field(
+            ui,
+            &mut d.key,
+            if d.has_key {
+                tr!("options.empty_the_saved_key_stays")
+            } else {
+                tr!("options.paste_the_key_if_the_service")
+            },
         );
         if protocol == TriageProtocol::SystemOne {
             field_label(ui, tr!("options.model"));

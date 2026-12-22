@@ -7,6 +7,7 @@
 //! des 2 s du tri et 8 cœurs pris à côté de la reconnaissance vocale ; jamais
 //! lancé ainsi.
 
+use crate::llama;
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -59,27 +60,8 @@ pub fn managed_port(ep: &DecisionEndpoint) -> Option<u16> {
 /// Arguments de `llama-server` : ceux du garde d'opencode, sur la carte
 /// `device` (`CUDA0`, `Vulkan1`…).
 pub fn server_args(gguf: &Path, port: u16, device: &str) -> Vec<OsString> {
-    let mut args: Vec<OsString> = vec!["-m".into(), gguf.into(), "--device".into(), device.into()];
-    for a in [
-        "--alias",
-        LOCAL_DECISION_MODEL,
-        "--host",
-        "127.0.0.1",
-        "--port",
-        &port.to_string(),
-        "-c",
-        "8192",
-        "-ub",
-        "512",
-        "-np",
-        "1",
-        "-ngl",
-        "32",
-        "--no-webui",
-    ] {
-        args.push(a.into());
-    }
-    args
+    let settings = ["-c", "8192", "-ub", "512", "-np", "1", "-ngl", "32"];
+    llama::server_args(gguf, port, device, LOCAL_DECISION_MODEL, &settings)
 }
 
 /// Mémoire graphique (Mio) d'après `nvidia-smi --query-gpu=memory.free`

@@ -16,9 +16,9 @@ struct Pinned {
     files: &'static [PinnedFile],
 }
 
-fn pinned(weights: HibikiWeights) -> Option<Pinned> {
+fn pinned(weights: HibikiWeights) -> Pinned {
     match weights {
-        HibikiWeights::Q8 => Some(Pinned {
+        HibikiWeights::Q8 => Pinned {
             revision: "f1773534bf30050b3a372b14c3f62603d9f1fbfd",
             files: &[
                 (
@@ -42,10 +42,10 @@ fn pinned(weights: HibikiWeights) -> Option<Pinned> {
                     "6a56c0b6ecf7fc8000c7cfe221ae58e65e2643fb90aec0352b7a999d4fc48615",
                 ),
             ],
-        }),
+        },
         // Relevé sur l'API Hugging Face (empreintes LFS) ; config.toml haché
         // après téléchargement : seul `moshi_name` diffère de celui de Q8.
-        HibikiWeights::Q6k => Some(Pinned {
+        HibikiWeights::Q6k => Pinned {
             revision: "b9d459b39898c3fc3556273ff8c006b75fac6110",
             files: &[
                 (
@@ -69,12 +69,12 @@ fn pinned(weights: HibikiWeights) -> Option<Pinned> {
                     "2e274e64499e46666eaaf651de6229b788d64cd279a12be3b79d7dded680779f",
                 ),
             ],
-        }),
+        },
     }
 }
 
 fn target_dir(weights: HibikiWeights) -> Option<PathBuf> {
-    Some(voxbridge_paths::models_dir(weights.hf_repo())?.join(pinned(weights)?.revision))
+    Some(voxbridge_paths::models_dir(weights.hf_repo())?.join(pinned(weights).revision))
 }
 
 /// Dossier des poids s'il est complet : tous les fichiers épinglés, à la
@@ -83,7 +83,7 @@ fn target_dir(weights: HibikiWeights) -> Option<PathBuf> {
 /// téléchargement les répare.
 pub fn local_dir(weights: HibikiWeights) -> Option<PathBuf> {
     let dir = target_dir(weights)?;
-    voxbridge_fetch::is_complete(&dir, pinned(weights)?.files).then_some(dir)
+    voxbridge_fetch::is_complete(&dir, pinned(weights).files).then_some(dir)
 }
 
 /// Place libérée en supprimant ces poids : Mimi et le tokenizer, s'ils sont
@@ -106,7 +106,7 @@ pub fn remove(weights: HibikiWeights) -> Result<u64, String> {
 
 /// Taille totale à télécharger, en octets.
 pub fn download_size(weights: HibikiWeights) -> Option<u64> {
-    Some(pinned(weights)?.files.iter().map(|(_, size, _)| size).sum())
+    Some(pinned(weights).files.iter().map(|(_, size, _)| size).sum())
 }
 
 /// Télécharge les poids dans un dossier `.partial`, vérifie chaque fichier
@@ -117,7 +117,7 @@ pub fn download(
     on_progress: impl FnMut(&DownloadProgress),
     cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
-    let pin = pinned(weights).ok_or("révision non épinglée pour ces poids")?;
+    let pin = pinned(weights);
     let dir = target_dir(weights).ok_or_else(no_home)?;
     let url = |name: &str| {
         format!(
@@ -158,17 +158,14 @@ mod tests {
     #[test]
     fn every_variant_is_pinned_with_its_four_files() {
         for weights in HibikiWeights::ALL {
-            let pin = pinned(weights).unwrap();
+            let pin = pinned(weights);
             assert_eq!(pin.files.len(), 4, "{weights:?}");
             assert!(pin.files.iter().all(|(_, _, h)| h.len() == 64));
         }
         assert_eq!(download_size(HibikiWeights::Q8), Some(2_298_626_361));
         assert_eq!(download_size(HibikiWeights::Q6k), Some(1_862_739_546));
         // Mimi et le tokenizer sont communs : réutilisables d'une variante à l'autre.
-        let (q8, q6k) = (
-            pinned(HibikiWeights::Q8).unwrap(),
-            pinned(HibikiWeights::Q6k).unwrap(),
-        );
+        let (q8, q6k) = (pinned(HibikiWeights::Q8), pinned(HibikiWeights::Q6k));
         assert_eq!(q8.files[1..3], q6k.files[1..3]);
     }
 
@@ -178,7 +175,7 @@ mod tests {
     #[ignore = "lit les poids locaux (2,3 Go)"]
     fn local_files_match_pinned_hashes() {
         let dir = local_dir(HibikiWeights::Q8).expect("poids absents");
-        for (name, size, sha256) in pinned(HibikiWeights::Q8).unwrap().files {
+        for (name, size, sha256) in pinned(HibikiWeights::Q8).files {
             let path = dir.join(name);
             assert_eq!(path.metadata().unwrap().len(), *size, "{name}");
             assert_eq!(
@@ -195,7 +192,7 @@ mod tests {
     #[test]
     #[ignore = "accès réseau à Hugging Face"]
     fn fetch_small_files_from_hugging_face() {
-        let pin = pinned(HibikiWeights::Q8).unwrap();
+        let pin = pinned(HibikiWeights::Q8);
         let root = std::env::temp_dir().join(format!("voxbridge-test-{}", std::process::id()));
         let dir = root.join(pin.revision);
         let url = |name: &str| {

@@ -10,6 +10,7 @@ pub mod gapfill;
 /// Langue des messages (crate `voxbridge-i18n`).
 pub use voxbridge_i18n as i18n;
 pub mod latency;
+mod llama;
 pub mod local_decision;
 pub mod local_translation;
 pub mod minutes;

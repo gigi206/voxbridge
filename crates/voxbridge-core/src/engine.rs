@@ -1,5 +1,7 @@
 //! Interface commune aux moteurs de traduction (Gemini, Hibiki).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use crate::config::{EngineKind, Lang, Side};
@@ -187,6 +189,33 @@ pub struct EngineIo {
 pub trait SessionControl: Send {
     /// Arrête la session et libère ses ressources.
     fn stop(self: Box<Self>);
+}
+
+/// Lance dans son fil `name` un moteur qui tourne jusqu'à ce que son drapeau
+/// d'arrêt soit levé ; l'arrêt de la session le lève et attend la fin du fil.
+pub fn spawn_session(
+    name: &str,
+    run: impl FnOnce(Arc<AtomicBool>) + Send + 'static,
+) -> Result<Box<dyn SessionControl>, EngineError> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let join = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || run(flag))
+        .map_err(|e| EngineError::Start(e.to_string()))?;
+    Ok(Box::new(ThreadSession { stop, join }))
+}
+
+struct ThreadSession {
+    stop: Arc<AtomicBool>,
+    join: std::thread::JoinHandle<()>,
+}
+
+impl SessionControl for ThreadSession {
+    fn stop(self: Box<Self>) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.join.join();
+    }
 }
 
 pub trait TranslationEngine: Send {

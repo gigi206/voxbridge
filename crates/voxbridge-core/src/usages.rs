@@ -652,11 +652,11 @@ pub fn usages(cfg: &AppConfig, chains: &Chains) -> Vec<Usage> {
 }
 
 /// Où part un moteur, dans une phrase : « Google », « Mistral
-/// (api.mistral.ai) », « cette machine » ; rien s'il n'est pas configuré.
+/// (api.mistral.ai) » ; rien s'il reste sur cette machine ou n'est pas
+/// configuré.
 fn destination(e: &Engine, services: &[ServiceConfig]) -> Option<String> {
     match &e.sink {
         Sink::Google => Some("Google".into()),
-        Sink::Local => Some("cette machine".into()),
         Sink::Remote(host) => Some(
             match e
                 .service
@@ -667,7 +667,7 @@ fn destination(e: &Engine, services: &[ServiceConfig]) -> Option<String> {
                 None => host.clone(),
             },
         ),
-        Sink::Nowhere => None,
+        Sink::Local | Sink::Nowhere => None,
     }
 }
 
@@ -704,8 +704,7 @@ pub fn online_among(
 ) -> Online {
     let mut out = Online::default();
     let push = |list: &mut Vec<String>, e: &Engine| {
-        if matches!(e.sink, Sink::Google | Sink::Remote(_))
-            && let Some(d) = destination(e, services)
+        if let Some(d) = destination(e, services)
             && !list.contains(&d)
         {
             list.push(d);

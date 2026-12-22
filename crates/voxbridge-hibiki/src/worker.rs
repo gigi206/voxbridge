@@ -5,13 +5,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use moshi::candle::Device;
 use voxbridge_core::config::EngineKind;
 use voxbridge_core::engine::{
     EngineError, EngineEvent, EngineIo, EngineStatus, SessionControl, TranslationEngine,
+    spawn_session,
 };
 use voxbridge_core::gapfill::InputGapFiller;
 use voxbridge_core::i18n::tr;
@@ -49,30 +49,7 @@ impl TranslationEngine for HibikiEngine {
         io: EngineIo,
         events: Sender<EngineEvent>,
     ) -> Result<Box<dyn SessionControl>, EngineError> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let s = stop.clone();
-        let join = std::thread::Builder::new()
-            .name("hibiki".into())
-            .spawn(move || run(*self, io, events, s))
-            .map_err(|e| EngineError::Start(e.to_string()))?;
-        Ok(Box::new(HibikiSession {
-            stop,
-            join: Some(join),
-        }))
-    }
-}
-
-struct HibikiSession {
-    stop: Arc<AtomicBool>,
-    join: Option<JoinHandle<()>>,
-}
-
-impl SessionControl for HibikiSession {
-    fn stop(mut self: Box<Self>) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
+        spawn_session("hibiki", move |stop| run(*self, io, events, stop))
     }
 }
 

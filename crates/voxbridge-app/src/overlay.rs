@@ -781,12 +781,7 @@ impl Overlay {
             *requested = true;
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
         }
-        let image = ctx.input(|i| {
-            i.raw.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
+        let image = theme::screenshot_in(ctx);
         if let Some(image) = image {
             let _ = std::fs::write(&*path, theme::ppm(&image));
             self.screenshot = None;
