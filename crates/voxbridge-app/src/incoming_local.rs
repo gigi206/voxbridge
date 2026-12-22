@@ -33,6 +33,7 @@ use voxbridge_sherpa::stt::VOICE_LIMITS;
 
 use crate::flows::SharedPw;
 use crate::i18n::{self, tr};
+use crate::language_names;
 use crate::listen_setup::language;
 use crate::local_voice::{self, Speaker, Voice};
 use crate::subtitles::Source;
@@ -73,11 +74,11 @@ pub fn pocket(target: &Lang, voice: &str) -> Result<(Language, PathBuf), String>
         if voxbridge_pocket::language_installed(language) {
             let (name, lang) = (
                 voxbridge_pocket::voice_label(voice),
-                i18n::pocket_language(language),
+                language_names::pocket_language(language),
             );
             tr!("incoming_local.pocket_voice_not_downloaded_for_next")
         } else {
-            let lang = i18n::pocket_language(language);
+            let lang = language_names::pocket_language(language);
             tr!("incoming_local.pocket_voice_for_not_downloaded_next")
         }
     })?;

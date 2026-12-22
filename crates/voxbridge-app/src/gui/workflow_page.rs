@@ -26,6 +26,7 @@ use crate::analyze;
 use crate::i18n::{self, tr};
 use crate::icons;
 use crate::kit::{self, Button};
+use crate::language_names::lang_name;
 use crate::record::{MicTake, TAKE_MOST};
 use crate::theme::{self, pal, regular, semibold};
 use crate::workflow::store::{self, Store};
@@ -1403,7 +1404,7 @@ fn step_of(problem: &Problem) -> Option<usize> {
 fn problem_text(problem: &Problem) -> String {
     match problem {
         Problem::Language { step, lang, .. } if !lang.is_auto() => {
-            let (n, name) = (step + 1, languages::lang_name(lang));
+            let (n, name) = (step + 1, lang_name(lang));
             tr!("workflow_page.step_an_engine_doesnt_handle_this")
         }
         other => {

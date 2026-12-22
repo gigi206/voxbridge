@@ -33,12 +33,13 @@ use super::conversation_page::history_lines;
 use super::local_models::{self, Fetch, LocalModel};
 use super::subtitles::history_of;
 use super::text_models::{fold, natural, step};
-use super::{FlowUi, Page, VoxApp, languages};
+use super::{FlowUi, Page, VoxApp};
 use crate::flow_text;
 use crate::flows::FlowStats;
 use crate::i18n::{self, number, tr};
 use crate::icons;
 use crate::kit::{self, Badge, Button, mix};
+use crate::language_names::lang_name;
 use crate::seance::lock_transcript;
 use crate::theme::{pal, regular, semibold};
 
@@ -769,7 +770,7 @@ impl VoxApp {
                 }
                 (Slot::Translate | Slot::Interpret, _) => {
                     cs.langs.target.as_ref().map_or_else(String::new, |t| {
-                        format!("{} {}", icons::ARROW_RIGHT, languages::lang_name(t))
+                        format!("{} {}", icons::ARROW_RIGHT, lang_name(t))
                     })
                 }
                 (Slot::Voice, EngineId::Pocket) => {
@@ -2429,22 +2430,22 @@ fn issue_text(issue: &Issue) -> String {
         Issue::CapturingOwnProcess => tr!("chain.voxbridge_cant_translate_its_own_sound").into(),
         Issue::GeminiKeyMissing { .. } => tr!("chain.the_online_interpreter_needs_a_gemini").into(),
         Issue::LocalTargetUnsupported(lang) => {
-            let name = languages::lang_name(lang);
+            let name = lang_name(lang);
             tr!("chain.the_local_voice_doesnt_speak_pick")
         }
         Issue::LocalVoiceFrenchOnly(lang) => {
-            let name = languages::lang_name(lang);
+            let name = lang_name(lang);
             tr!("chain.the_siwis_voice_only_reads_french")
         }
         Issue::LocalListenNeedsLanguage(engine) => {
             tr!("chain.doesnt_recognise_the_language_by_itself")
         }
         Issue::LocalListenLanguage(engine, lang) => {
-            let name = languages::lang_name(lang);
+            let name = lang_name(lang);
             tr!("chain.doesnt_recognise")
         }
         Issue::UnsupportedPair { from, target, .. } => {
-            let target = languages::lang_name(target);
+            let target = lang_name(target);
             tr!("chain.translation_from_into_isnt_supported")
         }
         Issue::InvalidLang { code, .. } => tr!("chain.unknown_language"),

@@ -22,6 +22,7 @@ use voxbridge_sherpa::asr::AsrModel;
 use super::VoxApp;
 use crate::assistant::local_server;
 use crate::i18n::{self, tr};
+use crate::language_names::pocket_language;
 use crate::subtitles::local_translation as hy_mt3;
 use crate::weights_dl::{self, DownloadMsg};
 use crate::{flows, local_voice};
@@ -76,7 +77,6 @@ impl LocalModel {
 
     /// Nom court dans la langue de l'interface (pages refaites).
     pub(super) fn title(self) -> String {
-        let pocket_in = |l: Language| super::languages::lang_name(&Lang::new(l.code()));
         match self {
             LocalModel::Hibiki(w) => {
                 let version = match w {
@@ -111,11 +111,11 @@ impl LocalModel {
             LocalModel::LlamaCpp => tr!("local_models.llama_cpp_server").to_owned(),
             LocalModel::HyMt3 => tr!("local_models.hy_mt3_translation").to_owned(),
             LocalModel::PocketLanguage(l) => {
-                let lang = pocket_in(l);
+                let lang = pocket_language(l);
                 tr!("local_models.pocket_voice")
             }
             LocalModel::PocketVoice(l, v) => {
-                let (lang, name) = (pocket_in(l), voxbridge_pocket::voice_label(v));
+                let (lang, name) = (pocket_language(l), voxbridge_pocket::voice_label(v));
                 tr!("local_models.pocket_voice_2")
             }
         }
@@ -494,7 +494,7 @@ pub(super) fn pocket_voice_label(voice: &str) -> String {
     format!(
         "{} · {}",
         voxbridge_pocket::voice_label(voice),
-        super::languages::lang_name(&Lang::new(voxbridge_pocket::origin(voice).code()))
+        pocket_language(voxbridge_pocket::origin(voice))
     )
 }
 

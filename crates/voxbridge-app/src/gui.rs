@@ -57,8 +57,6 @@ mod voice_page;
 mod welcome_page;
 mod workflow_page;
 
-pub(crate) use languages::lang_name;
-
 /// Ce qui part en ligne pendant une conversation : sous sa chaîne.
 const CONVERSATION_USAGES: &[&str] = &[
     usages::SUBTITLES,

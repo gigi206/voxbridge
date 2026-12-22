@@ -166,11 +166,6 @@ pub fn no_gemini_key() -> &'static str {
     tr!("i18n.gemini_key_missing")
 }
 
-/// Nom d'une langue de Pocket, comme dans les listes de langues.
-pub fn pocket_language(language: voxbridge_pocket::Language) -> String {
-    crate::gui::lang_name(&voxbridge_core::config::Lang::new(language.code()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

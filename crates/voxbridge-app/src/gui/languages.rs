@@ -1,184 +1,18 @@
-//! Langues de la traduction (Gemini Live Translate) et de la parole (dictée,
-//! sous-titres) : les listes, et leur
-//! sélecteur avec recherche. L'API ne publie pas cette liste (ni `models.get`
-//! ni son schéma, vérifié le 2026-12-16) : elle est recopiée de
-//! <https://aistudio.google.com/docs/live-api/live-translate>. Une langue
-//! absente se choisit en tapant son code dans le champ de recherche.
-
-//!
-//! Les noms sont dans les catalogues de `voxbridge-i18n/lang/`, ici seulement
-//! les codes.
+//! Sélecteur de langue avec recherche, pour la traduction (Gemini Live
+//! Translate) et la parole (dictée, sous-titres) ; les codes et les noms sont
+//! dans [`crate::language_names`]. Une langue absente de la liste se choisit
+//! en tapant son code dans le champ de recherche.
 
 use eframe::egui;
 use voxbridge_core::config::{Lang, LocalAsr};
 
 use super::text_models::{Rows, fold, step};
-use crate::i18n::{self, Ui, language_order, spoken_name, tr, translated_name};
+use crate::i18n::{self, Ui, language_order, tr};
+use crate::language_names::{Entry, LANGUAGES, List, find};
 use crate::theme;
-
-/// Langues de la traduction (codes BCP-47). Chinois et portugais sans
-/// variante (`zh`, `pt`) n'y sont pas : le résultat dépend du modèle (essai
-/// du 2026-12-16 : `zh` simplifié avec Gemini 3.5, traditionnel avec
-/// Gemini 4).
-const LANGUAGES: &[&str] = &[
-    "af", "ak", "sq", "de", "am", "en", "ar", "hy", "az", "eu", "bn", "be", "my", "bg", "ca",
-    "zh-Hans", "zh-Hant", "si", "ko", "hr", "da", "es", "et", "fil", "fi", "fr", "gl", "ka", "el",
-    "gu", "ha", "he", "hi", "hu", "id", "is", "it", "ja", "jv", "kn", "kk", "km", "rw", "lo", "lv",
-    "lt", "mk", "ms", "ml", "mr", "mn", "nl", "ne", "no", "ur", "uz", "pa", "fa", "pl", "pt-BR",
-    "pt-PT", "ro", "ru", "sr", "sd", "sk", "sl", "su", "sv", "sw", "ta", "cs", "te", "th", "tr",
-    "uk", "vi", "zu",
-];
-/// Langues parlées : codes de la transcription en direct de Gemini, d'après
-/// <https://aistudio.google.com/docs/live-api/live-transcribe> (la même liste
-/// que Gemini 3.5 Transcribe). `es-ES` n'est que dans ses exemples, mais marche
-/// (essayé le 2026-12-17).
-const SPEECH: &[&str] = &[
-    "af-ZA",
-    "de-DE",
-    "am-ET",
-    "en-US",
-    "en-IN",
-    "en-GB",
-    "ar-EG",
-    "hy-AM",
-    "rup-BG",
-    "as-IN",
-    "az-AZ",
-    "bn-BD",
-    "bn-IN",
-    "be-BY",
-    "my-MM",
-    "bs-BA",
-    "bg-BG",
-    "yue-Hant-HK",
-    "kea-CV",
-    "ca-ES",
-    "ceb",
-    "cmn-Hans-CN",
-    "ko-KR",
-    "hr-HR",
-    "da-DK",
-    "es-419",
-    "es-ES",
-    "es-US",
-    "et-EE",
-    "fil-PH",
-    "fi-FI",
-    "fr-FR",
-    "gl-ES",
-    "ka-GE",
-    "el-GR",
-    "gu-IN",
-    "ha-NG",
-    "he-IL",
-    "hi-IN",
-    "hu-HU",
-    "id-ID",
-    "is-IS",
-    "it-IT",
-    "ja-JP",
-    "jv-ID",
-    "kn-IN",
-    "kk-KZ",
-    "km-KH",
-    "ky-KG",
-    "lv-LV",
-    "ln-CD",
-    "lt-LT",
-    "mk-MK",
-    "ms-MY",
-    "ml-IN",
-    "mt-MT",
-    "mr-IN",
-    "mn-MN",
-    "nl-NL",
-    "ne-NP",
-    "nb-NO",
-    "or-IN",
-    "uz-UZ",
-    "pa-IN",
-    "pa-Guru-IN",
-    "fa-IR",
-    "pl-PL",
-    "pt-BR",
-    "pt-PT",
-    "ro-RO",
-    "ru-RU",
-    "sr-RS",
-    "sd-Arab-IN",
-    "sk-SK",
-    "sl-SI",
-    "sv-SE",
-    "sw-KE",
-    "tg-TJ",
-    "cs-CZ",
-    "te-IN",
-    "th-TH",
-    "tr-TR",
-    "uk-UA",
-    "vi-VN",
-];
 
 /// Hauteur de la liste sous le champ de recherche, qui reste en haut.
 const LIST_HEIGHT: f32 = 240.0;
-
-/// Les deux listes. Une langue peut se nommer autrement dans l'une et dans
-/// l'autre (les catalogues le disent).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum List {
-    Translated,
-    Spoken,
-}
-
-impl List {
-    fn codes(self) -> &'static [&'static str] {
-        match self {
-            Self::Translated => LANGUAGES,
-            Self::Spoken => SPEECH,
-        }
-    }
-
-    /// Son nom dans les catalogues (`[order]`).
-    fn key(self) -> &'static str {
-        match self {
-            Self::Translated => "translated",
-            Self::Spoken => "spoken",
-        }
-    }
-
-    fn entries(self) -> impl Iterator<Item = Entry> {
-        self.codes()
-            .iter()
-            .map(move |&code| Entry { list: self, code })
-    }
-
-    fn entry(self, code: &str) -> Option<Entry> {
-        self.entries().find(|e| e.code == code)
-    }
-}
-
-/// Une langue d'une liste.
-#[derive(Debug, Clone, Copy)]
-struct Entry {
-    list: List,
-    code: &'static str,
-}
-
-impl Entry {
-    /// Nom en `lang` ; le code si aucun catalogue ne le nomme.
-    fn name_in(self, lang: Ui) -> &'static str {
-        let name = match self.list {
-            List::Translated => translated_name(lang, self.code),
-            List::Spoken => spoken_name(lang, self.code),
-        };
-        name.unwrap_or(self.code)
-    }
-
-    /// Nom dans la langue de l'interface.
-    fn name(self) -> &'static str {
-        self.name_in(i18n::ui())
-    }
-}
 
 /// Les langues de `list` dans l'ordre alphabétique de l'interface.
 fn ordered(list: List) -> Vec<Entry> {
@@ -197,20 +31,6 @@ fn ordered_in(lang: Ui, list: List) -> Vec<Entry> {
         None => rows.sort_by_cached_key(|r| fold(r.name_in(lang))),
     }
     rows
-}
-
-/// Première liste qui connaît ce code, en commençant par `first` (« en »
-/// gardé d'une ancienne version parmi les langues parlées, qui ont toutes
-/// leur région).
-fn find(first: List, value: &Lang) -> Option<Entry> {
-    [first, List::Translated, List::Spoken]
-        .into_iter()
-        .find_map(|list| list.entry(value.as_str()))
-}
-
-/// « français » ; le code pour une langue absente de la liste.
-pub(crate) fn lang_name(value: &Lang) -> String {
-    find(List::Translated, value).map_or_else(|| value.to_string(), |e| e.name().to_owned())
 }
 
 /// « français (fr) » ; le code seul pour une langue absente de la liste.
@@ -444,25 +264,11 @@ fn speech_languages(engines: &[LocalAsr]) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language_names::SPEECH;
 
     fn codes(query: &str) -> Vec<&'static str> {
         let all: Vec<Entry> = List::Translated.entries().collect();
         matching(&all, query).into_iter().map(|r| r.code).collect()
-    }
-
-    #[test]
-    fn every_code_is_valid_unique_and_named_in_every_language() {
-        for (list, count) in [(List::Translated, 78), (List::Spoken, 84)] {
-            assert_eq!(list.codes().len(), count);
-            let unique: std::collections::HashSet<_> = list.codes().iter().collect();
-            assert_eq!(unique.len(), count);
-            for entry in list.entries() {
-                assert!(Lang::new(entry.code).is_well_formed(), "{}", entry.code);
-                for lang in Ui::ALL {
-                    assert_ne!(entry.name_in(lang), entry.code, "{lang:?}");
-                }
-            }
-        }
     }
 
     #[test]
