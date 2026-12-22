@@ -39,8 +39,7 @@ pub mod col {
         mix(p.surface, p.hover, 0.5)
     }
 
-    /// Accent (cyan) des liens, de la sélection et de la superposition,
-    /// assombri en clair pour rester lisible sur blanc.
+    /// Accent (cyan), assombri en clair pour rester lisible sur blanc.
     pub fn accent_of(p: Pal) -> Color32 {
         if p.dark { rgb(0x19AAD8) } else { rgb(0x0B73A0) }
     }
@@ -189,7 +188,8 @@ pub fn apply(ctx: &egui::Context) {
 // ------------------------------------------------------- palette
 
 /// Couleurs de l'interface : le vert dit « sur cet ordinateur », le violet
-/// « en ligne », le rouge « en cours », l'ambre un avertissement.
+/// « en ligne », le rouge « en cours » ou une erreur, l'ambre un
+/// avertissement.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pal {
     pub dark: bool,

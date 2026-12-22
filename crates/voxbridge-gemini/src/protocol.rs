@@ -1,4 +1,6 @@
-//! Messages JSON de la Gemini Live API pour le modèle de traduction.
+//! Messages JSON de la Gemini Live API : l'ouverture d'une session de
+//! traduction, l'audio envoyé et les réponses du serveur (traduction et
+//! transcription).
 //!
 //! Sources : <https://ai.google.dev/api/live> et
 //! <https://ai.google.dev/gemini-api/docs/live-api/live-translate>.
