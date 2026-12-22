@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Layout, Margin, Popup, PopupCloseBehavior, RectAlign, RichText, Ui,
@@ -25,9 +25,10 @@ use super::local_models::{self, LocalModel};
 use super::reading_page::pocket_voice_list;
 use super::{SAVE_DELAY, VoxApp, analysis, languages, wake};
 use crate::analyze;
-use crate::i18n::tr;
+use crate::i18n::{self, tr};
 use crate::icons;
 use crate::kit::{self, Button};
+use crate::record::{MicTake, TAKE_MOST};
 use crate::theme::{self, pal, regular, semibold};
 use crate::workflow::store::{self, Store};
 use crate::workflow::{Input, Outcome, Phrase, Progress, Setup, plain};
@@ -55,6 +56,19 @@ pub(super) struct WorkflowUi {
     run: Option<Running>,
     /// Ce qu'a donné le dernier lancement.
     results: Option<Results>,
+    /// Prise au micro en cours, et le workflow qu'elle lancera.
+    take: Option<(String, MicTake)>,
+    /// La dernière prise traitée : relancée sans reparler.
+    last_take: Option<(String, Vec<f32>)>,
+    take_error: Option<String>,
+}
+
+/// Ce qu'on demande à la prise au micro.
+enum TakeOrder {
+    Start,
+    Finish,
+    Abandon,
+    Again,
 }
 
 enum Msg {
@@ -93,8 +107,15 @@ impl WorkflowUi {
         }
     }
 
+    /// Un lancement, ou la prise qui le précède.
     pub(super) fn running(&self) -> bool {
-        self.run.is_some()
+        self.run.is_some() || self.take.is_some()
+    }
+
+    /// Avant de quitter : arrête le lancement et rend le micro.
+    pub(super) fn shutdown(&mut self) {
+        self.cancel();
+        self.take = None;
     }
 
     /// Un lancement qui jouera une voix : il tient le flux de lecture.
@@ -475,7 +496,8 @@ impl VoxApp {
             }
             return;
         }
-        if w.source == Source::Microphone {
+        if w.source == Source::Microphone || self.workflows.take.is_some() {
+            self.workflow_take(ui, ctx, w, ready);
             return;
         }
         let blocked = self.workflow_blocked(w);
@@ -506,6 +528,199 @@ impl VoxApp {
             };
             self.start_workflow(w, input, ctx);
         }
+    }
+
+    /// Micro d'une prise : celui de la dictée, sinon celui du système.
+    fn take_mic(&self) -> Option<String> {
+        self.cfg
+            .dictation
+            .mic
+            .clone()
+            .or_else(|| self.default_source.clone())
+    }
+
+    /// Prendre, puis « Arrêter et lancer » ; ou relancer la dernière prise.
+    fn workflow_take(&mut self, ui: &mut Ui, ctx: &egui::Context, w: &Workflow, ready: bool) {
+        let p = pal();
+        let mut order = None;
+        if let Some((id, take)) = &self.workflows.take {
+            let seconds = take.elapsed().as_secs();
+            let name = self
+                .workflows
+                .list()
+                .iter()
+                .find(|x| &x.id == id)
+                .map_or_else(String::new, title_of);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(icons::RECORD)
+                        .font(regular(16.0))
+                        .color(p.live),
+                );
+                let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+                let text = tr(
+                    format!("Prise en cours pour « {name} » : {time}"),
+                    format!("Recording for “{name}”: {time}"),
+                    format!("正在为“{name}”录音：{time}"),
+                );
+                ui.label(RichText::new(text).font(regular(14.0)).color(p.text));
+            });
+            if take.elapsed() >= TAKE_MOST {
+                kit::callout(
+                    ui,
+                    p.warn,
+                    tr(
+                        "La prise a atteint sa longueur maximale : la suite n'est pas gardée.",
+                        "The recording reached its maximum length: what follows is not kept.",
+                        "录音已达最长时间：之后的内容不再保留。",
+                    ),
+                );
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if kit::button(
+                    ui,
+                    icons::PLAY,
+                    tr("Arrêter et lancer", "Stop and run", "停止并运行"),
+                    Button::Primary,
+                    true,
+                )
+                .clicked()
+                {
+                    order = Some(TakeOrder::Finish);
+                }
+                if kit::button(
+                    ui,
+                    "",
+                    tr("Abandonner", "Discard", "放弃"),
+                    Button::Quiet,
+                    true,
+                )
+                .clicked()
+                {
+                    order = Some(TakeOrder::Abandon);
+                }
+            });
+            ctx.request_repaint_after(Duration::from_millis(250));
+        } else {
+            let mic = self.take_mic();
+            let blocked = self.workflow_blocked(w).or_else(|| {
+                if mic.is_none() {
+                    Some(i18n::no_mic().to_owned())
+                } else if self.mic_unplugged(mic.as_ref()) {
+                    Some(
+                        tr(
+                            "Le micro de la dictée n'est pas branché.",
+                            "The dictation microphone is not plugged in.",
+                            "听写用的麦克风未连接。",
+                        )
+                        .to_owned(),
+                    )
+                } else {
+                    None
+                }
+            });
+            let again = self
+                .workflows
+                .last_take
+                .as_ref()
+                .is_some_and(|(id, _)| id == &w.id);
+            ui.horizontal(|ui| {
+                if kit::button(
+                    ui,
+                    icons::RECORD,
+                    tr("Prendre au micro", "Record", "开始录音"),
+                    Button::Primary,
+                    ready && blocked.is_none(),
+                )
+                .clicked()
+                {
+                    order = Some(TakeOrder::Start);
+                }
+                if again
+                    && kit::button(
+                        ui,
+                        "",
+                        tr(
+                            "Relancer la dernière prise",
+                            "Run the last recording again",
+                            "再次运行上次录音",
+                        ),
+                        Button::Quiet,
+                        ready && blocked.is_none(),
+                    )
+                    .clicked()
+                {
+                    order = Some(TakeOrder::Again);
+                }
+            });
+            ui.add_space(6.0);
+            let mics = self.mics();
+            let heard = mic
+                .as_ref()
+                .and_then(|m| mics.iter().find(|(n, _)| n == m))
+                .map(|(_, description)| description.clone());
+            if ready && let Some(why) = &blocked {
+                ui.add(
+                    egui::Label::new(RichText::new(why).font(regular(13.0)).color(p.sub)).wrap(),
+                );
+            } else if let Some(heard) = heard {
+                kit::hint(
+                    ui,
+                    &tr(
+                        format!("Micro : {heard} (celui de la Dictée)."),
+                        format!("Microphone: {heard} (the Dictation one)."),
+                        format!("麦克风：{heard}（与听写相同）。"),
+                    ),
+                );
+            }
+        }
+        if let Some(e) = &self.workflows.take_error {
+            kit::callout(ui, p.warn, e);
+        }
+        if let Some(order) = order {
+            self.take_order(order, w, ctx);
+        }
+    }
+
+    fn take_order(&mut self, order: TakeOrder, w: &Workflow, ctx: &egui::Context) {
+        self.workflows.take_error = None;
+        match order {
+            TakeOrder::Start => {
+                let Some(mic) = self.take_mic() else {
+                    return;
+                };
+                match MicTake::start(&self.pw, &mic) {
+                    Ok(take) => {
+                        self.workflows.take = Some((w.id.clone(), take));
+                        self.workflows.results = None;
+                    }
+                    Err(e) => self.workflows.take_error = Some(e),
+                }
+            }
+            TakeOrder::Abandon => self.workflows.take = None,
+            TakeOrder::Finish => {
+                let Some((id, take)) = self.workflows.take.take() else {
+                    return;
+                };
+                self.run_take(id, take.finish(), ctx);
+            }
+            TakeOrder::Again => {
+                let Some((id, samples)) = self.workflows.last_take.take() else {
+                    return;
+                };
+                self.run_take(id, samples, ctx);
+            }
+        }
+    }
+
+    /// Lance le workflow `id` sur la prise, gardée pour la relancer.
+    fn run_take(&mut self, id: String, samples: Vec<f32>, ctx: &egui::Context) {
+        let Some(w) = self.workflows.list().iter().find(|x| x.id == id).cloned() else {
+            return;
+        };
+        self.workflows.last_take = Some((id, samples.clone()));
+        self.start_workflow(&w, Input::Take(samples), ctx);
     }
 
     /// Où en est le lancement, et sa fraction quand elle se compte.

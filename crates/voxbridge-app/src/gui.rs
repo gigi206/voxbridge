@@ -921,7 +921,7 @@ impl Drop for VoxApp {
         if self.unsaved() {
             let _ = self.save();
         }
-        self.workflows.cancel();
+        self.workflows.shutdown();
         self.workflows.save(true);
     }
 }

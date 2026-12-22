@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use voxbridge_core::config::{RecordFormat, RecordingConfig};
+use voxbridge_core::stt::STT_RATE;
 use voxbridge_media::{Format, RECORD_RATE, Writer};
 
 use crate::files::{create_free, documents, file_error};
@@ -91,20 +92,106 @@ impl Sounds for SharedPw {
                         .stop_app_capture(capture.id);
                 })
             }
-            Source::Mic(Some(mic)) => {
-                let id = lock()
-                    .start_record_mic(mic, RECORD_RATE, producer)
-                    .map_err(|e| e.to_string())?;
-                Box::new(move || {
-                    let _ = pw
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .stop_record_mic(id);
-                })
-            }
+            Source::Mic(Some(mic)) => return mic_capture(self, mic, RECORD_RATE, producer),
             Source::Mic(None) => return Err(i18n::no_mic().to_string()),
         };
         Ok(release)
+    }
+}
+
+/// Capture le micro `mic` à `rate` Hz, à côté de ceux qui l'écoutent déjà.
+fn mic_capture(
+    pw: &SharedPw,
+    mic: &str,
+    rate: u32,
+    producer: rtrb::Producer<f32>,
+) -> Result<Release, String> {
+    let id = pw
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .start_record_mic(mic, rate, producer)
+        .map_err(|e| e.to_string())?;
+    let pw = pw.clone();
+    Ok(Box::new(move || {
+        let _ = pw
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop_record_mic(id);
+    }))
+}
+
+/// Longueur d'une prise au micro, au plus : elle reste en mémoire.
+pub(crate) const TAKE_MOST: Duration = Duration::from_secs(30 * 60);
+
+/// Prise au micro gardée en mémoire (mono, [`STT_RATE`]) : le départ d'un
+/// workflow. Abandonnée, elle rend le micro.
+pub(crate) struct MicTake {
+    release: Option<Release>,
+    stop: Arc<AtomicBool>,
+    reading: Option<JoinHandle<Vec<f32>>>,
+    started: Instant,
+}
+
+impl MicTake {
+    pub fn start(pw: &SharedPw, mic: &str) -> Result<Self, String> {
+        let (producer, consumer) = rtrb::RingBuffer::new(STT_RATE as usize * RING_SECS);
+        let release = mic_capture(pw, mic, STT_RATE, producer)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let most = TAKE_MOST.as_secs() as usize * STT_RATE as usize;
+        let reading = std::thread::Builder::new()
+            .name("prise".into())
+            .spawn(move || collect(consumer, &stopped, most));
+        let mut take = Self {
+            release: Some(release),
+            stop,
+            reading: None,
+            started: Instant::now(),
+        };
+        // Si le fil ne part pas, la prise abandonnée rend le micro.
+        take.reading = Some(reading.map_err(|e| e.to_string())?);
+        Ok(take)
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Rend le micro et donne ce qui a été pris.
+    pub fn finish(mut self) -> Vec<f32> {
+        self.close()
+    }
+
+    fn close(&mut self) -> Vec<f32> {
+        if let Some(release) = self.release.take() {
+            release();
+        }
+        self.stop.store(true, Ordering::Release);
+        self.reading
+            .take()
+            .and_then(|r| r.join().ok())
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for MicTake {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Garde ce qui arrive de la capture jusqu'à `stop`, `most` échantillons au
+/// plus.
+fn collect(mut input: rtrb::Consumer<f32>, stop: &AtomicBool, most: usize) -> Vec<f32> {
+    let mut samples = Vec::new();
+    loop {
+        let stopping = stop.load(Ordering::Acquire);
+        take(&mut input, &mut samples);
+        samples.truncate(most);
+        if stopping {
+            return samples;
+        }
+        std::thread::sleep(PERIOD);
     }
 }
 
@@ -406,6 +493,16 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
+
+    #[test]
+    fn a_take_keeps_what_was_heard_up_to_its_length() {
+        let (mut producer, consumer) = rtrb::RingBuffer::new(16);
+        for n in 0..10 {
+            producer.push(n as f32).expect("place");
+        }
+        let stop = AtomicBool::new(true);
+        assert_eq!(collect(consumer, &stop, 4), [0.0, 1.0, 2.0, 3.0]);
+    }
 
     /// Fausse capture : envoie 0,2 s d'un la, puis se tait.
     #[derive(Default)]
