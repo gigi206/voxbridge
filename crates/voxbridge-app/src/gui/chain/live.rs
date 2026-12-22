@@ -29,7 +29,7 @@ fn level_meters(ui: &mut Ui, levels: Option<(f32, f32)>) {
             ui.spacing_mut().item_spacing.y = 10.0;
             for (label, db, color) in [
                 (tr!("chain.your_voice"), input, p.sub),
-                (tr!("chain.translated_voice"), output, p.primary),
+                (tr!("chain.translated_voice"), output, p.text),
             ] {
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(

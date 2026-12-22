@@ -8,7 +8,7 @@ use eframe::egui::{
 
 use crate::i18n::tr;
 use crate::icons;
-use crate::theme::{pal, regular, semibold};
+use crate::theme::{Pal, col, pal, regular, semibold};
 
 pub use crate::theme::mix;
 
@@ -393,8 +393,8 @@ pub enum Button {
     Small,
     /// Arrêter ce qui tourne, à la taille de `Small` (barre de titre).
     SmallStop,
-    /// Valider une fenêtre ou un formulaire : plein comme `Primary`, à la
-    /// taille de `Quiet` qu'il côtoie.
+    /// Valider une fenêtre ou un formulaire : teinté à l'accent, pour le
+    /// distinguer d'« Annuler », à la taille de `Quiet` qu'il côtoie.
     Confirm,
     /// Action qu'on ne peut défaire (supprimer, retirer), à la taille de
     /// `Quiet`.
@@ -433,10 +433,11 @@ fn sensing_button(
         Button::Small | Button::SmallStop => (26.0, regular(12.5)),
         Button::Primary | Button::Stop => (40.0, semibold(15.0)),
     };
-    let text = if icon.is_empty() {
-        label.to_owned()
-    } else {
-        format!("{icon}  {label}")
+    // Sans libellé, l'icône seule : des espaces après elle la décentreraient.
+    let text = match (icon.is_empty(), label.is_empty()) {
+        (true, _) => label.to_owned(),
+        (false, true) => icon.to_owned(),
+        (false, false) => format!("{icon}  {label}"),
     };
     // Taille d'abord (le texte est réécrit à sa couleur une fois l'état connu).
     let text_w = ui
@@ -477,31 +478,57 @@ fn sensing_button(
     });
     let (fill, stroke, fg) = match kind {
         _ if !enabled => (p.well, Stroke::new(1.0, p.border), p.faint),
-        Button::Primary | Button::Confirm => (
-            if hovered {
-                mix(p.primary, p.canvas, 0.12)
-            } else {
-                p.primary
-            },
-            Stroke::NONE,
-            p.on_primary,
-        ),
+        // Le bouton principal d'une page : relevé comme une carte, sans
+        // aplat ; seule son icône porte l'accent.
+        Button::Primary => primary_colors(p, hovered),
+        Button::Confirm => tinted(p, col::accent_of(p), p.accent_ink, hovered),
         Button::Quiet | Button::Small => (
             if hovered { p.hover } else { p.surface },
             Stroke::new(1.0, p.border_strong),
             p.text,
         ),
-        Button::Stop | Button::SmallStop | Button::Danger => (
-            mix(p.canvas, p.live, if hovered { 0.18 } else { 0.10 }),
-            Stroke::new(1.0, mix(p.canvas, p.live, 0.7)),
-            p.live,
-        ),
+        Button::Stop | Button::SmallStop | Button::Danger => tinted(p, p.live, p.live_ink, hovered),
     };
     let painter = ui.painter();
     painter.rect(rect, radius, fill, stroke, StrokeKind::Inside);
-    let galley = painter.layout_no_wrap(text, font, fg);
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color| egui::TextFormat::simple(font.clone(), color);
+    let marked = enabled && kind == Button::Primary && !icon.is_empty();
+    if marked {
+        job.append(icon, 0.0, format(col::accent_of(p)));
+    }
+    job.append(
+        &text[if marked { icon.len() } else { 0 }..],
+        0.0,
+        format(fg),
+    );
+    let galley = painter.layout_job(job);
     painter.galley(rect.center() - galley.size() / 2.0, galley, fg);
     resp
+}
+
+/// Fond, contour et texte du bouton principal : un peu relevé sur la page,
+/// au contour marqué (il se distingue ainsi des boutons discrets).
+fn primary_colors(p: Pal, hovered: bool) -> (Color32, Stroke, Color32) {
+    let fill = match (p.dark, hovered) {
+        (true, false) => p.hover,
+        (true, true) => mix(p.hover, p.text, 0.08),
+        (false, false) => p.surface,
+        (false, true) => p.hover,
+    };
+    let width = if p.dark { 1.0 } else { 1.5 };
+    let stroke = Stroke::new(width, mix(p.border_strong, p.text, 0.25));
+    (fill, stroke, p.text)
+}
+
+/// Fond léger de `color` (plus marqué au survol), son contour, et le texte
+/// en `ink`.
+fn tinted(p: Pal, color: Color32, ink: Color32, hovered: bool) -> (Color32, Stroke, Color32) {
+    (
+        mix(p.canvas, color, if hovered { 0.18 } else { 0.10 }),
+        Stroke::new(1.0, mix(p.canvas, color, 0.7)),
+        ink,
+    )
 }
 
 /// Cadre des listes qui s'ouvrent sous un élément.
@@ -970,7 +997,23 @@ mod tests {
                     assert!(contrast(c, bg) >= 3.0, "{what} sur {name}, dark={}", p.dark);
                 }
             }
-            assert!(contrast(p.on_primary, p.primary) >= 4.5);
+            for hovered in [false, true] {
+                let buttons = [
+                    ("principal", primary_colors(p, hovered)),
+                    (
+                        "valider",
+                        tinted(p, col::accent_of(p), p.accent_ink, hovered),
+                    ),
+                    ("arrêter", tinted(p, p.live, p.live_ink, hovered)),
+                ];
+                for (what, (fill, _, ink)) in buttons {
+                    let dark = p.dark;
+                    assert!(
+                        contrast(ink, fill) >= 4.5,
+                        "{what}, {dark}, survol={hovered}"
+                    );
+                }
+            }
         }
     }
 

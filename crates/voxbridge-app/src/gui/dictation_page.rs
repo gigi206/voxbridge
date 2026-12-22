@@ -214,9 +214,9 @@ impl VoxApp {
             Phase::Loading => (p.warn, tr!("dictation_page.loading")),
             Phase::Ready => (p.local, tr!("dictation_page.ready")),
             Phase::Listening => (p.live, tr!("dictation_page.listening")),
-            Phase::Transcribing => (p.primary, tr!("common.transcribing")),
-            Phase::Correcting => (p.primary, tr!("dictation_page.correcting")),
-            Phase::Translating => (p.primary, tr!("common.translating")),
+            Phase::Transcribing => (p.text, tr!("common.transcribing")),
+            Phase::Correcting => (p.text, tr!("dictation_page.correcting")),
+            Phase::Translating => (p.text, tr!("common.translating")),
             Phase::Unavailable => (p.warn, tr!("dictation_page.unavailable")),
         };
         ui.label(RichText::new(text).font(semibold(14.0)).color(color));

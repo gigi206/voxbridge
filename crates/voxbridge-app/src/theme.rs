@@ -209,8 +209,11 @@ pub struct Pal {
     pub cloud: Color32,
     pub live: Color32,
     pub warn: Color32,
-    pub primary: Color32,
-    pub on_primary: Color32,
+    /// Texte d'un bouton teinté (`kit::Button`) : aux couleurs de l'accent
+    /// (valider) et de ce qui tourne (arrêter, supprimer), lisible sur son
+    /// fond léger.
+    pub accent_ink: Color32,
+    pub live_ink: Color32,
     pub shadow: Color32,
 }
 
@@ -234,8 +237,8 @@ pub const DARK: Pal = Pal {
     cloud: rgb(0xAA90FA),
     live: rgb(0xFF6B5B),
     warn: rgb(0xE9B64C),
-    primary: rgb(0xE9ECF2),
-    on_primary: rgb(0x15181E),
+    accent_ink: rgb(0x19AAD8),
+    live_ink: rgb(0xFF6B5B),
     shadow: Color32::from_black_alpha(120),
 };
 
@@ -255,8 +258,8 @@ pub const LIGHT: Pal = Pal {
     cloud: rgb(0x6A4ED5),
     live: rgb(0xDF432E),
     warn: rgb(0x9E6600),
-    primary: rgb(0x161A22),
-    on_primary: rgb(0xFFFFFF),
+    accent_ink: rgb(0x085A7E),
+    live_ink: rgb(0xB02A18),
     shadow: Color32::from_black_alpha(36),
 };
 
