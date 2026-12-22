@@ -44,7 +44,6 @@ pub struct Vad {
     floor_dbfs: f32,
     speech: bool,
     hangover_left: usize,
-    silence_samples: u64,
 }
 
 impl Vad {
@@ -54,7 +53,6 @@ impl Vad {
             cfg,
             speech: false,
             hangover_left: 0,
-            silence_samples: 0,
         }
     }
 
@@ -81,13 +79,11 @@ impl Vad {
             self.speech = true;
             self.hangover_left =
                 self.cfg.hangover_ms as usize * self.cfg.sample_rate as usize / 1000;
-            self.silence_samples = 0;
         } else if self.hangover_left > frame.len() {
             self.hangover_left -= frame.len();
         } else {
             self.hangover_left = 0;
             self.speech = false;
-            self.silence_samples += frame.len() as u64;
         }
         self.speech
     }
@@ -100,13 +96,6 @@ impl Vad {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    impl Vad {
-        /// Durée du silence en cours (après la prolongation), en millisecondes.
-        fn silence_ms(&self) -> u64 {
-            self.silence_samples * 1000 / u64::from(self.cfg.sample_rate)
-        }
-    }
 
     const SR: u32 = 16_000;
     const FRAME: usize = 320; // 20 ms
@@ -130,10 +119,9 @@ mod tests {
     }
 
     #[test]
-    fn silence_is_not_speech_and_counts_up() {
+    fn silence_is_not_speech() {
         let mut vad = Vad::new(VadConfig::new(SR));
         assert!(run(&mut vad, &vec![0.0; SR as usize]).iter().all(|&s| !s));
-        assert_eq!(vad.silence_ms(), 1000);
     }
 
     #[test]
@@ -141,17 +129,11 @@ mod tests {
         let mut vad = Vad::new(VadConfig::new(SR));
         run(&mut vad, &vec![0.0; 8 * FRAME]);
         assert!(run(&mut vad, &sine(0.3, 25 * FRAME)).iter().all(|&s| s));
-        assert_eq!(vad.silence_ms(), 0);
 
         // 300 ms de prolongation = 15 trames de 20 ms encore « parole ».
         let after = run(&mut vad, &vec![0.0; 30 * FRAME]);
         assert!(after[..14].iter().all(|&s| s), "{after:?}");
         assert!(after[16..].iter().all(|&s| !s), "{after:?}");
-        assert!(
-            (260..=320).contains(&vad.silence_ms()),
-            "{}",
-            vad.silence_ms()
-        );
     }
 
     #[test]

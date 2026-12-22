@@ -40,8 +40,6 @@ pub struct AssistantView {
     pub given: Vec<Given>,
     /// Celle de `given` à l'écran.
     pub given_on_screen: Option<usize>,
-    /// Heure locale de l'instant 0 de la session (heure des réponses).
-    pub clock: Option<chrono::DateTime<chrono::Local>>,
     /// Fiches du mode auto, la plus récente en dernier.
     pub cards: Vec<Card>,
     /// Appels du jour au modèle principal.
@@ -61,8 +59,6 @@ pub struct AssistantView {
 pub struct TriageView {
     pub kept: u32,
     pub skipped: u32,
-    /// Verdicts donnés par le secours.
-    pub relayed: u32,
     /// Dernier échec (réplique gardée), effacé au verdict suivant.
     pub error: Option<String>,
     /// d3-mini sur cette machine : dernier état (lancé, prêt, arrêté…).
@@ -174,7 +170,6 @@ fn note(view: &mut AssistantView, event: &AssistantEvent) {
             } else {
                 t.skipped += 1;
             }
-            t.relayed += u32::from(*relayed);
             if !relayed {
                 t.error = None;
             }
@@ -307,9 +302,6 @@ fn run(
         let mut v = lock_view(view);
         v.running = true;
         v.triage = triage_on.then(TriageView::default);
-        v.clock = chrono::TimeDelta::from_std(seance.t0().elapsed())
-            .ok()
-            .map(|since| chrono::Local::now() - since);
     }
     let forward = |event: AssistantEvent| {
         if let Some(f) = &options.forward {

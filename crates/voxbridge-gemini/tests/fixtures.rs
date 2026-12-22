@@ -75,7 +75,6 @@ fn usage_arrives_in_slices() {
     let usage = msg.usage_metadata.unwrap();
     assert_eq!(usage.prompt_token_count, Some(50));
     assert_eq!(usage.response_token_count, Some(50));
-    assert_eq!(usage.total_token_count, Some(100));
     assert_eq!(msg.server_content, Some(Default::default()));
 }
 

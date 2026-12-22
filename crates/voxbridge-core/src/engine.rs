@@ -24,8 +24,6 @@ pub struct EngineCaps {
     pub input_rate: u32,
     /// Fréquence produite en sortie (Hz, mono).
     pub output_rate: u32,
-    /// Taille des blocs envoyés au moteur, en échantillons.
-    pub input_chunk: usize,
     /// Tampon de sortie (ms) : préremplissage, cible, plafond.
     pub playout_ms: (u32, u32, u32),
     /// Écrit ce qu'il entend et ce qu'il traduit (Hibiki : la voix seule).
@@ -52,7 +50,6 @@ impl EngineKind {
                 pairs: SupportedPairs::Any,
                 input_rate: 16_000,
                 output_rate: 24_000,
-                input_chunk: 1_600,
                 // Audio reçu par rafales réseau : marge large, plafond haut
                 // pour ne pas jeter de parole (à ajuster d'après les mesures J1).
                 playout_ms: (300, 300, 1_500),
@@ -63,7 +60,6 @@ impl EngineKind {
                 pairs: SupportedPairs::Only(&[("fr", "en")]),
                 input_rate: 24_000,
                 output_rate: 24_000,
-                input_chunk: 1_920,
                 // Audio produit par rafales de 80 ms : 3 pas d'avance gardent
                 // ~130 ms de marge quand la machine est chargée (2 pas
                 // donnaient des trous pendant l'endurance J1).
@@ -76,7 +72,6 @@ impl EngineKind {
                 pairs: SupportedPairs::Any,
                 input_rate: 16_000,
                 output_rate: 24_000,
-                input_chunk: 1_600,
                 // Voix calculée plus vite que le temps réel et écrite à
                 // mesure : le plafond n'est jamais atteint.
                 playout_ms: (300, 300, 1_500),
@@ -249,14 +244,5 @@ mod tests {
         let caps = EngineKind::Gemini.caps();
         assert!(caps.supports(None, &Lang::new("fr")));
         assert!(caps.supports(Some(&Lang::new("ja")), &Lang::new("en")));
-    }
-
-    #[test]
-    fn chunk_durations() {
-        for kind in [EngineKind::Gemini, EngineKind::Hibiki] {
-            let caps = kind.caps();
-            let ms = caps.input_chunk as u32 * 1000 / caps.input_rate;
-            assert_eq!(ms, if kind == EngineKind::Gemini { 100 } else { 80 });
-        }
     }
 }

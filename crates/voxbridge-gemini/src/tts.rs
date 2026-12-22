@@ -318,8 +318,6 @@ fn http_error(status: u16, body: &str) -> TtsError {
 pub struct Voice {
     pub id: String,
     #[serde(default)]
-    pub display_name: String,
-    #[serde(default)]
     pub language_code: String,
     #[serde(default)]
     pub gender: String,

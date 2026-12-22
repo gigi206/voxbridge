@@ -22,8 +22,6 @@ pub struct Sample {
     pub keep: bool,
     /// Texte envoyé au modèle, comme pendant le tri.
     pub state: String,
-    /// La réplique seule (pour dire laquelle fixe le seuil).
-    pub text: String,
 }
 
 /// Le jeu d'essai.
@@ -36,7 +34,6 @@ pub fn samples() -> Vec<Sample> {
             Sample {
                 keep: f[0] == "1",
                 state: triage_text(&context, f[1], f[2]),
-                text: f[2].to_owned(),
             }
         })
         .collect()
@@ -45,12 +42,8 @@ pub fn samples() -> Vec<Sample> {
 /// Résultat d'un réglage.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Calibration {
-    /// Plus basse probabilité d'une réplique à garder.
-    pub safe: f64,
     /// Seuil retenu, en centièmes.
     pub threshold: u8,
-    /// Réplique à garder la plus basse.
-    pub lowest: String,
     /// Répliques courantes écartées au seuil retenu, sur le total.
     pub ordinary_skipped: usize,
     pub ordinary: usize,
@@ -69,12 +62,13 @@ impl Calibration {
 
 /// Seuil d'après les probabilités `scores` données aux `samples` (même ordre).
 pub fn calibrate(samples: &[Sample], scores: &[f64]) -> Calibration {
-    let (lowest, safe) = samples
+    // La plus basse probabilité d'une réplique à garder.
+    let safe = samples
         .iter()
         .zip(scores)
         .filter(|(s, _)| s.keep)
-        .map(|(s, &p)| (s.text.clone(), p))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(_, &p)| p)
+        .min_by(f64::total_cmp)
         .unwrap_or_default();
     let threshold = ((safe * MARGIN * 100.0).floor() as u8).clamp(MIN_THRESHOLD, MAX_THRESHOLD);
     let cut = f64::from(threshold) / 100.0;
@@ -90,9 +84,7 @@ pub fn calibrate(samples: &[Sample], scores: &[f64]) -> Calibration {
         .map(|(_, &p)| p)
         .collect();
     Calibration {
-        safe,
         threshold,
-        lowest,
         ordinary_skipped: ordinary.iter().filter(|&&p| p < cut).count(),
         ordinary: ordinary.len(),
         lost,
@@ -135,8 +127,7 @@ mod tests {
             })
             .collect();
         let c = calibrate(&s, &scores);
-        assert_eq!((c.threshold, c.safe), (30, 0.44));
-        assert_eq!(c.lowest, s[low].text);
+        assert_eq!(c.threshold, 30);
         assert_eq!((c.ordinary_skipped, c.ordinary, c.lost), (43, 44, 0));
         assert!(!c.weak());
         // Un modèle qui ne sépare pas : le seuil plancher perdrait tout.

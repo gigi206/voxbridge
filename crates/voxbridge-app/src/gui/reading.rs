@@ -264,7 +264,6 @@ mod tests {
     fn voice_labels_are_short_and_in_french() {
         let v = Voice {
             id: "fr-fr-advisor-1".into(),
-            display_name: String::new(),
             language_code: "fr-FR".into(),
             gender: "female".into(),
             pitch: "medium".into(),

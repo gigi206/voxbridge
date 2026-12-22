@@ -514,6 +514,9 @@ impl VoxApp {
             ui.add_space(6.0);
             self.change_keys_button(ui);
         });
+        if let Some(n) = &state.notice {
+            kit::hint(ui, n);
+        }
         if let Some(e) = &self.assistant.settings_error {
             kit::hint(ui, e);
         }

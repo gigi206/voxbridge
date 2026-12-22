@@ -84,8 +84,6 @@ pub struct Reply {
     pub text: String,
     /// Segments définitifs qui la composent.
     pub segments: Vec<SegmentKey>,
-    /// Se termine par le texte provisoire de la phrase en cours.
-    pub in_progress: bool,
     /// Un de ses segments attend un texte plus juste (Cohere local).
     pub provisional: bool,
     /// Fin de son dernier segment, si elle est connue.
@@ -129,9 +127,6 @@ fn replies_with(t: &Transcript, partial: bool) -> Vec<Reply> {
                 false,
                 (None, None),
             );
-            if let Some(r) = out.last_mut() {
-                r.in_progress = true;
-            }
         }
     }
     out
@@ -161,7 +156,6 @@ fn push_text(
             name,
             text: text.to_owned(),
             segments: segment.into_iter().collect(),
-            in_progress: false,
             provisional,
             end,
         }),
@@ -225,7 +219,6 @@ pub fn trial_prompts() -> (String, String) {
         },
         text: text.into(),
         segments: Vec::new(),
-        in_progress: false,
         provisional: false,
         end: None,
     };
@@ -294,7 +287,6 @@ pub struct Card {
     pub kind: CardKind,
     /// Réplique visée, dans l'instantané envoyé.
     pub reply: usize,
-    pub voice: Voice,
     pub name: String,
     pub text: String,
 }
@@ -328,8 +320,6 @@ pub struct TriageItem {
     pub key: String,
     /// Texte envoyé (`state` de System One), tel que mesuré.
     pub state: String,
-    /// Segments de la réplique jugée.
-    pub segments: Vec<SegmentKey>,
 }
 
 /// Ce que le mode auto demande à `now`.
@@ -467,7 +457,6 @@ impl Auto {
                     items.push(TriageItem {
                         key,
                         state: triage_state(&all, i),
-                        segments: r.segments.clone(),
                     });
                 }
             }
@@ -545,7 +534,6 @@ impl Auto {
             let card = Card {
                 kind,
                 reply: number,
-                voice: reply.voice,
                 name: reply.name.clone(),
                 text: text.to_owned(),
             };
@@ -1210,7 +1198,6 @@ mod tests {
         let r = replies(&t);
         assert_eq!(r.len(), 3);
         assert!(r[2].text.ends_with("500 mètres. C'est bien ça"));
-        assert!(r[2].in_progress);
         // La phrase en cours de Moi n'est jamais envoyée.
         t.apply(Voice::Me, &partial(1, "Euh"), 10.5);
         assert!(!replies(&t).iter().any(|r| r.text.contains("Euh")));
@@ -1362,8 +1349,12 @@ mod tests {
         assert!(matches!(auto.step(&t, 60.0), AutoStep::Wait));
         t.apply(Voice::Them, &fin(1, "Après la reprise.", 70.0, 72.0), 73.0);
         let items = judged(auto.step(&t, 90.0));
-        let segments: Vec<&[SegmentKey]> = items.iter().map(|i| i.segments.as_slice()).collect();
-        assert_eq!(segments, [[(Track::from(Voice::Them), 1)].as_slice()]);
+        assert_eq!(items.len(), 1);
+        assert!(
+            items[0].key.ends_with("Après la reprise."),
+            "{}",
+            items[0].key
+        );
     }
 
     fn judged(step: AutoStep) -> Vec<TriageItem> {
@@ -1600,7 +1591,7 @@ mod tests {
         );
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].kind, CardKind::Verification);
-        assert_eq!((kept[0].reply, kept[0].voice), (3, Voice::Them));
+        assert_eq!(kept[0].reply, 3);
         // Déjà donnée, mot pour mot : écartée.
         let req = auto.next(&t, 11.0).expect("segment en retard");
         let kept = auto.succeeded(

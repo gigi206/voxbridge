@@ -210,7 +210,6 @@ pub struct Content {
 #[serde(rename_all = "camelCase")]
 pub struct Part {
     pub inline_data: Option<InlineData>,
-    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -272,7 +271,6 @@ pub struct SessionResumptionUpdate {
 pub struct UsageMetadata {
     pub prompt_token_count: Option<u64>,
     pub response_token_count: Option<u64>,
-    pub total_token_count: Option<u64>,
 }
 
 impl ServerMessage {
@@ -503,7 +501,7 @@ mod tests {
 
         let m = ServerMessage::parse(r#"{"usageMetadata": {"promptTokenCount": 25, "responseTokenCount": 50, "totalTokenCount": 75}}"#)
             .unwrap();
-        assert_eq!(m.usage_metadata.unwrap().total_token_count, Some(75));
+        assert!(m.usage_metadata.is_some());
     }
 
     #[test]

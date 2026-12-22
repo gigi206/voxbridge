@@ -357,7 +357,6 @@ mod tests {
                 name: "Interlocuteur".into(),
                 text: text.into(),
                 segments: Vec::new(),
-                in_progress: false,
                 provisional: false,
                 end: None,
             }),
@@ -501,7 +500,6 @@ mod tests {
             card: Card {
                 kind,
                 reply: 3,
-                voice: Voice::Them,
                 name: name.into(),
                 text: text.into(),
             },

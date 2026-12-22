@@ -313,8 +313,8 @@ mod tests {
         let key = std::env::var("VOXBRIDGE_TRIAGE_API_KEY").ok();
         let c = calibrate(&ep, key, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
         println!(
-            "{} : seuil sûr {:.2} → {} ; courantes écartées {}/{} ; perdues {} ; plus basse « {} »",
-            ep.model, c.safe, c.threshold, c.ordinary_skipped, c.ordinary, c.lost, c.lowest
+            "{} : seuil {} ; courantes écartées {}/{} ; perdues {}",
+            ep.model, c.threshold, c.ordinary_skipped, c.ordinary, c.lost
         );
     }
 
