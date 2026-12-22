@@ -338,14 +338,19 @@ pub enum Button {
 
 /// Bouton : icône et libellé ; grisé quand `enabled` est faux.
 pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool) -> Response {
-    sensing_button(ui, icon, label, kind, enabled, Sense::click())
+    sensing_button(ui, icon, label, kind, enabled, Sense::click(), None)
 }
 
 /// Bouton à maintenir enfoncé (`is_pointer_button_down_on`). Il écoute le
 /// glissé et non le clic : passé 0,8 s, egui ne tient plus un appui pour un
 /// clic, et le bouton se relâcherait de lui-même.
+///
+/// Son identifiant est à lui (un seul par zone) : celui de son rang
+/// changerait quand un message s'efface au-dessus, au début de l'écoute, et
+/// egui lâcherait l'appui.
 pub fn hold_button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool) -> Response {
-    sensing_button(ui, icon, label, kind, enabled, Sense::drag())
+    let id = ui.id().with("maintenir");
+    sensing_button(ui, icon, label, kind, enabled, Sense::drag(), Some(id))
 }
 
 fn sensing_button(
@@ -355,6 +360,7 @@ fn sensing_button(
     kind: Button,
     enabled: bool,
     sense: Sense,
+    id: Option<egui::Id>,
 ) -> Response {
     let p = pal();
     let (height, font) = match kind {
@@ -383,7 +389,13 @@ fn sensing_button(
         height,
     );
     let sense = if enabled { sense } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let (rect, resp) = match id {
+        Some(id) => {
+            let (_, rect) = ui.allocate_space(size);
+            (rect, ui.interact(rect, id, sense))
+        }
+        None => ui.allocate_exact_size(size, sense),
+    };
     let resp = if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -959,6 +971,49 @@ mod tests {
         let away = at + egui::vec2(300.0, 0.0);
         assert!(frame(6.1, vec![egui::Event::PointerMoved(away)]).1);
         assert!(!frame(6.2, vec![press(away, false)]).1);
+    }
+
+    /// L'appui tient quand la page change au-dessus du bouton : un message
+    /// d'erreur s'efface au début de l'écoute.
+    #[test]
+    fn a_hold_button_stays_down_when_a_message_above_it_goes_away() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let frame = |time: f64, message: bool, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut seen = (egui::Pos2::ZERO, false);
+            let mut output = ctx.run_ui(input, |ui| {
+                if message {
+                    let _ = ui.button("un message");
+                }
+                ui.horizontal(|ui| {
+                    let resp = hold_button(ui, "", "Essai", Button::Quiet, true);
+                    seen = (resp.rect.center(), resp.is_pointer_button_down_on());
+                });
+            });
+            output.textures_delta.clear();
+            seen
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let (at, _) = frame(0.0, true, Vec::new());
+        frame(0.1, true, vec![egui::Event::PointerMoved(at)]);
+        assert!(frame(0.2, true, vec![press(at, true)]).1);
+        for time in [0.3, 0.4, 2.0] {
+            assert!(
+                frame(time, false, Vec::new()).1,
+                "relâché à {time} s, le message parti"
+            );
+        }
+        assert!(!frame(2.1, false, vec![press(at, false)]).1);
     }
 
     /// La liste laisse visible ce qui la suit, et s'ajuste à l'image
