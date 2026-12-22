@@ -14,7 +14,7 @@ use eframe::egui::{
     ViewportId, vec2,
 };
 
-use super::conversation_page::{Place, TWO_COLUMNS};
+use super::conversation_page::Place;
 use super::record::Asked;
 use super::subtitles::Phase;
 use super::{FRAME, VoxApp, lock_app, wake};
@@ -29,6 +29,8 @@ const SIZE: egui::Vec2 = vec2(540.0, 860.0);
 const SCREEN_EDGE: egui::Vec2 = vec2(40.0, 120.0);
 /// Les boutons de la barre de titre y tiennent sur une ligne.
 const MIN_SIZE: egui::Vec2 = vec2(480.0, 640.0);
+/// Largeur à partir de laquelle l'assistant se met à côté du fil.
+const SIDE_BY_SIDE: f32 = 860.0;
 /// Hauteur gardée au fil quand l'assistant est dessous.
 const THREAD_MIN: f32 = 400.0;
 /// Marge autour des deux panneaux, et entre eux (la prise pour les régler).
@@ -215,7 +217,7 @@ impl VoxApp {
         // L'assistant à côté si la fenêtre est large, sinon dessous ; la
         // séparation se règle à la souris.
         let room = ui.available_size();
-        let wide = room.x >= TWO_COLUMNS;
+        let wide = room.x >= SIDE_BY_SIDE;
         let (id, length, split) = if wide {
             (
                 "seance_assistant_cote",

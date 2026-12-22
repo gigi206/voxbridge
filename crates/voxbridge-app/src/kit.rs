@@ -224,8 +224,16 @@ pub fn segmented_width(ui: &Ui, labels: &[&str]) -> f32 {
 }
 
 /// Entrée de la barre latérale : icône, libellé, point rouge si l'activité
-/// tourne.
-pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, live: bool) -> Response {
+/// tourne. Barre réduite (`rail`) : l'icône seule, le libellé en bulle, au
+/// survol comme au clavier.
+pub fn nav_item(
+    ui: &mut Ui,
+    icon: &str,
+    label: &str,
+    selected: bool,
+    live: bool,
+    rail: bool,
+) -> Response {
     let p = pal();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -236,32 +244,43 @@ pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, live: bool
         painter.rect_filled(rect, CornerRadius::same(9), mix(p.sidebar, p.hover, 0.6));
     }
     let color = if selected { p.text } else { p.sub };
-    painter.text(
-        rect.left_center() + vec2(12.0, 0.0),
-        Align2::LEFT_CENTER,
-        icon,
-        regular(18.0),
-        color,
-    );
-    let font = if selected {
-        semibold(14.5)
+    let (at, anchor) = if rail {
+        (rect.center(), Align2::CENTER_CENTER)
     } else {
-        regular(14.5)
+        (rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER)
     };
-    let room = rect.width() - 40.0 - if live { 30.0 } else { 8.0 };
-    let galley = painter.layout(label.to_owned(), font, color, room);
-    painter.galley(
-        pos2(rect.left() + 40.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        color,
-    );
+    painter.text(at, anchor, icon, regular(18.0), color);
+    if !rail {
+        let font = if selected {
+            semibold(14.5)
+        } else {
+            regular(14.5)
+        };
+        let room = rect.width() - 40.0 - if live { 30.0 } else { 8.0 };
+        let galley = painter.layout(label.to_owned(), font, color, room);
+        painter.galley(
+            pos2(rect.left() + 40.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+    }
     if live {
-        let c = rect.right_center() - vec2(16.0, 0.0);
+        let c = if rail {
+            rect.right_top() + vec2(-8.0, 9.0)
+        } else {
+            rect.right_center() - vec2(16.0, 0.0)
+        };
         painter.circle_filled(c, 7.0, mix(p.sidebar, p.live, 0.22));
         painter.circle_filled(c, 3.5, p.live);
     }
     ui.add_space(2.0);
-    resp
+    if !rail {
+        return resp;
+    }
+    if resp.has_focus() {
+        resp.show_tooltip_text(label);
+    }
+    resp.on_hover_text(label)
 }
 
 /// Message bordé de couleur (erreur : `p.live`, avertissement : `p.warn`).
@@ -308,6 +327,8 @@ pub struct Fill {
     /// Hauteur de ce qui suit la liste.
     after: f32,
     list_bottom: f32,
+    /// La liste prend aussi la place de ce qui la suit.
+    covering: bool,
 }
 
 impl Fill {
@@ -317,7 +338,15 @@ impl Fill {
             id,
             after: ui.data(|d| d.get_temp(id)).unwrap_or_default(),
             list_bottom: 0.0,
+            covering: false,
         }
+    }
+
+    /// `covering` : la liste va jusqu'en bas et la suite passe dessous, à
+    /// atteindre en défilant (fenêtre basse).
+    pub fn covering(mut self, covering: bool) -> Self {
+        self.covering = covering;
+        self
     }
 
     /// Hauteur de la liste à partir d'ici ; `margin` : les marges des
@@ -332,7 +361,8 @@ impl Fill {
             .find(|s| s.kind() == Some(egui::UiKind::ScrollArea))
             .map_or(0.0, |s| area.top() - s.max_rect.top());
         // Un point de jeu : un arrondi ferait défiler la zone pour rien.
-        area.bottom() - ui.cursor().top() - scrolled - self.after - margin - 1.0
+        let after = if self.covering { 0.0 } else { self.after };
+        area.bottom() - ui.cursor().top() - scrolled - after - margin - 1.0
     }
 
     /// La liste est dessinée.

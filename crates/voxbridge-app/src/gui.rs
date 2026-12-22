@@ -58,7 +58,21 @@ mod voice_page;
 mod welcome_page;
 mod workflow_page;
 
-/// Ce qui part en ligne pendant une conversation : sous sa chaîne.
+/// Largeur de la barre latérale, avec ses libellés ou réduite à ses icônes.
+const SIDEBAR_W: f32 = 228.0;
+const RAIL_W: f32 = 64.0;
+/// Fenêtre plus étroite : barre réduite, pour que la page garde la place de
+/// deux colonnes (la conversation et l'assistant).
+const RAIL_BELOW: f32 = 1040.0;
+/// Fenêtre plus basse : marge et titres réduits, la place va au contenu.
+const SHORT_BELOW: f32 = 700.0;
+
+/// La fenêtre de `ctx` est basse ([`SHORT_BELOW`]).
+fn short_window(ctx: &egui::Context) -> bool {
+    ctx.content_rect().height() < SHORT_BELOW
+}
+
+/// Usages de la conversation, pour dire ce qui part en ligne.
 const CONVERSATION_USAGES: &[&str] = &[
     usages::SUBTITLES,
     usages::SUBTITLES_TRANSLATED,
@@ -70,7 +84,7 @@ const DICTATION_USAGES: &[&str] = &[
     usages::DICTATION_FIX,
     usages::DICTATION_TRANSLATE,
 ];
-/// … et pour l'assistant : dans son panneau.
+/// … et pour l'assistant.
 const ASSISTANT_USAGES: &[&str] = &[
     usages::RECAP,
     usages::ASSISTANT_TEXT,
@@ -1026,8 +1040,9 @@ impl VoxApp {
             .exact_size(theme::TITLE_BAR)
             .frame(theme::title_bar_frame(radius, 18))
             .show(ui, |ui| self.title_bar(ui));
+        let rail = ctx.content_rect().width() < RAIL_BELOW;
         egui::Panel::left("navigation")
-            .exact_size(228.0)
+            .exact_size(if rail { RAIL_W } else { SIDEBAR_W })
             .resizable(false)
             .frame(
                 egui::Frame::new()
@@ -1043,7 +1058,7 @@ impl VoxApp {
                         ..CornerRadius::ZERO
                     }),
             )
-            .show(ui, |ui| self.sidebar(ui));
+            .show(ui, |ui| self.sidebar(ui, rail));
         let footer = self.footer();
         if !footer.is_empty() {
             egui::Panel::bottom("pied")
@@ -1074,7 +1089,7 @@ impl VoxApp {
                     .inner_margin(Margin {
                         left: 34,
                         right: 0,
-                        top: 28,
+                        top: if short_window(ctx) { 14 } else { 28 },
                         // Le fondu du défilement, un rectangle, s'arrête
                         // avant le coin.
                         bottom: corner.se as i8,

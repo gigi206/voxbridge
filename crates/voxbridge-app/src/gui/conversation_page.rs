@@ -28,8 +28,9 @@ const ACTIVITY: Activity = Activity::Conversation;
 const POPUP_WIDTH: f32 = 360.0;
 /// Largeur d'une liste de langues.
 const LANG_W: f32 = 190.0;
-/// Largeur à partir de laquelle l'assistant se met à côté de la conversation.
-pub(super) const TWO_COLUMNS: f32 = 860.0;
+/// Largeur de page à partir de laquelle l'assistant se met à côté de la
+/// conversation (toujours le cas dans la fenêtre principale).
+const TWO_COLUMNS: f32 = 740.0;
 const COLUMN_GAP: f32 = 16.0;
 /// Hauteur minimale de la liste des phrases.
 const HISTORY_MIN: f32 = 140.0;
@@ -195,8 +196,14 @@ impl VoxApp {
             let room = (ui.available_width() - buttons).max(200.0);
             ui.vertical(|ui| {
                 ui.set_max_width(room);
-                ui.label(RichText::new(title).font(semibold(25.0)).color(p.text));
-                ui.add_space(4.0);
+                // Fenêtre basse : la barre latérale dit déjà la page, la
+                // hauteur va aux phrases.
+                if super::short_window(ctx) {
+                    ui.add_space(8.0);
+                } else {
+                    ui.label(RichText::new(title).font(semibold(25.0)).color(p.text));
+                    ui.add_space(4.0);
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let shown = tiles.iter().filter(|t| t.kind != TileKind::Output);
@@ -275,8 +282,14 @@ impl VoxApp {
                 }
                 self.speaker_names_row(ui);
                 ui.add_space(8.0);
-                let mut fill = kit::Fill::new(ui, "sous_les_phrases");
-                let room = fill.room(ui, f32::from(CARD.bottom) + place.margin());
+                // Page d'une fenêtre basse, conversation en cours : les
+                // phrases vont jusqu'en bas, « Enregistrer » s'atteint en
+                // défilant. À l'arrêt, il reste en vue.
+                let short =
+                    place == Place::Page && phase != Phase::Idle && super::short_window(ui.ctx());
+                let mut fill = kit::Fill::new(ui, "sous_les_phrases").covering(short);
+                let below = if short { 0.0 } else { place.margin() };
+                let room = fill.room(ui, f32::from(CARD.bottom) + below);
                 self.history_list(ui, &history, room, place);
                 fill.listed(ui);
                 ui.add_space(10.0);

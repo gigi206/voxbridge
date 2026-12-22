@@ -113,8 +113,9 @@ impl VoxApp {
         });
     }
 
-    /// Barre latérale : les activités en haut, modèles et réglages en bas.
-    pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
+    /// Barre latérale : les activités en haut, modèles et réglages en bas ;
+    /// `rail` : réduite à ses icônes.
+    pub(super) fn sidebar(&mut self, ui: &mut egui::Ui, rail: bool) {
         let items = [
             (
                 Page::Voice,
@@ -161,7 +162,7 @@ impl VoxApp {
         ];
         ui.add_space(4.0);
         for (page, icon, label, live) in items {
-            if kit::nav_item(ui, icon, label, self.page == page, live).clicked() {
+            if kit::nav_item(ui, icon, label, self.page == page, live, rail).clicked() {
                 self.page = page;
             }
         }
@@ -171,7 +172,7 @@ impl VoxApp {
                 (Page::Models, icons::CUBE, Page::Models.label()),
             ];
             for (page, icon, label) in bottom {
-                if kit::nav_item(ui, icon, label, self.page == page, false).clicked() {
+                if kit::nav_item(ui, icon, label, self.page == page, false, rail).clicked() {
                     self.page = page;
                 }
             }
