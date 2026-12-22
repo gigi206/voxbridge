@@ -1,7 +1,8 @@
 //! Usages de voxbridge d'après la configuration et les chaînes : pour
 //! chaque fonction, le moteur choisi, ses secours, où partent les données et
 //! les modèles locaux qu'il lui faut. Source unique de « quels modèles
-//! locaux ces réglages utilisent » (onglets et page Options).
+//! locaux ces réglages utilisent » (Réglages, profils, page « Modèles et
+//! services »).
 
 use crate::catalog::{self, Activity, Chains, EngineId, Langs, Need, Pick, Role, Slot};
 use crate::config::{
@@ -75,7 +76,7 @@ pub struct Engine {
     pub label: String,
     pub sink: Sink,
     pub parts: Vec<LocalPart>,
-    /// Service des Options qui le sert (identifiant).
+    /// Service déclaré qui le sert (identifiant).
     pub service: Option<String>,
 }
 
@@ -254,7 +255,7 @@ pub fn engine_name(e: &EngineId) -> Option<&'static str> {
     })
 }
 
-/// Modèle `model` du service `id` des Options.
+/// Modèle `model` du service déclaré `id`.
 fn service_engine(id: &str, model: &str, services: &[ServiceConfig]) -> Engine {
     match services.iter().find(|s| s.id == id) {
         Some(s) => Engine {
@@ -518,7 +519,7 @@ pub fn pocket_part(lang: &crate::config::Lang) -> LocalPart {
     }
 }
 
-/// Tous les usages, dans l'ordre des onglets.
+/// Tous les usages.
 pub fn usages(cfg: &AppConfig, chains: &Chains) -> Vec<Usage> {
     let g = &cfg.gemini;
     let flow = |engine: EngineKind| match engine {
@@ -1179,7 +1180,7 @@ mod tests {
         );
         assert_eq!(host("http://[::1]:8899/v1"), "::1");
         assert_eq!(host("http://localhost:8899"), "localhost");
-        // Par un service des Options : son adresse, son nom ; retiré, rien ne part.
+        // Par un service déclaré : son adresse, son nom ; retiré, rien ne part.
         let services = vec![ServiceConfig {
             id: "s1".into(),
             name: "Passerelle".into(),

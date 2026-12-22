@@ -1,4 +1,5 @@
 //! Client Gemini : traduction vocale en direct (`gemini-3.5-live-translate-preview`),
+//! transcription en direct (dictée, sous-titres), correction d'une dictée,
 //! lecture à voix haute (Gemini TTS) et assistant en direct (modèle texte).
 
 /// Version de l'API Gemini, la même pour la WebSocket et les requêtes HTTP.

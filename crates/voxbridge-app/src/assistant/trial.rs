@@ -51,7 +51,7 @@ mod tests {
     use super::*;
     use voxbridge_core::config::TextService;
 
-    /// Essai réel d'un modèle d'un service des Options (clé lue dans le
+    /// Essai réel d'un modèle d'un service déclaré (clé lue dans le
     /// trousseau, sous son identifiant) : `VOXBRIDGE_TEST_TRIAL=<id du
     /// service>,<adresse>,<modèle>` et `cargo test -- --ignored
     /// trial_on_a_real_service`. Deux appels ; appels du jour écrits sous

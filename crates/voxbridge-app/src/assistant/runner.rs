@@ -1,7 +1,7 @@
 //! Assistant d'une session, hors de la fenêtre de voxbridge : un fil reçoit
-//! les appuis (bouton de l'onglet, raccourci, commande), tient la réponse à
+//! les appuis (bouton de la page, raccourci, commande), tient la réponse à
 //! l'écran ([`AnswerScreen`]) dans la superposition de la session et publie
-//! un état pour l'onglet. Rien ne dépend du redessin de la fenêtre (cachée
+//! un état pour la page. Rien ne dépend du redessin de la fenêtre (cachée
 //! dans la barre du haut, elle n'est plus redessinée).
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,10 +25,10 @@ use crate::secrets;
 /// Attente d'un appui entre deux passages : une réponse prête est à l'écran
 /// au plus tant après l'appui (plus le passage du fil de l'assistant).
 const TICK: Duration = Duration::from_millis(50);
-/// Fiches gardées pour l'onglet.
+/// Fiches gardées pour la page.
 const MAX_CARDS: usize = 100;
 
-/// État de l'assistant pour l'onglet.
+/// État de l'assistant pour la page.
 #[derive(Debug, Clone, Default)]
 pub struct AssistantView {
     /// Démarré : clé trouvée, fil de l'assistant lancé.
@@ -152,7 +152,7 @@ impl Drop for AssistantRunner {
     }
 }
 
-/// Événement de l'assistant reporté dans l'état de l'onglet (hors réponse).
+/// Événement de l'assistant reporté dans l'état de la page (hors réponse).
 fn note(view: &mut AssistantView, event: &AssistantEvent) {
     match event {
         AssistantEvent::Card { card, .. } => {

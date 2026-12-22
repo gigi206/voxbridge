@@ -1,6 +1,7 @@
 //! Page « Dictée » : maintenir le raccourci, parler, relâcher ; le texte
 //! s'écrit là où se trouve le curseur. La chaîne (micro, écoute, correction,
-//! fenêtre active), ce que GNOME demande une fois, et un essai sans frappe.
+//! traduction, fenêtre active), ce que GNOME demande une fois, et un essai
+//! sans frappe.
 //! Le service lui-même : [`super::dictation`].
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Ui, vec2};

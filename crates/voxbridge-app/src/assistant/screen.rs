@@ -1,4 +1,4 @@
-//! Réponse de l'assistant à l'écran (superposition, onglet) : ce que montre
+//! Réponse de l'assistant à l'écran (superposition, page) : ce que montre
 //! chaque événement de l'assistant, et quand la réponse se cache. Logique
 //! pure, horloge de la session (secondes).
 //!
@@ -11,7 +11,7 @@
 //! - Fiches du mode auto (si elles vont à l'écran) : montrées quand aucune
 //!   réponse n'y est (une réponse demandée passe avant), celles d'une même
 //!   demande réunies, cachées comme une réponse.
-//! - Chaque réponse montrée est gardée pour l'onglet ([`Given`]), cachée ou
+//! - Chaque réponse montrée est gardée pour la page ([`Given`]), cachée ou
 //!   non ; sa mise à jour, une fois à l'écran, la remplace.
 
 use std::collections::BTreeMap;
@@ -49,7 +49,7 @@ struct Received {
     failed: Option<String>,
 }
 
-/// Réponse montrée pendant la session (historique de l'onglet).
+/// Réponse montrée pendant la session (historique de la page).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Given {
     /// Demande dont c'est la réponse (sa mise à jour, s'il y en a eu une).

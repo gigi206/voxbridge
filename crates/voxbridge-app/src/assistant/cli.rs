@@ -37,21 +37,21 @@ pub struct AssistantArgs {
     /// Modèle texte de l'assistant (défaut : configuration ; voir `voxbridge models`).
     #[arg(long)]
     assistant_model: Option<String>,
-    /// Service des Options (nom ou identifiant) qui sert --assistant-model ;
+    /// Service déclaré (nom ou identifiant) qui sert --assistant-model ;
     /// sans : Gemini.
     #[arg(long, requires = "assistant_model")]
     assistant_service: Option<String>,
     /// Modèle de secours (quota, serveur saturé, délai dépassé).
     #[arg(long)]
     secours: Option<String>,
-    /// Service des Options qui sert --secours ; sans : Gemini.
+    /// Service déclaré qui sert --secours ; sans : Gemini.
     #[arg(long, requires = "secours")]
     secours_service: Option<String>,
     /// Un modèle à part pour « à dire » (mode sollicité) ; les fiches gardent
     /// --assistant-model.
     #[arg(long)]
     modele_a_dire: Option<String>,
-    /// Service des Options qui sert --modele-a-dire ; sans : Gemini.
+    /// Service déclaré qui sert --modele-a-dire ; sans : Gemini.
     #[arg(long, requires = "modele_a_dire")]
     service_a_dire: Option<String>,
     /// Appui avant que la réponse d'avance soit prête : réponse immédiate sur
@@ -76,7 +76,7 @@ pub struct AssistantArgs {
     /// Nom du modèle de décision.
     #[arg(long)]
     tri_modele: Option<String>,
-    /// Tri par un service des Options (nom ou identifiant), avec --tri-modele.
+    /// Tri par un service déclaré (nom ou identifiant), avec --tri-modele.
     #[arg(long, conflicts_with = "tri_passerelle", requires = "tri_modele")]
     tri_service: Option<String>,
     /// Secours du tri : modèle d'un serveur local System One (adresse par
@@ -87,7 +87,7 @@ pub struct AssistantArgs {
     /// Adresse du serveur local du secours (System One).
     #[arg(long, requires = "tri_secours")]
     tri_secours_adresse: Option<String>,
-    /// Service des Options qui sert le secours (nom ou identifiant).
+    /// Service déclaré qui sert le secours (nom ou identifiant).
     #[arg(long, requires = "tri_secours", conflicts_with = "tri_secours_adresse")]
     tri_secours_service: Option<String>,
     /// Seuil du tri, en centièmes (propre au modèle).

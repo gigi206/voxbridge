@@ -65,7 +65,7 @@ const APIS: [Kind; 3] = [
     Kind::Api(TriageProtocol::SystemOne),
 ];
 
-/// Services en ligne de l'onglet : fenêtre d'ajout, retrait, découvertes.
+/// Services en ligne de la page : fenêtre d'ajout, retrait, découvertes.
 #[derive(Default)]
 pub(super) struct ServicesUi {
     dialog: Option<ServiceDialog>,

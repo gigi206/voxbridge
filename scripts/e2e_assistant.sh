@@ -16,7 +16,7 @@
 # (dialogue.txt) et ATTENDU (grille), par défaut dans samples/assistant.
 # VB_HOME : dossier personnel donné à voxbridge seul (modèles locaux) ;
 # VB_BIN : programme essayé (défaut ./target/release/voxbridge) ; VB_CONFIG :
-# configuration copiée dans le dossier temporaire (services des Options, pour
+# configuration copiée dans le dossier temporaire (services déclarés, pour
 # --assistant-service ; les clés restent dans le trousseau).
 set -euo pipefail
 

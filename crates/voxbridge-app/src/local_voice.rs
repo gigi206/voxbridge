@@ -1,5 +1,5 @@
-//! Voix locales de la lecture (Pocket, siwis) : fichiers et synthèse, quel que
-//! soit leur moteur.
+//! Voix locales (Pocket, siwis) : fichiers et synthèse, quel que soit leur
+//! moteur.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;

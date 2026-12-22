@@ -2,10 +2,11 @@
 //! partent les données, modèles locaux), les combinaisons mesurées dans
 //! chaque activité, et la chaîne de chaque activité : une étape par
 //! emplacement (écoute, traduction, voix, interlocuteurs, assistant…), qui
-//! sert ou reste en mémoire, avec les choix possibles et leur état. Aucun
-//! libellé ici : des identifiants stables et des états typés, que
-//! l'interface traduit. Les moteurs se construisent dans l'appli : le core ne
-//! dépend d'aucun d'eux. La dictée et la lecture tournent sur leur chaîne
+//! sert ou reste en mémoire, avec les choix possibles et leur état. Le seul
+//! libellé ici est le titre des activités ([`Activity::title`]) ; le reste,
+//! ce sont des identifiants stables et des états typés, que l'interface
+//! traduit. Les moteurs se construisent dans l'appli : le core ne dépend
+//! d'aucun d'eux. La dictée et la lecture tournent sur leur chaîne
 //! ([`Activity::runs_on_chain`], [`chain_of`]) ; les autres activités se
 //! projettent encore dans [`AppConfig`] ([`Chains::project`]), que leur
 //! exécution lit. Un `config.toml` se reprend en chaînes

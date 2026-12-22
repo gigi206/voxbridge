@@ -1,7 +1,7 @@
 //! Lanceur `io.github.voxbridge.desktop` : GNOME ne transmet le raccourci
 //! global qu'à une appli connue par son lanceur et ouverte depuis lui (scope
 //! systemd `app-gnome-io.github.voxbridge-….scope` ; spike S-h §7).
-//! Fichiers écrits (sur demande, bouton de l'onglet Dictée) :
+//! Fichiers écrits (sur demande, depuis la page Dictée ou les Réglages) :
 //! `~/.local/share/applications/io.github.voxbridge.desktop` et
 //! `~/.local/share/icons/hicolor/scalable/apps/io.github.voxbridge.svg`.
 

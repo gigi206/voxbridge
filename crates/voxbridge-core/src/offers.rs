@@ -24,7 +24,7 @@ pub enum State {
     Unchecked,
     /// Adresse ou modèle à renseigner.
     Incomplete,
-    /// Le service choisi a été retiré des Options.
+    /// Le service choisi n'est plus déclaré.
     ServiceGone,
     /// Le modèle fait autre chose (un modèle de voix choisi pour écouter…).
     WrongKind,

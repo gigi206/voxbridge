@@ -24,7 +24,7 @@ struct Targets {
     assistant: Option<mpsc::Sender<()>>,
 }
 
-/// Ce que les onglets affichent.
+/// Ce que les pages affichent.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShortcutState {
     /// Touches des raccourcis déclarés.

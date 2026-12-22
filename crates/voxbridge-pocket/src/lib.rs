@@ -3,7 +3,7 @@
 //! la voix et boucle de génération repris du programme officiel
 //! (`kyutai-labs/pocket-tts` v4.0.1, MIT) : même son à l'échantillon près,
 //! vérifié le 2026-12-16 en français. Sept langues, un modèle chacune, et 27
-//! voix par langue ; la lecture à voix haute utilise le français, voix
+//! voix par langue, dont une d'origine ([`native_voice`]) ; en français,
 //! « Estelle » (choisie à l'écoute contre siwis).
 //!
 //! Modèles CC-BY 4.0. Seul l'anglais sait lire les chiffres : voir [`text`].

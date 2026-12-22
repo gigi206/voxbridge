@@ -61,7 +61,7 @@ pub struct AssistantSettings {
 }
 
 impl AssistantSettings {
-    /// `services` : ceux des Options (serveur du tri).
+    /// `services` : les services déclarés (serveur du tri).
     pub fn from_config(cfg: &AssistantConfig, services: &[ServiceConfig]) -> Self {
         Self {
             auto: cfg.auto,

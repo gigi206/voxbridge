@@ -533,7 +533,7 @@ async fn open_keyboard(send: &impl Fn(PortalEvent)) -> Result<KeyboardSession, S
     Ok((proxy, session, opened.elapsed()))
 }
 
-/// Autorisation donnée à l'avance (bouton de l'onglet) : rien n'est tapé.
+/// Autorisation donnée à l'avance (bouton de la page Dictée) : rien n'est tapé.
 async fn authorize(send: &impl Fn(PortalEvent)) -> Result<(), String> {
     let (_proxy, session, _) = open_keyboard(send).await?;
     let _ = session.close().await;

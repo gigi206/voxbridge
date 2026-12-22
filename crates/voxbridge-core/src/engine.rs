@@ -1,4 +1,5 @@
-//! Interface commune aux moteurs de traduction (Gemini, Hibiki).
+//! Interface commune aux moteurs de traduction (Gemini, Hibiki, chaîne locale
+//! de « Traduire une appli »).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

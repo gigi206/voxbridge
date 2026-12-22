@@ -75,7 +75,7 @@ impl LocalModel {
         }
     }
 
-    /// Nom court dans la langue de l'interface (pages refaites).
+    /// Nom court dans la langue de l'interface.
     pub(super) fn title(self) -> String {
         match self {
             LocalModel::Hibiki(w) => {

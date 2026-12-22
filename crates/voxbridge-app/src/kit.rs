@@ -1,6 +1,5 @@
-//! Éléments de la nouvelle interface, aux couleurs de la palette en service
-//! ([`crate::theme::pal`]) : ils suivent le thème clair ou sombre, contrairement
-//! aux couleurs fixes des pages pas encore refaites.
+//! Éléments de l'interface, aux couleurs de la palette en service
+//! ([`crate::theme::pal`]) : ils suivent le thème clair ou sombre.
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, Response, RichText, Sense,
@@ -597,7 +596,7 @@ pub fn popup_title(ui: &mut Ui, title: &str, sub: &str) {
 }
 
 /// Ligne choisie d'une liste déroulante : fond discret et texte plein,
-/// comme les listes de la nouvelle interface (pas l'accent bleu).
+/// sans l'accent de la sélection.
 pub fn list_look(ui: &mut Ui) {
     let p = pal();
     let v = ui.visuals_mut();

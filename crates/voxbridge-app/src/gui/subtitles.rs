@@ -1,6 +1,6 @@
-//! Onglet « Conversation » (sous-titres) : ce que disent l'interlocuteur (son d'une
-//! application) et moi (micro), écrit au fil de la conversation. La session
-//! tourne dans ses propres fils (la fenêtre peut être cachée) ; l'onglet en
+//! Page « Conversation » (sous-titres) : ce que disent l'interlocuteur (son
+//! d'une application) et moi (micro), écrit au fil de la conversation. La
+//! session tourne dans ses propres fils (la fenêtre peut être cachée) ; la page en
 //! montre l'état et l'historique. Les lignes restent dans la séance jusqu'à
 //! « Nouvelle séance » ; les enregistrer : [`super::keep`].
 

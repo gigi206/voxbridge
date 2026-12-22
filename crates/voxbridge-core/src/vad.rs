@@ -1,6 +1,6 @@
 //! Détection d'activité vocale par énergie, avec plancher de bruit adaptatif
-//! et prolongation (hangover). Les seuils sont provisoires : à calibrer
-//! pendant les spikes S-a et S-b2.
+//! et prolongation (hangover). Seuils de départ, jamais calibrés sur des
+//! mesures ; seule la mesure de latence ([`crate::latency`]) s'en sert.
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VadConfig {

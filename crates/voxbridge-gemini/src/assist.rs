@@ -1,13 +1,15 @@
 //! Assistant en direct (D5) : demandes au modèle texte, Gemini ou d'un
-//! service compatible OpenAI (Mistral).
+//! service compatible OpenAI ou Anthropic.
 //!
 //! - Fiches du mode auto : `generateContent`, réponse JSON imposée
 //!   (`responseJsonSchema`, accepté par tous les modèles essayés en S-i) ;
-//!   chez un service, `chat/completions` avec `response_format` en
-//!   `json_schema` strict (essai E9).
+//!   chez un service compatible OpenAI, `chat/completions` avec
+//!   `response_format` en `json_schema` strict (essai E9) ; compatible
+//!   Anthropic, `messages` avec `output_config` en `json_schema`.
 //! - Réponse « à dire » du mode sollicité : `streamGenerateContent?alt=sse`,
 //!   passée morceau par morceau (le flux réduit surtout le pire cas, S-i) ;
-//!   chez un service, `chat/completions` en flux (`stream`, E9).
+//!   chez un service, `chat/completions` (E9) ou `messages`, en flux
+//!   (`stream`).
 //!
 //! Consignes et corps de requête de `spike_assistant` (mesures S-i),
 //! réflexion minimale quand le modèle l'accepte, délai de 20 s, connexion

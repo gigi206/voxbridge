@@ -1,7 +1,8 @@
-//! Clés API (Gemini ; passerelle du tri de l'assistant) : trousseau système
-//! (Secret Service) en priorité, c'est la clé saisie dans l'interface ; sinon
-//! variable d'environnement (`GEMINI_API_KEY`, développement avec mise ;
-//! `VOXBRIDGE_TRIAGE_API_KEY`). Jamais écrites dans un fichier.
+//! Clés API : trousseau système (Secret Service) en priorité, c'est la clé
+//! saisie dans l'interface. Pour Gemini et la passerelle du tri de
+//! l'assistant, sinon variable d'environnement (`GEMINI_API_KEY`,
+//! développement avec mise ; `VOXBRIDGE_TRIAGE_API_KEY`) ; pour les services
+//! déclarés, le trousseau seulement. Jamais écrites dans un fichier.
 
 use voxbridge_core::config;
 
@@ -70,13 +71,13 @@ pub fn delete_gemini_api_key() -> Result<(), String> {
     delete(USER)
 }
 
-/// Entrée du trousseau d'un service des Options (par identifiant, jamais par
+/// Entrée du trousseau d'un service déclaré (par identifiant, jamais par
 /// nom : un renommage garde la clé).
 fn service_user(id: &str) -> String {
     format!("service-{id}")
 }
 
-/// Clé d'un service des Options (trousseau seulement).
+/// Clé d'un service déclaré (trousseau seulement).
 pub fn service_key(id: &str) -> Option<String> {
     keyring_key(&service_user(id))
 }

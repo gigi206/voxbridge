@@ -1,7 +1,7 @@
-//! Ce que partagent les pages refaites autour d'une chaîne de moteurs
-//! (« Traduire une appli », « Traduire ma voix ») : en-tête et bouton
-//! Démarrer, étapes dessinées et leur liste de choix, ce qui manque pour
-//! démarrer, ce qui part en ligne, phrases en direct.
+//! Ce que partagent les pages à chaîne de moteurs (les deux traductions, la
+//! Conversation et son assistant, la Dictée, la Lecture) : en-tête, étapes
+//! dessinées et leur liste de choix, ce qui manque, ce qui part en ligne ;
+//! pour les traductions, le bouton Démarrer et les phrases en direct.
 //!
 //! Tout part de la chaîne du registre ([`catalog::chain_of`]) : un choix
 //! passe par [`catalog::choose`] ou [`catalog::switch`], puis

@@ -4,7 +4,7 @@
 //! seul serveur pour toute l'appli, quelle que soit la langue d'arrivée (elle
 //! est dans la consigne) : lancé par le premier traducteur, arrêté avec le
 //! dernier.
-//! Le modèle se télécharge dans les Options (version épinglée, SHA-256
+//! Le modèle se télécharge à la demande (version épinglée, SHA-256
 //! vérifié) ; llama.cpp est celui de l'assistant.
 
 use std::net::{SocketAddr, TcpListener};

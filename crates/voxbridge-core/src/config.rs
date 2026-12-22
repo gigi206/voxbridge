@@ -771,14 +771,14 @@ pub struct AssistantConfig {
     /// Coche à part : ≈ 50 min par jour au niveau gratuit.
     pub auto: bool,
     /// Fiches du mode auto aussi à l'écran (superposition), pas seulement
-    /// dans l'onglet.
+    /// sur la page Conversation.
     pub cards_on_screen: bool,
     /// Réponse « à dire » sur appui, calculée d'avance.
     pub solicited: bool,
     /// Modèle texte (liste « texte » ; même quota que la correction de la
     /// dictée s'il est le même).
     pub model: String,
-    /// Service des Options qui sert `model` ; aucun : Gemini.
+    /// Service déclaré qui sert `model` ; aucun : Gemini.
     pub service: Option<String>,
     /// Modèle de secours (quota, serveur saturé, délai dépassé).
     pub backup_model: Option<String>,
@@ -789,7 +789,7 @@ pub struct AssistantConfig {
     pub per_mode: bool,
     pub ask_model: String,
     pub ask_service: Option<String>,
-    /// Modèle des résumés et des questions (onglet Conversation) ; vide :
+    /// Modèle des résumés et des questions (page Conversation) ; vide :
     /// celui de « à dire ».
     pub recap_model: String,
     pub recap_service: Option<String>,
@@ -848,7 +848,7 @@ pub enum TriageProtocol {
 #[serde(default)]
 pub struct TriageConfig {
     pub enabled: bool,
-    /// Service des Options qui sert `model` ; aucun : serveur à `base_url`
+    /// Service déclaré qui sert `model` ; aucun : serveur à `base_url`
     /// (`protocol`), d'ordinaire le serveur local.
     pub service: Option<String>,
     pub protocol: TriageProtocol,
@@ -863,7 +863,7 @@ pub struct TriageConfig {
     pub backup: Option<DecisionRef>,
 }
 
-/// Un modèle de décision choisi : service des Options, ou serveur local
+/// Un modèle de décision choisi : service déclaré, ou serveur local
 /// System One (`base_url`) ; seuil propre.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -1110,7 +1110,7 @@ pub struct DecisionEndpoint {
 pub enum EndpointError {
     /// Adresse ou modèle manquant.
     Incomplete,
-    /// Le service choisi a été retiré des Options (son identifiant).
+    /// Le service choisi n'est plus déclaré (son identifiant).
     ServiceGone(String),
     /// Modèle de texte d'un service System One (son nom) : il ne répond
     /// qu'au format de décision.
@@ -1290,7 +1290,7 @@ impl TriageConfig {
         }
     }
 
-    /// Serveur choisi, d'après les services des Options.
+    /// Serveur choisi, d'après les services déclarés.
     pub fn endpoint(&self, services: &[ServiceConfig]) -> Result<DecisionEndpoint, EndpointError> {
         resolve(
             self.service.as_ref(),

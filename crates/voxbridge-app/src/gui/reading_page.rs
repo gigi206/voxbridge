@@ -1,5 +1,5 @@
-//! Page « Lecture à voix haute », refaite : le texte et « Lire » en tête (ce
-//! qui sert à chaque fois), puis la langue du texte et la chaîne Voix →
+//! Page « Lecture à voix haute » : le texte et « Lire » en tête (ce qui sert
+//! à chaque fois), puis la langue du texte et la chaîne Voix →
 //! Relais → Sortie (réglée une fois). La voix est celle d'un service
 //! (Gemini, ou le modèle de voix d'un service déclaré, en ligne ou sur cet
 //! ordinateur) avec ses relais, ou une voix téléchargée (Pocket, siwis). Les
