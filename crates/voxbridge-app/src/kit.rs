@@ -731,6 +731,13 @@ pub fn list_note(ui: &mut Ui, text: &str) {
         });
 }
 
+/// Fond et texte d'une pastille de couleur `color` : un léger voile de cette
+/// couleur, et un texte rapproché de celui des pages pour rester lisible en
+/// petit sur ce voile.
+fn badge_colors(p: Pal, color: Color32) -> (Color32, Color32) {
+    (mix(p.surface, color, 0.14), mix(color, p.text, 0.2))
+}
+
 /// Pastille : icône, texte, couleur (où tourne un moteur, ce qui lui manque).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Badge {
@@ -752,7 +759,7 @@ impl Badge {
         ui.painter().layout_no_wrap(
             format!("{} {}", self.icon, self.text),
             regular(12.0),
-            self.color,
+            badge_colors(pal(), self.color).1,
         )
     }
 
@@ -774,28 +781,24 @@ impl Badge {
 
     /// Comme [`Badge::paint`], le texte coupé (« … ») au-delà de `max_width`.
     pub fn paint_within(&self, ui: &Ui, pos: egui::Pos2, max_width: f32) -> Rect {
-        let p = pal();
+        let (fill, ink) = badge_colors(pal(), self.color);
         let galley = if self.width(ui) <= max_width {
             self.galley(ui)
         } else {
             let mut job = egui::text::LayoutJob::simple_singleline(
                 format!("{} {}", self.icon, self.text),
                 regular(12.0),
-                self.color,
+                ink,
             );
             job.wrap = egui::text::TextWrapping::truncate_at_width((max_width - 14.0).max(20.0));
             ui.painter().layout_job(job)
         };
         let rect = Rect::from_min_size(pos, vec2(galley.size().x + 14.0, 22.0));
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(6),
-            mix(p.surface, self.color, 0.14),
-        );
+        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
         ui.painter().galley(
             pos2(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0),
             galley,
-            self.color,
+            ink,
         );
         rect
     }
@@ -1044,6 +1047,15 @@ mod tests {
                 for (what, c) in [("local", p.local), ("cloud", p.cloud), ("live", p.live)] {
                     assert!(contrast(c, bg) >= 3.0, "{what} sur {name}, dark={}", p.dark);
                 }
+            }
+            // Une pastille s'écrit en petit : le seuil du texte.
+            for c in [p.local, p.cloud, p.live, p.warn, p.faint, p.sub] {
+                let (fill, ink) = badge_colors(p, c);
+                assert!(
+                    contrast(ink, fill) >= 4.5,
+                    "pastille {c:?}, dark={}",
+                    p.dark
+                );
             }
             for hovered in [false, true] {
                 let buttons = [
