@@ -157,12 +157,12 @@ impl VoxApp {
                 Some(description) => (description.to_owned(), String::new()),
                 None => (
                     mic_missing().to_owned(),
-                    tr!("devices.plug_it_back_in_or_pick").to_owned(),
+                    tr!("devices.chosen_for_this_page").to_owned(),
                 ),
             },
             None if wanting => (
                 mic_missing().to_owned(),
-                tr!("devices.plug_it_back_in_or_change").to_owned(),
+                tr!("devices.chosen_in_settings").to_owned(),
             ),
             None => (default_mic_name().to_owned(), self.followed_mic(&mics)),
         };
@@ -193,12 +193,12 @@ impl VoxApp {
                 Some(description) => (description.to_owned(), advice.to_owned()),
                 None => (
                     output_missing().to_owned(),
-                    tr!("devices.plug_it_back_in_or_pick_2").to_owned(),
+                    tr!("devices.chosen_for_this_page").to_owned(),
                 ),
             },
             None if wanting => (
                 output_missing().to_owned(),
-                tr!("devices.plug_it_back_in_or_change_2").to_owned(),
+                tr!("devices.chosen_in_settings").to_owned(),
             ),
             None => {
                 let detail = match &self.cfg.audio.output {
