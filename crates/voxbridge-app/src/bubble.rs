@@ -7,13 +7,11 @@
 //! §14 et §16). Lancé sans `WAYLAND_DISPLAY` (winit choisit alors X11), il
 //! lit ses ordres sur l'entrée standard et s'arrête quand elle se ferme.
 
-use std::io::BufRead as _;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use eframe::egui::text::{LayoutJob, TextWrapping};
-use eframe::egui::viewport::X11WindowType;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2, ViewportCommand,
 };
@@ -262,45 +260,17 @@ impl eframe::App for Bubble {
 
 /// `voxbridge bubble` : la bulle elle-même.
 pub fn run() -> Result<()> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        bail!("la bulle se lance sans WAYLAND_DISPLAY (X11 par XWayland)");
-    }
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("voxbridge-bulle")
-            .with_inner_size([W, H])
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_resizable(false)
-            .with_override_redirect(true)
-            .with_window_type(X11WindowType::Notification)
-            .with_mouse_passthrough(true)
-            .with_active(false)
-            .with_always_on_top()
-            .with_taskbar(false),
-        ..Default::default()
-    };
+    x11_child::require_x11("la bulle")?;
+    let options = x11_child::window("voxbridge-bulle", [W, H]);
     eframe::run_native(
         "voxbridge-bulle",
         options,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
             let (tx, rx) = mpsc::channel();
-            let ctx = cc.egui_ctx.clone();
-            std::thread::spawn(move || {
-                for line in std::io::stdin().lock().lines() {
-                    let Ok(line) = line else { break };
-                    theme::note_text(&ctx, &line);
-                    if let Some(order) = Order::parse(line.trim_end())
-                        && tx.send(Some(order)).is_err()
-                    {
-                        return;
-                    }
-                    ctx.request_repaint();
-                }
-                let _ = tx.send(None);
-                ctx.request_repaint();
-                x11_child::exit_soon();
+            x11_child::listen(cc.egui_ctx.clone(), tx, |line| match line {
+                Some(line) => Order::parse(line.trim_end()).map(Some),
+                None => Some(None),
             });
             Ok(Box::new(Bubble {
                 rx,

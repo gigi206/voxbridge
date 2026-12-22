@@ -5,9 +5,15 @@
 //! choisit alors X11). Ordres en lignes de texte sur son entrée standard ; il
 //! s'arrête quand elle se ferme.
 
-use std::io::Write as _;
+use std::io::{BufRead as _, Write as _};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+use eframe::egui::{self, X11WindowType};
+
+use crate::theme;
 
 /// Attente de l'arrêt de lui-même, entrée fermée, avant l'arrêt forcé.
 const QUIT_WAIT: Duration = Duration::from_millis(500);
@@ -55,10 +61,65 @@ impl X11Child {
     }
 }
 
+/// Refuse de dessiner une fenêtre d'appoint hors de X11 ; `what` la nomme.
+pub fn require_x11(what: &str) -> Result<()> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        bail!("{what} se lance sans WAYLAND_DISPLAY (X11 par XWayland)");
+    }
+    Ok(())
+}
+
+/// Fenêtre d'appoint : sans bordure, transparente, au-dessus de tout,
+/// traversée par la souris et absente de la barre des tâches.
+pub fn window(title: &str, size: [f32; 2]) -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(size)
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_resizable(false)
+            .with_override_redirect(true)
+            .with_window_type(X11WindowType::Notification)
+            .with_mouse_passthrough(true)
+            .with_active(false)
+            .with_always_on_top()
+            .with_taskbar(false),
+        ..Default::default()
+    }
+}
+
+/// Côté fenêtre : lit dans son fil les lignes de l'entrée standard. `order`
+/// reçoit chacune, puis `None` à la fin de l'entrée ; ce qu'il en tire va à la
+/// fenêtre par `tx`. Entrée finie, le processus s'arrête peu après.
+pub fn listen<T: Send + 'static>(
+    ctx: egui::Context,
+    tx: mpsc::Sender<T>,
+    mut order: impl FnMut(Option<&str>) -> Option<T> + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            theme::note_text(&ctx, &line);
+            if let Some(order) = order(Some(&line))
+                && tx.send(order).is_err()
+            {
+                return;
+            }
+            ctx.request_repaint();
+        }
+        if let Some(end) = order(None) {
+            let _ = tx.send(end);
+        }
+        ctx.request_repaint();
+        exit_soon();
+    });
+}
+
 /// Côté fenêtre, à la fin de l'entrée (session arrêtée, ou voxbridge tué) :
 /// la fenêtre se ferme à sa prochaine image, mais cachée elle n'est presque
 /// plus redessinée (≈ 2,8 s mesurées) ; le processus s'arrête donc peu après.
-pub fn exit_soon() -> ! {
+fn exit_soon() -> ! {
     std::thread::sleep(EXIT_AFTER);
     std::process::exit(0)
 }

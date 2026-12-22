@@ -18,13 +18,12 @@
 //! après `VOXBRIDGE_OVERLAY_SCREENSHOT_DELAY` s, 1,5 par défaut) ;
 //! `VOXBRIDGE_OVERLAY_LOG=fichier` (ordres reçus, datés).
 
-use std::io::{BufRead as _, Write as _};
+use std::io::Write as _;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use eframe::egui::text::LayoutJob;
-use eframe::egui::viewport::X11WindowType;
 use eframe::egui::{
     self, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Stroke, StrokeKind, TextFormat, Vec2,
     ViewportCommand,
@@ -883,25 +882,9 @@ fn watch_settings(tx: mpsc::Sender<Msg>, ctx: egui::Context) {
 
 /// `voxbridge overlay` : la superposition elle-même.
 pub fn run() -> Result<()> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        bail!("la superposition se lance sans WAYLAND_DISPLAY (X11 par XWayland)");
-    }
+    x11_child::require_x11("la superposition")?;
     let geo = Geometry::of(crate::settings::peek().cfg.interface.overlay);
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("voxbridge-sous-titres")
-            .with_inner_size([geo.width(), geo.win_h()])
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_resizable(false)
-            .with_override_redirect(true)
-            .with_window_type(X11WindowType::Notification)
-            .with_mouse_passthrough(true)
-            .with_active(false)
-            .with_always_on_top()
-            .with_taskbar(false),
-        ..Default::default()
-    };
+    let options = x11_child::window("voxbridge-sous-titres", [geo.width(), geo.win_h()]);
     eframe::run_native(
         "voxbridge-sous-titres",
         options,
@@ -926,22 +909,15 @@ pub fn run() -> Result<()> {
                     let _ = writeln!(f, "{now:.3}\t{line}");
                 }
             };
-            std::thread::spawn(move || {
-                for line in std::io::stdin().lock().lines() {
-                    let Ok(line) = line else { break };
-                    note(&line);
-                    theme::note_text(&ctx, &line);
-                    if let Some(order) = Order::parse(line.trim_end())
-                        && tx.send(Msg::Order(order)).is_err()
-                    {
-                        return;
-                    }
-                    ctx.request_repaint();
+            x11_child::listen(ctx, tx, move |line| match line {
+                Some(line) => {
+                    note(line);
+                    Order::parse(line.trim_end()).map(Msg::Order)
                 }
-                note("fin de l'entrée");
-                let _ = tx.send(Msg::End);
-                ctx.request_repaint();
-                x11_child::exit_soon();
+                None => {
+                    note("fin de l'entrée");
+                    Some(Msg::End)
+                }
             });
             let screenshot = std::env::var("VOXBRIDGE_OVERLAY_SCREENSHOT")
                 .ok()
