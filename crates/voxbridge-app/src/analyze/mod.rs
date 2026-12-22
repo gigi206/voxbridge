@@ -26,9 +26,9 @@ use voxbridge_sherpa::stt as local;
 use crate::dictation::listeners::{Batch, Listener, Relays};
 use crate::dictation::local::surroundings;
 use crate::i18n::{colon, io_reason, tr};
+use crate::listen_setup::installed;
 use crate::seance::{SharedTranscript, lock_transcript};
 use crate::subtitles::lane::{assign, attribute, heard, print_of};
-use crate::subtitles::listening::installed;
 use crate::subtitles::local_translation::LocalTranslator;
 
 /// Lots de suite non transcrits avant d'abandonner (service en panne).

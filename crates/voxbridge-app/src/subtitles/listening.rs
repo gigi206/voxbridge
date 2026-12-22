@@ -30,9 +30,9 @@ use super::Source;
 use super::lane::Lane;
 use super::local_translation;
 use super::translated::Translation;
-use crate::dictation::{gemini_languages, local::language};
 use crate::flows::{SharedPw, lock};
 use crate::i18n::{self, tr};
+use crate::listen_setup::{gemini_languages, installed, language};
 
 pub(super) const RATE: usize = STT_RATE as usize;
 /// Bloc donné aux moteurs : 100 ms.
@@ -57,12 +57,6 @@ pub(super) type Notify = Arc<dyn Fn() + Send + Sync>;
 /// Durée → échantillons.
 pub(super) fn seconds(s: f64) -> usize {
     (s * RATE as f64) as usize
-}
-
-pub(crate) fn installed(model: AsrModel) -> Result<std::path::PathBuf, String> {
-    model
-        .local_dir()
-        .ok_or_else(|| i18n::to_download(i18n::asr_model(model)))
 }
 
 /// Silence à ajouter pour que le flux (`have` échantillons) rattrape

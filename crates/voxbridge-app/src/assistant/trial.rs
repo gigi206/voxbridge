@@ -27,7 +27,7 @@ pub struct Trial {
 /// Clés lues dans le trousseau : à lancer hors du fil de la fenêtre. `Err` :
 /// un modèle sans clé.
 pub fn run(cards: &TextEndpoint, ask: &TextEndpoint) -> Result<Trial, String> {
-    let gemini = secrets::gemini_api_key().map(|(k, _)| k);
+    let gemini = secrets::gemini_key();
     let target = |ep| TextAccess::target(ep, gemini.as_deref(), &secrets::service_key);
     let calls = shared_calls();
     let client = Client::with_chains(vec![target(cards)?], vec![target(ask)?], calls.clone());

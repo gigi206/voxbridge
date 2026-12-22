@@ -1002,7 +1002,7 @@ fn feed(
 
 /// `voxbridge read` : lit le texte et rend la main à la fin (ou sur Ctrl+C).
 pub fn run_cli(text: &str, settings: ReadSettings) -> Result<()> {
-    let api_key = crate::secrets::gemini_api_key().map(|(key, _)| key);
+    let api_key = crate::secrets::gemini_key();
     let stop = crate::monitor::stop_flag()?;
     let pw: SharedPw = Arc::new(std::sync::Mutex::new(voxbridge_audio_pw::PwThread::spawn()?));
     let (tx, rx) = mpsc::channel();

@@ -9,8 +9,9 @@ use voxbridge_core::catalog::{EngineId, GeminiFamily, Pick};
 use voxbridge_core::config::{Lang, LocalAsr, ServiceConfig};
 use voxbridge_core::stt::STT_RATE;
 
-use super::local::{self, LocalEngine, surroundings};
+use super::local::{LocalEngine, surroundings};
 use crate::i18n::tr;
+use crate::listen_setup;
 use crate::secrets;
 use crate::services::audio::AudioService;
 
@@ -236,7 +237,7 @@ impl Relays {
         for (listener, loaded) in self.listeners.iter().zip(&mut self.loaded) {
             let name = listener.name();
             if let Some(kind) = listener.local()
-                && let Err(e) = local::language(kind, lang)
+                && let Err(e) = listen_setup::language(kind, lang)
             {
                 failure = relay_failed(error, &e);
                 continue;

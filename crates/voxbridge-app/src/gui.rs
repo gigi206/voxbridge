@@ -727,7 +727,7 @@ impl VoxApp {
         {
             return;
         }
-        let api_key = secrets::gemini_api_key().map(|(key, _)| key);
+        let api_key = secrets::gemini_key();
         let ctx = ctx.clone();
         let screen = self.flow_ui(side).screen.clone();
         screen.set(self.cfg.on_screen(side));

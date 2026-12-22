@@ -219,7 +219,7 @@ impl VoxApp {
             self.reading.error = Some(tr!("reading.a_workflow_is_about_to_say").to_owned());
             return;
         }
-        let key = secrets::gemini_api_key().map(|(key, _)| key);
+        let key = secrets::gemini_key();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         let mut settings = ReadSettings::new(&self.cfg, &self.chain(Activity::Reading));

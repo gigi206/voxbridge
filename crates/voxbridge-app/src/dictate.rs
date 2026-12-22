@@ -137,7 +137,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
         cfg.dictation.correction_timeout_ms = ms;
     }
     let pw = Arc::new(Mutex::new(PwThread::spawn()?));
-    let key = secrets::gemini_api_key().map(|(key, _)| key);
+    let key = secrets::gemini_key();
     let (tx, rx) = mpsc::channel();
     let t0 = Instant::now();
     let dictation = Arc::new(Dictation::spawn(

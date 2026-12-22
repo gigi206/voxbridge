@@ -28,8 +28,8 @@ use crate::dictation::listeners::Listener;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
+use crate::listen_setup::installed;
 use crate::record::{Recorded, recorded};
-use crate::subtitles::listening::installed;
 use crate::subtitles::local_translation;
 use crate::theme::{pal, regular, semibold};
 

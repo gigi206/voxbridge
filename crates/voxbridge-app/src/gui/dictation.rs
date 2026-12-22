@@ -239,7 +239,7 @@ impl VoxApp {
         let d = &mut self.dictation;
         match (&d.service, wanted) {
             (None, true) => {
-                let key = secrets::gemini_api_key().map(|(key, _)| key);
+                let key = secrets::gemini_key();
                 let (tx, rx) = mpsc::channel();
                 let ctx = ctx.clone();
                 d.service = Some(DictationService::spawn(
@@ -271,7 +271,7 @@ impl VoxApp {
                 if d.applied.as_ref() != Some(&(settings.clone(), keys.clone())) {
                     // Les mêmes réglages (une clé de service changée) : le
                     // moteur relit les clés des services, sans recharger.
-                    let key = secrets::gemini_api_key().map(|(key, _)| key);
+                    let key = secrets::gemini_key();
                     let reload = d.applied.as_ref().is_none_or(|(old, old_keys)| {
                         old.reloads(&settings) || old_keys.gemini_tail != keys.gemini_tail
                     });

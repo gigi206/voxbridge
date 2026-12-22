@@ -237,7 +237,7 @@ pub(crate) fn run_with(
     let settings_voices = settings.voices.clone();
     let stop = monitor::stop_flag()?;
     let pw = Arc::new(Mutex::new(PwThread::spawn()?));
-    let key = secrets::gemini_api_key().map(|(key, _)| key);
+    let key = secrets::gemini_key();
     let (tx, rx) = mpsc::channel();
     // Séance de la commande, le temps de son exécution.
     let seance = Seance::default().access();

@@ -30,9 +30,9 @@ use voxbridge_sherpa::asr::AsrModel;
 use voxbridge_sherpa::piper;
 use voxbridge_sherpa::stt::VOICE_LIMITS;
 
-use crate::dictation::local::language;
 use crate::flows::SharedPw;
 use crate::i18n::{self, tr};
+use crate::listen_setup::language;
 use crate::local_voice::{self, Speaker, Voice};
 use crate::subtitles::Source;
 use crate::subtitles::listening::{

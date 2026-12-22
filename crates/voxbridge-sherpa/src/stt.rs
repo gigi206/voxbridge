@@ -426,18 +426,17 @@ impl LocalSubtitles {
                 SubtitleModels::Nemotron(_) => {
                     let parts = split_text(&segment, &ranges);
                     for (i, (range, text)) in parts.into_iter().enumerate() {
-                        let id = if i == 0 { segment.id } else { self.new_id() };
+                        let id = if i == 0 {
+                            segment.id
+                        } else {
+                            new_id(&mut self.next_id)
+                        };
                         out.push(written(id, text, &range, false));
                     }
                 }
             }
         }
         out
-    }
-
-    fn new_id(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id - 1
     }
 
     /// Termine la phrase en cours au premier changement de voix établi ; la
@@ -505,7 +504,7 @@ impl LocalSubtitles {
 
     /// Termine la phrase en cours à `at` ; la suite en commence une autre.
     fn split_live(&mut self, at: usize, out: &mut Vec<SttEvent>) {
-        let next = self.new_id();
+        let next = new_id(&mut self.next_id);
         let live = self.stream.as_mut().expect("phrase en cours");
         let range = live.start..at;
         let (id, cut_before) = (live.id, live.cut_before);
@@ -571,8 +570,7 @@ impl LocalSubtitles {
             let id = if i == 0 {
                 segment.id
             } else {
-                self.next_id += 1;
-                self.next_id - 1
+                new_id(&mut self.next_id)
             };
             parts.push(Part {
                 id,
@@ -624,8 +622,7 @@ impl LocalSubtitles {
         for event in events {
             match event {
                 VadEvent::Started(at) => {
-                    let id = self.next_id;
-                    self.next_id += 1;
+                    let id = new_id(&mut self.next_id);
                     let segment = match &self.models {
                         SubtitleModels::Nemotron(model) => {
                             let mut stream = NemotronStream::new(model.clone(), &self.lang);
@@ -701,7 +698,7 @@ impl LocalSubtitles {
                 }
             }
             None => Ended {
-                id: self.new_id(),
+                id: new_id(&mut self.next_id),
                 range,
                 text: String::new(),
                 words: Vec::new(),
@@ -836,6 +833,12 @@ fn split_text(segment: &Ended, ranges: &[Range<usize>]) -> Vec<(Range<usize>, St
     parts
 }
 
+/// Numéro de la phrase suivante.
+fn new_id(next: &mut u64) -> u64 {
+    *next += 1;
+    *next - 1
+}
+
 fn written(id: u64, text: String, range: &Range<usize>, provisional: bool) -> SttEvent {
     SttEvent::Final {
         id,
@@ -859,22 +862,15 @@ impl Drop for LocalSubtitles {
 
 /// Texte définitif d'un segment (Cohere, ou le direct si Cohere échoue).
 fn definitive(p: Pending) -> Vec<SttEvent> {
-    let last = |id, text, range: &Range<usize>| SttEvent::Final {
-        id,
-        text,
-        start: Some(seconds(range.start)),
-        end: Some(seconds(range.end)),
-        provisional: false,
-    };
     let mut out = Vec::new();
     for part in p.parts {
         match part.result {
-            Some(Ok(text)) => out.push(last(part.id, text, &part.range)),
+            Some(Ok(text)) => out.push(written(part.id, text, &part.range, false)),
             // Le texte du direct vaut pour la phrase entière.
             Some(Err(e)) => {
                 return vec![
                     SttEvent::Notice(format!("Cohere : {e}")),
-                    last(p.segment.id, p.segment.text, &p.segment.range),
+                    written(p.segment.id, p.segment.text, &p.segment.range, false),
                 ];
             }
             None => {}

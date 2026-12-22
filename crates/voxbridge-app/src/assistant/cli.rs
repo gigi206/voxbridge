@@ -176,7 +176,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
         .filter_map(|(on, name)| on.then_some(name))
         .collect();
     // Clés des modèles de texte : vérifiées avant de lancer les sous-titres.
-    let key = secrets::gemini_api_key().map(|(key, _)| key);
+    let key = secrets::gemini_key();
     let (_, notes) = TextAccess::resolve(&settings, key.as_deref(), secrets::service_key)
         .map_err(anyhow::Error::msg)?;
     for note in &notes {

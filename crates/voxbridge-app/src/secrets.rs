@@ -22,6 +22,11 @@ pub fn gemini_api_key() -> Option<(String, KeySource)> {
     key(USER, ENV)
 }
 
+/// La clé Gemini, sans sa provenance.
+pub fn gemini_key() -> Option<String> {
+    gemini_api_key().map(|(key, _)| key)
+}
+
 /// Une clé est aussi définie dans la variable d'environnement.
 pub fn env_key_present() -> bool {
     env_key(ENV).is_some()

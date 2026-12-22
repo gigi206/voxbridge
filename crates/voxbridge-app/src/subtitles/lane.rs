@@ -20,10 +20,11 @@ use voxbridge_sherpa::diarize::{Diarizer, Heard};
 use voxbridge_sherpa::speakers::VoicePrint;
 use voxbridge_sherpa::stt::{LocalSubtitles, Voices};
 
-use super::listening::{Notify, RATE, installed, seconds};
+use super::listening::{Notify, RATE, seconds};
 use super::local_translation::{self, LocalTranslator};
 use super::{Levels, SubtitleEvent, level_slot};
 use crate::i18n::tr;
+use crate::listen_setup::installed;
 use crate::seance::Writer;
 
 /// Détection locale de la parole : fin après 0,3 s de silence (calcul

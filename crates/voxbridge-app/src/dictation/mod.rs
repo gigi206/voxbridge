@@ -25,6 +25,7 @@ use voxbridge_gemini::text::{self, TextError};
 
 use crate::flows::{SharedPw, lock};
 use crate::i18n::{self, tr};
+use crate::listen_setup::gemini_languages;
 use crate::subtitles::local_translation::LocalTranslator;
 pub use listeners::Listener;
 use listeners::{Hosted, Relays};
@@ -314,15 +315,6 @@ pub(crate) fn join_within(join: JoinHandle<()>, limit: Duration) {
         std::thread::sleep(Duration::from_millis(10));
     }
     let _ = join.join();
-}
-
-/// Langues annoncées à Gemini : aucune pour la détection automatique.
-pub(crate) fn gemini_languages(lang: &Lang) -> Vec<String> {
-    if lang.is_auto() {
-        Vec::new()
-    } else {
-        vec![lang.as_str().to_owned()]
-    }
 }
 
 /// Moteur principal.

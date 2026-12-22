@@ -69,7 +69,7 @@ pub fn run(args: IncomingArgs) -> Result<()> {
         TtsArg::Siwis => LocalVoice::Siwis,
     };
 
-    let api_key = secrets::gemini_api_key().map(|(key, _)| key);
+    let api_key = secrets::gemini_key();
     monitor::check_config(
         &cfg,
         &ValidationContext {

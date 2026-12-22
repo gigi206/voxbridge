@@ -22,7 +22,7 @@ use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, NemotronStre
 use voxbridge_sherpa::stt::{self as local, CohereDictation, LocalSubtitles, SubtitleModels};
 
 use crate::dictation::listeners::{Hosted, Listener};
-use crate::dictation::{gemini_languages, local::language};
+use crate::listen_setup::{gemini_languages, language};
 use crate::{secrets, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

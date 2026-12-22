@@ -484,7 +484,7 @@ impl VoxApp {
         let ctx = ctx.clone();
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || super::wake(&ctx));
         std::thread::spawn(move || {
-            let key = secrets::gemini_api_key().map(|(key, _)| key);
+            let key = secrets::gemini_key();
             let session = Subtitles::start(pw, settings, seance, key, events, notify.clone());
             let _ = done.send(session);
             notify();
