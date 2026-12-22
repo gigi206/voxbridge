@@ -461,21 +461,18 @@ impl VoxApp {
         mut row: impl FnMut(&mut VoxApp, &mut Ui, &Offer, RowView),
         tail: impl FnOnce(&mut VoxApp, &mut Ui),
     ) -> f32 {
+        // Un choix jamais essayé ici ne peut pas servir : ni rangée ni
+        // recherche, sauf s'il vient d'un service de l'utilisateur (grisé) ou
+        // s'il est celui en place.
+        offers.retain(|o| {
+            o.availability != Availability::Reserved
+                && (o.availability != Availability::Untried
+                    || matches!(o.pick.engine, EngineId::Service(_))
+                    || current.is_some_and(|c| c.same_choice(&o.pick)))
+        });
         let long = offers.len() > SEARCH_FROM;
         let nav = self.offer_search(ui, id, &mut offers, opened);
-        // Un choix jamais essayé ici ne peut pas servir : pas de rangée pour
-        // lui, sauf s'il vient d'un service de l'utilisateur (grisé) ou s'il
-        // est celui en place.
-        let shown: Vec<Offer> = offers
-            .into_iter()
-            .filter(|o| o.availability != Availability::Reserved)
-            .filter(|o| {
-                o.availability != Availability::Untried
-                    || matches!(o.pick.engine, EngineId::Service(_))
-                    || current.is_some_and(|c| c.same_choice(&o.pick))
-            })
-            .collect();
-        let (local, online): (Vec<&Offer>, Vec<&Offer>) = shown
+        let (local, online): (Vec<&Offer>, Vec<&Offer>) = offers
             .iter()
             // Rangé d'après où partent les données (un serveur à soi peut
             // tourner sur cet ordinateur), comme sa pastille.
