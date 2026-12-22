@@ -1,0 +1,20 @@
+[package]
+name = "voxbridge-media"
+description = "Fichiers audio : enregistrements écrits au fil de l'eau, fichiers importés décodés"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+opus.workspace = true
+ogg.workspace = true
+mp3lame-encoder.workspace = true
+flacenc.workspace = true
+symphonia.workspace = true
+symphonia-adapter-libopus.workspace = true
+rubato.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

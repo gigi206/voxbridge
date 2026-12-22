@@ -39,6 +39,16 @@ Icônes de l'interface (licences relevées le 2026-12-19) :
 - Phosphor Icons (police embarquée) : MIT, © Tobias Fried et Helena Zhang
   https://github.com/phosphor-icons/web
 
+Fichiers audio, enregistrements et imports (licences relevées le 2026-12-22) :
+
+- libopus 1.6.1 (embarquée par opusic-sys) ...... BSD-3-Clause  https://opus-codec.org/license/
+- LAME 4.1 (embarquée par mp3lame-sys, et la crate mp3lame-encoder) : LGPL-3.0
+  https://github.com/DoumanAsh/mp3lame-sys
+  liée statiquement : compatible avec la GPL-3.0 que ces binaires respectent déjà
+- Symphonia ..................................... MPL-2.0      https://github.com/pdeljanov/Symphonia
+- symphonia-adapter-libopus, opus, rubato ....... MIT ou Apache-2.0
+- ogg (BSD-3-Clause), flacenc (Apache-2.0)
+
 Téléchargés à la demande, absents de l'AppImage :
 
 - Pocket TTS (Kyutai), petit modèle français : dépôt sous CC-BY 4.0 ; l'origine de

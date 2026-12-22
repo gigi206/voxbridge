@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/voxbridge-i18n", "crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-fetch", "crates/voxbridge-sherpa", "crates/voxbridge-pocket", "crates/voxbridge-app"]
+members = ["crates/voxbridge-i18n", "crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-fetch", "crates/voxbridge-sherpa", "crates/voxbridge-pocket", "crates/voxbridge-media", "crates/voxbridge-app"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -15,6 +15,17 @@ voxbridge-core = { path = "crates/voxbridge-core" }
 voxbridge-fetch = { path = "crates/voxbridge-fetch" }
 voxbridge-sherpa = { path = "crates/voxbridge-sherpa" }
 voxbridge-pocket = { path = "crates/voxbridge-pocket" }
+voxbridge-media = { path = "crates/voxbridge-media" }
+# Fichiers audio : Opus (libopus compilée depuis ses sources, cmake), MP3 (LAME compilé,
+# LGPL), FLAC (Rust pur) ; lecture des fichiers importés (Symphonia, MPL-2.0 ; Opus par
+# l'adaptateur libopus) ; conversion de fréquence.
+opus = "0.4.0"
+ogg = "0.9.2"
+mp3lame-encoder = "0.3.0"
+flacenc = { version = "0.5.1", default-features = false }
+symphonia = { version = "0.6.1", features = ["mp3", "aac", "isomp4", "alac"] }
+symphonia-adapter-libopus = "0.3.0"
+rubato = "5.1.1"
 base64 = "0.23.1"
 rtrb = "0.4.0"
 serde = { version = "1.0.229", features = ["derive"] }
