@@ -26,7 +26,6 @@ use super::keep::Then;
 use super::{VoxApp, languages, wake};
 use crate::analyze::{self, Job, Progress, Speakers};
 use crate::dictation::listeners::Listener;
-use crate::files::documents;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
@@ -671,13 +670,7 @@ impl VoxApp {
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() > RECENT_AGE);
         if stale {
-            let dir = self
-                .cfg
-                .recording
-                .folder
-                .as_ref()
-                .map(PathBuf::from)
-                .or_else(documents);
+            let dir = super::record::folder(&self.cfg.recording);
             let found = dir.map_or_else(Vec::new, |d| recordings(&d));
             self.analysis.recent = Some((Instant::now(), found));
         }

@@ -153,4 +153,20 @@ mod tests {
         }
         assert_eq!(Ui::from_tag("de"), None);
     }
+
+    #[test]
+    fn common_write_errors_are_said_in_the_interface_language() {
+        use std::io::{Error, ErrorKind};
+        // Le français, langue de départ : aucun essai de ce paquet ne la change.
+        for (kind, said) in [
+            (ErrorKind::PermissionDenied, "accès refusé"),
+            (ErrorKind::StorageFull, "disque plein"),
+            (ErrorKind::ReadOnlyFilesystem, "disque en lecture seule"),
+        ] {
+            assert_eq!(io_reason(&Error::from(kind)), said);
+        }
+        // Cause rare : celle du système, telle quelle.
+        let other = Error::other("panne");
+        assert_eq!(io_reason(&other), "panne");
+    }
 }

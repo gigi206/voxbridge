@@ -61,7 +61,8 @@ fn format_name(format: Format) -> String {
     }
 }
 
-fn folder(cfg: &RecordingConfig) -> Option<PathBuf> {
+/// Dossier des enregistrements : celui choisi, sinon Documents.
+pub(super) fn folder(cfg: &RecordingConfig) -> Option<PathBuf> {
     cfg.folder
         .as_deref()
         .map(str::trim)
