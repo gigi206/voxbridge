@@ -1010,7 +1010,7 @@ impl VoxApp {
                     Button::Quiet,
                 )
             };
-            let resp = kit::button(ui, icons::MICROPHONE, label, kind, ready);
+            let resp = kit::hold_button(ui, icons::MICROPHONE, label, kind, ready);
             let down = ready && resp.is_pointer_button_down_on();
             self.dictation.trial_button(down);
             ui.add_space(12.0);

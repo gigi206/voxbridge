@@ -338,6 +338,24 @@ pub enum Button {
 
 /// Bouton : icône et libellé ; grisé quand `enabled` est faux.
 pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool) -> Response {
+    sensing_button(ui, icon, label, kind, enabled, Sense::click())
+}
+
+/// Bouton à maintenir enfoncé (`is_pointer_button_down_on`). Il écoute le
+/// glissé et non le clic : passé 0,8 s, egui ne tient plus un appui pour un
+/// clic, et le bouton se relâcherait de lui-même.
+pub fn hold_button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool) -> Response {
+    sensing_button(ui, icon, label, kind, enabled, Sense::drag())
+}
+
+fn sensing_button(
+    ui: &mut Ui,
+    icon: &str,
+    label: &str,
+    kind: Button,
+    enabled: bool,
+    sense: Sense,
+) -> Response {
     let p = pal();
     let (height, font) = match kind {
         Button::Quiet | Button::Confirm | Button::Danger => (32.0, semibold(13.5)),
@@ -364,11 +382,7 @@ pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool)
             },
         height,
     );
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
+    let sense = if enabled { sense } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let resp = if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -907,6 +921,44 @@ mod tests {
             });
             output.textures_delta.clear();
         }
+    }
+
+    /// Un bouton à maintenir reste enfoncé tant qu'on le tient (l'essai de
+    /// dictée se relâchait de lui-même au bout de 0,8 s).
+    #[test]
+    fn a_hold_button_stays_down_while_held() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let frame = |time: f64, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut seen = (egui::Pos2::ZERO, false);
+            let mut output = ctx.run_ui(input, |ui| {
+                let resp = hold_button(ui, "", "Essai", Button::Quiet, true);
+                seen = (resp.rect.center(), resp.is_pointer_button_down_on());
+            });
+            output.textures_delta.clear();
+            seen
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let (at, _) = frame(0.0, Vec::new());
+        frame(0.1, vec![egui::Event::PointerMoved(at)]);
+        frame(0.2, vec![press(at, true)]);
+        for time in [0.5, 1.5, 6.0] {
+            assert!(frame(time, Vec::new()).1, "relâché tout seul à {time} s");
+        }
+        // Le pointeur qui glisse hors du bouton ne le relâche pas non plus.
+        let away = at + egui::vec2(300.0, 0.0);
+        assert!(frame(6.1, vec![egui::Event::PointerMoved(away)]).1);
+        assert!(!frame(6.2, vec![press(away, false)]).1);
     }
 
     /// La liste laisse visible ce qui la suit, et s'ajuste à l'image
