@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use voxbridge_core::workflow::Workflows;
 
+use crate::files::file_error;
 use crate::i18n::tr;
+use crate::settings::write_atomic;
 
 const NAME: &str = "workflows.toml";
 
@@ -14,6 +16,25 @@ const NAME: &str = "workflows.toml";
 pub(crate) struct Store {
     pub workflows: Workflows,
     pub read_only: Option<String>,
+}
+
+impl Store {
+    /// Écrit le fichier ; rien quand il ne doit pas l'être.
+    pub(crate) fn save(&self) -> Result<(), String> {
+        if self.read_only.is_some() {
+            return Ok(());
+        }
+        let path = path().ok_or_else(|| {
+            tr(
+                "aucun dossier de configuration",
+                "no configuration folder",
+                "没有配置文件夹",
+            )
+            .to_owned()
+        })?;
+        let text = self.workflows.to_text()?;
+        write_atomic(&path, &text).map_err(|e| file_error(&path, &e))
+    }
 }
 
 fn path() -> Option<PathBuf> {

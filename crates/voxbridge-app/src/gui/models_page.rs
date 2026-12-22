@@ -228,6 +228,7 @@ pub(super) fn usage_page(name: &str) -> Option<Page> {
         usages::DICTATION | usages::DICTATION_FIX => Page::Dictation,
         usages::READING => Page::Reading,
         usages::ANALYSIS => Page::Files,
+        usages::WORKFLOWS => Page::Workflows,
         usages::SUBTITLES
         | usages::SUBTITLES_TRANSLATED
         | usages::SPEAKERS
@@ -266,6 +267,7 @@ pub(super) fn usage_title(name: &str) -> &str {
         }
         usages::SPEAKERS => tr("Interlocuteurs", "Speakers", "说话人"),
         usages::ANALYSIS => tr("Analyse de fichiers", "File analysis", "文件分析"),
+        usages::WORKFLOWS => "Workflows",
         usages::RECAP => tr("Résumé et questions", "Summary and questions", "摘要与提问"),
         usages::ASSISTANT_TEXT => tr("Assistant", "Assistant", "助手"),
         usages::ASSISTANT_CARDS => tr("Assistant : fiches", "Assistant: cards", "助手：卡片"),
@@ -1184,6 +1186,7 @@ mod tests {
             usages::SUBTITLES_TRANSLATED,
             usages::SPEAKERS,
             usages::ANALYSIS,
+            usages::WORKFLOWS,
             usages::RECAP,
             usages::ASSISTANT_TEXT,
             usages::ASSISTANT_CARDS,

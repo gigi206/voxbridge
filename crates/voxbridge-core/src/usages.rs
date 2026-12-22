@@ -692,16 +692,27 @@ pub fn online(
     names: &[&str],
     has_key: impl Fn(&Engine) -> bool,
 ) -> Online {
+    online_among(usages(cfg, chains), &cfg.services, names, has_key)
+}
+
+/// [`online`] sur des usages déjà établis (ceux d'un enchaînement,
+/// [`of_workflows`]).
+pub fn online_among(
+    list: Vec<Usage>,
+    services: &[ServiceConfig],
+    names: &[&str],
+    has_key: impl Fn(&Engine) -> bool,
+) -> Online {
     let mut out = Online::default();
     let push = |list: &mut Vec<String>, e: &Engine| {
         if matches!(e.sink, Sink::Google | Sink::Remote(_))
-            && let Some(d) = destination(e, &cfg.services)
+            && let Some(d) = destination(e, services)
             && !list.contains(&d)
         {
             list.push(d);
         }
     };
-    for u in usages(cfg, chains) {
+    for u in list {
         let Some(at) = names.iter().position(|n| *n == u.name) else {
             continue;
         };

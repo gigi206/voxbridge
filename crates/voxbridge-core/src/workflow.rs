@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{self, Availability, Context, EngineId, Langs, Need, Pick, Role, VoiceKey};
-use crate::config::{Lang, SpeakerEngine};
+use crate::config::{HibikiWeights, Lang, SpeakerEngine};
 use crate::i18n::tr;
 use crate::usages::LocalPart;
 
@@ -263,6 +263,70 @@ impl Workflow {
             }
             Data::Audio => self.speaks(),
         }
+    }
+
+    /// Change de départ : devant des étapes de texte qui partent désormais
+    /// d'un son, une écoute s'ajoute ; partant d'un texte, elle s'en va.
+    pub fn set_source(&mut self, source: Source, ctx: &Context) {
+        if self.source == source {
+            return;
+        }
+        self.source = source;
+        let listens = self.steps.first().is_some_and(|s| s.kind == Kind::Listen);
+        match source.gives() {
+            Data::Text if listens => {
+                self.steps.remove(0);
+            }
+            Data::Audio if !listens && !self.steps.is_empty() => {
+                let bare = Workflow {
+                    steps: Vec::new(),
+                    ..self.clone()
+                };
+                if let Some(pick) = bare.suggest(Kind::Listen, ctx) {
+                    self.steps.insert(0, Step::new(Kind::Listen, pick));
+                }
+            }
+            _ => {}
+        }
+        self.prune_outputs();
+    }
+
+    /// Retire les sorties que plus rien ne nourrit (étape retirée, autre
+    /// source) : elles bloqueraient le lancement sans être montrées.
+    pub fn prune_outputs(&mut self) {
+        let mut outputs = std::mem::take(&mut self.outputs);
+        outputs.retain(|&o| self.feeds(o));
+        self.outputs = outputs;
+    }
+
+    /// Modèles locaux que ses étapes, ou une étape ajoutée à la suite,
+    /// peuvent demander : de quoi juger chaque choix.
+    pub fn parts(&self, hibiki: HibikiWeights) -> Vec<LocalPart> {
+        let mut parts = vec![LocalPart::Silero, LocalPart::Speakers, LocalPart::Diarizer];
+        for index in 0..=self.steps.len() {
+            let langs = self.langs_at(index);
+            let targets = self.steps.get(index).and_then(|s| s.to.clone());
+            for engine in EngineId::BUILTINS {
+                for (part, _) in engine.file_parts(&langs, hibiki) {
+                    if !parts.contains(&part) {
+                        parts.push(part);
+                    }
+                }
+            }
+            // La voix Pocket de la langue d'arrivée d'une traduction à venir.
+            if let Some(target) = targets {
+                let after = Langs {
+                    spoken: vec![target.clone()],
+                    target: Some(target),
+                };
+                for (part, _) in EngineId::Pocket.file_parts(&after, hibiki) {
+                    if !parts.contains(&part) {
+                        parts.push(part);
+                    }
+                }
+            }
+        }
+        parts
     }
 
     /// Tout ce qui empêche de le lancer, dans l'ordre des étapes.
@@ -662,6 +726,65 @@ mod tests {
                 lang: lang("en-US")
             }]
         );
+    }
+
+    /// Une voix ne devine pas la langue : sans traduction ni langue
+    /// parlée choisie, elle est refusée.
+    #[test]
+    fn a_voice_needs_a_known_language() {
+        let mut w = workflow(
+            Source::Files,
+            vec![
+                step(Kind::Listen, EngineId::Cohere),
+                step(Kind::Speak, EngineId::Pocket),
+            ],
+        );
+        w.language = lang(Lang::AUTO);
+        assert!(
+            w.check()
+                .iter()
+                .any(|p| matches!(p, Problem::Language { step: 1, .. })),
+            "{:?}",
+            w.check()
+        );
+        w.steps.insert(1, translate("en"));
+        assert!(
+            !w.check()
+                .iter()
+                .any(|p| matches!(p, Problem::Language { step: 2, .. }))
+        );
+    }
+
+    #[test]
+    fn a_new_source_keeps_the_steps_fitting() {
+        with_context(true, |ctx| {
+            let mut w = workflow(Source::Text, vec![translate("en")]);
+            w.set_source(Source::Files, ctx);
+            assert_eq!(w.steps[0].kind, Kind::Listen);
+            assert!(w.check().is_empty(), "{:?}", w.check());
+            // Entre deux sources de son, rien ne change.
+            w.set_source(Source::Microphone, ctx);
+            assert_eq!(w.steps.len(), 2);
+            w.outputs = vec![Output::Copy];
+            w.set_source(Source::Text, ctx);
+            assert_eq!(w.steps, [translate("en")]);
+            assert_eq!(w.outputs, [Output::Copy]);
+            // Sans étape, rien ne s'ajoute.
+            let mut w = workflow(Source::Text, Vec::new());
+            w.set_source(Source::Files, ctx);
+            assert!(w.steps.is_empty());
+        });
+    }
+
+    #[test]
+    fn outputs_nothing_feeds_are_dropped() {
+        let mut w = workflow(Source::Text, vec![step(Kind::Speak, EngineId::Pocket)]);
+        w.outputs = Output::ALL.to_vec();
+        w.prune_outputs();
+        assert_eq!(w.outputs, Output::ALL);
+        w.steps.clear();
+        w.prune_outputs();
+        assert_eq!(w.outputs, [Output::Copy, Output::Save]);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke, Ui};
 use voxbridge_core::catalog::{
     self, Activity, Availability, EngineId, GeminiFamily, Pick, Place, Slot, Step,
 };
-use voxbridge_core::config::{AppConfig, LocalVoice, POCKET_LANGUAGES};
+use voxbridge_core::config::{AppConfig, Lang, LocalVoice, POCKET_LANGUAGES};
 use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
 use voxbridge_pocket::Language;
 
@@ -582,6 +582,38 @@ impl VoxApp {
     fn gemini_voices(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
         kit::list_label(ui, tr("Voix", "Voice", "声音"));
+        let lang = self.cfg.reader.language.clone();
+        let current = self.gemini_voice();
+        let Some(chosen) = self.gemini_voice_list(ui, "voix_gemini", &lang, &current) else {
+            return;
+        };
+        if let Some(id) = chosen {
+            self.edit_reading(|s| s.set_voice(&gemini_speech(), id));
+        }
+        self.preview_row(
+            ui,
+            Place::Google,
+            self.key.is_some(),
+            tr(
+                "Une phrase d'essai : une lecture du quota du jour.",
+                "A test sentence: one read of the daily quota.",
+                "试听一句：占用每日配额一次。",
+            ),
+        );
+    }
+
+    /// Les voix Google qui lisent `lang`, cherchables, `current` en vue ; la
+    /// voix cliquée. Rien (`None`) tant que la liste n'est pas là.
+    pub(super) fn gemini_voice_list(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        lang: &Lang,
+        current: &str,
+    ) -> Option<Option<String>> {
+        if matches!(self.reading.voices, VoiceList::Idle) && self.key.is_some() {
+            self.load_voices(ui.ctx());
+        }
         let voices = match &self.reading.voices {
             VoiceList::Ready(voices) => voices,
             VoiceList::Failed(e) => {
@@ -603,7 +635,7 @@ impl VoxApp {
                 if retry.clicked() {
                     self.reading.voices = VoiceList::Idle;
                 }
-                return;
+                return None;
             }
             VoiceList::Idle | VoiceList::Loading(_) => {
                 kit::list_note(
@@ -622,10 +654,9 @@ impl VoxApp {
                         )
                     },
                 );
-                return;
+                return None;
             }
         };
-        let lang = &self.cfg.reader.language;
         let shown: Vec<&Voice> = voices.iter().filter(|v| speaks(v, lang)).collect();
         if shown.is_empty() {
             kit::list_note(
@@ -636,7 +667,7 @@ impl VoxApp {
                     "此语言没有 Gemini 声音。",
                 ),
             );
-            return;
+            return None;
         }
         let regions = shown
             .iter()
@@ -652,13 +683,12 @@ impl VoxApp {
                 )
             })
             .collect();
-        let current = self.gemini_voice();
         let hint = tr(
             "Chercher : femme, grave, advisor…",
             "Search: woman, low, advisor…",
             "搜索：女声、低音、advisor…",
         );
-        let chosen = voice_list("voix_gemini", hint).show(
+        let chosen = voice_list(key, hint).show(
             ui,
             &rows,
             |(_, name, traits, description)| format!("{name} {traits} {description}"),
@@ -668,20 +698,7 @@ impl VoxApp {
                 (row, *id == current)
             },
         );
-        if let Some((id, ..)) = chosen {
-            let id = id.clone();
-            self.edit_reading(|s| s.set_voice(&gemini_speech(), id));
-        }
-        self.preview_row(
-            ui,
-            Place::Google,
-            self.key.is_some(),
-            tr(
-                "Une phrase d'essai : une lecture du quota du jour.",
-                "A test sentence: one read of the daily quota.",
-                "试听一句：占用每日配额一次。",
-            ),
-        );
+        Some(chosen.map(|(id, ..)| id.clone()))
     }
 
     /// Les voix du modèle d'un service en tête : sa liste, cherchable, ou le
@@ -700,43 +717,8 @@ impl VoxApp {
                 format!("{short} 的声音"),
             ),
         );
-        let listed = catalog::service_model(&pick, &self.cfg.services)
-            .map(|m| m.voices.clone())
-            .unwrap_or_default();
         let current = step.voice_or_default(&pick, &self.cfg.services);
-        let mut chosen = None;
-        if listed.is_empty() {
-            kit::list_note(
-                ui,
-                tr(
-                    "Le service ne donne pas la liste de ses voix : écrivez le nom de celle à utiliser.",
-                    "The service doesn't list its voices: type the name of the one to use.",
-                    "该服务不提供声音列表：请输入要使用的声音名称。",
-                ),
-            );
-            let mut text = step.voice(&pick).unwrap_or_default().to_owned();
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut text)
-                    .id_salt("voix_service_nom")
-                    .desired_width(260.0)
-                    .hint_text(tr("Nom de la voix", "Voice name", "声音名称")),
-            );
-            if field.changed() {
-                chosen = Some(text);
-            }
-        } else {
-            let hint = tr("Chercher une voix", "Search a voice", "搜索声音");
-            let clicked =
-                voice_list("voix_service", hint).show(ui, &listed, String::clone, |ui, voice| {
-                    let selected = current.as_deref() == Some(voice.as_str());
-                    (
-                        kit::choice(ui, selected, voice, "", None, None, true),
-                        selected,
-                    )
-                });
-            chosen = clicked.cloned();
-        }
-        if let Some(voice) = chosen {
+        if let Some(voice) = self.service_voice_list(ui, "voix_service", step, &pick) {
             self.edit_reading(|s| s.set_voice(&pick, voice));
         }
         let cs = self.registry_state(ACTIVITY, false, false);
@@ -751,6 +733,49 @@ impl VoxApp {
                 "试听一句，由该服务朗读。",
             ),
         );
+    }
+
+    /// Les voix d'un modèle de service pour `step` : sa liste, cherchable, ou
+    /// le nom à écrire quand il ne la donne pas ; la voix prise.
+    pub(super) fn service_voice_list(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        step: &Step,
+        pick: &Pick,
+    ) -> Option<String> {
+        let listed = catalog::service_model(pick, &self.cfg.services)
+            .map(|m| m.voices.clone())
+            .unwrap_or_default();
+        let current = step.voice_or_default(pick, &self.cfg.services);
+        if listed.is_empty() {
+            kit::list_note(
+                ui,
+                tr(
+                    "Le service ne donne pas la liste de ses voix : écrivez le nom de celle à utiliser.",
+                    "The service doesn't list its voices: type the name of the one to use.",
+                    "该服务不提供声音列表：请输入要使用的声音名称。",
+                ),
+            );
+            let mut text = step.voice(pick).unwrap_or_default().to_owned();
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .id_salt(key)
+                    .desired_width(260.0)
+                    .hint_text(tr("Nom de la voix", "Voice name", "声音名称")),
+            );
+            return field.changed().then_some(text);
+        }
+        let hint = tr("Chercher une voix", "Search a voice", "搜索声音");
+        voice_list(key, hint)
+            .show(ui, &listed, String::clone, |ui, voice| {
+                let selected = current.as_deref() == Some(voice.as_str());
+                (
+                    kit::choice(ui, selected, voice, "", None, None, true),
+                    selected,
+                )
+            })
+            .cloned()
     }
 
     /// Voix sur cet ordinateur : celles de Pocket (toutes lisent les sept
@@ -794,36 +819,7 @@ impl VoxApp {
         );
         let language = Language::from_code(self.cfg.reader.language.as_str());
         let current = self.reading_pocket_voice();
-        let voices: Vec<(&'static str, String, &str)> = voices_for(language)
-            .into_iter()
-            .map(|voice| {
-                let here =
-                    language.is_some_and(|l| voxbridge_pocket::installed(l, voice).is_some());
-                let detail = if here {
-                    tr("Téléchargée", "Downloaded", "已下载")
-                } else {
-                    ""
-                };
-                (voice, local_models::pocket_voice_label(voice), detail)
-            })
-            .collect();
-        let list = voice_list(
-            "voix_pocket_lecture",
-            tr("Chercher une voix", "Search a voice", "搜索声音"),
-        );
-        let clicked = list.show(
-            ui,
-            &voices,
-            |(_, label, detail)| format!("{label} {detail}"),
-            |ui, (voice, label, detail)| {
-                let selected = current == *voice;
-                (
-                    kit::choice(ui, selected, label, detail, None, None, true),
-                    selected,
-                )
-            },
-        );
-        if let Some(&(voice, ..)) = clicked {
+        if let Some(voice) = pocket_voice_list(ui, "voix_pocket_lecture", language, &current) {
             self.edit_reading(|s| s.set_voice(&Pick::engine(EngineId::Pocket), voice));
         }
     }
@@ -1179,6 +1175,42 @@ fn short_voice_id(id: &str) -> &str {
 
 /// Liste des voix d'un modèle (Gemini, service), cherchée quand elle est
 /// longue.
+/// Les 27 voix Pocket, cherchables, celles de `language` d'abord ; la voix
+/// cliquée.
+pub(super) fn pocket_voice_list(
+    ui: &mut Ui,
+    key: &str,
+    language: Option<Language>,
+    current: &str,
+) -> Option<&'static str> {
+    let voices: Vec<(&'static str, String, &str)> = voices_for(language)
+        .into_iter()
+        .map(|voice| {
+            let here = language.is_some_and(|l| voxbridge_pocket::installed(l, voice).is_some());
+            let detail = if here {
+                tr("Téléchargée", "Downloaded", "已下载")
+            } else {
+                ""
+            };
+            (voice, local_models::pocket_voice_label(voice), detail)
+        })
+        .collect();
+    let list = voice_list(key, tr("Chercher une voix", "Search a voice", "搜索声音"));
+    let clicked = list.show(
+        ui,
+        &voices,
+        |(_, label, detail)| format!("{label} {detail}"),
+        |ui, (voice, label, detail)| {
+            let selected = current == *voice;
+            (
+                kit::choice(ui, selected, label, detail, None, None, true),
+                selected,
+            )
+        },
+    );
+    clicked.map(|&(voice, ..)| voice)
+}
+
 fn voice_list<'a>(key: &'a str, hint: &'a str) -> SearchedList<'a> {
     SearchedList {
         key,

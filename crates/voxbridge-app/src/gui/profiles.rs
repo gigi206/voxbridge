@@ -218,10 +218,13 @@ impl VoxApp {
                 }
             })
             .collect();
-        Uses {
-            list: usages::usages(&self.cfg, &self.chains),
-            others,
-        }
+        let mut list = usages::usages(&self.cfg, &self.chains);
+        // Les enchaînements enregistrés s'en servent aussi.
+        list.extend(usages::of_workflows(
+            self.workflows.list(),
+            &self.cfg.services,
+        ));
+        Uses { list, others }
     }
 
     /// L'activité travaille : son profil ne change pas. Comme le gel de sa

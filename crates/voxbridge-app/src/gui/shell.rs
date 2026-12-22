@@ -33,6 +33,8 @@ pub(super) enum Page {
     Reading,
     /// Analyse de fichiers et d'enregistrements.
     Files,
+    /// Enchaînements composés par l'utilisateur.
+    Workflows,
     /// Services en ligne, modèles sur cette machine, usages.
     Models,
     /// Langue, thème, superposition, raccourcis, ce qui part en ligne.
@@ -51,6 +53,7 @@ impl Page {
             Page::Dictation => Activity::Dictation.title(),
             Page::Reading => Activity::Reading.title(),
             Page::Files => tr("Fichiers", "Files", "文件"),
+            Page::Workflows => "Workflows",
             Page::Models => tr("Modèles et services", "Models and services", "模型与服务"),
             Page::Settings => tr("Réglages", "Settings", "设置"),
             Page::Welcome => tr("Bienvenue", "Welcome", "欢迎"),
@@ -78,6 +81,7 @@ impl Page {
             "dictee" => Self::Dictation,
             "lecture" => Self::Reading,
             "fichiers" => Self::Files,
+            "workflows" => Self::Workflows,
             "modeles" | "options" => Self::Models,
             "reglages" => Self::Settings,
             "accueil" => Self::Welcome,
@@ -147,6 +151,12 @@ impl VoxApp {
                 icons::FILE_AUDIO,
                 Page::Files.label(),
                 self.analysis.running(),
+            ),
+            (
+                Page::Workflows,
+                icons::FLOW_ARROW,
+                Page::Workflows.label(),
+                false,
             ),
         ];
         ui.add_space(4.0);
@@ -482,6 +492,11 @@ impl VoxApp {
         let list = usages::usages(&self.cfg, &self.chains);
         let ready = self.engine_ready();
         let services = self.cfg.services.clone();
+        // Les enchaînements enregistrés, réunis en une ligne : ils ne partent
+        // que lancés.
+        let workflows = usages::of_workflows(self.workflows.list(), &services);
+        let workflows =
+            (!workflows.is_empty()).then(|| self.online_sentence(workflows, &[usages::WORKFLOWS]));
         // Où part ce moteur : Google, le nom du service, cet ordinateur.
         let destination = |e: &usages::Engine| match &e.sink {
             Sink::Google => Some("Google".to_owned()),
@@ -580,6 +595,24 @@ impl VoxApp {
                         badge.show(ui);
                     },
                 );
+            }
+            if let Some((sends, text)) = &workflows {
+                if !first {
+                    kit::divider(ui);
+                }
+                let badge = if *sends {
+                    kit::Badge::new(icons::CLOUD, tr("En ligne", "Online", "在线"), p.warn)
+                } else {
+                    kit::Badge::new(
+                        icons::DESKTOP,
+                        tr("Cet ordinateur", "This computer", "本机"),
+                        p.local,
+                    )
+                };
+                let width = badge.width(ui);
+                kit::row(ui, icons::FLOW_ARROW, "Workflows", text, width, |ui| {
+                    badge.show(ui);
+                });
             }
         });
         ui.add_space(10.0);

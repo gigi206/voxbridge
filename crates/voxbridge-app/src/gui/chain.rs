@@ -217,7 +217,7 @@ pub(super) const SEARCH_FROM: usize = 8;
 /// première d'une fenêtre surgissante ne sert qu'à la mesurer, un
 /// défilement demandé là se perd). Sa recherche repart de zéro, le choix en
 /// place revient en vue.
-fn opened_now(ui: &Ui, key: &str) -> bool {
+pub(super) fn opened_now(ui: &Ui, key: &str) -> bool {
     let id = ui.id().with(("ouverte", key));
     let frame = ui.ctx().cumulative_frame_nr();
     let (first, last): (u64, u64) = ui.data(|d| d.get_temp(id)).unwrap_or((frame, frame));
@@ -363,17 +363,25 @@ fn cursor_after(
 
 /// Comment montrer une ligne de choix.
 #[derive(Clone, Copy)]
-struct RowView {
+pub(super) struct RowView {
     /// Même explication qu'à la ligne d'avant : tue.
-    repeated: bool,
+    pub(super) repeated: bool,
     /// La liste s'ouvre : le choix actuel est amené en vue.
-    opened: bool,
+    pub(super) opened: bool,
     /// En surbrillance (flèches du clavier).
-    lit: bool,
+    pub(super) lit: bool,
     /// La surbrillance vient d'y arriver : amenée en vue.
-    scroll: bool,
+    pub(super) scroll: bool,
     /// Entrée sur cette ligne : choisie.
-    enter: bool,
+    pub(super) enter: bool,
+}
+
+/// Ce que rend une liste de choix ([`VoxApp::offer_groups`]).
+pub(super) struct Listed {
+    /// Hauteur de ce qui défile.
+    pub(super) scrolled: f32,
+    /// Choix jamais essayés, tus de la liste.
+    pub(super) untried: Vec<Offer>,
 }
 
 /// Ce qu'un téléchargement permet (boîte des modèles qui manquent).
@@ -401,7 +409,7 @@ pub(super) enum Part {
 }
 
 /// Machine et comptes, de quoi juger chaque choix ([`catalog::Context`]).
-struct World {
+pub(super) struct World {
     key: bool,
     listing: Option<Vec<catalog::GeminiModel>>,
     services: Vec<voxbridge_core::config::ServiceConfig>,
@@ -411,7 +419,7 @@ struct World {
 }
 
 impl World {
-    fn with<R>(&self, f: impl FnOnce(&catalog::Context) -> R) -> R {
+    pub(super) fn with<R>(&self, f: impl FnOnce(&catalog::Context) -> R) -> R {
         let service_key = |id: &str| self.keys.get(id).copied().unwrap_or(false);
         let installed = |p: LocalPart| self.installed.get(&p).copied().unwrap_or(false);
         let gpu_fits = |e: &EngineId| match e {
@@ -635,7 +643,7 @@ pub(super) fn engine_detail(activity: Activity, engine: &EngineId) -> &'static s
 }
 
 /// Où part ce que le moteur reçoit.
-fn place_badge(sink: &Sink) -> Badge {
+pub(super) fn place_badge(sink: &Sink) -> Badge {
     let p = pal();
     match sink {
         Sink::Local => Badge::new(icons::DESKTOP, tr("Local", "Local", "本地"), p.local),
@@ -968,17 +976,25 @@ impl VoxApp {
 
     fn world(&mut self, activity: Activity, langs: &Langs) -> World {
         let hibiki = self.cfg.hibiki.weights;
+        let parts: Vec<LocalPart> = EngineId::BUILTINS
+            .iter()
+            .flat_map(|engine| engine.parts(activity, langs, hibiki))
+            .map(|(part, _)| part)
+            .collect();
+        self.world_of(parts)
+    }
+
+    /// Machine et comptes, en cherchant ces modèles.
+    pub(super) fn world_of(&mut self, parts: Vec<LocalPart>) -> World {
         let mut installed = HashMap::new();
-        for engine in EngineId::BUILTINS {
-            for (part, _) in engine.parts(activity, langs, hibiki) {
-                if installed.contains_key(&part) {
-                    continue;
-                }
-                let models = LocalModel::of_part(part);
-                let here =
-                    !models.is_empty() && models.into_iter().all(|m| self.local_model_present(m));
-                installed.insert(part, here);
+        for part in parts {
+            if installed.contains_key(&part) {
+                continue;
             }
+            let models = LocalModel::of_part(part);
+            let here =
+                !models.is_empty() && models.into_iter().all(|m| self.local_model_present(m));
+            installed.insert(part, here);
         }
         World {
             key: self.key.is_some(),
@@ -986,7 +1002,7 @@ impl VoxApp {
             services: self.cfg.services.clone(),
             keys: self.service_keys(),
             installed,
-            hibiki,
+            hibiki: self.cfg.hibiki.weights,
         }
     }
 
@@ -1318,7 +1334,12 @@ impl VoxApp {
         }
     }
 
-    fn availability_badge(&mut self, a: &Availability, slot: Slot, langs: &Langs) -> Option<Badge> {
+    pub(super) fn availability_badge(
+        &mut self,
+        a: &Availability,
+        slot: Slot,
+        langs: &Langs,
+    ) -> Option<Badge> {
         let p = pal();
         // Écoute qui ne reconnaît pas la langue d'elle-même : il suffit de
         // la dire (« De »).
@@ -1849,28 +1870,82 @@ impl VoxApp {
     ) {
         kit::popup_title(ui, &stage_name(slot), stage_role(cs.activity, slot));
         top(self, ui);
-        let mut offers: Vec<Offer> = cs
+        let offers: Vec<Offer> = cs
             .world
             .with(|cx| catalog::offers(cs.activity, slot, &cs.chain, &cs.langs, cs.app, cx));
-        let long = offers.len() > SEARCH_FROM;
-        let nav = self.offer_search(ui, (cs.activity, slot), &mut offers, opened);
         let current = match cs.shown_pick.iter().find(|(s, _)| *s == slot) {
             Some((_, pick)) => pick.clone(),
             None => cs.chain.step(slot).map(|s| s.pick.clone()),
         };
+        // Une longue liste se réduit par la recherche : moins haute, la
+        // fenêtre garde la place des réglages de la page. Jamais plus haute
+        // que ce que laisse le reste de la fenêtre surgissante.
+        let height = ui.ctx().content_rect().height();
+        let id = fixed_part_id(cs.activity, slot);
+        let fixed: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
+        let listed = self.offer_groups(
+            ui,
+            egui::Id::new(("liste_etape", cs.activity, slot)),
+            offers,
+            current.as_ref(),
+            opened,
+            |long| {
+                let share = if long { 0.4 } else { 0.6 };
+                (height * share).min(height - 24.0 - fixed).max(120.0)
+            },
+            |engine| engine_detail(cs.activity, engine),
+            |app, ui, offer, row| app.offer_row(ui, cs, slot, offer, current.as_ref(), row),
+            |app, ui| {
+                let engine = current.as_ref().map(|c| &c.engine);
+                if cs.activity == Activity::AppAudio
+                    && slot == Slot::Voice
+                    && engine == Some(&EngineId::Pocket)
+                {
+                    app.pocket_voices(ui);
+                }
+                if engine == Some(&EngineId::Hibiki) {
+                    app.hibiki_versions(ui);
+                }
+            },
+        );
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(id.with("défile"), listed.scrolled));
+        self.untried_line(ui, &listed.untried);
+    }
+
+    /// Choix de moteurs : cherchables, « Sur cet ordinateur » puis « En
+    /// ligne », les flèches du clavier comprises ; `row` dessine chaque
+    /// choix, `tail` ajoute en fin de liste, `max_height` borne ce qui
+    /// défile (selon que la liste est longue). Les choix jamais essayés sont
+    /// rendus, pour être dits en une ligne ([`Self::untried_line`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn offer_groups(
+        &mut self,
+        ui: &mut Ui,
+        id: egui::Id,
+        mut offers: Vec<Offer>,
+        current: Option<&Pick>,
+        opened: bool,
+        max_height: impl FnOnce(bool) -> f32,
+        detail_of: impl Fn(&EngineId) -> &'static str,
+        mut row: impl FnMut(&mut VoxApp, &mut Ui, &Offer, RowView),
+        tail: impl FnOnce(&mut VoxApp, &mut Ui),
+    ) -> Listed {
+        let long = offers.len() > SEARCH_FROM;
+        let nav = self.offer_search(ui, id, &mut offers, opened);
         // Jamais essayés ici : une ligne en bas, pas une rangée chacun (ils
         // ne peuvent pas servir avant un essai).
-        let (untried, shown): (Vec<&Offer>, Vec<&Offer>) = offers
-            .iter()
+        let (untried, shown): (Vec<Offer>, Vec<Offer>) = offers
+            .into_iter()
             .filter(|o| o.availability != Availability::Reserved)
             .partition(|o| {
                 // Les services de l'utilisateur restent en vue, grisés.
                 o.availability == Availability::Untried
                     && !matches!(o.pick.engine, EngineId::Service(_))
-                    && !current.as_ref().is_some_and(|c| c.same_choice(&o.pick))
+                    && !current.is_some_and(|c| c.same_choice(&o.pick))
             });
         let (local, online): (Vec<&Offer>, Vec<&Offer>) = shown
-            .into_iter()
+            .iter()
             // Rangé d'après où partent les données (un serveur à soi peut
             // tourner sur cet ordinateur), comme sa pastille.
             .partition(|o| o.sink == Sink::Local);
@@ -1882,22 +1957,14 @@ impl VoxApp {
                     .copied()
                     .filter(|o| selectable(&o.availability))
                     .collect();
-                Self::nav_cursor(ui, (cs.activity, slot), nav, &order, current.as_ref())
+                Self::nav_cursor(ui, id, nav, &order, current)
             }
             None => (None, false),
         };
         let enter = nav.as_ref().is_some_and(|n| n.enter);
-        // Une longue liste se réduit par la recherche : moins haute, la
-        // fenêtre garde la place des réglages de la page. Jamais plus haute
-        // que ce que laisse le reste de la fenêtre surgissante.
-        let share = if long { 0.4 } else { 0.6 };
-        let height = ui.ctx().content_rect().height();
-        let id = fixed_part_id(cs.activity, slot);
-        let fixed: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
-        let max = (height * share).min(height - 24.0 - fixed).max(120.0);
-        let scroll = egui::ScrollArea::vertical()
-            .id_salt(("liste_etape", cs.activity, slot))
-            .max_height(max)
+        let shown = egui::ScrollArea::vertical()
+            .id_salt(id)
+            .max_height(max_height(long))
             .show(ui, |ui| {
                 for (title, group) in [
                     (tr("Sur cet ordinateur", "On this computer", "本机"), local),
@@ -1910,10 +1977,8 @@ impl VoxApp {
                     // L'explication commune à plusieurs lignes (vingt modèles
                     // de Google) se dit une fois, au-dessus d'elles : sous la
                     // première, elle semblerait ne valoir que pour elle.
-                    let details: Vec<&str> = group
-                        .iter()
-                        .map(|o| engine_detail(cs.activity, &o.pick.engine))
-                        .collect();
+                    let details: Vec<&str> =
+                        group.iter().map(|o| detail_of(&o.pick.engine)).collect();
                     for (i, offer) in group.iter().enumerate() {
                         let detail = details[i];
                         let first = i == 0 || details[i - 1] != detail;
@@ -1923,58 +1988,55 @@ impl VoxApp {
                             kit::list_note(ui, detail);
                         }
                         let lit = lit.as_ref().is_some_and(|p| p.same_choice(&offer.pick));
-                        let row = RowView {
+                        let view = RowView {
                             repeated: !first || shared,
                             opened,
                             lit,
                             scroll: lit && scroll,
                             enter: lit && enter,
                         };
-                        self.offer_row(ui, cs, slot, offer, current.as_ref(), row);
+                        row(self, ui, offer, view);
                     }
                 }
-                let engine = current.as_ref().map(|c| &c.engine);
-                if cs.activity == Activity::AppAudio
-                    && slot == Slot::Voice
-                    && engine == Some(&EngineId::Pocket)
-                {
-                    self.pocket_voices(ui);
-                }
-                if engine == Some(&EngineId::Hibiki) {
-                    self.hibiki_versions(ui);
-                }
+                tail(self, ui);
             });
-        let scrolled = scroll.inner_rect.height();
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(id.with("défile"), scrolled));
-        if !untried.is_empty() {
-            let names: Vec<String> = untried.iter().map(|o| self.pick_name(&o.pick)).collect();
-            let n = names.len();
-            ui.add_space(6.0);
-            egui::Frame::new()
-                .inner_margin(Margin::symmetric(10, 4))
-                .show(ui, |ui| {
-                    let text = if n == 1 {
-                        tr(
-                            "Un autre choix pas encore essayé dans cette chaîne : son délai n'a pas été mesuré.".to_owned(),
-                            "One other choice not tried in this chain yet: its delay hasn't been measured.".to_owned(),
-                            "另有 1 个选项尚未在此流程中测试：延迟尚未测量。".to_owned(),
-                        )
-                    } else {
-                        tr(
-                            format!("{n} autres choix pas encore essayés dans cette chaîne : leur délai n'a pas été mesuré."),
-                            format!("{n} other choices not tried in this chain yet: their delay hasn't been measured."),
-                            format!("另有 {n} 个选项尚未在此流程中测试：延迟尚未测量。"),
-                        )
-                    };
-                    ui.add(
-                        egui::Label::new(RichText::new(text).font(regular(12.5)).color(pal().faint))
-                            .wrap()
-                            .sense(Sense::hover()),
-                    )
-                    .on_hover_text(names.join("\n"));
-                });
+        Listed {
+            scrolled: shown.inner_rect.height(),
+            untried,
         }
+    }
+
+    /// Les choix jamais essayés, en une ligne ; leurs noms au survol.
+    pub(super) fn untried_line(&self, ui: &mut Ui, untried: &[Offer]) {
+        if untried.is_empty() {
+            return;
+        }
+        let names: Vec<String> = untried.iter().map(|o| self.pick_name(&o.pick)).collect();
+        let n = names.len();
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(10, 4))
+            .show(ui, |ui| {
+                let text = if n == 1 {
+                    tr(
+                        "Un autre choix pas encore essayé dans cette chaîne : son délai n'a pas été mesuré.".to_owned(),
+                        "One other choice not tried in this chain yet: its delay hasn't been measured.".to_owned(),
+                        "另有 1 个选项尚未在此流程中测试：延迟尚未测量。".to_owned(),
+                    )
+                } else {
+                    tr(
+                        format!("{n} autres choix pas encore essayés dans cette chaîne : leur délai n'a pas été mesuré."),
+                        format!("{n} other choices not tried in this chain yet: their delay hasn't been measured."),
+                        format!("另有 {n} 个选项尚未在此流程中测试：延迟尚未测量。"),
+                    )
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(text).font(regular(12.5)).color(pal().faint))
+                        .wrap()
+                        .sense(Sense::hover()),
+                )
+                .on_hover_text(names.join("\n"));
+            });
     }
 
     fn offer_row(
@@ -1986,18 +2048,15 @@ impl VoxApp {
         current: Option<&Pick>,
         row: RowView,
     ) {
-        let selected = current.is_some_and(|c| c.same_choice(&offer.pick));
         // Hibiki ne traduit que du français vers l'anglais : le choisir
         // règle les langues, et la ligne le dit.
         let hibiki_langs = cs.activity == Activity::MyVoice
             && offer.pick.engine == EngineId::Hibiki
             && offer.availability == Availability::Language;
-        let enabled = selectable(&offer.availability) || hibiki_langs;
-        let badge = match &offer.availability {
-            Availability::Ready => Some(place_badge(&offer.sink)),
-            Availability::Model(s) if !s.unavailable() => Some(place_badge(&offer.sink)),
-            Availability::Language if hibiki_langs => Some(place_badge(&offer.sink)),
-            other => self.availability_badge(other, slot, &cs.langs),
+        let availability = if hibiki_langs {
+            &Availability::Ready
+        } else {
+            &offer.availability
         };
         let mut changes: Vec<String> = offer
             .changes
@@ -2015,29 +2074,23 @@ impl VoxApp {
             );
         }
         let note = (!changes.is_empty()).then(|| changes.join(" "));
-        let name = self.pick_name(&offer.pick);
         let detail = if row.repeated {
             ""
         } else {
             engine_detail(cs.activity, &offer.pick.engine)
         };
-        let resp = kit::choice_lit(
+        let taken = self.offer_choice(
             ui,
-            selected,
-            row.lit,
-            &name,
+            offer,
+            availability,
+            current,
+            &row,
             detail,
-            badge.as_ref(),
             note.as_deref(),
-            enabled,
+            slot,
+            &cs.langs,
         );
-        if (selected && row.opened) || row.scroll {
-            resp.scroll_to_me(Some(egui::Align::Center));
-        }
-        if selected && row.enter {
-            ui.close();
-        }
-        if (resp.clicked() || (row.enter && enabled)) && !selected {
+        if taken {
             let mut base = self.cfg.clone();
             if hibiki_langs {
                 hibiki_languages(&mut base.outgoing.flow);
@@ -2046,6 +2099,49 @@ impl VoxApp {
             self.apply_chain_on(base, cs.activity, &next, &changes);
             ui.close();
         }
+    }
+
+    /// Une ligne de choix jugée `availability` : où vont les données s'il
+    /// peut servir, sinon ce qui manque ; `current` coché. Vrai quand on le
+    /// prend (clic, ou Entrée).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn offer_choice(
+        &mut self,
+        ui: &mut Ui,
+        offer: &Offer,
+        availability: &Availability,
+        current: Option<&Pick>,
+        row: &RowView,
+        detail: &str,
+        note: Option<&str>,
+        slot: Slot,
+        langs: &Langs,
+    ) -> bool {
+        let selected = current.is_some_and(|c| c.same_choice(&offer.pick));
+        let enabled = selectable(availability);
+        let badge = match availability {
+            Availability::Ready => Some(place_badge(&offer.sink)),
+            Availability::Model(s) if !s.unavailable() => Some(place_badge(&offer.sink)),
+            other => self.availability_badge(other, slot, langs),
+        };
+        let name = self.pick_name(&offer.pick);
+        let resp = kit::choice_lit(
+            ui,
+            selected,
+            row.lit,
+            &name,
+            detail,
+            badge.as_ref(),
+            note,
+            enabled,
+        );
+        if (selected && row.opened) || row.scroll {
+            resp.scroll_to_me(Some(egui::Align::Center));
+        }
+        if selected && row.enter {
+            ui.close();
+        }
+        (resp.clicked() || (row.enter && enabled)) && !selected
     }
 
     /// Hibiki : la version des poids (présente, ou sa taille à télécharger).

@@ -51,6 +51,7 @@ mod subtitles;
 mod text_models;
 mod voice_page;
 mod welcome_page;
+mod workflow_page;
 
 pub(crate) use languages::lang_name;
 
@@ -386,6 +387,7 @@ struct VoxApp {
     /// Enregistrement du son.
     recording: record::Recording,
     analysis: analysis::Analysis,
+    workflows: workflow_page::WorkflowUi,
 }
 
 impl VoxApp {
@@ -507,6 +509,7 @@ impl VoxApp {
             keep: Default::default(),
             recording: Default::default(),
             analysis: Default::default(),
+            workflows: workflow_page::WorkflowUi::load(),
         };
         // Icône seulement avec une fenêtre X11 (sinon elle ne pourrait pas la
         // réafficher) ; affichée par la zone de notification (extension AppIndicator).
@@ -917,6 +920,7 @@ impl Drop for VoxApp {
         if self.unsaved() {
             let _ = self.save();
         }
+        self.workflows.save(true);
     }
 }
 
@@ -997,6 +1001,9 @@ impl VoxApp {
         self.refresh_hibiki_present(false);
         self.refresh_nodes();
         self.autosave(ctx);
+        if self.workflows.save(false) {
+            ctx.request_repaint_after(SAVE_DELAY);
+        }
         self.apply_settings_changes(ctx);
         self.handle_screenshot(ctx);
         self.finish_quit(ctx);
@@ -1276,6 +1283,7 @@ impl VoxApp {
             Page::Dictation => self.dictation_page(ui, ctx),
             Page::Reading => self.reading_page(ui, ctx),
             Page::Files => self.analysis_page(ui, ctx),
+            Page::Workflows => self.workflows_page(ui, ctx),
             Page::Models => self.models_page(ui, ctx),
             Page::Welcome => self.welcome_page(ui, ctx),
         }
@@ -1292,6 +1300,12 @@ impl VoxApp {
         } else {
             [CONVERSATION_USAGES, &[usages::RECAP]].concat()
         };
+        if self.page == Page::Workflows {
+            // Ce que le workflow montré enverrait.
+            let selected = self.workflows.selected().map(std::slice::from_ref);
+            let list = usages::of_workflows(selected.unwrap_or_default(), &self.cfg.services);
+            return self.online_sentence(list, &[usages::WORKFLOWS]).1;
+        }
         let names: &[&str] = match self.page {
             Page::Files => &[usages::ANALYSIS],
             Page::Conversation if self.subtitles.phase() != subtitles::Phase::Idle => &session,
@@ -1303,6 +1317,7 @@ impl VoxApp {
             | Page::Dictation
             | Page::Reading
             | Page::Models
+            | Page::Workflows
             | Page::Welcome => {
                 return String::new();
             }
@@ -1321,8 +1336,19 @@ impl VoxApp {
     /// Ce qui part en ligne pour ces usages ([`usages`]), clés et relais
     /// compris : vrai si quelque chose part, et la phrase qui le dit.
     pub(super) fn online_text(&mut self, names: &[&str]) -> (bool, String) {
+        let list = usages::usages(&self.cfg, &self.chains);
+        self.online_sentence(list, names)
+    }
+
+    /// [`Self::online_text`] sur des usages déjà établis (ceux d'un
+    /// enchaînement).
+    pub(super) fn online_sentence(
+        &mut self,
+        list: Vec<usages::Usage>,
+        names: &[&str],
+    ) -> (bool, String) {
         let ready = self.engine_ready();
-        let online = usages::online(&self.cfg, &self.chains, names, ready);
+        let online = usages::online_among(list, &self.cfg.services, names, ready);
         let text = match (online.main.join(", "), online.backup.join(", ")) {
             (main, _) if main.is_empty() => tr(
                 "Rien ne quitte cet ordinateur.",
