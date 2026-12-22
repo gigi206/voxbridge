@@ -5659,7 +5659,6 @@ dependencies = [
  "percent-encoding",
  "png",
  "rtrb",
- "serde",
  "serde_json",
  "tokio",
  "toml",
@@ -5789,7 +5788,6 @@ dependencies = [
 name = "voxbridge-pocket"
 version = "0.1.0"
 dependencies = [
- "hound",
  "ptts",
  "regex",
  "safetensors 0.7.0",
