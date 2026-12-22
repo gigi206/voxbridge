@@ -5,8 +5,9 @@
 
 use crate::catalog::{self, Activity, Chains, EngineId, Langs, Pick, Role, Slot};
 use crate::config::{
-    AppConfig, DecisionEndpoint, EndpointError, EngineKind, HibikiWeights, LocalAsr, LocalVoice,
-    ServiceConfig, SpeakerEngine, SubtitleEngine, SubtitlesConfig, TextEndpoint, TriageConfig,
+    AnalysisConfig, AnalysisEngine, AppConfig, DecisionEndpoint, EndpointError, EngineKind,
+    HibikiWeights, LocalAsr, LocalVoice, ServiceConfig, SpeakerEngine, SubtitleEngine,
+    SubtitlesConfig, TextEndpoint, TriageConfig,
 };
 use crate::i18n::tr;
 
@@ -26,6 +27,7 @@ pub const DICTATION_FIX: &str = "Correction de la dictée";
 pub const SUBTITLES: &str = "Sous-titres";
 pub const SUBTITLES_TRANSLATED: &str = "Sous-titres traduits";
 pub const SPEAKERS: &str = "Plusieurs interlocuteurs";
+pub const ANALYSIS: &str = "Analyse de fichiers";
 
 /// Modèle à télécharger, sur cette machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -252,26 +254,52 @@ pub fn engine_name(e: &EngineId) -> Option<&'static str> {
     })
 }
 
+/// Modèle `model` du service `id` des Options.
+fn service_engine(id: &str, model: &str, services: &[ServiceConfig]) -> Engine {
+    match services.iter().find(|s| s.id == id) {
+        Some(s) => Engine {
+            label: s.label(model),
+            sink: sink_of(&s.base_url),
+            parts: Vec::new(),
+            service: Some(id.to_owned()),
+        },
+        None => Engine {
+            label: service_gone().to_owned(),
+            sink: Sink::Nowhere,
+            parts: Vec::new(),
+            service: None,
+        },
+    }
+}
+
+/// Analyse d'un fichier : la transcription choisie, Silero pour les phrases,
+/// puis les modèles des voix et de la traduction, sur cette machine.
+fn analysis(a: &AnalysisConfig, services: &[ServiceConfig]) -> Engine {
+    let mut engine = match &a.engine {
+        AnalysisEngine::Cohere => local("Cohere Transcribe", &[LocalPart::Cohere]),
+        AnalysisEngine::Nemotron => local("Nemotron", &[LocalPart::Nemotron]),
+        AnalysisEngine::Service { id, model } => service_engine(id, model, services),
+    };
+    engine.parts.push(LocalPart::Silero);
+    if a.speakers {
+        engine.parts.push(match a.speaker_engine {
+            SpeakerEngine::Light => LocalPart::Speakers,
+            SpeakerEngine::Precise => LocalPart::Diarizer,
+        });
+    }
+    if a.translate {
+        engine.parts.push(LocalPart::HyMt3);
+    }
+    engine
+}
+
 /// Moteur d'un choix d'une chaîne : Gemini et son modèle, un modèle d'un
 /// service, ou un moteur de cette machine et ses modèles locaux.
 fn pick_engine(activity: Activity, pick: &Pick, langs: &Langs, cfg: &AppConfig) -> Engine {
     let model = pick.model.as_deref().unwrap_or_default();
     match &pick.engine {
         EngineId::Gemini(_) => gemini(model),
-        EngineId::Service(id) => match cfg.services.iter().find(|s| &s.id == id) {
-            Some(s) => Engine {
-                label: s.label(model),
-                sink: sink_of(&s.base_url),
-                parts: Vec::new(),
-                service: Some(id.clone()),
-            },
-            None => Engine {
-                label: service_gone().to_owned(),
-                sink: Sink::Nowhere,
-                parts: Vec::new(),
-                service: None,
-            },
-        },
+        EngineId::Service(id) => service_engine(id, model, &cfg.services),
         other => {
             let name = engine_name(other).map_or_else(|| other.to_string(), str::to_owned);
             let label = if pick.engine.roles().contains(&Role::Voice) {
@@ -544,6 +572,12 @@ pub fn usages(cfg: &AppConfig, chains: &Chains) -> Vec<Usage> {
             name: SPEAKERS,
             active: s.speakers && s.app.is_some(),
             choice: speakers(s),
+            backups: Vec::new(),
+        },
+        Usage {
+            name: ANALYSIS,
+            active: true,
+            choice: analysis(&cfg.analysis, &cfg.services),
             backups: Vec::new(),
         },
         text,
@@ -1126,5 +1160,41 @@ mod tests {
             (gone.label.as_str(), gone.sink),
             ("service retiré", Sink::Nowhere)
         );
+    }
+
+    #[test]
+    fn a_file_analysis_says_its_models_and_where_it_sends() {
+        let mut cfg = AppConfig::default();
+        cfg.analysis.translate = true;
+        let found = |cfg: &AppConfig| {
+            usages(cfg, &Chains::default())
+                .into_iter()
+                .find(|u| u.name == ANALYSIS)
+                .expect("analyse")
+        };
+        assert_eq!(
+            found(&cfg).choice.parts,
+            [
+                LocalPart::Cohere,
+                LocalPart::Silero,
+                LocalPart::Diarizer,
+                LocalPart::HyMt3
+            ]
+        );
+        cfg.services.push(ServiceConfig {
+            id: "s1".into(),
+            name: "Essai".into(),
+            base_url: "https://ecoute.exemple/v1".into(),
+            ..Default::default()
+        });
+        cfg.analysis.engine = AnalysisEngine::Service {
+            id: "s1".into(),
+            model: "m".into(),
+        };
+        let engine = found(&cfg).choice;
+        assert_eq!(engine.sink, Sink::Remote("ecoute.exemple".into()));
+        assert_eq!(engine.service.as_deref(), Some("s1"));
+        let out = online(&cfg, &Chains::default(), &[ANALYSIS], |_| true);
+        assert_eq!(out.main, ["Essai (ecoute.exemple)"]);
     }
 }

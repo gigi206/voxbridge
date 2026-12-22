@@ -1293,6 +1293,7 @@ impl VoxApp {
             [CONVERSATION_USAGES, &[usages::RECAP]].concat()
         };
         let names: &[&str] = match self.page {
+            Page::Files => &[usages::ANALYSIS],
             Page::Conversation if self.subtitles.phase() != subtitles::Phase::Idle => &session,
             // Ces pages disent elles-mêmes ce qui part en ligne (sous la
             // chaîne ; en tête des services pour « Modèles et services »).
@@ -1301,7 +1302,6 @@ impl VoxApp {
             | Page::Conversation
             | Page::Dictation
             | Page::Reading
-            | Page::Files
             | Page::Models
             | Page::Welcome => {
                 return String::new();

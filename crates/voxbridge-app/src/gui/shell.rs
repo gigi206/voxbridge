@@ -846,6 +846,7 @@ fn usage_icon(name: &str) -> &'static str {
         usages::READING => icons::SPEAKER_HIGH,
         usages::SUBTITLES | usages::SUBTITLES_TRANSLATED => icons::SUBTITLES,
         usages::SPEAKERS => icons::USERS,
+        usages::ANALYSIS => icons::FILE_AUDIO,
         usages::RECAP => icons::NOTE,
         usages::ASSISTANT_TRIAGE => icons::FUNNEL,
         _ => icons::LIGHTBULB,
