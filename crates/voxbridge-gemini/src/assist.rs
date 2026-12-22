@@ -263,7 +263,8 @@ fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
     let cards = text
         .find('{')
         .zip(text.rfind('}'))
-        .and_then(|(a, b)| serde_json::from_str::<Value>(&text[a..=b]).ok())
+        // `get` : sans « { » avant le « } » (« :-} voici { »), rien à lire.
+        .and_then(|(a, b)| serde_json::from_str::<Value>(text.get(a..=b)?).ok())
         .and_then(|v| v.get("fiches").and_then(Value::as_array).cloned())
         .ok_or_else(|| {
             let text = short(text);
@@ -997,6 +998,14 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     use super::*;
+
+    /// Un « } » avant le premier « { » (un émoticône) faisait paniquer le
+    /// thread des fiches.
+    #[test]
+    fn a_brace_before_the_object_is_unreadable_not_fatal() {
+        assert!(cards_from_text(":-} voici {").is_err());
+        assert!(cards_from_text("} texte {").is_err());
+    }
 
     #[test]
     fn bodies_match_the_measured_settings() {

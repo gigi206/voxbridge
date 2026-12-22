@@ -232,7 +232,10 @@ pub fn retry_after(message: &str) -> Option<Duration> {
         parts += 1;
         rest = &unit[len..];
     }
-    (parts > 0).then(|| Duration::from_secs_f64(seconds))
+    // Délai lu dans un message du serveur : une valeur démesurée ne passe pas.
+    (parts > 0)
+        .then(|| Duration::try_from_secs_f64(seconds).ok())
+        .flatten()
 }
 
 /// Convertit des octets PCM16 LE en échantillons ; un octet impair est gardé
@@ -578,6 +581,8 @@ mod tests {
             Some(Duration::from_millis(250))
         );
         assert_eq!(retry_after("no delay"), None);
+        // Trop grand pour une durée : ignoré, sans panique.
+        assert_eq!(retry_after(&format!("retry in {}s", "9".repeat(40))), None);
         // Quota quotidien (message réel, 2026-10-16).
         let daily = "Rate limit exceeded for model gemini-3.8-flash-lite-tts (limit: 10 requests per day on Free Tier). Please retry in 10h39m49s or upgrade your tier at https://ai.dev/rate-limit.";
         assert_eq!(
