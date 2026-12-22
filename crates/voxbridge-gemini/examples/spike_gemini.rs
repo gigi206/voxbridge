@@ -59,6 +59,10 @@ struct Args {
     sessions: usize,
     #[arg(long, default_value = model_default())]
     model: String,
+    /// Voix toute faite pour toute la traduction (`speechConfig.voiceConfig.
+    /// prebuiltVoiceConfig.voiceName`) ; sans elle, la voix de chacun est imitée.
+    #[arg(long)]
+    voice: Option<String>,
     /// Dossier des WAV produits.
     #[arg(long, default_value = "samples/out")]
     out_dir: PathBuf,
@@ -147,9 +151,16 @@ async fn run_session(
         context_window_compression: None,
     };
 
+    let mut setup = protocol::setup_message(&params);
+    if let Some(voice) = &args.voice {
+        let mut v: serde_json::Value = serde_json::from_str(&setup)?;
+        v["setup"]["generationConfig"]["speechConfig"] = serde_json::json!({
+            "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}
+        });
+        setup = v.to_string();
+    }
     let mut ws = session::connect(key).await?;
-    ws.send(Message::text(protocol::setup_message(&params)))
-        .await?;
+    ws.send(Message::text(setup)).await?;
     match next_json(&mut ws).await? {
         Incoming::Json(text) => {
             let msg = ServerMessage::parse(&text)?;
@@ -328,10 +339,14 @@ async fn run_session(
 
     report.translated_secs = output.len() as f32 / OUTPUT_RATE as f32;
     let path = args.out_dir.join(format!(
-        "{}_{}_{}{}.wav",
+        "{}_{}_{}{}{}.wav",
         args.input.file_stem().unwrap_or_default().to_string_lossy(),
         args.target,
         if args.echo { "echo" } else { "noecho" },
+        args.voice
+            .as_ref()
+            .map(|v| format!("_{}_{v}", args.model))
+            .unwrap_or_default(),
         if args.sessions > 1 {
             format!("_s{id}")
         } else {
