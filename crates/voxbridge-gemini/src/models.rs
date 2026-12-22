@@ -160,17 +160,9 @@ fn parse_page(body: &str) -> Result<(Vec<ModelInfo>, Option<String>), String> {
     Ok((models, page.next_page_token.filter(|t| !t.is_empty())))
 }
 
-/// Message d'erreur de Google (`error.message`), sinon le début du corps.
-fn error_message(body: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| body.chars().take(300).collect())
-}
-
 /// Tous les modèles que `api_key` peut utiliser (toutes les pages).
 pub fn list_models(api_key: &str) -> Result<Vec<ModelInfo>, String> {
-    let agent = crate::tts::agent();
+    let agent = crate::http::agent();
     let mut models = Vec::new();
     let mut token: Option<String> = None;
     // Garde-fou : 63 modèles tiennent en une page de 1 000.
@@ -191,7 +183,7 @@ pub fn list_models(api_key: &str) -> Result<Vec<ModelInfo>, String> {
             .read_to_string()
             .map_err(|e| wording::network(&e))?;
         if status != 200 {
-            let message = error_message(&redact(&body, api_key));
+            let message = crate::http::body_error(&redact(&body, api_key));
             return Err(wording::http_refusal(status, &message));
         }
         let (page, next) = parse_page(&body)?;
@@ -378,14 +370,6 @@ mod tests {
         let (_, last) = parse_page(r#"{"models":[],"nextPageToken":""}"#).unwrap();
         assert_eq!(last, None);
         assert!(parse_page("<html>").is_err());
-    }
-
-    #[test]
-    fn google_error_message_is_extracted() {
-        let body =
-            r#"{"error":{"code":400,"message":"API key not valid.","status":"INVALID_ARGUMENT"}}"#;
-        assert_eq!(error_message(body), "API key not valid.");
-        assert_eq!(error_message("pas du JSON"), "pas du JSON");
     }
 
     #[test]

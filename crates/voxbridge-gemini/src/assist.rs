@@ -27,9 +27,10 @@ use serde_json::{Value, json};
 use voxbridge_core::assistant::{DailyCalls, RawCard, quota_day};
 use voxbridge_core::i18n::{self, tr};
 
+use crate::http::{answer_text, error_message, limit_thinking};
 use crate::session::redact;
 use crate::text::{TextError, http_error, refuses_thinking, thinking_allowed};
-use crate::tts::{Pacer, error_message};
+use crate::tts::Pacer;
 use crate::wording;
 
 const MODELS_BASE: &str = concat!(rest_base!(), "/models/");
@@ -108,9 +109,7 @@ pub fn cards_body(prompt: &str, minimal_thinking: bool) -> String {
         "responseMimeType": "application/json",
         "responseJsonSchema": cards_schema(),
     });
-    if minimal_thinking {
-        generation["thinkingConfig"] = json!({"thinkingLevel": "minimal"});
-    }
+    limit_thinking(&mut generation, minimal_thinking);
     json!({
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": generation,
@@ -204,9 +203,7 @@ pub fn ask_body(prompt: &str, minimal_thinking: bool) -> String {
 
 fn text_body(system: &str, max_tokens: u32, prompt: &str, minimal_thinking: bool) -> String {
     let mut generation = json!({"maxOutputTokens": max_tokens});
-    if minimal_thinking {
-        generation["thinkingConfig"] = json!({"thinkingLevel": "minimal"});
-    }
+    limit_thinking(&mut generation, minimal_thinking);
     json!({
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -215,26 +212,12 @@ fn text_body(system: &str, max_tokens: u32, prompt: &str, minimal_thinking: bool
     .to_string()
 }
 
-/// Texte d'une réponse ou d'un événement du flux (réflexion exclue).
-fn answer_text(v: &Value) -> String {
-    v.pointer("/candidates/0/content/parts")
-        .and_then(Value::as_array)
-        .map(|parts| {
-            parts
-                .iter()
-                .filter(|p| p["thought"] != json!(true))
-                .filter_map(|p| p["text"].as_str())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// Fiches d'une réponse `generateContent`. Une fiche mal formée est écartée,
 /// les autres gardées.
 pub fn parse_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
     let value: Value =
         serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
-    cards_from_text(&answer_text(&value))
+    cards_from_text(&answer_text(&value).unwrap_or_default())
 }
 
 /// Fiches d'une réponse `chat/completions` (service compatible OpenAI).
@@ -283,7 +266,7 @@ pub fn stream_text(data: &str) -> Result<String, TextError> {
     if value.get("error").is_some() {
         return Err(TextError::Protocol(error_message(&value["error"])));
     }
-    Ok(answer_text(&value))
+    Ok(answer_text(&value).unwrap_or_default())
 }
 
 /// Texte d'un morceau du flux `chat/completions` ; un morceau sans choix

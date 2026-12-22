@@ -21,6 +21,7 @@ pub const API_VERSION: &str = api_version!();
 
 pub mod assist;
 pub mod engine;
+mod http;
 mod live;
 pub mod models;
 pub mod protocol;

@@ -18,6 +18,7 @@ use serde_json::json;
 use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::pcm::i16_to_f32;
 
+use crate::http::{agent, body_error, error_message};
 use crate::session::redact;
 use crate::wording;
 
@@ -35,9 +36,6 @@ pub const MAX_CHUNK_CHARS: usize = 6_000;
 
 /// Délai de connexion et de réponse ; le flux lui-même peut durer plusieurs
 /// minutes pour un long morceau.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
-const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum TtsError {
@@ -120,12 +118,6 @@ pub fn parse_event(data: &str) -> Result<SseEvent, TtsError> {
         ))),
         _ => Ok(SseEvent::Other),
     }
-}
-
-pub(crate) fn error_message(error: &serde_json::Value) -> String {
-    error["message"]
-        .as_str()
-        .map_or_else(|| error.to_string(), str::to_owned)
 }
 
 /// Période d'un quota de requêtes. Niveau gratuit de
@@ -259,17 +251,6 @@ fn pcm16_to_f32(carry: &mut Option<u8>, mut bytes: &[u8], out: &mut Vec<f32>) {
     *carry = rest.first().copied();
 }
 
-pub(crate) fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_recv_response(Some(RESPONSE_TIMEOUT))
-        .timeout_recv_body(Some(BODY_TIMEOUT))
-        // Les erreurs HTTP sont lues (message de quota) au lieu d'être levées.
-        .http_status_as_error(false)
-        .build()
-        .into()
-}
-
 /// Synthétise `text` et passe l'audio (f32 à [`TTS_RATE`] Hz) à `on_audio` au
 /// fil de la réception. `cancel` interrompt la lecture du flux.
 pub fn speak(
@@ -320,11 +301,7 @@ pub fn speak(
 }
 
 fn http_error(status: u16, body: &str) -> TtsError {
-    let message = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .map(|v| error_message(&v["error"]))
-        .filter(|m| m != "null")
-        .unwrap_or_else(|| body.chars().take(300).collect());
+    let message = body_error(body);
     if status == 429 {
         TtsError::RateLimited {
             retry_after: retry_after(&message),

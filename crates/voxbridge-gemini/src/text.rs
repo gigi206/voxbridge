@@ -12,8 +12,9 @@ use serde_json::json;
 
 use voxbridge_core::i18n::tr;
 
+use crate::http::{answer_text, body_error, limit_thinking};
 use crate::session::redact;
-use crate::tts::{QuotaPeriod, error_message, quota_limit, retry_after};
+use crate::tts::{QuotaPeriod, quota_limit, retry_after};
 use crate::wording;
 
 const MODELS_BASE: &str = concat!(rest_base!(), "/models/");
@@ -98,9 +99,7 @@ pub fn instruction(lang: &str) -> String {
 
 pub fn request_body(text: &str, lang: &str, minimal_thinking: bool) -> String {
     let mut generation = json!({ "temperature": 0 });
-    if minimal_thinking {
-        generation["thinkingConfig"] = json!({ "thinkingLevel": "minimal" });
-    }
+    limit_thinking(&mut generation, minimal_thinking);
     json!({
         "systemInstruction": { "parts": [{ "text": instruction(lang) }] },
         "contents": [{ "role": "user", "parts": [{ "text": text }] }],
@@ -113,14 +112,8 @@ pub fn request_body(text: &str, lang: &str, minimal_thinking: bool) -> String {
 pub fn parse_response(body: &str) -> Result<String, TextError> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
-    let parts = value["candidates"][0]["content"]["parts"]
-        .as_array()
+    let text = answer_text(&value)
         .ok_or_else(|| TextError::Protocol(tr!("gemini_text.no_text_in_the_answer").into()))?;
-    let text: String = parts
-        .iter()
-        .filter(|p| !p["thought"].as_bool().unwrap_or(false))
-        .filter_map(|p| p["text"].as_str())
-        .collect();
     Ok(text.trim().to_owned())
 }
 
@@ -193,11 +186,7 @@ pub(crate) fn network_error(e: ureq::Error, timeout: Duration, api_key: &str) ->
 }
 
 pub(crate) fn http_error(status: u16, body: &str) -> TextError {
-    let message = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .map(|v| error_message(&v["error"]))
-        .filter(|m| m != "null")
-        .unwrap_or_else(|| body.chars().take(300).collect());
+    let message = body_error(body);
     if status == 429 {
         TextError::RateLimited {
             retry_after: retry_after(&message),
