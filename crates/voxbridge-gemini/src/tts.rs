@@ -34,9 +34,6 @@ pub const TTS_RATE: u32 = 24_000;
 /// texte : le niveau gratuit n'en permet que 10 par jour et par modèle.
 pub const MAX_CHUNK_CHARS: usize = 6_000;
 
-/// Délai de connexion et de réponse ; le flux lui-même peut durer plusieurs
-/// minutes pour un long morceau.
-
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum TtsError {
     #[error("{}", tr!("gemini_tts.reading_cancelled"))]

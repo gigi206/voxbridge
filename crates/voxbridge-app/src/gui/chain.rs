@@ -2781,10 +2781,6 @@ mod tests {
         assert_eq!(widths(&[200.0, 200.0, 200.0]), [200.0, 200.0, 200.0]);
     }
 
-    /// Flèches d'une longue liste : à l'ouverture, la surbrillance part du
-    /// choix actuel ; une recherche la ramène en tête ; elle s'arrête aux
-    /// deux bouts ; sans rien d'allumé, ↓ allume la première ligne.
-
     #[test]
     fn each_recommended_model_says_what_uses_it() {
         let silero = LocalModel::of_part(LocalPart::Silero);
@@ -2813,6 +2809,9 @@ mod tests {
         assert!(found(&search_words(" "), "n'importe quoi"));
     }
 
+    /// Flèches d'une longue liste : à l'ouverture, la surbrillance part du
+    /// choix actuel ; une recherche la ramène en tête ; elle s'arrête aux
+    /// deux bouts ; sans rien d'allumé, ↓ allume la première ligne.
     #[test]
     fn the_lit_row_follows_the_keys() {
         let nav = |fresh, changed, down, up| Nav {
@@ -2865,8 +2864,8 @@ mod tests {
         );
     }
 
-    /// Chaque problème a un texte dans les trois langues, sans le préfixe
-    /// technique de l'ancien message (« flux entrant : »).
+    /// Chaque problème a un texte, sans le préfixe technique de l'ancien
+    /// message (« flux entrant : »).
     #[test]
     fn every_issue_reads_without_the_old_prefix() {
         let lang = Lang::new("ja");
