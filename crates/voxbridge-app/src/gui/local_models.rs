@@ -911,4 +911,16 @@ mod tests {
             "~/llama.cpp/build-cuda/bin/llama-server"
         );
     }
+
+    /// Les trois moments d'un téléchargement : connexion, octets reçus,
+    /// extraction de l'archive.
+    #[test]
+    fn a_download_says_where_it_is() {
+        assert_eq!(progress_text(Some((0, 0))), "Connexion…");
+        assert_eq!(
+            progress_text(Some((150_000_000, 1_200_000_000))),
+            "150 Mo / 1,2 Go"
+        );
+        assert_eq!(progress_text(None), "Décompression…");
+    }
 }
