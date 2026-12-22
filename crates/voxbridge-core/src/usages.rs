@@ -1061,6 +1061,12 @@ mod tests {
             ),
             Online::default()
         );
+        // Le résumé se demande à tout moment : en ligne, il compte, même
+        // assistant coupé.
+        cfg.assistant.recap_model = "gemini-3.5-flash-lite".into();
+        cfg.assistant.recap_service = None;
+        let online_recap = online(&cfg, &Chains::from_config(&cfg), &page, |_| true);
+        assert_eq!(online_recap.main, ["Google"]);
         // Aucune clé : rien ne part.
         cfg.subtitles.engine = SubtitleEngine::Gemini;
         assert_eq!(

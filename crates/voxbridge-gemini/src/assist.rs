@@ -371,21 +371,23 @@ pub enum Backend {
 pub struct Target {
     pub model: String,
     pub backend: Backend,
-    /// Son nom à l'écran : ses échecs le disent ([`TextError::Named`]).
-    pub name: Option<String>,
+    /// Son nom à l'écran, l'identifiant du modèle à défaut : ses échecs le
+    /// disent ([`TextError::Named`]), leur texte ne le répète pas.
+    pub name: String,
 }
 
 impl Target {
     pub fn gemini(model: impl Into<String>, key: impl Into<String>) -> Self {
+        let model = model.into();
         Self {
-            model: model.into(),
+            name: model.clone(),
+            model,
             backend: Backend::Gemini { key: key.into() },
-            name: None,
         }
     }
 
     pub fn named(mut self, name: impl Into<String>) -> Self {
-        self.name = Some(name.into());
+        self.name = name.into();
         self
     }
 
@@ -517,13 +519,13 @@ impl Client {
                 Backend::OpenAi { .. } => {
                     let mut body = self
                         .post_service(slot, chat_cards_body(slot.model(), prompt))
-                        .map_err(|e| schema_refusal(slot.model(), e))?;
+                        .map_err(schema_refusal)?;
                     parse_chat_cards(&body.read_to_string().map_err(|e| self.network(e))?)
                 }
                 Backend::Anthropic { .. } => {
                     let mut body = self
                         .post_service(slot, anthropic_cards_body(slot.model(), prompt))
-                        .map_err(|e| schema_refusal(slot.model(), e))?;
+                        .map_err(schema_refusal)?;
                     parse_anthropic_cards(&body.read_to_string().map_err(|e| self.network(e))?)
                 }
             }
@@ -693,16 +695,15 @@ impl Client {
         // L'échec rendu est celui du dernier modèle essayé.
         let mut last = None;
         self.try_chain(chain, cards, cancel, call, &mut last)
-            .map_err(|e| {
-                let name = last.and_then(|at: usize| self.models[at].target.name.clone());
-                match name {
+            .map_err(
+                |e| match last.map(|at: usize| self.models[at].target.name.clone()) {
                     Some(who) if e != TextError::Cancelled => TextError::Named {
                         who,
                         error: Box::new(e),
                     },
                     _ => e,
-                }
-            })
+                },
+            )
     }
 
     fn try_chain<T>(
@@ -720,18 +721,18 @@ impl Client {
             let model = slot.model();
             let backup_left = i + 1 < chain.len();
             let unusable = if slot.refused.load(Ordering::Relaxed) {
-                Some(TextError::Refused(tr!(
-                    "gemini_assist.refused_for_this_key"
-                )))
+                Some(TextError::Refused(
+                    tr!("gemini_assist.refused_for_this_key").into(),
+                ))
             } else if cards && slot.no_schema.load(Ordering::Relaxed) {
-                Some(TextError::Unsupported(tr!(
-                    "gemini_assist.refuses_the_cards_format"
-                )))
+                Some(TextError::Unsupported(
+                    tr!("gemini_assist.refuses_the_cards_format").into(),
+                ))
             } else if slot.exhausted_today() {
                 Some(TextError::RateLimited {
                     retry_after: None,
                     daily: true,
-                    message: tr!("gemini_assist.s_daily_quota_already_reached"),
+                    message: tr!("gemini_assist.s_daily_quota_already_reached").into(),
                 })
             } else {
                 None
@@ -877,15 +878,14 @@ impl Client {
             .map_err(|e| self.network(e))?;
         let status = response.status().as_u16();
         if status == 429 && refused_for_key(response.headers()) {
-            let model = slot.model();
-            return Err(TextError::Refused(tr!(
-                "gemini_assist.refused_for_this_key_0_requests"
-            )));
+            return Err(TextError::Refused(
+                tr!("gemini_assist.refused_for_this_key_0_requests").into(),
+            ));
         }
         let mut body = response.into_body();
         if status == 402 {
             let text = body.read_to_string().unwrap_or_default();
-            let (model, pay) = (slot.model(), needs_payment());
+            let pay = needs_payment();
             let why = chat_error_message(&self.redact(&text));
             return Err(TextError::Refused(tr!("gemini_assist.refused")));
         }
@@ -960,7 +960,7 @@ fn chat_error_message(body: &str) -> String {
 }
 
 /// Refus du format JSON imposé (fiches) : ses fiches iront au secours.
-fn schema_refusal(model: &str, e: TextError) -> TextError {
+fn schema_refusal(e: TextError) -> TextError {
     match e {
         TextError::Http {
             status: 400 | 422,
@@ -1164,6 +1164,11 @@ mod tests {
         }
     }
 
+    /// L'échec sans le nom du modèle, que chaque cible porte.
+    fn cause<T>(result: Result<T, TextError>) -> Result<T, TextError> {
+        result.map_err(|e| e.cause().clone())
+    }
+
     fn client(fake: &Fake, backup: Option<&str>) -> (Client, Arc<Mutex<DailyCalls>>) {
         let calls = Arc::new(Mutex::new(DailyCalls::default()));
         let mut c = Client::new(
@@ -1302,9 +1307,9 @@ mod tests {
         let fake = fake(vec![Reply::Cut(sse(&["Le RGPD est entré"]))]);
         let (c, calls) = client(&fake, Some("secours"));
         let mut pieces = Vec::new();
-        let result = c.ask("p", &AtomicBool::new(false), &mut |p| {
+        let result = cause(c.ask("p", &AtomicBool::new(false), &mut |p| {
             pieces.push(p.to_owned())
-        });
+        }));
         assert!(matches!(result, Err(TextError::Protocol(m)) if m.starts_with("flux interrompu")));
         assert_eq!(pieces, ["Le RGPD est entré"]);
         assert_eq!(fake.seen.lock().unwrap().len(), 1);
@@ -1328,7 +1333,7 @@ mod tests {
         assert_eq!(today(&calls, "principal"), 2);
         // Deux coupures de suite : l'erreur, sans 3ᵉ essai.
         assert!(matches!(
-            c.ask("p", &cancel, &mut |_| {}),
+            cause(c.ask("p", &cancel, &mut |_| {})),
             Err(TextError::Network(_))
         ));
         assert_eq!(today(&calls, "principal"), 4);
@@ -1366,7 +1371,7 @@ mod tests {
         let (alone, calls) = client(&fake, None);
         *alone.models[0].exhausted.lock().unwrap() = Some(quota_day(unix_now()));
         assert!(matches!(
-            alone.cards("p"),
+            cause(alone.cards("p")),
             Err(TextError::RateLimited { daily: true, .. })
         ));
         assert_eq!(today(&calls, "principal"), 0);
@@ -1417,12 +1422,12 @@ mod tests {
         ]);
         let (alone, _) = client(&fake, None);
         assert!(matches!(
-            alone.cards("p"),
+            cause(alone.cards("p")),
             Err(TextError::Http { status: 503, .. })
         ));
         let (with_backup, calls) = client(&fake, Some("secours"));
         assert!(matches!(
-            with_backup.cards("p"),
+            cause(with_backup.cards("p")),
             Err(TextError::Http { status: 400, .. })
         ));
         assert_eq!(today(&calls, "secours"), 0);
@@ -1470,7 +1475,7 @@ mod tests {
             json!({"error": {"message": message}}).to_string(),
         )]);
         let (c, _) = client(&fake, None);
-        match c.cards("p") {
+        match cause(c.cards("p")) {
             Err(TextError::RateLimited { daily, message, .. }) => {
                 assert!(!daily);
                 assert!(!message.contains("clé-secrète"));
@@ -1490,7 +1495,7 @@ mod tests {
     /// en ASCII comme les vraies (ureq n'envoie pas un `Bearer` accentué).
     fn chat_target(fake: &Fake, model: &str) -> Target {
         Target {
-            name: None,
+            name: model.into(),
             model: model.into(),
             backend: Backend::OpenAi {
                 base_url: fake.base.replace("/v1beta/models/", "/v1/"),
@@ -1636,7 +1641,7 @@ mod tests {
             ),
         ]);
         let target = Target {
-            name: None,
+            name: "claude".into(),
             model: "claude".into(),
             backend: Backend::Anthropic {
                 base_url: fake.base.replace("/v1beta/models/", "/v1/"),
@@ -1696,7 +1701,7 @@ mod tests {
         let answers = chat_sse(&[json!({"choices": [{"delta": {"content": "Oui."}}]})]);
         let fake = fake(vec![Reply::Http(200, "text/event-stream", answers)]);
         let local = Target {
-            name: None,
+            name: "local".into(),
             model: "local".into(),
             backend: Backend::OpenAi {
                 base_url: fake.base.replace("/v1beta/models/", "/v1/"),
@@ -1740,11 +1745,10 @@ mod tests {
         let alone = vec![chat_target(&fake, "mistral-small-2603")];
         let (c, _) = mixed(&fake, alone.clone(), alone);
         c.models[0].refused.store(true, Ordering::Relaxed);
+        // Le modèle n'y est nommé qu'une fois.
         assert_eq!(
-            c.cards("p"),
-            Err(TextError::Refused(
-                "mistral-small-2603 refusé pour cette clé".into()
-            ))
+            c.cards("p").unwrap_err().to_string(),
+            "mistral-small-2603 : refusé pour cette clé"
         );
     }
 
@@ -1805,7 +1809,7 @@ mod tests {
             Target::gemini("autre", "clé-secrète"),
         ];
         let (c, _) = mixed(&fake, alone[..1].to_vec(), alone[1..].to_vec());
-        match c.cards("p") {
+        match cause(c.cards("p")) {
             Err(TextError::Http {
                 status: 500,
                 message,
@@ -1830,7 +1834,7 @@ mod tests {
         )]);
         let (c, _) = client(&fake, None);
         assert_eq!(
-            c.ask("p", &AtomicBool::new(false), &mut |_| {}),
+            cause(c.ask("p", &AtomicBool::new(false), &mut |_| {})),
             Err(TextError::Protocol("réponse vide".into()))
         );
     }

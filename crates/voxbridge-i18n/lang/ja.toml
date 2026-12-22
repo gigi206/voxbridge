@@ -1535,14 +1535,14 @@ unreadable_cards = "カードを読み取れません：{text}"
 subscription_or_credit_required = "サブスクリプションかクレジットが必要です"
 stream_cut_after_the_answer_began = "返答の開始後にストリームが切れました（{e}）"
 no_model = "モデルがありません"
-refused_for_this_key = "{model}はこのキーでは拒否されました"
-refuses_the_cards_format = "{model}はカードの形式を拒否しています"
-s_daily_quota_already_reached = "{model}の1日の利用枠にはすでに達しています"
+refused_for_this_key = "このキーでは拒否されました"
+refuses_the_cards_format = "カードの形式が拒否されました"
+s_daily_quota_already_reached = "1日の上限"
 gemini_model_sent_to_a_service = "Geminiモデルがサービスに指定されています"
-refused_for_this_key_0_requests = "{model}はこのキーでは拒否されました（許可は1分あたり0リクエスト）"
-refused = "{model}は拒否されました：{pay}（{why}）"
+refused_for_this_key_0_requests = "このキーでは拒否されました（許可は1分あたり0リクエスト）"
+refused = "{pay}（{why}）"
 empty_answer = "応答が空です"
-refuses_the_required_json_format_for = "{model}はカードに必要なJSON形式を拒否しています（{message}）"
+refuses_the_required_json_format_for = "カードのJSON形式が拒否されました（{message}）"
 
 [gemini_engine]
 connection_refused_by_gemini = "Geminiが接続を拒否しました：{cause}"
@@ -1576,7 +1576,7 @@ gemini_new_session_10_min_limit = "Gemini：新しいセッション（上限10�
 gemini_no_text_received_within_3 = "Gemini：離してから3秒以内にテキストを受信できませんでした"
 
 [gemini_text]
-quota_reached = "利用枠に達しました：{message}"
+quota_reached = "利用枠に達しました（{message}）"
 request_cancelled = "依頼はキャンセルされました"
 no_text_in_the_answer = "応答にテキストがありません"
 

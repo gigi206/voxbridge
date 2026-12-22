@@ -183,7 +183,7 @@ impl TextAccess {
                 match voxbridge_core::config::service_credential(&s.id, s.keyless, service_key) {
                     Some(key) => Ok(Target {
                         model: ep.model.clone(),
-                        name: Some(s.label(&ep.model)),
+                        name: s.label(&ep.model),
                         backend: if s.protocol == TriageProtocol::Anthropic {
                             Backend::Anthropic {
                                 base_url: s.base_url.clone(),
@@ -787,7 +787,7 @@ mod tests {
         assert_eq!(
             text.ask,
             [Target {
-                name: Some("ministral-14b-2512 · Mistral".into()),
+                name: "ministral-14b-2512 · Mistral".into(),
                 model: "ministral-14b-2512".into(),
                 backend: Backend::OpenAi {
                     base_url: "https://api.mistral.ai/v1".into(),

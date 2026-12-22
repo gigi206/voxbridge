@@ -29,7 +29,8 @@ const POPUP_WIDTH: f32 = 360.0;
 /// Largeur d'une liste de langues.
 const LANG_W: f32 = 190.0;
 /// Largeur de page à partir de laquelle l'assistant se met à côté de la
-/// conversation (toujours le cas dans la fenêtre principale).
+/// conversation. La fenêtre principale l'atteint, sauf barre latérale
+/// dépliée à la main dans une petite fenêtre.
 const TWO_COLUMNS: f32 = 740.0;
 const COLUMN_GAP: f32 = 16.0;
 /// Hauteur minimale de la liste des phrases.
