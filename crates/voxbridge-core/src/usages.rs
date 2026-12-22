@@ -3,13 +3,14 @@
 //! les modèles locaux qu'il lui faut. Source unique de « quels modèles
 //! locaux ces réglages utilisent » (onglets et page Options).
 
-use crate::catalog::{self, Activity, Chains, EngineId, Langs, Pick, Role, Slot};
+use crate::catalog::{self, Activity, Chains, EngineId, Langs, Need, Pick, Role, Slot};
 use crate::config::{
     AnalysisConfig, AnalysisEngine, AppConfig, DecisionEndpoint, EndpointError, EngineKind,
     HibikiWeights, LocalAsr, LocalVoice, ServiceConfig, SpeakerEngine, SubtitleEngine,
     SubtitlesConfig, TextEndpoint, TriageConfig,
 };
 use crate::i18n::tr;
+use crate::workflow::{Kind, Workflow};
 
 /// Noms des usages de l'assistant : texte (un seul modèle, ou un par mode)
 /// et tri.
@@ -28,6 +29,7 @@ pub const SUBTITLES: &str = "Sous-titres";
 pub const SUBTITLES_TRANSLATED: &str = "Sous-titres traduits";
 pub const SPEAKERS: &str = "Plusieurs interlocuteurs";
 pub const ANALYSIS: &str = "Analyse de fichiers";
+pub const WORKFLOWS: &str = "Workflows";
 
 /// Modèle à télécharger, sur cette machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -296,10 +298,21 @@ fn analysis(a: &AnalysisConfig, services: &[ServiceConfig]) -> Engine {
 /// Moteur d'un choix d'une chaîne : Gemini et son modèle, un modèle d'un
 /// service, ou un moteur de cette machine et ses modèles locaux.
 fn pick_engine(activity: Activity, pick: &Pick, langs: &Langs, cfg: &AppConfig) -> Engine {
+    engine_with(pick, &cfg.services, || {
+        pick.engine.parts(activity, langs, cfg.hibiki.weights)
+    })
+}
+
+/// `parts` : modèles locaux d'un moteur de cette machine.
+fn engine_with(
+    pick: &Pick,
+    services: &[ServiceConfig],
+    parts: impl FnOnce() -> Vec<(LocalPart, Need)>,
+) -> Engine {
     let model = pick.model.as_deref().unwrap_or_default();
     match &pick.engine {
         EngineId::Gemini(_) => gemini(model),
-        EngineId::Service(id) => service_engine(id, model, &cfg.services),
+        EngineId::Service(id) => service_engine(id, model, services),
         other => {
             let name = engine_name(other).map_or_else(|| other.to_string(), str::to_owned);
             let label = if pick.engine.roles().contains(&Role::Voice) {
@@ -311,14 +324,44 @@ fn pick_engine(activity: Activity, pick: &Pick, langs: &Langs, cfg: &AppConfig) 
             } else {
                 name
             };
-            let parts: Vec<LocalPart> = other
-                .parts(activity, langs, cfg.hibiki.weights)
-                .into_iter()
-                .map(|(p, _)| p)
-                .collect();
+            let parts: Vec<LocalPart> = parts().into_iter().map(|(p, _)| p).collect();
             local(&label, &parts)
         }
     }
+}
+
+/// Ce dont se sert chaque étape des enchaînements enregistrés.
+pub fn of_workflows(workflows: &[Workflow], services: &[ServiceConfig]) -> Vec<Usage> {
+    workflows
+        .iter()
+        .flat_map(|workflow| {
+            workflow.steps.iter().enumerate().map(|(i, step)| {
+                let langs = workflow.langs_at(i);
+                let engine = |pick: &Pick| {
+                    let mut engine = engine_with(pick, services, || {
+                        pick.engine.file_parts(&langs, Default::default())
+                    });
+                    if step.kind == Kind::Listen {
+                        engine.parts.push(LocalPart::Silero);
+                        engine
+                            .parts
+                            .extend(step.speakers.map(|speakers| match speakers {
+                                SpeakerEngine::Light => LocalPart::Speakers,
+                                SpeakerEngine::Precise => LocalPart::Diarizer,
+                            }));
+                        engine.parts.dedup();
+                    }
+                    engine
+                };
+                Usage {
+                    name: WORKFLOWS,
+                    active: true,
+                    choice: engine(&step.pick),
+                    backups: step.backups.iter().map(engine).collect(),
+                }
+            })
+        })
+        .collect()
 }
 
 /// Choix et relais qui servent à `slot` d'une activité (siwis remplacé hors
@@ -1160,6 +1203,39 @@ mod tests {
             (gone.label.as_str(), gone.sink),
             ("service retiré", Sink::Nowhere)
         );
+    }
+
+    #[test]
+    fn a_saved_workflow_counts_in_the_usages() {
+        use crate::workflow::Step;
+        let mut listen = Step::new(Kind::Listen, Pick::engine(EngineId::Cohere));
+        listen.backups.push(Pick::engine(EngineId::Nemotron));
+        let fix = Step {
+            instruction: Some("x".into()),
+            ..Step::new(
+                Kind::Instruct,
+                Pick::gemini(crate::catalog::GeminiFamily::Text, "g"),
+            )
+        };
+        let workflow = Workflow {
+            id: "w1".into(),
+            name: "n".into(),
+            source: crate::workflow::Source::Files,
+            language: crate::config::Lang::new("fr"),
+            outputs: Vec::new(),
+            steps: vec![listen, fix],
+        };
+        let found = of_workflows(&[workflow], &[]);
+        assert!(found.iter().all(|u| u.name == WORKFLOWS && u.active));
+        assert_eq!(
+            found[0].choice.parts,
+            [LocalPart::Cohere, LocalPart::Silero]
+        );
+        assert_eq!(
+            found[0].backups[0].parts,
+            [LocalPart::Nemotron, LocalPart::Silero]
+        );
+        assert_eq!(found[1].choice.sink, Sink::Google);
     }
 
     #[test]

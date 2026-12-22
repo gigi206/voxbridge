@@ -451,25 +451,35 @@ impl EngineId {
         langs: &Langs,
         hibiki: HibikiWeights,
     ) -> Vec<(LocalPart, Need)> {
+        use Activity as A;
+        use LocalPart as P;
+        match (self, activity) {
+            // Les fins de parole de Gemini en sous-titres : Silero, sinon
+            // Gemini découpe lui-même (moins fiable sans pause).
+            (Self::Gemini(GeminiFamily::Transcribe), A::Conversation) => {
+                vec![(P::Silero, Need::Optional)]
+            }
+            (Self::Nemotron, A::Dictation) => vec![(P::Nemotron, Need::Required)],
+            // En direct (sous-titres, son d'une appli) : Nano à mesure, réécrit
+            // par le 2B à la fin de chaque phrase.
+            (Self::Cohere, A::Conversation | A::AppAudio) => [P::CohereNano, P::Cohere, P::Silero]
+                .map(|p| (p, Need::Required))
+                .to_vec(),
+            _ => self.file_parts(langs, hibiki),
+        }
+    }
+
+    /// Modèles locaux pour un enregistrement ou un texte donné, hors des
+    /// pages en direct.
+    pub fn file_parts(&self, langs: &Langs, hibiki: HibikiWeights) -> Vec<(LocalPart, Need)> {
         use LocalPart as P;
         let required = |parts: &[LocalPart]| -> Vec<(LocalPart, Need)> {
             parts.iter().map(|&p| (p, Need::Required)).collect()
         };
         match self {
-            // Les fins de parole de Gemini en sous-titres : Silero, sinon
-            // Gemini découpe lui-même (moins fiable sans pause).
-            Self::Gemini(GeminiFamily::Transcribe) if activity == Activity::Conversation => {
-                vec![(P::Silero, Need::Optional)]
-            }
             Self::Gemini(_) | Self::Service(_) | Self::Server | Self::Unknown(_) => Vec::new(),
             Self::Hibiki => required(&[P::Hibiki(hibiki)]),
-            Self::Nemotron if activity == Activity::Dictation => required(&[P::Nemotron]),
             Self::Nemotron => required(&[P::Nemotron, P::Silero]),
-            // En direct (sous-titres, son d'une appli) : Nano à mesure, réécrit
-            // par le 2B à la fin de chaque phrase.
-            Self::Cohere if matches!(activity, Activity::Conversation | Activity::AppAudio) => {
-                required(&[P::CohereNano, P::Cohere, P::Silero])
-            }
             // Cohere attend la fin de la phrase : Silero la trouve.
             Self::Cohere => required(&[P::Cohere, P::Silero]),
             Self::HyMt3 => required(&[P::HyMt3]),
@@ -2214,13 +2224,30 @@ pub fn check(
     if !measured(activity, slot, e) {
         return Availability::Untried;
     }
+    readiness(
+        slot.role(),
+        pick,
+        &e.parts(activity, langs, ctx.hibiki),
+        ctx,
+    )
+}
+
+/// Le choix peut-il servir dans ce rôle : carte graphique, clé, liste des
+/// modèles, puis modèles `parts` à télécharger.
+pub(crate) fn readiness(
+    role: Role,
+    pick: &Pick,
+    parts: &[(LocalPart, Need)],
+    ctx: &Context,
+) -> Availability {
+    let e = &pick.engine;
     if e.needs_gpu() && !(ctx.gpu_fits)(e) {
         return Availability::Gpu;
     }
     let model = pick.model.as_deref();
     let state = match e {
         EngineId::Gemini(family) => gemini_state(*family, model, ctx),
-        EngineId::Service(id) => match Capability::for_role(slot.role()) {
+        EngineId::Service(id) => match Capability::for_role(role) {
             Some(wanted) => service_state(id, model, wanted, ctx),
             None => State::WrongKind,
         },
@@ -2237,11 +2264,10 @@ pub fn check(
     if state != State::Ready {
         return Availability::Model(state);
     }
-    let missing: Vec<LocalPart> = e
-        .parts(activity, langs, ctx.hibiki)
-        .into_iter()
-        .filter(|&(p, need)| need == Need::Required && !(ctx.installed)(p))
-        .map(|(p, _)| p)
+    let missing: Vec<LocalPart> = parts
+        .iter()
+        .filter(|&&(p, need)| need == Need::Required && !(ctx.installed)(p))
+        .map(|&(p, _)| p)
         .collect();
     if missing.is_empty() {
         Availability::Ready
@@ -2294,20 +2320,10 @@ pub struct Offer {
     pub changes: Vec<Change>,
 }
 
-/// Choix possibles à cet emplacement : les moteurs intégrés (un par modèle
-/// Gemini lu chez Google), puis les modèles des services de l'utilisateur
-/// qui ont la capacité voulue. Le choix actuel est toujours proposé, même
-/// indisponible : il est gardé, son état dit pourquoi. Chaque offre est
-/// jugée dans la chaîne telle qu'elle serait après [`choose`].
-pub fn offers(
-    activity: Activity,
-    slot: Slot,
-    chain: &Chain,
-    langs: &Langs,
-    app: bool,
-    ctx: &Context,
-) -> Vec<Offer> {
-    let role = slot.role();
+/// Choix d'un rôle : les moteurs intégrés (un par modèle Gemini lu chez
+/// Google), puis les modèles des services de l'utilisateur qui ont la
+/// capacité voulue.
+pub(crate) fn role_choices(role: Role, ctx: &Context) -> Vec<Pick> {
     let mut picks: Vec<Pick> = Vec::new();
     for engine in EngineId::BUILTINS {
         if !engine.roles().contains(&role) || engine == EngineId::Server {
@@ -2339,6 +2355,23 @@ pub fn offers(
             }
         }
     }
+    picks
+}
+
+/// Choix possibles à cet emplacement : les moteurs intégrés (un par modèle
+/// Gemini lu chez Google), puis les modèles des services de l'utilisateur
+/// qui ont la capacité voulue. Le choix actuel est toujours proposé, même
+/// indisponible : il est gardé, son état dit pourquoi. Chaque offre est
+/// jugée dans la chaîne telle qu'elle serait après [`choose`].
+pub fn offers(
+    activity: Activity,
+    slot: Slot,
+    chain: &Chain,
+    langs: &Langs,
+    app: bool,
+    ctx: &Context,
+) -> Vec<Offer> {
+    let mut picks = role_choices(slot.role(), ctx);
     if let Some(chosen) = chain.step(slot).map(|s| &s.pick) {
         match picks.iter_mut().find(|p| p.same_choice(chosen)) {
             Some(p) => *p = chosen.clone(),

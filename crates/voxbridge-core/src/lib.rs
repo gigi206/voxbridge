@@ -26,3 +26,4 @@ pub mod usages;
 pub mod vad;
 pub mod validate;
 pub mod voice;
+pub mod workflow;
