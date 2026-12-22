@@ -17,7 +17,9 @@ use crate::bubble::BubbleProcess;
 use crate::dictation::keymap::Keymap;
 use crate::dictation::portal::{Portal, PortalEvent};
 use crate::dictation::service::bubble_order;
-use crate::dictation::{CorrectionResult, Dictation, DictationEvent, DictationSettings};
+use crate::dictation::{
+    CorrectionResult, Dictation, DictationEvent, DictationSettings, TranslationResult,
+};
 use crate::{secrets, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -54,6 +56,9 @@ pub struct DictateArgs {
     /// Correction par le modèle de la chaîne, même éteinte.
     #[arg(long)]
     correct: bool,
+    /// Traduction en anglais, même éteinte.
+    #[arg(long)]
+    translate: bool,
     /// Attente maximale de la correction (ms).
     #[arg(long)]
     correct_timeout: Option<u32>,
@@ -117,6 +122,9 @@ pub fn run(args: DictateArgs) -> Result<()> {
         && let Some(correct) = chain.steps.iter_mut().find(|s| s.slot == Slot::Correct)
     {
         correct.on = true;
+    }
+    if args.translate {
+        chain = catalog::switch(Activity::Dictation, &chain, Slot::Translate, true).0;
     }
     if args.mic.is_some() {
         cfg.dictation.mic = args.mic;
@@ -182,6 +190,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
                     levels.clear();
                 }
                 DictationEvent::Correcting => println!("[{at:6.2}] correction"),
+                DictationEvent::Translating => println!("[{at:6.2}] traduction"),
                 DictationEvent::Ready { engine, load } => println!(
                     "[{at:6.2}] prêt : {engine} (chargé en {:.1} s)",
                     load.as_secs_f32()
@@ -201,9 +210,16 @@ pub fn run(args: DictateArgs) -> Result<()> {
                             format!(", non corrigé : {}", why.text())
                         }
                     };
+                    let translation = match &o.translation {
+                        TranslationResult::NotAsked => String::new(),
+                        TranslationResult::Applied { took, .. } => {
+                            format!(", traduit en {:.2} s", took.as_secs_f32())
+                        }
+                        TranslationResult::Skipped(why) => format!(", non traduit : {why}"),
+                    };
                     println!(
                         "[{at:6.2}] texte ({}, {:.1} s de son, {:.2} s après le relâchement, \
-                         micro {}{correction}) :\n   {}",
+                         micro {}{correction}{translation}) :\n   {}",
                         o.engine,
                         o.speech.as_secs_f32(),
                         o.after_release.as_secs_f32(),
@@ -217,6 +233,9 @@ pub fn run(args: DictateArgs) -> Result<()> {
                     );
                     if let CorrectionResult::Applied { raw, .. } = &o.correction {
                         println!("   avant correction : {raw}");
+                    }
+                    if let TranslationResult::Applied { original, .. } = &o.translation {
+                        println!("   avant traduction : {original}");
                     }
                 }
                 DictationEvent::Notice(n) => println!("[{at:6.2}] info : {n}"),

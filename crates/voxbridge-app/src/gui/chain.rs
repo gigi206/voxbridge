@@ -398,6 +398,8 @@ pub(super) enum Need {
     /// La voix téléchargée qui lit quand la voix choisie ne peut plus
     /// (lecture).
     VoiceRelay,
+    /// La traduction de la dictée ne se fait pas sans.
+    Translation,
 }
 
 /// Où la page ajoute à la liste d'une étape de moteur : sous son titre
@@ -712,13 +714,13 @@ impl VoxApp {
         let world = self.world(activity, &langs);
         let steps = catalog::active(activity, &chain, &langs, app);
         let states = world.with(|cx| catalog::check_chain(activity, &steps, &langs, cx));
-        // La correction de la dictée n'empêche rien : sans elle, le texte est
-        // écrit tel que reconnu (la page le dit).
+        // La correction et la traduction de la dictée n'empêchent rien : sans
+        // elles, le texte est écrit tel que reconnu (la page le dit).
         let (gating, gating_states): (Vec<catalog::Step>, Vec<Availability>) = steps
             .iter()
             .cloned()
             .zip(states.iter().cloned())
-            .filter(|(s, _)| !(activity == Activity::Dictation && s.slot == Slot::Correct))
+            .filter(|(s, _)| !(activity == Activity::Dictation && activity.can_turn_off(s.slot)))
             .unzip();
         let missing = self.missing_models(activity, &gating, &gating_states);
         let stuck = self.stuck_steps(&gating, &gating_states, false);
@@ -2440,6 +2442,19 @@ impl VoxApp {
                                     "Une seule fois : ensuite tout reste sur cet ordinateur.",
                                     "Only once: then everything stays on this computer.",
                                     "只需一次：之后全部保留在本机。",
+                                ),
+                            )
+                        } else if need == Need::Translation {
+                            (
+                                tr(
+                                    "À télécharger pour traduire",
+                                    "To download to translate",
+                                    "翻译需要下载",
+                                ),
+                                tr(
+                                    "Sans lui, le texte est écrit sans traduction. Une seule fois : ensuite tout reste sur cet ordinateur.",
+                                    "Without it, the text is written untranslated. Only once: then everything stays on this computer.",
+                                    "没有它，文字将不经翻译写出。只需一次：之后全部保留在本机。",
                                 ),
                             )
                         } else if need == Need::Relay {

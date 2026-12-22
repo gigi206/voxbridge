@@ -10,9 +10,9 @@
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -96,9 +96,34 @@ pub struct LocalTranslator {
     input: Option<Sender<SttEvent>>,
     output: Receiver<SttEvent>,
     join: Option<JoinHandle<()>>,
-    /// Du texte d'origine est passé sans traduction (serveur absent ou en
-    /// panne) ; mis avant l'envoi de ce texte.
-    untranslated: Arc<AtomicBool>,
+    /// Pourquoi du texte d'origine est passé sans traduction (serveur absent
+    /// ou en panne), la première fois ; mis avant l'envoi de ce texte.
+    failure: Arc<OnceLock<String>>,
+}
+
+/// Textes traduits d'un coup ([`LocalTranslator::translate_all`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Translations {
+    /// Un par texte donné, dans l'ordre : traduit, ou d'origine s'il n'a pas
+    /// pu l'être ; `None` : pas rendu.
+    pub texts: Vec<Option<String>>,
+    /// Pourquoi tout n'est pas traduit.
+    pub failure: Option<String>,
+}
+
+impl Translations {
+    /// Les textes bout à bout dans la langue `to`, seulement s'ils sont tous
+    /// traduits.
+    pub fn whole(self, to: &voxbridge_core::config::Lang) -> Result<String, String> {
+        if let Some(why) = self.failure {
+            return Err(why);
+        }
+        let mut out = String::new();
+        for text in self.texts.into_iter().flatten() {
+            mt::append(&mut out, &text, to);
+        }
+        Ok(out)
+    }
 }
 
 impl LocalTranslator {
@@ -109,18 +134,63 @@ impl LocalTranslator {
         let gguf = own_gguf().ok_or_else(|| i18n::to_download(i18n::hy_mt3_model()))?;
         let (input, rx) = mpsc::channel();
         let (tx, output) = mpsc::channel();
-        let untranslated = Arc::new(AtomicBool::new(false));
-        let flag = untranslated.clone();
+        let failure = Arc::new(OnceLock::new());
+        let first = failure.clone();
         let join = std::thread::Builder::new()
             .name("traduction-locale".into())
-            .spawn(move || Worker::new(name, rx, tx, flag).run(gguf))
+            .spawn(move || Worker::new(name, rx, tx, first).run(gguf))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             input: Some(input),
             output,
             join: Some(join),
-            untranslated,
+            failure,
         })
+    }
+
+    /// Traduit ces textes et s'arrête là, au plus `wait` d'attente
+    /// (chargement compris), sans plus attendre dès que `stop` le dit.
+    pub fn translate_all(
+        self,
+        texts: Vec<String>,
+        wait: Duration,
+        stop: impl Fn() -> bool,
+    ) -> Translations {
+        let mut done = vec![None; texts.len()];
+        self.feed(
+            (0..)
+                .zip(texts)
+                .map(|(id, text)| SttEvent::Final {
+                    id,
+                    text,
+                    start: None,
+                    end: None,
+                    provisional: false,
+                })
+                .collect(),
+        );
+        let failure = self.failure();
+        for event in self.finish_unless(wait, stop) {
+            if let SttEvent::Final { id, text, .. } = event
+                && let Some(slot) = done.get_mut(id as usize)
+            {
+                *slot = Some(text);
+            }
+        }
+        let failure = failure.get().cloned().or_else(|| {
+            done.iter().any(Option::is_none).then(|| {
+                tr(
+                    "pas de réponse à temps",
+                    "no answer in time",
+                    "未能及时响应",
+                )
+                .to_owned()
+            })
+        });
+        Translations {
+            texts: done,
+            failure,
+        }
     }
 
     pub fn feed(&self, events: Vec<SttEvent>) {
@@ -134,12 +204,13 @@ impl LocalTranslator {
     /// Du texte d'origine est passé sans traduction : vrai avant que ce
     /// texte n'arrive par [`Self::poll`].
     pub fn untranslated(&self) -> bool {
-        self.untranslated.load(Ordering::Relaxed)
+        self.failure.get().is_some()
     }
 
-    /// La même réponse, lisible après [`Self::finish`].
-    pub fn untranslated_flag(&self) -> Arc<AtomicBool> {
-        self.untranslated.clone()
+    /// Pourquoi, lisible aussi après [`Self::finish`] ; vide : tout est
+    /// traduit jusqu'ici.
+    pub fn failure(&self) -> Arc<OnceLock<String>> {
+        self.failure.clone()
     }
 
     /// Français et avis reçus depuis le dernier appel.
@@ -281,7 +352,7 @@ struct Worker {
     output: Sender<SttEvent>,
     streaming: Streaming,
     closed: bool,
-    untranslated: Arc<AtomicBool>,
+    failure: Arc<OnceLock<String>>,
 }
 
 /// Port libre de cette machine.
@@ -297,7 +368,7 @@ impl Worker {
         target: &'static str,
         input: Receiver<SttEvent>,
         output: Sender<SttEvent>,
-        untranslated: Arc<AtomicBool>,
+        failure: Arc<OnceLock<String>>,
     ) -> Self {
         Self {
             target,
@@ -305,12 +376,13 @@ impl Worker {
             output,
             streaming: Streaming::new(),
             closed: false,
-            untranslated,
+            failure,
         }
     }
 
-    fn mark_untranslated(&self) {
-        self.untranslated.store(true, Ordering::Relaxed);
+    fn mark_untranslated(&self, why: &str) {
+        // La première raison est gardée.
+        let _ = self.failure.set(why.to_owned());
     }
 
     fn notice(&self, message: String) {
@@ -319,6 +391,12 @@ impl Worker {
 
     /// Reçoit ce qui est arrivé (au plus `wait` d'attente s'il n'y a rien).
     fn receive(&mut self, wait: Duration) {
+        // Voie fermée : plus rien n'arrivera, mais l'attente reste due (le
+        // serveur qui se charge est réinterrogé à ce rythme, pas en boucle).
+        if self.closed {
+            std::thread::sleep(wait);
+            return;
+        }
         let first = match self.input.recv_timeout(wait) {
             Ok(event) => event,
             Err(RecvTimeoutError::Timeout) => return,
@@ -346,8 +424,8 @@ impl Worker {
     }
 
     /// Sans traduction : tout passe tel quel jusqu'à la fin de la voie.
-    fn pass_through(&mut self) {
-        self.mark_untranslated();
+    fn pass_through(&mut self, why: &str) {
+        self.mark_untranslated(why);
         while let Ok(event) = self.input.recv() {
             let _ = self.output.send(event);
         }
@@ -363,7 +441,7 @@ impl Worker {
                     format!("local translation unavailable ({why}): subtitles without translation"),
                     format!("本机翻译不可用（{why}）：字幕不翻译"),
                 ));
-                return self.pass_through();
+                return self.pass_through(&why);
             }
         };
         let server = Server::new(hosting.port);
@@ -379,7 +457,7 @@ impl Worker {
                     format!("本地翻译已停止（{why}）：字幕不翻译"),
                 ));
                 drop(hosting);
-                return self.drain_untranslated();
+                return self.drain_untranslated(&why);
             }
             if started.elapsed() > READY_WAIT {
                 self.notice(
@@ -391,7 +469,11 @@ impl Worker {
                     .into(),
                 );
                 drop(hosting);
-                return self.drain_untranslated();
+                return self.drain_untranslated(tr(
+                    "pas prête au bout de 2 min",
+                    "not ready after 2 min",
+                    "2 分钟后仍未就绪",
+                ));
             }
             self.receive(Duration::from_millis(200));
         }
@@ -418,7 +500,7 @@ impl Worker {
                             ));
                         }
                         failing = true;
-                        self.mark_untranslated();
+                        self.mark_untranslated(&why);
                         if hosting.exited().is_some() {
                             self.notice(
                                 tr(
@@ -429,7 +511,7 @@ impl Worker {
                                 .into(),
                             );
                             drop(hosting);
-                            return self.drain_untranslated();
+                            return self.drain_untranslated(&why);
                         }
                         job.text.clone()
                     }
@@ -449,8 +531,8 @@ impl Worker {
     }
 
     /// Serveur perdu : le texte en attente part tel quel, puis tout le reste.
-    fn drain_untranslated(&mut self) {
-        self.mark_untranslated();
+    fn drain_untranslated(&mut self, why: &str) {
+        self.mark_untranslated(why);
         while let Some(job) = self.streaming.next_job() {
             let text = job.text.clone();
             for event in self.streaming.done(&job, text) {
@@ -458,7 +540,7 @@ impl Worker {
             }
         }
         if !self.closed {
-            self.pass_through();
+            self.pass_through(why);
         }
     }
 }
@@ -542,4 +624,28 @@ fn no_target(target: &voxbridge_core::config::Lang) -> String {
         format!("Hy-MT3 doesn't translate into “{code}”"),
         format!("Hy-MT3 无法译成“{code}”"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxbridge_core::config::Lang;
+
+    #[test]
+    fn a_text_is_whole_only_when_every_piece_is_translated() {
+        let texts = |texts: [&str; 2], failure: Option<&str>| Translations {
+            texts: texts.map(|t| Some(t.to_owned())).to_vec(),
+            failure: failure.map(str::to_owned),
+        };
+        let en = Lang::new("en");
+        assert_eq!(
+            texts(["Hello.", "Bye."], None).whole(&en),
+            Ok("Hello. Bye.".into())
+        );
+        // Une phrase restée en français : rien n'est mélangé.
+        assert_eq!(
+            texts(["Hello.", "Salut."], Some("serveur arrêté")).whole(&en),
+            Err("serveur arrêté".into())
+        );
+    }
 }

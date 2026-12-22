@@ -64,7 +64,11 @@ const CONVERSATION_USAGES: &[&str] = &[
     usages::SPEAKERS,
 ];
 /// … pendant une dictée : sous sa chaîne.
-const DICTATION_USAGES: &[&str] = &[usages::DICTATION, usages::DICTATION_FIX];
+const DICTATION_USAGES: &[&str] = &[
+    usages::DICTATION,
+    usages::DICTATION_FIX,
+    usages::DICTATION_TRANSLATE,
+];
 /// … et pour l'assistant : dans son panneau.
 const ASSISTANT_USAGES: &[&str] = &[
     usages::RECAP,

@@ -2,7 +2,8 @@
 //! que pendant l'appui ; le texte vient du moteur d'écoute de la chaîne de la
 //! dictée ([`listeners`] : Gemini en direct, un moteur local, ou un service
 //! qui transcrit l'énoncé entier ; ses relais dans l'ordre s'il échoue),
-//! puis d'une correction facultative par un modèle texte.
+//! puis d'une correction facultative par un modèle texte, puis d'une
+//! traduction facultative sur cet ordinateur.
 
 pub mod keymap;
 pub mod launcher;
@@ -17,12 +18,14 @@ use std::time::{Duration, Instant};
 
 use voxbridge_core::catalog::{self, Activity, Chain, EngineId, GeminiFamily, Pick, Slot};
 use voxbridge_core::config::{AppConfig, Lang};
+use voxbridge_core::local_translation::pieces;
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_gemini::text::{self, TextError};
 
 use crate::flows::{SharedPw, lock};
 use crate::i18n::{self, tr};
+use crate::subtitles::local_translation::LocalTranslator;
 pub use listeners::Listener;
 use listeners::{Hosted, Relays};
 use local::{LocalEngine, LocalUtterance};
@@ -49,10 +52,15 @@ const GEMINI_WAIT: Duration = Duration::from_secs(15);
 const STOP_WAIT: Duration = Duration::from_secs(1);
 /// Correction suspendue après un refus pour quota sans délai annoncé.
 const QUOTA_PAUSE: Duration = Duration::from_secs(3600);
+/// Attente de la traduction après le relâchement, chargement du modèle
+/// compris (prêt en 0,7 s, 3 s relu du disque)…
+const TRANSLATE_WAIT: Duration = Duration::from_secs(10);
+/// … plus ceci par phrase (0,2 s mesurées).
+const TRANSLATE_PIECE_WAIT: Duration = Duration::from_millis(500);
 
 /// Réglages de la dictée : sa chaîne telle qu'elle sert (écoute et relais,
-/// correction), et ce que la configuration garde à côté (langue, forme du
-/// texte, micro).
+/// correction, traduction), et ce que la configuration garde à côté
+/// (langue, forme du texte, micro).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DictationSettings {
     /// Écoute ; aucune : la dictée ne peut pas écouter.
@@ -63,6 +71,7 @@ pub struct DictationSettings {
     pub language: Lang,
     pub smart: bool,
     pub correction: Option<Correction>,
+    pub translation: Option<Translation>,
     /// `node.name` du micro ; `None` : source par défaut.
     pub mic: Option<String>,
 }
@@ -71,6 +80,13 @@ pub struct DictationSettings {
 pub struct Correction {
     pub pick: Pick,
     pub timeout: Duration,
+}
+
+/// Traduction du texte avant qu'il soit écrit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Translation {
+    pub pick: Pick,
+    pub target: Lang,
 }
 
 impl DictationSettings {
@@ -82,6 +98,12 @@ impl DictationSettings {
         let step = |slot| steps.iter().find(|s: &&catalog::Step| s.slot == slot);
         let listen = step(Slot::Listen);
         let listener = |p: &Pick| Listener::of(p, &cfg.services);
+        let translation = step(Slot::Translate)
+            .zip(langs.target.clone())
+            .map(|(s, target)| Translation {
+                pick: s.pick.clone(),
+                target,
+            });
         Self {
             listen: listen.map(|s| listener(&s.pick)),
             relays: listen.map_or_else(Vec::new, |s| s.backups.iter().map(listener).collect()),
@@ -91,6 +113,7 @@ impl DictationSettings {
                 pick: s.pick.clone(),
                 timeout: Duration::from_millis(u64::from(d.correction_timeout_ms)),
             }),
+            translation,
             mic: cfg.mic_of(&d.mic),
         }
     }
@@ -120,6 +143,8 @@ pub enum DictationEvent {
     Transcribing,
     /// Correction en cours.
     Correcting,
+    /// Traduction en cours.
+    Translating,
     Done(Outcome),
     Notice(String),
     /// Échec d'un appui (le suivant peut réussir), ou moteur indisponible.
@@ -137,6 +162,7 @@ pub struct Outcome {
     /// Du relâchement au texte (correction comprise).
     pub after_release: Duration,
     pub correction: CorrectionResult,
+    pub translation: TranslationResult,
     /// De l'ouverture du micro au premier son reçu.
     pub mic_delay: Option<Duration>,
 }
@@ -151,6 +177,34 @@ pub enum CorrectionResult {
     },
     /// Texte brut gardé, et pourquoi.
     Skipped(Skip),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TranslationResult {
+    NotAsked,
+    /// Texte traduit ; `original` : texte avant traduction.
+    Applied {
+        took: Duration,
+        original: String,
+    },
+    /// Texte non traduit gardé, et pourquoi.
+    Skipped(String),
+}
+
+/// Le texte traduit prend la place de `text` ; sinon celui-ci reste tel quel.
+fn translated(
+    text: &mut String,
+    result: Result<String, String>,
+    took: Duration,
+) -> TranslationResult {
+    match result.map(|t| dictation_text(&t)) {
+        Ok(t) if !t.is_empty() => TranslationResult::Applied {
+            took,
+            original: std::mem::replace(text, t),
+        },
+        Ok(_) => TranslationResult::Skipped(tr("réponse vide", "empty answer", "回复为空").into()),
+        Err(why) => TranslationResult::Skipped(why),
+    }
 }
 
 /// Pourquoi la correction n'a pas servi.
@@ -303,6 +357,8 @@ struct Listening {
     local: Option<LocalUtterance>,
     /// Gemini a échoué pendant l'appui (connexion).
     gemini_failed: Option<String>,
+    /// Traducteur de cet appui, ou pourquoi il n'y en a pas.
+    translator: Option<Result<LocalTranslator, String>>,
     released_at: Option<Instant>,
     last_level: Instant,
 }
@@ -580,8 +636,29 @@ impl Worker {
             peak: 0.0,
             local,
             gemini_failed: None,
+            translator: self.translator(),
             released_at: None,
             last_level: opened,
+        })
+    }
+
+    /// Le traducteur de cet appui : son modèle se charge pendant qu'on parle,
+    /// et rend la carte aussitôt après.
+    fn translator(&self) -> Option<Result<LocalTranslator, String>> {
+        let translation = self.settings.translation.as_ref()?;
+        // Dictée déjà dans la langue d'arrivée : rien à traduire.
+        if self.settings.language.primary() == translation.target.primary() {
+            return None;
+        }
+        Some(if translation.pick.engine == EngineId::HyMt3 {
+            LocalTranslator::start(&translation.target)
+        } else {
+            Err(tr(
+                "ce modèle ne traduit pas encore la dictée",
+                "this model can't translate dictation yet",
+                "此模型暂不能翻译听写",
+            )
+            .into())
         })
     }
 
@@ -690,12 +767,14 @@ impl Worker {
             }
         };
         let correction = self.correct(&mut text);
+        let translation = self.translate(&mut text, l.translator.take());
         self.send(DictationEvent::Done(Outcome {
             text,
             engine,
             speech: Duration::from_secs_f64(l.total as f64 / f64::from(STT_RATE)),
             after_release: released.elapsed(),
             correction,
+            translation,
             mic_delay: l.first_sound,
         }));
     }
@@ -768,6 +847,31 @@ impl Worker {
             Err(e) => CorrectionResult::Skipped(Skip::Failed(e.to_string())),
         }
     }
+
+    /// Traduit le texte phrase par phrase : tout, ou rien.
+    fn translate(
+        &mut self,
+        text: &mut String,
+        translator: Option<Result<LocalTranslator, String>>,
+    ) -> TranslationResult {
+        let (Some(translator), Some(translation)) = (translator, &self.settings.translation) else {
+            return TranslationResult::NotAsked;
+        };
+        if text.is_empty() {
+            return TranslationResult::NotAsked;
+        }
+        let target = translation.target.clone();
+        self.send(DictationEvent::Translating);
+        let t = Instant::now();
+        let result = translator.and_then(|translator| {
+            let pieces = pieces(text);
+            let wait = TRANSLATE_WAIT + TRANSLATE_PIECE_WAIT * pieces.len() as u32;
+            translator
+                .translate_all(pieces, wait, || false)
+                .whole(&target)
+        });
+        translated(text, result, t.elapsed())
+    }
 }
 
 /// Texte (ou échec) de l'énoncé que Gemini termine.
@@ -823,6 +927,39 @@ mod tests {
     }
 
     #[test]
+    fn a_translation_replaces_the_text_or_leaves_it() {
+        let took = Duration::from_millis(200);
+        let after = |result: Result<&str, &str>| {
+            let mut text = String::from("Bonjour.");
+            let result = result.map(str::to_owned).map_err(str::to_owned);
+            let outcome = translated(&mut text, result, took);
+            (text, outcome)
+        };
+        // Comme tout texte dicté, sans retour à la ligne (il validerait un
+        // message).
+        assert_eq!(
+            after(Ok("Hello.\n")),
+            (
+                "Hello.".into(),
+                TranslationResult::Applied {
+                    took,
+                    original: "Bonjour.".into()
+                }
+            )
+        );
+        assert_eq!(
+            after(Err("carte pleine")),
+            (
+                "Bonjour.".into(),
+                TranslationResult::Skipped("carte pleine".into())
+            )
+        );
+        let (text, outcome) = after(Ok("  "));
+        assert_eq!(text, "Bonjour.");
+        assert!(matches!(outcome, TranslationResult::Skipped(_)));
+    }
+
+    #[test]
     fn level_scale() {
         assert_eq!(level(&[]), 0.0);
         assert_eq!(level(&[0.0; 320]), 0.0);
@@ -858,7 +995,19 @@ mod tests {
                 &vec![Listener::Local(voxbridge_core::config::LocalAsr::Nemotron)]
             )
         );
-        assert_eq!(s.correction, None);
+        assert_eq!((s.correction, s.translation), (None, None));
+        let english = Pick::engine(EngineId::HyMt3);
+        chain
+            .steps
+            .push(catalog::Step::new(Slot::Translate, english.clone()));
+        assert_eq!(
+            DictationSettings::new(&cfg, &chain).translation,
+            Some(Translation {
+                pick: english,
+                target: Lang::new("en"),
+            })
+        );
+        chain.steps.pop();
         chain.steps[1].on = true;
         let s = DictationSettings::new(&cfg, &chain);
         assert_eq!(

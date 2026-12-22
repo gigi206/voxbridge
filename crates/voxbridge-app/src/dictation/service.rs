@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use crate::bubble::{BubbleProcess, Order};
 use crate::flows::SharedPw;
+use crate::i18n::tr;
 
 use super::portal::{Portal, PortalEvent};
-use super::{Dictation, DictationEvent, DictationSettings, join_within};
+use super::{Dictation, DictationEvent, DictationSettings, TranslationResult, join_within};
 
 /// Événement montré par la fenêtre.
 #[derive(Debug, Clone, PartialEq)]
@@ -137,7 +138,11 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
         DictationEvent::Level(l) => Order::Level(*l),
         DictationEvent::Transcribing => Order::Transcribe,
         DictationEvent::Correcting => Order::Correct,
+        DictationEvent::Translating => Order::Translate,
         DictationEvent::Done(o) if o.text.is_empty() => Order::Nothing,
+        DictationEvent::Done(o) if matches!(o.translation, TranslationResult::Skipped(_)) => {
+            Order::Error(tr("Non traduit", "Not translated", "未翻译").into())
+        }
         DictationEvent::Done(_) => Order::Hide,
         DictationEvent::Failed(e) => Order::Error(e.clone()),
         DictationEvent::Ready { .. } | DictationEvent::Notice(_) => return None,

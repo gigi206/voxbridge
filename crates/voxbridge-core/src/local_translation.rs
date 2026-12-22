@@ -364,6 +364,15 @@ pub fn pieces(text: &str) -> Vec<String> {
 /// Caractères d'un morceau sans ponctuation, au plus (à un mot près).
 const PIECE_MAX: usize = 300;
 
+/// Ajoute à `text` la phrase traduite suivante, dans la langue `to` : une
+/// espace entre les deux, sauf en chinois et en japonais.
+pub fn append(text: &mut String, next: &str, to: &Lang) {
+    if !text.is_empty() && !matches!(to.primary().as_str(), "zh" | "ja") {
+        text.push(' ');
+    }
+    text.push_str(next);
+}
+
 fn normalize(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -893,5 +902,17 @@ mod tests {
         let p = prompt("French", "Hello", "Bon");
         assert!(p.ends_with("Hello<｜hy_Assistant｜>Bon"));
         assert_eq!(completed("Bonjour", " à tous"), "Bonjour à tous");
+    }
+
+    #[test]
+    fn translated_sentences_are_joined_as_the_language_writes_them() {
+        let join = |to: &str| {
+            let mut text = String::new();
+            for next in ["A.", "B."] {
+                append(&mut text, next, &Lang::new(to));
+            }
+            text
+        };
+        assert_eq!((join("en"), join("zh-CN")), ("A. B.".into(), "A.B.".into()));
     }
 }

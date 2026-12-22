@@ -621,11 +621,7 @@ impl VoxApp {
             LocalModel::Asr(m) => {
                 let used = usages::dictation_parts(&self.cfg, &self.chains).contains(&model.part());
                 if self.dictation.running() && used {
-                    Some(crate::i18n::tr(
-                        "La dictée s'en sert : la désactiver d'abord.",
-                        "Dictation uses it: turn dictation off first.",
-                        "听写正在使用它：请先关闭听写。",
-                    ))
+                    Some(dictation_uses())
                 } else {
                     self.subtitles_use(m).then_some(crate::i18n::tr(
                         "Les sous-titres s'en servent : les arrêter d'abord.",
@@ -641,6 +637,7 @@ impl VoxApp {
                     "助手的筛选正在使用它：请先停止。",
                 ))
             }
+            LocalModel::HyMt3 if self.dictation_translates() => Some(dictation_uses()),
             LocalModel::HyMt3 => self
                 .subtitles_translate_locally()
                 .then_some(crate::i18n::tr(
@@ -658,6 +655,7 @@ impl VoxApp {
                 None
             }
             LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => None,
+            LocalModel::LlamaCpp if self.dictation_translates() => Some(dictation_uses()),
             LocalModel::LlamaCpp => {
                 if self.subtitles_translate_locally() {
                     Some(crate::i18n::tr(
@@ -679,6 +677,12 @@ impl VoxApp {
     }
 
     /// Le tri de l'assistant passe par le d3-mini que voxbridge lance.
+    /// La dictée, activée, traduit avec Hy-MT3.
+    fn dictation_translates(&self) -> bool {
+        self.dictation.running()
+            && usages::dictation_parts(&self.cfg, &self.chains).contains(&LocalPart::HyMt3)
+    }
+
     fn triage_runs_d3_mini(&self) -> bool {
         usages::usages(&self.cfg, &self.chains)
             .iter()
@@ -929,6 +933,15 @@ fn pocket_voice_serves(
         _ => return false,
     };
     Language::from_code(lang.as_str()) == Some(language) && voice == chosen
+}
+
+/// Pourquoi un modèle de la dictée en marche reste là.
+fn dictation_uses() -> &'static str {
+    crate::i18n::tr(
+        "La dictée s'en sert : la désactiver d'abord.",
+        "Dictation uses it: turn dictation off first.",
+        "听写正在使用它：请先关闭听写。",
+    )
 }
 
 #[cfg(test)]

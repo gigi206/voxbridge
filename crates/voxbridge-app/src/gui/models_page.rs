@@ -225,7 +225,7 @@ pub(super) fn usage_page(name: &str) -> Option<Page> {
     Some(match name {
         usages::OUTGOING => Page::Voice,
         usages::INCOMING => Page::App,
-        usages::DICTATION | usages::DICTATION_FIX => Page::Dictation,
+        usages::DICTATION | usages::DICTATION_FIX | usages::DICTATION_TRANSLATE => Page::Dictation,
         usages::READING => Page::Reading,
         usages::ANALYSIS => Page::Files,
         usages::WORKFLOWS => Page::Workflows,
@@ -259,6 +259,11 @@ pub(super) fn usage_title(name: &str) -> &str {
             "Correction de la dictée",
             "Dictation correction",
             "听写校正",
+        ),
+        usages::DICTATION_TRANSLATE => tr(
+            "Traduction de la dictée",
+            "Dictation translation",
+            "听写翻译",
         ),
         usages::READING => tr("Lecture à voix haute", "Read aloud", "朗读"),
         usages::SUBTITLES => tr("Sous-titres", "Subtitles", "字幕"),
@@ -1181,6 +1186,7 @@ mod tests {
             usages::INCOMING,
             usages::DICTATION,
             usages::DICTATION_FIX,
+            usages::DICTATION_TRANSLATE,
             usages::READING,
             usages::SUBTITLES,
             usages::SUBTITLES_TRANSLATED,

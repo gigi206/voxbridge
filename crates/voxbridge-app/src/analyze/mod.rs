@@ -447,13 +447,13 @@ fn transcribe(
     let written = voices.len();
     if let Some(translator) = translator {
         report(Progress::Translating);
-        let failed = translator.untranslated_flag();
+        let failed = translator.failure();
         write(
             transcript,
             &voices,
             translator.finish_unless(TRANSLATION_LIMIT, cancelled),
         );
-        if failed.load(Ordering::Relaxed) {
+        if failed.get().is_some() {
             report(Progress::Notice(
                 tr(
                     "Une partie n'a pas pu être traduite : elle reste dans sa langue.",

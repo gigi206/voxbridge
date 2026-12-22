@@ -39,6 +39,7 @@ pub enum Order {
     Level(f32),
     Transcribe,
     Correct,
+    Translate,
     /// Rien entendu (affiché brièvement).
     Nothing,
     Error(String),
@@ -52,6 +53,7 @@ impl Order {
             Order::Level(l) => format!("niveau {l:.3}"),
             Order::Transcribe => "transcription".into(),
             Order::Correct => "correction".into(),
+            Order::Translate => "traduction".into(),
             Order::Nothing => "rien".into(),
             // Une ligne par ordre : pas de saut de ligne dans le message.
             Order::Error(e) => format!("erreur {}", e.replace(['\n', '\r'], " ")),
@@ -66,6 +68,7 @@ impl Order {
             "niveau" => Order::Level(rest.trim().parse().ok()?),
             "transcription" => Order::Transcribe,
             "correction" => Order::Correct,
+            "traduction" => Order::Translate,
             "rien" => Order::Nothing,
             "erreur" => Order::Error(rest.to_owned()),
             "cacher" => Order::Hide,
@@ -131,6 +134,7 @@ impl Bubble {
             }
             Order::Transcribe => Show::Busy(tr("Transcription…", "Transcribing…", "正在转写…")),
             Order::Correct => Show::Busy(tr("Correction…", "Correcting…", "正在校正…")),
+            Order::Translate => Show::Busy(tr("Traduction…", "Translating…", "正在翻译…")),
             Order::Nothing => Show::Message {
                 text: tr("Rien entendu", "Nothing heard", "未听到声音").into(),
                 until: Instant::now() + NOTHING_FOR,
@@ -322,6 +326,7 @@ mod tests {
             Order::Level(0.25),
             Order::Transcribe,
             Order::Correct,
+            Order::Translate,
             Order::Nothing,
             Order::Error("Gemini : refus".into()),
             Order::Hide,

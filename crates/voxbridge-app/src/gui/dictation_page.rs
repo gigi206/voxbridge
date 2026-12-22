@@ -4,7 +4,9 @@
 //! Le service lui-même : [`super::dictation`].
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Ui, vec2};
-use voxbridge_core::catalog::{Activity, Availability, EngineId, Pick, Slot};
+use voxbridge_core::catalog::{
+    self, Activity, Availability, DICTATION_TARGET, EngineId, Pick, Slot,
+};
 use voxbridge_core::config::LocalAsr;
 use voxbridge_core::offers::State;
 
@@ -14,7 +16,8 @@ use super::dictation::Phase;
 use super::languages;
 use super::local_models::LocalModel;
 use crate::dictation::{
-    CorrectionResult, DictationSettings, Listener, Outcome, Skip, launcher, portal,
+    CorrectionResult, DictationSettings, Listener, Outcome, Skip, TranslationResult, launcher,
+    portal,
 };
 use crate::i18n::{self, number, tr};
 use crate::icons;
@@ -227,6 +230,7 @@ impl VoxApp {
                 tr("Transcription…", "Transcribing…", "正在转写…"),
             ),
             Phase::Correcting => (p.primary, tr("Correction…", "Correcting…", "正在纠正…")),
+            Phase::Translating => (p.primary, tr("Traduction…", "Translating…", "正在翻译…")),
             Phase::Unavailable => (p.warn, tr("Indisponible", "Unavailable", "不可用")),
         };
         ui.label(RichText::new(text).font(semibold(14.0)).color(color));
@@ -315,23 +319,14 @@ impl VoxApp {
                 };
             }
         }
-        tiles.extend(engines);
-        // Correction éteinte : son étape reste là, pour la rallumer.
-        if s.correction.is_none() {
-            tiles.push(Tile {
-                kind: TileKind::Engine(Slot::Correct),
-                icon: icons::PENCIL_SIMPLE,
-                stage: tr("Correction", "Correction", "纠正").into(),
-                name: tr("Éteinte", "Off", "关闭").into(),
-                detail: tr(
-                    "Le texte est écrit tel que reconnu.",
-                    "The text is written as recognised.",
-                    "文字按识别结果写出。",
-                )
-                .into(),
-                badge: None,
-                wanting: false,
-            });
+        // Une étape facultative éteinte reste à sa place, pour la rallumer.
+        for &slot in ACTIVITY.slots() {
+            let kind = TileKind::Engine(slot);
+            match engines.iter().position(|t| t.kind == kind) {
+                Some(i) => tiles.push(engines.remove(i)),
+                None if ACTIVITY.can_turn_off(slot) => tiles.push(off_tile(slot)),
+                None => {}
+            }
         }
         tiles.push(Tile {
             kind: TileKind::Output,
@@ -353,7 +348,36 @@ impl VoxApp {
     /// Listes des extrémités, et ce qui s'ajoute à celles des moteurs.
     fn dictation_list(&mut self, ui: &mut Ui, kind: TileKind, part: Part) {
         match (kind, part) {
-            (TileKind::Engine(Slot::Correct), Part::Top) => self.correction_switch(ui),
+            (TileKind::Engine(Slot::Correct), Part::Top) => self.step_switch(
+                ui,
+                Slot::Correct,
+                tr(
+                    "Orthographe, accords et ponctuation revus avant d'être écrits. Relisez : un mot mal reconnu peut devenir un autre mot plausible.",
+                    "Spelling, agreement and punctuation checked before writing. Read it over: a misheard word can become another plausible one.",
+                    "写出前检查拼写、语法和标点。请复读：听错的词可能被改成另一个看似合理的词。",
+                ),
+            ),
+            (TileKind::Engine(Slot::Translate), Part::Top) => {
+                self.step_switch(
+                    ui,
+                    Slot::Translate,
+                    tr(
+                        "Le texte est traduit en anglais sur cet ordinateur avant d'être écrit. La traduction suit les mots de près : un mot mal reconnu peut changer le sens, relisez avant d'envoyer.",
+                        "The text is translated into English on this computer before being written. The translation stays close to the words: a misheard word can change the meaning, read it over before sending.",
+                        "写出前在本机将文字译成英语。译文贴近原文：识别错误的词可能改变意思，发送前请复读。",
+                    ),
+                );
+                if self.cfg.dictation.language.primary() == DICTATION_TARGET {
+                    kit::list_note(
+                        ui,
+                        tr(
+                            "Vous dictez déjà en anglais : rien à traduire.",
+                            "You already dictate in English: nothing to translate.",
+                            "你已在用英语听写：无需翻译。",
+                        ),
+                    );
+                }
+            }
             (_, Part::Top) => {}
             (TileKind::Source, _) => self.mic_list(
                 ui,
@@ -556,27 +580,13 @@ impl VoxApp {
         );
     }
 
-    /// En tête de la liste de la correction : l'allumer ou l'éteindre.
-    fn correction_switch(&mut self, ui: &mut Ui) {
-        let mut chain = self.chain(ACTIVITY);
-        let Some(step) = chain.steps.iter_mut().find(|s| s.slot == Slot::Correct) else {
-            return;
-        };
-        if kit::check(
-            ui,
-            step.on,
-            tr("Allumée", "On", "开启"),
-            tr(
-                "Orthographe, accords et ponctuation revus avant d'être écrits. Relisez : un mot mal reconnu peut devenir un autre mot plausible.",
-                "Spelling, agreement and punctuation checked before writing. Read it over: a misheard word can become another plausible one.",
-                "写出前检查拼写、语法和标点。请复读：听错的词可能被改成另一个看似合理的词。",
-            ),
-            true,
-        )
-        .clicked()
-        {
-            step.on = !step.on;
-            self.apply_chain(ACTIVITY, &chain, &[]);
+    /// En tête de la liste d'une étape facultative : l'allumer ou l'éteindre.
+    fn step_switch(&mut self, ui: &mut Ui, slot: Slot, what: &str) {
+        let chain = self.chain(ACTIVITY);
+        let on = chain.on(slot).is_some();
+        if kit::check(ui, on, tr("Allumée", "On", "开启"), what, true).clicked() {
+            let (next, changes) = catalog::switch(ACTIVITY, &chain, slot, !on);
+            self.apply_chain(ACTIVITY, &next, &changes);
         }
         ui.add_space(4.0);
     }
@@ -677,6 +687,8 @@ impl VoxApp {
                 self.add_key_button(ui, Some(&pick));
             }
         }
+        // Traduction allumée mais impossible : le texte part sans elle.
+        self.translation_status(ui, ctx, cs);
         let relay = self.relay_missing();
         if !relay.is_empty() {
             ui.add_space(8.0);
@@ -726,6 +738,37 @@ impl VoxApp {
             format!("{name} 无法纠正（{reason}）：文字将按识别结果写出。"),
         );
         Some((text, no_key))
+    }
+
+    /// Ce qui manque à la traduction allumée : un téléchargement, ou
+    /// pourquoi elle ne se fera pas.
+    fn translation_status(&mut self, ui: &mut Ui, ctx: &egui::Context, cs: &ChainState) {
+        let Some(step) = cs.chain.on(Slot::Translate) else {
+            return;
+        };
+        let state = cs.availability(Slot::Translate, &step.pick);
+        if state.usable() {
+            return;
+        }
+        if matches!(state, Availability::Download(_)) {
+            let missing = self.missing_models(ACTIVITY, std::slice::from_ref(step), &[state]);
+            if !missing.is_empty() {
+                ui.add_space(8.0);
+                self.download_box(ui, ctx, &missing, Need::Translation);
+            }
+            return;
+        }
+        let name = self.pick_name(&step.pick);
+        ui.add_space(6.0);
+        kit::callout(
+            ui,
+            pal().warn,
+            &tr(
+                format!("{name} ne peut pas traduire ici : le texte sera écrit sans traduction."),
+                format!("{name} can't translate here: the text will be written untranslated."),
+                format!("{name} 无法在此翻译：文字将不经翻译写出。"),
+            ),
+        );
     }
 
     /// Modèles du relais choisi qui manquent (écoute en ligne).
@@ -1032,6 +1075,7 @@ impl VoxApp {
                         tr("Transcription…", "Transcribing…", "正在转写…")
                     }
                     (true, Phase::Correcting) => tr("Correction…", "Correcting…", "正在纠正…"),
+                    (true, Phase::Translating) => tr("Traduction…", "Translating…", "正在翻译…"),
                     (true, Phase::Unavailable) => tr(
                         "Le moteur n'a pas pu démarrer : voir le message plus haut.",
                         "The engine couldn't start: see the message above.",
@@ -1281,25 +1325,78 @@ fn outcome_view(ui: &mut Ui, o: &Outcome) {
             ));
         }
     }
+    match &o.translation {
+        TranslationResult::NotAsked => {}
+        TranslationResult::Applied { took, .. } => {
+            let took = number(took.as_secs_f64(), 1);
+            details.push_str(&tr(
+                format!(" · traduit en {took} s"),
+                format!(" · translated in {took} s"),
+                format!(" · 翻译用时 {took} 秒"),
+            ));
+        }
+        TranslationResult::Skipped(why) => details.push_str(&tr(
+            format!(" · non traduit : {why}"),
+            format!(" · not translated: {why}"),
+            format!(" · 未翻译：{why}"),
+        )),
+    }
     let line =
         ui.add(egui::Label::new(RichText::new(details).font(regular(12.8)).color(p.sub)).wrap());
     // Le message du service, tel quel, au survol.
     if let CorrectionResult::Skipped(Skip::Failed(e)) = &o.correction {
         line.on_hover_text(e);
     }
+    let mut before = |label: String| {
+        ui.add(egui::Label::new(RichText::new(label).font(regular(12.8)).color(p.faint)).wrap());
+    };
     if let CorrectionResult::Applied { raw, .. } = &o.correction {
-        ui.add(
-            egui::Label::new(
-                RichText::new(tr(
-                    format!("Avant correction : {raw}"),
-                    format!("Before correction: {raw}"),
-                    format!("纠正前：{raw}"),
-                ))
-                .font(regular(12.8))
-                .color(p.faint),
-            )
-            .wrap(),
-        );
+        before(tr(
+            format!("Avant correction : {raw}"),
+            format!("Before correction: {raw}"),
+            format!("纠正前：{raw}"),
+        ));
+    }
+    if let TranslationResult::Applied { original, .. } = &o.translation {
+        before(tr(
+            format!("Avant traduction : {original}"),
+            format!("Before translation: {original}"),
+            format!("翻译前：{original}"),
+        ));
+    }
+}
+
+/// Tuile d'une étape facultative éteinte.
+fn off_tile(slot: Slot) -> Tile {
+    let (icon, stage, detail) = if slot == Slot::Translate {
+        (
+            icons::TRANSLATE,
+            tr("Traduction", "Translation", "翻译"),
+            tr(
+                "Le texte reste dans la langue parlée.",
+                "The text stays in the language spoken.",
+                "文字保持所说的语言。",
+            ),
+        )
+    } else {
+        (
+            icons::PENCIL_SIMPLE,
+            tr("Correction", "Correction", "纠正"),
+            tr(
+                "Le texte est écrit tel que reconnu.",
+                "The text is written as recognised.",
+                "文字按识别结果写出。",
+            ),
+        )
+    };
+    Tile {
+        kind: TileKind::Engine(slot),
+        icon,
+        stage: stage.into(),
+        name: tr("Éteinte", "Off", "关闭").into(),
+        detail: detail.into(),
+        badge: None,
+        wanting: false,
     }
 }
 
@@ -1470,7 +1567,7 @@ mod tests {
         let mut chains = catalog::Chains::default();
         let mut tried = 0;
         let mut hosted_listen = false;
-        for slot in [Slot::Listen, Slot::Correct] {
+        for slot in [Slot::Listen, Slot::Correct, Slot::Translate] {
             let chain = catalog::chain_of(&cfg, &chains, ACTIVITY);
             let langs = catalog::langs(&cfg, ACTIVITY);
             let offers: Vec<Offer> = catalog::offers(ACTIVITY, slot, &chain, &langs, false, &cx);
@@ -1495,7 +1592,10 @@ mod tests {
                     );
                     hosted_listen |= offer.pick.same_choice(&hosted);
                 } else {
-                    let served = s.correction.as_ref().map(|c| c.pick.clone());
+                    let served = match slot {
+                        Slot::Correct => s.correction.as_ref().map(|c| c.pick.clone()),
+                        _ => s.translation.as_ref().map(|t| t.pick.clone()),
+                    };
                     assert!(
                         served.as_ref().is_some_and(|p| p.same_choice(&offer.pick)),
                         "{:?} sert {served:?}",

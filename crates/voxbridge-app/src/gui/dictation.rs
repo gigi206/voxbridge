@@ -23,6 +23,7 @@ pub(super) enum Phase {
     Listening,
     Transcribing,
     Correcting,
+    Translating,
     Unavailable,
 }
 
@@ -110,12 +111,16 @@ impl DictationUi {
     pub(super) fn busy(&self) -> bool {
         matches!(
             self.phase,
-            Phase::Loading | Phase::Listening | Phase::Transcribing | Phase::Correcting
+            Phase::Loading
+                | Phase::Listening
+                | Phase::Transcribing
+                | Phase::Correcting
+                | Phase::Translating
         ) && self.running()
     }
 
-    /// Une dictée est en cours (écoute, transcription, correction) : ses
-    /// réglages ne changent pas sous elle.
+    /// Une dictée est en cours (écoute, transcription, correction,
+    /// traduction) : ses réglages ne changent pas sous elle.
     pub(super) fn dictating(&self) -> bool {
         self.busy() && self.phase != Phase::Loading
     }
@@ -171,6 +176,7 @@ impl DictationUi {
                 DictationEvent::Level(l) => self.level = l,
                 DictationEvent::Transcribing => self.phase = Phase::Transcribing,
                 DictationEvent::Correcting => self.phase = Phase::Correcting,
+                DictationEvent::Translating => self.phase = Phase::Translating,
                 DictationEvent::Done(outcome) => {
                     self.phase = Phase::Ready;
                     self.last = Some(outcome);

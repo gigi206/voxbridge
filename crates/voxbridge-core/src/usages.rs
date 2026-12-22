@@ -25,6 +25,7 @@ pub const OUTGOING: &str = "Traduction sortante";
 pub const READING: &str = "Lecture à voix haute";
 pub const DICTATION: &str = "Dictée";
 pub const DICTATION_FIX: &str = "Correction de la dictée";
+pub const DICTATION_TRANSLATE: &str = "Traduction de la dictée";
 pub const SUBTITLES: &str = "Sous-titres";
 pub const SUBTITLES_TRANSLATED: &str = "Sous-titres traduits";
 pub const SPEAKERS: &str = "Plusieurs interlocuteurs";
@@ -461,10 +462,17 @@ fn subtitles_translated(s: &SubtitlesConfig, model: &str) -> (Engine, Vec<Engine
     }
 }
 
-/// Modèles locaux de la dictée (choix et relais).
+/// Modèles locaux de la dictée : écoute (choix et relais), et traduction
+/// si elle est allumée.
 pub fn dictation_parts(cfg: &AppConfig, chains: &Chains) -> Vec<LocalPart> {
     let (_, choice, backups) = chain_usage(cfg, chains, Activity::Dictation, Slot::Listen);
-    parts_of(&choice, &backups)
+    let mut parts = parts_of(&choice, &backups);
+    let (translating, translation, _) =
+        chain_usage(cfg, chains, Activity::Dictation, Slot::Translate);
+    if translating {
+        parts.extend(translation.parts);
+    }
+    parts
 }
 
 /// Modèles locaux des sous-titres (moteur, relais, empreinte de voix).
@@ -557,6 +565,8 @@ pub fn usages(cfg: &AppConfig, chains: &Chains) -> Vec<Usage> {
         chain_usage(cfg, chains, Activity::Dictation, Slot::Listen);
     let (correction, correction_choice, correction_backups) =
         chain_usage(cfg, chains, Activity::Dictation, Slot::Correct);
+    let (translation, translation_choice, translation_backups) =
+        chain_usage(cfg, chains, Activity::Dictation, Slot::Translate);
     let s = &cfg.subtitles;
     let (subtitles_choice, subtitles_backups) = subtitles(s, &g.transcribe_model);
     let (translated_choice, translated_backups) = subtitles_translated(s, &g.subtitles_model);
@@ -598,6 +608,12 @@ pub fn usages(cfg: &AppConfig, chains: &Chains) -> Vec<Usage> {
             active: cfg.dictation.enabled && correction,
             choice: correction_choice,
             backups: correction_backups,
+        },
+        Usage {
+            name: DICTATION_TRANSLATE,
+            active: cfg.dictation.enabled && translation,
+            choice: translation_choice,
+            backups: translation_backups,
         },
         Usage {
             name: SUBTITLES,

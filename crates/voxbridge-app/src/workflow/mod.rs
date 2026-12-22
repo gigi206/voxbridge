@@ -13,8 +13,7 @@ use std::time::Duration;
 
 use voxbridge_core::catalog::{self, EngineId, Slot};
 use voxbridge_core::config::{AppConfig, Lang, ServiceConfig, text_endpoint};
-use voxbridge_core::local_translation::pieces;
-use voxbridge_core::stt::SttEvent;
+use voxbridge_core::local_translation::{append, pieces};
 use voxbridge_core::transcript::{Voice, clock, srt_time};
 use voxbridge_core::workflow::{Kind, Output, Step, Workflow};
 use voxbridge_media::{Format, RECORD_RATE, Resampler, Writer};
@@ -304,32 +303,18 @@ fn translate(
     report: &dyn Fn(Progress),
 ) -> Result<Vec<Phrase>, String> {
     let translator = LocalTranslator::start(to)?;
-    let mut owners = Vec::new();
-    for (i, phrase) in phrases.iter().enumerate() {
-        for piece in pieces(&phrase.text) {
-            translator.feed(vec![SttEvent::Final {
-                id: owners.len() as u64,
-                text: piece,
-                start: None,
-                end: None,
-                provisional: false,
-            }]);
-            owners.push(i);
-        }
-    }
-    let failed = translator.untranslated_flag();
-    let mut done: Vec<Option<String>> = vec![None; owners.len()];
-    for event in translator.finish_unless(TRANSLATION_LIMIT, || cancel.load(Ordering::Relaxed)) {
-        if let SttEvent::Final { id, text, .. } = event
-            && let Some(slot) = done.get_mut(id as usize)
-        {
-            *slot = Some(text);
-        }
-    }
+    let (owners, originals): (Vec<usize>, Vec<String>) = phrases
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| pieces(&p.text).into_iter().map(move |piece| (i, piece)))
+        .unzip();
+    let done = translator.translate_all(originals.clone(), TRANSLATION_LIMIT, || {
+        cancel.load(Ordering::Relaxed)
+    });
     if cancel.load(Ordering::Relaxed) {
         return Ok(phrases);
     }
-    if failed.load(Ordering::Relaxed) || done.iter().any(Option::is_none) {
+    if done.failure.is_some() {
         report(Progress::Notice(
             tr(
                 "Une partie n'a pas pu être traduite : elle reste dans sa langue.",
@@ -346,14 +331,8 @@ fn translate(
             ..p.clone()
         })
         .collect();
-    let mut source = phrases.iter().flat_map(|p| pieces(&p.text));
-    for (piece, &owner) in done.into_iter().zip(&owners) {
-        let original = source.next().unwrap_or_default();
-        let text = &mut out[owner].text;
-        if !text.is_empty() && !matches!(to.primary().as_str(), "zh" | "ja") {
-            text.push(' ');
-        }
-        text.push_str(&piece.unwrap_or(original));
+    for ((piece, original), owner) in done.texts.into_iter().zip(originals).zip(owners) {
+        append(&mut out[owner].text, &piece.unwrap_or(original), to);
     }
     Ok(out)
 }

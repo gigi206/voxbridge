@@ -878,7 +878,7 @@ fn usage_icon(name: &str) -> &'static str {
     match name {
         usages::OUTGOING => icons::MICROPHONE,
         usages::INCOMING => icons::HEADPHONES,
-        usages::DICTATION | usages::DICTATION_FIX => icons::KEYBOARD,
+        usages::DICTATION | usages::DICTATION_FIX | usages::DICTATION_TRANSLATE => icons::KEYBOARD,
         usages::READING => icons::SPEAKER_HIGH,
         usages::SUBTITLES | usages::SUBTITLES_TRANSLATED => icons::SUBTITLES,
         usages::SPEAKERS => icons::USERS,

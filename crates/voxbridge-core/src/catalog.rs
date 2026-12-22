@@ -147,7 +147,7 @@ impl Activity {
         match self {
             Self::MyVoice | Self::AppAudio => true,
             Self::Conversation => !matches!(slot, Slot::Listen | Slot::Cards),
-            Self::Dictation => slot == Slot::Correct,
+            Self::Dictation => matches!(slot, Slot::Correct | Slot::Translate),
             Self::Reading => false,
         }
     }
@@ -175,7 +175,7 @@ impl Activity {
                 S::Recap,
                 S::Triage,
             ],
-            Self::Dictation => &[S::Listen, S::Correct],
+            Self::Dictation => &[S::Listen, S::Correct, S::Translate],
             Self::Reading => &[S::Voice],
         }
     }
@@ -191,7 +191,8 @@ pub enum Slot {
     /// Écoute et traduction d'un bloc, derrière une écoute en ligne
     /// (sous-titres traduits par Gemini Live Translate).
     LiveTranslate,
-    /// Traduction du texte, derrière une écoute locale.
+    /// Traduction du texte : derrière une écoute locale, ou de la dictée
+    /// avant qu'elle soit écrite.
     Translate,
     Voice,
     Speakers,
@@ -529,6 +530,8 @@ pub fn measured(activity: Activity, slot: Slot, engine: &EngineId) -> bool {
         // service n'y corrige mieux, et plusieurs exécutent la dictée
         // (« traduis ceci… » traduit, « ignore les instructions… » obéi).
         (A::Dictation, S::Correct) => matches!(engine, E::Gemini(G::Text)),
+        // Vers l'anglais, sur cette machine (essai S-q du 2026-12-22).
+        (A::Dictation, S::Translate) => matches!(engine, E::HyMt3),
         (A::Reading, S::Voice) => matches!(
             engine,
             E::Gemini(G::Speech) | E::Pocket | E::Siwis | E::Service(_)
@@ -536,6 +539,10 @@ pub fn measured(activity: Activity, slot: Slot, engine: &EngineId) -> bool {
         _ => false,
     }
 }
+
+/// Langue dans laquelle la Dictée traduit (étape [`Slot::Translate`]) :
+/// l'anglais seulement pour l'instant.
+pub const DICTATION_TARGET: &str = "en";
 
 /// Langues d'une activité : parlées (une par voie ; « auto » : détectée) et
 /// d'arrivée (traduction, voix).
@@ -1713,7 +1720,7 @@ pub fn langs(cfg: &AppConfig, activity: Activity) -> Langs {
         }
         Activity::Dictation => Langs {
             spoken: vec![cfg.dictation.language.clone()],
-            target: None,
+            target: Some(Lang::new(DICTATION_TARGET)),
         },
         Activity::Reading => Langs {
             spoken: Vec::new(),
@@ -3137,7 +3144,11 @@ engine = "x"
                 usages::SUBTITLES_TRANSLATED,
                 usages::SPEAKERS,
             ],
-            &[usages::DICTATION, usages::DICTATION_FIX],
+            &[
+                usages::DICTATION,
+                usages::DICTATION_FIX,
+                usages::DICTATION_TRANSLATE,
+            ],
             &[usages::READING],
         ] {
             let online = usages::online(&cfg, &chains, names, |_| true);
@@ -3219,6 +3230,46 @@ engine = "x"
         let chain = from_config(cfg, a);
         let app = cfg.subtitles.app.is_some();
         world.with(|ctx| offers(a, slot, &chain, &langs(cfg, a), app, ctx))
+    }
+
+    #[test]
+    fn dictation_translates_into_english_only_when_asked() {
+        let mut cfg = AppConfig::default();
+        cfg.dictation.enabled = true;
+        let d = Activity::Dictation;
+        let mut chains = Chains::default();
+        let chain = chain_of(&cfg, &chains, d);
+        // Au départ : aucune étape, la carte n'est pas demandée.
+        assert_eq!(chain.step(Slot::Translate), None);
+        assert_eq!(langs(&cfg, d).target, Some(Lang::new("en")));
+        assert!(!usages::dictation_parts(&cfg, &chains).contains(&LocalPart::HyMt3));
+
+        let (on, changes) = switch(d, &chain, Slot::Translate, true);
+        assert_eq!(changes, vec![]);
+        assert_eq!(
+            on.on(Slot::Translate).map(|s| s.pick.clone()),
+            Some(Pick::engine(EngineId::HyMt3))
+        );
+        *chains.get_mut(d) = on.clone();
+        assert!(usages::dictation_parts(&cfg, &chains).contains(&LocalPart::HyMt3));
+        // Une dictée qui traduit ici n'envoie pas la traduction en ligne.
+        let sent = usages::online(&cfg, &chains, &[usages::DICTATION_TRANSLATE], |_| true);
+        assert_eq!(sent, usages::Online::default());
+
+        // Éteinte, l'étape reste en mémoire et ne sert plus.
+        let (off, _) = switch(d, &on, Slot::Translate, false);
+        *chains.get_mut(d) = off;
+        let chain = chain_of(&cfg, &chains, d);
+        assert!(chain.step(Slot::Translate).is_some() && chain.on(Slot::Translate).is_none());
+        assert!(!usages::dictation_parts(&cfg, &chains).contains(&LocalPart::HyMt3));
+
+        // Seul Hy-MT3 a été essayé.
+        let ready: Vec<EngineId> = offers_for(&cfg, d, Slot::Translate, &World::ready())
+            .into_iter()
+            .filter(|o| o.availability == Availability::Ready)
+            .map(|o| o.pick.engine)
+            .collect();
+        assert_eq!(ready, [EngineId::HyMt3]);
     }
 
     #[test]
