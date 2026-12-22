@@ -24,7 +24,8 @@ use crate::config::AppConfig;
 /// ne se réécrit pas (ce qu'elle seule connaît serait perdu).
 /// 2 : modèles d'écoute et de voix des services, et leurs voix.
 /// 3 : services déclarés sans clé (`keyless`).
-pub const VERSION: u32 = 3;
+/// 4 : langues d'interface autres que le français, l'anglais et le chinois.
+pub const VERSION: u32 = 4;
 
 /// Champs de `config.toml` que les chaînes possèdent, absents de
 /// `settings.toml` (la section entière quand il n'en reste rien).
