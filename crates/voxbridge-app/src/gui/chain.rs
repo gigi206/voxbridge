@@ -226,14 +226,6 @@ pub(super) struct RowView {
     pub(super) enter: bool,
 }
 
-/// Ce que rend une liste de choix ([`VoxApp::offer_groups`]).
-pub(super) struct Listed {
-    /// Hauteur de ce qui défile.
-    pub(super) scrolled: f32,
-    /// Choix jamais essayés, tus de la liste.
-    pub(super) untried: Vec<Offer>,
-}
-
 /// Ce qu'un téléchargement permet (boîte des modèles qui manquent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Need {

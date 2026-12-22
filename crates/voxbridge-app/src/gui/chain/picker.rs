@@ -1,7 +1,7 @@
 //! Listes de choix d'une étape : recherche, flèches du clavier, lignes des
 //! moteurs, modèles, voix et secours.
 
-use eframe::egui::{self, Align, Margin, RichText, Sense, Ui};
+use eframe::egui::{self, Align, Margin, Ui};
 use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Langs, Offer, Pick, Slot};
 use voxbridge_core::config::{HibikiWeights, Lang};
 use voxbridge_core::usages::Sink;
@@ -9,8 +9,8 @@ use voxbridge_pocket::Language;
 
 use super::status::place_badge;
 use super::{
-    ChainState, Listed, Nav, RowView, engine_detail, fixed_part_id, hibiki_version, opened_now,
-    selectable, stage_name, stage_role,
+    ChainState, Nav, RowView, engine_detail, fixed_part_id, hibiki_version, opened_now, selectable,
+    stage_name, stage_role,
 };
 use crate::gui::VoxApp;
 use crate::gui::local_models::{self, LocalModel};
@@ -18,7 +18,7 @@ use crate::gui::text_models::{fold, natural, step};
 use crate::i18n::{self, tr};
 use crate::icons;
 use crate::kit::{self, Badge};
-use crate::theme::{pal, regular};
+use crate::theme::pal;
 
 /// Au-delà de ce nombre de choix, la liste a un champ de recherche.
 const SEARCH_FROM: usize = 8;
@@ -414,7 +414,7 @@ impl VoxApp {
         let height = ui.ctx().content_rect().height();
         let id = fixed_part_id(cs.activity, slot);
         let fixed: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
-        let listed = self.offer_groups(
+        let scrolled = self.offer_groups(
             ui,
             egui::Id::new(("liste_etape", cs.activity, slot)),
             offers,
@@ -440,15 +440,14 @@ impl VoxApp {
             },
         );
         ui.ctx()
-            .data_mut(|d| d.insert_temp(id.with("défile"), listed.scrolled));
-        self.untried_line(ui, &listed.untried);
+            .data_mut(|d| d.insert_temp(id.with("défile"), scrolled));
     }
 
     /// Choix de moteurs : cherchables, « Sur cet ordinateur » puis « En
     /// ligne », les flèches du clavier comprises ; `row` dessine chaque
     /// choix, `tail` ajoute en fin de liste, `max_height` borne ce qui
-    /// défile (selon que la liste est longue). Les choix jamais essayés sont
-    /// rendus, pour être dits en une ligne ([`Self::untried_line`]).
+    /// défile (selon que la liste est longue). Rend la hauteur de ce qui
+    /// défile.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::gui) fn offer_groups(
         &mut self,
@@ -461,20 +460,21 @@ impl VoxApp {
         detail_of: impl Fn(&EngineId) -> &'static str,
         mut row: impl FnMut(&mut VoxApp, &mut Ui, &Offer, RowView),
         tail: impl FnOnce(&mut VoxApp, &mut Ui),
-    ) -> Listed {
+    ) -> f32 {
         let long = offers.len() > SEARCH_FROM;
         let nav = self.offer_search(ui, id, &mut offers, opened);
-        // Jamais essayés ici : une ligne en bas, pas une rangée chacun (ils
-        // ne peuvent pas servir avant un essai).
-        let (untried, shown): (Vec<Offer>, Vec<Offer>) = offers
+        // Un choix jamais essayé ici ne peut pas servir : pas de rangée pour
+        // lui, sauf s'il vient d'un service de l'utilisateur (grisé) ou s'il
+        // est celui en place.
+        let shown: Vec<Offer> = offers
             .into_iter()
             .filter(|o| o.availability != Availability::Reserved)
-            .partition(|o| {
-                // Les services de l'utilisateur restent en vue, grisés.
-                o.availability == Availability::Untried
-                    && !matches!(o.pick.engine, EngineId::Service(_))
-                    && !current.is_some_and(|c| c.same_choice(&o.pick))
-            });
+            .filter(|o| {
+                o.availability != Availability::Untried
+                    || matches!(o.pick.engine, EngineId::Service(_))
+                    || current.is_some_and(|c| c.same_choice(&o.pick))
+            })
+            .collect();
         let (local, online): (Vec<&Offer>, Vec<&Offer>) = shown
             .iter()
             // Rangé d'après où partent les données (un serveur à soi peut
@@ -531,35 +531,7 @@ impl VoxApp {
                 }
                 tail(self, ui);
             });
-        Listed {
-            scrolled: shown.inner_rect.height(),
-            untried,
-        }
-    }
-
-    /// Les choix jamais essayés, en une ligne ; leurs noms au survol.
-    pub(in crate::gui) fn untried_line(&self, ui: &mut Ui, untried: &[Offer]) {
-        if untried.is_empty() {
-            return;
-        }
-        let names: Vec<String> = untried.iter().map(|o| self.pick_name(&o.pick)).collect();
-        let n = names.len();
-        ui.add_space(6.0);
-        egui::Frame::new()
-            .inner_margin(Margin::symmetric(10, 4))
-            .show(ui, |ui| {
-                let text = if n == 1 {
-                    tr!("chain.one_other_choice_not_tried_in").to_owned()
-                } else {
-                    tr!("chain.other_choices_not_tried_in_this")
-                };
-                ui.add(
-                    egui::Label::new(RichText::new(text).font(regular(12.5)).color(pal().faint))
-                        .wrap()
-                        .sense(Sense::hover()),
-                )
-                .on_hover_text(names.join("\n"));
-            });
+        shown.inner_rect.height()
     }
 
     fn offer_row(

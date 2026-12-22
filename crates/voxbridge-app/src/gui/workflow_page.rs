@@ -1179,7 +1179,7 @@ impl VoxApp {
             kit::popup_title(ui, kind_title(kind), kind_about(kind));
             let opened = opened_now(ui, "workflow_moteurs");
             let max = (ui.ctx().content_rect().height() * 0.45).max(120.0);
-            let listed = self.offer_groups(
+            self.offer_groups(
                 ui,
                 egui::Id::new(("workflow_moteurs", i, choosing)),
                 offers,
@@ -1195,7 +1195,6 @@ impl VoxApp {
                 },
                 |_, _| {},
             );
-            self.untried_line(ui, &listed.untried);
         });
         chosen
     }
