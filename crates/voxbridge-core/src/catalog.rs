@@ -21,7 +21,7 @@ pub use availability::{Availability, Context, GeminiModel, Offer, check, check_c
 pub(crate) use availability::{readiness, role_choices};
 pub use changes::{Change, NotLocal, choose, keep_local, switch};
 pub use convert::{apply, chain_of, from_config, set_chain};
-pub use engine::{EngineId, GeminiFamily, Need, Place, UnknownEngine};
+pub use engine::{EngineId, GeminiFamily, Need, Place};
 pub use running::{active, assistant, langs};
 use std::collections::BTreeMap;
 

@@ -209,7 +209,7 @@ fn identifiers_round_trip_and_unknown_ones_are_kept() {
     for e in all {
         let id = e.to_string();
         assert!(seen.insert(id.clone()), "identifiant en double : {id}");
-        assert_eq!(id.parse::<EngineId>(), Ok(e.clone()));
+        assert_eq!(EngineId::known(&id), Some(e.clone()));
         let json = serde_json::to_string(&e).unwrap();
         assert_eq!(json, format!("\"{id}\""));
         assert_eq!(serde_json::from_str::<EngineId>(&json).unwrap(), e);
@@ -222,7 +222,7 @@ fn identifiers_round_trip_and_unknown_ones_are_kept() {
         "Nemotron",
         "local",
     ] {
-        assert!(bad.parse::<EngineId>().is_err(), "{bad} accepté");
+        assert!(EngineId::known(bad).is_none(), "{bad} accepté");
         let kept = EngineId::from(bad.to_owned());
         assert_eq!(kept, EngineId::Unknown(bad.into()));
         assert_eq!(kept.to_string(), bad);

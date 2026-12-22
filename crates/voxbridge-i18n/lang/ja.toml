@@ -1458,7 +1458,6 @@ microphone_not_found = "マイク「{target}」が見つかりません"
 [core_catalog]
 translate_my_voice = "自分の声を翻訳"
 translate_an_app = "アプリを翻訳"
-unknown_engine = "不明なエンジン：「{id}」"
 
 [core_config]
 translated_mic = "翻訳マイク"

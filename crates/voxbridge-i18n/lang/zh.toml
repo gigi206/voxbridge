@@ -1458,7 +1458,6 @@ microphone_not_found = "找不到麦克风“{target}”"
 [core_catalog]
 translate_my_voice = "翻译我的声音"
 translate_an_app = "翻译应用声音"
-unknown_engine = "未知引擎：“{id}”"
 
 [core_config]
 translated_mic = "翻译麦克风"

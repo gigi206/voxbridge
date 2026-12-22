@@ -2,7 +2,6 @@
 //! dit et demande.
 
 use std::fmt;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
@@ -104,15 +103,6 @@ pub enum EngineId {
     Unknown(String),
 }
 
-/// Identifiant d'un moteur que ce binaire ne connaît pas.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{}", unknown_engine(.0))]
-pub struct UnknownEngine(pub String);
-
-fn unknown_engine(id: &str) -> String {
-    crate::i18n::tr!("core_catalog.unknown_engine")
-}
-
 impl fmt::Display for EngineId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let simple = match self {
@@ -134,27 +124,19 @@ impl fmt::Display for EngineId {
     }
 }
 
-/// Lecture stricte : un identifiant inconnu est une erreur (la lecture d'un
-/// fichier, elle, le garde : `From<String>`).
-impl FromStr for EngineId {
-    type Err = UnknownEngine;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let unknown = || UnknownEngine(s.to_owned());
+impl EngineId {
+    /// Moteur que ce binaire connaît sous cet identifiant ; un autre est gardé
+    /// tel quel à la lecture d'un fichier (`From<String>`).
+    pub(super) fn known(s: &str) -> Option<Self> {
         if let Some(family) = s.strip_prefix("gemini:") {
-            return GeminiFamily::from_id(family)
-                .map(Self::Gemini)
-                .ok_or_else(unknown);
+            return GeminiFamily::from_id(family).map(Self::Gemini);
         }
         if let Some(id) = s.strip_prefix("service:") {
-            return (!id.is_empty())
-                .then(|| Self::Service(id.to_owned()))
-                .ok_or_else(unknown);
+            return (!id.is_empty()).then(|| Self::Service(id.to_owned()));
         }
         Self::BUILTINS
             .into_iter()
             .find(|e| !matches!(e, Self::Gemini(_)) && e.to_string() == s)
-            .ok_or_else(unknown)
     }
 }
 
@@ -166,7 +148,7 @@ impl From<EngineId> for String {
 
 impl From<String> for EngineId {
     fn from(s: String) -> Self {
-        s.parse().unwrap_or(Self::Unknown(s))
+        Self::known(&s).unwrap_or(Self::Unknown(s))
     }
 }
 

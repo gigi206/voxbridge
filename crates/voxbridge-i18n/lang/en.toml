@@ -1456,7 +1456,6 @@ microphone_not_found = "microphone “{target}” not found"
 [core_catalog]
 translate_my_voice = "Translate my voice"
 translate_an_app = "Translate an app"
-unknown_engine = "unknown engine: “{id}”"
 
 [core_config]
 translated_mic = "Translated mic"
