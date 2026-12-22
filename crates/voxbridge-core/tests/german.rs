@@ -1,10 +1,13 @@
 //! Interface en allemand : la langue est commune au processus, d'où un
 //! programme d'essai à part.
 
+use voxbridge_core::catalog::Chains;
+use voxbridge_core::config::{AppConfig, SubtitleEngine};
 use voxbridge_core::i18n::{self, Ui};
 use voxbridge_core::recap;
 use voxbridge_core::stt::SttEvent;
 use voxbridge_core::transcript::{Transcript, Voice};
+use voxbridge_core::usages;
 
 /// Deux voix confirmées chez l'interlocuteur.
 fn two_voices() -> Transcript {
@@ -26,6 +29,22 @@ fn two_voices() -> Transcript {
         );
     }
     t
+}
+
+/// Les libellés composés par le cœur, montrés dans « Ce qui part en ligne ».
+#[test]
+fn engine_labels_are_in_german() {
+    i18n::set(Ui::De);
+    let mut cfg = AppConfig::default();
+    cfg.subtitles.engine = SubtitleEngine::Cohere;
+    let labels: Vec<String> = usages::usages(&cfg, &Chains::default())
+        .into_iter()
+        .map(|u| u.choice.label)
+        .collect();
+    assert!(
+        labels.iter().any(|l| l == "Cohere · erst Nano, dann 2B"),
+        "{labels:?}"
+    );
 }
 
 #[test]

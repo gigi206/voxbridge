@@ -1489,6 +1489,8 @@ other_side = "Interlocutor"
 speaker = "Interlocutor {n}"
 
 [core_usages]
+model_with_threshold = "{model}{name} · limiar {threshold}"
+cohere_in_two_passes = "Cohere · Nano e depois 2B"
 voice = "Voz {name}"
 no_choice = "nenhuma opção"
 local_relay_cohere_or_nemotron = "reserva local · Cohere ou Nemotron"

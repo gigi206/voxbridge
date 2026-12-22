@@ -71,19 +71,6 @@ impl Language {
         Self::ALL.into_iter().find(|l| l.code() == primary)
     }
 
-    /// Nom en français, pour l'interface.
-    pub fn label(self) -> &'static str {
-        match self {
-            Language::English => "anglais",
-            Language::French => "français",
-            Language::German => "allemand",
-            Language::Spanish => "espagnol",
-            Language::Italian => "italien",
-            Language::Portuguese => "portugais",
-            Language::Dutch => "néerlandais",
-        }
-    }
-
     /// Dossier du dépôt Kyutai.
     fn folder(self) -> &'static str {
         match self {

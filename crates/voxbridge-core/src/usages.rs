@@ -179,8 +179,10 @@ fn decision_engine(
             } else {
                 Vec::new()
             };
+            let model = &ep.model;
+            let threshold = crate::i18n::number(f64::from(ep.threshold) / 100.0, 2);
             Engine {
-                label: format!("{}{name} · seuil {}", ep.model, hundredths(ep.threshold)),
+                label: tr!("core_usages.model_with_threshold"),
                 sink: sink_of(&ep.base_url),
                 parts,
                 service: ep.service,
@@ -230,11 +232,6 @@ fn text_usage(
         choice: engines.next().unwrap_or_else(|| gemini("")),
         backups: engines.collect(),
     }
-}
-
-/// 30 → « 0,30 ».
-fn hundredths(v: u8) -> String {
-    format!("{:.2}", f64::from(v) / 100.0).replace('.', ",")
 }
 
 /// Nom d'un moteur intégré qui n'a pas de modèle à choisir ; aucun pour
@@ -425,7 +422,7 @@ fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine
         ),
         SubtitleEngine::Cohere => (
             local(
-                "Cohere · Nano puis 2B",
+                tr!("core_usages.cohere_in_two_passes"),
                 &[LocalPart::CohereNano, LocalPart::Cohere, LocalPart::Silero],
             ),
             Vec::new(),

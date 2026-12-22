@@ -1489,6 +1489,8 @@ other_side = "Other side"
 speaker = "Speaker {n}"
 
 [core_usages]
+model_with_threshold = "{model}{name} · threshold {threshold}"
+cohere_in_two_passes = "Cohere · Nano, then 2B"
 voice = "{name} voice"
 no_choice = "no choice"
 local_relay_cohere_or_nemotron = "local relay · Cohere or Nemotron"

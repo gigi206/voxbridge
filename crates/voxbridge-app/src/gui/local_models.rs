@@ -454,7 +454,7 @@ pub(super) fn pocket_voice_label(voice: &str) -> String {
     format!(
         "{} · {}",
         voxbridge_pocket::voice_label(voice),
-        voxbridge_pocket::origin(voice).label()
+        super::languages::lang_name(&Lang::new(voxbridge_pocket::origin(voice).code()))
     )
 }
 

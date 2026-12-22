@@ -1491,6 +1491,8 @@ other_side = "相手"
 speaker = "話者{n}"
 
 [core_usages]
+model_with_threshold = "{model}{name} · しきい値 {threshold}"
+cohere_in_two_passes = "Cohere · Nano のあと 2B"
 voice = "{name}の音声"
 no_choice = "選択なし"
 local_relay_cohere_or_nemotron = "ローカル予備 · CohereまたはNemotron"

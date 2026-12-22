@@ -1491,6 +1491,8 @@ other_side = "对方"
 speaker = "发言人 {n}"
 
 [core_usages]
+model_with_threshold = "{model}{name} · 阈值 {threshold}"
+cohere_in_two_passes = "Cohere · 先 Nano 后 2B"
 voice = "{name} 语音"
 no_choice = "未选择"
 local_relay_cohere_or_nemotron = "本地接替 · Cohere 或 Nemotron"
