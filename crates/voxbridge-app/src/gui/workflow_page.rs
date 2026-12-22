@@ -1,11 +1,18 @@
 //! Page « Workflows » : des enchaînements composés par l'utilisateur à partir
 //! des moteurs des pages (un départ, des étapes qui s'emboîtent, des
-//! sorties). Chaque changement s'enregistre dans `workflows.toml` ; ce qui
-//! manque pour tourner se dit sous les étapes.
+//! sorties). En haut, on le lance ; en dessous, on le compose. Chaque
+//! changement s'enregistre dans `workflows.toml`.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Instant;
 
-use eframe::egui::{self, Margin, Popup, PopupCloseBehavior, RectAlign, RichText, Ui};
+use eframe::egui::{
+    self, Align, Layout, Margin, Popup, PopupCloseBehavior, RectAlign, RichText, Ui,
+};
 use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Langs, Offer, Pick, Slot};
 use voxbridge_core::config::{Lang, LocalAsr, SpeakerEngine};
 use voxbridge_core::offers::State;
@@ -13,14 +20,17 @@ use voxbridge_core::workflow::{Kind, Output, Problem, Source, Step, Template, Wo
 use voxbridge_pocket::Language;
 
 use super::chain::{Need, RowView, World, engine_detail, opened_now, place_badge, selectable};
+use super::file_list::FileList;
 use super::local_models::{self, LocalModel};
 use super::reading_page::pocket_voice_list;
-use super::{SAVE_DELAY, VoxApp, languages};
+use super::{SAVE_DELAY, VoxApp, analysis, languages, wake};
+use crate::analyze;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
 use crate::theme::{self, pal, regular, semibold};
 use crate::workflow::store::{self, Store};
+use crate::workflow::{Input, Outcome, Phrase, Progress, Setup, plain};
 
 /// Largeur de la liste d'un moteur ou d'une voix.
 const POPUP_WIDTH: f32 = 400.0;
@@ -39,6 +49,40 @@ pub(super) struct WorkflowUi {
     save_error: Option<String>,
     /// La suppression demande confirmation.
     deleting: bool,
+    /// Ce qu'on donne au lancement.
+    files: FileList,
+    text: String,
+    run: Option<Running>,
+    /// Ce qu'a donné le dernier lancement.
+    results: Option<Results>,
+}
+
+enum Msg {
+    Progress(Progress),
+    Done(Result<Outcome, String>),
+}
+
+/// Un lancement en cours.
+struct Running {
+    rx: Receiver<Msg>,
+    cancel: Arc<AtomicBool>,
+    name: String,
+    listening: Option<analyze::Progress>,
+    step: usize,
+}
+
+/// Ce que rend un lancement, à mesure.
+struct Results {
+    /// Workflow lancé.
+    id: String,
+    kinds: Vec<Kind>,
+    /// Il joue une voix : la lecture attend.
+    plays: bool,
+    texts: BTreeMap<usize, Vec<Phrase>>,
+    notices: Vec<String>,
+    /// Fin : fichiers écrits, ou pourquoi il a échoué.
+    end: Option<Result<Outcome, String>>,
+    cancelled: bool,
 }
 
 impl WorkflowUi {
@@ -46,6 +90,35 @@ impl WorkflowUi {
         Self {
             store: store::load(),
             ..Self::default()
+        }
+    }
+
+    pub(super) fn running(&self) -> bool {
+        self.run.is_some()
+    }
+
+    /// Un lancement qui jouera une voix : il tient le flux de lecture.
+    pub(super) fn speaking(&self) -> bool {
+        self.run.is_some() && self.results.as_ref().is_some_and(|r| r.plays)
+    }
+
+    pub(super) fn cancel(&mut self) {
+        if let Some(run) = &self.run {
+            run.cancel.store(true, Ordering::Relaxed);
+            if let Some(results) = &mut self.results {
+                results.cancelled = true;
+            }
+        }
+    }
+
+    /// Le workflow montré part de fichiers : ceux qu'on dépose sont pour lui.
+    pub(super) fn takes_files(&self) -> bool {
+        self.selected().is_some_and(|w| w.source == Source::Files)
+    }
+
+    pub(super) fn add_files(&mut self, files: Vec<PathBuf>) {
+        for file in files {
+            self.files.add(file);
         }
     }
 
@@ -263,16 +336,342 @@ impl VoxApp {
         let world = self.world_of(edited.parts(hibiki));
         // La liste reste ouverte en lecture seule : on regarde les autres.
         self.workflow_picker(ui, &mut edited, editable);
-        ui.add_space(20.0);
+        ui.add_space(16.0);
+        self.workflow_launch(ui, ctx, &world, &edited);
+        ui.add_space(28.0);
+        kit::section_head(
+            ui,
+            tr("Composition", "Composition", "组成"),
+            tr(
+                "Le départ, les étapes dans l'ordre, et ce qu'on fait du résultat.",
+                "Where it starts, the steps in order, and what happens to the result.",
+                "起点、按顺序执行的步骤，以及结果的处理方式。",
+            ),
+            0.0,
+            |_| {},
+        );
+        ui.add_space(12.0);
         ui.add_enabled_ui(editable, |ui| {
             self.workflow_source(ui, &world, &mut edited);
             self.workflow_steps(ui, &world, &mut edited);
             workflow_outputs(ui, &mut edited);
         });
-        self.workflows.keep(edited.clone());
-        ui.add_space(16.0);
-        self.workflow_status(ui, ctx, &world, &edited);
+        self.workflows.keep(edited);
         self.delete_workflow_confirm(ctx);
+    }
+
+    /// Ce qu'on donne, « Lancer », la progression et le résultat.
+    fn workflow_launch(&mut self, ui: &mut Ui, ctx: &egui::Context, world: &World, w: &Workflow) {
+        match w.source {
+            Source::Text => self.workflow_text_input(ui),
+            Source::Files => {
+                let together = tr(
+                    "Traités ensemble, ces fichiers sont pris au même moment : leurs phrases s'entremêlent à l'heure où elles sont dites.",
+                    "Processed together, these files are taken as the same moment: their sentences interleave by the time they are said.",
+                    "一起处理的文件视为同一时间段：句子按说出的时间交错排列。",
+                );
+                self.workflows.files.show(ui, together);
+            }
+            Source::Microphone => {}
+        }
+        ui.add_space(12.0);
+        let ready = self.workflow_status(ui, ctx, world, w);
+        self.workflow_action(ui, ctx, w, ready);
+        self.workflow_results(ui, w);
+    }
+
+    fn workflow_text_input(&mut self, ui: &mut Ui) {
+        kit::group(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(18, 14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let hint = tr(
+                        "Écrivez ou collez le texte…",
+                        "Type or paste the text…",
+                        "输入或粘贴文本…",
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("workflow_texte")
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.workflows.text)
+                                    .id_salt("workflow_texte_donne")
+                                    .desired_rows(4)
+                                    .desired_width(f32::INFINITY)
+                                    .margin(Margin::symmetric(10, 6))
+                                    .hint_text(hint),
+                            );
+                        });
+                });
+        });
+    }
+
+    /// Pourquoi « Lancer » ne peut pas partir, hors ce que dit
+    /// `workflow_status`.
+    fn workflow_blocked(&self, w: &Workflow) -> Option<String> {
+        let why = if w.source == Source::Text && self.workflows.text.trim().is_empty() {
+            tr(
+                "Écrivez ou collez d'abord un texte.",
+                "Type or paste a text first.",
+                "请先输入或粘贴文本。",
+            )
+        } else if w.source == Source::Files && self.workflows.files.is_empty() {
+            tr(
+                "Ajoutez d'abord un fichier.",
+                "Add a file first.",
+                "请先添加文件。",
+            )
+        } else if self.analysis.running() {
+            tr(
+                "Une analyse de fichier est en cours (page « Fichiers »).",
+                "A file analysis is running (“Files” page).",
+                "正在分析文件（“文件”页面）。",
+            )
+        } else if w.outputs.contains(&Output::Play) && self.reading.running() {
+            tr(
+                "La lecture à voix haute est en cours : arrêtez-la d'abord.",
+                "Reading aloud is running: stop it first.",
+                "正在朗读：请先停止。",
+            )
+        } else {
+            return None;
+        };
+        Some(why.to_owned())
+    }
+
+    fn workflow_action(&mut self, ui: &mut Ui, ctx: &egui::Context, w: &Workflow, ready: bool) {
+        let p = pal();
+        if let Some(run) = &self.workflows.run {
+            let (text, fraction) = self.run_progress(run);
+            let cancelling = self.workflows.results.as_ref().is_some_and(|r| r.cancelled);
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(if cancelling {
+                        tr("Arrêt…", "Stopping…", "正在停止…").to_owned()
+                    } else {
+                        text
+                    })
+                    .font(regular(14.0))
+                    .color(p.text),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    cancel = kit::button(
+                        ui,
+                        icons::STOP,
+                        tr("Annuler", "Cancel", "取消"),
+                        Button::Quiet,
+                        !cancelling,
+                    )
+                    .clicked();
+                });
+            });
+            ui.add_space(6.0);
+            kit::progress_bar(ui, fraction, ui.available_width());
+            if cancel {
+                self.workflows.cancel();
+            }
+            return;
+        }
+        if w.source == Source::Microphone {
+            return;
+        }
+        let blocked = self.workflow_blocked(w);
+        let mut go = false;
+        ui.horizontal(|ui| {
+            go = kit::button(
+                ui,
+                icons::PLAY,
+                tr("Lancer", "Run", "运行"),
+                Button::Primary,
+                ready && blocked.is_none(),
+            )
+            .clicked();
+            if let Some(why) = &blocked
+                && ready
+            {
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(RichText::new(why).font(regular(13.0)).color(p.sub)).wrap(),
+                );
+            }
+        });
+        if go {
+            let input = match w.source {
+                Source::Text => Input::Text(self.workflows.text.clone()),
+                Source::Files => Input::Files(self.workflows.files.files().to_vec()),
+                Source::Microphone => return,
+            };
+            self.start_workflow(w, input, ctx);
+        }
+    }
+
+    /// Où en est le lancement, et sa fraction quand elle se compte.
+    fn run_progress(&self, run: &Running) -> (String, Option<f32>) {
+        let results = self.workflows.results.as_ref();
+        let total = results.map_or(0, |r| r.kinds.len());
+        let (detail, fraction) = match &run.listening {
+            Some(listening) => analysis::progress_text(Some(listening)),
+            None => {
+                let doing = results
+                    .and_then(|r| r.kinds.get(run.step))
+                    .map_or_else(String::new, |&kind| kind_title(kind).to_owned());
+                (format!("{doing}…"), None)
+            }
+        };
+        let (n, name) = (run.step + 1, &run.name);
+        let text = tr(
+            format!("« {name} », étape {n} sur {total} : {detail}"),
+            format!("“{name}”, step {n} of {total}: {detail}"),
+            format!("“{name}”，第 {n}/{total} 步：{detail}"),
+        );
+        (text, fraction)
+    }
+
+    fn start_workflow(&mut self, w: &Workflow, input: Input, ctx: &egui::Context) {
+        let plays = w.outputs.contains(&Output::Play);
+        let setup = Setup::new(&self.cfg, None, plays.then(|| self.pw.clone()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let (workflow, stop, ctx) = (w.clone(), cancel.clone(), ctx.clone());
+        let spawned = std::thread::Builder::new()
+            .name("workflow".into())
+            .spawn(move || {
+                let report = |p| {
+                    let _ = tx.send(Msg::Progress(p));
+                    wake(&ctx);
+                };
+                let result = crate::workflow::run(&workflow, input, &setup, &stop, &report);
+                let _ = tx.send(Msg::Done(result));
+                wake(&ctx);
+            });
+        let mut results = Results {
+            id: w.id.clone(),
+            kinds: w.steps.iter().map(|s| s.kind).collect(),
+            plays,
+            texts: BTreeMap::new(),
+            notices: Vec::new(),
+            end: None,
+            cancelled: false,
+        };
+        match spawned {
+            Ok(_) => {
+                self.workflows.run = Some(Running {
+                    rx,
+                    cancel,
+                    name: title_of(w),
+                    listening: None,
+                    step: 0,
+                });
+            }
+            Err(e) => results.end = Some(Err(e.to_string())),
+        }
+        self.workflows.results = Some(results);
+    }
+
+    /// Messages du lancement et du sélecteur de fichiers : à chaque image.
+    pub(super) fn poll_workflow(&mut self, ctx: &egui::Context) {
+        let ui = &mut self.workflows;
+        ui.files.poll();
+        let (Some(run), Some(results)) = (&mut ui.run, &mut ui.results) else {
+            return;
+        };
+        let end = loop {
+            match run.rx.try_recv() {
+                // Les incidents de l'écoute arrivent aussi à part.
+                Ok(Msg::Progress(Progress::Listening(analyze::Progress::Notice(_)))) => {}
+                Ok(Msg::Progress(Progress::Listening(p))) => run.listening = Some(p),
+                Ok(Msg::Progress(Progress::Step { step })) => {
+                    run.step = step;
+                    run.listening = None;
+                }
+                Ok(Msg::Progress(Progress::Text { step, phrases })) => {
+                    results.texts.insert(step, phrases);
+                }
+                Ok(Msg::Progress(Progress::Notice(n))) => {
+                    if !results.notices.contains(&n) {
+                        results.notices.push(n);
+                    }
+                }
+                Ok(Msg::Done(end)) => break Some(end),
+                Err(TryRecvError::Empty) => break None,
+                Err(TryRecvError::Disconnected) => {
+                    break Some(Err(tr(
+                        "le workflow s'est arrêté de façon inattendue",
+                        "the workflow stopped unexpectedly",
+                        "工作流意外停止",
+                    )
+                    .to_owned()));
+                }
+            }
+        };
+        if let Some(end) = end {
+            if let Ok(Outcome {
+                copy: Some(text), ..
+            }) = &end
+            {
+                ctx.copy_text(text.clone());
+            }
+            results.end = Some(end);
+            ui.run = None;
+        }
+    }
+
+    /// Ce qu'a rendu le dernier lancement de ce workflow.
+    fn workflow_results(&self, ui: &mut Ui, w: &Workflow) {
+        let p = pal();
+        let Some(results) = self.workflows.results.as_ref().filter(|r| r.id == w.id) else {
+            return;
+        };
+        for notice in &results.notices {
+            ui.add_space(8.0);
+            kit::callout(ui, p.sub, notice);
+        }
+        for (&step, phrases) in &results.texts {
+            let Some(&kind) = results.kinds.get(step) else {
+                continue;
+            };
+            let text = plain(phrases);
+            if !text.is_empty() {
+                ui.add_space(12.0);
+                result_card(ui, step, kind, &text);
+            }
+        }
+        match &results.end {
+            Some(Err(e)) => {
+                ui.add_space(8.0);
+                kit::callout(ui, p.warn, e);
+            }
+            Some(Ok(outcome)) => {
+                ui.add_space(8.0);
+                if results.cancelled {
+                    kit::hint(
+                        ui,
+                        tr(
+                            "Arrêté avant la fin.",
+                            "Stopped before the end.",
+                            "已中途停止。",
+                        ),
+                    );
+                }
+                if outcome.copy.is_some() {
+                    kit::status_line(
+                        ui,
+                        icons::CHECK_CIRCLE,
+                        p.local,
+                        tr(
+                            "Texte copié dans le presse-papiers.",
+                            "Text copied to the clipboard.",
+                            "文字已复制到剪贴板。",
+                        ),
+                    );
+                }
+                saved_files(ui, &outcome.saved);
+            }
+            None => {}
+        }
     }
 
     /// Aucun workflow : par quoi commencer.
@@ -842,10 +1241,18 @@ impl VoxApp {
         }
     }
 
-    /// Ce qui empêche de le lancer, et comment y remédier.
-    fn workflow_status(&mut self, ui: &mut Ui, ctx: &egui::Context, world: &World, w: &Workflow) {
+    /// Ce qui empêche de le lancer, et comment y remédier ; vrai quand rien
+    /// n'empêche.
+    fn workflow_status(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        world: &World,
+        w: &Workflow,
+    ) -> bool {
         let p = pal();
         let problems = w.check();
+        let mut ready = problems.is_empty();
         for problem in &problems {
             kit::callout(ui, p.warn, &problem_text(problem));
         }
@@ -863,6 +1270,7 @@ impl VoxApp {
             if states.iter().any(Availability::usable) {
                 continue;
             }
+            ready = false;
             let n = i + 1;
             let name = self.pick_name(&step.pick);
             match states.first() {
@@ -906,6 +1314,7 @@ impl VoxApp {
         if !missing.is_empty() {
             self.download_box(ui, ctx, &missing, Need::Required);
         }
+        ready
     }
 
     fn delete_workflow_confirm(&mut self, ctx: &egui::Context) {
@@ -984,6 +1393,55 @@ fn problem_text(problem: &Problem) -> String {
                 chars.as_str()
             )
         }
+    }
+}
+
+/// Le texte d'une étape, à relire et à copier.
+fn result_card(ui: &mut Ui, step: usize, kind: Kind, text: &str) {
+    kit::group(ui, |ui| {
+        let title = format!("{} · {}", step + 1, kind_title(kind));
+        kit::row(ui, kind_icon(kind), &title, "", 90.0, |ui| {
+            if kit::button(ui, "", tr("Copier", "Copy", "复制"), Button::Small, true).clicked() {
+                ui.ctx().copy_text(text.to_owned());
+            }
+        });
+        kit::divider(ui);
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(18, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::vertical()
+                    .id_salt(("workflow_resultat", step))
+                    .max_height(260.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let shown = RichText::new(text).font(regular(14.5)).color(pal().text);
+                        ui.add(egui::Label::new(shown).wrap().selectable(true));
+                    });
+            });
+    });
+}
+
+/// Les fichiers écrits, et leur dossier à ouvrir.
+fn saved_files(ui: &mut Ui, saved: &[PathBuf]) {
+    let p = pal();
+    for path in saved {
+        let name = path.display().to_string();
+        kit::status_line(ui, icons::FLOPPY_DISK, p.sub, &name);
+    }
+    if let Some(folder) = saved.first().and_then(|p| p.parent())
+        && kit::button(
+            ui,
+            icons::ARROW_SQUARE_OUT,
+            tr("Ouvrir le dossier", "Open the folder", "打开文件夹"),
+            Button::Small,
+            true,
+        )
+        .clicked()
+        && let Err(e) = crate::open_outside(&folder.display().to_string())
+    {
+        eprintln!("voxbridge : {e}");
     }
 }
 

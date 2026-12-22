@@ -4,15 +4,12 @@
 //! résumé, les questions et l'enregistrement du texte marchent comme après
 //! une conversation.
 
-use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use ashpd::desktop::ResponseError;
-use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use voxbridge_core::catalog::{EngineId, Pick};
 use voxbridge_core::config::{AnalysisEngine, LocalAsr, ServiceConfig, SpeakerEngine};
@@ -22,7 +19,9 @@ use voxbridge_sherpa::asr::AsrModel;
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::conversation_page::{CARD, Place};
+use super::file_list::FileList;
 use super::keep::Then;
+use super::shell::Page;
 use super::{VoxApp, languages, wake};
 use crate::analyze::{self, Job, Progress, Sound, Speakers};
 use crate::dictation::listeners::Listener;
@@ -32,18 +31,12 @@ use crate::kit::{self, Button};
 use crate::record::{Recorded, recorded};
 use crate::subtitles::listening::installed;
 use crate::subtitles::local_translation;
-use crate::theme::{self, pal, regular, semibold};
+use crate::theme::{pal, regular, semibold};
 
 /// Séances enregistrées proposées, au plus.
 const RECENT: usize = 4;
 /// Le dossier des enregistrements est relu au plus à ce rythme.
 const RECENT_AGE: Duration = Duration::from_secs(3);
-
-/// Un fichier choisi, et qui y parle.
-struct Chosen {
-    path: PathBuf,
-    voice: Voice,
-}
 
 /// Une séance enregistrée retrouvée dans le dossier.
 struct Recording {
@@ -62,21 +55,9 @@ struct Run {
     progress: Option<Progress>,
 }
 
-enum Picked {
-    Files(Vec<PathBuf>),
-    /// Fenêtre fermée sans rien choisir.
-    Nothing,
-    /// Pas de sélecteur de fichiers sur ce bureau.
-    Unavailable(String),
-}
-
 #[derive(Default)]
 pub(super) struct Analysis {
-    files: Vec<Chosen>,
-    picker: Option<Receiver<Picked>>,
-    no_picker: Option<String>,
-    path_field: String,
-    path_error: Option<String>,
+    list: FileList,
     run: Option<Run>,
     /// Fin de la dernière analyse : phrases écrites, ou pourquoi elle a
     /// échoué ; `cancelled` : arrêtée par « Annuler ».
@@ -104,75 +85,11 @@ impl Analysis {
         }
     }
 
-    /// Ajoute un fichier (une fois) ; le micro d'un enregistrement, c'est vous.
     fn add(&mut self, path: PathBuf) {
-        if self.files.iter().any(|f| f.path == path) {
-            return;
+        if self.list.add(path) {
+            self.outcome = None;
         }
-        let mine = recorded(&name_of(&path)).is_some_and(|r| r.mic);
-        let voice = if mine { Voice::Me } else { Voice::Them };
-        self.files.push(Chosen { path, voice });
-        self.outcome = None;
     }
-}
-
-fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
-}
-
-/// Chemin d'une adresse `file://`.
-fn file_path(uri: &str) -> Option<PathBuf> {
-    let path = uri.strip_prefix("file://")?;
-    let path = path.strip_prefix("localhost").unwrap_or(path);
-    let bytes: Vec<u8> = percent_encoding::percent_decode_str(path).collect();
-    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
-}
-
-/// Le sélecteur de fichiers du bureau.
-async fn ask_files() -> Result<Vec<PathBuf>, ashpd::Error> {
-    let filter = FileFilter::new(tr("Audio et vidéo", "Audio and video", "音频和视频"))
-        .mimetype("audio/*")
-        .mimetype("video/*");
-    let request = SelectedFiles::open_file()
-        .title(tr(
-            "Fichiers à analyser",
-            "Files to analyze",
-            "要分析的文件",
-        ))
-        .modal(true)
-        .multiple(true)
-        .filter(filter)
-        .send()
-        .await?;
-    let files = request.response()?;
-    Ok(files
-        .uris()
-        .iter()
-        .filter_map(|u| file_path(u.as_str()))
-        .collect())
-}
-
-fn pick_files(ctx: egui::Context) -> Receiver<Picked> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let asked = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .map_err(|e| e.to_string())
-            .map(|runtime| runtime.block_on(ask_files()));
-        let picked = match asked {
-            Ok(Ok(files)) => Picked::Files(files),
-            Ok(Err(ashpd::Error::Response(ResponseError::Cancelled))) => Picked::Nothing,
-            Ok(Err(e)) => Picked::Unavailable(e.to_string()),
-            Err(e) => Picked::Unavailable(e),
-        };
-        let _ = tx.send(picked);
-        wake(&ctx);
-    });
-    rx
 }
 
 /// Séances enregistrées dans `dir`, les plus récentes d'abord.
@@ -291,12 +208,22 @@ impl VoxApp {
     /// Pourquoi « Analyser » ne peut pas partir.
     fn analysis_blocked(&self) -> Option<String> {
         let a = &self.cfg.analysis;
-        if self.analysis.files.is_empty() {
+        if self.analysis.list.is_empty() {
             return Some(
                 tr(
                     "Ajoutez d'abord un fichier.",
                     "Add a file first.",
                     "请先添加文件。",
+                )
+                .to_owned(),
+            );
+        }
+        if self.workflows.running() {
+            return Some(
+                tr(
+                    "Un workflow est en cours : attendez sa fin ou annulez-le.",
+                    "A workflow is running: wait for it or cancel it.",
+                    "工作流正在运行：请等待结束或取消。",
                 )
                 .to_owned(),
             );
@@ -336,7 +263,14 @@ impl VoxApp {
                 }
             }
         }
-        if a.speakers && self.analysis.files.iter().any(|f| f.voice == Voice::Them) {
+        if a.speakers
+            && self
+                .analysis
+                .list
+                .files()
+                .iter()
+                .any(|(_, v)| *v == Voice::Them)
+        {
             let model = match a.speaker_engine {
                 SpeakerEngine::Precise => AsrModel::Diarizer,
                 SpeakerEngine::Light => AsrModel::Speakers,
@@ -356,9 +290,10 @@ impl VoxApp {
         Job {
             sounds: self
                 .analysis
-                .files
+                .list
+                .files()
                 .iter()
-                .map(|f| (Sound::File(f.path.clone()), f.voice))
+                .map(|(path, voice)| (Sound::File(path.clone()), *voice))
                 .collect(),
             backups: Vec::new(),
             listener: self.analysis_listener(),
@@ -425,22 +360,15 @@ impl VoxApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.analyze_files(dropped);
+            if self.page == Page::Workflows && self.workflows.takes_files() {
+                self.workflows.add_files(dropped);
+            } else {
+                self.analyze_files(dropped);
+            }
         }
         let a = &mut self.analysis;
-        if let Some(rx) = &a.picker {
-            match rx.try_recv() {
-                Ok(Picked::Files(files)) => {
-                    files.into_iter().for_each(|f| a.add(f));
-                    a.picker = None;
-                }
-                Ok(Picked::Nothing) | Err(TryRecvError::Disconnected) => a.picker = None,
-                Ok(Picked::Unavailable(why)) => {
-                    a.no_picker = Some(why);
-                    a.picker = None;
-                }
-                Err(TryRecvError::Empty) => {}
-            }
+        if a.list.poll() {
+            a.outcome = None;
         }
         let Some(run) = &mut a.run else {
             return;
@@ -478,12 +406,12 @@ impl VoxApp {
         if !self.analysis.running() {
             // Les fichiers d'une analyse finie laissent la place.
             if self.analysis.outcome.is_some() {
-                self.analysis.files.clear();
+                self.analysis.list.clear();
                 self.analysis.outcome = None;
             }
             files.into_iter().for_each(|f| self.analysis.add(f));
         }
-        self.page = super::shell::Page::Files;
+        self.page = Page::Files;
     }
 
     pub(super) fn analysis_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -499,7 +427,7 @@ impl VoxApp {
         let running = self.analysis.running();
         ui.add_space(20.0);
         ui.add_enabled_ui(!running, |ui| {
-            self.analysis_sources(ui, ctx);
+            self.analysis_sources(ui);
             ui.add_space(20.0);
             self.analysis_options(ui);
         });
@@ -511,154 +439,16 @@ impl VoxApp {
         }
     }
 
-    fn analysis_sources(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let p = pal();
-        let mut removed = None;
-        kit::group(ui, |ui| {
-            for (i, f) in self.analysis.files.iter_mut().enumerate() {
-                if i > 0 {
-                    kit::divider(ui);
-                }
-                let folder = f
-                    .path
-                    .parent()
-                    .map_or_else(String::new, |d| d.display().to_string());
-                kit::row(
-                    ui,
-                    icons::FILE_AUDIO,
-                    &name_of(&f.path),
-                    &folder,
-                    260.0,
-                    |ui| {
-                        if kit::button(ui, icons::X, "", Button::Small, true)
-                            .on_hover_text(tr(
-                                "Retirer de la liste",
-                                "Remove from the list",
-                                "从列表中移除",
-                            ))
-                            .clicked()
-                        {
-                            removed = Some(i);
-                        }
-                        kit::segmented(
-                            ui,
-                            &mut f.voice,
-                            &[
-                                (Voice::Them, tr("Les autres", "Others", "他人")),
-                                (Voice::Me, tr("Moi", "Me", "我")),
-                            ],
-                        );
-                    },
-                );
-            }
-            if !self.analysis.files.is_empty() {
-                kit::divider(ui);
-            }
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(18, 12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let picking = self.analysis.picker.is_some();
-                        if kit::button(
-                            ui,
-                            icons::PLUS,
-                            tr("Ajouter un fichier…", "Add a file…", "添加文件…"),
-                            Button::Quiet,
-                            !picking,
-                        )
-                        .clicked()
-                        {
-                            self.analysis.picker = Some(pick_files(ctx.clone()));
-                        }
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(tr(
-                                "ou glissez-le dans la fenêtre",
-                                "or drop it on the window",
-                                "或拖到窗口中",
-                            ))
-                            .font(regular(12.8))
-                            .color(p.sub),
-                        );
-                    });
-                    if let Some(why) = self.analysis.no_picker.clone() {
-                        self.path_entry(ui, &why);
-                    }
-                    if self.analysis.files.len() > 1 {
-                        ui.add_space(6.0);
-                        let text = tr(
-                            "Analysés ensemble, ces fichiers sont pris au même moment : leurs phrases s'entremêlent à l'heure où elles sont dites.",
-                            "Analyzed together, these files are taken as the same moment: their sentences interleave by the time they are said.",
-                            "一起分析的文件视为同一时间段：句子按说出的时间交错排列。",
-                        );
-                        ui.label(RichText::new(text).font(regular(12.8)).color(p.faint));
-                    }
-                });
-        });
-        if let Some(i) = removed {
-            self.analysis.files.remove(i);
+    fn analysis_sources(&mut self, ui: &mut Ui) {
+        let together = tr(
+            "Analysés ensemble, ces fichiers sont pris au même moment : leurs phrases s'entremêlent à l'heure où elles sont dites.",
+            "Analyzed together, these files are taken as the same moment: their sentences interleave by the time they are said.",
+            "一起分析的文件视为同一时间段：句子按说出的时间交错排列。",
+        );
+        if self.analysis.list.show(ui, together) {
+            self.analysis.outcome = None;
         }
         self.recent_recordings(ui);
-    }
-
-    /// Sans sélecteur de fichiers : le chemin, tapé ou collé ; pourquoi il
-    /// manque, au survol.
-    fn path_entry(&mut self, ui: &mut Ui, why: &str) {
-        ui.add_space(8.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new(tr(
-                    "Le sélecteur de fichiers de ce bureau ne répond pas : indiquez le chemin.",
-                    "The file chooser of this desktop does not answer: type the path.",
-                    "本桌面的文件选择器没有响应：请输入路径。",
-                ))
-                .font(regular(12.8))
-                .color(pal().faint),
-            )
-            .wrap(),
-        )
-        .on_hover_text(why);
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 110.0).max(160.0);
-            let entered = ui
-                .add(
-                    theme::field(&mut self.analysis.path_field)
-                        .desired_width(width)
-                        .hint_text("/home/…/reunion.mp4"),
-                )
-                .lost_focus()
-                && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let clicked = kit::button(
-                ui,
-                "",
-                tr("Ajouter", "Add", "添加"),
-                Button::Quiet,
-                !self.analysis.path_field.trim().is_empty(),
-            )
-            .clicked();
-            if entered || clicked {
-                let path = PathBuf::from(self.analysis.path_field.trim());
-                if path.is_file() {
-                    self.analysis.add(path);
-                    self.analysis.path_field.clear();
-                    self.analysis.path_error = None;
-                } else {
-                    self.analysis.path_error = Some(
-                        tr(
-                            "Aucun fichier à ce chemin.",
-                            "No file at this path.",
-                            "该路径下没有文件。",
-                        )
-                        .to_owned(),
-                    );
-                }
-            }
-        });
-        if let Some(e) = &self.analysis.path_error {
-            kit::callout(ui, pal().warn, e);
-        }
     }
 
     fn recent_recordings(&mut self, ui: &mut Ui) {
@@ -675,7 +465,7 @@ impl VoxApp {
             let found = dir.map_or_else(Vec::new, |d| recordings(&d));
             self.analysis.recent = Some((Instant::now(), found));
         }
-        let chosen = |path: &PathBuf| self.analysis.files.iter().any(|f| &f.path == path);
+        let chosen = |path: &PathBuf| self.analysis.list.holds(path);
         let offered: Vec<(String, String, Vec<PathBuf>)> = self
             .analysis
             .recent
@@ -886,7 +676,7 @@ impl VoxApp {
                 )
                 .clicked();
                 if let Some(why) = &blocked
-                    && !self.analysis.files.is_empty()
+                    && !self.analysis.list.is_empty()
                 {
                     ui.add_space(8.0);
                     ui.add(
@@ -978,7 +768,7 @@ impl VoxApp {
 }
 
 /// Étape en cours, et sa fraction quand elle se compte.
-fn progress_text(progress: Option<&Progress>) -> (String, Option<f32>) {
+pub(super) fn progress_text(progress: Option<&Progress>) -> (String, Option<f32>) {
     let loading = || {
         tr(
             "Chargement du modèle…",
@@ -1030,29 +820,6 @@ fn progress_text(progress: Option<&Progress>) -> (String, Option<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_chosen_address_becomes_its_path() {
-        assert_eq!(
-            file_path("file:///home/a/r%C3%A9union%201.mp4"),
-            Some(PathBuf::from("/home/a/réunion 1.mp4"))
-        );
-        assert_eq!(
-            file_path("file://localhost/tmp/a.wav"),
-            Some(PathBuf::from("/tmp/a.wav"))
-        );
-        assert_eq!(file_path("https://exemple.org/a.wav"), None);
-    }
-
-    #[test]
-    fn a_recording_microphone_is_me_and_a_file_is_added_once() {
-        let mut a = Analysis::default();
-        a.add("/x/séance-2026-12-22-09h34-micro.opus".into());
-        a.add("/x/séance-2026-12-22-09h34-pw-play.opus".into());
-        a.add("/x/séance-2026-12-22-09h34-micro.opus".into());
-        let voices: Vec<Voice> = a.files.iter().map(|f| f.voice).collect();
-        assert_eq!(voices, [Voice::Me, Voice::Them]);
-    }
 
     #[test]
     fn recordings_of_a_folder_are_grouped_by_session_newest_first() {

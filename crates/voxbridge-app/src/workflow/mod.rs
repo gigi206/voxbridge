@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use voxbridge_core::catalog::{self, EngineId, Slot};
-use voxbridge_core::config::{Lang, ServiceConfig, text_endpoint};
+use voxbridge_core::config::{AppConfig, Lang, ServiceConfig, text_endpoint};
 use voxbridge_core::local_translation::pieces;
 use voxbridge_core::stt::SttEvent;
 use voxbridge_core::transcript::{Voice, clock, srt_time};
@@ -85,6 +85,22 @@ pub(crate) struct Setup {
     pub stamp: String,
     /// Pour jouer la voix.
     pub pw: Option<SharedPw>,
+}
+
+impl Setup {
+    /// D'après les réglages ; `folder` remplace le dossier des
+    /// enregistrements, `pw` sert à jouer la voix.
+    pub fn new(cfg: &AppConfig, folder: Option<PathBuf>, pw: Option<SharedPw>) -> Self {
+        Self {
+            services: cfg.services.clone(),
+            speakers_gpu: cfg.subtitles.speakers_gpu,
+            output: cfg.reader.output.clone(),
+            folder: folder.or_else(|| crate::record::folder(&cfg.recording)),
+            format: crate::record::format(&cfg.recording),
+            stamp: chrono::Local::now().format("%Y-%m-%d-%Hh%M").to_string(),
+            pw,
+        }
+    }
 }
 
 #[derive(Debug, Default)]

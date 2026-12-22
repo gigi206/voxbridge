@@ -156,7 +156,7 @@ impl VoxApp {
                 Page::Workflows,
                 icons::FLOW_ARROW,
                 Page::Workflows.label(),
-                false,
+                self.workflows.running(),
             ),
         ];
         ui.add_space(4.0);

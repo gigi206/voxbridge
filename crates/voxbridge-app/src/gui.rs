@@ -34,6 +34,7 @@ mod chain;
 mod conversation_page;
 mod dictation;
 mod dictation_page;
+mod file_list;
 mod keep;
 mod languages;
 mod local_models;
@@ -920,6 +921,7 @@ impl Drop for VoxApp {
         if self.unsaved() {
             let _ = self.save();
         }
+        self.workflows.cancel();
         self.workflows.save(true);
     }
 }
@@ -974,6 +976,7 @@ impl VoxApp {
         self.tray_orders(ctx);
         self.drain_messages(ctx);
         self.poll_analysis(ctx);
+        self.poll_workflow(ctx);
         self.drain_local_models();
         self.drain_reading();
         self.drain_models(ctx);
@@ -1015,6 +1018,7 @@ impl VoxApp {
             || self.incoming.restart_pending
             || self.local_models.downloading()
             || self.reading.running()
+            || self.workflows.running()
             || self.dictation.busy()
             || self.subtitles.busy()
             || self.assistant.busy()

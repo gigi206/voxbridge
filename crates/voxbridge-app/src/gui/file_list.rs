@@ -1,0 +1,323 @@
+//! Liste des fichiers à traiter, et qui y parle : pages « Fichiers » et
+//! « Workflows ». Le sélecteur de fichiers du bureau, ou le chemin tapé quand
+//! il ne répond pas ; les fichiers déposés dans la fenêtre y arrivent aussi.
+
+use std::os::unix::ffi::OsStringExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+use ashpd::desktop::ResponseError;
+use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
+use eframe::egui::{self, RichText, Ui};
+use voxbridge_core::transcript::Voice;
+
+use super::wake;
+use crate::i18n::tr;
+use crate::icons;
+use crate::kit::{self, Button};
+use crate::record::recorded;
+use crate::theme::{self, pal, regular};
+
+enum Picked {
+    Files(Vec<PathBuf>),
+    /// Fenêtre fermée sans rien choisir.
+    Nothing,
+    /// Pas de sélecteur de fichiers sur ce bureau.
+    Unavailable(String),
+}
+
+#[derive(Default)]
+pub(super) struct FileList {
+    files: Vec<(PathBuf, Voice)>,
+    picker: Option<Receiver<Picked>>,
+    no_picker: Option<String>,
+    path_field: String,
+    path_error: Option<String>,
+}
+
+impl FileList {
+    /// Les fichiers choisis, chacun avec qui y parle.
+    pub(super) fn files(&self) -> &[(PathBuf, Voice)] {
+        &self.files
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    pub(super) fn holds(&self, path: &Path) -> bool {
+        self.files.iter().any(|(p, _)| p == path)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.files.clear();
+    }
+
+    /// Ajoute un fichier (une fois) ; le micro d'un enregistrement, c'est
+    /// vous. Vrai s'il est nouveau.
+    pub(super) fn add(&mut self, path: PathBuf) -> bool {
+        if self.holds(&path) {
+            return false;
+        }
+        let mine = recorded(&name_of(&path)).is_some_and(|r| r.mic);
+        let voice = if mine { Voice::Me } else { Voice::Them };
+        self.files.push((path, voice));
+        true
+    }
+
+    /// Réponse du sélecteur ; vrai si des fichiers se sont ajoutés.
+    pub(super) fn poll(&mut self) -> bool {
+        let Some(rx) = &self.picker else {
+            return false;
+        };
+        let mut added = false;
+        match rx.try_recv() {
+            Ok(Picked::Files(files)) => {
+                for file in files {
+                    added |= self.add(file);
+                }
+                self.picker = None;
+            }
+            Ok(Picked::Nothing) | Err(TryRecvError::Disconnected) => self.picker = None,
+            Ok(Picked::Unavailable(why)) => {
+                self.no_picker = Some(why);
+                self.picker = None;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+        added
+    }
+
+    /// Les fichiers, chacun avec qui y parle, puis de quoi en ajouter ;
+    /// `together` se dit à partir de deux. Vrai si la liste a changé.
+    pub(super) fn show(&mut self, ui: &mut Ui, together: &str) -> bool {
+        let p = pal();
+        let mut removed = None;
+        let mut changed = false;
+        kit::group(ui, |ui| {
+            for (i, (path, voice)) in self.files.iter_mut().enumerate() {
+                if i > 0 {
+                    kit::divider(ui);
+                }
+                let folder = path
+                    .parent()
+                    .map_or_else(String::new, |d| d.display().to_string());
+                kit::row(
+                    ui,
+                    icons::FILE_AUDIO,
+                    &name_of(path),
+                    &folder,
+                    260.0,
+                    |ui| {
+                        if kit::button(ui, icons::X, "", Button::Small, true)
+                            .on_hover_text(tr(
+                                "Retirer de la liste",
+                                "Remove from the list",
+                                "从列表中移除",
+                            ))
+                            .clicked()
+                        {
+                            removed = Some(i);
+                        }
+                        changed |= kit::segmented(
+                            ui,
+                            voice,
+                            &[
+                                (Voice::Them, tr("Les autres", "Others", "他人")),
+                                (Voice::Me, tr("Moi", "Me", "我")),
+                            ],
+                        );
+                    },
+                );
+            }
+            if !self.files.is_empty() {
+                kit::divider(ui);
+            }
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(18, 12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let picking = self.picker.is_some();
+                        if kit::button(
+                            ui,
+                            icons::PLUS,
+                            tr("Ajouter un fichier…", "Add a file…", "添加文件…"),
+                            Button::Quiet,
+                            !picking,
+                        )
+                        .clicked()
+                        {
+                            self.picker = Some(pick_files(ui.ctx().clone()));
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(tr(
+                                "ou glissez-le dans la fenêtre",
+                                "or drop it on the window",
+                                "或拖到窗口中",
+                            ))
+                            .font(regular(12.8))
+                            .color(p.sub),
+                        );
+                    });
+                    if let Some(why) = self.no_picker.clone() {
+                        changed |= self.path_entry(ui, &why);
+                    }
+                    if self.files.len() > 1 && !together.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(together).font(regular(12.8)).color(p.faint));
+                    }
+                });
+        });
+        if let Some(i) = removed {
+            self.files.remove(i);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Sans sélecteur de fichiers : le chemin, tapé ou collé ; pourquoi il
+    /// manque, au survol.
+    fn path_entry(&mut self, ui: &mut Ui, why: &str) -> bool {
+        let mut added = false;
+        ui.add_space(8.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(tr(
+                    "Le sélecteur de fichiers de ce bureau ne répond pas : indiquez le chemin.",
+                    "The file chooser of this desktop does not answer: type the path.",
+                    "本桌面的文件选择器没有响应：请输入路径。",
+                ))
+                .font(regular(12.8))
+                .color(pal().faint),
+            )
+            .wrap(),
+        )
+        .on_hover_text(why);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 110.0).max(160.0);
+            let entered = ui
+                .add(
+                    theme::field(&mut self.path_field)
+                        .desired_width(width)
+                        .hint_text("/home/…/reunion.mp4"),
+                )
+                .lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let clicked = kit::button(
+                ui,
+                "",
+                tr("Ajouter", "Add", "添加"),
+                Button::Quiet,
+                !self.path_field.trim().is_empty(),
+            )
+            .clicked();
+            if entered || clicked {
+                let path = PathBuf::from(self.path_field.trim());
+                if path.is_file() {
+                    added = self.add(path);
+                    self.path_field.clear();
+                    self.path_error = None;
+                } else {
+                    self.path_error = Some(
+                        tr(
+                            "Aucun fichier à ce chemin.",
+                            "No file at this path.",
+                            "该路径下没有文件。",
+                        )
+                        .to_owned(),
+                    );
+                }
+            }
+        });
+        if let Some(e) = &self.path_error {
+            kit::callout(ui, pal().warn, e);
+        }
+        added
+    }
+}
+
+pub(super) fn name_of(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Chemin d'une adresse `file://`.
+pub(super) fn file_path(uri: &str) -> Option<PathBuf> {
+    let path = uri.strip_prefix("file://")?;
+    let path = path.strip_prefix("localhost").unwrap_or(path);
+    let bytes: Vec<u8> = percent_encoding::percent_decode_str(path).collect();
+    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+}
+
+/// Le sélecteur de fichiers du bureau.
+async fn ask_files() -> Result<Vec<PathBuf>, ashpd::Error> {
+    let filter = FileFilter::new(tr("Audio et vidéo", "Audio and video", "音频和视频"))
+        .mimetype("audio/*")
+        .mimetype("video/*");
+    let request = SelectedFiles::open_file()
+        .title(tr("Choisir des fichiers", "Choose files", "选择文件"))
+        .modal(true)
+        .multiple(true)
+        .filter(filter)
+        .send()
+        .await?;
+    let files = request.response()?;
+    Ok(files
+        .uris()
+        .iter()
+        .filter_map(|u| file_path(u.as_str()))
+        .collect())
+}
+
+fn pick_files(ctx: egui::Context) -> Receiver<Picked> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let asked = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map_err(|e| e.to_string())
+            .map(|runtime| runtime.block_on(ask_files()));
+        let picked = match asked {
+            Ok(Ok(files)) => Picked::Files(files),
+            Ok(Err(ashpd::Error::Response(ResponseError::Cancelled))) => Picked::Nothing,
+            Ok(Err(e)) => Picked::Unavailable(e.to_string()),
+            Err(e) => Picked::Unavailable(e),
+        };
+        let _ = tx.send(picked);
+        wake(&ctx);
+    });
+    rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chosen_address_becomes_its_path() {
+        assert_eq!(
+            file_path("file:///home/a/r%C3%A9union%201.mp4"),
+            Some(PathBuf::from("/home/a/réunion 1.mp4"))
+        );
+        assert_eq!(
+            file_path("file://localhost/tmp/a.wav"),
+            Some(PathBuf::from("/tmp/a.wav"))
+        );
+        assert_eq!(file_path("https://exemple.org/a.wav"), None);
+    }
+
+    #[test]
+    fn a_recording_microphone_is_me_and_a_file_is_added_once() {
+        let mut list = FileList::default();
+        assert!(list.add("/x/séance-2026-12-22-09h34-micro.opus".into()));
+        assert!(list.add("/x/séance-2026-12-22-09h34-pw-play.opus".into()));
+        assert!(!list.add("/x/séance-2026-12-22-09h34-micro.opus".into()));
+        let voices: Vec<Voice> = list.files().iter().map(|(_, v)| *v).collect();
+        assert_eq!(voices, [Voice::Me, Voice::Them]);
+    }
+}

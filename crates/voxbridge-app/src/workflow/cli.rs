@@ -90,15 +90,7 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
         .then(voxbridge_audio_pw::PwThread::spawn)
         .transpose()?
         .map(|pw| Arc::new(Mutex::new(pw)));
-    let setup = Setup {
-        services: cfg.services.clone(),
-        speakers_gpu: cfg.subtitles.speakers_gpu,
-        output: cfg.reader.output.clone(),
-        folder: folder.or_else(|| crate::record::folder(&cfg.recording)),
-        format: crate::record::format(&cfg.recording),
-        stamp: chrono::Local::now().format("%Y-%m-%d-%Hh%M").to_string(),
-        pw,
-    };
+    let setup = Setup::new(&cfg, folder, pw);
     let started = Instant::now();
     let at = || started.elapsed().as_secs_f64();
     let last = Mutex::new(std::collections::BTreeMap::new());

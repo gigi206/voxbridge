@@ -221,6 +221,18 @@ impl VoxApp {
         self.reading.stop();
         self.reading.error = None;
         self.reading.notice = None;
+        // Un seul flux de voix : une lecture couperait celle du workflow.
+        if self.workflows.speaking() {
+            self.reading.error = Some(
+                tr(
+                    "Un workflow va dire son texte : attendez sa fin ou annulez-le.",
+                    "A workflow is about to say its text: wait for it or cancel it.",
+                    "工作流即将朗读文本：请等待结束或取消。",
+                )
+                .to_owned(),
+            );
+            return;
+        }
         let key = secrets::gemini_api_key().map(|(key, _)| key);
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
