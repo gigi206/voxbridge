@@ -2452,9 +2452,9 @@ impl VoxApp {
                                     "翻译需要下载",
                                 ),
                                 tr(
-                                    "Sans lui, le texte est écrit sans traduction. Une seule fois : ensuite tout reste sur cet ordinateur.",
-                                    "Without it, the text is written untranslated. Only once: then everything stays on this computer.",
-                                    "没有它，文字将不经翻译写出。只需一次：之后全部保留在本机。",
+                                    "Sans ce téléchargement, le texte est écrit sans traduction. Une seule fois : ensuite tout reste sur cet ordinateur.",
+                                    "Without this download, the text is written untranslated. Only once: then everything stays on this computer.",
+                                    "不下载则文字不经翻译写出。只需一次：之后全部保留在本机。",
                                 ),
                             )
                         } else if need == Need::Relay {

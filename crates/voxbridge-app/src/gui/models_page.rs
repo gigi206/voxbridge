@@ -149,9 +149,9 @@ fn about(model: LocalModel) -> &'static str {
             "区分说话人（精确）：持续跟踪声音。",
         ),
         LocalModel::HyMt3 => tr(
-            "Traduit les sous-titres sur cet ordinateur, sur la carte graphique.",
-            "Translates subtitles on this computer, on the graphics card.",
-            "在本机显卡上翻译字幕。",
+            "Traduit du texte (sous-titres, dictée) sur cet ordinateur, sur la carte graphique.",
+            "Translates text (subtitles, dictation) on this computer, on the graphics card.",
+            "在本机显卡上翻译文字（字幕、听写）。",
         ),
         LocalModel::Hibiki(HibikiWeights::Q8) => tr(
             "Traduit votre voix sur cet ordinateur, du français vers l'anglais ; la plus grande version.",
