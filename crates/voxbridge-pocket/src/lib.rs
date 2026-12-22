@@ -162,8 +162,7 @@ fn pinned(language: Language, voice: &str) -> Option<[PinnedFile; 3]> {
 }
 
 fn models_dir() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or(tr!("common.home_folder_not_found"))?;
-    Ok(PathBuf::from(home).join(".cache/voxbridge/models/pocket"))
+    Ok(voxbridge_paths::models_dir("pocket").ok_or(tr!("common.home_folder_not_found"))?)
 }
 
 fn language_dir(language: Language) -> Result<PathBuf, String> {

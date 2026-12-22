@@ -718,10 +718,7 @@ fn unix_now() -> i64 {
 
 /// Appels du jour, gardés dans `~/.local/state/voxbridge/assistant-calls.json`.
 fn calls_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("voxbridge/assistant-calls.json"))
+    voxbridge_paths::state_file("assistant-calls.json")
 }
 
 /// Compte commun à toute l'application (assistant, « Tester », résumés) :
@@ -744,13 +741,8 @@ pub(crate) fn save_calls(calls: &DailyCalls) {
     let (Some(path), Ok(text)) = (calls_path(), serde_json::to_string(calls)) else {
         return;
     };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    // Un compte non gardé ne fait que repartir de plus bas.
+    let _ = voxbridge_paths::write_atomic(&path, text.as_bytes());
 }
 
 #[cfg(test)]

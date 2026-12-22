@@ -85,8 +85,7 @@ pub const DOWNLOAD_SIZE: u64 = VOICE.file.1 + MODEL.1;
 pub const DISK_SIZE: u64 = VOICE.installed;
 
 fn models_dir() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or(tr!("common.home_folder_not_found"))?;
-    Ok(PathBuf::from(home).join(".cache/voxbridge/models/sherpa"))
+    Ok(voxbridge_paths::models_dir("sherpa").ok_or(tr!("common.home_folder_not_found"))?)
 }
 
 /// Dossier de la voix si elle est complète.

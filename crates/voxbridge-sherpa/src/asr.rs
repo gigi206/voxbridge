@@ -212,8 +212,7 @@ impl AsrModel {
 }
 
 fn default_root() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".cache/voxbridge/models/sherpa"))
+    voxbridge_paths::models_dir("sherpa")
 }
 
 /// Lit un WAV et le rend mono 16 kHz (f32).

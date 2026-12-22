@@ -82,10 +82,7 @@ impl Exhausted {
     }
 
     fn path() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-        Some(base.join("voxbridge/gemini-tts-quota.state"))
+        voxbridge_paths::state_file("gemini-tts-quota.state")
     }
 
     fn load() -> Self {
@@ -95,15 +92,9 @@ impl Exhausted {
     }
 
     fn save(&self) {
-        let Some(path) = Self::path() else {
-            return;
-        };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = path.with_extension("state.tmp");
-        if std::fs::write(&tmp, self.format()).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        if let Some(path) = Self::path() {
+            // Perdu, ce compte ne coûte qu'un essai refusé de plus.
+            let _ = voxbridge_paths::write_atomic(&path, self.format().as_bytes());
         }
     }
 }

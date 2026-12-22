@@ -10,12 +10,13 @@
 //! `profiles.toml`, écrit seulement quand on crée, quitte, renomme ou
 //! supprime un profil.
 
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use voxbridge_core::catalog::{self, Activity, Chain, Chains};
 use voxbridge_core::config::AppConfig;
 use voxbridge_core::settings::{self as file, Active, Profile, Profiles, Settings};
+use voxbridge_paths::write_atomic;
 
 use crate::i18n::tr;
 
@@ -249,7 +250,7 @@ fn write_settings(
     active: &Active,
 ) -> Result<(), String> {
     let text = file::to_text(cfg, chains, active).map_err(|e| e.to_string())?;
-    write_atomic(&dir.join(NEW), &text).map_err(|e| e.to_string())
+    write_atomic(&dir.join(NEW), text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Les profils de chaque activité : ceux de `profiles.toml`, et ce qui
@@ -386,7 +387,7 @@ impl ProfileStore {
     fn write(&mut self, dir: &Path, next: Profiles) -> Result<(), String> {
         if next != self.profiles {
             let text = file::profiles_to_text(&next).map_err(|e| e.to_string())?;
-            write_atomic(&dir.join(PROFILES), &text).map_err(|e| e.to_string())?;
+            write_atomic(&dir.join(PROFILES), text.as_bytes()).map_err(|e| e.to_string())?;
             self.unreadable = unreadable_of(&next);
             self.profiles = next;
         }
@@ -526,21 +527,6 @@ impl ProfileStore {
         }
         Ok(())
     }
-}
-
-/// Écriture atomique : fichier temporaire synchronisé puis renommé ; un
-/// plantage laisse l'ancienne version ou la nouvelle, jamais un fichier tronqué.
-pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| io::Error::other("chemin sans dossier"))?;
-    std::fs::create_dir_all(dir)?;
-    let tmp = path.with_extension("toml.tmp");
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, path)?;
-    std::fs::File::open(dir)?.sync_all()
 }
 
 #[cfg(test)]

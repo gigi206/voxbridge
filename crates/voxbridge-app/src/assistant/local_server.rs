@@ -65,19 +65,14 @@ const SERVER_ARCHIVE: PinnedArchive = PinnedArchive {
     installed: 97_208_766,
 };
 
-/// `~/.cache/voxbridge/<sous-dossier>`.
-fn cache(sub: &str) -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/voxbridge").join(sub))
-}
-
 /// Dossier du modèle téléchargé par voxbridge.
 pub fn own_gguf_dir() -> Option<PathBuf> {
-    cache("models/d3-mini")
+    voxbridge_paths::models_dir("d3-mini")
 }
 
 /// Dossier de llama.cpp téléchargé par voxbridge.
 pub fn own_server_dir() -> Option<PathBuf> {
-    cache("llama.cpp/b11815-vulkan")
+    voxbridge_paths::cache_dir("llama.cpp/b11815-vulkan")
 }
 
 /// Modèle téléchargé par voxbridge, complet.
@@ -138,10 +133,7 @@ pub fn foreign_gguf() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("D3_HOME") {
         homes.push(PathBuf::from(home));
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
-    if let Some(data) = data {
+    if let Some(data) = voxbridge_paths::data_home() {
         homes.push(data.join("opencode-guard"));
     }
     homes
@@ -361,10 +353,7 @@ fn nvidia_device(server: &Path) -> Option<String> {
 /// Journal du serveur lancé, `~/.local/state/voxbridge/<nom>.log`
 /// (remplacé à chaque lancement).
 fn log_path(name: &str) -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join(format!("voxbridge/{name}.log")))
+    voxbridge_paths::state_file(format!("{name}.log"))
 }
 
 /// Dernière ligne écrite par le serveur (cause d'un arrêt).

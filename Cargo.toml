@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/voxbridge-i18n", "crates/voxbridge-i18n-macros", "crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-fetch", "crates/voxbridge-sherpa", "crates/voxbridge-pocket", "crates/voxbridge-media", "crates/voxbridge-app"]
+members = ["crates/voxbridge-i18n", "crates/voxbridge-i18n-macros", "crates/voxbridge-core", "crates/voxbridge-gemini", "crates/voxbridge-hibiki", "crates/voxbridge-audio-pw", "crates/voxbridge-fetch", "crates/voxbridge-paths", "crates/voxbridge-sherpa", "crates/voxbridge-pocket", "crates/voxbridge-media", "crates/voxbridge-app"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -14,6 +14,7 @@ voxbridge-i18n = { path = "crates/voxbridge-i18n" }
 voxbridge-i18n-macros = { path = "crates/voxbridge-i18n-macros" }
 voxbridge-core = { path = "crates/voxbridge-core" }
 voxbridge-fetch = { path = "crates/voxbridge-fetch" }
+voxbridge-paths = { path = "crates/voxbridge-paths" }
 voxbridge-sherpa = { path = "crates/voxbridge-sherpa" }
 voxbridge-pocket = { path = "crates/voxbridge-pocket" }
 voxbridge-media = { path = "crates/voxbridge-media" }

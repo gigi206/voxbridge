@@ -459,10 +459,7 @@ async fn bind_shortcuts() -> Result<Bound, String> {
 
 /// Jeton de l'autorisation de frappe (renouvelé à chaque session).
 fn token_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("voxbridge/remote-desktop.token"))
+    voxbridge_paths::state_file("remote-desktop.token")
 }
 
 fn save_token(path: &Path, token: &str) -> std::io::Result<()> {

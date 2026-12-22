@@ -37,7 +37,7 @@ const MAX_TOKENS: u32 = 256;
 
 /// Dossier du modèle téléchargé par voxbridge.
 pub fn own_gguf_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/voxbridge/models/hy-mt3"))
+    voxbridge_paths::models_dir("hy-mt3")
 }
 
 /// Modèle téléchargé, complet.

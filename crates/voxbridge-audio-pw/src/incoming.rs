@@ -11,7 +11,7 @@
 //! l'original et sa relecture.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
@@ -601,10 +601,7 @@ pub fn redirect_state_file() -> Option<PathBuf> {
 }
 
 fn state_file() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("voxbridge/redirect.state"))
+    voxbridge_paths::state_file("redirect.state")
 }
 
 /// Format texte : `sink_serial=<serial>` puis une ligne `stream=<id>` par flux.
@@ -616,18 +613,7 @@ fn save_redirect_state(sink_serial: &str, streams: &BTreeSet<u32>) {
     for id in streams {
         text += &format!("stream={id}\n");
     }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = write_atomic(&path, &text);
-}
-
-/// Fichier temporaire puis renommage : un plantage pendant l'écriture laisse
-/// l'ancienne version, jamais un fichier tronqué (relu au démarrage suivant).
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("state.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    let _ = voxbridge_paths::write_atomic(&path, text.as_bytes());
 }
 
 fn remove_redirect_state() {
@@ -698,22 +684,5 @@ mod tests {
             Some("4515")
         );
         assert_eq!(parse_state("stream=95\n"), None);
-    }
-
-    #[test]
-    fn state_is_replaced_atomically() {
-        let dir = std::env::temp_dir().join(format!("voxbridge-etat-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("redirect.state");
-        write_atomic(&path, "sink_serial=1\n").unwrap();
-        write_atomic(&path, "sink_serial=2\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "sink_serial=2\n");
-        let names: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["redirect.state"]);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

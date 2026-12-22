@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+voxbridge-paths.workspace = true
 voxbridge-core.workspace = true
 voxbridge-fetch.workspace = true
 # candle 0.9.x imposé par moshi : ne pas monter candle-transformers seul.

@@ -12,19 +12,12 @@ use crate::i18n::{Ui, tr, tr_all};
 pub const APP_ID: &str = "io.github.voxbridge";
 const ICON: &str = include_str!("../../../../packaging/voxbridge.svg");
 
-fn data_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-}
-
 pub fn desktop_path() -> Option<PathBuf> {
-    Some(data_home()?.join(format!("applications/{APP_ID}.desktop")))
+    Some(voxbridge_paths::data_home()?.join(format!("applications/{APP_ID}.desktop")))
 }
 
 fn icon_theme() -> Option<PathBuf> {
-    Some(data_home()?.join("icons/hicolor"))
+    Some(voxbridge_paths::data_home()?.join("icons/hicolor"))
 }
 
 fn icon_path() -> Option<PathBuf> {

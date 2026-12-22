@@ -74,13 +74,7 @@ fn pinned(weights: HibikiWeights) -> Option<Pinned> {
 }
 
 fn target_dir(weights: HibikiWeights) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(
-        PathBuf::from(home)
-            .join(".cache/voxbridge/models")
-            .join(weights.hf_repo())
-            .join(pinned(weights)?.revision),
-    )
+    Some(voxbridge_paths::models_dir(weights.hf_repo())?.join(pinned(weights)?.revision))
 }
 
 /// Dossier des poids s'il est complet : tous les fichiers épinglés, à la

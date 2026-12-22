@@ -114,8 +114,7 @@ fn local_lang(args: &TranscribeArgs, kind: LocalAsr) -> Result<String> {
 fn model_dir(args: &TranscribeArgs, model: AsrModel) -> Result<PathBuf> {
     let root = match &args.models_dir {
         Some(dir) => dir.clone(),
-        None => PathBuf::from(std::env::var_os("HOME").context("HOME absent")?)
-            .join(".cache/voxbridge/models/sherpa"),
+        None => voxbridge_paths::models_dir("sherpa").context("HOME absent")?,
     };
     let dir = model.dir_in(&root);
     if !model.complete_in(&dir) {

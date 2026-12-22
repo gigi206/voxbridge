@@ -214,10 +214,7 @@ pub struct ModelCache {
 
 /// `~/.local/state/voxbridge/gemini-models.json` (aucune donnée secrète).
 pub fn cache_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("voxbridge/gemini-models.json"))
+    voxbridge_paths::state_file("gemini-models.json")
 }
 
 pub fn load_cache_from(path: &Path) -> Option<ModelCache> {
@@ -226,12 +223,7 @@ pub fn load_cache_from(path: &Path) -> Option<ModelCache> {
 
 /// Écriture atomique (fichier temporaire puis renommage).
 pub fn save_cache_to(path: &Path, cache: &ModelCache) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(cache)?)?;
-    std::fs::rename(tmp, path)
+    voxbridge_paths::write_atomic(path, serde_json::to_string_pretty(cache)?.as_bytes())
 }
 
 pub fn load_cache() -> Option<ModelCache> {

@@ -7,7 +7,7 @@ use voxbridge_core::workflow::Workflows;
 
 use crate::files::file_error;
 use crate::i18n::tr;
-use crate::settings::write_atomic;
+use voxbridge_paths::write_atomic;
 
 const NAME: &str = "workflows.toml";
 
@@ -27,7 +27,7 @@ impl Store {
         let path =
             path().ok_or_else(|| tr!("workflow_store.no_configuration_folder").to_owned())?;
         let text = self.workflows.to_text()?;
-        write_atomic(&path, &text).map_err(|e| file_error(&path, &e))
+        write_atomic(&path, text.as_bytes()).map_err(|e| file_error(&path, &e))
     }
 }
 

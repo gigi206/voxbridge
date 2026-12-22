@@ -11,6 +11,7 @@ name = "voxbridge"
 path = "src/main.rs"
 
 [dependencies]
+voxbridge-paths.workspace = true
 voxbridge-core.workspace = true
 voxbridge-gemini = { path = "../voxbridge-gemini" }
 voxbridge-audio-pw = { path = "../voxbridge-audio-pw" }

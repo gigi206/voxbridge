@@ -1,0 +1,13 @@
+[package]
+name = "voxbridge-paths"
+description = "Dossiers de voxbridge et écriture sûre d'un fichier, communs à tous les crates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+directories.workspace = true
+
+[lints]
+workspace = true
