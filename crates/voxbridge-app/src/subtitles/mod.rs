@@ -1,7 +1,7 @@
 //! Sous-titres d'une conversation (D4) : l'interlocuteur (son d'une
 //! application, capturé sans toucher à son routage) et moi (micro), chacun
 //! transcrit par son moteur dans un fil à lui. Tout va dans une
-//! [`Transcript`] commune, rapportée à l'horloge de la session : de quoi
+//! [`Transcript`](voxbridge_core::transcript::Transcript) commune, rapportée à l'horloge de la session : de quoi
 //! afficher, exporter, et servir à l'assistant (D5).
 //!
 //! - Un son qui se tarit (application en pause) est complété par du silence
@@ -9,7 +9,7 @@
 //!   l'horloge de la session, même après des pauses, et Gemini ne ferme pas
 //!   sa connexion (60 s sans audio).
 //! - Silero, s'il est installé, donne le début et la fin de chaque prise de
-//!   parole, et découpe les tours envoyés à Gemini ([`GeminiTurns`]) : la
+//!   parole, et découpe les tours envoyés à Gemini ([`GeminiTurns`](voxbridge_gemini::turns::GeminiTurns)) : la
 //!   détection de Gemini décroche sur une parole continue (rien, ou ≈ 10 s
 //!   perdues ; essai du 2026-10-19) et ses fins d'énoncé arrivent ≈ 1,5 s trop
 //!   tard (spike S-i). Sans Silero, Gemini découpe lui-même.
@@ -17,14 +17,14 @@
 //!   des identifiants de segments décalés pour ne rien écraser.
 //! - Plusieurs interlocuteurs (option, voie Interlocuteur) : chaque phrase
 //!   découpée par Silero reçoit une empreinte de voix (TitaNet), regroupée
-//!   avec les voix de la séance ([`Clusters`]) ; Silero coupe alors aux
+//!   avec les voix de la séance ([`Clusters`](voxbridge_core::speakers::Clusters)) ; Silero coupe alors aux
 //!   pauses de 0,15 s, et les tours de Gemini aussi, pour qu'un tour ne
 //!   mêle pas deux voix (spike S-j).
 //!   Distinction « précise » (au choix) : Nemotron 3 Diarization suit les voix
-//!   en continu, ≈ 1 s en retard ([`Diarizer`], [`Turns`]) ; avec un
+//!   en continu, ≈ 1 s en retard ([`Diarizer`](voxbridge_sherpa::diarize::Diarizer), [`Turns`](voxbridge_core::speakers::Turns)) ; avec un
 //!   moteur local, le texte est en plus coupé là où la voix change. Ses voix,
 //!   renumérotées à chaque démarrage, sont rattachées à celles de la séance
-//!   par leur empreinte ([`Bridge`]) si TitaNet est installé.
+//!   par leur empreinte ([`Bridge`](voxbridge_core::speakers::Bridge)) si TitaNet est installé.
 //! - Les voix vivent dans la séance : après un arrêt, une relance retrouve
 //!   leurs numéros et leurs noms.
 //! - Sous-titres traduits (option, voie Interlocuteur) : la traduction en

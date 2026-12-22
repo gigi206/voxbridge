@@ -1,5 +1,5 @@
 //! Éléments de la nouvelle interface, aux couleurs de la palette en service
-//! ([`theme::pal`]) : ils suivent le thème clair ou sombre, contrairement
+//! ([`crate::theme::pal`]) : ils suivent le thème clair ou sombre, contrairement
 //! aux couleurs fixes des pages pas encore refaites.
 
 use eframe::egui::{

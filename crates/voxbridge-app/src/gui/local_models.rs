@@ -50,7 +50,7 @@ pub(super) enum LocalModel {
 
 impl LocalModel {
     /// Ce que demande la traduction locale du son d'une appli (sans la carte),
-    /// hors voix Pocket : [`LocalModel::incoming_voice`].
+    /// hors voix Pocket : [`LocalModel::pocket_voice`].
     pub(super) const INCOMING_LOCAL: [LocalModel; 4] = [
         LocalModel::Asr(AsrModel::Nemotron),
         LocalModel::Asr(AsrModel::Silero),

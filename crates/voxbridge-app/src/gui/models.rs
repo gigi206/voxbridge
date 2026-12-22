@@ -77,7 +77,7 @@ impl ModelList {
             .unwrap_or_else(|| models::label(id))
     }
 
-    /// Modèles lus chez Google, vus du registre ([`catalog::Context`]) ;
+    /// Modèles lus chez Google, vus du registre ([`voxbridge_core::catalog::Context`]) ;
     /// aucun : liste pas encore lue.
     pub(super) fn catalog(&self) -> Option<Vec<voxbridge_core::catalog::GeminiModel>> {
         let cache = self.cache.as_ref()?;

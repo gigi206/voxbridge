@@ -449,7 +449,7 @@ fn serving(c: &Chain, slot: Slot) -> Result<&Step, Unrepresentable> {
 }
 
 /// Modèle de transcription Gemini, s'il sert (en sommeil, il ne s'écrit
-/// pas : la dictée et les sous-titres le partagent, [`Chains::apply`]).
+/// pas : la dictée et les sous-titres le partagent, [`apply`]).
 fn apply_conversation(cfg: &mut AppConfig, c: &Chain) -> Result<(), Unrepresentable> {
     let listen = serving(c, Slot::Listen)?;
     let engine = match listen.pick.engine {
