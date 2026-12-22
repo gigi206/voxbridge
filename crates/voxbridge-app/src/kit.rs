@@ -2,8 +2,8 @@
 //! ([`crate::theme::pal`]) : ils suivent le thème clair ou sombre.
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, Response, RichText, Sense,
-    Stroke, StrokeKind, Ui, pos2, vec2,
+    self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, Response, RichText,
+    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 use crate::i18n::tr;
@@ -464,6 +464,32 @@ pub fn hold_button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: 
     sensing_button(ui, icon, label, kind, enabled, Sense::drag(), Some(id))
 }
 
+/// Le texte d'un bouton, sa police et la place qu'il prend.
+fn button_layout(ui: &Ui, icon: &str, label: &str, kind: Button) -> (String, FontId, Vec2) {
+    let (height, padding, font) = match kind {
+        Button::Quiet | Button::Confirm | Button::Danger => (32.0, 26.0, semibold(13.5)),
+        Button::Small | Button::SmallStop => (26.0, 18.0, regular(12.5)),
+        Button::Primary | Button::Stop => (40.0, 40.0, semibold(15.0)),
+    };
+    // Sans libellé, l'icône seule : des espaces après elle la décentreraient.
+    let text = match (icon.is_empty(), label.is_empty()) {
+        (true, _) => label.to_owned(),
+        (false, true) => icon.to_owned(),
+        (false, false) => format!("{icon}  {label}"),
+    };
+    let width = ui
+        .painter()
+        .layout_no_wrap(text.clone(), font.clone(), pal().text)
+        .size()
+        .x;
+    (text, font, vec2(width + padding, height))
+}
+
+/// La largeur que prendrait ce bouton.
+pub fn button_width(ui: &Ui, icon: &str, label: &str, kind: Button) -> f32 {
+    button_layout(ui, icon, label, kind).2.x
+}
+
 fn sensing_button(
     ui: &mut Ui,
     icon: &str,
@@ -474,32 +500,8 @@ fn sensing_button(
     id: Option<egui::Id>,
 ) -> Response {
     let p = pal();
-    let (height, font) = match kind {
-        Button::Quiet | Button::Confirm | Button::Danger => (32.0, semibold(13.5)),
-        Button::Small | Button::SmallStop => (26.0, regular(12.5)),
-        Button::Primary | Button::Stop => (40.0, semibold(15.0)),
-    };
-    // Sans libellé, l'icône seule : des espaces après elle la décentreraient.
-    let text = match (icon.is_empty(), label.is_empty()) {
-        (true, _) => label.to_owned(),
-        (false, true) => icon.to_owned(),
-        (false, false) => format!("{icon}  {label}"),
-    };
     // Taille d'abord (le texte est réécrit à sa couleur une fois l'état connu).
-    let text_w = ui
-        .painter()
-        .layout_no_wrap(text.clone(), font.clone(), p.text)
-        .size()
-        .x;
-    let size = vec2(
-        text_w
-            + match kind {
-                Button::Quiet | Button::Confirm | Button::Danger => 26.0,
-                Button::Small | Button::SmallStop => 18.0,
-                Button::Primary | Button::Stop => 40.0,
-            },
-        height,
-    );
+    let (text, font, size) = button_layout(ui, icon, label, kind);
     let sense = if enabled { sense } else { Sense::hover() };
     let (rect, resp) = match id {
         Some(id) => {

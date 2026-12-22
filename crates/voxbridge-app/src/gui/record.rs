@@ -19,6 +19,9 @@ use crate::record::{Recorder, Wanted, folder, format, mic_label};
 use crate::subtitles::Source;
 use crate::theme::{self, pal, regular};
 
+/// Ce qui reste libre entre le nom d'une fenêtre et ses boutons.
+const TITLE_GAP: f32 = 16.0;
+
 /// Fenêtre où la question a été posée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Asked {
@@ -136,14 +139,19 @@ impl VoxApp {
     /// voyant avec la durée, qui arrête.
     pub(super) fn record_button(&mut self, ui: &mut Ui, place: Asked) {
         let Some(recorder) = &self.recording.recorder else {
-            let resp = kit::button(
-                ui,
-                icons::RECORD,
-                tr!("gui_record.record_the_sound"),
-                Button::Small,
-                true,
-            )
-            .on_hover_text(tr!("gui_record.keeps_the_sound_being_listened_to"));
+            // Barre étroite (la fenêtre « Séance ») : l'icône seule, le nom
+            // au survol.
+            let name = tr!("gui_record.record_the_sound");
+            let room = ui.available_width() - TITLE_GAP;
+            let fits = kit::button_width(ui, icons::RECORD, name, Button::Small) <= room;
+            let label = if fits { name } else { "" };
+            let about = tr!("gui_record.keeps_the_sound_being_listened_to");
+            let resp = kit::button(ui, icons::RECORD, label, Button::Small, true);
+            let resp = if fits {
+                resp.on_hover_text(about)
+            } else {
+                resp.on_hover_text(format!("{name}\n{about}"))
+            };
             if resp.clicked() {
                 self.recording.asking = Some(place);
             }
