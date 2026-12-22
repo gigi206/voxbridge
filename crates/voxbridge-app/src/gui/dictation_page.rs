@@ -546,15 +546,11 @@ impl VoxApp {
             });
     }
 
-    /// Sous la chaîne : téléchargements, clé, correction, ce qui part en
-    /// ligne ; puis les messages du service.
+    /// Sous la chaîne : téléchargements, clé, correction ; puis les messages
+    /// du service.
     fn dictation_status(&mut self, ui: &mut Ui, ctx: &egui::Context, cs: &ChainState) {
         let p = pal();
-        // Ce qui partira une fois la dictée activée, pas seulement maintenant.
-        let enabled = self.cfg.dictation.enabled;
-        self.cfg.dictation.enabled = true;
         self.chain_status(ui, ctx, cs);
-        self.cfg.dictation.enabled = enabled;
         // Correction allumée mais impossible : le texte part tel quel.
         if let Some((why, no_key)) = self.correction_problem(cs) {
             ui.add_space(6.0);

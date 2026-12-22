@@ -521,6 +521,16 @@ pub fn pocket_part(lang: &crate::config::Lang) -> LocalPart {
 
 /// Tous les usages.
 pub fn usages(cfg: &AppConfig, chains: &Chains) -> Vec<Usage> {
+    all_usages(cfg, chains, cfg.dictation.enabled)
+}
+
+/// [`usages`], la dictée tenue pour activée : sa page dit ce qui partira une
+/// fois qu'elle le sera, correction et traduction comprises.
+pub fn usages_once_dictating(cfg: &AppConfig, chains: &Chains) -> Vec<Usage> {
+    all_usages(cfg, chains, true)
+}
+
+fn all_usages(cfg: &AppConfig, chains: &Chains, dictating: bool) -> Vec<Usage> {
     let g = &cfg.gemini;
     let flow = |engine: EngineKind| match engine {
         EngineKind::Gemini => gemini(&g.model),
@@ -583,19 +593,19 @@ pub fn usages(cfg: &AppConfig, chains: &Chains) -> Vec<Usage> {
         },
         Usage {
             name: DICTATION,
-            active: cfg.dictation.enabled,
+            active: dictating,
             choice: dictation_choice,
             backups: dictation_backups,
         },
         Usage {
             name: DICTATION_FIX,
-            active: cfg.dictation.enabled && correction,
+            active: dictating && correction,
             choice: correction_choice,
             backups: correction_backups,
         },
         Usage {
             name: DICTATION_TRANSLATE,
-            active: cfg.dictation.enabled && translation,
+            active: dictating && translation,
             choice: translation_choice,
             backups: translation_backups,
         },
@@ -1000,6 +1010,22 @@ mod tests {
         cfg.services.clear();
         let u = usages(&cfg, &Chains::from_config(&cfg));
         assert_eq!(find(&u, "Assistant · fiches").choice.sink, Sink::Nowhere);
+    }
+
+    #[test]
+    fn dictation_says_what_will_leave_before_it_is_on() {
+        let mut cfg = AppConfig::default();
+        cfg.dictation.engine = DictationEngine::Nemotron;
+        cfg.dictation.correction = true;
+        let chains = Chains::from_config(&cfg);
+        let page = [DICTATION, DICTATION_FIX, DICTATION_TRANSLATE];
+        let leaves = |list| online_among(list, &cfg.services, &page, |_| true);
+        // Arrêtée, rien ne part ; activée, le texte ira à la correction.
+        assert_eq!(leaves(usages(&cfg, &chains)), Online::default());
+        assert_eq!(
+            leaves(usages_once_dictating(&cfg, &chains)).main,
+            ["Google"]
+        );
     }
 
     #[test]

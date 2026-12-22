@@ -1258,7 +1258,11 @@ impl VoxApp {
         match self.page {
             Page::Voice => sent(self.flow_privacy(Activity::MyVoice)),
             Page::App => sent(self.flow_privacy(Activity::AppAudio)),
-            Page::Dictation => sent(self.online_text(DICTATION_USAGES)),
+            // Avant même « Activer » : ce qui partira en dictant.
+            Page::Dictation => {
+                let list = usages::usages_once_dictating(&self.cfg, &self.chains);
+                sent(self.online_sentence(list, DICTATION_USAGES))
+            }
             Page::Reading => sent(self.online_text(&[usages::READING])),
             // Deux chaînes sur la page (ou la séance en cours) : une seule
             // phrase pour les deux.
