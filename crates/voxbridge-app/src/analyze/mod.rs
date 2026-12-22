@@ -9,6 +9,7 @@ pub(crate) mod cli;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -45,8 +46,8 @@ pub(crate) struct Speakers {
 /// Un son à analyser.
 pub(crate) enum Sound {
     File(PathBuf),
-    /// Une prise au micro (mono, 16 kHz).
-    Take(Vec<f32>),
+    /// Une prise au micro (mono, 16 kHz), partagée avec qui la relancera.
+    Take(Arc<Vec<f32>>),
 }
 
 /// Ce qu'on demande d'analyser.
@@ -312,7 +313,7 @@ pub(crate) fn run(
     let mut sounds = Vec::new();
     for (sound, voice) in &job.sounds {
         let samples = match sound {
-            Sound::Take(samples) => samples.clone(),
+            Sound::Take(samples) => samples.to_vec(),
             Sound::File(path) => {
                 report(Progress::Reading(name_of(path)));
                 let mut samples = Vec::new();

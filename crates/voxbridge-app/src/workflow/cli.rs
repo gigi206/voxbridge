@@ -79,7 +79,7 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
                 true
             })
             .map_err(anyhow::Error::msg)?;
-            Input::Take(samples)
+            Input::Take(Arc::new(samples))
         }
     };
     let live = crate::settings::peek();

@@ -59,7 +59,7 @@ pub(super) struct WorkflowUi {
     /// Prise au micro en cours, et le workflow qu'elle lancera.
     take: Option<(String, MicTake)>,
     /// La dernière prise traitée : relancée sans reparler.
-    last_take: Option<(String, Vec<f32>)>,
+    last_take: Option<(String, Arc<Vec<f32>>)>,
     take_error: Option<String>,
 }
 
@@ -110,6 +110,12 @@ impl WorkflowUi {
     /// Un lancement, ou la prise qui le précède.
     pub(super) fn running(&self) -> bool {
         self.run.is_some() || self.take.is_some()
+    }
+
+    /// Le workflow `id` est pris au micro ou lancé.
+    fn busy(&self, id: &str) -> bool {
+        self.take.as_ref().is_some_and(|(taken, _)| taken == id)
+            || self.run.is_some() && self.results.as_ref().is_some_and(|r| r.id == id)
     }
 
     /// Avant de quitter : arrête le lancement et rend le micro.
@@ -703,7 +709,7 @@ impl VoxApp {
                 let Some((id, take)) = self.workflows.take.take() else {
                     return;
                 };
-                self.run_take(id, take.finish(), ctx);
+                self.run_take(id, Arc::new(take.finish()), ctx);
             }
             TakeOrder::Again => {
                 let Some((id, samples)) = self.workflows.last_take.take() else {
@@ -715,12 +721,18 @@ impl VoxApp {
     }
 
     /// Lance le workflow `id` sur la prise, gardée pour la relancer.
-    fn run_take(&mut self, id: String, samples: Vec<f32>, ctx: &egui::Context) {
+    fn run_take(&mut self, id: String, samples: Arc<Vec<f32>>, ctx: &egui::Context) {
         let Some(w) = self.workflows.list().iter().find(|x| x.id == id).cloned() else {
             return;
         };
+        // Son résultat s'affiche, même si on en regardait un autre.
+        self.workflows.selected = Some(id.clone());
         self.workflows.last_take = Some((id, samples.clone()));
-        self.start_workflow(&w, Input::Take(samples), ctx);
+        // Une lecture a pu démarrer pendant la prise : elle est gardée, et la
+        // page dit pourquoi le workflow attend.
+        if self.workflow_blocked(&w).is_none() {
+            self.start_workflow(&w, Input::Take(samples), ctx);
+        }
     }
 
     /// Où en est le lancement, et sa fraction quand elle se compte.
@@ -972,8 +984,19 @@ impl VoxApp {
                     "Delete this workflow",
                     "删除此工作流",
                 );
-                if kit::button(ui, icons::TRASH, "", Button::Small, editable)
+                // Lancé ou pris au micro : il se supprime après.
+                let busy = self.workflows.busy(&edited.id);
+                if kit::button(ui, icons::TRASH, "", Button::Small, editable && !busy)
                     .on_hover_text(delete)
+                    .on_disabled_hover_text(if busy {
+                        tr(
+                            "Annulez d'abord ce workflow.",
+                            "Cancel this workflow first.",
+                            "请先取消此工作流。",
+                        )
+                    } else {
+                        delete
+                    })
                     .clicked()
                 {
                     self.workflows.deleting = true;

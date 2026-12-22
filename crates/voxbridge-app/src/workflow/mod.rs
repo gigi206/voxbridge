@@ -7,6 +7,7 @@ pub(crate) mod cli;
 pub(crate) mod store;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -41,7 +42,7 @@ pub(crate) enum Input {
     /// Des fichiers, avec qui y parle.
     Files(Vec<(PathBuf, Voice)>),
     /// Une prise au micro (mono, 16 kHz).
-    Take(Vec<f32>),
+    Take(Arc<Vec<f32>>),
     Text(String),
 }
 
