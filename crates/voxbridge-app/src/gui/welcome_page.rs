@@ -29,6 +29,18 @@ const LOCAL: [Activity; 4] = [
 /// Marge intérieure d'une carte.
 const CARD_MARGIN: f32 = 22.0;
 
+/// Largeur à partir de laquelle les deux cartes tiennent côte à côte (une
+/// petite fenêtre, barre repliée, en est là).
+const SIDE_BY_SIDE: f32 = 720.0;
+
+/// Hauteurs d'une carte, sans ses espaces d'alignement.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Heights {
+    /// Jusqu'aux deux phrases d'introduction comprises.
+    intro: f32,
+    card: f32,
+}
+
 /// L'accueil se montre au lancement tant que rien n'est prêt : ni clé, ni
 /// modèle sur cet ordinateur, ni service ajouté, et pas encore passé.
 pub(super) fn should_welcome(welcomed: bool, key: bool, models: bool, services: bool) -> bool {
@@ -42,8 +54,8 @@ pub(super) struct WelcomeUi {
     /// Modèles lancés par « sur cet ordinateur » (leurs lignes restent,
     /// cochées une fois là).
     chosen: Option<Vec<LocalModel>>,
-    /// Hauteur de chaque carte sans son espace vide (image précédente).
-    naturals: [f32; 2],
+    /// Hauteurs de chaque carte (image précédente).
+    heights: [Heights; 2],
     /// « Sur cet ordinateur » a éteint l'assistant faute de clé : une clé
     /// enregistrée ensuite le rallume.
     assistant_off: bool,
@@ -198,37 +210,46 @@ impl VoxApp {
             });
         });
         ui.add_space(26.0);
-        // Côte à côte, les deux cartes prennent la hauteur de la plus haute
-        // (mesurée à l'image précédente) : leurs boutons s'alignent en bas.
-        let side_by_side = ui.available_width() >= 820.0;
-        let naturals = self.welcome.naturals;
-        let tallest = naturals[0].max(naturals[1]);
-        let filler = |i: usize| {
-            if side_by_side {
-                (tallest - naturals[i]).max(0.0)
+        // Côte à côte, les deux cartes s'alignent sur la plus haute (mesurée à
+        // l'image précédente) : leurs boutons sont à la même hauteur.
+        let side_by_side = ui.available_width() >= SIDE_BY_SIDE;
+        let heights = self.welcome.heights;
+        // Fenêtre basse : le bouton suit l'introduction, qu'on égalise.
+        let intro_pad = |i: usize| {
+            if side_by_side && super::short_window(ctx) {
+                heights[0].intro.max(heights[1].intro) - heights[i].intro
             } else {
                 0.0
             }
         };
-        let (fill_online, fill_local) = (filler(0), filler(1));
+        let body = |i: usize| heights[i].card + intro_pad(i);
+        let pad = |i: usize| Heights {
+            intro: intro_pad(i),
+            card: if side_by_side {
+                (body(0).max(body(1)) - body(i)).max(0.0)
+            } else {
+                0.0
+            },
+        };
+        let (pad_online, pad_local) = (pad(0), pad(1));
         let measured = if side_by_side {
             ui.columns_const(|[left, right]| {
                 [
-                    self.online_card(left, fill_online),
-                    self.local_card(right, ctx, fill_local),
+                    self.online_card(left, pad_online),
+                    self.local_card(right, ctx, pad_local),
                 ]
             })
         } else {
-            let online = self.online_card(ui, 0.0);
+            let online = self.online_card(ui, Heights::default());
             ui.add_space(16.0);
-            [online, self.local_card(ui, ctx, 0.0)]
+            [online, self.local_card(ui, ctx, Heights::default())]
         };
         if measured
             .iter()
-            .zip(naturals)
-            .any(|(a, b)| (a - b).abs() > 0.5)
+            .zip(heights)
+            .any(|(a, b)| (a.card - b.card).abs() > 0.5 || (a.intro - b.intro).abs() > 0.5)
         {
-            self.welcome.naturals = measured;
+            self.welcome.heights = measured;
             ctx.request_repaint();
         }
         ui.add_space(22.0);
@@ -245,9 +266,11 @@ impl VoxApp {
         });
     }
 
-    /// Une carte : pastille de l'icône teintée d'`accent`, titre et
-    /// badge ; `body`, puis `filler` points vides, puis `footer` (le
-    /// bouton). Rend sa hauteur sans `filler`.
+    /// Une carte : pastille de l'icône teintée d'`accent`, titre et badge ;
+    /// les deux phrases d'`intro`, `list`, puis `footer` (le bouton). Fenêtre
+    /// basse : le bouton suit les phrases et le détail vient dessous, les
+    /// deux choix se voient sans défiler. `pad` aligne les deux cartes ; rend
+    /// les hauteurs sans lui.
     #[allow(clippy::too_many_arguments)]
     fn welcome_card(
         ui: &mut Ui,
@@ -255,51 +278,71 @@ impl VoxApp {
         accent: egui::Color32,
         title: &str,
         badge: Badge,
-        filler: f32,
-        body: impl FnOnce(&mut Ui),
+        intro: [&str; 2],
+        pad: Heights,
+        list: impl FnOnce(&mut Ui),
         footer: impl FnOnce(&mut Ui),
-    ) -> f32 {
+    ) -> Heights {
         let p = pal();
-        egui::Frame::new()
+        let short = super::short_window(ui.ctx());
+        let mut intro_height = 0.0;
+        let card = egui::Frame::new()
             .fill(p.surface)
             .stroke(Stroke::new(1.0, p.border))
             .corner_radius(CornerRadius::same(14))
             .inner_margin(Margin::same(CARD_MARGIN as i8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                    ui.painter().rect_filled(
-                        rect,
-                        CornerRadius::same(10),
-                        kit::mix(p.surface, accent, 0.16),
-                    );
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        icon,
-                        regular(21.0),
-                        accent,
-                    );
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(title).font(semibold(18.0)).color(p.text));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        badge.show(ui);
+                // Les colonnes justifient leur texte : ici, à gauche.
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(10),
+                            kit::mix(p.surface, accent, 0.16),
+                        );
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            icon,
+                            regular(21.0),
+                            accent,
+                        );
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(title).font(semibold(18.0)).color(p.text));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            badge.show(ui);
+                        });
                     });
+                    ui.add_space(14.0);
+                    lead(ui, intro[0], intro[1]);
+                    intro_height = ui.min_rect().height();
+                    ui.add_space(pad.intro);
+                    if short {
+                        footer(ui);
+                        ui.add_space(14.0);
+                        list(ui);
+                        ui.add_space(pad.card);
+                    } else {
+                        list(ui);
+                        ui.add_space(pad.card);
+                        ui.add_space(10.0);
+                        footer(ui);
+                    }
                 });
-                ui.add_space(14.0);
-                body(ui);
-                ui.add_space(filler);
-                footer(ui);
             })
             .response
             .rect
-            .height()
-            - filler
+            .height();
+        Heights {
+            intro: intro_height,
+            card: card - pad.card - pad.intro,
+        }
     }
 
     /// En ligne : chaque activité y marche ; la clé, puis « Commencer ».
-    fn online_card(&mut self, ui: &mut Ui, filler: f32) -> f32 {
+    fn online_card(&mut self, ui: &mut Ui, pad: Heights) -> Heights {
         let p = pal();
         let badge = Badge::new(icons::CLOUD, "Google", p.cloud);
         let title = tr!("welcome_page.online_with_google");
@@ -308,16 +351,15 @@ impl VoxApp {
             (Some(_), Some(plan)) => plan.local.iter().map(|(a, _)| *a).collect(),
             _ => Vec::new(),
         };
-        let body = |ui: &mut Ui| {
-            lead(
-                ui,
-                if here.is_empty() {
-                    tr!("welcome_page.the_most_accurate_in_our_tests")
-                } else {
-                    tr!("welcome_page.a_key_adds_what_doesnt_run")
-                },
-                tr!("welcome_page.your_voice_and_your_texts_are"),
-            );
+        let intro = [
+            if here.is_empty() {
+                tr!("welcome_page.the_most_accurate_in_our_tests")
+            } else {
+                tr!("welcome_page.a_key_adds_what_doesnt_run")
+            },
+            tr!("welcome_page.your_voice_and_your_texts_are"),
+        ];
+        let list = |ui: &mut Ui| {
             for activity in ROWS {
                 let (icon, name) = row_name(activity);
                 let end = if activity.is_some_and(|a| here.contains(&a)) {
@@ -380,20 +422,21 @@ impl VoxApp {
             p.cloud,
             title,
             badge,
-            filler,
-            body,
+            intro,
+            pad,
+            list,
             footer,
         )
     }
 
     /// Sur cet ordinateur : ce qui y passe (et avec quoi), ce qui reste en
     /// ligne, les modèles à télécharger, puis le bouton.
-    fn local_card(&mut self, ui: &mut Ui, ctx: &egui::Context, filler: f32) -> f32 {
+    fn local_card(&mut self, ui: &mut Ui, ctx: &egui::Context, pad: Heights) -> Heights {
         let p = pal();
         let badge = Badge::new(icons::DESKTOP, tr!("welcome_page.local"), p.local);
         let title = tr!("welcome_page.on_this_computer_2");
         let Some(plan) = self.welcome.plan.take() else {
-            return 0.0;
+            return Heights::default();
         };
         let chosen = self.welcome.chosen.clone();
         let models = chosen.clone().unwrap_or_else(|| plan.models.clone());
@@ -406,24 +449,22 @@ impl VoxApp {
         let mut retry = false;
         let mut start: Option<Page> = None;
         let key = plan.key;
-        let body = |ui: &mut Ui| {
-            if key {
-                lead(
-                    ui,
-                    tr!("welcome_page.what_can_runs_here_the_rest"),
-                    tr!("welcome_page.the_models_are_downloaded_only_once"),
-                );
-            } else {
-                lead(
-                    ui,
-                    tr!("common.nothing_leaves_this_computer"),
-                    tr!("welcome_page.the_models_are_downloaded_only_once_2"),
-                );
-            }
+        let intro = if key {
+            [
+                tr!("welcome_page.what_can_runs_here_the_rest"),
+                tr!("welcome_page.the_models_are_downloaded_only_once"),
+            ]
+        } else {
+            [
+                tr!("welcome_page.what_runs_here_stays_here"),
+                tr!("welcome_page.the_models_are_downloaded_only_once_2"),
+            ]
+        };
+        let list = |ui: &mut Ui| {
             let (online, online_color) = if key {
                 (tr!("welcome_page.with_your_key"), p.cloud)
             } else {
-                (tr!("welcome_page.stays_online"), p.faint)
+                (tr!("welcome_page.needs_a_key"), p.faint)
             };
             for activity in ROWS {
                 let (icon, name) = row_name(activity);
@@ -488,7 +529,6 @@ impl VoxApp {
             }
         };
         let footer = |ui: &mut Ui| {
-            ui.add_space(14.0);
             if chosen.is_none() {
                 let label = if total > 0 {
                     format!("{} · {}", tr!("common.download_all"), i18n::size(total))
@@ -553,8 +593,9 @@ impl VoxApp {
             p.local,
             title,
             badge,
-            filler,
-            body,
+            intro,
+            pad,
+            list,
             footer,
         );
         if go {
