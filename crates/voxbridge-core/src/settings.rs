@@ -678,16 +678,18 @@ mod tests {
             round_trips(&cfg);
         }
         round_trips(&AppConfig::default());
-        for (language, theme) in
-            InterfaceLanguage::choices().zip(ThemeChoice::ALL.into_iter().cycle())
-        {
+        for (language, theme) in InterfaceLanguage::choices().zip(
+            [ThemeChoice::Auto, ThemeChoice::Light, ThemeChoice::Dark]
+                .into_iter()
+                .cycle(),
+        ) {
             let mut cfg = AppConfig::default();
             cfg.interface.language = language;
             cfg.interface.theme = theme;
             round_trips(&cfg);
         }
-        for size in OverlaySize::ALL {
-            for position in OverlayPosition::ALL {
+        for size in [OverlaySize::Small, OverlaySize::Medium, OverlaySize::Large] {
+            for position in [OverlayPosition::Bottom, OverlayPosition::Top] {
                 let mut cfg = AppConfig::default();
                 cfg.interface.overlay.size = size;
                 cfg.interface.overlay.position = position;

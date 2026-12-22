@@ -335,7 +335,7 @@ fn run(
         EngineIo {
             side,
             input: in_consumer,
-            output: OutputSink::new(out_producer, caps.output_rate),
+            output: OutputSink::new(out_producer),
         },
         events_tx,
     ) {
@@ -545,15 +545,13 @@ pub fn hibiki_weights_present(weights: HibikiWeights) -> bool {
 #[cfg(feature = "hibiki")]
 fn hibiki_engine(cfg: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
     use voxbridge_hibiki::model::{HibikiFiles, TranslatorOptions};
-    use voxbridge_hibiki::worker::{DeviceChoice, HibikiEngine, check_realtime_device};
+    use voxbridge_hibiki::worker::HibikiEngine;
 
-    let device = DeviceChoice::Cuda(0);
-    check_realtime_device(device).map_err(anyhow::Error::msg)?;
     let dir = voxbridge_hibiki::weights::local_dir(cfg.hibiki.weights)
         .context(crate::i18n::tr!("flows.hibiki_weights_missing"))?;
     Ok(Box::new(HibikiEngine {
         files: HibikiFiles::from_dir(&dir)?,
-        device,
+        gpu: 0,
         options: TranslatorOptions {
             cfg_alpha: f64::from(cfg.hibiki.cfg_alpha),
             ..TranslatorOptions::default()

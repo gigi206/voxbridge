@@ -74,10 +74,6 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 }
 
 impl Clusters {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Attribue une phrase de `seconds` secondes, d'empreinte `embedding`.
     pub fn assign(&mut self, embedding: &[f32], seconds: f64) -> Assignment {
         let best = self
@@ -109,11 +105,6 @@ impl Clusters {
             cluster: pick as u32,
             confirmed_now,
         }
-    }
-
-    /// Voix confirmées.
-    pub fn confirmed(&self) -> usize {
-        self.centres.iter().filter(|c| c.confirmed).count()
     }
 
     /// Voix confirmée la plus proche de l'empreinte `print`, hors `taken` :
@@ -515,6 +506,13 @@ impl Turns {
 mod tests {
     use super::*;
 
+    impl Clusters {
+        /// Voix confirmées.
+        fn confirmed(&self) -> usize {
+            self.centres.iter().filter(|c| c.confirmed).count()
+        }
+    }
+
     const S: usize = STT_RATE as usize;
 
     #[test]
@@ -566,7 +564,7 @@ mod tests {
 
     #[test]
     fn distinct_voices_get_distinct_clusters() {
-        let mut c = Clusters::new();
+        let mut c = Clusters::default();
         assert_eq!(c.assign(&voice(0, 0.1), 2.0).cluster, 0);
         assert_eq!(c.assign(&voice(1, 0.1), 2.0).cluster, 1);
         assert_eq!(c.assign(&voice(0, 0.2), 1.5).cluster, 0);
@@ -576,20 +574,20 @@ mod tests {
 
     #[test]
     fn a_short_phrase_never_creates_a_voice_nor_moves_a_centre() {
-        let mut c = Clusters::new();
+        let mut c = Clusters::default();
         c.assign(&voice(0, 0.0), 2.0);
         // Voix inconnue mais phrase courte : donnée à la voix la plus proche.
         assert_eq!(c.assign(&voice(1, 0.0), 0.6).cluster, 0);
         // Le centre n'a pas bougé : une phrase longue de la voix 1 en crée une.
         assert_eq!(c.assign(&voice(1, 0.0), 1.2).cluster, 1);
         // Première phrase de la session, même courte : elle ouvre une voix.
-        let mut c = Clusters::new();
+        let mut c = Clusters::default();
         assert_eq!(c.assign(&voice(3, 0.0), 0.5).cluster, 0);
     }
 
     #[test]
     fn a_remembered_voice_is_recognized_but_never_twice() {
-        let mut c = Clusters::new();
+        let mut c = Clusters::default();
         let a = c.fresh();
         let b = c.fresh();
         // Sans empreinte, personne n'est reconnu.
@@ -612,7 +610,7 @@ mod tests {
 
     #[test]
     fn the_main_print_is_the_most_heard_voice() {
-        let mut c = Clusters::new();
+        let mut c = Clusters::default();
         assert!(c.main().is_none());
         c.assign(&voice(0, 0.0), 2.0);
         c.assign(&voice(1, 0.0), 4.0);
@@ -707,7 +705,7 @@ mod tests {
 
     #[test]
     fn a_tracked_voice_keeps_its_number_from_one_restart_to_the_next() {
-        let mut known = Clusters::new();
+        let mut known = Clusters::default();
         // Relance 1 : A (voix suivie 0) puis B (1), 6 s chacune.
         let first = run(
             &mut known,
@@ -748,7 +746,7 @@ mod tests {
 
     #[test]
     fn an_undecided_voice_is_written_as_unknown_never_as_its_neighbour() {
-        let mut known = Clusters::new();
+        let mut known = Clusters::default();
         // A parle 6 s (reconnue) ; B ne dit qu'une réponse brève de 2 s.
         let done = run(&mut known, &[(0.0, 6.0, 0, 0), (6.0, 8.0, 1, 1)], true);
         let (a, b) = (of(&done, 0), of(&done, 1));
@@ -759,7 +757,7 @@ mod tests {
 
     #[test]
     fn a_voice_waits_under_a_provisional_number() {
-        let mut known = Clusters::new();
+        let mut known = Clusters::default();
         let world = World::new(&[(0.0, 4.0, 0)]);
         let mut tracker = Turns::default();
         let mut bridge = Bridge::new(true);
@@ -782,7 +780,7 @@ mod tests {
 
     #[test]
     fn a_voice_is_confirmed_after_five_seconds() {
-        let mut c = Clusters::new();
+        let mut c = Clusters::default();
         assert!(!c.assign(&voice(0, 0.0), 2.0).confirmed_now);
         assert!(!c.assign(&voice(0, 0.0), 2.5).confirmed_now);
         assert_eq!(c.confirmed(), 0);

@@ -1568,7 +1568,6 @@ endless_model_list = "模型列表没有结尾"
 [gemini_session]
 invalid_websocket_request = "WebSocket 请求无效：{e}"
 websocket_connection = "WebSocket 连接：{e}"
-connection_closed_without_a_reason = "连接无故关闭"
 api_key_not_valid_in_an = "API 密钥无法用作 HTTP 标头"
 
 [gemini_stt]
@@ -1651,7 +1650,6 @@ mic_label = "麦克风"
 stopped_unexpectedly = "{path}：意外停止"
 
 [hibiki]
-needs_a_graphics_card = "仅用处理器时 Hibiki 跟不上实时速度：需要 NVIDIA 显卡（CUDA）。"
 graphics_card_unavailable = "显卡 {i} 不可用：{e}"
 loading_failed = "加载 Hibiki 失败：{e}"
 translation_failed = "Hibiki 翻译中断：{e}"

@@ -8,7 +8,6 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use moshi::candle::Device;
-use voxbridge_core::config::EngineKind;
 use voxbridge_core::engine::{
     EngineError, EngineEvent, EngineIo, EngineStatus, SessionControl, TranslationEngine,
     spawn_session,
@@ -26,24 +25,14 @@ const POLL: Duration = Duration::from_millis(2);
 /// la remplacent, sinon la traduction en cours resterait bloquée.
 const INPUT_GRACE: Duration = Duration::from_millis(300);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeviceChoice {
-    Cuda(usize),
-    /// Environ 3 fois trop lent pour le temps réel (spike S-b1) : tests seulement.
-    Cpu,
-}
-
 pub struct HibikiEngine {
     pub files: HibikiFiles,
-    pub device: DeviceChoice,
+    /// Carte graphique CUDA (le processeur est trop lent pour le temps réel).
+    pub gpu: usize,
     pub options: TranslatorOptions,
 }
 
 impl TranslationEngine for HibikiEngine {
-    fn kind(&self) -> EngineKind {
-        EngineKind::Hibiki
-    }
-
     fn start(
         self: Box<Self>,
         io: EngineIo,
@@ -75,12 +64,10 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
     });
 
     // Le contexte CUDA reste dans ce thread : chargement ici, pas ailleurs.
-    let device = match engine.device {
-        DeviceChoice::Cuda(i) => match Device::new_cuda(i) {
-            Ok(d) => d,
-            Err(e) => return fail(tr!("hibiki.graphics_card_unavailable")),
-        },
-        DeviceChoice::Cpu => Device::Cpu,
+    let i = engine.gpu;
+    let device = match Device::new_cuda(i) {
+        Ok(d) => d,
+        Err(e) => return fail(tr!("hibiki.graphics_card_unavailable")),
     };
     let mut translator = match Translator::load(&engine.files, &device, engine.options) {
         Ok(t) => t,
@@ -142,7 +129,7 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
         let now = Instant::now();
         tap.input(&frame, now);
         let started = Instant::now();
-        let mut out = match translator.step(&frame) {
+        let out = match translator.step(&frame) {
             Ok(out) => out,
             Err(e) => return fail(tr!("hibiki.translation_failed")),
         };
@@ -164,9 +151,9 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
             // d'audio : du silence garde la sortie au rythme de l'entrée (sinon
             // 160 ms manquent et le tampon de sortie se vide, vu en endurance J1).
             silence.fill(0.0);
-            io.output.write(&mut silence);
+            io.output.write(&silence);
         } else {
-            io.output.write(&mut out.audio);
+            io.output.write(&out.audio);
         }
         if let Some(event) = tap.levels(Instant::now()) {
             emit(event);
@@ -176,12 +163,4 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
         side,
         status: EngineStatus::Stopped,
     });
-}
-
-/// Refuse le CPU pour le temps réel (temps par pas ≈ 3 × le budget de 80 ms).
-pub fn check_realtime_device(device: DeviceChoice) -> Result<(), String> {
-    match device {
-        DeviceChoice::Cuda(_) => Ok(()),
-        DeviceChoice::Cpu => Err(tr!("hibiki.needs_a_graphics_card").into()),
-    }
 }

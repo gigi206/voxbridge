@@ -18,7 +18,7 @@
 use std::collections::VecDeque;
 use std::sync::mpsc;
 
-use voxbridge_core::config::{EngineKind, Lang, Side};
+use voxbridge_core::config::{Lang, Side};
 use voxbridge_core::engine::{
     EngineEvent, EngineIo, EngineStatus, SessionControl, TranscriptKind, TranslationEngine,
 };
@@ -321,7 +321,7 @@ impl Translation {
         let io = EngineIo {
             side: Side::Incoming,
             input: engine_input,
-            output: OutputSink::new(engine_output, EngineKind::Gemini.caps().output_rate),
+            output: OutputSink::new(engine_output),
         };
         let session = engine.start(io, tx).map_err(|e| e.to_string())?;
         Ok(Self {

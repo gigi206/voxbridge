@@ -19,7 +19,7 @@ use crate::streams;
 use crate::thread::{AudioError, Keepalive, NodeInfo};
 
 /// Début du nom des nœuds de capture des écoutes (suivi de leur numéro).
-pub const SUBTITLE_CAPTURE_NODE: &str = "voxbridge_subtitle_capture";
+const SUBTITLE_CAPTURE_NODE: &str = "voxbridge_subtitle_capture";
 
 /// Liens de chaque port de sortie de l'application vers les entrées du nœud
 /// de capture `node_name` (canal par canal ; mono ou canal inconnu : vers tous).

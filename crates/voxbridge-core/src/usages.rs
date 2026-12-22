@@ -740,6 +740,17 @@ mod tests {
         TriageProtocol,
     };
 
+    impl DictationEngine {
+        /// Moteur local correspondant (aucun pour Gemini).
+        fn local(self) -> Option<LocalAsr> {
+            match self {
+                DictationEngine::Gemini => None,
+                DictationEngine::Cohere => Some(LocalAsr::Cohere),
+                DictationEngine::Nemotron => Some(LocalAsr::Nemotron),
+            }
+        }
+    }
+
     /// Logique d'avant (onglets), gardée comme référence.
     fn old_dictation(d: &DictationConfig, m: LocalPart) -> bool {
         let to = |k: LocalAsr| match k {

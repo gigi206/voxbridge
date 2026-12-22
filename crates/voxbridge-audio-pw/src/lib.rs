@@ -13,9 +13,9 @@ mod streams;
 mod thread;
 mod virtual_mic;
 
-pub use app_capture::{AppCaptureStats, SUBTITLE_CAPTURE_NODE};
+pub use app_capture::AppCaptureStats;
 pub use incoming::{IncomingSetup, IncomingStats, REDIRECT_SINK, redirect_state_file};
 pub use mic::CaptureStats;
-pub use speech::{SPEECH_NODE_NAME, SpeechStats};
-pub use thread::{AppCapture, AudioError, NodeInfo, PwThread};
+pub use speech::SpeechStats;
+pub use thread::{AudioError, NodeInfo, PwThread};
 pub use virtual_mic::PlayoutCounters;

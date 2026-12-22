@@ -11,8 +11,7 @@ fn the_assistant_is_asked_to_answer_in_german() {
         assist::cards_body("x", false),
         assist::chat_cards_body("m", "x"),
         assist::anthropic_cards_body("m", "x"),
-        assist::ask_body("x", false),
-        assist::chat_ask_body("m", "x"),
+        assist::ask_system(),
     ] {
         assert!(body.contains("en allemand"), "{body}");
         assert!(!body.contains("en français"), "{body}");

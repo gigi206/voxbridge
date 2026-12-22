@@ -477,7 +477,7 @@ mod tests {
 
     #[test]
     fn the_two_latest_arrivals_are_shown_oldest_first() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let both = [THEM, ME];
         assert!(select(&[view(&t, &both, OnScreen::Translation)]).is_empty());
         final_text(&mut t, THEM, 1, "un", 3.0);
@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn an_old_sentence_is_not_shown_with_a_new_one() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         final_text(&mut t, THEM, 1, "ancienne", 3.0);
         final_text(&mut t, THEM, 2, "nouvelle", 3.0 + RECENT + 1.0);
         assert_eq!(
@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn a_final_text_replaces_its_partial() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let partial = SttEvent::Partial {
             id: 4,
             text: "bonjour à".into(),
@@ -534,7 +534,7 @@ mod tests {
     #[test]
     fn nothing_from_before_the_page_started_is_shown() {
         // La séance garde les phrases d'un arrêt à l'autre.
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         final_text(&mut t, THEM, 1, "avant l'arrêt", 3.0);
         let mut v = view(&t, &[THEM], OnScreen::Translation);
         v.since = 4.0;
@@ -560,9 +560,9 @@ mod tests {
 
     #[test]
     fn my_voice_and_the_app_alternate_in_one_place() {
-        let mut mine = Transcript::new();
+        let mut mine = Transcript::default();
         mine.open(MY_VOICE, true);
-        let mut app = Transcript::new();
+        let mut app = Transcript::default();
         app.open(APP, true);
         translated(&mut app, APP, 0, "Bonjour.", "Hello.", 2.0);
         translated(
@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn the_heard_text_waiting_for_its_sentence_shows_above_it() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.open(APP, true);
         // Traduction finie, son texte d'origine pas encore rattaché.
         final_text(&mut t, APP, 0, "Il est vrai", 2.0);

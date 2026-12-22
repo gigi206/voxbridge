@@ -373,7 +373,7 @@ mod tests {
     }
 
     fn conversation() -> Transcript {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         for (i, (c, text)) in [
             (0, "On part lundi."),
             (1, "Je réserve le train."),
@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn nothing_to_ask_without_text() {
-        assert_eq!(summary(&Transcript::new()), None);
+        assert_eq!(summary(&Transcript::default()), None);
         assert_eq!(question(&conversation(), "  "), None);
     }
 

@@ -761,10 +761,6 @@ impl Step {
         std::iter::once(&self.pick).chain(&self.backups)
     }
 
-    pub fn role(&self) -> Role {
-        self.slot.role()
-    }
-
     /// Relais qui prennent vraiment la main : derrière un moteur de cette
     /// machine, ceux de l'écoute et de la voix dorment (ils ne relaient
     /// qu'un moteur en ligne).

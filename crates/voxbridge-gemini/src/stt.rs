@@ -127,9 +127,6 @@ impl GeminiStt {
     pub fn end(&self) {
         let _ = self.tx.send(Cmd::End);
     }
-
-    /// Arrêt : la session est fermée, le thread se termine seul.
-    pub fn stop(self) {}
 }
 
 impl Drop for GeminiStt {

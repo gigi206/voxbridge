@@ -406,11 +406,6 @@ impl Streaming {
         }
     }
 
-    /// Rien en attente de traduction.
-    pub fn idle(&self) -> bool {
-        self.jobs.is_empty() && self.tail.is_none()
-    }
-
     fn freeze(&mut self, id: u64, sentence: String) {
         let s = self.segments.entry(id).or_default();
         let prefix = if !s.tail_tr.is_empty() && sentence.starts_with(&s.tail_src) {
@@ -622,6 +617,13 @@ impl Streaming {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Streaming {
+        /// Rien en attente de traduction.
+        fn idle(&self) -> bool {
+            self.jobs.is_empty() && self.tail.is_none()
+        }
+    }
 
     fn partial(id: u64, text: &str) -> SttEvent {
         SttEvent::Partial {

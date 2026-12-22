@@ -83,7 +83,7 @@ fn cards_system() -> String {
 }
 
 /// [`ASK_SYSTEM`] dans la langue de l'interface.
-fn ask_system() -> String {
+pub fn ask_system() -> String {
     i18n::in_answer_language(ASK_SYSTEM)
 }
 
@@ -144,11 +144,6 @@ pub fn chat_cards_body(model: &str, prompt: &str) -> String {
     .to_string()
 }
 
-/// Corps de la demande « à dire » à un service compatible OpenAI (E9).
-pub fn chat_ask_body(model: &str, prompt: &str) -> String {
-    chat_text_body(model, &ask_system(), ASK_MAX_TOKENS, prompt)
-}
-
 fn chat_text_body(model: &str, system: &str, max_tokens: u32, prompt: &str) -> String {
     json!({
         "model": model,
@@ -194,11 +189,6 @@ fn anthropic_text_body(model: &str, system: &str, max_tokens: u32, prompt: &str)
         "messages": [{"role": "user", "content": prompt}],
     })
     .to_string()
-}
-
-/// Corps de la demande « à dire ».
-pub fn ask_body(prompt: &str, minimal_thinking: bool) -> String {
-    text_body(&ask_system(), ASK_MAX_TOKENS, prompt, minimal_thinking)
 }
 
 fn text_body(system: &str, max_tokens: u32, prompt: &str, minimal_thinking: bool) -> String {
@@ -470,20 +460,6 @@ pub struct Client {
 }
 
 impl Client {
-    /// Gemini seul, le même modèle (et le même secours) pour les deux modes.
-    pub fn new(
-        key: String,
-        model: String,
-        backup: Option<String>,
-        calls: Arc<Mutex<DailyCalls>>,
-    ) -> Self {
-        let chain: Vec<Target> = std::iter::once(model)
-            .chain(backup)
-            .map(|m| Target::gemini(m, key.clone()))
-            .collect();
-        Self::with_chains(chain.clone(), chain, calls)
-    }
-
     /// `cards`, `ask` : pour chaque mode, le modèle choisi puis son secours.
     pub fn with_chains(
         cards: Vec<Target>,
@@ -1012,7 +988,8 @@ mod tests {
             cards["contents"][0]["parts"][0]["text"],
             "[1] Interlocuteur : x"
         );
-        let ask: Value = serde_json::from_str(&ask_body("y", false)).unwrap();
+        let ask: Value =
+            serde_json::from_str(&text_body(&ask_system(), ASK_MAX_TOKENS, "y", false)).unwrap();
         assert_eq!(ask["generationConfig"], json!({"maxOutputTokens": 200}));
         assert_eq!(ask["systemInstruction"]["parts"][0]["text"], ASK_SYSTEM);
         assert!(CARDS_SYSTEM.contains("Analyse seulement les nouvelles répliques indiquées"));
@@ -1137,6 +1114,22 @@ mod tests {
             .find(|k| !k.is_empty())
             .unwrap_or_default();
         (line, key, serde_json::from_slice(&body).unwrap())
+    }
+
+    impl Client {
+        /// Gemini seul, le même modèle (et le même secours) pour les deux modes.
+        fn new(
+            key: String,
+            model: String,
+            backup: Option<String>,
+            calls: Arc<Mutex<DailyCalls>>,
+        ) -> Self {
+            let chain: Vec<Target> = std::iter::once(model)
+                .chain(backup)
+                .map(|m| Target::gemini(m, key.clone()))
+                .collect();
+            Self::with_chains(chain.clone(), chain, calls)
+        }
     }
 
     fn client(fake: &Fake, backup: Option<&str>) -> (Client, Arc<Mutex<DailyCalls>>) {

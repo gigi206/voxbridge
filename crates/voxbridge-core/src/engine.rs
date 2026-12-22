@@ -219,8 +219,6 @@ impl SessionControl for ThreadSession {
 }
 
 pub trait TranslationEngine: Send {
-    fn kind(&self) -> EngineKind;
-
     fn start(
         self: Box<Self>,
         io: EngineIo,

@@ -43,55 +43,6 @@ pub fn decode_pcm16le_base64(data: &str) -> Result<Vec<f32>, PcmError> {
         .collect())
 }
 
-/// Regroupe un flux d'échantillons en blocs de `size` échantillons ; le reste
-/// est conservé pour l'appel suivant.
-pub struct Chunker {
-    size: usize,
-    buf: Vec<f32>,
-}
-
-impl Chunker {
-    pub fn new(size: usize) -> Self {
-        assert!(size > 0, "taille de bloc nulle");
-        Self {
-            size,
-            buf: Vec::with_capacity(size),
-        }
-    }
-
-    pub fn size(&self) -> usize {
-        self.size
-    }
-
-    /// Ajoute `samples` et appelle `on_chunk` pour chaque bloc complet.
-    pub fn push(&mut self, mut samples: &[f32], mut on_chunk: impl FnMut(&[f32])) {
-        if !self.buf.is_empty() {
-            let take = (self.size - self.buf.len()).min(samples.len());
-            self.buf.extend_from_slice(&samples[..take]);
-            samples = &samples[take..];
-            if self.buf.len() < self.size {
-                return;
-            }
-            on_chunk(&self.buf);
-            self.buf.clear();
-        }
-        let mut chunks = samples.chunks_exact(self.size);
-        for chunk in &mut chunks {
-            on_chunk(chunk);
-        }
-        self.buf.extend_from_slice(chunks.remainder());
-    }
-
-    /// Nombre d'échantillons en attente d'un bloc complet.
-    pub fn pending(&self) -> usize {
-        self.buf.len()
-    }
-
-    pub fn reset(&mut self) {
-        self.buf.clear();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,40 +91,5 @@ mod tests {
             decode_pcm16le_base64("@@@"),
             Err(PcmError::Base64(_))
         ));
-    }
-
-    fn collect(chunker: &mut Chunker, input: &[f32]) -> Vec<Vec<f32>> {
-        let mut out = Vec::new();
-        chunker.push(input, |c| out.push(c.to_vec()));
-        out
-    }
-
-    #[test]
-    fn chunker_keeps_remainder_across_pushes() {
-        let mut c = Chunker::new(4);
-        let input: Vec<f32> = (0..10).map(|i| i as f32).collect();
-        assert_eq!(collect(&mut c, &input[..3]), Vec::<Vec<f32>>::new());
-        assert_eq!(c.pending(), 3);
-        let out = collect(&mut c, &input[3..]);
-        assert_eq!(out, vec![vec![0., 1., 2., 3.], vec![4., 5., 6., 7.]]);
-        assert_eq!(c.pending(), 2);
-    }
-
-    #[test]
-    fn chunker_gemini_and_hibiki_sizes() {
-        // 100 ms à 16 kHz (Gemini) et 80 ms à 24 kHz (Hibiki).
-        for (size, total) in [(1600, 16_000 + 123), (1920, 24_000 + 7)] {
-            let mut c = Chunker::new(size);
-            let input = vec![0.1; total];
-            let mut n = 0;
-            for piece in input.chunks(333) {
-                c.push(piece, |chunk| {
-                    assert_eq!(chunk.len(), size);
-                    n += 1;
-                });
-            }
-            assert_eq!(n, total / size);
-            assert_eq!(c.pending(), total % size);
-        }
     }
 }

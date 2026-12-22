@@ -165,7 +165,7 @@ mod tests {
 
     /// Transcription d'un enregistrement « .txt » de voxbridge.
     fn read(path: &str) -> Transcript {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let text = std::fs::read_to_string(path).unwrap();
         for c in 0..8 {
             if text.contains(&format!("Interlocuteur {} :", c + 1)) {

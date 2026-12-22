@@ -372,7 +372,7 @@ mod tests {
         install(&dir, |_| {}, &AtomicBool::new(false)).unwrap();
 
         let start = std::time::Instant::now();
-        let mut voice = PocketVoice::load(&dir).unwrap();
+        let mut voice = PocketVoice::load_voice(&dir, Language::French, DEFAULT_VOICE).unwrap();
         println!("chargée en {:?}", start.elapsed());
         let rate = voice.sample_rate();
         assert_eq!(rate, 24_000);

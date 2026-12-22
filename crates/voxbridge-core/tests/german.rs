@@ -11,7 +11,7 @@ use voxbridge_core::usages;
 
 /// Deux voix confirmées chez l'interlocuteur.
 fn two_voices() -> Transcript {
-    let mut t = Transcript::new();
+    let mut t = Transcript::default();
     for (i, cluster) in [0, 1].into_iter().enumerate() {
         let start = 10.0 * i as f64;
         t.speaker_span(Voice::Them, start, start + 4.0, cluster);

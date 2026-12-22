@@ -389,10 +389,6 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     fn lane(&self, track: impl Into<Track>) -> &Lane {
         &self.lanes[track.into().index()]
     }
@@ -1006,7 +1002,7 @@ mod tests {
 
     #[test]
     fn voices_are_interleaved_by_start_and_partials_replaced() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(
             Voice::Them,
             &SttEvent::Partial {
@@ -1030,7 +1026,7 @@ mod tests {
 
     #[test]
     fn provisional_text_is_replaced_in_place() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut first = fin(3, "la tour est fait", 10.0, 12.0);
         if let SttEvent::Final { provisional, .. } = &mut first {
             *provisional = true;
@@ -1044,7 +1040,7 @@ mod tests {
 
     #[test]
     fn stream_times_are_shifted_to_the_session_clock() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.set_origin(Voice::Me, 0.25);
         t.apply(Voice::Me, &fin(0, "Bonjour", 1.0, 2.0), 3.0);
         assert_eq!(t.entries()[0].start, Some(1.25));
@@ -1053,7 +1049,7 @@ mod tests {
 
     #[test]
     fn local_speech_end_corrects_a_late_engine_end() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.speech(Voice::Them, true, 0.4);
         assert_eq!(t.speaking(Voice::Them), Some(0.4));
         t.speech(Voice::Them, false, 8.5);
@@ -1072,7 +1068,7 @@ mod tests {
 
     #[test]
     fn several_speakers_are_numbered_once_two_are_confirmed() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(Voice::Them, &fin(0, "Bonjour.", 0.0, 2.0), 2.5);
         t.apply(Voice::Them, &fin(1, "Salut.", 2.2, 3.0), 3.5);
         t.apply(Voice::Them, &fin(2, "Et moi.", 3.2, 4.0), 4.5);
@@ -1105,7 +1101,7 @@ mod tests {
 
     #[test]
     fn the_pieces_of_a_sentence_are_read_together() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         for (id, text, start, end) in [
             (0, "Et franchement...", 0.0, 1.0),
             (1, "On n'a jamais été entraîné à ça.", 1.7, 3.0),
@@ -1150,7 +1146,7 @@ mod tests {
 
     #[test]
     fn a_long_paragraph_breaks_between_sentences() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let long = "mot ".repeat(95);
         t.apply(
             Voice::Them,
@@ -1170,7 +1166,7 @@ mod tests {
 
     #[test]
     fn a_word_cut_in_two_is_written_once() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.speaker_span(Voice::Them, 0.0, 20.0, 0);
         t.speaker_span(Voice::Them, 20.0, 30.0, 1);
         t.confirm_speaker(Voice::Them, 0);
@@ -1204,7 +1200,7 @@ mod tests {
 
     #[test]
     fn a_named_voice_is_renamed_everywhere() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         for (i, at) in [0.0, 2.0, 4.0].into_iter().enumerate() {
             t.apply(Voice::Them, &fin(i as u64, "Oui.", at, at + 1.0), at + 1.5);
             t.speaker_span(Voice::Them, at, at + 1.0, i as u32);
@@ -1252,7 +1248,7 @@ mod tests {
 
     #[test]
     fn a_segment_takes_the_voice_covering_most_of_it() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.speaker_span(Voice::Them, 0.0, 0.6, 1);
         t.speaker_span(Voice::Them, 0.8, 3.0, 0);
         t.confirm_speaker(Voice::Them, 0);
@@ -1266,7 +1262,7 @@ mod tests {
 
     #[test]
     fn exports_srt_and_text() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(Voice::Them, &fin(0, "Salut.", 0.5, 1.25), 2.0);
         t.apply(Voice::Me, &fin(0, "", 1.5, 1.6), 2.0);
         t.apply(
@@ -1307,7 +1303,7 @@ mod tests {
 
     #[test]
     fn a_translated_sentence_keeps_its_original() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(Voice::Them, &fin(0, "Hello.", 0.5, 1.0), 2.0);
         t.apply(Voice::Them, &original(0, "Bonjour."), 2.0);
         t.apply(Voice::Them, &fin(1, "How are you?", 1.5, 2.5), 3.0);
@@ -1370,7 +1366,7 @@ mod tests {
     /// bonne langue ne s'écrit qu'une fois.
     #[test]
     fn both_texts_are_exported_together() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(Voice::Them, &fin(0, "Bonjour.", 0.5, 1.0), 2.0);
         t.apply(Voice::Them, &original(0, "Hello."), 2.0);
         t.apply(
@@ -1408,7 +1404,7 @@ mod tests {
     /// la ligne du texte.
     #[test]
     fn line_breaks_never_split_an_exported_line() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(Voice::Them, &fin(0, "Oui.\n\nVoilà.\r\n", 0.5, 1.0), 2.0);
         t.apply(Voice::Them, &original(0, "Yes.\nThere."), 2.0);
         assert_eq!(
@@ -1430,7 +1426,7 @@ mod tests {
 
     #[test]
     fn the_original_of_joined_pieces_is_joined() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(Voice::Them, &fin(0, "I wanted", 0.5, 1.0), 2.0);
         t.apply(Voice::Them, &original(0, "Je voulais"), 2.0);
         t.apply(Voice::Them, &fin(1, "to check in.", 1.5, 2.0), 3.0);
@@ -1443,7 +1439,7 @@ mod tests {
 
     #[test]
     fn an_original_in_the_target_language_is_written_once() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(Voice::Them, &fin(0, "Comme il plaira.", 0.5, 1.0), 2.0);
         t.apply(Voice::Them, &original(0, "comme il plaira"), 2.0);
         assert_eq!(t.entries()[0].distinct_original(), None);
@@ -1455,7 +1451,7 @@ mod tests {
     /// change, texte réécrit ; micro : provisoire réécrit, fin locale) : ce
     /// que lisent les exports, le résumé et l'assistant, figé.
     fn mixed_session() -> Transcript {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.set_origin(Voice::Me, 0.25);
         t.apply(Voice::Them, &fin(0, "Hello.", 0.5, 1.0), 2.0);
         t.apply(Voice::Them, &original(0, "Bonjour."), 2.0);
@@ -1565,7 +1561,7 @@ mod tests {
 
     #[test]
     fn each_track_keeps_its_own_lines_and_lane() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let flow_me = Track::Flow(Voice::Me);
         // Même numéro dans deux pistes : deux lignes.
         t.apply(Voice::Them, &fin(0, "Bonjour", 0.5, 1.0), 2.0);
@@ -1595,7 +1591,7 @@ mod tests {
 
     #[test]
     fn a_waiting_voice_reads_unknown_then_takes_its_number() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let voices = t.voices_mut(Voice::Them);
         let (a, b) = (voices.fresh(), voices.fresh());
         let waiting = voices.provisional();
@@ -1617,7 +1613,7 @@ mod tests {
 
     #[test]
     fn a_restarted_writer_continues_the_track() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         // Premier écrivain : une ligne, une voix nommée, une phrase et une
         // parole en cours à l'arrêt.
         t.open(Voice::Them, false);
@@ -1678,7 +1674,7 @@ mod tests {
 
     #[test]
     fn my_translated_lines_read_in_my_language() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let flow_me = Track::Flow(Voice::Me);
         t.apply(flow_me, &fin(0, "Good morning.", 0.5, 1.0), 2.0);
         t.apply(flow_me, &original(0, "Bonjour."), 2.0);
@@ -1700,7 +1696,7 @@ mod tests {
 
     #[test]
     fn my_translated_speech_waits_for_its_original() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let flow_me = Track::Flow(Voice::Me);
         t.open(flow_me, true);
         t.apply(flow_me, &fin(0, "Good morning.", 0.5, 1.0), 2.0);
@@ -1719,7 +1715,7 @@ mod tests {
 
     #[test]
     fn exports_name_the_track_only_when_two_write_the_same_voice() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(Voice::Them, &fin(0, "Salut.", 0.5, 1.0), 2.0);
         t.apply(Track::Flow(Voice::Me), &fin(0, "Hi.", 1.5, 2.0), 3.0);
         assert_eq!(
@@ -1741,7 +1737,7 @@ mod tests {
 
     #[test]
     fn the_original_in_progress_is_kept_per_voice() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(
             Voice::Them,
             &SttEvent::OriginalPartial {
@@ -1767,7 +1763,7 @@ mod tests {
     /// second écrivain, décalé comme ses phrases).
     #[test]
     fn the_original_in_progress_belongs_to_its_sentence() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let heard = |id| SttEvent::OriginalPartial {
             id,
             text: "Then we left".into(),

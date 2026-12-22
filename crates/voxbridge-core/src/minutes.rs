@@ -109,7 +109,7 @@ mod tests {
     use crate::transcript::{Track, Voice};
 
     fn session() -> Transcript {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let fin = |id, text: &str, start| SttEvent::Final {
             id,
             text: text.into(),

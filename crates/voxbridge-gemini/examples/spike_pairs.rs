@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use voxbridge_core::config::{EngineKind, Side};
+use voxbridge_core::config::Side;
 use voxbridge_core::engine::{EngineEvent, EngineIo, TranscriptKind, TranslationEngine};
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::GeminiEngine;
@@ -76,7 +76,7 @@ fn main() -> Result<()> {
     let io = EngineIo {
         side: Side::Incoming,
         input: engine_input,
-        output: OutputSink::new(engine_output, EngineKind::Gemini.caps().output_rate),
+        output: OutputSink::new(engine_output),
     };
     let session = engine.start(io, tx).map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut out = std::fs::File::create(&args.out)?;

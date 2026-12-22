@@ -499,7 +499,7 @@ fn main() -> Result<(), String> {
     );
 
     // Produit : Clusters du cœur, vérifié identique à la copie.
-    let mut product = Clusters::new();
+    let mut product = Clusters::default();
     let mut mirror = Mirror::default();
     let mut base: Labeled = Vec::new();
     let mut detail = Vec::new();

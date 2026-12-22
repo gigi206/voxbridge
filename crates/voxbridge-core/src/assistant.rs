@@ -410,15 +410,6 @@ impl Auto {
         }
     }
 
-    /// Sans tri : la demande à envoyer à `now`, s'il y en a une.
-    pub fn next(&mut self, t: &Transcript, now: f64) -> Option<CardsRequest> {
-        debug_assert!(self.triage.is_none(), "avec tri, passer par step");
-        match self.step(t, now) {
-            AutoStep::Send(req) => Some(req),
-            _ => None,
-        }
-    }
-
     /// Verdict du modèle de décision pour [`TriageItem::key`] (gardée aussi
     /// quand le tri échoue : la réplique part comme sans tri).
     pub fn verdict(&mut self, key: &str, keep: bool) {
@@ -579,11 +570,6 @@ impl Auto {
         self.failures += 1;
         let wait = RETRY_FIRST * 2f64.powi(self.failures as i32 - 1);
         self.retry_at = now + wait.min(RETRY_MAX);
-    }
-
-    /// Fiches déjà données.
-    pub fn given(&self) -> &[Card] {
-        &self.given
     }
 }
 
@@ -1005,11 +991,6 @@ impl Anticipation {
         }
     }
 
-    /// Demande dont la réponse montrerait l'appui suivant.
-    pub fn latest(&self) -> Option<u64> {
-        self.latest.as_ref().map(|(id, _)| *id)
-    }
-
     /// Nouvelle demande, sauf si son texte est celui de la dernière, ou si la
     /// dernière prise de parole n'est pas encore transcrite.
     fn ask(&mut self, t: &Transcript, wanted: bool) -> Action {
@@ -1146,6 +1127,29 @@ mod tests {
     use super::*;
     use crate::stt::SttEvent;
 
+    impl Auto {
+        /// Sans tri : la demande à envoyer à `now`, s'il y en a une.
+        fn next(&mut self, t: &Transcript, now: f64) -> Option<CardsRequest> {
+            debug_assert!(self.triage.is_none(), "avec tri, passer par step");
+            match self.step(t, now) {
+                AutoStep::Send(req) => Some(req),
+                _ => None,
+            }
+        }
+
+        /// Fiches déjà données.
+        fn given(&self) -> &[Card] {
+            &self.given
+        }
+    }
+
+    impl Anticipation {
+        /// Demande dont la réponse montrerait l'appui suivant.
+        fn latest(&self) -> Option<u64> {
+            self.latest.as_ref().map(|(id, _)| *id)
+        }
+    }
+
     fn fin(id: u64, text: &str, start: f64, end: f64) -> SttEvent {
         SttEvent::Final {
             id,
@@ -1173,7 +1177,7 @@ mod tests {
 
     /// Trois répliques ; la 3ᵉ de l'interlocuteur en deux segments.
     fn dialogue() -> Transcript {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(
             Voice::Them,
             &fin(0, "Salut, tu as cinq minutes ?", 0.5, 2.0),
@@ -1214,7 +1218,7 @@ mod tests {
 
     #[test]
     fn a_long_silence_starts_a_new_reply() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         // Voie de l'interlocuteur muette : Moi seul.
         t.apply(Voice::Me, &fin(0, "Oui.", 0.0, 1.0), 1.5);
         t.apply(Voice::Me, &fin(1, "Bien sûr.", 1.2, 2.0), 2.5);
@@ -1279,7 +1283,7 @@ mod tests {
 
     #[test]
     fn the_window_keeps_absolute_numbers() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         for i in 0..70u64 {
             let voice = if i % 2 == 0 { Voice::Them } else { Voice::Me };
             let at = i as f64 * 2.0;
@@ -1303,7 +1307,7 @@ mod tests {
     /// Une réplique de l'interlocuteur en trois segments, interrogée toutes les 100 ms.
     #[test]
     fn auto_sends_one_request_per_reply_not_per_segment() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut auto = Auto::new();
         let mut sent = Vec::new();
         for step in 0..150 {
@@ -1339,7 +1343,7 @@ mod tests {
 
     #[test]
     fn a_monologue_is_analysed_after_the_maximum_wait() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut auto = Auto::new();
         t.speech(Voice::Them, true, 0.0);
         t.apply(Voice::Them, &fin(0, "Première partie.", 0.0, 3.0), 4.0);
@@ -1350,7 +1354,7 @@ mod tests {
 
     #[test]
     fn replies_already_there_at_the_start_are_not_analysed_again() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.apply(Voice::Them, &fin(0, "Avant l'arrêt.", 0.0, 3.0), 4.0);
         let mut auto = Auto::with_triage();
         auto.seen(&t);
@@ -1405,7 +1409,7 @@ mod tests {
 
     #[test]
     fn a_skipped_reply_is_never_sent_alone_and_goes_with_the_next_kept_one() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut auto = Auto::with_triage();
         t.apply(Voice::Them, &fin(0, "Salut, ça va ?", 0.0, 1.0), 1.5);
         t.apply(Voice::Me, &fin(0, "Très bien, merci.", 1.5, 2.5), 3.0);
@@ -1431,7 +1435,7 @@ mod tests {
 
     #[test]
     fn the_maximum_wait_ignores_skipped_replies() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut auto = Auto::with_triage();
         t.apply(Voice::Them, &fin(0, "Bonjour.", 0.0, 0.8), 1.0);
         for item in judged(auto.step(&t, 1.1)) {
@@ -1458,7 +1462,7 @@ mod tests {
 
     #[test]
     fn a_reply_that_grows_is_judged_again() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut auto = Auto::with_triage();
         t.apply(Voice::Them, &fin(0, "Tu sais,", 0.0, 1.5), 2.0);
         for item in judged(auto.step(&t, 2.1)) {
@@ -1482,7 +1486,7 @@ mod tests {
 
     #[test]
     fn provisional_text_is_not_judged_and_requests_in_flight_do_not_delay_triage() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut auto = Auto::with_triage();
         t.apply(
             Voice::Them,
@@ -1512,7 +1516,7 @@ mod tests {
 
     #[test]
     fn provisional_text_waits_for_the_better_one() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut auto = Auto::new();
         t.apply(
             Voice::Them,
@@ -1622,7 +1626,7 @@ mod tests {
 
     /// Séance dont la voie de l'interlocuteur est traduite.
     fn translated() -> Transcript {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.open(Voice::Them, true);
         t
     }
@@ -1631,7 +1635,7 @@ mod tests {
     const FLOW: Track = Track::Flow(Voice::Them);
 
     fn flow_seance() -> Transcript {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         t.open(FLOW, true);
         t
     }
@@ -1816,7 +1820,7 @@ mod tests {
 
     #[test]
     fn a_request_quotes_the_reply_it_answers() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         them_speaks(&mut t, 0, "Tu sais ce que ça veut dire ?", 0.0, 2.0);
         // Moi a parlé ensuite : la demande répond quand même à l'interlocuteur.
@@ -1832,7 +1836,7 @@ mod tests {
 
     #[test]
     fn anticipation_waits_for_the_delay_and_is_cancelled_by_new_speech() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         them_speaks(&mut t, 0, "Quelle est la différence entre TCP", 0.0, 3.0);
         assert!(a.poll(&t, 3.6).is_none());
@@ -1866,7 +1870,7 @@ mod tests {
 
     #[test]
     fn anticipation_needs_some_text() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         t.speech(Voice::Them, true, 0.0);
         t.speech(Voice::Them, false, 2.0);
@@ -1959,7 +1963,7 @@ mod tests {
 
     #[test]
     fn an_early_press_asks_now_or_waits() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         them_speaks(&mut t, 0, "Le RGPD est entré en application en", 0.0, 3.0);
         // Appui à +0,3 s, avant le délai.
         let mut now = Anticipation::with_delay(0.7, EarlyPress::AskNow);
@@ -1982,7 +1986,7 @@ mod tests {
 
     #[test]
     fn waiting_is_bounded() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut a = Anticipation::with_delay(0.7, EarlyPress::Wait);
         t.speech(Voice::Them, true, 0.0);
         t.apply(Voice::Them, &partial(0, "Et donc, pour le budget"), 1.0);
@@ -2027,7 +2031,7 @@ mod tests {
     #[test]
     fn a_noise_without_text_keeps_the_answer() {
         for early in [EarlyPress::AskNow, EarlyPress::Wait] {
-            let mut t = Transcript::new();
+            let mut t = Transcript::default();
             let mut a = Anticipation::with_delay(0.7, early);
             them_speaks(&mut t, 0, "Tu crois que c'est bon ?", 0.0, 3.0);
             let req = asked(a.poll(&t, 4.0));
@@ -2048,7 +2052,7 @@ mod tests {
     #[test]
     fn a_lagging_transcription_never_answers_an_older_reply() {
         for early in [EarlyPress::AskNow, EarlyPress::Wait] {
-            let mut t = Transcript::new();
+            let mut t = Transcript::default();
             let mut a = Anticipation::with_delay(0.7, early);
             them_speaks(&mut t, 0, "Quelle heure est-il ?", 0.0, 2.0);
             t.apply(Voice::Them, &fin(0, "Quelle heure est-il ?", 0.0, 2.0), 3.0);
@@ -2087,7 +2091,7 @@ mod tests {
 
     #[test]
     fn a_failed_anticipation_is_never_shown_and_is_retried() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         them_speaks(&mut t, 0, "Combien de temps de panne par an ?", 0.0, 3.0);
         let first = asked(a.poll(&t, 3.75));
@@ -2112,7 +2116,7 @@ mod tests {
 
     #[test]
     fn an_anticipation_never_replaces_what_is_on_screen() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         t.speech(Voice::Them, true, 0.0);
         t.apply(Voice::Them, &partial(0, "Le RGPD est entré"), 1.0);

@@ -18,9 +18,6 @@ use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
 use crate::{gate, spoken};
 
-/// Étape d'extraction signalée par la progression du téléchargement.
-pub use voxbridge_fetch::EXTRACTING;
-
 const DIR: &str = "piper-fr_FR-siwis-medium-2026-11";
 /// Ancienne version (archive de sherpa-onnx), supprimée avec la voix ou une
 /// fois la nouvelle installée.

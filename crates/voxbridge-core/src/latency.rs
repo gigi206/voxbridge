@@ -30,10 +30,6 @@ impl Percentiles {
         self.window.push_back(d);
     }
 
-    pub fn len(&self) -> usize {
-        self.window.len()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.window.is_empty()
     }
@@ -193,10 +189,6 @@ impl LatencyTap {
         self.output_peak = -200.0;
         Some(event)
     }
-
-    pub fn end_offsets(&self) -> &Percentiles {
-        &self.offsets
-    }
 }
 
 #[cfg(test)]
@@ -227,7 +219,6 @@ mod tests {
         for v in [1000, 1, 2, 3] {
             p.record(ms(v));
         }
-        assert_eq!(p.len(), 3);
         assert_eq!(p.percentile(1.0), Some(ms(3)));
     }
 

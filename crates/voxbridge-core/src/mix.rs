@@ -93,10 +93,6 @@ impl Ducker {
         self.floor = floor.clamp(0.0, 1.0);
     }
 
-    pub fn gain(&self) -> f32 {
-        self.gain
-    }
-
     /// Fait avancer l'enveloppe sur un bloc de traduction et renvoie le gain
     /// à appliquer à l'original à la fin de ce bloc. Appelée par le callback
     /// temps réel de la traduction ; le flux de l'original lit ce gain.

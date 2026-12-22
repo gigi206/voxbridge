@@ -1566,7 +1566,6 @@ endless_model_list = "lista de modelos interminable"
 [gemini_session]
 invalid_websocket_request = "solicitud WebSocket no válida: {e}"
 websocket_connection = "conexión WebSocket: {e}"
-connection_closed_without_a_reason = "conexión cerrada sin motivo"
 api_key_not_valid_in_an = "clave de API no válida en una cabecera HTTP"
 
 [gemini_stt]
@@ -1649,7 +1648,6 @@ mic_label = "micro"
 stopped_unexpectedly = "{path}: se detuvo de forma inesperada"
 
 [hibiki]
-needs_a_graphics_card = "Hibiki es demasiado lento en el procesador para seguir en directo: necesita una tarjeta gráfica NVIDIA (CUDA)."
 graphics_card_unavailable = "tarjeta gráfica {i} no disponible: {e}"
 loading_failed = "carga de Hibiki: {e}"
 translation_failed = "la traducción de Hibiki se ha detenido: {e}"

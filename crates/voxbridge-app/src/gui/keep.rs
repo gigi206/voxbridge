@@ -910,7 +910,7 @@ mod tests {
     /// la séance n'est plus celle du fichier ; une phrase qui se dit non plus.
     #[test]
     fn what_a_file_lacks_is_noticed() {
-        let mut t = Transcript::new();
+        let mut t = Transcript::default();
         assert_eq!(sentences(&t), None);
         t.apply(Voice::Them, &fin(0, "  "), 1.0);
         assert_eq!(sentences(&t), None);

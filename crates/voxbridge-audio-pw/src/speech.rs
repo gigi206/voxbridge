@@ -16,7 +16,7 @@ use crate::streams;
 use crate::thread::{AudioError, Keepalive};
 
 /// `node.name` du flux de lecture.
-pub const SPEECH_NODE_NAME: &str = "voxbridge_speech";
+const SPEECH_NODE_NAME: &str = "voxbridge_speech";
 
 /// Échantillons préparés à chaque cycle au plus (tampon de travail préalloué).
 const SCRATCH: usize = 8192;

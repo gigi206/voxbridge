@@ -463,17 +463,6 @@ pub enum DictationEngine {
     Nemotron,
 }
 
-impl DictationEngine {
-    /// Moteur local correspondant (aucun pour Gemini).
-    pub fn local(self) -> Option<LocalAsr> {
-        match self {
-            DictationEngine::Gemini => None,
-            DictationEngine::Cohere => Some(LocalAsr::Cohere),
-            DictationEngine::Nemotron => Some(LocalAsr::Nemotron),
-        }
-    }
-}
-
 /// Moteur de reconnaissance local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -713,8 +702,6 @@ pub enum OverlaySize {
 }
 
 impl OverlaySize {
-    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
-
     /// Facteur appliqué au texte et aux marges.
     pub fn scale(self) -> f32 {
         match self {
@@ -733,10 +720,6 @@ pub enum OverlayPosition {
     Top,
 }
 
-impl OverlayPosition {
-    pub const ALL: [Self; 2] = [Self::Bottom, Self::Top];
-}
-
 /// Thème : celui du système (portail du bureau), ou forcé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -745,10 +728,6 @@ pub enum ThemeChoice {
     Auto,
     Light,
     Dark,
-}
-
-impl ThemeChoice {
-    pub const ALL: [Self; 3] = [Self::Auto, Self::Light, Self::Dark];
 }
 
 /// Langue de l'interface : celle du système, ou forcée. Enregistrée par son
@@ -1311,11 +1290,6 @@ impl TriageConfig {
         }
     }
 
-    /// Adresse et modèle renseignés.
-    pub fn is_complete(&self) -> bool {
-        !self.base_url.trim().is_empty() && !self.model.trim().is_empty()
-    }
-
     /// Serveur choisi, d'après les services des Options.
     pub fn endpoint(&self, services: &[ServiceConfig]) -> Result<DecisionEndpoint, EndpointError> {
         resolve(
@@ -1757,8 +1731,8 @@ mod tests {
         assert_eq!(cfg.assistant.triage, TriageConfig::local());
         assert_eq!(cfg.assistant.triage.threshold, 30);
         // Passerelle : aucun service pré-rempli.
-        assert!(!TriageConfig::gateway().is_complete());
-        assert!(TriageConfig::local().is_complete());
+        assert!(TriageConfig::gateway().base_url.is_empty());
+        assert!(!TriageConfig::local().base_url.is_empty());
         assert!(cfg.services.is_empty());
         let partial = r#"{"assistant":{"triage":{"enabled":true,"protocol":"chat"}}}"#;
         let cfg: AppConfig = serde_json::from_str(partial).unwrap();

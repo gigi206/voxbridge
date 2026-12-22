@@ -14,7 +14,7 @@ use voxbridge_i18n::tr;
 use xn::threadpool::PoolConfig;
 use xn::{CPU, CpuDevice, Tensor, Unquantized};
 
-use crate::{DEFAULT_VOICE, Language, TOKENIZER, WEIGHTS, text, voice_file};
+use crate::{Language, TOKENIZER, WEIGHTS, text, voice_file};
 
 type Latent = Tensor<f32, CpuDevice>;
 type VoiceState = StreamingTransformerState<f32, CpuDevice>;
@@ -152,11 +152,6 @@ pub struct PocketVoice {
 }
 
 impl PocketVoice {
-    /// Charge la voix de la lecture à voix haute : français, Estelle.
-    pub fn load(dir: &Path) -> Result<Self, String> {
-        Self::load_voice(dir, Language::French, DEFAULT_VOICE)
-    }
-
     /// Charge le modèle de `language` et la voix `voice` rangés dans `dir`
     /// (≈ 0,2 s).
     pub fn load_voice(dir: &Path, language: Language, voice: &str) -> Result<Self, String> {

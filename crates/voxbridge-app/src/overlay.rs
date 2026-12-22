@@ -941,9 +941,11 @@ mod tests {
     #[test]
     fn the_overlay_sits_against_the_chosen_edge() {
         use voxbridge_core::config::OverlaySize;
+        const SIZES: [OverlaySize; 3] =
+            [OverlaySize::Small, OverlaySize::Medium, OverlaySize::Large];
         let close = |a: f32, b: f32| (a - b).abs() < 0.01;
         let monitor = Vec2::new(1920.0, 1080.0);
-        for size in OverlaySize::ALL {
+        for size in SIZES {
             let bottom = Geometry::of(OverlayLook {
                 size,
                 position: OverlayPosition::Bottom,
@@ -966,7 +968,7 @@ mod tests {
             assert!(close(top.answer_top(answer, true) + answer, top.win_h()));
             assert!(top.answer_top(answer, false) < top.answer_top(answer, true));
         }
-        let sizes = OverlaySize::ALL.map(|size| {
+        let sizes = SIZES.map(|size| {
             Geometry::of(OverlayLook {
                 size,
                 position: OverlayPosition::Bottom,

@@ -181,10 +181,6 @@ impl LocalEngine {
 }
 
 impl TranslationEngine for LocalEngine {
-    fn kind(&self) -> EngineKind {
-        EngineKind::Local
-    }
-
     fn start(
         self: Box<Self>,
         io: EngineIo,
@@ -488,7 +484,7 @@ fn speak(
                 }
                 block.clear();
                 block.extend_from_slice(slice);
-                sink().write(&mut block);
+                sink().write(&block);
             }
             !stop.load(Ordering::Relaxed)
         });

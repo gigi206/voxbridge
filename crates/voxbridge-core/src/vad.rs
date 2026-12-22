@@ -95,20 +95,18 @@ impl Vad {
     pub fn is_speech(&self) -> bool {
         self.speech
     }
-
-    /// Durée du silence en cours (après la prolongation), en millisecondes.
-    pub fn silence_ms(&self) -> u64 {
-        self.silence_samples * 1000 / u64::from(self.cfg.sample_rate)
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self::new(self.cfg);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Vad {
+        /// Durée du silence en cours (après la prolongation), en millisecondes.
+        fn silence_ms(&self) -> u64 {
+            self.silence_samples * 1000 / u64::from(self.cfg.sample_rate)
+        }
+    }
 
     const SR: u32 = 16_000;
     const FRAME: usize = 320; // 20 ms

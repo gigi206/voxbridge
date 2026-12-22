@@ -36,8 +36,6 @@ pub enum Source {
 }
 
 impl Source {
-    pub const ALL: [Self; 3] = [Self::Microphone, Self::Files, Self::Text];
-
     pub fn gives(self) -> Data {
         match self {
             Self::Microphone | Self::Files => Data::Audio,

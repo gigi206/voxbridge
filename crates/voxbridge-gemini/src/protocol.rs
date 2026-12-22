@@ -259,12 +259,6 @@ pub struct GoAway {
     pub time_left: Option<String>,
 }
 
-impl GoAway {
-    pub fn time_left(&self) -> Option<Duration> {
-        self.time_left.as_deref().and_then(parse_proto_duration)
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionResumptionUpdate {
@@ -498,10 +492,7 @@ mod tests {
     #[test]
     fn parse_go_away_resumption_and_usage() {
         let m = ServerMessage::parse(r#"{"goAway": {"timeLeft": "49.5s"}}"#).unwrap();
-        assert_eq!(
-            m.go_away.unwrap().time_left(),
-            Some(Duration::from_millis(49_500))
-        );
+        assert_eq!(m.go_away.unwrap().time_left.as_deref(), Some("49.5s"));
 
         let m = ServerMessage::parse(
             r#"{"sessionResumptionUpdate": {"newHandle": "h1", "resumable": true}}"#,

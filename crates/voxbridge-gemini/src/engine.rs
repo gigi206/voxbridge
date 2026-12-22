@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
-use voxbridge_core::config::{EngineKind, Lang, Side};
+use voxbridge_core::config::{Lang, Side};
 use voxbridge_core::engine::{
     EngineError, EngineEvent, EngineIo, SessionControl, TranscriptKind, TranslationEngine,
 };
@@ -195,10 +195,6 @@ pub struct GeminiEngine {
 }
 
 impl TranslationEngine for GeminiEngine {
-    fn kind(&self) -> EngineKind {
-        EngineKind::Gemini
-    }
-
     fn start(
         self: Box<Self>,
         io: EngineIo,
@@ -543,9 +539,9 @@ impl Driver {
         while let Some(front) = self.out_queue.front()
             && self.io.output.buffered() + front.len() <= feed_max
         {
-            let mut block = self.out_queue.pop_front().expect("front() existe");
+            let block = self.out_queue.pop_front().expect("front() existe");
             self.queued -= block.len();
-            self.io.output.write(&mut block);
+            self.io.output.write(&block);
         }
     }
 
@@ -1113,7 +1109,7 @@ mod tests {
         let io = EngineIo {
             side: Side::Incoming,
             input: engine_input,
-            output: voxbridge_core::voice::OutputSink::new(engine_output, OUTPUT_RATE),
+            output: voxbridge_core::voice::OutputSink::new(engine_output),
         };
         for _ in 0..32_000 {
             let _ = input.push(0.0);
