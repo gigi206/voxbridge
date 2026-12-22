@@ -137,6 +137,11 @@ impl LocalTranslator {
         self.untranslated.load(Ordering::Relaxed)
     }
 
+    /// La même réponse, lisible après [`Self::finish`].
+    pub fn untranslated_flag(&self) -> Arc<AtomicBool> {
+        self.untranslated.clone()
+    }
+
     /// Français et avis reçus depuis le dernier appel.
     pub fn poll(&self) -> Vec<SttEvent> {
         self.output.try_iter().collect()
@@ -144,17 +149,25 @@ impl LocalTranslator {
 
     /// Fin de la voie : traductions en attente faites (au plus `wait`), puis
     /// serveur arrêté.
-    pub fn finish(mut self, wait: Duration) -> Vec<SttEvent> {
+    pub fn finish(self, wait: Duration) -> Vec<SttEvent> {
+        self.finish_unless(wait, || false)
+    }
+
+    /// Comme [`Self::finish`], sans plus attendre dès que `stop` le dit.
+    pub fn finish_unless(mut self, wait: Duration, stop: impl Fn() -> bool) -> Vec<SttEvent> {
         self.input = None;
         let deadline = Instant::now() + wait;
         let mut out = Vec::new();
-        loop {
+        while !stop() {
             let left = deadline.saturating_duration_since(Instant::now());
-            match self.output.recv_timeout(left) {
+            match self.output.recv_timeout(left.min(STOP_CHECK)) {
                 Ok(event) => out.push(event),
+                Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {}
                 Err(_) => break,
             }
         }
+        // Abandonné : ce qui est déjà traduit reste.
+        out.extend(self.output.try_iter());
         // Fil fini (sortie fermée) ou délai passé : il s'arrêtera seul.
         if let Some(join) = self.join.take()
             && join.is_finished()
@@ -164,6 +177,9 @@ impl LocalTranslator {
         out
     }
 }
+
+/// Délai entre deux questions « faut-il abandonner ? ».
+const STOP_CHECK: Duration = Duration::from_millis(100);
 
 /// Serveur Hy-MT3 de toute l'appli.
 static SERVER: OnDemand<Hosting> = OnDemand::new();

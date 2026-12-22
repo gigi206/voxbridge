@@ -41,6 +41,9 @@ pub enum Heard {
     Failed(String),
 }
 
+/// Délai entre deux questions « faut-il abandonner ? ».
+const STOP_CHECK: Duration = Duration::from_millis(100);
+
 /// Nemotron 3 Diarization dans son thread.
 pub struct Diarizer {
     audio: Option<mpsc::Sender<Vec<f32>>>,
@@ -83,14 +86,22 @@ impl Diarizer {
 
     /// Fin du flux : dernières nouvelles, attendues `limit` au plus.
     pub fn finish(&mut self, limit: Duration) -> Vec<Heard> {
+        self.finish_unless(limit, || false)
+    }
+
+    /// Comme [`Self::finish`], abandonné dès que `stop` le dit (le thread
+    /// s'arrête quand `self` est lâché).
+    pub fn finish_unless(&mut self, limit: Duration, stop: impl Fn() -> bool) -> Vec<Heard> {
         self.audio = None;
         let deadline = Instant::now() + limit;
         let mut out = Vec::new();
-        while let Ok(heard) = self
-            .heard
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
-            out.push(heard);
+        while !stop() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.heard.recv_timeout(left.min(STOP_CHECK)) {
+                Ok(heard) => out.push(heard),
+                Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {}
+                Err(_) => break,
+            }
         }
         out
     }

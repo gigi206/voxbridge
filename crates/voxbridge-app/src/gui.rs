@@ -588,8 +588,7 @@ impl VoxApp {
     }
 
     /// Quelque chose écrit dans la séance (ou va y écrire, ou finit) :
-    /// Conversation, ma voix ou une appli traduites.
-    /// Quelque chose écrit dans la séance.
+    /// Conversation, ma voix ou une appli traduites, analyse d'un fichier.
     fn seance_busy(&self) -> bool {
         self.writers_busy() || self.analysis.running()
     }
@@ -713,8 +712,11 @@ impl VoxApp {
     }
 
     fn start(&mut self, side: Side, ctx: &egui::Context) {
-        // Le direct reprend la séance : ce n'est plus le texte d'un fichier.
-        self.analysis.shown = false;
+        if self.cfg.flow(side).engine.caps().text
+            && self.leaves_file(keep::Then::Translate(side), ctx)
+        {
+            return;
+        }
         let api_key = secrets::gemini_api_key().map(|(key, _)| key);
         let ctx = ctx.clone();
         let screen = self.flow_ui(side).screen.clone();
@@ -1126,6 +1128,7 @@ impl VoxApp {
         self.service_remove_modal(ctx);
         self.local_delete_modal(ctx);
         self.profile_modals(ctx);
+        self.replace_modal(ctx);
         self.quit_modal(ctx);
         theme::window_edges(ctx);
     }

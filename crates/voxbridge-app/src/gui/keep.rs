@@ -103,6 +103,18 @@ enum Quit {
     Saving,
 }
 
+/// Ce qui attend, pour commencer, que la séance soit gardée ou effacée :
+/// elle ne peut pas la continuer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Then {
+    /// Analyser des fichiers.
+    Analyze,
+    /// Traduire en direct, après le texte d'un fichier.
+    Translate(Side),
+    /// La Conversation, après le texte d'un fichier.
+    Converse,
+}
+
 /// Ce que « Enregistrer et quitter » fait à cette image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -151,6 +163,8 @@ pub(super) struct Keep {
     /// Une bulle vient de dire l'échec : la ligne sous les boutons se tait.
     told: bool,
     quit: Quit,
+    /// La question posée avant de remplacer la séance.
+    then: Option<Then>,
 }
 
 impl Keep {
@@ -706,6 +720,164 @@ impl VoxApp {
         });
         if let Some(e) = &self.keep.open_error {
             kit::callout(ui, pal().warn, e);
+        }
+    }
+
+    // ---- Remplacer la séance ----
+
+    /// `then` remplace la séance : tout de suite si rien ne s'y perd, sinon
+    /// après la question, dans la fenêtre principale.
+    pub(super) fn replace_seance(&mut self, then: Then, ctx: &egui::Context) {
+        if self.seance_unsaved() || self.left_out().is_some() {
+            self.show_main(ctx);
+            self.keep.then = Some(then);
+        } else {
+            self.go_on(then, ctx);
+        }
+    }
+
+    /// Le texte d'un fichier ne se continue pas en direct (les heures se
+    /// mêleraient) ; vrai : `then` a pris la suite.
+    pub(super) fn leaves_file(&mut self, then: Then, ctx: &egui::Context) -> bool {
+        let file = self.seance.holds_file();
+        if file {
+            self.replace_seance(then, ctx);
+        }
+        file
+    }
+
+    fn go_on(&mut self, then: Then, ctx: &egui::Context) {
+        self.keep.then = None;
+        if self.seance_busy() {
+            return;
+        }
+        match then {
+            // Elle ouvre elle-même sa séance, si elle peut partir.
+            Then::Analyze => self.start_analysis(ctx),
+            Then::Translate(side) => {
+                self.new_seance();
+                self.start(side, ctx);
+            }
+            Then::Converse => {
+                self.new_seance();
+                self.start_conversation(ctx);
+            }
+        }
+    }
+
+    /// La question de [`Self::replace_seance`].
+    pub(super) fn replace_modal(&mut self, ctx: &egui::Context) {
+        let Some(then) = self.keep.then else {
+            return;
+        };
+        let analyze = then == Then::Analyze;
+        let unsaved = self.seance_unsaved();
+        // Une réponse ou un résumé encore attendu : il manquerait au fichier.
+        let writable = !self.recap_awaited();
+        let left_out = self.left_out();
+        let error = self.save_error().map(str::to_owned);
+        let ((save, go, cancel), closed) = kit::modal(
+            ctx,
+            "remplacer_seance",
+            560.0,
+            if analyze {
+                tr(
+                    "Garder la séance avant d'analyser ?",
+                    "Keep the session before analyzing?",
+                    "分析前要保存当前会话吗？",
+                )
+            } else {
+                tr(
+                    "Garder le texte du fichier avant d'écouter en direct ?",
+                    "Keep the file's text before listening live?",
+                    "实时收听前要保存文件文字吗？",
+                )
+            },
+            |ui| {
+                let what = if analyze {
+                    tr(
+                        "Le texte du fichier prend la place de la séance.",
+                        "The text of the file takes the place of the session.",
+                        "文件文字将取代当前会话。",
+                    )
+                } else {
+                    tr(
+                        "Le direct ouvre une nouvelle séance.",
+                        "Live listening opens a new session.",
+                        "实时收听将开始新的会话。",
+                    )
+                };
+                kit::modal_text(ui, what, false);
+                if unsaved {
+                    kit::modal_text(
+                        ui,
+                        tr(
+                            "Tout n'en est pas enregistré.",
+                            "Not all of it is saved.",
+                            "当前会话尚未全部保存。",
+                        ),
+                        false,
+                    );
+                }
+                if let Some(text) = left_out {
+                    kit::modal_text(ui, text, true);
+                }
+                if let Some(e) = &error {
+                    kit::modal_warning(ui, e);
+                }
+            },
+            |ui| {
+                let save = unsaved
+                    && kit::button(
+                        ui,
+                        "",
+                        if analyze {
+                            tr(
+                                "Enregistrer puis analyser",
+                                "Save, then analyze",
+                                "保存后分析",
+                            )
+                        } else {
+                            tr(
+                                "Enregistrer puis démarrer",
+                                "Save, then start",
+                                "保存后开始",
+                            )
+                        },
+                        Button::Confirm,
+                        writable,
+                    )
+                    .clicked();
+                let label = match (analyze, unsaved) {
+                    (true, true) => tr(
+                        "Analyser sans enregistrer",
+                        "Analyze without saving",
+                        "不保存直接分析",
+                    ),
+                    (true, false) => tr("Analyser", "Analyze", "分析"),
+                    (false, true) => tr(
+                        "Démarrer sans enregistrer",
+                        "Start without saving",
+                        "不保存直接开始",
+                    ),
+                    (false, false) => tr("Démarrer", "Start", "开始"),
+                };
+                let kind = if unsaved {
+                    Button::Danger
+                } else {
+                    Button::Confirm
+                };
+                let go = kit::button(ui, "", label, kind, true).clicked();
+                let cancel =
+                    kit::button(ui, "", tr("Annuler", "Cancel", "取消"), Button::Quiet, true)
+                        .clicked();
+                (save, go, cancel)
+            },
+        );
+        if (save && self.save_text()) || go {
+            self.go_on(then, ctx);
+        } else if cancel || closed {
+            self.keep.then = None;
         }
     }
 

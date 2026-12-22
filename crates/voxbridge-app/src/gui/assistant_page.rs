@@ -1036,7 +1036,7 @@ impl VoxApp {
         let ready = matches!(self.subtitles.phase(), Phase::Idle | Phase::Running);
         let blocked = self.recap_blocked();
         // Sur la page des fichiers, il s'agit du texte du fichier.
-        let file = self.analysis.shown;
+        let file = self.seance.holds_file();
         let sent = self.recap_destination().map(|d| {
             tr(
                 format!("Le texte part chez {d}, sans les noms donnés aux voix."),

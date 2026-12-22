@@ -125,11 +125,13 @@ fn tell_apart(
             for block in read.samples.chunks(STT_RATE as usize) {
                 diarizer.audio(block);
             }
-            if cancel.load(Ordering::Relaxed) {
+            let mut turns = Turns::default();
+            let cancelled = || cancel.load(Ordering::Relaxed);
+            let news = diarizer.finish_unless(SPEAKERS_LIMIT, cancelled);
+            if cancelled() {
                 return Ok(());
             }
-            let mut turns = Turns::default();
-            let (spans, notices, _) = heard(diarizer.finish(SPEAKERS_LIMIT), &mut turns);
+            let (spans, notices, _) = heard(news, &mut turns);
             notices
                 .into_iter()
                 .for_each(|n| report(Progress::Notice(n)));
@@ -152,6 +154,7 @@ fn tell_apart(
             let printed = read
                 .phrases
                 .iter()
+                .take_while(|_| !cancel.load(Ordering::Relaxed))
                 .filter_map(|r| {
                     let print = print_of(&prints, &read.samples[r.clone()])?;
                     Some((r.clone(), print))
@@ -316,14 +319,13 @@ fn transcribe(
     let written = voices.len();
     if let Some(translator) = translator {
         report(Progress::Translating);
-        let failed = translator.untranslated();
-        let wait = if cancelled() {
-            Duration::ZERO
-        } else {
-            TRANSLATION_LIMIT
-        };
-        write(transcript, &voices, translator.finish(wait));
-        if failed {
+        let failed = translator.untranslated_flag();
+        write(
+            transcript,
+            &voices,
+            translator.finish_unless(TRANSLATION_LIMIT, cancelled),
+        );
+        if failed.load(Ordering::Relaxed) {
             report(Progress::Notice(
                 tr(
                     "Une partie n'a pas pu être traduite : elle reste dans sa langue.",

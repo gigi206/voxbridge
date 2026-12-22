@@ -332,7 +332,7 @@ impl VoxApp {
                 Phase::Idle if self.analysis.running() => {
                     tr("Analyse en cours", "Analyzing", "正在分析")
                 }
-                Phase::Idle if self.analysis.shown => {
+                Phase::Idle if self.seance.holds_file() => {
                     tr("Texte du fichier", "Text of the file", "文件文字")
                 }
                 // Une traduction peut écrire dans la séance sans elle.
@@ -694,6 +694,9 @@ impl VoxApp {
     /// sinon elle démarre seule (la raison est dite sous l'assistant). Déjà
     /// lancé sur la séance (une traduction), il lira aussi la conversation.
     pub(super) fn start_conversation(&mut self, ctx: &egui::Context) {
+        if self.leaves_file(super::keep::Then::Converse, ctx) {
+            return;
+        }
         if !self.assistant.busy() {
             if self.assistant_ready() {
                 self.start_assistant();

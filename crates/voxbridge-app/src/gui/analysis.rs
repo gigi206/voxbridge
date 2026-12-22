@@ -22,6 +22,7 @@ use voxbridge_sherpa::asr::AsrModel;
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::conversation_page::{CARD, Place};
+use super::keep::Then;
 use super::{VoxApp, languages, wake};
 use crate::analyze::{self, Job, Progress, Speakers};
 use crate::dictation::listeners::Listener;
@@ -83,14 +84,16 @@ pub(super) struct Analysis {
     outcome: Option<Result<usize, String>>,
     cancelled: bool,
     notices: Vec<String>,
-    /// La séance montrée sur la page vient d'une analyse.
-    pub(super) shown: bool,
-    /// La question « garder la séance ? » est posée.
-    asking: bool,
     recent: Option<(Instant, Vec<Recording>)>,
 }
 
 impl Analysis {
+    /// Le texte s'efface : ce qu'on en disait aussi (les fichiers restent).
+    pub(super) fn forget_outcome(&mut self) {
+        self.outcome = None;
+        self.notices.clear();
+    }
+
     pub(super) fn running(&self) -> bool {
         self.run.is_some()
     }
@@ -368,17 +371,8 @@ impl VoxApp {
         }
     }
 
-    /// « Analyser » : la séance d'avant s'efface, proposée à garder si elle
-    /// ne l'est pas.
-    fn ask_analysis(&mut self, ctx: &egui::Context) {
-        if self.seance_unsaved() {
-            self.analysis.asking = true;
-        } else {
-            self.start_analysis(ctx);
-        }
-    }
-
-    fn start_analysis(&mut self, ctx: &egui::Context) {
+    /// « Analyser » : dans une séance neuve.
+    pub(super) fn start_analysis(&mut self, ctx: &egui::Context) {
         if self.seance_busy() || self.analysis_blocked().is_some() {
             return;
         }
@@ -387,6 +381,7 @@ impl VoxApp {
         }
         let job = self.analysis_job();
         let transcript = self.seance.access().transcript();
+        self.seance.mark_file();
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let stop = cancel.clone();
@@ -406,7 +401,6 @@ impl VoxApp {
         a.outcome = None;
         a.cancelled = false;
         a.notices.clear();
-        a.shown = true;
         match spawned {
             Ok(_) => {
                 a.run = Some(Run {
@@ -511,11 +505,10 @@ impl VoxApp {
         });
         ui.add_space(16.0);
         self.analysis_action(ui, ctx);
-        if self.analysis.shown && self.seance.started_at().is_some() {
+        if self.seance.holds_file() {
             ui.add_space(24.0);
             self.analysis_result(ui, ctx);
         }
-        self.analysis_question(ctx);
     }
 
     fn analysis_sources(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -900,7 +893,7 @@ impl VoxApp {
                 }
             });
             if go {
-                self.ask_analysis(ctx);
+                self.replace_seance(Then::Analyze, ctx);
             }
         }
         match &self.analysis.outcome {
@@ -978,79 +971,6 @@ impl VoxApp {
                 self.recap_row(ui, ctx);
                 self.recap_answers(ui);
             });
-    }
-
-    /// La question avant d'effacer la séance qui n'est pas enregistrée.
-    fn analysis_question(&mut self, ctx: &egui::Context) {
-        if !self.analysis.asking {
-            return;
-        }
-        // Une réponse ou un résumé encore attendu : il manquerait au fichier.
-        let writable = !self.recap_awaited();
-        let left_out = self.left_out();
-        let ((save, go, cancel), closed) = kit::modal(
-            ctx,
-            "analyser_seance",
-            560.0,
-            tr(
-                "Garder la séance avant d'analyser ?",
-                "Keep the session before analyzing?",
-                "分析前要保存当前会话吗？",
-            ),
-            |ui| {
-                kit::modal_text(
-                    ui,
-                    tr(
-                        "Le texte du fichier prend sa place, et tout n'en est pas enregistré.",
-                        "The text of the file takes its place, and not all of it is saved.",
-                        "文件文字将取代当前会话，而它尚未全部保存。",
-                    ),
-                    false,
-                );
-                if let Some(text) = left_out {
-                    kit::modal_text(ui, text, true);
-                }
-                if let Some(e) = self.save_error() {
-                    kit::modal_warning(ui, e);
-                }
-            },
-            |ui| {
-                let save = kit::button(
-                    ui,
-                    "",
-                    tr(
-                        "Enregistrer puis analyser",
-                        "Save, then analyze",
-                        "保存后分析",
-                    ),
-                    Button::Confirm,
-                    writable,
-                )
-                .clicked();
-                let go = kit::button(
-                    ui,
-                    "",
-                    tr(
-                        "Analyser sans enregistrer",
-                        "Analyze without saving",
-                        "不保存直接分析",
-                    ),
-                    Button::Danger,
-                    true,
-                )
-                .clicked();
-                let cancel =
-                    kit::button(ui, "", tr("Annuler", "Cancel", "取消"), Button::Quiet, true)
-                        .clicked();
-                (save, go, cancel)
-            },
-        );
-        if (save && self.save_text()) || go {
-            self.analysis.asking = false;
-            self.start_analysis(ctx);
-        } else if cancel || closed {
-            self.analysis.asking = false;
-        }
     }
 }
 

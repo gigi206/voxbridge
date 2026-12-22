@@ -32,11 +32,23 @@ pub struct Seance {
     listenings: Listenings,
     /// Superposition : ce que les pages montrent à l'écran.
     screen: Screen,
+    /// Son texte vient d'un fichier analysé : ses heures sont celles du
+    /// fichier, le direct ne la continue pas.
+    from_file: bool,
 }
 
 impl Seance {
     pub fn transcript(&self) -> SharedTranscript {
         self.transcript.clone()
+    }
+
+    /// Cette séance reçoit le texte d'un fichier.
+    pub fn mark_file(&mut self) {
+        self.from_file = true;
+    }
+
+    pub fn holds_file(&self) -> bool {
+        self.from_file
     }
 
     /// Heure locale du début ; `None` : rien n'a encore tourné.
