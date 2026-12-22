@@ -588,6 +588,8 @@ pub struct AppConfig {
     pub recording: RecordingConfig,
     /// Analyse de fichiers.
     pub analysis: AnalysisConfig,
+    /// Micro et sortie communs.
+    pub audio: AudioConfig,
 }
 
 /// Analyse d'un fichier : moteur, langue, interlocuteurs et traduction.
@@ -628,6 +630,17 @@ pub enum AnalysisEngine {
     Nemotron,
     /// Un modèle de transcription d'un service déclaré.
     Service { id: String, model: String },
+}
+
+/// Micro et sortie communs : ce que suit une activité qui n'a pas choisi les
+/// siens.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioConfig {
+    /// `node.name` du micro ; `None` = source par défaut du système.
+    pub mic: Option<String>,
+    /// `node.name` de la sortie ; `None` = sortie par défaut du système.
+    pub output: Option<String>,
 }
 
 /// Enregistrement du son : format et dossier. L'interrupteur n'est pas gardé,
@@ -1495,6 +1508,18 @@ impl Default for SubtitlesConfig {
 }
 
 impl AppConfig {
+    /// Le micro d'une activité : le sien, sinon le commun ; `None` : celui du
+    /// système.
+    pub fn mic_of(&self, own: &Option<String>) -> Option<String> {
+        own.clone().or_else(|| self.audio.mic.clone())
+    }
+
+    /// La sortie d'une activité : la sienne, sinon la commune ; `None` : celle
+    /// du système.
+    pub fn output_of(&self, own: &Option<String>) -> Option<String> {
+        own.clone().or_else(|| self.audio.output.clone())
+    }
+
     /// Anciens réglages de traduction : `zh` et `pt` n'ont plus d'entrée dans
     /// la liste, leur variante dépendant du modèle (essai du 2026-12-16) ; ils
     /// gardent celle que donnait Gemini 3.5 (simplifié, Brésil).
@@ -1549,6 +1574,22 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Le micro ou la sortie d'une activité : le sien, sinon le commun, sinon
+    /// celui du système.
+    #[test]
+    fn own_device_wins_over_the_common_one() {
+        let mut cfg = AppConfig::default();
+        let own = Some("casque".to_owned());
+        assert_eq!(cfg.mic_of(&None), None);
+        assert_eq!(cfg.output_of(&None), None);
+        cfg.audio.mic = Some("usb".into());
+        cfg.audio.output = Some("enceintes".into());
+        assert_eq!(cfg.mic_of(&None).as_deref(), Some("usb"));
+        assert_eq!(cfg.output_of(&None).as_deref(), Some("enceintes"));
+        assert_eq!(cfg.mic_of(&own), own);
+        assert_eq!(cfg.output_of(&own), own);
+    }
 
     /// L'ancienne case « Avec la traduction » se lit encore : cochée, elle
     /// reste ; sinon, le nouveau défaut.

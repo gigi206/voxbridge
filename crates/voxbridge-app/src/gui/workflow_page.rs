@@ -322,7 +322,7 @@ impl VoxApp {
     pub(super) fn workflows_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         kit::page_title(
             ui,
-            "Workflows",
+            tr("Workflows", "Workflows", "工作流"),
             tr(
                 "Vos enchaînements : d'une prise au micro, de fichiers ou d'un texte jusqu'au texte ou à la voix.",
                 "Your own chains: from a mic take, files or a text to text or speech.",
@@ -536,10 +536,10 @@ impl VoxApp {
         }
     }
 
-    /// Micro d'une prise : celui de la dictée, sinon celui du système.
+    /// Micro d'une prise : celui des Réglages, sinon celui du système.
     fn take_mic(&self) -> Option<String> {
         self.cfg
-            .dictation
+            .audio
             .mic
             .clone()
             .or_else(|| self.default_source.clone())
@@ -616,9 +616,9 @@ impl VoxApp {
                 } else if self.mic_unplugged(mic.as_ref()) {
                     Some(
                         tr(
-                            "Le micro de la dictée n'est pas branché.",
-                            "The dictation microphone is not plugged in.",
-                            "听写用的麦克风未连接。",
+                            "Le micro choisi dans les Réglages n'est pas branché.",
+                            "The microphone chosen in Settings is not plugged in.",
+                            "设置中选择的麦克风未连接。",
                         )
                         .to_owned(),
                     )
@@ -671,12 +671,17 @@ impl VoxApp {
                     egui::Label::new(RichText::new(why).font(regular(13.0)).color(p.sub)).wrap(),
                 );
             } else if let Some(heard) = heard {
+                let origin = if self.cfg.audio.mic.is_some() {
+                    tr("Réglages", "Settings", "设置")
+                } else {
+                    tr("système", "system", "系统")
+                };
                 kit::hint(
                     ui,
                     &tr(
-                        format!("Micro : {heard} (celui de la Dictée)."),
-                        format!("Microphone: {heard} (the Dictation one)."),
-                        format!("麦克风：{heard}（与听写相同）。"),
+                        format!("Micro : {heard} ({origin})."),
+                        format!("Microphone: {heard} ({origin})."),
+                        format!("麦克风：{heard}（{origin}）。"),
                     ),
                 );
             }
@@ -978,7 +983,8 @@ impl VoxApp {
         let mut chosen = None;
         let mut template = None;
         kit::group(ui, |ui| {
-            kit::row(ui, icons::FLOW_ARROW, "Workflow", "", CONTROL, |ui| {
+            let title = tr("Workflow", "Workflow", "工作流");
+            kit::row(ui, icons::FLOW_ARROW, title, "", CONTROL, |ui| {
                 let delete = tr(
                     "Supprimer ce workflow",
                     "Delete this workflow",
@@ -1705,18 +1711,7 @@ fn listen_options(ui: &mut Ui, step: &mut Step) {
         about,
         280.0,
         |ui| {
-            kit::segmented(
-                ui,
-                &mut step.speakers,
-                &[
-                    (None, tr("Non", "No", "否")),
-                    (Some(SpeakerEngine::Light), tr("Légère", "Light", "轻量")),
-                    (
-                        Some(SpeakerEngine::Precise),
-                        tr("Précise", "Precise", "精确"),
-                    ),
-                ],
-            );
+            analysis::speakers_choice(ui, &mut step.speakers);
         },
     );
 }

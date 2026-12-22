@@ -53,7 +53,7 @@ impl Page {
             Page::Dictation => Activity::Dictation.title(),
             Page::Reading => Activity::Reading.title(),
             Page::Files => tr("Fichiers", "Files", "文件"),
-            Page::Workflows => "Workflows",
+            Page::Workflows => tr("Workflows", "Workflows", "工作流"),
             Page::Models => tr("Modèles et services", "Models and services", "模型与服务"),
             Page::Settings => tr("Réglages", "Settings", "设置"),
             Page::Welcome => tr("Bienvenue", "Welcome", "欢迎"),
@@ -186,16 +186,16 @@ impl VoxApp {
         }
     }
 
-    /// Page Réglages : apparence, superposition, raccourcis, ce qui part en
-    /// ligne.
+    /// Page Réglages : apparence, son, superposition, raccourcis,
+    /// enregistrement, ce qui part en ligne.
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
         kit::page_title(
             ui,
             tr("Réglages", "Settings", "设置"),
             tr(
-                "Langue et thème, la superposition à l'écran, les raccourcis, et ce qui part en ligne.",
-                "Language and theme, the on-screen overlay, the shortcuts, and what goes online.",
-                "语言和主题、屏幕叠加、快捷键，以及哪些内容会上网。",
+                "Langue et thème, le son, la superposition à l'écran, les raccourcis, et ce qui part en ligne.",
+                "Language and theme, sound, the on-screen overlay, the shortcuts, and what goes online.",
+                "语言和主题、声音、屏幕叠加、快捷键，以及哪些内容会上网。",
             ),
         );
         ui.add_space(24.0);
@@ -204,6 +204,8 @@ impl VoxApp {
             kit::divider(ui);
             self.theme_row(ui);
         });
+        ui.add_space(34.0);
+        self.sound_section(ui);
         ui.add_space(34.0);
         self.overlay_section(ui);
         ui.add_space(34.0);
@@ -610,7 +612,8 @@ impl VoxApp {
                     )
                 };
                 let width = badge.width(ui);
-                kit::row(ui, icons::FLOW_ARROW, "Workflows", text, width, |ui| {
+                let title = Page::Workflows.label();
+                kit::row(ui, icons::FLOW_ARROW, title, text, width, |ui| {
                     badge.show(ui);
                 });
             }

@@ -60,7 +60,8 @@ pub struct SubtitlesArgs {
     /// Voie « Moi » : `node.name` du micro (voir `voxbridge mics`).
     #[arg(long)]
     mic: Option<String>,
-    /// Voie « Moi » avec la source par défaut.
+    /// Voie « Moi » avec le micro par défaut (celui des Réglages, sinon celui
+    /// du système).
     #[arg(long, conflicts_with = "mic")]
     default_mic: bool,
     /// Moteur (défaut : celui de la configuration).

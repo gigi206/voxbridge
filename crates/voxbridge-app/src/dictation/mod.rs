@@ -91,7 +91,7 @@ impl DictationSettings {
                 pick: s.pick.clone(),
                 timeout: Duration::from_millis(u64::from(d.correction_timeout_ms)),
             }),
-            mic: d.mic.clone(),
+            mic: cfg.mic_of(&d.mic),
         }
     }
 
@@ -804,6 +804,23 @@ fn level(samples: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sans micro à elle, la dictée écoute celui des Réglages.
+    #[test]
+    fn dictation_follows_the_common_microphone() {
+        let mut cfg = AppConfig::default();
+        cfg.audio.mic = Some("commun".into());
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
+        assert_eq!(
+            DictationSettings::new(&cfg, &chain).mic.as_deref(),
+            Some("commun")
+        );
+        cfg.dictation.mic = Some("casque".into());
+        assert_eq!(
+            DictationSettings::new(&cfg, &chain).mic.as_deref(),
+            Some("casque")
+        );
+    }
 
     #[test]
     fn level_scale() {

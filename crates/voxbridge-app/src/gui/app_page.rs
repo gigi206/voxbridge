@@ -3,11 +3,8 @@
 //! choix et phrases : [`super::chain`].
 
 use eframe::egui::{self, Color32, Margin, Popup, RichText, Ui, vec2};
-use voxbridge_audio_pw::REDIRECT_SINK;
 use voxbridge_core::catalog::{self, Activity, Chain, Slot};
-use voxbridge_core::config::{
-    AppSelector, Lang, OWN_APP_NAME, OriginalMix, POCKET_LANGUAGES, Side,
-};
+use voxbridge_core::config::{AppSelector, Lang, OriginalMix, POCKET_LANGUAGES, Side};
 use voxbridge_pocket::Language;
 
 use super::chain::{Part, Tile, TileKind};
@@ -88,7 +85,16 @@ impl VoxApp {
         }
         match kind {
             TileKind::Source => self.source_list(ui),
-            TileKind::Output => self.output_list(ui),
+            TileKind::Output => self.output_list(
+                ui,
+                tr("Sortie de la traduction", "Translation output", "译文输出"),
+                tr(
+                    "Un casque : la traduction ne doit pas repartir dans un micro.",
+                    "Headphones: the translation must not go back into a microphone.",
+                    "请用耳机：译文不能再传回麦克风。",
+                ),
+                |cfg| &mut cfg.incoming.output,
+            ),
             TileKind::Engine(_) | TileKind::Backup(_) => {}
         }
     }
@@ -273,20 +279,7 @@ impl VoxApp {
     }
 
     fn output_absent(&self) -> bool {
-        let outputs = self.outputs();
-        self.cfg
-            .incoming
-            .output
-            .as_ref()
-            .is_some_and(|o| !outputs.iter().any(|(n, _)| n == o))
-    }
-
-    pub(super) fn outputs(&self) -> Vec<(String, String)> {
-        self.nodes
-            .iter()
-            .filter(|n| n.class == "Audio/Sink" && n.name != REDIRECT_SINK && n.app != OWN_APP_NAME)
-            .map(|n| (n.name.clone(), n.description.clone()))
-            .collect()
+        self.output_unplugged(self.cfg.incoming.output.as_ref())
     }
 
     fn tiles(&mut self, cs: &super::chain::ChainState) -> Vec<Tile> {
@@ -321,40 +314,13 @@ impl VoxApp {
         };
         let mut tiles = vec![source];
         tiles.extend(self.engine_tiles(cs));
-        let outputs = self.outputs();
-        let (name, detail, wanting) = match &self.cfg.incoming.output {
-            None => (
-                tr("Sortie par défaut", "Default output", "默认输出").to_owned(),
-                tr("Casque conseillé.", "Headphones advised.", "建议使用耳机。").to_owned(),
-                false,
-            ),
-            Some(o) => match outputs.iter().find(|(n, _)| n == o) {
-                Some((_, description)) => (
-                    description.clone(),
-                    tr("Casque conseillé.", "Headphones advised.", "建议使用耳机。").to_owned(),
-                    false,
-                ),
-                None => (
-                    tr("Appareil absent", "Device missing", "设备未连接").to_owned(),
-                    tr(
-                        "Rebranchez-le, ou choisissez une autre sortie.",
-                        "Plug it back in, or pick another output.",
-                        "请重新连接，或选择其他输出。",
-                    )
-                    .to_owned(),
-                    true,
-                ),
-            },
-        };
-        tiles.push(Tile {
-            kind: TileKind::Output,
-            icon: icons::HEADPHONES,
-            stage: tr("Sortie", "Output", "输出").into(),
-            name,
-            detail,
-            badge: None,
-            wanting,
-        });
+        let headphones = tr("Casque conseillé.", "Headphones advised.", "建议使用耳机。");
+        tiles.push(self.output_tile(
+            icons::HEADPHONES,
+            self.cfg.incoming.output.as_ref(),
+            headphones,
+            headphones,
+        ));
         tiles
     }
 
@@ -404,56 +370,6 @@ impl VoxApp {
             let selected = current.as_deref() == Some(app.as_str());
             if kit::choice(ui, selected, &app, "", None, None, true).clicked() {
                 self.cfg.incoming.app = Some(AppSelector::Name(app));
-                ui.close();
-            }
-        }
-    }
-
-    fn output_list(&mut self, ui: &mut Ui) {
-        kit::popup_title(
-            ui,
-            tr("Sortie de la traduction", "Translation output", "译文输出"),
-            tr(
-                "Un casque : la traduction ne doit pas repartir dans un micro.",
-                "Headphones: the translation must not go back into a microphone.",
-                "请用耳机：译文不能再传回麦克风。",
-            ),
-        );
-        ui.add_space(4.0);
-        let current = self.cfg.incoming.output.clone();
-        let outputs = self.outputs();
-        if let Some(absent) = current
-            .as_ref()
-            .filter(|c| !outputs.iter().any(|(n, _)| n == *c))
-        {
-            kit::choice(
-                ui,
-                true,
-                tr("Appareil absent", "Device missing", "设备未连接"),
-                absent,
-                None,
-                None,
-                true,
-            );
-        }
-        if kit::choice(
-            ui,
-            current.is_none(),
-            tr("Sortie par défaut", "Default output", "默认输出"),
-            tr("Celle du système.", "The system's.", "系统默认的输出。"),
-            None,
-            None,
-            true,
-        )
-        .clicked()
-        {
-            self.cfg.incoming.output = None;
-            ui.close();
-        }
-        for (name, description) in outputs {
-            let selected = current.as_deref() == Some(name.as_str());
-            if kit::choice(ui, selected, &description, "", None, None, true).clicked() {
-                self.cfg.incoming.output = Some(name);
                 ui.close();
             }
         }

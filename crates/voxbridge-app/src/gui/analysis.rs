@@ -92,6 +92,23 @@ impl Analysis {
     }
 }
 
+/// Choix de la distinction des interlocuteurs, de la plus légère à la plus
+/// précise ; vrai s'il a changé.
+pub(super) fn speakers_choice(ui: &mut Ui, value: &mut Option<SpeakerEngine>) -> bool {
+    kit::segmented(
+        ui,
+        value,
+        &[
+            (None, tr("Non", "No", "否")),
+            (Some(SpeakerEngine::Light), tr("Légère", "Light", "轻量")),
+            (
+                Some(SpeakerEngine::Precise),
+                tr("Précise", "Precise", "精确"),
+            ),
+        ],
+    )
+}
+
 /// Séances enregistrées dans `dir`, les plus récentes d'abord.
 fn recordings(dir: &Path) -> Vec<Recording> {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -585,18 +602,7 @@ impl VoxApp {
                 280.0,
                 |ui| {
                     let mut value = a.speakers.then_some(a.speaker_engine);
-                    if kit::segmented(
-                        ui,
-                        &mut value,
-                        &[
-                            (None, tr("Non", "No", "否")),
-                            (
-                                Some(SpeakerEngine::Precise),
-                                tr("Précise", "Precise", "精确"),
-                            ),
-                            (Some(SpeakerEngine::Light), tr("Légère", "Light", "轻量")),
-                        ],
-                    ) {
+                    if speakers_choice(ui, &mut value) {
                         a.speakers = value.is_some();
                         a.speaker_engine = value.unwrap_or(a.speaker_engine);
                     }

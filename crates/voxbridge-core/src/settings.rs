@@ -274,7 +274,8 @@ impl Active {
 
 /// Sections de `settings.toml` propres à une activité : son profil les
 /// garde avec sa chaîne. Hibiki ne sert qu'à « ma voix ». Les autres
-/// (services, interface, enregistrement et analyse) sont communes à toutes.
+/// (services, interface, enregistrement, analyse, micro et sortie) sont
+/// communes à toutes.
 pub fn sections(activity: Activity) -> &'static [&'static str] {
     match activity {
         Activity::MyVoice => &["outgoing", "hibiki"],
@@ -842,7 +843,7 @@ mod tests {
     }
 
     /// Sections communes à toutes les activités : jamais dans un profil.
-    const SHARED: &[&str] = &["services", "interface", "recording", "analysis"];
+    const SHARED: &[&str] = &["services", "interface", "recording", "analysis", "audio"];
 
     /// Chaque section des réglages appartient à une seule activité, ou à
     /// toutes : une section nouvelle doit être classée ici ou dans
@@ -939,8 +940,12 @@ mod tests {
 
     #[test]
     fn profiles_file_keeps_order_and_skips_broken_names() {
-        let cfg = AppConfig::default();
+        let mut cfg = AppConfig::default();
+        // Micro commun : écrit dans les réglages, jamais dans un profil.
+        cfg.audio.mic = Some("micro-commun".into());
         let chains = Chains::from_config(&cfg);
+        let settings = to_text(&cfg, &chains, &Active::default()).unwrap();
+        assert_eq!(from_text(&settings).unwrap().cfg.audio, cfg.audio);
         let reading = Activity::Reading;
         let capture = |name, activity, cfg: &AppConfig| {
             Profile::capture(name, activity, cfg, &Chains::from_config(cfg)).unwrap()
@@ -982,7 +987,9 @@ mod tests {
             "{text}"
         );
         assert!(
-            !text.contains("services") && !text.contains("interface"),
+            !text.contains("services")
+                && !text.contains("interface")
+                && !text.contains("micro-commun"),
             "{text}"
         );
         let read = profiles_from_text(&text).unwrap();

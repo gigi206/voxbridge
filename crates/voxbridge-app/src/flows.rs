@@ -279,8 +279,8 @@ fn run(
 
     let mut pending = match side {
         Side::Outgoing => {
-            let name = match &cfg.outgoing.mic {
-                Some(mic) => mic.clone(),
+            let name = match cfg.mic_of(&cfg.outgoing.mic) {
+                Some(mic) => mic,
                 None => lock(pw).default_source()?.context(crate::i18n::tr(
                     "aucune source par défaut : choisir un micro",
                     "no default source: pick a microphone",
@@ -316,7 +316,7 @@ fn run(
                     engine_rate: caps.input_rate,
                     translation_rate: caps.output_rate,
                     playout: playout_cfg,
-                    output: cfg.incoming.output.clone(),
+                    output: cfg.output_of(&cfg.incoming.output),
                 },
                 engine_producer: (!listens_itself).then_some(in_producer),
                 translation_consumer: out_consumer,

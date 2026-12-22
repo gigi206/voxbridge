@@ -818,11 +818,7 @@ impl VoxApp {
 
     fn conversation_mic_absent(&self) -> bool {
         let s = &self.cfg.subtitles;
-        let mics = self.mics();
-        s.mic_enabled
-            && s.mic
-                .as_ref()
-                .is_some_and(|m| !mics.iter().any(|(n, _)| n == m))
+        s.mic_enabled && self.mic_unplugged(s.mic.as_ref())
     }
 
     // ---- Langues ----
@@ -936,9 +932,11 @@ impl VoxApp {
             }
         };
         let mic_name = || match &s.mic {
-            None => self.default_mic(&mics).unwrap_or_else(|| {
-                tr("Micro par défaut", "Default microphone", "默认麦克风").into()
-            }),
+            None => Some(self.followed_mic(&mics))
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| {
+                    tr("Micro par défaut", "Default microphone", "默认麦克风").into()
+                }),
             Some(m) => mics.iter().find(|(n, _)| n == m).map_or_else(
                 || tr("Micro absent", "Microphone missing", "麦克风未连接").to_owned(),
                 |(_, d)| d.clone(),
@@ -1033,7 +1031,7 @@ impl VoxApp {
         );
         let apps = self.apps_playing();
         let mics = self.mics();
-        let default = self.default_mic(&mics).unwrap_or_default();
+        let default = self.followed_mic(&mics);
         let s = &mut self.cfg.subtitles;
         let max = ui.ctx().content_rect().height() * 0.6;
         egui::ScrollArea::vertical()

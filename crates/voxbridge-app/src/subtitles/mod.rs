@@ -124,7 +124,7 @@ impl SubtitleSettings {
         if s.mic_enabled {
             voices.push((
                 Voice::Me,
-                Source::Mic(s.mic.clone()),
+                Source::Mic(cfg.mic_of(&s.mic)),
                 s.mic_language.clone(),
             ));
         }
@@ -326,6 +326,17 @@ impl Drop for Subtitles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sans micro à elle, la voie « Moi » écoute le micro des Réglages.
+    #[test]
+    fn my_voice_follows_the_common_microphone() {
+        let mut cfg = AppConfig::default();
+        cfg.audio.mic = Some("commun".into());
+        let heard = |cfg: &AppConfig| SubtitleSettings::from_config(cfg).voices[0].1.clone();
+        assert_eq!(heard(&cfg), Source::Mic(Some("commun".into())));
+        cfg.subtitles.mic = Some("casque".into());
+        assert_eq!(heard(&cfg), Source::Mic(Some("casque".into())));
+    }
 
     #[test]
     fn settings_follow_the_configuration() {

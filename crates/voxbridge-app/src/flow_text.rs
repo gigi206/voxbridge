@@ -48,7 +48,7 @@ pub fn track(side: Side) -> Track {
 /// défaut), ou l'appli ; `None` sans appli choisie.
 pub fn heard(cfg: &AppConfig, side: Side) -> Option<Source> {
     match side {
-        Side::Outgoing => Some(Source::Mic(cfg.outgoing.mic.clone())),
+        Side::Outgoing => Some(Source::Mic(cfg.mic_of(&cfg.outgoing.mic))),
         Side::Incoming => cfg
             .incoming
             .app

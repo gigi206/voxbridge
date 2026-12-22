@@ -32,6 +32,7 @@ mod assistant;
 mod assistant_page;
 mod chain;
 mod conversation_page;
+mod devices;
 mod dictation;
 mod dictation_page;
 mod file_list;
@@ -1209,6 +1210,7 @@ fn restart_key(cfg: &AppConfig, side: Side) -> String {
     match side {
         Side::Incoming => {
             let mut inc = cfg.incoming.clone();
+            inc.output = cfg.output_of(&inc.output);
             if let OriginalMix::Ducked { level } = &mut inc.original_mix {
                 *level = 0.0;
             }
@@ -1217,6 +1219,7 @@ fn restart_key(cfg: &AppConfig, side: Side) -> String {
         }
         Side::Outgoing => {
             let mut out = cfg.outgoing.clone();
+            out.mic = cfg.mic_of(&out.mic);
             out.on_screen = OnScreen::Off;
             format!("{out:?} {:?} {model}", cfg.hibiki)
         }
@@ -1528,6 +1531,17 @@ mod tests {
             *screen.on_screen_mut(side) = OnScreen::WithOriginal;
             assert_eq!(key(&screen, side), key(&base, side));
         }
+
+        // Micro et sortie communs : suivis par le flux qui n'a pas les siens.
+        let mut common = base.clone();
+        common.audio.mic = Some("alsa_input.usb".into());
+        common.audio.output = Some("alsa_output.usb".into());
+        for side in [Side::Incoming, Side::Outgoing] {
+            assert_ne!(key(&common, side), key(&base, side));
+        }
+        let mut own = base.clone();
+        own.outgoing.mic = Some("alsa_input.usb".into());
+        assert_eq!(key(&own, Side::Outgoing), key(&common, Side::Outgoing));
 
         // Changement de mode : redémarrage du flux entrant seulement.
         let mut mode = base.clone();

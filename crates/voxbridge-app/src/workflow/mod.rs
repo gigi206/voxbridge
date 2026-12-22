@@ -95,7 +95,7 @@ impl Setup {
         Self {
             services: cfg.services.clone(),
             speakers_gpu: cfg.subtitles.speakers_gpu,
-            output: cfg.reader.output.clone(),
+            output: cfg.output_of(&cfg.reader.output),
             folder: folder.or_else(|| crate::record::folder(&cfg.recording)),
             format: crate::record::format(&cfg.recording),
             stamp: chrono::Local::now().format("%Y-%m-%d-%Hh%M").to_string(),

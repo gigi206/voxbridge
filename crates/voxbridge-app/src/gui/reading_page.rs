@@ -516,45 +516,17 @@ impl VoxApp {
     }
 
     fn reading_output_tile(&self) -> Tile {
-        let outputs = self.outputs();
-        let (name, detail, wanting) = match &self.cfg.reader.output {
-            None => (
-                tr("Sortie par défaut", "Default output", "默认输出").to_owned(),
-                tr("Celle du système.", "The system's.", "系统默认的输出。").to_owned(),
-                false,
-            ),
-            Some(o) => match outputs.iter().find(|(n, _)| n == o) {
-                Some((_, description)) => (description.clone(), String::new(), false),
-                None => (
-                    tr("Appareil absent", "Device missing", "设备未连接").to_owned(),
-                    tr(
-                        "Rebranchez-le, ou choisissez une autre sortie.",
-                        "Plug it back in, or pick another output.",
-                        "请重新连接，或选择其他输出。",
-                    )
-                    .to_owned(),
-                    true,
-                ),
-            },
-        };
-        Tile {
-            kind: TileKind::Output,
-            icon: icons::SPEAKER_HIGH,
-            stage: tr("Sortie", "Output", "输出").into(),
-            name,
-            detail,
-            badge: None,
-            wanting,
-        }
+        let system = tr("Celle du système.", "The system's.", "系统默认的输出。");
+        self.output_tile(
+            icons::SPEAKER_HIGH,
+            self.cfg.reader.output.as_ref(),
+            "",
+            system,
+        )
     }
 
     fn reading_output_absent(&self) -> bool {
-        let outputs = self.outputs();
-        self.cfg
-            .reader
-            .output
-            .as_ref()
-            .is_some_and(|o| !outputs.iter().any(|(n, _)| n == o))
+        self.output_unplugged(self.cfg.reader.output.as_ref())
     }
 
     // ---- Listes ----
@@ -1031,7 +1003,7 @@ impl VoxApp {
     }
 
     fn reading_output_list(&mut self, ui: &mut Ui) {
-        kit::popup_title(
+        self.output_list(
             ui,
             tr("Sortie de la lecture", "Reading output", "朗读输出"),
             tr(
@@ -1039,45 +1011,8 @@ impl VoxApp {
                 "Speakers or headphones.",
                 "扬声器或耳机。",
             ),
+            |cfg| &mut cfg.reader.output,
         );
-        ui.add_space(4.0);
-        let current = self.cfg.reader.output.clone();
-        let outputs = self.outputs();
-        if let Some(absent) = current
-            .as_ref()
-            .filter(|c| !outputs.iter().any(|(n, _)| n == *c))
-        {
-            kit::choice(
-                ui,
-                true,
-                tr("Appareil absent", "Device missing", "设备未连接"),
-                absent,
-                None,
-                None,
-                true,
-            );
-        }
-        if kit::choice(
-            ui,
-            current.is_none(),
-            tr("Sortie par défaut", "Default output", "默认输出"),
-            tr("Celle du système.", "The system's.", "系统默认的输出。"),
-            None,
-            None,
-            true,
-        )
-        .clicked()
-        {
-            self.cfg.reader.output = None;
-            ui.close();
-        }
-        for (name, description) in outputs {
-            let selected = current.as_deref() == Some(name.as_str());
-            if kit::choice(ui, selected, &description, "", None, None, true).clicked() {
-                self.cfg.reader.output = Some(name);
-                ui.close();
-            }
-        }
     }
 
     // ---- Sous la chaîne ----

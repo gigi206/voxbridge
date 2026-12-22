@@ -298,6 +298,15 @@ fn drain(
 /// Étiquettes du micro dans un nom de fichier, dans les trois langues.
 const MIC_LABELS: [&str; 3] = ["micro", "mic", "麦克风"];
 
+/// Premier mot du nom d'un enregistrement de séance, dans les trois langues.
+const SESSION_WORDS: [&str; 3] = ["séance", "session", "会话"];
+
+/// Ce mot, dans la langue de l'interface.
+pub fn session_word() -> &'static str {
+    let [fr, en, zh] = SESSION_WORDS;
+    tr(fr, en, zh)
+}
+
 /// Étiquette du micro d'un enregistrement, dans la langue de l'interface.
 pub fn mic_label() -> &'static str {
     let [fr, en, zh] = MIC_LABELS;
@@ -323,7 +332,8 @@ pub fn recorded(name: &str) -> Option<Recorded> {
         return None;
     }
     let mut parts = stem.splitn(6, '-');
-    let _prefix = parts.next().filter(|p| !p.is_empty())?;
+    // Les autres sons datés du dossier (la voix d'un workflow) n'en sont pas.
+    parts.next().filter(|p| SESSION_WORDS.contains(p))?;
     let digits = |p: &str, n: usize| p.len() == n && p.bytes().all(|b| b.is_ascii_digit());
     let year = parts.next().filter(|p| digits(p, 4))?;
     let month = parts.next().filter(|p| digits(p, 2))?;
@@ -611,6 +621,9 @@ mod tests {
             "séance-2026-12-22-09h34.opus",
             "chanson.mp3",
             "a-2026-12-22-9h34-micro.opus",
+            // La voix écrite par un workflow, et sa deuxième.
+            "Traduire et dire-2026-12-22-11h12.opus",
+            "Traduire et dire-2026-12-22-11h12-2.opus",
         ] {
             assert_eq!(recorded(other), None, "{other}");
         }

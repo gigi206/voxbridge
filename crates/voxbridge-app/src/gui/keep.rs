@@ -233,7 +233,7 @@ fn left_out_text(recap: bool, notes: bool) -> Option<&'static str> {
 
 /// Nom d'un enregistrement : date et heure du début de la séance.
 pub(super) fn file_stem(started: Option<chrono::DateTime<chrono::Local>>) -> String {
-    let stem = tr("séance", "session", "会话");
+    let stem = crate::record::session_word();
     started.map_or_else(
         || stem.to_owned(),
         |t| format!("{stem}-{}", t.format("%Y-%m-%d-%Hh%M")),

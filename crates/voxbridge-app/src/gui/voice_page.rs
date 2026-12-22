@@ -4,10 +4,7 @@
 
 use eframe::egui::{self, Color32, Margin, RichText, Ui, vec2};
 use voxbridge_core::catalog::{Activity, EngineId, Slot};
-use voxbridge_core::config::{
-    AppConfig, EngineKind, HIBIKI_CFG_RANGE, OWN_APP_NAME, Side, VIRTUAL_MIC_NODE_NAME,
-    virtual_mic_description,
-};
+use voxbridge_core::config::{EngineKind, HIBIKI_CFG_RANGE, Side, virtual_mic_description};
 
 use super::chain::{ChainState, Part, Tile, TileKind};
 use super::{VoxApp, languages};
@@ -131,35 +128,8 @@ impl VoxApp {
 
     // ---- La chaîne ----
 
-    /// Micros de cette machine (le micro virtuel de voxbridge exclu).
-    pub(super) fn mics(&self) -> Vec<(String, String)> {
-        self.nodes
-            .iter()
-            .filter(|n| {
-                n.class.starts_with("Audio/Source")
-                    && n.name != VIRTUAL_MIC_NODE_NAME
-                    && n.app != OWN_APP_NAME
-            })
-            .map(|n| (n.name.clone(), n.description.clone()))
-            .collect()
-    }
-
     fn mic_absent(&self) -> bool {
         self.mic_unplugged(self.cfg.outgoing.mic.as_ref())
-    }
-
-    /// Le micro choisi (`None` : celui par défaut) n'est pas branché.
-    pub(super) fn mic_unplugged(&self, chosen: Option<&String>) -> bool {
-        let mics = self.mics();
-        chosen.is_some_and(|m| !mics.iter().any(|(n, _)| n == m))
-    }
-
-    /// Nom du micro par défaut du système, s'il est connu.
-    pub(super) fn default_mic(&self, mics: &[(String, String)]) -> Option<String> {
-        self.default_source
-            .as_ref()
-            .and_then(|d| mics.iter().find(|(n, _)| n == d))
-            .map(|(_, description)| description.clone())
     }
 
     fn voice_tiles(&mut self, cs: &ChainState) -> Vec<Tile> {
@@ -182,41 +152,6 @@ impl VoxApp {
         tiles
     }
 
-    /// L'étape « Micro » d'une chaîne : le micro choisi (`None` : celui par
-    /// défaut).
-    pub(super) fn mic_tile(&self, chosen: Option<&String>) -> Tile {
-        let mics = self.mics();
-        let (name, detail, wanting) = match chosen {
-            None => (
-                tr("Micro par défaut", "Default microphone", "默认麦克风").to_owned(),
-                self.default_mic(&mics).unwrap_or_default(),
-                false,
-            ),
-            Some(m) => match mics.iter().find(|(n, _)| n == m) {
-                Some((_, description)) => (description.clone(), String::new(), false),
-                None => (
-                    tr("Micro absent", "Microphone missing", "麦克风未连接").to_owned(),
-                    tr(
-                        "Rebranchez-le, ou choisissez un autre micro.",
-                        "Plug it back in, or pick another microphone.",
-                        "请重新连接，或选择其他麦克风。",
-                    )
-                    .to_owned(),
-                    true,
-                ),
-            },
-        };
-        Tile {
-            kind: TileKind::Source,
-            icon: icons::MICROPHONE,
-            stage: tr("Micro", "Microphone", "麦克风").into(),
-            name,
-            detail,
-            badge: None,
-            wanting,
-        }
-    }
-
     /// Listes des extrémités : le micro, et ce qu'il faut faire du micro
     /// traduit.
     fn voice_list(&mut self, ui: &mut Ui, kind: TileKind, part: Part) {
@@ -235,55 +170,6 @@ impl VoxApp {
             ),
             TileKind::Output => translated_mic_help(ui),
             TileKind::Engine(_) | TileKind::Backup(_) => {}
-        }
-    }
-
-    /// Liste des micros : `field` est le réglage qu'elle change.
-    pub(super) fn mic_list(
-        &mut self,
-        ui: &mut Ui,
-        sub: &str,
-        field: fn(&mut AppConfig) -> &mut Option<String>,
-    ) {
-        kit::popup_title(ui, tr("Votre micro", "Your microphone", "您的麦克风"), sub);
-        ui.add_space(4.0);
-        let mics = self.mics();
-        let current = field(&mut self.cfg).clone();
-        if let Some(absent) = current
-            .as_ref()
-            .filter(|c| !mics.iter().any(|(n, _)| n == *c))
-        {
-            kit::choice(
-                ui,
-                true,
-                tr("Micro absent", "Microphone missing", "麦克风未连接"),
-                absent,
-                None,
-                None,
-                true,
-            );
-        }
-        let default = self.default_mic(&mics).unwrap_or_default();
-        if kit::choice(
-            ui,
-            current.is_none(),
-            tr("Micro par défaut", "Default microphone", "默认麦克风"),
-            &default,
-            None,
-            None,
-            true,
-        )
-        .clicked()
-        {
-            *field(&mut self.cfg) = None;
-            ui.close();
-        }
-        for (name, description) in mics {
-            let selected = current.as_deref() == Some(name.as_str());
-            if kit::choice(ui, selected, &description, "", None, None, true).clicked() {
-                *field(&mut self.cfg) = Some(name);
-                ui.close();
-            }
         }
     }
 

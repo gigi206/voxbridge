@@ -201,7 +201,9 @@ pub fn validate(cfg: &AppConfig, ctx: &ValidationContext) -> Vec<Issue> {
         }
     }
 
-    if cfg.outgoing.flow.enabled && cfg.outgoing.mic.as_deref() == Some(VIRTUAL_MIC_NODE_NAME) {
+    if cfg.outgoing.flow.enabled
+        && cfg.mic_of(&cfg.outgoing.mic).as_deref() == Some(VIRTUAL_MIC_NODE_NAME)
+    {
         issues.push(Issue::OutgoingMicIsVirtual);
     }
 

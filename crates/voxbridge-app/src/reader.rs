@@ -175,7 +175,7 @@ impl ReadSettings {
             .collect();
         Self {
             voices,
-            output: r.output.clone(),
+            output: cfg.output_of(&r.output),
             chunk_chars: tts::MAX_CHUNK_CHARS,
         }
     }
@@ -1151,6 +1151,23 @@ pub fn list_voices_cli(languages: &[&str]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sans sortie à elle, la lecture passe par celle des Réglages.
+    #[test]
+    fn reading_follows_the_common_output() {
+        let mut cfg = AppConfig::default();
+        cfg.audio.output = Some("commune".into());
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Reading);
+        assert_eq!(
+            ReadSettings::new(&cfg, &chain).output.as_deref(),
+            Some("commune")
+        );
+        cfg.reader.output = Some("casque".into());
+        assert_eq!(
+            ReadSettings::new(&cfg, &chain).output.as_deref(),
+            Some("casque")
+        );
+    }
 
     #[test]
     fn exhausted_models_roundtrip_and_expire() {

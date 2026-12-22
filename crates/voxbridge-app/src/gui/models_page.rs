@@ -267,7 +267,7 @@ pub(super) fn usage_title(name: &str) -> &str {
         }
         usages::SPEAKERS => tr("Interlocuteurs", "Speakers", "说话人"),
         usages::ANALYSIS => tr("Analyse de fichiers", "File analysis", "文件分析"),
-        usages::WORKFLOWS => "Workflows",
+        usages::WORKFLOWS => tr("Workflows", "Workflows", "工作流"),
         usages::RECAP => tr("Résumé et questions", "Summary and questions", "摘要与提问"),
         usages::ASSISTANT_TEXT => tr("Assistant", "Assistant", "助手"),
         usages::ASSISTANT_CARDS => tr("Assistant : fiches", "Assistant: cards", "助手：卡片"),
