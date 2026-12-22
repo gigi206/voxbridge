@@ -148,17 +148,21 @@ impl VoxApp {
             |app, ui| app.read_button(ui, ctx, blocked),
         );
         ui.add_space(20.0);
-        self.text_card(ui, ctx, blocked);
-        ui.add_space(22.0);
-        // Une lecture en cours garde ses réglages jusqu'au bout.
-        ui.add_enabled_ui(!running, |ui| {
-            self.reading_language(ui);
-            ui.add_space(14.0);
-            let tiles = self.reading_tiles(&cs);
-            self.draw_chain(ui, &cs, &tiles, VoxApp::reading_list);
+        let chain = |app: &mut VoxApp, ui: &mut Ui| {
+            app.text_card(ui, ctx, blocked);
+            ui.add_space(22.0);
+            // Une lecture en cours garde ses réglages jusqu'au bout.
+            ui.add_enabled_ui(!running, |ui| {
+                app.reading_language(ui);
+                ui.add_space(14.0);
+                let tiles = app.reading_tiles(&cs);
+                app.draw_chain(ui, &cs, &tiles, VoxApp::reading_list);
+            });
+        };
+        self.chain_and_status(ui, ctx, blocked, chain, |app, ui| {
+            app.chain_status(ui, ctx, &cs);
         });
-        ui.add_space(12.0);
-        self.reading_status(ui, ctx, &cs);
+        self.reading_status(ui, ctx);
     }
 
     /// La voix Gemini parle la langue du texte : sinon, la première qui la
@@ -239,6 +243,9 @@ impl VoxApp {
                     .show(ui, |ui| {
                         let edit = ui.add(
                             egui::TextEdit::multiline(&mut self.reading.text)
+                                // Fixe : le curseur reste dans le champ quand
+                                // un avertissement apparaît au-dessus.
+                                .id_salt("champ")
                                 .hint_text(tr!("reading_page.paste_the_text_to_read_here"))
                                 .font(regular(15.0))
                                 .desired_rows(9)
@@ -809,9 +816,8 @@ impl VoxApp {
 
     // ---- Sous la chaîne ----
 
-    fn reading_status(&mut self, ui: &mut Ui, ctx: &egui::Context, cs: &ChainState) {
+    fn reading_status(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = pal();
-        self.chain_status(ui, ctx, cs);
         // La voix du relais, si elle manque : la lecture s'arrêterait avec
         // le quota de Gemini.
         let step = self.reading_step();
