@@ -26,6 +26,7 @@ use crate::shortcuts::{self, ShortcutState};
 use crate::tray::{self, TrayOrder};
 use crate::{appearance, kit, settings, theme};
 
+mod analysis;
 mod app_page;
 mod assistant;
 mod assistant_page;
@@ -384,6 +385,7 @@ struct VoxApp {
     keep: keep::Keep,
     /// Enregistrement du son.
     recording: record::Recording,
+    analysis: analysis::Analysis,
 }
 
 impl VoxApp {
@@ -504,6 +506,7 @@ impl VoxApp {
             seance_window: Default::default(),
             keep: Default::default(),
             recording: Default::default(),
+            analysis: Default::default(),
         };
         // Icône seulement avec une fenêtre X11 (sinon elle ne pourrait pas la
         // réafficher) ; affichée par la zone de notification (extension AppIndicator).
@@ -586,7 +589,13 @@ impl VoxApp {
 
     /// Quelque chose écrit dans la séance (ou va y écrire, ou finit) :
     /// Conversation, ma voix ou une appli traduites.
+    /// Quelque chose écrit dans la séance.
     fn seance_busy(&self) -> bool {
+        self.writers_busy() || self.analysis.running()
+    }
+
+    /// La conversation ou une traduction écrit (ou va écrire) dans la séance.
+    fn writers_busy(&self) -> bool {
         self.subtitles.busy()
             || [&self.outgoing, &self.incoming]
                 .iter()
@@ -704,6 +713,8 @@ impl VoxApp {
     }
 
     fn start(&mut self, side: Side, ctx: &egui::Context) {
+        // Le direct reprend la séance : ce n'est plus le texte d'un fichier.
+        self.analysis.shown = false;
         let api_key = secrets::gemini_api_key().map(|(key, _)| key);
         let ctx = ctx.clone();
         let screen = self.flow_ui(side).screen.clone();
@@ -887,6 +898,7 @@ impl VoxApp {
 impl Drop for VoxApp {
     fn drop(&mut self) {
         self.local_models.cancel_all();
+        self.analysis.cancel();
         self.reading.shutdown();
         drop(self.shortcuts.take());
         // Avant PipeWire : la dictée a peut-être un micro ouvert, les
@@ -955,6 +967,7 @@ impl VoxApp {
     fn logic(&mut self, ctx: &egui::Context) {
         self.tray_orders(ctx);
         self.drain_messages(ctx);
+        self.poll_analysis(ctx);
         self.drain_local_models();
         self.drain_reading();
         self.drain_models(ctx);
@@ -1259,6 +1272,7 @@ impl VoxApp {
             Page::Conversation => self.conversation_page(ui, ctx),
             Page::Dictation => self.dictation_page(ui, ctx),
             Page::Reading => self.reading_page(ui, ctx),
+            Page::Files => self.analysis_page(ui, ctx),
             Page::Models => self.models_page(ui, ctx),
             Page::Welcome => self.welcome_page(ui, ctx),
         }
@@ -1284,6 +1298,7 @@ impl VoxApp {
             | Page::Conversation
             | Page::Dictation
             | Page::Reading
+            | Page::Files
             | Page::Models
             | Page::Welcome => {
                 return String::new();

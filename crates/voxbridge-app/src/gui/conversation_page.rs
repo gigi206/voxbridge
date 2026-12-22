@@ -12,6 +12,7 @@ use voxbridge_core::transcript::{Track, Voice, clock};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::chain::{ChainState, Part, Tile, TileKind};
+use super::shell::Page;
 use super::subtitles::{HistoryView, Line, PartialLine, Phase, VoiceView};
 use super::{VoxApp, languages};
 use crate::i18n::tr;
@@ -32,6 +33,8 @@ pub(super) const TWO_COLUMNS: f32 = 860.0;
 const COLUMN_GAP: f32 = 16.0;
 /// Hauteur minimale de la liste des phrases.
 const HISTORY_MIN: f32 = 140.0;
+/// Hauteur du texte d'un fichier analysé, sous ses réglages.
+const FILE_TEXT: f32 = 420.0;
 
 /// Où la séance se montre : dans la page, ou détachée dans sa fenêtre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,6 +329,12 @@ impl VoxApp {
                 ui.painter().circle_filled(r.center(), 4.0, p.live);
             }
             let title = match phase {
+                Phase::Idle if self.analysis.running() => {
+                    tr("Analyse en cours", "Analyzing", "正在分析")
+                }
+                Phase::Idle if self.analysis.shown => {
+                    tr("Texte du fichier", "Text of the file", "文件文字")
+                }
                 // Une traduction peut écrire dans la séance sans elle.
                 Phase::Idle if self.outgoing.running || self.incoming.running => {
                     tr("Séance en cours", "Session in progress", "会话进行中")
@@ -583,6 +592,13 @@ impl VoxApp {
         let to_end = to_place && !self.subtitles.cited();
         let margin = Margin::symmetric(14, 10);
         let room = room - (ui.cursor().top() - top) - margin.sum().y;
+        // Sous les réglages d'un fichier, hors de l'écran, le texte garde sa
+        // place.
+        let floor = if place == Place::Page && self.page == Page::Files {
+            FILE_TEXT
+        } else {
+            HISTORY_MIN
+        };
         egui::Frame::new()
             .fill(p.well)
             .corner_radius(CornerRadius::same(10))
@@ -590,8 +606,8 @@ impl VoxApp {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("conv_historique")
-                    .max_height(room.max(HISTORY_MIN))
-                    .min_scrolled_height(HISTORY_MIN)
+                    .max_height(room.max(floor))
+                    .min_scrolled_height(floor)
                     .stick_to_bottom(!cited)
                     .animated(!to_end)
                     // Dans la fenêtre, le cadre va toujours jusqu'en bas.

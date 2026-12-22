@@ -1031,17 +1031,17 @@ impl VoxApp {
     /// Poser une question sur la conversation, ou la résumer : sous les
     /// réponses, toujours à portée. Sur deux lignes si le panneau est
     /// étroit.
-    fn recap_row(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    pub(super) fn recap_row(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let written = !lock_transcript(&self.seance.transcript()).is_empty();
         let ready = matches!(self.subtitles.phase(), Phase::Idle | Phase::Running);
         let blocked = self.recap_blocked();
+        // Sur la page des fichiers, il s'agit du texte du fichier.
+        let file = self.analysis.shown;
         let sent = self.recap_destination().map(|d| {
             tr(
-                format!(
-                    "Le texte de la conversation part chez {d}, sans les noms donnés aux voix."
-                ),
-                format!("The conversation text goes to {d}, without the names given to voices."),
-                format!("对话文字会发送到 {d}，不含给声音起的名字。"),
+                format!("Le texte part chez {d}, sans les noms donnés aux voix."),
+                format!("The text goes to {d}, without the names given to voices."),
+                format!("文字会发送到 {d}，不含给声音起的名字。"),
             )
         });
         let running = self.subtitles.recap.running();
@@ -1099,11 +1099,19 @@ impl VoxApp {
             let field = ui.add(
                 crate::theme::field(&mut r.question)
                     .id_salt("conversation_question")
-                    .hint_text(tr(
-                        "Une question sur la conversation",
-                        "A question about the conversation",
-                        "关于对话的问题",
-                    ))
+                    .hint_text(if file {
+                        tr(
+                            "Une question sur ce texte",
+                            "A question about this text",
+                            "关于这段文字的问题",
+                        )
+                    } else {
+                        tr(
+                            "Une question sur la conversation",
+                            "A question about the conversation",
+                            "关于对话的问题",
+                        )
+                    })
                     .char_limit(500)
                     .desired_width(ui.available_width()),
             );
@@ -1124,7 +1132,7 @@ impl VoxApp {
 
     /// Résumés et réponses aux questions, dont les heures mènent au passage
     /// cité ; pourquoi aucune demande ne peut partir.
-    fn recap_answers(&mut self, ui: &mut Ui) {
+    pub(super) fn recap_answers(&mut self, ui: &mut Ui) {
         let blocked = self.recap_blocked();
         let r = &mut self.subtitles.recap;
         if r.exchanges.is_empty() && blocked.is_none() {

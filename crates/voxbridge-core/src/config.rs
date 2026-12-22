@@ -586,6 +586,48 @@ pub struct AppConfig {
     pub interface: InterfaceConfig,
     /// Enregistrement du son d'une séance.
     pub recording: RecordingConfig,
+    /// Analyse de fichiers.
+    pub analysis: AnalysisConfig,
+}
+
+/// Analyse d'un fichier : moteur, langue, interlocuteurs et traduction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnalysisConfig {
+    pub engine: AnalysisEngine,
+    /// Langue parlée.
+    pub language: Lang,
+    /// Distinguer les interlocuteurs.
+    pub speakers: bool,
+    pub speaker_engine: SpeakerEngine,
+    pub translate: bool,
+    pub translate_language: Lang,
+}
+
+impl Default for AnalysisConfig {
+    fn default() -> Self {
+        Self {
+            engine: AnalysisEngine::Cohere,
+            language: Lang::new("fr-FR"),
+            speakers: true,
+            speaker_engine: SpeakerEngine::Precise,
+            translate: false,
+            translate_language: Lang::new("en-US"),
+        }
+    }
+}
+
+/// Qui transcrit les phrases d'un fichier.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnalysisEngine {
+    /// Cohere sur cet ordinateur : le plus juste.
+    #[default]
+    Cohere,
+    /// Nemotron sur cet ordinateur : le plus rapide.
+    Nemotron,
+    /// Un modèle de transcription d'un service déclaré.
+    Service { id: String, model: String },
 }
 
 /// Enregistrement du son : format et dossier. L'interrupteur n'est pas gardé,

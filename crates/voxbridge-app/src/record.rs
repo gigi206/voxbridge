@@ -14,7 +14,7 @@ use voxbridge_media::{Format, RECORD_RATE, Writer};
 
 use crate::files::{create_free, file_error};
 use crate::flows::SharedPw;
-use crate::i18n;
+use crate::i18n::{self, tr};
 use crate::subtitles::Source;
 
 /// Anneau entre la capture et l'écriture, en secondes.
@@ -161,6 +161,58 @@ fn drain(
         }
         std::thread::sleep(PERIOD);
     }
+}
+
+/// Étiquettes du micro dans un nom de fichier, dans les trois langues.
+const MIC_LABELS: [&str; 3] = ["micro", "mic", "麦克风"];
+
+/// Étiquette du micro d'un enregistrement, dans la langue de l'interface.
+pub fn mic_label() -> &'static str {
+    let [fr, en, zh] = MIC_LABELS;
+    tr(fr, en, zh)
+}
+
+/// Un enregistrement retrouvé par son nom : début de la séance (année, mois,
+/// jour, heure), son étiquette, et si c'est le micro.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    /// « 2026-12-22-09h34 » : les sons d'une même séance ont le même.
+    pub started: String,
+    pub label: String,
+    pub mic: bool,
+}
+
+/// `name` : le nom d'un fichier enregistré par une séance
+/// (« séance-2026-12-22-09h34-micro.opus », « …-micro-2.opus ») ; `None` :
+/// un autre fichier.
+pub fn recorded(name: &str) -> Option<Recorded> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    if !Format::EXTENSIONS.contains(&extension) {
+        return None;
+    }
+    let mut parts = stem.splitn(6, '-');
+    let _prefix = parts.next().filter(|p| !p.is_empty())?;
+    let digits = |p: &str, n: usize| p.len() == n && p.bytes().all(|b| b.is_ascii_digit());
+    let year = parts.next().filter(|p| digits(p, 4))?;
+    let month = parts.next().filter(|p| digits(p, 2))?;
+    let day = parts.next().filter(|p| digits(p, 2))?;
+    let hour = parts.next().filter(|p| {
+        p.split_once('h')
+            .is_some_and(|(h, m)| digits(h, 2) && digits(m, 2))
+    })?;
+    let mut label = parts.next().filter(|p| !p.is_empty())?;
+    // « -2 » : le nom était pris.
+    if let Some((head, tail)) = label.rsplit_once('-')
+        && !tail.is_empty()
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        label = head;
+    }
+    Some(Recorded {
+        started: format!("{year}-{month}-{day}-{hour}"),
+        label: label.to_owned(),
+        mic: MIC_LABELS.contains(&label),
+    })
 }
 
 /// Le nom d'un son dans un nom de fichier.
@@ -375,6 +427,25 @@ mod tests {
 
     fn seconds(path: &Path) -> f64 {
         voxbridge_media::decode(path, 16_000, &mut |_, _| true).expect("relire")
+    }
+
+    #[test]
+    fn recordings_are_found_again_by_their_name() {
+        let found = recorded("séance-2026-12-22-09h34-micro.opus").expect("micro");
+        assert_eq!(found.started, "2026-12-22-09h34");
+        assert!(found.mic);
+        let app = recorded("session-2026-12-22-09h34-pw-play.mp3").expect("appli");
+        assert_eq!((app.label.as_str(), app.mic), ("pw-play", false));
+        let again = recorded("会话-2026-12-22-09h34-麦克风-2.flac").expect("repris");
+        assert_eq!((again.label.as_str(), again.mic), ("麦克风", true));
+        for other in [
+            "séance-2026-12-22-09h34.srt",
+            "séance-2026-12-22-09h34.opus",
+            "chanson.mp3",
+            "a-2026-12-22-9h34-micro.opus",
+        ] {
+            assert_eq!(recorded(other), None, "{other}");
+        }
     }
 
     #[test]

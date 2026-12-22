@@ -15,7 +15,7 @@ use crate::flow_text;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
-use crate::record::{Recorder, Wanted};
+use crate::record::{Recorder, Wanted, mic_label};
 use crate::subtitles::Source;
 use crate::theme::{self, pal, regular};
 
@@ -105,10 +105,7 @@ impl VoxApp {
                     let Some(mic) = mic.or_else(|| self.default_source.clone()) else {
                         continue;
                     };
-                    (
-                        Source::Mic(Some(mic)),
-                        tr("micro", "mic", "麦克风").to_owned(),
-                    )
+                    (Source::Mic(Some(mic)), mic_label().to_owned())
                 }
             };
             let Some(key) = source.key(None) else {
@@ -301,6 +298,7 @@ impl VoxApp {
         );
         let mut open = false;
         let mut dismiss = false;
+        let mut analyze = false;
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 dismiss = kit::button(ui, "", tr("Fermer", "Dismiss", "关闭"), Button::Small, true)
@@ -313,6 +311,14 @@ impl VoxApp {
                     true,
                 )
                 .clicked();
+                analyze = kit::button(
+                    ui,
+                    "",
+                    tr("Analyser", "Analyze", "分析"),
+                    Button::Small,
+                    !self.analysis.running(),
+                )
+                .clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let text = RichText::new(text).font(regular(13.0)).color(p.sub);
                     ui.add(egui::Label::new(text).truncate())
@@ -320,6 +326,9 @@ impl VoxApp {
                 });
             });
         });
+        if analyze {
+            self.analyze_files(self.recording.last.clone());
+        }
         if open {
             self.recording.open_error = crate::open_outside(&folder).err();
         }

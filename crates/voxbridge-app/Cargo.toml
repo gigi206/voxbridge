@@ -30,6 +30,7 @@ toml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ashpd.workspace = true
+percent-encoding.workspace = true
 x11rb.workspace = true
 ksni.workspace = true
 winit.workspace = true

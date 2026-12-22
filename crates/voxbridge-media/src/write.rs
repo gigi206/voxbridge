@@ -27,6 +27,8 @@ pub enum Format {
 impl Format {
     pub const OPUS_KBPS: [u32; 5] = [16, 24, 32, 48, 64];
     pub const MP3_KBPS: [u32; 6] = [64, 96, 128, 192, 256, 320];
+    /// Extensions des fichiers écrits.
+    pub const EXTENSIONS: [&'static str; 3] = ["opus", "mp3", "flac"];
 
     pub fn extension(self) -> &'static str {
         match self {

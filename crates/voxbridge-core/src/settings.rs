@@ -274,7 +274,7 @@ impl Active {
 
 /// Sections de `settings.toml` propres à une activité : son profil les
 /// garde avec sa chaîne. Hibiki ne sert qu'à « ma voix ». Les autres
-/// (services, interface et enregistrement) sont communes à toutes.
+/// (services, interface, enregistrement et analyse) sont communes à toutes.
 pub fn sections(activity: Activity) -> &'static [&'static str] {
     match activity {
         Activity::MyVoice => &["outgoing", "hibiki"],
@@ -694,13 +694,27 @@ mod tests {
             }
         }
         for format in crate::config::RecordFormat::ALL {
+            round_trips(&AppConfig {
+                recording: crate::config::RecordingConfig {
+                    format,
+                    opus_kbps: 64,
+                    mp3_kbps: 320,
+                    folder: Some("/srv/sons".into()),
+                },
+                ..Default::default()
+            });
+        }
+        for engine in [
+            crate::config::AnalysisEngine::Nemotron,
+            crate::config::AnalysisEngine::Service {
+                id: "s1".into(),
+                model: "m".into(),
+            },
+        ] {
             let mut cfg = AppConfig::default();
-            cfg.recording = crate::config::RecordingConfig {
-                format,
-                opus_kbps: 64,
-                mp3_kbps: 320,
-                folder: Some("/srv/sons".into()),
-            };
+            cfg.analysis.engine = engine;
+            cfg.analysis.translate = true;
+            cfg.analysis.speakers = false;
             round_trips(&cfg);
         }
         let mut cfg = AppConfig::default();
@@ -828,7 +842,7 @@ mod tests {
     }
 
     /// Sections communes à toutes les activités : jamais dans un profil.
-    const SHARED: &[&str] = &["services", "interface", "recording"];
+    const SHARED: &[&str] = &["services", "interface", "recording", "analysis"];
 
     /// Chaque section des réglages appartient à une seule activité, ou à
     /// toutes : une section nouvelle doit être classée ici ou dans

@@ -5656,6 +5656,7 @@ dependencies = [
  "hound",
  "keyring",
  "ksni",
+ "percent-encoding",
  "png",
  "rtrb",
  "serde",

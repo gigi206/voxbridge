@@ -31,6 +31,8 @@ pub(super) enum Page {
     Conversation,
     Dictation,
     Reading,
+    /// Analyse de fichiers et d'enregistrements.
+    Files,
     /// Services en ligne, modèles sur cette machine, usages.
     Models,
     /// Langue, thème, superposition, raccourcis, ce qui part en ligne.
@@ -48,6 +50,7 @@ impl Page {
             Page::Conversation => Activity::Conversation.title(),
             Page::Dictation => Activity::Dictation.title(),
             Page::Reading => Activity::Reading.title(),
+            Page::Files => tr("Fichiers", "Files", "文件"),
             Page::Models => tr("Modèles et services", "Models and services", "模型与服务"),
             Page::Settings => tr("Réglages", "Settings", "设置"),
             Page::Welcome => tr("Bienvenue", "Welcome", "欢迎"),
@@ -74,6 +77,7 @@ impl Page {
             "conversation" | "sous-titres" | "assistant" => Self::Conversation,
             "dictee" => Self::Dictation,
             "lecture" => Self::Reading,
+            "fichiers" => Self::Files,
             "modeles" | "options" => Self::Models,
             "reglages" => Self::Settings,
             "accueil" => Self::Welcome,
@@ -137,6 +141,12 @@ impl VoxApp {
                 icons::SPEAKER_HIGH,
                 Page::Reading.label(),
                 self.reading.running(),
+            ),
+            (
+                Page::Files,
+                icons::FILE_AUDIO,
+                Page::Files.label(),
+                self.analysis.running(),
             ),
         ];
         ui.add_space(4.0);

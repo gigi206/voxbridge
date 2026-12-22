@@ -325,7 +325,7 @@ impl VoxApp {
 
     /// Un résumé ou une réponse coché arrive encore : il manquerait au
     /// fichier.
-    fn recap_awaited(&self) -> bool {
+    pub(super) fn recap_awaited(&self) -> bool {
         self.cfg.subtitles.export_recap && self.subtitles.recap.running()
     }
 
@@ -346,7 +346,7 @@ impl VoxApp {
 
     /// Ce qu'effacer perdrait sans le compter : non coché, et dans aucun
     /// fichier.
-    fn left_out(&self) -> Option<&'static str> {
+    pub(super) fn left_out(&self) -> Option<&'static str> {
         let all = self.contents();
         let s = &self.cfg.subtitles;
         left_out_text(
@@ -408,6 +408,19 @@ impl VoxApp {
             self.keep.kept.add(written);
         }
         ok
+    }
+
+    /// Pourquoi le dernier enregistrement a échoué.
+    pub(super) fn save_error(&self) -> Option<&str> {
+        match &self.keep.last {
+            Some(Err(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Enregistre le compte rendu (.txt) ; faux : rien n'est écrit.
+    pub(super) fn save_text(&mut self) -> bool {
+        self.save_seance(Format::Text)
     }
 
     /// La transcription est complète (pas en train de s'ouvrir ou de
@@ -561,9 +574,9 @@ impl VoxApp {
             !self.seance_busy(),
         )
         .on_disabled_hover_text(tr(
-            "Arrêtez d'abord la conversation et les traductions : d'ici là, la séance continue.",
-            "Stop the conversation and the translations first: until then, the session goes on.",
-            "请先停止对话和翻译：在此之前，会话会继续。",
+            "Arrêtez d'abord la conversation, les traductions et l'analyse : d'ici là, la séance continue.",
+            "Stop the conversation, the translations and the analysis first: until then, the session goes on.",
+            "请先停止对话、翻译和分析：在此之前，会话会继续。",
         ));
         let mut clear = false;
         popup_under(&resp, |ui| {
@@ -865,6 +878,7 @@ impl VoxApp {
 
     /// Arrête tout ce qui écrit dans la séance.
     fn stop_writers(&mut self) {
+        self.analysis.cancel();
         self.subtitles.request_stop();
         for side in [Side::Outgoing, Side::Incoming] {
             self.flow_mut(side).restart_pending = false;

@@ -466,6 +466,8 @@ impl VoxApp {
     }
 
     pub(super) fn start_subtitles(&mut self, ctx: &egui::Context) {
+        // Le direct reprend la séance : ce n'est plus le texte d'un fichier.
+        self.analysis.shown = false;
         let settings = SubtitleSettings::from_config(&self.cfg);
         // La séance continue : lignes, résumé et passage cité restent.
         let seance = self.seance.access();
@@ -502,6 +504,7 @@ impl VoxApp {
         // L'enregistrement appartient à la séance qui s'efface.
         self.stop_recording();
         self.seance = Seance::default();
+        self.analysis.shown = false;
         let s = &mut self.subtitles;
         s.recap = RecapUi::default();
         s.cited = None;

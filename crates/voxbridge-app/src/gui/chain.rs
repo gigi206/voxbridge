@@ -752,7 +752,7 @@ impl VoxApp {
             || !stuck.is_empty()
             || no_key
             || self.pw_lost.load(std::sync::atomic::Ordering::Relaxed);
-        ChainState {
+        let mut cs = ChainState {
             activity,
             running,
             app,
@@ -770,7 +770,23 @@ impl VoxApp {
             blocked,
             linked: true,
             shown_pick: Vec::new(),
+        };
+        // Une analyse écrit dans la séance : rien d'autre n'y démarre.
+        let writes = matches!(
+            activity,
+            Activity::MyVoice | Activity::AppAudio | Activity::Conversation
+        );
+        if writes && self.analysis.running() {
+            cs.block(
+                tr(
+                    "Une analyse de fichier est en cours : attendez sa fin, ou annulez-la (page « Fichiers »).",
+                    "A file analysis is running: wait for it, or cancel it (“Files” page).",
+                    "正在分析文件：请等待完成，或在“文件”页面取消。",
+                )
+                .to_owned(),
+            );
         }
+        cs
     }
 
     /// L'assistant de la conversation : « à dire », fiches, tri (avec les
