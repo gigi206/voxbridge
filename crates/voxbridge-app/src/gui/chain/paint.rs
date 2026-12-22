@@ -33,6 +33,19 @@ const GAP: f32 = 22.0;
 /// Largeur d'une étape en dessous de laquelle la chaîne passe en colonne.
 const TILE_MIN: f32 = 150.0;
 
+/// Le clic d'une étape, en case comme en rangée. Son identifiant est fixe :
+/// celui de sa liste en découle, et elle reste ouverte quand un champ ou un
+/// avertissement apparaît au-dessus, ou quand la chaîne passe en colonne.
+/// L'activité distingue deux chaînes d'une même page.
+fn tile_click(ui: &Ui, rect: Rect, activity: Activity, kind: TileKind) -> Response {
+    ui.interact(
+        rect,
+        ui.id().with(("etape", activity, kind)),
+        Sense::click(),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Hauteur d'une étape en ligne : celle de son nom replié et de son détail.
 fn tile_height(ui: &Ui, tile: &Tile, width: f32) -> f32 {
     let p = pal();
@@ -260,15 +273,7 @@ impl VoxApp {
             for (tile, &w) in tiles.iter().zip(&widths) {
                 let rect = Rect::from_min_size(pos2(x, area.top()), vec2(w, height));
                 x += rect.width() + GAP;
-                let resp = ui
-                    // L'activité distingue deux chaînes d'une même page
-                    // (conversation et assistant).
-                    .interact(
-                        rect,
-                        ui.id().with(("etape", cs.activity, tile.kind)),
-                        Sense::click(),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let resp = tile_click(ui, rect, cs.activity, tile.kind);
                 let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
                 paint_tile(ui, rect, tile, resp.hovered(), open);
                 rects.push(rect);
@@ -288,8 +293,8 @@ impl VoxApp {
                 if i > 0 {
                     ui.add_space(8.0);
                 }
-                let (rect, resp) = ui.allocate_exact_size(vec2(width, 50.0), Sense::click());
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 50.0), Sense::hover());
+                let resp = tile_click(ui, rect, cs.activity, tile.kind);
                 let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
                 paint_row(ui, rect, tile, text_x, resp.hovered(), open);
                 if let Some(prev) = rects.last().filter(|_| cs.linked) {
@@ -409,5 +414,26 @@ mod tests {
         assert_eq!(widths(&[130.0, 10.0, 95.0]), [130.0, 175.0, 95.0]);
         // Plus de minimums que de place : chacun garde le sien.
         assert_eq!(widths(&[200.0, 200.0, 200.0]), [200.0, 200.0, 200.0]);
+    }
+
+    /// Une liste ouverte survit à ce qui apparaît au-dessus de son étape
+    /// (champ de langue, avertissement) : son identifiant ne doit rien à
+    /// l'ordre des éléments.
+    #[test]
+    fn a_tile_keeps_its_id_when_something_appears_above_it() {
+        let ctx = egui::Context::default();
+        let id_after = |above: usize| {
+            let mut seen = None;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                for _ in 0..above {
+                    ui.label("au-dessus");
+                }
+                let (rect, _) = ui.allocate_exact_size(vec2(200.0, 50.0), Sense::hover());
+                seen = Some(tile_click(ui, rect, Activity::Conversation, TileKind::Source).id);
+            });
+            output.textures_delta.clear();
+            seen
+        };
+        assert_eq!(id_after(0), id_after(2));
     }
 }
