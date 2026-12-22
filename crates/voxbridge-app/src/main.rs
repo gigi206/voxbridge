@@ -1,6 +1,7 @@
 //! voxbridge : traduction vocale temps réel. Sans sous-commande : interface
 //! graphique ; sous-commandes : ligne de commande.
 
+mod analyze;
 mod appearance;
 mod assistant;
 mod bubble;
@@ -108,6 +109,9 @@ enum Cmd {
     Models,
     /// Essai de la reconnaissance vocale (dictée, sous-titres) sur des WAV.
     Transcribe(transcribe::TranscribeArgs),
+    /// Analyse des fichiers audio ou vidéo : sous-titres (.srt) et texte, avec
+    /// les interlocuteurs et la traduction au besoin.
+    Analyze(analyze::cli::AnalyzeArgs),
     /// Sous-titres d'une conversation dans le terminal : l'interlocuteur
     /// (son d'une application) et/ou toi (micro).
     Subtitles(subtitles::cli::SubtitlesArgs),
@@ -371,6 +375,7 @@ fn main() -> Result<()> {
         Some(Cmd::DownloadVoice { voice }) => reader::download_voice_cli(voice.into()),
         Some(Cmd::Models) => list_models(),
         Some(Cmd::Transcribe(args)) => transcribe::run(args),
+        Some(Cmd::Analyze(args)) => analyze::cli::run(args),
         Some(Cmd::Subtitles(args)) => subtitles::cli::run(args),
         Some(Cmd::Assistant(args)) => assistant::cli::run(*args),
         Some(Cmd::Dictate(args)) => dictate::run(args),

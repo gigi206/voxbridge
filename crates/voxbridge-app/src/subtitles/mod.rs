@@ -34,7 +34,7 @@
 
 pub mod cli;
 pub mod colors;
-mod lane;
+pub(crate) mod lane;
 pub mod listening;
 pub mod local_translation;
 mod originals;

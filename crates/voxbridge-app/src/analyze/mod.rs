@@ -1,0 +1,309 @@
+//! Analyse d'un son enregistré, ou de tout fichier audio ou vidéo : découpe en
+//! phrases, voix distinguées sur le fichier entier, transcription phrase par
+//! phrase, traduction au besoin. Tout s'écrit dans une séance, dans l'ordre du
+//! temps : le résumé, les questions et l'enregistrement du texte y marchent
+//! comme après une conversation.
+
+pub(crate) mod cli;
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use voxbridge_core::config::{Lang, SpeakerEngine};
+use voxbridge_core::speakers::{Settled, Turns};
+use voxbridge_core::stt::{STT_RATE, SttEvent};
+use voxbridge_core::transcript::Voice;
+use voxbridge_sherpa::asr::{self, AsrModel, Vad, VadEvent};
+use voxbridge_sherpa::diarize::Diarizer;
+use voxbridge_sherpa::speakers::VoicePrint;
+use voxbridge_sherpa::stt as local;
+
+use crate::dictation::listeners::{Batch, Listener};
+use crate::i18n::{colon, tr};
+use crate::seance::{SharedTranscript, lock_transcript};
+use crate::subtitles::lane::{assign, attribute, heard, print_of};
+use crate::subtitles::listening::installed;
+use crate::subtitles::local_translation::LocalTranslator;
+
+/// Plus longue phrase transcrite d'un bloc (s) : au-delà, elle est coupée.
+const MAX_PHRASE: f32 = 15.0;
+/// Le suivi précis des voix lit tout le fichier ; au plus ce temps.
+const SPEAKERS_LIMIT: Duration = Duration::from_secs(1800);
+/// Dernières traductions attendues, au plus.
+const TRANSLATION_LIMIT: Duration = Duration::from_secs(600);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Speakers {
+    pub engine: SpeakerEngine,
+    pub gpu: bool,
+}
+
+/// Ce qu'on demande d'analyser.
+pub(crate) struct Job {
+    /// Chaque fichier et qui y parle.
+    pub files: Vec<(PathBuf, Voice)>,
+    pub listener: Listener,
+    pub language: Lang,
+    /// Distinguer les interlocuteurs (jamais pour « Moi »).
+    pub speakers: Option<Speakers>,
+    /// Traduire vers cette langue (Hy-MT3).
+    pub translate: Option<Lang>,
+}
+
+/// Où en est l'analyse.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Progress {
+    /// Fichier en lecture.
+    Reading(String),
+    Speakers,
+    Loading,
+    Transcribing {
+        done: usize,
+        total: usize,
+    },
+    Translating,
+    /// Un incident qui n'arrête rien.
+    Notice(String),
+}
+
+/// Un fichier lu : son et phrases.
+struct Read {
+    voice: Voice,
+    samples: Vec<f32>,
+    phrases: Vec<Range<usize>>,
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Phrases de `samples` (Silero) : bornes en échantillons.
+fn phrases(samples: &[f32]) -> Result<Vec<Range<usize>>, String> {
+    let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
+    let mut vad = Vad::load(&silero, local::SUBTITLE_SILENCE, MAX_PHRASE)?;
+    let mut out = Vec::new();
+    let mut keep = |events: &[VadEvent]| {
+        for event in events {
+            if let VadEvent::Segment(r) = event {
+                out.push(r.clone());
+            }
+        }
+    };
+    vad.accept(samples, |_, events| keep(events));
+    keep(&vad.flush());
+    let end = samples.len();
+    Ok(out
+        .into_iter()
+        .map(|r| r.start.min(end)..r.end.min(end))
+        .filter(|r| !r.is_empty())
+        .collect())
+}
+
+fn seconds(sample: usize) -> f64 {
+    sample as f64 / f64::from(STT_RATE)
+}
+
+/// Voix du fichier : plages attribuées à la séance, et phrases coupées là où
+/// la voix change.
+fn tell_apart(
+    read: &mut Read,
+    speakers: Speakers,
+    transcript: &SharedTranscript,
+    cancel: &AtomicBool,
+    report: &dyn Fn(Progress),
+) -> Result<(), String> {
+    match speakers.engine {
+        SpeakerEngine::Precise => {
+            let file = installed(AsrModel::Diarizer)?.join(asr::DIARIZER.0);
+            let mut diarizer = Diarizer::spawn(file, speakers.gpu).map_err(|e| e.to_string())?;
+            for block in read.samples.chunks(STT_RATE as usize) {
+                diarizer.audio(block);
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let mut turns = Turns::default();
+            let (spans, notices, _) = heard(diarizer.finish(SPEAKERS_LIMIT), &mut turns);
+            notices
+                .into_iter()
+                .for_each(|n| report(Progress::Notice(n)));
+            let voices = Settled {
+                spans,
+                same: Vec::new(),
+            };
+            attribute(&mut lock_transcript(transcript), read.voice, voices, 0.0);
+            read.phrases = read
+                .phrases
+                .drain(..)
+                .flat_map(|r| {
+                    let cuts = turns.cut(r.clone());
+                    if cuts.is_empty() { vec![r] } else { cuts }
+                })
+                .collect();
+        }
+        SpeakerEngine::Light => {
+            let prints = Some(VoicePrint::load(&installed(AsrModel::Speakers)?)?);
+            let printed = read
+                .phrases
+                .iter()
+                .filter_map(|r| {
+                    let print = print_of(&prints, &read.samples[r.clone()])?;
+                    Some((r.clone(), print))
+                })
+                .collect();
+            let mut transcript = lock_transcript(transcript);
+            let voices = assign(transcript.voices_mut(read.voice), printed);
+            attribute(&mut transcript, read.voice, voices, 0.0);
+        }
+    }
+    Ok(())
+}
+
+/// Écrit `events` dans la piste de `voices` qui porte la phrase.
+fn write(transcript: &SharedTranscript, voices: &[Voice], events: Vec<SttEvent>) {
+    let mut transcript = lock_transcript(transcript);
+    for event in events {
+        let id = match &event {
+            SttEvent::Final { id, .. } | SttEvent::Original { id, .. } => *id,
+            _ => continue,
+        };
+        if let Some(&voice) = voices.get(id as usize) {
+            let at = match &event {
+                SttEvent::Final { end: Some(end), .. } => *end,
+                _ => 0.0,
+            };
+            transcript.apply(voice, &event, at);
+        }
+    }
+}
+
+/// Analyse `job` et écrit le texte dans `transcript` (vide au départ) ; rend
+/// le nombre de phrases écrites. `cancel` arrête entre deux phrases, ce qui
+/// est écrit reste.
+pub(crate) fn run(
+    job: &Job,
+    transcript: &SharedTranscript,
+    cancel: &AtomicBool,
+    report: &dyn Fn(Progress),
+) -> Result<usize, String> {
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    // Lecture, découpe, voix : rien n'est encore transcrit.
+    let mut reads = Vec::new();
+    for (path, voice) in &job.files {
+        report(Progress::Reading(name_of(path)));
+        let mut samples = Vec::new();
+        voxbridge_media::decode(path, STT_RATE, &mut |block, _| {
+            samples.extend_from_slice(block);
+            !cancelled()
+        })
+        .map_err(|e| format!("{}{}{e}", name_of(path), colon()))?;
+        if cancelled() {
+            return Ok(0);
+        }
+        let phrases = phrases(&samples)?;
+        reads.push(Read {
+            voice: *voice,
+            samples,
+            phrases,
+        });
+    }
+    let translating = job.translate.is_some();
+    for voice in Voice::ALL {
+        if reads.iter().any(|r| r.voice == voice) {
+            lock_transcript(transcript).open(voice, translating);
+        }
+    }
+    let done = transcribe(job, &mut reads, transcript, cancel, report);
+    for voice in Voice::ALL {
+        lock_transcript(transcript).close(voice);
+    }
+    done
+}
+
+fn transcribe(
+    job: &Job,
+    reads: &mut [Read],
+    transcript: &SharedTranscript,
+    cancel: &AtomicBool,
+    report: &dyn Fn(Progress),
+) -> Result<usize, String> {
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    if let Some(speakers) = job.speakers {
+        report(Progress::Speakers);
+        for read in reads.iter_mut().filter(|r| r.voice == Voice::Them) {
+            tell_apart(read, speakers, transcript, cancel, report)?;
+        }
+    }
+    // Les phrases de tous les fichiers, dans l'ordre du temps.
+    let mut order: Vec<(usize, Range<usize>)> = reads
+        .iter()
+        .enumerate()
+        .flat_map(|(i, r)| r.phrases.iter().map(move |p| (i, p.clone())))
+        .collect();
+    order.sort_by_key(|(i, r)| (r.start, *i));
+    let total = order.len();
+    if total == 0 || cancelled() {
+        return Ok(0);
+    }
+    report(Progress::Loading);
+    let engine = Batch::load(&job.listener)?;
+    let translator = job
+        .translate
+        .as_ref()
+        .map(LocalTranslator::start)
+        .transpose()?;
+    // Voix de chaque phrase, par son numéro.
+    let voices: Vec<Voice> = order.iter().map(|(i, _)| reads[*i].voice).collect();
+    let mut written = 0;
+    for (id, (i, range)) in order.iter().enumerate() {
+        if cancelled() {
+            break;
+        }
+        report(Progress::Transcribing { done: id, total });
+        let text = engine.transcribe(&reads[*i].samples[range.clone()], &job.language)?;
+        let text = text.trim();
+        if !text.is_empty() {
+            written += 1;
+            let event = SttEvent::Final {
+                id: id as u64,
+                text: text.to_owned(),
+                start: Some(seconds(range.start)),
+                end: Some(seconds(range.end)),
+                provisional: false,
+            };
+            match &translator {
+                Some(translator) => translator.feed(vec![event]),
+                None => write(transcript, &voices, vec![event]),
+            }
+        }
+        if let Some(translator) = &translator {
+            write(transcript, &voices, translator.poll());
+        }
+    }
+    if let Some(translator) = translator {
+        report(Progress::Translating);
+        let failed = translator.untranslated();
+        let wait = if cancelled() {
+            Duration::ZERO
+        } else {
+            TRANSLATION_LIMIT
+        };
+        write(transcript, &voices, translator.finish(wait));
+        if failed {
+            report(Progress::Notice(
+                tr(
+                    "Une partie n'a pas pu être traduite : elle reste dans sa langue.",
+                    "Part of it could not be translated: it stays in its language.",
+                    "部分内容无法翻译：保留原文。",
+                )
+                .to_owned(),
+            ));
+        }
+    }
+    Ok(written)
+}

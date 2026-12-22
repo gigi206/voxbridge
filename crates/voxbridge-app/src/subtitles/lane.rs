@@ -562,7 +562,7 @@ fn tracked_voices<T>(turns: &Turns, offset: i64, then: impl FnOnce(&Voices) -> T
 }
 
 /// Parole attribuée (échantillons de la voie).
-type Attributed = Vec<(Range<usize>, Assignment)>;
+pub(crate) type Attributed = Vec<(Range<usize>, Assignment)>;
 
 /// Son récent de la voie (`history`, dont le premier échantillon est
 /// `start`) sur `range` ; ce qui n'y est plus manque.
@@ -576,12 +576,12 @@ fn recent(history: &VecDeque<f32>, start: usize, range: Range<usize>) -> Vec<f32
 }
 
 /// Empreinte d'un son, si TitaNet est là.
-fn print_of(prints: &Option<VoicePrint>, samples: &[f32]) -> Option<Vec<f32>> {
+pub(crate) fn print_of(prints: &Option<VoicePrint>, samples: &[f32]) -> Option<Vec<f32>> {
     prints.as_ref().and_then(|p| p.embed(samples))
 }
 
 /// Nouvelles du suivi des voix : parole attribuée, message, et panne.
-fn heard(news: Vec<Heard>, turns: &mut Turns) -> (Attributed, Vec<String>, bool) {
+pub(crate) fn heard(news: Vec<Heard>, turns: &mut Turns) -> (Attributed, Vec<String>, bool) {
     let (mut voices, mut notices, mut failed) = (Vec::new(), Vec::new(), false);
     for news in news {
         match news {
@@ -601,7 +601,7 @@ fn heard(news: Vec<Heard>, turns: &mut Turns) -> (Attributed, Vec<String>, bool)
 }
 
 /// Voix de la séance (`known`) de chaque phrase et son empreinte.
-fn assign(known: &mut Clusters, printed: Vec<(Range<usize>, Vec<f32>)>) -> Settled {
+pub(crate) fn assign(known: &mut Clusters, printed: Vec<(Range<usize>, Vec<f32>)>) -> Settled {
     let spans = printed
         .into_iter()
         .map(|(r, e)| {
@@ -617,7 +617,7 @@ fn assign(known: &mut Clusters, printed: Vec<(Range<usize>, Vec<f32>)>) -> Settl
 
 /// Voix de la parole (échantillons de la voie, dont le flux commence à
 /// `origin`), écrites dans la piste.
-fn attribute(transcript: &mut Transcript, voice: Voice, voices: Settled, origin: f64) {
+pub(crate) fn attribute(transcript: &mut Transcript, voice: Voice, voices: Settled, origin: f64) {
     let clock = |at: usize| origin + at as f64 / RATE as f64;
     for (r, at) in voices.spans {
         transcript.speaker_span(voice, clock(r.start), clock(r.end), at.cluster);

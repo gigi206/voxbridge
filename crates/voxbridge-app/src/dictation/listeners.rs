@@ -154,13 +154,13 @@ impl Hosted {
 }
 
 /// Moteur qui transcrit un énoncé entier.
-enum Batch {
+pub(crate) enum Batch {
     Local(LocalEngine),
     Service(Box<Hosted>),
 }
 
 impl Batch {
-    fn load(listener: &Listener) -> Result<Self, String> {
+    pub(crate) fn load(listener: &Listener) -> Result<Self, String> {
         match listener {
             Listener::Local(kind) => {
                 LocalEngine::load(*kind).map(|(engine, _)| Self::Local(engine))
@@ -177,7 +177,7 @@ impl Batch {
     }
 
     /// Texte de `samples` (mono, 16 kHz).
-    fn transcribe(&self, samples: &[f32], lang: &Lang) -> Result<String, String> {
+    pub(crate) fn transcribe(&self, samples: &[f32], lang: &Lang) -> Result<String, String> {
         match self {
             Self::Local(engine) => engine.transcribe(samples, lang),
             Self::Service(hosted) => hosted.transcribe(samples, lang),

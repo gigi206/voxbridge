@@ -59,7 +59,7 @@ pub(super) fn seconds(s: f64) -> usize {
     (s * RATE as f64) as usize
 }
 
-pub(super) fn installed(model: AsrModel) -> Result<std::path::PathBuf, String> {
+pub(crate) fn installed(model: AsrModel) -> Result<std::path::PathBuf, String> {
     model
         .local_dir()
         .ok_or_else(|| i18n::to_download(i18n::asr_model(model)))

@@ -1,0 +1,99 @@
+//! `voxbridge analyze` : la même analyse que la page, depuis le terminal.
+
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use anyhow::{Context as _, Result};
+use clap::{Args, ValueEnum};
+use voxbridge_core::config::{Lang, LocalAsr, SpeakerEngine, TranslatedView};
+use voxbridge_core::transcript::Voice;
+
+use super::{Job, Progress, Speakers, run as analyze};
+use crate::dictation::listeners::Listener;
+use crate::seance::{SharedTranscript, lock_transcript};
+use voxbridge_sherpa::diarize::GPU_BUILD;
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum EngineArg {
+    Cohere,
+    Nemotron,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum SpeakersArg {
+    Precise,
+    Light,
+}
+
+#[derive(Debug, Args)]
+pub struct AnalyzeArgs {
+    /// Fichiers audio ou vidéo (les autres voix).
+    files: Vec<PathBuf>,
+    /// Fichiers de votre micro (étiquetés « Moi »).
+    #[arg(long = "me")]
+    mine: Vec<PathBuf>,
+    #[arg(long, value_enum, default_value_t = EngineArg::Cohere)]
+    engine: EngineArg,
+    /// Langue parlée.
+    #[arg(long, default_value = "fr-FR")]
+    lang: String,
+    /// Distinguer les interlocuteurs.
+    #[arg(long, value_enum)]
+    speakers: Option<SpeakersArg>,
+    /// Traduire vers cette langue (Hy-MT3).
+    #[arg(long)]
+    translate: Option<String>,
+    /// Sorties : `<out>.srt` et `<out>.txt` (aucune : affichage seul).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+pub fn run(args: AnalyzeArgs) -> Result<()> {
+    let files: Vec<(PathBuf, Voice)> = args
+        .files
+        .into_iter()
+        .map(|f| (f, Voice::Them))
+        .chain(args.mine.into_iter().map(|f| (f, Voice::Me)))
+        .collect();
+    anyhow::ensure!(!files.is_empty(), "aucun fichier");
+    let job = Job {
+        files,
+        listener: Listener::Local(match args.engine {
+            EngineArg::Cohere => LocalAsr::Cohere,
+            EngineArg::Nemotron => LocalAsr::Nemotron,
+        }),
+        language: Lang::new(&args.lang),
+        speakers: args.speakers.map(|engine| Speakers {
+            engine: match engine {
+                SpeakersArg::Precise => SpeakerEngine::Precise,
+                SpeakersArg::Light => SpeakerEngine::Light,
+            },
+            gpu: GPU_BUILD,
+        }),
+        translate: args.translate.as_deref().map(Lang::new),
+    };
+    let transcript = SharedTranscript::default();
+    let t0 = Instant::now();
+    let report = |progress: Progress| match progress {
+        Progress::Notice(n) => eprintln!("{n}"),
+        Progress::Transcribing { done, total } if done % 10 != 0 && done + 1 != total => {}
+        other => eprintln!("[{:6.1} s] {other:?}", t0.elapsed().as_secs_f64()),
+    };
+    let written =
+        analyze(&job, &transcript, &AtomicBool::new(false), &report).map_err(anyhow::Error::msg)?;
+    let transcript = lock_transcript(&transcript);
+    let view = TranslatedView::Both;
+    print!("{}", transcript.to_text(view));
+    eprintln!("{written} phrases en {:.1} s", t0.elapsed().as_secs_f64());
+    if let Some(out) = args.out {
+        for (ext, text) in [
+            ("srt", transcript.to_srt(view)),
+            ("txt", transcript.to_text(view)),
+        ] {
+            let path = out.with_extension(ext);
+            std::fs::write(&path, text).with_context(|| path.display().to_string())?;
+        }
+    }
+    Ok(())
+}

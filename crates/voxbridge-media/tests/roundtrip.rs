@@ -182,3 +182,53 @@ fn decode_the_file_given_by_the_environment() {
     .expect("décoder");
     println!("{path} : {seconds:.3} s, niveau {:.4}", rms(&samples));
 }
+
+/// Mesure à la main : chaque WAV de `VOXBRIDGE_REENCODE` (dossier) passe par
+/// l'enregistrement (`VOXBRIDGE_FORMAT` : opus24, mp3_64, flac) puis ressort
+/// en WAV 16 kHz dans `VOXBRIDGE_OUT`, à transcrire.
+#[test]
+#[ignore]
+fn reencode_a_folder_for_measurement() {
+    let dir = |name: &str| PathBuf::from(std::env::var(name).expect(name));
+    let (from, to) = (dir("VOXBRIDGE_REENCODE"), dir("VOXBRIDGE_OUT"));
+    let format = match std::env::var("VOXBRIDGE_FORMAT")
+        .expect("VOXBRIDGE_FORMAT")
+        .as_str()
+    {
+        "opus24" => Format::Opus(24),
+        "opus32" => Format::Opus(32),
+        "mp3_64" => Format::Mp3(64),
+        "flac" => Format::Flac,
+        other => panic!("format {other}"),
+    };
+    std::fs::create_dir_all(&to).expect("dossier");
+    for entry in std::fs::read_dir(from).expect("lire") {
+        let path = entry.expect("entrée").path();
+        if path.extension().is_none_or(|e| e != "wav") {
+            continue;
+        }
+        let mut sound = Vec::new();
+        decode(&path, RECORD_RATE, &mut |b, _| {
+            sound.extend_from_slice(b);
+            true
+        })
+        .expect("source");
+        let file = Scratch::new("mesure", format);
+        let mut writer = file.writer(format);
+        writer.write(&sound).expect("écrire");
+        writer.finish().expect("finir");
+        let (back, _) = file.read(16_000);
+        let data = 2 * back.len() as u32;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend(16_000u32.to_le_bytes());
+        wav.extend(32_000u32.to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend(data.to_le_bytes());
+        for s in back {
+            wav.extend(((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes());
+        }
+        std::fs::write(to.join(path.file_name().expect("nom")), wav).expect("sortie");
+    }
+}
