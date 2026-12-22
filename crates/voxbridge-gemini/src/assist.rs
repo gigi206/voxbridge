@@ -30,7 +30,7 @@ use voxbridge_core::assistant::{DailyCalls, RawCard, quota_day};
 use voxbridge_core::i18n::{self, tr};
 use voxbridge_core::sync::LockExt as _;
 
-use crate::http::{answer_text, error_message, limit_thinking};
+use crate::http::{answer_text, error_message, limit_thinking, network_cause, read_cause};
 use crate::session::redact;
 use crate::text::{TextError, http_error, refuses_thinking, thinking_allowed};
 use crate::tts::Pacer;
@@ -327,6 +327,7 @@ fn relay(e: &TextError) -> bool {
         | TextError::Unsupported(_) => true,
         TextError::Http { status, .. } => *status >= 500,
         TextError::Cancelled | TextError::Protocol(_) => false,
+        TextError::Named { error, .. } => relay(error),
     }
 }
 
@@ -370,6 +371,8 @@ pub enum Backend {
 pub struct Target {
     pub model: String,
     pub backend: Backend,
+    /// Son nom à l'écran : ses échecs le disent ([`TextError::Named`]).
+    pub name: Option<String>,
 }
 
 impl Target {
@@ -377,7 +380,13 @@ impl Target {
         Self {
             model: model.into(),
             backend: Backend::Gemini { key: key.into() },
+            name: None,
         }
+    }
+
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     fn key(&self) -> &str {
@@ -644,7 +653,10 @@ impl Client {
             }
             let line = match line {
                 Ok(line) => line,
-                Err(e) => return (text, Some(TextError::Network(self.redact(&e.to_string())))),
+                Err(e) => {
+                    let cause = self.redact(&read_cause(&e));
+                    return (text, Some(TextError::Network(cause)));
+                }
             };
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                 continue;
@@ -676,10 +688,34 @@ impl Client {
         chain: &[usize],
         cards: bool,
         cancel: Option<&AtomicBool>,
+        call: impl FnMut(&Slot, bool) -> Result<T, TextError>,
+    ) -> Result<T, TextError> {
+        // L'échec rendu est celui du dernier modèle essayé.
+        let mut last = None;
+        self.try_chain(chain, cards, cancel, call, &mut last)
+            .map_err(|e| {
+                let name = last.and_then(|at: usize| self.models[at].target.name.clone());
+                match name {
+                    Some(who) if e != TextError::Cancelled => TextError::Named {
+                        who,
+                        error: Box::new(e),
+                    },
+                    _ => e,
+                }
+            })
+    }
+
+    fn try_chain<T>(
+        &self,
+        chain: &[usize],
+        cards: bool,
+        cancel: Option<&AtomicBool>,
         mut call: impl FnMut(&Slot, bool) -> Result<T, TextError>,
+        last: &mut Option<usize>,
     ) -> Result<T, TextError> {
         let mut result = Err(TextError::Protocol(tr!("gemini_assist.no_model").into()));
         for (i, &at) in chain.iter().enumerate() {
+            *last = Some(at);
             let slot = &self.models[at];
             let model = slot.model();
             let backup_left = i + 1 < chain.len();
@@ -863,7 +899,7 @@ impl Client {
     fn network(&self, e: ureq::Error) -> TextError {
         match e {
             ureq::Error::Timeout(_) => TextError::Timeout(self.timeout.as_secs_f32()),
-            other => TextError::Network(self.redact(&other.to_string())),
+            other => TextError::Network(self.redact(&network_cause(&other))),
         }
     }
 
@@ -1454,6 +1490,7 @@ mod tests {
     /// en ASCII comme les vraies (ureq n'envoie pas un `Bearer` accentué).
     fn chat_target(fake: &Fake, model: &str) -> Target {
         Target {
+            name: None,
             model: model.into(),
             backend: Backend::OpenAi {
                 base_url: fake.base.replace("/v1beta/models/", "/v1/"),
@@ -1599,6 +1636,7 @@ mod tests {
             ),
         ]);
         let target = Target {
+            name: None,
             model: "claude".into(),
             backend: Backend::Anthropic {
                 base_url: fake.base.replace("/v1beta/models/", "/v1/"),
@@ -1658,6 +1696,7 @@ mod tests {
         let answers = chat_sse(&[json!({"choices": [{"delta": {"content": "Oui."}}]})]);
         let fake = fake(vec![Reply::Http(200, "text/event-stream", answers)]);
         let local = Target {
+            name: None,
             model: "local".into(),
             backend: Backend::OpenAi {
                 base_url: fake.base.replace("/v1beta/models/", "/v1/"),

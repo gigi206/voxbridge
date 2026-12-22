@@ -118,8 +118,8 @@ none_chosen = "未選択"
 no_text_model_for = "{mode}用のテキストモデルがありません（{why}）"
 cards = "カード"
 what_to_say = "「返答案」"
-set_aside_gemini_key_missing = "{model}を除外：Geminiキーがありません"
-set_aside_no_key_for = "{model}を除外：{name}のキーがありません"
+set_aside_gemini_key_missing = "Gemini は使いません。キーがありません"
+set_aside_no_key_for = "{name} は使いません。キーがありません"
 no_server = "サーバーがありません"
 
 [assistant_runner]
@@ -1284,6 +1284,12 @@ disk_full = "ディスクがいっぱいです"
 disk_quota_exceeded = "ディスク割り当てを超えました"
 read_only_disk = "ディスクは読み取り専用です"
 seconds = "{n}秒"
+connection_refused = "接続が拒否されました（サーバーは起動していますか？）"
+connection_lost = "接続が切れました"
+network_unreachable = "ネットワークに到達できません（接続を確認してください）"
+host_not_found = "アドレスが見つかりません（アドレスかネットワーク接続を確認してください）"
+no_answer = "応答がありません"
+network_error = "ネットワークエラー（{e}）"
 
 [incoming_local]
 no_pocket_voice_in = "「{code}」のPocket音声はありません"
@@ -1561,7 +1567,6 @@ endless_model_list = "モデル一覧が終わりません"
 
 [gemini_session]
 invalid_websocket_request = "WebSocketリクエストが無効です：{e}"
-websocket_connection = "WebSocket接続：{e}"
 api_key_not_valid_in_an = "APIキーはHTTPヘッダーに使えません"
 
 [gemini_stt]
@@ -1585,7 +1590,6 @@ endless_voice_list = "声の一覧が終わりません"
 
 [gemini_wording]
 http_refusal = "HTTP拒否（{status}）：{message}"
-network = "ネットワーク：{e}"
 unexpected_answer = "予期しない応答：{e}"
 event = "イベント：{e}"
 no_answer_when_connecting_within = "接続時、{after}以内に応答がありません"

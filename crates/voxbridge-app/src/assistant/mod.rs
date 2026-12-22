@@ -28,6 +28,7 @@ use voxbridge_core::config::{
 };
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_gemini::assist::{Backend, Client, Target};
+use voxbridge_gemini::models;
 use voxbridge_gemini::text::TextError;
 
 use crate::i18n::tr;
@@ -114,21 +115,14 @@ impl TextAccess {
         service_key: impl Fn(&str) -> Option<String>,
     ) -> Result<(Self, Vec<String>), String> {
         let mut notes: Vec<String> = Vec::new();
-        let mut target = |r: &Result<TextEndpoint, EndpointError>| {
-            let why = match r {
-                Err(e) => tr!("common.text_model_set_aside"),
-                Ok(ep) => match Self::target(ep, gemini_key, &service_key) {
-                    Ok(t) => return Some(t),
-                    Err(why) => why,
-                },
-            };
-            if !notes.contains(&why) {
-                notes.push(why);
-            }
-            None
+        // Les modèles des fiches ne servent qu'au mode auto : pas de remarque
+        // sur eux sans lui.
+        let cards = if settings.auto {
+            Self::usable(&settings.cards, gemini_key, &service_key, &mut notes)
+        } else {
+            Vec::new()
         };
-        let cards: Vec<Target> = settings.cards.iter().filter_map(&mut target).collect();
-        let ask: Vec<Target> = settings.ask.iter().filter_map(&mut target).collect();
+        let ask = Self::usable(&settings.ask, gemini_key, &service_key, &mut notes);
         let empty = |mode: &str| {
             let why = if notes.is_empty() {
                 tr!("assistant.none_chosen").to_owned()
@@ -146,6 +140,33 @@ impl TextAccess {
         Ok((Self { cards, ask }, notes))
     }
 
+    /// Modèles de `chain` qui peuvent servir ; pourquoi les autres sont
+    /// écartés s'ajoute à `notes`, une fois chaque raison.
+    pub fn usable(
+        chain: &[Result<TextEndpoint, EndpointError>],
+        gemini_key: Option<&str>,
+        service_key: &impl Fn(&str) -> Option<String>,
+        notes: &mut Vec<String>,
+    ) -> Vec<Target> {
+        let mut found = Vec::new();
+        for ep in chain {
+            let why = match ep {
+                Err(e) => tr!("common.text_model_set_aside"),
+                Ok(ep) => match Self::target(ep, gemini_key, service_key) {
+                    Ok(target) => {
+                        found.push(target);
+                        continue;
+                    }
+                    Err(why) => why,
+                },
+            };
+            if !notes.contains(&why) {
+                notes.push(why);
+            }
+        }
+        found
+    }
+
     /// `ep` avec sa clé (celle de Gemini, ou celle de son service), ou
     /// pourquoi il est écarté.
     pub fn target(
@@ -155,16 +176,14 @@ impl TextAccess {
     ) -> Result<Target, String> {
         match &ep.service {
             None => match gemini_key {
-                Some(key) => Ok(Target::gemini(&ep.model, key)),
-                None => {
-                    let model = &ep.model;
-                    Err(tr!("assistant.set_aside_gemini_key_missing"))
-                }
+                Some(key) => Ok(Target::gemini(&ep.model, key).named(models::label(&ep.model))),
+                None => Err(tr!("assistant.set_aside_gemini_key_missing").into()),
             },
             Some(s) => {
                 match voxbridge_core::config::service_credential(&s.id, s.keyless, service_key) {
                     Some(key) => Ok(Target {
                         model: ep.model.clone(),
+                        name: Some(s.label(&ep.model)),
                         backend: if s.protocol == TriageProtocol::Anthropic {
                             Backend::Anthropic {
                                 base_url: s.base_url.clone(),
@@ -178,7 +197,7 @@ impl TextAccess {
                         },
                     }),
                     None => {
-                        let (model, name) = (&ep.model, &s.name);
+                        let name = &s.name;
                         Err(tr!("assistant.set_aside_no_key_for"))
                     }
                 }
@@ -768,6 +787,7 @@ mod tests {
         assert_eq!(
             text.ask,
             [Target {
+                name: Some("ministral-14b-2512 · Mistral".into()),
                 model: "ministral-14b-2512".into(),
                 backend: Backend::OpenAi {
                     base_url: "https://api.mistral.ai/v1".into(),
@@ -775,22 +795,22 @@ mod tests {
                 }
             }]
         );
-        assert_eq!(text.cards, text.ask);
-        // Une seule remarque, pas une par mode.
-        assert_eq!(notes, ["gemini-3.5-flash-lite écarté : clé Gemini absente"]);
+        // Sans mode auto, pas de modèle pour les fiches.
+        assert_eq!(text.cards, []);
+        assert_eq!(notes, ["Gemini non utilisé : sa clé manque"]);
         // Clé du service absente : Gemini prend sa place.
         let (text, notes) = TextAccess::resolve(&s, Some("cle-g"), |_| None).unwrap();
-        assert_eq!(text.ask, [Target::gemini("gemini-3.5-flash-lite", "cle-g")]);
         assert_eq!(
-            notes,
-            ["ministral-14b-2512 écarté : aucune clé pour Mistral"]
+            text.ask,
+            [Target::gemini("gemini-3.5-flash-lite", "cle-g").named("Gemini 3.5 Flash Lite")]
         );
+        assert_eq!(notes, ["Mistral non utilisé : sa clé manque"]);
         // Plus rien pour un mode actif : pas de démarrage.
         assert_eq!(
             TextAccess::resolve(&s, None, |_| None),
             Err(
-                "aucun modèle de texte pour « à dire » (ministral-14b-2512 écarté : aucune \
-                 clé pour Mistral ; gemini-3.5-flash-lite écarté : clé Gemini absente)"
+                "aucun modèle de texte pour « à dire » (Mistral non utilisé : sa clé manque ; \
+                 Gemini non utilisé : sa clé manque)"
                     .into()
             )
         );

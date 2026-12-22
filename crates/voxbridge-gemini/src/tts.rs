@@ -18,7 +18,7 @@ use serde_json::json;
 use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::pcm::i16_to_f32;
 
-use crate::http::{agent, body_error, error_message};
+use crate::http::{agent, body_error, error_message, network_cause, read_cause};
 use crate::session::redact;
 use crate::wording;
 
@@ -48,7 +48,8 @@ pub enum TtsError {
     },
     #[error("{}", wording::http_refusal(*.status, .message))]
     Http { status: u16, message: String },
-    #[error("{}", wording::network(.0))]
+    /// La cause, déjà en clair ([`crate::network_cause`]).
+    #[error("{0}")]
     Network(String),
     #[error("{}", wording::unexpected(.0))]
     Protocol(String),
@@ -263,7 +264,7 @@ pub fn speak(
         .header("x-goog-api-key", api_key)
         .header("content-type", "application/json")
         .send(request_body(model, voice, text))
-        .map_err(|e| TtsError::Network(redact(&e.to_string(), api_key)))?;
+        .map_err(|e| TtsError::Network(redact(&network_cause(&e), api_key)))?;
     let status = response.status().as_u16();
     if status != 200 {
         let body = response.into_body().read_to_string().unwrap_or_default();
@@ -276,7 +277,7 @@ pub fn speak(
         if cancel.load(Ordering::Relaxed) {
             return Err(TtsError::Cancelled);
         }
-        let line = line.map_err(|e| TtsError::Network(e.to_string()))?;
+        let line = line.map_err(|e| TtsError::Network(read_cause(&e)))?;
         let Some(data) = line.strip_prefix("data:") else {
             continue;
         };
@@ -350,12 +351,12 @@ pub fn list_voices(api_key: &str, languages: &[&str]) -> Result<Vec<Voice>, TtsE
         }
         let response = request
             .call()
-            .map_err(|e| TtsError::Network(redact(&e.to_string(), api_key)))?;
+            .map_err(|e| TtsError::Network(redact(&network_cause(&e), api_key)))?;
         let status = response.status().as_u16();
         let body = response
             .into_body()
             .read_to_string()
-            .map_err(|e| TtsError::Network(e.to_string()))?;
+            .map_err(|e| TtsError::Network(network_cause(&e)))?;
         if status != 200 {
             return Err(http_error(status, &redact(&body, api_key)));
         }

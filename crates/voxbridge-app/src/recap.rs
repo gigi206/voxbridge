@@ -79,17 +79,7 @@ pub fn targets(
     service_key: impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<Target>, String> {
     let mut notes = Vec::new();
-    let mut found = Vec::new();
-    for ep in chain {
-        let target = match ep {
-            Ok(ep) => TextAccess::target(ep, gemini_key, &service_key),
-            Err(e) => Err(tr!("common.text_model_set_aside")),
-        };
-        match target {
-            Ok(t) => found.push(t),
-            Err(why) => notes.push(why),
-        }
-    }
+    let found = TextAccess::usable(chain, gemini_key, &service_key, &mut notes);
     if !found.is_empty() {
         Ok(found)
     } else if notes.is_empty() {
@@ -149,8 +139,12 @@ mod tests {
         let found = targets(&chain, None, |_| Some("clé".into())).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].model, "petit");
-        let why = targets(&chain, None, |_| None).unwrap_err();
-        assert!(why.contains("clé Gemini absente") && why.contains("Mistral"));
+        // Deux modèles sans la même clé : la raison n'est dite qu'une fois.
+        let chain = [chain[0].clone(), chain[0].clone(), chain[1].clone()];
+        assert_eq!(
+            targets(&chain, None, |_| None).unwrap_err(),
+            "Gemini non utilisé : sa clé manque ; Mistral non utilisé : sa clé manque"
+        );
         assert!(targets(&[], Some("k"), |_| None).is_err());
         let gone = ServiceConfig::default();
         assert!(

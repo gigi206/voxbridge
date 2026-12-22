@@ -118,8 +118,8 @@ none_chosen = "未选择"
 no_text_model_for = "{mode}没有文本模型（{why}）"
 cards = "卡片"
 what_to_say = "“回答建议”"
-set_aside_gemini_key_missing = "已排除 {model}：缺少 Gemini 密钥"
-set_aside_no_key_for = "已排除 {model}：{name} 没有密钥"
+set_aside_gemini_key_missing = "未使用 Gemini：缺少密钥"
+set_aside_no_key_for = "未使用 {name}：缺少密钥"
 no_server = "没有服务器"
 
 [assistant_runner]
@@ -1284,6 +1284,12 @@ disk_full = "磁盘已满"
 disk_quota_exceeded = "超出磁盘配额"
 read_only_disk = "磁盘为只读"
 seconds = "{n} 秒"
+connection_refused = "连接被拒绝（服务器启动了吗？）"
+connection_lost = "连接已中断"
+network_unreachable = "网络无法访问（请检查连接）"
+host_not_found = "找不到地址（请检查地址或网络连接）"
+no_answer = "没有响应"
+network_error = "网络错误（{e}）"
 
 [incoming_local]
 no_pocket_voice_in = "没有“{code}”的 Pocket 语音"
@@ -1561,7 +1567,6 @@ endless_model_list = "模型列表没有结尾"
 
 [gemini_session]
 invalid_websocket_request = "WebSocket 请求无效：{e}"
-websocket_connection = "WebSocket 连接：{e}"
 api_key_not_valid_in_an = "API 密钥无法用作 HTTP 标头"
 
 [gemini_stt]
@@ -1585,7 +1590,6 @@ endless_voice_list = "语音列表没有结尾"
 
 [gemini_wording]
 http_refusal = "HTTP 拒绝 {status}：{message}"
-network = "网络：{e}"
 unexpected_answer = "意外的响应：{e}"
 event = "事件：{e}"
 no_answer_when_connecting_within = "连接时 {after}内没有响应"

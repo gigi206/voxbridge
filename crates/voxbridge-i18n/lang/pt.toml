@@ -116,8 +116,8 @@ none_chosen = "nenhum escolhido"
 no_text_model_for = "nenhum modelo de texto para {mode} ({why})"
 cards = "os cartões"
 what_to_say = "“O que dizer”"
-set_aside_gemini_key_missing = "{model} descartado: falta a chave do Gemini"
-set_aside_no_key_for = "{model} descartado: nenhuma chave para {name}"
+set_aside_gemini_key_missing = "Gemini não usado: falta a chave"
+set_aside_no_key_for = "{name} não usado: falta a chave"
 no_server = "nenhum servidor"
 
 [assistant_runner]
@@ -1282,6 +1282,12 @@ disk_full = "disco cheio"
 disk_quota_exceeded = "cota de disco excedida"
 read_only_disk = "disco somente leitura"
 seconds = "{n} s"
+connection_refused = "conexão recusada (o servidor está em execução?)"
+connection_lost = "conexão interrompida"
+network_unreachable = "rede inacessível (verifique a conexão)"
+host_not_found = "endereço não encontrado (verifique-o, ou a conexão de rede)"
+no_answer = "sem resposta"
+network_error = "erro de rede ({e})"
 
 [incoming_local]
 no_pocket_voice_in = "não há voz Pocket em “{code}”"
@@ -1559,7 +1565,6 @@ endless_model_list = "lista de modelos sem fim"
 
 [gemini_session]
 invalid_websocket_request = "requisição WebSocket inválida: {e}"
-websocket_connection = "conexão WebSocket: {e}"
 api_key_not_valid_in_an = "chave de API inválida para um cabeçalho HTTP"
 
 [gemini_stt]
@@ -1583,7 +1588,6 @@ endless_voice_list = "lista de vozes sem fim"
 
 [gemini_wording]
 http_refusal = "recusa HTTP {status}: {message}"
-network = "rede: {e}"
 unexpected_answer = "resposta inesperada: {e}"
 event = "evento: {e}"
 no_answer_when_connecting_within = "sem resposta à conexão em {after}"

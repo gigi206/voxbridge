@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use voxbridge_core::i18n::tr;
+use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::sync::LockExt as _;
 
-use crate::http::{answer_text, body_error, limit_thinking};
+use crate::http::{answer_text, body_error, limit_thinking, network_cause};
 use crate::session::redact;
 use crate::tts::{QuotaPeriod, quota_limit, retry_after};
 use crate::wording;
@@ -66,7 +66,8 @@ pub enum TextError {
     },
     #[error("{}", wording::http_refusal(*.status, .message))]
     Http { status: u16, message: String },
-    #[error("{}", wording::network(.0))]
+    /// La cause, déjà en clair ([`crate::network_cause`]).
+    #[error("{0}")]
     Network(String),
     #[error("{}", wording::unexpected(.0))]
     Protocol(String),
@@ -77,6 +78,20 @@ pub enum TextError {
     /// Le modèle refuse le format de réponse imposé (fiches).
     #[error("{0}")]
     Unsupported(String),
+    /// Échec d'un modèle que l'appli a nommé
+    /// ([`crate::assist::Target::named`]) : le message dit lequel.
+    #[error("{who}{}{error}", colon())]
+    Named { who: String, error: Box<TextError> },
+}
+
+impl TextError {
+    /// L'échec lui-même, sans le nom du modèle.
+    pub fn cause(&self) -> &Self {
+        match self {
+            Self::Named { error, .. } => error.cause(),
+            other => other,
+        }
+    }
 }
 
 /// Consigne pour la langue `lang` (BCP-47) : celle du spike pour le français,
@@ -176,7 +191,7 @@ fn request(
 pub(crate) fn network_error(e: ureq::Error, timeout: Duration, api_key: &str) -> TextError {
     match e {
         ureq::Error::Timeout(_) => TextError::Timeout(timeout.as_secs_f32()),
-        other => TextError::Network(redact(&other.to_string(), api_key)),
+        other => TextError::Network(redact(&network_cause(&other), api_key)),
     }
 }
 

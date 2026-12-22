@@ -116,8 +116,8 @@ none_chosen = "none chosen"
 no_text_model_for = "no text model for {mode} ({why})"
 cards = "cards"
 what_to_say = "“what to say”"
-set_aside_gemini_key_missing = "{model} set aside: Gemini key missing"
-set_aside_no_key_for = "{model} set aside: no key for {name}"
+set_aside_gemini_key_missing = "Gemini not used: its key is missing"
+set_aside_no_key_for = "{name} not used: its key is missing"
 no_server = "no server"
 
 [assistant_runner]
@@ -1282,6 +1282,12 @@ disk_full = "disk full"
 disk_quota_exceeded = "disk quota exceeded"
 read_only_disk = "read-only disk"
 seconds = "{n} s"
+connection_refused = "connection refused (is the server running?)"
+connection_lost = "connection lost"
+network_unreachable = "network unreachable (check the connection)"
+host_not_found = "address not found (check it, or the network connection)"
+no_answer = "no answer"
+network_error = "network error ({e})"
 
 [incoming_local]
 no_pocket_voice_in = "no Pocket voice in “{code}”"
@@ -1559,7 +1565,6 @@ endless_model_list = "endless model list"
 
 [gemini_session]
 invalid_websocket_request = "invalid WebSocket request: {e}"
-websocket_connection = "WebSocket connection: {e}"
 api_key_not_valid_in_an = "API key not valid in an HTTP header"
 
 [gemini_stt]
@@ -1583,7 +1588,6 @@ endless_voice_list = "endless voice list"
 
 [gemini_wording]
 http_refusal = "HTTP refusal {status}: {message}"
-network = "network: {e}"
 unexpected_answer = "unexpected answer: {e}"
 event = "event: {e}"
 no_answer_when_connecting_within = "no answer when connecting within {after}"

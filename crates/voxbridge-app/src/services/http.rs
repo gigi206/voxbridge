@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde_json::Value;
 use voxbridge_core::config::TriageProtocol;
 use voxbridge_gemini::assist::{ANTHROPIC_VERSION, needs_payment, refused_for_key};
+use voxbridge_gemini::{network_cause, read_cause};
 
 use crate::i18n::tr;
 
@@ -168,7 +169,7 @@ impl Client {
     fn network(&self, e: ureq::Error, timeout: Duration) -> Failure {
         Failure::Other(match e {
             ureq::Error::Timeout(_) => no_answer_within(timeout),
-            other => hide(other.to_string(), self.key.as_deref()),
+            other => hide(network_cause(&other), self.key.as_deref()),
         })
     }
 }
@@ -206,7 +207,7 @@ impl Answer {
         Failure::Other(if timed_out {
             no_answer_within(self.timeout)
         } else {
-            hide(e.to_string(), self.key.as_deref())
+            hide(read_cause(&e), self.key.as_deref())
         })
     }
 }

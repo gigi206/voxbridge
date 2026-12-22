@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use voxbridge_i18n::{colon, number, tr};
+use voxbridge_i18n::{colon, net_reason, number, tr};
 
 /// Fichier attendu : nom (relatif au dossier), taille en octets, SHA-256.
 pub type PinnedFile = (&'static str, u64, &'static str);
@@ -660,6 +660,7 @@ fn read_range(
         {
             return Err(RangeError::Fatal(tr!("fetch.http_refusal")));
         }
+        Err(ureq::Error::Io(e)) => return Err(RangeError::Transient(net_reason(&e))),
         Err(e) => return Err(RangeError::Transient(e.to_string())),
     };
     if response.status() != 206 {
@@ -683,7 +684,7 @@ fn read_range(
         }
         let n = reader
             .read(buf)
-            .map_err(|e| RangeError::Transient(e.to_string()))?;
+            .map_err(|e| RangeError::Transient(net_reason(&e)))?;
         if n == 0 {
             break;
         }

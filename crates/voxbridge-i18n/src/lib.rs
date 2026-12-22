@@ -96,6 +96,30 @@ pub fn io_reason(e: &std::io::Error) -> String {
     known.to_owned()
 }
 
+/// Pourquoi une connexion échoue, dans la langue en service ; les causes
+/// rares gardent le texte du système.
+pub fn net_reason(e: &std::io::Error) -> String {
+    use std::io::ErrorKind as Kind;
+    let known = match e.kind() {
+        Kind::ConnectionRefused => tr!("i18n.connection_refused"),
+        Kind::ConnectionReset
+        | Kind::ConnectionAborted
+        | Kind::BrokenPipe
+        | Kind::UnexpectedEof => tr!("i18n.connection_lost"),
+        Kind::NetworkUnreachable | Kind::NetworkDown | Kind::HostUnreachable => {
+            tr!("i18n.network_unreachable")
+        }
+        Kind::TimedOut => tr!("i18n.no_answer"),
+        // Un nom que le système ne résout pas n'a pas de sorte à lui : son
+        // message, fixe dans la bibliothèque standard, le dit.
+        _ if e.to_string().starts_with("failed to lookup address") => {
+            tr!("i18n.host_not_found")
+        }
+        _ => return tr!("i18n.network_error"),
+    };
+    known.to_owned()
+}
+
 /// Nombre écrit avec le séparateur décimal de la langue en service.
 pub fn number(value: f64, decimals: usize) -> String {
     number_in(ui(), value, decimals)
@@ -131,6 +155,27 @@ mod tests {
     }
 
     use super::*;
+
+    /// Les vraies erreurs du système, pas des erreurs fabriquées : le nom
+    /// en `.invalid` n'existe jamais (RFC 2606), et le port d'un écouteur
+    /// refermé n'est plus servi.
+    #[test]
+    fn a_failed_connection_is_told_in_plain_words() {
+        use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+        let unknown = "voxbridge.invalid:80"
+            .to_socket_addrs()
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(net_reason(&unknown), tr!("i18n.host_not_found"));
+        let closed = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let refused = TcpStream::connect(closed).unwrap_err();
+        assert_eq!(net_reason(&refused), tr!("i18n.connection_refused"));
+        let other = std::io::Error::other("panne rare");
+        assert!(net_reason(&other).contains("panne rare"));
+    }
 
     #[test]
     fn numbers_follow_the_language() {

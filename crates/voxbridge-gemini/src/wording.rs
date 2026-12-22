@@ -11,10 +11,6 @@ pub(crate) fn http_refusal(status: u16, message: &str) -> String {
     tr!("gemini_wording.http_refusal")
 }
 
-pub(crate) fn network(e: &dyn Display) -> String {
-    tr!("gemini_wording.network")
-}
-
 pub(crate) fn unexpected(e: &dyn Display) -> String {
     tr!("gemini_wording.unexpected_answer")
 }

@@ -153,8 +153,10 @@ impl TrialRun {
                         let s = seconds(*d);
                         tr!("text_models.cards_read_in")
                     }
-                    Err(TextError::Unsupported(why)) => tr!("text_models.this_model_cant_do_cards"),
-                    Err(e) => tr!("text_models.cards_failed"),
+                    Err(e) => match e.cause() {
+                        TextError::Unsupported(why) => tr!("text_models.this_model_cant_do_cards"),
+                        _ => tr!("text_models.cards_failed"),
+                    },
                 };
                 let ask = match &t.ask {
                     Ok(d) => {

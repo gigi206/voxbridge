@@ -116,8 +116,8 @@ none_chosen = "keines gewählt"
 no_text_model_for = "kein Textmodell für {mode} ({why})"
 cards = "die Infokarten"
 what_to_say = "„Antwortvorschlag“"
-set_aside_gemini_key_missing = "{model} ausgeschlossen: Gemini-Schlüssel fehlt"
-set_aside_no_key_for = "{model} ausgeschlossen: kein Schlüssel für {name}"
+set_aside_gemini_key_missing = "Gemini nicht verwendet: Der Schlüssel fehlt"
+set_aside_no_key_for = "{name} nicht verwendet: Der Schlüssel fehlt"
 no_server = "kein Server"
 
 [assistant_runner]
@@ -1282,6 +1282,12 @@ disk_full = "Festplatte voll"
 disk_quota_exceeded = "Festplattenkontingent überschritten"
 read_only_disk = "Festplatte schreibgeschützt"
 seconds = "{n} s"
+connection_refused = "Verbindung abgelehnt (läuft der Server?)"
+connection_lost = "Verbindung unterbrochen"
+network_unreachable = "Netzwerk nicht erreichbar (Verbindung prüfen)"
+host_not_found = "Adresse nicht gefunden (Adresse oder Netzwerkverbindung prüfen)"
+no_answer = "keine Antwort"
+network_error = "Netzwerkfehler ({e})"
 
 [incoming_local]
 no_pocket_voice_in = "keine Pocket-Stimme für „{code}“"
@@ -1559,7 +1565,6 @@ endless_model_list = "Modellliste ohne Ende"
 
 [gemini_session]
 invalid_websocket_request = "ungültige WebSocket-Anfrage: {e}"
-websocket_connection = "WebSocket-Verbindung: {e}"
 api_key_not_valid_in_an = "API-Schlüssel in einem HTTP-Header ungültig"
 
 [gemini_stt]
@@ -1583,7 +1588,6 @@ endless_voice_list = "Stimmenliste ohne Ende"
 
 [gemini_wording]
 http_refusal = "HTTP-Ablehnung {status}: {message}"
-network = "Netzwerk: {e}"
 unexpected_answer = "unerwartete Antwort: {e}"
 event = "Ereignis: {e}"
 no_answer_when_connecting_within = "keine Antwort beim Verbinden innerhalb von {after}"

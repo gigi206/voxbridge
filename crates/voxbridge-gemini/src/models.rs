@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use voxbridge_core::i18n::tr;
 use voxbridge_core::text::capitalized;
 
+use crate::network_cause;
 use crate::session::redact;
 use crate::wording;
 
@@ -169,12 +170,12 @@ pub fn list_models(api_key: &str) -> Result<Vec<ModelInfo>, String> {
         }
         let response = request
             .call()
-            .map_err(|e| wording::network(&redact(&e.to_string(), api_key)))?;
+            .map_err(|e| redact(&network_cause(&e), api_key))?;
         let status = response.status().as_u16();
         let body = response
             .into_body()
             .read_to_string()
-            .map_err(|e| wording::network(&e))?;
+            .map_err(|e| network_cause(&e))?;
         if status != 200 {
             let message = crate::http::body_error(&redact(&body, api_key));
             return Err(wording::http_refusal(status, &message));

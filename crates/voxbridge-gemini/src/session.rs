@@ -6,7 +6,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config, tungstenite};
 
-use voxbridge_core::i18n::tr;
+use voxbridge_core::i18n::{net_reason, tr};
 
 use crate::protocol::WS_ENDPOINT;
 use crate::wording;
@@ -22,17 +22,14 @@ fn bad_request(e: &str) -> String {
     tr!("gemini_session.invalid_websocket_request")
 }
 
-fn websocket(e: &str) -> String {
-    tr!("gemini_session.websocket_connection")
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
     #[error("{}", bad_request(.0))]
     Request(String),
     #[error("{}", wording::http_refusal(*.status, .body))]
     Http { status: u16, body: String },
-    #[error("{}", websocket(.0))]
+    /// La cause, déjà en clair ([`net_reason`]).
+    #[error("{0}")]
     WebSocket(String),
 }
 
@@ -93,7 +90,13 @@ pub(crate) async fn connect_to(url: &str, api_key: &str) -> Result<WsStream, Con
                 api_key,
             ),
         }),
-        Err(e) => Err(ConnectError::WebSocket(redact(&e.to_string(), api_key))),
+        Err(e) => {
+            let cause = match e {
+                tungstenite::Error::Io(e) => net_reason(&e),
+                e => tr!("i18n.network_error"),
+            };
+            Err(ConnectError::WebSocket(redact(&cause, api_key)))
+        }
     }
 }
 
