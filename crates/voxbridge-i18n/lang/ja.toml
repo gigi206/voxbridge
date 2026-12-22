@@ -344,6 +344,7 @@ on_ask_or_the_shortcut = "「尋ねる」かショートカットで表示しま
 when_a_line_calls_for_one = "発言に応じて表示します。"
 it_cant_start = "開始できません：{e}。"
 the_text_goes_to_without_the = "テキストは{d}に送信されます。声に付けた名前は含まれません。"
+the_text_goes_to_only_as_a_backup = "テキストは予備のときだけ{backup}に送信されます。声に付けた名前は含まれません。"
 an_answer_is_coming = "返答を作成中です。"
 nothing_is_written_yet = "まだ何も書かれていません。"
 the_conversation_is_starting_or_stopping = "会話を開始または停止しています。"
@@ -1265,6 +1266,7 @@ redirection_s_left_by_an_earlier = "以前の異常終了で残ったリダイ�
 settings_are_saved_automatically = "設定は自動で保存されます。"
 sent_online = "オンラインに送信：{main}。"
 sent_online_only_as_a_backup = "オンラインに送信：{main}（{backup}は予備のみ）。"
+sent_online_as_a_backup_only = "オンラインへの送信は予備のみ：{backup}。"
 
 [i18n]
 download_it_in_models_and_services = "{what}：「モデルとサービス」でダウンロードしてください"

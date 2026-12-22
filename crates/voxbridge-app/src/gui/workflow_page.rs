@@ -1073,7 +1073,7 @@ impl VoxApp {
             kit::divider(ui);
             kit::row(
                 ui,
-                icons::SHIELD_CHECK,
+                icons::ARROWS_CLOCKWISE,
                 tr!("workflow_page.backup"),
                 tr!("workflow_page.used_if_what_comes_before_doesnt"),
                 CONTROL,

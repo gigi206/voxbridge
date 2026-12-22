@@ -682,6 +682,31 @@ pub struct Online {
     pub backup: Vec<String>,
 }
 
+/// Jusqu'où va ce qui est traité : « rien ne sort » n'est vrai que sans
+/// aucune destination, secours compris.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Tout reste sur cette machine.
+    Local,
+    /// Seuls des secours sont en ligne : rien ne part tant que le choix
+    /// répond.
+    Backup,
+    /// Un moteur qui sert est en ligne.
+    Sent,
+}
+
+impl Online {
+    pub fn reach(&self) -> Reach {
+        if !self.main.is_empty() {
+            Reach::Sent
+        } else if !self.backup.is_empty() {
+            Reach::Backup
+        } else {
+            Reach::Local
+        }
+    }
+}
+
 /// Ce qui sort de cette machine pour les usages `names` d'une page : le
 /// premier compte toujours (moteur de la page, même arrêté), les suivants
 /// s'ils sont activés. `has_key` : la clé d'un moteur est trouvée (sans
@@ -1047,6 +1072,35 @@ mod tests {
     /// Un relais en ligne de la dictée ou de la lecture (le modèle d'un
     /// service) est dit comme secours ; derrière un moteur de cette
     /// machine, il dort et rien ne lui part.
+    #[test]
+    fn a_backup_alone_is_not_nothing() {
+        // Le texte de l'assistant sur un serveur de cette machine, Gemini en
+        // secours : quelque chose peut partir. Sans la clé du secours, rien.
+        let mut cfg = AppConfig::default();
+        cfg.services.push(ServiceConfig {
+            id: "l1".into(),
+            name: "Maison".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "http://127.0.0.1:8080/v1".into(),
+            ..ServiceConfig::default()
+        });
+        cfg.assistant.model = "petit".into();
+        cfg.assistant.service = Some("l1".into());
+        cfg.assistant.backup_model = Some("gemini-3.5-flash-lite".into());
+        let chains = Chains::from_config(&cfg);
+        let with_key = online(&cfg, &chains, &[ASSISTANT_TEXT], |_| true);
+        assert_eq!(
+            with_key,
+            Online {
+                main: Vec::new(),
+                backup: vec!["Google".into()],
+            }
+        );
+        assert_eq!(with_key.reach(), Reach::Backup);
+        let without = online(&cfg, &chains, &[ASSISTANT_TEXT], |e| e.service.is_some());
+        assert_eq!(without.reach(), Reach::Local);
+    }
+
     #[test]
     fn a_service_relay_is_said_as_a_backup() {
         let mut cfg = AppConfig::default();

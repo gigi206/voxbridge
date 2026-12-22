@@ -5,7 +5,7 @@
 use eframe::egui;
 use voxbridge_core::recap::{self, Request};
 use voxbridge_core::transcript::{Transcript, clock};
-use voxbridge_core::usages::{self, Sink};
+use voxbridge_core::usages;
 
 use super::VoxApp;
 use crate::i18n::tr;
@@ -75,24 +75,21 @@ impl VoxApp {
         }
     }
 
-    /// Où part en ligne le texte d'un résumé ou d'une question (rien s'il
-    /// reste sur cette machine).
-    pub(super) fn recap_destination(&mut self) -> Option<String> {
-        let keys = self.service_keys();
-        let gemini = self.key.is_some();
-        let online = usages::online(&self.cfg, &self.chains, &[usages::RECAP], |e| {
-            match &e.service {
-                Some(id) => keys.get(id).copied().unwrap_or(false),
-                None => e.sink != Sink::Google || gemini,
+    /// Où part en ligne le texte d'un résumé ou d'une question, dit en une
+    /// phrase (rien s'il reste sur cette machine).
+    pub(super) fn recap_notice(&mut self) -> Option<String> {
+        let ready = self.engine_ready();
+        let online = usages::online(&self.cfg, &self.chains, &[usages::RECAP], ready);
+        let main = online.main.join(tr!("common.list_comma"));
+        let backup = online.backup.join(tr!("gui_recap.or"));
+        let d = match online.reach() {
+            usages::Reach::Local => return None,
+            usages::Reach::Backup => {
+                return Some(tr!("assistant_page.the_text_goes_to_only_as_a_backup"));
             }
-        });
-        match (
-            online.main.join(tr!("common.list_comma")),
-            online.backup.join(tr!("gui_recap.or")),
-        ) {
-            (main, _) if main.is_empty() => None,
-            (main, backup) if backup.is_empty() => Some(main),
-            (main, backup) => Some(tr!("gui_recap.or_as_a_backup")),
-        }
+            usages::Reach::Sent if backup.is_empty() => main,
+            usages::Reach::Sent => tr!("gui_recap.or_as_a_backup"),
+        };
+        Some(tr!("assistant_page.the_text_goes_to_without_the"))
     }
 }

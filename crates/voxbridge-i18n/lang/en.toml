@@ -342,6 +342,7 @@ on_ask_or_the_shortcut = "On “Ask” or the shortcut."
 when_a_line_calls_for_one = "When a line calls for one."
 it_cant_start = "It can't start: {e}."
 the_text_goes_to_without_the = "The text goes to {d}, without the names given to voices."
+the_text_goes_to_only_as_a_backup = "The text only goes to {backup} as a backup, without the names given to voices."
 an_answer_is_coming = "An answer is coming."
 nothing_is_written_yet = "Nothing is written yet."
 the_conversation_is_starting_or_stopping = "The conversation is starting or stopping."
@@ -1263,6 +1264,7 @@ redirection_s_left_by_an_earlier = "{n} redirection(s) left by an earlier crash:
 settings_are_saved_automatically = "Settings are saved automatically."
 sent_online = "Sent online: {main}."
 sent_online_only_as_a_backup = "Sent online: {main}; {backup} only as a backup."
+sent_online_as_a_backup_only = "Sent online only as a backup: {backup}."
 
 [i18n]
 download_it_in_models_and_services = "{what}: download it in “Models and services”"

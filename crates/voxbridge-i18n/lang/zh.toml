@@ -344,6 +344,7 @@ on_ask_or_the_shortcut = "按“询问”或快捷键时。"
 when_a_line_calls_for_one = "在需要时。"
 it_cant_start = "无法启动：{e}。"
 the_text_goes_to_without_the = "文字会发送到 {d}，不含给声音起的名字。"
+the_text_goes_to_only_as_a_backup = "仅在备用时文字才会发送到 {backup}，不含给声音起的名字。"
 an_answer_is_coming = "正在回答。"
 nothing_is_written_yet = "还没有写下任何内容。"
 the_conversation_is_starting_or_stopping = "对话正在开始或停止。"
@@ -1265,6 +1266,7 @@ redirection_s_left_by_an_earlier = "已清除上次异常退出留下的 {n} 个
 settings_are_saved_automatically = "设置会自动保存。"
 sent_online = "会发送到在线服务：{main}。"
 sent_online_only_as_a_backup = "会发送到在线服务：{main}；{backup} 仅作备用。"
+sent_online_as_a_backup_only = "仅作备用时发送到在线服务：{backup}。"
 
 [i18n]
 download_it_in_models_and_services = "{what}：请在“模型与服务”中下载"

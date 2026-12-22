@@ -5,7 +5,7 @@ use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText,
 use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Langs, Pick, Slot};
 use voxbridge_core::config::{Lang, ServiceConfig, virtual_mic_description};
 use voxbridge_core::offers::State;
-use voxbridge_core::usages::{LocalPart, Sink};
+use voxbridge_core::usages::{LocalPart, Reach, Sink};
 use voxbridge_core::validate::{Issue, Severity};
 
 use super::{ChainState, Need, state_text};
@@ -362,20 +362,23 @@ impl VoxApp {
             self.add_key_button(ui, Some(pick));
             ui.add_space(6.0);
         }
-        // Conversation et dictée : relais et clés comptés ([`usages`]).
+        // Conversation : deux chaînes sur la page, une seule phrase, en pied
+        // de page ([`VoxApp::footer`]).
+        if cs.activity == Activity::Conversation {
+            return;
+        }
+        // Dictée et lecture : relais et clés comptés ([`usages`]).
         let usages = match cs.activity {
-            Activity::Conversation => Some(crate::gui::CONVERSATION_USAGES),
             Activity::Dictation => Some(crate::gui::DICTATION_USAGES),
             Activity::Reading => Some(&[voxbridge_core::usages::READING][..]),
             _ => None,
         };
         let (icon, color, text) = match usages {
             Some(names) => {
-                let (sent, text) = self.online_text(names);
-                if sent {
-                    (icons::CLOUD, p.cloud, text)
-                } else {
-                    (icons::SHIELD_CHECK, p.local, text)
+                // Le bouclier ne dit que « rien ne part ».
+                match self.online_text(names) {
+                    (Reach::Local, text) => (icons::SHIELD_CHECK, p.local, text),
+                    (_, text) => (icons::CLOUD, p.cloud, text),
                 }
             }
             None => privacy(cs.activity, &cs.steps, &self.cfg.services),

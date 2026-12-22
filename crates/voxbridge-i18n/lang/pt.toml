@@ -342,6 +342,7 @@ on_ask_or_the_shortcut = "Com “Perguntar” ou o atalho."
 when_a_line_calls_for_one = "Quando uma fala pede um."
 it_cant_start = "Não é possível iniciar: {e}."
 the_text_goes_to_without_the = "O texto vai para {d}, sem os nomes dados às vozes."
+the_text_goes_to_only_as_a_backup = "O texto só vai para {backup} como reserva, sem os nomes dados às vozes."
 an_answer_is_coming = "Há uma resposta a caminho."
 nothing_is_written_yet = "Nada foi escrito ainda."
 the_conversation_is_starting_or_stopping = "A conversa está iniciando ou parando."
@@ -1263,6 +1264,7 @@ redirection_s_left_by_an_earlier = "{n} redirecionamento(s) deixado(s) por uma f
 settings_are_saved_automatically = "As configurações são salvas automaticamente."
 sent_online = "Enviado pela internet: {main}."
 sent_online_only_as_a_backup = "Enviado pela internet: {main}; {backup} só como reserva."
+sent_online_as_a_backup_only = "Enviado pela internet só como reserva: {backup}."
 
 [i18n]
 download_it_in_models_and_services = "{what}: baixe em “Modelos e serviços”"

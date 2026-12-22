@@ -342,6 +342,7 @@ on_ask_or_the_shortcut = "Bei „Fragen“ oder per Tastenkürzel."
 when_a_line_calls_for_one = "Wenn ein Beitrag eine verlangt."
 it_cant_start = "Er kann nicht starten: {e}."
 the_text_goes_to_without_the = "Der Text geht an {d}, ohne die Namen, die den Stimmen gegeben wurden."
+the_text_goes_to_only_as_a_backup = "Der Text geht nur als Ersatz an {backup}, ohne die Namen, die den Stimmen gegeben wurden."
 an_answer_is_coming = "Eine Antwort ist unterwegs."
 nothing_is_written_yet = "Noch ist nichts geschrieben."
 the_conversation_is_starting_or_stopping = "Das Gespräch startet oder stoppt gerade."
@@ -1263,6 +1264,7 @@ redirection_s_left_by_an_earlier = "{n} Umleitung(en) von einem früheren Abstur
 settings_are_saved_automatically = "Die Einstellungen werden automatisch gespeichert."
 sent_online = "Online gesendet: {main}."
 sent_online_only_as_a_backup = "Online gesendet: {main}; {backup} nur als Ersatz."
+sent_online_as_a_backup_only = "Nur als Ersatz online gesendet: {backup}."
 
 [i18n]
 download_it_in_models_and_services = "{what}: unter „Modelle und Dienste“ herunterladen"

@@ -506,11 +506,13 @@ impl VoxApp {
                     },
                 );
             }
-            if let Some((sends, text)) = &workflows {
+            if let Some((reach, text)) = &workflows {
                 if !first {
                     kit::divider(ui);
                 }
-                let badge = if *sends {
+                // Comme les autres lignes : où tourne ce qui sert ; un secours
+                // en ligne est dit dessous.
+                let badge = if *reach == usages::Reach::Sent {
                     kit::Badge::new(icons::CLOUD, tr!("common.online"), p.warn)
                 } else {
                     kit::Badge::new(icons::DESKTOP, tr!("common.this_computer"), p.local)

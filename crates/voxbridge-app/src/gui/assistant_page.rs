@@ -11,12 +11,12 @@ use voxbridge_core::offers::State;
 use voxbridge_core::recap::{self, Line, Piece};
 use voxbridge_core::transcript::clock;
 
+use super::VoxApp;
 use super::assistant::Tuning;
 use super::chain::{ChainState, Need, Part, Tile, TileKind};
 use super::conversation_page::{CARD, Place};
 use super::subtitles::{Phase, shown_label};
 use super::text_models::TrialOutcome;
-use super::{ASSISTANT_USAGES, VoxApp};
 use crate::dictation::launcher;
 use crate::i18n::tr;
 use crate::icons;
@@ -108,11 +108,17 @@ impl VoxApp {
             }
         }
         // Le secours (des trois modèles de texte), après le tri.
+        // Sa pastille comme les autres étapes : où il envoie, ou ce qui lui
+        // manque.
         let backup = acs
             .chain
             .step(Slot::Cards)
             .and_then(|s| s.backups.first())
-            .map(|b| self.pick_name(b));
+            .cloned();
+        let badge = backup
+            .as_ref()
+            .and_then(|b| self.pick_badge(acs, Slot::Cards, b));
+        let backup = backup.map(|b| self.pick_name(&b));
         let at = tiles
             .iter()
             .position(|t| t.kind == TileKind::Engine(Slot::Recap))
@@ -125,7 +131,7 @@ impl VoxApp {
                 stage: tr!("common.backup").into(),
                 name: backup.unwrap_or_else(|| tr!("common.none").into()),
                 detail: tr!("assistant_page.if_the_chosen_model_doesnt_answer").into(),
-                badge: None,
+                badge,
                 wanting: false,
             },
         );
@@ -597,13 +603,6 @@ impl VoxApp {
                 }
             }
         }
-        let (sent, text) = self.online_text(ASSISTANT_USAGES);
-        let (icon, color) = if sent {
-            (icons::CLOUD, p.cloud)
-        } else {
-            (icons::SHIELD_CHECK, p.local)
-        };
-        kit::status_line(ui, icon, color, &text);
     }
 
     // ---- Pendant et après la session ----
@@ -791,9 +790,7 @@ impl VoxApp {
         let blocked = self.recap_blocked();
         // Sur la page des fichiers, il s'agit du texte du fichier.
         let file = self.seance.holds_file();
-        let sent = self
-            .recap_destination()
-            .map(|d| tr!("assistant_page.the_text_goes_to_without_the"));
+        let sent = self.recap_notice();
         let running = self.subtitles.recap.running();
         let can_ask = ready && written && blocked.is_none() && !running;
         let why_not = match blocked {

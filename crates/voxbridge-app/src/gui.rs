@@ -14,7 +14,7 @@ use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, OnScreen, Ori
 use voxbridge_core::engine::{EngineEvent, EngineStatus};
 use voxbridge_core::latency::Percentiles;
 use voxbridge_core::sync::LockExt as _;
-use voxbridge_core::usages::{self, Sink};
+use voxbridge_core::usages::{self, Reach, Sink};
 use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 
 use crate::dev_shot::DevShot;
@@ -1253,10 +1253,11 @@ impl VoxApp {
     /// Pied de page : ce qui sort de l'ordinateur sur la page choisie,
     /// d'après les moteurs choisis et les clés trouvées.
     fn footer(&mut self) -> String {
-        // Conversation en cours : sa chaîne est cachée, le pied de page dit
-        // ce qui part en ligne ; l'assistant s'il tourne, le résumé toujours
-        // (« Résumer » reste à portée).
-        let session = if self.assistant.launched() {
+        // Conversation : l'assistant compte avant le départ (il part avec
+        // elle) ou s'il tourne ; le résumé toujours (« Résumer » reste à
+        // portée).
+        let idle = self.subtitles.phase() == subtitles::Phase::Idle;
+        let conversation = if idle || self.assistant.launched() {
             [CONVERSATION_USAGES, ASSISTANT_USAGES].concat()
         } else {
             [CONVERSATION_USAGES, &[usages::RECAP]].concat()
@@ -1269,12 +1270,13 @@ impl VoxApp {
         }
         let names: &[&str] = match self.page {
             Page::Files => &[usages::ANALYSIS],
-            Page::Conversation if self.subtitles.phase() != subtitles::Phase::Idle => &session,
+            // Deux chaînes sur la page (ou la séance en cours) : une seule
+            // phrase pour les deux, ici.
+            Page::Conversation => &conversation,
             // Ces pages disent elles-mêmes ce qui part en ligne (sous la
             // chaîne ; en tête des services pour « Modèles et services »).
             Page::Voice
             | Page::App
-            | Page::Conversation
             | Page::Dictation
             | Page::Reading
             | Page::Models
@@ -1290,8 +1292,8 @@ impl VoxApp {
     }
 
     /// Ce qui part en ligne pour ces usages ([`usages`]), clés et relais
-    /// compris : vrai si quelque chose part, et la phrase qui le dit.
-    pub(super) fn online_text(&mut self, names: &[&str]) -> (bool, String) {
+    /// compris : jusqu'où, et la phrase qui le dit.
+    pub(super) fn online_text(&mut self, names: &[&str]) -> (Reach, String) {
         let list = usages::usages(&self.cfg, &self.chains);
         self.online_sentence(list, names)
     }
@@ -1302,17 +1304,22 @@ impl VoxApp {
         &mut self,
         list: Vec<usages::Usage>,
         names: &[&str],
-    ) -> (bool, String) {
+    ) -> (Reach, String) {
         let ready = self.engine_ready();
         let online = usages::online_among(list, &self.cfg.services, names, ready);
-        let text = match (online.main.join(", "), online.backup.join(", ")) {
-            (main, _) if main.is_empty() => tr!("common.nothing_leaves_this_computer").to_owned(),
-            (main, backup) if backup.is_empty() => tr!("window.sent_online"),
-            // Chaque secours relaie son propre choix, pas forcément le
-            // premier nommé : dit sans le nommer.
-            (main, backup) => tr!("window.sent_online_only_as_a_backup"),
-        };
-        (!online.main.is_empty(), text)
+        (online.reach(), online_phrase(&online))
+    }
+}
+
+/// La phrase de ce qui part en ligne. Chaque secours relaie son propre choix,
+/// pas forcément le premier nommé : dit sans le nommer.
+fn online_phrase(online: &usages::Online) -> String {
+    let (main, backup) = (online.main.join(", "), online.backup.join(", "));
+    match online.reach() {
+        Reach::Local => tr!("common.nothing_leaves_this_computer").to_owned(),
+        Reach::Backup => tr!("window.sent_online_as_a_backup_only"),
+        Reach::Sent if backup.is_empty() => tr!("window.sent_online"),
+        Reach::Sent => tr!("window.sent_online_only_as_a_backup"),
     }
 }
 

@@ -342,6 +342,7 @@ on_ask_or_the_shortcut = "Con «Chiedi» o la scorciatoia."
 when_a_line_calls_for_one = "Quando un intervento ne richiede una."
 it_cant_start = "Non può partire: {e}."
 the_text_goes_to_without_the = "Il testo viene inviato a {d}, senza i nomi dati alle voci."
+the_text_goes_to_only_as_a_backup = "Il testo viene inviato a {backup} solo come riserva, senza i nomi dati alle voci."
 an_answer_is_coming = "Sta arrivando una risposta."
 nothing_is_written_yet = "Non c'è ancora nulla di scritto."
 the_conversation_is_starting_or_stopping = "La conversazione si sta avviando o arrestando."
@@ -1263,6 +1264,7 @@ redirection_s_left_by_an_earlier = "Reindirizzamenti lasciati da un precedente a
 settings_are_saved_automatically = "Le impostazioni si salvano da sole."
 sent_online = "Inviato online: {main}."
 sent_online_only_as_a_backup = "Inviato online: {main}; {backup} solo come riserva."
+sent_online_as_a_backup_only = "Inviato online solo come riserva: {backup}."
 
 [i18n]
 download_it_in_models_and_services = "{what}: da scaricare in «Modelli e servizi»"
