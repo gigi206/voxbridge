@@ -91,6 +91,7 @@ conversation = "Conversation"
 input_back = "input back"
 list_and = "{first} and {last}"
 list_separator = ", "
+this_computer = "This computer"
 
 [analyze]
 the_chosen_transcription_no_longer_answers = "The chosen transcription no longer answers"
@@ -154,6 +155,8 @@ xkb_symbols_missing = "XKB: symbols missing"
 [dictation_launcher]
 program_path_isnt_utf_8 = "program path isn't UTF-8"
 program_path_not_supported = "program path not supported: {path}"
+desktop_generic_name = "Voice translation and dictation"
+desktop_comment = "Real-time voice translation, dictation and reading aloud"
 
 [dictation_listeners]
 no_gemini_model_chosen_for_listening = "no Gemini model chosen for listening"
@@ -190,6 +193,8 @@ global_shortcut = "global shortcut: {e}"
 shortcuts_refused = "shortcuts refused"
 typing_not_allowed = "typing not allowed ({err})"
 keyboard_not_allowed_for_typing = "keyboard not allowed for typing"
+opened_outside_the_menu = "voxbridge wasn't opened from the applications menu: the shortcut wouldn't reach it"
+typing_allowed_but_nothing_typed = "typing allowed, but nothing was typed: the permission window had the keyboard. Dictate again (the text stays on the Dictation page)."
 
 [dictation_service]
 not_translated = "Not translated"
@@ -238,6 +243,9 @@ reading = "Reading {name}…"
 finding_the_speakers = "Finding the speakers…"
 transcribing_of = "Transcribing: {done} of {total}"
 last_translations = "Last translations…"
+format_not_recognized = "format not recognized: {why}"
+no_audio_track = "no audio track"
+sample_rate_changes = "the sample rate changes partway through"
 
 [app_page]
 the_sound_of_the_app_you = "The sound of the app you pick, translated in your headphones."
@@ -1105,7 +1113,6 @@ takes_over = "{why}; {relay} takes over"
 only_as_a_backup = "{head}; only as a backup: {later}."
 sentence = "{head}."
 not_ready = "Not ready"
-this_computer = "This computer"
 activities_turned_off_send_nothing_and = "Activities turned off send nothing and are not listed."
 missing_the_shortcuts_dictation_ask_dont = "Missing: the shortcuts (dictation, “Ask”) don't work without it."
 it_opens_another_copy_of_voxbridge = "It opens another copy of voxbridge, or its icon changed: update it."
@@ -1321,6 +1328,8 @@ daily_quota_for_used_up_back = "daily quota for {name} used up (back in {back})"
 google_unreachable = "Google unreachable ({e})"
 min = "{m} min"
 h_min = "{h} h {m:02} min"
+synthesis_interrupted = "synthesis interrupted"
+no_gemini_key_reads_instead = "no Gemini key: {reader} reads instead"
 
 [recap]
 no_text_model_chosen = "no text model chosen"
@@ -1333,6 +1342,7 @@ unreadable_wav_received_16_bit_pcm = "unreadable WAV received (16-bit PCM expect
 model_name_needed = "model name needed"
 no_chat_model_listed = "no chat model listed"
 no_model_listed = "no model listed"
+no_model_list = "the answer has no list of models"
 
 [services_http]
 http_redirect_refused_the_address_must = "HTTP {status}: redirect refused (the address must answer directly)"
@@ -1369,6 +1379,8 @@ speakers_not_told_apart = "{e}: speakers not told apart"
 subtitles_without_translation = "{why}: subtitles without translation"
 voices_not_recognized_from_one_start = "{e}: voices not recognized from one start to the next"
 speaker_tracking_stopped_speakers_not_told = "speaker tracking stopped ({e}): speakers not told apart"
+loading_local_translation = "local translation: loading Hy-MT3…"
+voices_behind_the_speech = "speaker tracking is falling behind the speech: this computer can't keep up, choose the “Light” separation or the graphics card"
 
 [subtitles_listening]
 without_translation = ", without translation"
@@ -1377,6 +1389,7 @@ gemini_unavailable_takes_over = "Gemini unavailable ({e}): {name} takes over{res
 gemini_translation = "Gemini (translation)"
 gemini_stopped_takes_over = "Gemini stopped ({error}): {name} takes over{rest}"
 backup = "{error}; backup: {relay_error}"
+no_silero_detector = "Silero detector missing: Gemini splits the speech itself (less reliable when people talk without pausing)"
 
 [subtitles_local_translation]
 llama_cpp_missing_or_without_nvidia = "llama.cpp missing or without NVIDIA card support: download it in “Models and services”"
@@ -1543,6 +1556,8 @@ audio_blocks_of_100_ms_not = "{n} audio blocks of 100 ms not sent"
 sending = "sending: {e}"
 receiving = "receiving: {e}"
 stream_ended = "stream ended"
+silent_then_resumed = "Gemini went silent for {gap}, then resumed"
+no_answer_for = "Gemini hasn't answered for {gap}"
 
 [gemini_models]
 unreadable_model_list = "unreadable model list: {e}"
@@ -1603,24 +1618,38 @@ input_silent_silence_is_translated_in = "input silent: silence is translated in 
 [pocket_model]
 unexpected_voice_state_format = "unexpected voice: state format"
 the_decoder_crashed = "the decoder crashed"
+unknown_voice = "unknown voice: {voice}"
+unexpected_voice_file = "unexpected voice file: shape {shape}"
+pocket_voice_failed = "Pocket voice: {e}"
 
 [sherpa_asr]
 resampler_unavailable = "resampler unavailable"
 this_model_needs_a_processor_with = "this model needs a processor with AVX2"
 unreadable_speech_detector = "unreadable speech detector: {model}"
+nemotron_unreadable = "Nemotron can't be read in {dir}"
+cohere_unreadable = "Cohere can't be read ({file}): {e}"
 
 [sherpa_diarize]
 graphics_card_unavailable_voices_told_apart = "graphics card unavailable ({e}): voices told apart by the processor"
 
 [sherpa_piper]
 local_speech_synthesis_failed = "local speech synthesis failed"
+voice_unreadable = "the local voice can't be read in {dir}"
 
 [sherpa_speakers]
 unreadable_voice_print_model = "unreadable voice print model: {model}"
 
 [sherpa_stt]
 cohere_stopped = "Cohere stopped"
+stopped = "stopped"
 
 [record]
 session_word = "session"
 mic_label = "mic"
+stopped_unexpectedly = "{path}: stopped unexpectedly"
+
+[hibiki]
+needs_a_graphics_card = "Hibiki is too slow on the processor to keep up live: it needs an NVIDIA graphics card (CUDA)."
+graphics_card_unavailable = "graphics card {i} unavailable: {e}"
+loading_failed = "loading Hibiki: {e}"
+translation_failed = "Hibiki translation stopped: {e}"

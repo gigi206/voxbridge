@@ -93,6 +93,7 @@ conversation = "对话"
 input_back = "输入已恢复"
 list_and = "{first}、{last}"
 list_separator = "、"
+this_computer = "本机"
 
 [analyze]
 the_chosen_transcription_no_longer_answers = "所选转写引擎已无响应"
@@ -156,6 +157,8 @@ xkb_symbols_missing = "XKB：缺少符号"
 [dictation_launcher]
 program_path_isnt_utf_8 = "程序路径不是 UTF-8"
 program_path_not_supported = "不支持的程序路径：{path}"
+desktop_generic_name = "语音翻译与听写"
+desktop_comment = "实时语音翻译、听写和朗读"
 
 [dictation_listeners]
 no_gemini_model_chosen_for_listening = "未为听写选择 Gemini 模型"
@@ -192,6 +195,8 @@ global_shortcut = "全局快捷键：{e}"
 shortcuts_refused = "快捷键被拒绝"
 typing_not_allowed = "不允许输入（{err}）"
 keyboard_not_allowed_for_typing = "不允许使用键盘输入"
+opened_outside_the_menu = "voxbridge 不是从应用菜单打开的：快捷键传不到它"
+typing_allowed_but_nothing_typed = "已允许键入，但什么都没有键入：授权窗口占用了键盘。请重新听写（文字仍显示在“听写”页面）。"
 
 [dictation_service]
 not_translated = "未翻译"
@@ -240,6 +245,9 @@ reading = "正在读取 {name}…"
 finding_the_speakers = "正在识别说话人…"
 transcribing_of = "正在转写：{done}/{total}"
 last_translations = "最后的翻译…"
+format_not_recognized = "无法识别的格式：{why}"
+no_audio_track = "没有音轨"
+sample_rate_changes = "采样率中途改变"
 
 [app_page]
 the_sound_of_the_app_you = "将所选应用的声音翻译后播放到耳机。"
@@ -1107,7 +1115,6 @@ takes_over = "{why}；由 {relay} 接替"
 only_as_a_backup = "{head}；仅作备用：{later}。"
 sentence = "{head}。"
 not_ready = "未就绪"
-this_computer = "本机"
 activities_turned_off_send_nothing_and = "已关闭的功能不会发送任何内容，也不在此列出。"
 missing_the_shortcuts_dictation_ask_dont = "未安装：没有它，快捷键（听写、“询问”）无法使用。"
 it_opens_another_copy_of_voxbridge = "它打开的是另一份 voxbridge，或其图标已更改：请更新。"
@@ -1323,6 +1330,8 @@ daily_quota_for_used_up_back = "{name} 的每日配额已用完（{back}后恢�
 google_unreachable = "无法连接 Google（{e}）"
 min = "{m} 分钟"
 h_min = "{h} 小时 {m:02} 分钟"
+synthesis_interrupted = "合成已中断"
+no_gemini_key_reads_instead = "没有 Gemini 密钥：改由 {reader} 朗读"
 
 [recap]
 no_text_model_chosen = "未选择文本模型"
@@ -1335,6 +1344,7 @@ unreadable_wav_received_16_bit_pcm = "收到的 WAV 无法读取（应为 16 位
 model_name_needed = "需要填写模型名称"
 no_chat_model_listed = "未列出对话模型"
 no_model_listed = "未列出模型"
+no_model_list = "返回内容中没有模型列表"
 
 [services_http]
 http_redirect_refused_the_address_must = "HTTP {status}：拒绝重定向（该地址必须直接响应）"
@@ -1371,6 +1381,8 @@ speakers_not_told_apart = "{e}：不再区分说话人"
 subtitles_without_translation = "{why}：字幕不翻译"
 voices_not_recognized_from_one_start = "{e}：重新开始后无法认出之前的声音"
 speaker_tracking_stopped_speakers_not_told = "说话人跟踪已停止（{e}）：不再区分说话人"
+loading_local_translation = "本机翻译：正在加载 Hy-MT3…"
+voices_behind_the_speech = "说话人识别跟不上语音：本机性能不足，请选择“轻量”区分方式或使用显卡"
 
 [subtitles_listening]
 without_translation = "，不翻译"
@@ -1379,6 +1391,7 @@ gemini_unavailable_takes_over = "Gemini 不可用（{e}）：由 {name} 接替{r
 gemini_translation = "Gemini（翻译）"
 gemini_stopped_takes_over = "Gemini 已停止（{error}）：由 {name} 接替{rest}"
 backup = "{error}；备用：{relay_error}"
+no_silero_detector = "缺少 Silero 检测器：由 Gemini 自行断句（连续说话时不太可靠）"
 
 [subtitles_local_translation]
 llama_cpp_missing_or_without_nvidia = "缺少 llama.cpp 或其不支持 NVIDIA 显卡：请在“模型与服务”中下载"
@@ -1545,6 +1558,8 @@ audio_blocks_of_100_ms_not = "{n} 个 100 毫秒的音频块未发送"
 sending = "发送：{e}"
 receiving = "接收：{e}"
 stream_ended = "数据流已结束"
+silent_then_resumed = "Gemini 中断了 {gap}，现已恢复"
+no_answer_for = "Gemini 已有 {gap} 没有响应"
 
 [gemini_models]
 unreadable_model_list = "无法读取模型列表：{e}"
@@ -1605,24 +1620,38 @@ input_silent_silence_is_translated_in = "输入无声：改为翻译静音"
 [pocket_model]
 unexpected_voice_state_format = "语音格式异常：状态格式不符"
 the_decoder_crashed = "解码器崩溃"
+unknown_voice = "未知语音：{voice}"
+unexpected_voice_file = "语音文件异常：形状 {shape}"
+pocket_voice_failed = "Pocket 语音：{e}"
 
 [sherpa_asr]
 resampler_unavailable = "重采样器不可用"
 this_model_needs_a_processor_with = "此模型需要支持 AVX2 的处理器"
 unreadable_speech_detector = "无法读取语音检测模型：{model}"
+nemotron_unreadable = "无法读取 {dir} 中的 Nemotron"
+cohere_unreadable = "无法读取 Cohere（{file}）：{e}"
 
 [sherpa_diarize]
 graphics_card_unavailable_voices_told_apart = "显卡不可用（{e}）：改由处理器区分说话人"
 
 [sherpa_piper]
 local_speech_synthesis_failed = "本机语音合成失败"
+voice_unreadable = "无法读取 {dir} 中的本机语音"
 
 [sherpa_speakers]
 unreadable_voice_print_model = "无法读取声纹模型：{model}"
 
 [sherpa_stt]
 cohere_stopped = "Cohere 已停止"
+stopped = "已停止"
 
 [record]
 session_word = "会话"
 mic_label = "麦克风"
+stopped_unexpectedly = "{path}：意外停止"
+
+[hibiki]
+needs_a_graphics_card = "仅用处理器时 Hibiki 跟不上实时速度：需要 NVIDIA 显卡（CUDA）。"
+graphics_card_unavailable = "显卡 {i} 不可用：{e}"
+loading_failed = "加载 Hibiki 失败：{e}"
+translation_failed = "Hibiki 翻译中断：{e}"

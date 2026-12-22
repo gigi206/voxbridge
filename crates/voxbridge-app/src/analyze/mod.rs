@@ -17,6 +17,7 @@ use voxbridge_core::config::{Lang, SpeakerEngine};
 use voxbridge_core::speakers::{Settled, Turns};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_core::transcript::Voice;
+use voxbridge_media::ReadError;
 use voxbridge_sherpa::asr::{self, AsrModel, Vad, VadEvent};
 use voxbridge_sherpa::diarize::Diarizer;
 use voxbridge_sherpa::speakers::VoicePrint;
@@ -24,7 +25,7 @@ use voxbridge_sherpa::stt as local;
 
 use crate::dictation::listeners::{Batch, Listener, Relays};
 use crate::dictation::local::surroundings;
-use crate::i18n::{colon, tr};
+use crate::i18n::{colon, io_reason, tr};
 use crate::seance::{SharedTranscript, lock_transcript};
 use crate::subtitles::lane::{assign, attribute, heard, print_of};
 use crate::subtitles::listening::installed;
@@ -85,6 +86,18 @@ struct Read {
     voice: Voice,
     samples: Vec<f32>,
     phrases: Vec<Range<usize>>,
+}
+
+/// Pourquoi le son d'un fichier ne se lit pas, dans la langue en service ; les
+/// causes rares gardent le texte du décodeur.
+fn read_error(e: &ReadError) -> String {
+    match e {
+        ReadError::Open(e) => io_reason(e),
+        ReadError::Unsupported(why) => tr!("analysis.format_not_recognized"),
+        ReadError::NoAudio => tr!("analysis.no_audio_track").to_owned(),
+        ReadError::RateChanged => tr!("analysis.sample_rate_changes").to_owned(),
+        ReadError::Decode(why) => why.clone(),
+    }
 }
 
 fn name_of(path: &Path) -> String {
@@ -316,7 +329,7 @@ pub(crate) fn run(
                     samples.extend_from_slice(block);
                     !cancelled()
                 })
-                .map_err(|e| format!("{}{}{e}", name_of(path), colon()))?;
+                .map_err(|e| format!("{}{}{}", name_of(path), colon(), read_error(&e)))?;
                 samples
             }
         };

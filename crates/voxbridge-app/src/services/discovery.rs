@@ -400,7 +400,7 @@ fn catalog(
         .map_err(|e| e.to_string())?;
     let models = body["data"]
         .as_array()
-        .ok_or_else(|| "réponse sans liste de modèles".to_owned())?;
+        .ok_or_else(|| tr!("services_discovery.no_model_list").to_owned())?;
     Ok(models
         .iter()
         .filter_map(|m| {

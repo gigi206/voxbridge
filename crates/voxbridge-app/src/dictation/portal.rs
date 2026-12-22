@@ -412,11 +412,7 @@ async fn bind_shortcuts() -> Result<Bound, String> {
         return Err(tr!("dictation_portal.no_launcher_voxbridge_isnt_in_the").into());
     }
     if !launcher::in_app_scope() {
-        return Err(
-            "voxbridge n'a pas été ouvert depuis le menu des applications : le raccourci n'y \
-             serait pas transmis"
-                .into(),
-        );
+        return Err(tr!("dictation_portal.opened_outside_the_menu").into());
     }
     let e = |e: ashpd::Error| tr!("dictation_portal.global_shortcut");
     let proxy = GlobalShortcuts::new().await.map_err(e)?;
@@ -553,11 +549,7 @@ async fn type_text(text: &str, guard: Option<Instant>) -> Result<(usize, Vec<cha
     let (proxy, session, took) = open_keyboard().await?;
     if took >= DIALOG_SUSPECTED {
         let _ = session.close().await;
-        return Err(
-            "frappe autorisée, mais rien n'a été tapé : la fenêtre d'autorisation avait le \
-             clavier. Dicter de nouveau (le texte reste affiché dans la page Dictée)."
-                .into(),
-        );
+        return Err(tr!("dictation_portal.typing_allowed_but_nothing_typed").into());
     }
     if let Some(until) = guard {
         tokio::time::sleep_until(until.into()).await;

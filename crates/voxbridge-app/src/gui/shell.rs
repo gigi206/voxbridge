@@ -491,7 +491,7 @@ impl VoxApp {
                     (None, _) => kit::Badge::new(icons::WARNING, tr!("shell.not_ready"), p.faint),
                     (Some(_), Some(d)) => kit::Badge::new(icons::CLOUD, d.clone(), p.warn),
                     (Some(_), None) => {
-                        kit::Badge::new(icons::DESKTOP, tr!("shell.this_computer"), p.local)
+                        kit::Badge::new(icons::DESKTOP, tr!("common.this_computer"), p.local)
                     }
                 };
                 let width = badge.width(ui);
@@ -513,7 +513,7 @@ impl VoxApp {
                 let badge = if *sends {
                     kit::Badge::new(icons::CLOUD, tr!("common.online"), p.warn)
                 } else {
-                    kit::Badge::new(icons::DESKTOP, tr!("shell.this_computer"), p.local)
+                    kit::Badge::new(icons::DESKTOP, tr!("common.this_computer"), p.local)
                 };
                 let width = badge.width(ui);
                 let title = Page::Workflows.label();

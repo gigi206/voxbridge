@@ -133,11 +133,7 @@ impl Hearing {
             let turns = GeminiTurns::spawn(key, config, tx, notify).map_err(|e| e.to_string())?;
             return Ok(Engine::Turns(turns, rx));
         }
-        notices.push(
-            "détecteur Silero absent : Gemini découpe lui-même la parole \
-             (moins fiable quand on parle sans pause)"
-                .into(),
-        );
+        notices.push(tr!("subtitles_listening.no_silero_detector").into());
         GeminiStt::spawn(key, config, Mode::Subtitles, tx, notify)
             .map(|stt| Engine::Gemini(stt, rx))
             .map_err(|e| e.to_string())

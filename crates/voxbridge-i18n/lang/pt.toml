@@ -91,6 +91,7 @@ conversation = "Conversa"
 input_back = "entrada restabelecida"
 list_and = "{first} e {last}"
 list_separator = ", "
+this_computer = "Este computador"
 
 [analyze]
 the_chosen_transcription_no_longer_answers = "A transcrição escolhida não responde mais"
@@ -154,6 +155,8 @@ xkb_symbols_missing = "XKB: faltam os símbolos"
 [dictation_launcher]
 program_path_isnt_utf_8 = "o caminho do programa não é UTF-8"
 program_path_not_supported = "caminho do programa não aceito: {path}"
+desktop_generic_name = "Tradução de voz e ditado"
+desktop_comment = "Tradução de voz em tempo real, ditado e leitura em voz alta"
 
 [dictation_listeners]
 no_gemini_model_chosen_for_listening = "nenhum modelo Gemini escolhido para a escuta"
@@ -190,6 +193,8 @@ global_shortcut = "atalho global: {e}"
 shortcuts_refused = "atalhos recusados"
 typing_not_allowed = "digitação não permitida ({err})"
 keyboard_not_allowed_for_typing = "teclado não permitido para digitação"
+opened_outside_the_menu = "o voxbridge não foi aberto pelo menu de aplicativos: o atalho não chegaria até ele"
+typing_allowed_but_nothing_typed = "digitação autorizada, mas nada foi digitado: a janela de autorização estava com o teclado. Dite novamente (o texto continua na página Ditado)."
 
 [dictation_service]
 not_translated = "Não traduzido"
@@ -238,6 +243,9 @@ reading = "Lendo {name}…"
 finding_the_speakers = "Identificando os interlocutores…"
 transcribing_of = "Transcrevendo: {done} de {total}"
 last_translations = "Últimas traduções…"
+format_not_recognized = "formato não reconhecido: {why}"
+no_audio_track = "nenhuma faixa de áudio"
+sample_rate_changes = "a taxa de amostragem muda no meio"
 
 [app_page]
 the_sound_of_the_app_you = "O som do app escolhido, traduzido nos seus fones."
@@ -1105,7 +1113,6 @@ takes_over = "{why}; {relay} assume"
 only_as_a_backup = "{head}; só como reserva: {later}."
 sentence = "{head}."
 not_ready = "Não está pronto"
-this_computer = "Este computador"
 activities_turned_off_send_nothing_and = "As atividades desativadas não enviam nada e não aparecem na lista."
 missing_the_shortcuts_dictation_ask_dont = "Ausente: os atalhos (ditado, “Perguntar”) não funcionam sem ele."
 it_opens_another_copy_of_voxbridge = "Ele abre outra cópia do voxbridge, ou o ícone mudou: atualize-o."
@@ -1321,6 +1328,8 @@ daily_quota_for_used_up_back = "cota diária de {name} esgotada (volta em {back}
 google_unreachable = "Google inacessível ({e})"
 min = "{m} min"
 h_min = "{h} h {m:02} min"
+synthesis_interrupted = "síntese interrompida"
+no_gemini_key_reads_instead = "sem chave do Gemini: {reader} lê no lugar"
 
 [recap]
 no_text_model_chosen = "nenhum modelo de texto escolhido"
@@ -1333,6 +1342,7 @@ unreadable_wav_received_16_bit_pcm = "WAV ilegível recebido (esperado PCM de 16
 model_name_needed = "informe o nome do modelo"
 no_chat_model_listed = "nenhum modelo de conversa anunciado"
 no_model_listed = "nenhum modelo anunciado"
+no_model_list = "a resposta não traz uma lista de modelos"
 
 [services_http]
 http_redirect_refused_the_address_must = "HTTP {status}: redirecionamento recusado (o endereço precisa responder diretamente)"
@@ -1369,6 +1379,8 @@ speakers_not_told_apart = "{e}: interlocutores não diferenciados"
 subtitles_without_translation = "{why}: legendas sem tradução"
 voices_not_recognized_from_one_start = "{e}: as vozes não são reconhecidas de uma inicialização para outra"
 speaker_tracking_stopped_speakers_not_told = "o rastreamento de vozes parou ({e}): interlocutores não diferenciados"
+loading_local_translation = "tradução local: carregando o Hy-MT3…"
+voices_behind_the_speech = "o acompanhamento das vozes está atrasado em relação à fala: este computador não dá conta, escolha a distinção “Leve” ou a placa de vídeo"
 
 [subtitles_listening]
 without_translation = ", sem tradução"
@@ -1377,6 +1389,7 @@ gemini_unavailable_takes_over = "Gemini indisponível ({e}): {name} assume{rest}
 gemini_translation = "Gemini (tradução)"
 gemini_stopped_takes_over = "Gemini parou ({error}): {name} assume{rest}"
 backup = "{error}; reserva: {relay_error}"
+no_silero_detector = "detector Silero ausente: o próprio Gemini divide a fala (menos confiável quando se fala sem pausas)"
 
 [subtitles_local_translation]
 llama_cpp_missing_or_without_nvidia = "llama.cpp ausente ou sem suporte à placa NVIDIA: baixe em “Modelos e serviços”"
@@ -1543,6 +1556,8 @@ audio_blocks_of_100_ms_not = "{n} blocos de áudio de 100 ms não enviados"
 sending = "envio: {e}"
 receiving = "recepção: {e}"
 stream_ended = "fluxo encerrado"
+silent_then_resumed = "o Gemini ficou {gap} sem responder e depois voltou"
+no_answer_for = "o Gemini não responde há {gap}"
 
 [gemini_models]
 unreadable_model_list = "lista de modelos ilegível: {e}"
@@ -1603,24 +1618,38 @@ input_silent_silence_is_translated_in = "entrada muda: silêncio é traduzido no
 [pocket_model]
 unexpected_voice_state_format = "voz inesperada: formato do estado"
 the_decoder_crashed = "o decodificador travou"
+unknown_voice = "voz desconhecida: {voice}"
+unexpected_voice_file = "arquivo de voz inesperado: formato {shape}"
+pocket_voice_failed = "voz Pocket: {e}"
 
 [sherpa_asr]
 resampler_unavailable = "reamostrador indisponível"
 this_model_needs_a_processor_with = "este modelo exige um processador com AVX2"
 unreadable_speech_detector = "detector de fala ilegível: {model}"
+nemotron_unreadable = "não foi possível ler o Nemotron em {dir}"
+cohere_unreadable = "não foi possível ler o Cohere ({file}): {e}"
 
 [sherpa_diarize]
 graphics_card_unavailable_voices_told_apart = "placa de vídeo indisponível ({e}): vozes diferenciadas pelo processador"
 
 [sherpa_piper]
 local_speech_synthesis_failed = "falha na síntese de voz local"
+voice_unreadable = "não foi possível ler a voz local em {dir}"
 
 [sherpa_speakers]
 unreadable_voice_print_model = "modelo de impressão de voz ilegível: {model}"
 
 [sherpa_stt]
 cohere_stopped = "Cohere parou"
+stopped = "parado"
 
 [record]
 session_word = "sessão"
 mic_label = "mic"
+stopped_unexpectedly = "{path}: parou inesperadamente"
+
+[hibiki]
+needs_a_graphics_card = "o Hibiki é lento demais no processador para acompanhar ao vivo: precisa de uma placa de vídeo NVIDIA (CUDA)."
+graphics_card_unavailable = "placa de vídeo {i} indisponível: {e}"
+loading_failed = "carregamento do Hibiki: {e}"
+translation_failed = "a tradução do Hibiki foi interrompida: {e}"

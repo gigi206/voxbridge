@@ -201,7 +201,7 @@ impl Lane {
             local_translation::missing(target).map_or_else(|| LocalTranslator::start(target), Err);
         match started {
             Ok(translator) => {
-                self.notice("traduction locale : chargement de Hy-MT3…".into());
+                self.notice(tr!("subtitles_lane.loading_local_translation").into());
                 Some(translator)
             }
             Err(why) => {
@@ -319,11 +319,7 @@ impl Lane {
             lost = failed;
             if !*late && self.fed >= turns.heard() + seconds(VOICES_TOO_LATE) {
                 *late = true;
-                notices.push(
-                    "suivi des voix en retard sur la parole : cet ordinateur n'y suffit \
-                     pas, choisir la distinction légère ou la carte graphique"
-                        .into(),
-                );
+                notices.push(tr!("subtitles_lane.voices_behind_the_speech").into());
             }
         }
         for message in notices {

@@ -218,7 +218,10 @@ impl Track {
         match self.writing.take()?.join() {
             Ok(Ok(())) => None,
             Ok(Err(e)) => Some(file_error(&self.path, &e)),
-            Err(_) => Some(format!("{} : arrêt inattendu", self.path.display())),
+            Err(_) => {
+                let path = self.path.display();
+                Some(tr!("record.stopped_unexpectedly"))
+            }
         }
     }
 }

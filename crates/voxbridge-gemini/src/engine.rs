@@ -17,7 +17,7 @@ use voxbridge_core::engine::{
     EngineError, EngineEvent, EngineIo, SessionControl, TranscriptKind, TranslationEngine,
 };
 use voxbridge_core::gapfill::InputGapFiller;
-use voxbridge_core::i18n::tr;
+use voxbridge_core::i18n::{seconds, tr};
 use voxbridge_core::latency::LatencyTap;
 use voxbridge_core::pcm;
 use voxbridge_core::vad::rms_dbfs;
@@ -635,7 +635,9 @@ impl Driver {
             let gap = now.duration_since(t);
             self.longest_server_gap = self.longest_server_gap.max(gap);
             if gap >= SERVER_GAP_NOTICE {
-                self.notice(format!("serveur muet {} ms puis reprise", gap.as_millis()));
+                let shown = seconds(gap.as_secs_f64(), 1);
+                self.notice(tr!("gemini_engine.silent_then_resumed", gap = shown));
+                self.diagnostic(format!("serveur muet {} ms puis reprise", gap.as_millis()));
             }
         }
         self.last_content = Some((conn, now));
@@ -656,7 +658,9 @@ impl Driver {
         }) else {
             return;
         };
-        self.notice(format!(
+        let gap = seconds(t.elapsed().as_secs_f64(), 1);
+        self.notice(tr!("gemini_engine.no_answer_for"));
+        self.diagnostic(format!(
             "serveur muet depuis {} ms : dernière trame {}, dernier pong {} ({pongs}/{pings} pings) ; \
              TCP : {}",
             t.elapsed().as_millis(),

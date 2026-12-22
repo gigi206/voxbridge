@@ -8,6 +8,7 @@ use crate::config::{
     Capability, DecisionEndpoint, EndpointError, ServiceConfig, TriageConfig, TriageProtocol,
     text_endpoint,
 };
+use crate::i18n::tr;
 use crate::usages::{Sink, sink_of};
 
 /// Modèle de décision mesuré, proposé quand un serveur local le sert.
@@ -167,7 +168,7 @@ pub fn service_name(ep: &DecisionEndpoint, services: &[ServiceConfig]) -> String
         .and_then(|id| services.iter().find(|s| &s.id == id))
     {
         Some(s) => s.name.clone(),
-        None if is_local(&ep.base_url) => "cette machine".into(),
+        None if is_local(&ep.base_url) => tr!("common.this_computer").into(),
         None => ep.base_url.clone(),
     }
 }
@@ -393,7 +394,7 @@ mod tests {
         let served = Probe::Answered(vec!["d3-mini".into()]);
         let ready = triage(&local, &[], false, Some(&served));
         assert_eq!((ready.state, ready.sink), (State::Ready, Sink::Local));
-        assert_eq!(ready.service, "cette machine");
+        assert_eq!(ready.service, tr!("common.this_computer"));
         assert_eq!(triage(&local, &[], false, None).state, State::Checking);
         let down = triage(
             &local,

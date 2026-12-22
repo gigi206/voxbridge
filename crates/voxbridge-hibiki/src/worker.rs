@@ -101,13 +101,13 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
     let device = match engine.device {
         DeviceChoice::Cuda(i) => match Device::new_cuda(i) {
             Ok(d) => d,
-            Err(e) => return fail(format!("GPU CUDA {i} indisponible : {e}")),
+            Err(e) => return fail(tr!("hibiki.graphics_card_unavailable")),
         },
         DeviceChoice::Cpu => Device::Cpu,
     };
     let mut translator = match Translator::load(&engine.files, &device, engine.options) {
         Ok(t) => t,
-        Err(e) => return fail(format!("chargement d'Hibiki : {e}")),
+        Err(e) => return fail(tr!("hibiki.loading_failed")),
     };
     emit(EngineEvent::Status {
         side,
@@ -167,7 +167,7 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
         let started = Instant::now();
         let mut out = match translator.step(&frame) {
             Ok(out) => out,
-            Err(e) => return fail(format!("pas Hibiki : {e}")),
+            Err(e) => return fail(tr!("hibiki.translation_failed")),
         };
         emit(EngineEvent::StepTime {
             side,
@@ -205,10 +205,6 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
 pub fn check_realtime_device(device: DeviceChoice) -> Result<(), String> {
     match device {
         DeviceChoice::Cuda(_) => Ok(()),
-        DeviceChoice::Cpu => Err(
-            "Hibiki sur CPU est environ 3 fois trop lent pour le temps réel (234 ms par pas pour \
-             un budget de 80 ms, spike S-b1) : GPU CUDA requis"
-                .into(),
-        ),
+        DeviceChoice::Cpu => Err(tr!("hibiki.needs_a_graphics_card").into()),
     }
 }

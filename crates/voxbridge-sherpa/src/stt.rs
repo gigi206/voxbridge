@@ -309,7 +309,7 @@ impl Redecoded {
         let result = match self.reply.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err("arrêté".to_owned()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(tr!("sherpa_stt.stopped").to_owned()),
         };
         self.reply = None;
         match result.as_deref().map(unfinished) {

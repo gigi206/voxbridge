@@ -27,6 +27,9 @@ pub enum ReadError {
     NoAudio,
     #[error("{0}")]
     Decode(String),
+    /// La fréquence d'échantillonnage change en cours de piste.
+    #[error("la fréquence change en route")]
+    RateChanged,
 }
 
 /// Codecs de Symphonia, plus Opus par libopus.
@@ -116,7 +119,7 @@ pub fn decode(
             continue;
         };
         if *from != spec_rate {
-            return Err(ReadError::Decode("la fréquence change en route".into()));
+            return Err(ReadError::RateChanged);
         }
         out.clear();
         r.push(&mono, &mut out).map_err(ReadError::Decode)?;

@@ -533,7 +533,7 @@ pub(crate) fn render(
         }
         let synthesized = synth
             .join()
-            .unwrap_or_else(|_| Err("synthèse interrompue".to_owned()));
+            .unwrap_or_else(|_| Err(tr!("reader.synthesis_interrupted").to_owned()));
         failure.map_or(synthesized, Err)
     })
 }
@@ -1056,9 +1056,7 @@ fn describe(event: &ReaderEvent) -> String {
             format!("quota Gemini atteint : nouvel essai dans {seconds} s")
         }
         ReaderEvent::Notice(message) => message.clone(),
-        ReaderEvent::NoKey { reader } => {
-            format!("clé Gemini absente : {reader} lit à sa place")
-        }
+        ReaderEvent::NoKey { reader } => tr!("reader.no_gemini_key_reads_instead"),
         ReaderEvent::Finished => "lecture terminée".into(),
         ReaderEvent::Failed(message) => format!("échec : {message}"),
     }

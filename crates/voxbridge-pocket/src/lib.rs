@@ -22,6 +22,7 @@ use std::sync::atomic::AtomicBool;
 pub use model::PocketVoice;
 pub use pins::VOICES;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile};
+use voxbridge_i18n::tr;
 
 const WEIGHTS: &str = "model.safetensors";
 const TOKENIZER: &str = "tokenizer.json";
@@ -174,7 +175,7 @@ fn pinned(language: Language, voice: &str) -> Option<[PinnedFile; 3]> {
 }
 
 fn models_dir() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("dossier personnel introuvable")?;
+    let home = std::env::var_os("HOME").ok_or(tr!("common.home_folder_not_found"))?;
     Ok(PathBuf::from(home).join(".cache/voxbridge/models/pocket"))
 }
 
@@ -224,7 +225,7 @@ pub fn download_voice(
     cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     let dir = language_dir(language)?;
-    let files = pinned(language, voice).ok_or_else(|| format!("voix inconnue : {voice}"))?;
+    let files = pinned(language, voice).ok_or_else(|| tr!("pocket_model.unknown_voice"))?;
     // Modèle déjà là : la voix seule, sans rendre la langue indisponible
     // pendant le téléchargement ni après une annulation.
     if voxbridge_fetch::is_complete(&dir, &files[..2]) {
@@ -264,7 +265,7 @@ pub fn remove_language(language: Language) -> Result<u64, String> {
 /// Supprime une voix de la langue, le modèle restant (refusé pendant un
 /// téléchargement de la langue) ; renvoie les octets libérés.
 pub fn remove_voice(language: Language, voice: &str) -> Result<u64, String> {
-    let name = voice_file(voice).ok_or_else(|| format!("voix inconnue : {voice}"))?;
+    let name = voice_file(voice).ok_or_else(|| tr!("pocket_model.unknown_voice"))?;
     voxbridge_fetch::remove_file(&language_dir(language)?, name)
 }
 

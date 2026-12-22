@@ -240,7 +240,7 @@ pub fn load_cache() -> Option<ModelCache> {
 
 pub fn save_cache(cache: &ModelCache) -> std::io::Result<()> {
     let path =
-        cache_path().ok_or_else(|| std::io::Error::other("dossier personnel introuvable"))?;
+        cache_path().ok_or_else(|| std::io::Error::other(tr!("common.home_folder_not_found")))?;
     save_cache_to(&path, cache)
 }
 

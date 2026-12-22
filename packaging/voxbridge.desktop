@@ -1,8 +1,22 @@
 [Desktop Entry]
 Type=Application
 Name=voxbridge
-GenericName=Traduction vocale
-Comment=Traduction vocale en temps réel (PipeWire)
+GenericName=Voice translation and dictation
+GenericName[fr]=Traduction vocale et dictée
+GenericName[es]=Traducción de voz y dictado
+GenericName[de]=Sprachübersetzung und Diktat
+GenericName[it]=Traduzione vocale e dettatura
+GenericName[pt]=Tradução de voz e ditado
+GenericName[zh]=语音翻译与听写
+GenericName[ja]=音声翻訳と音声入力
+Comment=Real-time voice translation, dictation and reading aloud
+Comment[fr]=Traduction vocale en temps réel, dictée et lecture à voix haute
+Comment[es]=Traducción de voz en tiempo real, dictado y lectura en voz alta
+Comment[de]=Sprachübersetzung in Echtzeit, Diktat und Vorlesen
+Comment[it]=Traduzione vocale in tempo reale, dettatura e lettura ad alta voce
+Comment[pt]=Tradução de voz em tempo real, ditado e leitura em voz alta
+Comment[zh]=实时语音翻译、听写和朗读
+Comment[ja]=リアルタイム音声翻訳、音声入力、読み上げ
 Exec=voxbridge
 Icon=voxbridge
 Terminal=false

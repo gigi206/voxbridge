@@ -109,7 +109,8 @@ fn voice_state(path: &Path) -> Result<VoiceState, String> {
         };
         let cache = tensor("cache")?;
         let [2, 1, len, HEADS, HEAD_DIM] = *cache.shape() else {
-            return Err(format!("voix inattendue : forme {:?}", cache.shape()));
+            let shape = format!("{:?}", cache.shape());
+            return Err(tr!("pocket_model.unexpected_voice_file"));
         };
         let offset = tensor("offset")?;
         let used = <[u8; 8]>::try_from(offset.data())
@@ -179,7 +180,7 @@ impl PocketVoice {
             model,
             tokenizer: open()?,
             voice: voice_state(
-                &dir.join(voice_file(voice).ok_or_else(|| format!("voix inconnue : {voice}"))?),
+                &dir.join(voice_file(voice).ok_or_else(|| tr!("pocket_model.unknown_voice"))?),
             )?,
             rng: NormalRng::new(TEMPERATURE, SEED).map_err(|e| e.to_string())?,
             language,
@@ -212,7 +213,7 @@ impl PocketVoice {
         piece: &str,
         on_audio: &mut (impl FnMut(&[f32]) -> bool + Send),
     ) -> Result<bool, String> {
-        let error = |e: xn::Error| format!("voix Pocket : {e}");
+        let error = |e: xn::Error| tr!("pocket_model.pocket_voice_failed");
         let tokens = self.tokenizer.encode(piece).map_err(error)?;
         let max_frames = ((tokens.len() as f64 / 3.0 + 2.0) * FRAME_RATE).ceil() as usize;
         // Un peu plus long après un texte court, sinon la fin est coupée.

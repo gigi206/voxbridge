@@ -167,7 +167,7 @@ impl AsrModel {
     }
 
     pub fn remove(self) -> Result<u64, String> {
-        let root = default_root().ok_or("dossier personnel introuvable")?;
+        let root = default_root().ok_or(tr!("common.home_folder_not_found"))?;
         voxbridge_fetch::remove_install(&self.dir_in(&root))
     }
 
@@ -177,7 +177,7 @@ impl AsrModel {
         on_progress: impl FnMut(&DownloadProgress),
         cancel: &AtomicBool,
     ) -> Result<PathBuf, String> {
-        let root = default_root().ok_or("dossier personnel introuvable")?;
+        let root = default_root().ok_or(tr!("common.home_folder_not_found"))?;
         let dir = self.dir_in(&root);
         let source = match self {
             AsrModel::Nemotron => {
@@ -255,7 +255,10 @@ impl Nemotron {
         let _busy = gate::enter();
         OnlineRecognizer::create(&config)
             .map(|recognizer| Arc::new(Self { recognizer }))
-            .ok_or_else(|| format!("Nemotron illisible dans {}", dir.display()))
+            .ok_or_else(|| {
+                let dir = dir.display();
+                tr!("sherpa_asr.nemotron_unreadable")
+            })
     }
 }
 
@@ -399,7 +402,10 @@ impl Cohere {
                 })
             })
             .map(|session| Self { session })
-            .map_err(|e| format!("Cohere illisible ({}) : {e}", file.display()))
+            .map_err(|e| {
+                let file = file.display();
+                tr!("sherpa_asr.cohere_unreadable")
+            })
     }
 
     /// `lang` : code de langue (« fr ») ; Cohere n'a pas de détection.

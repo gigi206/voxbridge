@@ -85,7 +85,7 @@ pub const DOWNLOAD_SIZE: u64 = VOICE.file.1 + MODEL.1;
 pub const DISK_SIZE: u64 = VOICE.installed;
 
 fn models_dir() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("dossier personnel introuvable")?;
+    let home = std::env::var_os("HOME").ok_or(tr!("common.home_folder_not_found"))?;
     Ok(PathBuf::from(home).join(".cache/voxbridge/models/sherpa"))
 }
 
@@ -216,7 +216,10 @@ impl PiperVoice {
         let _busy = gate::enter();
         OfflineTts::create(&config)
             .map(|tts| Self { tts })
-            .ok_or_else(|| format!("voix locale illisible dans {}", dir.display()))
+            .ok_or_else(|| {
+                let dir = dir.display();
+                tr!("sherpa_piper.voice_unreadable")
+            })
     }
 
     pub fn sample_rate(&self) -> u32 {

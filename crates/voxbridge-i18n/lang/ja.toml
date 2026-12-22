@@ -93,6 +93,7 @@ conversation = "会話"
 input_back = "入力が戻りました"
 list_and = "{first}、{last}"
 list_separator = "、"
+this_computer = "このパソコン"
 
 [analyze]
 the_chosen_transcription_no_longer_answers = "選択した文字起こしが応答しなくなりました"
@@ -156,6 +157,8 @@ xkb_symbols_missing = "XKB：シンボルがありません"
 [dictation_launcher]
 program_path_isnt_utf_8 = "プログラムのパスがUTF-8ではありません"
 program_path_not_supported = "対応していないプログラムのパスです：{path}"
+desktop_generic_name = "音声翻訳と音声入力"
+desktop_comment = "リアルタイム音声翻訳、音声入力、読み上げ"
 
 [dictation_listeners]
 no_gemini_model_chosen_for_listening = "認識用のGeminiモデルが選択されていません"
@@ -192,6 +195,8 @@ global_shortcut = "グローバルショートカット：{e}"
 shortcuts_refused = "ショートカットが拒否されました"
 typing_not_allowed = "文字入力が許可されていません（{err}）"
 keyboard_not_allowed_for_typing = "文字入力のためのキーボード使用が許可されていません"
+opened_outside_the_menu = "voxbridgeがアプリの一覧から開かれていないため、ショートカットが届きません"
+typing_allowed_but_nothing_typed = "入力は許可されましたが、何も入力されませんでした。許可の画面がキーボードを使っていたためです。もう一度音声入力してください（テキストは「音声入力」ページに残ります）。"
 
 [dictation_service]
 not_translated = "未翻訳"
@@ -240,6 +245,9 @@ reading = "{name}を読み込み中…"
 finding_the_speakers = "話者を識別中…"
 transcribing_of = "文字起こし中：{done}/{total}"
 last_translations = "残りの翻訳を処理中…"
+format_not_recognized = "認識できない形式です：{why}"
+no_audio_track = "音声トラックがありません"
+sample_rate_changes = "途中でサンプリング周波数が変わっています"
 
 [app_page]
 the_sound_of_the_app_you = "選んだアプリの音声を翻訳して、ヘッドホンに流します。"
@@ -1107,7 +1115,6 @@ takes_over = "{why}、{relay}が引き継ぎます"
 only_as_a_backup = "{head}。予備としてのみ：{later}。"
 sentence = "{head}。"
 not_ready = "未準備"
-this_computer = "このパソコン"
 activities_turned_off_send_nothing_and = "オフの機能は何も送信しないため、一覧に表示しません。"
 missing_the_shortcuts_dictation_ask_dont = "未インストール：これがないとショートカット（音声入力、「尋ねる」）は使えません。"
 it_opens_another_copy_of_voxbridge = "別の場所のvoxbridgeを開くか、アイコンが変更されています。更新してください。"
@@ -1323,6 +1330,8 @@ daily_quota_for_used_up_back = "{name}の1日の利用枠を使い切りまし�
 google_unreachable = "Googleに接続できません（{e}）"
 min = "{m}分"
 h_min = "{h}時間{m:02}分"
+synthesis_interrupted = "音声合成が中断されました"
+no_gemini_key_reads_instead = "Geminiのキーがないため、代わりに{reader}が読み上げます"
 
 [recap]
 no_text_model_chosen = "テキストモデルが選択されていません"
@@ -1335,6 +1344,7 @@ unreadable_wav_received_16_bit_pcm = "受信したWAVを読み取れません（
 model_name_needed = "モデル名が必要です"
 no_chat_model_listed = "会話モデルが公開されていません"
 no_model_listed = "モデルが公開されていません"
+no_model_list = "応答にモデルの一覧がありません"
 
 [services_http]
 http_redirect_refused_the_address_must = "HTTP {status}：リダイレクトを拒否しました（アドレスが直接応答する必要があります）"
@@ -1371,6 +1381,8 @@ speakers_not_told_apart = "{e}：話者は区別されません"
 subtitles_without_translation = "{why}：字幕は翻訳なしになります"
 voices_not_recognized_from_one_start = "{e}：次の起動時には声を識別できません"
 speaker_tracking_stopped_speakers_not_told = "話者の追跡が停止しました（{e}）。話者は区別されません"
+loading_local_translation = "ローカル翻訳：Hy-MT3を読み込んでいます…"
+voices_behind_the_speech = "話者の識別が音声に追いついていません。このパソコンでは処理しきれないため、「軽量」の区別かグラフィックカードを選んでください"
 
 [subtitles_listening]
 without_translation = "、翻訳なし"
@@ -1379,6 +1391,7 @@ gemini_unavailable_takes_over = "Geminiを利用できません（{e}）。{name
 gemini_translation = "Gemini（翻訳）"
 gemini_stopped_takes_over = "Geminiが停止しました（{error}）。{name}に切り替え{rest}"
 backup = "{error}、予備：{relay_error}"
+no_silero_detector = "Silero検出器がないため、Geminiが自分で区切ります（間を置かずに話すと精度が下がります）"
 
 [subtitles_local_translation]
 llama_cpp_missing_or_without_nvidia = "llama.cppがないか、NVIDIAカードに対応していません。「モデルとサービス」でダウンロードしてください"
@@ -1545,6 +1558,8 @@ audio_blocks_of_100_ms_not = "100msの音声ブロック{n}個が未送信です
 sending = "送信：{e}"
 receiving = "受信：{e}"
 stream_ended = "ストリームが終了しました"
+silent_then_resumed = "Geminiの応答が{gap}途切れた後、再開しました"
+no_answer_for = "Geminiが{gap}応答していません"
 
 [gemini_models]
 unreadable_model_list = "モデル一覧を読み取れません：{e}"
@@ -1605,24 +1620,38 @@ input_silent_silence_is_translated_in = "入力が無音のため、代わりに
 [pocket_model]
 unexpected_voice_state_format = "予期しない声です：状態の形式"
 the_decoder_crashed = "デコーダーがクラッシュしました"
+unknown_voice = "不明な音声です：{voice}"
+unexpected_voice_file = "想定外の音声ファイルです：形状 {shape}"
+pocket_voice_failed = "Pocket音声：{e}"
 
 [sherpa_asr]
 resampler_unavailable = "リサンプラーを利用できません"
 this_model_needs_a_processor_with = "このモデルにはAVX2対応のCPUが必要です"
 unreadable_speech_detector = "発話検出器を読み込めません：{model}"
+nemotron_unreadable = "{dir}のNemotronを読み込めません"
+cohere_unreadable = "Cohereを読み込めません（{file}）：{e}"
 
 [sherpa_diarize]
 graphics_card_unavailable_voices_told_apart = "グラフィックカードを利用できません（{e}）。声の聞き分けはCPUで行います"
 
 [sherpa_piper]
 local_speech_synthesis_failed = "ローカル音声合成に失敗しました"
+voice_unreadable = "{dir}のローカル音声を読み込めません"
 
 [sherpa_speakers]
 unreadable_voice_print_model = "声紋モデルを読み込めません：{model}"
 
 [sherpa_stt]
 cohere_stopped = "Cohereが停止しました"
+stopped = "停止しました"
 
 [record]
 session_word = "セッション"
 mic_label = "マイク"
+stopped_unexpectedly = "{path}：予期せず停止しました"
+
+[hibiki]
+needs_a_graphics_card = "HibikiはCPUだけではリアルタイムに追いつけません。NVIDIA製のグラフィックカード（CUDA）が必要です。"
+graphics_card_unavailable = "グラフィックカード{i}が使えません：{e}"
+loading_failed = "Hibikiの読み込み：{e}"
+translation_failed = "Hibikiの翻訳が中断されました：{e}"

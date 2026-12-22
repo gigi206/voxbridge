@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::i18n::tr;
+use crate::i18n::{Ui, tr, tr_all};
 
 pub const APP_ID: &str = "io.github.voxbridge";
 const ICON: &str = include_str!("../../../../packaging/voxbridge.svg");
@@ -107,18 +107,42 @@ pub fn desktop_entry(exec: &Path) -> Result<String, String> {
     } else {
         path.to_owned()
     };
+    let descriptions = descriptions();
     Ok(format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=voxbridge\n\
-         GenericName=Traduction vocale et dictée\n\
-         Comment=Traduction vocale en temps réel, dictée et lecture à voix haute\n\
+         {descriptions}\
          Exec={exec}\n\
          Icon={APP_ID}\n\
          Terminal=false\n\
          Categories=AudioVideo;Audio;Utility;\n\
          StartupWMClass=voxbridge\n"
     ))
+}
+
+/// Nom générique et description, en anglais puis dans chaque langue : le menu
+/// des applications prend ceux de la langue du système, et le fichier ne
+/// change pas avec la langue choisie dans voxbridge.
+fn descriptions() -> String {
+    [
+        (
+            "GenericName",
+            tr_all!("dictation_launcher.desktop_generic_name"),
+        ),
+        ("Comment", tr_all!("dictation_launcher.desktop_comment")),
+    ]
+    .iter()
+    .map(|(key, texts)| {
+        let localized = |(lang, text): (Ui, &&str)| match lang {
+            Ui::En => String::new(),
+            _ => format!("{key}[{}]={text}\n", lang.tag()),
+        };
+        let english = texts[Ui::En as usize];
+        let others: String = Ui::ALL.into_iter().zip(texts).map(localized).collect();
+        format!("{key}={english}\n{others}")
+    })
+    .collect()
 }
 
 /// Écrit le lanceur et son icône ; renvoie le chemin du lanceur.
@@ -178,10 +202,20 @@ mod tests {
         assert!(entry.starts_with("[Desktop Entry]\n"));
         assert!(entry.contains("\nExec=/home/g/Applications/voxbridge-x86_64.AppImage\n"));
         assert!(entry.contains("\nIcon=io.github.voxbridge\n"));
+        assert!(entry.contains("\nGenericName=Voice translation and dictation\n"));
+        assert!(entry.contains("\nGenericName[fr]=Traduction vocale et dictée\n"));
+        assert!(!entry.contains("[en]"));
         let spaced = desktop_entry(Path::new("/home/g/Mes Applis/voxbridge")).unwrap();
         assert!(spaced.contains("\nExec=\"/home/g/Mes Applis/voxbridge\"\n"));
         assert!(desktop_entry(Path::new("/tmp/100%/voxbridge")).is_err());
         assert!(desktop_entry(Path::new("/tmp/$HOME/voxbridge")).is_err());
+    }
+
+    /// Le fichier de l'AppImage ne se fabrique pas : il suit les catalogues.
+    #[test]
+    fn the_packaged_entry_has_the_descriptions_of_the_catalogues() {
+        let packaged = include_str!("../../../../packaging/voxbridge.desktop");
+        assert!(packaged.contains(&descriptions()), "{}", descriptions());
     }
 
     #[test]
