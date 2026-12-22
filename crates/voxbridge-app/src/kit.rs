@@ -431,6 +431,27 @@ pub fn button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool)
     sensing_button(ui, icon, label, kind, enabled, Sense::click(), None)
 }
 
+/// Ce qui lance une page : le bouton principal et, à côté, la raison `why`
+/// qui le grise.
+pub fn gated_button(
+    ui: &mut Ui,
+    icon: &str,
+    label: &str,
+    enabled: bool,
+    why: Option<&str>,
+) -> Response {
+    ui.horizontal(|ui| {
+        let response = button(ui, icon, label, Button::Primary, enabled);
+        if let Some(why) = why {
+            ui.add_space(8.0);
+            let why = RichText::new(why).font(regular(13.0)).color(pal().sub);
+            ui.add(egui::Label::new(why).wrap());
+        }
+        response
+    })
+    .inner
+}
+
 /// Bouton à maintenir enfoncé (`is_pointer_button_down_on`). Il écoute le
 /// glissé et non le clic : passé 0,8 s, egui ne tient plus un appui pour un
 /// clic, et le bouton se relâcherait de lui-même.

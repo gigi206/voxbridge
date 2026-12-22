@@ -31,7 +31,7 @@ use crate::kit::{self, Button};
 use crate::listen_setup::installed;
 use crate::record::{Recorded, recorded};
 use crate::subtitles::local_translation;
-use crate::theme::{pal, regular, semibold};
+use crate::theme::{pal, semibold};
 
 /// Séances enregistrées proposées, au plus.
 const RECENT: usize = 4;
@@ -562,26 +562,14 @@ impl VoxApp {
             }
         } else {
             let blocked = self.analysis_blocked();
-            let mut go = false;
-            ui.horizontal(|ui| {
-                go = kit::button(
-                    ui,
-                    icons::WAVEFORM,
-                    tr!("common.analyze"),
-                    Button::Primary,
-                    blocked.is_none(),
-                )
-                .clicked();
-                if let Some(why) = &blocked
-                    && !self.analysis.list.is_empty()
-                {
-                    ui.add_space(8.0);
-                    ui.add(
-                        egui::Label::new(RichText::new(why).font(regular(13.0)).color(p.warn))
-                            .wrap(),
-                    );
-                }
-            });
+            let go = kit::gated_button(
+                ui,
+                icons::WAVEFORM,
+                tr!("common.analyze"),
+                blocked.is_none(),
+                blocked.as_deref(),
+            )
+            .clicked();
             if go {
                 self.replace_seance(Then::Analyze, ctx);
             }

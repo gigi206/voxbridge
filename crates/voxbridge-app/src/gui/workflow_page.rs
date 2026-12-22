@@ -397,7 +397,6 @@ impl VoxApp {
     }
 
     fn workflow_action(&mut self, ui: &mut Ui, ctx: &egui::Context, w: &Workflow, ready: bool) {
-        let p = pal();
         if let Some(run) = &self.workflows.run {
             let (text, fraction) = self.run_progress(run);
             let cancelling = self.workflows.results.as_ref().is_some_and(|r| r.cancelled);
@@ -411,25 +410,14 @@ impl VoxApp {
             return;
         }
         let blocked = self.workflow_blocked(w);
-        let mut go = false;
-        ui.horizontal(|ui| {
-            go = kit::button(
-                ui,
-                icons::PLAY,
-                tr!("workflow_page.run"),
-                Button::Primary,
-                ready && blocked.is_none(),
-            )
-            .clicked();
-            if let Some(why) = &blocked
-                && ready
-            {
-                ui.add_space(8.0);
-                ui.add(
-                    egui::Label::new(RichText::new(why).font(regular(13.0)).color(p.sub)).wrap(),
-                );
-            }
-        });
+        let go = kit::gated_button(
+            ui,
+            icons::PLAY,
+            tr!("workflow_page.run"),
+            ready && blocked.is_none(),
+            blocked.as_deref().filter(|_| ready),
+        )
+        .clicked();
         if go {
             let input = match w.source {
                 Source::Text => Input::Text(self.workflows.text.clone()),
