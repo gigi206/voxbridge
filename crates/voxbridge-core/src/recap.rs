@@ -192,7 +192,8 @@ fn without_names(t: &Transcript, text: &str) -> String {
 /// nom est dite dans la langue de l'interface.
 pub fn with_names(t: &Transcript, text: &str) -> String {
     let label = Voice::Them.label();
-    let single = t.speakers(Voice::Them) == 1;
+    let voices = t.speakers(Voice::Them);
+    let single = voices == 1;
     let mut out = String::new();
     let mut rest = text;
     let mut in_word = false;
@@ -203,7 +204,7 @@ pub fn with_names(t: &Transcript, text: &str) -> String {
                 .strip_prefix([' ', '\u{a0}'])
                 .map_or(0, |d| d.chars().take_while(char::is_ascii_digit).count());
             let sep = after.chars().next().map_or(0, char::len_utf8);
-            let (number, taken) = if digits > 0 {
+            let (number, mut taken) = if digits > 0 {
                 (after[sep..sep + digits].parse().ok(), len + sep + digits)
             } else {
                 (single.then_some(1), len)
@@ -221,11 +222,22 @@ pub fn with_names(t: &Transcript, text: &str) -> String {
                 }
                 out.push_str(name);
             } else {
-                let neutral = match number.filter(|_| digits > 0) {
-                    Some(n) => format!("{label} {n}"),
-                    None => label.to_owned(),
+                // Voix sans nom : dite dans la langue de l'interface, ou
+                // laissée telle qu'écrite si celle-ci la nomme de même.
+                let neutral = if digits > 0 {
+                    format!("{label} {}", &after[sep..sep + digits])
+                } else if voices >= 2 && (after.starts_with(" ?") || after.starts_with("\u{a0}?")) {
+                    taken += sep + 1;
+                    format!("{label} ?")
+                } else {
+                    label.to_owned()
                 };
-                out.push_str(&display_label(&neutral, false));
+                let shown = display_label(&neutral, false);
+                out.push_str(if shown == neutral {
+                    &rest[..taken]
+                } else {
+                    &shown
+                });
             }
             rest = &rest[taken..];
             in_word = true;
@@ -341,6 +353,14 @@ pub fn to_text(pieces: &[Vec<Piece>], clock: impl Fn(f64) -> String) -> String {
 mod tests {
     use super::*;
     use crate::stt::SttEvent;
+
+    #[test]
+    fn a_voice_without_a_name_stays_as_the_french_answer_wrote_it() {
+        let text = "ton interlocuteur propose lundi ; que veut l'interlocuteur ?";
+        assert_eq!(with_names(&conversation(), text), text);
+        let two = "Interlocuteur\u{a0}1 et interlocuteur 2, Interlocuteur ?";
+        assert_eq!(with_names(&conversation(), two), two);
+    }
 
     #[test]
     fn the_answer_is_asked_in_the_language_of_the_interface() {
