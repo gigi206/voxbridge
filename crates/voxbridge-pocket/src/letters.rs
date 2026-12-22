@@ -2,10 +2,11 @@
 //! un chiffre laissé au modèle devient du charabia. L'ordre des règles compte
 //! (une date est reconnue avant une fraction, un prix avant un nombre).
 
-use crate::rules;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
+
+use crate::rules;
 
 const UNITS: [&str; 20] = [
     "zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze",

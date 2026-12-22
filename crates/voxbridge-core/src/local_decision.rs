@@ -7,11 +7,11 @@
 //! des 2 s du tri et 8 cœurs pris à côté de la reconnaissance vocale ; jamais
 //! lancé ainsi.
 
-use crate::llama;
 use std::ffi::OsString;
 use std::path::Path;
 
 use crate::config::{DecisionEndpoint, TriageProtocol};
+use crate::llama;
 use crate::offers::LOCAL_DECISION_MODEL;
 
 /// Fichier du modèle (dépôt `ggml-org/vllm-d3-mini-GGUF`, version du

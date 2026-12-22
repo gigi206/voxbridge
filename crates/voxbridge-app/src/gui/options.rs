@@ -4,7 +4,6 @@
 //! d'ajout ou de modification (« Tester et lire ses modèles »), la liste de
 //! leurs modèles avec ses essais, leur retrait.
 
-use super::job::Job;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,6 +13,7 @@ use voxbridge_core::usages::{self, Sink, sink_of};
 use voxbridge_gemini::models::{self as gemini_models, Family, ModelCache, ModelInfo};
 
 use super::VoxApp;
+use super::job::Job;
 use super::models_page::{block, line, unused, used_by, used_pages};
 use super::profiles::Uses;
 use super::text_models::fold;

@@ -1136,8 +1136,6 @@ fn faint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(pal().faint)).wrap());
 }
 
-/// Une phrase : l'heure (de la session), la voix si elle change, le texte
-/// et, dessous, sa traduction.
 /// Phrases d'un historique, le nom de la voix quand elle change (ou après
 /// un long silence), puis les phrases en cours ; `scroll` : la liste se
 /// place sur le passage cité. Conversation et pages de traduction.
@@ -1160,6 +1158,8 @@ pub(super) fn history_lines(ui: &mut Ui, h: &HistoryView, view: TranslatedView, 
     }
 }
 
+/// Une phrase : l'heure (de la session), la voix si elle change, le texte
+/// et, dessous, sa traduction.
 fn sentence(
     ui: &mut Ui,
     line: &Line,

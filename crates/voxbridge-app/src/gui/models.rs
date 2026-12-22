@@ -3,13 +3,13 @@
 //! cache pour démarrer hors ligne. Le choix de l'utilisateur est gardé même
 //! si Google ne le propose plus : un avertissement l'invite à en changer.
 
-use super::job::Job;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 use voxbridge_gemini::models::{self, ModelCache};
 
 use super::VoxApp;
+use super::job::Job;
 use crate::secrets;
 
 pub(super) struct ModelList {

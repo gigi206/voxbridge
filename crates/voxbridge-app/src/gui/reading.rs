@@ -1,7 +1,6 @@
 //! Lecture à voix haute : l'état de la lecture et la liste des voix Gemini
 //! (la page : [`super::reading_page`]).
 
-use super::job::Job;
 use std::sync::{Arc, mpsc};
 
 use eframe::egui;
@@ -10,6 +9,7 @@ use voxbridge_core::config::Lang;
 use voxbridge_gemini::tts::{self, Voice};
 
 use super::VoxApp;
+use super::job::Job;
 use crate::i18n::tr;
 use crate::reader::{self, ReadSettings, ReaderEvent, ReaderHandle};
 use crate::secrets;

@@ -1032,8 +1032,6 @@ impl VoxApp {
         catalog::set_chain(&mut self.cfg, &mut self.chains, activity, chain)
     }
 
-    /// Garde ou écrit la chaîne, et note ce qui a changé en plus (ou
-    /// pourquoi rien n'a changé).
     /// Remplace le secours de l'étape `slot` (aucun sans `pick`).
     pub(super) fn set_backup(
         &mut self,
@@ -1049,6 +1047,8 @@ impl VoxApp {
         self.apply_chain(activity, &next, &[]);
     }
 
+    /// Garde ou écrit la chaîne, et note ce qui a changé en plus (ou
+    /// pourquoi rien n'a changé).
     pub(super) fn apply_chain(&mut self, activity: Activity, chain: &Chain, changes: &[Change]) {
         self.apply_chain_on(self.cfg.clone(), activity, chain, changes);
     }

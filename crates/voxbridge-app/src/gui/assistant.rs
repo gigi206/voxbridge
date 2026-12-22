@@ -4,7 +4,6 @@
 //! [`super::assistant_page`]. Le fil (`crate::assistant::runner`) tourne
 //! fenêtre cachée.
 
-use super::job::Job;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +14,7 @@ use voxbridge_core::calibration::Calibration;
 use voxbridge_core::config::{DecisionEndpoint, TriageProtocol, text_endpoint};
 
 use super::VoxApp;
+use super::job::Job;
 use super::text_models::{TrialOutcome, TrialRun};
 use crate::assistant::runner::{
     AssistantRunner, AssistantView, RunnerOptions, SharedView, lock_view,

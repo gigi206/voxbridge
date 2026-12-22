@@ -15,12 +15,12 @@
 //! successives s'accordent ; le français affiché est imposé comme début de
 //! la traduction suivante, qui ne fait que le compléter.
 
-use crate::llama;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::path::Path;
 
 use crate::config::Lang;
+use crate::llama;
 use crate::stt::SttEvent;
 
 /// Fichier du modèle (dépôt `tencent/Hy-MT3-1.8B-GGUF`), sa taille et son

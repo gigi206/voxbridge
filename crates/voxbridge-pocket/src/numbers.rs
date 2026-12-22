@@ -9,12 +9,12 @@
 //! L'ordre des règles compte (une date avant un nombre, une heure avant une
 //! décimale).
 
-use crate::rules;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
 use crate::Language;
+use crate::rules;
 
 /// Mots d'une langue.
 struct Tongue {

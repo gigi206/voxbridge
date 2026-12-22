@@ -510,8 +510,6 @@ impl VoxApp {
         self.keep.new_seance(saved);
     }
 
-    /// Le modèle local sert aux sous-titres en cours (arrêt compris : le
-    /// moteur local écrit ses dernières phrases).
     /// Les sous-titres en cours traduisent sur cette machine (Hy-MT3).
     pub(super) fn subtitles_translate_locally(&self) -> bool {
         self.subtitles.busy()
@@ -519,6 +517,8 @@ impl VoxApp {
                 .contains(&voxbridge_core::usages::LocalPart::HyMt3)
     }
 
+    /// Le modèle local sert aux sous-titres en cours (arrêt compris : le
+    /// moteur local écrit ses dernières phrases).
     pub(super) fn subtitles_use(&self, model: AsrModel) -> bool {
         self.subtitles.busy()
             && voxbridge_core::usages::subtitles_parts(&self.cfg.subtitles)

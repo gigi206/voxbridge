@@ -1,7 +1,6 @@
 //! Aides des listes de choix (recherche sans accents, flèches) et essai des
 //! modèles de texte de l'assistant sur une conversation d'essai fixe.
 
-use super::job::Job;
 use std::cmp::Ordering;
 use std::iter::Peekable;
 use std::str::Chars;
@@ -11,6 +10,7 @@ use eframe::egui;
 use voxbridge_core::config::TextEndpoint;
 use voxbridge_gemini::text::TextError;
 
+use super::job::Job;
 use crate::assistant::trial::{self, Trial};
 use crate::i18n::tr;
 
