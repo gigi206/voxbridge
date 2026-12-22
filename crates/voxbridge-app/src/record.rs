@@ -117,28 +117,45 @@ impl Drop for Track {
     }
 }
 
-/// Écrit ce qui arrive de la capture jusqu'à `stop`, puis la fin.
+/// Ajoute à `chunk` ce que la capture a envoyé.
+fn take(input: &mut rtrb::Consumer<f32>, chunk: &mut Vec<f32>) {
+    let n = input.slots();
+    if n > 0
+        && let Ok(read) = input.read_chunk(n)
+    {
+        let (a, b) = read.as_slices();
+        chunk.extend_from_slice(a);
+        chunk.extend_from_slice(b);
+        read.commit_all();
+    }
+}
+
+/// Écrit ce qui arrive de la capture jusqu'à `stop`, puis la fin. `origin` :
+/// début de l'enregistrement de la séance.
 fn drain(
     mut input: rtrb::Consumer<f32>,
     mut writer: Writer,
     stop: &AtomicBool,
+    origin: Instant,
 ) -> std::io::Result<()> {
     let samples = |d: Duration| (d.as_secs_f64() * f64::from(RECORD_RATE)) as u64;
     let start = Instant::now();
-    let mut written = 0u64;
     let mut chunk = Vec::new();
+    // Un son apparu en cours d'enregistrement : son fichier commence par du
+    // silence, pour rester calé sur les autres. La capture, déjà ouverte, est
+    // vidée pendant ce temps.
+    let quiet = vec![0.0; RECORD_RATE as usize];
+    let mut lead = samples(start.saturating_duration_since(origin));
+    while lead > 0 {
+        let n = lead.min(quiet.len() as u64);
+        writer.write(&quiet[..n as usize])?;
+        lead -= n;
+        take(&mut input, &mut chunk);
+    }
+    let mut written = 0u64;
     loop {
         let stopping = stop.load(Ordering::Acquire);
-        chunk.clear();
-        let n = input.slots();
-        if n > 0
-            && let Ok(read) = input.read_chunk(n)
-        {
-            let (a, b) = read.as_slices();
-            chunk.extend_from_slice(a);
-            chunk.extend_from_slice(b);
-            read.commit_all();
-        }
+        take(&mut input, &mut chunk);
         // Le temps où rien n'arrive (appli muette, micro débranché).
         let due = samples(start.elapsed());
         let have = written + chunk.len() as u64;
@@ -155,6 +172,7 @@ fn drain(
         if !chunk.is_empty() {
             writer.write(&chunk)?;
             written += chunk.len() as u64;
+            chunk.clear();
         }
         if stopping {
             return writer.finish();
@@ -283,9 +301,10 @@ impl Recorder {
             if self.tracks.contains_key(&w.key) || self.failed.contains(&w.key) {
                 continue;
             }
-            match self.open(sounds, w) {
+            let origin = self.since.unwrap_or_else(Instant::now);
+            match self.open(sounds, w, origin) {
                 Ok(track) => {
-                    self.since.get_or_insert_with(Instant::now);
+                    self.since.get_or_insert(origin);
                     self.files.push(track.path.clone());
                     self.tracks.insert(w.key.clone(), track);
                 }
@@ -297,7 +316,7 @@ impl Recorder {
         }
     }
 
-    fn open(&self, sounds: &dyn Sounds, wanted: &Wanted) -> Result<Track, String> {
+    fn open(&self, sounds: &dyn Sounds, wanted: &Wanted, origin: Instant) -> Result<Track, String> {
         std::fs::create_dir_all(&self.folder).map_err(|e| file_error(&self.folder, &e))?;
         let stem = format!("{}-{}", self.stem, file_label(&wanted.label));
         let (file, path) = create_free(&self.folder, &stem, self.format.extension())?;
@@ -322,7 +341,7 @@ impl Recorder {
         track.writing = Some(
             std::thread::Builder::new()
                 .name("enregistrement".into())
-                .spawn(move || drain(input, writer, &stop))
+                .spawn(move || drain(input, writer, &stop, origin))
                 .map_err(|e| e.to_string())?,
         );
         Ok(track)
@@ -477,6 +496,29 @@ mod tests {
         let (mic_s, app_s) = (seconds(&files[0]), seconds(&files[1]));
         assert!((1.35..=1.9).contains(&mic_s), "{mic_s}");
         assert!((0.75..=1.3).contains(&app_s), "{app_s}");
+    }
+
+    #[test]
+    fn a_sound_that_appears_later_keeps_its_place_in_time() {
+        let folder = Folder::new("plus-tard");
+        let fake = Fake::default();
+        let mut recorder = Recorder::new(Format::Flac, folder.0.clone(), "s".into());
+        recorder.follow(&fake, &[mic()]);
+        std::thread::sleep(Duration::from_millis(700));
+        recorder.follow(&fake, &[mic(), app("x")]);
+        std::thread::sleep(Duration::from_millis(500));
+        let (files, errors) = recorder.finish();
+        assert!(errors.is_empty(), "{errors:?}");
+        let (mic_s, app_s) = (seconds(&files[0]), seconds(&files[1]));
+        assert!((mic_s - app_s).abs() < 0.2, "{mic_s} {app_s}");
+        let mut heard = Vec::new();
+        voxbridge_media::decode(&files[1], 16_000, &mut |block, _| {
+            heard.extend_from_slice(block);
+            true
+        })
+        .expect("relire");
+        let first = heard.iter().position(|s| s.abs() > 0.1).expect("du son");
+        assert!((0.65..=0.9).contains(&(first as f64 / 16_000.0)), "{first}");
     }
 
     #[test]

@@ -585,6 +585,15 @@ impl VoxApp {
                     if let Some(why) = self.analysis.no_picker.clone() {
                         self.path_entry(ui, &why);
                     }
+                    if self.analysis.files.len() > 1 {
+                        ui.add_space(6.0);
+                        let text = tr(
+                            "Analysés ensemble, ces fichiers sont pris au même moment : leurs phrases s'entremêlent à l'heure où elles sont dites.",
+                            "Analyzed together, these files are taken as the same moment: their sentences interleave by the time they are said.",
+                            "一起分析的文件视为同一时间段：句子按说出的时间交错排列。",
+                        );
+                        ui.label(RichText::new(text).font(regular(12.8)).color(p.faint));
+                    }
                 });
         });
         if let Some(i) = removed {

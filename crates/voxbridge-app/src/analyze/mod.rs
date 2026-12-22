@@ -109,6 +109,28 @@ fn seconds(sample: usize) -> f64 {
     sample as f64 / f64::from(STT_RATE)
 }
 
+/// Réunit en un les sons de `voice`, qui commencent ensemble.
+fn mix(sounds: &mut Vec<(Voice, Vec<f32>)>, voice: Voice) {
+    let Some(first) = sounds.iter().position(|(v, _)| *v == voice) else {
+        return;
+    };
+    let mut i = first + 1;
+    while i < sounds.len() {
+        if sounds[i].0 != voice {
+            i += 1;
+            continue;
+        }
+        let (_, other) = sounds.remove(i);
+        let sum = &mut sounds[first].1;
+        if sum.len() < other.len() {
+            sum.resize(other.len(), 0.0);
+        }
+        for (s, o) in sum.iter_mut().zip(&other) {
+            *s = (*s + o).clamp(-1.0, 1.0);
+        }
+    }
+}
+
 /// Voix du fichier : plages attribuées à la séance, et phrases coupées là où
 /// la voix change.
 fn tell_apart(
@@ -197,7 +219,7 @@ pub(crate) fn run(
 ) -> Result<usize, String> {
     let cancelled = || cancel.load(Ordering::Relaxed);
     // Lecture, découpe, voix : rien n'est encore transcrit.
-    let mut reads = Vec::new();
+    let mut sounds = Vec::new();
     for (path, voice) in &job.files {
         report(Progress::Reading(name_of(path)));
         let mut samples = Vec::new();
@@ -209,9 +231,18 @@ pub(crate) fn run(
         if cancelled() {
             return Ok(0);
         }
+        sounds.push((*voice, samples));
+    }
+    // Les voix se distinguent sur un seul son : les fichiers des autres, pris
+    // au même moment, sont réunis pour que leurs numéros ne se confondent pas.
+    if job.speakers.is_some() {
+        mix(&mut sounds, Voice::Them);
+    }
+    let mut reads = Vec::new();
+    for (voice, samples) in sounds {
         let phrases = phrases(&samples)?;
         reads.push(Read {
-            voice: *voice,
+            voice,
             samples,
             phrases,
         });
@@ -337,4 +368,23 @@ fn transcribe(
         }
     }
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_other_voices_files_become_one_sound() {
+        let mut sounds = vec![
+            (Voice::Them, vec![0.25, 0.75]),
+            (Voice::Me, vec![0.5]),
+            (Voice::Them, vec![0.25, 0.75, -0.5]),
+        ];
+        mix(&mut sounds, Voice::Them);
+        assert_eq!(
+            sounds,
+            [(Voice::Them, vec![0.5, 1.0, -0.5]), (Voice::Me, vec![0.5]),]
+        );
+    }
 }
