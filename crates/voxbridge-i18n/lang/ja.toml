@@ -589,6 +589,7 @@ bubble = "吹き出し：{e}"
 
 [dictation_page]
 ctrl_alt_space = "Ctrl+Alt+Space"
+ctrl_alt_a = "Ctrl+Alt+A"
 hold_speak_let_go_the_text = "{keys}を押しながら話して離すと、カーソルの位置にテキストが入力されます。"
 turn_on = "オンにする"
 turn_off = "オフにする"

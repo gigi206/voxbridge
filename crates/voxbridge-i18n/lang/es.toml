@@ -587,6 +587,7 @@ bubble = "burbuja: {e}"
 
 [dictation_page]
 ctrl_alt_space = "Ctrl+Alt+Espacio"
+ctrl_alt_a = "Ctrl+Alt+A"
 hold_speak_let_go_the_text = "Mantén pulsado {keys}, habla y suelta: el texto se escribe donde está el cursor."
 turn_on = "Activar"
 turn_off = "Desactivar"

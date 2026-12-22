@@ -51,6 +51,9 @@ const OPENING_MAX_FRAMES: u64 = 12;
 
 /// Largeur des listes qui s'ouvrent sous une étape.
 pub(super) const POPUP_WIDTH: f32 = 390.0;
+/// Rangée d'une étape : marge du nom d'étape, et début minimal du texte.
+const ROW_PAD: f32 = 14.0;
+const ROW_TEXT_X: f32 = 130.0;
 /// Ce qu'une liste qui s'ouvre laisse de la hauteur de la fenêtre : son
 /// cadre et un peu d'air au bord.
 const POPUP_MARGIN: f32 = 40.0;
@@ -1265,6 +1268,7 @@ impl VoxApp {
                 );
             }
         } else {
+            let text_x = row_text_x(ui, tiles);
             for (i, tile) in tiles.iter().enumerate() {
                 if i > 0 {
                     ui.add_space(8.0);
@@ -1272,7 +1276,7 @@ impl VoxApp {
                 let (rect, resp) = ui.allocate_exact_size(vec2(width, 50.0), Sense::click());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
-                paint_row(ui, rect, tile, resp.hovered(), open);
+                paint_row(ui, rect, tile, text_x, resp.hovered(), open);
                 if let Some(prev) = rects.last().filter(|_| cs.linked) {
                     let x = rect.left() + 26.0;
                     wire(
@@ -2559,8 +2563,24 @@ fn paint_tile(ui: &Ui, rect: Rect, tile: &Tile, hovered: bool, open: bool) {
     }
 }
 
+/// Début du texte d'une rangée : après le plus long nom d'étape, pour que
+/// les chaînes d'une page restent alignées. Sa longueur dépend de la langue.
+fn row_text_x(ui: &Ui, tiles: &[Tile]) -> f32 {
+    let width = |head: String| {
+        let galley = ui.painter().layout_no_wrap(head, semibold(12.5), pal().sub);
+        galley.size().x
+    };
+    let stages = Slot::ALL.map(|s| (stage_icon(s), stage_name(s)));
+    let own = tiles.iter().map(|t| (t.icon, t.stage.clone()));
+    stages
+        .into_iter()
+        .chain(own)
+        .map(|(icon, stage)| width(format!("{icon}  {stage}")))
+        .fold(ROW_TEXT_X, |x, head| x.max(ROW_PAD + head + 12.0))
+}
+
 /// Fenêtre étroite : une étape par rangée.
-fn paint_row(ui: &Ui, rect: Rect, tile: &Tile, hovered: bool, open: bool) {
+fn paint_row(ui: &Ui, rect: Rect, tile: &Tile, text_x: f32, hovered: bool, open: bool) {
     let p = pal();
     let (fill, stroke) = tile_style(tile, hovered, open);
     let painter = ui.painter();
@@ -2572,13 +2592,13 @@ fn paint_row(ui: &Ui, rect: Rect, tile: &Tile, hovered: bool, open: bool) {
         StrokeKind::Inside,
     );
     painter.text(
-        rect.left_center() + vec2(14.0, 0.0),
+        rect.left_center() + vec2(ROW_PAD, 0.0),
         Align2::LEFT_CENTER,
         format!("{}  {}", tile.icon, tile.stage),
         semibold(12.5),
         p.sub,
     );
-    let text_x = rect.left() + 130.0;
+    let text_x = rect.left() + text_x;
     let badge_w = tile.badge.as_ref().map_or(0.0, |b| b.width(ui) + 12.0);
     let text_w = (rect.right() - 36.0 - badge_w - text_x).max(60.0);
     let name = painter.layout(tile.name.clone(), semibold(14.5), p.text, text_w);

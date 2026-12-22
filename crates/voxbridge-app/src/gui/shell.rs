@@ -376,7 +376,7 @@ impl VoxApp {
                 tr!("shell.ask_the_assistant"),
                 tr!("shell.an_answer_to_the_last_line"),
                 assistant.as_deref(),
-                "Ctrl+Alt+A",
+                super::dictation_page::default_ask_keys(),
                 declared,
             );
         });
@@ -598,6 +598,8 @@ impl VoxApp {
             |ui| {
                 let combo = egui::ComboBox::from_id_salt("langue_interface")
                     .width(240.0)
+                    // Toutes les langues sans défilement.
+                    .height(400.0)
                     .selected_text(label(current))
                     .show_ui(ui, |ui| {
                         for choice in InterfaceLanguage::choices() {

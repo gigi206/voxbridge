@@ -36,6 +36,11 @@ const DEFAULT_KEYS: &str = "Ctrl+Alt+Espace";
 pub(super) fn default_keys() -> &'static str {
     tr!("dictation_page.ctrl_alt_space")
 }
+
+/// Celles de l'assistant.
+pub(super) fn default_ask_keys() -> &'static str {
+    tr!("dictation_page.ctrl_alt_a")
+}
 /// Bornes de l'attente de la correction (s).
 const CORRECTION_TIMEOUT: std::ops::RangeInclusive<f32> = 1.0..=15.0;
 

@@ -209,6 +209,20 @@ pub enum Slot {
 }
 
 impl Slot {
+    pub const ALL: [Self; 11] = [
+        Self::Interpret,
+        Self::Listen,
+        Self::LiveTranslate,
+        Self::Translate,
+        Self::Voice,
+        Self::Speakers,
+        Self::Correct,
+        Self::Cards,
+        Self::Ask,
+        Self::Recap,
+        Self::Triage,
+    ];
+
     pub fn role(self) -> Role {
         match self {
             Self::Interpret => Role::Interpret,
