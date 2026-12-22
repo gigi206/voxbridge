@@ -153,14 +153,17 @@ impl VoxApp {
         ui.add_space(22.0);
         // Une dictée en cours garde ses réglages jusqu'au bout.
         let dictating = self.dictation.dictating();
-        ui.add_enabled_ui(!dictating, |ui| {
-            self.dictation_language(ui);
-            ui.add_space(14.0);
-            let tiles = self.dictation_tiles(&cs);
-            self.draw_chain(ui, &cs, &tiles, VoxApp::dictation_list);
+        let chain = |app: &mut VoxApp, ui: &mut Ui| {
+            ui.add_enabled_ui(!dictating, |ui| {
+                app.dictation_language(ui);
+                ui.add_space(14.0);
+                let tiles = app.dictation_tiles(&cs);
+                app.draw_chain(ui, &cs, &tiles, VoxApp::dictation_list);
+            });
+        };
+        self.chain_and_status(ui, ctx, blocked, chain, |app, ui| {
+            app.dictation_status(ui, ctx, &cs);
         });
-        ui.add_space(12.0);
-        self.dictation_status(ui, ctx, &cs);
         self.setup_section(ui);
         self.trial_section(ui);
     }

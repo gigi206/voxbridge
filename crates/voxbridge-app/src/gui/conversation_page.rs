@@ -104,11 +104,14 @@ impl VoxApp {
             self.saved_line(ui);
             ui.add_space(22.0);
         }
-        self.conversation_languages(ui);
-        ui.add_space(14.0);
-        self.draw_chain(ui, &cs, &tiles, VoxApp::conversation_list);
-        ui.add_space(12.0);
-        self.chain_status(ui, ctx, &cs);
+        let chain = |app: &mut VoxApp, ui: &mut Ui| {
+            app.conversation_languages(ui);
+            ui.add_space(14.0);
+            app.draw_chain(ui, &cs, &tiles, VoxApp::conversation_list);
+        };
+        self.chain_and_status(ui, ctx, cs.blocked, chain, |app, ui| {
+            app.chain_status(ui, ctx, &cs);
+        });
         self.assistant_section(ui, ctx);
     }
 

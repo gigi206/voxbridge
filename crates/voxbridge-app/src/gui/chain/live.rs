@@ -107,11 +107,32 @@ impl VoxApp {
         }
     }
 
+    /// La chaîne d'une page (`chain`) et ce qui lui manque (`status`). Fenêtre
+    /// basse et page bloquée : ce qui manque d'abord, sans quoi la raison d'un
+    /// bouton grisé tomberait sous le pli.
+    pub(in crate::gui) fn chain_and_status(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        blocked: bool,
+        chain: impl FnOnce(&mut VoxApp, &mut Ui),
+        status: impl FnOnce(&mut VoxApp, &mut Ui),
+    ) {
+        if blocked && short_window(ctx) {
+            status(self, ui);
+            ui.add_space(12.0);
+            chain(self, ui);
+        } else {
+            chain(self, ui);
+            ui.add_space(12.0);
+            status(self, ui);
+        }
+    }
+
     /// La chaîne d'un sens (`chain`), ce qui lui manque et ses phrases
     /// (`empty` : voir [`VoxApp::live_section`]). Fenêtre basse et séance en
     /// marche, ou en échec : les phrases passent avant la chaîne, sans quoi
-    /// il faudrait défiler pour les lire ; page bloquée : ce qui manque passe
-    /// avant elle.
+    /// il faudrait défiler pour les lire.
     pub(in crate::gui) fn chain_and_sentences(
         &mut self,
         ui: &mut Ui,
@@ -124,28 +145,20 @@ impl VoxApp {
         let flow = self.flow_ui(side);
         let active = flow.running() || flow.stopping || flow.restart_pending;
         let shown = empty.is_some() || flow.running() || flow.error.is_some();
-        let live_first = short_window(ctx) && (active || flow.error.is_some());
-        // Ce qui manque avant la chaîne : les phrases passent devant, ou la
-        // page est bloquée et la raison tomberait sous le pli.
-        let status_first = live_first || (short_window(ctx) && cs.blocked);
-        if status_first {
+        if short_window(ctx) && (active || flow.error.is_some()) {
             let top = ui.cursor().top();
             self.chain_status(ui, ctx, cs);
             if ui.cursor().top() > top {
                 ui.add_space(12.0);
             }
-        }
-        if live_first {
             self.live_section(ui, side, empty);
             ui.add_space(26.0);
             chain(self, ui);
             return;
         }
-        chain(self, ui);
-        if !status_first {
-            ui.add_space(12.0);
-            self.chain_status(ui, ctx, cs);
-        }
+        self.chain_and_status(ui, ctx, cs.blocked, chain, |app, ui| {
+            app.chain_status(ui, ctx, cs);
+        });
         if shown {
             ui.add_space(26.0);
         }
