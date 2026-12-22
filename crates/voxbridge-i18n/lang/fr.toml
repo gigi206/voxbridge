@@ -476,7 +476,6 @@ translation_about_s_after_speech = "Traduction environ {secs} s après la parole
 your_voice_is_sent_to_while = "Votre voix est envoyée à {to} pendant la traduction."
 the_apps_sound_is_sent_to = "Le son de l'appli est envoyé à {to} pendant la traduction."
 the_text_heard_is_sent_to = "Le texte entendu est envoyé à {to} ; le son reste ici."
-everything_runs_on_this_computer_nothing = "Tout se passe sur cet ordinateur : rien n'est envoyé."
 pick_the_app_to_translate_click = "Choisissez l'appli à traduire : cliquez sur « Appli »."
 voxbridge_cant_translate_its_own_sound = "voxbridge ne peut pas traduire son propre son."
 the_online_interpreter_needs_a_gemini = "L'interprète en ligne demande une clé Gemini."

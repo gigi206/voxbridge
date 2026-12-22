@@ -1,7 +1,7 @@
 //! Sous la chaîne : pastilles de disponibilité, ce qui manque pour démarrer
 //! (clé, modèle à télécharger), ce qui part en ligne.
 
-use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke, Ui};
+use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke, Ui};
 use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Langs, Pick, Slot};
 use voxbridge_core::config::{Lang, ServiceConfig, virtual_mic_description};
 use voxbridge_core::offers::State;
@@ -33,8 +33,7 @@ fn privacy(
     activity: Activity,
     steps: &[catalog::Step],
     services: &[voxbridge_core::config::ServiceConfig],
-) -> (&'static str, Color32, String) {
-    let p = pal();
+) -> (Reach, String) {
     let online = |slots: &[Slot]| -> Option<String> {
         steps
             .iter()
@@ -51,19 +50,14 @@ fn privacy(
         } else {
             tr!("chain.the_apps_sound_is_sent_to")
         };
-        return (icons::CLOUD, p.cloud, text);
+        return (Reach::Sent, text);
     }
     if let Some(to) = online(&[Slot::Translate, Slot::Voice]) {
-        return (
-            icons::CLOUD,
-            p.cloud,
-            tr!("chain.the_text_heard_is_sent_to"),
-        );
+        return (Reach::Sent, tr!("chain.the_text_heard_is_sent_to"));
     }
     (
-        icons::SHIELD_CHECK,
-        p.local,
-        tr!("chain.everything_runs_on_this_computer_nothing").to_owned(),
+        Reach::Local,
+        tr!("common.nothing_leaves_this_computer").to_owned(),
     )
 }
 
@@ -271,7 +265,16 @@ impl VoxApp {
         })
     }
 
-    /// Ce qui manque pour démarrer, sinon ce qui part en ligne.
+    /// Ce qui part en ligne sur la page d'un flux (ma voix, une appli),
+    /// d'après les étapes de sa chaîne.
+    pub(in crate::gui) fn flow_privacy(&mut self, activity: Activity) -> (Reach, String) {
+        let chain = self.chain(activity);
+        let langs = catalog::langs(&self.cfg, activity);
+        let steps = catalog::active(activity, &chain, &langs, false);
+        privacy(activity, &steps, &self.cfg.services)
+    }
+
+    /// Ce qui manque pour démarrer, et les relais qui servent à la place.
     pub(in crate::gui) fn chain_status(
         &mut self,
         ui: &mut Ui,
@@ -357,28 +360,6 @@ impl VoxApp {
             self.add_key_button(ui, Some(pick));
             ui.add_space(6.0);
         }
-        // Conversation : deux chaînes sur la page, une seule phrase, en pied
-        // de page ([`VoxApp::footer`]).
-        if cs.activity == Activity::Conversation {
-            return;
-        }
-        // Dictée et lecture : relais et clés comptés ([`usages`]).
-        let usages = match cs.activity {
-            Activity::Dictation => Some(crate::gui::DICTATION_USAGES),
-            Activity::Reading => Some(&[voxbridge_core::usages::READING][..]),
-            _ => None,
-        };
-        let (icon, color, text) = match usages {
-            Some(names) => {
-                // Le bouclier ne dit que « rien ne part ».
-                match self.online_text(names) {
-                    (Reach::Local, text) => (icons::SHIELD_CHECK, p.local, text),
-                    (_, text) => (icons::CLOUD, p.cloud, text),
-                }
-            }
-            None => privacy(cs.activity, &cs.steps, &self.cfg.services),
-        };
-        kit::status_line(ui, icon, color, &text);
     }
 
     /// « Pas de clé Gemini », « Pas de clé pour openrouter » : à qui manque

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use eframe::egui::{self, CornerRadius, Margin};
 use voxbridge_audio_pw::{AudioError, NodeInfo, PwThread};
-use voxbridge_core::catalog::Chains;
+use voxbridge_core::catalog::{Activity, Chains};
 use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, OnScreen, OriginalMix, Side};
 use voxbridge_core::engine::{EngineEvent, EngineStatus};
 use voxbridge_core::latency::Percentiles;
@@ -26,7 +26,7 @@ use crate::screen::ScreenSwitch;
 use crate::secrets::{self, KeySource};
 use crate::shortcuts::{self, ShortcutState};
 use crate::tray::{self, TrayOrder};
-use crate::{appearance, kit, settings, theme};
+use crate::{appearance, icons, kit, settings, theme};
 
 mod analysis;
 mod app_page;
@@ -1036,7 +1036,7 @@ impl VoxApp {
             .show(ui, |ui| self.title_bar(ui));
         self.sidebar_panel(ui, ctx, radius);
         let footer = self.footer();
-        if !footer.is_empty() {
+        if let Some(footer) = &footer {
             egui::Panel::bottom("pied")
                 .frame(
                     egui::Frame::new()
@@ -1047,13 +1047,13 @@ impl VoxApp {
                             ..CornerRadius::ZERO
                         }),
                 )
-                .show(ui, |ui| kit::hint(ui, &footer));
+                .show(ui, |ui| footer.show(ui));
         }
         // Derrière le coin arrondi du contenu : la couleur de la barre, pas
         // le fond transparent de la fenêtre. Sans pied de page, il a aussi
         // le coin de la fenêtre.
         let corner = CornerRadius {
-            se: if footer.is_empty() { radius } else { 0 },
+            se: if footer.is_none() { radius } else { 0 },
             ..CornerRadius::ZERO
         };
         ui.painter()
@@ -1241,9 +1241,11 @@ impl VoxApp {
         }
     }
 
-    /// Pied de page : ce qui sort de l'ordinateur sur la page choisie,
-    /// d'après les moteurs choisis et les clés trouvées.
-    fn footer(&mut self) -> String {
+    /// Pied de page : sur une page d'activité, ce qui sort de l'ordinateur,
+    /// d'après les moteurs choisis et les clés trouvées, prête ou non à
+    /// démarrer.
+    fn footer(&mut self) -> Option<Footer> {
+        let sent = |(reach, text)| Some(Footer::Privacy(reach, text));
         // Conversation : l'assistant compte avant le départ (il part avec
         // elle) ou s'il tourne ; le résumé toujours (« Résumer » reste à
         // portée).
@@ -1253,33 +1255,25 @@ impl VoxApp {
         } else {
             [CONVERSATION_USAGES, &[usages::RECAP]].concat()
         };
-        if self.page == Page::Workflows {
-            // Ce que le workflow montré enverrait.
-            let selected = self.workflows.selected().map(std::slice::from_ref);
-            let list = usages::of_workflows(selected.unwrap_or_default(), &self.cfg.services);
-            return self.online_sentence(list, &[usages::WORKFLOWS]).1;
-        }
-        let names: &[&str] = match self.page {
-            Page::Files => &[usages::ANALYSIS],
+        match self.page {
+            Page::Voice => sent(self.flow_privacy(Activity::MyVoice)),
+            Page::App => sent(self.flow_privacy(Activity::AppAudio)),
+            Page::Dictation => sent(self.online_text(DICTATION_USAGES)),
+            Page::Reading => sent(self.online_text(&[usages::READING])),
             // Deux chaînes sur la page (ou la séance en cours) : une seule
-            // phrase pour les deux, ici.
-            Page::Conversation => &conversation,
-            // Ces pages disent elles-mêmes ce qui part en ligne (sous la
-            // chaîne ; en tête des services pour « Modèles et services »).
-            Page::Voice
-            | Page::App
-            | Page::Dictation
-            | Page::Reading
-            | Page::Models
-            | Page::Workflows
-            | Page::Welcome => {
-                return String::new();
+            // phrase pour les deux.
+            Page::Conversation => sent(self.online_text(&conversation)),
+            Page::Files => sent(self.online_text(&[usages::ANALYSIS])),
+            // Ce que le workflow montré enverrait.
+            Page::Workflows => {
+                let selected = self.workflows.selected().map(std::slice::from_ref);
+                let list = usages::of_workflows(selected.unwrap_or_default(), &self.cfg.services);
+                sent(self.online_sentence(list, &[usages::WORKFLOWS]))
             }
-            Page::Settings => {
-                return tr!("window.settings_are_saved_automatically").to_owned();
-            }
-        };
-        self.online_text(names).1
+            Page::Settings => Some(Footer::Note(tr!("window.settings_are_saved_automatically"))),
+            // « Modèles et services » le dit en tête des services.
+            Page::Models | Page::Welcome => None,
+        }
     }
 
     /// Ce qui part en ligne pour ces usages ([`usages`]), clés et relais
@@ -1299,6 +1293,27 @@ impl VoxApp {
         let ready = self.engine_ready();
         let online = usages::online_among(list, &self.cfg.services, names, ready);
         (online.reach(), online_phrase(&online))
+    }
+}
+
+/// Ce que dit le pied de page.
+enum Footer {
+    /// Ce qui part en ligne, et jusqu'où.
+    Privacy(Reach, String),
+    Note(&'static str),
+}
+
+impl Footer {
+    fn show(&self, ui: &mut egui::Ui) {
+        let p = theme::pal();
+        match self {
+            // Le bouclier ne dit que « rien ne part ».
+            Footer::Privacy(Reach::Local, text) => {
+                kit::status_line(ui, icons::SHIELD_CHECK, p.local, text);
+            }
+            Footer::Privacy(_, text) => kit::status_line(ui, icons::CLOUD, p.cloud, text),
+            Footer::Note(text) => kit::hint(ui, text),
+        }
     }
 }
 
