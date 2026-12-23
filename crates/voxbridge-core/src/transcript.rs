@@ -273,6 +273,24 @@ fn sentence_end(text: &str) -> Option<usize> {
         .find(|&i| finished(&text[..i]))
 }
 
+/// Phrases finies d'un texte (mots qui en terminent une).
+fn sentences(text: &str) -> usize {
+    text.split_whitespace().filter(|w| finished(w)).count()
+}
+
+/// Où couper un segment trop long, avant sa phrase commencée : dans son texte
+/// et, de même, dans son original. Rien si les deux ne vont pas phrase à
+/// phrase : la coupe les décalerait.
+fn breaks(e: &Entry) -> Option<(usize, Option<usize>)> {
+    let at = sentence_end(&e.text)?;
+    let Some(original) = e.original.as_deref().filter(|o| !o.is_empty()) else {
+        return Some((at, None));
+    };
+    let original_at = sentence_end(original)?;
+    (sentences(&original[..original_at]) == sentences(&e.text[..at]))
+        .then_some((at, Some(original_at)))
+}
+
 /// Plage de parole attribuée à une voix (numéro interne du regroupement).
 #[derive(Debug, Clone, Copy)]
 struct Span {
@@ -752,17 +770,27 @@ impl Transcript {
                     last.arrived = last.arrived.max(e.arrived);
                     continue;
                 }
-                // Trop long : la phrase commencée passe entière à la ligne.
-                if let Some(at) = sentence_end(&last.text) {
+                // Trop long : la phrase commencée passe entière à la ligne,
+                // avec son original.
+                if let Some((at, original_at)) = breaks(last) {
                     // Heure de la coupe : au prorata du texte.
                     let part = at as f64 / last.text.len() as f64;
                     let from = last.start.unwrap_or(end);
                     let cut = from + (end - from) * part;
-                    let begun = last.text.split_off(at);
-                    last.end = Some(cut);
                     let mut next = e.clone();
+                    let begun = Entry {
+                        text: last.text.split_off(at),
+                        original: match (original_at, &mut last.original) {
+                            (Some(o), Some(original)) => Some(original.split_off(o)),
+                            // Couvert par la phrase d'avant : rien à emporter.
+                            (_, original) => original.as_ref().map(|_| String::new()),
+                        },
+                        ..next.clone()
+                    };
+                    last.end = Some(cut);
                     next.start = Some(cut);
-                    next.text = format!("{} {}", begun.trim(), e.text.trim_start());
+                    next.original = joined_original(&begun, e);
+                    next.text = format!("{} {}", begun.text.trim(), e.text.trim_start());
                     out.push((next, speaker));
                     continue;
                 }
@@ -1162,6 +1190,41 @@ mod tests {
         assert!((11.0..12.0).contains(&start), "{start}");
         assert_eq!(phrases[0].end, Some(start));
         assert_eq!(sentence_end("Et voilà... donc"), None);
+    }
+
+    /// La phrase commencée passe à la ligne avec son original ; si les deux ne
+    /// vont pas phrase à phrase, rien n'est coupé.
+    #[test]
+    fn a_long_translated_paragraph_keeps_its_original_beside_it() {
+        let long = "mot ".repeat(95);
+        for (heard, lines) in [
+            (
+                "Fini. C'est un fan de",
+                ["Done.", "He is a fan of car racing."],
+            ),
+            (
+                "Fini. Oui. C'est un fan de",
+                ["Done. He is a fan of", "car racing."],
+            ),
+        ] {
+            let mut t = Transcript::default();
+            let said = format!("{long}Done. He is a fan of");
+            t.apply(Voice::Them, &fin(0, &said, 0.0, 12.0), 12.5);
+            t.apply(Voice::Them, &original(0, heard), 12.5);
+            t.apply(Voice::Them, &fin(1, "car racing.", 12.0, 14.0), 14.5);
+            t.apply(Voice::Them, &original(1, "course automobile."), 14.5);
+            let p = t.phrases();
+            assert_eq!(p.len(), 2, "{heard}");
+            assert!(p[0].text.ends_with(lines[0]), "{}", p[0].text);
+            assert_eq!(p[1].text, lines[1]);
+            let originals: Vec<_> = p.iter().map(|e| e.original.as_deref()).collect();
+            let expected = if lines[1].starts_with("He") {
+                ["Fini.", "C'est un fan de course automobile."]
+            } else {
+                [heard, "course automobile."]
+            };
+            assert_eq!(originals, expected.map(Some), "{heard}");
+        }
     }
 
     #[test]
