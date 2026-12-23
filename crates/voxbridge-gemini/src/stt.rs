@@ -615,10 +615,15 @@ impl Worker {
 
     async fn on_deadline(&mut self) {
         let now = Instant::now();
-        if let Some(u) = &self.utterance
-            && u.deadline.is_some_and(|d| d <= now)
+        if self
+            .utterance
+            .as_ref()
+            .is_some_and(|u| u.deadline.is_some_and(|d| d <= now))
         {
-            if u.texts.is_empty() {
+            // Un texte en retard serait pris pour celui de l'appui suivant :
+            // la connexion ne resservira pas.
+            self.hang_up().await;
+            if self.utterance.as_ref().is_some_and(|u| u.texts.is_empty()) {
                 self.utterance = None;
                 self.emit(SttEvent::Failed(
                     tr!("gemini_stt.gemini_no_text_received_within_3").into(),
@@ -698,6 +703,9 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::connect_to;
+    use crate::session::tests::serve_setup;
+    use futures_util::SinkExt;
     use serde_json::Value;
 
     fn config() -> TranscribeConfig {
@@ -750,5 +758,39 @@ mod tests {
             activity_message(false),
             r#"{"realtimeInput":{"activityEnd":{}}}"#
         );
+    }
+
+    /// Texte en retard d'un appui : la connexion est lâchée, pour qu'il ne
+    /// soit pas pris pour celui de l'appui suivant.
+    #[tokio::test]
+    async fn an_utterance_that_times_out_drops_its_connection() {
+        for texts in [Vec::new(), vec!["Bonjour".to_owned()]] {
+            let url = serve_setup(Ok(r#"{"setupComplete": {}}"#)).await;
+            let mut ws = connect_to(&url, "cle-de-test").await.unwrap();
+            let setup = setup_message(&config(), Mode::Dictation);
+            ws.send(Message::text(setup)).await.unwrap();
+            let (events, received) = mpsc::channel();
+            let notify = Arc::new(|| {});
+            let key = "cle-de-test".to_owned();
+            let mut worker = Worker::new(key, config(), Mode::Dictation, events, notify);
+            worker.conn = Some(Conn {
+                ws,
+                base: 0.0,
+                opened: Instant::now(),
+            });
+            worker.utterance = Some(Utterance {
+                id: 1,
+                started: true,
+                released: true,
+                end_sent: true,
+                texts,
+                deadline: Some(Instant::now()),
+                peak: 1.0,
+            });
+            worker.on_deadline().await;
+            assert!(worker.conn.is_none(), "connexion gardée");
+            assert!(worker.utterance.is_none());
+            assert!(received.try_recv().is_ok());
+        }
     }
 }
