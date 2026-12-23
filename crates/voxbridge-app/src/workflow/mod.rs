@@ -621,11 +621,10 @@ fn speak(
         Some(file) => saved.push(file.finish()?),
         None => {}
     }
+    // Ce qui est déjà reçu se lit jusqu'au bout, même si la suite a échoué.
+    let played = player.map_or(Ok(()), |player| player.finish(&stop));
     spoken?;
-    if let Some(player) = player {
-        player.finish(&stop)?;
-    }
-    Ok(())
+    played
 }
 
 /// Voix écrite au fil de l'eau ; un relais peut en changer la fréquence.

@@ -248,6 +248,17 @@ impl Keymap {
         }
     }
 
+    /// Frappe arrêtée après `sent` (des [`Self::events`]) : de quoi rallumer
+    /// Verr. Maj, resté éteint.
+    pub fn restore_caps(&self, sent: &[(u32, bool)]) -> KeyEvents {
+        match self.caps_lock {
+            Some(caps) if sent.iter().filter(|&&e| e == (caps, true)).count() % 2 == 1 => {
+                vec![(caps, true), (caps, false)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Événements de touche pour taper `text`, et les caractères que la
     /// disposition ne permet pas de taper (laissés de côté).
     pub fn events(&self, text: &str) -> (KeyEvents, Vec<char>) {
@@ -517,6 +528,11 @@ mod tests {
                 (58, false)
             ]
         );
+        // Frappe arrêtée en route : Verr. Maj, éteint au début, est rallumé.
+        assert_eq!(map.restore_caps(&events[..3]), [(58, true), (58, false)]);
+        assert_eq!(map.restore_caps(&events[..5]), []);
+        assert_eq!(map.restore_caps(&events), []);
+        assert_eq!(map.restore_caps(&[]), []);
         assert_eq!(Keymap::from_keys(&azerty(), false).events("a").0.len(), 2);
     }
 

@@ -641,6 +641,7 @@ async fn type_text(text: &str, send: &impl Fn(PortalEvent)) -> Result<(usize, Ve
     }
     let mut down: Vec<u32> = Vec::new();
     let mut result = Ok(());
+    let mut sent = 0;
     for &(code, pressed) in &events {
         // Nouvel appui : rien d'autre ne doit être tapé. La fin de l'appui
         // ne se voit pas sûrement après des touches virtuelles : pas de
@@ -661,6 +662,7 @@ async fn type_text(text: &str, send: &impl Fn(PortalEvent)) -> Result<(usize, Ve
             result = Err(e(err));
             break;
         }
+        sent += 1;
         if pressed {
             down.push(code);
         } else {
@@ -668,15 +670,17 @@ async fn type_text(text: &str, send: &impl Fn(PortalEvent)) -> Result<(usize, Ve
             tokio::time::sleep(KEY_GAP).await;
         }
     }
-    // Rien ne doit rester enfoncé (AltGr, Maj) après une erreur.
-    for code in down.into_iter().rev() {
+    // Rien ne doit rester enfoncé (AltGr, Maj) après une erreur, ni Verr. Maj
+    // éteint.
+    let released = down.into_iter().rev().map(|code| (code, false));
+    for (code, pressed) in released.chain(keymap.restore_caps(&events[..sent])) {
+        let state = if pressed {
+            KeyState::Pressed
+        } else {
+            KeyState::Released
+        };
         let _ = proxy
-            .notify_keyboard_keycode(
-                &session,
-                code as i32,
-                KeyState::Released,
-                Default::default(),
-            )
+            .notify_keyboard_keycode(&session, code as i32, state, Default::default())
             .await;
     }
     let _ = session.close().await;

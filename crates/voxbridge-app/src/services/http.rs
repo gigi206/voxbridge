@@ -168,7 +168,11 @@ impl Client {
                 tr!("services_http.refused_for_this_key_0_requests").into(),
             ));
         }
-        let why = error_message(&answer.text()?, self.key.as_deref());
+        // Corps illisible : le code HTTP reste dit, et jugé.
+        let why = answer
+            .text()
+            .map(|body| error_message(&body, self.key.as_deref()))
+            .unwrap_or_default();
         Err(match status {
             402 => Failure::Refused(format!("{}{}{why}", needs_payment(), crate::i18n::colon())),
             401 | 403 => Failure::Refused(tr!("services_http.refused_for_this_key")),

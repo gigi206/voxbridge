@@ -358,7 +358,13 @@ struct Shared {
     stats: Mutex<Option<Arc<SpeechStats>>>,
     /// Trous des flux précédents (changement de fréquence).
     past_underruns: AtomicU64,
+    /// Rang du dernier flux ouvert par cette lecture (0 : aucun).
+    opened: AtomicU64,
 }
+
+/// Rang du dernier flux de lecture ouvert : un seul joue à la fois, le
+/// suivant remplace le précédent.
+static LAST_STREAM: AtomicU64 = AtomicU64::new(0);
 
 impl Shared {
     fn stats(&self) -> Option<Arc<SpeechStats>> {
@@ -367,6 +373,15 @@ impl Shared {
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Ferme le flux de cette lecture, sauf si une autre l'a remplacé.
+    fn close_stream(&self, pw: &SharedPw) {
+        let pw = crate::flows::lock(pw);
+        let ours = self.opened.load(Ordering::Relaxed);
+        if ours != 0 && ours == LAST_STREAM.load(Ordering::Relaxed) {
+            let _ = pw.stop_speech();
+        }
     }
 
     /// Envoie un bloc de voix à la lecture ; faux : plus personne n'écoute.
@@ -407,7 +422,7 @@ impl ReaderHandle {
 
     fn shutdown(&mut self) {
         self.shared.cancel.store(true, Ordering::Relaxed);
-        let _ = crate::flows::lock(&self.pw).stop_speech();
+        self.shared.close_stream(&self.pw);
         self.threads.clear();
     }
 }
@@ -612,7 +627,10 @@ impl Player {
             }
             std::thread::sleep(POLL);
         }
-        match self.join.take().map(JoinHandle::join) {
+        let joined = self.join.take().map(JoinHandle::join);
+        // Tout est joué : le flux ne reste pas ouvert sur du silence.
+        self.shared.close_stream(&self.pw);
+        match joined {
             Some(Ok(result)) => result.map(|_| ()),
             _ => Ok(()),
         }
@@ -624,7 +642,7 @@ impl Drop for Player {
         // Abandonné en cours de lecture : le son se coupe.
         if self.join.is_some() {
             self.shared.cancel.store(true, Ordering::Relaxed);
-            let _ = crate::flows::lock(&self.pw).stop_speech();
+            self.shared.close_stream(&self.pw);
         }
     }
 }
@@ -965,6 +983,9 @@ impl Stream {
         let stats = pw
             .start_speech(consumer, rate, output, input_done.clone())
             .map_err(|e| e.to_string())?;
+        // Sous le verrou de PipeWire, comme sa lecture par `close_stream`.
+        let rank = LAST_STREAM.fetch_add(1, Ordering::Relaxed) + 1;
+        shared.opened.store(rank, Ordering::Relaxed);
         Ok(Some(Self {
             rate,
             producer,

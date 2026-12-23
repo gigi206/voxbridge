@@ -95,7 +95,14 @@ pub fn desktop_entry(exec: &Path) -> Result<String, String> {
     {
         return Err(tr!("dictation_launcher.program_path_not_supported"));
     }
-    let exec = if path.contains(' ') {
+    // Caractères réservés par la spécification : entre guillemets.
+    let reserved = |c| {
+        matches!(
+            c,
+            ' ' | '\t' | '\'' | '>' | '<' | '~' | '|' | '&' | ';' | '*' | '?' | '#' | '(' | ')'
+        )
+    };
+    let exec = if path.contains(reserved) {
         format!("\"{path}\"")
     } else {
         path.to_owned()
@@ -200,6 +207,8 @@ mod tests {
         assert!(!entry.contains("[en]"));
         let spaced = desktop_entry(Path::new("/home/g/Mes Applis/voxbridge")).unwrap();
         assert!(spaced.contains("\nExec=\"/home/g/Mes Applis/voxbridge\"\n"));
+        let quoted = desktop_entry(Path::new("/home/g/L'atelier/voxbridge")).unwrap();
+        assert!(quoted.contains("\nExec=\"/home/g/L'atelier/voxbridge\"\n"));
         assert!(desktop_entry(Path::new("/tmp/100%/voxbridge")).is_err());
         assert!(desktop_entry(Path::new("/tmp/$HOME/voxbridge")).is_err());
     }
