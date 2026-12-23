@@ -8,16 +8,19 @@
 //!   essayés) → PCM 16 bits petit-boutien, fréquence dans `Content-Type`
 //!   (`audio/pcm;rate=24000;channels=1`), 24 kHz si elle n'y est pas.
 //!
-//! Requêtes par le client commun des services ([`super::http`]).
+//! Requêtes par le client commun des services ([`super::http`]). La voix
+//! arrive au fil de l'eau : seul un silence la fait échouer, pas sa longueur.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use voxbridge_core::config::TriageProtocol;
 
 use crate::i18n::tr;
-use crate::services::http::{Answer, Client, Failure, unreadable};
+use crate::services::http::{Answer, Client, Failure, no_answer_within, unreadable};
 
 /// Fréquence de la voix quand le service ne la donne pas (celle d'OpenAI).
 pub const DEFAULT_SPEECH_RATE: u32 = 24_000;
@@ -29,9 +32,14 @@ const LISTEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// Débit montant le plus lent prévu (1 Mbit/s) : l'envoi d'un long énoncé
 /// (5 min : 9,6 Mo) s'ajoute au délai de l'écoute.
 const SLOW_UPLINK_BYTES_PER_S: f64 = 125_000.0;
-/// Requête de voix entière : un morceau de lecture arrive bien plus vite
-/// qu'il ne se lit (20 s d'audio en 1,4 s au plus, essai S-n).
-const SPEAK_TIMEOUT: Duration = Duration::from_secs(60);
+/// Voix : au plus ce temps sans rien recevoir (un morceau de lecture arrive
+/// d'ordinaire bien plus vite qu'il ne se lit : 20 s d'audio en 1,4 s au
+/// plus, essai S-n).
+const SPEAK_SILENCE: Duration = Duration::from_secs(60);
+/// Voix : borne de la requête entière, pour que son fil finisse toujours.
+const SPEAK_CAP: Duration = Duration::from_secs(900);
+/// Délai entre deux regards sur l'annulation.
+const CANCEL_CHECK: Duration = Duration::from_millis(100);
 /// Audio lu par bloc pendant la réception de la voix (0,1 s à 24 kHz).
 const SPEECH_BLOCK_BYTES: usize = 4_800;
 
@@ -39,7 +47,19 @@ const SPEECH_BLOCK_BYTES: usize = 4_800;
 pub struct AudioService {
     base: String,
     listen: Client,
-    speak: Client,
+    /// Partagé avec le fil qui reçoit la voix.
+    speak: Arc<Client>,
+    silence: Duration,
+}
+
+/// Ce que le fil de réception de la voix transmet.
+enum Received {
+    /// Type de la réponse, avant ses blocs.
+    Head(String),
+    Block(Vec<u8>),
+    /// Tout est là (un canal fermé sans ce message : une panne).
+    End,
+    Failed(Failure),
 }
 
 impl AudioService {
@@ -47,8 +67,16 @@ impl AudioService {
         Self {
             base: base_url.trim().trim_end_matches('/').to_owned(),
             listen: Client::new(TriageProtocol::Chat, key.clone(), LISTEN_TIMEOUT),
-            speak: Client::new(TriageProtocol::Chat, key, SPEAK_TIMEOUT),
+            speak: Arc::new(Client::new(TriageProtocol::Chat, key, SPEAK_CAP)),
+            silence: SPEAK_SILENCE,
         }
+    }
+
+    /// Essais : un silence toléré plus court.
+    #[cfg(test)]
+    fn with_silence(mut self, silence: Duration) -> Self {
+        self.silence = silence;
+        self
     }
 
     /// Texte de `samples` (mono, `rate` Hz) ; `lang` : code à deux lettres,
@@ -83,7 +111,7 @@ impl AudioService {
 
     /// Voix de `text` : `on_audio` reçoit l'audio par blocs à mesure qu'il
     /// arrive (mono, avec sa fréquence) ; rend faux pour arrêter. `cancel`
-    /// est vu entre deux blocs.
+    /// est vu même pendant que le service se tait.
     pub fn speak(
         &self,
         model: &str,
@@ -98,25 +126,69 @@ impl AudioService {
             "voice": voice.trim(),
             "response_format": "pcm",
         });
-        let mut answer: Answer = self.speak.post(
-            &format!("{}/audio/speech", self.base),
-            "application/json",
-            body.to_string().as_bytes(),
-        )?;
-        let mut pcm = PcmReader::new(PcmFormat::of(&answer.content_type)?);
-        let mut buf = vec![0u8; SPEECH_BLOCK_BYTES];
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Ok(());
+        let url = format!("{}/audio/speech", self.base);
+        let body = body.to_string();
+        let (tx, rx) = mpsc::channel();
+        let client = self.speak.clone();
+        std::thread::Builder::new()
+            .name("voix-service".into())
+            .spawn(move || receive(&client, &url, body.as_bytes(), &tx))
+            .map_err(|e| Failure::Other(e.to_string()))?;
+        let mut pcm = None;
+        let mut heard = Instant::now();
+        while !cancel.load(Ordering::Relaxed) {
+            let received = match rx.recv_timeout(CANCEL_CHECK) {
+                Ok(received) => received,
+                Err(RecvTimeoutError::Timeout) if heard.elapsed() < self.silence => continue,
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(Failure::Other(no_answer_within(self.silence)));
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err(unreadable()),
+            };
+            heard = Instant::now();
+            match received {
+                Received::Head(kind) => pcm = Some(PcmReader::new(PcmFormat::of(&kind)?)),
+                Received::Block(bytes) => {
+                    let pcm = pcm.as_mut().ok_or_else(unreadable)?;
+                    let (rate, samples) = pcm.push(&bytes)?;
+                    if !samples.is_empty() && !on_audio(rate, &samples) {
+                        break;
+                    }
+                }
+                Received::End => break,
+                Received::Failed(why) => return Err(why),
             }
-            let n = answer.read(&mut buf)?;
-            if n == 0 {
-                return Ok(());
-            }
-            let (rate, samples) = pcm.push(&buf[..n])?;
-            if !samples.is_empty() && !on_audio(rate, &samples) {
-                return Ok(());
-            }
+        }
+        Ok(())
+    }
+}
+
+/// Fil de la voix : la requête, puis la réponse bloc par bloc, tant que
+/// quelqu'un écoute.
+fn receive(client: &Client, url: &str, body: &[u8], out: &mpsc::Sender<Received>) {
+    let mut answer: Answer = match client.post(url, "application/json", body) {
+        Ok(answer) => answer,
+        Err(why) => {
+            let _ = out.send(Received::Failed(why));
+            return;
+        }
+    };
+    if out
+        .send(Received::Head(answer.content_type.clone()))
+        .is_err()
+    {
+        return;
+    }
+    let mut buf = vec![0u8; SPEECH_BLOCK_BYTES];
+    loop {
+        let next = match answer.read(&mut buf) {
+            Ok(0) => Received::End,
+            Ok(n) => Received::Block(buf[..n].to_vec()),
+            Err(why) => Received::Failed(why),
+        };
+        let last = !matches!(next, Received::Block(_));
+        if out.send(next).is_err() || last {
+            return;
         }
     }
 }
@@ -458,6 +530,63 @@ mod tests {
         let (url, _r) = serve(vec![http("200 OK", "content-type: audio/mpeg\r\n", b"ID3")]);
         let e = speak_all(&AudioService::new(&url, None), "m", "v", "x").unwrap_err();
         assert!(e.to_string().contains("audio/mpeg"), "{e}");
+    }
+
+    /// Faux service qui envoie `blocks` blocs de deux octets espacés de
+    /// `every`, puis se tait `then` avant de fermer.
+    fn trickle(blocks: usize, every: Duration, then: Duration) -> String {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = [0u8; 1024];
+            let _ = stream.read(&mut head);
+            let length = 2 * blocks + usize::from(!then.is_zero());
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: audio/pcm\r\ncontent-length: {length}\r\n\r\n"
+            );
+            for _ in 0..blocks {
+                std::thread::sleep(every);
+                let _ = stream.write_all(&[0, 64]);
+            }
+            std::thread::sleep(then);
+        });
+        url
+    }
+
+    /// Un service lent mais qui envoie va au bout, même au-delà du silence
+    /// toléré ; un service qui se tait échoue ; l'arrêt ne l'attend pas.
+    #[test]
+    fn only_silence_fails_a_voice_and_stop_never_waits_for_it() {
+        let quiet = Duration::from_millis(500);
+        let service = |url: &str| AudioService::new(url, None).with_silence(quiet);
+        let url = trickle(6, Duration::from_millis(150), Duration::ZERO);
+        let started = Instant::now();
+        let speech = speak_all(&service(&url), "m", "v", "x").unwrap();
+        assert_eq!(speech.samples.len(), 6);
+        assert!(started.elapsed() > quiet);
+
+        let url = trickle(1, Duration::ZERO, Duration::from_secs(5));
+        let started = Instant::now();
+        let e = speak_all(&service(&url), "m", "v", "x").unwrap_err();
+        assert!(e.to_string().starts_with("pas de réponse en 0,5 s"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        let url = trickle(1, Duration::ZERO, Duration::from_secs(5));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            stop.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        AudioService::new(&url, None)
+            .speak("m", "v", "x", &cancel, |_, _| true)
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

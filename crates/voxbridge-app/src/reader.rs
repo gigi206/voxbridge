@@ -14,7 +14,6 @@
 //! siwis 22,05 kHz) : il est rouvert quand elle change.
 
 use std::collections::BTreeMap;
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
@@ -209,8 +208,10 @@ impl ReadSettings {
 }
 
 /// Texte d'une demande à la voix d'un service au plus : OpenAI refuse au-delà
-/// de 4 096 caractères, et un passage plus court arrive aussi plus vite.
-const SERVICE_CHARS: usize = 2_000;
+/// de 4 096 caractères, et un serveur qui n'envoie la voix qu'une fois
+/// entière doit la faire avant que son silence ne compte comme une panne
+/// (1 000 caractères : environ une minute de parole).
+const SERVICE_CHARS: usize = 1_000;
 
 impl ReadVoice {
     fn of(step: &catalog::Step, pick: &Pick, lang: &Lang, services: &[ServiceConfig]) -> Self {
@@ -693,23 +694,20 @@ fn synthesize(
             index: i + 1,
             total: chunks.len(),
         });
-        // Le passage, redécoupé pour une voix qui n'en prend pas tant ; un
-        // relais reprend au morceau refusé, pas au début du passage.
-        let mut parts = VecDeque::from([chunk.clone()]);
-        while let Some(part) = parts.pop_front() {
-            let limit = voices[at].max_chars();
-            if part.chars().count() > limit {
-                for shorter in tts::split_text(&part, limit).into_iter().rev() {
-                    parts.push_front(shorter);
-                }
-                continue;
-            }
+        // Le passage, en autant de demandes que la voix en veut ; un relais
+        // reprend au morceau refusé, avec tout ce qui le suit.
+        let mut rest = chunk.as_str();
+        while !rest.is_empty() {
+            let (part, after) = split_head(rest, voices[at].max_chars());
             let reason = match &voices[at] {
                 ReadVoice::Gemini { model, voice } => {
                     let key = api_key.unwrap_or_default();
                     let gemini = GeminiVoice { key, model, voice };
                     match gemini.chunk(&part, &mut exhausted, shared, blocks, send) {
-                        Gemini::Done => continue,
+                        Gemini::Done => {
+                            rest = after;
+                            continue;
+                        }
                         Gemini::Cancelled => return Ok(()),
                         Gemini::Unavailable(reason) => reason,
                     }
@@ -726,6 +724,7 @@ fn synthesize(
                     if shared.cancelled() {
                         return Ok(());
                     }
+                    rest = after;
                     continue;
                 }
                 ReadVoice::Service(s) => {
@@ -737,7 +736,10 @@ fn synthesize(
                     };
                     match service_chunk(audio, s, &part, shared, blocks) {
                         Ok(()) if shared.cancelled() => return Ok(()),
-                        Ok(()) => continue,
+                        Ok(()) => {
+                            rest = after;
+                            continue;
+                        }
                         Err(reason) => reason,
                     }
                 }
@@ -751,12 +753,21 @@ fn synthesize(
                 });
             };
             at = next;
-            parts.push_front(part);
             let name = voices[at].name();
             send(ReaderEvent::Notice(tr!("reader.takes_over")));
         }
     }
     Ok(())
+}
+
+/// Début de `text` qu'une voix prend en une demande, et ce qui reste après.
+fn split_head(text: &str, max_chars: usize) -> (String, &str) {
+    let head = tts::split_text(text, max_chars)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let end = text.find(&head).map_or(text.len(), |i| i + head.len());
+    (head, text[end..].trim_start())
 }
 
 /// Voix prête à lire, par rang de la chaîne.
@@ -1409,7 +1420,7 @@ mod tests {
         use crate::services::http::testing::{http, serve};
 
         let ok = || http("200 OK", "content-type: audio/pcm\r\n", [0u8; 4]);
-        let (url, requests) = serve(vec![ok(), ok()]);
+        let (url, requests) = serve(vec![ok(), ok(), ok()]);
         let settings = ReadSettings {
             voices: vec![ReadVoice::Service(ServiceVoice {
                 id: "absent".into(),
@@ -1425,7 +1436,7 @@ mod tests {
         };
         let shared = Arc::new(Shared::default());
         let (blocks_tx, _blocks) = mpsc::channel();
-        let text = "Une phrase. ".repeat(250).trim().to_owned();
+        let text = "Une phrase. ".repeat(200).trim().to_owned();
         let chunks = [text.clone()];
         synthesize(None, &chunks, &settings, &shared, &blocks_tx, &|_| {}).unwrap();
         let inputs: Vec<String> = requests
@@ -1435,9 +1446,19 @@ mod tests {
                 body["input"].as_str().unwrap().to_owned()
             })
             .collect();
-        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs.len(), 3);
         assert!(inputs.iter().all(|i| i.chars().count() <= SERVICE_CHARS));
         assert_eq!(inputs.join(" "), text);
+    }
+
+    /// Une voix sans limite reprend d'un bloc ce qu'une autre n'a pas lu.
+    #[test]
+    fn a_passage_is_cut_only_as_much_as_the_voice_needs() {
+        let text = "Un. Deux.\n\nTrois. Quatre.";
+        let (head, rest) = split_head(text, 10);
+        assert_eq!((head.as_str(), rest), ("Un. Deux.", "Trois. Quatre."));
+        let (head, rest) = split_head(text, usize::MAX);
+        assert_eq!((head.as_str(), rest), (text, ""));
     }
 
     #[test]

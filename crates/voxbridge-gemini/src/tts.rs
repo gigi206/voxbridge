@@ -418,7 +418,10 @@ fn pieces(text: &str, max_chars: usize) -> Vec<&str> {
             continue;
         }
         for sentence in split_after(paragraph, |s, i| {
-            s[..i].ends_with(['.', '!', '?', '…']) && s[i..].starts_with(char::is_whitespace)
+            (s[..i].ends_with(['.', '!', '?', '…']) && s[i..].starts_with(char::is_whitespace))
+                // Chinois et japonais : pas d'espace après une phrase.
+                || (s[..i].ends_with(['。', '！', '？'])
+                    && !s[i..].starts_with(['」', '』', '”', '）']))
         }) {
             if sentence.chars().count() <= max_chars {
                 out.push(sentence);
@@ -614,6 +617,10 @@ mod tests {
             ]
         );
         assert_eq!(split_text("abcdefgh", 3), vec!["abc", "def", "gh"]);
+        assert_eq!(
+            split_text("你好。今天好吗？很好。", 6),
+            vec!["你好。", "今天好吗？", "很好。"]
+        );
         // Rien n'est perdu ni dépassé.
         let long = "Phrase numéro un, assez longue. ".repeat(300);
         let chunks = split_text(&long, MAX_CHUNK_CHARS);

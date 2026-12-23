@@ -234,7 +234,8 @@ pub fn unreadable() -> Failure {
     Failure::Other(tr!("services_http.unreadable_answer_from_the_service").into())
 }
 
-fn no_answer_within(timeout: Duration) -> String {
+/// « Pas de réponse en 60 s ».
+pub fn no_answer_within(timeout: Duration) -> String {
     let after = crate::i18n::seconds(timeout.as_secs_f64(), 1);
     tr!("common.no_answer_within")
 }
