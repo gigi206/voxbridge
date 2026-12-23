@@ -16,7 +16,7 @@ use std::time::Duration;
 use voxbridge_core::config::{Lang, SpeakerEngine};
 use voxbridge_core::speakers::{Settled, Turns};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
-use voxbridge_core::transcript::Voice;
+use voxbridge_core::transcript::{Transcript, Voice};
 use voxbridge_media::ReadError;
 use voxbridge_sherpa::asr::{self, AsrModel, Vad, VadEvent};
 use voxbridge_sherpa::diarize::Diarizer;
@@ -289,20 +289,104 @@ impl Ears {
     }
 }
 
-/// Écrit `events` dans la piste de `voices` qui porte la phrase.
-fn write(transcript: &SharedTranscript, voices: &[Voice], events: Vec<SttEvent>) {
-    let mut transcript = lock_transcript(transcript);
-    for event in events {
-        let id = match &event {
-            SttEvent::Final { id, .. } | SttEvent::Original { id, .. } => *id,
-            _ => continue,
+/// Phrases transcrites, par numéro : de quoi les écrire même si leur
+/// traduction n'arrive jamais.
+struct Heard {
+    translating: bool,
+    phrases: Vec<Phrase>,
+}
+
+struct Phrase {
+    voice: Voice,
+    start: f64,
+    end: f64,
+    /// Ce qui a été entendu.
+    text: String,
+    written: bool,
+}
+
+impl Heard {
+    fn new(translating: bool) -> Self {
+        Self {
+            translating,
+            phrases: Vec::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.phrases.len()
+    }
+
+    /// Retient une phrase ; rend son événement, à écrire ou à faire traduire.
+    fn add(&mut self, voice: Voice, range: &Range<usize>, text: &str) -> SttEvent {
+        let (start, end) = (seconds(range.start), seconds(range.end));
+        self.phrases.push(Phrase {
+            voice,
+            start,
+            end,
+            text: text.to_owned(),
+            written: false,
+        });
+        SttEvent::Final {
+            id: self.phrases.len() as u64 - 1,
+            text: text.to_owned(),
+            start: Some(start),
+            end: Some(end),
+            provisional: false,
+        }
+    }
+
+    /// Écrit les phrases que rendent `events`, traduites ou non.
+    fn write(&mut self, transcript: &SharedTranscript, events: Vec<SttEvent>) {
+        let mut transcript = lock_transcript(transcript);
+        for event in events {
+            if let SttEvent::Final { id, text, .. } = event {
+                self.put(&mut transcript, id as usize, text);
+            }
+        }
+    }
+
+    /// Écrit telles qu'entendues les phrases que personne n'a rendues ; leur
+    /// nombre.
+    fn write_rest(&mut self, transcript: &SharedTranscript) -> usize {
+        let mut transcript = lock_transcript(transcript);
+        let mut left = 0;
+        for i in 0..self.phrases.len() {
+            if !self.phrases[i].written {
+                left += 1;
+                self.put(&mut transcript, i, String::new());
+            }
+        }
+        left
+    }
+
+    /// Écrit la phrase `i` avec `text` (vide : ce qui a été entendu) ; une
+    /// traduction garde toujours son texte d'origine à côté.
+    fn put(&mut self, transcript: &mut Transcript, i: usize, text: String) {
+        let Some(phrase) = self.phrases.get_mut(i) else {
+            return;
         };
-        if let Some(&voice) = voices.get(id as usize) {
-            let at = match &event {
-                SttEvent::Final { end: Some(end), .. } => *end,
-                _ => 0.0,
+        phrase.written = true;
+        let id = i as u64;
+        let text = if text.trim().is_empty() {
+            phrase.text.clone()
+        } else {
+            text
+        };
+        let written = SttEvent::Final {
+            id,
+            text,
+            start: Some(phrase.start),
+            end: Some(phrase.end),
+            provisional: false,
+        };
+        transcript.apply(phrase.voice, &written, phrase.end);
+        if self.translating {
+            let original = SttEvent::Original {
+                id,
+                text: phrase.text.clone(),
             };
-            transcript.apply(voice, &event, at);
+            transcript.apply(phrase.voice, &original, phrase.end);
         }
     }
 }
@@ -397,9 +481,10 @@ fn transcribe(
         .flat_map(|(i, r)| ears.groups(&r.phrases).into_iter().map(move |g| (i, g)))
         .collect();
     order.sort_by_key(|(i, g)| (reads[*i].phrases[g.start].start, *i));
-    // Voix de chaque phrase écrite, par son numéro.
-    let mut voices: Vec<Voice> = Vec::new();
+    let mut said = Heard::new(translator.is_some());
     let (mut done, mut failures, mut lost) = (0, 0, 0);
+    // L'écoute abandonnée : ce qui est transcrit s'écrit quand même.
+    let mut gave_up = None;
     for (i, group) in order {
         if cancelled() {
             break;
@@ -415,23 +500,15 @@ fn transcribe(
                 phrases
                     .into_iter()
                     .filter(|(_, text)| !text.trim().is_empty())
-                    .map(|(range, text)| {
-                        voices.push(read.voice);
-                        SttEvent::Final {
-                            id: voices.len() as u64 - 1,
-                            text: text.trim().to_owned(),
-                            start: Some(seconds(range.start)),
-                            end: Some(seconds(range.end)),
-                            provisional: false,
-                        }
-                    })
+                    .map(|(range, text)| said.add(read.voice, &range, text.trim()))
                     .collect()
             }
             Err(e) => {
                 failures += 1;
                 lost += size;
                 if failures == GIVE_UP {
-                    return Err(e);
+                    gave_up = Some(e);
+                    break;
                 }
                 report(Progress::Notice(e));
                 Vec::new()
@@ -440,35 +517,72 @@ fn transcribe(
         match &translator {
             Some(translator) => {
                 translator.feed(events);
-                write(transcript, &voices, translator.poll());
+                said.write(transcript, translator.poll());
             }
-            None => write(transcript, &voices, events),
+            None => said.write(transcript, events),
         }
     }
-    if lost > 0 {
+    if lost > 0 && gave_up.is_none() {
         report(Progress::Notice(tr!("analyze.sentences_not_transcribed")));
     }
-    let written = voices.len();
     if let Some(translator) = translator {
         report(Progress::Translating);
         let failed = translator.failure();
-        write(
+        said.write(
             transcript,
-            &voices,
             translator.finish_unless(TRANSLATION_LIMIT, cancelled),
         );
-        if failed.get().is_some() {
+        // Trop long, arrêt, panne : rien ne se perd.
+        let left = said.write_rest(transcript);
+        if left > 0 || failed.get().is_some() {
             report(Progress::Notice(
                 tr!("common.part_of_it_could_not_be").to_owned(),
             ));
         }
     }
-    Ok(written)
+    gave_up.map_or(Ok(said.len()), Err)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La traduction d'une phrase n'arrive pas (délai, arrêt, panne) : elle
+    /// s'écrit dans sa langue, à sa place, et « Moi » la garde.
+    #[test]
+    fn a_sentence_is_written_even_if_its_translation_never_comes() {
+        let transcript = SharedTranscript::default();
+        lock_transcript(&transcript).open(Voice::Me, true);
+        let mut said = Heard::new(true);
+        for (i, text) in ["un", "deux", "trois"].into_iter().enumerate() {
+            let at = i * STT_RATE as usize;
+            said.add(Voice::Me, &(at..at + STT_RATE as usize), text);
+        }
+        let translated = SttEvent::Final {
+            id: 1,
+            text: "two".into(),
+            start: None,
+            end: None,
+            provisional: false,
+        };
+        said.write(&transcript, vec![translated]);
+        assert_eq!(said.write_rest(&transcript), 2);
+        assert_eq!(said.len(), 3);
+        let transcript = lock_transcript(&transcript);
+        let got: Vec<_> = transcript
+            .entries()
+            .iter()
+            .map(|e| (e.text.as_str(), e.mine()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("un", Some("un")),
+                ("two", Some("deux")),
+                ("trois", Some("trois")),
+            ]
+        );
+    }
 
     #[test]
     fn the_other_voices_files_become_one_sound() {
