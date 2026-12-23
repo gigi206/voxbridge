@@ -14,6 +14,7 @@
 //! siwis 22,05 kHz) : il est rouvert quand elle change.
 
 use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
@@ -207,6 +208,10 @@ impl ReadSettings {
     }
 }
 
+/// Texte d'une demande à la voix d'un service au plus : OpenAI refuse au-delà
+/// de 4 096 caractères, et un passage plus court arrive aussi plus vite.
+const SERVICE_CHARS: usize = 2_000;
+
 impl ReadVoice {
     fn of(step: &catalog::Step, pick: &Pick, lang: &Lang, services: &[ServiceConfig]) -> Self {
         let voice = step.voice_or_default(pick, services);
@@ -271,6 +276,14 @@ impl ReadVoice {
                 let why = tr!("reader.doesnt_read_aloud");
                 Self::Unavailable { name, why }
             }
+        }
+    }
+
+    /// Texte que cette voix accepte en une demande.
+    fn max_chars(&self) -> usize {
+        match self {
+            Self::Service(_) => SERVICE_CHARS,
+            _ => usize::MAX,
         }
     }
 
@@ -680,13 +693,23 @@ fn synthesize(
             index: i + 1,
             total: chunks.len(),
         });
-        loop {
+        // Le passage, redécoupé pour une voix qui n'en prend pas tant ; un
+        // relais reprend au morceau refusé, pas au début du passage.
+        let mut parts = VecDeque::from([chunk.clone()]);
+        while let Some(part) = parts.pop_front() {
+            let limit = voices[at].max_chars();
+            if part.chars().count() > limit {
+                for shorter in tts::split_text(&part, limit).into_iter().rev() {
+                    parts.push_front(shorter);
+                }
+                continue;
+            }
             let reason = match &voices[at] {
                 ReadVoice::Gemini { model, voice } => {
                     let key = api_key.unwrap_or_default();
                     let gemini = GeminiVoice { key, model, voice };
-                    match gemini.chunk(chunk, &mut exhausted, shared, blocks, send) {
-                        Gemini::Done => break,
+                    match gemini.chunk(&part, &mut exhausted, shared, blocks, send) {
+                        Gemini::Done => continue,
                         Gemini::Cancelled => return Ok(()),
                         Gemini::Unavailable(reason) => reason,
                     }
@@ -699,11 +722,11 @@ fn synthesize(
                     let Some(Loaded::Local(voice)) = loaded[at].as_mut() else {
                         unreachable!("voix chargée juste avant");
                     };
-                    local_chunk(voice, chunk, shared, blocks)?;
+                    local_chunk(voice, &part, shared, blocks)?;
                     if shared.cancelled() {
                         return Ok(());
                     }
-                    break;
+                    continue;
                 }
                 ReadVoice::Service(s) => {
                     let Loaded::Service(audio) = loaded[at].get_or_insert_with(|| {
@@ -712,9 +735,9 @@ fn synthesize(
                     }) else {
                         unreachable!("service prêt juste avant");
                     };
-                    match service_chunk(audio, s, chunk, shared, blocks) {
+                    match service_chunk(audio, s, &part, shared, blocks) {
                         Ok(()) if shared.cancelled() => return Ok(()),
-                        Ok(()) => break,
+                        Ok(()) => continue,
                         Err(reason) => reason,
                     }
                 }
@@ -728,6 +751,7 @@ fn synthesize(
                 });
             };
             at = next;
+            parts.push_front(part);
             let name = voices[at].name();
             send(ReaderEvent::Notice(tr!("reader.takes_over")));
         }
@@ -1376,6 +1400,44 @@ mod tests {
             sent.contains("\"voice\":\"nova\"") && sent.contains("\"model\":\"vif\""),
             "{sent}"
         );
+    }
+
+    /// Un passage trop long pour un service lui arrive en plusieurs demandes,
+    /// sans rien perdre.
+    #[test]
+    fn a_service_gets_a_long_passage_in_several_requests() {
+        use crate::services::http::testing::{http, serve};
+
+        let ok = || http("200 OK", "content-type: audio/pcm\r\n", [0u8; 4]);
+        let (url, requests) = serve(vec![ok(), ok()]);
+        let settings = ReadSettings {
+            voices: vec![ReadVoice::Service(ServiceVoice {
+                id: "absent".into(),
+                address: url,
+                model: "tts".into(),
+                voice: "nova".into(),
+                name: "tts".into(),
+                keyless: true,
+            })],
+            output: None,
+            chunk_chars: tts::MAX_CHUNK_CHARS,
+            words: Vec::new(),
+        };
+        let shared = Arc::new(Shared::default());
+        let (blocks_tx, _blocks) = mpsc::channel();
+        let text = "Une phrase. ".repeat(250).trim().to_owned();
+        let chunks = [text.clone()];
+        synthesize(None, &chunks, &settings, &shared, &blocks_tx, &|_| {}).unwrap();
+        let inputs: Vec<String> = requests
+            .try_iter()
+            .map(|r| {
+                let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+                body["input"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(inputs.len(), 2);
+        assert!(inputs.iter().all(|i| i.chars().count() <= SERVICE_CHARS));
+        assert_eq!(inputs.join(" "), text);
     }
 
     #[test]
