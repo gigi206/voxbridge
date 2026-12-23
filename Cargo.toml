@@ -48,7 +48,8 @@ proc-macro2 = "1.0.107"
 quote = "1.0.47"
 syn = { version = "2.0.119", features = ["full"] }
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
-keyring = "4.2.0"
+keyring-core = "1.0.1"
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
 directories = "6.0.0"
 ureq = "3.4.2"
 sha2 = "0.11.1"

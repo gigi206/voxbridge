@@ -4,7 +4,12 @@
 //! développement avec mise ; `VOXBRIDGE_TRIAGE_API_KEY`) ; pour les services
 //! déclarés, le trousseau seulement. Jamais écrites dans un fichier.
 
+use std::sync::{Arc, Mutex};
+
+use keyring_core::api::CredentialStoreApi;
 use voxbridge_core::config;
+use voxbridge_core::sync::LockExt;
+use zbus_secret_service_keyring_store::Store;
 
 const SERVICE: &str = "voxbridge";
 const USER: &str = "gemini-api-key";
@@ -83,25 +88,52 @@ pub fn env_key_present() -> bool {
     env_key(ENV).is_some()
 }
 
-/// L'entrée de `user`. Trousseau qui ne s'est pas ouvert : sa vraie cause (la
-/// bibliothèque dirait seulement qu'elle n'en a pas).
-fn entry(user: &str) -> Result<keyring::Entry, String> {
-    if let Err(e) = keyring::Entry::store_status() {
-        return Err(e.to_string());
+/// `op` sur le magasin gardé dans `kept`, ouvert par `open` au besoin. Ni un
+/// échec d'ouverture ni un magasin en défaut ne sont gardés : l'essai suivant
+/// (« Réessayer ») rouvre.
+fn through<S, T>(
+    kept: &Mutex<Option<Arc<S>>>,
+    open: impl FnOnce() -> keyring_core::Result<Arc<S>>,
+    op: impl FnOnce(&S) -> keyring_core::Result<T>,
+) -> keyring_core::Result<T> {
+    let had = kept.locked().clone();
+    let store = match had {
+        Some(store) => store,
+        // Hors du verrou : l'ouverture peut attendre un mot de passe.
+        None => {
+            let store = open()?;
+            *kept.locked() = Some(store.clone());
+            store
+        }
+    };
+    let done = op(&store);
+    if !matches!(done, Ok(_) | Err(keyring_core::Error::NoEntry)) {
+        *kept.locked() = None;
     }
-    keyring::Entry::new(SERVICE, user).map_err(|e| e.to_string())
+    done
+}
+
+/// `op` sur l'entrée de `user` dans le trousseau du système (Secret Service).
+fn with_entry<T>(
+    user: &str,
+    op: impl FnOnce(&keyring_core::Entry) -> keyring_core::Result<T>,
+) -> keyring_core::Result<T> {
+    static KEPT: Mutex<Option<Arc<Store>>> = Mutex::new(None);
+    through(&KEPT, Store::new, |store| {
+        op(&store.build(SERVICE, user, None)?)
+    })
 }
 
 fn keyring_key(user: &str) -> Result<Option<String>, String> {
-    answered(entry(user)?.get_password())
+    answered(with_entry(user, |e| e.get_password()))
 }
 
 /// Seule l'entrée qui n'existe pas (ou vide) est une clé absente : toute autre
 /// erreur laisse la question ouverte.
-fn answered(read: keyring::Result<String>) -> Result<Option<String>, String> {
+fn answered(read: keyring_core::Result<String>) -> Result<Option<String>, String> {
     match read {
         Ok(key) => Ok(Some(key).filter(|k| !k.trim().is_empty())),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -152,14 +184,12 @@ pub fn delete_service_key(id: &str) -> Result<(), String> {
 }
 
 fn save(user: &str, key: &str) -> Result<(), String> {
-    entry(user)?
-        .set_password(key.trim())
-        .map_err(|e| e.to_string())
+    with_entry(user, |e| e.set_password(key.trim())).map_err(|e| e.to_string())
 }
 
 fn delete(user: &str) -> Result<(), String> {
-    match entry(user)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+    match with_entry(user, |e| e.delete_credential()) {
+        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -168,14 +198,32 @@ fn delete(user: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// Un trousseau qui ne s'est pas ouvert, ou tombé en défaut, est rouvert à
+    /// l'essai suivant ; une clé absente ne le remet pas en cause.
+    #[test]
+    fn a_store_that_failed_is_opened_again() {
+        use keyring_core::Error;
+        let kept: Mutex<Option<Arc<u8>>> = Mutex::new(None);
+        let down = || Err(Error::NoDefaultStore);
+        let read = |store: &u8| Ok(*store);
+        assert!(through(&kept, down, read).is_err());
+        assert_eq!(through(&kept, || Ok(Arc::new(1)), read).unwrap(), 1);
+        assert_eq!(through(&kept, || Ok(Arc::new(2)), read).unwrap(), 1);
+        let absent = through(&kept, down, |_| Err::<(), _>(Error::NoEntry));
+        assert!(absent.is_err() && kept.locked().is_some());
+        let locked = Error::NoStorageAccess("verrouillé".into());
+        assert!(through(&kept, down, |_| Err::<(), _>(locked)).is_err());
+        assert!(kept.locked().is_none());
+    }
+
     #[test]
     fn only_a_missing_entry_is_an_absent_key() {
         assert_eq!(answered(Ok("abc".into())), Ok(Some("abc".into())));
         assert_eq!(answered(Ok("  ".into())), Ok(None));
-        assert_eq!(answered(Err(keyring::Error::NoEntry)), Ok(None));
-        let locked = keyring::Error::NoStorageAccess("verrouillé".into());
+        assert_eq!(answered(Err(keyring_core::Error::NoEntry)), Ok(None));
+        let locked = keyring_core::Error::NoStorageAccess("verrouillé".into());
         assert!(answered(Err(locked)).is_err());
-        assert!(answered(Err(keyring::Error::NoDefaultStore)).is_err());
+        assert!(answered(Err(keyring_core::Error::NoDefaultStore)).is_err());
     }
 
     #[test]

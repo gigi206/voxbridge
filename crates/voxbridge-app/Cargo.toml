@@ -25,7 +25,8 @@ clap.workspace = true
 ctrlc = { version = "3.5.2", features = ["termination"] }
 rtrb.workspace = true
 eframe.workspace = true
-keyring.workspace = true
+keyring-core.workspace = true
+zbus-secret-service-keyring-store.workspace = true
 directories.workspace = true
 toml.workspace = true
 serde_json.workspace = true
