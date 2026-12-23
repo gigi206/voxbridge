@@ -62,37 +62,29 @@ impl DirectLinks {
             .filter(|(_, p)| p.node == our && !p.output)
             .map(|(id, p)| (*id, p.channel.as_str()))
             .collect();
-        for (out_id, port) in ports
+        let outputs: Vec<(u32, &str)> = ports
             .iter()
             .filter(|(_, p)| p.output && !p.monitor && apps.contains(&p.node))
-        {
-            let same_channel: Vec<u32> = inputs
-                .iter()
-                .filter(|(_, c)| *c == port.channel)
-                .map(|(id, _)| *id)
-                .collect();
-            // Mono ou canal inconnu : vers les deux canaux.
-            let targets = if same_channel.is_empty() {
-                inputs.iter().map(|(id, _)| *id).collect()
-            } else {
-                same_channel
+            .map(|(id, p)| (*id, p.channel.as_str()))
+            .collect();
+        for (out_id, input) in pairs(&inputs, &outputs) {
+            if self.links.contains_key(&(out_id, input)) {
+                continue;
+            }
+            let Some(port) = ports.get(&out_id) else {
+                continue;
             };
-            for input in targets {
-                if self.links.contains_key(&(*out_id, input)) {
-                    continue;
-                }
-                if let Ok(link) = core.create_object::<pw::link::Link>(
-                    "link-factory",
-                    &properties! {
-                        "link.output.node" => port.node.to_string(),
-                        "link.output.port" => out_id.to_string(),
-                        "link.input.node" => our.to_string(),
-                        "link.input.port" => input.to_string(),
-                        "object.linger" => "false",
-                    },
-                ) {
-                    self.links.insert((*out_id, input), link);
-                }
+            if let Ok(link) = core.create_object::<pw::link::Link>(
+                "link-factory",
+                &properties! {
+                    "link.output.node" => port.node.to_string(),
+                    "link.output.port" => out_id.to_string(),
+                    "link.input.node" => our.to_string(),
+                    "link.input.port" => input.to_string(),
+                    "object.linger" => "false",
+                },
+            ) {
+                self.links.insert((out_id, input), link);
             }
         }
     }
@@ -109,6 +101,31 @@ impl DirectLinks {
     pub(crate) fn clear(&mut self) {
         self.links.clear();
     }
+}
+
+/// Liens voulus, (sortie, entrée), entre les ports `(id, canal)`.
+fn pairs(inputs: &[(u32, &str)], outputs: &[(u32, &str)]) -> Vec<(u32, u32)> {
+    let mut pairs = Vec::new();
+    // Nos entrées arrivent une à une : relier avant de les avoir toutes
+    // enverrait un canal sur l'autre.
+    if inputs.len() < CHANNELS {
+        return pairs;
+    }
+    for (out, channel) in outputs {
+        let same_channel: Vec<u32> = inputs
+            .iter()
+            .filter(|(_, c)| c == channel)
+            .map(|(id, _)| *id)
+            .collect();
+        // Mono ou canal inconnu : vers les deux canaux.
+        let targets = if same_channel.is_empty() {
+            inputs.iter().map(|(id, _)| *id).collect()
+        } else {
+            same_channel
+        };
+        pairs.extend(targets.into_iter().map(|input| (*out, input)));
+    }
+    pairs
 }
 
 /// Flux de sortie audio de l'application `app` (jamais voxbridge lui-même).
@@ -216,5 +233,24 @@ impl Drop for SubtitleCapture {
     fn drop(&mut self) {
         // Liens retirés avant le flux.
         self.links.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nos deux ports d'entrée arrivent un par un : avec un seul, le canal
+    /// droit de l'application irait aussi à gauche, et y resterait.
+    #[test]
+    fn nothing_is_linked_until_both_inputs_are_there() {
+        let app = [(10, "FL"), (11, "FR")];
+        assert_eq!(pairs(&[(1, "FL")], &app), []);
+        assert_eq!(pairs(&[(1, "FL"), (2, "FR")], &app), [(10, 1), (11, 2)]);
+        // Mono : vers les deux canaux.
+        assert_eq!(
+            pairs(&[(1, "FL"), (2, "FR")], &[(10, "MONO")]),
+            [(10, 1), (10, 2)]
+        );
     }
 }
