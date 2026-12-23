@@ -79,8 +79,9 @@ pub fn summary(t: &Transcript) -> Option<Request> {
     request(t, SUMMARY)
 }
 
-/// Question sur la conversation. Un nom donné à une voix y est remplacé par
-/// son nom neutre : les noms donnés ne partent jamais en ligne.
+/// Question sur la conversation. Les noms donnés aux voix, et leurs parties
+/// ([`name_parts`]), y sont remplacés par les noms neutres. Le texte de la
+/// conversation part tel quel, noms prononcés compris.
 pub fn question(t: &Transcript, question: &str) -> Option<Request> {
     let question = question.trim();
     if question.is_empty() {
@@ -118,10 +119,18 @@ fn request(t: &Transcript, task: &str) -> Option<Request> {
     Some(Request { prompt, lines })
 }
 
-/// Ce qui désigne une voix nommée, et ses noms neutres (plusieurs voix peuvent
-/// répondre au même), les plus longs d'abord : le nom entier, et chacune de ses
-/// parties (« Paul » pour « Paul Martin »).
-fn given_names(t: &Transcript) -> Vec<(String, String)> {
+/// Ce qui désigne une voix nommée.
+struct Given {
+    name: String,
+    /// Noms neutres, reliés par « et » : plusieurs voix peuvent répondre au même.
+    neutral: String,
+    /// Reconnu aussi écrit sans majuscule ([`name_parts`]).
+    any_case: bool,
+}
+
+/// Ce qui désigne les voix nommées, les plus longs d'abord : le nom entier de
+/// chacune, et chacune de ses parties (« Paul » pour « Paul Martin »).
+fn given_names(t: &Transcript) -> Vec<Given> {
     let label = Voice::Them.label();
     let voices = t.speakers(Voice::Them);
     let named: Vec<(&str, String)> = (1..=voices)
@@ -136,32 +145,37 @@ fn given_names(t: &Transcript) -> Vec<(String, String)> {
         })
         .collect();
     let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-    let add = |out: &mut Vec<(String, String)>, name: &str, neutral: &str| match out
+    let add = |out: &mut Vec<Given>, name: &str, neutral: &str, any_case: bool| match out
         .iter_mut()
-        .find(|(g, _)| same(g, name))
+        .find(|g| same(&g.name, name))
     {
-        Some((_, all)) => {
-            if all.split(" et ").all(|n| n != neutral) {
-                all.push_str(&format!(" et {neutral}"));
+        Some(g) => {
+            if g.neutral.split(" et ").all(|n| n != neutral) {
+                g.neutral.push_str(&format!(" et {neutral}"));
             }
+            g.any_case |= any_case;
         }
-        None => out.push((name.to_owned(), neutral.to_owned())),
+        None => out.push(Given {
+            name: name.to_owned(),
+            neutral: neutral.to_owned(),
+            any_case,
+        }),
     };
     let mut out = Vec::new();
     for (name, neutral) in &named {
-        add(&mut out, name, neutral);
+        add(&mut out, name, neutral, true);
     }
     // Le nom entier d'une voix passe avant une partie de celui d'une autre.
     let mut some = Vec::new();
     for (name, neutral) in &named {
-        for part in name_parts(name) {
-            if !out.iter().any(|(g, _)| same(g, part)) {
-                add(&mut some, part, neutral);
+        for (part, any_case) in name_parts(name) {
+            if !out.iter().any(|g| same(&g.name, part)) {
+                add(&mut some, part, neutral, any_case);
             }
         }
     }
     out.append(&mut some);
-    out.sort_by_key(|(name, _)| std::cmp::Reverse(name.chars().count()));
+    out.sort_by_key(|g| std::cmp::Reverse(g.name.chars().count()));
     out
 }
 
@@ -208,10 +222,25 @@ const NOT_A_NAME: [&str; 39] = [
     "of",
 ];
 
+/// Mots de liaison : écrits en minuscules, ils ne désignent personne (« Paul
+/// et Marie »). Avec une majuscule, certains sont des noms (An, Do, Son).
+const LINKING_WORDS: &[&str] = &[
+    "alla", "am", "an", "and", "as", "at", "au", "auf", "aus", "aux", "avec", "bei", "by", "car",
+    "ce", "ces", "cette", "chez", "com", "con", "dans", "dei", "delle", "dem", "die", "do", "ein",
+    "eine", "em", "en", "et", "for", "fra", "from", "für", "gli", "her", "his", "il", "im", "in",
+    "las", "leur", "lo", "los", "ma", "mais", "mes", "mit", "mon", "my", "na", "ni", "no", "nos",
+    "notre", "oder", "on", "or", "os", "ou", "our", "par", "para", "per", "por", "pour", "sa",
+    "sans", "sem", "ses", "sin", "sob", "sobre", "son", "sous", "su", "sur", "ta", "tes", "their",
+    "to", "ton", "tra", "um", "uma", "un", "una", "und", "une", "uno", "vom", "vos", "votre",
+    "with", "your", "zu", "zum", "zur",
+];
+
 /// Parties d'un nom : ses mots, et ceux d'un mot composé (« Jean-Pierre »,
-/// « d'Arc »). Dans un nom écrit avec des majuscules, un mot en minuscules
-/// n'en est pas une (« Chef de projet » : « Chef » seulement).
-fn name_parts(name: &str) -> impl Iterator<Item = &str> {
+/// « d'Arc »), chacune avec « reconnue aussi sans majuscule ». Dans un nom qui
+/// porte des majuscules, un mot en minuscules n'est reconnu que s'il en prend
+/// une dans le texte : « Paul martin » fait remplacer « Martin », « Chef de
+/// projet » laisse « le projet ».
+fn name_parts(name: &str) -> impl Iterator<Item = (&str, bool)> {
     let capitalized = name.chars().any(char::is_uppercase);
     name.split_whitespace()
         .flat_map(|word| {
@@ -219,12 +248,15 @@ fn name_parts(name: &str) -> impl Iterator<Item = &str> {
             let inner = word.split(['-', '\'', '’']).filter(move |p| *p != word);
             std::iter::once(word).chain(inner)
         })
-        .filter(move |p| {
-            p.chars().count() >= 2
+        .filter_map(move |p| {
+            let lowercase = p.starts_with(char::is_lowercase);
+            let word = p.to_lowercase();
+            let named = p.chars().count() >= 2
                 && p.chars().any(char::is_alphabetic)
-                && !(capitalized && p.starts_with(char::is_lowercase))
-                && !NOT_A_NAME.contains(&p.to_lowercase().as_str())
-                && !p.eq_ignore_ascii_case(Voice::Them.label())
+                && !NOT_A_NAME.contains(&word.as_str())
+                && !(lowercase && LINKING_WORDS.contains(&word.as_str()))
+                && !p.eq_ignore_ascii_case(Voice::Them.label());
+            named.then_some((p, !(capitalized && lowercase)))
         })
 }
 
@@ -264,8 +296,8 @@ fn without_names(t: &Transcript, text: &str) -> String {
     while let Some(c) = rest.chars().next() {
         let found = names
             .iter()
-            .filter(|_| !(in_word && joins(c)))
-            .find_map(|(name, neutral)| Some((starts_with_name(rest, name)?, neutral)));
+            .filter(|g| !(in_word && joins(c)) && (g.any_case || !c.is_lowercase()))
+            .find_map(|g| Some((starts_with_name(rest, &g.name)?, &g.neutral)));
         match found {
             Some((len, neutral)) => {
                 out.push_str(neutral);
@@ -519,16 +551,18 @@ mod tests {
         assert!(!summary(&t).unwrap().prompt.contains("Alex"));
     }
 
+    /// La question `q` telle qu'elle part, les deux voix nommées.
+    fn asked(first: &str, second: &str, q: &str) -> String {
+        let mut t = conversation();
+        t.name_speaker(Voice::Them, 1, first);
+        t.name_speaker(Voice::Them, 2, second);
+        without_names(&t, q)
+    }
+
     /// Une partie du nom suffit à désigner quelqu'un : elle ne part pas non
     /// plus, même au milieu d'une phrase sans espaces.
     #[test]
     fn a_part_of_a_given_name_is_never_sent_either() {
-        let asked = |first: &str, second: &str, q: &str| {
-            let mut t = conversation();
-            t.name_speaker(Voice::Them, 1, first);
-            t.name_speaker(Voice::Them, 2, second);
-            without_names(&t, q)
-        };
         let one = "Interlocuteur 1";
         let both = "Interlocuteur 1 et Interlocuteur 2";
         assert_eq!(
@@ -556,6 +590,57 @@ mod tests {
             format!("{one}は何と言った？{one}さんは？")
         );
         assert_eq!(asked("Ali", "", "Alice et Ali"), format!("Alice et {one}"));
+    }
+
+    /// Un mot écrit en minuscules dans un nom qui porte des majuscules n'est
+    /// remplacé que s'il en prend une.
+    #[test]
+    fn a_lowercase_word_of_a_name_needs_a_capital() {
+        let one = "Interlocuteur 1";
+        let both = "Interlocuteur 1 et Interlocuteur 2";
+        assert_eq!(
+            asked("Paul martin", "", "Martin, MARTIN, martin"),
+            format!("{one}, {one}, martin")
+        );
+        assert_eq!(asked("paul Martin", "", "Paul ?"), format!("{one} ?"));
+        assert_eq!(
+            asked("Jean-pierre Durand", "", "Et Pierre ?"),
+            format!("Et {one} ?")
+        );
+        assert_eq!(asked("Jeanne d'arc", "", "d'Arc"), format!("d'{one}"));
+        // En tête de phrase, « Projet » est remplacé aussi.
+        assert_eq!(
+            asked("Chef de projet", "", "Projet ou projet"),
+            format!("{one} ou projet")
+        );
+        // Sans aucune majuscule dans le nom, rien à distinguer.
+        assert_eq!(
+            asked("paul martin", "", "Martin ou martin"),
+            format!("{one} ou {one}")
+        );
+        // Avec une majuscule dans le nom d'une autre voix : sous toute forme.
+        assert_eq!(
+            asked("Paul martin", "Martin Durand", "martin, Martin"),
+            format!("{both}, {both}")
+        );
+    }
+
+    #[test]
+    fn a_linking_word_of_a_name_names_nobody() {
+        let one = "Interlocuteur 1";
+        assert_eq!(
+            asked("Paul et Marie", "", "Et Marie ?"),
+            format!("Et {one} ?")
+        );
+        assert_eq!(
+            asked("paul et marie", "", "marie et paul"),
+            format!("{one} et {one}")
+        );
+        // Avec une majuscule, le même mot peut être un nom.
+        assert_eq!(
+            asked("An Nguyen", "", "Que veut An ?"),
+            format!("Que veut {one} ?")
+        );
     }
 
     #[test]
