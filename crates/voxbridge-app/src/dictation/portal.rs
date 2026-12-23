@@ -328,6 +328,26 @@ static HANDS: Mutex<Hands> = Mutex::new(Hands {
     released_at: None,
 });
 
+/// Attend `future`, qui peut dépendre d'une réponse à une fenêtre de GNOME,
+/// sans cesser d'écouter les commandes : `None` si `Quit` arrive avant. Les
+/// autres commandes sont gardées pour la suite, dans l'ordre.
+async fn unless_quit<T>(
+    future: impl Future<Output = T>,
+    rx: &mut tmpsc::UnboundedReceiver<Cmd>,
+    later: &mut VecDeque<Cmd>,
+) -> Option<T> {
+    let mut future = std::pin::pin!(future);
+    loop {
+        tokio::select! {
+            done = &mut future => return Some(done),
+            cmd = rx.recv() => match cmd {
+                Some(Cmd::Quit) | None => return None,
+                Some(cmd) => later.push_back(cmd),
+            },
+        }
+    }
+}
+
 type Signals<T> = Pin<Box<dyn Stream<Item = T>>>;
 
 async fn next<T>(stream: &mut Option<Signals<T>>) -> Option<T> {
@@ -354,8 +374,13 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
             "dictation_portal.registering_the_app"
         )));
     }
+    // Commandes arrivées pendant une attente.
+    let mut later = VecDeque::new();
     let (mut activated, mut deactivated, mut changed, _session) = if shortcut {
-        match bind_shortcuts().await {
+        let Some(bound) = unless_quit(bind_shortcuts(), &mut rx, &mut later).await else {
+            return;
+        };
+        match bound {
             Ok((triggers, activated, deactivated, changed, session)) => {
                 send(PortalEvent::ShortcutsReady(triggers));
                 (
@@ -396,9 +421,18 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
             HANDS.locked().set(pressed, Instant::now());
         }
         tokio::select! {
-            cmd = rx.recv() => match cmd {
+            cmd = async {
+                match later.pop_front() {
+                    Some(cmd) => Some(cmd),
+                    None => rx.recv().await,
+                }
+            } => match cmd {
                 Some(Cmd::Authorize) => {
-                    send(PortalEvent::Authorization(authorize(&send).await));
+                    let Some(done) = unless_quit(authorize(&send), &mut rx, &mut later).await
+                    else {
+                        break;
+                    };
+                    send(PortalEvent::Authorization(done));
                 }
                 Some(Cmd::Type(text)) => waiting.push_back(text),
                 Some(Cmd::Quit) | None => break,
@@ -652,6 +686,21 @@ async fn type_text(text: &str, send: &impl Fn(PortalEvent)) -> Result<(usize, Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fenêtre de GNOME sans réponse : quitter n'attend pas, le reste est
+    /// gardé.
+    #[tokio::test]
+    async fn quitting_does_not_wait_for_an_unanswered_window() {
+        let (tx, mut rx) = tmpsc::unbounded_channel();
+        let mut later = VecDeque::new();
+        let _ = tx.send(Cmd::Type("bonjour".into()));
+        let _ = tx.send(Cmd::Quit);
+        let never = std::future::pending::<()>();
+        assert_eq!(unless_quit(never, &mut rx, &mut later).await, None);
+        assert!(matches!(later.pop_front(), Some(Cmd::Type(t)) if t == "bonjour"));
+        // Réponse arrivée : rendue, rien n'est perdu.
+        assert_eq!(unless_quit(async { 7 }, &mut rx, &mut later).await, Some(7));
+    }
 
     /// Rien n'est tapé raccourci tenu, ni juste après son relâchement.
     #[test]
