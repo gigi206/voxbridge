@@ -95,6 +95,12 @@ pub(crate) fn speech_lost(secs: f64) -> String {
     tr!("gemini_wording.gemini_s_of_speech_lost_outage")
 }
 
+/// Un tour resté sans texte.
+pub(crate) fn no_text(secs: f64) -> String {
+    let n = number(secs, 0);
+    tr!("gemini_wording.gemini_no_text_for_s_of_speech")
+}
+
 /// Aucune réponse depuis le début du tour ; puis reconnexion (`wait` : `None`)
 /// ou nouvel essai plus tard.
 pub(crate) fn stalled_turn(stall: Duration, wait: Option<Duration>) -> String {

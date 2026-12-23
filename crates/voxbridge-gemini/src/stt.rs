@@ -469,6 +469,7 @@ impl Worker {
                     base: first as f64 / f64::from(STT_RATE),
                     opened: Instant::now(),
                 });
+                self.rotate = false;
                 self.idle_since = Instant::now();
                 match self.mode {
                     Mode::Subtitles => self.flush_audio(false).await,
@@ -521,11 +522,35 @@ impl Worker {
         let Ok(parsed) = ServerMessage::parse(&text) else {
             return;
         };
+        // Google va fermer la connexion : la quitter entre deux phrases.
+        if parsed.go_away.is_some() {
+            self.rotate = true;
+        }
         for item in incoming(&parsed) {
             match self.mode {
                 Mode::Subtitles => self.subtitle_item(item).await,
                 Mode::Dictation => self.dictation_item(item),
             }
+        }
+        if self.rotate && self.conn.is_some() && self.between_sentences() {
+            match self.mode {
+                Mode::Subtitles => self.rotate_session().await,
+                // La prochaine s'ouvrira au prochain appui.
+                Mode::Dictation => {
+                    self.rotate = false;
+                    self.hang_up().await;
+                }
+            }
+        }
+    }
+
+    /// Aucune phrase ni aucun appui en cours.
+    fn between_sentences(&self) -> bool {
+        match self.mode {
+            Mode::Subtitles => {
+                self.seg_start.is_none() && self.seg_text.is_empty() && self.seg_interim.is_empty()
+            }
+            Mode::Dictation => self.utterance.is_none(),
         }
     }
 

@@ -43,6 +43,8 @@ const KEEP: usize = KEEP_SECONDS * RATE;
 /// à chaque `activityStart` en 10 ms (`voiceActivity`), bruit sans texte
 /// compris (sonde du 2026-10-21) ; le tour repart sur une nouvelle connexion.
 const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// Tour assez long pour que son texte absent soit signalé (3 s).
+const NOTICED: usize = 3 * RATE;
 
 /// Ce que la file demande au pilote réseau.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +60,11 @@ pub(crate) enum Action {
     Stalled {
         wait: Option<Duration>,
     },
+    /// Texte d'un tour jamais venu : connexion à lâcher, un texte en retard
+    /// serait pris pour celui du tour suivant.
+    Abandon,
+    /// Google va la fermer : connexion à quitter entre deux tours.
+    Leave,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +111,8 @@ pub(crate) struct Turns {
     stalls: u32,
     /// Fermetures par Google d'affilée sans aucun texte entre elles.
     refusals: Refusals,
+    /// Google a annoncé qu'il fermerait la connexion (`goAway`).
+    leaving: bool,
 }
 
 impl Turns {
@@ -160,6 +169,7 @@ impl Turns {
     /// Connexion perdue (ou fermée exprès) : le tour en cours chez Google
     /// sera renvoyé en entier sur la prochaine.
     pub(crate) fn lost(&mut self, retry_at: Option<Instant>) {
+        self.leaving = false;
         self.connected = false;
         self.connecting = false;
         self.retry_at = retry_at;
@@ -181,6 +191,22 @@ impl Turns {
         }
     }
 
+    /// `activityEnd` parti : le texte est attendu à partir de maintenant (un
+    /// long tour renvoyé met du temps à passer).
+    pub(crate) fn end_sent(&mut self, now: Instant) {
+        if let Some(front) = self.turns.front_mut()
+            && front.phase == Phase::Ended
+        {
+            front.ended_at = Some(now);
+        }
+    }
+
+    /// Google va fermer la connexion : plus de tour dessus.
+    pub(crate) fn go_away(&mut self, now: Instant) -> Vec<Action> {
+        self.leaving = true;
+        self.pump(now)
+    }
+
     /// Message du serveur, quel qu'il soit : la connexion répond.
     pub(crate) fn heard(&mut self) {
         self.stalls = 0;
@@ -196,6 +222,11 @@ impl Turns {
         let Some(front) = self.turns.front_mut() else {
             return out;
         };
+        // Il écrit encore : le délai repart.
+        if front.phase == Phase::Ended && matches!(item, Incoming::Interim(_) | Incoming::Final(_))
+        {
+            front.ended_at = Some(now);
+        }
         match item {
             Incoming::Interim(text) if front.phase != Phase::Waiting => {
                 front.interim.clone_from(&text);
@@ -239,7 +270,7 @@ impl Turns {
 
     /// Connexion figée : abandonnée, le tour repart sur une nouvelle. Texte
     /// d'un tour jamais venu (connexion qui répond) : le tour est clos avec ce
-    /// qui est arrivé.
+    /// qui est arrivé, sans être renvoyé, et la connexion lâchée.
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Action> {
         if self.stall_due().is_some_and(|d| d <= now) {
             // Une connexion figée : nouvel essai aussitôt ; Google muet sur
@@ -257,8 +288,17 @@ impl Turns {
             t.phase == Phase::Ended && t.ended_at.is_some_and(|e| e + FINAL_TIMEOUT <= now)
         });
         let mut out = Vec::new();
-        if late {
+        if late && let Some(front) = self.turns.front() {
+            let nothing = front.texts.is_empty() && front.interim.is_empty();
+            let length = front.end.map_or(0, |end| end.saturating_sub(front.start));
             out.push(self.finish_unanswered());
+            // Un bruit bref n'a pas de texte non plus : rien à en dire.
+            if nothing && length >= NOTICED {
+                let seconds = length as f64 / RATE as f64;
+                out.push(Action::Emit(SttEvent::Notice(wording::no_text(seconds))));
+            }
+            self.lost(None);
+            out.push(Action::Abandon);
         }
         out.extend(self.pump(now));
         out
@@ -364,6 +404,10 @@ impl Turns {
     /// Fait avancer le tour de tête : ouverture, audio, fermeture.
     fn pump(&mut self, now: Instant) -> Vec<Action> {
         let mut out = self.drop_soundless();
+        if self.leaving && self.connected && self.between_turns() {
+            self.lost(None);
+            out.push(Action::Leave);
+        }
         if self.turns.is_empty() {
             return out;
         }
@@ -656,7 +700,12 @@ impl Driver {
         let Ok(parsed) = ServerMessage::parse(&text) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        // Avant le texte : la fin du tour n'en ouvrira pas un autre ici.
+        let mut out = if parsed.go_away.is_some() {
+            self.turns.go_away(now)
+        } else {
+            Vec::new()
+        };
         for item in incoming(&parsed) {
             // L'attente entre deux essais ne repart de zéro que sur un
             // résultat : une connexion ouverte peut se refermer aussitôt.
@@ -716,7 +765,13 @@ impl Driver {
                     true
                 }
                 Action::Start => self.send(activity_message(true)).await,
-                Action::End => self.send(activity_message(false)).await,
+                Action::End => {
+                    let sent = self.send(activity_message(false)).await;
+                    if sent {
+                        self.turns.end_sent(Instant::now());
+                    }
+                    sent
+                }
                 Action::Audio(range) => self.send_audio(range).await,
                 Action::Emit(event) => {
                     self.emit(event);
@@ -726,6 +781,16 @@ impl Driver {
                     // Lâchée sans fermeture propre (qui pourrait bloquer).
                     self.conn = None;
                     self.emit(SttEvent::Notice(wording::stalled_turn(STALL_TIMEOUT, wait)));
+                    true
+                }
+                Action::Abandon => {
+                    self.conn = None;
+                    true
+                }
+                Action::Leave => {
+                    if let Some(conn) = self.conn.take() {
+                        live::close(conn.ws).await;
+                    }
                     true
                 }
             };
@@ -924,6 +989,61 @@ mod tests {
         u.connect_failed(now + Duration::from_secs(2));
         assert!(u.audio(10, now + Duration::from_secs(1)).is_empty());
         assert_eq!(u.tick(now + Duration::from_secs(2)), vec![Action::Connect]);
+    }
+
+    /// Texte d'un tour jamais venu : sa connexion ne ressert pas, un texte en
+    /// retard y serait pris pour celui du tour suivant.
+    #[test]
+    fn a_turn_left_without_text_takes_its_connection_with_it() {
+        let now = Instant::now();
+        let mut t = Turns::default();
+        connect(&mut t, now);
+        t.heard();
+        t.audio(s(5.0), now);
+        t.end(s(5.0), now);
+        // Envoi long : le délai court à partir de son départ.
+        let sent = now + Duration::from_secs(4);
+        t.end_sent(sent);
+        assert!(t.tick(now + FINAL_TIMEOUT).is_empty());
+        let out = t.tick(sent + FINAL_TIMEOUT);
+        assert!(
+            matches!(
+                &out[..],
+                [
+                    Action::Emit(SttEvent::Final { id: 0, .. }),
+                    Action::Emit(SttEvent::Notice(_)),
+                    Action::Abandon
+                ]
+            ),
+            "{out:?}"
+        );
+        assert_eq!(t.start(s(6.0), sent), vec![Action::Connect]);
+    }
+
+    /// `goAway` : le tour en cours finit, le suivant part sur une autre
+    /// connexion.
+    #[test]
+    fn a_connection_google_will_close_is_left_between_turns() {
+        let now = Instant::now();
+        let mut t = Turns::default();
+        connect(&mut t, now);
+        t.audio(s(1.0), now);
+        t.end(s(1.0), now);
+        assert!(t.go_away(now).is_empty(), "le texte est attendu");
+        t.start(s(2.0), now);
+        let out = t.message(Incoming::Complete, now);
+        assert!(
+            matches!(
+                &out[..],
+                [
+                    Action::Emit(SttEvent::Final { id: 0, .. }),
+                    Action::Leave,
+                    Action::Connect
+                ]
+            ),
+            "{out:?}"
+        );
+        assert_eq!(t.connected(now)[0], Action::Start);
     }
 
     #[test]
