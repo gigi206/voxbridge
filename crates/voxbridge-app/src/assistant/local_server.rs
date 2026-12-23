@@ -11,6 +11,7 @@
 //! celui de l'assistant, qui vit autant que lui.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -130,8 +131,11 @@ pub fn download_server(
 /// `D3_HOME` compris), à la taille d'une version publiée.
 pub fn foreign_gguf() -> Option<PathBuf> {
     let mut homes = Vec::new();
-    if let Some(home) = std::env::var_os("D3_HOME") {
-        homes.push(PathBuf::from(home));
+    // Absolu : le serveur ne tourne pas dans le dossier de voxbridge.
+    if let Some(home) = std::env::var_os("D3_HOME")
+        && let Ok(home) = std::path::absolute(home)
+    {
+        homes.push(home);
     }
     if let Some(data) = voxbridge_paths::data_home() {
         homes.push(data.join("opencode-guard"));
@@ -159,8 +163,39 @@ fn executable(path: &Path) -> bool {
 /// Programme `name` dans le `PATH`.
 fn in_path(name: &str) -> Vec<PathBuf> {
     std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).map(|d| d.join(name)).collect())
+        .map(|path| in_folders(&path, name))
         .unwrap_or_default()
+}
+
+/// `name` dans les dossiers absolus de `path` : un dossier relatif (« . »)
+/// ferait lancer un programme du dossier courant.
+fn in_folders(path: &OsStr, name: &str) -> Vec<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(name))
+        .collect()
+}
+
+/// Commande lançant `program` depuis `/` : llama.cpp charge aussi des
+/// bibliothèques du dossier courant, qui serait sinon celui d'où voxbridge a
+/// été lancé (téléchargements, dépôt cloné…). Tout chemin passé est absolu.
+fn from_root(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.current_dir("/");
+    command
+}
+
+/// `server`, qui meurt avec le fil appelant : `setpriv` pose le signal puis
+/// exécute le serveur (même processus).
+fn tied_to_caller(server: &Path) -> Command {
+    match in_path("setpriv").into_iter().find(|p| executable(p)) {
+        Some(setpriv) => {
+            let mut command = from_root(&setpriv);
+            command.args(["--pdeathsig", "TERM", "--"]).arg(server);
+            command
+        }
+        None => from_root(server),
+    }
 }
 
 /// `llama-server` d'autres programmes : `PATH`, puis la version CUDA
@@ -168,8 +203,10 @@ fn in_path(name: &str) -> Vec<PathBuf> {
 pub fn foreign_servers() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     let mut candidates = in_path("llama-server");
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(PathBuf::from(home).join("llama.cpp/build-cuda/bin/llama-server"));
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && home.is_absolute()
+    {
+        candidates.push(home.join("llama.cpp/build-cuda/bin/llama-server"));
     }
     for c in candidates {
         if executable(&c) && !found.contains(&c) {
@@ -341,7 +378,7 @@ pub fn card_fits_for(needed: u64) -> Result<(), String> {
 
 /// Carte NVIDIA vue par ce `llama-server` (`CUDA0`, `Vulkan1`…).
 fn nvidia_device(server: &Path) -> Option<String> {
-    let out = Command::new(server)
+    let out = from_root(server)
         .arg("--list-devices")
         .stdin(Stdio::null())
         .output()
@@ -426,16 +463,7 @@ pub fn launch(
         Some((a, b)) => (Stdio::from(a), Stdio::from(b)),
         None => (Stdio::null(), Stdio::null()),
     };
-    // Mort avec ce fil : `setpriv` pose le signal puis exécute le serveur
-    // (même processus).
-    let mut cmd = match in_path("setpriv").into_iter().find(|p| executable(p)) {
-        Some(setpriv) => {
-            let mut c = Command::new(setpriv);
-            c.args(["--pdeathsig", "TERM", "--"]).arg(&server);
-            c
-        }
-        None => Command::new(&server),
-    };
+    let mut cmd = tied_to_caller(&server);
     cmd.args(args(&device))
         .stdin(Stdio::null())
         .stdout(stdout)
@@ -591,6 +619,32 @@ mod tests {
 
     fn calls(file: &Path) -> usize {
         std::fs::read_to_string(file).map_or(0, |t| t.lines().count())
+    }
+
+    /// Rien n'est cherché ni chargé dans le dossier d'où voxbridge est lancé.
+    #[test]
+    fn nothing_comes_from_the_folder_voxbridge_started_in() {
+        let found = in_folders(OsStr::new("/opt/a::.:bin:/b"), "llama-server");
+        let expected = ["/opt/a/llama-server", "/b/llama-server"];
+        assert_eq!(found, expected.map(PathBuf::from));
+
+        let dir = std::env::temp_dir().join(format!("voxbridge-cwd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Un serveur qui note son dossier courant.
+        let server = dir.join("llama-server");
+        let note = dir.join("cwd");
+        std::fs::write(&server, format!("#!/bin/sh\npwd > '{}'\n", note.display())).unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        nvidia_device(&server);
+        assert_eq!(
+            std::fs::read_to_string(&note).unwrap(),
+            "/\n",
+            "vérification"
+        );
+        std::fs::remove_file(&note).unwrap();
+        tied_to_caller(&server).status().unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "/\n", "lancement");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
