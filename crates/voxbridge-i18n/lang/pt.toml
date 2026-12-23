@@ -7,6 +7,7 @@ rank = 6
 decimal = ","
 
 [common]
+impossible_sample_rate = "taxa de amostragem impossível ({rate} Hz)"
 part_of_it_could_not_be = "Não foi possível traduzir uma parte: ela fica no idioma original."
 text_model_set_aside = "modelo de texto descartado: {e}"
 semicolon = "; "
@@ -211,6 +212,7 @@ hibiki_weights_missing = "faltam os pesos do Hibiki"
 voxbridge_was_built_without_hibiki_feature = "o voxbridge foi compilado sem o Hibiki (feature `hibiki`)"
 
 [analysis]
+more_than_hours_of_sound = "mais de {hours} horas de som: divida o arquivo"
 no = "Não"
 light = "Leve"
 precise = "Exata"

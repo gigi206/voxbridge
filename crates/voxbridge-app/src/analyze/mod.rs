@@ -96,6 +96,8 @@ fn read_error(e: &ReadError) -> String {
         ReadError::Unsupported(why) => tr!("analysis.format_not_recognized"),
         ReadError::NoAudio => tr!("analysis.no_audio_track").to_owned(),
         ReadError::RateChanged => tr!("analysis.sample_rate_changes").to_owned(),
+        ReadError::BadRate(rate) => tr!("common.impossible_sample_rate"),
+        ReadError::TooLong(hours) => tr!("analysis.more_than_hours_of_sound"),
         ReadError::Decode(why) => why.clone(),
     }
 }

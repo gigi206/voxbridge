@@ -9,6 +9,7 @@ cjk_face = 2
 fontconfig = "zh-cn"
 
 [common]
+impossible_sample_rate = "采样率异常（{rate} Hz）"
 part_of_it_could_not_be = "部分内容无法翻译：保留原文。"
 text_model_set_aside = "已排除文本模型：{e}"
 semicolon = "；"
@@ -213,6 +214,7 @@ hibiki_weights_missing = "缺少 Hibiki 权重"
 voxbridge_was_built_without_hibiki_feature = "此 voxbridge 版本未包含 Hibiki（feature `hibiki`）"
 
 [analysis]
+more_than_hours_of_sound = "声音超过 {hours} 小时：请分割文件"
 no = "否"
 light = "轻量"
 precise = "精确"

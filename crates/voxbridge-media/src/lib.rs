@@ -7,5 +7,9 @@ mod resample;
 mod write;
 
 pub use read::{ReadError, decode};
+
+/// Fréquences d'échantillonnage qu'un fichier ou un service peut annoncer : au-delà,
+/// la donnée est fausse, et la suivre ferait réserver des gigaoctets.
+pub const SAMPLE_RATES: std::ops::RangeInclusive<u32> = 4_000..=768_000;
 pub use resample::Resampler;
 pub use write::{Format, RECORD_RATE, Writer};

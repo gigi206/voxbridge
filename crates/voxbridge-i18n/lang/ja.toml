@@ -9,6 +9,7 @@ cjk_face = 0
 fontconfig = "ja"
 
 [common]
+impossible_sample_rate = "あり得ないサンプリング周波数です（{rate} Hz）"
 part_of_it_could_not_be = "一部は翻訳できませんでした。その部分は元の言語のままです。"
 text_model_set_aside = "テキストモデルを除外：{e}"
 semicolon = "、"
@@ -213,6 +214,7 @@ hibiki_weights_missing = "Hibikiの重みがありません"
 voxbridge_was_built_without_hibiki_feature = "このvoxbridgeはHibikiなしでビルドされています（機能`hibiki`）"
 
 [analysis]
+more_than_hours_of_sound = "{hours} 時間を超える音声です。ファイルを分割してください"
 no = "なし"
 light = "軽量"
 precise = "高精度"

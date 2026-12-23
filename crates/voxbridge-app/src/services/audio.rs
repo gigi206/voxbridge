@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use voxbridge_core::config::TriageProtocol;
 
+use voxbridge_media::SAMPLE_RATES;
+
 use crate::i18n::tr;
 use crate::services::http::{Answer, Client, Failure, no_answer_within, unreadable};
 
@@ -248,7 +250,7 @@ impl PcmReader {
     fn new(format: PcmFormat) -> Self {
         match format {
             PcmFormat::Raw { rate, channels } => Self {
-                format: Some((rate, channels.max(1))),
+                format: Some((rate, channels)),
                 header: None,
                 rest: Vec::new(),
             },
@@ -267,7 +269,7 @@ impl PcmReader {
             header.extend_from_slice(bytes);
             match wav_header(&header)? {
                 Some((rate, channels, start)) => {
-                    self.format = Some((rate, channels.max(1)));
+                    self.format = Some((rate, channels));
                     data.extend_from_slice(&header[start..]);
                 }
                 None => {
@@ -279,6 +281,12 @@ impl PcmReader {
             data.extend_from_slice(bytes);
         }
         let (rate, channels) = self.format.unwrap_or((DEFAULT_SPEECH_RATE, 1));
+        if channels == 0 {
+            return Err(unreadable());
+        }
+        if !SAMPLE_RATES.contains(&rate) {
+            return Err(Failure::Other(tr!("common.impossible_sample_rate")));
+        }
         let frame = 2 * usize::from(channels);
         let whole = data.len() / frame * frame;
         self.rest = data[whole..].to_vec();
@@ -523,6 +531,19 @@ mod tests {
         let speech = speak_all(&AudioService::new(&url, None), "m", "v", "x").unwrap();
         assert_eq!(speech.rate, 44_100);
         assert_eq!(speech.samples.len(), 2);
+    }
+
+    #[test]
+    fn speech_with_an_impossible_rate_is_refused() {
+        for kind in ["audio/pcm;rate=0", "audio/pcm;rate=4000000000"] {
+            let (url, _r) = serve(vec![http(
+                "200 OK",
+                &format!("content-type: {kind}\r\n"),
+                pcm(&[1, 2]),
+            )]);
+            let e = speak_all(&AudioService::new(&url, None), "m", "v", "x").unwrap_err();
+            assert!(e.to_string().contains(" Hz"), "{kind}: {e}");
+        }
     }
 
     #[test]

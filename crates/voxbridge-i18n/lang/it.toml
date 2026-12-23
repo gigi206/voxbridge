@@ -7,6 +7,7 @@ rank = 5
 decimal = ","
 
 [common]
+impossible_sample_rate = "frequenza di campionamento impossibile ({rate} Hz)"
 part_of_it_could_not_be = "Una parte non è stata tradotta: resta nella sua lingua."
 text_model_set_aside = "modello di testo escluso: {e}"
 semicolon = "; "
@@ -211,6 +212,7 @@ hibiki_weights_missing = "pesi di Hibiki mancanti"
 voxbridge_was_built_without_hibiki_feature = "voxbridge è stato compilato senza Hibiki (feature `hibiki`)"
 
 [analysis]
+more_than_hours_of_sound = "più di {hours} ore di audio: dividi il file"
 no = "No"
 light = "Leggera"
 precise = "Precisa"
