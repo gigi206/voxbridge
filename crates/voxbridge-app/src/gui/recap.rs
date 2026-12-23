@@ -54,8 +54,9 @@ impl VoxApp {
     }
 
     /// Demande un résumé (`question` vide) ou pose une question sur la
-    /// conversation ; la réponse s'ajoute aux échanges.
-    pub(super) fn recap_ask(&mut self, question: Option<String>, ctx: &egui::Context) {
+    /// conversation ; la réponse s'ajoute aux échanges. Faux : rien à
+    /// demander, rien n'est parti.
+    pub(super) fn recap_ask(&mut self, question: Option<String>, ctx: &egui::Context) -> bool {
         let transcript = self.seance.transcript();
         let request: Option<Request> = {
             let t = lock_transcript(&transcript);
@@ -64,6 +65,7 @@ impl VoxApp {
                 None => recap::summary(&t),
             }
         };
+        let sent = request.is_some();
         if let Some(request) = request {
             let chain = self.cfg.assistant.recap_chain(&self.cfg.services);
             let ctx = ctx.clone();
@@ -73,6 +75,7 @@ impl VoxApp {
                 .exchanges
                 .push(Exchange { question, recap });
         }
+        sent
     }
 
     /// Où part en ligne le texte d'un résumé ou d'une question, dit en une

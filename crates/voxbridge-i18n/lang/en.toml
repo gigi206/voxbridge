@@ -698,6 +698,8 @@ audio_and_video = "Audio and video"
 choose_files = "Choose files"
 
 [keep]
+quit_during_an_analysis = "Quit during an analysis?"
+an_analysis_is_lost = "A file analysis is running: quitting stops it, and what it hasn't written yet is lost."
 quit_during_a_workflow = "Quit during a workflow?"
 a_workflow_is_lost = "A workflow is running: quitting stops it, and its microphone recording and result are lost."
 the_summary_and_questions_are_not = "The summary and questions are not ticked in “Save”: they are cleared too."

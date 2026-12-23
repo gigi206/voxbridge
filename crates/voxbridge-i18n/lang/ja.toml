@@ -700,6 +700,8 @@ audio_and_video = "音声と動画"
 choose_files = "ファイルを選択"
 
 [keep]
+quit_during_an_analysis = "解析中に終了しますか？"
+an_analysis_is_lost = "ファイルの解析中です。終了すると中断され、まだ書き出していない内容は失われます。"
 quit_during_a_workflow = "ワークフローの実行中に終了しますか？"
 a_workflow_is_lost = "ワークフローを実行中です。終了すると停止し、マイクの録音と結果は失われます。"
 the_summary_and_questions_are_not = "要約と質問は「保存」でチェックされていないため、一緒に消去されます。"

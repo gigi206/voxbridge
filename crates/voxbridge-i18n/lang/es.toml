@@ -698,6 +698,8 @@ audio_and_video = "Audio y vídeo"
 choose_files = "Elegir archivos"
 
 [keep]
+quit_during_an_analysis = "¿Salir durante un análisis?"
+an_analysis_is_lost = "Hay un análisis de archivo en curso: al salir se detiene y se pierde lo que aún no ha escrito."
 quit_during_a_workflow = "¿Salir durante un flujo de trabajo?"
 a_workflow_is_lost = "Hay un flujo de trabajo en curso: al salir se detiene y se pierden su grabación del micrófono y su resultado."
 the_summary_and_questions_are_not = "El resumen y las preguntas no están marcados en «Guardar»: también se borran."

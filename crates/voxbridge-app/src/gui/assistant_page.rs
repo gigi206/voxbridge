@@ -788,7 +788,7 @@ impl VoxApp {
     /// réponses, toujours à portée. Sur deux lignes si le panneau est
     /// étroit.
     pub(super) fn recap_row(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let written = !lock_transcript(&self.seance.transcript()).is_empty();
+        let written = recap::has_text(&lock_transcript(&self.seance.transcript()));
         let ready = matches!(self.subtitles.phase(), Phase::Idle | Phase::Running);
         let blocked = self.recap_blocked();
         // Sur la page des fichiers, il s'agit du texte du fichier.
@@ -850,10 +850,13 @@ impl VoxApp {
         if !one_row {
             summary_button(ui);
         }
-        let question = send.then(|| std::mem::take(&mut r.question));
+        let question = send.then(|| r.question.clone());
         if summary || question.is_some() {
             r.show_latest = true;
-            self.recap_ask(question, ctx);
+            // La question reste dans le champ tant qu'elle n'est pas partie.
+            if self.recap_ask(question, ctx) && send {
+                self.subtitles.recap.question.clear();
+            }
         }
     }
 

@@ -82,6 +82,14 @@ pub struct Request {
     pub lines: Vec<Line>,
 }
 
+/// Une demande aurait de quoi porter : une phrase écrite dans ma langue (une
+/// phrase en cours, ou dont la traduction n'est pas arrivée, ne compte pas).
+pub fn has_text(t: &Transcript) -> bool {
+    t.entries()
+        .iter()
+        .any(|e| e.mine().is_some_and(|text| !text.trim().is_empty()))
+}
+
 /// Demande de résumé ; aucune si rien n'est transcrit.
 pub fn summary(t: &Transcript) -> Option<Request> {
     request(t, SUMMARY)

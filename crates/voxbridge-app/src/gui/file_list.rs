@@ -203,7 +203,7 @@ impl FileList {
             )
             .clicked();
             if entered || clicked {
-                let path = PathBuf::from(self.path_field.trim());
+                let path = voxbridge_paths::typed_path(self.path_field.trim());
                 if path.is_file() {
                     added = self.add(path);
                     self.path_field.clear();

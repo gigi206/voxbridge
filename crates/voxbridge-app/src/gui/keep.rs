@@ -746,7 +746,25 @@ impl VoxApp {
 
     /// Séance non gardée, ou workflow en cours (sa prise au micro comprise).
     pub(super) fn quitting_loses(&self) -> bool {
-        self.seance_unsaved() || self.workflows.running()
+        self.seance_unsaved() || self.work_lost().is_some()
+    }
+
+    /// Ce qu'une fermeture arrêterait sans rien en garder : (titre de la
+    /// question, ce qui est perdu). L'un empêche l'autre de démarrer.
+    fn work_lost(&self) -> Option<(&'static str, &'static str)> {
+        if self.workflows.running() {
+            Some((
+                tr!("keep.quit_during_a_workflow"),
+                tr!("keep.a_workflow_is_lost"),
+            ))
+        } else if self.analysis.running() {
+            Some((
+                tr!("keep.quit_during_an_analysis"),
+                tr!("keep.an_analysis_is_lost"),
+            ))
+        } else {
+            None
+        }
     }
 
     /// Enregistrer et quitter : une fois que plus rien n'écrit dans la
@@ -793,11 +811,11 @@ impl VoxApp {
         // tant que quelque chose écrit : entre deux phrases, la réponse
         // changerait.
         let (unsaved, left_out) = self.seance_state();
-        let nothing = !busy && !saving && !unsaved;
-        let workflow = self.workflows.running();
-        // Rien à enregistrer, mais un workflow à perdre.
-        if workflow && nothing {
-            return self.quit_workflow_modal(ctx);
+        let nothing = !self.writers_busy() && !saving && !unsaved;
+        let work = self.work_lost();
+        // Rien à enregistrer, mais un travail en cours à perdre.
+        if nothing && let Some(work) = work {
+            return self.quit_work_modal(ctx, work);
         }
         let ((save, leave, cancel), closed) = kit::modal(
             ctx,
@@ -814,8 +832,8 @@ impl VoxApp {
                 if let Some(text) = left_out {
                     kit::modal_text(ui, text, true);
                 }
-                if workflow {
-                    kit::modal_text(ui, tr!("keep.a_workflow_is_lost"), true);
+                if let Some((_, lost)) = work {
+                    kit::modal_text(ui, lost, true);
                 }
                 if saving {
                     ui.horizontal(|ui| {
@@ -862,14 +880,15 @@ impl VoxApp {
         }
     }
 
-    /// La question de « Quitter » quand seul un workflow serait perdu.
-    fn quit_workflow_modal(&mut self, ctx: &egui::Context) {
+    /// La question de « Quitter » quand seul un travail en cours serait perdu
+    /// ([`Self::work_lost`]).
+    fn quit_work_modal(&mut self, ctx: &egui::Context, (title, lost): (&str, &str)) {
         let ((leave, cancel), closed) = kit::modal(
             ctx,
-            "quitter_workflow",
+            "quitter_travail",
             560.0,
-            tr!("keep.quit_during_a_workflow"),
-            |ui| kit::modal_text(ui, tr!("keep.a_workflow_is_lost"), false),
+            title,
+            |ui| kit::modal_text(ui, lost, false),
             |ui| {
                 let leave = kit::button(ui, "", tr!("tray.quit"), Button::Danger, true).clicked();
                 let cancel =
