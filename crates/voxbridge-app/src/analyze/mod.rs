@@ -72,8 +72,11 @@ pub(crate) struct Job {
 /// Où en est l'analyse.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Progress {
-    /// Fichier en lecture.
-    Reading(String),
+    /// Fichier en lecture, et la part lue quand sa durée est connue.
+    Reading {
+        name: String,
+        part: Option<f32>,
+    },
     Speakers,
     Loading,
     Transcribing {
@@ -391,6 +394,38 @@ impl Heard {
     }
 }
 
+/// Son du fichier `path` à la fréquence de la transcription, sa lecture dite
+/// à chaque point gagné ; `cancelled` l'arrête.
+fn read_sound(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+    report: &dyn Fn(Progress),
+) -> Result<Vec<f32>, String> {
+    let name = name_of(path);
+    report(Progress::Reading {
+        name: name.clone(),
+        part: None,
+    });
+    let mut samples = Vec::new();
+    let mut said = 0;
+    voxbridge_media::decode(path, STT_RATE, &mut |block, part| {
+        samples.extend_from_slice(block);
+        if let Some(part) = part {
+            let percent = (part * 100.0) as u32;
+            if percent > said {
+                said = percent;
+                report(Progress::Reading {
+                    name: name.clone(),
+                    part: Some(part),
+                });
+            }
+        }
+        !cancelled()
+    })
+    .map_err(|e| format!("{}{}{}", name_of(path), colon(), read_error(&e)))?;
+    Ok(samples)
+}
+
 /// Analyse `job` et écrit le texte dans `transcript` (vide au départ) ; rend
 /// le nombre de phrases écrites. `cancel` arrête entre deux phrases, ce qui
 /// est écrit reste.
@@ -406,16 +441,7 @@ pub(crate) fn run(
     for (sound, voice) in &job.sounds {
         let samples = match sound {
             Sound::Take(samples) => samples.to_vec(),
-            Sound::File(path) => {
-                report(Progress::Reading(name_of(path)));
-                let mut samples = Vec::new();
-                voxbridge_media::decode(path, STT_RATE, &mut |block, _| {
-                    samples.extend_from_slice(block);
-                    !cancelled()
-                })
-                .map_err(|e| format!("{}{}{}", name_of(path), colon(), read_error(&e)))?;
-                samples
-            }
+            Sound::File(path) => read_sound(path, &cancelled, report)?,
         };
         if cancelled() {
             return Ok(0);
@@ -549,6 +575,36 @@ fn transcribe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_a_long_file_says_how_far_it_is() {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: STT_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let path = std::env::temp_dir().join(format!("vb-lecture-{}.wav", std::process::id()));
+        let mut wav = hound::WavWriter::create(&path, spec).unwrap();
+        for _ in 0..STT_RATE * 20 {
+            wav.write_sample(0i16).unwrap();
+        }
+        wav.finalize().unwrap();
+        let parts = std::cell::RefCell::new(Vec::new());
+        let samples = read_sound(&path, &|| false, &|p| {
+            if let Progress::Reading { part, .. } = p {
+                parts.borrow_mut().push(part);
+            }
+        });
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(samples.unwrap().len(), STT_RATE as usize * 20);
+        let parts = parts.into_inner();
+        assert_eq!(parts[0], None);
+        let read: Vec<f32> = parts.iter().flatten().copied().collect();
+        assert!(read.len() > 10 && read.len() <= 100, "{}", read.len());
+        assert!(read.is_sorted());
+        assert_eq!(read.last(), Some(&1.0));
+    }
 
     /// La traduction d'une phrase n'arrive pas (délai, arrêt, panne) : elle
     /// s'écrit dans sa langue, à sa place, et « Moi » la garde.

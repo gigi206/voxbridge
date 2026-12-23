@@ -643,7 +643,7 @@ pub(super) fn progress_text(progress: Option<&Progress>) -> (String, Option<f32>
     let loading = || tr!("analysis.loading_the_model").to_owned();
     match progress {
         None => (tr!("common.starting").to_owned(), None),
-        Some(Progress::Reading(name)) => (tr!("analysis.reading"), None),
+        Some(Progress::Reading { name, part }) => (tr!("analysis.reading"), *part),
         Some(Progress::Speakers) => (tr!("analysis.finding_the_speakers").to_owned(), None),
         Some(Progress::Loading) | Some(Progress::Notice(_)) => (loading(), None),
         Some(Progress::Transcribing { done, total }) => (
