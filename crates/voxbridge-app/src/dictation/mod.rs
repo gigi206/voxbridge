@@ -171,6 +171,9 @@ pub struct Outcome {
     pub translation: TranslationResult,
     /// De l'ouverture du micro au premier son reçu.
     pub mic_delay: Option<Duration>,
+    /// L'appui qui l'a dit demandait à le taper
+    /// ([`Dictation::press_to_type`]).
+    pub to_type: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -236,7 +239,10 @@ impl Skip {
 }
 
 enum Cmd {
-    Press,
+    /// `to_type` : le texte de cet appui sera à taper.
+    Press {
+        to_type: bool,
+    },
     Release,
     Update(Box<DictationSettings>, Option<String>),
     Quit,
@@ -283,8 +289,14 @@ impl Dictation {
         }
     }
 
+    /// Appui dont le texte est seulement rendu.
     pub fn press(&self) {
-        let _ = self.tx.send(Cmd::Press);
+        let _ = self.tx.send(Cmd::Press { to_type: false });
+    }
+
+    /// Appui dont le texte est à taper ([`Outcome::to_type`]).
+    pub fn press_to_type(&self) {
+        let _ = self.tx.send(Cmd::Press { to_type: true });
     }
 
     pub fn release(&self) {
@@ -348,6 +360,7 @@ struct Listening {
     translator: Option<Result<LocalTranslator, String>>,
     released_at: Option<Instant>,
     last_level: Instant,
+    to_type: bool,
 }
 
 struct Worker {
@@ -486,7 +499,9 @@ impl Worker {
             let wait = if listening.is_some() { TICK } else { IDLE_TICK };
             match rx.recv_timeout(wait) {
                 Ok(Cmd::Update(settings, key)) => pending = Some((*settings, key)),
-                Ok(Cmd::Press) if listening.is_none() => listening = self.press(),
+                Ok(Cmd::Press { to_type }) if listening.is_none() => {
+                    listening = self.press(to_type);
+                }
                 Ok(Cmd::Release) => {
                     if let Some(l) = &mut listening {
                         l.released_at.get_or_insert_with(Instant::now);
@@ -499,7 +514,7 @@ impl Worker {
                     }
                     break;
                 }
-                Ok(Cmd::Press) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(Cmd::Press { .. }) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             if let Some(l) = &mut listening {
                 self.pump(l);
@@ -508,11 +523,11 @@ impl Worker {
                     self.finish(l);
                     // Appuis arrivés pendant la reconnaissance : le dernier
                     // compte s'il n'a pas encore été relâché.
-                    let mut pressed = false;
+                    let mut pressed = None;
                     for cmd in rx.try_iter() {
                         match cmd {
-                            Cmd::Press => pressed = true,
-                            Cmd::Release => pressed = false,
+                            Cmd::Press { to_type } => pressed = Some(to_type),
+                            Cmd::Release => pressed = None,
                             Cmd::Update(settings, key) => pending = Some((*settings, key)),
                             Cmd::Quit => return,
                         }
@@ -520,11 +535,11 @@ impl Worker {
                     if let Some((settings, key)) = pending.take() {
                         self.apply_update(settings, key);
                     }
-                    if pressed {
+                    if let Some(to_type) = pressed {
                         self.send(DictationEvent::Notice(
                             tr!("dictation.start_of_the_press_lost_the").into(),
                         ));
-                        listening = self.press();
+                        listening = self.press(to_type);
                     }
                 }
             } else {
@@ -547,7 +562,7 @@ impl Worker {
         }
     }
 
-    fn press(&mut self) -> Option<Listening> {
+    fn press(&mut self, to_type: bool) -> Option<Listening> {
         if let Primary::None(reason) = &self.primary {
             self.send(DictationEvent::Failed(reason.clone()));
             return None;
@@ -608,6 +623,7 @@ impl Worker {
             translator: self.translator(),
             released_at: None,
             last_level: opened,
+            to_type,
         })
     }
 
@@ -739,6 +755,7 @@ impl Worker {
             correction,
             translation,
             mic_delay: l.first_sound,
+            to_type: l.to_type,
         }));
     }
 

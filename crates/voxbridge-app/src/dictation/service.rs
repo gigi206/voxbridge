@@ -174,24 +174,16 @@ fn run(
             None
         }
     };
-    // L'appui en cours vient du raccourci : son texte sera tapé.
-    let mut from_shortcut = false;
     for msg in rx {
         match msg {
-            Msg::TrialPress => {
-                from_shortcut = false;
-                dictation.press();
-            }
+            Msg::TrialPress => dictation.press(),
             Msg::TrialRelease => dictation.release(),
             Msg::Authorize => portal.authorize(),
             Msg::Reconfigure(settings, key) => dictation.update(*settings, key),
             Msg::Quit => break,
             Msg::Portal(event) => {
                 match event {
-                    PortalEvent::Pressed => {
-                        from_shortcut = true;
-                        dictation.press();
-                    }
+                    PortalEvent::Pressed => dictation.press_to_type(),
                     PortalEvent::Released => dictation.release(),
                     _ => {}
                 }
@@ -207,7 +199,7 @@ fn run(
                     ));
                 }
                 if let DictationEvent::Done(outcome) = &event
-                    && from_shortcut
+                    && outcome.to_type
                     && !outcome.text.is_empty()
                 {
                     portal.type_text(&outcome.text);
