@@ -902,7 +902,7 @@ fn run(
                     })
             };
             if answer(&reply, result).is_some()
-                && let Some(mic) = s.borrow().as_ref()
+                && let Some(mic) = mic.as_ref()
             {
                 mic.mute();
             }
@@ -1226,6 +1226,28 @@ mod tests {
         assert!(there.load(Ordering::Relaxed));
         pw.start_virtual_mic(consumer(), 24_000, cfg).unwrap();
         assert_eq!(node(), first, "recréé à la relance");
+    }
+
+    /// Réponse que plus personne n'attend (délai dépassé) : le micro est
+    /// rendu muet, et le fil PipeWire tient toujours.
+    #[test]
+    #[ignore = "serveur PipeWire"]
+    fn virtual_mic_nobody_waits_for_is_muted() {
+        let pw = PwThread::spawn().unwrap();
+        let cfg = PlayoutConfig::from_ms(24_000, 100, 100, 300);
+        let consumer = || rtrb::RingBuffer::<f32>::new(1_024).1;
+        let (reply, response) = mpsc::channel();
+        drop(response);
+        let command = Command::StartVirtualMic {
+            consumer: consumer(),
+            rate: 24_000,
+            playout: cfg,
+            reply,
+        };
+        assert!(pw.tx.send(command).is_ok());
+        // Muet : un autre flux peut le prendre.
+        pw.start_virtual_mic(consumer(), 24_000, cfg).unwrap();
+        pw.stop_outgoing().unwrap();
     }
 
     #[test]
