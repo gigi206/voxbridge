@@ -1020,6 +1020,8 @@ fn run(
     *mic.borrow_mut() = Mics::default();
     subtitles.borrow_mut().running.clear();
     *translated.borrow_mut() = None;
+    // Serveur perdu : aucun retrait n'est annoncé, le micro n'est plus là.
+    virtual_mic_there.store(false, Ordering::Relaxed);
     *speech.borrow_mut() = None;
     // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
     let _ = roundtrip(&mainloop, &core, &lost);

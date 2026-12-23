@@ -249,7 +249,8 @@ fn count_target_metadata() -> Result<usize> {
 /// Développement : `n` démarrages/arrêts du même sens dans un seul processus
 /// (un seul fil PipeWire, comme la fenêtre), `hold_secs` secondes chacun. Après
 /// chaque arrêt, nœuds et liens du graphe : ils doivent revenir au niveau de
-/// départ (critère J3) ; aucune redirection ni fichier d'état ne doit rester.
+/// départ (critère J3), au micro traduit près, qui reste ; aucune redirection
+/// ni fichier d'état ne doit rester.
 /// `VOXBRIDGE_CYCLE_CHECK=<commande sh>` : contrôle supplémentaire affiché
 /// après chaque arrêt (ex. sortie de l'appli de test).
 pub fn run_cycles(
@@ -263,6 +264,8 @@ pub fn run_cycles(
     let stop = stop_flag()?;
     let before = (count_pw_objects("Node")?, count_pw_objects("Link")?);
     println!("avant : {} nœuds, {} liens", before.0, before.1);
+    let kept = usize::from(side == Side::Outgoing);
+    let expected = (before.0 + kept, before.1);
     let mut stable = 0;
     for i in 1..=n {
         if stop.load(Ordering::Relaxed) {
@@ -319,7 +322,7 @@ pub fn run_cycles(
                     .unwrap_or_else(|e| format!(", contrôle impossible : {e}"))
             })
             .unwrap_or_default();
-        let clean = after == before && targets == 0 && !state;
+        let clean = after == expected && targets == 0 && !state;
         stable += u32::from(clean);
         println!(
             "cycle {i:>2} : prêt en {:.1} s, {during} nœuds en marche, arrêt en {:.2} s → {} nœuds, \
