@@ -247,9 +247,17 @@ fn symbol(p: &'static str, one: &'static str, many: &'static str) -> Rule {
     })
 }
 fn amount(n: &str, one: &str, many: &str) -> String {
-    let female = ["tonne", "seconde", "livre", "calorie", "minute", "heure"]
-        .iter()
-        .any(|f| one.starts_with(f));
+    let female = [
+        "tonne",
+        "milliseconde",
+        "seconde",
+        "livre",
+        "calorie",
+        "minute",
+        "heure",
+    ]
+    .iter()
+    .any(|f| one.starts_with(f));
     format!(
         "{} {}",
         gender(n, female),
@@ -531,6 +539,12 @@ pub(crate) fn spell_out(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_millisecond_is_feminine() {
+        assert_eq!(spell_out("1 ms"), "une milliseconde");
+        assert_eq!(spell_out("21 ms"), "vingt et une millisecondes");
+    }
+
     #[test]
     fn numbers() {
         for (n, s) in [

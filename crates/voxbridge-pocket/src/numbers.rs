@@ -30,6 +30,15 @@ struct Tongue {
     time: fn(u64, u64) -> String,
     /// Ordinal (« 1º », « 2ª ») ; `None` : cardinal.
     ordinal: Option<fn(u64, bool) -> String>,
+    /// Nombre devant un nom, du féminin ou non, s'il ne s'y dit pas comme
+    /// seul (« ein Euro », « doscientas libras »).
+    counted: fn(u64, bool) -> Option<String>,
+    /// Entre des millions ronds et ce qu'ils comptent (« un millón de euros »).
+    of: &'static str,
+    /// Noms écrits en toutes lettres devant lesquels le nombre s'accorde :
+    /// masculins ou neutres, puis féminins.
+    male: &'static [&'static str],
+    female: &'static [&'static str],
     decimal: &'static str,
     percent: &'static str,
     minus: &'static str,
@@ -41,6 +50,8 @@ struct Tongue {
     euro: (&'static str, &'static str),
     dollar: (&'static str, &'static str),
     pound: (&'static str, &'static str),
+    /// « libra », « sterlina » : féminin.
+    pound_female: bool,
     months: [&'static str; 12],
 }
 
@@ -169,10 +180,14 @@ fn de_day(n: u64) -> String {
 fn de_date(day: &str, month: &str, year: &str) -> String {
     format!("{day} {month} {year}").trim_end().to_owned()
 }
+fn de_counted(n: u64, female: bool) -> Option<String> {
+    (n == 1).then(|| if female { "eine" } else { "ein" }.to_owned())
+}
 fn de_time(h: u64, m: u64) -> String {
+    let hour = de_counted(h, false).unwrap_or_else(|| de_cardinal(h));
     match m {
-        0 => format!("{} Uhr", de_cardinal(h)),
-        m => format!("{} Uhr {}", de_cardinal(h), de_cardinal(m)),
+        0 => format!("{hour} Uhr"),
+        m => format!("{hour} Uhr {}", de_cardinal(m)),
     }
 }
 
@@ -183,6 +198,35 @@ static GERMAN: Tongue = Tongue {
     date: de_date,
     time: de_time,
     ordinal: None,
+    counted: de_counted,
+    of: "",
+    male: &[
+        "Euro",
+        "Dollar",
+        "Pfund",
+        "Cent",
+        "Prozent",
+        "Grad",
+        "Uhr",
+        "Tag",
+        "Monat",
+        "Jahr",
+        "Meter",
+        "Kilometer",
+        "Kilo",
+        "Kilogramm",
+    ],
+    female: &[
+        "Million",
+        "Milliarde",
+        "Billion",
+        "Stunde",
+        "Minute",
+        "Sekunde",
+        "Woche",
+        "Tonne",
+    ],
+    pound_female: false,
     decimal: "Komma",
     percent: "Prozent",
     minus: "minus",
@@ -206,6 +250,22 @@ static GERMAN: Tongue = Tongue {
         "Dezember",
     ],
 };
+
+/// Accorde les mots qui suivent le dernier des `scales` (des noms masculins,
+/// devant lesquels le nombre ne change pas).
+fn agree_after(words: &str, scales: &[&str], agree: impl Fn(&str) -> String) -> String {
+    let words: Vec<&str> = words.split(' ').collect();
+    let start = words
+        .iter()
+        .rposition(|w| scales.contains(w))
+        .map_or(0, |i| i + 1);
+    let said: Vec<String> = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| if i < start { (*w).to_owned() } else { agree(w) })
+        .collect();
+    said.join(" ")
+}
 
 // ---------------------------------------------------------------- espagnol
 
@@ -349,10 +409,31 @@ fn es_date(day: &str, month: &str, year: &str) -> String {
         y => format!("{day} de {month} de {y}"),
     }
 }
+/// « uno » → « una », « doscientos » → « doscientas ».
+fn es_female(words: &str) -> String {
+    let scales = ["millón", "millones", "billón", "billones"];
+    agree_after(words, &scales, |w| match w {
+        "uno" => "una".into(),
+        "veintiuno" => "veintiuna".into(),
+        w => w
+            .strip_suffix("ientos")
+            .map_or_else(|| w.into(), |stem| format!("{stem}ientas")),
+    })
+}
+fn es_counted(n: u64, female: bool) -> Option<String> {
+    let words = es_cardinal(n);
+    Some(if female {
+        es_female(&words)
+    } else {
+        es_apocope(words)
+    })
+}
 fn es_time(h: u64, m: u64) -> String {
+    // « la hora » : féminin.
+    let hour = es_female(&es_cardinal(h));
     match m {
-        0 => format!("{} en punto", es_cardinal(h)),
-        m => format!("{} y {}", es_cardinal(h), es_cardinal(m)),
+        0 => format!("{hour} en punto"),
+        m => format!("{hour} y {}", es_cardinal(m)),
     }
 }
 
@@ -363,6 +444,48 @@ static SPANISH: Tongue = Tongue {
     date: es_date,
     time: es_time,
     ordinal: Some(es_ordinal),
+    counted: es_counted,
+    of: " de",
+    male: &[
+        "euro",
+        "euros",
+        "dólar",
+        "dólares",
+        "grado",
+        "grados",
+        "millón",
+        "millones",
+        "billón",
+        "billones",
+        "mil",
+        "minuto",
+        "minutos",
+        "segundo",
+        "segundos",
+        "día",
+        "días",
+        "mes",
+        "meses",
+        "año",
+        "años",
+        "metro",
+        "metros",
+        "kilómetro",
+        "kilómetros",
+        "kilo",
+        "kilos",
+    ],
+    female: &[
+        "libra",
+        "libras",
+        "hora",
+        "horas",
+        "semana",
+        "semanas",
+        "tonelada",
+        "toneladas",
+    ],
+    pound_female: true,
     decimal: "coma",
     percent: "por ciento",
     minus: "menos",
@@ -520,10 +643,15 @@ fn it_day(n: u64) -> String {
 fn it_date(day: &str, month: &str, year: &str) -> String {
     format!("{day} {month} {year}").trim_end().to_owned()
 }
+fn it_counted(n: u64, female: bool) -> Option<String> {
+    (n == 1).then(|| if female { "una" } else { "un" }.to_owned())
+}
 fn it_time(h: u64, m: u64) -> String {
+    // « l'una » ; « le ventuno ».
+    let hour = if h == 1 { "una".into() } else { it_cardinal(h) };
     match m {
-        0 => it_cardinal(h),
-        m => format!("{} e {}", it_cardinal(h), it_cardinal(m)),
+        0 => hour,
+        m => format!("{hour} e {}", it_cardinal(m)),
     }
 }
 
@@ -534,6 +662,25 @@ static ITALIAN: Tongue = Tongue {
     date: it_date,
     time: it_time,
     ordinal: Some(it_ordinal),
+    counted: it_counted,
+    of: " di",
+    male: &[
+        "euro",
+        "dollaro",
+        "grado",
+        "milione",
+        "miliardo",
+        "minuto",
+        "secondo",
+        "giorno",
+        "mese",
+        "anno",
+        "metro",
+        "chilometro",
+        "chilo",
+    ],
+    female: &["sterlina", "ora", "settimana", "tonnellata"],
+    pound_female: true,
     decimal: "virgola",
     percent: "per cento",
     minus: "meno",
@@ -688,10 +835,28 @@ fn pt_day(n: u64) -> String {
         pt_cardinal(n)
     }
 }
+/// « um » → « uma », « dois » → « duas », « duzentos » → « duzentas ».
+fn pt_female(words: &str) -> String {
+    let scales = ["milhão", "milhões", "bilhão", "bilhões"];
+    agree_after(words, &scales, |w| match w {
+        "um" => "uma".into(),
+        "dois" => "duas".into(),
+        w => w
+            .strip_suffix("entos")
+            .map_or_else(|| w.into(), |stem| format!("{stem}entas")),
+    })
+}
+fn pt_counted(n: u64, female: bool) -> Option<String> {
+    let words = pt_cardinal(n);
+    Some(if female { pt_female(&words) } else { words })
+}
 fn pt_time(h: u64, m: u64) -> String {
+    // « a hora » : féminin.
+    let hour = pt_female(&pt_cardinal(h));
     match m {
-        0 => format!("{} horas", pt_cardinal(h)),
-        m => format!("{} e {}", pt_cardinal(h), pt_cardinal(m)),
+        0 if h == 1 => format!("{hour} hora"),
+        0 => format!("{hour} horas"),
+        m => format!("{hour} e {}", pt_cardinal(m)),
     }
 }
 
@@ -702,6 +867,46 @@ static PORTUGUESE: Tongue = Tongue {
     date: es_date,
     time: pt_time,
     ordinal: Some(pt_ordinal),
+    counted: pt_counted,
+    of: " de",
+    male: &[
+        "euro",
+        "euros",
+        "dólar",
+        "dólares",
+        "grau",
+        "graus",
+        "mil",
+        "minuto",
+        "minutos",
+        "segundo",
+        "segundos",
+        "dia",
+        "dias",
+        "mês",
+        "meses",
+        "ano",
+        "anos",
+        "metro",
+        "metros",
+        "quilômetro",
+        "quilômetros",
+        "quilómetro",
+        "quilómetros",
+        "quilo",
+        "quilos",
+    ],
+    female: &[
+        "libra",
+        "libras",
+        "hora",
+        "horas",
+        "semana",
+        "semanas",
+        "tonelada",
+        "toneladas",
+    ],
+    pound_female: true,
     decimal: "vírgula",
     percent: "por cento",
     minus: "menos",
@@ -835,6 +1040,11 @@ static DUTCH: Tongue = Tongue {
     date: it_date,
     time: nl_time,
     ordinal: None,
+    counted: |_, _| None,
+    of: "",
+    male: &[],
+    female: &[],
+    pound_female: false,
     decimal: "komma",
     percent: "procent",
     minus: "min",
@@ -922,11 +1132,76 @@ fn month_names(t: &Tongue) -> String {
     t.months.join("|")
 }
 
-fn currency<'a>(t: &'a Tongue, sign: &str) -> (&'a str, &'a str) {
+/// Monnaie (un, plusieurs) et son genre.
+fn currency(t: &Tongue, sign: &str) -> ((&'static str, &'static str), bool) {
     match sign {
-        "€" => t.euro,
-        "$" => t.dollar,
-        _ => t.pound,
+        "€" => (t.euro, false),
+        "$" => (t.dollar, false),
+        _ => (t.pound, t.pound_female),
+    }
+}
+
+/// Le nombre `s` devant un nom, féminin ou non.
+fn before_noun(t: &Tongue, s: &str, female: bool) -> String {
+    let whole = s.len() <= 15 && (s == "0" || !s.starts_with('0'));
+    whole
+        .then(|| s.parse().ok())
+        .flatten()
+        .and_then(|n| (t.counted)(n, female))
+        .unwrap_or_else(|| number(t, s))
+}
+
+/// « 21 € » : le montant accordé, puis la monnaie.
+fn money(t: &Tongue, amount: &str, sign: &str) -> String {
+    let ((one, many), female) = currency(t, sign);
+    format!(
+        "{} {}",
+        before_noun(t, amount, female),
+        if is_one(amount) { one } else { many }
+    )
+}
+
+/// « 1.248 € » : milliers séparés, jamais lus comme une année, et ce qui les
+/// suit (monnaie, pour cent, nom).
+fn thousands(t: &Tongue, c: &Captures) -> String {
+    let digits: String = c[2].chars().filter(char::is_ascii_digit).collect();
+    let after = c.get(4).map(|m| m.as_str());
+    let sign = c
+        .get(1)
+        .map(|m| m.as_str())
+        .or(after.filter(|a| ["€", "$", "£"].contains(a)));
+    let Some(n) = digits.parse::<u64>().ok().filter(|_| digits.len() <= 15) else {
+        return format!(
+            "{} {}",
+            digits_one_by_one(t, &digits),
+            after.unwrap_or_default()
+        )
+        .trim_end()
+        .to_owned();
+    };
+    let female = match sign {
+        Some(sign) => currency(t, sign).1,
+        None => after.is_some_and(|a| t.female.contains(&a)),
+    };
+    let decimals = c.get(3).map(|m| m.as_str());
+    let words = match decimals {
+        Some(d) => format!(
+            "{} {} {}",
+            (t.cardinal)(n),
+            t.decimal,
+            digits_one_by_one(t, d)
+        ),
+        None => (t.counted)(n, female).unwrap_or_else(|| (t.cardinal)(n)),
+    };
+    match (sign, after) {
+        (Some(sign), _) => {
+            let round = decimals.is_none() && n.is_multiple_of(1_000_000);
+            let of = if round { t.of } else { "" };
+            format!("{words}{of} {}", currency(t, sign).0.1)
+        }
+        (None, Some("%")) => format!("{words} {}", t.percent),
+        (None, Some(noun)) => format!("{words} {noun}"),
+        (None, None) => words,
     }
 }
 
@@ -947,14 +1222,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"\b(\d{1,2})\.(\d\d)~(?:Uhr|uur)\b", |t, c| {
             time(t, &c[1], &c[2])
         }),
-        // Milliers : « 1.248 », « 1 248 » (jamais lus comme une année).
-        rule(r"\b\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+\b", |t, c| {
-            let digits: String = c[0].chars().filter(char::is_ascii_digit).collect();
-            match digits.parse() {
-                Ok(n) if digits.len() <= 15 => (t.cardinal)(n),
-                _ => digits_one_by_one(t, &digits),
-            }
-        }),
+        // Milliers : « 1.248 », « 1 248 ».
+        rule(
+            r"(?:([€$£])~)?\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?(?:~([€$£%]|\p{L}+))?",
+            thousands,
+        ),
         // Négatifs, intervalles.
         rule(r"(^|[\s(])[-−–](\d)", |t, c| {
             format!("{}{} {}", &c[1], t.minus, &c[2])
@@ -963,7 +1235,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             format!("{} {} {}", &c[1], t.range, &c[2])
         }),
         rule(r"<N>~%", |t, c| {
-            format!("{} {}", number(t, &c[1]), t.percent)
+            format!("{} {}", before_noun(t, &c[1], false), t.percent)
         }),
         // « C » ou « F » seulement s'ils suivent : sans eux, l'espace
         // d'après reste.
@@ -971,26 +1243,22 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             let (one, many) = t.degree;
             format!(
                 "{} {}",
-                number(t, &c[1]),
+                before_noun(t, &c[1], false),
                 if is_one(&c[1]) { one } else { many }
             )
         }),
         // Monnaies avant ou après le nombre.
-        rule(r"([€$£])~<N>", |t, c| {
-            let (one, many) = currency(t, &c[1]);
-            format!(
-                "{} {}",
-                number(t, &c[2]),
-                if is_one(&c[2]) { one } else { many }
-            )
-        }),
-        rule(r"<N>~([€$£])", |t, c| {
-            let (one, many) = currency(t, &c[2]);
-            format!(
-                "{} {}",
-                number(t, &c[1]),
-                if is_one(&c[1]) { one } else { many }
-            )
+        rule(r"([€$£])~<N>", |t, c| money(t, &c[2], &c[1])),
+        rule(r"<N>~([€$£])", |t, c| money(t, &c[1], &c[2])),
+        // Nom écrit : le nombre s'accorde avec lui.
+        rule(r"\b<N>~(\p{L}+)\b", |t, c| {
+            let noun = &c[2];
+            let female = t.female.contains(&noun);
+            if female || t.male.contains(&noun) {
+                format!("{} {noun}", before_noun(t, &c[1], female))
+            } else {
+                c[0].to_owned()
+            }
         }),
         // Ordinaux « 1º », « 2ª », « 3.º ».
         rule(r"\b(\d+)\.?([ºª])", |t, c| {
@@ -1145,6 +1413,70 @@ mod tests {
             (1_000_000_000, "mil millones"),
         ] {
             assert_eq!(es_cardinal(n), s, "{n}");
+        }
+    }
+
+    /// Le nombre s'accorde avec ce qu'il compte : « ein Euro », « doscientas
+    /// libras », « duas horas », « un millón de euros ».
+    #[test]
+    fn numbers_agree_with_what_they_count() {
+        use Language::{Dutch, German, Italian, Portuguese, Spanish};
+        for (language, written, said) in [
+            (German, "1 Million", "eine Million"),
+            (German, "1 Milliarde", "eine Milliarde"),
+            (German, "1 Stunde", "eine Stunde"),
+            (German, "1 €", "ein Euro"),
+            (German, "1 £", "ein Pfund"),
+            (German, "1 %", "ein Prozent"),
+            (German, "1 °C", "ein Grad"),
+            (German, "1 Uhr", "ein Uhr"),
+            (German, "1:30", "ein Uhr dreißig"),
+            (German, "101 €", "einhunderteins Euro"),
+            (German, "21 €", "einundzwanzig Euro"),
+            (German, "1,5 Millionen", "eins Komma fünf Millionen"),
+            (German, "1 und 2", "eins und zwei"),
+            (Spanish, "1 €", "un euro"),
+            (Spanish, "21 €", "veintiún euros"),
+            (Spanish, "1 £", "una libra"),
+            (Spanish, "21 £", "veintiuna libras"),
+            (Spanish, "200 libras", "doscientas libras"),
+            (Spanish, "1.200 £", "mil doscientas libras"),
+            (Spanish, "1:00", "una en punto"),
+            (Spanish, "1:30", "una y treinta"),
+            (Spanish, "21:00", "veintiuna en punto"),
+            (Spanish, "13:21", "trece y veintiuno"),
+            (Spanish, "1 %", "un por ciento"),
+            (Spanish, "1 millón", "un millón"),
+            (Spanish, "21 millones", "veintiún millones"),
+            (Spanish, "1.248 €", "mil doscientos cuarenta y ocho euros"),
+            (Spanish, "1.000.000 €", "un millón de euros"),
+            (
+                Spanish,
+                "€1.248,50",
+                "mil doscientos cuarenta y ocho coma cinco cero euros",
+            ),
+            (Italian, "1 €", "un euro"),
+            (Italian, "1 $", "un dollaro"),
+            (Italian, "1 £", "una sterlina"),
+            (Italian, "1:00", "una"),
+            (Italian, "1:30", "una e trenta"),
+            (Italian, "21 €", "ventuno euro"),
+            (Italian, "1.248 €", "milleduecentoquarantotto euro"),
+            (Portuguese, "1:00", "uma hora"),
+            (Portuguese, "2:00", "duas horas"),
+            (Portuguese, "21:00", "vinte e uma horas"),
+            (Portuguese, "1:30", "uma e trinta"),
+            (Portuguese, "1 €", "um euro"),
+            (Portuguese, "1 £", "uma libra"),
+            (Portuguese, "2 £", "duas libras"),
+            (Portuguese, "21 £", "vinte e uma libras"),
+            (Portuguese, "200 £", "duzentas libras"),
+            (Portuguese, "2.000 libras", "duas mil libras"),
+            (Portuguese, "1.000.000 €", "um milhão de euros"),
+            (Dutch, "1 €", "een euro"),
+            (Dutch, "1.248 €", "duizend tweehonderdachtenveertig euro"),
+        ] {
+            assert_eq!(spell_out(written, language), said, "{written}");
         }
     }
 
