@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use voxbridge_audio_pw::SpeechStats;
+use voxbridge_audio_pw::{AudioError, SpeechStats};
 use voxbridge_core::catalog::{self, Activity, Chain, EngineId, GeminiFamily, Pick, Place, Slot};
 use voxbridge_core::config::{AppConfig, Lang, LocalVoice, ServiceConfig};
 use voxbridge_core::sync::LockExt as _;
@@ -599,13 +599,7 @@ impl Player {
 
     pub(crate) fn push(&self, rate: u32, samples: &[f32]) {
         if let Some(blocks) = &self.blocks {
-            self.shared
-                .pending
-                .fetch_add(samples.len(), Ordering::Relaxed);
-            let _ = blocks.send(Block {
-                rate,
-                samples: samples.to_vec(),
-            });
+            self.shared.push(blocks, rate, samples);
         }
     }
 
@@ -935,12 +929,20 @@ fn hours_minutes(d: Duration) -> String {
     }
 }
 
+/// Sans rien jouer pendant ce temps alors qu'il y a à jouer, la sortie ne
+/// joue plus (retirée : une sortie imposée n'est pas remplacée).
+const STALL: Duration = Duration::from_secs(10);
+
 /// Flux PipeWire ouvert pour une fréquence.
 struct Stream {
     rate: u32,
     producer: rtrb::Producer<f32>,
     input_done: Arc<AtomicBool>,
     stats: Arc<SpeechStats>,
+    /// Connexion à PipeWire perdue.
+    lost: Arc<AtomicBool>,
+    /// Échantillons joués à la dernière avance, et quand.
+    moved: (u64, Instant),
 }
 
 impl Stream {
@@ -968,23 +970,45 @@ impl Stream {
             producer,
             input_done,
             stats,
+            lost: pw.lost_flag(),
+            moved: (0, Instant::now()),
         }))
     }
 
+    /// Erreur quand le son à jouer n'avance plus : sans elle, la lecture
+    /// resterait « en cours » sans fin.
+    fn check(&mut self) -> Result<(), String> {
+        if self.lost.load(Ordering::Relaxed) {
+            return Err(AudioError::Lost.to_string());
+        }
+        let played = self.stats.played.load(Ordering::Relaxed);
+        let queued = self.producer.buffer().capacity() - self.producer.slots();
+        // Sous le pré-remplissage, le flux attend la suite : rien d'anormal.
+        let done = self.input_done.load(Ordering::Relaxed);
+        let due = queued >= self.rate as usize / 5 || (done && queued > 0);
+        if !due || played != self.moved.0 {
+            self.moved = (played, Instant::now());
+        } else if self.moved.1.elapsed() >= STALL {
+            return Err(tr!("reader.the_output_no_longer_plays").to_owned());
+        }
+        Ok(())
+    }
+
     /// Attend que tout ce qui a été écrit soit joué ; faux si annulé.
-    fn drain(&self, shared: &Shared) -> bool {
+    fn drain(&mut self, shared: &Shared) -> Result<bool, String> {
         self.input_done.store(true, Ordering::Release);
         while self.producer.slots() < self.producer.buffer().capacity()
             || self.stats.queued.load(Ordering::Relaxed) > 0
         {
             if shared.cancelled() {
-                return false;
+                return Ok(false);
             }
+            self.check()?;
             std::thread::sleep(POLL);
         }
         // Laisse sortir les derniers cycles déjà remis à PipeWire.
         std::thread::sleep(Duration::from_millis(300));
-        true
+        Ok(true)
     }
 }
 
@@ -1005,12 +1029,15 @@ fn feed(
         if shared.cancelled() {
             return Ok(false);
         }
+        if let Some(s) = stream.as_mut() {
+            s.check()?;
+        }
         if offset == current.len() && !received_all {
             match blocks.recv_timeout(POLL) {
                 Ok(block) => {
                     if stream.as_ref().map(|s| s.rate) != Some(block.rate) {
-                        if let Some(old) = stream.take() {
-                            if !old.drain(shared) {
+                        if let Some(mut old) = stream.take() {
+                            if !old.drain(shared)? {
                                 return Ok(false);
                             }
                             shared.past_underruns.fetch_add(
@@ -1047,7 +1074,7 @@ fn feed(
             continue;
         }
         if received_all {
-            return Ok(stream.is_none_or(|s| s.drain(shared)));
+            return stream.map_or(Ok(true), |mut s| s.drain(shared));
         }
     }
 }

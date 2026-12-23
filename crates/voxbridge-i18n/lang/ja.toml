@@ -1328,6 +1328,7 @@ the_overlay = "オーバーレイ"
 the_overlay_stopped = "オーバーレイが停止しました"
 
 [reader]
+the_output_no_longer_plays = "音声出力が再生しなくなりました"
 no_sound_received = "音声が届きませんでした"
 doesnt_read_this_language = "{}はこの言語を読み上げられません"
 no_voice_chosen_for = "{name}の声が選択されていません"

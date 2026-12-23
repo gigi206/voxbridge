@@ -327,6 +327,8 @@ struct VoxApp {
     pw: SharedPw,
     /// Connexion au serveur PipeWire perdue : relancer voxbridge.
     pw_lost: Arc<AtomicBool>,
+    /// Ce qui dépendait de PipeWire a été arrêté depuis sa perte.
+    pw_stopped: bool,
     /// Le micro traduit est là (il reste après l'arrêt).
     virtual_mic: Arc<AtomicBool>,
     stale_cleaned: usize,
@@ -472,6 +474,7 @@ impl VoxApp {
             save_error: None,
             load_warning,
             pw_lost: pw.lost_flag(),
+            pw_stopped: false,
             virtual_mic: pw.virtual_mic_flag(),
             pw: Arc::new(Mutex::new(pw)),
             stale_cleaned,
@@ -674,6 +677,17 @@ impl VoxApp {
                 }
             }
         }
+    }
+
+    /// PipeWire perdu : plus aucun son n'arrive ; ce qui écoute s'arrête au
+    /// lieu de continuer sur du silence (la bannière dit pourquoi).
+    fn stop_after_pipewire_loss(&mut self) {
+        if self.pw_stopped || !self.pw_lost.load(Ordering::Relaxed) {
+            return;
+        }
+        self.pw_stopped = true;
+        self.stop_recording();
+        self.stop_listening();
     }
 
     fn refresh_hibiki_present(&mut self, force: bool) {
@@ -970,6 +984,7 @@ impl VoxApp {
     fn logic(&mut self, ctx: &egui::Context) {
         self.tray_orders(ctx);
         self.drain_messages(ctx);
+        self.stop_after_pipewire_loss();
         self.poll_analysis(ctx);
         self.poll_workflow(ctx);
         self.drain_local_models();

@@ -1328,6 +1328,7 @@ the_overlay = "悬浮字幕"
 the_overlay_stopped = "悬浮字幕已停止"
 
 [reader]
+the_output_no_longer_plays = "音频输出已停止播放"
 no_sound_received = "未收到任何声音"
 doesnt_read_this_language = "{} 不能朗读这种语言"
 no_voice_chosen_for = "未为 {name} 选择声音"

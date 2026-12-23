@@ -893,6 +893,11 @@ impl VoxApp {
     /// Arrête tout ce qui écrit dans la séance.
     fn stop_writers(&mut self) {
         self.analysis.cancel();
+        self.stop_listening();
+    }
+
+    /// Arrête la Conversation et les traductions.
+    pub(super) fn stop_listening(&mut self) {
         self.subtitles.request_stop();
         for side in [Side::Outgoing, Side::Incoming] {
             self.flow_mut(side).restart_pending = false;
