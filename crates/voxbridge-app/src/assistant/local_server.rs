@@ -28,6 +28,7 @@ use voxbridge_core::local_decision::{
     self, GGUF_NAME, GGUF_SHA256, GGUF_SIZE, KNOWN_GGUF_SIZES, VRAM_NEEDED_MIB, gpu_device,
     vram_mib,
 };
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
 use super::local_port;
@@ -366,16 +367,33 @@ pub fn card_fits() -> Result<(), String> {
 
 /// Une carte NVIDIA a au moins `needed` Mio de mémoire en tout.
 pub fn card_fits_for(needed: u64) -> Result<(), String> {
-    static TOTAL: OnceLock<Result<u64, String>> = OnceLock::new();
     // Taille annoncée des cartes : 3 670 Mio → 4 Go, 1 800 Mio → 2 Go.
     let gb = needed.div_ceil(1024);
     // Ce qui est dit : ce qu'il faut, sans les chiffres de cette machine.
-    match TOTAL.get_or_init(|| nvidia_smi("memory.total")) {
+    match total_memory() {
         Err(why) => Err(tr!("assistant_local_server.needs_an_nvidia_card_with_at")),
-        Ok(total) if *total < needed => {
+        Ok(total) if total < needed => {
             Err(tr!("assistant_local_server.needs_an_nvidia_card_with_at_2"))
         }
         Ok(_) => Ok(()),
+    }
+}
+
+/// `nvidia-smi` redemandé après ce délai quand il a échoué.
+const SMI_RETRY: Duration = Duration::from_secs(30);
+
+/// Mémoire totale de la carte, lue une fois ; un échec, peut-être passager,
+/// n'est retenu qu'un moment (la question revient à chaque image).
+fn total_memory() -> Result<u64, String> {
+    static TOTAL: Mutex<Option<(Instant, Result<u64, String>)>> = Mutex::new(None);
+    let mut read = TOTAL.locked();
+    match &*read {
+        Some((at, total)) if total.is_ok() || at.elapsed() < SMI_RETRY => total.clone(),
+        _ => {
+            let total = nvidia_smi("memory.total");
+            *read = Some((Instant::now(), total.clone()));
+            total
+        }
     }
 }
 
