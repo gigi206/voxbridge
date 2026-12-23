@@ -456,11 +456,15 @@ impl VoxApp {
         let p = pal();
         let activity = n.activity;
         let names = self.profiles.names(activity, &self.stored);
-        let taken = names
-            .iter()
-            .copied()
-            .filter(|t| Some(*t) != n.renaming.as_deref());
-        let checked = file::profile_name(&n.name, taken);
+        let renaming = n.renaming.clone();
+        let check = |name: &str| {
+            let taken = names
+                .iter()
+                .copied()
+                .filter(|t| Some(*t) != renaming.as_deref());
+            file::profile_name(name, taken)
+        };
+        let checked = check(&n.name);
         let active = self.stored.profile(activity).map(str::to_owned);
         let page = Page::of(activity).label();
         let title = match &n.renaming {
@@ -520,12 +524,13 @@ impl VoxApp {
                 (ok, cancel)
             },
         );
-        let renaming = n.renaming.clone();
         if cancel || closed {
             self.profile_ui.naming = None;
             return;
         }
-        let Ok(name) = checked else {
+        // Relu après le champ : Entrée dans la même image que la dernière
+        // frappe validerait le nom d'avant.
+        let Ok(name) = check(&n.name) else {
             return;
         };
         if !(ok || entered) {

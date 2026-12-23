@@ -189,6 +189,11 @@ impl WorkflowUi {
         }
     }
 
+    /// Pourquoi la dernière écriture a échoué.
+    pub(super) fn save_error(&self) -> Option<&str> {
+        self.save_error.as_deref()
+    }
+
     /// Écrit ce qui a changé, après une pause (`now` : tout de suite) ;
     /// vrai tant qu'un changement attend.
     pub(super) fn save(&mut self, now: bool) -> bool {
@@ -901,9 +906,14 @@ impl VoxApp {
                 "",
                 CONTROL,
                 |ui| {
+                    // Un champ par workflow : Ctrl+Z ne reprend pas le nom
+                    // d'un autre.
+                    let salt = ("workflow_nom", edited.id.clone());
                     ui.add_enabled(
                         editable,
-                        theme::field(&mut edited.name).desired_width(280.0),
+                        theme::field(&mut edited.name)
+                            .id_salt(salt)
+                            .desired_width(280.0),
                     );
                 },
             );
@@ -1072,7 +1082,12 @@ impl VoxApp {
                         },
                     );
                 }
-                Kind::Instruct => instruction_field(ui, &mut w.steps[i], i),
+                Kind::Instruct => {
+                    // Le même rang dans un autre workflow, ou après un retrait,
+                    // est un autre champ.
+                    let salt = egui::Id::new(("workflow_consigne", &w.id, i, w.steps.len()));
+                    instruction_field(ui, &mut w.steps[i], salt);
+                }
                 Kind::Speak => self.workflow_voice(ui, w, i),
             }
             // La traduction n'a qu'un moteur essayé : pas de secours.
@@ -1531,7 +1546,7 @@ fn listen_options(ui: &mut Ui, step: &mut Step) {
     );
 }
 
-fn instruction_field(ui: &mut Ui, step: &mut Step, i: usize) {
+fn instruction_field(ui: &mut Ui, step: &mut Step, salt: egui::Id) {
     kit::divider(ui);
     egui::Frame::new()
         .inner_margin(Margin::symmetric(18, 12))
@@ -1546,7 +1561,7 @@ fn instruction_field(ui: &mut Ui, step: &mut Step, i: usize) {
             let mut text = step.instruction.clone().unwrap_or_default();
             let hint = tr!("common.summarize_the_essentials_in_a_few");
             let field = egui::TextEdit::multiline(&mut text)
-                .id_salt(("workflow_consigne", i))
+                .id_salt(salt)
                 .desired_rows(3)
                 .desired_width(f32::INFINITY)
                 .margin(Margin::symmetric(10, 6))

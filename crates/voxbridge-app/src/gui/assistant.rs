@@ -14,7 +14,7 @@ use voxbridge_core::calibration::Calibration;
 use voxbridge_core::config::{DecisionEndpoint, TriageProtocol, text_endpoint};
 
 use super::VoxApp;
-use super::job::Job;
+use super::job::{Crashed, Job, guarded};
 use super::text_models::{TrialOutcome, TrialRun};
 use crate::assistant::runner::{
     AssistantRunner, AssistantView, RunnerOptions, SharedView, lock_view,
@@ -227,7 +227,9 @@ impl CalibrationRun {
                 }
                 super::wake(&ctx);
             };
-            let result = triage::calibrate(&ep, key, &mut progress, &cancel);
+            let result = guarded(Result::crashed, || {
+                triage::calibrate(&ep, key, &mut progress, &cancel)
+            });
             if let Ok(mut s) = slot.lock() {
                 s.result = Some(result);
             }

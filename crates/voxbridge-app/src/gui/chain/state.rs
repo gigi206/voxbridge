@@ -110,15 +110,19 @@ impl VoxApp {
             linked: true,
             shown_pick: Vec::new(),
         };
-        // Une analyse écrit dans la séance : rien d'autre n'y démarre.
+        self.block_while_analysing(&mut cs);
+        cs
+    }
+
+    /// Une analyse écrit dans la séance : rien d'autre n'y démarre.
+    fn block_while_analysing(&self, cs: &mut ChainState) {
         let writes = matches!(
-            activity,
+            cs.activity,
             Activity::MyVoice | Activity::AppAudio | Activity::Conversation
         );
         if writes && self.analysis.running() {
             cs.block(tr!("chain.a_file_analysis_is_running_wait").to_owned());
         }
-        cs
     }
 
     /// L'assistant de la conversation : « à dire », fiches, tri (avec les
@@ -195,6 +199,7 @@ impl VoxApp {
             // La validation dit déjà ce qui cloche avec les langues.
             cs.stuck = self.stuck_steps(&cs.steps, &cs.states, true);
             cs.blocked = true;
+            self.block_while_analysing(&mut cs);
         }
         cs
     }

@@ -1690,3 +1690,6 @@ translation_failed = "Hibikiの翻訳が中断されました：{e}"
 
 [process]
 no_answer_in_time = "時間内に応答がありません"
+
+[job]
+stopped_unexpectedly = "予期せず停止しました"

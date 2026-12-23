@@ -1688,3 +1688,6 @@ translation_failed = "la traduzione di Hibiki si è interrotta: {e}"
 
 [process]
 no_answer_in_time = "nessuna risposta in tempo"
+
+[job]
+stopped_unexpectedly = "interruzione imprevista"

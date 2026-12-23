@@ -2,7 +2,7 @@
 //! la barre latérale.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, TryLockError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -124,6 +124,27 @@ fn save_due(pending: bool, since: &mut Option<Instant>, now: Instant) -> Option<
 const FRAME: Duration = Duration::from_millis(16);
 /// Après SIGINT/SIGTERM, délai laissé à la fenêtre pour se fermer d'elle-même.
 const SIGNAL_CLOSE_GRACE: Duration = Duration::from_secs(3);
+/// Fermeture commencée : temps laissé au plus pour finir les enregistrements
+/// et écrire les réglages.
+const CLOSE_LIMIT: Duration = Duration::from_secs(60);
+/// Où en est la fermeture de [`VoxApp`], pour le fil du signal.
+static CLOSING: AtomicU8 = AtomicU8::new(OPEN);
+const OPEN: u8 = 0;
+const ENDING: u8 = 1;
+const ENDED: u8 = 2;
+
+/// Attend, avant de sortir d'un signal, qu'une fermeture commencée finisse ;
+/// puis laisse à la fenêtre le temps de se détruire.
+fn wait_for_the_close(state: &AtomicU8, limit: Duration, pause: Duration) {
+    if state.load(Ordering::SeqCst) == OPEN {
+        return;
+    }
+    let deadline = Instant::now() + limit;
+    while state.load(Ordering::SeqCst) != ENDED && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(pause);
+}
 /// Tarif payant Gemini Live Translate, $ par million de jetons audio (pages
 /// des modèles gemini-4-live-translate et gemini-3.5-live-translate-preview
 /// d'AI Studio, vérifiées le 2026-12-18 : 0,0053 $/min en entrée, 0,0315 $/min
@@ -450,6 +471,7 @@ impl VoxApp {
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             wake(&ctx);
             std::thread::sleep(SIGNAL_CLOSE_GRACE);
+            wait_for_the_close(&CLOSING, CLOSE_LIMIT, SIGNAL_CLOSE_GRACE);
             crate::before_exit();
             std::process::exit(0);
         })?;
@@ -930,8 +952,28 @@ impl VoxApp {
     }
 }
 
+impl VoxApp {
+    /// Réglages et workflows en attente, écrits ; un échec est dit sur la
+    /// sortie d'erreur.
+    fn save_pending(&mut self) {
+        if (self.unsaved() || self.save_error.is_some())
+            && let Err(e) = self.save()
+        {
+            eprintln!("voxbridge : {e}");
+            self.save_error = Some(e);
+        }
+        self.workflows.save(true);
+        if let Some(e) = self.workflows.save_error() {
+            eprintln!("voxbridge : {e}");
+        }
+    }
+}
+
 impl Drop for VoxApp {
     fn drop(&mut self) {
+        CLOSING.store(ENDING, Ordering::SeqCst);
+        // D'abord : la suite peut attendre (des fichiers à finir).
+        self.save_pending();
         self.local_models.cancel_all();
         self.analysis.cancel();
         self.reading.shutdown();
@@ -946,12 +988,10 @@ impl Drop for VoxApp {
         // Arrête proprement les flux (rend aux applis leur routage) avant
         // PipeWire, arrêts déjà lancés compris.
         Slots::stop_all(&self.slots);
-        // Réglage modifié juste avant la fermeture (`SAVE_DELAY` pas écoulé).
-        if self.unsaved() || self.save_error.is_some() {
-            let _ = self.save();
-        }
         self.workflows.shutdown();
-        self.workflows.save(true);
+        // Ce qu'une étape de l'arrêt aurait encore changé.
+        self.save_pending();
+        CLOSING.store(ENDED, Ordering::SeqCst);
     }
 }
 
@@ -1575,6 +1615,26 @@ fn raise_main(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un signal arrivé pendant la fermeture attend qu'elle finisse ; avant
+    /// qu'elle commence, il n'attend rien.
+    #[test]
+    fn a_signal_waits_for_a_close_under_way() {
+        let state = Arc::new(AtomicU8::new(OPEN));
+        let t = Instant::now();
+        wait_for_the_close(&state, Duration::from_secs(5), Duration::ZERO);
+        assert!(t.elapsed() < Duration::from_secs(1));
+        state.store(ENDING, Ordering::SeqCst);
+        let s = state.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            s.store(ENDED, Ordering::SeqCst);
+        });
+        let t = Instant::now();
+        wait_for_the_close(&state, Duration::from_secs(5), Duration::ZERO);
+        assert!(t.elapsed() >= Duration::from_millis(250));
+        assert_eq!(state.load(Ordering::SeqCst), ENDED);
+    }
 
     /// Un réglage remis avant l'échéance n'attend plus rien, et le suivant
     /// attend le même délai.

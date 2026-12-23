@@ -14,7 +14,7 @@ use voxbridge_gemini::models::{self as gemini_models, Family, ModelCache, ModelI
 
 use super::VoxApp;
 use super::chain::key_missing_badge;
-use super::job::Job;
+use super::job::{Job, stopped_unexpectedly};
 use super::keys::Trouble;
 use super::models_page::{block, line, unused, used_by, used_pages};
 use super::profiles::Uses;
@@ -544,10 +544,18 @@ impl ModelList {
     ) {
         let base_url = base_url.trim().to_owned();
         let id_of = m.id.clone();
-        let trial = Job::spawn(ctx, move || {
-            let key = key.or_else(|| id.as_deref().and_then(secrets::service_key));
-            discovery::try_model(protocol, &base_url, key.as_deref(), &m)
-        });
+        let failed = ServiceModel {
+            error: stopped_unexpectedly().to_owned(),
+            ..m.clone()
+        };
+        let trial = Job::spawn_or(
+            ctx,
+            move || failed,
+            move || {
+                let key = key.or_else(|| id.as_deref().and_then(secrets::service_key));
+                discovery::try_model(protocol, &base_url, key.as_deref(), &m)
+            },
+        );
         self.trials.insert(id_of, trial);
     }
 }

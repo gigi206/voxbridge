@@ -1688,3 +1688,6 @@ translation_failed = "la traducción de Hibiki se ha detenido: {e}"
 
 [process]
 no_answer_in_time = "no ha respondido a tiempo"
+
+[job]
+stopped_unexpectedly = "se ha detenido inesperadamente"

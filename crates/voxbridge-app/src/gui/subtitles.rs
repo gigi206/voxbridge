@@ -16,6 +16,7 @@ use voxbridge_core::transcript::{Entry, Partial, Track, Transcript, Voice};
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
+use super::job::stopped_unexpectedly;
 use super::local_models::LocalModel;
 use super::recap::RecapUi;
 use crate::seance::{Seance, lock_transcript};
@@ -424,7 +425,11 @@ impl VoxApp {
                     s.error = Some(e);
                     s.session = Session::Idle;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => s.session = Session::Idle,
+                // Le fil d'ouverture est mort sans rien dire.
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    s.error = Some(stopped_unexpectedly().to_owned());
+                    s.session = Session::Idle;
+                }
                 Err(mpsc::TryRecvError::Empty) => {}
             },
             Session::Stopping(join) if join.is_finished() => {
