@@ -22,7 +22,7 @@ use super::chain::{Need, RowView, World, engine_detail, opened_now, selectable};
 use super::file_list::FileList;
 use super::local_models::{self, LocalModel};
 use super::reading_page::pocket_voice_list;
-use super::{SAVE_DELAY, VoxApp, analysis, languages, wake};
+use super::{SAVE_DELAY, SAVE_RETRY, VoxApp, analysis, languages, wake};
 use crate::analyze;
 use crate::i18n::{self, tr};
 use crate::icons;
@@ -179,7 +179,11 @@ impl WorkflowUi {
             .is_some_and(|t| now || t.elapsed() >= SAVE_DELAY)
         {
             self.save_error = self.store.save().err();
-            self.changed_at = None;
+            // Raté (disque plein…) : nouvel essai plus tard.
+            self.changed_at = self
+                .save_error
+                .is_some()
+                .then(|| Instant::now() + SAVE_RETRY - SAVE_DELAY);
         }
         self.changed_at.is_some()
     }

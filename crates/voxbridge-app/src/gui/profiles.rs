@@ -218,13 +218,10 @@ impl VoxApp {
 
     /// Enregistre tout de suite ce qui attend de l'être.
     fn settle(&mut self) -> Result<(), String> {
-        if !self.unsaved() {
+        if !self.unsaved() && self.save_error.is_none() {
             return Ok(());
         }
-        self.changed_at = None;
-        let saved = self.save();
-        self.save_error = saved.clone().err();
-        saved
+        self.write()
     }
 
     fn profile_result(&mut self, activity: Activity, done: Result<(), String>) {

@@ -102,6 +102,8 @@ const RESTART_DEBOUNCE: Duration = Duration::from_millis(600);
 /// Marge sous le contenu d'une page.
 const PAGE_BOTTOM: i8 = 20;
 const SAVE_DELAY: Duration = Duration::from_millis(800);
+/// Après une écriture ratée (disque plein…), nouvel essai.
+const SAVE_RETRY: Duration = Duration::from_secs(10);
 /// Temps au moins entre deux images : la cadence, puisque l'affichage
 /// n'attend pas l'écran (voir [`run`]).
 const FRAME: Duration = Duration::from_millis(16);
@@ -681,6 +683,16 @@ impl VoxApp {
         }
     }
 
+    /// Écrit les réglages ; ratés, ils le seront de nouveau plus tard.
+    fn write(&mut self) -> Result<(), String> {
+        let saved = self.save();
+        self.save_error = saved.clone().err();
+        self.changed_at = saved
+            .is_err()
+            .then(|| Instant::now() + SAVE_RETRY - SAVE_DELAY);
+        saved
+    }
+
     /// Réglages ou chaînes changés depuis le dernier enregistrement.
     fn unsaved(&self) -> bool {
         self.cfg != self.saved_cfg || self.chains != self.saved_chains
@@ -694,7 +706,7 @@ impl VoxApp {
     }
 
     fn autosave(&mut self, ctx: &egui::Context) {
-        if self.unsaved() {
+        if self.unsaved() || self.save_error.is_some() {
             match self.changed_at {
                 None => {
                     // Langue CJK choisie : la police avant le premier texte.
@@ -704,8 +716,7 @@ impl VoxApp {
                     self.changed_at = Some(Instant::now());
                 }
                 Some(t) if t.elapsed() >= SAVE_DELAY => {
-                    self.save_error = self.save().err();
-                    self.changed_at = None;
+                    let _ = self.write();
                 }
                 Some(_) => {}
             }
@@ -902,7 +913,7 @@ impl Drop for VoxApp {
         // PipeWire, arrêts déjà lancés compris.
         Slots::stop_all(&self.slots);
         // Réglage modifié juste avant la fermeture (`SAVE_DELAY` pas écoulé).
-        if self.unsaved() {
+        if self.unsaved() || self.save_error.is_some() {
             let _ = self.save();
         }
         self.workflows.shutdown();
