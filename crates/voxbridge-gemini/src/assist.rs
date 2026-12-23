@@ -509,10 +509,14 @@ impl Client {
         }
     }
 
-    /// Fiches pour `prompt` (texte de `voxbridge_core::assistant`).
-    pub fn cards(&self, prompt: &str) -> Result<Vec<RawCard>, TextError> {
-        self.run(&self.cards_chain, true, None, |slot, minimal| {
-            match &slot.target.backend {
+    /// Fiches pour `prompt` (texte de `voxbridge_core::assistant`) ; `cancel`
+    /// arrête l'attente du tour du modèle.
+    pub fn cards(&self, prompt: &str, cancel: &AtomicBool) -> Result<Vec<RawCard>, TextError> {
+        self.run(
+            &self.cards_chain,
+            true,
+            Some(cancel),
+            |slot, minimal| match &slot.target.backend {
                 Backend::Gemini { .. } => {
                     let mut body =
                         self.post_gemini(slot, "generateContent", cards_body(prompt, minimal))?;
@@ -530,8 +534,8 @@ impl Client {
                         .map_err(schema_refusal)?;
                     parse_anthropic_cards(&body.read_to_string().map_err(|e| self.network(e))?)
                 }
-            }
-        })
+            },
+        )
     }
 
     /// Réponse « à dire » pour `prompt`, passée à `on_text` morceau par
@@ -1215,7 +1219,9 @@ mod tests {
             r#"{"fiches":[{"type":"question","replique":3,"texte":"Environ 52 minutes par an."}]}"#;
         let fake = fake(vec![Reply::Http(200, "application/json", answer(text))]);
         let (c, calls) = client(&fake, None);
-        let cards = c.cards("[3] Interlocuteur : 99,99 % ?").unwrap();
+        let cards = c
+            .cards("[3] Interlocuteur : 99,99 % ?", &AtomicBool::new(false))
+            .unwrap();
         assert_eq!(cards[0].text, "Environ 52 minutes par an.");
         let seen = fake.seen.lock().unwrap();
         assert_eq!(
@@ -1374,8 +1380,8 @@ mod tests {
             Reply::Http(200, "application/json", answer(r#"{"fiches":[]}"#)),
         ]);
         let (c, calls) = client(&fake, Some("secours"));
-        assert!(c.cards("p").unwrap().is_empty());
-        assert!(c.cards("p").unwrap().is_empty());
+        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
+        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
         let seen: Vec<String> = fake
             .seen
             .lock()
@@ -1393,7 +1399,7 @@ mod tests {
         let (alone, calls) = client(&fake, None);
         *alone.models[0].exhausted.lock().unwrap() = Some(quota_day(unix_now()));
         assert!(matches!(
-            cause(alone.cards("p")),
+            cause(alone.cards("p", &AtomicBool::new(false))),
             Err(TextError::RateLimited { daily: true, .. })
         ));
         assert_eq!(today(&calls, "principal"), 0);
@@ -1412,7 +1418,7 @@ mod tests {
             pacer.learn("limit: 1 requests per minute");
             pacer.record(Instant::now());
         }
-        assert!(c.cards("p").unwrap().is_empty());
+        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
         assert!(fake.seen.lock().unwrap()[0].0.contains("/secours:"));
         // Sans secours, l'attente s'annule.
         let (alone, _) = client(&fake, None);
@@ -1426,6 +1432,7 @@ mod tests {
             alone.ask("p", &cancel, &mut |_| {}),
             Err(TextError::Cancelled)
         );
+        assert_eq!(alone.cards("p", &cancel), Err(TextError::Cancelled));
     }
 
     #[test]
@@ -1444,12 +1451,12 @@ mod tests {
         ]);
         let (alone, _) = client(&fake, None);
         assert!(matches!(
-            cause(alone.cards("p")),
+            cause(alone.cards("p", &AtomicBool::new(false))),
             Err(TextError::Http { status: 503, .. })
         ));
         let (with_backup, calls) = client(&fake, Some("secours"));
         assert!(matches!(
-            cause(with_backup.cards("p")),
+            cause(with_backup.cards("p", &AtomicBool::new(false))),
             Err(TextError::Http { status: 400, .. })
         ));
         assert_eq!(today(&calls, "secours"), 0);
@@ -1473,7 +1480,7 @@ mod tests {
             calls,
         );
         c.base = fake.base.clone();
-        assert!(c.cards("p").unwrap().is_empty());
+        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
         let seen = fake.seen.lock().unwrap();
         assert!(
             seen[0].2["generationConfig"]
@@ -1497,7 +1504,7 @@ mod tests {
             json!({"error": {"message": message}}).to_string(),
         )]);
         let (c, _) = client(&fake, None);
-        match cause(c.cards("p")) {
+        match cause(c.cards("p", &AtomicBool::new(false))) {
             Err(TextError::RateLimited { daily, message, .. }) => {
                 assert!(!daily);
                 assert!(!message.contains("clé-secrète"));
@@ -1579,7 +1586,12 @@ mod tests {
         ]);
         let mistral = chat_target(&fake, "ministral-14b-2512");
         let (c, calls) = mixed(&fake, vec![mistral.clone()], vec![mistral]);
-        let got = c.cards("[2] Interlocuteur : le Self Heal ?").unwrap();
+        let got = c
+            .cards(
+                "[2] Interlocuteur : le Self Heal ?",
+                &AtomicBool::new(false),
+            )
+            .unwrap();
         assert_eq!(got[0].text, "Self Heal : Argo CD remet l'état voulu.");
         let mut pieces = Vec::new();
         let text = c
@@ -1671,7 +1683,10 @@ mod tests {
             },
         };
         let (c, _) = mixed(&fake, vec![target.clone()], vec![target]);
-        assert_eq!(c.cards("p").unwrap()[0].text, "Définition.");
+        assert_eq!(
+            c.cards("p", &AtomicBool::new(false)).unwrap()[0].text,
+            "Définition."
+        );
         let go = AtomicBool::new(false);
         assert_eq!(
             c.recap("consigne", "p", &go, &mut |_| {}),
@@ -1757,8 +1772,8 @@ mod tests {
             Target::gemini("secours", "clé-secrète"),
         ];
         let (c, calls) = mixed(&fake, chain.clone(), chain);
-        assert!(c.cards("p").unwrap().is_empty());
-        assert!(c.cards("p").unwrap().is_empty());
+        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
+        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
         let seen = paths(&fake);
         assert_eq!(seen[0], "POST /v1/chat/completions HTTP/1.1");
         assert!(seen[1].contains("/secours:") && seen[2].contains("/secours:"));
@@ -1769,7 +1784,9 @@ mod tests {
         c.models[0].refused.store(true, Ordering::Relaxed);
         // Le modèle n'y est nommé qu'une fois.
         assert_eq!(
-            c.cards("p").unwrap_err().to_string(),
+            c.cards("p", &AtomicBool::new(false))
+                .unwrap_err()
+                .to_string(),
             "mistral-small-2603 : refusé pour cette clé"
         );
     }
@@ -1795,8 +1812,8 @@ mod tests {
             Target::gemini("secours", "clé-secrète"),
         ];
         let (c, _) = mixed(&fake, chain.clone(), chain);
-        assert!(c.cards("p").unwrap().is_empty());
-        assert!(c.cards("p").unwrap().is_empty());
+        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
+        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
         assert_eq!(
             c.ask("p", &AtomicBool::new(false), &mut |_| {}).unwrap(),
             "Oui."
@@ -1831,7 +1848,7 @@ mod tests {
             Target::gemini("autre", "clé-secrète"),
         ];
         let (c, _) = mixed(&fake, alone[..1].to_vec(), alone[1..].to_vec());
-        match cause(c.cards("p")) {
+        match cause(c.cards("p", &AtomicBool::new(false))) {
             Err(TextError::Http {
                 status: 500,
                 message,

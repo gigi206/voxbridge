@@ -415,11 +415,11 @@ impl Assistant {
             calls,
             events,
             in_flight: InFlight::default(),
+            stop: stop.clone(),
         };
-        let flag = stop.clone();
         let join = std::thread::Builder::new()
             .name("assistant".into())
-            .spawn(move || worker.run(&rx, &flag))
+            .spawn(move || worker.run(&rx))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             commands,
@@ -455,6 +455,8 @@ struct Worker {
     calls: Arc<Mutex<DailyCalls>>,
     events: mpsc::Sender<AssistantEvent>,
     in_flight: InFlight,
+    /// Assistant arrêté : ce qui attend son tour ne part plus.
+    stop: Arc<AtomicBool>,
 }
 
 /// Réponses « à dire » en cours. Une demande d'avance plus récente annule
@@ -503,10 +505,10 @@ impl Worker {
         let _ = self.events.send(event);
     }
 
-    fn run(mut self, commands: &mpsc::Receiver<Command>, stop: &AtomicBool) {
+    fn run(mut self, commands: &mpsc::Receiver<Command>) {
         let (done_tx, done_rx) = mpsc::channel();
         self.emit_calls();
-        while !stop.load(Ordering::Relaxed) {
+        while !self.stop.load(Ordering::Relaxed) {
             match commands.recv_timeout(TICK) {
                 Ok(Command::Press) => self.press(&done_tx),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -632,9 +634,9 @@ impl Worker {
     fn send_cards(&self, req: CardsRequest, done: &mpsc::Sender<Done>) {
         let client = self.client.clone();
         let prompt = with_context(&self.settings.context, &req.prompt);
-        let done = done.clone();
+        let (done, stop) = (done.clone(), self.stop.clone());
         std::thread::spawn(move || {
-            let result = client.cards(&prompt);
+            let result = client.cards(&prompt, &stop);
             let _ = done.send(Done::Cards { req, result });
         });
     }

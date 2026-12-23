@@ -34,11 +34,14 @@ pub fn run(cards: &TextEndpoint, ask: &TextEndpoint) -> Result<Trial, String> {
     let client = Client::with_chains(vec![target(cards)?], vec![target(ask)?], calls.clone());
     let (cards_prompt, ask_prompt) = trial_prompts();
     let t0 = Instant::now();
-    let cards = client.cards(&cards_prompt).map(|c| (c.len(), t0.elapsed()));
+    let cancel = AtomicBool::new(false);
+    let cards = client
+        .cards(&cards_prompt, &cancel)
+        .map(|c| (c.len(), t0.elapsed()));
     let t0 = Instant::now();
     let mut first = None;
     let ask = client
-        .ask(&ask_prompt, &AtomicBool::new(false), &mut |_| {
+        .ask(&ask_prompt, &cancel, &mut |_| {
             first.get_or_insert_with(|| t0.elapsed());
         })
         .map(|_| first.unwrap_or_else(|| t0.elapsed()));

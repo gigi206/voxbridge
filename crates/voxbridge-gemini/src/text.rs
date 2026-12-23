@@ -20,6 +20,19 @@ use crate::wording;
 
 const MODELS_BASE: &str = concat!(rest_base!(), "/models/");
 
+/// Connexion gardée d'une dictée à la suivante : la poignée de main TLS de
+/// chacune retarderait le texte attendu.
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        // Dictées enchaînées (15 s par défaut, trop peu). Pas plus : une
+        // connexion morte sans le dire (veille, réseau changé) ferait perdre
+        // tout le délai de la correction.
+        .max_idle_age(Duration::from_secs(60))
+        .build()
+        .into()
+});
+
 /// Consigne essayée au spike (dictée en français).
 const INSTRUCTION_FR: &str = "Tu corriges le texte d'une dictée vocale en français, transcrit \
     automatiquement. Corrige uniquement l'orthographe, les accords, la ponctuation, les majuscules \
@@ -144,19 +157,20 @@ pub fn correct(
     timeout: Duration,
 ) -> Result<String, TextError> {
     let deadline = Instant::now() + timeout;
+    let url = format!("{MODELS_BASE}{model}:generateContent");
     let minimal = thinking_allowed(model);
-    match request(api_key, model, text, lang, minimal, deadline) {
+    match request(&url, api_key, text, lang, minimal, deadline) {
         // Modèle sans réglage de réflexion (Gemma…) : nouvel essai sans.
         Err(e) if minimal && refuses_thinking(model, &e) => {
-            request(api_key, model, text, lang, false, deadline)
+            request(&url, api_key, text, lang, false, deadline)
         }
         other => other,
     }
 }
 
 fn request(
+    url: &str,
     api_key: &str,
-    model: &str,
     text: &str,
     lang: &str,
     minimal_thinking: bool,
@@ -166,13 +180,11 @@ fn request(
     if left.is_zero() {
         return Err(TextError::Timeout(0.0));
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let response = AGENT
+        .post(url)
+        .config()
         .timeout_global(Some(left))
-        .http_status_as_error(false)
         .build()
-        .into();
-    let response = agent
-        .post(format!("{MODELS_BASE}{model}:generateContent"))
         .header("x-goog-api-key", api_key)
         .header("content-type", "application/json")
         .send(request_body(text, lang, minimal_thinking))
@@ -211,6 +223,69 @@ pub(crate) fn http_error(status: u16, body: &str) -> TextError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serveur local : sur chaque connexion acceptée, `answers[i]` demandes,
+    /// puis il la ferme. Renvoie l'adresse et le nombre de connexions.
+    fn server(answers: Vec<usize>) -> (String, std::thread::JoinHandle<usize>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/m", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let mut connections = 0;
+            for count in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                connections += 1;
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                for _ in 0..count {
+                    let mut length = 0;
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = n.trim().parse().unwrap();
+                        }
+                        if line == "\r\n" || line.is_empty() {
+                            break;
+                        }
+                    }
+                    reader.read_exact(&mut vec![0; length]).unwrap();
+                    let body = r#"{"candidates":[{"content":{"parts":[{"text":"Oui."}]}}]}"#;
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+            }
+            connections
+        });
+        (url, served)
+    }
+
+    fn ask(url: &str) -> Result<String, TextError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        request(url, "clé", "oui", "fr", false, deadline)
+    }
+
+    #[test]
+    fn corrections_share_one_connection() {
+        let (url, served) = server(vec![2]);
+        assert_eq!(ask(&url).unwrap(), "Oui.");
+        assert_eq!(ask(&url).unwrap(), "Oui.");
+        assert_eq!(served.join().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_connection_closed_by_the_server_is_replaced() {
+        let (url, served) = server(vec![1, 1]);
+        assert_eq!(ask(&url).unwrap(), "Oui.");
+        // La fermeture du serveur arrive avant la demande suivante.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(ask(&url).unwrap(), "Oui.");
+        assert_eq!(served.join().unwrap(), 2);
+    }
 
     #[test]
     fn request_matches_the_tested_settings() {
