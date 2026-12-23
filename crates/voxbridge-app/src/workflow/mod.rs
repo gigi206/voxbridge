@@ -117,7 +117,9 @@ pub(crate) struct Outcome {
 }
 
 /// Exécute `workflow` sur `input`. `cancel` arrête entre deux phrases ; ce
-/// qui est déjà rendu reste affiché, rien n'est écrit ensuite.
+/// qui est déjà rendu reste affiché, rien n'est écrit ensuite. Une étape qui
+/// échoue après avoir donné du texte arrête là, et ce texte est rendu avec
+/// la raison ([`Outcome::failure`]).
 pub(crate) fn run(
     workflow: &Workflow,
     input: Input,
@@ -137,6 +139,7 @@ pub(crate) fn run(
     }
     let cancelled = || cancel.load(Ordering::Relaxed);
     let mut next = 0;
+    let mut failures = Vec::new();
     let mut phrases = match input {
         Input::Text(text) => text
             .lines()
@@ -152,11 +155,27 @@ pub(crate) fn run(
                 .into_iter()
                 .map(|(path, voice)| (Sound::File(path), voice))
                 .collect();
-            listen(workflow, sounds, setup, cancel, report, &mut next)?
+            listen(
+                workflow,
+                sounds,
+                setup,
+                cancel,
+                report,
+                &mut next,
+                &mut failures,
+            )?
         }
         Input::Take(samples) => {
             let sounds = vec![(Sound::Take(samples), Voice::Them)];
-            listen(workflow, sounds, setup, cancel, report, &mut next)?
+            listen(
+                workflow,
+                sounds,
+                setup,
+                cancel,
+                report,
+                &mut next,
+                &mut failures,
+            )?
         }
     };
     if phrases.is_empty() && !cancelled() {
@@ -164,7 +183,8 @@ pub(crate) fn run(
     }
     let mut voice = None;
     for (i, step) in workflow.steps.iter().enumerate().skip(next) {
-        if cancelled() {
+        // Pas d'étape suivante sur un texte incomplet ou non transformé.
+        if cancelled() || !failures.is_empty() {
             break;
         }
         report(Progress::Step { step: i });
@@ -177,15 +197,21 @@ pub(crate) fn run(
             }
             Kind::Translate => {
                 let to = step.to.clone().unwrap_or_else(|| workflow.language.clone());
-                phrases = translate(phrases, &to, cancel, report)?;
-                report(Progress::Text {
-                    step: i,
-                    phrases: phrases.clone(),
-                });
+                match translate(phrases.clone(), &to, cancel, report) {
+                    Ok(translated) => {
+                        phrases = translated;
+                        report(Progress::Text {
+                            step: i,
+                            phrases: phrases.clone(),
+                        });
+                    }
+                    Err(why) => failures.push(why),
+                }
             }
-            Kind::Instruct => {
-                phrases = instruct(i, step, &phrases, setup, cancel, report)?;
-            }
+            Kind::Instruct => match instruct(i, step, &phrases, setup, cancel, report) {
+                Ok(answered) => phrases = answered,
+                Err(why) => failures.push(why),
+            },
             Kind::Speak => voice = Some((step, workflow.language_at(i))),
         }
     }
@@ -194,7 +220,6 @@ pub(crate) fn run(
         return Ok(outcome);
     }
     // Chaque sortie est tentée : ce qui échoue ne fait pas perdre le reste.
-    let mut failures = Vec::new();
     if workflow.outputs.contains(&Output::Copy) {
         outcome.copy = Some(plain(&phrases));
     }
@@ -231,6 +256,7 @@ fn listen(
     cancel: &AtomicBool,
     report: &dyn Fn(Progress),
     next: &mut usize,
+    failures: &mut Vec<String>,
 ) -> Result<Vec<Phrase>, String> {
     let Some(step) = workflow.steps.first().filter(|s| s.kind == Kind::Listen) else {
         return Err(describe(&voxbridge_core::workflow::Problem::Misplaced {
@@ -293,7 +319,7 @@ fn listen(
             });
         }
     };
-    analyze::run(&job, &transcript, cancel, &|progress| {
+    let listened = analyze::run(&job, &transcript, cancel, &|progress| {
         match &progress {
             analyze::Progress::Notice(n) => report(Progress::Notice(n.clone())),
             analyze::Progress::Transcribing { done, .. } if *done > 0 => {
@@ -303,10 +329,18 @@ fn listen(
             _ => {}
         }
         report(Progress::Listening(progress));
-    })?;
+    });
     let (heard, translated) = texts();
     send(heard.clone(), translated.clone());
-    Ok(if translating { translated } else { heard })
+    let phrases = if translating { translated } else { heard };
+    // Écoute abandonnée en route : ce qui est transcrit est gardé.
+    if let Err(why) = listened {
+        if phrases.is_empty() {
+            return Err(why);
+        }
+        failures.push(why);
+    }
+    Ok(phrases)
 }
 
 /// Traduction par Hy-MT3, phrase par phrase.
@@ -758,6 +792,77 @@ mod tests {
             &|_| panic!("rien ne doit commencer"),
         );
         assert!(early.unwrap_err().contains("essai-d.txt"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Une étape qui échoue : le texte obtenu avant est copié et écrit, avec
+    /// la raison, et l'étape suivante n'est pas jouée.
+    #[test]
+    fn a_step_that_fails_keeps_the_text_already_there() {
+        use crate::services::http::testing::nobody;
+        use voxbridge_core::config::{Capability, ServiceModel, TriageProtocol};
+        use voxbridge_core::workflow::Source;
+
+        let dir = std::env::temp_dir().join(format!("voxbridge-step-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = ServiceConfig {
+            id: "s".into(),
+            name: "essai".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: nobody(),
+            models: vec![
+                ServiceModel {
+                    id: "texte".into(),
+                    capability: Capability::Text,
+                    ..ServiceModel::default()
+                },
+                ServiceModel {
+                    id: "voix".into(),
+                    capability: Capability::Speech,
+                    ..ServiceModel::default()
+                },
+            ],
+            keyless: true,
+        };
+        let pick =
+            |model: &str| catalog::Pick::new(EngineId::Service("s".into()), Some(model.to_owned()));
+        let mut instruct = Step::new(Kind::Instruct, pick("texte"));
+        instruct.instruction = Some("Résume.".into());
+        let workflow = Workflow {
+            id: "w".into(),
+            name: "essai".into(),
+            source: Source::Text,
+            language: Lang::new("fr-FR"),
+            outputs: vec![Output::Save, Output::Copy],
+            steps: vec![instruct, Step::new(Kind::Speak, pick("voix"))],
+        };
+        let setup = Setup {
+            services: vec![service],
+            speakers_gpu: false,
+            output: None,
+            folder: Some(dir.clone()),
+            format: Format::Flac,
+            stamp: "d".into(),
+            pw: None,
+            words: Vec::new(),
+        };
+        let spoke = std::cell::Cell::new(false);
+        let done = run(
+            &workflow,
+            Input::Text("Bonjour.".into()),
+            &setup,
+            &AtomicBool::new(false),
+            &|progress| {
+                if matches!(progress, Progress::Step { step: 1 }) {
+                    spoke.set(true);
+                }
+            },
+        )
+        .unwrap();
+        assert!(done.failure.is_some());
+        assert!(!spoke.get());
+        assert_eq!(done.copy.as_deref(), Some("Bonjour."));
+        assert_eq!(done.saved, [dir.join("essai-d.txt")]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -84,21 +84,24 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
         Progress::Transcribing { done, total } if done % 10 != 0 && done + 1 != total => {}
         other => eprintln!("[{:6.1} s] {other:?}", t0.elapsed().as_secs_f64()),
     };
-    let written =
-        analyze(&job, &transcript, &AtomicBool::new(false), &report).map_err(anyhow::Error::msg)?;
+    let done = analyze(&job, &transcript, &AtomicBool::new(false), &report);
     let transcript = lock_transcript(&transcript);
-    let view = TranslatedView::Both;
-    print!("{}", transcript.to_text(view));
-    eprintln!("{written} phrases en {:.1} s", t0.elapsed().as_secs_f64());
-    if let Some(out) = args.out {
-        for (ext, text) in [
-            ("srt", transcript.to_srt(view)),
-            ("txt", transcript.to_text(view)),
-        ] {
-            let path = with_added_extension(&out, ext);
-            std::fs::write(&path, text).with_context(|| path.display().to_string())?;
+    // Échec en route : ce qui est transcrit s'imprime et s'écrit quand même.
+    if done.is_ok() || !transcript.phrases().is_empty() {
+        let view = TranslatedView::Both;
+        print!("{}", transcript.to_text(view));
+        if let Some(out) = args.out {
+            for (ext, text) in [
+                ("srt", transcript.to_srt(view)),
+                ("txt", transcript.to_text(view)),
+            ] {
+                let path = with_added_extension(&out, ext);
+                std::fs::write(&path, text).with_context(|| path.display().to_string())?;
+            }
         }
     }
+    let written = done.map_err(anyhow::Error::msg)?;
+    eprintln!("{written} phrases en {:.1} s", t0.elapsed().as_secs_f64());
     Ok(())
 }
 
