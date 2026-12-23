@@ -4,6 +4,7 @@
 //! redimensionnement). Les éléments des pages sont dans [`crate::kit`].
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
@@ -105,6 +106,21 @@ fn interface_face() -> CjkFace {
 static CJK_WANTED: Mutex<Option<CjkFace>> = Mutex::new(None);
 /// Chaque face lue une seule fois ; `None` : pas de police CJK sur ce système.
 static CJK_FACES: Mutex<BTreeMap<u32, Option<FontData>>> = Mutex::new(BTreeMap::new());
+/// Fichiers de ces polices (une collection porte plusieurs faces), lus une
+/// fois et gardés jusqu'à la fermeture : egui copie les octets d'une police
+/// qu'il ne sait pas permanente.
+static CJK_FILES: Mutex<BTreeMap<PathBuf, &'static [u8]>> = Mutex::new(BTreeMap::new());
+
+fn font_file(path: impl AsRef<Path>) -> Option<&'static [u8]> {
+    let path = path.as_ref();
+    let mut files = CJK_FILES.locked();
+    if let Some(bytes) = files.get(path) {
+        return Some(bytes);
+    }
+    let bytes: &'static [u8] = std::fs::read(path).ok()?.leak();
+    files.insert(path.to_owned(), bytes);
+    Some(bytes)
+}
 
 fn wanted_face() -> Option<CjkFace> {
     *CJK_WANTED.locked()
@@ -154,7 +170,7 @@ fn before_emoji(family: &mut Vec<String>, name: &str) {
 fn cjk_face((rank, language): CjkFace) -> Option<FontData> {
     let known = CJK_FONTS
         .iter()
-        .find_map(|path| Some((std::fs::read(path).ok()?, rank)));
+        .find_map(|path| Some((font_file(path)?, rank)));
     let (bytes, index) = known.or_else(|| {
         let out = std::process::Command::new("fc-match")
             .args(["-f", "%{file}\n%{index}"])
@@ -163,9 +179,9 @@ fn cjk_face((rank, language): CjkFace) -> Option<FontData> {
             .ok()?;
         let text = String::from_utf8(out.stdout).ok()?;
         let (file, index) = text.split_once('\n')?;
-        Some((std::fs::read(file).ok()?, index.trim().parse().ok()?))
+        Some((font_file(file)?, index.trim().parse().ok()?))
     })?;
-    let mut data = FontData::from_owned(bytes);
+    let mut data = FontData::from_static(bytes);
     data.index = index;
     Some(data)
 }
