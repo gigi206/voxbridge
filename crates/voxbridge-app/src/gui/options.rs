@@ -265,6 +265,12 @@ impl ServiceDialog {
         self.asked == self.access()
     }
 
+    /// L'essai réussi qui porte sur ce qui est saisi : les modèles lus à une
+    /// autre adresse ne sont pas ceux de ce service.
+    fn found(&self) -> Option<Discovery> {
+        self.result()?.ok().filter(|_| self.fresh())
+    }
+
     /// Ce qu'il faut pour enregistrer. Google Gemini : une clé que Google
     /// vient d'accepter telle quelle. Un service : un nom, une adresse,
     /// puis un essai réussi (ou rien de changé dans l'adresse ni le
@@ -277,7 +283,7 @@ impl ServiceDialog {
                     && matches!(self.gemini_result(), Some(Ok(_)))
             }
             Kind::Api(_) => {
-                let tested = self.fresh() && matches!(self.result(), Some(Ok(_)));
+                let tested = self.found().is_some();
                 !self.name.trim().is_empty()
                     && !self.base_url.trim().is_empty()
                     && (tested || self.unchanged())
@@ -1379,9 +1385,9 @@ impl VoxApp {
             }
             KeyChange::Keep => {}
         }
-        let models = match d.result() {
-            Some(Ok(found)) => found.models,
-            _ => self
+        let models = match d.found() {
+            Some(found) => found.models,
+            None => self
                 .cfg
                 .services
                 .iter()
@@ -1635,9 +1641,10 @@ mod tests {
             without_chat: 0,
         };
         d.discovery = Some(Job::done(Some(Ok(found))));
-        assert!(d.can_save());
+        assert!(d.can_save() && d.found().is_some());
         d.base_url = "https://autre.example/v1".into();
         assert!(!d.can_save(), "essai fait sur une autre adresse");
+        assert!(d.found().is_none(), "ses modèles ne sont pas repris");
 
         let mut d = ServiceDialog::edit(&hosted(), true);
         assert!(d.can_save(), "rien de changé : pas d'essai à refaire");
