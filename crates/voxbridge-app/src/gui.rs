@@ -411,7 +411,7 @@ struct VoxApp {
 impl VoxApp {
     fn new(
         cc: &eframe::CreationContext<'_>,
-        listener: Option<std::os::unix::net::UnixListener>,
+        listener: Option<instance::Listening>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         // SIGINT/SIGTERM : arrêt des flux depuis le thread du signal (les applis
         // redirigées retrouvent leur sortie), puis fermeture par la boucle de
