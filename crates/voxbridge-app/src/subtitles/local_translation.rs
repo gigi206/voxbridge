@@ -475,10 +475,10 @@ impl Worker {
         let mut failing = false;
         loop {
             if let Some(job) = self.streaming.next_job() {
-                let fr = match server.translate(self.target, &job) {
+                let events = match server.translate(self.target, &job) {
                     Ok(fr) => {
                         failing = false;
-                        fr
+                        self.streaming.done(&job, fr)
                     }
                     Err(why) => {
                         if !failing {
@@ -496,10 +496,10 @@ impl Worker {
                             drop(hosting);
                             return self.drain_untranslated(&why);
                         }
-                        job.text.clone()
+                        self.streaming.failed(&job)
                     }
                 };
-                for event in self.streaming.done(&job, fr) {
+                for event in events {
                     let _ = self.output.send(event);
                 }
                 // Ce qui est arrivé pendant la traduction, sans attendre.

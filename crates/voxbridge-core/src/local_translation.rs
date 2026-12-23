@@ -454,7 +454,8 @@ impl Streaming {
             .next_back()
             .map_or("", |(last, _)| &rest[..last]);
         if words > COMMA_WORDS
-            && let Some(comma) = body.rfind(',')
+            // Suivie d'une espace : pas celle d'un nombre (« 25,000 »).
+            && let Some(comma) = body.rfind(", ")
         {
             let cut = rest[..=comma].trim().to_owned();
             if cut.split_whitespace().count() >= COMMA_MIN_WORDS {
@@ -541,6 +542,16 @@ impl Streaming {
             text,
             prefix,
         })
+    }
+
+    /// `job` n'a pas pu être traduit : une phrase finie reste telle quelle ;
+    /// d'une fin ouverte, rien, sa source serait imposée en début des
+    /// traductions suivantes.
+    pub fn failed(&mut self, job: &Job) -> Vec<SttEvent> {
+        match job.kind {
+            JobKind::Tail => Vec::new(),
+            JobKind::Frozen(_) | JobKind::Final => self.done(job, job.text.clone()),
+        }
     }
 
     /// Traduction de `job` reçue (`fr` : début imposé compris) ; renvoie le
@@ -798,6 +809,42 @@ mod tests {
         assert_eq!(
             (job.kind, job.text.as_str()),
             (JobKind::Frozen(0), "a b c d e f g h,")
+        );
+    }
+
+    #[test]
+    fn a_comma_inside_a_number_is_not_a_cut() {
+        for number in ["25,000", "3,5"] {
+            let mut s = Streaming::new();
+            let long = format!("a b c d e f g h i j k l m n o p q r {number} s t u");
+            s.push(partial(0, &long));
+            let job = s.next_job().unwrap();
+            assert_eq!(job.kind, JobKind::Tail);
+            assert!(job.text.contains(number), "{:?}", job.text);
+        }
+    }
+
+    /// Fin ouverte non traduite : la source n'est ni affichée ni imposée en
+    /// début des traductions suivantes.
+    #[test]
+    fn a_failed_tail_leaves_nothing_behind() {
+        let mut s = Streaming::new();
+        s.push(partial(0, "one two three four"));
+        let job = s.next_job().unwrap();
+        assert_eq!(job.kind, JobKind::Tail);
+        assert!(s.failed(&job).is_empty());
+        s.push(partial(0, "one two three four five six"));
+        assert_eq!(s.next_job().unwrap().prefix, "");
+        s.push(fin(0, "one two three four five six"));
+        let job = s.next_job().unwrap();
+        assert_eq!((job.kind, job.prefix.as_str()), (JobKind::Final, ""));
+        // Phrase finie non traduite : laissée telle quelle.
+        assert_eq!(
+            s.failed(&job),
+            [
+                fin(0, "one two three four five six"),
+                original(0, "one two three four five six")
+            ]
         );
     }
 
