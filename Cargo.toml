@@ -73,9 +73,10 @@ ksni = { version = "0.3.6", default-features = false, features = ["async-io", "b
 winit = { version = "0.30.13", default-features = false, features = ["x11"] }
 # Pixmaps de l'icône de la barre ; déjà dans le lock (eframe).
 png = "0.18.1"
-# Date et heure locales (noms des sous-titres enregistrés) ; fuseau lu sans libc
-# (`time` ne donne pas l'heure locale dans un programme à plusieurs fils).
-chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+# Date et heure locales (noms de fichiers, date du compte rendu) ; fuseau lu sans
+# libc, dans la base du système (`time` ne donne pas l'heure locale dans un
+# programme à plusieurs fils).
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

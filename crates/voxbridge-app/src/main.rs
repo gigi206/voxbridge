@@ -5,6 +5,7 @@ mod analyze;
 mod appearance;
 mod assistant;
 mod bubble;
+mod clock;
 mod dev_shot;
 mod dictate;
 mod dictation;

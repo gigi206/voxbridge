@@ -8,10 +8,11 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use chrono::{DateTime, Local};
+use jiff::civil::DateTime;
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::transcript::{Track, Transcript};
 
+use crate::clock;
 use crate::screen::Screen;
 use crate::subtitles::listening::Listenings;
 
@@ -27,7 +28,7 @@ pub fn lock_transcript(t: &SharedTranscript) -> MutexGuard<'_, Transcript> {
 pub struct Seance {
     transcript: SharedTranscript,
     /// Début : ouverture du premier écrivain (horloge, heure locale).
-    started: Option<(Instant, DateTime<Local>)>,
+    started: Option<(Instant, DateTime)>,
     /// Écoutes en cours, que les pages partagent quand elles entendent le
     /// même son.
     listenings: Listenings,
@@ -53,7 +54,7 @@ impl Seance {
     }
 
     /// Heure locale du début ; `None` : rien n'a encore tourné.
-    pub fn started_at(&self) -> Option<DateTime<Local>> {
+    pub fn started_at(&self) -> Option<DateTime> {
         self.started.map(|(_, at)| at)
     }
 
@@ -61,7 +62,7 @@ impl Seance {
     pub fn access(&mut self) -> Access {
         let (t0, _) = *self
             .started
-            .get_or_insert_with(|| (Instant::now(), Local::now()));
+            .get_or_insert_with(|| (Instant::now(), clock::now()));
         Access {
             transcript: self.transcript.clone(),
             t0,

@@ -10,6 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, RichText, Ui, vec2};
+use jiff::civil::DateTime;
 use voxbridge_core::config::{Side, TranslatedView};
 use voxbridge_core::minutes::{self, Minutes, Note};
 use voxbridge_core::recap;
@@ -20,6 +21,7 @@ use super::assistant::about_reply;
 use super::assistant_page::card_kind;
 use super::conversation_page::popup_under;
 use super::subtitles::Phase;
+use crate::clock;
 use crate::files::{documents, save_new};
 use crate::i18n::tr;
 use crate::icons;
@@ -220,11 +222,11 @@ fn left_out_text(recap: bool, notes: bool) -> Option<&'static str> {
 }
 
 /// Nom d'un enregistrement : date et heure du début de la séance.
-pub(super) fn file_stem(started: Option<chrono::DateTime<chrono::Local>>) -> String {
+pub(super) fn file_stem(started: Option<DateTime>) -> String {
     let stem = crate::record::session_word();
     started.map_or_else(
         || stem.to_owned(),
-        |t| format!("{stem}-{}", t.format("%Y-%m-%d-%Hh%M")),
+        |t| format!("{stem}-{}", clock::stamp(t)),
     )
 }
 
@@ -363,7 +365,7 @@ impl VoxApp {
                 Format::Text => Minutes {
                     started: started.map(|at| {
                         let day = tr!("keep.date_time_format");
-                        at.format(day).to_string()
+                        at.strftime(day).to_string()
                     }),
                     transcript: &t,
                     view: s.export_text,
@@ -911,6 +913,8 @@ impl VoxApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::tr_all;
+    use jiff::civil::date;
     use voxbridge_core::stt::SttEvent;
     use voxbridge_core::transcript::Voice;
 
@@ -929,12 +933,23 @@ mod tests {
 
     #[test]
     fn file_names_carry_the_session_start() {
-        use chrono::TimeZone as _;
-        let t = chrono::Local
-            .with_ymd_and_hms(2026, 10, 19, 23, 5, 0)
-            .unwrap();
+        let t = date(2026, 10, 19).at(23, 5, 0, 0);
         assert_eq!(file_stem(Some(t)), "séance-2026-10-19-23h05");
         assert_eq!(file_stem(None), "séance");
+    }
+
+    #[test]
+    fn every_language_writes_its_date() {
+        let t = date(2026, 10, 19).at(23, 5, 0, 0);
+        // Ce que `jiff` ne comprend pas d'un format, il le recopie : un
+        // catalogue mal écrit ne se verrait qu'en lisant le compte rendu.
+        for format in tr_all!("keep.date_time_format") {
+            let day = t.strftime(format).to_string();
+            assert!(!day.contains('%'), "{format} : {day}");
+            for part in ["2026", "10", "19", "23:05"] {
+                assert!(day.contains(part), "{format} : {day}");
+            }
+        }
     }
 
     fn fin(id: u64, text: &str) -> SttEvent {

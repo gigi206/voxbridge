@@ -127,7 +127,7 @@ impl VoxApp {
             self.recording.errors = vec![tr!("gui_record.no_folder_to_record_into").to_owned()];
             return;
         };
-        let started = self.seance.started_at().unwrap_or_else(chrono::Local::now);
+        let started = self.seance.started_at().unwrap_or_else(crate::clock::now);
         self.recording.last.clear();
         self.recording.errors.clear();
         self.recording.open_error = None;

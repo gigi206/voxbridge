@@ -100,7 +100,7 @@ impl Setup {
             output: cfg.output_of(&cfg.reader.output),
             folder: folder.or_else(|| crate::record::folder(&cfg.recording)),
             format: crate::record::format(&cfg.recording),
-            stamp: chrono::Local::now().format("%Y-%m-%d-%Hh%M").to_string(),
+            stamp: crate::clock::stamp(crate::clock::now()),
             pw,
             words: cfg.words.reading.clone(),
         }
