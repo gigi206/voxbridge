@@ -45,7 +45,6 @@ pub(super) enum Declared {
     Service(String),
 }
 
-/// Le moteur `e` passe par ce qui est déclaré.
 /// Une relecture de `service` partie avant cet enregistrement ne le décrit
 /// plus : autre adresse ou autre protocole.
 fn rediscovery_stale(service: &ServiceConfig, protocol: TriageProtocol, base_url: &str) -> bool {
@@ -64,6 +63,7 @@ fn explained_below(usage: &str) -> bool {
     .contains(&usage)
 }
 
+/// Le moteur `e` passe par ce qui est déclaré.
 fn declared_serves(declared: &Declared, e: &usages::Engine) -> bool {
     match declared {
         Declared::Gemini => e.sink == Sink::Google,

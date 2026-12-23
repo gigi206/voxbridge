@@ -869,8 +869,6 @@ fn written(id: u64, text: String, range: &Range<usize>, provisional: bool) -> St
     }
 }
 
-/// Les modèles Cohere vivent dans leur thread : sans cet arrêt, ils
-/// garderaient leur mémoire après les sous-titres.
 /// Texte définitif d'un segment (Cohere, ou le direct si Cohere échoue).
 fn definitive(p: Pending) -> Vec<SttEvent> {
     let mut out = Vec::new();
