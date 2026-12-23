@@ -70,6 +70,18 @@ pub fn download_gguf(
 
 /// Ce qui manque pour traduire en local vers `target` ; rien : possible.
 pub fn missing(target: &voxbridge_core::config::Lang) -> Option<String> {
+    missing_with(target, local_server::usable_server_exists)
+}
+
+/// La même question posée à chaque image : sans attendre `llama-server`.
+pub fn missing_now(target: &voxbridge_core::config::Lang) -> Option<String> {
+    missing_with(target, local_server::usable_server_now)
+}
+
+fn missing_with(
+    target: &voxbridge_core::config::Lang,
+    usable_server: fn() -> bool,
+) -> Option<String> {
     if mt::target_name(target).is_none() {
         return Some(no_target(target));
     }
@@ -80,7 +92,7 @@ pub fn missing(target: &voxbridge_core::config::Lang) -> Option<String> {
     if let Err(why) = local_server::card_fits_for(VRAM_NEEDED_MIB) {
         return Some(why);
     }
-    if !local_server::usable_server_exists() {
+    if !usable_server() {
         return Some(tr!("subtitles_local_translation.llama_cpp_missing_or_without_nvidia").into());
     }
     None

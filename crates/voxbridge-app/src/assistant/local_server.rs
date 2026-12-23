@@ -327,6 +327,12 @@ pub fn usable_server_exists() -> bool {
     find_servers().iter().any(|s| device_of(s, false).is_some())
 }
 
+/// La même question vue de l'interface, sans attendre : une vérification en
+/// cours, lancée en arrière-plan, ne dit pas encore non.
+pub fn usable_server_now() -> bool {
+    !matches!(first_usable_now(find_servers()), Foreign::None)
+}
+
 /// Quelque chose écoute déjà sur ce port.
 fn answering(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));

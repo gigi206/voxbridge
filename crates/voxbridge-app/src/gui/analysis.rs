@@ -252,7 +252,7 @@ impl VoxApp {
             }
         }
         if a.translate {
-            return local_translation::missing(&a.translate_language);
+            return local_translation::missing_now(&a.translate_language);
         }
         None
     }
