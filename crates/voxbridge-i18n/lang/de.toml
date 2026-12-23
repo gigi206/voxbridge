@@ -1326,6 +1326,7 @@ the_overlay = "die Einblendung"
 the_overlay_stopped = "die Einblendung wurde beendet"
 
 [reader]
+no_sound_received = "kein Ton empfangen"
 doesnt_read_this_language = "{} liest diese Sprache nicht"
 no_voice_chosen_for = "keine Stimme für {name} gewählt"
 no_model_chosen_for = "kein Modell für {} gewählt"

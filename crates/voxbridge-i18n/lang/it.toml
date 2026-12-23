@@ -1326,6 +1326,7 @@ the_overlay = "la sovrimpressione"
 the_overlay_stopped = "la sovrimpressione si è arrestata"
 
 [reader]
+no_sound_received = "nessun suono ricevuto"
 doesnt_read_this_language = "{} non legge questa lingua"
 no_voice_chosen_for = "nessuna voce scelta per {name}"
 no_model_chosen_for = "nessun modello scelto per {}"

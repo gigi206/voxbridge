@@ -352,6 +352,8 @@ struct Shared {
     cancel: AtomicBool,
     /// Échantillons reçus mais pas encore versés dans le ring.
     pending: AtomicUsize,
+    /// Échantillons reçus depuis le début.
+    voiced: AtomicUsize,
     /// Compteurs du flux PipeWire en cours (ouvert au premier bloc).
     stats: Mutex<Option<Arc<SpeechStats>>>,
     /// Trous des flux précédents (changement de fréquence).
@@ -365,6 +367,18 @@ impl Shared {
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Envoie un bloc de voix à la lecture ; faux : plus personne n'écoute.
+    fn push(&self, blocks: &mpsc::Sender<Block>, rate: u32, samples: &[f32]) -> bool {
+        self.pending.fetch_add(samples.len(), Ordering::Relaxed);
+        self.voiced.fetch_add(samples.len(), Ordering::Relaxed);
+        blocks
+            .send(Block {
+                rate,
+                samples: samples.to_vec(),
+            })
+            .is_ok()
     }
 }
 
@@ -699,17 +713,15 @@ fn synthesize(
         let mut rest = chunk.as_str();
         while !rest.is_empty() {
             let (part, after) = split_head(rest, voices[at].max_chars());
-            let reason = match &voices[at] {
+            let before = shared.voiced.load(Ordering::Relaxed);
+            let failed = match &voices[at] {
                 ReadVoice::Gemini { model, voice } => {
                     let key = api_key.unwrap_or_default();
                     let gemini = GeminiVoice { key, model, voice };
                     match gemini.chunk(&part, &mut exhausted, shared, blocks, send) {
-                        Gemini::Done => {
-                            rest = after;
-                            continue;
-                        }
+                        Gemini::Done => None,
                         Gemini::Cancelled => return Ok(()),
-                        Gemini::Unavailable(reason) => reason,
+                        Gemini::Unavailable(reason) => Some(reason),
                     }
                 }
                 ReadVoice::Local { speaker, dir } => {
@@ -721,11 +733,7 @@ fn synthesize(
                         unreachable!("voix chargée juste avant");
                     };
                     local_chunk(voice, &part, shared, blocks)?;
-                    if shared.cancelled() {
-                        return Ok(());
-                    }
-                    rest = after;
-                    continue;
+                    None
                 }
                 ReadVoice::Service(s) => {
                     let Loaded::Service(audio) = loaded[at].get_or_insert_with(|| {
@@ -734,16 +742,29 @@ fn synthesize(
                     }) else {
                         unreachable!("service prêt juste avant");
                     };
-                    match service_chunk(audio, s, &part, shared, blocks) {
-                        Ok(()) if shared.cancelled() => return Ok(()),
-                        Ok(()) => {
-                            rest = after;
-                            continue;
-                        }
-                        Err(reason) => reason,
-                    }
+                    service_chunk(audio, s, &part, shared, blocks).err()
                 }
-                ReadVoice::Unavailable { why, .. } => why.clone(),
+                ReadVoice::Unavailable { why, .. } => Some(why.clone()),
+            };
+            if shared.cancelled() {
+                return Ok(());
+            }
+            // Une réponse sans aucun son n'est pas une lecture, sauf s'il n'y
+            // avait rien à prononcer. Une voix de cet ordinateur passe ce
+            // qu'elle ne sait pas dire.
+            let silent = shared.voiced.load(Ordering::Relaxed) == before
+                && voices[at].place() != Place::Local
+                && part.chars().any(char::is_alphanumeric);
+            let reason = match failed {
+                Some(reason) => reason,
+                None if silent => {
+                    let (name, colon) = (voices[at].name(), crate::i18n::colon());
+                    format!("{name}{colon}{}", tr!("reader.no_sound_received"))
+                }
+                None => {
+                    rest = after;
+                    continue;
+                }
             };
             // Au relais suivant qui peut lire.
             let Some(next) = ready_from(voices, at + 1, key) else {
@@ -792,15 +813,7 @@ fn service_chunk(
             &s.voice,
             chunk,
             &shared.cancel,
-            |rate, samples| {
-                shared.pending.fetch_add(samples.len(), Ordering::Relaxed);
-                blocks
-                    .send(Block {
-                        rate,
-                        samples: samples.to_vec(),
-                    })
-                    .is_ok()
-            },
+            |rate, samples| shared.push(blocks, rate, samples),
         )
         .map_err(|e| format!("{}{}{e}", s.name, crate::i18n::colon()))
 }
@@ -815,12 +828,7 @@ fn local_chunk(
     let rate = voice.sample_rate();
     let (shared, blocks) = (shared.clone(), blocks.clone());
     voice.speak(chunk, move |samples| {
-        shared.pending.fetch_add(samples.len(), Ordering::Relaxed);
-        let sent = blocks.send(Block {
-            rate,
-            samples: samples.to_vec(),
-        });
-        sent.is_ok() && !shared.cancelled()
+        shared.push(&blocks, rate, samples) && !shared.cancelled()
     })
 }
 
@@ -869,11 +877,7 @@ impl GeminiVoice<'_> {
                 chunk,
                 &shared.cancel,
                 |samples| {
-                    shared.pending.fetch_add(samples.len(), Ordering::Relaxed);
-                    let _ = blocks.send(Block {
-                        rate: TTS_RATE,
-                        samples: samples.to_vec(),
-                    });
+                    shared.push(blocks, TTS_RATE, samples);
                 },
             );
             // Un refus pour quota arrive avant tout audio : relancer le morceau
@@ -1179,6 +1183,45 @@ mod tests {
             ReadSettings::new(&cfg, &chain).output.as_deref(),
             Some("casque")
         );
+    }
+
+    /// Un service qui répond sans aucun son : la lecture le dit (ou passe au
+    /// relais), sauf quand il n'y avait rien à prononcer.
+    #[test]
+    fn an_answer_without_sound_is_not_a_reading() {
+        use crate::services::http::testing::{http, serve};
+        use voxbridge_core::config::{Capability, ServiceModel, TriageProtocol};
+
+        let silent = http("200 OK", "content-type: audio/pcm\r\n", b"");
+        let read = |text: &str| {
+            let (url, _received) = serve(vec![silent.clone()]);
+            let service = ServiceConfig {
+                id: "s".into(),
+                name: "essai".into(),
+                protocol: TriageProtocol::Chat,
+                base_url: url,
+                models: vec![ServiceModel {
+                    id: "m".into(),
+                    capability: Capability::Speech,
+                    voices: vec!["v".into()],
+                    ..ServiceModel::default()
+                }],
+                keyless: true,
+            };
+            let pick = Pick::new(EngineId::Service("s".into()), Some("m".into()));
+            let step = catalog::Step::new(Slot::Voice, pick);
+            let settings = ReadSettings::of_step(&step, &Lang::new("fr-FR"), &[service], &[]);
+            render(
+                None,
+                text,
+                &settings,
+                &|| false,
+                &|_| {},
+                &mut |_, _| Ok(()),
+            )
+        };
+        assert!(read("Bonjour.").unwrap_err().contains("essai"));
+        assert_eq!(read("…"), Ok(()));
     }
 
     #[test]

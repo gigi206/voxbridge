@@ -1326,6 +1326,7 @@ the_overlay = "la superposition"
 the_overlay_stopped = "la superposition s'est arrêtée"
 
 [reader]
+no_sound_received = "aucun son reçu"
 doesnt_read_this_language = "{} ne lit pas cette langue"
 no_voice_chosen_for = "aucune voix choisie pour {name}"
 no_model_chosen_for = "aucun modèle choisi pour {}"
