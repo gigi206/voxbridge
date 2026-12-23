@@ -6,6 +6,7 @@
 //! Logique : `voxbridge_core::assistant` ; client : `voxbridge_gemini::assist`.
 
 pub mod cli;
+pub mod local_port;
 pub mod local_server;
 pub mod runner;
 pub mod screen;

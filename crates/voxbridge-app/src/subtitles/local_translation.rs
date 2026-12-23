@@ -24,7 +24,7 @@ use voxbridge_core::stt::SttEvent;
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile};
 
-use crate::assistant::local_server;
+use crate::assistant::{local_port, local_server};
 use crate::i18n::{self, tr};
 use crate::shared::{Held, OnDemand};
 
@@ -251,6 +251,9 @@ static SERVER: OnDemand<Hosting> = OnDemand::new();
 /// servent encore.
 struct Hosting {
     port: u16,
+    /// Le serveur lancé, et sa clé.
+    pid: u32,
+    key: String,
     /// Pourquoi le serveur s'est arrêté, s'il l'a fait.
     exit: Arc<Mutex<Option<String>>>,
     /// Lâché : le fil arrête le serveur.
@@ -279,9 +282,9 @@ impl Hosting {
                     mt::server_args(&gguf, port, device)
                 });
                 let (mut child, log) = match started {
-                    Ok(started) => {
-                        let _ = launched_tx.send(Ok(()));
-                        started
+                    Ok((child, log, key)) => {
+                        let _ = launched_tx.send(Ok((child.id(), key)));
+                        (child, log)
                     }
                     Err(why) => {
                         let _ = launched_tx.send(Err(why));
@@ -302,8 +305,10 @@ impl Hosting {
             })
             .map_err(|e| e.to_string())?;
         match launched.recv() {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok((pid, key))) => Ok(Self {
                 port,
+                pid,
+                key,
                 exit,
                 stop: Some(quit),
                 join: Some(join),
@@ -428,7 +433,7 @@ impl Worker {
                 return self.pass_through(&why);
             }
         };
-        let server = Server::new(hosting.port);
+        let server = Server::new(&hosting);
         // Chargement : ce qui arrive attend dans la file.
         loop {
             if server.healthy() {
@@ -519,10 +524,14 @@ fn stop(child: &mut Child) {
 struct Server {
     agent: ureq::Agent,
     base: String,
+    port: u16,
+    pid: u32,
+    key: String,
 }
 
 impl Server {
-    fn new(port: u16) -> Self {
+    fn new(hosting: &Hosting) -> Self {
+        let port = hosting.port;
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(REQUEST_TIMEOUT))
             .http_status_as_error(false)
@@ -532,10 +541,21 @@ impl Server {
         Self {
             agent,
             base: format!("http://127.0.0.1:{port}"),
+            port,
+            pid: hosting.pid,
+            key: hosting.key.clone(),
         }
     }
 
+    /// Le port est tenu par le serveur lancé, et pas par un autre programme.
+    fn ours(&self) -> bool {
+        local_port::listens(self.pid, self.port)
+    }
+
     fn healthy(&self) -> bool {
+        if !self.ours() {
+            return false;
+        }
         self.agent
             .get(&format!("{}/health", self.base))
             .config()
@@ -558,9 +578,14 @@ impl Server {
             "n_predict": MAX_TOKENS,
             "cache_prompt": true,
         });
+        if !self.ours() {
+            let port = self.port;
+            return Err(tr!("assistant_triage.something_else_listens_on_port"));
+        }
         let response = self
             .agent
             .post(&format!("{}/completion", self.base))
+            .header("authorization", format!("Bearer {}", self.key))
             .header("content-type", "application/json")
             .send(body.to_string())
             .map_err(|e| e.to_string())?;

@@ -138,6 +138,7 @@ fact_check = "事実確認"
 term = "用語"
 
 [assistant_triage]
+something_else_listens_on_port = "ポート {port} で別のプログラムが待ち受けています。何も送信しません"
 unreadable_answer = "応答を読み取れません"
 answer_without_a_probability_text_model = "応答に確率がありません（テキストモデル）"
 question_refused = "質問が拒否されました"

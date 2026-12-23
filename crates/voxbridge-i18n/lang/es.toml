@@ -136,6 +136,7 @@ fact_check = "verificación"
 term = "término"
 
 [assistant_triage]
+something_else_listens_on_port = "otro programa escucha en el puerto {port}: no se le envía nada"
 unreadable_answer = "respuesta ilegible"
 answer_without_a_probability_text_model = "respuesta sin probabilidad (modelo de texto)"
 question_refused = "pregunta rechazada"

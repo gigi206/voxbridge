@@ -15,7 +15,9 @@ use serde_json::{Map, Value, json};
 use voxbridge_core::assistant::{TRIAGE_INSTRUCTIONS, TRIAGE_QUESTION};
 use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{DecisionEndpoint, TriageProtocol};
+use voxbridge_core::local_decision;
 
+use crate::assistant::local_port;
 use crate::i18n::tr;
 use crate::services::http::{Answer, Client, Failure};
 
@@ -42,6 +44,9 @@ pub struct TriageClient {
     threshold: f64,
     /// Longueur maximale de la réponse d'une passerelle (découverte).
     max_tokens: Option<u32>,
+    /// Port du serveur du tri de cette machine : à qui il est, avant d'y
+    /// envoyer des répliques.
+    port: Option<u16>,
 }
 
 impl TriageClient {
@@ -63,6 +68,8 @@ impl TriageClient {
             TriageProtocol::Chat => format!("{base}/chat/completions"),
             TriageProtocol::Anthropic => format!("{base}/messages"),
         };
+        let port = local_decision::managed_port(cfg);
+        let key = key.or_else(|| port.and_then(local_port::key_for));
         Self {
             http: Client::new(cfg.protocol, key, timeout),
             url,
@@ -70,6 +77,7 @@ impl TriageClient {
             model: cfg.model.trim().to_owned(),
             threshold: f64::from(cfg.threshold) / 100.0,
             max_tokens,
+            port,
         }
     }
 
@@ -85,6 +93,16 @@ impl TriageClient {
     }
 
     pub(crate) fn verdict(&self, state: &str) -> Result<f64, Verdict> {
+        if let Some(port) = self.port
+            && !local_port::may_receive(port, || self.ask(&probe()).is_ok())
+        {
+            let why = tr!("assistant_triage.something_else_listens_on_port");
+            return Err(Verdict::Service(Failure::Other(why)));
+        }
+        self.ask(state)
+    }
+
+    fn ask(&self, state: &str) -> Result<f64, Verdict> {
         let mut body = request_body(self.protocol, &self.model, state);
         if let Some(n) = self
             .max_tokens
@@ -99,6 +117,11 @@ impl TriageClient {
             .map_err(Verdict::Service)?;
         parse(self.protocol, &text).map_err(Verdict::Answer)
     }
+}
+
+/// Question sans rien de personnel, pour reconnaître un serveur du tri.
+fn probe() -> String {
+    voxbridge_core::assistant::triage_text(&[], "A", "Hello.")
 }
 
 /// Pas de verdict : le service n'a pas répondu, ou sa réponse n'en est pas un.
@@ -236,6 +259,7 @@ mod tests {
     use std::time::Duration;
 
     fn local(url: &str) -> DecisionEndpoint {
+        local_port::trust(url);
         voxbridge_core::config::TriageConfig {
             base_url: url.into(),
             ..voxbridge_core::config::TriageConfig::local()

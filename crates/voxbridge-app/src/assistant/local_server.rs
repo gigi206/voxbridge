@@ -8,7 +8,9 @@
 //! pour CUDA, mêmes décisions). Un seul d3-mini à la fois : même port que le garde, et rien
 //! n'est lancé si quelque chose y répond. Le serveur meurt avec le fil qui
 //! l'a lancé (`setpriv --pdeathsig`), même si voxbridge est tué : ce fil est
-//! celui de l'assistant, qui vit autant que lui.
+//! celui de l'assistant, qui vit autant que lui. Chaque serveur lancé a sa
+//! clé ([`super::local_port`]) : ni un autre programme ni une page web ne
+//! s'en servent.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -28,6 +30,7 @@ use voxbridge_core::local_decision::{
 };
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
+use super::local_port;
 use crate::i18n::tr;
 
 /// Attente de `/health` avant de le dire en retard (chargement mesuré :
@@ -421,7 +424,10 @@ pub fn start(port: u16) -> Start {
         local_decision::server_args(&gguf, port, device)
     });
     match launched {
-        Ok((child, log)) => Start::Running(LocalServer::watch(child, port, log)),
+        Ok((child, log, key)) => {
+            local_port::launched(port, child.id(), key);
+            Start::Running(LocalServer::watch(child, port, log))
+        }
         Err(why) => Start::Failed(why),
     }
 }
@@ -429,13 +435,13 @@ pub fn start(port: u16) -> Start {
 /// Lance `llama-server` (le premier qui voit la carte NVIDIA) avec les
 /// arguments de `args(carte)`, si la carte a `vram_needed` Mio libres.
 /// Journal : `~/.local/state/voxbridge/<name>.log`. Le serveur meurt avec le
-/// fil appelant (`setpriv --pdeathsig`).
+/// fil appelant (`setpriv --pdeathsig`) et n'accepte que la clé rendue.
 pub fn launch(
     name: &str,
     vram_needed: u64,
     purpose: &str,
     args: impl FnOnce(&str) -> Vec<std::ffi::OsString>,
-) -> Result<(Child, Option<PathBuf>), String> {
+) -> Result<(Child, Option<PathBuf>, String), String> {
     let servers = find_servers();
     if servers.is_empty() {
         return Err(tr!("assistant_local_server.llama_cpp_llama_server_not_found").into());
@@ -463,13 +469,16 @@ pub fn launch(
         Some((a, b)) => (Stdio::from(a), Stdio::from(b)),
         None => (Stdio::null(), Stdio::null()),
     };
+    let key = local_port::random_key().map_err(|e| e.to_string())?;
     let mut cmd = tied_to_caller(&server);
     cmd.args(args(&device))
+        // Pas en argument : `ps` les montre à tous.
+        .env("LLAMA_API_KEY", &key)
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
         .spawn()
-        .map(|child| (child, log))
+        .map(|child| (child, log, key))
         .map_err(|e| {
             let server = server.display();
             tr!("assistant_local_server.starting")
@@ -756,8 +765,20 @@ mod tests {
             .expect("port")
             .parse()
             .unwrap();
+        let ep = DecisionEndpoint {
+            protocol: TriageProtocol::SystemOne,
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            model: voxbridge_core::offers::LOCAL_DECISION_MODEL.into(),
+            threshold: 30,
+            service: None,
+            keyless: false,
+        };
         let mut server = match start(port) {
-            Start::Answering => return println!("répond déjà sur {port} : rien de lancé"),
+            Start::Answering => {
+                // Serveur d'un autre : jugé après la question neutre.
+                let client = super::super::triage::TriageClient::new(&ep, None);
+                return println!("répond déjà sur {port} : {:?}", client.judge("x"));
+            }
             Start::Failed(why) => return println!("impossible : {why}"),
             Start::Running(server) => server,
         };
@@ -770,14 +791,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         println!("{}", server.poll().unwrap_or_default());
-        let ep = DecisionEndpoint {
-            protocol: TriageProtocol::SystemOne,
-            base_url: format!("http://127.0.0.1:{port}/v1"),
-            model: voxbridge_core::offers::LOCAL_DECISION_MODEL.into(),
-            threshold: 30,
-            service: None,
-            keyless: false,
-        };
         let client = super::super::triage::TriageClient::new(&ep, None);
         let state = voxbridge_core::assistant::triage_text(
             &[],

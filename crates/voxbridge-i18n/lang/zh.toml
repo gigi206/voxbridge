@@ -138,6 +138,7 @@ fact_check = "核实"
 term = "术语"
 
 [assistant_triage]
+something_else_listens_on_port = "端口 {port} 上有其他程序在监听：不向它发送任何内容"
 unreadable_answer = "响应无法读取"
 answer_without_a_probability_text_model = "响应中没有概率（文本模型）"
 question_refused = "问题被拒绝"
