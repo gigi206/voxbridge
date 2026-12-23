@@ -13,6 +13,10 @@
 //! plages de parole reçoivent une voix ([`Transcript::speaker_span`]) ; un
 //! segment prend la voix qui en couvre le plus ([`Transcript::label`]).
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
 use crate::catalog::Activity;
 use crate::config::TranslatedView;
 use crate::i18n::tr;
@@ -300,7 +304,7 @@ struct Span {
 }
 
 /// Voix d'un segment, parmi plusieurs interlocuteurs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Speaker {
     /// Voix confirmée : numéro d'affichage (1, 2…).
     Number(usize),
@@ -404,6 +408,25 @@ pub struct Transcript {
     entries: Vec<Entry>,
     /// Une voie par [`Track`].
     lanes: [Lane; 4],
+    /// Change avec les phrases et les noms de leurs voix.
+    revision: u64,
+    /// Ce qui se calcule de la version en cours, une fois par version.
+    derived: Derived,
+}
+
+/// Calculé à la demande, oublié à chaque changement : l'écran le redemande à
+/// chaque image, sur une séance qui ne fait que grossir.
+#[derive(Debug, Default)]
+struct Derived {
+    phrases: OnceLock<Arc<Vec<Entry>>>,
+    fingerprint: OnceLock<Option<u64>>,
+    translated: OnceLock<[bool; 4]>,
+}
+
+/// Numéros de version, uniques d'une séance à l'autre.
+fn next_revision() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 impl Transcript {
@@ -413,6 +436,17 @@ impl Transcript {
 
     fn lane_mut(&mut self, track: impl Into<Track>) -> &mut Lane {
         &mut self.lanes[track.into().index()]
+    }
+
+    fn changed(&mut self) {
+        self.revision = next_revision();
+        self.derived = Derived::default();
+    }
+
+    /// Version des phrases et des noms de leurs voix : la même, rien n'y a
+    /// changé. Les phrases en cours n'en font pas partie ; 0 : rien d'écrit.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Un écrivain (re)commence sur `track` (la séance continue d'un arrêt à
@@ -493,6 +527,7 @@ impl Transcript {
                 };
                 let at = self.upsert(entry);
                 self.drop_repeat(at);
+                self.changed();
             }
             SttEvent::Original { id: n, text } => {
                 let id = id(n);
@@ -502,6 +537,7 @@ impl Transcript {
                     .rfind(|e| e.track == track && e.id == id)
                 {
                     e.original = Some(text.trim().to_owned());
+                    self.changed();
                 }
             }
             SttEvent::OriginalPartial { id: n, text } => {
@@ -549,6 +585,7 @@ impl Transcript {
                 cluster,
             },
         );
+        self.changed();
     }
 
     /// La voix provisoire `from` de `track` était la voix `into` : sa
@@ -559,6 +596,7 @@ impl Transcript {
             .iter_mut()
             .filter(|s| s.cluster == from)
             .for_each(|s| s.cluster = into);
+        self.changed();
     }
 
     /// La voix `cluster` de `track` est confirmée : elle reçoit le numéro
@@ -567,6 +605,7 @@ impl Transcript {
         let lane = self.lane_mut(track);
         if !lane.confirmed.contains(&cluster) {
             lane.confirmed.push(cluster);
+            self.changed();
         }
     }
 
@@ -591,6 +630,7 @@ impl Transcript {
         if (1..=lane.confirmed.len()).contains(&number) {
             lane.names.resize(lane.confirmed.len(), String::new());
             lane.names[number - 1] = name.to_owned();
+            self.changed();
         }
     }
 
@@ -734,11 +774,14 @@ impl Transcript {
     /// La voie `track` a des textes d'origine (traduite).
     pub fn translated(&self, track: impl Into<Track>) -> bool {
         let track = track.into();
-        self.original_partial(track).is_some()
-            || self
-                .entries
-                .iter()
-                .any(|e| e.track == track && (e.translated || e.original.is_some()))
+        let written = self.derived.translated.get_or_init(|| {
+            let mut translated = [false; 4];
+            for e in &self.entries {
+                translated[e.track.index()] |= e.translated || e.original.is_some();
+            }
+            translated
+        });
+        written[track.index()] || self.original_partial(track).is_some()
     }
 
     /// Segments rangés par début de parole.
@@ -749,7 +792,38 @@ impl Transcript {
     /// Segments à lire : les morceaux d'une même phrase (même personne, pause
     /// courte, rien d'un autre entre eux) réunis sous l'identifiant du premier.
     /// Un texte provisoire reste à part : sa ponctuation n'est pas sûre.
-    pub fn phrases(&self) -> Vec<Entry> {
+    pub fn phrases(&self) -> Arc<Vec<Entry>> {
+        self.derived
+            .phrases
+            .get_or_init(|| Arc::new(self.joined()))
+            .clone()
+    }
+
+    /// Empreinte des phrases et des voix, noms compris ; `None` : aucune
+    /// phrase.
+    pub fn fingerprint(&self) -> Option<u64> {
+        *self.derived.fingerprint.get_or_init(|| {
+            if self.entries.iter().all(|e| e.text.trim().is_empty()) {
+                return None;
+            }
+            let mut h = DefaultHasher::new();
+            for e in &self.entries {
+                (e.track, e.id, &e.text, &e.original, self.speaker(e)).hash(&mut h);
+            }
+            for track in Track::ALL {
+                let lane = self.lane(track);
+                self.distinguished(track).hash(&mut h);
+                for rank in 0..lane.names.len() {
+                    if let Some(name) = lane.given(rank) {
+                        (track, rank, name).hash(&mut h);
+                    }
+                }
+            }
+            Some(h.finish())
+        })
+    }
+
+    fn joined(&self) -> Vec<Entry> {
         let mut out: Vec<(Entry, Option<Speaker>)> = Vec::new();
         for e in self.entries.iter().filter(|e| !e.text.trim().is_empty()) {
             let speaker = self.speaker(e);
@@ -1851,5 +1925,43 @@ mod tests {
         // Sa phrase 0 porte le numéro 3 (après la 2 du premier).
         assert_eq!(t.original_of(Voice::Them, 3), Some("Then we left"));
         assert_eq!(t.original_of(Voice::Them, 0), None);
+    }
+
+    /// L'écran redemande les phrases à chaque image : la même liste tant que
+    /// rien d'écrit ne change, et jamais la version d'une autre séance.
+    #[test]
+    fn what_is_computed_from_the_session_lasts_until_it_changes() {
+        let mut t = Transcript::default();
+        assert_eq!(t.revision(), 0);
+        t.apply(Voice::Them, &fin(0, "Hello.", 0.5, 1.0), 2.0);
+        let (first, phrases) = (t.revision(), t.phrases());
+        t.apply(Voice::Them, &partial(1, "How"), 2.5);
+        t.speech(Voice::Them, true, 2.5);
+        assert_eq!(t.revision(), first);
+        assert!(Arc::ptr_eq(&phrases, &t.phrases()));
+        t.apply(Voice::Them, &fin(1, "How are you?", 1.5, 2.5), 3.0);
+        assert_ne!(t.revision(), first);
+        assert_eq!(t.phrases().len(), 2);
+        // Une autre séance, au même point.
+        let mut other = Transcript::default();
+        other.apply(Voice::Them, &fin(0, "Hello.", 0.5, 1.0), 2.0);
+        assert_ne!(other.revision(), first);
+
+        // Une traduction arrivée après coup se voit.
+        assert!(!t.translated(Voice::Them));
+        t.apply(Voice::Them, &original(0, "Bonjour."), 3.5);
+        assert!(t.translated(Voice::Them));
+        assert_eq!(t.phrases()[0].original.as_deref(), Some("Bonjour."));
+
+        // Un nom donné puis retiré : la séance du fichier, de nouveau.
+        t.speaker_span(Voice::Them, 0.5, 1.0, 0);
+        t.speaker_span(Voice::Them, 1.5, 2.5, 1);
+        t.confirm_speaker(Voice::Them, 0);
+        t.confirm_speaker(Voice::Them, 1);
+        let unnamed = t.fingerprint();
+        t.name_speaker(Voice::Them, 1, "Paul");
+        assert_ne!(t.fingerprint(), unnamed);
+        t.name_speaker(Voice::Them, 1, "");
+        assert_eq!(t.fingerprint(), unnamed);
     }
 }

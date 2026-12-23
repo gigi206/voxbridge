@@ -4,6 +4,8 @@
 //! 2026-12-17, une heure sur trois qu'il écrivait lui-même n'existait pas
 //! dans la transcription. L'heure affichée est celle de la ligne citée.
 
+use std::borrow::Borrow;
+
 use crate::i18n::{self, Ui};
 use crate::transcript::{Entry, Track, Transcript, Voice, display_label};
 
@@ -58,11 +60,17 @@ pub struct Line {
 impl Line {
     /// Indice dans `phrases` ([`Transcript::phrases`]) : la même phrase, ou
     /// celle qui l'a absorbée depuis (la dernière commencée à cette heure).
-    pub fn find(&self, phrases: &[Entry]) -> Option<usize> {
+    pub fn find<E: Borrow<Entry>>(&self, phrases: &[E]) -> Option<usize> {
+        let phrases = phrases.iter().map(Borrow::borrow);
         phrases
-            .iter()
+            .clone()
             .position(|e| e.track == self.track && e.id == self.id)
-            .or_else(|| phrases.iter().rposition(|e| e.at() <= self.at + 0.05))
+            .or_else(|| {
+                let started = phrases
+                    .enumerate()
+                    .filter(|(_, e)| e.at() <= self.at + 0.05);
+                started.last().map(|(i, _)| i)
+            })
     }
 }
 
@@ -716,6 +724,6 @@ mod tests {
             at: 12.0,
         };
         assert_eq!(gone.find(&phrases), Some(1));
-        assert_eq!(gone.find(&[]), None);
+        assert_eq!(gone.find::<Entry>(&[]), None);
     }
 }

@@ -15,6 +15,7 @@
 //! `spike_assistant`). Mesures : `docs/spikes/S-i-assistant.md`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -145,7 +146,8 @@ fn push_text(
     let gap = |r: &Reply| start.zip(r.end).map_or(0.0, |(s, e)| s - e);
     match out.last_mut() {
         Some(r) if r.voice == voice && r.name == name && gap(r) <= REPLY_GAP => {
-            r.text = format!("{} {text}", r.text);
+            r.text.push(' ');
+            r.text.push_str(text);
             r.segments.extend(segment);
             r.provisional |= provisional;
             r.end = end.or(r.end);
@@ -349,6 +351,15 @@ pub struct Auto {
     /// Tri actif : une réplique écartée ne déclenche jamais de demande, elle
     /// part avec la suivante gardée.
     triage: Option<Verdicts>,
+    /// Ce qui est écrit, à la version de la transcription.
+    written: Option<(u64, Arc<Written>)>,
+}
+
+/// Répliques terminées et heures d'arrivée de leurs segments.
+#[derive(Debug)]
+struct Written {
+    replies: Vec<Reply>,
+    arrived: HashMap<SegmentKey, f64>,
 }
 
 fn triage_key(r: &Reply) -> String {
@@ -409,6 +420,27 @@ impl Auto {
         }
     }
 
+    /// Les répliques écrites, refaites quand la transcription change : on
+    /// les demande dix fois par seconde.
+    fn written(&mut self, t: &Transcript) -> Arc<Written> {
+        let revision = t.revision();
+        if let Some((at, written)) = &self.written
+            && *at == revision
+        {
+            return written.clone();
+        }
+        let written = Arc::new(Written {
+            replies: replies_with(t, false),
+            arrived: t
+                .entries()
+                .iter()
+                .map(|e| ((e.track, e.id), e.arrived))
+                .collect(),
+        });
+        self.written = Some((revision, written.clone()));
+        written
+    }
+
     /// Ce qu'il faut faire à `now`. Une demande part quand une réplique
     /// terminée (sa voix ne parle plus, plus de texte provisoire) contient du
     /// texte pas encore analysé, ou que ce texte attend depuis
@@ -420,18 +452,14 @@ impl Auto {
     /// [`AUTO_MAX_WAIT`], sur son texte définitif ; un texte qui s'allonge est
     /// rejugé.
     pub fn step(&mut self, t: &Transcript, now: f64) -> AutoStep {
+        let written = self.written(t);
+        let (all, arrived) = (&written.replies, &written.arrived);
         let analysed = &self.analysed;
-        let all = replies_with(t, false);
         let new = |r: &Reply| r.segments.iter().any(|k| !analysed.contains(k));
         let (Some(first), Some(last)) = (all.iter().position(new), all.iter().rposition(new))
         else {
             return AutoStep::Wait;
         };
-        let arrived: HashMap<SegmentKey, f64> = t
-            .entries()
-            .iter()
-            .map(|e| ((e.track, e.id), e.arrived))
-            .collect();
         // Plus vieux texte non analysé d'une réplique.
         let oldest = |r: &Reply| {
             r.segments
@@ -456,7 +484,7 @@ impl Auto {
                 {
                     items.push(TriageItem {
                         key,
-                        state: triage_state(&all, i),
+                        state: triage_state(all, i),
                     });
                 }
             }
@@ -490,7 +518,7 @@ impl Auto {
             return AutoStep::Wait;
         }
         let open = &all[last];
-        let (start, sent) = window(&all, last);
+        let (start, sent) = window(all, last);
         let from = all[first.max(start)].number;
         let upto = open.number;
         // Les répliques trop anciennes pour la fenêtre sont abandonnées.

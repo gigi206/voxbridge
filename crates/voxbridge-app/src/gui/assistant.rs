@@ -96,10 +96,15 @@ impl AssistantUi {
 
     /// Copie de ce que l'assistant montre (vide s'il n'a jamais tourné).
     pub(super) fn view(&self) -> AssistantView {
-        self.view
-            .as_ref()
-            .map(|v| lock_view(v).clone())
-            .unwrap_or_default()
+        self.read_view(Clone::clone)
+    }
+
+    /// Lit ce que l'assistant montre sans le recopier.
+    pub(super) fn read_view<T>(&self, f: impl FnOnce(&AssistantView) -> T) -> T {
+        match &self.view {
+            Some(view) => f(&lock_view(view)),
+            None => f(&AssistantView::default()),
+        }
     }
 
     /// Lancé (il lit la séance).

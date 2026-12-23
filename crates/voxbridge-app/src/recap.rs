@@ -64,7 +64,12 @@ impl Recap {
     }
 
     pub fn answer(&self) -> Answer {
-        self.answer.locked().clone()
+        self.read(Clone::clone)
+    }
+
+    /// Lit la réponse sans la recopier.
+    pub fn read<T>(&self, f: impl FnOnce(&Answer) -> T) -> T {
+        f(&self.answer.locked())
     }
 
     pub fn running(&self) -> bool {

@@ -186,18 +186,6 @@ fn hash(value: impl Hash) -> u64 {
     h.finish()
 }
 
-/// Empreinte des phrases, avec le nom de leur voix ; `None` : aucune phrase.
-fn sentences(t: &Transcript) -> Option<u64> {
-    if t.entries().iter().all(|e| e.text.trim().is_empty()) {
-        return None;
-    }
-    let mut h = DefaultHasher::new();
-    for e in t.entries() {
-        (e.track, e.id, &e.text, &e.original, t.label(e)).hash(&mut h);
-    }
-    Some(h.finish())
-}
-
 /// Une phrase est en train de se dire, ou de se traduire.
 fn in_progress(t: &Transcript) -> bool {
     Track::ALL.into_iter().any(|track| {
@@ -254,40 +242,41 @@ impl VoxApp {
     /// Ce que l'assistant a proposé : ses réponses « à dire » (les échecs
     /// n'en sont pas), puis ses fiches.
     fn kept_notes(&self, t: &Transcript) -> Vec<Note> {
-        let view = self.assistant.view();
         let name = |neutral: &str| display_label(&recap::with_names(t, neutral), false);
-        let answers = view
-            .given
-            .iter()
-            .filter(|g| g.answer.state != AnswerState::Failed)
-            .map(|g| {
-                let about = g.about.as_ref().map_or_else(
-                    || tr!("common.what_to_say").to_owned(),
-                    |r| about_reply(&name(&r.name), &r.text),
-                );
-                let unfinished = match g.answer.state {
-                    AnswerState::Incomplete => Some(tr!("keep.incomplete")),
-                    AnswerState::Streaming => Some(tr!("keep.in_progress")),
-                    _ => None,
-                };
-                Note {
-                    at: Some(g.at),
-                    about: match unfinished {
-                        Some(mark) => format!("{about} [{mark}]"),
-                        None => about,
-                    },
-                    text: g.answer.text.clone(),
-                }
+        self.assistant.read_view(|view| {
+            let answers = view
+                .given
+                .iter()
+                .filter(|g| g.answer.state != AnswerState::Failed)
+                .map(|g| {
+                    let about = g.about.as_ref().map_or_else(
+                        || tr!("common.what_to_say").to_owned(),
+                        |r| about_reply(&name(&r.name), &r.text),
+                    );
+                    let unfinished = match g.answer.state {
+                        AnswerState::Incomplete => Some(tr!("keep.incomplete")),
+                        AnswerState::Streaming => Some(tr!("keep.in_progress")),
+                        _ => None,
+                    };
+                    Note {
+                        at: Some(g.at),
+                        about: match unfinished {
+                            Some(mark) => format!("{about} [{mark}]"),
+                            None => about,
+                        },
+                        text: g.answer.text.clone(),
+                    }
+                });
+            let cards = view.cards.iter().map(|c| Note {
+                at: None,
+                about: format!("{} · {}", card_kind(c.kind), name(&c.name)),
+                text: c.text.clone(),
             });
-        let cards = view.cards.iter().map(|c| Note {
-            at: None,
-            about: format!("{} · {}", card_kind(c.kind), name(&c.name)),
-            text: c.text.clone(),
-        });
-        answers
-            .chain(cards)
-            .filter(|n| !n.text.trim().is_empty())
-            .collect()
+            answers
+                .chain(cards)
+                .filter(|n| !n.text.trim().is_empty())
+                .collect()
+        })
     }
 
     /// Ce que contient la séance en ce moment.
@@ -295,12 +284,12 @@ impl VoxApp {
         let t = self.seance.transcript();
         let t = lock_transcript(&t);
         let finished = |e: &super::recap::Exchange| {
-            let a = e.recap.answer();
-            matches!(a.done, Some(Ok(_))).then(|| hash((&e.question, &a.text)))
+            e.recap
+                .read(|a| matches!(a.done, Some(Ok(_))).then(|| hash((&e.question, &a.text))))
         };
         let note = |n: Note| hash((n.at.map(f64::to_bits), n.about, n.text));
         Contents {
-            sentences: sentences(&t),
+            sentences: t.fingerprint(),
             exchanges: self
                 .subtitles
                 .recap
@@ -321,30 +310,34 @@ impl VoxApp {
     /// Il y a dans la séance quelque chose à écrire qui n'est dans aucun
     /// fichier, phrase en cours comprise.
     pub(super) fn seance_unsaved(&self) -> bool {
-        // Le verrou est rendu avant que `contents` le prenne.
-        let speaking = {
-            let t = self.seance.transcript();
-            in_progress(&lock_transcript(&t))
-        };
-        if speaking || self.recap_awaited() {
-            return true;
-        }
-        let s = &self.cfg.subtitles;
-        let wanted = self
-            .contents()
-            .written(Format::Text, s.export_recap, s.export_assistant);
-        !wanted.within(&self.keep.kept)
+        self.still_writing() || self.lacks(&self.contents())
     }
 
-    /// Ce qu'effacer perdrait sans le compter : non coché, et dans aucun
-    /// fichier.
-    pub(super) fn left_out(&self) -> Option<&'static str> {
-        let all = self.contents();
+    /// [`Self::seance_unsaved`], et ce qu'effacer perdrait sans le compter :
+    /// non coché, et dans aucun fichier. La séance n'est lue qu'une fois.
+    pub(super) fn seance_state(&self) -> (bool, Option<&'static str>) {
+        let contents = self.contents();
         let s = &self.cfg.subtitles;
-        left_out_text(
-            !s.export_recap && !all.exchanges.is_subset(&self.keep.kept.exchanges),
-            !s.export_assistant && !all.notes.is_subset(&self.keep.kept.notes),
-        )
+        let left_out = left_out_text(
+            !s.export_recap && !contents.exchanges.is_subset(&self.keep.kept.exchanges),
+            !s.export_assistant && !contents.notes.is_subset(&self.keep.kept.notes),
+        );
+        (self.still_writing() || self.lacks(&contents), left_out)
+    }
+
+    /// Une phrase se dit, ou une réponse cochée arrive : un fichier fait
+    /// maintenant n'aurait pas tout.
+    fn still_writing(&self) -> bool {
+        let t = self.seance.transcript();
+        let speaking = in_progress(&lock_transcript(&t));
+        speaking || self.recap_awaited()
+    }
+
+    /// Une partie de `contents` qu'on veut écrite ne l'est dans aucun fichier.
+    fn lacks(&self, contents: &Contents) -> bool {
+        let s = &self.cfg.subtitles;
+        let wanted = contents.written(Format::Text, s.export_recap, s.export_assistant);
+        !wanted.within(&self.keep.kept)
     }
 
     /// Enregistre la séance, avec les choix de la bulle ; faux : rien n'est
@@ -518,7 +511,7 @@ impl VoxApp {
         .on_disabled_hover_text(tr!("keep.stop_the_conversation_the_translations_and"));
         let mut clear = false;
         popup_under(&resp, |ui| {
-            let unsaved = self.seance_unsaved();
+            let (unsaved, left_out) = self.seance_state();
             let awaited = self.recap_awaited();
             kit::popup_title(
                 ui,
@@ -529,7 +522,7 @@ impl VoxApp {
                     tr!("keep.this_one_is_cleared_from_memory_2")
                 },
             );
-            if let Some(text) = self.left_out() {
+            if let Some(text) = left_out {
                 kit::list_note(ui, text);
             }
             ui.add_space(8.0);
@@ -624,7 +617,8 @@ impl VoxApp {
     /// `then` remplace la séance : tout de suite si rien ne s'y perd, sinon
     /// après la question, dans la fenêtre principale.
     pub(super) fn replace_seance(&mut self, then: Then, ctx: &egui::Context) {
-        if self.seance_unsaved() || self.left_out().is_some() {
+        let (unsaved, left_out) = self.seance_state();
+        if unsaved || left_out.is_some() {
             self.show_main(ctx);
             self.keep.then = Some(then);
         } else {
@@ -667,10 +661,9 @@ impl VoxApp {
             return;
         };
         let analyze = then == Then::Analyze;
-        let unsaved = self.seance_unsaved();
+        let (unsaved, left_out) = self.seance_state();
         // Une réponse ou un résumé encore attendu : il manquerait au fichier.
         let writable = !self.recap_awaited();
-        let left_out = self.left_out();
         let error = self.save_error().map(str::to_owned);
         let ((save, go, cancel), closed) = kit::modal(
             ctx,
@@ -796,11 +789,10 @@ impl VoxApp {
         };
         let busy = self.seance_busy();
         let awaited = self.recap_awaited();
-        let left_out = self.left_out();
         // Effacée ou enregistrée depuis la Séance, la question posée. Pas
         // tant que quelque chose écrit : entre deux phrases, la réponse
         // changerait.
-        let unsaved = self.seance_unsaved();
+        let (unsaved, left_out) = self.seance_state();
         let nothing = !busy && !saving && !unsaved;
         let workflow = self.workflows.running();
         // Rien à enregistrer, mais un workflow à perdre.
@@ -967,24 +959,24 @@ mod tests {
     #[test]
     fn what_a_file_lacks_is_noticed() {
         let mut t = Transcript::default();
-        assert_eq!(sentences(&t), None);
+        assert_eq!(t.fingerprint(), None);
         t.apply(Voice::Them, &fin(0, "  "), 1.0);
-        assert_eq!(sentences(&t), None);
+        assert_eq!(t.fingerprint(), None);
         let mut seen = HashSet::new();
         t.apply(Voice::Them, &fin(1, "Bonjour."), 2.0);
-        seen.insert(sentences(&t).unwrap());
+        seen.insert(t.fingerprint().unwrap());
         t.apply(Voice::Them, &fin(1, "Bonsoir."), 3.0);
-        seen.insert(sentences(&t).unwrap());
+        seen.insert(t.fingerprint().unwrap());
         t.apply(Voice::Me, &fin(2, "Oui."), 4.0);
-        seen.insert(sentences(&t).unwrap());
+        seen.insert(t.fingerprint().unwrap());
         t.speaker_span(Voice::Them, 1.0, 1.5, 0);
         t.speaker_span(Voice::Them, 5.0, 6.0, 1);
         t.confirm_speaker(Voice::Them, 0);
         t.confirm_speaker(Voice::Them, 1);
         // Voix reconnue après coup, sans texte changé.
-        seen.insert(sentences(&t).unwrap());
+        seen.insert(t.fingerprint().unwrap());
         t.name_speaker(Voice::Them, 1, "Paul");
-        seen.insert(sentences(&t).unwrap());
+        seen.insert(t.fingerprint().unwrap());
         assert_eq!(seen.len(), 5);
 
         assert!(!in_progress(&t));

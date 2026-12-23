@@ -295,9 +295,9 @@ pub(super) fn history_of(
     p: theme::Pal,
 ) -> HistoryView {
     let translated = tracks.iter().any(|track| t.translated(*track));
-    let all: Vec<Entry> = t
-        .phrases()
-        .into_iter()
+    let phrases = t.phrases();
+    let all: Vec<&Entry> = phrases
+        .iter()
         .filter(|e| tracks.contains(&e.track))
         .collect();
     let at = cited.and_then(|c| c.find(&all));
@@ -309,7 +309,7 @@ pub(super) fn history_of(
         .enumerate()
         .map(|(i, e)| Line {
             cited: at == Some(from + i),
-            entry: e.clone(),
+            entry: (*e).clone(),
             label: shown_label(t.label(e)),
             color: speaker_color(t, e.track, t.speaker(e), p),
         })
