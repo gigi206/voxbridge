@@ -1269,6 +1269,36 @@ mod tests {
         assert_eq!(sentence_end("Et voilà... donc"), None);
     }
 
+    /// Sans espaces entre les mots : chaque phrase finie reste une ligne, et
+    /// un long paragraphe se coupe après sa dernière phrase finie, sans
+    /// espace ajoutée.
+    #[test]
+    fn japanese_sentences_are_joined_and_cut_without_spaces() {
+        let mut t = Transcript::default();
+        t.apply(Voice::Them, &fin(0, "今日は。", 0.0, 1.0), 1.5);
+        t.apply(Voice::Them, &fin(1, "明日は", 1.0, 2.0), 2.5);
+        t.apply(Voice::Them, &fin(2, "晴れです。", 2.0, 3.0), 3.5);
+        let phrases = t.phrases();
+        let texts: Vec<&str> = phrases.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["今日は。", "明日は晴れです。"]);
+
+        let mut t = Transcript::default();
+        let long = "あ".repeat(390);
+        t.apply(
+            Voice::Them,
+            &fin(0, &format!("{long}。それで"), 0.0, 12.0),
+            12.5,
+        );
+        t.apply(
+            Voice::Them,
+            &fin(1, "終わりにしましょう。", 12.0, 14.0),
+            14.5,
+        );
+        let phrases = t.phrases();
+        assert_eq!(phrases[0].text, format!("{long}。"));
+        assert_eq!(phrases[1].text, "それで終わりにしましょう。");
+    }
+
     /// La phrase commencée passe à la ligne avec son original ; si les deux ne
     /// vont pas phrase à phrase, rien n'est coupé.
     #[test]

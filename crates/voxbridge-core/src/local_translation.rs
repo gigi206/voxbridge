@@ -22,7 +22,7 @@ use std::path::Path;
 use crate::config::Lang;
 use crate::llama;
 use crate::stt::SttEvent;
-use crate::text::{ends_sentence, sentence_ends};
+use crate::text::{ends_sentence, join, sentence_ends};
 
 /// Fichier du modèle (dépôt `tencent/Hy-MT3-1.8B-GGUF`), sa taille et son
 /// SHA-256.
@@ -250,41 +250,31 @@ impl Segment {
 
     /// Phrases figées en tête de `text`, et leur longueur.
     fn kept(&self, text: &str) -> (usize, usize) {
-        let mut covered = String::new();
+        let mut covered = 0;
         let mut keep = 0;
         for sentence in &self.frozen {
-            let candidate = if covered.is_empty() {
-                sentence.clone()
-            } else {
-                format!("{covered} {sentence}")
-            };
-            if !text.starts_with(&candidate) {
+            // Une espace entre deux phrases, ou aucune (chinois, japonais).
+            let rest = text[covered..].trim_start();
+            if !rest.starts_with(sentence.as_str()) {
                 break;
             }
-            covered = candidate;
+            covered = text.len() - rest.len() + sentence.len();
             keep += 1;
         }
-        (keep, covered.len())
+        (keep, covered)
     }
 
     /// Français à l'écran : phrases figées traduites, dans l'ordre, puis la
     /// fin (définitive ou ouverte) quand toutes le sont.
     fn display(&self) -> String {
-        let mut parts: Vec<&str> = Vec::new();
+        let mut shown = String::new();
         for i in 0..self.frozen.len() {
             match self.frozen_tr.get(&i) {
-                Some(t) => parts.push(t),
-                None => return parts.join(" ").trim().to_owned(),
+                Some(t) => shown = join(&shown, t),
+                None => return shown,
             }
         }
-        parts.push(self.final_tr.as_deref().unwrap_or(&self.tail_tr));
-        parts
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-            .trim()
-            .to_owned()
+        join(&shown, self.final_tr.as_deref().unwrap_or(&self.tail_tr))
     }
 }
 
@@ -718,6 +708,35 @@ mod tests {
 
     fn upper(t: &str) -> String {
         t.to_uppercase()
+    }
+
+    /// En japonais, aucune espace entre les phrases : figées une fois, elles
+    /// ne sont pas retraduites aux textes suivants, et se rejoignent sans.
+    #[test]
+    fn sentences_without_spaces_are_translated_once() {
+        let mut s = Streaming::new();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut shown = Vec::new();
+        for event in [
+            partial(0, "今日は。明日は"),
+            partial(0, "今日は。明日は。晴れ"),
+            partial(0, "今日は。明日は。晴れ"),
+            fin(0, "今日は。明日は。晴れです。"),
+        ] {
+            s.push(event);
+            shown.extend(run(&mut s, |t| {
+                asked.borrow_mut().push(t.to_owned());
+                t.to_owned()
+            }));
+        }
+        assert_eq!(asked.into_inner(), ["今日は。", "明日は。", "晴れです。"]);
+        assert_eq!(
+            shown[shown.len() - 2..],
+            [
+                fin(0, "今日は。明日は。晴れです。"),
+                original(0, "今日は。明日は。晴れです。")
+            ]
+        );
     }
 
     #[test]
