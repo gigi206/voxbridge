@@ -16,7 +16,7 @@ use voxbridge_core::speakers::{Assignment, Bridge, Clusters, Settled, Turns};
 use voxbridge_core::stt::SttEvent;
 use voxbridge_core::transcript::{Transcript, Voice};
 use voxbridge_sherpa::asr::{self, AsrModel, Vad, VadEvent};
-use voxbridge_sherpa::diarize::{Diarizer, Heard};
+use voxbridge_sherpa::diarize::{Diarizer, Heard, Source};
 use voxbridge_sherpa::speakers::VoicePrint;
 use voxbridge_sherpa::stt::{LocalSubtitles, Voices};
 
@@ -223,7 +223,8 @@ impl Lane {
             }
             SpeakerEngine::Precise => {
                 let file = installed(AsrModel::Diarizer)?.join(asr::DIARIZER.0);
-                let diarizer = Diarizer::spawn(file, gpu).map_err(|e| e.to_string())?;
+                let diarizer =
+                    Diarizer::spawn(file, gpu, Source::Live).map_err(|e| e.to_string())?;
                 // Sans TitaNet, les voix d'une relance sont nouvelles.
                 let prints = installed(AsrModel::Speakers).ok().and_then(|dir| {
                     VoicePrint::load(&dir)

@@ -1,8 +1,12 @@
-//! Qui parle quand, en direct : Nemotron 3 Diarization (Sortformer) par
-//! transcribe.cpp, sur le processeur ou la carte graphique. 1 s de retard ;
-//! 8 voix au plus. Mesuré le 2026-12-17 (conversations du spike S-j) : erreur
-//! 17 % à 3 voix et 25 % à 6 voix, contre 26 % et 22 % avec une empreinte par
-//! phrase ; 72 à 95 % du temps réel sur 4 fils, moins de 5 % sur une RTX 3050 Ti.
+//! Qui parle quand : Nemotron 3 Diarization (Sortformer) par transcribe.cpp,
+//! sur le processeur ou la carte graphique ; 8 voix au plus. Le réglage dépend
+//! du son écouté ([`Source`]).
+//!
+//! En direct, mesuré le 2026-12-17 (conversations du spike S-j) : erreur 17 % à
+//! 3 voix et 25 % à 6 voix, contre 26 % et 22 % avec une empreinte par phrase ;
+//! 72 à 95 % du temps réel sur 4 fils, moins de 5 % sur une RTX 3050 Ti.
+//! Sur un enregistrement, mesuré le 2026-12-23 (deux conversations de 3 min) :
+//! même erreur qu'en direct, pour 10 à 20 fois moins de calcul.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -27,6 +31,26 @@ const BLOCK: usize = STT_RATE as usize;
 
 /// Cette version sait utiliser une carte graphique NVIDIA.
 pub const GPU_BUILD: bool = cfg!(feature = "cuda");
+
+/// Ce que le suivi écoute, dont dépend son réglage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Son en direct : réponse en 1 s, au prix de bien plus de calcul (tranches
+    /// de 0,72 s, le cache des voix réencodé à chacune).
+    Live,
+    /// Enregistrement entier : réglage par défaut du modèle, par tranches de
+    /// 27 s.
+    Recording,
+}
+
+impl Source {
+    fn preset(self) -> Nemotron3DiarPreset {
+        match self {
+            Self::Live => Nemotron3DiarPreset::LowLatency,
+            Self::Recording => Nemotron3DiarPreset::Default,
+        }
+    }
+}
 
 /// Nouvelle d'un [`Diarizer`] (positions : échantillons du flux).
 #[derive(Debug)]
@@ -55,7 +79,7 @@ pub struct Diarizer {
 impl Diarizer {
     /// `file` : modèle GGUF, chargé dans le thread (le son donné entre-temps
     /// attend). `gpu` : carte graphique, sinon ou à défaut le processeur.
-    pub fn spawn(file: PathBuf, gpu: bool) -> std::io::Result<Self> {
+    pub fn spawn(file: PathBuf, gpu: bool, source: Source) -> std::io::Result<Self> {
         let (audio, input) = mpsc::channel();
         let (output, heard) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -63,7 +87,7 @@ impl Diarizer {
         std::thread::Builder::new()
             .name("voix".into())
             .spawn(move || {
-                if let Err(e) = run(&file, gpu, &input, &output, &cancelled) {
+                if let Err(e) = run(&file, gpu, source, &input, &output, &cancelled) {
                     let _ = output.send(Heard::Failed(e));
                 }
             })?;
@@ -145,6 +169,7 @@ fn load(file: &Path, backend: Backend) -> Result<DiarizeSession, String> {
 fn run(
     file: &Path,
     gpu: bool,
+    source: Source,
     input: &mpsc::Receiver<Vec<f32>>,
     output: &mpsc::Sender<Heard>,
     cancel: &AtomicBool,
@@ -165,7 +190,7 @@ fn run(
     let options = DiarizeOptions {
         family: Some(DiarizeExtension::Nemotron3Diar(
             Nemotron3DiarDiarizeOptions {
-                preset: Some(Nemotron3DiarPreset::LowLatency),
+                preset: Some(source.preset()),
             },
         )),
     };

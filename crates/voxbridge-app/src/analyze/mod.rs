@@ -19,7 +19,7 @@ use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_core::transcript::{Transcript, Voice};
 use voxbridge_media::ReadError;
 use voxbridge_sherpa::asr::{self, AsrModel, Vad, VadEvent};
-use voxbridge_sherpa::diarize::Diarizer;
+use voxbridge_sherpa::diarize::{Diarizer, Source};
 use voxbridge_sherpa::speakers::VoicePrint;
 use voxbridge_sherpa::stt as local;
 
@@ -36,8 +36,8 @@ const GIVE_UP: usize = 3;
 /// Le suivi précis des voix lit tout le fichier ; au plus ce temps, plus
 /// [`SPEAKERS_PER_SOUND`] fois la durée du son.
 const SPEAKERS_LIMIT: Duration = Duration::from_secs(600);
-/// Sur le processeur, le suivi prend presque le temps du son : de la marge
-/// pour une machine plus lente.
+/// Bien plus que le suivi ne prend, même sur le processeur : de la marge pour
+/// une machine lente.
 const SPEAKERS_PER_SOUND: u32 = 3;
 /// Dernières traductions attendues, au plus.
 const TRANSLATION_LIMIT: Duration = Duration::from_secs(600);
@@ -182,7 +182,8 @@ fn tell_apart(
     match speakers.engine {
         SpeakerEngine::Precise => {
             let file = installed(AsrModel::Diarizer)?.join(asr::DIARIZER.0);
-            let mut diarizer = Diarizer::spawn(file, speakers.gpu).map_err(|e| e.to_string())?;
+            let mut diarizer = Diarizer::spawn(file, speakers.gpu, Source::Recording)
+                .map_err(|e| e.to_string())?;
             for block in read.samples.chunks(STT_RATE as usize) {
                 diarizer.audio(block);
             }
