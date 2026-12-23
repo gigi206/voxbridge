@@ -5,12 +5,23 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use voxbridge_core::i18n::{net_reason, tr};
+use voxbridge_core::offers;
 
 /// Délai de connexion et de réponse ; la réponse elle-même (un flux audio,
 /// par exemple) peut durer plusieurs minutes.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const BODY_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Une requête vers cette machine ne passe pas par le proxy de
+/// l'environnement, qui ne l'atteindrait pas.
+pub fn direct_if_local<B>(request: ureq::RequestBuilder<B>, url: &str) -> ureq::RequestBuilder<B> {
+    if offers::is_local(url) {
+        request.config().proxy(None).build()
+    } else {
+        request
+    }
+}
 
 pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()

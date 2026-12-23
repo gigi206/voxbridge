@@ -14,9 +14,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 use voxbridge_core::config::TriageProtocol;
-use voxbridge_core::offers;
 use voxbridge_gemini::assist::{ANTHROPIC_VERSION, needs_payment, refused_for_key};
-use voxbridge_gemini::{MAX_ANSWER, network_cause, read_cause};
+use voxbridge_gemini::{MAX_ANSWER, direct_if_local, network_cause, read_cause};
 
 use crate::i18n::tr;
 
@@ -42,16 +41,6 @@ impl std::fmt::Display for Failure {
 impl From<String> for Failure {
     fn from(why: String) -> Self {
         Failure::Other(why)
-    }
-}
-
-/// Une requête vers cette machine ne passe pas par le proxy de
-/// l'environnement, qui ne l'atteindrait pas.
-fn direct_if_local<B>(request: ureq::RequestBuilder<B>, url: &str) -> ureq::RequestBuilder<B> {
-    if offers::is_local(url) {
-        request.config().proxy(None).build()
-    } else {
-        request
     }
 }
 

@@ -31,7 +31,8 @@ use voxbridge_core::i18n::{self, tr};
 use voxbridge_core::sync::LockExt as _;
 
 use crate::http::{
-    MAX_ANSWER, answer_text, error_message, limit_thinking, network_cause, read_cause,
+    MAX_ANSWER, answer_text, direct_if_local, error_message, limit_thinking, network_cause,
+    read_cause,
 };
 use crate::session::redact;
 use crate::text::{TextError, http_error, refuses_thinking, thinking_allowed};
@@ -828,9 +829,8 @@ impl Client {
         body: String,
     ) -> Result<ureq::Body, TextError> {
         self.record(slot.model());
-        let response = self
-            .agent
-            .post(format!("{}{}:{method}", self.base, slot.model()))
+        let url = format!("{}{}:{method}", self.base, slot.model());
+        let response = direct_if_local(self.agent.post(&url), &url)
             .config()
             .timeout_global(Some(self.timeout))
             .build()
@@ -861,9 +861,8 @@ impl Client {
         };
         let key = slot.target.key().trim();
         self.record(slot.model());
-        let request = self
-            .agent
-            .post(format!("{}/{path}", base_url.trim().trim_end_matches('/')))
+        let url = format!("{}/{path}", base_url.trim().trim_end_matches('/'));
+        let request = direct_if_local(self.agent.post(&url), &url)
             .config()
             .timeout_global(Some(self.timeout))
             .build();
