@@ -818,7 +818,7 @@ impl VoxApp {
                     if let Some(t) = &d.typed {
                         ui.add_space(6.0);
                         let mut text =
-                            tr!("dictation_page.written_into_the_active_window_keys", t.keys);
+                            tr!("dictation_page.written_into_the_active_window", t.chars);
                         let color = if t.missing.is_empty() {
                             p.sub
                         } else {

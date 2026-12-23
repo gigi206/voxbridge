@@ -381,6 +381,28 @@ struct Listening {
     to_type: bool,
 }
 
+/// Appuis reçus pendant qu'un autre s'achève.
+#[derive(Default)]
+struct Waiting {
+    /// Celui qui est encore tenu : à taper, ou à montrer.
+    held: Option<bool>,
+    /// Un appui complet est passé sans être écouté.
+    lost: bool,
+}
+
+impl Waiting {
+    fn press(&mut self, to_type: bool) {
+        self.held = Some(to_type);
+    }
+
+    /// Relâchement ; vrai s'il est celui d'un appui en attente.
+    fn release(&mut self) -> bool {
+        let was = self.held.take().is_some();
+        self.lost |= was;
+        was
+    }
+}
+
 struct Worker {
     pw: SharedPw,
     settings: DictationSettings,
@@ -515,6 +537,7 @@ impl Worker {
 
     fn run(&mut self, rx: &mpsc::Receiver<Cmd>) {
         let mut listening: Option<Listening> = None;
+        let mut waiting = Waiting::default();
         let mut pending: Option<(DictationSettings, Option<String>)> = None;
         let mut models_changed = false;
         loop {
@@ -530,11 +553,21 @@ impl Worker {
             match rx.recv_timeout(wait) {
                 Ok(Cmd::Update(settings, key)) => pending = Some((*settings, key)),
                 Ok(Cmd::ModelsChanged) => models_changed = true,
-                Ok(Cmd::Press { to_type }) if listening.is_none() => {
-                    listening = self.press(to_type);
-                }
+                Ok(Cmd::Press { to_type }) => match &mut listening {
+                    None => listening = self.press(to_type),
+                    // Reprise aussitôt après le relâchement : le même énoncé
+                    // continue.
+                    Some(l) if l.released_at.is_some() && l.to_type == to_type => {
+                        l.released_at = None;
+                    }
+                    // L'autre façon de dicter : après celui-ci.
+                    Some(l) if l.released_at.is_some() => waiting.press(to_type),
+                    Some(_) => {}
+                },
                 Ok(Cmd::Release) => {
-                    if let Some(l) = &mut listening {
+                    if !waiting.release()
+                        && let Some(l) = &mut listening
+                    {
                         l.released_at.get_or_insert_with(Instant::now);
                     }
                 }
@@ -545,20 +578,20 @@ impl Worker {
                     }
                     break;
                 }
-                Ok(Cmd::Press { .. }) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             if let Some(l) = &mut listening {
                 self.pump(l);
                 if l.released_at.is_some_and(|t| t.elapsed() >= RELEASE_TAIL) {
                     let l = listening.take().expect("appui en cours");
                     self.finish(l);
-                    // Appuis arrivés pendant la reconnaissance : le dernier
-                    // compte s'il n'a pas encore été relâché.
-                    let mut pressed = None;
+                    // Appuis arrivés pendant la reconnaissance.
                     for cmd in rx.try_iter() {
                         match cmd {
-                            Cmd::Press { to_type } => pressed = Some(to_type),
-                            Cmd::Release => pressed = None,
+                            Cmd::Press { to_type } => waiting.press(to_type),
+                            Cmd::Release => {
+                                waiting.release();
+                            }
                             Cmd::Update(settings, key) => pending = Some((*settings, key)),
                             Cmd::ModelsChanged => models_changed = true,
                             Cmd::Quit => return,
@@ -567,7 +600,13 @@ impl Worker {
                     if let Some((settings, key)) = pending.take() {
                         self.apply_update(settings, key);
                     }
-                    if let Some(to_type) = pressed {
+                    let Waiting { held, lost } = std::mem::take(&mut waiting);
+                    if lost {
+                        self.send(DictationEvent::Notice(
+                            tr!("dictation.press_ignored").into(),
+                        ));
+                    }
+                    if let Some(to_type) = held {
                         self.send(DictationEvent::Notice(
                             tr!("dictation.start_of_the_press_lost_the").into(),
                         ));
@@ -926,6 +965,18 @@ mod tests {
             DictationSettings::new(&cfg, &chain).mic.as_deref(),
             Some("casque")
         );
+    }
+
+    /// Un appui complet reçu pendant la reconnaissance est dit perdu ; un
+    /// appui encore tenu attend.
+    #[test]
+    fn a_press_made_while_recognizing_is_not_lost_in_silence() {
+        let mut waiting = Waiting::default();
+        assert!(!waiting.release());
+        waiting.press(true);
+        assert!(waiting.release() && waiting.lost);
+        waiting.press(false);
+        assert_eq!(waiting.held, Some(false));
     }
 
     #[test]

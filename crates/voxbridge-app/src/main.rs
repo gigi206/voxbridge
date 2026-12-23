@@ -26,6 +26,7 @@ mod local_voice;
 mod monitor;
 mod outgoing;
 mod overlay;
+mod process;
 mod reader;
 mod recap;
 mod record;

@@ -30,7 +30,8 @@ pub(super) enum Phase {
 
 /// Ce que la dernière frappe a donné.
 pub(super) struct Typed {
-    pub(super) keys: usize,
+    /// Caractères écrits.
+    pub(super) chars: usize,
     /// Caractères absents de la disposition du clavier, non tapés.
     pub(super) missing: Vec<char>,
 }
@@ -210,8 +211,8 @@ impl DictationUi {
                 PortalEvent::ShortcutsReady(_)
                 | PortalEvent::ShortcutsChanged(_)
                 | PortalEvent::AssistantPressed => {}
-                PortalEvent::Typed { keys, missing, .. } => {
-                    self.typed = Some(Typed { keys, missing });
+                PortalEvent::Typed { chars, missing, .. } => {
+                    self.typed = Some(Typed { chars, missing });
                 }
                 PortalEvent::TypeFailed(e) => self.error = Some(e),
                 PortalEvent::Authorization(result) => {

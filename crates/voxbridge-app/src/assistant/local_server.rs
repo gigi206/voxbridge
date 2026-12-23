@@ -33,6 +33,7 @@ use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
 use super::local_port;
 use crate::i18n::tr;
+use crate::process::output_within;
 
 /// Attente de `/health` avant de le dire en retard (chargement mesuré :
 /// quelques secondes).
@@ -249,6 +250,8 @@ fn stamp(path: &Path) -> Option<Stamp> {
 enum Seen {
     Checking,
     Device(Option<String>),
+    /// Pas de réponse : redemandé après [`SMI_RETRY`].
+    Silent(Instant),
 }
 
 /// Carte vue par chaque `llama-server`, gardée tant que le fichier ne change
@@ -293,11 +296,16 @@ fn device_of(server: &Path, retry: bool) -> Option<String> {
     {
         return d.clone();
     }
-    let device = nvidia_device(server);
+    let answer = nvidia_device(server);
     if let Ok(mut map) = seen().lock() {
-        map.insert(server.to_owned(), (stamp, Seen::Device(device.clone())));
+        map.insert(server.to_owned(), (stamp, seen_as(answer.clone())));
     }
-    device
+    answer.flatten()
+}
+
+/// Ce qu'on garde d'une vérification.
+fn seen_as(answer: Option<Option<String>>) -> Seen {
+    answer.map_or_else(|| Seen::Silent(Instant::now()), Seen::Device)
 }
 
 /// `llama-server` d'un autre programme qui voit la carte, sans attendre :
@@ -318,15 +326,16 @@ fn first_usable_now(servers: Vec<PathBuf>) -> Foreign {
             Some((s, Seen::Device(Some(_)))) if *s == stamp => return Foreign::Usable(server),
             Some((s, Seen::Device(None))) if *s == stamp => continue,
             Some((s, Seen::Checking)) if *s == stamp => return Foreign::Checking(server),
+            Some((s, Seen::Silent(at))) if *s == stamp && at.elapsed() < SMI_RETRY => continue,
             _ => {}
         }
         map.insert(server.clone(), (stamp, Seen::Checking));
         drop(map);
         let path = server.clone();
         std::thread::spawn(move || {
-            let device = nvidia_device(&path);
+            let answer = nvidia_device(&path);
             if let Ok(mut map) = seen().lock() {
-                map.insert(path, (stamp, Seen::Device(device)));
+                map.insert(path, (stamp, seen_as(answer)));
             }
             checked();
         });
@@ -356,19 +365,17 @@ fn answering(port: u16) -> bool {
 /// Mémoire graphique (Mio) lue par `nvidia-smi` : `memory.free` ou
 /// `memory.total`.
 fn nvidia_smi(query: &str) -> Result<u64, String> {
-    let out = Command::new("nvidia-smi")
-        .args([
-            &format!("--query-gpu={query}"),
-            "--format=csv,noheader,nounits",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => {
-                tr!("assistant_local_server.no_nvidia_card_seen_nvidia_smi").to_owned()
-            }
-            _ => format!("nvidia-smi{}{e}", crate::i18n::colon()),
-        })?;
+    let mut smi = Command::new("nvidia-smi");
+    smi.args([
+        &format!("--query-gpu={query}"),
+        "--format=csv,noheader,nounits",
+    ]);
+    let out = output_within(&mut smi, SMI_LIMIT).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            tr!("assistant_local_server.no_nvidia_card_seen_nvidia_smi").to_owned()
+        }
+        _ => format!("nvidia-smi{}{e}", crate::i18n::colon()),
+    })?;
     vram_mib(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
         tr!("assistant_local_server.graphics_memory_unreadable_nvidia_smi").to_owned()
     })
@@ -400,6 +407,12 @@ pub fn card_fits_for(needed: u64) -> Result<(), String> {
     }
 }
 
+/// Réponse de `nvidia-smi` attendue au plus (quelques secondes au premier
+/// appel quand le pilote s'éveille).
+const SMI_LIMIT: Duration = Duration::from_secs(20);
+/// Réponse de `llama-server --list-devices` attendue au plus : CUDA peut
+/// mettre longtemps à démarrer la première fois.
+const DEVICES_LIMIT: Duration = Duration::from_secs(60);
 /// `nvidia-smi` redemandé après ce délai quand il a échoué.
 const SMI_RETRY: Duration = Duration::from_secs(30);
 
@@ -434,15 +447,20 @@ fn total_memory() -> Option<Result<u64, String>> {
     now.read.as_ref().map(|(_, read)| read.clone())
 }
 
-/// Carte NVIDIA vue par ce `llama-server` (`CUDA0`, `Vulkan1`…).
-fn nvidia_device(server: &Path) -> Option<String> {
-    let out = from_root(server)
-        .arg("--list-devices")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    gpu_device(&String::from_utf8_lossy(&out.stdout))
-        .or_else(|| gpu_device(&String::from_utf8_lossy(&out.stderr)))
+/// Carte NVIDIA vue par ce `llama-server` (`CUDA0`, `Vulkan1`…) ; rien : il
+/// n'a pas répondu à temps, sa carte reste inconnue.
+fn nvidia_device(server: &Path) -> Option<Option<String>> {
+    let mut command = from_root(server);
+    command.arg("--list-devices");
+    let out = match output_within(&mut command, DEVICES_LIMIT) {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return None,
+        Err(_) => return Some(None),
+    };
+    Some(
+        gpu_device(&String::from_utf8_lossy(&out.stdout))
+            .or_else(|| gpu_device(&String::from_utf8_lossy(&out.stderr))),
+    )
 }
 
 /// Journal du serveur lancé, `~/.local/state/voxbridge/<nom>.log`

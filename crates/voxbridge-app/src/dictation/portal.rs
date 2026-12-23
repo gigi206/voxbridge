@@ -15,6 +15,7 @@
 //! (`io.github.voxbridge.desktop`, scope systemd `app-…io.github.voxbridge…`) ;
 //! voir [`super::launcher`].
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -34,6 +35,7 @@ use voxbridge_core::sync::LockExt as _;
 use super::keymap::Keymap;
 use super::launcher;
 use crate::i18n::tr;
+use crate::process::output_within;
 
 /// Identifiant de l'appli déjà déclaré aux portails par ce processus.
 static REGISTERED: AtomicBool = AtomicBool::new(false);
@@ -68,6 +70,12 @@ const TICK: Duration = Duration::from_millis(20);
 /// Appui le plus long sans répétition ni relâchement reçu.
 const MAX_HOLD: Duration = Duration::from_secs(300);
 
+/// Réponse de `gsettings` attendue au plus.
+const GSETTINGS_LIMIT: Duration = Duration::from_secs(2);
+/// Frappe en cours à la fin : temps laissé pour relâcher les touches et fermer
+/// la session.
+const QUIT_TYPING: Duration = Duration::from_millis(800);
+
 /// Répétition des touches (réglages GNOME) : pendant l'appui, le portail
 /// renvoie `Activated` à chaque répétition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,9 +100,9 @@ impl KeyRepeat {
     /// ceux par défaut (500 ms, puis toutes les 30 ms).
     pub fn from_gnome() -> Self {
         let get = |key: &str| {
-            std::process::Command::new("gsettings")
-                .args(["get", "org.gnome.desktop.peripherals.keyboard", key])
-                .output()
+            let mut gsettings = std::process::Command::new("gsettings");
+            gsettings.args(["get", "org.gnome.desktop.peripherals.keyboard", key]);
+            output_within(&mut gsettings, GSETTINGS_LIMIT)
                 .ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
@@ -127,7 +135,8 @@ pub enum Edge {
 /// Appui et relâchement du raccourci. `Deactivated` n'arrive pas toujours
 /// (2 appuis sur 3 au spike) : la fin des répétitions vaut aussi relâchement,
 /// et un appui plus court que le délai de répétition, sans répétition ni
-/// `Deactivated`, se termine à ce délai.
+/// `Deactivated`, se termine à ce délai. Répétition coupée, un second
+/// `Activated` vaut relâchement.
 #[derive(Debug, Default)]
 pub struct Trigger {
     pressed_at: Option<Instant>,
@@ -136,15 +145,18 @@ pub struct Trigger {
 }
 
 impl Trigger {
-    pub fn activated(&mut self, now: Instant) -> Option<Edge> {
+    pub fn activated(&mut self, now: Instant, repeat: &KeyRepeat) -> Option<Edge> {
         self.last = Some(now);
-        if self.pressed_at.is_some() {
-            self.repeats = true;
-            None
-        } else {
+        if self.pressed_at.is_none() {
             self.pressed_at = Some(now);
             self.repeats = false;
             Some(Edge::Press)
+        } else if repeat.enabled {
+            self.repeats = true;
+            None
+        } else {
+            self.pressed_at = None;
+            Some(Edge::Release)
         }
     }
 
@@ -208,9 +220,10 @@ pub enum PortalEvent {
     Released,
     /// Appui sur le raccourci de l'assistant.
     AssistantPressed,
-    /// Texte tapé ; `missing` : caractères absents de la disposition.
+    /// Texte tapé : ses caractères écrits ; `missing` : ceux que la
+    /// disposition du clavier n'a pas.
     Typed {
-        keys: usize,
+        chars: usize,
         missing: Vec<char>,
         took: Duration,
     },
@@ -409,12 +422,13 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
     };
     // Texte tapé à part : les raccourcis sont vus pendant la frappe.
     let mut waiting = VecDeque::new();
+    let state = Typing::default();
     let mut typing: Option<Pin<Box<dyn Future<Output = ()> + '_>>> = None;
     loop {
         if typing.is_none()
             && let Some(text) = waiting.pop_front()
         {
-            typing = Some(Box::pin(deliver(text, send)));
+            typing = Some(Box::pin(deliver(text, send, &state)));
         }
         let pressed = trigger.is_pressed() || assistant.is_pressed();
         if shortcut {
@@ -441,10 +455,12 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
                 typing = None;
             }
             Some(a) = next(&mut activated) => {
+                let now = Instant::now();
                 if a == SHORTCUT_ID {
-                    edge(trigger.activated(Instant::now()));
+                    edge(trigger.activated(now, &repeat));
                 } else if a == ASSISTANT_ID
-                    && assistant.activated(Instant::now()) == Some(Edge::Press)
+                    // Répétition coupée : chaque `Activated` est un appui.
+                    && (assistant.activated(now, &repeat) == Some(Edge::Press) || !repeat.enabled)
                 {
                     send(PortalEvent::AssistantPressed);
                 }
@@ -463,6 +479,14 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
                 assistant.tick(now, &repeat);
             }
         }
+    }
+    // Session de frappe ouverte : les touches relâchées et la session fermée
+    // avant de partir. Une fenêtre de GNOME encore ouverte n'est pas attendue.
+    if let Some(typing) = typing
+        && state.open.get()
+    {
+        state.stop.set(true);
+        let _ = tokio::time::timeout(QUIT_TYPING, typing).await;
     }
 }
 
@@ -607,12 +631,28 @@ async fn authorize(send: &impl Fn(PortalEvent)) -> Result<(), String> {
     Ok(())
 }
 
+/// Où en est la frappe en cours, pour l'arrêt.
+#[derive(Default)]
+struct Typing {
+    /// La session clavier est ouverte : l'abandonner la laisserait ouverte,
+    /// touches comprises. Avant, elle peut attendre la fenêtre de GNOME.
+    open: Cell<bool>,
+    /// On part : plus aucune touche.
+    stop: Cell<bool>,
+}
+
 /// Tape `text` et dit ce qu'il en est.
-async fn deliver(text: String, send: &dyn Fn(PortalEvent)) {
+async fn deliver(text: String, send: &dyn Fn(PortalEvent), state: &Typing) {
     let t = Instant::now();
-    match type_text(&text, &send).await {
-        Ok((keys, missing)) => send(PortalEvent::Typed {
-            keys,
+    let done = type_text(&text, &send, state).await;
+    state.open.set(false);
+    // Arrêtée parce qu'on part : personne à qui le dire.
+    if state.stop.get() {
+        return;
+    }
+    match done {
+        Ok((chars, missing)) => send(PortalEvent::Typed {
+            chars,
             missing,
             took: t.elapsed(),
         }),
@@ -621,45 +661,89 @@ async fn deliver(text: String, send: &dyn Fn(PortalEvent)) {
 }
 
 /// Session RemoteDesktop le temps de taper (l'icône de GNOME n'est affichée
-/// que pendant ce temps), fermée ensuite.
-async fn type_text(text: &str, send: &impl Fn(PortalEvent)) -> Result<(usize, Vec<char>), String> {
+/// que pendant ce temps), fermée ensuite. Rend le nombre de caractères écrits
+/// et ceux que le clavier n'a pas.
+async fn type_text(
+    text: &str,
+    send: &impl Fn(PortalEvent),
+    state: &Typing,
+) -> Result<(usize, Vec<char>), String> {
     let keymap = Keymap::load().await?;
     let (events, missing) = keymap.events(text);
+    let chars = text.chars().count() - missing.len();
     if events.is_empty() {
-        return Ok((0, missing));
+        return Ok((chars, missing));
     }
-    let e = |e: ashpd::Error| typing_error(&e);
     let (proxy, session, took) = open_keyboard(send).await?;
+    state.open.set(true);
     if took >= DIALOG_SUSPECTED {
         let _ = session.close().await;
         return Err(tr!("dictation_portal.typing_allowed_but_nothing_typed").into());
     }
-    loop {
+    while !state.stop.get() {
         let wait = HANDS.locked().before_typing(Instant::now());
         let Some(wait) = wait else { break };
         tokio::time::sleep(wait).await;
     }
-    let mut down: Vec<u32> = Vec::new();
-    let mut result = Ok(());
-    let mut sent = 0;
-    for &(code, pressed) in &events {
+    let keyboard = PortalKeyboard {
+        proxy: &proxy,
+        session: &session,
+    };
+    let halt = || {
         // Nouvel appui : rien d'autre ne doit être tapé. La fin de l'appui
         // ne se voit pas sûrement après des touches virtuelles : pas de
         // reprise.
-        if HANDS.locked().held {
-            result = Err(tr!("dictation_portal.typing_stopped_by_the_shortcut").to_owned());
-            break;
-        }
+        (state.stop.get() || HANDS.locked().held)
+            .then(|| tr!("dictation_portal.typing_stopped_by_the_shortcut").to_owned())
+    };
+    let result = send_keys(&keyboard, &events, |sent| keymap.restore_caps(sent), halt).await;
+    let _ = session.close().await;
+    result.map(|()| (chars, missing))
+}
+
+/// Clavier d'une session ouverte.
+trait Keyboard {
+    async fn key(&self, code: u32, pressed: bool) -> Result<(), String>;
+}
+
+struct PortalKeyboard<'a> {
+    proxy: &'a RemoteDesktop,
+    session: &'a ashpd::desktop::Session<RemoteDesktop>,
+}
+
+impl Keyboard for PortalKeyboard<'_> {
+    async fn key(&self, code: u32, pressed: bool) -> Result<(), String> {
         let state = if pressed {
             KeyState::Pressed
         } else {
             KeyState::Released
         };
-        if let Err(err) = proxy
-            .notify_keyboard_keycode(&session, code as i32, state, Default::default())
+        self.proxy
+            .notify_keyboard_keycode(self.session, code as i32, state, Default::default())
             .await
-        {
-            result = Err(e(err));
+            .map_err(|e| typing_error(&e))
+    }
+}
+
+/// Envoie `events` tant que `halt` ne l'arrête pas (il dit pourquoi). Ensuite,
+/// quoi qu'il arrive, rien ne reste enfoncé (AltGr, Maj) et Verr. Maj revient
+/// comme il était (`restore`, d'après ce qui est parti).
+async fn send_keys(
+    keyboard: &impl Keyboard,
+    events: &[(u32, bool)],
+    restore: impl Fn(&[(u32, bool)]) -> Vec<(u32, bool)>,
+    halt: impl Fn() -> Option<String>,
+) -> Result<(), String> {
+    let mut down: Vec<u32> = Vec::new();
+    let mut result = Ok(());
+    let mut sent = 0;
+    for &(code, pressed) in events {
+        if let Some(why) = halt() {
+            result = Err(why);
+            break;
+        }
+        if let Err(e) = keyboard.key(code, pressed).await {
+            result = Err(e);
             break;
         }
         sent += 1;
@@ -670,21 +754,11 @@ async fn type_text(text: &str, send: &impl Fn(PortalEvent)) -> Result<(usize, Ve
             tokio::time::sleep(KEY_GAP).await;
         }
     }
-    // Rien ne doit rester enfoncé (AltGr, Maj) après une erreur, ni Verr. Maj
-    // éteint.
     let released = down.into_iter().rev().map(|code| (code, false));
-    for (code, pressed) in released.chain(keymap.restore_caps(&events[..sent])) {
-        let state = if pressed {
-            KeyState::Pressed
-        } else {
-            KeyState::Released
-        };
-        let _ = proxy
-            .notify_keyboard_keycode(&session, code as i32, state, Default::default())
-            .await;
+    for (code, pressed) in released.chain(restore(&events[..sent])) {
+        let _ = keyboard.key(code, pressed).await;
     }
-    let _ = session.close().await;
-    result.map(|()| (events.len(), missing))
+    result
 }
 
 #[cfg(test)]
@@ -733,8 +807,8 @@ mod tests {
     fn deactivated_releases() {
         let t0 = Instant::now();
         let mut t = Trigger::default();
-        assert_eq!(t.activated(t0), Some(Edge::Press));
-        assert_eq!(t.activated(t0 + ms(530)), None);
+        assert_eq!(t.activated(t0, &KeyRepeat::default()), Some(Edge::Press));
+        assert_eq!(t.activated(t0 + ms(530), &KeyRepeat::default()), None);
         assert_eq!(t.deactivated(), Some(Edge::Release));
         assert_eq!(t.deactivated(), None);
         assert!(!t.is_pressed());
@@ -745,11 +819,11 @@ mod tests {
         let repeat = KeyRepeat::default();
         let t0 = Instant::now();
         let mut t = Trigger::default();
-        t.activated(t0);
+        t.activated(t0, &repeat);
         // Tenue : aucune fin avant la première répétition (500 ms).
         assert_eq!(t.tick(t0 + ms(400), &repeat), None);
         for k in 0..20 {
-            t.activated(t0 + ms(500 + 30 * k));
+            t.activated(t0 + ms(500 + 30 * k), &repeat);
         }
         let last = t0 + ms(500 + 30 * 19);
         assert_eq!(t.tick(last + ms(100), &repeat), None);
@@ -762,11 +836,11 @@ mod tests {
         let repeat = KeyRepeat::default();
         let t0 = Instant::now();
         let mut t = Trigger::default();
-        t.activated(t0);
+        t.activated(t0, &repeat);
         assert_eq!(t.tick(t0 + ms(600), &repeat), None);
         assert_eq!(t.tick(t0 + ms(620), &repeat), Some(Edge::Release));
         // Nouvel appui ensuite.
-        assert_eq!(t.activated(t0 + ms(900)), Some(Edge::Press));
+        assert_eq!(t.activated(t0 + ms(900), &repeat), Some(Edge::Press));
     }
 
     #[test]
@@ -777,9 +851,36 @@ mod tests {
         };
         let t0 = Instant::now();
         let mut t = Trigger::default();
-        t.activated(t0);
+        t.activated(t0, &repeat);
         assert_eq!(t.tick(t0 + Duration::from_secs(60), &repeat), None);
         assert_eq!(t.tick(t0 + MAX_HOLD, &repeat), Some(Edge::Release));
+        // `Deactivated` perdu : l'appui suivant arrête l'écoute.
+        t.activated(t0, &repeat);
+        assert_eq!(
+            t.activated(t0 + Duration::from_secs(3), &repeat),
+            Some(Edge::Release)
+        );
+        assert!(!t.is_pressed());
+    }
+
+    /// Arrêtée au milieu d'une frappe : rien ne reste enfoncé.
+    #[tokio::test]
+    async fn stopping_mid_typing_releases_what_is_held() {
+        #[derive(Default)]
+        struct Keys(std::cell::RefCell<Vec<(u32, bool)>>);
+        impl Keyboard for Keys {
+            async fn key(&self, code: u32, pressed: bool) -> Result<(), String> {
+                self.0.borrow_mut().push((code, pressed));
+                Ok(())
+            }
+        }
+        let keys = Keys::default();
+        // Maj, puis « A », relâchés dans l'ordre inverse.
+        let events = [(42, true), (30, true), (30, false), (42, false)];
+        let halt = || (keys.0.borrow().len() >= 2).then(|| "arrêt".to_owned());
+        let done = send_keys(&keys, &events, |_| Vec::new(), halt).await;
+        assert_eq!(done, Err("arrêt".into()));
+        assert_eq!(*keys.0.borrow(), events);
     }
 
     #[test]
