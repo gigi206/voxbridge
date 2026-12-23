@@ -321,7 +321,8 @@ fn sentences(rest: &str) -> Vec<(String, usize)> {
 
 /// Morceaux d'un texte donné à traduire, phrase par phrase : une demande
 /// trop longue serait coupée par la limite de réponse du modèle. Une phrase
-/// sans fin est coupée entre deux mots au-delà de [`PIECE_MAX`] caractères.
+/// sans fin est coupée au-delà de [`PIECE_MAX`] caractères entre deux mots ou
+/// après une virgule ; sans l'un ni l'autre (thaï), au double.
 pub fn pieces(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -331,7 +332,9 @@ pub fn pieces(text: &str) -> Vec<String> {
             piece.push(c);
             let ended = matches!(c, '。' | '？' | '！')
                 || (matches!(c, '.' | '?' | '!') && chars.peek().is_none_or(|n| n.is_whitespace()))
-                || (piece.chars().count() >= PIECE_MAX && c.is_whitespace());
+                || (piece.chars().count() >= PIECE_MAX
+                    && (c.is_whitespace() || matches!(c, '，' | '、' | '；')))
+                || piece.chars().count() >= 2 * PIECE_MAX;
             if ended {
                 out.push(std::mem::take(&mut piece));
             }
@@ -345,7 +348,7 @@ pub fn pieces(text: &str) -> Vec<String> {
 }
 
 /// Caractères d'un morceau sans ponctuation, au plus (à un mot près).
-const PIECE_MAX: usize = 300;
+pub const PIECE_MAX: usize = 300;
 
 /// Ajoute à `text` la phrase traduite suivante, dans la langue `to` : une
 /// espace entre les deux, sauf en chinois et en japonais.
@@ -657,6 +660,20 @@ mod tests {
         SttEvent::Original {
             id,
             text: text.into(),
+        }
+    }
+
+    /// Sans fin de phrase : coupé après une virgule chinoise, ou d'office.
+    #[test]
+    fn text_without_spaces_is_still_cut() {
+        for (text, longest) in [
+            ("会议改到下周四下午，".repeat(100), PIECE_MAX + 10),
+            ("ประชุม".repeat(300), 2 * PIECE_MAX),
+        ] {
+            let got = pieces(&text);
+            assert!(got.len() > 1);
+            assert!(got.iter().all(|p| p.chars().count() <= longest));
+            assert_eq!(got.concat(), text);
         }
     }
 

@@ -11,13 +11,14 @@ use std::collections::BTreeMap;
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use voxbridge_core::config::Lang;
 use voxbridge_core::local_translation::{
     self as mt, GGUF_NAME, GGUF_SHA256, GGUF_SIZE, Job, Streaming, VRAM_NEEDED_MIB,
 };
@@ -34,8 +35,41 @@ const GGUF_FILES: [PinnedFile; 1] = [(GGUF_NAME, GGUF_SIZE, GGUF_SHA256)];
 const READY_WAIT: Duration = Duration::from_secs(120);
 /// Une traduction ne dure jamais si longtemps (0,2 s mesurées).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-/// Jetons d'une traduction au plus (les phrases font moins de 60 mots).
-const MAX_TOKENS: u32 = 256;
+/// Jetons d'une demande au plus, large pour un morceau ([`mt::PIECE_MAX`]) :
+/// atteint, la réponse est coupée et n'est pas gardée.
+const MAX_TOKENS: u32 = 512;
+
+/// Pourquoi une demande n'a pas donné de traduction.
+#[derive(Debug, PartialEq)]
+enum Miss {
+    /// Réponse arrêtée par la limite : ce texte seulement.
+    Cut,
+    /// Le traducteur ne répond pas, ou mal.
+    Down(String),
+}
+
+/// Demandes qui traduisent `job` : (texte, début imposé). Trop long pour une
+/// réponse : phrase par phrase, sans le début imposé.
+fn requests(job: &Job) -> Vec<(String, &str)> {
+    if job.text.chars().count() <= mt::PIECE_MAX {
+        vec![(job.text.clone(), job.prefix.as_str())]
+    } else {
+        mt::pieces(&job.text).into_iter().map(|p| (p, "")).collect()
+    }
+}
+
+/// Suite du début imposé, lue dans la réponse du serveur.
+fn continuation(body: &str) -> Result<String, Miss> {
+    let unreadable = || Miss::Down(tr!("subtitles_local_translation.unreadable_answer").to_owned());
+    let value: Value = serde_json::from_str(body).map_err(|_| unreadable())?;
+    if value["stop_type"] == "limit" {
+        return Err(Miss::Cut);
+    }
+    let content = value["content"].as_str();
+    content
+        .map(str::to_owned)
+        .ok_or_else(|| Miss::Down(tr!("subtitles_local_translation.answer_without_text").into()))
+}
 
 /// Dossier du modèle téléchargé par voxbridge.
 pub fn own_gguf_dir() -> Option<PathBuf> {
@@ -106,8 +140,11 @@ pub struct LocalTranslator {
     output: Receiver<SttEvent>,
     join: Option<JoinHandle<()>>,
     /// Pourquoi du texte d'origine est passé sans traduction (serveur absent
-    /// ou en panne), la première fois ; mis avant l'envoi de ce texte.
+    /// ou en panne, réponse coupée), la première fois ; mis avant l'envoi de
+    /// ce texte.
     failure: Arc<OnceLock<String>>,
+    /// Le traducteur est absent ou en panne ; mis comme [`Self::failure`].
+    down: Arc<AtomicBool>,
     /// Phrases définitives données et pas encore rendues, par numéro.
     owed: Mutex<BTreeMap<u64, SttEvent>>,
 }
@@ -146,16 +183,18 @@ impl LocalTranslator {
         let (input, rx) = mpsc::channel();
         let (tx, output) = mpsc::channel();
         let failure = Arc::new(OnceLock::new());
-        let first = failure.clone();
+        let down = Arc::new(AtomicBool::new(false));
+        let worker = Worker::new(name, target.clone(), rx, tx, failure.clone(), down.clone());
         let join = std::thread::Builder::new()
             .name("traduction-locale".into())
-            .spawn(move || Worker::new(name, rx, tx, first).run(gguf))
+            .spawn(move || worker.run(gguf))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             input: Some(input),
             output,
             join: Some(join),
             failure,
+            down,
             owed: Mutex::default(),
         })
     }
@@ -254,7 +293,7 @@ impl LocalTranslator {
     /// Du texte d'origine est passé sans traduction : vrai avant que ce
     /// texte n'arrive par [`Self::poll`].
     pub fn untranslated(&self) -> bool {
-        self.failure.get().is_some()
+        self.down.load(Ordering::Relaxed)
     }
 
     /// Pourquoi, lisible aussi après [`Self::finish`] ; vide : tout est
@@ -314,6 +353,7 @@ impl LocalTranslator {
             output,
             join: None,
             failure: Arc::default(),
+            down: Arc::default(),
             owed: Mutex::default(),
         };
         (translator, given, answer)
@@ -418,12 +458,15 @@ impl Drop for Hosting {
 }
 
 struct Worker {
+    /// Langue d'arrivée : son nom anglais, puis son code.
     target: &'static str,
+    to: Lang,
     input: Receiver<SttEvent>,
     output: Sender<SttEvent>,
     streaming: Streaming,
     closed: bool,
     failure: Arc<OnceLock<String>>,
+    down: Arc<AtomicBool>,
 }
 
 /// Port libre de cette machine.
@@ -437,23 +480,33 @@ fn free_port() -> Option<u16> {
 impl Worker {
     fn new(
         target: &'static str,
+        to: Lang,
         input: Receiver<SttEvent>,
         output: Sender<SttEvent>,
         failure: Arc<OnceLock<String>>,
+        down: Arc<AtomicBool>,
     ) -> Self {
         Self {
             target,
+            to,
             input,
             output,
             streaming: Streaming::new(),
             closed: false,
             failure,
+            down,
         }
     }
 
     fn mark_untranslated(&self, why: &str) {
         // La première raison est gardée.
         let _ = self.failure.set(why.to_owned());
+    }
+
+    /// Le traducteur ne sert plus, ou pas pour l'instant.
+    fn mark_down(&self, why: &str) {
+        self.down.store(true, Ordering::Relaxed);
+        self.mark_untranslated(why);
     }
 
     fn notice(&self, message: String) {
@@ -496,7 +549,7 @@ impl Worker {
 
     /// Sans traduction : tout passe tel quel jusqu'à la fin de la voie.
     fn pass_through(&mut self, why: &str) {
-        self.mark_untranslated(why);
+        self.mark_down(why);
         while let Ok(event) = self.input.recv() {
             let _ = self.output.send(event);
         }
@@ -543,19 +596,29 @@ impl Worker {
         let mut failing = false;
         loop {
             if let Some(job) = self.streaming.next_job() {
-                let events = match server.translate(self.target, &job) {
+                let events = match server.translate(self.target, &self.to, &job) {
                     Ok(fr) => {
                         failing = false;
                         self.streaming.done(&job, fr)
                     }
-                    Err(why) => {
+                    Err(miss) => {
+                        // Réponse coupée : ce texte seulement, le traducteur
+                        // marche.
+                        let (why, down) = match miss {
+                            Miss::Cut => (tr!("overlay.incomplete_answer_cut_off").into(), false),
+                            Miss::Down(why) => (why, true),
+                        };
                         if !failing {
                             self.notice(tr!(
                                 "subtitles_local_translation.local_translation_sentence_left_as_is"
                             ));
                         }
                         failing = true;
-                        self.mark_untranslated(&why);
+                        if down {
+                            self.mark_down(&why);
+                        } else {
+                            self.mark_untranslated(&why);
+                        }
                         if hosting.exited().is_some() {
                             self.notice(
                                 tr!("subtitles_local_translation.translation_server_stopped_subtitles_without")
@@ -583,7 +646,7 @@ impl Worker {
 
     /// Serveur perdu : le texte en attente part tel quel, puis tout le reste.
     fn drain_untranslated(&mut self, why: &str) {
-        self.mark_untranslated(why);
+        self.mark_down(why);
         while let Some(job) = self.streaming.next_job() {
             let text = job.text.clone();
             for event in self.streaming.done(&job, text) {
@@ -647,14 +710,24 @@ impl Server {
             .is_ok_and(|r| r.status() == 200)
     }
 
-    /// Traduction gloutonne (les mots doivent se répéter d'une fois sur
-    /// l'autre), début imposé compris.
-    fn translate(&self, target: &str, job: &Job) -> Result<String, String> {
-        if job.text.is_empty() {
-            return Ok(String::new());
+    /// Traduction de `job`, début imposé compris, dans la langue `to`
+    /// (`target` : son nom anglais).
+    fn translate(&self, target: &str, to: &Lang, job: &Job) -> Result<String, Miss> {
+        let mut out = String::new();
+        for (text, prefix) in requests(job) {
+            if !text.is_empty() {
+                let next = self.complete(target, &text, prefix)?;
+                mt::append(&mut out, &next, to);
+            }
         }
+        Ok(out)
+    }
+
+    /// Une demande, gloutonne (les mots doivent se répéter d'une fois sur
+    /// l'autre).
+    fn complete(&self, target: &str, text: &str, prefix: &str) -> Result<String, Miss> {
         let body = json!({
-            "prompt": mt::prompt(target, &job.text, &job.prefix),
+            "prompt": mt::prompt(target, text, prefix),
             "temperature": 0,
             "top_k": 1,
             "n_predict": MAX_TOKENS,
@@ -662,29 +735,24 @@ impl Server {
         });
         if !self.ours() {
             let port = self.port;
-            return Err(tr!("assistant_triage.something_else_listens_on_port"));
+            return Err(Miss::Down(tr!(
+                "assistant_triage.something_else_listens_on_port"
+            )));
         }
+        let down = |e: ureq::Error| Miss::Down(e.to_string());
         let response = self
             .agent
             .post(&format!("{}/completion", self.base))
             .header("authorization", format!("Bearer {}", self.key))
             .header("content-type", "application/json")
             .send(body.to_string())
-            .map_err(|e| e.to_string())?;
+            .map_err(down)?;
         let status = response.status().as_u16();
-        let text = response
-            .into_body()
-            .read_to_string()
-            .map_err(|e| e.to_string())?;
+        let answer = response.into_body().read_to_string().map_err(down)?;
         if status != 200 {
-            return Err(format!("HTTP {status}"));
+            return Err(Miss::Down(format!("HTTP {status}")));
         }
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|_| tr!("subtitles_local_translation.unreadable_answer").to_owned())?;
-        let content = value["content"]
-            .as_str()
-            .ok_or(tr!("subtitles_local_translation.answer_without_text"))?;
-        Ok(mt::completed(&job.prefix, content))
+        Ok(mt::completed(prefix, &continuation(&answer)?))
     }
 }
 
@@ -756,6 +824,37 @@ mod tests {
         let failure = translator.failure();
         assert_eq!(translator.finish(Duration::from_millis(50)).len(), 3);
         assert_eq!(failure.get(), None);
+    }
+
+    #[test]
+    fn a_long_text_is_asked_sentence_by_sentence() {
+        let job = |text: String, prefix: &str| Job {
+            segment: 0,
+            kind: voxbridge_core::local_translation::JobKind::Final,
+            text,
+            prefix: prefix.into(),
+        };
+        let short = job("Deux. Phrases.".into(), "Two.");
+        assert_eq!(requests(&short), [("Deux. Phrases.".to_owned(), "Two.")]);
+        let long = job("Une phrase de la réunion. ".repeat(30), "A");
+        let asked = requests(&long);
+        assert_eq!(asked.len(), 30);
+        assert!(
+            asked
+                .iter()
+                .all(|(t, p)| p.is_empty() && t.chars().count() <= mt::PIECE_MAX)
+        );
+    }
+
+    /// Réponse arrêtée par la limite de jetons : jamais prise pour une
+    /// traduction entière.
+    #[test]
+    fn an_answer_cut_by_the_limit_is_not_a_translation() {
+        let body = r#"{"content": " après-midi.", "stop_type": "eos"}"#;
+        assert_eq!(continuation(body), Ok(" après-midi.".into()));
+        let body = r#"{"content": "La réunion", "stop_type": "limit"}"#;
+        assert_eq!(continuation(body), Err(Miss::Cut));
+        assert!(matches!(continuation("<html>"), Err(Miss::Down(_))));
     }
 
     #[test]
