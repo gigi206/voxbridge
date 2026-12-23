@@ -389,6 +389,31 @@ fn agrees_with_usages(cfg: &AppConfig) {
         let first = &current(cfg, activity)[0].pick;
         assert_eq!(first.sink(&cfg.services), u.choice.sink, "{activity:?}");
     }
+    // Chaque sens a son modèle Gemini : celui que l'exécution prendra.
+    let mut two_models = cfg.clone();
+    two_models.gemini.model = "modele-entrant".into();
+    two_models.gemini.outgoing_model = "modele-sortant".into();
+    let two = usages::usages(&two_models, &Chains::from_config(&two_models));
+    for (side, name, engine) in [
+        (
+            Side::Incoming,
+            "Traduction entrante",
+            cfg.incoming.flow.engine,
+        ),
+        (
+            Side::Outgoing,
+            "Traduction sortante",
+            cfg.outgoing.flow.engine,
+        ),
+    ] {
+        let label = &two.iter().find(|u| u.name == name).unwrap().choice.label;
+        if engine == EngineKind::Gemini {
+            assert_eq!(
+                label,
+                &format!("Gemini · {}", two_models.translate_model(side))
+            );
+        }
+    }
     let set = |v: Vec<LocalPart>| v.into_iter().collect::<HashSet<_>>();
     assert_eq!(
         catalog_parts(cfg, Activity::Dictation),

@@ -7,7 +7,7 @@
 use crate::catalog::{self, Activity, Chains, EngineId, Langs, Need, Pick, Role, Slot};
 use crate::config::{
     AnalysisConfig, AnalysisEngine, AppConfig, DecisionEndpoint, EndpointError, EngineKind,
-    HibikiWeights, LocalAsr, LocalVoice, ServiceConfig, SpeakerEngine, SubtitleEngine,
+    HibikiWeights, LocalAsr, LocalVoice, ServiceConfig, Side, SpeakerEngine, SubtitleEngine,
     SubtitlesConfig, TextEndpoint, TriageConfig,
 };
 use crate::i18n::tr;
@@ -532,8 +532,8 @@ pub fn usages_once_dictating(cfg: &AppConfig, chains: &Chains) -> Vec<Usage> {
 
 fn all_usages(cfg: &AppConfig, chains: &Chains, dictating: bool) -> Vec<Usage> {
     let g = &cfg.gemini;
-    let flow = |engine: EngineKind| match engine {
-        EngineKind::Gemini => gemini(&g.model),
+    let flow = |side: Side| match cfg.flow(side).engine {
+        EngineKind::Gemini => gemini(cfg.translate_model(side)),
         EngineKind::Hibiki => hibiki(cfg.hibiki.weights),
         EngineKind::Local => {
             let i = &cfg.incoming;
@@ -576,13 +576,13 @@ fn all_usages(cfg: &AppConfig, chains: &Chains, dictating: bool) -> Vec<Usage> {
         Usage {
             name: INCOMING,
             active: cfg.incoming.flow.enabled,
-            choice: flow(cfg.incoming.flow.engine),
+            choice: flow(Side::Incoming),
             backups: Vec::new(),
         },
         Usage {
             name: OUTGOING,
             active: cfg.outgoing.flow.enabled,
-            choice: flow(cfg.outgoing.flow.engine),
+            choice: flow(Side::Outgoing),
             backups: Vec::new(),
         },
         Usage {
