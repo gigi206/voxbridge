@@ -1037,6 +1037,7 @@ or = "または"
 or_as_a_backup = "{main}（予備は{backup}）"
 
 [gui_record]
+the_recording_is_still_being_written = "録音を書き込んでいます…"
 no_folder_to_record_into = "録音先のフォルダーがありません。"
 record_the_sound = "音声を録音"
 keeps_the_sound_being_listened_to = "聞き取っている音声（マイク、アプリ）をファイルに残し、後で利用できます。"

@@ -1035,6 +1035,7 @@ or = " or "
 or_as_a_backup = "{main}, or {backup} as a backup"
 
 [gui_record]
+the_recording_is_still_being_written = "The recording is still being written…"
 no_folder_to_record_into = "No folder to record into."
 record_the_sound = "Record the sound"
 keeps_the_sound_being_listened_to = "Keeps the sound being listened to (microphone, app) in files, to work on it later."

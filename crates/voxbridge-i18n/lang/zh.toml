@@ -1037,6 +1037,7 @@ or = "或"
 or_as_a_backup = "{main}，备用：{backup}"
 
 [gui_record]
+the_recording_is_still_being_written = "录音仍在写入中……"
 no_folder_to_record_into = "没有可用于录音的文件夹。"
 record_the_sound = "录音"
 keeps_the_sound_being_listened_to = "将正在收听的声音（麦克风、应用）保存为文件，供以后处理。"

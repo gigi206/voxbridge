@@ -921,7 +921,7 @@ impl Drop for VoxApp {
         self.dictation.shutdown();
         // L'assistant lit les sous-titres : arrêté avant eux.
         self.assistant.shutdown();
-        self.stop_recording();
+        self.finish_recordings();
         self.subtitles.shutdown();
         // Arrête proprement les flux (rend aux applis leur routage) avant
         // PipeWire, arrêts déjà lancés compris.
@@ -1009,6 +1009,7 @@ impl VoxApp {
         self.drain_subtitles();
         self.sync_covered();
         self.follow_recording();
+        self.end_recordings(ctx);
         self.drain_assistant(ctx);
         self.drain_shortcuts(ctx);
         self.refresh_hibiki_present(false);

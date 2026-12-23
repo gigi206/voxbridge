@@ -3,6 +3,7 @@
 //! qui a été écrit ; les réglages.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use voxbridge_core::config::{RecordFormat, RecordingConfig, Side};
@@ -33,6 +34,8 @@ pub(super) enum Asked {
 pub(super) struct Recording {
     /// `Some` : l'interrupteur est mis.
     recorder: Option<Recorder>,
+    /// Arrêtés dont la fin s'écrit encore, avec l'instant de l'arrêt.
+    ending: Vec<(Recorder, Instant)>,
     asking: Option<Asked>,
     /// Le dernier enregistrement terminé, à dire jusqu'à « × ».
     last: Vec<PathBuf>,
@@ -127,12 +130,46 @@ impl VoxApp {
         self.follow_recording();
     }
 
-    /// Ferme les fichiers et dit où ils sont.
+    /// Rend les captures ; les fichiers sont dits une fois écrits.
     pub(super) fn stop_recording(&mut self) {
         self.recording.asking = None;
-        if let Some(recorder) = self.recording.recorder.take() {
-            (self.recording.last, self.recording.errors) = recorder.finish();
+        if let Some(mut recorder) = self.recording.recorder.take() {
+            recorder.stop();
+            self.recording.ending.push((recorder, Instant::now()));
         }
+    }
+
+    /// À chaque image : dit ce qui a fini de s'écrire.
+    pub(super) fn end_recordings(&mut self, ctx: &egui::Context) {
+        if self.recording.ending.is_empty() {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+        let done: Vec<_> = self
+            .recording
+            .ending
+            .extract_if(.., |(recorder, _)| recorder.done())
+            .collect();
+        for (recorder, _) in done {
+            self.announce(recorder);
+        }
+    }
+
+    /// Avant de quitter : attend que tous les fichiers soient entiers.
+    pub(super) fn finish_recordings(&mut self) {
+        self.stop_recording();
+        for (recorder, _) in std::mem::take(&mut self.recording.ending) {
+            self.announce(recorder);
+        }
+    }
+
+    fn announce(&mut self, recorder: Recorder) {
+        let (files, errors) = recorder.finish();
+        for e in &errors {
+            eprintln!("voxbridge : {e}");
+        }
+        self.recording.last.extend(files);
+        self.recording.errors.extend(errors);
     }
 
     /// Le bouton de la barre de titre : « Enregistrer le son », puis, mis, le
@@ -161,8 +198,7 @@ impl VoxApp {
             Some(since) if recorder.live() > 0 => clock(since.elapsed().as_secs()),
             _ => tr!("gui_record.waiting_for_sound").to_owned(),
         };
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(500));
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
         let resp = kit::button(ui, icons::STOP, &text, Button::SmallStop, true)
             .on_hover_text(tr!("gui_record.the_sound_is_being_recorded_click"));
         if resp.clicked() {
@@ -219,6 +255,12 @@ impl VoxApp {
         let p = pal();
         for e in &self.recording.errors {
             kit::callout(ui, p.warn, e);
+        }
+        // Dit seulement si l'écriture se fait attendre.
+        let waiting = |(_, since): &(Recorder, Instant)| since.elapsed() >= Duration::from_secs(1);
+        if self.recording.ending.iter().any(waiting) {
+            let text = tr!("gui_record.the_recording_is_still_being_written");
+            kit::callout(ui, p.sub, text);
         }
         if let Some(recorder) = &self.recording.recorder {
             for e in recorder.errors() {

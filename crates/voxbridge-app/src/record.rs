@@ -5,8 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -193,7 +193,8 @@ fn collect(mut input: rtrb::Consumer<f32>, stop: &AtomicBool, most: usize) -> Ve
 struct Track {
     path: PathBuf,
     release: Option<Release>,
-    stop: Arc<AtomicBool>,
+    /// Posé à l'arrêt : l'instant jusqu'où écrire.
+    stop: Arc<OnceLock<Instant>>,
     writing: Option<JoinHandle<std::io::Result<()>>>,
 }
 
@@ -203,12 +204,23 @@ impl Track {
         self.writing.as_ref().is_some_and(JoinHandle::is_finished)
     }
 
-    /// Rend la capture et écrit la fin ; l'erreur d'écriture s'il y en a eu.
-    fn close(&mut self) -> Option<String> {
+    /// Rend la capture ; la fin s'écrit dans le fil, sans l'attendre : le
+    /// silence d'un son apparu tard prend des secondes à encoder.
+    fn end(&mut self) {
         if let Some(release) = self.release.take() {
             release();
         }
-        self.stop.store(true, Ordering::Release);
+        let _ = self.stop.set(Instant::now());
+    }
+
+    /// Plus rien à attendre.
+    fn written(&self) -> bool {
+        self.writing.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Rend la capture et attend la fin ; l'erreur d'écriture s'il y en a eu.
+    fn close(&mut self) -> Option<String> {
+        self.end();
         match self.writing.take()?.join() {
             Ok(Ok(())) => None,
             Ok(Err(e)) => Some(file_error(&self.path, &e)),
@@ -246,7 +258,7 @@ fn take(input: &mut rtrb::Consumer<f32>, chunk: &mut Vec<f32>) {
 fn drain(
     mut input: rtrb::Consumer<f32>,
     mut writer: Writer,
-    stop: &AtomicBool,
+    stop: &OnceLock<Instant>,
     origin: Instant,
 ) -> std::io::Result<()> {
     let samples = |d: Duration| (d.as_secs_f64() * f64::from(RECORD_RATE)) as u64;
@@ -265,10 +277,12 @@ fn drain(
     }
     let mut written = 0u64;
     loop {
-        let stopping = stop.load(Ordering::Acquire);
+        let stopped = stop.get().copied();
+        let stopping = stopped.is_some();
         take(&mut input, &mut chunk);
         // Le temps où rien n'arrive (appli muette, micro débranché).
-        let due = samples(start.elapsed());
+        let until = stopped.unwrap_or_else(Instant::now);
+        let due = samples(until.saturating_duration_since(start));
         let have = written + chunk.len() as u64;
         // À la fin, jusqu'à l'instant de l'arrêt ; en route, avec de la marge
         // pour le son qui arrive encore.
@@ -370,6 +384,8 @@ pub(crate) struct Recorder {
     /// Début des noms de fichiers.
     stem: String,
     tracks: BTreeMap<String, Track>,
+    /// Pistes arrêtées dont la fin s'écrit encore.
+    ending: Vec<Track>,
     /// Sons dont la capture ou l'écriture a échoué : pas retentés tant qu'ils
     /// restent demandés.
     failed: BTreeSet<String>,
@@ -387,6 +403,7 @@ impl Recorder {
             folder,
             stem,
             tracks: BTreeMap::new(),
+            ending: Vec::new(),
             failed: BTreeSet::new(),
             errors: Vec::new(),
             files: Vec::new(),
@@ -404,13 +421,18 @@ impl Recorder {
             .map(|(key, _)| key.clone())
             .collect();
         for key in done {
-            if let Some(mut track) = self.tracks.remove(&key)
-                && let Some(e) = track.close()
-            {
+            let Some(mut track) = self.tracks.remove(&key) else {
+                continue;
+            };
+            if !track.broken() {
+                track.end();
+                self.ending.push(track);
+            } else if let Some(e) = track.close() {
                 self.failed.insert(key);
                 self.errors.push(e);
             }
         }
+        self.reap();
         self.failed
             .retain(|key| wanted.iter().any(|w| &w.key == key));
         for w in wanted {
@@ -446,7 +468,7 @@ impl Recorder {
         let release = sounds
             .capture(&wanted.source, producer)
             .map_err(|e| dropped(e, &path))?;
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(OnceLock::new());
         let mut track = Track {
             path,
             release: Some(release),
@@ -462,9 +484,36 @@ impl Recorder {
         Ok(track)
     }
 
-    /// Ferme tous les fichiers ; les rend, avec les erreurs.
-    pub(crate) fn finish(mut self) -> (Vec<PathBuf>, Vec<String>) {
+    /// Arrête tout, sans attendre : les captures sont rendues.
+    pub(crate) fn stop(&mut self) {
         for (_, mut track) in std::mem::take(&mut self.tracks) {
+            track.end();
+            self.ending.push(track);
+        }
+    }
+
+    /// Relève les pistes dont la fin est écrite.
+    fn reap(&mut self) {
+        let errors = &mut self.errors;
+        self.ending.retain_mut(|track| {
+            let written = track.written();
+            if written && let Some(e) = track.close() {
+                errors.push(e);
+            }
+            !written
+        });
+    }
+
+    /// Après [`stop`](Self::stop) : tout est écrit.
+    pub(crate) fn done(&mut self) -> bool {
+        self.reap();
+        self.tracks.is_empty() && self.ending.is_empty()
+    }
+
+    /// Ferme tous les fichiers, en attendant ; les rend, avec les erreurs.
+    pub(crate) fn finish(mut self) -> (Vec<PathBuf>, Vec<String>) {
+        self.stop();
+        for mut track in std::mem::take(&mut self.ending) {
             if let Some(e) = track.close() {
                 self.errors.push(e);
             }
@@ -672,6 +721,29 @@ mod tests {
         .expect("relire");
         let first = heard.iter().position(|s| s.abs() > 0.1).expect("du son");
         assert!((0.65..=0.9).contains(&(first as f64 / 16_000.0)), "{first}");
+    }
+
+    /// Arrêter n'attend pas l'écriture ; les fichiers sont entiers ensuite.
+    #[test]
+    fn stopping_does_not_wait_for_the_writing() {
+        let folder = Folder::new("sans-attendre");
+        let fake = Fake::default();
+        let mut recorder = Recorder::new(Format::Opus(32), folder.0.clone(), "s".into());
+        // Un son apparu une minute après le début : une minute de silence à écrire.
+        let Some(origin) = Instant::now().checked_sub(Duration::from_secs(60)) else {
+            return; // Machine démarrée depuis moins d'une minute.
+        };
+        recorder.since = Some(origin);
+        recorder.follow(&fake, &[mic()]);
+        let start = Instant::now();
+        recorder.stop();
+        assert!(start.elapsed() < Duration::from_millis(200));
+        assert!(!recorder.done());
+        assert_eq!(fake.released.load(Ordering::Relaxed), 1);
+        let (files, errors) = recorder.finish();
+        assert!(errors.is_empty(), "{errors:?}");
+        let length = seconds(&files[0]);
+        assert!((60.0..61.0).contains(&length), "{length}");
     }
 
     #[test]

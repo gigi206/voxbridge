@@ -1035,6 +1035,7 @@ or = " o "
 or_as_a_backup = "{main}, o {backup} como reserva"
 
 [gui_record]
+the_recording_is_still_being_written = "La grabación todavía se está escribiendo…"
 no_folder_to_record_into = "No hay carpeta donde grabar."
 record_the_sound = "Grabar el sonido"
 keeps_the_sound_being_listened_to = "Guarda en archivos el sonido escuchado (micrófono, app) para trabajar con él más tarde."

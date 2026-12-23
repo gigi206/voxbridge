@@ -1035,6 +1035,7 @@ or = " ou "
 or_as_a_backup = "{main}, ou {backup} en relais"
 
 [gui_record]
+the_recording_is_still_being_written = "L'enregistrement finit de s'écrire…"
 no_folder_to_record_into = "Aucun dossier où enregistrer."
 record_the_sound = "Enregistrer le son"
 keeps_the_sound_being_listened_to = "Garde le son écouté (micro, application) dans des fichiers, pour le retravailler plus tard."
