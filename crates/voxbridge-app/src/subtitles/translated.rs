@@ -23,6 +23,7 @@ use voxbridge_core::engine::{
     EngineEvent, EngineIo, EngineStatus, SessionControl, TranscriptKind, TranslationEngine,
 };
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
+use voxbridge_core::text::ends_sentence;
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::GeminiEngine;
 
@@ -205,14 +206,6 @@ impl Phrases {
             .max(start);
         (start, end)
     }
-}
-
-/// Fin de phrase, guillemets ou parenthèse fermants mis à part.
-fn ends_sentence(text: &str) -> bool {
-    text.trim_end()
-        .trim_end_matches(['"', '»', '”', ')', '\''])
-        .trim_end()
-        .ends_with(['.', '?', '!', '…', '。', '？', '！'])
 }
 
 /// Début de phrase : première lettre majuscule (ou d'une écriture sans

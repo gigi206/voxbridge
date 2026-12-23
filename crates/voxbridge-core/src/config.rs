@@ -1,6 +1,6 @@
 //! Configuration de l'application, sérialisable (TOML côté appli).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::i18n::Ui;
 
@@ -108,6 +108,35 @@ impl std::fmt::Display for EngineKind {
     }
 }
 
+/// Un flux écrit en partie (fichier retouché à la main) : le reste vient du
+/// flux par défaut de son sens, sans rendre tous les réglages illisibles.
+#[derive(Deserialize)]
+struct FlowFields {
+    enabled: Option<bool>,
+    engine: Option<EngineKind>,
+    source_lang: Option<Lang>,
+    target_lang: Option<Lang>,
+}
+
+impl FlowFields {
+    fn over(self, base: FlowConfig) -> FlowConfig {
+        FlowConfig {
+            enabled: self.enabled.unwrap_or(base.enabled),
+            engine: self.engine.unwrap_or(base.engine),
+            source_lang: self.source_lang.or(base.source_lang),
+            target_lang: self.target_lang.unwrap_or(base.target_lang),
+        }
+    }
+}
+
+fn incoming_flow<'de, D: Deserializer<'de>>(d: D) -> Result<FlowConfig, D::Error> {
+    Ok(FlowFields::deserialize(d)?.over(IncomingConfig::default().flow))
+}
+
+fn outgoing_flow<'de, D: Deserializer<'de>>(d: D) -> Result<FlowConfig, D::Error> {
+    Ok(FlowFields::deserialize(d)?.over(OutgoingConfig::default().flow))
+}
+
 /// Réglages communs à un flux de traduction.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FlowConfig {
@@ -155,6 +184,7 @@ impl Default for OriginalMix {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IncomingConfig {
+    #[serde(deserialize_with = "incoming_flow")]
     pub flow: FlowConfig,
     pub app: Option<AppSelector>,
     pub original_mix: OriginalMix,
@@ -216,6 +246,7 @@ impl Default for IncomingConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutgoingConfig {
+    #[serde(deserialize_with = "outgoing_flow")]
     pub flow: FlowConfig,
     /// `node.name` du micro physique ; `None` = source par défaut au démarrage.
     pub mic: Option<String>,
@@ -1581,6 +1612,20 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Une ligne retirée à la main dans un flux ne fait pas tout perdre.
+    #[test]
+    fn a_flow_written_in_part_takes_its_side_defaults() {
+        let cfg: AppConfig = toml::from_str(
+            "[incoming.flow]\nenabled = false\n[outgoing.flow]\nengine = \"local\"\n",
+        )
+        .unwrap();
+        assert!(!cfg.incoming.flow.enabled);
+        assert_eq!(cfg.incoming.flow.target_lang, Lang::new("fr"));
+        assert_eq!(cfg.outgoing.flow.engine, EngineKind::Local);
+        assert!(cfg.outgoing.flow.enabled);
+        assert_eq!(cfg.outgoing.flow.target_lang, Lang::new("en"));
+    }
 
     #[test]
     fn a_service_is_found_by_id_or_by_name_whatever_its_case() {

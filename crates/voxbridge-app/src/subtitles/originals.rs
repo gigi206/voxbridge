@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 
 use voxbridge_core::stt::SttEvent;
+use voxbridge_core::text::sentence_ends;
 
 /// Groupes gardés ouverts (réalignés) ; les plus anciens sont validés.
 const OPEN_GROUPS: usize = 4;
@@ -72,21 +73,6 @@ pub struct Originals {
     /// Caractères des deux côtés, validés compris (rapport des longueurs).
     source_chars: usize,
     translated_chars: usize,
-}
-
-/// Fin de phrase suivie d'une espace (ou en fin de texte).
-fn sentence_ends(text: &str) -> Vec<usize> {
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut out = Vec::new();
-    for (k, &(i, c)) in chars.iter().enumerate() {
-        if matches!(c, '.' | '?' | '!' | '…' | '。' | '？' | '！') {
-            let next = chars.get(k + 1).map(|&(_, n)| n);
-            if next.is_none_or(char::is_whitespace) {
-                out.push(i + c.len_utf8());
-            }
-        }
-    }
-    out
 }
 
 fn chars(sentences: &[Sentence]) -> usize {

@@ -22,6 +22,7 @@ use crate::config::TranslatedView;
 use crate::i18n::tr;
 use crate::speakers::Clusters;
 use crate::stt::SttEvent;
+use crate::text::{bare_end, ends_sentence, join, sentence_ends};
 
 /// Qui parle : l'interlocuteur (le son d'une appli) ou moi (le micro).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -203,11 +204,7 @@ fn joined_original(last: &Entry, next: &Entry) -> Option<String> {
     }
     let a = last.original.as_deref().unwrap_or(&last.text).trim();
     let b = next.original.as_deref().unwrap_or(&next.text).trim();
-    Some(match (a.is_empty(), b.is_empty()) {
-        (true, _) => b.to_owned(),
-        (_, true) => a.to_owned(),
-        _ => format!("{a} {b}"),
-    })
+    Some(join(a, b))
 }
 
 /// Texte provisoire de la phrase en cours d'une voie.
@@ -233,8 +230,9 @@ const PHRASE_MAX: usize = 400;
 /// Phrase finie : point, point d'exclamation ou d'interrogation, mais pas des
 /// points de suspension (hésitation, ou phrase coupée).
 fn finished(text: &str) -> bool {
-    let text = text.trim_end_matches(|c: char| c.is_whitespace() || "»\"”)".contains(c));
-    !text.ends_with("..") && text.ends_with(['.', '!', '?'])
+    // Des points de suspension : la phrase continue.
+    let bare = bare_end(text);
+    ends_sentence(bare) && !bare.ends_with("..") && !bare.ends_with('…')
 }
 
 /// Deux morceaux d'une parole coupée sans pause se touchent à ce délai près.
@@ -272,14 +270,19 @@ fn repeated(last: &str, next: &str) -> Option<usize> {
 
 /// Fin de la dernière phrase finie du texte, s'il continue après.
 fn sentence_end(text: &str) -> Option<usize> {
-    text.rmatch_indices([' '])
-        .map(|(i, _)| i)
-        .find(|&i| finished(&text[..i]))
+    let whole = text.trim_end().len();
+    sentence_ends(text)
+        .into_iter()
+        .rev()
+        .find(|&end| end < whole && finished(&text[..end]))
 }
 
-/// Phrases finies d'un texte (mots qui en terminent une).
+/// Phrases finies d'un texte.
 fn sentences(text: &str) -> usize {
-    text.split_whitespace().filter(|w| finished(w)).count()
+    sentence_ends(text)
+        .into_iter()
+        .filter(|&end| finished(&text[..end]))
+        .count()
 }
 
 /// Où couper un segment trop long, avant sa phrase commencée : dans son texte
@@ -837,9 +840,9 @@ impl Transcript {
                 && let (Some(end), Some(start)) = (last.end, e.start)
                 && start - end <= RESUME_GAP
             {
-                if last.text.len() + e.text.len() < PHRASE_MAX {
+                if last.text.chars().count() + e.text.chars().count() < PHRASE_MAX {
                     last.original = joined_original(last, e);
-                    last.text = format!("{} {}", last.text.trim_end(), e.text.trim_start());
+                    last.text = join(&last.text, &e.text);
                     last.end = e.end;
                     last.arrived = last.arrived.max(e.arrived);
                     continue;
@@ -864,7 +867,7 @@ impl Transcript {
                     last.end = Some(cut);
                     next.start = Some(cut);
                     next.original = joined_original(&begun, e);
-                    next.text = format!("{} {}", begun.text.trim(), e.text.trim_start());
+                    next.text = join(&begun.text, &e.text);
                     out.push((next, speaker));
                     continue;
                 }

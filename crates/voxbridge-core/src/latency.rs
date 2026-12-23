@@ -103,7 +103,6 @@ pub struct LatencyTap {
     translation_end: PhraseEnd,
     confirmed_source: Option<Instant>,
     confirmed_translation: Option<Instant>,
-    offsets: Percentiles,
     input_peak: f32,
     output_peak: f32,
     last_levels: Option<Instant>,
@@ -121,7 +120,6 @@ impl LatencyTap {
             translation_end: PhraseEnd::new(TRANSLATION_PHRASE_SILENCE),
             confirmed_source: None,
             confirmed_translation: None,
-            offsets: Percentiles::new(1_000),
             input_peak: -200.0,
             output_peak: -200.0,
             last_levels: None,
@@ -164,7 +162,6 @@ impl LatencyTap {
         if duration > MAX_PLAUSIBLE_OFFSET {
             return None;
         }
-        self.offsets.record(duration);
         Some(EngineEvent::EndOffset {
             side: self.side,
             duration,

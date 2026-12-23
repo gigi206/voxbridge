@@ -147,18 +147,15 @@ fn pair_listen(c: &mut Chain, activity: Activity, online: bool, changes: &mut Ve
         default_pick(activity, Slot::Listen, None).filter(|p| p.engine.place() == Place::Local)
     };
     let to = to.or_else(|| {
-        let gemini = EngineId::Gemini(GeminiFamily::Transcribe);
-        online
-            .then(|| {
-                let model = step.and_then(|s| s.gemini_model(GeminiFamily::Transcribe));
-                Pick::gemini(
-                    GeminiFamily::Transcribe,
-                    model
-                        .as_deref()
-                        .unwrap_or(GeminiFamily::Transcribe.default_model()),
-                )
-            })
-            .filter(|p| p.engine == gemini)
+        online.then(|| {
+            let model = step.and_then(|s| s.gemini_model(GeminiFamily::Transcribe));
+            Pick::gemini(
+                GeminiFamily::Transcribe,
+                model
+                    .as_deref()
+                    .unwrap_or(GeminiFamily::Transcribe.default_model()),
+            )
+        })
     });
     let Some(to) = to else { return };
     let from = c.step(Slot::Listen).map(|s| s.pick.clone());

@@ -22,6 +22,7 @@ use std::path::Path;
 use crate::config::Lang;
 use crate::llama;
 use crate::stt::SttEvent;
+use crate::text::{ends_sentence, sentence_ends};
 
 /// Fichier du modèle (dépôt `tencent/Hy-MT3-1.8B-GGUF`), sa taille et son
 /// SHA-256.
@@ -295,26 +296,17 @@ fn common_words(a: &str, b: &str) -> usize {
         .count()
 }
 
-fn ends_sentence(s: &str) -> bool {
-    s.ends_with(['.', '?', '!'])
-}
-
-/// Phrases de `rest` terminées par une ponctuation suivie d'une espace ou
-/// de la fin du texte, avec l'octet où chacune finit.
+/// Phrases finies de `rest`, avec l'octet où chacune finit.
 fn sentences(rest: &str) -> Vec<(String, usize)> {
-    let mut out = Vec::new();
-    let chars: Vec<(usize, char)> = rest.char_indices().collect();
     let mut start = 0;
-    for (k, &(i, c)) in chars.iter().enumerate() {
-        if matches!(c, '.' | '?' | '!') {
-            let next = chars.get(k + 1).map(|&(_, n)| n);
-            if next.is_none() || next.is_some_and(char::is_whitespace) {
-                let end = i + c.len_utf8();
-                out.push((rest[start..end].trim().to_owned(), end));
-                start = end;
-            }
-        }
-    }
+    let mut out: Vec<(String, usize)> = sentence_ends(rest)
+        .into_iter()
+        .map(|end| {
+            let sentence = rest[start..end].trim().to_owned();
+            start = end;
+            (sentence, end)
+        })
+        .collect();
     out.retain(|(s, _)| !s.is_empty());
     out
 }
@@ -327,11 +319,10 @@ pub fn pieces(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
         let mut piece = String::new();
-        let mut chars = line.chars().peekable();
-        while let Some(c) = chars.next() {
+        let mut ends = sentence_ends(line).into_iter().peekable();
+        for (i, c) in line.char_indices() {
             piece.push(c);
-            let ended = matches!(c, '。' | '？' | '！')
-                || (matches!(c, '.' | '?' | '!') && chars.peek().is_none_or(|n| n.is_whitespace()))
+            let ended = ends.next_if_eq(&(i + c.len_utf8())).is_some()
                 || (piece.chars().count() >= PIECE_MAX
                     && (c.is_whitespace() || matches!(c, '，' | '、' | '；')))
                 || piece.chars().count() >= 2 * PIECE_MAX;
@@ -369,8 +360,6 @@ fn normalize(text: &str) -> String {
 #[derive(Debug, Default)]
 pub struct Streaming {
     segments: BTreeMap<u64, Segment>,
-    /// Segment ouvert (texte en cours).
-    current: Option<u64>,
     /// Traductions obligatoires, dans l'ordre (figées, définitives).
     jobs: VecDeque<Job>,
     /// Dernière fin ouverte demandée, la seule traduite.
@@ -430,12 +419,13 @@ impl Streaming {
         if self.segments.get(&id).is_some_and(|s| s.last.is_some()) {
             return;
         }
-        self.current = Some(id);
         let s = self.segments.entry(id).or_default();
         let (keep, _) = s.kept(text);
         if keep < s.frozen.len() {
             s.frozen.truncate(keep);
             s.frozen_tr.retain(|&i, _| i < keep);
+            self.jobs
+                .retain(|j| j.segment != id || !matches!(j.kind, JobKind::Frozen(n) if n >= keep));
             s.reset_tail();
         }
         let (_, covered) = s.kept(text);
@@ -482,9 +472,6 @@ impl Streaming {
     }
 
     fn finish(&mut self, id: u64, text: &str, span: (Option<f64>, Option<f64>, bool)) {
-        if self.current == Some(id) {
-            self.current = None;
-        }
         if self.tail.as_ref().is_some_and(|(t, _)| *t == id) {
             self.tail = None;
         }
