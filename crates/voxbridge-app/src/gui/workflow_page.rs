@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Margin, Popup, RectAlign, RichText, Ui};
 use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Langs, Offer, Pick, Slot};
-use voxbridge_core::config::{Lang, LocalAsr, SpeakerEngine};
+use voxbridge_core::config::{Lang, LocalAsr, ServiceConfig, SpeakerEngine};
 use voxbridge_core::offers::State;
 use voxbridge_core::text::capitalized;
+use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_core::workflow::{Kind, Output, Problem, Source, Step, Template, Workflow, choices};
 use voxbridge_pocket::Language;
 
@@ -83,6 +84,8 @@ struct Running {
     name: String,
     listening: Option<analyze::Progress>,
     step: usize,
+    /// Modèles qu'il charge, tels qu'au lancement.
+    parts: Vec<LocalPart>,
 }
 
 /// Ce que rend un lancement, à mesure.
@@ -110,6 +113,21 @@ impl WorkflowUi {
     /// Un lancement, ou la prise qui le précède.
     pub(super) fn running(&self) -> bool {
         self.run.is_some() || self.take.is_some()
+    }
+
+    /// Modèles de cette machine dont le lancement, ou la prise qui le
+    /// précède, a besoin.
+    pub(super) fn parts_in_use(&self, services: &[ServiceConfig]) -> Vec<LocalPart> {
+        if let Some(run) = &self.run {
+            return run.parts.clone();
+        }
+        let taken = self.take.as_ref().map(|(id, _)| id);
+        self.store
+            .workflows
+            .list
+            .iter()
+            .find(|w| Some(&w.id) == taken)
+            .map_or_else(Vec::new, |w| usages::workflow_parts(w, services))
     }
 
     /// Le workflow `id` est pris au micro ou lancé.
@@ -650,6 +668,7 @@ impl VoxApp {
         match spawned {
             Ok(_) => {
                 self.workflows.run = Some(Running {
+                    parts: usages::workflow_parts(w, &self.cfg.services),
                     rx,
                     cancel,
                     name: title_of(w),

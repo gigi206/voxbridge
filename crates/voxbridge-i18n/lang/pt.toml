@@ -794,6 +794,8 @@ in_use_by_they_wont_be = "Em uso por: {pages}. Essas atividades não poderão us
 the_files_shared_with_the_other = "Os arquivos compartilhados com a outra versão do Hibiki ficam."
 deleted_freed = "Excluído: {freed} liberados."
 dictation_uses_it_turn_dictation_off = "O ditado usa isso: desative o ditado primeiro."
+a_file_analysis_uses_it = "Uma análise de arquivo usa isso: cancele-a ou espere terminar."
+a_workflow_uses_it_stop_it = "Um fluxo de trabalho usa isso: pare-o primeiro."
 
 [models]
 read_but_the_cache_was_not = "lida, mas o cache não foi salvo ({e})"

@@ -13,7 +13,7 @@ use std::sync::{Arc, mpsc};
 
 use eframe::egui;
 use voxbridge_core::catalog::Chains;
-use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, Lang, LocalVoice};
+use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, Lang, LocalVoice, Side};
 use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_fetch::{DownloadProgress, EXTRACTING};
 use voxbridge_pocket::Language;
@@ -49,15 +49,6 @@ pub(super) enum LocalModel {
 }
 
 impl LocalModel {
-    /// Ce que demande la traduction locale du son d'une appli (sans la carte),
-    /// hors voix Pocket : [`LocalModel::pocket_voice`].
-    pub(super) const INCOMING_LOCAL: [LocalModel; 4] = [
-        LocalModel::Asr(AsrModel::Nemotron),
-        LocalModel::Asr(AsrModel::Silero),
-        LocalModel::LlamaCpp,
-        LocalModel::HyMt3,
-    ];
-
     /// Voix Pocket `voice` en `target` ; aucune : langue sans voix ou voix
     /// inconnue.
     pub(super) fn pocket_voice(target: &Lang, voice: &str) -> Option<LocalModel> {
@@ -596,17 +587,32 @@ impl VoxApp {
 
     /// Raison pour laquelle le modèle ne peut pas être supprimé maintenant.
     pub(super) fn local_model_in_use(&self, model: LocalModel) -> Option<&'static str> {
+        // Un llama-server d'un autre programme passe avant celui de voxbridge.
+        if model == LocalModel::LlamaCpp
+            && matches!(
+                local_server::foreign_server_now(),
+                local_server::Foreign::Usable(_)
+            )
+        {
+            return None;
+        }
+        let used = |parts: &[LocalPart]| model.parts().iter().any(|p| parts.contains(p));
+        if self.analysis.running() && used(self.analysis.parts_in_use()) {
+            return Some(crate::i18n::tr!("local_models.a_file_analysis_uses_it"));
+        }
+        if used(&self.workflows.parts_in_use(&self.cfg.services)) {
+            return Some(crate::i18n::tr!("local_models.a_workflow_uses_it_stop_it"));
+        }
         let incoming_local =
             self.incoming.running() && self.cfg.incoming.flow.engine == EngineKind::Local;
-        let target = Language::from_code(self.cfg.incoming.flow.target_lang.as_str());
         let same_voice = match model {
             LocalModel::PocketVoice(_, v) => v == self.cfg.incoming.local_voice,
             // La langue entière (ou la lecture, en français) : toutes ses voix.
             _ => true,
         };
         if incoming_local
-            && (LocalModel::INCOMING_LOCAL.contains(&model)
-                || model.pocket_language().is_some_and(|l| Some(l) == target) && same_voice)
+            && same_voice
+            && used(&usages::flow_parts(&self.cfg, &self.chains, Side::Incoming))
         {
             return Some(crate::i18n::tr!(
                 "local_models.an_apps_sound_is_being_translated"
@@ -655,15 +661,6 @@ impl VoxApp {
                 .then_some(crate::i18n::tr!(
                     "local_models.the_conversation_uses_it_stop_it"
                 )),
-            // Un llama-server d'un autre programme passe avant celui de voxbridge.
-            LocalModel::LlamaCpp
-                if matches!(
-                    local_server::foreign_server_now(),
-                    local_server::Foreign::Usable(_)
-                ) =>
-            {
-                None
-            }
             LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => None,
             LocalModel::LlamaCpp if self.dictation_translates() => Some(dictation_uses()),
             LocalModel::LlamaCpp => {

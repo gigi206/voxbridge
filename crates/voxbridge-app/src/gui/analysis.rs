@@ -15,6 +15,7 @@ use voxbridge_core::catalog::{EngineId, Pick};
 use voxbridge_core::config::{AnalysisEngine, LocalAsr, ServiceConfig, SpeakerEngine};
 use voxbridge_core::offers;
 use voxbridge_core::transcript::Voice;
+use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_sherpa::asr::AsrModel;
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
@@ -53,6 +54,8 @@ struct Run {
     rx: Receiver<Msg>,
     cancel: Arc<AtomicBool>,
     progress: Option<Progress>,
+    /// Modèles qu'elle charge, tels qu'au lancement.
+    parts: Vec<LocalPart>,
 }
 
 #[derive(Default)]
@@ -76,6 +79,11 @@ impl Analysis {
 
     pub(super) fn running(&self) -> bool {
         self.run.is_some()
+    }
+
+    /// Modèles de cette machine dont l'analyse en cours a besoin.
+    pub(super) fn parts_in_use(&self) -> &[LocalPart] {
+        self.run.as_ref().map_or(&[], |r| &r.parts)
     }
 
     pub(super) fn cancel(&mut self) {
@@ -287,6 +295,7 @@ impl VoxApp {
             self.new_seance();
         }
         let job = self.analysis_job();
+        let parts = usages::analysis_parts(&self.cfg.analysis);
         let transcript = self.seance.access().transcript();
         self.seance.mark_file();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -314,6 +323,7 @@ impl VoxApp {
                     rx,
                     cancel,
                     progress: None,
+                    parts,
                 })
             }
             Err(e) => a.outcome = Some(Err(e.to_string())),

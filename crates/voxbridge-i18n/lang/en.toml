@@ -794,6 +794,8 @@ in_use_by_they_wont_be = "In use by: {pages}. They won't be able to use it until
 the_files_shared_with_the_other = "The files shared with the other Hibiki version stay."
 deleted_freed = "Deleted: {freed} freed."
 dictation_uses_it_turn_dictation_off = "Dictation uses it: turn dictation off first."
+a_file_analysis_uses_it = "A file analysis uses it: cancel it or wait for it to finish."
+a_workflow_uses_it_stop_it = "A workflow uses it: stop it first."
 
 [models]
 read_but_the_cache_was_not = "read, but the cache was not saved ({e})"

@@ -796,6 +796,8 @@ in_use_by_they_wont_be = "使用中の機能：{pages}。再ダウンロード�
 the_files_shared_with_the_other = "Hibikiの別バージョンと共有するファイルは残ります。"
 deleted_freed = "削除しました：{freed}を解放しました。"
 dictation_uses_it_turn_dictation_off = "音声入力で使用中です。先に音声入力をオフにしてください。"
+a_file_analysis_uses_it = "ファイルの解析で使用中です。キャンセルするか、終了をお待ちください。"
+a_workflow_uses_it_stop_it = "ワークフローで使用中です。先に停止してください。"
 
 [models]
 read_but_the_cache_was_not = "読み込みましたが、キャッシュは保存できませんでした（{e}）"

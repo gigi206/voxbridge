@@ -794,6 +794,8 @@ in_use_by_they_wont_be = "En service dans : {pages}. Elles ne pourront plus s'en
 the_files_shared_with_the_other = "Les fichiers communs avec l'autre version de Hibiki restent."
 deleted_freed = "Supprimé : {freed} libérés."
 dictation_uses_it_turn_dictation_off = "La dictée s'en sert : la désactiver d'abord."
+a_file_analysis_uses_it = "Une analyse de fichier s'en sert : l'annuler ou attendre sa fin."
+a_workflow_uses_it_stop_it = "Un workflow s'en sert : l'arrêter d'abord."
 
 [models]
 read_but_the_cache_was_not = "lue, mais cache non enregistré ({e})"

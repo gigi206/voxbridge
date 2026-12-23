@@ -796,6 +796,8 @@ in_use_by_they_wont_be = "正在使用它的功能：{pages}。重新下载之�
 the_files_shared_with_the_other = "与另一 Hibiki 版本共用的文件会保留。"
 deleted_freed = "已删除：释放了 {freed}。"
 dictation_uses_it_turn_dictation_off = "听写正在使用它：请先关闭听写。"
+a_file_analysis_uses_it = "文件分析正在使用它：请取消或等待完成。"
+a_workflow_uses_it_stop_it = "工作流正在使用它：请先停止。"
 
 [models]
 read_but_the_cache_was_not = "已读取，但缓存未保存（{e}）"

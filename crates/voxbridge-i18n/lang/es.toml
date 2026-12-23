@@ -794,6 +794,8 @@ in_use_by_they_wont_be = "En uso en: {pages}. No podrán usarlo hasta que se des
 the_files_shared_with_the_other = "Los archivos compartidos con la otra versión de Hibiki se conservan."
 deleted_freed = "Eliminado: {freed} liberados."
 dictation_uses_it_turn_dictation_off = "El dictado lo usa: desactiva primero el dictado."
+a_file_analysis_uses_it = "Un análisis de archivo lo usa: cancélalo o espera a que termine."
+a_workflow_uses_it_stop_it = "Un flujo de trabajo lo usa: detenlo primero."
 
 [models]
 read_but_the_cache_was_not = "leída, pero no se ha podido guardar la caché ({e})"

@@ -794,6 +794,8 @@ in_use_by_they_wont_be = "In Benutzung durch: {pages}. Dort geht es erst nach er
 the_files_shared_with_the_other = "Die mit der anderen Hibiki-Version geteilten Dateien bleiben."
 deleted_freed = "Gelöscht: {freed} frei geworden."
 dictation_uses_it_turn_dictation_off = "Das Diktat nutzt es: Schalten Sie es zuerst aus."
+a_file_analysis_uses_it = "Eine Dateianalyse nutzt es: Brechen Sie sie ab oder warten Sie, bis sie fertig ist."
+a_workflow_uses_it_stop_it = "Ein Ablauf nutzt es: Stoppen Sie ihn zuerst."
 
 [models]
 read_but_the_cache_was_not = "gelesen, aber Zwischenspeicher nicht gesichert ({e})"

@@ -396,6 +396,17 @@ pub fn of_workflows(workflows: &[Workflow], services: &[ServiceConfig]) -> Vec<U
         .collect()
 }
 
+/// Modèles locaux qu'un lancement de `workflow` charge, relais compris.
+pub fn workflow_parts(workflow: &Workflow, services: &[ServiceConfig]) -> Vec<LocalPart> {
+    let usages = of_workflows(std::slice::from_ref(workflow), services);
+    union(usages.iter().flat_map(|u| {
+        u.choice
+            .parts
+            .iter()
+            .chain(u.backups.iter().flat_map(|b| &b.parts))
+    }))
+}
+
 /// Choix et relais qui servent à `slot` d'une activité (siwis remplacé hors
 /// du français, relais endormis derrière un moteur local écartés), et si
 /// l'étape sert.
@@ -1411,6 +1422,23 @@ mod tests {
             [LocalPart::Nemotron, LocalPart::Silero]
         );
         assert_eq!(found[1].choice.sink, Sink::Google);
+    }
+
+    /// La traduction locale du son d'une application prend les modèles de la
+    /// reconnaissance choisie : rien d'autre n'est retenu à la suppression.
+    #[test]
+    fn a_local_app_translation_takes_the_chosen_listening_models() {
+        let mut cfg = AppConfig::default();
+        cfg.incoming.flow.engine = EngineKind::Local;
+        cfg.incoming.flow.target_lang = crate::config::Lang::new("fr");
+        let parts = |cfg: &AppConfig| flow_parts(cfg, &Chains::default(), Side::Incoming);
+        cfg.incoming.local_asr = LocalAsr::Cohere;
+        let cohere = parts(&cfg);
+        assert!(cohere.contains(&LocalPart::Cohere) && cohere.contains(&LocalPart::CohereNano));
+        assert!(!cohere.contains(&LocalPart::Nemotron) && cohere.contains(&LocalPart::HyMt3));
+        cfg.incoming.local_asr = LocalAsr::Nemotron;
+        let nemotron = parts(&cfg);
+        assert!(nemotron.contains(&LocalPart::Nemotron) && !nemotron.contains(&LocalPart::Cohere));
     }
 
     #[test]
