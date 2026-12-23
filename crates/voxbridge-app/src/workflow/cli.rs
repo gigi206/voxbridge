@@ -117,6 +117,9 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
     for path in outcome.saved {
         println!("écrit : {}", path.display());
     }
+    if let Some(why) = outcome.failure {
+        anyhow::bail!(why);
+    }
     eprintln!("[{:6.1} s] terminé", at());
     Ok(())
 }

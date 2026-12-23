@@ -733,6 +733,10 @@ impl VoxApp {
                 if results.cancelled {
                     kit::hint(ui, tr!("workflow_page.stopped_before_the_end"));
                 }
+                if let Some(why) = &outcome.failure {
+                    kit::callout(ui, p.warn, why);
+                    ui.add_space(8.0);
+                }
                 if outcome.copy.is_some() {
                     kit::status_line(
                         ui,

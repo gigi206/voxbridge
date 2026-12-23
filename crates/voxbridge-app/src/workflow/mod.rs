@@ -112,6 +112,8 @@ pub(crate) struct Outcome {
     /// Texte à mettre dans le presse-papiers.
     pub copy: Option<String>,
     pub saved: Vec<PathBuf>,
+    /// Ce qui a échoué en rendant le résultat ; le reste est fait.
+    pub failure: Option<String>,
 }
 
 /// Exécute `workflow` sur `input`. `cancel` arrête entre deux phrases ; ce
@@ -184,16 +186,18 @@ pub(crate) fn run(
     if cancelled() {
         return Ok(outcome);
     }
-    // Le texte d'abord : une voix qui échoue ne le fait pas perdre.
-    for output in &workflow.outputs {
-        match output {
-            Output::Copy => outcome.copy = Some(plain(&phrases)),
-            Output::Save => save_text(workflow, &phrases, setup, &mut outcome.saved)?,
-            Output::Play | Output::SaveSound => {}
-        }
+    // Chaque sortie est tentée : ce qui échoue ne fait pas perdre le reste.
+    let mut failures = Vec::new();
+    if workflow.outputs.contains(&Output::Copy) {
+        outcome.copy = Some(plain(&phrases));
     }
-    if let Some((step, lang)) = voice {
-        speak(
+    if workflow.outputs.contains(&Output::Save)
+        && let Err(why) = save_text(workflow, &phrases, setup, &mut outcome.saved)
+    {
+        failures.push(why);
+    }
+    if let Some((step, lang)) = voice
+        && let Err(why) = speak(
             workflow,
             step,
             &lang,
@@ -201,9 +205,13 @@ pub(crate) fn run(
             setup,
             cancel,
             report,
-            &mut outcome,
-        )?;
+            &mut outcome.saved,
+        )
+    {
+        failures.push(why);
     }
+    failures.dedup();
+    outcome.failure = (!failures.is_empty()).then(|| failures.join("\n"));
     Ok(outcome)
 }
 
@@ -509,7 +517,7 @@ fn speak(
     setup: &Setup,
     cancel: &AtomicBool,
     report: &dyn Fn(Progress),
-    outcome: &mut Outcome,
+    saved: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     let play = workflow.outputs.contains(&Output::Play);
     let save = workflow.outputs.contains(&Output::SaveSound);
@@ -565,8 +573,12 @@ fn speak(
         },
     );
     // Ce qui a été dit reste, même si la suite a échoué.
-    if let Some(file) = file {
-        outcome.saved.push(file.finish()?);
+    match file {
+        Some(file) if spoken.is_err() && file.rate == 0 => {
+            let _ = std::fs::remove_file(&file.path);
+        }
+        Some(file) => saved.push(file.finish()?),
+        None => {}
     }
     spoken?;
     if let Some(player) = player {
@@ -670,6 +682,63 @@ mod tests {
         );
         assert!(subtitles(&[phrase(None, None, "x")]).is_none());
         assert!(subtitles(&[]).is_none());
+    }
+
+    /// Une voix qui échoue : le texte est quand même copié et écrit, et dit
+    /// écrit ; aucun son vide n'est laissé.
+    #[test]
+    fn a_voice_that_fails_keeps_the_text() {
+        use crate::services::http::testing::nobody;
+        use voxbridge_core::config::{Capability, ServiceModel, TriageProtocol};
+        use voxbridge_core::workflow::Source;
+
+        let dir = std::env::temp_dir().join(format!("voxbridge-workflow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = ServiceConfig {
+            id: "s".into(),
+            name: "essai".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: nobody(),
+            models: vec![ServiceModel {
+                id: "m".into(),
+                capability: Capability::Speech,
+                ..ServiceModel::default()
+            }],
+            keyless: true,
+        };
+        let pick = catalog::Pick::new(EngineId::Service("s".into()), Some("m".into()));
+        let workflow = Workflow {
+            id: "w".into(),
+            name: "essai".into(),
+            source: Source::Text,
+            language: Lang::new("fr-FR"),
+            outputs: vec![Output::Save, Output::SaveSound, Output::Copy],
+            steps: vec![Step::new(Kind::Speak, pick)],
+        };
+        let setup = Setup {
+            services: vec![service],
+            speakers_gpu: false,
+            output: None,
+            folder: Some(dir.clone()),
+            format: Format::Flac,
+            stamp: "d".into(),
+            pw: None,
+            words: Vec::new(),
+        };
+        let cancel = AtomicBool::new(false);
+        let done = run(
+            &workflow,
+            Input::Text("Bonjour.".into()),
+            &setup,
+            &cancel,
+            &|_| {},
+        )
+        .unwrap();
+        assert!(done.failure.is_some());
+        assert_eq!(done.copy.as_deref(), Some("Bonjour."));
+        assert_eq!(done.saved, [dir.join("essai-d.txt")]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
