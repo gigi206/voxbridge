@@ -278,7 +278,28 @@ impl VoxApp {
             .flat_map(|engine| engine.parts(activity, langs, hibiki))
             .map(|(part, _)| part)
             .collect();
-        self.world_of(parts)
+        let mut world = self.world_of(parts);
+        // La voix choisie compte : sa langue seule ne suffit pas à lire.
+        if let Some(voice) = self.pocket_voice_of(activity)
+            && let Some(here) = world.installed.get_mut(&voice.part())
+        {
+            *here = self.local_model_present(voice);
+        }
+        world
+    }
+
+    /// La voix Pocket qui lirait pour `activity`, dans sa langue de sortie.
+    fn pocket_voice_of(&self, activity: Activity) -> Option<LocalModel> {
+        match activity {
+            Activity::AppAudio => LocalModel::pocket_voice(
+                &self.cfg.incoming.flow.target_lang,
+                &self.cfg.incoming.local_voice,
+            ),
+            Activity::Reading => {
+                LocalModel::pocket_voice(&self.cfg.reader.language, &self.reading_pocket_voice())
+            }
+            _ => None,
+        }
     }
 
     /// Machine et comptes, en cherchant ces modèles.
@@ -347,17 +368,7 @@ impl VoxApp {
         let pocket = steps
             .iter()
             .any(|s| s.slot == Slot::Voice && s.pick.engine == EngineId::Pocket);
-        let voice = match activity {
-            Activity::AppAudio => LocalModel::pocket_voice(
-                &self.cfg.incoming.flow.target_lang,
-                &self.cfg.incoming.local_voice,
-            ),
-            Activity::Reading => {
-                LocalModel::pocket_voice(&self.cfg.reader.language, &self.reading_pocket_voice())
-            }
-            _ => None,
-        };
-        if let (true, Some(voice)) = (pocket, voice) {
+        if let (true, Some(voice)) = (pocket, self.pocket_voice_of(activity)) {
             out.retain(|m| m.pocket_language().is_none());
             if !self.local_model_present(voice) {
                 out.push(voice);
