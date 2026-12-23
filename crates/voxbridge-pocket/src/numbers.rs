@@ -965,7 +965,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"<N>~%", |t, c| {
             format!("{} {}", number(t, &c[1]), t.percent)
         }),
-        rule(r"<N>~°~[CF]?\b", |t, c| {
+        // « C » ou « F » seulement s'ils suivent : sans eux, l'espace
+        // d'après reste.
+        rule(r"<N>~°(?:~[CF]\b)?", |t, c| {
             let (one, many) = t.degree;
             format!(
                 "{} {}",
@@ -1235,6 +1237,11 @@ mod tests {
             "eintausendzweihundertachtundvierzig Menschen"
         );
         assert_eq!(de("im Jahr 1990"), "im Jahr neunzehnhundertneunzig");
+        // Le mot suivant reste séparé, et « degrés » n'est jamais perdu.
+        assert_eq!(de("20° draußen"), "zwanzig Grad draußen");
+        assert_eq!(de("Es sind 20°."), "Es sind zwanzig Grad.");
+        assert_eq!(de("20°, 20 °C"), "zwanzig Grad, zwanzig Grad");
+        assert_eq!(de("5 T-Shirts"), "fünf T-Shirts");
         let es = |s| spell_out(s, Language::Spanish);
         assert_eq!(
             es("el 31 de enero de 2020"),

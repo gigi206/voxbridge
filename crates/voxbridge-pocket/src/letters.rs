@@ -231,17 +231,30 @@ fn date(d: &str, m: &str, y: &str) -> Option<String> {
     };
     Some(format!("{day} {month} {}", integer(y)))
 }
+/// Unité écrite en toutes lettres (« 3 minutes »).
 fn unit(p: &'static str, one: &'static str, many: &'static str) -> Rule {
-    rule(&format!(r"<N>~{p}"), move |c| {
-        let female = ["tonne", "seconde", "livre", "calorie", "minute", "heure"]
-            .iter()
-            .any(|f| one.starts_with(f));
-        format!(
-            "{} {}",
-            gender(&c[1], female),
-            if is_one(&c[1]) { one } else { many }
-        )
+    rule(&format!(r"<N>~{p}"), move |c| amount(&c[1], one, many))
+}
+/// Unité écrite en abrégé : suivie d'une apostrophe ou d'un trait d'union, la
+/// lettre commence un mot (« 2020 l'entreprise », « 5 t-shirts »).
+fn symbol(p: &'static str, one: &'static str, many: &'static str) -> Rule {
+    rule(&format!(r"<N>~(?:{p})(['’‐-]\p{{L}})?"), move |c| {
+        if c.get(2).is_some() {
+            c[0].to_owned()
+        } else {
+            amount(&c[1], one, many)
+        }
     })
+}
+fn amount(n: &str, one: &str, many: &str) -> String {
+    let female = ["tonne", "seconde", "livre", "calorie", "minute", "heure"]
+        .iter()
+        .any(|f| one.starts_with(f));
+    format!(
+        "{} {}",
+        gender(n, female),
+        if is_one(n) { one } else { many }
+    )
 }
 fn gender(s: &str, female: bool) -> String {
     let n = number(s);
@@ -467,6 +480,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ("MHz\\b", "mégahertz", "mégahertz"),
         ("kHz\\b", "kilohertz", "kilohertz"),
         ("Hz\\b", "hertz", "hertz"),
+    ] {
+        r.push(symbol(p, one, many));
+    }
+    for (p, one, many) in [
         ("heures?\\b", "heure", "heures"),
         ("minutes?\\b", "minute", "minutes"),
         ("secondes?\\b", "seconde", "secondes"),
@@ -586,6 +603,29 @@ mod tests {
             spell_out("au Ve, XIXe et XXIe siècle"),
             "au cinquième, dix-neuvième et vingt et unième siècle"
         );
+    }
+    /// Une apostrophe ou un trait d'union après une unité abrégée : la lettre
+    /// commence un mot, ce n'est pas une mesure.
+    #[test]
+    fn a_letter_starting_a_word_is_not_a_unit() {
+        for (text, read) in [
+            ("En 2020 l'entreprise", "En deux mille vingt l'entreprise"),
+            ("En 2020 L'Oréal", "En deux mille vingt L'Oréal"),
+            (
+                "En 1998 j’étais là",
+                "En mille neuf cent quatre-vingt-dix-huit j’étais là",
+            ),
+            ("en 2019 m'attendre", "en deux mille dix-neuf m'attendre"),
+            ("les 90 s'achèvent", "les quatre-vingt-dix s'achèvent"),
+            ("3 t'attend, 5 t-shirts", "trois t'attend, cinq t-shirts"),
+            (
+                "3 l d'eau, 2 m de haut",
+                "trois litres d'eau, deux mètres de haut",
+            ),
+            ("1 minute-là", "une minute-là"),
+        ] {
+            assert_eq!(spell_out(text), read, "{text}");
+        }
     }
     #[test]
     fn no_digit_is_left() {
