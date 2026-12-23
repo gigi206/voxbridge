@@ -1,5 +1,7 @@
 //! Petites mises en forme de texte communes.
 
+use unicode_segmentation::UnicodeSegmentation as _;
+
 /// Majuscule à la première lettre, le reste tel quel.
 pub fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
@@ -19,6 +21,80 @@ pub fn unspaced(c: char) -> bool {
         | 0xF900..=0xFAFF    // compatibilité
         | 0xFF00..=0xFFEF    // pleine chasse
         | 0x20000..=0x2FA1F) // extensions B et suivantes
+}
+
+/// Caractère d'une écriture qui ne sépare pas les mots : chinois, japonais
+/// ([`unspaced`]), et thaï, lao, tibétain, birman, khmer, qui mettent des
+/// espaces entre les phrases mais pas entre les mots.
+fn runs_words_together(c: char) -> bool {
+    unspaced(c) || matches!(c as u32, 0x0E00..=0x109F | 0x1780..=0x17FF)
+}
+
+/// Voyelle thaïe ou lao écrite avant sa consonne : pas de coupe après elle.
+fn leading_vowel(c: char) -> bool {
+    matches!(c, '\u{0E40}'..='\u{0E44}' | '\u{0EC0}'..='\u{0EC4}')
+}
+
+/// Morceaux de `text` entre lesquels on peut couper, chacun avec son octet de
+/// départ : les mots séparés par des espaces et, dans une écriture qui ne les
+/// sépare pas, chaque caractère avec ses signes.
+pub fn units(text: &str) -> Vec<(usize, &str)> {
+    let mut out: Vec<(usize, &str)> = Vec::new();
+    let mut word = None;
+    for (at, sign) in text.grapheme_indices(true) {
+        let alone = sign.starts_with(runs_words_together);
+        let space = sign.starts_with(char::is_whitespace);
+        if (alone || space)
+            && let Some(from) = word.take()
+        {
+            out.push((from, &text[from..at]));
+        }
+        if alone {
+            match out.last_mut() {
+                Some((from, unit)) if unit.ends_with(leading_vowel) && *from + unit.len() == at => {
+                    *unit = &text[*from..at + sign.len()];
+                }
+                _ => out.push((at, sign)),
+            }
+        } else if !space {
+            word.get_or_insert(at);
+        }
+    }
+    if let Some(from) = word {
+        out.push((from, &text[from..]));
+    }
+    out
+}
+
+/// Longueur de `text` en mots ; dans une écriture qui ne les sépare pas, deux
+/// caractères comptent pour un.
+pub fn word_count(text: &str) -> usize {
+    let (mut words, mut signs) = (0, 0_usize);
+    for (_, unit) in units(text) {
+        if unit.starts_with(runs_words_together) {
+            signs += usize::from(unit.starts_with(char::is_alphanumeric));
+        } else {
+            words += 1;
+        }
+    }
+    words + signs.div_ceil(2)
+}
+
+/// Début de `b` que `a` partage, morceau par morceau ([`units`]).
+pub fn common_start<'a>(a: &str, b: &'a str) -> &'a str {
+    let end = units(a)
+        .into_iter()
+        .zip(units(b))
+        .take_while(|((_, x), (_, y))| x == y)
+        .last()
+        .map_or(0, |(_, (at, y))| at + y.len());
+    &b[..end]
+}
+
+/// `text` sans son dernier morceau ([`units`]).
+pub fn without_last_unit(text: &str) -> &str {
+    let end = units(text).last().map_or(0, |&(at, _)| at);
+    text[..end].trim_end()
 }
 
 /// Ponctuation qui finit une phrase : latine, chinoise et japonaise, arabe,
@@ -98,7 +174,33 @@ pub fn join_all<S: AsRef<str>>(parts: &[S]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{capitalized, ends_sentence, join, join_all, sentence_ends};
+    use super::{
+        capitalized, common_start, ends_sentence, join, join_all, sentence_ends, units,
+        without_last_unit, word_count,
+    };
+
+    /// Mots entre deux espaces ; un caractère à la fois sinon, jamais séparé
+    /// de ses signes.
+    #[test]
+    fn a_text_is_cut_between_words_or_signs() {
+        let parts = |text| units(text).into_iter().map(|(_, u)| u).collect::<Vec<_>>();
+        assert_eq!(parts("Oui,  bien sûr."), ["Oui,", "bien", "sûr."]);
+        assert_eq!(parts("用iPhone拍照"), ["用", "iPhone", "拍", "照"]);
+        assert_eq!(parts("ที่ดี"), ["ที่", "ดี"]);
+        assert_eq!(word_count("one two three"), 3);
+        assert_eq!(word_count("今天天气很好。"), 3);
+        assert_eq!(word_count("用iPhone拍照"), 3);
+        assert_eq!(common_start("Le chat dort", "Le chat noir"), "Le chat");
+        assert_eq!(common_start("今天天气很好", "今天天气很热"), "今天天气很");
+        // « ที่ » et « ที » : le même début, pas le même signe.
+        assert_eq!(common_start("นี่ที่", "นี่ที"), "นี่");
+        assert_eq!(parts("เราดี"), ["เร", "า", "ดี"]);
+        assert_eq!(common_start("ดี เอา", "ดี เรา"), "ดี");
+        assert_eq!(common_start("", "abc"), "");
+        assert_eq!(without_last_unit("the sons of"), "the sons");
+        assert_eq!(without_last_unit("今天天气"), "今天天");
+        assert_eq!(without_last_unit("mot"), "");
+    }
 
     /// Une seule idée de la fin de phrase, pour toutes les langues lues.
     #[test]

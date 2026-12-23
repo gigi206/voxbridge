@@ -11,9 +11,10 @@
 //!
 //! [`Streaming`] : les phrases terminées sont figées (traduites une fois) ;
 //! la fin ouverte est retraduite à mesure ; la première traduction s'affiche
-//! tout de suite, ensuite seuls les mots sur lesquels deux traductions
-//! successives s'accordent ; le français affiché est imposé comme début de
-//! la traduction suivante, qui ne fait que le compléter.
+//! tout de suite, ensuite seuls les mots (les caractères, dans une écriture
+//! qui ne sépare pas les mots) sur lesquels deux traductions successives
+//! s'accordent ; le français affiché est imposé comme début de la traduction
+//! suivante, qui ne fait que le compléter.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
@@ -22,7 +23,9 @@ use std::path::Path;
 use crate::config::Lang;
 use crate::llama;
 use crate::stt::SttEvent;
-use crate::text::{ends_sentence, join, sentence_ends};
+use crate::text::{
+    common_start, ends_sentence, join, sentence_ends, units, without_last_unit, word_count,
+};
 
 /// Fichier du modèle (dépôt `tencent/Hy-MT3-1.8B-GGUF`), sa taille et son
 /// SHA-256.
@@ -278,12 +281,15 @@ impl Segment {
     }
 }
 
-/// Mots en commun en tête de `a` et `b`.
-fn common_words(a: &str, b: &str) -> usize {
-    a.split_whitespace()
-        .zip(b.split_whitespace())
-        .take_while(|(x, y)| x == y)
-        .count()
+/// Octet qui suit la dernière virgule de `text` où l'on peut couper : suivie
+/// d'une espace (pas celle d'un nombre, « 25,000 »), ou chinoise et japonaise.
+fn last_comma(text: &str) -> Option<usize> {
+    let spaced = text.rfind(", ").map(|at| at + 1);
+    let wide = text
+        .rmatch_indices(['，', '、'])
+        .next()
+        .map(|(at, comma)| at + comma.len());
+    spaced.max(wide)
 }
 
 /// Phrases finies de `rest`, avec l'octet où chacune finit.
@@ -431,30 +437,26 @@ impl Streaming {
         let s = &self.segments[&id];
         let (_, covered) = s.kept(text);
         let mut rest = text[covered..].trim().to_owned();
-        let words = rest.split_whitespace().count();
         let body = rest
             .char_indices()
             .next_back()
             .map_or("", |(last, _)| &rest[..last]);
-        if words > COMMA_WORDS
-            // Suivie d'une espace : pas celle d'un nombre (« 25,000 »).
-            && let Some(comma) = body.rfind(", ")
+        if word_count(&rest) > COMMA_WORDS
+            && let Some(end) = last_comma(body)
         {
-            let cut = rest[..=comma].trim().to_owned();
-            if cut.split_whitespace().count() >= COMMA_MIN_WORDS {
-                rest = rest[comma + 1..].trim().to_owned();
+            let cut = rest[..end].trim().to_owned();
+            if word_count(&cut) >= COMMA_MIN_WORDS {
+                rest = rest[end..].trim().to_owned();
                 self.freeze(id, cut);
             }
         }
         // Le dernier mot peut être coupé : gardé seulement après une
         // ponctuation.
-        if !rest.ends_with([',', '.', '?', '!']) {
-            let mut words: Vec<&str> = rest.split_whitespace().collect();
-            words.pop();
-            rest = words.join(" ");
+        if !(rest.ends_with([',', '，', '、']) || ends_sentence(&rest)) {
+            rest = without_last_unit(&rest).to_owned();
         }
         let s = self.segments.get_mut(&id).expect("segment");
-        let words = rest.split_whitespace().count();
+        let words = word_count(&rest);
         if words >= 3 && words >= s.tail_words + 2 {
             s.tail = rest.clone();
             self.tail = Some((id, rest));
@@ -562,16 +564,15 @@ impl Streaming {
                     s.tail_tr = fr.clone();
                     s.tail_src = job.text.clone();
                 } else if !s.prev_tr.is_empty() {
-                    let n = common_words(&s.prev_tr, &fr);
-                    let agreed = fr.split_whitespace().take(n).collect::<Vec<_>>().join(" ");
-                    if n > s.tail_tr.split_whitespace().count() {
-                        s.tail_tr = agreed;
+                    let agreed = common_start(&s.prev_tr, &fr);
+                    if units(agreed).len() > units(&s.tail_tr).len() {
+                        s.tail_tr = agreed.to_owned();
                         s.tail_src = s.prev_src.clone();
                     }
                 }
                 s.prev_tr = fr;
                 s.prev_src = job.text.clone();
-                s.tail_words = job.text.split_whitespace().count();
+                s.tail_words = word_count(&job.text);
             }
         }
         let id = job.segment;
@@ -737,6 +738,56 @@ mod tests {
                 original(0, "今日は。明日は。晴れです。")
             ]
         );
+    }
+
+    /// Sans espaces entre les mots, la phrase en cours se traduit quand
+    /// même, sans son dernier caractère, peut-être coupé.
+    #[test]
+    fn an_open_sentence_without_spaces_is_translated() {
+        let mut s = Streaming::new();
+        s.push(partial(0, "今日はとてもいい"));
+        let job = s.next_job().expect("traduction en cours de phrase");
+        assert_eq!(
+            (job.kind, job.text.as_str()),
+            (JobKind::Tail, "今日はとてもい")
+        );
+    }
+
+    /// Une traduction sans espaces avance caractère par caractère, sur ce
+    /// que deux traductions successives partagent.
+    #[test]
+    fn a_translation_without_spaces_grows_on_agreed_signs() {
+        let mut s = Streaming::new();
+        let mut shown = Vec::new();
+        for (heard, told) in [
+            ("The weather is very", "今天天气很"),
+            ("The weather is very nice and", "今天天气很好而且"),
+            (
+                "The weather is very nice and warm today",
+                "今天天气很好而且很暖和",
+            ),
+        ] {
+            s.push(partial(0, heard));
+            let job = s.next_job().expect("fin ouverte");
+            shown.extend(s.done(&job, told.into()));
+        }
+        assert_eq!(
+            shown,
+            [partial(0, "今天天气很"), partial(0, "今天天气很好而且")]
+        );
+    }
+
+    /// Une longue phrase chinoise ou japonaise se fige à sa dernière virgule.
+    #[test]
+    fn a_long_sentence_is_kept_up_to_a_wide_comma() {
+        let mut s = Streaming::new();
+        let head = "会议改到下周四下午三点在二楼的大会议室举行，";
+        s.push(partial(
+            0,
+            &format!("{head}请大家准时参加并带好上次的会议记录"),
+        ));
+        let job = s.next_job().expect("phrase figée");
+        assert_eq!((job.kind, job.text.as_str()), (JobKind::Frozen(0), head));
     }
 
     #[test]

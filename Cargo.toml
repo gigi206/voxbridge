@@ -10,6 +10,7 @@ rust-version = "1.99"
 publish = false
 
 [workspace.dependencies]
+unicode-segmentation = "1.13"
 voxbridge-i18n = { path = "crates/voxbridge-i18n" }
 voxbridge-i18n-macros = { path = "crates/voxbridge-i18n-macros" }
 voxbridge-core = { path = "crates/voxbridge-core" }
