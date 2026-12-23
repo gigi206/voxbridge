@@ -123,7 +123,7 @@ impl VoxApp {
                 Err(why) => online.push((activity, Some(why))),
             }
         }
-        let key = self.key.is_some();
+        let key = self.gemini_source().is_some();
         if !key {
             self.cfg.assistant.solicited = false;
             self.cfg.assistant.auto = false;
@@ -172,13 +172,13 @@ impl VoxApp {
         if self.welcome.plan.as_ref().is_none_or(|plan| {
             plan.from.cfg != self.cfg
                 || plan.from.chains != self.chains
-                || plan.key != self.key.is_some()
+                || plan.key != self.gemini_source().is_some()
         }) {
             self.welcome.plan = Some(self.local_plan());
         }
         // Une clé enregistrée ici est un choix fait ; elle rallume
         // l'assistant que « sur cet ordinateur » avait éteint faute d'elle.
-        if self.key.is_some() {
+        if self.gemini_source().is_some() {
             self.cfg.interface.welcomed = true;
             if std::mem::take(&mut self.welcome.assistant_off) {
                 let start = voxbridge_core::config::AssistantConfig::default();
@@ -382,7 +382,7 @@ impl VoxApp {
             }
         };
         let footer = |ui: &mut Ui| {
-            if self.key.is_some() {
+            if self.gemini_source().is_some() {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(icons::CHECK_CIRCLE)

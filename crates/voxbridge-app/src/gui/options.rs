@@ -15,13 +15,14 @@ use voxbridge_gemini::models::{self as gemini_models, Family, ModelCache, ModelI
 use super::VoxApp;
 use super::chain::key_missing_badge;
 use super::job::Job;
+use super::keys::Trouble;
 use super::models_page::{block, line, unused, used_by, used_pages};
 use super::profiles::Uses;
 use super::text_models::fold;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Badge, Button};
-use crate::secrets::{self, KeySource};
+use crate::secrets::{self, KeyId, KeySource};
 use crate::services::discovery::{self, DISCOVER_MAX, Discovery};
 use crate::services::http::same_server;
 use crate::theme::{self, pal, regular};
@@ -77,8 +78,6 @@ pub(super) struct ServicesUi {
     rediscover: HashMap<String, DiscoverySlot>,
     /// Liste des modèles de chaque carte, par identifiant.
     lists: HashMap<String, ModelList>,
-    /// Fin de la clé de chaque service (trousseau lu une fois).
-    tails: HashMap<String, Option<String>>,
     message: Option<String>,
     /// Le navigateur n'a pas pu ouvrir la page des clés Gemini.
     link_error: Option<String>,
@@ -782,9 +781,9 @@ impl RowView {
 
 /// Pastille d'un service : ses modèles utilisables, ou ce qui manque. Sans
 /// la clé qu'il lui faut (`has_key`), aucun de ses modèles ne sert.
-fn service_badge(service: &ServiceConfig, has_key: bool) -> Badge {
+fn service_badge(service: &ServiceConfig, has_key: bool, keyring: Option<&Trouble>) -> Badge {
     if service.needs_key() && !has_key {
-        return key_missing_badge();
+        return key_missing_badge(keyring);
     }
     let p = pal();
     let usable = service.models.iter().filter(|m| usable(m)).count();
@@ -812,7 +811,7 @@ impl VoxApp {
     /// Ouvre la fenêtre « Ajouter un service » (Google Gemini parmi les
     /// types s'il n'est pas déclaré).
     pub(super) fn open_add_service(&mut self) {
-        self.services_ui.dialog = Some(ServiceDialog::add(self.key.is_some()));
+        self.services_ui.dialog = Some(ServiceDialog::add(self.gemini_source().is_some()));
     }
 
     /// Ouvre la fenêtre du service `s`, pour y coller sa clé.
@@ -835,20 +834,18 @@ impl VoxApp {
         self.services_ui.message.clone()
     }
 
-    /// Fin de la clé d'un service (trousseau lu une fois).
+    /// Fin de la clé d'un service.
     fn service_tail(&mut self, id: &str) -> Option<String> {
-        self.services_ui
-            .tails
-            .entry(id.to_owned())
-            .or_insert_with(|| secrets::service_key(id).map(|k| secrets::key_tail(&k)))
-            .clone()
+        self.keys
+            .get(&KeyId::Service(id.to_owned()))
+            .map(|(key, _)| secrets::key_tail(key))
     }
 
     /// Les lignes de « En ligne » : Google Gemini s'il est déclaré, puis
     /// les services hors de cet ordinateur.
     pub(super) fn online_rows(&mut self) -> Vec<RowView> {
-        let tail = self.key_tail.clone().unwrap_or_default();
-        let gemini = RowView::gemini(self.key, &tail, self.key_env);
+        let tail = self.gemini_tail().unwrap_or_default();
+        let gemini = RowView::gemini(self.gemini_source(), &tail, self.key_env);
         let rows = self.service_rows(false);
         gemini.into_iter().chain(rows).collect()
     }
@@ -927,8 +924,11 @@ impl VoxApp {
             Declared::Gemini => None,
         };
         let badge = match &service {
-            Some(s) => service_badge(s, self.service_tail(&s.id).is_some()),
-            None => gemini_badge(self.key),
+            Some(s) => {
+                let has_key = self.service_tail(&s.id).is_some();
+                service_badge(s, has_key, self.keys.any_trouble().as_ref())
+            }
+            None => gemini_badge(self.gemini_source()),
         };
         let serves = |e: &usages::Engine| declared_serves(&row.declared, e);
         let used = uses.with_others(used_by(&uses.list, serves), |o| {
@@ -1266,7 +1266,8 @@ impl VoxApp {
     /// à l'essai servent tout de suite.
     fn save_gemini(&mut self, d: &ServiceDialog) -> Result<(), String> {
         secrets::save_gemini_api_key(d.key.trim())?;
-        self.refresh_key();
+        self.keys.saved(KeyId::Gemini, &d.key);
+        self.note_gemini_key();
         if let Some(Ok(cache)) = d.gemini_result() {
             self.models.fill(cache);
         }
@@ -1398,7 +1399,10 @@ impl VoxApp {
             _ => self.new_service_id(),
         };
         match d.key_change() {
-            KeyChange::Save(key) => secrets::save_service_key(&id, key)?,
+            KeyChange::Save(key) => {
+                secrets::save_service_key(&id, key)?;
+                self.keys.saved(KeyId::Service(id.clone()), key);
+            }
             // Effacée avant tout changement : sinon elle partirait au nouveau
             // serveur. Un service sans clé n'en a pas à effacer : un trousseau
             // absent ne doit pas l'empêcher de changer d'adresse.
@@ -1408,6 +1412,7 @@ impl VoxApp {
                 {
                     return Err(e);
                 }
+                self.keys.forget(&KeyId::Service(id.clone()));
             }
             KeyChange::Keep => {}
         }
@@ -1433,7 +1438,6 @@ impl VoxApp {
             Some(s) => *s = service,
             None => self.cfg.services.push(service),
         }
-        self.services_ui.tails.remove(&id);
         self.services_ui.lists.remove(&id);
         self.service_key_changed();
         Ok(())
@@ -1514,7 +1518,7 @@ impl VoxApp {
             match secrets::delete_service_key(&id) {
                 Ok(()) => {
                     self.cfg.services.retain(|s| s.id != id);
-                    self.services_ui.tails.remove(&id);
+                    self.keys.forget(&KeyId::Service(id.clone()));
                     self.services_ui.rediscover.remove(&id);
                     self.service_key_changed();
                 }
@@ -1530,7 +1534,7 @@ impl VoxApp {
     /// activités qui le choisissent gardent leur choix et attendent une clé
     /// (ou passent à leurs relais).
     fn gemini_remove_modal(&mut self, ctx: &egui::Context) {
-        let tail = self.key_tail.clone().unwrap_or_default();
+        let tail = self.gemini_tail().unwrap_or_default();
         let env = self.key_env;
         let uses = self.uses();
         let pages = used_pages(&uses.list, |e| e.sink == Sink::Google);
@@ -1592,10 +1596,10 @@ mod tests {
     #[test]
     fn a_service_without_its_key_is_not_shown_usable() {
         let mut service = hosted();
-        assert_eq!(service_badge(&service, false).icon, icons::KEY);
-        assert_ne!(service_badge(&service, true).icon, icons::KEY);
+        assert_eq!(service_badge(&service, false, None).icon, icons::KEY);
+        assert_ne!(service_badge(&service, true, None).icon, icons::KEY);
         service.keyless = true;
-        assert_ne!(service_badge(&service, false).icon, icons::KEY);
+        assert_ne!(service_badge(&service, false, None).icon, icons::KEY);
     }
 
     /// Google Gemini se propose à l'ajout s'il n'est pas déclaré, jamais

@@ -128,7 +128,7 @@ impl VoxApp {
 
     /// La page entière.
     pub(super) fn reading_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        if matches!(self.reading.voices, VoiceList::Idle) && self.key.is_some() {
+        if matches!(self.reading.voices, VoiceList::Idle) && self.gemini_source().is_some() {
             self.load_voices(ctx);
         }
         self.settle_gemini_voice();
@@ -492,7 +492,7 @@ impl VoxApp {
         self.preview_row(
             ui,
             Place::Google,
-            self.key.is_some(),
+            self.gemini_source().is_some(),
             tr!("reading_page.a_test_sentence_one_read_of"),
         );
     }
@@ -506,7 +506,7 @@ impl VoxApp {
         lang: &Lang,
         current: &str,
     ) -> Option<Option<String>> {
-        if matches!(self.reading.voices, VoiceList::Idle) && self.key.is_some() {
+        if matches!(self.reading.voices, VoiceList::Idle) && self.gemini_source().is_some() {
             self.load_voices(ui.ctx());
         }
         let voices = match &self.reading.voices {
@@ -526,12 +526,15 @@ impl VoxApp {
                 return None;
             }
             VoiceList::Idle | VoiceList::Loading(_) => {
+                let trouble = self.keys.any_trouble();
                 kit::list_note(
                     ui,
-                    if self.key.is_none() {
-                        tr!("reading_page.google_voices_are_chosen_with_a")
-                    } else {
-                        tr!("reading_page.reading_the_voice_list")
+                    match &trouble {
+                        _ if self.gemini_source().is_some() => {
+                            tr!("reading_page.reading_the_voice_list")
+                        }
+                        Some(trouble) => trouble.short(),
+                        None => tr!("reading_page.google_voices_are_chosen_with_a"),
                     },
                 );
                 return None;

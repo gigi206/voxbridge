@@ -746,6 +746,14 @@ a_summary_or_an_answer_is_3 = "Um resumo ou uma resposta está a caminho: “Sal
 save_and_quit = "Salvar e sair"
 quit_without_saving = "Sair sem salvar"
 
+[keys]
+waiting = "O chaveiro ainda não respondeu: talvez esteja pedindo uma senha."
+unreadable = "Não foi possível ler o chaveiro: {e}"
+waiting_short = "O chaveiro ainda não respondeu"
+unreadable_short = "Não foi possível ler o chaveiro"
+waiting_badge = "chaveiro aguardando"
+unreadable_badge = "chaveiro ilegível"
+
 [language_picker]
 search_for_a_language_or_type = "busque um idioma ou digite um código"
 search_for_a_language = "busque um idioma"

@@ -126,6 +126,16 @@ impl DictationSettings {
 
     /// Passer à `next` recharge le moteur d'écoute (le relais qui le
     /// remplace sans clé compris).
+    /// Un moteur demande la clé Gemini : l'écoute, un relais ou la correction.
+    pub fn uses_gemini(&self) -> bool {
+        let listens = |l: &Listener| matches!(l, Listener::Gemini(_));
+        self.listen.iter().chain(&self.relays).any(listens)
+            || self
+                .correction
+                .as_ref()
+                .is_some_and(|c| matches!(c.pick.engine, EngineId::Gemini(_)))
+    }
+
     pub fn reloads(&self, next: &Self) -> bool {
         self.listen != next.listen
             || self.relays != next.relays

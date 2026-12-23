@@ -9,6 +9,7 @@ use voxbridge_core::usages::{self, LocalPart, Reach, Sink};
 use voxbridge_core::validate::{Issue, Severity};
 
 use super::{ChainState, Need, state_text};
+use crate::gui::keys::Trouble;
 use crate::gui::local_models::{self, Fetch, LocalModel};
 use crate::gui::{Page, VoxApp};
 use crate::i18n::{self, tr};
@@ -156,9 +157,15 @@ fn optional_reasons(models: &[LocalModel]) -> String {
     why.join(" ")
 }
 
-/// Pastille d'un choix ou d'un service dont la clé manque.
-pub(in crate::gui) fn key_missing_badge() -> Badge {
-    Badge::new(icons::KEY, tr!("chain.key_missing"), pal().warn)
+/// Pastille d'un choix ou d'un service dont la clé manque, ou que le
+/// trousseau cache.
+pub(in crate::gui) fn key_missing_badge(keyring: Option<&Trouble>) -> Badge {
+    let text = match keyring {
+        None => tr!("chain.key_missing"),
+        Some(Trouble::Reading) => tr!("keys.waiting_badge"),
+        Some(Trouble::Unreadable(_)) => tr!("keys.unreadable_badge"),
+    };
+    Badge::new(icons::KEY, text, pal().warn)
 }
 
 impl VoxApp {
@@ -242,7 +249,9 @@ impl VoxApp {
                 };
                 Badge::new(icons::DOWNLOAD_SIMPLE, text, p.warn)
             }
-            Availability::Model(State::NoKey) => key_missing_badge(),
+            Availability::Model(State::NoKey) => {
+                key_missing_badge(self.keys.any_trouble().as_ref())
+            }
             Availability::Model(state) if state.unavailable() => {
                 Badge::new(icons::WARNING, state_text(state), p.warn)
             }
@@ -311,9 +320,15 @@ impl VoxApp {
         let key_said = errors
             .iter()
             .any(|i| matches!(i, Issue::GeminiKeyMissing { .. }));
+        let keyring = self.keys.any_trouble();
         for issue in &errors {
-            kit::callout_with(ui, p.warn, &issue_text(issue), |ui| {
-                if matches!(issue, Issue::GeminiKeyMissing { .. }) {
+            let key = matches!(issue, Issue::GeminiKeyMissing { .. });
+            let text = match &keyring {
+                Some(trouble) if key => trouble.text(),
+                _ => issue_text(issue),
+            };
+            kit::callout_with(ui, p.warn, &text, |ui| {
+                if key {
                     self.add_key_button(ui, None);
                 }
             });
@@ -324,8 +339,13 @@ impl VoxApp {
         if let Some((pick, None)) = &cs.key_wait
             && !key_said
         {
-            let missing = self.no_key_for(pick);
-            let text = tr!("chain.add_it_in_models_and_services");
+            let text = match &keyring {
+                Some(trouble) => trouble.text(),
+                None => {
+                    let missing = self.no_key_for(pick);
+                    tr!("chain.add_it_in_models_and_services")
+                }
+            };
             kit::callout_with(ui, p.warn, &text, |ui| {
                 self.add_key_button(ui, Some(pick));
             });
@@ -366,6 +386,9 @@ impl VoxApp {
     /// « Pas de clé Gemini », « Pas de clé pour openrouter » : à qui manque
     /// la clé de `pick`.
     pub(in crate::gui) fn no_key_for(&self, pick: &Pick) -> String {
+        if let Some(trouble) = self.keys.any_trouble() {
+            return trouble.short().to_owned();
+        }
         match self.service_of(pick) {
             Some(s) => tr!("chain.no_key_for", s.name),
             None => tr!("chain.no_gemini_key").to_owned(),
@@ -384,10 +407,18 @@ impl VoxApp {
     /// la coller ; sinon celle de Google Gemini (s'il n'est pas déclaré),
     /// sinon la page « Modèles et services ».
     pub(in crate::gui) fn add_key_button(&mut self, ui: &mut Ui, pick: Option<&Pick>) {
+        // Trousseau pas lu : la clé est peut-être là.
+        match self.keys.any_trouble() {
+            Some(Trouble::Reading) => return,
+            Some(Trouble::Unreadable(_)) => return self.retry_keys_button(ui),
+            None => {}
+        }
         let service = pick.and_then(|p| self.service_of(p)).cloned();
         let label = match &service {
             Some(s) => tr!("chain.add_the_key", s.name),
-            None if self.key.is_none() => crate::gui::options::add_gemini_label().to_owned(),
+            None if self.gemini_source().is_none() => {
+                crate::gui::options::add_gemini_label().to_owned()
+            }
             None => tr!("chain.add_a_key").to_owned(),
         };
         let open = kit::button(ui, icons::KEY, &label, Button::Quiet, true);
@@ -395,7 +426,7 @@ impl VoxApp {
             self.page = Page::Models;
             match &service {
                 Some(s) => self.open_service_key(s),
-                None if self.key.is_none() => self.open_add_gemini(),
+                None if self.gemini_source().is_none() => self.open_add_gemini(),
                 None => {}
             }
         }

@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use voxbridge_core::assistant::Card;
-use voxbridge_core::config::TriageProtocol;
+use voxbridge_core::config::{self, TriageProtocol};
 use voxbridge_core::local_decision;
 use voxbridge_core::sync::LockExt as _;
 
@@ -20,7 +20,7 @@ use super::{Assistant, AssistantEvent, AssistantSettings, TextAccess, TriageAcce
 use crate::i18n::tr;
 use crate::overlay::{Answer, Order, OverlayError};
 use crate::seance::Access;
-use crate::secrets;
+use crate::secrets::KeyId;
 
 /// Attente d'un appui entre deux passages : une réponse prête est à l'écran
 /// au plus tant après l'appui (plus le passage du fil de l'assistant).
@@ -84,10 +84,13 @@ pub fn lock_view(view: &SharedView) -> MutexGuard<'_, AssistantView> {
     view.locked()
 }
 
+/// Où le fil de l'assistant trouve les clés.
+pub type KeyReader = Box<dyn Fn(&KeyId) -> Option<String> + Send>;
+
 pub struct RunnerOptions {
-    /// Clé Gemini ; `None` : lue dans le fil (le trousseau peut faire
-    /// attendre).
-    pub key: Option<String>,
+    /// [`crate::secrets::value`] pour une commande ; la fenêtre donne celles
+    /// qu'elle a lues.
+    pub keys: KeyReader,
     /// Réponse dans la superposition de la session.
     pub screen: bool,
     /// Copie de chaque événement (commande : affichage et journal).
@@ -229,14 +232,11 @@ fn run(
         .iter()
         .chain(&settings.ask)
         .any(|r| matches!(r, Ok(ep) if ep.service.is_none()));
-    let gemini_key = options.key.clone().or_else(|| {
-        wants_gemini
-            .then(secrets::gemini_api_key)
-            .flatten()
-            .map(|(key, _)| key)
-    });
+    let keys = &options.keys;
+    let service_key = |id: &str| keys(&KeyId::Service(id.to_owned()));
+    let gemini_key = wants_gemini.then(|| keys(&KeyId::Gemini)).flatten();
     let (text, text_notes) =
-        match TextAccess::resolve(&settings, gemini_key.as_deref(), secrets::service_key) {
+        match TextAccess::resolve(&settings, gemini_key.as_deref(), service_key) {
             Ok(found) => found,
             Err(e) => {
                 fail(e);
@@ -252,10 +252,8 @@ fn run(
         .into_iter()
         .map(|t| {
             let key = match &t.service {
-                Some(id) => secrets::service_credential(id, t.keyless),
-                None if t.protocol != TriageProtocol::SystemOne => {
-                    secrets::triage_api_key().map(|(key, _)| key)
-                }
+                Some(id) => config::service_credential(id, t.keyless, service_key),
+                None if t.protocol != TriageProtocol::SystemOne => keys(&KeyId::Triage),
                 None => None,
             };
             (t, key)

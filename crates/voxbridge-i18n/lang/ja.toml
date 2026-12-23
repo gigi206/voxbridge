@@ -748,6 +748,14 @@ a_summary_or_an_answer_is_3 = "要約か返答を作成中です。「保存し�
 save_and_quit = "保存して終了"
 quit_without_saving = "保存せずに終了"
 
+[keys]
+waiting = "キーリングからの応答がまだありません。パスワードを求められているかもしれません。"
+unreadable = "キーリングを読み取れません：{e}"
+waiting_short = "キーリングからの応答がまだありません"
+unreadable_short = "キーリングを読み取れません"
+waiting_badge = "キーリング待ち"
+unreadable_badge = "キーリング読取不可"
+
 [language_picker]
 search_for_a_language_or_type = "言語を検索するか、コードを入力"
 search_for_a_language = "言語を検索"

@@ -1160,9 +1160,7 @@ pub fn download_voice_cli(voice: LocalVoice) -> Result<()> {
 
 /// `voxbridge voices` : voix Gemini en français.
 pub fn list_voices_cli(languages: &[&str]) -> Result<()> {
-    let (api_key, _) = crate::secrets::gemini_api_key().ok_or_else(|| {
-        anyhow::anyhow!("clé Gemini absente : variable d'environnement GEMINI_API_KEY ou interface")
-    })?;
+    let api_key = crate::secrets::require_gemini().map_err(anyhow::Error::msg)?;
     let voices = tts::list_voices(&api_key, languages)?;
     for v in &voices {
         println!("{:22} {:6} {:6} {}", v.id, v.gender, v.pitch, v.description);

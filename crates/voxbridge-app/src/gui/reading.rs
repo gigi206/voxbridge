@@ -12,7 +12,6 @@ use super::VoxApp;
 use super::job::Job;
 use crate::i18n::tr;
 use crate::reader::{self, ReadSettings, ReaderEvent, ReaderHandle};
-use crate::secrets;
 
 /// Phrase lue par « Écouter », dans la langue choisie.
 pub(super) fn preview_text(lang: &Lang) -> &'static str {
@@ -189,7 +188,7 @@ impl VoxApp {
     }
 
     pub(super) fn load_voices(&mut self, ctx: &egui::Context) {
-        let Some((key, _)) = secrets::gemini_api_key() else {
+        let Some(key) = self.gemini_value() else {
             return;
         };
         self.reading.voices = VoiceList::Loading(Job::spawn(ctx, move || {
@@ -219,7 +218,7 @@ impl VoxApp {
             self.reading.error = Some(tr!("reading.a_workflow_is_about_to_say").to_owned());
             return;
         }
-        let key = secrets::gemini_key();
+        let key = self.gemini_value();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         let mut settings = ReadSettings::new(&self.cfg, &self.chain(Activity::Reading));

@@ -748,6 +748,14 @@ a_summary_or_an_answer_is_3 = "摘要或回答即将生成：“保存并退出�
 save_and_quit = "保存并退出"
 quit_without_saving = "不保存直接退出"
 
+[keys]
+waiting = "密钥环尚未响应：它可能正在要求输入密码。"
+unreadable = "无法读取密钥环：{e}"
+waiting_short = "密钥环尚未响应"
+unreadable_short = "无法读取密钥环"
+waiting_badge = "等待密钥环"
+unreadable_badge = "密钥环无法读取"
+
 [language_picker]
 search_for_a_language_or_type = "搜索语言，或输入代码"
 search_for_a_language = "搜索语言"

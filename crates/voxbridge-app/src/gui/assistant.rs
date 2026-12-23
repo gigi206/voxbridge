@@ -22,7 +22,7 @@ use crate::assistant::runner::{
 use crate::assistant::triage::{self, TriageClient};
 use crate::assistant::{AssistantSettings, TextAccess};
 use crate::i18n::tr;
-use crate::secrets;
+use crate::secrets::{self, KeyId};
 
 /// Fin de la réplique citée au-dessus d'une réponse, en caractères.
 const QUOTE_CHARS: usize = 90;
@@ -47,9 +47,6 @@ pub(super) struct AssistantUi {
     pub(super) settings_error: Option<String>,
     /// Essai du tri, et le modèle essayé (montré tant qu'il est choisi).
     triage_check: Option<((String, Option<String>), TriageCheck)>,
-    /// Clé trouvée, par serveur (trousseau lu une fois ; oublié quand une clé
-    /// change dans « Modèles et services »).
-    keys: HashMap<String, bool>,
     /// Réglage automatique du seuil, en cours ou fini.
     calibration: Option<CalibrationRun>,
     /// Essai des modèles de texte, en cours ou fini.
@@ -63,9 +60,8 @@ impl AssistantUi {
         self.error = None;
     }
 
-    /// Une clé a changé : relire le trousseau, refaire l'essai du tri.
+    /// Une clé ou un service a changé : refaire l'essai du tri.
     pub(super) fn keys_changed(&mut self) {
-        self.keys.clear();
         self.triage_check = None;
     }
 
@@ -179,7 +175,7 @@ impl KeyRef {
         match self {
             KeyRef::None => None,
             KeyRef::Service(id) => secrets::service_key(id),
-            KeyRef::Typed => secrets::triage_api_key().map(|(k, _)| k),
+            KeyRef::Typed => secrets::value(&KeyId::Triage),
         }
     }
 }
@@ -296,8 +292,13 @@ impl VoxApp {
         }
         if reads {
             let ctx = ctx.clone();
+            // Le fil de l'assistant reçoit les clés lues : il n'attend pas le
+            // trousseau, que la fermeture attendrait avec lui.
+            self.request_keys();
+            self.keys.ensure(&[KeyId::Triage]);
+            let known = self.keys.snapshot();
             let options = RunnerOptions {
-                key: None,
+                keys: Box::new(move |id| known.get(id).cloned()),
                 screen: true,
                 forward: None,
                 notify: Arc::new(move || super::wake(&ctx)),
@@ -336,41 +337,18 @@ impl VoxApp {
         self.service_key_changes += 1;
     }
 
-    /// Chaque service a ce qu'il lui faut : sa clé est trouvée (trousseau lu
-    /// une fois), ou il est déclaré sans.
+    /// Chaque service a ce qu'il lui faut : sa clé est lue, ou il est déclaré
+    /// sans.
     pub(super) fn service_keys(&mut self) -> HashMap<String, bool> {
-        let services: Vec<(String, bool)> = self
-            .cfg
+        self.request_keys();
+        self.cfg
             .services
             .iter()
-            .map(|s| (s.id.clone(), s.keyless))
-            .collect();
-        services
-            .into_iter()
-            .map(|(id, keyless)| {
-                let key = if keyless {
-                    KeyRef::None
-                } else {
-                    KeyRef::Service(id.clone())
-                };
-                let found = self.key_present(&key);
-                (id, found)
+            .map(|s| {
+                let id = KeyId::Service(s.id.clone());
+                (s.id.clone(), s.keyless || self.keys.known(&id).is_some())
             })
             .collect()
-    }
-
-    /// Une clé existe pour ce serveur (trousseau lu une fois par clé).
-    fn key_present(&mut self, key: &KeyRef) -> bool {
-        let id = match key {
-            KeyRef::None => return true,
-            KeyRef::Service(id) => format!("service-{id}"),
-            KeyRef::Typed => "tri".to_owned(),
-        };
-        *self
-            .assistant
-            .keys
-            .entry(id)
-            .or_insert_with(|| key.resolve().is_some())
     }
 
     /// Pourquoi l'assistant ne démarrerait pas, décidé comme au lancement
@@ -378,7 +356,7 @@ impl VoxApp {
     pub(super) fn text_blocked(&mut self) -> Option<String> {
         let keys = self.service_keys();
         let settings = AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
-        TextAccess::resolve(&settings, self.key.is_some().then_some(""), |id| {
+        TextAccess::resolve(&settings, self.gemini_source().map(|_| ""), |id| {
             keys.get(id).copied().unwrap_or(false).then(String::new)
         })
         .err()

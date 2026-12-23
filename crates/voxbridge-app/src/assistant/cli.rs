@@ -20,6 +20,7 @@ use super::runner::{AssistantRunner, RunnerOptions, SharedView, lock_view};
 use super::screen::kind_label;
 use super::{AssistantEvent, AssistantSettings, TextAccess};
 use crate::seance::lock_transcript;
+use crate::secrets::KeyId;
 use crate::subtitles::Subtitles;
 use crate::subtitles::cli::{Companion, SubtitlesArgs, run_with};
 use crate::{secrets, settings};
@@ -462,8 +463,12 @@ impl Companion for AssistantCli {
     fn tick(&mut self, session: &Subtitles) {
         if let Some(settings) = self.settings.take() {
             let (tx, rx) = mpsc::channel();
+            let key = self.key.clone();
             let options = RunnerOptions {
-                key: self.key.clone(),
+                keys: Box::new(move |id| match (id, &key) {
+                    (KeyId::Gemini, Some(k)) => Some(k.clone()),
+                    _ => secrets::value(id),
+                }),
                 screen: self.screen,
                 forward: Some(tx),
                 notify: Arc::new(|| {}),

@@ -746,6 +746,14 @@ a_summary_or_an_answer_is_3 = "A summary or an answer is coming: “Save and qui
 save_and_quit = "Save and quit"
 quit_without_saving = "Quit without saving"
 
+[keys]
+waiting = "The keyring hasn't answered yet: it may be asking for a password."
+unreadable = "The keyring can't be read: {e}"
+waiting_short = "The keyring hasn't answered yet"
+unreadable_short = "The keyring can't be read"
+waiting_badge = "keyring waiting"
+unreadable_badge = "keyring unreadable"
+
 [language_picker]
 search_for_a_language_or_type = "search for a language, or type a code"
 search_for_a_language = "search for a language"

@@ -473,9 +473,7 @@ fn read_settings(args: &ReadArgs) -> Result<reader::ReadSettings> {
 fn list_models() -> Result<()> {
     use voxbridge_gemini::models::{self, Family, ModelCache};
 
-    let (key, _) = secrets::gemini_api_key().ok_or_else(|| {
-        anyhow::anyhow!("clé Gemini absente : variable d'environnement GEMINI_API_KEY ou trousseau")
-    })?;
+    let key = secrets::require_gemini().map_err(anyhow::Error::msg)?;
     let cache = ModelCache::read(&key).map_err(anyhow::Error::msg)?;
     let all = &cache.models;
     let live = settings::peek();

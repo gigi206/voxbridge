@@ -124,8 +124,7 @@ fn model_dir(args: &TranscribeArgs, model: AsrModel) -> Result<PathBuf> {
 }
 
 fn gemini(args: &TranscribeArgs, mode: Mode) -> Result<(GeminiStt, mpsc::Receiver<SttEvent>)> {
-    let (key, _) = secrets::gemini_api_key()
-        .context("clé Gemini absente : variable d'environnement GEMINI_API_KEY ou trousseau")?;
+    let key = secrets::require_gemini().map_err(anyhow::Error::msg)?;
     let config = TranscribeConfig {
         model: args
             .model

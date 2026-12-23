@@ -47,7 +47,7 @@ impl VoxApp {
     pub(super) fn recap_blocked(&mut self) -> Option<String> {
         let keys = self.service_keys();
         let chain = self.cfg.assistant.recap_chain(&self.cfg.services);
-        targets(&chain, self.key.is_some().then_some(""), |id| {
+        targets(&chain, self.gemini_source().map(|_| ""), |id| {
             keys.get(id).copied().unwrap_or(false).then(String::new)
         })
         .err()

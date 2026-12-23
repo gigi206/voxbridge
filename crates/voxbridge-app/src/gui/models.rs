@@ -10,7 +10,6 @@ use voxbridge_gemini::models::{self, ModelCache};
 
 use super::VoxApp;
 use super::job::Job;
-use crate::secrets;
 
 pub(super) struct ModelList {
     /// Dernière liste connue (lue chez Google ou relue du cache).
@@ -127,7 +126,7 @@ impl VoxApp {
     /// Liste des modèles : lecture au lancement et après un changement de
     /// clé, résultat d'une lecture en cours (appelé à chaque image).
     pub(super) fn drain_models(&mut self, ctx: &egui::Context) {
-        if self.key.is_some() && !self.models.requested {
+        if self.gemini_source().is_some() && !self.models.requested {
             self.refresh_models(ctx);
         }
         let Some(job) = &self.models.loading else {
@@ -145,7 +144,7 @@ impl VoxApp {
 
     pub(super) fn refresh_models(&mut self, ctx: &egui::Context) {
         self.models.requested = true;
-        let Some((key, _)) = secrets::gemini_api_key() else {
+        let Some(key) = self.gemini_value() else {
             return;
         };
         self.models.loading = Some(Job::spawn(ctx, move || ModelCache::read(&key)));

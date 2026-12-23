@@ -1,6 +1,7 @@
 //! Interface graphique (eframe/egui) : une page par activité, choisie dans
 //! la barre latérale.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError, mpsc};
 use std::thread::JoinHandle;
@@ -23,7 +24,7 @@ use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
 use crate::i18n::tr;
 use crate::instance;
 use crate::screen::ScreenSwitch;
-use crate::secrets::{self, KeySource};
+use crate::secrets::{self, KeyId, KeySource};
 use crate::shortcuts::{self, ShortcutState};
 use crate::tray::{self, TrayOrder};
 use crate::{appearance, icons, kit, settings, theme};
@@ -40,6 +41,7 @@ mod dictation_page;
 mod file_list;
 mod job;
 mod keep;
+mod keys;
 mod languages;
 mod local_models;
 mod models;
@@ -339,9 +341,11 @@ struct VoxApp {
     nodes: Vec<NodeInfo>,
     default_source: Option<String>,
     last_refresh: Option<Instant>,
-    key: Option<KeySource>,
-    /// 4 derniers caractères de la clé utilisée (la reconnaître sans l'afficher).
-    key_tail: Option<String>,
+    /// Clés du trousseau, lues hors du fil de la fenêtre.
+    keys: keys::KeyStore,
+    /// Fin de la clé Gemini vue en dernier : quand elle change, les modèles
+    /// proposés sont relus.
+    seen_key_tail: Option<String>,
     /// Clés de service enregistrées ou retirées depuis le lancement : ce
     /// qui en garde une la relit quand ce compte change.
     service_key_changes: u64,
@@ -485,8 +489,11 @@ impl VoxApp {
             nodes: Vec::new(),
             default_source: None,
             last_refresh: None,
-            key: None,
-            key_tail: None,
+            keys: {
+                let ctx = cc.egui_ctx.clone();
+                keys::KeyStore::new(secrets::lookup, move || wake(&ctx))
+            },
+            seen_key_tail: None,
             service_key_changes: 0,
             key_env: false,
             overlay_preview: None,
@@ -539,7 +546,8 @@ impl VoxApp {
                 Err(e) => eprintln!("voxbridge : {e} ; la croix fermera voxbridge"),
             }
         }
-        app.refresh_key();
+        app.request_keys();
+        app.note_gemini_key();
         // Page de départ (sauf page demandée pour les essais) : l'accueil
         // tant que rien n'est prêt ; sans clé ni accueil passé, la page où
         // la saisir (comme avant l'accueil).
@@ -547,7 +555,9 @@ impl VoxApp {
             let models = app.any_local_model();
             let welcomed = app.cfg.interface.welcomed;
             let services = !app.cfg.services.is_empty();
-            let key = app.key.is_some();
+            // Clé pas encore lue : pas de détour, elle est sans doute là.
+            let key = app.gemini_source().is_some()
+                || app.keys.trouble(&KeyId::Gemini) == Some(keys::Trouble::Reading);
             if welcome_page::should_welcome(welcomed, key, models, services) {
                 app.page = Page::Welcome;
             } else if !key && !welcomed {
@@ -741,7 +751,7 @@ impl VoxApp {
         validate(
             &flows::single_flow(&self.cfg, side),
             &ValidationContext {
-                gemini_key_present: self.key.is_some(),
+                gemini_key_present: self.gemini_source().is_some(),
                 hibiki_weights_present: self.hibiki_present.1,
                 local_missing: (side == Side::Incoming
                     && self.cfg.incoming.flow.engine == EngineKind::Local)
@@ -760,7 +770,7 @@ impl VoxApp {
         {
             return;
         }
-        let api_key = secrets::gemini_key();
+        let api_key = self.gemini_value();
         let ctx = ctx.clone();
         let screen = self.flow_ui(side).screen.clone();
         screen.set(self.cfg.on_screen(side));
@@ -987,6 +997,9 @@ impl VoxApp {
         self.stop_after_pipewire_loss();
         self.poll_analysis(ctx);
         self.poll_workflow(ctx);
+        if self.keys.collect() {
+            self.note_gemini_key();
+        }
         self.drain_local_models();
         self.drain_reading();
         self.drain_models(ctx);
@@ -1220,17 +1233,52 @@ fn restart_key(cfg: &AppConfig, side: Side) -> String {
 }
 
 impl VoxApp {
-    /// Relit la clé utilisée et son origine.
+    /// Demande la clé Gemini et celles des services : au lancement, et
+    /// quand elle a pu changer.
+    fn request_keys(&mut self) {
+        let mut ids = vec![KeyId::Gemini];
+        ids.extend(
+            self.cfg
+                .services
+                .iter()
+                .filter(|s| s.needs_key())
+                .map(|s| KeyId::Service(s.id.clone())),
+        );
+        self.keys.ensure(&ids);
+    }
+
+    /// Relit la clé Gemini et son origine.
     fn refresh_key(&mut self) {
-        let found = secrets::gemini_api_key();
-        self.key = found.as_ref().map(|(_, source)| *source);
-        let tail = found.map(|(key, _)| secrets::key_tail(&key));
-        // Autre clé, autre projet Google : les modèles proposés peuvent changer.
-        if tail != self.key_tail {
+        self.keys.forget(&KeyId::Gemini);
+        self.request_keys();
+        self.note_gemini_key();
+    }
+
+    /// Autre clé, autre projet Google : les modèles proposés peuvent changer.
+    fn note_gemini_key(&mut self) {
+        let tail = self.gemini_tail();
+        if tail != self.seen_key_tail {
             self.models.invalidate();
         }
-        self.key_tail = tail;
+        self.seen_key_tail = tail;
         self.key_env = secrets::env_key_present();
+    }
+
+    /// D'où vient la clé Gemini ; `None` : pas de clé lue.
+    fn gemini_source(&self) -> Option<KeySource> {
+        self.keys.known(&KeyId::Gemini).map(|(_, source)| *source)
+    }
+
+    /// 4 derniers caractères de la clé utilisée (la reconnaître sans
+    /// l'afficher).
+    fn gemini_tail(&self) -> Option<String> {
+        self.keys
+            .known(&KeyId::Gemini)
+            .map(|(key, _)| secrets::key_tail(key))
+    }
+
+    fn gemini_value(&self) -> Option<String> {
+        self.keys.known(&KeyId::Gemini).map(|(key, _)| key.clone())
     }
 
     /// Messages de la fenêtre, en tête de chaque page.
@@ -1369,8 +1417,19 @@ impl VoxApp {
     /// (Gemini, ou celle de son service) ; d3-mini est téléchargé (sinon il
     /// est écarté et son secours reçoit chaque réplique).
     pub(super) fn engine_ready(&mut self) -> impl Fn(&usages::Engine) -> bool + use<> {
-        let keys = self.service_keys();
-        let gemini = self.key.is_some();
+        // Ce que ceci décrit part peut-être : une clé pas encore lue (ou
+        // illisible) compte comme là.
+        self.service_keys();
+        let keys: HashMap<String, bool> = self
+            .cfg
+            .services
+            .iter()
+            .map(|s| {
+                let id = KeyId::Service(s.id.clone());
+                (s.id.clone(), s.keyless || self.keys.may_exist(&id))
+            })
+            .collect();
+        let gemini = self.keys.may_exist(&KeyId::Gemini);
         // Celles d'un autre programme comptent : ce sont elles qui sont lancées.
         let d3_mini = LocalModel::of_part(LocalPart::D3Mini)
             .into_iter()

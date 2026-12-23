@@ -746,6 +746,14 @@ a_summary_or_an_answer_is_3 = "Está llegando un resumen o una respuesta: «Guar
 save_and_quit = "Guardar y salir"
 quit_without_saving = "Salir sin guardar"
 
+[keys]
+waiting = "El llavero aún no ha respondido: puede que esté pidiendo una contraseña."
+unreadable = "No se puede leer el llavero: {e}"
+waiting_short = "El llavero aún no ha respondido"
+unreadable_short = "No se puede leer el llavero"
+waiting_badge = "llavero en espera"
+unreadable_badge = "llavero ilegible"
+
 [language_picker]
 search_for_a_language_or_type = "buscar un idioma o escribir un código"
 search_for_a_language = "buscar un idioma"

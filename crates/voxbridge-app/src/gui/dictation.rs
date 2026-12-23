@@ -10,11 +10,12 @@ use eframe::egui;
 use voxbridge_core::catalog::Activity;
 
 use super::VoxApp;
+use super::keys::Trouble;
 use crate::dictation::portal::PortalEvent;
 use crate::dictation::service::{DictationService, ServiceEvent, ShortcutSink};
 use crate::dictation::{DictationEvent, DictationSettings, Outcome};
 use crate::i18n::tr;
-use crate::secrets;
+use crate::secrets::KeyId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -39,8 +40,6 @@ pub(super) struct DictationUi {
     rx: Option<mpsc::Receiver<ServiceEvent>>,
     /// Réglages et clés du moteur en marche.
     applied: Option<(DictationSettings, Keys)>,
-    /// Clé Gemini donnée au moteur.
-    key: Option<String>,
     pub(super) phase: Phase,
     /// Moteur en marche (le relais quand Gemini ne peut pas servir).
     pub(super) engine: Option<String>,
@@ -67,7 +66,6 @@ impl Default for DictationUi {
             service: None,
             rx: None,
             applied: None,
-            key: None,
             phase: Phase::Loading,
             engine: None,
             level: 0.0,
@@ -246,20 +244,24 @@ impl VoxApp {
         let wanted = self.cfg.dictation.enabled;
         let settings = DictationSettings::new(&self.cfg, &self.chain(Activity::Dictation));
         let keys = Keys {
-            gemini_tail: self.key_tail.clone(),
+            gemini_tail: self.gemini_tail(),
             service_changes: self.service_key_changes,
         };
+        let gemini = self.gemini_value();
+        // La clé arrive encore (mot de passe demandé) : un moteur qui la
+        // demande l'attend, plutôt que de charger un relais pour rien.
+        let awaiting_key =
+            settings.uses_gemini() && self.keys.trouble(&KeyId::Gemini) == Some(Trouble::Reading);
         let d = &mut self.dictation;
         match (&d.service, wanted) {
+            (None, true) if awaiting_key => d.phase = Phase::Loading,
             (None, true) => {
-                d.key = secrets::gemini_key();
-                let key = d.key.clone();
                 let (tx, rx) = mpsc::channel();
                 let ctx = ctx.clone();
                 d.service = Some(DictationService::spawn(
                     self.pw.clone(),
                     settings.clone(),
-                    key,
+                    gemini,
                     tx,
                     Arc::new(move || super::wake(&ctx)),
                 ));
@@ -285,16 +287,10 @@ impl VoxApp {
                 if d.applied.as_ref() != Some(&(settings.clone(), keys.clone())) {
                     // Les mêmes réglages (une clé de service changée) : le
                     // moteur relit les clés des services, sans recharger.
-                    // La clé Gemini n'est relue que si elle a pu changer :
-                    // les mots se saisissent lettre à lettre.
-                    if d.applied.as_ref().is_none_or(|(_, old)| *old != keys) {
-                        d.key = secrets::gemini_key();
-                    }
-                    let key = d.key.clone();
                     let reload = d.applied.as_ref().is_none_or(|(old, old_keys)| {
                         old.reloads(&settings) || old_keys.gemini_tail != keys.gemini_tail
                     });
-                    service.reconfigure(settings.clone(), key);
+                    service.reconfigure(settings.clone(), gemini);
                     if reload {
                         d.phase = Phase::Loading;
                     }

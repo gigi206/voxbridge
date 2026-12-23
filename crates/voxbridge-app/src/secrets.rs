@@ -18,9 +18,59 @@ pub enum KeySource {
     Keyring,
 }
 
+/// Une clé que voxbridge peut lire.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum KeyId {
+    Gemini,
+    /// Passerelle du tri donnée à la main.
+    Triage,
+    /// Service déclaré, par son identifiant.
+    Service(String),
+}
+
+/// La clé et son origine ; `Ok(None)` : il n'y en a pas ; `Err` : le trousseau
+/// ne se lit pas (verrouillé, refusé, absent) et rien d'autre ne la donne.
+pub type Lookup = Result<Option<(String, KeySource)>, String>;
+
+/// Lit une clé. Peut attendre longtemps (trousseau verrouillé : mot de passe
+/// demandé) : jamais sur le fil de la fenêtre.
+pub fn lookup(id: &KeyId) -> Lookup {
+    let (user, env) = match id {
+        KeyId::Gemini => (USER.to_owned(), Some(ENV)),
+        KeyId::Triage => (TRIAGE_USER.to_owned(), Some(TRIAGE_ENV)),
+        KeyId::Service(id) => (service_user(id), None),
+    };
+    with_env(keyring_key(&user), env.and_then(env_key))
+}
+
+/// Le trousseau d'abord, sinon la variable d'environnement.
+fn with_env(read: Result<Option<String>, String>, env: Option<String>) -> Lookup {
+    match (read, env) {
+        (Ok(Some(key)), _) => Ok(Some((key, KeySource::Keyring))),
+        (_, Some(key)) => Ok(Some((key, KeySource::Environment))),
+        (read, None) => read.map(|_| None),
+    }
+}
+
+/// La clé, ou rien (absente comme illisible).
+pub fn value(id: &KeyId) -> Option<String> {
+    lookup(id).ok().flatten().map(|(key, _)| key)
+}
+
 /// La clé et son origine, s'il y en a une.
 pub fn gemini_api_key() -> Option<(String, KeySource)> {
-    key(USER, ENV)
+    lookup(&KeyId::Gemini).ok().flatten()
+}
+
+/// La clé Gemini d'une commande qui en a besoin, ou pourquoi elle manque.
+pub fn require_gemini() -> Result<String, String> {
+    match lookup(&KeyId::Gemini) {
+        Ok(Some((key, _))) => Ok(key),
+        Ok(None) => {
+            Err("clé Gemini absente : variable d'environnement GEMINI_API_KEY ou trousseau".into())
+        }
+        Err(e) => Err(format!("trousseau illisible : {e}")),
+    }
 }
 
 /// La clé Gemini, sans sa provenance.
@@ -33,22 +83,18 @@ pub fn env_key_present() -> bool {
     env_key(ENV).is_some()
 }
 
-/// Clé de la passerelle du tri (modèle de décision), et son origine.
-pub fn triage_api_key() -> Option<(String, KeySource)> {
-    key(TRIAGE_USER, TRIAGE_ENV)
+fn keyring_key(user: &str) -> Result<Option<String>, String> {
+    answered(keyring::Entry::new(SERVICE, user).and_then(|e| e.get_password()))
 }
 
-fn key(user: &str, env: &str) -> Option<(String, KeySource)> {
-    keyring_key(user)
-        .map(|k| (k, KeySource::Keyring))
-        .or_else(|| env_key(env).map(|k| (k, KeySource::Environment)))
-}
-
-fn keyring_key(user: &str) -> Option<String> {
-    keyring::Entry::new(SERVICE, user)
-        .and_then(|e| e.get_password())
-        .ok()
-        .filter(|k| !k.trim().is_empty())
+/// Seule l'entrée qui n'existe pas (ou vide) est une clé absente : toute autre
+/// erreur laisse la question ouverte.
+fn answered(read: keyring::Result<String>) -> Result<Option<String>, String> {
+    match read {
+        Ok(key) => Ok(Some(key).filter(|k| !k.trim().is_empty())),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn env_key(env: &str) -> Option<String> {
@@ -79,7 +125,7 @@ fn service_user(id: &str) -> String {
 
 /// Clé d'un service déclaré (trousseau seulement).
 pub fn service_key(id: &str) -> Option<String> {
-    keyring_key(&service_user(id))
+    value(&KeyId::Service(id.to_owned()))
 }
 
 /// Clé à envoyer à un service ([`config::service_credential`]) : vide s'il
@@ -112,6 +158,32 @@ fn delete(user: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_entry_is_an_absent_key() {
+        assert_eq!(answered(Ok("abc".into())), Ok(Some("abc".into())));
+        assert_eq!(answered(Ok("  ".into())), Ok(None));
+        assert_eq!(answered(Err(keyring::Error::NoEntry)), Ok(None));
+        let locked = keyring::Error::NoStorageAccess("verrouillé".into());
+        assert!(answered(Err(locked)).is_err());
+        assert!(answered(Err(keyring::Error::NoDefaultStore)).is_err());
+    }
+
+    #[test]
+    fn the_environment_stands_in_for_an_unreadable_keyring() {
+        let env = || Some("env".to_owned());
+        let from = |key: &str, source| Ok(Some((key.to_owned(), source)));
+        assert_eq!(
+            with_env(Ok(Some("t".into())), env()),
+            from("t", KeySource::Keyring)
+        );
+        assert_eq!(
+            with_env(Err("x".into()), env()),
+            from("env", KeySource::Environment)
+        );
+        assert_eq!(with_env(Err("x".into()), None), Err("x".into()));
+        assert_eq!(with_env(Ok(None), None), Ok(None));
+    }
 
     #[test]
     fn tail_shows_only_the_last_four_characters() {

@@ -340,10 +340,10 @@ impl VoxApp {
         }
         ui.add_space(12.0);
         self.collect_service_results();
+        // Trousseau pas lu : on ne sait pas ce qui est déclaré.
+        let hidden = self.keyring_notice(ui);
         // Choisi dans une activité sans être déclaré : le dire, et l'offrir.
-        let wanted = self
-            .key
-            .is_none()
+        let wanted = (!hidden && self.gemini_source().is_none())
             .then(|| used_pages(&uses.list, |e| e.sink == Sink::Google))
             .flatten();
         if let Some(pages) = &wanted {

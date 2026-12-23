@@ -746,6 +746,14 @@ a_summary_or_an_answer_is_3 = "Sta arrivando un riassunto o una risposta: «Salv
 save_and_quit = "Salva ed esci"
 quit_without_saving = "Esci senza salvare"
 
+[keys]
+waiting = "Il portachiavi non ha ancora risposto: forse sta chiedendo una password."
+unreadable = "Impossibile leggere il portachiavi: {e}"
+waiting_short = "Il portachiavi non ha ancora risposto"
+unreadable_short = "Impossibile leggere il portachiavi"
+waiting_badge = "portachiavi in attesa"
+unreadable_badge = "portachiavi illeggibile"
+
 [language_picker]
 search_for_a_language_or_type = "cerca una lingua o digita un codice"
 search_for_a_language = "cerca una lingua"

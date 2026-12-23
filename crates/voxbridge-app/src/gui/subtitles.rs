@@ -23,7 +23,7 @@ use crate::subtitles::colors::speaker_color;
 use crate::subtitles::{
     SOUND_HOLD, SOUND_PEAK, Source, SubtitleEvent, SubtitleSettings, Subtitles,
 };
-use crate::{secrets, theme};
+use crate::theme;
 
 /// Phrases affichées au plus (l'enregistrement reprend tout).
 const SHOWN: usize = 200;
@@ -470,6 +470,7 @@ impl VoxApp {
         let settings = SubtitleSettings::from_config(&self.cfg);
         // La séance continue : lignes, résumé et passage cité restent.
         let seance = self.seance.access();
+        let key = self.gemini_value();
         let s = &mut self.subtitles;
         s.voices = settings
             .voices
@@ -485,7 +486,6 @@ impl VoxApp {
         let ctx = ctx.clone();
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || super::wake(&ctx));
         std::thread::spawn(move || {
-            let key = secrets::gemini_key();
             let session = Subtitles::start(pw, settings, seance, key, events, notify.clone());
             let _ = done.send(session);
             notify();

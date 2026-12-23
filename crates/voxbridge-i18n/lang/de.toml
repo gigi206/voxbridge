@@ -746,6 +746,14 @@ a_summary_or_an_answer_is_3 = "Eine Zusammenfassung oder Antwort ist unterwegs: 
 save_and_quit = "Speichern und beenden"
 quit_without_saving = "Beenden ohne Speichern"
 
+[keys]
+waiting = "Der Schlüsselbund hat noch nicht geantwortet: Er fragt vielleicht nach einem Passwort."
+unreadable = "Der Schlüsselbund lässt sich nicht lesen: {e}"
+waiting_short = "Der Schlüsselbund hat noch nicht geantwortet"
+unreadable_short = "Der Schlüsselbund lässt sich nicht lesen"
+waiting_badge = "Schlüsselbund wartet"
+unreadable_badge = "Schlüsselbund nicht lesbar"
+
 [language_picker]
 search_for_a_language_or_type = "Sprache suchen oder Code eingeben"
 search_for_a_language = "Sprache suchen"

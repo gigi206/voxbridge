@@ -746,6 +746,14 @@ a_summary_or_an_answer_is_3 = "Un résumé ou une réponse arrive : « Enregistr
 save_and_quit = "Enregistrer et quitter"
 quit_without_saving = "Quitter sans enregistrer"
 
+[keys]
+waiting = "Le trousseau de clés n'a pas encore répondu : un mot de passe est peut-être demandé."
+unreadable = "Le trousseau de clés ne se lit pas : {e}"
+waiting_short = "Le trousseau de clés n'a pas encore répondu"
+unreadable_short = "Le trousseau de clés ne se lit pas"
+waiting_badge = "trousseau en attente"
+unreadable_badge = "trousseau illisible"
+
 [language_picker]
 search_for_a_language_or_type = "rechercher une langue, ou taper un code"
 search_for_a_language = "rechercher une langue"

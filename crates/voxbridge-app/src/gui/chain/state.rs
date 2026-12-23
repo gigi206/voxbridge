@@ -315,7 +315,7 @@ impl VoxApp {
             installed.insert(part, here);
         }
         World {
-            key: self.key.is_some(),
+            key: self.gemini_source().is_some(),
             listing: self.models.catalog(),
             services: self.cfg.services.clone(),
             keys: self.service_keys(),
