@@ -585,6 +585,18 @@ fn sync_session(
     }
 }
 
+/// Répond. Personne n'attend plus (délai de [`REPLY_TIMEOUT`] dépassé) : ce
+/// qui vient d'être ouvert est rendu à l'appelant, pour le refermer.
+fn answer<T>(
+    reply: &mpsc::Sender<Result<T, AudioError>>,
+    result: Result<T, AudioError>,
+) -> Option<T> {
+    match reply.send(result) {
+        Err(mpsc::SendError(Ok(unclaimed))) => Some(unclaimed),
+        _ => None,
+    }
+}
+
 /// Défait les redirections et arrête la session entrante, s'il y en a une.
 fn stop_session(metadata: &SharedMetadata, session: &SharedSession) {
     if let Some(mut s) = session.borrow_mut().take() {
@@ -863,7 +875,9 @@ fn run(
                 *mic_c.borrow_mut().slot(slot) = Some(capture);
                 Ok(stats)
             });
-            let _ = reply.send(result);
+            if answer(&reply, result).is_some() {
+                *mic_c.borrow_mut().slot(slot) = None;
+            }
         }
         Command::StartVirtualMic {
             consumer,
@@ -887,7 +901,11 @@ fn run(
                         counters
                     })
             };
-            let _ = reply.send(result);
+            if answer(&reply, result).is_some()
+                && let Some(mic) = s.borrow().as_ref()
+            {
+                mic.mute();
+            }
         }
         Command::StartIncoming {
             setup,
@@ -910,7 +928,9 @@ fn run(
                     },
                 )
             };
-            let _ = reply.send(result);
+            if answer(&reply, result).is_some() {
+                begin_stop_incoming(&m, &sess, &g, &closing_c, mpsc::channel().0);
+            }
         }
         Command::StartSpeech {
             consumer,
@@ -927,7 +947,9 @@ fn run(
                     stats
                 },
             );
-            let _ = reply.send(result);
+            if answer(&reply, result).is_some() {
+                *speech_c.borrow_mut() = None;
+            }
         }
         Command::StartAppCapture {
             app,
@@ -948,7 +970,9 @@ fn run(
                     AppCapture { id, stats }
                 })
             };
-            let _ = reply.send(result);
+            if let Some(capture) = answer(&reply, result) {
+                subs_c.borrow_mut().running.remove(&capture.id);
+            }
         }
         Command::StopAppCapture(id, reply) => {
             subs_c.borrow_mut().running.remove(&id);
@@ -985,7 +1009,9 @@ fn run(
                 mics.recording.insert(id, capture);
                 Ok(id)
             });
-            let _ = reply.send(result);
+            if let Some(id) = answer(&reply, result) {
+                mic_c.borrow_mut().recording.remove(&id);
+            }
         }
         Command::StopRecordMic(id, reply) => {
             mic_c.borrow_mut().recording.remove(&id);
@@ -1098,6 +1124,16 @@ fn json_name(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Une réponse que plus personne n'attend est rendue pour être défaite.
+    #[test]
+    fn an_answer_nobody_waits_for_comes_back() {
+        let (reply, response) = mpsc::channel();
+        assert_eq!(answer(&reply, Ok(1)), None);
+        drop(response);
+        assert_eq!(answer(&reply, Ok(2)), Some(2));
+        assert_eq!(answer::<u8>(&reply, Err(AudioError::Lost)), None);
+    }
 
     #[test]
     fn json_name_extracts_node_name() {
