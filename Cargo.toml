@@ -85,8 +85,8 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 
 # candle-core 0.9.2 (imposé par moshi 0.6.4) exige zip ^7.2, et crates.io a retiré toutes les versions
-# de zip sauf 9.0.x (failles d'extraction, ticket zip-rs/zip2#1075). Copie locale passée à zip 9.0.4
-# (`name()` et `file_names()` renvoient un `Result`). À supprimer dès que moshi passe à un candle
+# de zip sauf 9.0.x (failles d'extraction, ticket zip-rs/zip2#1075). Copie locale passée à zip 9.0.5
+# au moins (RUSTSEC-2026-0548 ; `name()` et `file_names()` renvoient un `Result`). À supprimer dès que moshi passe à un candle
 # qui accepte zip 9.
 [patch.crates-io]
 candle-core = { path = "vendor/candle-core" }
