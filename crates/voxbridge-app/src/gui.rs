@@ -53,6 +53,7 @@ mod reading_page;
 mod recap;
 mod record;
 mod seance_window;
+mod search;
 mod shell;
 mod subtitles;
 mod text_models;

@@ -6,7 +6,8 @@
 use eframe::egui;
 use voxbridge_core::config::{Lang, LocalAsr};
 
-use super::text_models::{Rows, fold, step};
+use super::search::{self, Search};
+use super::text_models::{Rows, fold};
 use crate::i18n::{self, Ui, language_order, tr};
 use crate::language_names::{Entry, LANGUAGES, List, find};
 use crate::theme;
@@ -48,15 +49,11 @@ fn label_in(list: List, value: &Lang) -> String {
 /// Langues dont un nom (dans n'importe quelle langue de l'interface) ou le
 /// code contient chaque mot de `query`.
 fn matching(list: &[Entry], query: &str) -> Vec<Entry> {
-    let query = fold(query);
+    let words = search::words(query);
     list.iter()
         .filter(|entry| {
-            let mut haystack = fold(entry.code);
-            for lang in Ui::ALL {
-                haystack.push(' ');
-                haystack.push_str(&fold(entry.name_in(lang)));
-            }
-            query.split_whitespace().all(|w| haystack.contains(w))
+            let names = Ui::ALL.map(|lang| entry.name_in(lang)).join(" ");
+            search::found(&words, &format!("{} {names}", entry.code))
         })
         .copied()
         .collect()
@@ -82,14 +79,6 @@ fn typed_code(query: &str) -> Option<Lang> {
     (!LANGUAGES.contains(&code.as_str())).then(|| Lang::new(code))
 }
 
-/// Texte cherché et ligne en surbrillance, tant que la liste est ouverte.
-#[derive(Clone, Default)]
-struct Search {
-    query: String,
-    /// Aucune : à placer.
-    cursor: Option<usize>,
-}
-
 /// Liste des langues avec un champ de recherche ; ↑ et ↓ passent d'une langue
 /// à l'autre, Entrée ou un clic choisit. `none` : libellé d'une entrée en tête
 /// qui vaut `None`, cachée pendant une recherche. `typed` : un code hors de
@@ -104,7 +93,7 @@ fn combo(
 ) -> egui::Response {
     let search_id = ui.make_persistent_id((id_salt, "recherche"));
     let width = theme::field_width(ui);
-    let open = egui::ComboBox::from_id_salt(id_salt)
+    egui::ComboBox::from_id_salt(id_salt)
         .width(width)
         // Plus haute que son contenu : seule la liste défile, pas le champ.
         .height(LIST_HEIGHT + 200.0)
@@ -113,49 +102,30 @@ fn combo(
         .selected_text(selected)
         .show_ui(ui, |ui| {
             crate::kit::list_look(ui);
-            let search = ui.data(|d| d.get_temp::<Search>(search_id));
-            let opening = search.is_none();
-            let mut search = search.unwrap_or_default();
-            // Avant le champ : il garderait les flèches pour son curseur, et
-            // perdrait le focus sur Entrée.
-            let (down, up, enter) = ui.input_mut(|i| {
-                (
-                    i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                    i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            let search = Search::show(ui, search_id, true, |ui, query, field| {
+                ui.add(
+                    theme::field(query)
+                        .id(field)
+                        .hint_text(if typed {
+                            tr!("language_picker.search_for_a_language_or_type")
+                        } else {
+                            tr!("language_picker.search_for_a_language")
+                        })
+                        .desired_width(width),
                 )
             });
-            let field = ui.add(
-                theme::field(&mut search.query)
-                    .hint_text(if typed {
-                        tr!("language_picker.search_for_a_language_or_type")
-                    } else {
-                        tr!("language_picker.search_for_a_language")
-                    })
-                    .desired_width(width),
-            );
-            if opening {
-                field.request_focus();
-            }
-            if field.changed() {
-                search.cursor = None;
-            }
-            let searching = !search.query.trim().is_empty();
+            let searching = search.searching();
             let none = none.filter(|_| !searching);
-            let found = matching(list, &search.query);
-            let typed = typed.then(|| typed_code(&search.query)).flatten();
+            let found = matching(list, search.query());
+            let typed = typed.then(|| typed_code(search.query())).flatten();
             let mut all: Vec<Option<Lang>> = Vec::new();
             all.extend(none.map(|_| None));
             all.extend(found.iter().map(|r| Some(Lang::new(r.code))));
             all.extend(typed.iter().cloned().map(Some));
-            let cursor = search.cursor.unwrap_or_else(|| {
-                let current = all.iter().position(|l| l == value);
-                current.filter(|_| !searching).unwrap_or(0)
-            });
-            let cursor = step(cursor, all.len(), down, up);
-            search.cursor = Some(cursor);
-            let mut rows = Rows::new(cursor, opening || field.changed() || down + up > 0);
-            ui.data_mut(|d| d.insert_temp(search_id, search));
+            let current = all.iter().position(|l| l == value);
+            let (cursor, moved) = search.cursor(ui, all.len(), Some(current.unwrap_or(0)));
+            let cursor = cursor.unwrap_or(0);
+            let mut rows = Rows::new(cursor, search.fresh() || moved);
             if let Some(label) = none {
                 rows.row(ui, label, None);
             }
@@ -176,16 +146,13 @@ fn combo(
                         ui.label(theme::hint(tr!("language_picker.no_language_found")));
                     }
                 });
-            let picked = rows.clicked().or(enter.then_some(cursor));
+            let picked = rows.clicked().or(search.enter().then_some(cursor));
             if let Some(choice) = picked.and_then(|i| all.get(i)) {
                 value.clone_from(choice);
                 ui.close();
             }
-        });
-    if open.inner.is_none() {
-        ui.data_mut(|d| d.remove::<Search>(search_id));
-    }
-    open.response
+        })
+        .response
 }
 
 /// Largeur d'une liste de langue dans une rangée, et sa hauteur.

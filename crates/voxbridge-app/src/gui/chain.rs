@@ -15,7 +15,7 @@ mod picker;
 mod state;
 mod status;
 
-pub(super) use picker::{SearchedList, hibiki_languages, relay_search_hint};
+pub(super) use picker::{SearchedList, hibiki_languages, relay_choices, relay_search_hint};
 pub(super) use status::{fetch_row, key_missing_badge};
 
 use std::collections::HashMap;
@@ -198,17 +198,6 @@ pub(super) fn opened_now(ui: &Ui, key: &str) -> bool {
     let first = if last + 1 < frame { frame } else { first };
     ui.data_mut(|d| d.insert_temp(id, (first, frame)));
     frame <= first + 1
-}
-
-/// Clavier d'une longue liste, à cette image.
-struct Nav {
-    /// La liste vient de s'ouvrir : la surbrillance part du choix actuel.
-    fresh: bool,
-    /// Le texte cherché a changé : la surbrillance revient en tête.
-    changed: bool,
-    down: usize,
-    up: usize,
-    enter: bool,
 }
 
 /// Comment montrer une ligne de choix.

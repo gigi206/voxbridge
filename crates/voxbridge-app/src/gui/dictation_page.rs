@@ -12,7 +12,9 @@ use voxbridge_core::config::LocalAsr;
 use voxbridge_core::offers::State;
 
 use super::VoxApp;
-use super::chain::{ChainState, Need, Part, SearchedList, Tile, TileKind, relay_search_hint};
+use super::chain::{
+    ChainState, Need, Part, SearchedList, Tile, TileKind, relay_choices, relay_search_hint,
+};
 use super::dictation::Phase;
 use super::languages;
 use super::local_models::LocalModel;
@@ -412,31 +414,20 @@ impl VoxApp {
         // services (Gemini n'écoute qu'en direct : pas en relais), chacun
         // avec « utilisable ». Le relais en place reste montré, grisé, s'il
         // ne l'est plus (clé retirée, service retiré).
-        let mut relays: Vec<(Pick, bool)> = [LocalAsr::Nemotron, LocalAsr::Cohere]
-            .map(|r| (Pick::engine(r.into()), true))
-            .into();
-        relays.extend(
-            cs.offers(Slot::Listen)
-                .into_iter()
-                .filter(|o| matches!(o.pick.engine, EngineId::Service(_)))
-                .map(|o| (o.pick, super::chain::selectable(&o.availability))),
+        let relays = relay_choices(
+            cs.offers(Slot::Listen),
+            listening.as_ref(),
+            current.as_ref(),
+            |p| p.engine.local_asr().is_some() || matches!(p.engine, EngineId::Service(_)),
         );
-        if let Some(c) = &current
-            && !relays.iter().any(|(r, _)| r.same_choice(c))
-        {
-            relays.push((c.clone(), false));
-        }
-        let is_current = |relay: &Pick| current.as_ref().is_some_and(|c| c.same_choice(relay));
-        relays.retain(|(relay, usable)| {
-            (*usable || is_current(relay))
-                && !listening.as_ref().is_some_and(|l| l.same_choice(relay))
-        });
         // Un service peut écouter avec des dizaines de modèles.
         let list = SearchedList {
             key: "relais_dictee",
             hint: relay_search_hint(),
             none: tr!("dictation_page.no_backup_matches"),
             height: 180.0,
+            // Sous la liste des moteurs, qui a le focus.
+            take_focus: false,
         };
         let relays: Vec<(Pick, bool, String, String)> = relays
             .into_iter()
@@ -446,20 +437,30 @@ impl VoxApp {
                 (relay, usable, name, searched)
             })
             .collect();
+        let is_current = |relay: &Pick| current.as_ref().is_some_and(|c| c.same_choice(relay));
         let clicked = list.show(
             ui,
             &relays,
             |(.., searched)| searched.clone(),
-            |ui, (relay, usable, name, _)| {
-                let selected = is_current(relay);
+            |(relay, ..)| is_current(relay),
+            |(_, usable, ..)| *usable,
+            |ui, (relay, usable, name, _), line| {
                 let badge = self.pick_badge(&cs, Slot::Listen, relay);
                 let detail = match relay.engine.local_asr() {
                     Some(LocalAsr::Nemotron) => tr!("dictation_page.the_fastest"),
                     Some(LocalAsr::Cohere) => tr!("dictation_page.more_accurate_more_memory"),
                     None => tr!("dictation_page.the_whole_utterance_sent_on_release"),
                 };
-                let row = kit::choice(ui, selected, name, detail, badge.as_ref(), None, *usable);
-                (row, selected)
+                kit::choice_lit(
+                    ui,
+                    line.selected,
+                    line.lit,
+                    name,
+                    detail,
+                    badge.as_ref(),
+                    None,
+                    *usable,
+                )
             },
         );
         if let Some((relay, ..)) = clicked {

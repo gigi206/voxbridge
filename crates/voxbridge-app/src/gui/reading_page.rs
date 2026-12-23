@@ -15,7 +15,8 @@ use voxbridge_pocket::Language;
 
 use super::VoxApp;
 use super::chain::{
-    ChainState, Need, Part, SearchedList, Tile, TileKind, relay_search_hint, selectable,
+    ChainState, Need, Part, SearchedList, Tile, TileKind, relay_choices, relay_search_hint,
+    selectable,
 };
 use super::languages;
 use super::local_models::{self, LocalModel, voices_for};
@@ -564,10 +565,11 @@ impl VoxApp {
             ui,
             &rows,
             |(_, name, traits, description)| format!("{name} {traits} {description}"),
-            |ui, (id, name, traits, description)| {
-                let row = kit::choice(ui, *id == current, name, traits, None, None, true)
-                    .on_hover_text(description);
-                (row, *id == current)
+            |(id, ..)| *id == current,
+            |_| true,
+            |ui, (_, name, traits, description), line| {
+                kit::choice_lit(ui, line.selected, line.lit, name, traits, None, None, true)
+                    .on_hover_text(description)
             },
         );
         Some(chosen.map(|(id, ..)| id.clone()))
@@ -622,13 +624,16 @@ impl VoxApp {
         }
         let hint = tr!("reading_page.search_a_voice");
         voice_list(key, hint)
-            .show(ui, &listed, String::clone, |ui, voice| {
-                let selected = current.as_deref() == Some(voice.as_str());
-                (
-                    kit::choice(ui, selected, voice, "", None, None, true),
-                    selected,
-                )
-            })
+            .show(
+                ui,
+                &listed,
+                String::clone,
+                |voice| current.as_deref() == Some(voice.as_str()),
+                |_| true,
+                |ui, voice, line| {
+                    kit::choice_lit(ui, line.selected, line.lit, voice, "", None, None, true)
+                },
+            )
             .cloned()
     }
 
@@ -738,40 +743,44 @@ impl VoxApp {
             chosen = Some(None);
         }
         // Les voix des autres services : un service peut en avoir des dizaines.
-        let others: Vec<(Pick, bool, String, String)> = cs
-            .offers(Slot::Voice)
-            .into_iter()
-            .filter(|o| by_service(&o.pick) && o.pick.model.is_some())
-            .filter(|o| !o.pick.same_choice(&step.pick))
-            .map(|o| {
-                let name = self.pick_name(&o.pick);
-                let searched = self.searched(&o.pick);
-                (o.pick, selectable(&o.availability), name, searched)
-            })
-            .collect();
+        let others: Vec<(Pick, bool, String, String)> = relay_choices(
+            cs.offers(Slot::Voice),
+            Some(&step.pick),
+            relay.as_ref(),
+            |p| by_service(p) && p.model.is_some(),
+        )
+        .into_iter()
+        .map(|(pick, usable)| {
+            let name = self.pick_name(&pick);
+            let searched = self.searched(&pick);
+            (pick, usable, name, searched)
+        })
+        .collect();
         let list = SearchedList {
             key: "relais_lecture",
             hint: relay_search_hint(),
             none: tr!("reading_page.no_voice_matches"),
             height: 240.0,
+            take_focus: true,
         };
         let clicked = list.show(
             ui,
             &others,
             |(.., searched)| searched.clone(),
-            |ui, (pick, usable, name, _)| {
+            |(pick, ..)| relay.as_ref().is_some_and(|r| r.same_choice(pick)),
+            |(_, usable, ..)| *usable,
+            |ui, (pick, usable, name, _), line| {
                 let badge = self.pick_badge(&cs, Slot::Voice, pick);
-                let selected = relay.as_ref().is_some_and(|r| r.same_choice(pick));
-                let row = kit::choice(
+                kit::choice_lit(
                     ui,
-                    selected,
+                    line.selected,
+                    line.lit,
                     name,
                     "",
                     badge.as_ref(),
                     None,
-                    selected || *usable,
-                );
-                (row, selected)
+                    line.selected || *usable,
+                )
             },
         );
         if let Some((pick, ..)) = clicked {
@@ -917,12 +926,10 @@ pub(super) fn pocket_voice_list(
         ui,
         &voices,
         |(_, label, detail)| format!("{label} {detail}"),
-        |ui, (voice, label, detail)| {
-            let selected = current == *voice;
-            (
-                kit::choice(ui, selected, label, detail, None, None, true),
-                selected,
-            )
+        |(voice, ..)| current == *voice,
+        |_| true,
+        |ui, (_, label, detail), line| {
+            kit::choice_lit(ui, line.selected, line.lit, label, detail, None, None, true)
         },
     );
     clicked.map(|&(voice, ..)| voice)
@@ -936,6 +943,8 @@ fn voice_list<'a>(key: &'a str, hint: &'a str) -> SearchedList<'a> {
         hint,
         none: tr!("reading_page.no_voice_matches"),
         height: 240.0,
+        // Sous la liste des moteurs, qui a le focus.
+        take_focus: false,
     }
 }
 

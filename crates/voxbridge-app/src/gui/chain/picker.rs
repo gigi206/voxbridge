@@ -9,12 +9,13 @@ use voxbridge_pocket::Language;
 
 use super::status::place_badge;
 use super::{
-    ChainState, Nav, RowView, engine_detail, fixed_part_id, hibiki_version, opened_now, selectable,
+    ChainState, RowView, engine_detail, fixed_part_id, hibiki_version, opened_now, selectable,
     stage_name, stage_role,
 };
 use crate::gui::VoxApp;
 use crate::gui::local_models::{self, LocalModel};
-use crate::gui::text_models::{fold, natural, step};
+use crate::gui::search::Search;
+use crate::gui::text_models::{fold, natural};
 use crate::i18n::{self, tr};
 use crate::icons;
 use crate::kit::{self, Badge};
@@ -23,20 +24,9 @@ use crate::theme::pal;
 /// Au-delà de ce nombre de choix, la liste a un champ de recherche.
 const SEARCH_FROM: usize = 8;
 
-/// Les mots cherchés dans `query`, sans accents ni majuscules.
-fn search_words(query: &str) -> Vec<String> {
-    fold(query).split_whitespace().map(str::to_owned).collect()
-}
-
-/// `text` contient-il chacun des mots cherchés, dans n'importe quel ordre ?
-fn found(words: &[String], text: &str) -> bool {
-    let text = fold(text);
-    words.iter().all(|w| text.contains(w.as_str()))
-}
-
 /// Longue liste de choix d'un menu (voix, relais) : cherchée au-delà de
 /// [`SEARCH_FROM`] lignes, bornée en hauteur ; le choix en place revient en
-/// vue à l'ouverture.
+/// vue à l'ouverture ; les flèches et Entrée quand son champ a le focus.
 pub(in crate::gui) struct SearchedList<'a> {
     /// Nom de la liste : son état et sa recherche.
     pub(in crate::gui) key: &'a str,
@@ -44,107 +34,129 @@ pub(in crate::gui) struct SearchedList<'a> {
     /// Dit quand rien ne correspond à la recherche.
     pub(in crate::gui) none: &'a str,
     pub(in crate::gui) height: f32,
+    /// Seule liste cherchée de sa fenêtre : son champ prend le focus à
+    /// l'ouverture.
+    pub(in crate::gui) take_focus: bool,
+}
+
+/// Ce qu'une ligne est, pour une [`SearchedList`].
+#[derive(Clone, Copy)]
+pub(in crate::gui) struct Line {
+    /// Le choix en place.
+    pub(in crate::gui) selected: bool,
+    /// En surbrillance (flèches du clavier).
+    pub(in crate::gui) lit: bool,
 }
 
 impl SearchedList<'_> {
-    /// `text` : ce que la recherche lit d'un élément ; `row` dessine sa
-    /// ligne et dit si c'est le choix en place. Rend l'élément cliqué.
+    /// `text` : ce que la recherche lit d'un élément ; `selected` : le choix
+    /// en place ; `usable` : les lignes que les flèches parcourent ; `row`
+    /// dessine sa ligne. Rend l'élément cliqué (ou choisi par Entrée).
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::gui) fn show<'t, T>(
         &self,
         ui: &mut Ui,
         items: &'t [T],
         text: impl Fn(&T) -> String,
-        mut row: impl FnMut(&mut Ui, &T) -> (egui::Response, bool),
+        selected: impl Fn(&T) -> bool,
+        usable: impl Fn(&T) -> bool,
+        mut row: impl FnMut(&mut Ui, &T, Line) -> egui::Response,
     ) -> Option<&'t T> {
-        let fresh = opened_now(ui, self.key);
-        let searched = items.len() > SEARCH_FROM;
-        let words = if searched {
-            self.search(ui, fresh)
-        } else {
-            Vec::new()
+        let opened = opened_now(ui, self.key);
+        let search = (items.len() > SEARCH_FROM).then(|| self.search(ui));
+        let shown: Vec<&T> = items
+            .iter()
+            .filter(|item| search.as_ref().is_none_or(|s| s.matches(&text(item))))
+            .collect();
+        let (lit, moved) = match &search {
+            Some(search) => {
+                let order: Vec<usize> = (0..shown.len()).filter(|&i| usable(shown[i])).collect();
+                let start = order.iter().position(|&i| selected(shown[i]));
+                let (at, moved) = search.cursor(ui, order.len(), start);
+                (at.map(|at| order[at]), moved)
+            }
+            None => (None, false),
         };
+        let enter = search.as_ref().is_some_and(Search::enter);
         let mut clicked = None;
         // Cherchée, elle garde sa hauteur pendant la frappe : la fenêtre
         // surgissante qui rapetisse serait replacée ailleurs à chaque lettre.
         egui::ScrollArea::vertical()
             .id_salt(("liste_cherchee", self.key))
-            .auto_shrink([true, !searched])
+            .auto_shrink([true, search.is_none()])
             .max_height(self.height)
             .show(ui, |ui| {
-                let mut any = false;
-                for item in items {
-                    if !found(&words, &text(item)) {
-                        continue;
-                    }
-                    any = true;
-                    let (response, selected) = row(ui, item);
-                    if selected && fresh {
+                for (i, &item) in shown.iter().enumerate() {
+                    let line = Line {
+                        selected: selected(item),
+                        lit: lit == Some(i),
+                    };
+                    let response = row(ui, item, line);
+                    if (line.selected && opened) || (line.lit && moved) {
                         response.scroll_to_me(Some(Align::Center));
                     }
-                    if response.clicked() {
+                    if response.clicked() || (line.lit && enter) {
                         clicked = Some(item);
                     }
                 }
-                if !any {
+                if shown.is_empty() {
                     kit::list_note(ui, self.none);
                 }
             });
         clicked
     }
 
-    /// Le champ de recherche ; les mots cherchés, sans accents ni
-    /// majuscules.
-    fn search(&self, ui: &mut Ui, fresh: bool) -> Vec<String> {
+    fn search(&self, ui: &mut Ui) -> Search {
         let id = ui.id().with(("recherche", self.key));
-        let mut query: String = if fresh {
-            String::new()
-        } else {
-            ui.data(|d| d.get_temp(id)).unwrap_or_default()
-        };
-        egui::Frame::new()
+        let search = egui::Frame::new()
             .inner_margin(Margin::symmetric(10, 2))
             .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut query)
-                        .hint_text(self.hint)
-                        .desired_width(f32::INFINITY),
-                );
-            });
+                Search::show(ui, id, self.take_focus, |ui, query, field| {
+                    ui.add(
+                        egui::TextEdit::singleline(query)
+                            .id(field)
+                            .hint_text(self.hint)
+                            .desired_width(f32::INFINITY),
+                    )
+                })
+            })
+            .inner;
         ui.add_space(4.0);
-        let words = search_words(&query);
-        ui.data_mut(|d| d.insert_temp(id, query));
-        words
+        search
     }
+}
+
+/// Relais d'une étape parmi les choix `offers` que `kind` retient : ceux qui
+/// peuvent servir, et celui en place (`current`) même s'il ne le peut plus
+/// (grisé, ou ajouté s'il n'est plus proposé) ; jamais le choix principal.
+pub(in crate::gui) fn relay_choices(
+    offers: Vec<Offer>,
+    main: Option<&Pick>,
+    current: Option<&Pick>,
+    kind: impl Fn(&Pick) -> bool,
+) -> Vec<(Pick, bool)> {
+    let same = |a: Option<&Pick>, p: &Pick| a.is_some_and(|a| a.same_choice(p));
+    let mut out: Vec<(Pick, bool)> = offers
+        .into_iter()
+        .filter(|o| kind(&o.pick))
+        .map(|o| {
+            let usable = selectable(&o.availability);
+            (o.pick, usable)
+        })
+        .filter(|(pick, usable)| (*usable || same(current, pick)) && !same(main, pick))
+        .collect();
+    if let Some(current) = current
+        && !same(main, current)
+        && !out.iter().any(|(p, _)| p.same_choice(current))
+    {
+        out.push((current.clone(), false));
+    }
+    out
 }
 
 /// Indication de la recherche d'une liste de relais.
 pub(in crate::gui) fn relay_search_hint() -> &'static str {
     tr!("chain.search_a_backup")
-}
-
-/// Surbrillance d'une longue liste de `len` lignes après les touches de
-/// `nav` : `kept` celle d'avant, `start` le choix actuel. Rend la ligne, et
-/// si elle vient de bouger (à amener en vue).
-fn cursor_after(
-    kept: Option<usize>,
-    start: Option<usize>,
-    nav: &Nav,
-    len: usize,
-) -> (Option<usize>, bool) {
-    let mut cursor = if nav.fresh { start } else { kept };
-    if nav.changed {
-        cursor = (len > 0).then_some(0);
-    }
-    let mut moved = false;
-    if nav.down + nav.up > 0 && len > 0 {
-        cursor = Some(match cursor {
-            Some(c) => step(c, len, nav.down, nav.up),
-            // Rien en surbrillance : ↓ allume la première ligne.
-            None => step(0, len, nav.down.saturating_sub(1), nav.up),
-        });
-        moved = true;
-    }
-    (cursor.filter(|&c| c < len), moved)
 }
 
 /// Les seules langues d'Hibiki : du français vers l'anglais. Vrai si
@@ -186,21 +198,21 @@ impl VoxApp {
         let Some(step) = chain.step(slot).cloned() else {
             return;
         };
-        let mut offers: Vec<Offer> = cs
+        let offers: Vec<Offer> = cs
             .world
             .with(|cx| catalog::offers(cs.activity, slot, &chain, &cs.langs, cs.app, cx));
-        offers.retain(|o| selectable(&o.availability) && !o.pick.same_choice(&step.pick));
-        let nav = self.offer_search(ui, ("secours", cs.activity, slot), &mut offers, alone);
         let current = step.backups.first().cloned();
-        let (lit, scroll) = match &nav {
-            Some(nav) => {
-                let order: Vec<&Offer> = offers.iter().collect();
-                let key = ("secours", cs.activity, slot);
-                Self::nav_cursor(ui, key, nav, &order, current.as_ref())
+        let mut relays = relay_choices(offers, Some(&step.pick), current.as_ref(), |_| true);
+        let key = ("secours", cs.activity, slot);
+        let search = self.offer_search(ui, key, &mut relays, |(p, _)| p, alone);
+        let (lit, scroll) = match &search {
+            Some(search) => {
+                let order: Vec<&Pick> = relays.iter().filter(|(_, u)| *u).map(|(p, _)| p).collect();
+                Self::nav_cursor(ui, search, &order, current.as_ref())
             }
             None => (None, false),
         };
-        let enter = nav.as_ref().is_some_and(|n| n.enter);
+        let enter = search.as_ref().is_some_and(Search::enter);
         let mut chosen: Option<Option<Pick>> = None;
         let none = if slot == Slot::Triage {
             tr!("chain.if_the_model_doesnt_answer_the")
@@ -225,19 +237,20 @@ impl VoxApp {
             .id_salt(("secours", slot))
             .max_height(max)
             .show(ui, |ui| {
-                for offer in &offers {
-                    let selected = current.as_ref().is_some_and(|c| c.same_choice(&offer.pick));
-                    let lit = lit.as_ref().is_some_and(|p| p.same_choice(&offer.pick));
-                    let badge = place_badge(&offer.sink);
-                    let name = self.pick_name(&offer.pick);
+                for (pick, usable) in &relays {
+                    let selected = current.as_ref().is_some_and(|c| c.same_choice(pick));
+                    let lit = lit.as_ref().is_some_and(|p| p.same_choice(pick));
+                    let badge = place_badge(&pick.sink(&self.cfg.services));
+                    let name = self.pick_name(pick);
+                    let enabled = *usable || selected;
                     let resp =
-                        kit::choice_lit(ui, selected, lit, &name, "", Some(&badge), None, true);
+                        kit::choice_lit(ui, selected, lit, &name, "", Some(&badge), None, enabled);
                     if (selected && opened) || (lit && scroll) {
                         resp.scroll_to_me(Some(egui::Align::Center));
                     }
                     // Le secours déjà choisi garde ses réglages (son seuil).
                     if (resp.clicked() || (lit && enter)) && !selected {
-                        chosen = Some(Some(offer.pick.clone()));
+                        chosen = Some(Some(pick.clone()));
                     }
                     if selected && lit && enter && alone {
                         ui.close();
@@ -289,104 +302,60 @@ impl VoxApp {
     }
 
     /// Longue liste (modèles de texte) : triée par fournisseur puis par nom
-    /// (« 3b » avant « 14b »), un champ pour la réduire, vidé chaque fois que
-    /// la liste revient à l'écran, et les flèches du clavier tant que ce champ
-    /// a le focus. `take_focus` : seule liste de sa fenêtre, son champ prend
-    /// le focus à l'ouverture. Rien pour une liste courte.
-    fn offer_search(
+    /// (« 3b » avant « 14b »), un champ pour la réduire, et les flèches du
+    /// clavier. `take_focus` : seule liste de sa fenêtre, son champ prend le
+    /// focus à l'ouverture. Rien pour une liste courte.
+    fn offer_search<T>(
         &self,
         ui: &mut Ui,
         key: impl std::hash::Hash + std::fmt::Debug,
-        offers: &mut Vec<Offer>,
+        items: &mut Vec<T>,
+        pick_of: impl Fn(&T) -> &Pick,
         take_focus: bool,
-    ) -> Option<Nav> {
-        if offers.len() <= SEARCH_FROM {
+    ) -> Option<Search> {
+        if items.len() <= SEARCH_FROM {
             return None;
         }
-        offers.sort_by(|a, b| {
-            fold(&self.provider(&a.pick))
-                .cmp(&fold(&self.provider(&b.pick)))
-                .then_with(|| {
-                    natural(
-                        &fold(&self.pick_name(&a.pick)),
-                        &fold(&self.pick_name(&b.pick)),
-                    )
-                })
+        items.sort_by(|a, b| {
+            let (a, b) = (pick_of(a), pick_of(b));
+            fold(&self.provider(a))
+                .cmp(&fold(&self.provider(b)))
+                .then_with(|| natural(&fold(&self.pick_name(a)), &fold(&self.pick_name(b))))
         });
         let id = ui.id().with(("recherche", key));
-        let field_id = id.with("champ");
-        // Pas montrée à l'image d'avant : la fenêtre vient de s'ouvrir.
-        let frame = ui.ctx().cumulative_frame_nr();
-        let seen: Option<u64> = ui.data_mut(|d| d.get_temp(id.with("vue")));
-        let fresh = seen.is_none_or(|f| f + 1 < frame);
-        ui.data_mut(|d| d.insert_temp(id.with("vue"), frame));
-        let mut query: String = if fresh {
-            String::new()
-        } else {
-            ui.data_mut(|d| d.get_temp(id)).unwrap_or_default()
-        };
-        // Les touches vont à la liste dont le champ a le focus, prises avant
-        // lui : il garderait les flèches pour son curseur, et perdrait le
-        // focus sur Entrée.
-        let keys = ui.memory(|m| m.has_focus(field_id));
-        let (down, up, enter) = if keys {
-            ui.input_mut(|i| {
-                (
-                    i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                    i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-                )
-            })
-        } else {
-            (0, 0, false)
-        };
         ui.add_space(4.0);
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut query)
-                .id(field_id)
-                .hint_text(tr!("chain.search_a_model_a_service"))
-                .desired_width(f32::INFINITY),
-        );
-        if fresh && take_focus {
-            field.request_focus();
-        }
+        let search = Search::show(ui, id, take_focus, |ui, query, field| {
+            ui.add(
+                egui::TextEdit::singleline(query)
+                    .id(field)
+                    .hint_text(tr!("chain.search_a_model_a_service"))
+                    .desired_width(f32::INFINITY),
+            )
+        });
         ui.add_space(4.0);
-        let words = search_words(&query);
-        if !words.is_empty() {
-            offers.retain(|o| found(&words, &self.searched(&o.pick)));
-            if offers.is_empty() {
-                kit::hint(ui, &tr!("chain.no_choice_matches", query.trim()));
+        if search.searching() {
+            items.retain(|item| search.matches(&self.searched(pick_of(item))));
+            if items.is_empty() {
+                kit::hint(ui, &tr!("chain.no_choice_matches", search.query().trim()));
             }
         }
-        let changed = field.changed();
-        ui.data_mut(|d| d.insert_temp(id, query));
-        Some(Nav {
-            fresh,
-            changed,
-            down,
-            up,
-            enter,
-        })
+        Some(search)
     }
 
     /// Ligne en surbrillance d'une longue liste (flèches du clavier), parmi
-    /// `order` (les choix possibles, dans l'ordre affiché) ; `scroll` : elle
+    /// `order` (les choix possibles, dans l'ordre affiché) ; vrai si elle
     /// vient de bouger, à amener en vue.
     fn nav_cursor(
-        ui: &mut Ui,
-        key: impl std::hash::Hash + std::fmt::Debug,
-        nav: &Nav,
-        order: &[&Offer],
+        ui: &Ui,
+        search: &Search,
+        order: &[&Pick],
         current: Option<&Pick>,
     ) -> (Option<Pick>, bool) {
-        let id = ui.id().with(("curseur", key));
-        let kept: Option<usize> = ui.data_mut(|d| d.get_temp(id)).flatten();
         let start = order
             .iter()
-            .position(|o| current.is_some_and(|c| c.same_choice(&o.pick)));
-        let (cursor, scroll) = cursor_after(kept, start, nav, order.len());
-        ui.data_mut(|d| d.insert_temp(id, cursor));
-        (cursor.map(|c| order[c].pick.clone()), scroll)
+            .position(|p| current.is_some_and(|c| c.same_choice(p)));
+        let (cursor, moved) = search.cursor(ui, order.len(), start);
+        (cursor.map(|c| order[c].clone()), moved)
     }
 
     /// `top` : ce que la page met sous le titre, avant les choix ;
@@ -471,25 +440,25 @@ impl VoxApp {
                     || current.is_some_and(|c| c.same_choice(&o.pick)))
         });
         let long = offers.len() > SEARCH_FROM;
-        let nav = self.offer_search(ui, id, &mut offers, opened);
+        let search = self.offer_search(ui, id, &mut offers, |o| &o.pick, opened);
         let (local, online): (Vec<&Offer>, Vec<&Offer>) = offers
             .iter()
             // Rangé d'après où partent les données (un serveur à soi peut
             // tourner sur cet ordinateur), comme sa pastille.
             .partition(|o| o.sink == Sink::Local);
-        let (lit, scroll) = match &nav {
-            Some(nav) => {
-                let order: Vec<&Offer> = local
+        let (lit, scroll) = match &search {
+            Some(search) => {
+                let order: Vec<&Pick> = local
                     .iter()
                     .chain(&online)
-                    .copied()
                     .filter(|o| selectable(&o.availability))
+                    .map(|o| &o.pick)
                     .collect();
-                Self::nav_cursor(ui, id, nav, &order, current)
+                Self::nav_cursor(ui, search, &order, current)
             }
             None => (None, false),
         };
-        let enter = nav.as_ref().is_some_and(|n| n.enter);
+        let enter = search.as_ref().is_some_and(Search::enter);
         let shown = egui::ScrollArea::vertical()
             .id_salt(id)
             .max_height(max_height(long))
@@ -666,77 +635,115 @@ impl VoxApp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_search_wants_every_word_in_any_order_without_accents() {
-        let words = search_words("  Fran ESTEL ");
-        assert_eq!(words, ["fran", "estel"]);
-        assert!(found(&words, "Estelle · français"));
-        assert!(!found(&words, "Estelle · anglais"));
-        assert!(found(&search_words("é"), "voix grave, éteinte"));
-        assert!(found(
-            &search_words("kokoro openrouter"),
-            "hexgrad/kokoro-82m · openrouter openrouter.ai"
-        ));
-        assert!(!found(
-            &search_words("kokoro google"),
-            "hexgrad/kokoro-82m · openrouter"
-        ));
-        // Rien de cherché : tout reste.
-        assert!(found(&search_words(" "), "n'importe quoi"));
+    fn offer(id: &str, availability: Availability) -> Offer {
+        Offer {
+            pick: Pick::new(EngineId::Service("s".into()), Some(id.into())),
+            sink: Sink::Local,
+            availability,
+            changes: Vec::new(),
+        }
     }
 
-    /// Flèches d'une longue liste : à l'ouverture, la surbrillance part du
-    /// choix actuel ; une recherche la ramène en tête ; elle s'arrête aux
-    /// deux bouts ; sans rien d'allumé, ↓ allume la première ligne.
+    /// Le relais en place reste montré quand il ne peut plus servir, même
+    /// quand il n'est plus proposé ; le choix principal n'est jamais relais.
     #[test]
-    fn the_lit_row_follows_the_keys() {
-        let nav = |fresh, changed, down, up| Nav {
-            fresh,
-            changed,
-            down,
-            up,
-            enter: false,
+    fn the_relay_in_place_stays_listed() {
+        let model = |id: &str| Pick::new(EngineId::Service("s".into()), Some(id.into()));
+        let gone = Availability::Model(voxbridge_core::offers::State::Refused);
+        let offers = vec![
+            offer("main", Availability::Ready),
+            offer("good", Availability::Ready),
+            offer("refused", gone.clone()),
+        ];
+        let ids = |current: &str| -> Vec<(String, bool)> {
+            relay_choices(
+                offers.clone(),
+                Some(&model("main")),
+                Some(&model(current)),
+                |_| true,
+            )
+            .into_iter()
+            .map(|(p, usable)| (p.model.unwrap_or_default(), usable))
+            .collect()
         };
-        // Ouverture sur le 3e choix, rien d'appuyé : il est allumé, sans défiler.
+        assert_eq!(ids("good"), [("good".into(), true)]);
         assert_eq!(
-            cursor_after(Some(7), Some(2), &nav(true, false, 0, 0), 10),
-            (Some(2), false)
-        );
-        // Ensuite la ligne gardée compte, plus le choix actuel.
-        assert_eq!(
-            cursor_after(Some(5), Some(2), &nav(false, false, 1, 0), 10),
-            (Some(6), true)
+            ids("refused"),
+            [("good".into(), true), ("refused".into(), false)]
         );
         assert_eq!(
-            cursor_after(Some(9), None, &nav(false, false, 3, 0), 10),
-            (Some(9), true)
+            ids("removed"),
+            [("good".into(), true), ("removed".into(), false)]
         );
-        assert_eq!(
-            cursor_after(Some(1), None, &nav(false, false, 0, 4), 10),
-            (Some(0), true)
-        );
-        // Recherche tapée : en tête ; liste vide : rien.
-        assert_eq!(
-            cursor_after(Some(5), None, &nav(false, true, 0, 0), 4),
-            (Some(0), false)
-        );
-        assert_eq!(
-            cursor_after(Some(5), None, &nav(false, true, 1, 0), 0),
-            (None, false)
-        );
-        // Aucun choix actuel dans la liste : ↓ allume la première, ↓↓ la deuxième.
-        assert_eq!(
-            cursor_after(None, None, &nav(true, false, 1, 0), 10),
-            (Some(0), true)
-        );
-        assert_eq!(
-            cursor_after(None, None, &nav(false, false, 2, 0), 10),
-            (Some(1), true)
-        );
-        // Liste réduite sous la ligne gardée : plus rien d'allumé.
-        assert_eq!(
-            cursor_after(Some(8), None, &nav(false, false, 0, 0), 3),
-            (None, false)
-        );
+        assert_eq!(ids("main"), [("good".into(), true)]);
+    }
+
+    /// Une liste cherchée se parcourt au clavier : ↓ saute les lignes
+    /// grisées, Entrée choisit.
+    #[test]
+    fn a_searched_list_is_picked_with_the_keyboard() {
+        let items: Vec<String> = (0..12).map(|i| format!("voix {i}")).collect();
+        let list = SearchedList {
+            key: "essai",
+            hint: "",
+            none: "",
+            height: 400.0,
+            take_focus: true,
+        };
+        let pick = |events: Vec<Vec<egui::Event>>| -> Option<String> {
+            let ctx = egui::Context::default();
+            let mut picked = None;
+            for events in events {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let chosen = list.show(
+                        ui,
+                        &items,
+                        String::clone,
+                        |v| v == "voix 1",
+                        |v| v != "voix 2",
+                        |ui, v, line| {
+                            kit::choice_lit(ui, line.selected, line.lit, v, "", None, None, true)
+                        },
+                    );
+                    picked = picked.take().or(chosen.cloned());
+                });
+                output.textures_delta.clear();
+            }
+            picked
+        };
+        let key = |key| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        let open = || vec![vec![], vec![]];
+        let down_enter = [
+            open(),
+            vec![key(egui::Key::ArrowDown), key(egui::Key::Enter)],
+        ]
+        .concat();
+        // Parti de « voix 1 », la suivante utilisable est « voix 3 ».
+        assert_eq!(pick(down_enter).as_deref(), Some("voix 3"));
+        let searched = [
+            open(),
+            vec![
+                vec![egui::Event::Text("voix 1".into())],
+                key(egui::Key::Enter),
+            ],
+        ]
+        .concat();
+        assert_eq!(pick(searched).as_deref(), Some("voix 1"));
     }
 }
