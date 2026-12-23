@@ -204,15 +204,29 @@ impl IncomingSession {
                 self.redirected.retain(|id, _| apps.contains(id));
                 for id in apps {
                     if let Entry::Vacant(slot) = self.redirected.entry(id) {
-                        let before = targets.get(&id).filter(|t| &t.value != serial);
+                        // Notre sortie n'est jamais « la cible d'avant » : un
+                        // WirePlumber redémarré peut l'avoir reposée lui-même.
+                        let before = targets
+                            .get(&id)
+                            .filter(|t| &t.value != serial && t.value != REDIRECT_SINK);
                         slot.insert(before.cloned());
                         // État écrit avant la redirection : un plantage reste réparable.
                         save_redirect_state(serial, &self.redirected);
-                        metadata.set_property(id, "target.object", Some("Spa:Id"), Some(serial));
+                        redirect(metadata, id, serial);
                     }
                 }
             }
             CaptureMethod::DirectLinks => self.links.sync(core, &apps, nodes, ports),
+        }
+    }
+
+    /// Repose les redirections dans une nouvelle métadonnée `default` ; les
+    /// cibles d'avant sont gardées.
+    pub(crate) fn redirect_again(&self, metadata: &pw::metadata::Metadata) {
+        if let Some(serial) = &self.sink_serial {
+            for &id in self.redirected.keys() {
+                redirect(metadata, id, serial);
+            }
         }
     }
 
@@ -251,6 +265,11 @@ impl IncomingSession {
 }
 
 // ---------------------------------------------------------------- flux
+
+/// Envoie le flux `id` vers le nœud de numéro de série `serial`.
+fn redirect(metadata: &pw::metadata::Metadata, id: u32, serial: &str) {
+    metadata.set_property(id, "target.object", Some("Spa:Id"), Some(serial));
+}
 
 fn group_props(name: &str, media_category: &str) -> pw::properties::PropertiesBox {
     properties! {

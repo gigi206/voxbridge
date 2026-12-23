@@ -439,11 +439,19 @@ fn connect_audio(side: Side, pw: &SharedPw, audio: PendingAudio) -> Result<FlowS
 }
 
 fn stop_audio(side: Side, pw: &SharedPw) {
-    let pw = lock(pw);
-    let _ = match side {
-        Side::Outgoing => pw.stop_outgoing(),
-        Side::Incoming => pw.stop_incoming(),
-    };
+    match side {
+        Side::Outgoing => {
+            let _ = lock(pw).stop_outgoing();
+        }
+        Side::Incoming => {
+            // Verrou rendu avant d'attendre : « Arrêter la lecture » le prend
+            // depuis la fenêtre.
+            let pending = lock(pw).stop_incoming();
+            if let Ok(pending) = pending {
+                let _ = pending.wait();
+            }
+        }
+    }
 }
 
 fn build_engine(

@@ -189,6 +189,13 @@ impl PwThread {
     }
 
     fn request<T>(&self, make: impl FnOnce(mpsc::Sender<T>) -> Command) -> Result<T, AudioError> {
+        self.send(make)?.wait()
+    }
+
+    fn send<T>(
+        &self,
+        make: impl FnOnce(mpsc::Sender<T>) -> Command,
+    ) -> Result<Pending<T>, AudioError> {
         if self.is_lost() {
             return Err(AudioError::Lost);
         }
@@ -196,22 +203,10 @@ impl PwThread {
         self.tx
             .send(make(reply))
             .map_err(|_| AudioError::ThreadGone)?;
-        // Par tranches : une perte de connexion pendant l'attente répond tout
-        // de suite (la commande resterait sinon sans réponse jusqu'au délai).
-        let deadline = Instant::now() + REPLY_TIMEOUT;
-        loop {
-            match response.recv_timeout(Duration::from_millis(100)) {
-                Ok(value) => return Ok(value),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(AudioError::ThreadGone),
-                Err(mpsc::RecvTimeoutError::Timeout) if self.is_lost() => {
-                    return Err(AudioError::Lost);
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
-                    return Err(AudioError::ThreadGone);
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-        }
+        Ok(Pending {
+            response,
+            lost: self.lost.clone(),
+        })
     }
 
     pub fn list_nodes(&self) -> Result<Vec<NodeInfo>, AudioError> {
@@ -390,8 +385,39 @@ impl PwThread {
     }
 
     /// Arrête le flux entrant ; les applications redirigées retrouvent leur routage.
-    pub fn stop_incoming(&self) -> Result<(), AudioError> {
-        self.request(Command::StopIncoming)
+    /// La réponse n'arrive qu'une fois l'application remise sur sa sortie
+    /// (jusqu'à 2 s) : à attendre sans retenir ce `PwThread`, dont la
+    /// fenêtre a besoin.
+    pub fn stop_incoming(&self) -> Result<Pending<()>, AudioError> {
+        self.send(Command::StopIncoming)
+    }
+}
+
+/// Réponse d'une commande déjà envoyée.
+#[must_use]
+pub struct Pending<T> {
+    response: mpsc::Receiver<T>,
+    lost: Arc<AtomicBool>,
+}
+
+impl<T> Pending<T> {
+    pub fn wait(self) -> Result<T, AudioError> {
+        // Par tranches : une perte de connexion pendant l'attente répond tout
+        // de suite (la commande resterait sinon sans réponse jusqu'au délai).
+        let deadline = Instant::now() + REPLY_TIMEOUT;
+        loop {
+            match self.response.recv_timeout(Duration::from_millis(100)) {
+                Ok(value) => return Ok(value),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(AudioError::ThreadGone),
+                Err(mpsc::RecvTimeoutError::Timeout) if self.lost.load(Ordering::Relaxed) => {
+                    return Err(AudioError::Lost);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                    return Err(AudioError::ThreadGone);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 }
 
@@ -721,6 +747,9 @@ fn run(
                     let Ok(meta) = reg.bind::<pw::metadata::Metadata, _>(global) else {
                         return;
                     };
+                    // Ses cibles arrivent par les événements qui suivent ; celles
+                    // d'une précédente n'existent plus.
+                    g.borrow_mut().targets.clear();
                     let g = g.clone();
                     let listener = meta
                         .add_listener_local()
@@ -751,6 +780,11 @@ fn run(
                             0
                         })
                         .register();
+                    // Nouvelle métadonnée (WirePlumber redémarré) : nos cibles
+                    // posées dans la précédente sont perdues.
+                    if let Some(s) = sess.borrow().as_ref() {
+                        s.redirect_again(&meta);
+                    }
                     *m.borrow_mut() = Some((meta, listener));
                 }
                 ObjectType::Link => {

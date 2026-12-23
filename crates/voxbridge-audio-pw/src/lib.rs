@@ -17,5 +17,5 @@ pub use app_capture::AppCaptureStats;
 pub use incoming::{IncomingSetup, IncomingStats, REDIRECT_SINK, redirect_state_file};
 pub use mic::CaptureStats;
 pub use speech::SpeechStats;
-pub use thread::{AudioError, NodeInfo, PwThread};
+pub use thread::{AudioError, NodeInfo, Pending, PwThread};
 pub use virtual_mic::PlayoutCounters;
