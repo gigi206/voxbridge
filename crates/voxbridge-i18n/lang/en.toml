@@ -1356,11 +1356,11 @@ unreadable_answer_from_the_service = "unreadable answer from the service"
 
 [settings]
 configuration_folder_not_found = "configuration folder not found"
-unreadable_settings_taken_from = "{NEW} unreadable ({e}): settings taken from {OLD}"
 settings_written_by_a_newer_version = "Settings written by a newer version of voxbridge: read, but no change will be saved."
 written_by_a_newer_version_of = "{NEW} written by a newer version of voxbridge, unreadable here ({why}): settings taken from {OLD}, file left as is; no change will be saved."
 old_file_kept_in = "old file kept in {backup}"
-old_file_not_set_aside = "old file not set aside: {e}"
+old_file_not_set_aside = "old file not set aside ({e}): no change will be saved"
+unreadable_settings_not_saved = "{NEW} unreadable and not set aside: nothing is saved, so as not to overwrite it"
 file_left_as_is = "file left as is"
 unreadable_settings_taken_from_2 = "{NEW} unreadable ({why}): settings taken from {OLD}; {kept}"
 unreadable_default_settings = "{OLD} unreadable ({e}): default settings"

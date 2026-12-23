@@ -1356,11 +1356,11 @@ unreadable_answer_from_the_service = "resposta ilegível do serviço"
 
 [settings]
 configuration_folder_not_found = "pasta de configuração não encontrada"
-unreadable_settings_taken_from = "{NEW} ilegível ({e}): configurações obtidas de {OLD}"
 settings_written_by_a_newer_version = "Configurações escritas por uma versão mais nova do voxbridge: lidas, mas nenhuma alteração será salva."
 written_by_a_newer_version_of = "{NEW} escrito por uma versão mais nova do voxbridge, ilegível aqui ({why}): configurações obtidas de {OLD}, arquivo mantido como está; nenhuma alteração será salva."
 old_file_kept_in = "arquivo antigo guardado em {backup}"
-old_file_not_set_aside = "arquivo antigo não pôde ser separado: {e}"
+old_file_not_set_aside = "arquivo antigo não pôde ser separado ({e}): nenhuma alteração será salva"
+unreadable_settings_not_saved = "{NEW} ilegível e não separado: nada é salvo, para não sobrescrevê-lo"
 file_left_as_is = "arquivo mantido como está"
 unreadable_settings_taken_from_2 = "{NEW} ilegível ({why}): configurações obtidas de {OLD}; {kept}"
 unreadable_default_settings = "{OLD} ilegível ({e}): configurações padrão"

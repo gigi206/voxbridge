@@ -1358,11 +1358,11 @@ unreadable_answer_from_the_service = "服务的响应无法读取"
 
 [settings]
 configuration_folder_not_found = "找不到配置文件夹"
-unreadable_settings_taken_from = "无法读取 {NEW}（{e}）：已沿用 {OLD} 中的设置"
 settings_written_by_a_newer_version = "设置由较新版本的 voxbridge 写入：已读取，但不会保存任何更改。"
 written_by_a_newer_version_of = "{NEW} 由较新版本的 voxbridge 写入，此处无法读取（{why}）：已沿用 {OLD} 中的设置，文件保持原样；不会保存任何更改。"
 old_file_kept_in = "旧文件保存在 {backup}"
-old_file_not_set_aside = "旧文件未能另存：{e}"
+old_file_not_set_aside = "旧文件未能另存（{e}）：更改将不会保存"
+unreadable_settings_not_saved = "无法读取 {NEW}，也未能另存：为避免覆盖，不保存任何内容"
 file_left_as_is = "文件保持原样"
 unreadable_settings_taken_from_2 = "无法读取 {NEW}（{why}）：已沿用 {OLD} 中的设置；{kept}"
 unreadable_default_settings = "无法读取 {OLD}（{e}）：使用默认设置"

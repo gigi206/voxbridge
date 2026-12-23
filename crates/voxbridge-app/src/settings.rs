@@ -56,17 +56,37 @@ impl Live {
     }
 }
 
+/// Ce qui interdit de réécrire `settings.toml`.
+#[derive(Debug, Clone, Copy)]
+enum Frozen {
+    /// Écrit par une version plus récente.
+    Newer,
+    /// Illisible, et resté en place : l'écrire le perdrait.
+    Unreadable,
+}
+
 /// Ce qu'il faut garder entre deux enregistrements.
 pub struct Stored {
     /// Chaînes telles que lues ou enregistrées.
     chains: Chains,
-    /// Fichier d'une version plus récente : jamais réécrit.
-    newer: bool,
+    /// Pourquoi le fichier ne doit pas être réécrit ; aucun : il s'écrit.
+    frozen: Option<Frozen>,
     /// Profil actif de chaque activité (nom écrit dans le fichier).
     active: Active,
 }
 
 impl Stored {
+    /// Refuse de réécrire un fichier qui doit rester tel quel.
+    fn check_writable(&self) -> Result<(), String> {
+        match self.frozen {
+            None => Ok(()),
+            Some(Frozen::Newer) => {
+                Err(tr!("settings.settings_written_by_a_newer_version_2").into())
+            }
+            Some(Frozen::Unreadable) => Err(tr!("settings.unreadable_settings_not_saved")),
+        }
+    }
+
     /// Profil actif de `activity` ; aucun : ses réglages n'ont pas de nom.
     pub fn profile(&self, activity: Activity) -> Option<&str> {
         self.active.get(activity)
@@ -83,7 +103,7 @@ pub fn load() -> (Live, Stored, Option<String>) {
             Live::default(),
             Stored {
                 chains: Chains::default(),
-                newer: false,
+                frozen: None,
                 active: Active::default(),
             },
             None,
@@ -116,10 +136,11 @@ fn dir() -> Result<PathBuf, String> {
 fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
     let path = dir.join(NEW);
     let mut warnings = Vec::new();
+    let mut left_unread = false;
     let settings = match std::fs::read_to_string(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => migrate(dir, &mut warnings),
         Err(e) => {
-            warnings.push(tr!("settings.unreadable_settings_taken_from"));
+            left_unread = keep_unreadable(&path, set_aside, &e.to_string(), &mut warnings);
             migrate(dir, &mut warnings)
         }
         Ok(text) => match file::from_text(&text) {
@@ -140,20 +161,7 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
                 }
             }
             Err(e) => {
-                let kept = if set_aside {
-                    let backup = dir.join(format!("{NEW}.bak"));
-                    match std::fs::rename(&path, &backup) {
-                        Ok(()) => {
-                            let backup = backup.display();
-                            tr!("settings.old_file_kept_in")
-                        }
-                        Err(e) => tr!("settings.old_file_not_set_aside"),
-                    }
-                } else {
-                    tr!("settings.file_left_as_is").to_owned()
-                };
-                let why = e.message();
-                warnings.push(tr!("settings.unreadable_settings_taken_from_2"));
+                left_unread = keep_unreadable(&path, set_aside, e.message(), &mut warnings);
                 migrate(dir, &mut warnings)
             }
         },
@@ -161,7 +169,11 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
     warnings.extend(describe(&settings));
     let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
     let stored = Stored {
-        newer: settings.newer(),
+        frozen: if settings.newer() {
+            Some(Frozen::Newer)
+        } else {
+            left_unread.then_some(Frozen::Unreadable)
+        },
         chains: settings.chains.clone(),
         active: settings.active.clone(),
     };
@@ -170,6 +182,41 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
         chains: settings.chains,
     };
     (live, stored, warning)
+}
+
+/// Un `settings.toml` qui ne se lit pas : mis de côté si `set_aside`, sans
+/// écraser une copie précédente, et dit dans `warnings`. Vrai : il est resté
+/// en place, rien ne doit s'écrire par-dessus.
+fn keep_unreadable(path: &Path, set_aside: bool, why: &str, warnings: &mut Vec<String>) -> bool {
+    let (kept, left) = if set_aside {
+        match free_backup(path).and_then(|to| std::fs::rename(path, &to).map(|()| to)) {
+            Ok(to) => {
+                let backup = to.display();
+                (tr!("settings.old_file_kept_in"), false)
+            }
+            Err(e) => (tr!("settings.old_file_not_set_aside"), true),
+        }
+    } else {
+        (tr!("settings.file_left_as_is").to_owned(), true)
+    };
+    warnings.push(tr!("settings.unreadable_settings_taken_from_2"));
+    left
+}
+
+/// `settings.toml.bak`, puis `.bak2`… : le premier nom libre.
+fn free_backup(path: &Path) -> io::Result<PathBuf> {
+    (1..100)
+        .map(|n| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(if n == 1 {
+                ".bak".to_owned()
+            } else {
+                format!(".bak{n}")
+            });
+            PathBuf::from(name)
+        })
+        .find(|p| p.symlink_metadata().is_err())
+        .ok_or_else(|| io::ErrorKind::AlreadyExists.into())
 }
 
 /// Réglages repris de `config.toml`, sans rien y toucher.
@@ -227,9 +274,7 @@ fn save_to(
     chains: &Chains,
     stored: &mut Stored,
 ) -> Result<(), String> {
-    if stored.newer {
-        return Err(newer_settings().into());
-    }
+    stored.check_writable()?;
     // Les chaînes suivent `cfg` même si l'écriture échoue : le prochain
     // enregistrement part de là.
     stored.chains = stored.chains.refresh(before, cfg);
@@ -237,10 +282,6 @@ fn save_to(
         *stored.chains.get_mut(activity) = chains.get(activity).clone();
     }
     write_settings(dir, cfg, &stored.chains, &stored.active)
-}
-
-fn newer_settings() -> &'static str {
-    tr!("settings.settings_written_by_a_newer_version_2")
 }
 
 fn write_settings(
@@ -372,9 +413,7 @@ impl ProfileStore {
 
     /// Dossier où écrire, si rien ne l'empêche.
     fn writable(&self, stored: &Stored) -> Result<PathBuf, String> {
-        if stored.newer {
-            return Err(newer_settings().into());
-        }
+        stored.check_writable()?;
         if let Some(why) = &self.locked {
             return Err(why.clone());
         }
@@ -468,7 +507,7 @@ impl ProfileStore {
         write_settings(&dir, &target.cfg, &target.chains, &active)?;
         *stored = Stored {
             chains: target.chains.clone(),
-            newer: false,
+            frozen: None,
             active,
         };
         // Seulement ce qui touche l'activité changée : le reste a été dit au
@@ -653,6 +692,49 @@ mod tests {
             std::fs::read_to_string(dir.join("settings.toml.bak")).unwrap(),
             "[outgoing\nmic = 3"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Un seul octet hors UTF-8 (un « é » en Latin-1) : mis de côté comme une
+    /// erreur de syntaxe, sans écraser une copie précédente.
+    #[test]
+    fn settings_that_are_not_utf8_are_set_aside() {
+        let dir = temp_dir("settings-latin1");
+        write_old(&dir, &old_config());
+        let bytes = b"# r\xe9glages\nversion = 1\n";
+        std::fs::write(dir.join(NEW), bytes).unwrap();
+        std::fs::write(dir.join(format!("{NEW}.bak")), "plus ancienne").unwrap();
+        let (live, mut stored, warning) = load_from(&dir, true);
+        assert_eq!(live.cfg, old_config());
+        assert!(warning.unwrap().contains("settings.toml.bak2"));
+        let kept = std::fs::read(dir.join(format!("{NEW}.bak2"))).unwrap();
+        assert_eq!(kept, bytes);
+        let older = std::fs::read_to_string(dir.join(format!("{NEW}.bak"))).unwrap();
+        assert_eq!(older, "plus ancienne");
+        save_to(&dir, &live.cfg, &live.cfg, &live.chains, &mut stored).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Mise de côté impossible (plus aucun nom libre) : le fichier reste, et
+    /// rien ne s'écrit par-dessus.
+    #[test]
+    fn settings_that_cannot_be_set_aside_are_never_overwritten() {
+        let dir = temp_dir("settings-fige");
+        write_old(&dir, &old_config());
+        let text = "[outgoing\nmic = 3";
+        std::fs::write(dir.join(NEW), text).unwrap();
+        std::fs::write(dir.join(format!("{NEW}.bak")), "").unwrap();
+        for n in 2..100 {
+            std::fs::write(dir.join(format!("{NEW}.bak{n}")), "").unwrap();
+        }
+        let (live, mut stored, warning) = load_from(&dir, true);
+        assert!(
+            warning
+                .unwrap()
+                .contains("aucun changement ne sera enregistré")
+        );
+        assert!(save_to(&dir, &live.cfg, &live.cfg, &live.chains, &mut stored).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(NEW)).unwrap(), text);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -867,7 +949,7 @@ mod tests {
         // Réglages plus récents : rien non plus.
         let mut store = load_profiles_from(dir.clone());
         store.locked = None;
-        stored.newer = true;
+        stored.frozen = Some(Frozen::Newer);
         assert!(
             store
                 .create(a, "C", &live.cfg, &live.chains, &mut stored)
