@@ -65,15 +65,29 @@ pub fn try_model(
     key: Option<&str>,
     m: &ServiceModel,
 ) -> ServiceModel {
+    let mut unread = None;
     let listed = match protocol {
         TriageProtocol::Chat => {
             let mut all = catalog(protocol, base_url, key, None).unwrap_or_default();
-            all.extend(audio_catalogs(base_url, key));
+            let (audio, why) = audio_catalogs(base_url, key);
+            all.extend(audio);
+            unread = why;
             all.into_iter()
                 .find(|l| l.audio.is_some() && (l.id == m.id || m.aliases.contains(&l.id)))
         }
         _ => None,
     };
+    // Liste illisible : un modèle d'écoute ou de voix ne s'essaie pas comme un
+    // modèle de texte (un appel pour rien, et sa capacité perdue).
+    if listed.is_none()
+        && let Some(why) = unread
+        && audio_model(m)
+    {
+        return ServiceModel {
+            error: why,
+            ..m.clone()
+        };
+    }
     match listed {
         Some(l) => ServiceModel {
             capability: l.audio.unwrap_or_default(),
@@ -106,7 +120,7 @@ fn trial(
             m.refused = true;
             m.error = why;
         }
-        Err(Failure::Other(e)) => m.error = e,
+        Err(Failure::Rejected(e) | Failure::Other(e)) => m.error = e,
     }
     m
 }
@@ -138,6 +152,9 @@ pub struct Discovery {
     /// Modèles que le service dit sans conversation, ni d'écoute ni de voix
     /// (plongements, OCR…), pas essayés ni gardés.
     pub without_chat: usize,
+    /// Pourquoi une liste d'écoute ou de voix n'a pas été lue : des modèles
+    /// peuvent manquer ([`keep_audio`]).
+    pub audio_unread: Option<String>,
 }
 
 /// « Tester et découvrir » : liste des modèles (passerelle), alias regroupés,
@@ -153,13 +170,17 @@ pub fn discover(
     typed: Option<&str>,
 ) -> Result<Discovery, String> {
     let typed = typed.map(str::trim).filter(|m| !m.is_empty());
+    let listing = || catalog(protocol, base_url, key, None).map_err(|e| e.to_string());
+    let mut audio_unread = None;
     let (mut models, without_chat) = match protocol {
         TriageProtocol::Chat => {
-            let mut listed = catalog(protocol, base_url, key, None)?;
-            listed.extend(audio_catalogs(base_url, key));
+            let mut listed = listing()?;
+            let (audio, unread) = audio_catalogs(base_url, key);
+            listed.extend(audio);
+            audio_unread = unread;
             group(listed)
         }
-        TriageProtocol::Anthropic => group(catalog(protocol, base_url, key, None)?),
+        TriageProtocol::Anthropic => group(listing()?),
         TriageProtocol::SystemOne => (Vec::new(), 0),
     };
     if let Some(m) = typed.filter(|m| {
@@ -187,6 +208,7 @@ pub fn discover(
         errors: Vec::new(),
         untested: 0,
         without_chat,
+        audio_unread,
     };
     // L'écoute et la voix sont reconnues à la liste : seuls les autres
     // modèles s'essaient (un appel chacun).
@@ -355,29 +377,47 @@ fn group(listed: Vec<Listed>) -> (Vec<ServiceModel>, usize) {
 /// test de la liste, qui refuse les redirections.
 #[cfg(test)]
 fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
-    let listed = catalog(TriageProtocol::Chat, base_url, key, None)?;
+    let listed = catalog(TriageProtocol::Chat, base_url, key, None).map_err(|e| e.to_string())?;
     Ok(listed.into_iter().map(|m| m.id).collect())
 }
 
 /// Modèles d'écoute et de voix que le service ne met pas dans sa liste
 /// ordinaire (OpenRouter : `?output_modalities=transcription|speech`). Un
 /// service qui ignore le filtre renvoie sa liste : seuls les modèles qui se
-/// disent d'écoute ou de voix sont gardés ; une erreur ne compte pas.
-fn audio_catalogs(base_url: &str, key: Option<&str>) -> Vec<Listed> {
-    ["transcription", "speech"]
-        .into_iter()
-        .filter_map(|m| {
-            catalog(
-                TriageProtocol::Chat,
-                base_url,
-                key,
-                Some(("output_modalities", m)),
-            )
-            .ok()
+/// disent d'écoute ou de voix sont gardés. Avec eux, pourquoi une liste n'a
+/// pas pu être lue (un filtre que le service rejette n'est pas un échec).
+fn audio_catalogs(base_url: &str, key: Option<&str>) -> (Vec<Listed>, Option<String>) {
+    let mut found = Vec::new();
+    let mut unread = None;
+    for modality in ["transcription", "speech"] {
+        let filter = Some(("output_modalities", modality));
+        match catalog(TriageProtocol::Chat, base_url, key, filter) {
+            Ok(listed) => found.extend(listed.into_iter().filter(|l| l.audio.is_some())),
+            Err(Failure::Rejected(_)) => {}
+            Err(e) => unread = Some(e.to_string()),
+        }
+    }
+    (found, unread)
+}
+
+fn audio_model(m: &ServiceModel) -> bool {
+    matches!(m.capability, Capability::Transcription | Capability::Speech)
+}
+
+/// Remet dans `found` les modèles d'écoute et de voix de `known` qu'une liste
+/// illisible n'a pas rendus.
+pub fn keep_audio(found: &mut Vec<ServiceModel>, known: &[ServiceModel]) {
+    let lost: Vec<ServiceModel> = known
+        .iter()
+        .filter(|k| audio_model(k))
+        .filter(|k| {
+            !found
+                .iter()
+                .any(|f| f.id == k.id || f.aliases.contains(&k.id) || k.aliases.contains(&f.id))
         })
-        .flatten()
-        .filter(|l| l.audio.is_some())
-        .collect()
+        .cloned()
+        .collect();
+    found.extend(lost);
 }
 
 /// `GET <adresse>/models`, avec un filtre éventuel.
@@ -386,7 +426,7 @@ fn catalog(
     base_url: &str,
     key: Option<&str>,
     filter: Option<(&str, &str)>,
-) -> Result<Vec<Listed>, String> {
+) -> Result<Vec<Listed>, Failure> {
     let mut url = format!("{}/models", base_url.trim().trim_end_matches('/'));
     if protocol == TriageProtocol::Anthropic {
         // Liste par pages de 20 sinon.
@@ -396,11 +436,10 @@ fn catalog(
     }
     let body = Client::new(protocol, key.map(str::to_owned), DISCOVER_TIMEOUT)
         .get(&url)
-        .and_then(Answer::json)
-        .map_err(|e| e.to_string())?;
+        .and_then(Answer::json)?;
     let models = body["data"]
         .as_array()
-        .ok_or_else(|| tr!("services_discovery.no_model_list").to_owned())?;
+        .ok_or_else(|| Failure::Other(tr!("services_discovery.no_model_list").to_owned()))?;
     Ok(models
         .iter()
         .filter_map(|m| {
@@ -450,6 +489,43 @@ mod tests {
     /// sans modèle d'écoute ni de voix (listes filtrées : 404).
     fn serve_seq(responses: Vec<Vec<u8>>) -> String {
         testing::serve_routes(responses, vec![("output_modalities", not_found())]).0
+    }
+
+    /// Liste filtrée en panne : signalé, et les modèles d'écoute et de voix
+    /// connus restent ; un filtre que le service rejette n'est pas une panne.
+    #[test]
+    fn an_unread_audio_list_keeps_the_known_models() {
+        let listing = || {
+            http(
+                "200 OK",
+                "",
+                r#"{"data":[{"id":"ecoute","architecture":{"output_modalities":["transcription"]}}]}"#,
+            )
+        };
+        let list_only = |filtered: Vec<u8>| {
+            let url =
+                testing::serve_routes(vec![listing()], vec![("output_modalities", filtered)]).0;
+            discover(TriageProtocol::Chat, &url, None, None).unwrap()
+        };
+        assert_eq!(list_only(not_found()).audio_unread, None);
+        let busy = list_only(http("429 Too Many Requests", "", r#"{"error":"occupé"}"#));
+        assert!(busy.audio_unread.is_some_and(|why| why.contains("429")));
+        let known = |id: &str, capability| ServiceModel {
+            id: id.into(),
+            capability,
+            ..ServiceModel::default()
+        };
+        let mut found = busy.models;
+        keep_audio(
+            &mut found,
+            &[
+                known("ecoute", Capability::Transcription),
+                known("voix", Capability::Speech),
+                known("retiré", Capability::Text),
+            ],
+        );
+        let ids: Vec<_> = found.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["ecoute", "voix"]);
     }
 
     fn not_found() -> Vec<u8> {

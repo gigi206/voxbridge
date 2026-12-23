@@ -1355,6 +1355,7 @@ unsupported_audio_format = "formato de audio no admitido: {other}"
 unreadable_wav_received_16_bit_pcm = "se ha recibido un WAV ilegible (se esperaba PCM de 16 bits)"
 
 [services_discovery]
+audio_lists_unread = "listas de escucha y de voz ilegibles ({why}): se conservan los modelos ya conocidos"
 model_name_needed = "falta indicar el nombre del modelo"
 no_chat_model_listed = "no se anuncia ningún modelo de conversación"
 no_model_listed = "no se anuncia ningún modelo"

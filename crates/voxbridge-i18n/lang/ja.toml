@@ -1357,6 +1357,7 @@ unsupported_audio_format = "対応していない音声形式です：{other}"
 unreadable_wav_received_16_bit_pcm = "受信したWAVを読み取れません（16ビットPCMが必要）"
 
 [services_discovery]
+audio_lists_unread = "文字起こしと音声の一覧を読み取れません（{why}）。登録済みのモデルはそのまま残ります"
 model_name_needed = "モデル名が必要です"
 no_chat_model_listed = "会話モデルが公開されていません"
 no_model_listed = "モデルが公開されていません"

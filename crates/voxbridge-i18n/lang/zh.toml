@@ -1357,6 +1357,7 @@ unsupported_audio_format = "不支持的音频格式：{other}"
 unreadable_wav_received_16_bit_pcm = "收到的 WAV 无法读取（应为 16 位 PCM）"
 
 [services_discovery]
+audio_lists_unread = "无法读取转写和语音模型列表（{why}）：保留已知的模型"
 model_name_needed = "需要填写模型名称"
 no_chat_model_listed = "未列出对话模型"
 no_model_listed = "未列出模型"

@@ -27,13 +27,18 @@ pub enum Failure {
     /// (OpenRouter : modèle que le fournisseur refuse à la clé ; Mistral :
     /// modèle « Labs » à activer). Réessayer ne sert à rien : relais.
     Refused(String),
+    /// La demande elle-même n'est pas comprise (HTTP 400, 404, 405 ou 422 :
+    /// filtre ou adresse que le service n'a pas).
+    Rejected(String),
     Other(String),
 }
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Failure::Refused(why) | Failure::Other(why) => f.write_str(why),
+            Failure::Refused(why) | Failure::Rejected(why) | Failure::Other(why) => {
+                f.write_str(why)
+            }
         }
     }
 }
@@ -167,6 +172,9 @@ impl Client {
         Err(match status {
             402 => Failure::Refused(format!("{}{}{why}", needs_payment(), crate::i18n::colon())),
             401 | 403 => Failure::Refused(tr!("services_http.refused_for_this_key")),
+            400 | 404 | 405 | 422 => {
+                Failure::Rejected(format!("HTTP {status}{}{why}", crate::i18n::colon()))
+            }
             _ => Failure::Other(format!("HTTP {status}{}{why}", crate::i18n::colon())),
         })
     }

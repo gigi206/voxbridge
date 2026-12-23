@@ -363,6 +363,9 @@ fn spawn_discovery(
         let mut result = discovery::discover(protocol, &base_url, key.as_deref(), model.as_deref());
         if let Ok(d) = &mut result {
             discovery::keep_trials(&mut d.models, &known, same_key);
+            if d.audio_unread.is_some() {
+                discovery::keep_audio(&mut d.models, &known);
+            }
         }
         result
     })
@@ -674,6 +677,9 @@ fn kind_receives(kind: Kind) -> &'static str {
 /// Ce que la découverte n'a pas essayé.
 fn discovery_notes(ui: &mut egui::Ui, d: &Discovery) {
     let p = pal();
+    if let Some(why) = &d.audio_unread {
+        line(ui, &tr!("services_discovery.audio_lists_unread"), p.warn);
+    }
     if d.untested > 0 {
         let n = d.untested;
         line(ui, &tr!("options.models_announced_each_try_is_one"), p.sub);
@@ -869,6 +875,11 @@ impl VoxApp {
                     if let Some(s) = self.cfg.services.iter_mut().find(|s| s.id == id) {
                         // Essais finis pendant la découverte.
                         discovery::keep_trials(&mut d.models, &s.models, true);
+                        if let Some(why) = &d.audio_unread {
+                            discovery::keep_audio(&mut d.models, &s.models);
+                            self.services_ui.message =
+                                Some(tr!("services_discovery.audio_lists_unread"));
+                        }
                         s.models = d.models;
                     }
                     self.assistant.keys_changed();
@@ -1639,6 +1650,7 @@ mod tests {
             errors: Vec::new(),
             untested: 0,
             without_chat: 0,
+            audio_unread: None,
         };
         d.discovery = Some(Job::done(Some(Ok(found))));
         assert!(d.can_save() && d.found().is_some());
