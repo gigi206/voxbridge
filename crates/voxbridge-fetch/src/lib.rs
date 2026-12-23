@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use voxbridge_i18n::{colon, net_reason, number, tr};
@@ -32,6 +32,17 @@ fn find_identical(
         }
     }
     Ok(None)
+}
+
+/// Octets d'un essai précédent que [`fetch`] reprendra : un fichier commencé,
+/// sans autre lien physique (écrire dedans toucherait l'autre).
+fn resumable(path: &Path, size: u64) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+
+    path.symlink_metadata()
+        .ok()
+        .filter(|m| m.is_file() && m.nlink() == 1 && m.len() < size)
+        .map_or(0, |m| m.len())
 }
 
 /// Tous les fichiers de `files` sont dans `dir`, à la bonne taille (le
@@ -97,9 +108,15 @@ pub fn check_space(dir: &Path, needed: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Octets libérés en supprimant `dir` : seuls les fichiers sans autre lien
-/// physique comptent (un fichier partagé avec une autre variante reste).
+/// Octets que [`remove_install`] libérerait : l'installation et ce qu'un
+/// téléchargement commencé a laissé à côté.
 pub fn removable_size(dir: &Path) -> u64 {
+    unshared_size(dir) + unshared_size(&sibling(dir, "partial"))
+}
+
+/// Seuls les fichiers sans autre lien physique comptent (un fichier partagé
+/// avec une autre variante reste).
+fn unshared_size(dir: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
 
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -109,7 +126,7 @@ pub fn removable_size(dir: &Path) -> u64 {
         .flatten()
         // `DirEntry::metadata` ne suit pas les liens symboliques.
         .map(|e| match e.metadata() {
-            Ok(m) if m.is_dir() => removable_size(&e.path()),
+            Ok(m) if m.is_dir() => unshared_size(&e.path()),
             Ok(m) if m.is_file() && m.nlink() == 1 => m.len(),
             _ => 0,
         })
@@ -138,7 +155,7 @@ pub fn remove_install(dir: &Path) -> Result<u64, String> {
     };
     lock.try_lock().map_err(|_| busy_here())?;
     let partial = sibling(dir, "partial");
-    let freed = removable_size(dir) + removable_size(&partial);
+    let freed = removable_size(dir);
     for d in [dir, partial.as_path()] {
         if d.exists() {
             std::fs::remove_dir_all(d).map_err(|e| e.to_string())?;
@@ -254,7 +271,8 @@ pub fn install(
     }
     let partial = sibling(dir, "partial");
     // Place à prévoir : fichiers ni déjà là (dossier final ou partiel), ni
-    // réutilisables d'une autre variante (même nom et même taille).
+    // réutilisables d'une autre variante (même nom et même taille), moins ce
+    // qu'un essai précédent en a déjà écrit.
     let reusable = others();
     let needed: u64 = files
         .iter()
@@ -262,7 +280,10 @@ pub fn install(
             let here = |d: &Path| d.join(name).metadata().is_ok_and(|m| m.len() == size);
             !here(dir) && !here(&partial) && !reusable.iter().any(|o| here(o))
         })
-        .map(|(_, size, _)| size)
+        .map(|&(name, size, _)| {
+            let started = if dir.exists() { dir } else { &partial };
+            size - resumable(&started.join(name), size)
+        })
         .sum();
     check_space(parent, needed)?;
     // Dossier final incomplet (fichier tronqué ou disparu) : il redevient un
@@ -285,9 +306,13 @@ pub fn install(
         let reused = !already
             && match find_identical(others(), name, size, sha256)? {
                 // Lien physique (même disque), sinon copie.
-                Some(src) => std::fs::hard_link(&src, &path)
-                    .or_else(|_| std::fs::copy(&src, &path).map(|_| ()))
-                    .is_ok(),
+                Some(src) => {
+                    // Un reste d'essai à ce nom gênerait le lien.
+                    let _ = std::fs::remove_file(&path);
+                    std::fs::hard_link(&src, &path)
+                        .or_else(|_| std::fs::copy(&src, &path).map(|_| ()))
+                        .is_ok()
+                }
                 None => false,
             };
         if !already && !reused {
@@ -386,7 +411,7 @@ pub fn install_archive_with(
     let partial = sibling(dir, "partial");
     let (name, size, sha256) = archive.file;
     let archive_path = partial.join(name);
-    // Seule l'archive (vérifiée) d'un essai précédent est gardée.
+    // Seule l'archive (entière ou commencée) d'un essai précédent est gardée.
     if partial.exists() {
         for entry in std::fs::read_dir(&partial).map_err(|e| e.to_string())? {
             let path = entry.map_err(|e| e.to_string())?.path();
@@ -402,10 +427,12 @@ pub fn install_archive_with(
     }
     // Pic : archive (sauf si déjà là, vérifiée plus bas) + contenu extrait.
     let archive_there = archive_path.metadata().is_ok_and(|m| m.len() == size);
-    check_space(
-        parent,
-        if archive_there { 0 } else { size } + archive.installed,
-    )?;
+    let to_fetch = if archive_there {
+        0
+    } else {
+        size - resumable(&archive_path, size)
+    };
+    check_space(parent, to_fetch + archive.installed)?;
     std::fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
     let present = archive_path.metadata().is_ok_and(|m| m.len() == size)
         && file_sha256(&archive_path)? == sha256;
@@ -546,7 +573,7 @@ pub struct FetchLimits {
     pub body: Duration,
     /// Essais consécutifs sans aucun octet reçu avant d'abandonner.
     pub max_stalls: u32,
-    /// Pause avant un nouvel essai sans aucun octet reçu.
+    /// Pause avant un nouvel essai sans aucun octet reçu, doublée à chacun.
     pub stall_pause: Duration,
 }
 
@@ -556,7 +583,8 @@ impl FetchLimits {
         connect: Duration::from_secs(15),
         response: Duration::from_secs(20),
         body: Duration::from_secs(20),
-        max_stalls: 3,
+        // Une coupure du réseau d'une demi-minute passe.
+        max_stalls: 5,
         stall_pause: Duration::from_secs(2),
     };
 }
@@ -574,8 +602,10 @@ enum RangeError {
     Transient(String),
 }
 
-/// Télécharge `url` dans `path` (remplacé), taille et SHA-256 vérifiés ;
-/// `on_bytes` reçoit le nombre d'octets déjà écrits.
+/// Télécharge `url` dans `path`, taille et SHA-256 vérifiés ; `on_bytes`
+/// reçoit le nombre d'octets déjà écrits. Un fichier commencé par un essai
+/// précédent (annulé, coupé, fenêtre fermée) est continué ; s'il se révèle
+/// faux à la fin, tout est repris depuis le début.
 pub fn fetch(
     url: &str,
     path: &Path,
@@ -591,50 +621,96 @@ pub fn fetch(
         .timeout_recv_body(Some(limits.body))
         .build()
         .into();
-    // Jamais d'écriture à travers un lien physique (fichier partagé avec une
-    // autre variante) : nouveau fichier.
-    let _ = std::fs::remove_file(path);
-    let mut file = File::create(path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
-    let mut written = 0u64;
-    let mut stalls = 0;
-    while written < size {
-        let start = written;
-        let end = size.min(start + limits.chunk);
-        let mut sink = |data: &[u8]| -> io::Result<()> {
-            file.write_all(data)?;
-            hasher.update(data);
-            written += data.len() as u64;
+    loop {
+        let kept = resumable(path, size);
+        let mut hasher = Sha256::new();
+        let mut written = 0u64;
+        let mut file = if kept > 0 {
+            written = hash_into(path, &mut hasher, &mut buf, cancel)?;
             on_bytes(written);
-            Ok(())
-        };
-        match read_range(&agent, url, start..end, size, cancel, &mut buf, &mut sink) {
-            Ok(()) => stalls = 0,
-            Err(RangeError::Cancelled) => return Err(cancelled()),
-            Err(RangeError::Fatal(e)) => return Err(format!("{url}{}{e}", colon())),
-            // Progrès malgré l'interruption : reprise immédiate.
-            Err(RangeError::Transient(_)) if written > start => stalls = 0,
-            Err(RangeError::Transient(e)) => {
-                stalls += 1;
-                if stalls >= limits.max_stalls {
-                    return Err(tr!("fetch.attempts_without_an_answer"));
+            File::options().append(true).open(path)
+        } else {
+            // Jamais d'écriture à travers un lien physique (fichier partagé
+            // avec une autre variante) : nouveau fichier.
+            let _ = std::fs::remove_file(path);
+            File::create(path)
+        }
+        .map_err(|e| e.to_string())?;
+        let mut stalls = 0;
+        while written < size {
+            let start = written;
+            let end = size.min(start + limits.chunk);
+            let mut sink = |data: &[u8]| -> io::Result<()> {
+                file.write_all(data)?;
+                hasher.update(data);
+                written += data.len() as u64;
+                on_bytes(written);
+                Ok(())
+            };
+            match read_range(&agent, url, start..end, size, cancel, &mut buf, &mut sink) {
+                Ok(()) => stalls = 0,
+                Err(RangeError::Cancelled) => return Err(cancelled()),
+                Err(RangeError::Fatal(e)) => return Err(format!("{url}{}{e}", colon())),
+                // Progrès malgré l'interruption : reprise immédiate.
+                Err(RangeError::Transient(_)) if written > start => stalls = 0,
+                Err(RangeError::Transient(e)) => {
+                    stalls += 1;
+                    if stalls >= limits.max_stalls {
+                        return Err(tr!("fetch.attempts_without_an_answer"));
+                    }
+                    pause(limits.stall_pause * 2u32.pow((stalls - 1).min(4)), cancel);
                 }
-                std::thread::sleep(limits.stall_pause);
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(cancelled());
             }
         }
+        file.sync_all().map_err(|e| e.to_string())?;
+        let got = hex(&hasher.finalize());
+        if got == sha256 {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(path);
+        if kept == 0 {
+            let path = path.display();
+            return Err(tr!("fetch.corrupted_file_sha_256"));
+        }
+    }
+}
+
+/// Attend `duration`, moins si l'annulation est demandée.
+fn pause(duration: Duration, cancel: &AtomicBool) {
+    let until = Instant::now() + duration;
+    while !cancel.load(Ordering::Relaxed) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(100)));
+    }
+}
+
+/// Ajoute à `hasher` le contenu de `path` ; sa longueur.
+fn hash_into(
+    path: &Path,
+    hasher: &mut Sha256,
+    buf: &mut [u8],
+    cancel: &AtomicBool,
+) -> Result<u64, String> {
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut read = 0;
+    loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
+        let n = file.read(buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(read);
+        }
+        hasher.update(&buf[..n]);
+        read += n as u64;
     }
-    file.sync_all().map_err(|e| e.to_string())?;
-    let got = hex(&hasher.finalize());
-    if got != sha256 {
-        let _ = std::fs::remove_file(path);
-        let path = path.display();
-        return Err(tr!("fetch.corrupted_file_sha_256"));
-    }
-    Ok(())
 }
 
 /// Lit les octets `range` du fichier distant (de taille `size`) vers `sink`.
@@ -701,16 +777,9 @@ fn read_range(
 }
 
 pub fn file_sha256(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
+    hash_into(path, &mut hasher, &mut buf, &AtomicBool::new(false))?;
     Ok(hex(&hasher.finalize()))
 }
 
@@ -747,7 +816,6 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::atomic::AtomicU32;
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
 
     /// Comportement du serveur de test.
     #[derive(Clone, Copy)]
@@ -1035,6 +1103,51 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Un essai précédent coupé : la suite seule est demandée ; un reste faux
+    /// fait tout reprendre ; un fichier lié ailleurs n'est pas touché.
+    #[test]
+    fn a_started_file_is_continued() {
+        let data = pattern(50_000);
+        let server = serve(vec![("f", data.clone())], Serve::Ranges);
+        let dir = test_dir("resume");
+        let path = dir.join("f");
+        let cancel = AtomicBool::new(false);
+        let asked = |server: &Server| {
+            let ranges: Vec<String> = server
+                .requests
+                .lock()
+                .unwrap()
+                .drain(..)
+                .map(|(_, range)| range)
+                .collect();
+            ranges
+        };
+        std::fs::write(&path, &data[..20_000]).unwrap();
+        let (result, _, last) = fetch_from(&server, &data, &path, &cancel);
+        assert_eq!((result, last), (Ok(()), 50_000));
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        assert!(asked(&server)[0].starts_with("bytes=20000-"));
+
+        std::fs::write(&path, vec![0u8; 20_000]).unwrap();
+        let (result, _, _) = fetch_from(&server, &data, &path, &cancel);
+        assert_eq!(result, Ok(()));
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        let ranges = asked(&server);
+        assert!(
+            ranges.iter().any(|r| r.starts_with("bytes=0-")),
+            "{ranges:?}"
+        );
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(dir.join("autre"), &data[..20_000]).unwrap();
+        std::fs::hard_link(dir.join("autre"), &path).unwrap();
+        let (result, _, _) = fetch_from(&server, &data, &path, &cancel);
+        assert_eq!(result, Ok(()));
+        assert_eq!(std::fs::read(dir.join("autre")).unwrap(), data[..20_000]);
+        assert!(asked(&server)[0].starts_with("bytes=0-"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn wrong_hash_or_missing_range_support_is_an_error() {
         let dir = test_dir("refus");
@@ -1168,6 +1281,7 @@ mod tests {
 
         std::fs::create_dir_all(sibling(&a, "partial")).unwrap();
         std::fs::write(sibling(&a, "partial").join("x"), [0u8; 7]).unwrap();
+        assert_eq!(removable_size(&a), 1017, "le reste compte aussi");
         assert_eq!(remove_install(&a).unwrap(), 1017);
         assert!(!a.exists() && !sibling(&a, "partial").exists());
         assert!(!sibling(&a, "lock").exists());

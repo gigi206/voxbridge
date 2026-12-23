@@ -757,6 +757,7 @@ no_language_found = "未找到语言"
 automatic = "自动"
 
 [local_models]
+the_next_download_will_start_over = "下次下载将从头开始。"
 hibiki_version = "Hibiki，版本 {version}"
 pocket_voice_french = "Pocket 语音，法语"
 nemotron_listening = "Nemotron 识别"
@@ -793,6 +794,7 @@ h_ago = "{n} 小时前"
 d_ago = "{n} 天前"
 
 [models_page]
+download_started = "下载未完成：磁盘上已有 {size}。"
 listening = "语音识别"
 voices = "语音"
 shared = "共用"

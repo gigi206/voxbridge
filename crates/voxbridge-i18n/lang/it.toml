@@ -755,6 +755,7 @@ no_language_found = "nessuna lingua trovata"
 automatic = "automatica"
 
 [local_models]
+the_next_download_will_start_over = "Il prossimo download ripartirà dall’inizio."
 hibiki_version = "Hibiki, versione {version}"
 pocket_voice_french = "Voce Pocket, francese"
 nemotron_listening = "Ascolto Nemotron"
@@ -791,6 +792,7 @@ h_ago = "{n} h fa"
 d_ago = "{n} g fa"
 
 [models_page]
+download_started = "Download iniziato: {size} sul disco."
 listening = "Ascolto"
 voices = "Voci"
 shared = "In comune"

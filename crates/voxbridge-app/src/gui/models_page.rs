@@ -692,6 +692,12 @@ impl VoxApp {
         };
         let delete_error = self.local_error(model);
         let notice = self.local_notice(model);
+        // Téléchargement commencé, arrêté avant la fin.
+        let leftover = if matches!(state, Fetch::Running { .. }) {
+            0
+        } else {
+            self.local_models.leftover(model)
+        };
         egui::Frame::new()
             .inner_margin(Margin::symmetric(18, if nested { 9 } else { 12 }))
             .show(ui, |ui| {
@@ -703,7 +709,7 @@ impl VoxApp {
                     let width = (ui.available_width() - control - 16.0).max(160.0);
                     // Ligne dépliée sans « Sert à » : un seul texte, centré
                     // à la main sur le bouton (egui le poserait en haut).
-                    let single = nested && used.is_none();
+                    let single = nested && used.is_none() && leftover == 0;
                     ui.vertical(|ui| {
                         ui.set_max_width(width);
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -726,6 +732,10 @@ impl VoxApp {
                             let short = super::local_models::short_path(path);
                             line(ui, &tr!("models_page.reused_file"), p.faint);
                         }
+                        if leftover > 0 {
+                            let size = crate::i18n::size(leftover);
+                            line(ui, &tr!("models_page.download_started"), p.faint);
+                        }
                         // Absent mais attendu : en orange. Présent et
                         // inutilisé : dit, pour décider d'une suppression.
                         let here = foreign.is_some() || !matches!(state, Fetch::Absent { .. });
@@ -746,6 +756,7 @@ impl VoxApp {
                             };
                             ui.label(RichText::new(text).font(regular(12.8)).color(p.sub))
                                 .on_hover_text(super::local_models::home_relative(path));
+                            self.delete_leftover_button(ui, model, leftover);
                             return;
                         }
                         match &state {
@@ -824,6 +835,7 @@ impl VoxApp {
                                 if get.clicked() {
                                     self.start_local_download(model, ctx);
                                 }
+                                self.delete_leftover_button(ui, model, leftover);
                             }
                         }
                     });
@@ -848,6 +860,19 @@ impl VoxApp {
                     indent(ui, &|ui| line(ui, &n, p.sub));
                 }
             });
+    }
+
+    /// « Supprimer » ce qu'un téléchargement arrêté a laissé.
+    fn delete_leftover_button(&mut self, ui: &mut Ui, model: LocalModel, leftover: u64) {
+        if leftover == 0 {
+            return;
+        }
+        let freed = crate::i18n::size(leftover);
+        let delete = kit::button(ui, icons::TRASH, tr!("common.delete"), Button::Small, true)
+            .on_hover_text(tr!("models_page.frees_after_confirmation"));
+        if delete.clicked() {
+            self.ask_local_delete(model);
+        }
     }
 }
 

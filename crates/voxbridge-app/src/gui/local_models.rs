@@ -482,6 +482,15 @@ impl LocalModels {
         self.status(model).1
     }
 
+    /// Octets d'un téléchargement commencé d'un modèle absent : à reprendre
+    /// ou à supprimer.
+    pub(super) fn leftover(&mut self, model: LocalModel) -> u64 {
+        match self.status(model) {
+            (false, size) => size,
+            _ => 0,
+        }
+    }
+
     pub(super) fn downloading(&self) -> bool {
         !self.downloads.is_empty()
     }
@@ -744,10 +753,11 @@ impl VoxApp {
         let Some(model) = self.local_models.confirm else {
             return;
         };
-        let (_, removable) = self.local_models.status(model);
+        let (present, removable) = self.local_models.status(model);
         // Variantes de Hibiki : fichiers communs. Une langue Pocket n'en a pas
         // (une voix plus légère qu'Estelle la rend seulement plus petite).
-        let shared = model.pocket_language().is_none()
+        let shared = present
+            && model.pocket_language().is_none()
             && model.sizes().is_some_and(|(_, disk)| removable < disk);
         // Après suppression, la copie d'un autre programme sert à sa place.
         let foreign = match model {
@@ -761,8 +771,13 @@ impl VoxApp {
         let title = model.title();
         let freed = crate::i18n::size(removable);
         let uses = self.uses();
-        let pages = self.model_pages(model, &uses.list);
-        let also = uses.also(|o| model_pages(&o.cfg, &o.chains, model, &o.list).is_some());
+        // Un téléchargement commencé ne sert à aucune page.
+        let pages = present
+            .then(|| self.model_pages(model, &uses.list))
+            .flatten();
+        let also = present
+            .then(|| uses.also(|o| model_pages(&o.cfg, &o.chains, model, &o.list).is_some()))
+            .flatten();
         let again = model.sizes().map(|(d, _)| crate::i18n::size(d));
         let answer = crate::kit::confirm(
             ctx,
@@ -772,6 +787,9 @@ impl VoxApp {
             |ui| {
                 crate::kit::modal_text(ui, &tr!("local_models.will_be_freed_on_disk"), false);
                 let after = match (&foreign, &again) {
+                    _ if !present => {
+                        tr!("local_models.the_next_download_will_start_over").to_owned()
+                    }
                     (Some(path), _) => {
                         let path = home_relative(path);
                         tr!("local_models.another_programs_copy_will_be_used")
@@ -803,7 +821,7 @@ impl VoxApp {
         );
         if answer == Some(true) {
             // Revérifié : un flux a pu démarrer pendant que la fenêtre était ouverte.
-            let result = match self.local_model_in_use(model) {
+            let result = match self.local_model_in_use(model).filter(|_| present) {
                 Some(reason) => Err(reason.to_owned()),
                 None => model.remove(),
             };
