@@ -10,7 +10,7 @@ use voxbridge_core::catalog::{
     self, Activity, Availability, EngineId, GeminiFamily, Pick, Place, Slot, Step,
 };
 use voxbridge_core::config::{AppConfig, Lang, LocalVoice, POCKET_LANGUAGES};
-use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
+use voxbridge_gemini::tts::Voice;
 use voxbridge_pocket::Language;
 
 use super::VoxApp;
@@ -20,7 +20,9 @@ use super::chain::{
 };
 use super::languages;
 use super::local_models::{self, LocalModel, voices_for};
-use super::reading::{Status, VoiceList, preview_text, speaks, voice_name, voice_traits};
+use super::reading::{
+    ReadingUi, Status, VoiceList, preview_text, speaks, voice_name, voice_traits,
+};
 use super::words;
 use crate::i18n::tr;
 use crate::icons;
@@ -288,16 +290,14 @@ impl VoxApp {
 
     /// « 1240 caractères · 2 lectures du quota Gemini » : un morceau, une
     /// lecture du quota (même découpe que la lecture).
-    fn text_size(&self) -> String {
-        let text = &self.reading.text;
-        let chars = text.chars().count();
+    fn text_size(&mut self) -> String {
+        let chars = self.reading.text.chars().count();
         if chars == 0 {
             return tr!("reading_page.ctrl_enter_reads_the_text_without").into();
         }
         let reads = if gemini_first(&self.reading_step()) {
-            // Le texte tel qu'il sera lu, mots remplacés.
-            let said = voxbridge_core::words::replace(text, &self.cfg.words.reading);
-            tts::split_text(&said, MAX_CHUNK_CHARS).len().max(1)
+            let ReadingUi { text, reads, .. } = &mut self.reading;
+            reads.of(text, &self.cfg.words.reading)
         } else {
             1
         };

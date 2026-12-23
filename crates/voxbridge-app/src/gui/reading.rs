@@ -6,7 +6,8 @@ use std::sync::{Arc, mpsc};
 use eframe::egui;
 use voxbridge_core::catalog::{Activity, EngineId, Pick, Place, Slot};
 use voxbridge_core::config::Lang;
-use voxbridge_gemini::tts::{self, Voice};
+use voxbridge_core::words::Word;
+use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
 
 use super::VoxApp;
 use super::job::Job;
@@ -73,6 +74,8 @@ pub(super) struct ReadingUi {
     pub(super) notice: Option<String>,
     pub(super) error: Option<String>,
     pub(super) voices: VoiceList,
+    /// Lectures du quota Gemini que demande le texte.
+    pub(super) reads: ReadCount,
 }
 
 impl Default for ReadingUi {
@@ -86,7 +89,31 @@ impl Default for ReadingUi {
             notice: None,
             error: None,
             voices: VoiceList::Idle,
+            reads: ReadCount::default(),
         }
+    }
+}
+
+/// Nombre de lectures Gemini d'un texte, mots remplacés : recompté quand l'un
+/// ou les autres changent, et non à chaque image (un texte très long y prend
+/// des millisecondes).
+#[derive(Default)]
+pub(super) struct ReadCount {
+    text: String,
+    words: Vec<Word>,
+    reads: usize,
+}
+
+impl ReadCount {
+    pub(super) fn of(&mut self, text: &str, words: &[Word]) -> usize {
+        if self.reads == 0 || self.text != text || self.words != words {
+            // Le texte tel qu'il sera lu, même découpe que la lecture.
+            let said = voxbridge_core::words::replace(text, words);
+            self.reads = tts::split_text(&said, MAX_CHUNK_CHARS).len().max(1);
+            self.text = text.to_owned();
+            self.words = words.to_vec();
+        }
+        self.reads
     }
 }
 
@@ -258,6 +285,21 @@ pub(super) fn reading_pocket_voice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_read_count_follows_the_text_and_the_words() {
+        let mut count = ReadCount::default();
+        let long = "Une phrase assez longue pour remplir la demande. ".repeat(200);
+        let reads = count.of(&long, &[]);
+        assert!(reads > 1);
+        assert_eq!(count.of(&long, &[]), reads);
+        assert_eq!(count.of("Court.", &[]), 1);
+        let grow = [Word {
+            from: "Court".into(),
+            to: long.clone(),
+        }];
+        assert!(count.of("Court.", &grow) > 1);
+    }
 
     #[test]
     fn voice_labels_are_short_and_in_french() {
