@@ -13,11 +13,10 @@ chevaucher.
 
 Usage : python3 -I conversation_voix_reponses.py SORTIE GRAINE REPLIQUES voix1.wav voix2.wav …
 Écrit SORTIE.wav (16 kHz mono) et SORTIE.tsv (debut, fin, voix, type).
-Fichiers de l'essai (crates/voxbridge-sherpa/examples/spike_overlaps.rs) :
-r3 (graine 11, 70 : stephanie margot remi), r6 (graine 12, 100 : stephanie
-margot christiane_jehanne remi kazbek dominique_ducamus), voix de
-samples/voix/lecteurs ; *_opus : passés par libopus 24 kbit/s (voip) puis
-décodés, comme scripts/conversation_voix.py.
+Conversations déjà mesurées, voix de samples/voix/lecteurs : r3 (graine 11,
+70 : stephanie margot remi), r6 (graine 12, 100 : stephanie margot
+christiane_jehanne remi kazbek dominique_ducamus) ; *_opus : passés par
+libopus 24 kbit/s (voip) puis décodés, comme scripts/conversation_voix.py.
 """
 
 import array

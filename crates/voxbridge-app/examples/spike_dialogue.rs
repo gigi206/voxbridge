@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use voxbridge_sherpa::piper::PiperVoice;
+use voxbridge_sherpa::piper::{self, PiperVoice};
 
 const RATE: u32 = 16_000;
 
@@ -72,8 +72,7 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let voice_dir = match args.voice {
         Some(dir) => dir,
-        None => PathBuf::from(std::env::var("HOME")?)
-            .join(".cache/voxbridge/models/sherpa/piper-fr_FR-siwis-medium-2026-11"),
+        None => piper::local_dir().context("voix siwis absente : l'installer, ou --voice")?,
     };
     let voice = PiperVoice::load(&voice_dir).map_err(anyhow::Error::msg)?;
     let native = f64::from(voice.sample_rate());
