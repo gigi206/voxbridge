@@ -554,6 +554,7 @@ impl VoxApp {
         if let LocalModel::Hibiki(_) = model {
             self.refresh_hibiki_present(true);
         }
+        self.dictation.models_changed();
     }
 
     /// Modèle présent (celui de voxbridge, ou d'un autre programme réutilisé).

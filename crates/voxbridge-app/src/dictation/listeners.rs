@@ -223,6 +223,15 @@ impl Relays {
         }
     }
 
+    /// Les relais qui n'ont pas pu se charger le seront à leur prochain usage.
+    pub(super) fn forget_failures(&mut self) {
+        for loaded in &mut self.loaded {
+            if matches!(loaded, Some(Err(_))) {
+                *loaded = None;
+            }
+        }
+    }
+
     /// L'écoute a échoué (`error`) : texte du premier relais qui en rend
     /// un, et son nom ; sinon, pourquoi aucun n'a pu. `notice` dit le
     /// chargement d'un moteur et qui a écrit le texte.

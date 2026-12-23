@@ -30,6 +30,7 @@ enum Msg {
     TrialRelease,
     Authorize,
     Reconfigure(Box<DictationSettings>, Option<String>),
+    ModelsChanged,
     Quit,
     Dictation(DictationEvent),
     Portal(PortalEvent),
@@ -97,6 +98,11 @@ impl DictationService {
     /// Réglages ou clé changés (moteur rechargé seulement si nécessaire).
     pub fn reconfigure(&self, settings: DictationSettings, key: Option<String>) {
         let _ = self.tx.send(Msg::Reconfigure(Box::new(settings), key));
+    }
+
+    /// Un modèle a été téléchargé ou supprimé.
+    pub fn models_changed(&self) {
+        let _ = self.tx.send(Msg::ModelsChanged);
     }
 }
 
@@ -180,6 +186,7 @@ fn run(
             Msg::TrialRelease => dictation.release(),
             Msg::Authorize => portal.authorize(),
             Msg::Reconfigure(settings, key) => dictation.update(*settings, key),
+            Msg::ModelsChanged => dictation.models_changed(),
             Msg::Quit => break,
             Msg::Portal(event) => {
                 match event {

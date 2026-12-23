@@ -245,6 +245,8 @@ enum Cmd {
     },
     Release,
     Update(Box<DictationSettings>, Option<String>),
+    /// Un modèle a été téléchargé ou supprimé.
+    ModelsChanged,
     Quit,
 }
 
@@ -308,6 +310,12 @@ impl Dictation {
     /// mode ou la clé changent ([`DictationSettings::reloads`]).
     pub fn update(&self, settings: DictationSettings, key: Option<String>) {
         let _ = self.tx.send(Cmd::Update(Box::new(settings), key));
+    }
+
+    /// Un modèle a changé sur le disque : un moteur qui n'avait pas pu se
+    /// charger, ou un relais, est réessayé (après l'appui en cours).
+    pub fn models_changed(&self) {
+        let _ = self.tx.send(Cmd::ModelsChanged);
     }
 }
 
@@ -482,6 +490,14 @@ impl Worker {
         }
     }
 
+    fn retry_loading(&mut self) {
+        if matches!(self.primary, Primary::None(_)) {
+            self.load();
+        } else {
+            self.relays.forget_failures();
+        }
+    }
+
     fn unavailable(&mut self, reason: String) {
         self.send(DictationEvent::Failed(reason.clone()));
         self.primary = Primary::None(reason);
@@ -490,15 +506,20 @@ impl Worker {
     fn run(&mut self, rx: &mpsc::Receiver<Cmd>) {
         let mut listening: Option<Listening> = None;
         let mut pending: Option<(DictationSettings, Option<String>)> = None;
+        let mut models_changed = false;
         loop {
-            if listening.is_none()
-                && let Some((settings, key)) = pending.take()
-            {
-                self.apply_update(settings, key);
+            if listening.is_none() {
+                if let Some((settings, key)) = pending.take() {
+                    self.apply_update(settings, key);
+                }
+                if std::mem::take(&mut models_changed) {
+                    self.retry_loading();
+                }
             }
             let wait = if listening.is_some() { TICK } else { IDLE_TICK };
             match rx.recv_timeout(wait) {
                 Ok(Cmd::Update(settings, key)) => pending = Some((*settings, key)),
+                Ok(Cmd::ModelsChanged) => models_changed = true,
                 Ok(Cmd::Press { to_type }) if listening.is_none() => {
                     listening = self.press(to_type);
                 }
@@ -529,6 +550,7 @@ impl Worker {
                             Cmd::Press { to_type } => pressed = Some(to_type),
                             Cmd::Release => pressed = None,
                             Cmd::Update(settings, key) => pending = Some((*settings, key)),
+                            Cmd::ModelsChanged => models_changed = true,
                             Cmd::Quit => return,
                         }
                     }

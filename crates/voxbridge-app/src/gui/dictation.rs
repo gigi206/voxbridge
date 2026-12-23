@@ -160,6 +160,16 @@ impl DictationUi {
         self.service = None;
         self.rx = None;
         self.applied = None;
+        self.error = None;
+        self.notice = None;
+    }
+
+    /// Un modèle a été téléchargé ou supprimé : la dictée « indisponible » se
+    /// recharge.
+    pub(super) fn models_changed(&self) {
+        if let Some(service) = &self.service {
+            service.models_changed();
+        }
     }
 
     fn on_event(&mut self, event: ServiceEvent) {
