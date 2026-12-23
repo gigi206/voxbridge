@@ -8,6 +8,19 @@ pub fn capitalized(text: &str) -> String {
     })
 }
 
+/// Caractère d'une écriture sans espaces entre les mots (chinois, japonais) :
+/// on peut couper ou joindre un texte avant ou après lui.
+pub fn unspaced(c: char) -> bool {
+    matches!(c as u32,
+        0x2E80..=0x2FDF      // radicaux
+        | 0x3000..=0x30FF    // ponctuation CJK, hiragana, katakana
+        | 0x3400..=0x4DBF    // extension A
+        | 0x4E00..=0x9FFF    // idéogrammes unifiés
+        | 0xF900..=0xFAFF    // compatibilité
+        | 0xFF00..=0xFFEF    // pleine chasse
+        | 0x20000..=0x2FA1F) // extensions B et suivantes
+}
+
 #[cfg(test)]
 mod tests {
     use super::capitalized;

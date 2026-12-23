@@ -20,6 +20,7 @@ use voxbridge_core::catalog::{self, Activity, Chain, EngineId, GeminiFamily, Pic
 use voxbridge_core::config::{AppConfig, Lang};
 use voxbridge_core::local_translation::pieces;
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
+use voxbridge_core::words::{self, Word};
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_gemini::text::{self, TextError};
 
@@ -75,6 +76,8 @@ pub struct DictationSettings {
     pub translation: Option<Translation>,
     /// `node.name` du micro ; `None` : source par défaut.
     pub mic: Option<String>,
+    /// Mots à écrire autrement qu'ils sont reconnus.
+    pub words: Vec<Word>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +119,7 @@ impl DictationSettings {
             }),
             translation,
             mic: cfg.mic_of(&d.mic),
+            words: cfg.words.dictation.clone(),
         }
     }
 
@@ -723,6 +727,8 @@ impl Worker {
             }
         };
         let correction = self.correct(&mut text);
+        // La liste de l'utilisateur a le dernier mot, avant la traduction.
+        text = words::replace(&text, &self.settings.words);
         let translation = self.translate(&mut text, l.translator.take());
         self.send(DictationEvent::Done(Outcome {
             text,
@@ -914,6 +920,23 @@ mod tests {
         // −32,5 dBFS : à mi-hauteur.
         let a = 10f32.powf(-32.5 / 20.0);
         assert!((level(&[a, -a, a, -a]) - 0.5).abs() < 0.01);
+    }
+
+    /// Un mot ajouté sert dès la dictée suivante, sans recharger le moteur.
+    #[test]
+    fn a_new_word_does_not_reload_the_engine() {
+        let mut cfg = AppConfig::default();
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
+        let before = DictationSettings::new(&cfg, &chain);
+        cfg.words.dictation = vec![Word {
+            from: "Ibiki".into(),
+            to: "Hibiki".into(),
+        }];
+        cfg.words.reading = vec![Word::default()];
+        let after = DictationSettings::new(&cfg, &chain);
+        assert_eq!(after.words, cfg.words.dictation);
+        assert_ne!(before, after);
+        assert!(!before.reloads(&after));
     }
 
     /// Les réglages suivent la chaîne de la dictée, pas le modèle de

@@ -16,6 +16,7 @@ use super::chain::{ChainState, Need, Part, SearchedList, Tile, TileKind, relay_s
 use super::dictation::Phase;
 use super::languages;
 use super::local_models::LocalModel;
+use super::words;
 use crate::dictation::{
     CorrectionResult, DictationSettings, Listener, Outcome, Skip, TranslationResult, launcher,
     portal,
@@ -166,6 +167,7 @@ impl VoxApp {
         });
         self.setup_section(ui);
         self.trial_section(ui);
+        words::section(ui, words::List::Dictation, &mut self.cfg.words.dictation);
     }
 
     /// Touches du raccourci de la dictée : celles que GNOME a données, sinon
@@ -688,7 +690,7 @@ impl VoxApp {
         } else {
             tr!("dictation_page.what_gnome_asks_for_once_before").to_owned()
         };
-        section(ui, tr!("dictation_page.shortcut_and_typing"), &sub);
+        kit::section(ui, tr!("dictation_page.shortcut_and_typing"), &sub);
         ui.add_space(12.0);
         kit::group(ui, |ui| {
             for (n, item) in items.iter().enumerate() {
@@ -796,7 +798,7 @@ impl VoxApp {
     fn trial_section(&mut self, ui: &mut Ui) {
         let p = pal();
         ui.add_space(26.0);
-        section(
+        kit::section(
             ui,
             tr!("dictation_page.try_it"),
             tr!("dictation_page.hold_the_button_and_speak_the"),
@@ -970,14 +972,6 @@ fn status_row(
                 ui.with_layout(Layout::right_to_left(Align::Center), control);
             });
         });
-}
-
-/// Titre d'une partie de la page et ce qu'elle contient.
-fn section(ui: &mut Ui, title: &str, sub: &str) {
-    let p = pal();
-    ui.label(RichText::new(title).font(semibold(18.0)).color(p.text));
-    ui.add_space(2.0);
-    ui.add(egui::Label::new(RichText::new(sub).font(regular(13.5)).color(p.sub)).wrap());
 }
 
 /// Niveau du micro pendant l'appui.

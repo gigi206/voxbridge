@@ -20,6 +20,7 @@ use super::chain::{
 use super::languages;
 use super::local_models::{self, LocalModel, voices_for};
 use super::reading::{Status, VoiceList, preview_text, speaks, voice_name, voice_traits};
+use super::words;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
@@ -163,6 +164,7 @@ impl VoxApp {
             app.chain_status(ui, ctx, &cs);
         });
         self.reading_status(ui, ctx);
+        words::section(ui, words::List::Reading, &mut self.cfg.words.reading);
     }
 
     /// La voix Gemini parle la langue du texte : sinon, la première qui la
@@ -291,8 +293,10 @@ impl VoxApp {
         if chars == 0 {
             return tr!("reading_page.ctrl_enter_reads_the_text_without").into();
         }
-        let reads = if gemini_first(&self.reading_step()) && chars > MAX_CHUNK_CHARS {
-            tts::split_text(text, MAX_CHUNK_CHARS).len()
+        let reads = if gemini_first(&self.reading_step()) {
+            // Le texte tel qu'il sera lu, mots remplacés.
+            let said = voxbridge_core::words::replace(text, &self.cfg.words.reading);
+            tts::split_text(&said, MAX_CHUNK_CHARS).len().max(1)
         } else {
             1
         };

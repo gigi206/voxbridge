@@ -1177,6 +1177,17 @@ to_download = "Para baixar"
 choose_this_computer = "Escolher este computador"
 downloads_continue_while_you_browse_voxbridge = "Os downloads continuam enquanto você navega pelo voxbridge."
 
+[words_list]
+my_words = "Minhas palavras"
+what_dictation_gets_wrong = "O que o ditado escreve errado, substituído pela palavra certa. Separe várias formas com vírgulas."
+written_wrong = "O que sai errado"
+the_right_word = "A palavra certa"
+pronunciation = "Pronúncia"
+the_voice_reads_each_word = "A voz lê cada palavra como você escrever aqui. O texto não muda."
+word_in_the_text = "Palavra do texto"
+how_to_say_it = "Como dizer"
+add_a_word = "Adicionar uma palavra"
+
 [workflow_page]
 transcribe = "Transcrever"
 translate = "Traduzir"

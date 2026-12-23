@@ -25,6 +25,7 @@ use voxbridge_audio_pw::SpeechStats;
 use voxbridge_core::catalog::{self, Activity, Chain, EngineId, GeminiFamily, Pick, Place, Slot};
 use voxbridge_core::config::{AppConfig, Lang, LocalVoice, ServiceConfig};
 use voxbridge_core::sync::LockExt as _;
+use voxbridge_core::words::{self, Word};
 use voxbridge_gemini::models;
 use voxbridge_gemini::tts::{self, Pacer, QuotaPeriod, TTS_RATE, TtsError};
 
@@ -117,6 +118,8 @@ pub struct ReadSettings {
     pub output: Option<String>,
     /// Taille maximale d'un morceau (caractères).
     pub chunk_chars: usize,
+    /// Comment dire certains mots.
+    pub words: Vec<Word>,
 }
 
 /// Une voix de la chaîne, telle qu'elle lit.
@@ -169,11 +172,17 @@ impl ReadSettings {
             voices,
             output: cfg.output_of(&r.output),
             chunk_chars: tts::MAX_CHUNK_CHARS,
+            words: cfg.words.reading.clone(),
         }
     }
 
     /// Les voix d'une étape (choix puis relais), dans cette langue.
-    pub fn of_step(step: &catalog::Step, lang: &Lang, services: &[ServiceConfig]) -> Self {
+    pub fn of_step(
+        step: &catalog::Step,
+        lang: &Lang,
+        services: &[ServiceConfig],
+        words: &[Word],
+    ) -> Self {
         Self {
             voices: step
                 .picks()
@@ -181,7 +190,13 @@ impl ReadSettings {
                 .collect(),
             output: None,
             chunk_chars: tts::MAX_CHUNK_CHARS,
+            words: words.to_vec(),
         }
+    }
+
+    /// Les morceaux à lire : le texte tel qu'il se prononce, découpé.
+    fn chunks_of(&self, text: &str) -> Vec<String> {
+        tts::split_text(&words::replace(text, &self.words), self.chunk_chars)
     }
 
     /// Seulement les voix de ce lieu (« Écouter » une voix : Gemini ne
@@ -388,7 +403,7 @@ pub fn start(
     events: mpsc::Sender<ReaderEvent>,
     notify: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<ReaderHandle> {
-    let chunks = tts::split_text(text, settings.chunk_chars);
+    let chunks = settings.chunks_of(text);
     anyhow::ensure!(
         !chunks.is_empty(),
         "{}",
@@ -468,7 +483,7 @@ pub(crate) fn render(
     notice: &dyn Fn(String),
     sink: Sink<'_>,
 ) -> Result<(), String> {
-    let chunks = tts::split_text(text, settings.chunk_chars);
+    let chunks = settings.chunks_of(text);
     if chunks.is_empty() {
         return Ok(());
     }
@@ -1094,6 +1109,26 @@ pub fn list_voices_cli(languages: &[&str]) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// La liste change ce qui se prononce, pour la lecture comme pour les
+    /// workflows.
+    #[test]
+    fn the_words_change_what_is_read() {
+        let word = |from: &str, to: &str| Word {
+            from: from.into(),
+            to: to.into(),
+        };
+        let mut cfg = AppConfig::default();
+        cfg.words.reading = vec![word("Hibiki", "Ibiki")];
+        cfg.words.dictation = vec![word("lit", "lu")];
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Reading);
+        let settings = ReadSettings::new(&cfg, &chain);
+        assert_eq!(settings.chunks_of("Hibiki lit."), ["Ibiki lit."]);
+        let step = catalog::Step::new(Slot::Voice, Pick::engine(EngineId::Siwis));
+        let fr = Lang::new("fr");
+        let settings = ReadSettings::of_step(&step, &fr, &[], &cfg.words.reading);
+        assert_eq!(settings.chunks_of("Hibiki lit."), ["Ibiki lit."]);
+    }
+
     /// Sans sortie à elle, la lecture passe par celle des Réglages.
     #[test]
     fn reading_follows_the_common_output() {
@@ -1252,6 +1287,7 @@ mod tests {
             }],
             output: Some("voxtest_stop".into()),
             chunk_chars: tts::MAX_CHUNK_CHARS,
+            words: Vec::new(),
         };
         let (tx, rx) = mpsc::channel();
         let handle = start(
@@ -1312,6 +1348,7 @@ mod tests {
             voices: vec![voice(&down, "lent"), voice(&up, "vif")],
             output: None,
             chunk_chars: tts::MAX_CHUNK_CHARS,
+            words: Vec::new(),
         };
         let shared = Arc::new(Shared::default());
         let (blocks_tx, blocks) = mpsc::channel();

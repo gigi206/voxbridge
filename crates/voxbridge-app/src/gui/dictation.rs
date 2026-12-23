@@ -39,6 +39,8 @@ pub(super) struct DictationUi {
     rx: Option<mpsc::Receiver<ServiceEvent>>,
     /// Réglages et clés du moteur en marche.
     applied: Option<(DictationSettings, Keys)>,
+    /// Clé Gemini donnée au moteur.
+    key: Option<String>,
     pub(super) phase: Phase,
     /// Moteur en marche (le relais quand Gemini ne peut pas servir).
     pub(super) engine: Option<String>,
@@ -65,6 +67,7 @@ impl Default for DictationUi {
             service: None,
             rx: None,
             applied: None,
+            key: None,
             phase: Phase::Loading,
             engine: None,
             level: 0.0,
@@ -239,7 +242,8 @@ impl VoxApp {
         let d = &mut self.dictation;
         match (&d.service, wanted) {
             (None, true) => {
-                let key = secrets::gemini_key();
+                d.key = secrets::gemini_key();
+                let key = d.key.clone();
                 let (tx, rx) = mpsc::channel();
                 let ctx = ctx.clone();
                 d.service = Some(DictationService::spawn(
@@ -271,7 +275,12 @@ impl VoxApp {
                 if d.applied.as_ref() != Some(&(settings.clone(), keys.clone())) {
                     // Les mêmes réglages (une clé de service changée) : le
                     // moteur relit les clés des services, sans recharger.
-                    let key = secrets::gemini_key();
+                    // La clé Gemini n'est relue que si elle a pu changer :
+                    // les mots se saisissent lettre à lettre.
+                    if d.applied.as_ref().is_none_or(|(_, old)| *old != keys) {
+                        d.key = secrets::gemini_key();
+                    }
+                    let key = d.key.clone();
                     let reload = d.applied.as_ref().is_none_or(|(old, old_keys)| {
                         old.reloads(&settings) || old_keys.gemini_tail != keys.gemini_tail
                     });

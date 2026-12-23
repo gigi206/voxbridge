@@ -577,6 +577,8 @@ pub struct AppConfig {
     pub analysis: AnalysisConfig,
     /// Micro et sortie communs.
     pub audio: AudioConfig,
+    /// Mots de l'utilisateur, pour la dictée et la lecture.
+    pub words: crate::words::WordsConfig,
 }
 
 /// Analyse d'un fichier : moteur, langue, interlocuteurs et traduction.

@@ -15,6 +15,7 @@ use voxbridge_core::catalog::{self, EngineId, Slot};
 use voxbridge_core::config::{AppConfig, Lang, ServiceConfig, text_endpoint};
 use voxbridge_core::local_translation::{append, pieces};
 use voxbridge_core::transcript::{Voice, clock, srt_time};
+use voxbridge_core::words::Word;
 use voxbridge_core::workflow::{Kind, Output, Step, Workflow};
 use voxbridge_media::{Format, RECORD_RATE, Resampler, Writer};
 use voxbridge_sherpa::diarize::GPU_BUILD;
@@ -85,6 +86,8 @@ pub(crate) struct Setup {
     pub stamp: String,
     /// Pour jouer la voix.
     pub pw: Option<SharedPw>,
+    /// Comment dire certains mots.
+    pub words: Vec<Word>,
 }
 
 impl Setup {
@@ -99,6 +102,7 @@ impl Setup {
             format: crate::record::format(&cfg.recording),
             stamp: chrono::Local::now().format("%Y-%m-%d-%Hh%M").to_string(),
             pw,
+            words: cfg.words.reading.clone(),
         }
     }
 }
@@ -515,7 +519,7 @@ fn speak(
     let mut voice = catalog::Step::new(Slot::Voice, step.pick.clone());
     voice.backups = step.backups.clone();
     voice.voices = step.voices.clone();
-    let settings = ReadSettings::of_step(&voice, lang, &setup.services);
+    let settings = ReadSettings::of_step(&voice, lang, &setup.services, &setup.words);
     let api_key = step
         .picks()
         .any(|p| matches!(p.engine, EngineId::Gemini(_)))

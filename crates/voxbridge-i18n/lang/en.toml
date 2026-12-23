@@ -1177,6 +1177,17 @@ to_download = "To download"
 choose_this_computer = "Choose this computer"
 downloads_continue_while_you_browse_voxbridge = "Downloads continue while you browse voxbridge."
 
+[words_list]
+my_words = "My words"
+what_dictation_gets_wrong = "Words dictation gets wrong, replaced with the right one. Separate several forms with commas."
+written_wrong = "What gets written wrong"
+the_right_word = "The right word"
+pronunciation = "Pronunciation"
+the_voice_reads_each_word = "The voice reads each word the way you write it here. The text itself does not change."
+word_in_the_text = "Word in the text"
+how_to_say_it = "How to say it"
+add_a_word = "Add a word"
+
 [workflow_page]
 transcribe = "Transcribe"
 translate = "Translate"

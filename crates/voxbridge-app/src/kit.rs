@@ -103,6 +103,14 @@ pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+/// Titre d'une partie de page, et ce qu'elle fait.
+pub fn section(ui: &mut Ui, title: &str, sub: &str) {
+    let p = pal();
+    ui.label(RichText::new(title).font(semibold(18.0)).color(p.text));
+    ui.add_space(2.0);
+    ui.add(egui::Label::new(RichText::new(sub).font(regular(13.5)).color(p.sub)).wrap());
+}
+
 /// Trait entre deux lignes d'un groupe.
 pub fn divider(ui: &mut Ui) {
     let y = ui.cursor().top();

@@ -850,7 +850,14 @@ mod tests {
     }
 
     /// Sections communes à toutes les activités : jamais dans un profil.
-    const SHARED: &[&str] = &["services", "interface", "recording", "analysis", "audio"];
+    const SHARED: &[&str] = &[
+        "services",
+        "interface",
+        "recording",
+        "analysis",
+        "audio",
+        "words",
+    ];
 
     /// Chaque section des réglages appartient à une seule activité, ou à
     /// toutes : une section nouvelle doit être classée ici ou dans

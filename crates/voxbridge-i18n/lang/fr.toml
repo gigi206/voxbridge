@@ -1177,6 +1177,17 @@ to_download = "À télécharger"
 choose_this_computer = "Choisir cet ordinateur"
 downloads_continue_while_you_browse_voxbridge = "Les téléchargements continuent pendant que vous parcourez voxbridge."
 
+[words_list]
+my_words = "Mes mots"
+what_dictation_gets_wrong = "Ce que la dictée écrit de travers, remplacé par le bon mot. Plusieurs formes se séparent par des virgules."
+written_wrong = "Ce qui s'écrit à tort"
+the_right_word = "Le bon mot"
+pronunciation = "Prononciation"
+the_voice_reads_each_word = "La voix lit chaque mot comme vous l'écrivez ici. Le texte, lui, ne change pas."
+word_in_the_text = "Mot du texte"
+how_to_say_it = "Comment le dire"
+add_a_word = "Ajouter un mot"
+
 [workflow_page]
 transcribe = "Transcrire"
 translate = "Traduire"

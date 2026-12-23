@@ -56,6 +56,7 @@ mod subtitles;
 mod text_models;
 mod voice_page;
 mod welcome_page;
+mod words;
 mod workflow_page;
 
 /// Fenêtre plus basse : marge et titres réduits, la place va au contenu.

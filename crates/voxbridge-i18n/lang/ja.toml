@@ -1179,6 +1179,17 @@ to_download = "要ダウンロード"
 choose_this_computer = "このパソコンを選ぶ"
 downloads_continue_while_you_browse_voxbridge = "voxbridgeを操作している間も、ダウンロードは続きます。"
 
+[words_list]
+my_words = "登録した単語"
+what_dictation_gets_wrong = "音声入力が誤って書く語を、正しい語に置き換えます。複数の表記はカンマで区切ります。"
+written_wrong = "誤って書かれる表記"
+the_right_word = "正しい語"
+pronunciation = "読み方の指定"
+the_voice_reads_each_word = "ここに書いたとおりに読み上げます。本文は変わりません。"
+word_in_the_text = "本文の語"
+how_to_say_it = "読み方"
+add_a_word = "単語を追加"
+
 [workflow_page]
 transcribe = "文字起こし"
 translate = "翻訳"
