@@ -83,8 +83,17 @@ pub fn env_key_present() -> bool {
     env_key(ENV).is_some()
 }
 
+/// L'entrée de `user`. Trousseau qui ne s'est pas ouvert : sa vraie cause (la
+/// bibliothèque dirait seulement qu'elle n'en a pas).
+fn entry(user: &str) -> Result<keyring::Entry, String> {
+    if let Err(e) = keyring::Entry::store_status() {
+        return Err(e.to_string());
+    }
+    keyring::Entry::new(SERVICE, user).map_err(|e| e.to_string())
+}
+
 fn keyring_key(user: &str) -> Result<Option<String>, String> {
-    answered(keyring::Entry::new(SERVICE, user).and_then(|e| e.get_password()))
+    answered(entry(user)?.get_password())
 }
 
 /// Seule l'entrée qui n'existe pas (ou vide) est une clé absente : toute autre
@@ -143,13 +152,13 @@ pub fn delete_service_key(id: &str) -> Result<(), String> {
 }
 
 fn save(user: &str, key: &str) -> Result<(), String> {
-    keyring::Entry::new(SERVICE, user)
-        .and_then(|e| e.set_password(key.trim()))
+    entry(user)?
+        .set_password(key.trim())
         .map_err(|e| e.to_string())
 }
 
 fn delete(user: &str) -> Result<(), String> {
-    match keyring::Entry::new(SERVICE, user).and_then(|e| e.delete_credential()) {
+    match entry(user)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),
     }
