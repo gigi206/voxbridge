@@ -1315,7 +1315,15 @@ impl VoxApp {
                     .map(|pick| w.availability(i, pick, cx))
                     .collect()
             });
-            if states.iter().any(Availability::usable) {
+            // La voix Pocket choisie se vérifie à part de sa langue.
+            let voices: Vec<Option<LocalModel>> = step
+                .picks()
+                .map(|pick| self.missing_voice(w, i, pick))
+                .collect();
+            let ready_pick = |(state, voice): (&Availability, &Option<LocalModel>)| {
+                state.usable() && voice.is_none()
+            };
+            if states.iter().zip(&voices).any(ready_pick) {
                 continue;
             }
             ready = false;
@@ -1335,6 +1343,8 @@ impl VoxApp {
                         self.add_key_button(ui, Some(&step.pick));
                     });
                 }
+                // Sa voix exceptée, le choix est prêt.
+                Some(other) if other.usable() => {}
                 Some(other) => {
                     let why = self
                         .availability_badge(other, slot_of(step.kind), &w.langs_at(i))
@@ -1343,11 +1353,35 @@ impl VoxApp {
                 }
                 None => {}
             }
+            if let Some(Some(voice)) = voices.first()
+                && !missing.contains(voice)
+            {
+                // Elle apporte sa langue si besoin.
+                missing.retain(|m| {
+                    matches!(m, LocalModel::PocketVoice(..))
+                        || m.pocket_language() != voice.pocket_language()
+                });
+                missing.push(*voice);
+            }
         }
         if !missing.is_empty() {
             self.download_box(ui, ctx, &missing, Need::Required);
         }
         ready
+    }
+
+    /// La voix Pocket que ce choix de l'étape « Dire » emploierait, si elle
+    /// n'est pas téléchargée.
+    fn missing_voice(&mut self, w: &Workflow, i: usize, pick: &Pick) -> Option<LocalModel> {
+        let step = &w.steps[i];
+        if step.kind != Kind::Speak || pick.engine != EngineId::Pocket {
+            return None;
+        }
+        let mut voiced = catalog::Step::new(Slot::Voice, step.pick.clone());
+        voiced.voices = step.voices.clone();
+        let voice = voiced.voice_or_default(pick, &self.cfg.services)?;
+        LocalModel::pocket_voice(&w.language_at(i), &voice)
+            .filter(|&m| !self.local_model_present(m))
     }
 
     fn delete_workflow_confirm(&mut self, ctx: &egui::Context) {

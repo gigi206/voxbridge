@@ -173,6 +173,11 @@ impl LocalModel {
     fn present(self) -> bool {
         match self {
             LocalModel::Hibiki(w) => flows::hibiki_weights_present(w),
+            // Comme les autres langues : la voix choisie, Estelle comprise,
+            // se vérifie à part ([`LocalModel::PocketVoice`]).
+            LocalModel::Voice(LocalVoice::Pocket) => {
+                voxbridge_pocket::language_installed(Language::French)
+            }
             LocalModel::Voice(v) => local_voice::dir(v).is_some(),
             LocalModel::Asr(m) => m.local_dir().is_some(),
             // Copies de voxbridge ; celles d'un autre programme : `foreign`.
