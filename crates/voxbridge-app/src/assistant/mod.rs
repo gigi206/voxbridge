@@ -674,9 +674,7 @@ impl Worker {
                 if let Some(auto) = self.auto.as_mut() {
                     match result {
                         Ok(raw) => {
-                            for mut card in auto.succeeded(&req, raw) {
-                                card.name =
-                                    lock_transcript(&self.transcript).shown_label(&card.name);
+                            for card in auto.succeeded(&req, raw) {
                                 let _ = self.events.send(AssistantEvent::Card { card, at });
                             }
                         }

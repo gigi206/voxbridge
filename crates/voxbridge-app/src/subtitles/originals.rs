@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use voxbridge_core::stt::SttEvent;
-use voxbridge_core::text::sentence_ends;
+use voxbridge_core::text::{join_all, sentence_ends};
 
 /// Groupes gardés ouverts (réalignés) ; les plus anciens sont validés.
 const OPEN_GROUPS: usize = 4;
@@ -80,12 +80,8 @@ fn chars(sentences: &[Sentence]) -> usize {
 }
 
 fn joined(sentences: &[Sentence]) -> String {
-    sentences
-        .iter()
-        .map(|s| s.text.trim())
-        .filter(|t| !t.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let texts: Vec<&str> = sentences.iter().map(|s| s.text.as_str()).collect();
+    join_all(&texts)
 }
 
 /// Groupe aligné : indices de fin (exclus) des deux côtés.

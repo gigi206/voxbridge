@@ -14,7 +14,7 @@ use jiff::civil::DateTime;
 use voxbridge_core::config::{Side, TranslatedView};
 use voxbridge_core::minutes::{self, Minutes, Note};
 use voxbridge_core::recap;
-use voxbridge_core::transcript::{Track, Transcript, display_label};
+use voxbridge_core::transcript::{Track, Transcript};
 
 use super::VoxApp;
 use super::assistant::about_reply;
@@ -242,7 +242,7 @@ impl VoxApp {
     /// Ce que l'assistant a proposé : ses réponses « à dire » (les échecs
     /// n'en sont pas), puis ses fiches.
     fn kept_notes(&self, t: &Transcript) -> Vec<Note> {
-        let name = |neutral: &str| display_label(&recap::with_names(t, neutral), false);
+        let name = |neutral: &str| recap::shown_name(t, neutral, false);
         self.assistant.read_view(|view| {
             let answers = view
                 .given
@@ -264,7 +264,7 @@ impl VoxApp {
                             Some(mark) => format!("{about} [{mark}]"),
                             None => about,
                         },
-                        text: g.answer.text.clone(),
+                        text: recap::with_names(t, &g.answer.text),
                     }
                 });
             let cards = view.cards.iter().map(|c| Note {

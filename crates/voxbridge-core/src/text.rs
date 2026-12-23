@@ -89,9 +89,16 @@ pub fn join(a: &str, b: &str) -> String {
     format!("{a}{space}{b}")
 }
 
+/// Morceaux d'un texte réunis un à un par [`join`].
+pub fn join_all<S: AsRef<str>>(parts: &[S]) -> String {
+    parts
+        .iter()
+        .fold(String::new(), |all, part| join(&all, part.as_ref()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{capitalized, ends_sentence, join, sentence_ends};
+    use super::{capitalized, ends_sentence, join, join_all, sentence_ends};
 
     /// Une seule idée de la fin de phrase, pour toutes les langues lues.
     #[test]
@@ -122,6 +129,8 @@ mod tests {
         assert_eq!(join("今日は。", "明日は"), "今日は。明日は");
         assert_eq!(join("Oui.", "Non."), "Oui. Non.");
         assert_eq!(join("", "Non."), "Non.");
+        assert_eq!(join_all(&["今天", "", "天气", "很好"]), "今天天气很好");
+        assert_eq!(join_all(&[" Oui ", "non "]), "Oui non");
     }
 
     #[test]

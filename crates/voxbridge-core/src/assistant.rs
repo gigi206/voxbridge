@@ -341,7 +341,7 @@ pub enum AutoStep {
 
 #[derive(Debug, Default)]
 struct Verdicts {
-    /// Réplique (nom et texte) → gardée.
+    /// Réplique (segments et texte) → gardée.
     given: HashMap<String, bool>,
     asked: HashSet<String>,
 }
@@ -368,8 +368,11 @@ struct Written {
     arrived: HashMap<SegmentKey, f64>,
 }
 
+/// Ce qui est jugé : les segments d'une réplique et son texte, sans son nom
+/// (une 2ᵉ voix confirmée change « Interlocuteur » en « Interlocuteur 1 »,
+/// répliques passées comprises).
 fn triage_key(r: &Reply) -> String {
-    format!("{}\u{1f}{}", r.name, r.text)
+    format!("{:?}\u{1f}{}", r.segments, r.text)
 }
 
 /// Texte jugé pour la réplique `i` : les 2 précédentes, puis elle.
@@ -1472,6 +1475,27 @@ mod tests {
         assert_eq!((req.from, req.upto), (1, 3));
         auto.succeeded(&req, Vec::new());
         assert!(matches!(auto.step(&t, 104.0), AutoStep::Wait));
+    }
+
+    /// Une 2ᵉ voix confirmée renomme les répliques passées : les écartées ne
+    /// sont pas rejugées.
+    #[test]
+    fn renaming_a_voice_does_not_judge_again() {
+        let mut t = Transcript::default();
+        let mut auto = Auto::with_triage();
+        t.apply(Voice::Them, &fin(0, "Salut, ça va ?", 0.0, 1.0), 1.5);
+        t.speaker_span(Voice::Them, 0.0, 1.0, 0);
+        t.confirm_speaker(Voice::Them, 0);
+        for item in judged(auto.step(&t, 9.0)) {
+            auto.verdict(&item.key, false);
+        }
+        // « Interlocuteur » devient « Interlocuteur 1 ».
+        t.apply(Voice::Them, &fin(1, "Très bien, merci.", 10.0, 11.0), 11.5);
+        t.speaker_span(Voice::Them, 10.0, 11.0, 1);
+        t.confirm_speaker(Voice::Them, 1);
+        let items = judged(auto.step(&t, 20.0));
+        assert_eq!(items.len(), 1);
+        assert!(items[0].key.ends_with("Très bien, merci."));
     }
 
     #[test]

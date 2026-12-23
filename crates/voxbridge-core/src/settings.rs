@@ -399,6 +399,9 @@ pub struct Profiles {
     lists: [Vec<Profile>; 5],
     /// Activités que cette version ne connaît pas : réécrites telles quelles.
     unknown: toml::Table,
+    /// Entrées écartées à la lecture (sans nom, ou nom déjà pris) : réécrites
+    /// telles quelles après les autres.
+    skipped: [Vec<toml::Value>; 5],
 }
 
 impl Default for Profiles {
@@ -407,6 +410,7 @@ impl Default for Profiles {
             version: VERSION,
             lists: Default::default(),
             unknown: toml::Table::new(),
+            skipped: Default::default(),
         }
     }
 }
@@ -482,7 +486,7 @@ struct ProfilesFile {
 pub fn profiles_to_text(profiles: &Profiles) -> Result<String, toml::ser::Error> {
     let mut lists = profiles.unknown.clone();
     for activity in Activity::ALL {
-        let entries: Vec<toml::Value> = profiles
+        let mut entries: Vec<toml::Value> = profiles
             .list(activity)
             .iter()
             .map(|p| {
@@ -492,6 +496,7 @@ pub fn profiles_to_text(profiles: &Profiles) -> Result<String, toml::ser::Error>
                 toml::Value::Table(entry)
             })
             .collect();
+        entries.extend(profiles.skipped[at(activity)].iter().cloned());
         if !entries.is_empty() {
             lists.insert(key(activity).to_owned(), toml::Value::Array(entries));
         }
@@ -521,6 +526,7 @@ pub fn profiles_from_text(text: &str) -> Result<Profiles, toml::de::Error> {
         };
         let list = &mut profiles.lists[at(activity)];
         for mut choices in Vec::<toml::Table>::deserialize(entries)? {
+            let written = toml::Value::Table(choices.clone());
             let name = choices
                 .remove("name")
                 .map(String::deserialize)
@@ -528,6 +534,7 @@ pub fn profiles_from_text(text: &str) -> Result<Profiles, toml::de::Error> {
                 .unwrap_or_default();
             // Un nom vide ou en double (fichier retouché) : la première entrée.
             if name.trim().is_empty() || list.iter().any(|p| p.name == name) {
+                profiles.skipped[at(activity)].push(written);
                 continue;
             }
             list.push(Profile { name, choices });
@@ -1019,11 +1026,15 @@ mod tests {
         let lecture = read.get(reading, "Lecture").unwrap();
         let lecture = lecture.apply(reading, &cfg, &chains).unwrap();
         assert_eq!(lecture.cfg.reader.language, Lang::new("de"));
-        assert!(
-            profiles_to_text(&read)
-                .unwrap()
-                .contains("[[lip-sync]]\nname = \"X\"")
+        let again = profiles_to_text(&read).unwrap();
+        assert!(again.contains("[[lip-sync]]\nname = \"X\""));
+        // Les entrées écartées ne sont pas perdues à la réécriture.
+        assert_eq!(
+            again.matches("[[reading]]").count(),
+            hand.matches("[[reading]]").count(),
+            "{again}"
         );
+        assert_eq!(profiles_from_text(&again).unwrap(), read);
         // Un profil illisible n'empêche pas de lire les autres.
         let broken = text.replacen(
             "[reading.reader]\nlanguage = \"de\"",

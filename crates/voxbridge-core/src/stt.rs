@@ -1,7 +1,8 @@
 //! Reconnaissance vocale (dictée, sous-titres) : événements communs aux
 //! moteurs (Gemini en direct, Nemotron, Cohere) et mise en forme du texte.
 
-use crate::text::capitalized;
+use crate::config::Lang;
+use crate::text::{capitalized, ends_sentence, join};
 
 /// Fréquence de l'audio donné aux moteurs de reconnaissance (mono).
 pub const STT_RATE: u32 = 16_000;
@@ -70,33 +71,33 @@ pub fn dictation_text(text: &str) -> String {
     out
 }
 
-/// Recolle des morceaux d'un même énoncé transcrits séparément : espace entre
-/// eux, majuscule au début d'un morceau qui suit `. ? !`, minuscule sinon
-/// (Cohere met une majuscule en tête de chaque morceau, ou parfois aucune).
-pub fn join_segments<S: AsRef<str>>(parts: &[S]) -> String {
+/// Recolle des morceaux d'un même énoncé transcrits séparément (voir
+/// [`join`]) : majuscule au début d'un morceau qui suit une fin de phrase,
+/// minuscule sinon (Cohere met une majuscule en tête de chaque morceau, ou
+/// parfois aucune) ; en allemand (`lang`), où les noms en ont une, les
+/// majuscules restent.
+pub fn join_segments<S: AsRef<str>>(parts: &[S], lang: &str) -> String {
     let mut out = String::new();
     for part in parts {
-        let part = dictation_text(part.as_ref());
+        let mut part = dictation_text(part.as_ref());
         if part.is_empty() {
             continue;
         }
-        if out.is_empty() {
-            out = part;
-            continue;
+        if !out.is_empty() {
+            if ends_sentence(&out) {
+                part = capitalized(&part);
+            } else if Lang::new(lang).primary() != "de" {
+                part = lowercase_first_word(&part);
+            }
         }
-        let sentence_end = out.ends_with(['.', '?', '!', '…']);
-        out.push(' ');
-        if sentence_end {
-            out.push_str(&capitalized(&part));
-        } else {
-            out.push_str(&lowercase_first_word(&part));
-        }
+        out = join(&out, &part);
     }
     out
 }
 
 /// Minuscule à la première lettre d'un mot en « Majuscule initiale » ; un
-/// sigle (« ONU ») ou un mot d'une lettre (« À ») est laissé tel quel.
+/// sigle (« ONU »), un mot d'une lettre (« À ») et le « I » anglais et ses
+/// contractions (« I'm ») sont laissés tels quels.
 fn lowercase_first_word(text: &str) -> String {
     let word = text.split_whitespace().next().unwrap_or_default();
     let mut letters = word.chars().filter(|c| c.is_alphabetic());
@@ -104,7 +105,7 @@ fn lowercase_first_word(text: &str) -> String {
         (letters.next(), letters.next()),
         (Some(a), Some(b)) if a.is_uppercase() && b.is_lowercase()
     );
-    if !capitalized {
+    if !capitalized || word.starts_with("I'") || word.starts_with("I’") {
         return text.to_owned();
     }
     let mut chars = text.chars();
@@ -134,19 +135,44 @@ mod tests {
     #[test]
     fn segments_are_joined_with_sentence_aware_case() {
         assert_eq!(
-            join_segments(&[
-                "Les filles, de leur côté,",
-                "Furent enveloppées.",
-                "il est midi"
-            ]),
+            join_segments(
+                &[
+                    "Les filles, de leur côté,",
+                    "Furent enveloppées.",
+                    "il est midi"
+                ],
+                "fr"
+            ),
             "Les filles, de leur côté, furent enveloppées. Il est midi"
         );
-        assert_eq!(join_segments(&["Ça va ?", "écoute"]), "Ça va ? Écoute");
+        assert_eq!(
+            join_segments(&["Ça va ?", "écoute"], "fr"),
+            "Ça va ? Écoute"
+        );
         // Sigle et mot d'une lettre gardent leur majuscule ; morceaux vides ignorés.
         assert_eq!(
-            join_segments(&["Rendez-vous à", "", "ONU demain", "À bientôt"]),
+            join_segments(&["Rendez-vous à", "", "ONU demain", "À bientôt"], "fr"),
             "Rendez-vous à ONU demain À bientôt"
         );
-        assert_eq!(join_segments::<&str>(&[]), "");
+        assert_eq!(join_segments::<&str>(&[], "fr"), "");
+    }
+
+    /// Ni espace ajoutée en japonais ou chinois, ni minuscule au « I » anglais
+    /// ou aux noms allemands.
+    #[test]
+    fn segments_are_joined_as_the_language_writes() {
+        assert_eq!(
+            join_segments(&["こんにちは。", "今日は"], "ja"),
+            "こんにちは。今日は"
+        );
+        assert_eq!(join_segments(&["今天天气", "很好"], "zh"), "今天天气很好");
+        assert_eq!(
+            join_segments(&["and then", "I'm done", "And now"], "en"),
+            "and then I'm done and now"
+        );
+        assert_eq!(
+            join_segments(&["Er nimmt den", "Zug"], "de-DE"),
+            "Er nimmt den Zug"
+        );
     }
 }

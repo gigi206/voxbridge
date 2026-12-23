@@ -17,6 +17,8 @@
 use std::collections::BTreeMap;
 
 use voxbridge_core::assistant::{Card, CardKind, Reply};
+use voxbridge_core::recap::with_names;
+use voxbridge_core::transcript::{Transcript, Voice, display_label};
 
 use super::AssistantEvent;
 use crate::i18n::tr;
@@ -61,6 +63,15 @@ pub struct Given {
     /// Première fois à l'écran (horloge de la session) ; une mise à jour
     /// garde cet instant.
     pub at: f64,
+}
+
+/// La réponse avec les noms actuels des voix à la place des noms neutres.
+pub(crate) fn named(answer: &Answer, t: &Transcript) -> Answer {
+    Answer {
+        title: with_names(t, &answer.title),
+        text: with_names(t, &answer.text),
+        ..answer.clone()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -197,11 +208,14 @@ impl AnswerScreen {
         if !self.cards {
             return;
         }
-        let title = format!(
-            "{} ({})",
-            kind_label(card.kind),
-            voxbridge_core::transcript::display_label(&card.name, true)
-        );
+        // Le nom neutre reste : [`named`] met le nom donné au moment
+        // d'afficher, même s'il change ensuite.
+        let name = if card.name == Voice::Me.label() {
+            display_label(&card.name, true)
+        } else {
+            card.name.clone()
+        };
+        let title = format!("{} ({name})", kind_label(card.kind));
         match &mut self.view {
             Some(v)
                 if v.state == AnswerState::Card
@@ -675,5 +689,30 @@ mod tests {
         assert_eq!(state(&s), Some((AnswerState::Waiting, false, "")));
         s.on_event(&piece(2, "Oui", 1.5));
         assert_eq!(state(&s), Some((AnswerState::Streaming, false, "Oui")));
+    }
+
+    /// La fiche garde le nom neutre ; le nom donné à la voix apparaît à
+    /// l'affichage, même donné après elle.
+    #[test]
+    fn a_card_shows_the_name_given_to_its_voice() {
+        let mut t = Transcript::default();
+        t.apply(
+            Voice::Them,
+            &voxbridge_core::stt::SttEvent::Final {
+                id: 0,
+                text: "Ça fait 500 mètres ?".into(),
+                start: Some(0.0),
+                end: Some(1.0),
+                provisional: false,
+            },
+            1.5,
+        );
+        t.speaker_span(Voice::Them, 0.0, 1.0, 0);
+        t.confirm_speaker(Voice::Them, 0);
+        let mut s = AnswerScreen::new(true);
+        s.on_event(&card(CardKind::Question, "Interlocuteur", "330 m.", 2.0));
+        t.name_speaker(Voice::Them, 1, "Paul");
+        let shown = named(s.view().expect("fiche à l'écran"), &t);
+        assert!(shown.title.ends_with("(Paul)"), "{}", shown.title);
     }
 }

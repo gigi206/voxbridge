@@ -23,7 +23,7 @@ use voxbridge_core::engine::{
     EngineEvent, EngineIo, EngineStatus, SessionControl, TranscriptKind, TranslationEngine,
 };
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
-use voxbridge_core::text::ends_sentence;
+use voxbridge_core::text::{ends_sentence, unspaced};
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::GeminiEngine;
 
@@ -219,11 +219,13 @@ fn starts_sentence(fragment: &str) -> bool {
 
 /// Ajoute un fragment. Il commence d'ordinaire par une espace ; sinon (vu une
 /// fois sur ≈ 200 : « daughters' » puis « displeasure ») l'espace est remise
-/// entre deux mots, sauf après une élision (« l' », « qu' »).
+/// entre deux mots, sauf après une élision (« l' », « qu' ») et dans les
+/// écritures qui n'en mettent pas.
 pub(super) fn append(text: &mut String, fragment: &str) {
     if !text.is_empty()
         && !text.ends_with(char::is_whitespace)
-        && fragment.starts_with(char::is_alphanumeric)
+        && !text.ends_with(unspaced)
+        && fragment.starts_with(|c: char| c.is_alphanumeric() && !unspaced(c))
         && !elided(text)
     {
         text.push(' ');
@@ -616,5 +618,10 @@ mod tests {
         assert!(starts_sentence("今日"));
         assert!(!starts_sentence(" 99%"));
         assert!(!starts_sentence(" and"));
+        // Chinois : les fragments se suivent sans espace.
+        let mut t = String::from("今天");
+        append(&mut t, "天气很好。");
+        append(&mut t, "iPhone");
+        assert_eq!(t, "今天天气很好。iPhone");
     }
 }

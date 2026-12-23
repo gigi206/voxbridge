@@ -26,6 +26,7 @@ use tokio::sync::mpsc as tmpsc;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
+use voxbridge_core::text::join_all;
 
 use crate::live::{
     self, BLOCK, Backoff, Connecting, FINAL_TIMEOUT, IDLE_CLOSE, Incoming, KEEP_SECONDS, OpenError,
@@ -182,7 +183,7 @@ impl Turns {
             if !front.texts.is_empty() {
                 let interim = std::mem::take(&mut front.interim);
                 front.texts.push(interim);
-                front.interim = front.texts.join(" ").trim().to_owned();
+                front.interim = join_all(&front.texts);
             }
             front.texts.clear();
             front.ended_at = None;
@@ -370,7 +371,7 @@ impl Turns {
         let seconds = |s: usize| s as f64 / RATE as f64;
         Action::Emit(SttEvent::Final {
             id: turn.id,
-            text: dictation_text(&turn.texts.join(" ")),
+            text: dictation_text(&join_all(&turn.texts)),
             start: Some(seconds(turn.start)),
             end: turn.end.map(seconds),
             provisional: false,

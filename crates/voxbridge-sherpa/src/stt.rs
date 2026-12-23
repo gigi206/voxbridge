@@ -962,7 +962,7 @@ impl CohereDictation {
         for job in self.jobs {
             texts.push(job.recv().map_err(|_| cohere_stopped())??);
         }
-        Ok(join_segments(&texts))
+        Ok(join_segments(&texts, &self.lang))
     }
 }
 

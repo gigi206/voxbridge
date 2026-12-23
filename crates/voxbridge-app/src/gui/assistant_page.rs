@@ -15,7 +15,7 @@ use super::VoxApp;
 use super::assistant::Tuning;
 use super::chain::{ChainState, Need, Part, Tile, TileKind};
 use super::conversation_page::{CARD, Place};
-use super::subtitles::{Phase, shown_label};
+use super::subtitles::Phase;
 use super::text_models::TrialOutcome;
 use crate::dictation::launcher;
 use crate::i18n::tr;
@@ -623,10 +623,7 @@ impl VoxApp {
         let view = self.assistant.view();
         // Noms comme dans la conversation : ceux donnés aux voix, « Vous ».
         let transcript = self.seance.transcript();
-        let names = move |name: &str| {
-            let given = recap::with_names(&lock_transcript(&transcript), name);
-            shown_label(given)
-        };
+        let names = move |name: &str| recap::shown_name(&lock_transcript(&transcript), name, true);
         egui::Frame::new()
             .fill(p.surface)
             .stroke(Stroke::new(1.0, p.border))
@@ -1106,7 +1103,7 @@ fn answers(
             AnswerState::Waiting | AnswerState::TextPending | AnswerState::NoText
         )
     {
-        answer_text(ui, a);
+        answer_text(ui, a, names);
         ui.add_space(6.0);
     }
     if view.given.is_empty() {
@@ -1134,15 +1131,16 @@ fn answers(
                 );
             }
         });
-        answer_text(ui, &given.answer);
+        answer_text(ui, &given.answer, names);
         ui.add_space(8.0);
     }
 }
 
-/// Une réponse : son état (en attente, coupée…), puis son texte.
-fn answer_text(ui: &mut Ui, answer: &Answer) {
+/// Une réponse : son état (en attente, coupée…), puis son texte ; `names` :
+/// noms actuels des voix.
+fn answer_text(ui: &mut Ui, answer: &Answer, names: &dyn Fn(&str) -> String) {
     let p = pal();
-    if let Some(status) = answer.status() {
+    if let Some(status) = answer.status().map(|s| names(&s)) {
         let color = match answer.state {
             AnswerState::Failed | AnswerState::Incomplete => p.warn,
             _ => p.sub,
@@ -1152,7 +1150,7 @@ fn answer_text(ui: &mut Ui, answer: &Answer) {
     if !answer.text.trim().is_empty() {
         ui.add(
             egui::Label::new(
-                RichText::new(&answer.text)
+                RichText::new(names(&answer.text))
                     .font(regular(14.0))
                     .color(p.text),
             )

@@ -20,6 +20,7 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
+use voxbridge_core::text::join_all;
 
 use crate::live::{
     self, BLOCK, Backoff, Connecting, FINAL_TIMEOUT, IDLE_CLOSE, Incoming, KEEP_SECONDS,
@@ -672,7 +673,7 @@ impl Worker {
             self.idle_since = Instant::now();
             self.emit(SttEvent::Final {
                 id: u.id,
-                text: dictation_text(&u.texts.join(" ")),
+                text: dictation_text(&join_all(&u.texts)),
                 start: None,
                 end: None,
                 provisional: false,

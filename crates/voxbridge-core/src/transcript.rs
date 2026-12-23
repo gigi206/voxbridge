@@ -197,14 +197,23 @@ pub fn same_words(a: &str, b: &str) -> bool {
     simple(a) == simple(b)
 }
 
-/// Réunit les textes d'origine de deux morceaux d'une même phrase.
+/// Réunit les textes d'origine de deux morceaux d'une même phrase ; une
+/// traduction dont l'original n'est pas encore là n'en ajoute aucun.
 fn joined_original(last: &Entry, next: &Entry) -> Option<String> {
     if last.original.is_none() && next.original.is_none() {
         return None;
     }
-    let a = last.original.as_deref().unwrap_or(&last.text).trim();
-    let b = next.original.as_deref().unwrap_or(&next.text).trim();
-    Some(join(a, b))
+    let pending = |e: &Entry| e.translated && e.original.is_none();
+    fn side(e: &Entry) -> &str {
+        match &e.original {
+            Some(original) => original,
+            None if e.translated => "",
+            None => &e.text,
+        }
+    }
+    let original = join(side(last), side(next));
+    // Rien à montrer tant qu'il est attendu, plutôt que « couvert ».
+    (!original.is_empty() || !(pending(last) || pending(next))).then_some(original)
 }
 
 /// Texte provisoire de la phrase en cours d'une voie.
@@ -680,18 +689,6 @@ impl Transcript {
         let lane = self.lane(track);
         let speaker = lane.spans.last().map(|s| lane.number(s.cluster));
         Self::numbered(track.voice(), speaker, self.speakers(track) >= 2)
-    }
-
-    /// Nom à afficher pour un nom neutre : celui donné à la voix, sinon lui-même.
-    pub fn shown_label(&self, neutral: &str) -> String {
-        let voice = Voice::Them;
-        neutral
-            .strip_prefix(voice.label())
-            .and_then(|n| n.trim().parse::<usize>().ok())
-            .map(|n| self.speaker_name(voice, n).trim())
-            .filter(|name| !name.is_empty())
-            .unwrap_or(neutral)
-            .to_owned()
     }
 
     /// Voix de la phrase en cours de `track` : celle de la dernière plage.
@@ -1393,9 +1390,10 @@ mod tests {
             neutral,
             ["Interlocuteur 1", "Interlocuteur 2", "Interlocuteur 3"]
         );
-        assert_eq!(t.shown_label("Interlocuteur 3"), "Paul");
-        assert_eq!(t.shown_label("Interlocuteur 2"), "Interlocuteur 2");
-        assert_eq!(t.shown_label("Moi"), "Moi");
+        let shown = |name| crate::recap::shown_name(&t, name, true);
+        assert_eq!(shown("Interlocuteur 3"), "Paul");
+        assert_eq!(shown("Interlocuteur 2"), "Interlocuteur 2");
+        assert_eq!(shown("Moi"), "Vous");
         // À l'écran et dans les fichiers, en français (la langue des essais).
         assert_eq!(display_label("Moi", true), "Vous");
         assert_eq!(display_label("Moi", false), "Moi");
@@ -1504,6 +1502,20 @@ mod tests {
         // Texte réécrit : l'original reste.
         t.apply(Voice::Them, &fin(0, "Hi.", 0.5, 1.0), 9.0);
         assert_eq!(t.entries()[0].original.as_deref(), Some("Bonjour."));
+    }
+
+    /// Traduction réunie à une phrase dont l'original n'est pas encore là :
+    /// elle n'est pas écrite à sa place.
+    #[test]
+    fn a_missing_original_is_not_replaced_by_the_translation() {
+        let mut t = Transcript::default();
+        t.open(Voice::Them, true);
+        t.apply(Voice::Them, &fin(0, "Hello to", 0.0, 1.0), 1.5);
+        t.apply(Voice::Them, &original(0, "Bonjour à"), 1.5);
+        t.apply(Voice::Them, &fin(1, "everyone.", 1.1, 2.0), 2.5);
+        let phrases = t.phrases();
+        assert_eq!(phrases.len(), 1);
+        assert_eq!(phrases[0].original.as_deref(), Some("Bonjour à"));
     }
 
     #[test]

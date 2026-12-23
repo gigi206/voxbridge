@@ -550,6 +550,13 @@ impl Workflows {
                 Err(_) => all.kept.push(table),
             }
         }
+        // Un bloc recopié à la main garde son identifiant : le second en prend
+        // un libre, sinon les deux se confondraient (et partiraient ensemble).
+        for i in 1..all.list.len() {
+            if all.list[..i].iter().any(|w| w.id == all.list[i].id) {
+                all.list[i].id = all.free_id();
+            }
+        }
         Ok(all)
     }
 
@@ -880,6 +887,14 @@ mod tests {
         );
         assert_eq!(Workflows::from_text(&again).unwrap(), read);
         assert!(!read.newer());
+        // Un bloc recopié : le double reçoit un identifiant libre.
+        let twice = Workflows {
+            list: vec![read.list[0].clone(); 2],
+            ..Workflows::default()
+        };
+        let read = Workflows::from_text(&twice.to_text().unwrap()).unwrap();
+        let ids: Vec<&str> = read.list.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ids, ["w1", "w2"]);
         assert!(Workflows::from_text("version = 2").unwrap().newer());
         assert!(Workflows::from_text("version = ").is_err());
     }

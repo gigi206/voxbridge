@@ -395,6 +395,12 @@ pub fn with_names(t: &Transcript, text: &str) -> String {
     out
 }
 
+/// Nom neutre d'une voix tel qu'il s'affiche : le nom donné, sinon dit dans
+/// la langue de l'interface ([`display_label`]).
+pub fn shown_name(t: &Transcript, neutral: &str, addressed: bool) -> String {
+    display_label(&with_names(t, neutral), addressed)
+}
+
 /// Morceau de réponse à afficher.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Piece {

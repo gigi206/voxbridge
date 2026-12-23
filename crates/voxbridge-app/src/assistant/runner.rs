@@ -15,11 +15,11 @@ use voxbridge_core::local_decision;
 use voxbridge_core::sync::LockExt as _;
 
 use super::local_server::{self, Start};
-use super::screen::{AnswerScreen, Given, MAX_GIVEN};
+use super::screen::{AnswerScreen, Given, MAX_GIVEN, named};
 use super::{Assistant, AssistantEvent, AssistantSettings, TextAccess, TriageAccess};
 use crate::i18n::tr;
 use crate::overlay::{Answer, Order, OverlayError};
-use crate::seance::Access;
+use crate::seance::{Access, lock_transcript};
 use crate::secrets::KeyId;
 
 /// Attente d'un appui entre deux passages : une réponse prête est à l'écran
@@ -380,7 +380,9 @@ fn run(
         if screen_changed {
             let answer = screen.view().cloned();
             if on_screen {
-                let order = answer.clone().map_or(Order::NoAnswer, Order::Answer);
+                let order = answer.as_ref().map_or(Order::NoAnswer, |a| {
+                    Order::Answer(named(a, &lock_transcript(&seance.transcript())))
+                });
                 match overlay.send(&order) {
                     Ok(()) => {}
                     // voxbridge se ferme.
