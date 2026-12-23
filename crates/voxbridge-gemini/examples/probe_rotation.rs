@@ -230,8 +230,7 @@ fn on_frame(
 async fn main() -> Result<()> {
     session::install_crypto_provider();
     let args = Args::parse();
-    let key =
-        std::env::var("GEMINI_API_KEY").context("GEMINI_API_KEY absente")?;
+    let key = std::env::var("GEMINI_API_KEY").context("GEMINI_API_KEY absente")?;
     let input = read_wav_16k(&args.input)?;
     let mut arrivals = match &args.arrivals {
         Some(path) => {

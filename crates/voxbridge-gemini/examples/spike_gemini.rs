@@ -99,8 +99,7 @@ async fn main() -> Result<()> {
         .init();
     session::install_crypto_provider();
     let args = Arc::new(Args::parse());
-    let key =
-        std::env::var("GEMINI_API_KEY").context("GEMINI_API_KEY absente")?;
+    let key = std::env::var("GEMINI_API_KEY").context("GEMINI_API_KEY absente")?;
     let input = Arc::new(read_wav_16k(&args.input)?);
     println!(
         "Entrée : {} ({:.1} s) → cible {} | echo {} | sessions {}",
