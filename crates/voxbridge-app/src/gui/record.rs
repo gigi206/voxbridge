@@ -2,7 +2,7 @@
 //! titre, qui sert aussi de voyant ; la question posée avant de le mettre ; ce
 //! qui a été écrit ; les réglages.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Layout, RichText, Ui};
@@ -65,6 +65,15 @@ impl VoxApp {
     /// L'interrupteur est mis.
     pub(super) fn recording_on(&self) -> bool {
         self.recording.recorder.is_some()
+    }
+
+    /// `path` est un enregistrement dont l'écriture n'est pas finie.
+    pub(super) fn being_recorded(&self, path: &Path) -> bool {
+        let recording = self.recording.recorder.iter();
+        let ending = self.recording.ending.iter().map(|(r, _)| r);
+        recording
+            .chain(ending)
+            .any(|r| r.writing().any(|p| p == path))
     }
 
     /// Ce qui s'écoute en ce moment : chaque son une fois, quel que soit le

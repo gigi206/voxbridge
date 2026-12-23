@@ -521,6 +521,12 @@ impl Recorder {
         (self.files, self.errors)
     }
 
+    /// Les fichiers dont l'écriture n'est pas finie.
+    pub(crate) fn writing(&self) -> impl Iterator<Item = &Path> {
+        let tracks = self.tracks.values().chain(&self.ending);
+        tracks.map(|track| track.path.as_path())
+    }
+
     /// Fichiers en cours d'écriture.
     pub(crate) fn live(&self) -> usize {
         self.tracks.len()
@@ -739,6 +745,7 @@ mod tests {
         recorder.stop();
         assert!(start.elapsed() < Duration::from_millis(200));
         assert!(!recorder.done());
+        assert_eq!(recorder.writing().count(), 1);
         assert_eq!(fake.released.load(Ordering::Relaxed), 1);
         let (files, errors) = recorder.finish();
         assert!(errors.is_empty(), "{errors:?}");

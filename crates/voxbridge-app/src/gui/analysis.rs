@@ -432,6 +432,8 @@ impl VoxApp {
             .recent
             .iter()
             .flat_map(|(_, found)| found)
+            // Un fichier encore en écriture serait analysé tronqué.
+            .filter(|r| !r.files.iter().any(|(p, _)| self.being_recorded(p)))
             .filter(|r| !r.files.iter().all(|(p, _)| chosen(p)))
             .map(|r| {
                 let labels: Vec<&str> = r.files.iter().map(|(_, i)| i.label.as_str()).collect();
