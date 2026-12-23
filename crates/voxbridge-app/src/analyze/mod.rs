@@ -536,6 +536,9 @@ fn transcribe(
         );
         // Trop long, arrêt, panne : rien ne se perd.
         let left = said.write_rest(transcript);
+        if let Some(why) = failed.get() {
+            report(Progress::Notice(why.clone()));
+        }
         if left > 0 || failed.get().is_some() {
             report(Progress::Notice(
                 tr!("common.part_of_it_could_not_be").to_owned(),
