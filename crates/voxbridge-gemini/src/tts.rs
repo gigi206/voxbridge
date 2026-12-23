@@ -18,7 +18,7 @@ use serde_json::json;
 use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::pcm::i16_to_f32;
 
-use crate::http::{agent, body_error, error_message, network_cause, read_cause};
+use crate::http::{MAX_ANSWER, agent, body_error, error_message, network_cause, read_cause};
 use crate::session::redact;
 use crate::wording;
 
@@ -270,7 +270,8 @@ pub fn speak(
         let body = response.into_body().read_to_string().unwrap_or_default();
         return Err(http_error(status, &redact(&body, api_key)));
     }
-    let reader = BufReader::new(response.into_body().into_reader());
+    let body = response.into_body().into_with_config().limit(MAX_ANSWER);
+    let reader = BufReader::new(body.reader());
     let mut carry = None;
     let mut samples = Vec::new();
     for line in reader.lines() {
@@ -289,7 +290,9 @@ pub fn speak(
                 }
             }
             SseEvent::Completed => return Ok(()),
-            SseEvent::Error(message) => return Err(TtsError::Protocol(message)),
+            SseEvent::Error(message) => {
+                return Err(TtsError::Protocol(redact(&message, api_key)));
+            }
             SseEvent::Other => {}
         }
     }

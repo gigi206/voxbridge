@@ -1277,6 +1277,7 @@ sent_online_only_as_a_backup = "会发送到在线服务：{main}；{backup} 仅
 sent_online_as_a_backup_only = "仅作备用时发送到在线服务：{backup}。"
 
 [i18n]
+answer_too_large = "服务返回的内容过大"
 download_it_in_models_and_services = "{what}：请在“模型与服务”中下载"
 silero_speech_detector = "Silero 语音检测器"
 titanet_voiceprint_model = "TitaNet 声纹模型"

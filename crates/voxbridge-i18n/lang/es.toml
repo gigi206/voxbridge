@@ -1275,6 +1275,7 @@ sent_online_only_as_a_backup = "Se envía en línea: {main}; {backup} solo como 
 sent_online_as_a_backup_only = "Se envía en línea solo como reserva: {backup}."
 
 [i18n]
+answer_too_large = "la respuesta del servicio es demasiado grande"
 download_it_in_models_and_services = "{what}: descarga pendiente en «Modelos y servicios»"
 silero_speech_detector = "Detector de voz Silero"
 titanet_voiceprint_model = "Modelo de huella de voz TitaNet"

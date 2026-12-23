@@ -1275,6 +1275,7 @@ sent_online_only_as_a_backup = "Online gesendet: {main}; {backup} nur als Ersatz
 sent_online_as_a_backup_only = "Nur als Ersatz online gesendet: {backup}."
 
 [i18n]
+answer_too_large = "die Antwort des Dienstes ist zu groß"
 download_it_in_models_and_services = "{what}: unter „Modelle und Dienste“ herunterladen"
 silero_speech_detector = "Silero-Sprachdetektor"
 titanet_voiceprint_model = "Stimmabdruck-Modell TitaNet"

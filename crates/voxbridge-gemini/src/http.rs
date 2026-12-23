@@ -31,9 +31,14 @@ pub fn network_cause(e: &ureq::Error) -> String {
         ureq::Error::Timeout(_) => tr!("i18n.no_answer").into(),
         ureq::Error::HostNotFound => tr!("i18n.host_not_found").into(),
         ureq::Error::ConnectionFailed => tr!("i18n.connection_refused").into(),
+        ureq::Error::BodyExceedsLimit(_) => tr!("i18n.answer_too_large").into(),
         e => tr!("i18n.network_error"),
     }
 }
+
+/// Réponse d'un service au plus (audio d'un long passage compris) : au-delà,
+/// elle ne peut être que fausse, et la mémoire s'épuiserait.
+pub const MAX_ANSWER: u64 = 64 * 1024 * 1024;
 
 /// Comme [`network_cause`], pour une erreur de lecture du corps : celle de
 /// la bibliothèque HTTP y arrive enveloppée.

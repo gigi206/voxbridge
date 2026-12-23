@@ -30,7 +30,9 @@ use voxbridge_core::assistant::{DailyCalls, RawCard, quota_day};
 use voxbridge_core::i18n::{self, tr};
 use voxbridge_core::sync::LockExt as _;
 
-use crate::http::{answer_text, error_message, limit_thinking, network_cause, read_cause};
+use crate::http::{
+    MAX_ANSWER, answer_text, error_message, limit_thinking, network_cause, read_cause,
+};
 use crate::session::redact;
 use crate::text::{TextError, http_error, refuses_thinking, thinking_allowed};
 use crate::tts::Pacer;
@@ -649,7 +651,8 @@ impl Client {
         on_text: &mut dyn FnMut(&str),
     ) -> (String, Option<TextError>) {
         let mut text = String::new();
-        for line in BufReader::new(body.into_reader()).lines() {
+        let body = body.into_with_config().limit(MAX_ANSWER);
+        for line in BufReader::new(body.reader()).lines() {
             if cancel.load(Ordering::Relaxed) {
                 return (text, Some(TextError::Cancelled));
             }
@@ -674,7 +677,8 @@ impl Client {
                     text.push_str(&piece);
                 }
                 Ok(_) => {}
-                Err(e) => return (text, Some(e)),
+                // Le message d'erreur relu sans les clés, qu'il peut recopier.
+                Err(e) => return (text, Some(parse(&self.redact(data)).err().unwrap_or(e))),
             }
         }
         (text, None)

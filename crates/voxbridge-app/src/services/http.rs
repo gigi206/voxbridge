@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde_json::Value;
 use voxbridge_core::config::TriageProtocol;
 use voxbridge_gemini::assist::{ANTHROPIC_VERSION, needs_payment, refused_for_key};
-use voxbridge_gemini::{network_cause, read_cause};
+use voxbridge_gemini::{MAX_ANSWER, network_cause, read_cause};
 
 use crate::i18n::tr;
 
@@ -141,7 +141,11 @@ impl Client {
             .to_ascii_lowercase();
         let answer = Answer {
             content_type,
-            reader: response.into_body().into_reader(),
+            reader: response
+                .into_body()
+                .into_with_config()
+                .limit(MAX_ANSWER)
+                .reader(),
             key: self.key.clone(),
             timeout,
         };
@@ -158,7 +162,7 @@ impl Client {
                 tr!("services_http.refused_for_this_key_0_requests").into(),
             ));
         }
-        let why = error_message(&answer.text()?);
+        let why = error_message(&answer.text()?, self.key.as_deref());
         Err(match status {
             402 => Failure::Refused(format!("{}{}{why}", needs_payment(), crate::i18n::colon())),
             401 | 403 => Failure::Refused(tr!("services_http.refused_for_this_key")),
@@ -248,8 +252,8 @@ fn hide(message: String, key: Option<&str>) -> String {
 }
 
 /// Message court d'une erreur (`{error: {message}}` d'OpenAI et LiteLLM,
-/// `{message}` de Mistral, ou texte).
-pub fn error_message(text: &str) -> String {
+/// `{message}` de Mistral, ou texte), sans la clé même recopiée par le service.
+pub fn error_message(text: &str, key: Option<&str>) -> String {
     let message = serde_json::from_str::<Value>(text)
         .ok()
         .and_then(|v| match &v["error"] {
@@ -260,7 +264,11 @@ pub fn error_message(text: &str) -> String {
                 .map(str::to_owned),
         })
         .unwrap_or_else(|| text.to_owned());
-    let short: String = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Avant de couper : un bout de clé resterait.
+    let short: String = hide(message, key)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     short.chars().take(160).collect()
 }
 
@@ -396,6 +404,31 @@ mod tests {
             key.map(str::to_owned),
             Duration::from_secs(5),
         )
+    }
+
+    /// Un service qui envoie sans fin, ou recopie la clé dans son erreur.
+    #[test]
+    fn an_endless_answer_or_an_echoed_key_is_stopped() {
+        let body = vec![b'x'; MAX_ANSWER as usize + 1];
+        let (url, _r) = serve(vec![
+            http("200 OK", "content-type: application/json\r\n", body),
+            http(
+                "500 Oups",
+                "content-type: application/json\r\n",
+                r#"{"error":{"message":"clé sk-secret123 refusée"}}"#,
+            ),
+        ]);
+        let client = Client::new(
+            TriageProtocol::Chat,
+            Some("sk-secret123".into()),
+            Duration::from_secs(30),
+        );
+        let e = client.get(&url).unwrap().text().unwrap_err();
+        assert_eq!(e.to_string(), "réponse trop grosse du service");
+        let Err(e) = client.get(&url) else {
+            panic!("erreur attendue")
+        };
+        assert_eq!(e.to_string(), "HTTP 500 : clé … refusée");
     }
 
     #[test]
@@ -556,8 +589,12 @@ mod tests {
 
     #[test]
     fn error_messages_are_short_and_on_one_line() {
-        assert_eq!(error_message(r#"{"error":"non"}"#), "non");
-        assert_eq!(error_message(r#"{"message":"a\n  b"}"#), "a b");
-        assert_eq!(error_message("x".repeat(300).as_str()).len(), 160);
+        assert_eq!(error_message(r#"{"error":"non"}"#, None), "non");
+        assert_eq!(error_message(r#"{"message":"a\n  b"}"#, None), "a b");
+        assert_eq!(error_message("x".repeat(300).as_str(), None).len(), 160);
+        // La clé coupée à la limite ne laisse pas de morceau.
+        let echoed = format!("{} sk-secret123", "x".repeat(152));
+        let shown = error_message(&echoed, Some("sk-secret123"));
+        assert!(!shown.contains("sk-s") && shown.ends_with('…'), "{shown}");
     }
 }

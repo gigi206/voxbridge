@@ -1277,6 +1277,7 @@ sent_online_only_as_a_backup = "オンラインに送信：{main}（{backup}は�
 sent_online_as_a_backup_only = "オンラインへの送信は予備のみ：{backup}。"
 
 [i18n]
+answer_too_large = "サービスの応答が大きすぎます"
 download_it_in_models_and_services = "{what}：「モデルとサービス」でダウンロードしてください"
 silero_speech_detector = "Silero発話検出器"
 titanet_voiceprint_model = "TitaNet声紋モデル"
