@@ -30,12 +30,6 @@ fn runs_words_together(c: char) -> bool {
     unspaced(c) || matches!(c as u32, 0x0E00..=0x109F | 0x1780..=0x17FF)
 }
 
-/// `text` est, au moins en partie, d'une écriture qui ne sépare pas les mots.
-pub fn has_unseparated_words(text: &str) -> bool {
-    text.chars()
-        .any(|c| c.is_alphabetic() && runs_words_together(c))
-}
-
 /// Voyelle thaïe ou lao écrite avant sa consonne : pas de coupe après elle.
 fn leading_vowel(c: char) -> bool {
     matches!(c, '\u{0E40}'..='\u{0E44}' | '\u{0EC0}'..='\u{0EC4}')

@@ -7,16 +7,20 @@
 //! 1,6 Gio de mémoire graphique. Premier français 1,1 s après l'anglais,
 //! phrase complète 2,2 s après la fin de la parole, 1,7 réécriture par
 //! minute à l'écran (32 en retraduisant tout à chaque texte en cours).
+//! Le 2026-12-24, la même vidéo rejouée hors du rythme réel : 4,4 réécritures
+//! par minute et 0,26 s pour la phrase finie quand elle continuait le début
+//! affiché ; 8,6 et 0,44 s traduite d'un bloc, retenue pour sa justesse.
 //! Seul l'anglais vers le français a été mesuré.
 //!
 //! [`Streaming`] : les phrases terminées sont figées (traduites une fois) ;
 //! la fin ouverte est retraduite à mesure ; la première traduction s'affiche
 //! tout de suite, ensuite seuls les mots (les caractères, dans une écriture
 //! qui ne sépare pas les mots) sur lesquels deux traductions successives
-//! s'accordent ; le français affiché est imposé comme début de la traduction
-//! suivante, qui ne fait que le compléter. La traduction définitive d'une
-//! écriture sans espaces, ou vers elle, est au contraire refaite d'un bloc
-//! (essai du 2026-12-23 : avec le début imposé, nettement moins bonne).
+//! s'accordent ; le français affiché de la fin ouverte est imposé comme début
+//! de sa traduction suivante, qui ne fait que le compléter. La phrase finie
+//! est au contraire traduite d'un bloc : tenu de continuer un début deviné
+//! sur une phrase inachevée, le modèle traduit nettement moins bien, parfois
+//! à contresens (essais du 2026-12-24).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
@@ -26,8 +30,7 @@ use crate::config::Lang;
 use crate::llama;
 use crate::stt::SttEvent;
 use crate::text::{
-    common_start, ends_sentence, has_unseparated_words, join, sentence_ends, units,
-    without_last_unit, word_count,
+    common_start, ends_sentence, join, sentence_ends, units, without_last_unit, word_count,
 };
 
 /// Fichier du modèle (dépôt `tencent/Hy-MT3-1.8B-GGUF`), sa taille et son
@@ -207,7 +210,8 @@ pub struct Job {
     pub kind: JobKind,
     /// Anglais (langue d'origine).
     pub text: String,
-    /// Début imposé de la traduction (français déjà affiché).
+    /// Début imposé de la traduction : le français déjà affiché d'une fin
+    /// ouverte ; vide pour une phrase finie.
     pub prefix: String,
 }
 
@@ -228,12 +232,10 @@ struct Segment {
     /// Fin ouverte demandée, et nombre de ses mots déjà traduits.
     tail: String,
     tail_words: usize,
-    /// Français affiché de la fin ouverte et l'anglais qu'il couvre.
+    /// Français affiché de la fin ouverte.
     tail_tr: String,
-    tail_src: String,
-    /// Traduction précédente de la fin ouverte et son anglais (accord).
+    /// Traduction précédente de la fin ouverte (accord).
     prev_tr: String,
-    prev_src: String,
     /// Texte définitif : bornes, provisoire, traduction du reste, et ce
     /// reste (une traduction d'un texte définitif réécrit depuis ne compte
     /// plus).
@@ -248,23 +250,8 @@ struct Segment {
 impl Segment {
     fn reset_tail(&mut self) {
         self.tail_tr.clear();
-        self.tail_src.clear();
         self.tail_words = 0;
         self.prev_tr.clear();
-        self.prev_src.clear();
-    }
-
-    /// Début imposé à la traduction définitive de `source` : ce qui en est
-    /// déjà affiché, pour ne pas le réécrire. Rien quand le texte ou sa
-    /// traduction ne sépare pas les mots : tenu de continuer, le modèle
-    /// traduit alors nettement moins bien que d'un bloc.
-    fn kept_start(&self, source: &str) -> String {
-        let shown = !self.tail_tr.is_empty() && source.starts_with(&self.tail_src);
-        if shown && !has_unseparated_words(source) && !has_unseparated_words(&self.tail_tr) {
-            self.tail_tr.clone()
-        } else {
-            String::new()
-        }
     }
 
     /// Phrases figées en tête de `text`, et leur longueur.
@@ -412,13 +399,12 @@ impl Streaming {
 
     fn freeze(&mut self, id: u64, sentence: String) {
         let s = self.segments.entry(id).or_default();
-        let prefix = s.kept_start(&sentence);
         s.frozen.push(sentence.clone());
         self.jobs.push_back(Job {
             segment: id,
             kind: JobKind::Frozen(s.frozen.len() - 1),
             text: sentence,
-            prefix,
+            prefix: String::new(),
         });
         s.reset_tail();
     }
@@ -504,7 +490,6 @@ impl Streaming {
         s.frozen_tr.retain(|&i, _| i < keep);
         s.last = Some(span);
         let rest = text[covered..].trim().to_owned();
-        let prefix = s.kept_start(&rest);
         // Les traductions figées en attente au-delà du texte définitif ne
         // servent plus (la suite viendra dans le segment suivant).
         self.jobs
@@ -514,7 +499,7 @@ impl Streaming {
             segment: id,
             kind: JobKind::Final,
             text: rest,
-            prefix,
+            prefix: String::new(),
         });
     }
 
@@ -570,16 +555,13 @@ impl Streaming {
                 if s.prev_tr.is_empty() && s.tail_tr.is_empty() {
                     // Première traduction : affichée tout de suite.
                     s.tail_tr = fr.clone();
-                    s.tail_src = job.text.clone();
                 } else if !s.prev_tr.is_empty() {
                     let agreed = common_start(&s.prev_tr, &fr);
                     if units(agreed).len() > units(&s.tail_tr).len() {
                         s.tail_tr = agreed.to_owned();
-                        s.tail_src = s.prev_src.clone();
                     }
                 }
                 s.prev_tr = fr;
-                s.prev_src = job.text.clone();
                 s.tail_words = word_count(&job.text);
             }
         }
@@ -798,42 +780,36 @@ mod tests {
         assert_eq!((job.kind, job.text.as_str()), (JobKind::Frozen(0), head));
     }
 
-    /// La phrase finie garde pour début le français affiché ; sans espaces
-    /// entre les mots, d'un côté ou de l'autre, elle est traduite d'un bloc.
+    /// La fin ouverte continue le français affiché ; la phrase finie, figée en
+    /// route ou définitive, est traduite d'un bloc.
     #[test]
-    fn only_spaced_texts_keep_their_shown_start() {
-        for (heard, ended, told, kept) in [
-            (
-                "The sons of the",
-                "The sons of the king.",
-                "Les fils",
-                "Les fils",
-            ),
-            (
-                "今日はとてもいい",
-                "今日はとてもいい天気です。",
-                "Il fait",
-                "",
-            ),
-            (
-                "The weather is very",
-                "The weather is very nice.",
-                "今天天气很",
-                "",
-            ),
-        ] {
-            let mut s = Streaming::new();
-            s.push(partial(0, heard));
-            let tail = s.next_job().expect("fin ouverte");
-            s.done(&tail, told.into());
-            s.push(fin(0, ended));
-            let job = s.next_job().expect("traduction définitive");
-            assert_eq!(
-                (job.kind, job.prefix.as_str()),
-                (JobKind::Final, kept),
-                "{ended}"
-            );
-        }
+    fn a_finished_sentence_never_continues_what_is_shown() {
+        let mut s = Streaming::new();
+        s.push(partial(0, "The sons of the"));
+        let tail = s.next_job().expect("fin ouverte");
+        s.done(&tail, "Les fils".into());
+        s.push(partial(0, "The sons of the old king"));
+        let tail = s.next_job().expect("fin ouverte");
+        assert_eq!(
+            (tail.kind, tail.prefix.as_str()),
+            (JobKind::Tail, "Les fils")
+        );
+        s.push(partial(0, "The sons of the old king left. They"));
+        let frozen = s.next_job().expect("phrase figée");
+        assert_eq!(
+            (frozen.kind, frozen.prefix.as_str()),
+            (JobKind::Frozen(0), "")
+        );
+        s.push(fin(
+            0,
+            "The sons of the old king left. They never came back.",
+        ));
+        let jobs: Vec<Job> = std::iter::from_fn(|| s.next_job()).collect();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            (jobs[0].kind, jobs[0].prefix.as_str()),
+            (JobKind::Final, "")
+        );
     }
 
     #[test]
@@ -875,14 +851,13 @@ mod tests {
     }
 
     #[test]
-    fn the_final_text_completes_what_is_shown() {
+    fn the_final_text_is_translated_whole() {
         let mut s = Streaming::new();
         s.push(partial(0, "one two three four"));
         run(&mut s, upper);
         s.push(fin(0, "one two three four five"));
         let job = s.next_job().unwrap();
-        assert_eq!(job.kind, JobKind::Final);
-        assert_eq!(job.prefix, "ONE TWO THREE");
+        assert_eq!((job.kind, job.prefix.as_str()), (JobKind::Final, ""));
         let out = s.done(&job, "ONE TWO THREE FOUR FIVE".into());
         assert_eq!(
             out,
