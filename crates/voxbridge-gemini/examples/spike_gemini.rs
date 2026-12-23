@@ -5,7 +5,7 @@
 //! reprise de session, latences, transcriptions, usage, goAway…
 //!
 //! Exemple : `mise run spike-gemini -- --input samples/en.wav --target fr`
-//! La clé est lue dans `GEMINI_API_KEY` (mise.local.toml) et n'est jamais affichée.
+//! La clé est lue dans `GEMINI_API_KEY` et n'est jamais affichée.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -100,7 +100,7 @@ async fn main() -> Result<()> {
     session::install_crypto_provider();
     let args = Arc::new(Args::parse());
     let key =
-        std::env::var("GEMINI_API_KEY").context("GEMINI_API_KEY absente (mise.local.toml)")?;
+        std::env::var("GEMINI_API_KEY").context("GEMINI_API_KEY absente")?;
     let input = Arc::new(read_wav_16k(&args.input)?);
     println!(
         "Entrée : {} ({:.1} s) → cible {} | echo {} | sessions {}",

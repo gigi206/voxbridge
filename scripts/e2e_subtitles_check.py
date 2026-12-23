@@ -29,7 +29,8 @@ def load_segments(path):
             if not texte.strip():
                 continue
             segs.append({
-                "qui": VOIE[voie],
+                # « Interlocuteur 2 », ou un nom donné : une autre voix.
+                "qui": VOIE.get(voie.split(" ")[0], "autre"),
                 "debut": float(debut) if debut else None,
                 "fin": float(fin) if fin else None,
                 "arrivee": float(arrivee),

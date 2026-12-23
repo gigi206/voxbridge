@@ -40,10 +40,12 @@ pw-record --target voxtest_read -P '{ stream.capture.sink = true }' \
 REC_PID=$!
 sleep 0.5
 START=$(date +%s.%N)
-"${VB_BIN:-./target/release/voxbridge}" read --output voxtest_read "$@" "$TEXT" 2>&1 | tee "$LOG"
+"${VB_BIN:-./target/release/voxbridge}" read --engine gemini --output voxtest_read "$@" "$TEXT" 2>&1 |
+    tee "$LOG"
 END=$(date +%s.%N)
 sleep 0.5
-if pw-cli ls Node 2>/dev/null | grep -q voxbridge_speech; then
+# Sans tube : sous pipefail, pw-cli coupé par grep ferait passer le flux resté.
+if grep -q voxbridge_speech < <(pw-cli ls Node 2>/dev/null); then
     echo "ERREUR : le flux voxbridge_speech est resté"
 fi
 kill -INT "$REC_PID"

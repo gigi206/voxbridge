@@ -42,7 +42,8 @@ run = [
 ]
 
 [tasks.spike-gemini]
-run = "cargo run --release -p voxbridge-gemini --example spike_gemini --"
+# Clé : GEMINI_API_KEY, sinon celle du trousseau de voxbridge.
+run = 'GEMINI_API_KEY="${GEMINI_API_KEY:-$(secret-tool lookup service voxbridge username gemini-api-key)}" cargo run --release -p voxbridge-gemini --example spike_gemini --'
 
 [tasks.spike-hibiki]
 run = "cargo run --release -p voxbridge-hibiki --example spike_hibiki --"
