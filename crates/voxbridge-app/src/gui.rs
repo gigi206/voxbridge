@@ -887,9 +887,7 @@ impl VoxApp {
     /// La fenêtre principale, devant.
     fn show_main(&mut self, ctx: &egui::Context) {
         (self.hidden, self.hiding) = (false, false);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        raise_main(ctx);
     }
 
     /// Ferme voxbridge, sans plus rien demander.
@@ -897,7 +895,9 @@ impl VoxApp {
         // Les fichiers finis proprement avant de partir.
         self.stop_recording();
         self.quit.store(true, Ordering::Relaxed);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // La principale : fermer la fenêtre en cours laisserait voxbridge
+        // ouvert.
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
     }
 
     /// Attend que [`FRAME`] soit passé depuis l'image précédente de cette
@@ -1495,6 +1495,14 @@ fn dev_time(name: &str) -> Option<Instant> {
         .map(|s| Instant::now() + Duration::from_secs_f64(s))
 }
 
+/// Montre la fenêtre principale, quelle que soit la fenêtre qui le demande.
+fn raise_main(ctx: &egui::Context) {
+    use egui::ViewportCommand::{Focus, Minimized, Visible};
+    for command in [Visible(true), Minimized(false), Focus] {
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, command);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1553,5 +1561,22 @@ mod tests {
         model.gemini.subtitles_model = "gemini-9.9-live-translate".into();
         assert_eq!(key(&model, Side::Incoming), key(&base, Side::Incoming));
         assert_eq!(key(&model, Side::Outgoing), key(&base, Side::Outgoing));
+    }
+
+    /// Demandé depuis la fenêtre « Séance » : les commandes visent la
+    /// principale, où la question est posée.
+    #[test]
+    fn the_main_window_is_raised_from_another_one() {
+        let ctx = egui::Context::default();
+        let other = egui::ViewportId::from_hash_of("seance");
+        let mut input = egui::RawInput {
+            viewport_id: other,
+            ..Default::default()
+        };
+        input.viewports.insert(other, Default::default());
+        let mut output = ctx.run_ui(input, |ui| super::raise_main(ui.ctx()));
+        output.textures_delta.clear();
+        let main = &output.viewport_output[&egui::ViewportId::ROOT];
+        assert_eq!(main.commands.len(), 3);
     }
 }

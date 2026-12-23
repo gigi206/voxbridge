@@ -258,26 +258,28 @@ impl VoxApp {
         }
     }
 
+    /// Ce qui n'a pas marché à l'enregistrement du son, là où son bouton
+    /// est : la principale et la fenêtre « Séance ».
+    pub(super) fn record_errors(&self, ui: &mut Ui) {
+        let recorder = self.recording.recorder.as_ref();
+        let running = recorder.map_or(&[][..], Recorder::errors);
+        for e in self.recording.errors.iter().chain(running) {
+            kit::callout(ui, pal().warn, e);
+        }
+    }
+
     /// Ce qui vient d'être enregistré, et ce qui n'a pas marché ; sur toutes
     /// les pages.
     pub(super) fn record_notices(&mut self, ui: &mut Ui) {
         let p = pal();
-        for e in &self.recording.errors {
-            kit::callout(ui, p.warn, e);
-        }
+        self.record_errors(ui);
         // Dit seulement si l'écriture se fait attendre.
         let waiting = |(_, since): &(Recorder, Instant)| since.elapsed() >= Duration::from_secs(1);
         if self.recording.ending.iter().any(waiting) {
             let text = tr!("gui_record.the_recording_is_still_being_written");
             kit::callout(ui, p.sub, text);
         }
-        if let Some(recorder) = &self.recording.recorder {
-            for e in recorder.errors() {
-                kit::callout(ui, p.warn, e);
-            }
-            return;
-        }
-        if self.recording.last.is_empty() {
+        if self.recording.recorder.is_some() || self.recording.last.is_empty() {
             return;
         }
         let names: Vec<String> = self
