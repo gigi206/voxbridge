@@ -91,11 +91,15 @@ pub fn local_dir() -> Option<PathBuf> {
     voxbridge_fetch::is_complete(&dir, VOICE.check).then_some(dir)
 }
 
-/// Place libérée en supprimant la voix (ancienne version comprise).
+/// Place libérée en supprimant la voix. L'ancienne version ne compte
+/// qu'avec la nouvelle installée : seule, elle n'est pas un téléchargement
+/// commencé.
 pub fn removable_size() -> u64 {
+    let installed = local_dir().is_some();
     models_dir().map_or(0, |root| {
         [DIR, OLD_DIR]
             .iter()
+            .filter(|&&d| installed || d == DIR)
             .map(|d| voxbridge_fetch::removable_size(&root.join(d)))
             .sum()
     })
