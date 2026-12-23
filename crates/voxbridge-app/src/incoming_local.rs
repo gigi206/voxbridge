@@ -286,7 +286,9 @@ fn listen(
             stop,
             &mut written,
         );
-        // L'écoute finit avant la voix (rien n'est plus dit après l'arrêt).
+        // Arrêtée : la voix se tait tout de suite, sans attendre l'écoute ni
+        // les dernières traductions.
+        voice_stop.store(true, Ordering::Relaxed);
         drop(listening);
         result
     });
@@ -472,6 +474,9 @@ fn speak(
         let spoken = voice.speak(&text, move |samples| {
             let sink = || output.locked();
             for slice in samples.chunks(slice_len) {
+                if stop.load(Ordering::Relaxed) {
+                    return false;
+                }
                 loop {
                     let out = sink();
                     if out.buffered() <= ahead {
