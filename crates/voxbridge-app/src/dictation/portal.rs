@@ -15,10 +15,11 @@
 //! (`io.github.voxbridge.desktop`, scope systemd `app-…io.github.voxbridge…`) ;
 //! voir [`super::launcher`].
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,7 @@ use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop, Select
 use ashpd::enumflags2::BitFlags;
 use futures_util::{Stream, StreamExt};
 use tokio::sync::mpsc as tmpsc;
+use voxbridge_core::sync::LockExt as _;
 
 use super::keymap::Keymap;
 use super::launcher;
@@ -294,6 +296,38 @@ impl Drop for Portal {
     }
 }
 
+/// Raccourci tenu ou non, commun aux sessions du processus : celle qui tape
+/// n'est pas celle qui écoute les raccourcis. Ses Ctrl et Alt tenus feraient
+/// des raccourcis des lettres tapées.
+#[derive(Debug, Clone, Copy)]
+struct Hands {
+    held: bool,
+    released_at: Option<Instant>,
+}
+
+impl Hands {
+    fn set(&mut self, held: bool, now: Instant) {
+        if self.held && !held {
+            self.released_at = Some(now);
+        }
+        self.held = held;
+    }
+
+    /// Temps à laisser avant de commencer à taper.
+    fn before_typing(&self, now: Instant) -> Option<Duration> {
+        if self.held {
+            return Some(TICK);
+        }
+        let until = self.released_at? + TYPE_GUARD;
+        (now < until).then(|| until - now)
+    }
+}
+
+static HANDS: Mutex<Hands> = Mutex::new(Hands {
+    held: false,
+    released_at: None,
+});
+
 type Signals<T> = Pin<Box<dyn Stream<Item = T>>>;
 
 async fn next<T>(stream: &mut Option<Signals<T>>) -> Option<T> {
@@ -343,39 +377,38 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
     let mut trigger = Trigger::default();
     // Raccourci de l'assistant : seul l'appui compte (répétitions ignorées).
     let mut assistant = Trigger::default();
-    let mut released_at: Option<Instant> = None;
-    let edge = |e: Option<Edge>, released_at: &mut Option<Instant>| match e {
+    let edge = |e: Option<Edge>| match e {
         Some(Edge::Press) => send(PortalEvent::Pressed),
-        Some(Edge::Release) => {
-            *released_at = Some(Instant::now());
-            send(PortalEvent::Released);
-        }
+        Some(Edge::Release) => send(PortalEvent::Released),
         None => {}
     };
+    // Texte tapé à part : les raccourcis sont vus pendant la frappe.
+    let mut waiting = VecDeque::new();
+    let mut typing: Option<Pin<Box<dyn Future<Output = ()> + '_>>> = None;
     loop {
+        if typing.is_none()
+            && let Some(text) = waiting.pop_front()
+        {
+            typing = Some(Box::pin(deliver(text, send)));
+        }
         let pressed = trigger.is_pressed() || assistant.is_pressed();
+        if shortcut {
+            HANDS.locked().set(pressed, Instant::now());
+        }
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 Some(Cmd::Authorize) => {
                     send(PortalEvent::Authorization(authorize(&send).await));
                 }
-                Some(Cmd::Type(text)) => {
-                    let guard = released_at.map(|t| t + TYPE_GUARD);
-                    let t = Instant::now();
-                    match type_text(&text, guard, &send).await {
-                        Ok((keys, missing)) => send(PortalEvent::Typed {
-                            keys,
-                            missing,
-                            took: t.elapsed(),
-                        }),
-                        Err(e) => send(PortalEvent::TypeFailed(e)),
-                    }
-                }
+                Some(Cmd::Type(text)) => waiting.push_back(text),
                 Some(Cmd::Quit) | None => break,
             },
+            () = async { typing.as_mut().expect("frappe en cours").await }, if typing.is_some() => {
+                typing = None;
+            }
             Some(a) = next(&mut activated) => {
                 if a == SHORTCUT_ID {
-                    edge(trigger.activated(Instant::now()), &mut released_at);
+                    edge(trigger.activated(Instant::now()));
                 } else if a == ASSISTANT_ID
                     && assistant.activated(Instant::now()) == Some(Edge::Press)
                 {
@@ -384,7 +417,7 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
             }
             Some(d) = next(&mut deactivated) => {
                 if d == SHORTCUT_ID {
-                    edge(trigger.deactivated(), &mut released_at);
+                    edge(trigger.deactivated());
                 } else if d == ASSISTANT_ID {
                     assistant.deactivated();
                 }
@@ -392,7 +425,7 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
             Some(t) = next(&mut changed) => send(PortalEvent::ShortcutsChanged(t)),
             () = tokio::time::sleep(TICK), if pressed => {
                 let now = Instant::now();
-                edge(trigger.tick(now, &repeat), &mut released_at);
+                edge(trigger.tick(now, &repeat));
                 assistant.tick(now, &repeat);
             }
         }
@@ -540,13 +573,22 @@ async fn authorize(send: &impl Fn(PortalEvent)) -> Result<(), String> {
     Ok(())
 }
 
+/// Tape `text` et dit ce qu'il en est.
+async fn deliver(text: String, send: &dyn Fn(PortalEvent)) {
+    let t = Instant::now();
+    match type_text(&text, &send).await {
+        Ok((keys, missing)) => send(PortalEvent::Typed {
+            keys,
+            missing,
+            took: t.elapsed(),
+        }),
+        Err(e) => send(PortalEvent::TypeFailed(e)),
+    }
+}
+
 /// Session RemoteDesktop le temps de taper (l'icône de GNOME n'est affichée
 /// que pendant ce temps), fermée ensuite.
-async fn type_text(
-    text: &str,
-    guard: Option<Instant>,
-    send: &impl Fn(PortalEvent),
-) -> Result<(usize, Vec<char>), String> {
+async fn type_text(text: &str, send: &impl Fn(PortalEvent)) -> Result<(usize, Vec<char>), String> {
     let keymap = Keymap::load().await?;
     let (events, missing) = keymap.events(text);
     if events.is_empty() {
@@ -558,12 +600,21 @@ async fn type_text(
         let _ = session.close().await;
         return Err(tr!("dictation_portal.typing_allowed_but_nothing_typed").into());
     }
-    if let Some(until) = guard {
-        tokio::time::sleep_until(until.into()).await;
+    loop {
+        let wait = HANDS.locked().before_typing(Instant::now());
+        let Some(wait) = wait else { break };
+        tokio::time::sleep(wait).await;
     }
     let mut down: Vec<u32> = Vec::new();
     let mut result = Ok(());
     for &(code, pressed) in &events {
+        // Nouvel appui : rien d'autre ne doit être tapé. La fin de l'appui
+        // ne se voit pas sûrement après des touches virtuelles : pas de
+        // reprise.
+        if HANDS.locked().held {
+            result = Err(tr!("dictation_portal.typing_stopped_by_the_shortcut").to_owned());
+            break;
+        }
         let state = if pressed {
             KeyState::Pressed
         } else {
@@ -601,6 +652,25 @@ async fn type_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rien n'est tapé raccourci tenu, ni juste après son relâchement.
+    #[test]
+    fn typing_waits_for_the_hands_to_leave_the_shortcut() {
+        let start = Instant::now();
+        let mut hands = Hands {
+            held: false,
+            released_at: None,
+        };
+        assert_eq!(hands.before_typing(start), None);
+        hands.set(true, start);
+        assert!(hands.before_typing(start).is_some());
+        hands.set(false, start);
+        assert_eq!(hands.before_typing(start), Some(TYPE_GUARD));
+        assert_eq!(hands.before_typing(start + TYPE_GUARD), None);
+        // Sans appui entre-temps, le relâchement ne se redit pas.
+        hands.set(false, start + TYPE_GUARD);
+        assert_eq!(hands.released_at, Some(start));
+    }
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)

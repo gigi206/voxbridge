@@ -185,6 +185,7 @@ this_model_cant_correct_dictation_yet = "questo modello non corregge ancora la d
 gemini_no_answer = "Gemini: nessuna risposta"
 
 [dictation_portal]
+typing_stopped_by_the_shortcut = "Digitazione interrotta da una nuova pressione della scorciatoia: il resto del testo non è stato digitato, è nella pagina Dettatura."
 typing_permission_not_kept = "autorizzazione a digitare non salvata ({e}): GNOME la chiederà di nuovo"
 typing = "digitazione: {e}"
 voxbridge_dictation_hold_to_talk = "Dettatura voxbridge (tieni premuto per parlare)"

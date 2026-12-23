@@ -185,6 +185,7 @@ this_model_cant_correct_dictation_yet = "ce modèle ne corrige pas encore la dic
 gemini_no_answer = "Gemini : pas de réponse"
 
 [dictation_portal]
+typing_stopped_by_the_shortcut = "Frappe arrêtée par un nouvel appui sur le raccourci : le reste du texte n'a pas été tapé, il est sur la page Dictée."
 typing_permission_not_kept = "autorisation de frappe non gardée ({e}) : GNOME la redemandera"
 typing = "frappe : {e}"
 voxbridge_dictation_hold_to_talk = "Dictée voxbridge (maintenir pour parler)"

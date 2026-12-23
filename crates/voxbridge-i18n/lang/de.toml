@@ -185,6 +185,7 @@ this_model_cant_correct_dictation_yet = "dieses Modell kann das Diktat noch nich
 gemini_no_answer = "Gemini: keine Antwort"
 
 [dictation_portal]
+typing_stopped_by_the_shortcut = "Tippen durch erneutes Drücken des Kürzels abgebrochen: Der Rest des Textes wurde nicht getippt, er steht auf der Seite „Diktat“."
 typing_permission_not_kept = "Tipperlaubnis nicht gespeichert ({e}): GNOME fragt erneut danach"
 typing = "Tippen: {e}"
 voxbridge_dictation_hold_to_talk = "voxbridge-Diktat (zum Sprechen halten)"
