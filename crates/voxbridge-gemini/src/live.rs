@@ -11,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc as tmpsc;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 
@@ -79,6 +80,48 @@ where
             runtime.block_on(work(events, notify, rx));
         })?;
     Ok(tx)
+}
+
+/// Fermetures par Google d'affilée, sans aucun texte entre elles, avant de
+/// renoncer au passage en cours ; au double, à la transcription (le relais
+/// prend la suite).
+const REFUSALS_PER_PASSAGE: u32 = 3;
+
+/// Refus d'affilée de Google.
+#[derive(Debug, Default)]
+pub(crate) struct Refusals(u32);
+
+/// Que faire du passage pendant lequel Google vient de fermer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// Le renvoyer.
+    Retry,
+    /// L'abandonner.
+    DropPassage,
+    /// Plus rien n'y passe.
+    GiveUp,
+}
+
+impl Refusals {
+    pub(crate) fn refused(&mut self) -> Refused {
+        self.0 += 1;
+        match self.0 {
+            n if n >= 2 * REFUSALS_PER_PASSAGE => Refused::GiveUp,
+            REFUSALS_PER_PASSAGE => Refused::DropPassage,
+            _ => Refused::Retry,
+        }
+    }
+
+    /// Un texte est arrivé : le compte repart.
+    pub(crate) fn answered(&mut self) {
+        self.0 = 0;
+    }
+}
+
+/// Fermeture qui vient d'un refus de Google (quota, précondition, demande
+/// rejetée), non d'une fin normale de connexion.
+pub(crate) fn is_refusal(frame: Option<&CloseFrame>) -> bool {
+    frame.is_none_or(|f| !matches!(u16::from(f.code), 1000 | 1001))
 }
 
 /// Attente avant le prochain essai, doublée à chaque fois.

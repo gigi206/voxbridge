@@ -29,7 +29,8 @@ use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 
 use crate::live::{
     self, BLOCK, Backoff, Connecting, FINAL_TIMEOUT, IDLE_CLOSE, Incoming, KEEP_SECONDS, OpenError,
-    RETRY_MAX, ROTATE_AFTER, incoming, message_text, next_message, poll_connecting, sleep_until,
+    RETRY_MAX, ROTATE_AFTER, Refusals, Refused, incoming, message_text, next_message,
+    poll_connecting, sleep_until,
 };
 use crate::protocol::{self, ServerMessage};
 use crate::session::{WsStream, redact};
@@ -98,6 +99,8 @@ pub(crate) struct Turns {
     retry_at: Option<Instant>,
     /// Connexions figées de suite (remis à zéro au premier message du serveur).
     stalls: u32,
+    /// Fermetures par Google d'affilée sans aucun texte entre elles.
+    refusals: Refusals,
 }
 
 impl Turns {
@@ -186,14 +189,39 @@ impl Turns {
             Incoming::Interim(text) if front.phase != Phase::Waiting => {
                 out.push(Action::Emit(SttEvent::Partial { id: front.id, text }));
             }
-            Incoming::Final(text) if front.phase != Phase::Waiting => front.texts.push(text),
+            Incoming::Final(text) if front.phase != Phase::Waiting => {
+                self.refusals.answered();
+                front.texts.push(text);
+            }
             Incoming::Complete if front.phase == Phase::Ended => {
+                self.refusals.answered();
                 out.push(self.finish());
                 out.extend(self.pump(now));
             }
             _ => {}
         }
         out
+    }
+
+    /// Google a fermé la connexion pendant le tour de tête (à appeler avant
+    /// [`Self::lost`]) : le tour est renvoyé ou abandonné ; `None` : plus
+    /// rien ne passe (voir [`Refusals`]).
+    pub(crate) fn refused(&mut self) -> Option<Vec<Action>> {
+        let verdict = self.refusals.refused();
+        if verdict == Refused::GiveUp {
+            return None;
+        }
+        let mut out = Vec::new();
+        if verdict == Refused::DropPassage
+            && let Some(front) = self.turns.front()
+        {
+            let lost = front.end.unwrap_or(self.fed).saturating_sub(front.start);
+            out.push(self.finish());
+            out.push(Action::Emit(SttEvent::Notice(wording::speech_lost(
+                lost as f64 / RATE as f64,
+            ))));
+        }
+        Some(out)
     }
 
     /// Connexion figée : abandonnée, le tour repart sur une nouvelle. Texte
@@ -502,7 +530,6 @@ impl Driver {
         let now = Instant::now();
         match result {
             Ok(ws) => {
-                self.backoff.reset();
                 self.conn = Some(Conn { ws, opened: now });
                 self.turns.connected(now)
             }
@@ -530,9 +557,14 @@ impl Driver {
                 message_text(&message)
             }
             Some(Ok(Message::Close(frame))) => {
+                let refusal = live::is_refusal(frame.as_ref());
                 let reason =
                     wording::closed_by_google(frame.map(|f| format!("{} {}", f.code, f.reason)));
-                return self.on_lost(reason);
+                return if refusal {
+                    self.on_refused(reason)
+                } else {
+                    self.on_lost(reason)
+                };
             }
             Some(Ok(_)) => return Vec::new(),
             Some(Err(e)) => return self.on_lost(redact(&e, &self.key)),
@@ -543,12 +575,34 @@ impl Driver {
         };
         let mut out = Vec::new();
         for item in incoming(&parsed) {
+            // L'attente entre deux essais ne repart de zéro que sur un
+            // résultat : une connexion ouverte peut se refermer aussitôt.
+            if matches!(item, Incoming::Final(_) | Incoming::Complete) {
+                self.backoff.reset();
+            }
             out.extend(self.turns.message(item, now));
         }
         if self.turns.is_empty() {
             self.idle_since = now;
         }
         out
+    }
+
+    /// Fermeture par Google : un tour qui la provoque à chaque fois est
+    /// abandonné, puis la transcription.
+    fn on_refused(&mut self, reason: String) -> Vec<Action> {
+        if self.turns.between_turns() {
+            return self.on_lost(reason);
+        }
+        let Some(mut actions) = self.turns.refused() else {
+            self.conn = None;
+            self.refused = true;
+            self.turns.lost(None);
+            self.emit(SttEvent::Failed(wording::connection_lost(&reason)));
+            return Vec::new();
+        };
+        actions.extend(self.on_lost(reason));
+        actions
     }
 
     /// Connexion perdue : un tour en cours est renvoyé sur la suivante ;
@@ -633,6 +687,41 @@ mod tests {
 
     fn s(seconds: f64) -> usize {
         (seconds * RATE as f64) as usize
+    }
+
+    /// Google ferme à chaque fois sur ce tour : abandonné à la troisième ;
+    /// au sixième refus sans aucun texte, la transcription renonce.
+    #[test]
+    fn turns_google_keeps_closing_on_are_dropped_then_it_gives_up() {
+        let t0 = Instant::now();
+        let mut t = Turns::default();
+        connect(&mut t, t0);
+        t.audio(s(1.0), t0);
+        t.end(s(1.0), t0);
+        for _ in 0..2 {
+            assert_eq!(t.refused(), Some(vec![]));
+            t.lost(None);
+            t.connected(t0);
+        }
+        let out = t.refused().expect("tour abandonné, pas la transcription");
+        assert!(
+            matches!(out[0], Action::Emit(SttEvent::Final { id: 0, .. })),
+            "{out:?}"
+        );
+        assert!(
+            matches!(out[1], Action::Emit(SttEvent::Notice(_))),
+            "{out:?}"
+        );
+        t.lost(None);
+        t.start(s(2.0), t0);
+        t.audio(s(2.0), t0);
+        t.connected(t0);
+        for _ in 0..2 {
+            assert_eq!(t.refused(), Some(vec![]));
+            t.lost(None);
+            t.connected(t0);
+        }
+        assert_eq!(t.refused(), None);
     }
 
     fn connect(t: &mut Turns, now: Instant) {

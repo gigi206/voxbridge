@@ -23,8 +23,8 @@ use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 
 use crate::live::{
     self, BLOCK, Backoff, Connecting, FINAL_TIMEOUT, IDLE_CLOSE, Incoming, KEEP_SECONDS,
-    OPEN_TIMEOUT, OpenError, ROTATE_AFTER, incoming, message_text, next_message, poll_connecting,
-    sleep_until,
+    OPEN_TIMEOUT, OpenError, ROTATE_AFTER, Refusals, Refused, incoming, message_text, next_message,
+    poll_connecting, sleep_until,
 };
 use crate::protocol::{self, ServerMessage};
 use crate::session::{WsStream, redact};
@@ -166,6 +166,8 @@ struct Worker {
     connecting: Option<Connecting>,
     retry_at: Option<Instant>,
     backoff: Backoff,
+    /// Sous-titres : fermetures par Google d'affilée sans aucun texte.
+    refusals: Refusals,
     /// Sous-titres : refus définitif de Google, plus aucune connexion.
     refused: bool,
     /// Échantillons reçus depuis le début (temps du flux).
@@ -209,6 +211,7 @@ impl Worker {
             connecting: None,
             retry_at: None,
             backoff: Backoff::default(),
+            refusals: Refusals::default(),
             refused: false,
             fed: 0,
             recent: VecDeque::new(),
@@ -433,7 +436,6 @@ impl Worker {
     async fn on_connected(&mut self, result: Result<WsStream, OpenError>) {
         match result {
             Ok(ws) => {
-                self.backoff.reset();
                 // Le décalage du serveur part du premier échantillon envoyé.
                 let first = match self.mode {
                     Mode::Subtitles => self.resume_from.max(self.recent_start),
@@ -474,8 +476,12 @@ impl Worker {
         let text = match message {
             Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => message_text(&message),
             Some(Ok(Message::Close(frame))) => {
+                let refusal = self.mode == Mode::Subtitles && live::is_refusal(frame.as_ref());
                 let reason =
                     wording::closed_by_google(frame.map(|f| format!("{} {}", f.code, f.reason)));
+                if refusal && !self.on_refused(&reason) {
+                    return;
+                }
                 self.lost(reason).await;
                 return;
             }
@@ -514,6 +520,10 @@ impl Worker {
                 self.resume_from = self.stream_index(self.seg_start);
             }
             Incoming::Final(text) => {
+                // L'attente entre deux essais ne repart de zéro que sur un
+                // résultat : une connexion ouverte peut se refermer aussitôt.
+                self.backoff.reset();
+                self.refusals.answered();
                 if !self.seg_text.is_empty() {
                     self.seg_text.push(' ');
                 }
@@ -639,6 +649,29 @@ impl Worker {
             }
             _ => {}
         }
+    }
+
+    /// Sous-titres, fermeture par Google : un passage qui la provoque à chaque
+    /// fois n'est plus renvoyé ; ensuite la transcription échoue et le relais
+    /// prend la suite (`false`).
+    fn on_refused(&mut self, reason: &str) -> bool {
+        match self.refusals.refused() {
+            Refused::Retry => {}
+            Refused::DropPassage => {
+                let lost = self.fed.saturating_sub(self.resume_from);
+                self.resume_from = self.fed;
+                self.emit(SttEvent::Notice(wording::speech_lost(
+                    lost as f64 / f64::from(STT_RATE),
+                )));
+            }
+            Refused::GiveUp => {
+                self.conn = None;
+                self.refused = true;
+                self.emit(SttEvent::Failed(wording::connection_lost(reason)));
+                return false;
+            }
+        }
+        true
     }
 
     /// Connexion perdue : dictée → l'énoncé en cours échoue ; sous-titres →
