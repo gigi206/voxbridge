@@ -89,8 +89,8 @@ impl AssistantUi {
         self.runner.as_ref().map(AssistantRunner::presses)
     }
 
-    /// Arrêt en arrière-plan (l'arrêt du fil attend la fin de ses demandes
-    /// annulées) : la fenêtre ne se fige pas.
+    /// Arrêt en arrière-plan (le fil finit son tour et d3-mini s'arrête) : la
+    /// fenêtre ne se fige pas.
     fn stop(&mut self) {
         self.pending = false;
         if let Some(runner) = self.runner.take() {
