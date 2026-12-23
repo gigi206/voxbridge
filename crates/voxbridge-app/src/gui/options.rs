@@ -46,6 +46,24 @@ pub(super) enum Declared {
 }
 
 /// Le moteur `e` passe par ce qui est déclaré.
+/// Une relecture de `service` partie avant cet enregistrement ne le décrit
+/// plus : autre adresse ou autre protocole.
+fn rediscovery_stale(service: &ServiceConfig, protocol: TriageProtocol, base_url: &str) -> bool {
+    service.protocol != protocol || service.base_url != base_url
+}
+
+/// Usages dont « Retirer le service » dit la conséquence à part.
+fn explained_below(usage: &str) -> bool {
+    [
+        usages::ASSISTANT_TEXT,
+        usages::ASSISTANT_CARDS,
+        usages::ASSISTANT_ASK,
+        usages::ASSISTANT_TRIAGE,
+        usages::RECAP,
+    ]
+    .contains(&usage)
+}
+
 fn declared_serves(declared: &Declared, e: &usages::Engine) -> bool {
     match declared {
         Declared::Gemini => e.sink == Sink::Google,
@@ -811,22 +829,28 @@ impl VoxApp {
     /// Ouvre la fenêtre « Ajouter un service » (Google Gemini parmi les
     /// types s'il n'est pas déclaré).
     pub(super) fn open_add_service(&mut self) {
-        self.services_ui.dialog = Some(ServiceDialog::add(self.gemini_source().is_some()));
+        self.open_service_dialog(ServiceDialog::add(self.gemini_source().is_some()));
     }
 
     /// Ouvre la fenêtre du service `s`, pour y coller sa clé.
     pub(super) fn open_service_key(&mut self, s: &ServiceConfig) {
-        self.services_ui.dialog = Some(ServiceDialog::edit(s, false));
+        self.open_service_dialog(ServiceDialog::edit(s, false));
     }
 
     /// Ouvre la fenêtre « Ajouter un serveur » (sur cet ordinateur).
     pub(super) fn open_add_server(&mut self) {
-        self.services_ui.dialog = Some(ServiceDialog::add_here());
+        self.open_service_dialog(ServiceDialog::add_here());
     }
 
     /// Ouvre la fenêtre « Ajouter Google Gemini » : sa clé seule.
     pub(super) fn open_add_gemini(&mut self) {
-        self.services_ui.dialog = Some(ServiceDialog::add_gemini());
+        self.open_service_dialog(ServiceDialog::add_gemini());
+    }
+
+    /// Ouvre une fenêtre neuve : sans le message d'une autre.
+    fn open_service_dialog(&mut self, dialog: ServiceDialog) {
+        self.services_ui.message = None;
+        self.services_ui.dialog = Some(dialog);
     }
 
     /// Dernier message des services (trousseau, découverte en échec).
@@ -994,10 +1018,11 @@ impl VoxApp {
                 )
                 .clicked()
                 {
-                    self.services_ui.dialog = Some(match &service {
+                    let dialog = match &service {
                         None => ServiceDialog::edit_gemini(),
                         Some(s) => ServiceDialog::edit(s, self.service_tail(&s.id).is_some()),
-                    });
+                    };
+                    self.open_service_dialog(dialog);
                 }
                 let remove = kit::button(
                     ui,
@@ -1398,6 +1423,13 @@ impl VoxApp {
             Some(Declared::Service(id)) => id.clone(),
             _ => self.new_service_id(),
         };
+        let stale = d.found().is_some()
+            || d.key_change() != KeyChange::Keep
+            || self
+                .cfg
+                .services
+                .iter()
+                .any(|s| s.id == id && rediscovery_stale(s, protocol, d.base_url.trim()));
         match d.key_change() {
             KeyChange::Save(key) => {
                 secrets::save_service_key(&id, key)?;
@@ -1439,6 +1471,9 @@ impl VoxApp {
             None => self.cfg.services.push(service),
         }
         self.services_ui.lists.remove(&id);
+        if stale {
+            self.services_ui.rediscover.remove(&id);
+        }
         self.service_key_changed();
         Ok(())
     }
@@ -1482,9 +1517,16 @@ impl VoxApp {
         let backup_only = !text_used && is(a.backup_service.as_ref());
         let recap_used = is(a.recap_service.as_ref());
         let declared = Declared::Service(id.clone());
-        let also = self
-            .uses()
-            .also(|o| used_pages(&o.list, |e| declared_serves(&declared, e)).is_some());
+        let uses = self.uses();
+        // L'assistant et le résumé ont leurs propres lignes.
+        let others: Vec<usages::Usage> = uses
+            .list
+            .iter()
+            .filter(|u| !explained_below(u.name))
+            .cloned()
+            .collect();
+        let pages = used_pages(&others, |e| declared_serves(&declared, e));
+        let also = uses.also(|o| used_pages(&o.list, |e| declared_serves(&declared, e)).is_some());
         let warn = kit::modal_warning;
         let answer = kit::confirm(
             ctx,
@@ -1509,20 +1551,27 @@ impl VoxApp {
                 if recap_used {
                     warn(ui, tr!("options.the_summary_and_questions_use_it"));
                 }
+                if let Some(pages) = &pages {
+                    warn(ui, &tr!("options.used_by_these_choices_will_stay_service"));
+                }
                 if let Some(also) = &also {
                     warn(ui, also);
                 }
             },
         );
         if answer == Some(true) {
+            let keyless = self.cfg.services.iter().any(|s| s.id == id && s.keyless);
             match secrets::delete_service_key(&id) {
-                Ok(()) => {
+                // Sans clé, rien à effacer : un trousseau absent ne le garde pas.
+                Err(e) if !keyless => {
+                    self.services_ui.message = Some(tr!("options.system_keyring"));
+                }
+                _ => {
                     self.cfg.services.retain(|s| s.id != id);
                     self.keys.forget(&KeyId::Service(id.clone()));
                     self.services_ui.rediscover.remove(&id);
                     self.service_key_changed();
                 }
-                Err(e) => self.services_ui.message = Some(tr!("options.system_keyring")),
             }
         }
         if answer.is_some() {
@@ -1577,6 +1626,23 @@ impl VoxApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Renommer un service garde sa relecture en cours ; changer son adresse
+    /// ou son protocole l'abandonne.
+    #[test]
+    fn a_rediscovery_outlives_a_rename_only() {
+        let service = ServiceConfig {
+            id: "s1".into(),
+            name: "Essai".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "http://127.0.0.1:9/v1".into(),
+            ..ServiceConfig::default()
+        };
+        let stale = |protocol, url| rediscovery_stale(&service, protocol, url);
+        assert!(!stale(TriageProtocol::Chat, "http://127.0.0.1:9/v1"));
+        assert!(stale(TriageProtocol::Chat, "http://127.0.0.1:8/v1"));
+        assert!(stale(TriageProtocol::Anthropic, "http://127.0.0.1:9/v1"));
+    }
 
     use TriageProtocol::{Anthropic, Chat, SystemOne};
 

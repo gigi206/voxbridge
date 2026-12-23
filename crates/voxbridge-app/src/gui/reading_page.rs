@@ -825,10 +825,11 @@ impl VoxApp {
 
     fn reading_status(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = pal();
-        // La voix du relais, si elle manque : la lecture s'arrêterait avec
-        // le quota de Gemini.
+        // La voix du relais, si elle manque : la lecture s'arrêterait quand
+        // la voix en ligne ne peut plus lire.
         let step = self.reading_step();
-        if gemini_first(&step)
+        if by_service(&step.pick)
+            && local_choice(&step).is_some()
             && let Some(model) = self.local_voice_model()
             && !self.local_model_present(model)
         {

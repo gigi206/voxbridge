@@ -955,6 +955,7 @@ remove_google_gemini = "Remover o Google Gemini?"
 its_key_ending_with_is_erased = "A chave, que termina em “{tail}”, é apagada do chaveiro do sistema."
 the_gemini_api_key_variable_will = "A variável GEMINI_API_KEY vai assumir."
 used_by_these_choices_will_stay = "Usado em: {pages}. Essas escolhas serão mantidas; as reservas assumem, se houver; caso contrário, será preciso outra chave."
+used_by_these_choices_will_stay_service = "Usado em: {pages}. Essas escolhas serão mantidas; as reservas assumem, se houver; caso contrário, será preciso escolher outro motor."
 
 [profiles]
 stop_this_page_to_switch_profiles = "Pare esta página para trocar de perfil."

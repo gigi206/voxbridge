@@ -957,6 +957,7 @@ remove_google_gemini = "移除 Google Gemini？"
 its_key_ending_with_is_erased = "其以“{tail}”结尾的密钥将从系统密钥环中删除。"
 the_gemini_api_key_variable_will = "之后将改用 GEMINI_API_KEY 变量。"
 used_by_these_choices_will_stay = "正在使用它：{pages}。这些选择会保留；如有备用将由备用接替，否则需要另一个密钥。"
+used_by_these_choices_will_stay_service = "正在使用它：{pages}。这些选择会保留；如有备用将由备用接替，否则需要选择其他引擎。"
 
 [profiles]
 stop_this_page_to_switch_profiles = "请先停止本页再切换方案。"
