@@ -50,6 +50,25 @@ pub struct WordsConfig {
 /// de l'arabe compris.
 const SEPARATORS: [char; 6] = [',', ';', '，', '、', '；', '،'];
 
+/// Les formes d'une ligne. Une virgule entre deux chiffres ne sépare pas :
+/// « 3,14 » est un seul nombre.
+fn forms_of(from: &str) -> Vec<&str> {
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let mut forms = Vec::new();
+    let mut start = 0;
+    for (at, c) in from.char_indices() {
+        let next = at + c.len_utf8();
+        let decimal =
+            c == ',' && digit(from[..at].chars().next_back()) && digit(from[next..].chars().next());
+        if SEPARATORS.contains(&c) && !decimal {
+            forms.push(&from[start..at]);
+            start = next;
+        }
+    }
+    forms.push(&from[start..]);
+    forms
+}
+
 /// Remplace dans `text` chaque forme par le mot de sa ligne : sans tenir
 /// compte de la casse, par mots entiers, la forme la plus longue d'abord, en
 /// une seule passe (ce qui vient d'être écrit n'est pas remplacé à son tour).
@@ -59,8 +78,8 @@ pub fn replace(text: &str, words: &[Word]) -> String {
         .iter()
         .filter(|w| !w.to.trim().is_empty())
         .flat_map(|w| {
-            w.from
-                .split(SEPARATORS)
+            forms_of(&w.from)
+                .into_iter()
                 .map(move |f| (folded(f), w.to.trim()))
         })
         .filter(|(form, _)| !form.is_empty())
@@ -176,6 +195,15 @@ mod tests {
         assert_eq!(
             with("Vérifie Pipway, Pipe  Weir et pipware avec Ibiki.", &lines),
             "Vérifie PipeWire, PipeWire et PipeWire avec Hibiki."
+        );
+    }
+
+    #[test]
+    fn a_decimal_comma_does_not_split_a_form() {
+        let lines = [("3,14, pi", "trois virgule quatorze")];
+        assert_eq!(
+            with("3, puis 3,14, 14 et pi.", &lines),
+            "3, puis trois virgule quatorze, 14 et trois virgule quatorze."
         );
     }
 

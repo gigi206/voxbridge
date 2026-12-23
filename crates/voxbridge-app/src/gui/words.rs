@@ -13,8 +13,10 @@ use crate::theme::{self, pal};
 
 /// Largeur du champ du remplacement.
 const TO_WIDTH: f32 = 220.0;
-/// Place de la flèche, du bouton et des intervalles d'une ligne.
-const ROW_EXTRAS: f32 = 90.0;
+/// Largeur de la flèche entre les deux champs.
+const ARROW_WIDTH: f32 = 16.0;
+/// Intervalle entre les contrôles d'une ligne.
+const GAP: f32 = 10.0;
 
 /// Laquelle des deux listes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -61,7 +63,10 @@ pub(super) fn section(ui: &mut Ui, list: List, words: &mut Vec<Word>) {
                 kit::divider(ui);
             }
             line(ui, |ui| {
-                let rest = (ui.available_width() - TO_WIDTH - ROW_EXTRAS).max(140.0);
+                // Ce que laissent la flèche, l'autre champ et le bouton.
+                let button = kit::button_width(ui, icons::X, "", Button::Small);
+                let taken = ARROW_WIDTH + TO_WIDTH + button + 3.0 * GAP;
+                let rest = (ui.available_width() - taken).max(140.0);
                 let field = ui.add(
                     theme::field(&mut word.from)
                         .id(id("from", i))
@@ -71,7 +76,8 @@ pub(super) fn section(ui: &mut Ui, list: List, words: &mut Vec<Word>) {
                 if wanted == Some(i) {
                     field.request_focus();
                 }
-                ui.label(RichText::new(icons::ARROW_RIGHT).color(pal().sub));
+                let arrow = egui::Label::new(RichText::new(icons::ARROW_RIGHT).color(pal().sub));
+                ui.add_sized([ARROW_WIDTH, field.rect.height()], arrow);
                 ui.add(
                     theme::field(&mut word.to)
                         .id(id("to", i))
@@ -121,7 +127,7 @@ fn line(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.spacing_mut().item_spacing.x = GAP;
                 add(ui);
             });
         });
