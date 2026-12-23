@@ -118,32 +118,125 @@ fn request(t: &Transcript, task: &str) -> Option<Request> {
     Some(Request { prompt, lines })
 }
 
-/// Noms donnés et leurs noms neutres (plusieurs voix peuvent porter le même
-/// nom), les plus longs d'abord.
+/// Ce qui désigne une voix nommée, et ses noms neutres (plusieurs voix peuvent
+/// répondre au même), les plus longs d'abord : le nom entier, et chacune de ses
+/// parties (« Paul » pour « Paul Martin »).
 fn given_names(t: &Transcript) -> Vec<(String, String)> {
     let label = Voice::Them.label();
     let voices = t.speakers(Voice::Them);
-    let mut out: Vec<(String, String)> = Vec::new();
-    for n in 1..=voices {
-        let name = t.speaker_name(Voice::Them, n).trim();
-        if name.is_empty() {
-            continue;
+    let named: Vec<(&str, String)> = (1..=voices)
+        .filter_map(|n| {
+            let name = t.speaker_name(Voice::Them, n).trim();
+            let neutral = if voices >= 2 {
+                format!("{label} {n}")
+            } else {
+                label.to_owned()
+            };
+            (!name.is_empty()).then_some((name, neutral))
+        })
+        .collect();
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let add = |out: &mut Vec<(String, String)>, name: &str, neutral: &str| match out
+        .iter_mut()
+        .find(|(g, _)| same(g, name))
+    {
+        Some((_, all)) => {
+            if all.split(" et ").all(|n| n != neutral) {
+                all.push_str(&format!(" et {neutral}"));
+            }
         }
-        let neutral = if voices >= 2 {
-            format!("{label} {n}")
-        } else {
-            label.to_owned()
-        };
-        match out
-            .iter_mut()
-            .find(|(g, _)| g.to_lowercase() == name.to_lowercase())
-        {
-            Some((_, all)) => all.push_str(&format!(" et {neutral}")),
-            None => out.push((name.to_owned(), neutral)),
+        None => out.push((name.to_owned(), neutral.to_owned())),
+    };
+    let mut out = Vec::new();
+    for (name, neutral) in &named {
+        add(&mut out, name, neutral);
+    }
+    // Le nom entier d'une voix passe avant une partie de celui d'une autre.
+    let mut some = Vec::new();
+    for (name, neutral) in &named {
+        for part in name_parts(name) {
+            if !out.iter().any(|(g, _)| same(g, part)) {
+                add(&mut some, part, neutral);
+            }
         }
     }
+    out.append(&mut some);
     out.sort_by_key(|(name, _)| std::cmp::Reverse(name.chars().count()));
     out
+}
+
+/// Particules et titres : seuls, ils ne désignent personne.
+const NOT_A_NAME: [&str; 39] = [
+    "al",
+    "da",
+    "das",
+    "de",
+    "del",
+    "della",
+    "den",
+    "der",
+    "des",
+    "di",
+    "don",
+    "dos",
+    "dr",
+    "du",
+    "el",
+    "frau",
+    "herr",
+    "la",
+    "le",
+    "les",
+    "madame",
+    "mademoiselle",
+    "mlle",
+    "mme",
+    "monsieur",
+    "mr",
+    "mrs",
+    "ms",
+    "prof",
+    "senhor",
+    "senhora",
+    "signor",
+    "signora",
+    "sr",
+    "sra",
+    "the",
+    "van",
+    "von",
+    "of",
+];
+
+/// Parties d'un nom : ses mots, et ceux d'un mot composé (« Jean-Pierre »,
+/// « d'Arc »). Dans un nom écrit avec des majuscules, un mot en minuscules
+/// n'en est pas une (« Chef de projet » : « Chef » seulement).
+fn name_parts(name: &str) -> impl Iterator<Item = &str> {
+    let capitalized = name.chars().any(char::is_uppercase);
+    name.split_whitespace()
+        .flat_map(|word| {
+            let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+            let inner = word.split(['-', '\'', '’']).filter(move |p| *p != word);
+            std::iter::once(word).chain(inner)
+        })
+        .filter(move |p| {
+            p.chars().count() >= 2
+                && p.chars().any(char::is_alphabetic)
+                && !(capitalized && p.starts_with(char::is_lowercase))
+                && !NOT_A_NAME.contains(&p.to_lowercase().as_str())
+                && !p.eq_ignore_ascii_case(Voice::Them.label())
+        })
+}
+
+/// `c` fait un seul mot avec une lettre voisine. Le japonais et le chinois
+/// s'écrivent sans espaces, le coréen colle ses particules aux noms : un nom
+/// y est reconnu au milieu d'une phrase.
+fn joins(c: char) -> bool {
+    let unspaced = matches!(c,
+        '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ff9f}'
+        | '\u{20000}'..='\u{3ffff}');
+    c.is_alphanumeric() && !unspaced
 }
 
 /// `name` au début de `text`, sans tenir compte des majuscules : longueur
@@ -151,14 +244,16 @@ fn given_names(t: &Transcript) -> Vec<(String, String)> {
 fn starts_with_name(text: &str, name: &str) -> Option<usize> {
     let mut rest = text.chars();
     let mut len = 0;
+    let mut last = ' ';
     for n in name.chars() {
         let c = rest.next()?;
         if !c.to_lowercase().eq(n.to_lowercase()) {
             return None;
         }
         len += c.len_utf8();
+        last = c;
     }
-    (!rest.next().is_some_and(char::is_alphanumeric)).then_some(len)
+    (!(joins(last) && rest.next().is_some_and(joins))).then_some(len)
 }
 
 fn without_names(t: &Transcript, text: &str) -> String {
@@ -169,18 +264,18 @@ fn without_names(t: &Transcript, text: &str) -> String {
     while let Some(c) = rest.chars().next() {
         let found = names
             .iter()
-            .filter(|_| !in_word)
+            .filter(|_| !(in_word && joins(c)))
             .find_map(|(name, neutral)| Some((starts_with_name(rest, name)?, neutral)));
         match found {
             Some((len, neutral)) => {
                 out.push_str(neutral);
+                in_word = rest[..len].chars().next_back().is_some_and(joins);
                 rest = &rest[len..];
-                in_word = true;
             }
             None => {
                 out.push(c);
                 rest = &rest[c.len_utf8()..];
-                in_word = c.is_alphanumeric();
+                in_word = joins(c);
             }
         }
     }
@@ -198,7 +293,9 @@ pub fn with_names(t: &Transcript, text: &str) -> String {
     let mut rest = text;
     let mut in_word = false;
     while let Some(c) = rest.chars().next() {
-        if !in_word && let Some(len) = starts_with_name(rest, label) {
+        if !(in_word && joins(c))
+            && let Some(len) = starts_with_name(rest, label)
+        {
             let after = &rest[len..];
             let digits = after
                 .strip_prefix([' ', '\u{a0}'])
@@ -239,13 +336,13 @@ pub fn with_names(t: &Transcript, text: &str) -> String {
                     &shown
                 });
             }
+            in_word = rest[..taken].chars().next_back().is_some_and(joins);
             rest = &rest[taken..];
-            in_word = true;
             continue;
         }
         out.push(c);
         rest = &rest[c.len_utf8()..];
-        in_word = c.is_alphanumeric();
+        in_word = joins(c);
     }
     out
 }
@@ -420,6 +517,45 @@ mod tests {
         );
         assert_eq!(r.lines[1].at, 10.0);
         assert!(!summary(&t).unwrap().prompt.contains("Alex"));
+    }
+
+    /// Une partie du nom suffit à désigner quelqu'un : elle ne part pas non
+    /// plus, même au milieu d'une phrase sans espaces.
+    #[test]
+    fn a_part_of_a_given_name_is_never_sent_either() {
+        let asked = |first: &str, second: &str, q: &str| {
+            let mut t = conversation();
+            t.name_speaker(Voice::Them, 1, first);
+            t.name_speaker(Voice::Them, 2, second);
+            without_names(&t, q)
+        };
+        let one = "Interlocuteur 1";
+        let both = "Interlocuteur 1 et Interlocuteur 2";
+        assert_eq!(
+            asked("Paul Martin", "", "Et paul, puis Martin ?"),
+            format!("Et {one}, puis {one} ?")
+        );
+        assert_eq!(
+            asked("Paul Martin", "Paul Durand", "Que veut Paul ?"),
+            format!("Que veut {both} ?")
+        );
+        assert_eq!(
+            asked("Paul", "Paul Durand", "Paul ou Durand ?"),
+            format!("{one} ou Interlocuteur 2 ?")
+        );
+        assert_eq!(
+            asked("Jean-Pierre d'Arc", "", "Pierre et Arc"),
+            format!("{one} et {one}")
+        );
+        assert_eq!(
+            asked("M. Chef de projet", "", "Le chef du projet de M. Dupont"),
+            format!("Le {one} du projet de M. Dupont")
+        );
+        assert_eq!(
+            asked("山田 太郎", "", "太郎は何と言った？山田さんは？"),
+            format!("{one}は何と言った？{one}さんは？")
+        );
+        assert_eq!(asked("Ali", "", "Alice et Ali"), format!("Alice et {one}"));
     }
 
     #[test]
