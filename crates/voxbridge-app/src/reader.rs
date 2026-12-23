@@ -1461,6 +1461,32 @@ mod tests {
         assert_eq!((head.as_str(), rest), (text, ""));
     }
 
+    /// Demande après demande, rien n'est sauté, quels que soient les blancs.
+    #[test]
+    fn requests_taken_one_after_another_lose_nothing() {
+        let letters = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
+        let texts = [
+            "Un.  Deux  trois.\r\n\r\nQuatre.\n\n\nCinq.\tSix.",
+            "- un\n- deux\n- trois\n- quatre et un mot vraiment trop long pour la voix",
+            "你好。今天好吗？很好。\n\n再见！明天见。",
+        ];
+        for text in texts {
+            for max in [3, 10, 25, usize::MAX] {
+                let (mut said, mut rest) = (String::new(), text);
+                while !rest.is_empty() {
+                    let (part, after) = split_head(rest, max);
+                    assert!(
+                        !part.is_empty() && after.len() < rest.len(),
+                        "{text:?} {max}"
+                    );
+                    said.push_str(&part);
+                    rest = after;
+                }
+                assert_eq!(letters(&said), letters(text), "{text:?} {max}");
+            }
+        }
+    }
+
     #[test]
     fn delays_read_naturally() {
         assert_eq!(hours_minutes(Duration::from_secs(40)), "40 s");
