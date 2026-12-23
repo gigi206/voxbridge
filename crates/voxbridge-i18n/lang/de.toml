@@ -696,6 +696,8 @@ audio_and_video = "Audio und Video"
 choose_files = "Dateien auswählen"
 
 [keep]
+quit_during_a_workflow = "Während eines Ablaufs beenden?"
+a_workflow_is_lost = "Ein Ablauf läuft: Beenden stoppt ihn, und seine Mikrofonaufnahme und sein Ergebnis gehen verloren."
 the_summary_and_questions_are_not = "Zusammenfassung und Fragen sind unter „Speichern“ nicht angehakt und werden mitgelöscht."
 the_assistants_suggestions_are_not_ticked = "Die Vorschläge des Assistenten sind unter „Speichern“ nicht angehakt und werden mitgelöscht."
 the_summary_questions_and_assistants_suggestions = "Zusammenfassung, Fragen und Vorschläge des Assistenten sind unter „Speichern“ nicht angehakt und werden mitgelöscht."

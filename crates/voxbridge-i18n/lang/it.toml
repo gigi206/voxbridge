@@ -696,6 +696,8 @@ audio_and_video = "Audio e video"
 choose_files = "Scegli i file"
 
 [keep]
+quit_during_a_workflow = "Uscire durante un flusso di lavoro?"
+a_workflow_is_lost = "C'è un flusso di lavoro in corso: uscendo si ferma, e la registrazione dal microfono e il risultato vanno persi."
 the_summary_and_questions_are_not = "Il riassunto e le domande non sono selezionati in «Salva»: vengono cancellati anch'essi."
 the_assistants_suggestions_are_not_ticked = "Le proposte dell'assistente non sono selezionate in «Salva»: vengono cancellate anch'esse."
 the_summary_questions_and_assistants_suggestions = "Il riassunto, le domande e le proposte dell'assistente non sono selezionati in «Salva»: vengono cancellati anch'essi."

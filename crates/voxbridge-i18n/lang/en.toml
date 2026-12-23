@@ -696,6 +696,8 @@ audio_and_video = "Audio and video"
 choose_files = "Choose files"
 
 [keep]
+quit_during_a_workflow = "Quit during a workflow?"
+a_workflow_is_lost = "A workflow is running: quitting stops it, and its microphone recording and result are lost."
 the_summary_and_questions_are_not = "The summary and questions are not ticked in “Save”: they are cleared too."
 the_assistants_suggestions_are_not_ticked = "The assistant's suggestions are not ticked in “Save”: they are cleared too."
 the_summary_questions_and_assistants_suggestions = "The summary, questions and assistant's suggestions are not ticked in “Save”: they are cleared too."

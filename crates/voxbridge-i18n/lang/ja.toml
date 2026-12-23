@@ -698,6 +698,8 @@ audio_and_video = "音声と動画"
 choose_files = "ファイルを選択"
 
 [keep]
+quit_during_a_workflow = "ワークフローの実行中に終了しますか？"
+a_workflow_is_lost = "ワークフローを実行中です。終了すると停止し、マイクの録音と結果は失われます。"
 the_summary_and_questions_are_not = "要約と質問は「保存」でチェックされていないため、一緒に消去されます。"
 the_assistants_suggestions_are_not_ticked = "アシスタントの提案は「保存」でチェックされていないため、一緒に消去されます。"
 the_summary_questions_and_assistants_suggestions = "要約、質問、アシスタントの提案は「保存」でチェックされていないため、一緒に消去されます。"

@@ -696,6 +696,8 @@ audio_and_video = "Audio et vidéo"
 choose_files = "Choisir des fichiers"
 
 [keep]
+quit_during_a_workflow = "Quitter pendant un workflow ?"
+a_workflow_is_lost = "Un workflow est en cours : quitter l'arrête, et sa prise au micro et son résultat sont perdus."
 the_summary_and_questions_are_not = "Le résumé et les questions ne sont pas cochés dans « Enregistrer » : ils s'effacent aussi."
 the_assistants_suggestions_are_not_ticked = "Les propositions de l'assistant ne sont pas cochées dans « Enregistrer » : elles s'effacent aussi."
 the_summary_questions_and_assistants_suggestions = "Le résumé, les questions et les propositions de l'assistant ne sont pas cochés dans « Enregistrer » : ils s'effacent aussi."

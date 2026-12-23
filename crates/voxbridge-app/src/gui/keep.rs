@@ -739,7 +739,7 @@ impl VoxApp {
     /// « Quitter » : tout de suite si la séance est gardée ou vide, sinon la
     /// question se pose dans la fenêtre principale, réaffichée.
     pub(super) fn ask_to_quit(&mut self, ctx: &egui::Context) {
-        if self.seance_unsaved() {
+        if self.quitting_loses() {
             self.show_main(ctx);
             if self.keep.quit == Quit::No {
                 self.keep.quit = Quit::Asked;
@@ -747,6 +747,11 @@ impl VoxApp {
         } else {
             self.quit_now(ctx);
         }
+    }
+
+    /// Séance non gardée, ou workflow en cours (sa prise au micro comprise).
+    pub(super) fn quitting_loses(&self) -> bool {
+        self.seance_unsaved() || self.workflows.running()
     }
 
     /// Enregistrer et quitter : une fois que plus rien n'écrit dans la
@@ -793,7 +798,13 @@ impl VoxApp {
         // Effacée ou enregistrée depuis la Séance, la question posée. Pas
         // tant que quelque chose écrit : entre deux phrases, la réponse
         // changerait.
-        let nothing = !busy && !saving && !self.seance_unsaved();
+        let unsaved = self.seance_unsaved();
+        let nothing = !busy && !saving && !unsaved;
+        let workflow = self.workflows.running();
+        // Rien à enregistrer, mais un workflow à perdre.
+        if workflow && nothing {
+            return self.quit_workflow_modal(ctx);
+        }
         let ((save, leave, cancel), closed) = kit::modal(
             ctx,
             "quitter_seance",
@@ -808,6 +819,9 @@ impl VoxApp {
                 kit::modal_text(ui, state, false);
                 if let Some(text) = left_out {
                     kit::modal_text(ui, text, true);
+                }
+                if workflow {
+                    kit::modal_text(ui, tr!("keep.a_workflow_is_lost"), true);
                 }
                 if saving {
                     ui.horizontal(|ui| {
@@ -848,6 +862,28 @@ impl VoxApp {
             self.keep.quit = Quit::Saving;
             self.stop_writers();
         } else if leave {
+            self.quit_now(ctx);
+        } else if cancel || closed {
+            self.keep.quit = Quit::No;
+        }
+    }
+
+    /// La question de « Quitter » quand seul un workflow serait perdu.
+    fn quit_workflow_modal(&mut self, ctx: &egui::Context) {
+        let ((leave, cancel), closed) = kit::modal(
+            ctx,
+            "quitter_workflow",
+            560.0,
+            tr!("keep.quit_during_a_workflow"),
+            |ui| kit::modal_text(ui, tr!("keep.a_workflow_is_lost"), false),
+            |ui| {
+                let leave = kit::button(ui, "", tr!("tray.quit"), Button::Danger, true).clicked();
+                let cancel =
+                    kit::button(ui, "", tr!("common.cancel"), Button::Quiet, true).clicked();
+                (leave, cancel)
+            },
+        );
+        if leave {
             self.quit_now(ctx);
         } else if cancel || closed {
             self.keep.quit = Quit::No;

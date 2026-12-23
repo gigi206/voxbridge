@@ -698,6 +698,8 @@ audio_and_video = "音频和视频"
 choose_files = "选择文件"
 
 [keep]
+quit_during_a_workflow = "在工作流运行时退出？"
+a_workflow_is_lost = "有一个工作流正在运行：退出会将其停止，麦克风录音和结果都会丢失。"
 the_summary_and_questions_are_not = "“保存”中未勾选摘要与提问：它们也会被清除。"
 the_assistants_suggestions_are_not_ticked = "“保存”中未勾选助手的建议：它们也会被清除。"
 the_summary_questions_and_assistants_suggestions = "“保存”中未勾选摘要、提问和助手的建议：它们也会被清除。"

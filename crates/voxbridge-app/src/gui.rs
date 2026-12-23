@@ -853,7 +853,7 @@ impl VoxApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.hiding = true;
-        } else if self.seance_unsaved() {
+        } else if self.quitting_loses() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask_to_quit(ctx);
         }
