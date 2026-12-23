@@ -918,6 +918,7 @@ no_key_yet_create_one_on = "Noch kein Schlüssel? Erstellen Sie einen in Google 
 display_name = "Anzeigename"
 empty_the_saved_key_stays = "Leer: Der gespeicherte Schlüssel bleibt"
 paste_the_key_if_the_service = "Schlüssel einfügen (falls der Dienst einen braucht)"
+another_server_the_saved_key = "Anderer Server: Der gespeicherte Schlüssel wird nicht dorthin gesendet und beim Speichern gelöscht."
 model = "Modell"
 model_name = "Modellname"
 the_key_stays_in_the_system_2 = "Der Schlüssel bleibt im Schlüsselbund des Systems, nie in einer Datei. Der Test fragt den Dienst nach seiner Modellliste; sind es wenige, erhält jedes einen Testsatz."

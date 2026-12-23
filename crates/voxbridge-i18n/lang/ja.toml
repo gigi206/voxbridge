@@ -920,6 +920,7 @@ no_key_yet_create_one_on = "キーがまだない場合は、Google AI Studioで
 display_name = "表示名"
 empty_the_saved_key_stays = "空欄：保存済みのキーを維持"
 paste_the_key_if_the_service = "キーを貼り付け（サービスが必要とする場合）"
+another_server_the_saved_key = "別のサーバーです。保存済みのキーは送信されず、保存すると消去されます。"
 model = "モデル"
 model_name = "モデル名"
 the_key_stays_in_the_system_2 = "キーはシステムのキーリングに保管し、ファイルには保存しません。テストではサービスにモデル一覧を問い合わせます。数が少なければ、それぞれにテスト文を送ります。"

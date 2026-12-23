@@ -918,6 +918,7 @@ no_key_yet_create_one_on = "Non hai ancora una chiave? Creane una su Google AI S
 display_name = "Nome visualizzato"
 empty_the_saved_key_stays = "Vuoto: resta la chiave salvata"
 paste_the_key_if_the_service = "Incolla la chiave (se il servizio ne richiede una)"
+another_server_the_saved_key = "Altro server: la chiave salvata non gli viene inviata e sarà cancellata al salvataggio."
 model = "Modello"
 model_name = "Nome del modello"
 the_key_stays_in_the_system_2 = "La chiave resta nel portachiavi di sistema, mai in un file. Il test chiede al servizio l'elenco dei modelli; se sono pochi, ognuno riceve una frase di prova."

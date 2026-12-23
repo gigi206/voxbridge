@@ -23,6 +23,7 @@ use crate::icons;
 use crate::kit::{self, Badge, Button};
 use crate::secrets::{self, KeySource};
 use crate::services::discovery::{self, DISCOVER_MAX, Discovery};
+use crate::services::http::same_server;
 use crate::theme::{self, pal, regular};
 
 /// Découverte en cours (« Tester et découvrir ») : vide tant qu'elle tourne.
@@ -81,6 +82,16 @@ pub(super) struct ServicesUi {
     message: Option<String>,
     /// Le navigateur n'a pas pu ouvrir la page des clés Gemini.
     link_error: Option<String>,
+}
+
+/// La clé d'un service à l'enregistrement.
+#[derive(Debug, PartialEq, Eq)]
+enum KeyChange<'a> {
+    /// Une clé collée : elle remplace.
+    Save(&'a str),
+    /// Autre serveur sans clé collée : l'ancienne s'efface.
+    Forget,
+    Keep,
 }
 
 /// « Ajouter un service » ou « Modifier … ».
@@ -191,15 +202,15 @@ impl ServiceDialog {
     }
 
     /// Le service enregistré sera déclaré sans clé. Une clé collée : non.
-    /// Un ajout sans clé : oui, son essai (obligatoire) a réussi sans. Une
-    /// modification sans clé collée ne change rien : ni une clé introuvable
-    /// au trousseau, ni un essai fait avec la clé enregistrée ne disent que
-    /// le service s'en passe.
+    /// Sans clé collée, un ajout ou un changement de serveur : oui, son essai
+    /// (obligatoire) a réussi sans. Une autre modification ne change rien : ni
+    /// une clé introuvable au trousseau, ni un essai fait avec la clé
+    /// enregistrée ne disent que le service s'en passe.
     fn keyless_after(&self) -> bool {
         match (&self.editing, self.key.trim().is_empty()) {
             (_, false) => false,
             (None, true) => true,
-            (Some(_), true) => self.keyless,
+            (Some(_), true) => self.keyless || self.moved(),
         }
     }
 
@@ -209,6 +220,28 @@ impl ServiceDialog {
         self.original.as_ref().is_some_and(|(p, url)| {
             self.kind == Kind::Api(*p) && url.trim() == self.base_url.trim()
         })
+    }
+
+    /// Modification : l'adresse saisie mène à un autre serveur.
+    fn moved(&self) -> bool {
+        self.original
+            .as_ref()
+            .is_some_and(|(_, url)| !same_server(url, &self.base_url))
+    }
+
+    /// Le service dont la clé enregistrée peut partir à l'adresse saisie :
+    /// celui qu'on modifie, tant qu'il reste sur son serveur.
+    fn stored_key_id(&self) -> Option<String> {
+        self.service_id().filter(|_| !self.moved())
+    }
+
+    /// Ce que l'enregistrement fait de la clé du trousseau.
+    fn key_change(&self) -> KeyChange<'_> {
+        match self.key.trim() {
+            "" if self.moved() => KeyChange::Forget,
+            "" => KeyChange::Keep,
+            key => KeyChange::Save(key),
+        }
     }
 
     /// Le service modifié (aucun : ajout, ou Google Gemini).
@@ -1233,15 +1266,19 @@ impl VoxApp {
                 })
                 .desired_width(width),
         );
+        let kept = d.has_key && !d.moved();
         key_field(
             ui,
             &mut d.key,
-            if d.has_key {
+            if kept {
                 tr!("options.empty_the_saved_key_stays")
             } else {
                 tr!("options.paste_the_key_if_the_service")
             },
         );
+        if d.has_key && d.key_change() == KeyChange::Forget {
+            line(ui, tr!("options.another_server_the_saved_key"), p.warn);
+        }
         if protocol == TriageProtocol::SystemOne {
             field_label(ui, tr!("options.model"));
             ui.add(
@@ -1288,7 +1325,7 @@ impl VoxApp {
                     protocol,
                     d.base_url.trim().to_owned(),
                     key,
-                    d.service_id(),
+                    d.stored_key_id(),
                     model,
                     known,
                     ui.ctx(),
@@ -1311,7 +1348,7 @@ impl VoxApp {
                     let (_, url, key) = d.access();
                     let key = Some(key).filter(|k| !k.is_empty());
                     d.list
-                        .start(protocol, &url, key, d.service_id(), m, ui.ctx());
+                        .start(protocol, &url, key, d.stored_key_id(), m, ui.ctx());
                 }
                 discovery_notes(ui, found);
             }
@@ -1320,17 +1357,27 @@ impl VoxApp {
         }
     }
 
-    /// Un service : sa clé rejoint le trousseau (vide : celle enregistrée
-    /// reste ; sans clé : [`ServiceDialog::keyless_after`]), le service et
-    /// ses modèles rejoignent la configuration.
+    /// Un service : sa clé suit [`ServiceDialog::key_change`] (et, pour le
+    /// service, [`ServiceDialog::keyless_after`]), le service et ses modèles
+    /// rejoignent la configuration.
     fn save_service(&mut self, d: &ServiceDialog, protocol: TriageProtocol) -> Result<(), String> {
         let id = match &d.editing {
             Some(Declared::Service(id)) => id.clone(),
             _ => self.new_service_id(),
         };
-        let key = d.key.trim();
-        if !key.is_empty() {
-            secrets::save_service_key(&id, key)?;
+        match d.key_change() {
+            KeyChange::Save(key) => secrets::save_service_key(&id, key)?,
+            // Effacée avant tout changement : sinon elle partirait au nouveau
+            // serveur. Un service sans clé n'en a pas à effacer : un trousseau
+            // absent ne doit pas l'empêcher de changer d'adresse.
+            KeyChange::Forget => {
+                if let Err(e) = secrets::delete_service_key(&id)
+                    && !d.keyless
+                {
+                    return Err(e);
+                }
+            }
+            KeyChange::Keep => {}
         }
         let models = match d.result() {
             Some(Ok(found)) => found.models,
@@ -1601,6 +1648,31 @@ mod tests {
     /// Seul un ajout essayé sans clé déclare un service sans clé : « Ajouter
     /// la clé de … » puis « Enregistrer » sans rien coller (ou un trousseau
     /// illisible) le laisse tel quel.
+    /// La clé enregistrée suit son serveur, jamais l'adresse tapée.
+    #[test]
+    fn the_saved_key_never_follows_a_new_address() {
+        let mut d = ServiceDialog::edit(&hosted(), true);
+        for same in ["https://h.example/v1", "https://H.example:443/v2"] {
+            d.base_url = same.into();
+            assert_eq!(d.stored_key_id().as_deref(), Some("s1"), "{same}");
+            assert_eq!(d.key_change(), KeyChange::Keep, "{same}");
+            assert!(!d.keyless_after(), "{same}");
+        }
+        for other in ["https://autre.example/v1", "http://h.example/v1", "h.ex"] {
+            d.base_url = other.into();
+            assert_eq!(d.stored_key_id(), None, "{other}");
+            assert_eq!(d.key_change(), KeyChange::Forget, "{other}");
+            assert!(d.keyless_after(), "{other} : essayé sans clé");
+        }
+        d.key = " sk-9 ".into();
+        assert_eq!(d.key_change(), KeyChange::Save("sk-9"));
+        assert!(!d.keyless_after());
+        // Un ajout n'a rien à oublier.
+        let mut d = ServiceDialog::add_here();
+        d.base_url = "http://127.0.0.1:8080/v1".into();
+        assert_eq!(d.key_change(), KeyChange::Keep);
+    }
+
     #[test]
     fn only_an_add_tried_without_key_is_keyless() {
         let mut d = ServiceDialog::add_here();

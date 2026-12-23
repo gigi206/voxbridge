@@ -212,6 +212,23 @@ impl Answer {
     }
 }
 
+/// Les deux adresses mènent au même serveur (schéma, hôte et port) : la clé
+/// enregistrée pour l'une peut partir vers l'autre. Lues comme [`Client`] les
+/// lit ; une adresse illisible est un autre serveur.
+pub fn same_server(a: &str, b: &str) -> bool {
+    let origin = |url: &str| {
+        let uri: ureq::http::Uri = url.trim().parse().ok()?;
+        let scheme = uri.scheme_str()?.to_ascii_lowercase();
+        let port = uri.port_u16().or(match scheme.as_str() {
+            "http" => Some(80),
+            "https" => Some(443),
+            _ => None,
+        })?;
+        Some((scheme, uri.host()?.to_ascii_lowercase(), port))
+    };
+    a.trim() == b.trim() || origin(a).is_some_and(|a| origin(b) == Some(a))
+}
+
 /// Réponse qu'on ne sait pas lire.
 pub fn unreadable() -> Failure {
     Failure::Other(tr!("services_http.unreadable_answer_from_the_service").into())
@@ -442,6 +459,34 @@ mod tests {
             client(None).get(&url).err().unwrap().to_string(),
             "HTTP 500 : HTTP 401: Invalid API Key"
         );
+    }
+
+    #[test]
+    fn a_saved_key_only_goes_back_to_its_server() {
+        let saved = "https://api.exemple.test/v1";
+        for same in [
+            "https://api.exemple.test/v2/",
+            "HTTPS://API.Exemple.test:443/v1",
+            " https://api.exemple.test ",
+        ] {
+            assert!(same_server(saved, same), "{same}");
+        }
+        for other in [
+            "http://api.exemple.test/v1",
+            "https://api.exemple.test:8443/v1",
+            "https://exemple.test/v1",
+            "https://api.exemple.test.autre.test/v1",
+            "https://api.exemple.test@autre.test/v1",
+            "api.exemple.test/v1",
+            "https://",
+            "",
+        ] {
+            assert!(!same_server(saved, other), "{other}");
+        }
+        assert!(!same_server(
+            "http://127.0.0.1:8080/v1",
+            "http://127.0.0.1:8081/v1"
+        ));
     }
 
     #[test]

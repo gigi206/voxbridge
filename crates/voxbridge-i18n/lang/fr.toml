@@ -918,6 +918,7 @@ no_key_yet_create_one_on = "Pas encore de clé ? En créer une sur Google AI Stu
 display_name = "Nom affiché"
 empty_the_saved_key_stays = "Vide : la clé enregistrée reste"
 paste_the_key_if_the_service = "Collez la clé (si le service en demande une)"
+another_server_the_saved_key = "Autre serveur : la clé enregistrée n'y est pas envoyée et sera effacée à l'enregistrement."
 model = "Modèle"
 model_name = "Nom du modèle"
 the_key_stays_in_the_system_2 = "La clé reste dans le trousseau du système, jamais dans un fichier. Le test demande au service sa liste de modèles ; s'il en a peu, chacun reçoit une phrase d'essai."
