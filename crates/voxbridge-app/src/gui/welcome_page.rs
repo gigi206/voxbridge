@@ -66,6 +66,8 @@ pub(super) struct WelcomeUi {
 
 struct LocalPlan {
     from: Live,
+    /// Ce qu'on savait de la machine ([`VoxApp::machine_facts`]).
+    facts: (u64, u64),
     /// Une clé Gemini était là : l'assistant garde son modèle en ligne.
     key: bool,
     /// Les réglages une fois tout passé sur cet ordinateur.
@@ -108,6 +110,8 @@ impl VoxApp {
     /// l'assistant éteint s'il n'a pas de clé, puis les modèles qui
     /// manqueraient.
     fn local_plan(&mut self) -> LocalPlan {
+        // Lus avant : une réponse arrivée pendant le calcul le fera refaire.
+        let facts = self.machine_facts();
         let from = Live {
             cfg: self.cfg.clone(),
             chains: self.chains.clone(),
@@ -153,6 +157,7 @@ impl VoxApp {
         };
         LocalPlan {
             from,
+            facts,
             key,
             next,
             local,
@@ -169,8 +174,10 @@ impl VoxApp {
 
     pub(super) fn welcome_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = pal();
+        let facts = self.machine_facts();
         if self.welcome.plan.as_ref().is_none_or(|plan| {
-            plan.from.cfg != self.cfg
+            plan.facts != facts
+                || plan.from.cfg != self.cfg
                 || plan.from.chains != self.chains
                 || plan.key != self.gemini_source().is_some()
         }) {

@@ -463,6 +463,8 @@ pub(super) struct LocalModels {
     notices: HashMap<LocalModel, String>,
     /// Modèle dont la suppression attend confirmation.
     confirm: Option<LocalModel>,
+    /// Téléchargements finis et suppressions depuis le lancement.
+    changes: u64,
 }
 
 impl LocalModels {
@@ -557,7 +559,15 @@ impl VoxApp {
         }
     }
 
+    /// Change avec ce qu'on sait de la machine : modèles là ou non, carte et
+    /// serveurs vus.
+    pub(super) fn machine_facts(&self) -> (u64, u64) {
+        let checked = crate::assistant::local_server::facts();
+        (self.local_models.changes, checked)
+    }
+
     fn local_model_changed(&mut self, model: LocalModel) {
+        self.local_models.changes += 1;
         self.local_models.status.remove(&model);
         // Même dossier : la langue, ses voix et (français) la voix de lecture.
         if let Some(language) = model.pocket_language() {

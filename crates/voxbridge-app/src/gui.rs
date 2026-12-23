@@ -106,6 +106,18 @@ const PAGE_BOTTOM: i8 = 20;
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 /// Après une écriture ratée (disque plein…), nouvel essai.
 const SAVE_RETRY: Duration = Duration::from_secs(10);
+
+/// Dans combien de temps écrire (zéro : maintenant) ; `None` : rien à écrire.
+/// `since` : le premier changement pas encore écrit (dans le futur après un
+/// échec, pour espacer les essais), oublié dès que tout est comme au fichier.
+fn save_due(pending: bool, since: &mut Option<Instant>, now: Instant) -> Option<Duration> {
+    if !pending {
+        *since = None;
+        return None;
+    }
+    let from = *since.get_or_insert(now);
+    Some((from + SAVE_DELAY).saturating_duration_since(now))
+}
 /// Temps au moins entre deux images : la cadence, puisque l'affichage
 /// n'attend pas l'écran (voir [`run`]).
 const FRAME: Duration = Duration::from_millis(16);
@@ -730,20 +742,17 @@ impl VoxApp {
     }
 
     fn autosave(&mut self, ctx: &egui::Context) {
-        if self.unsaved() || self.save_error.is_some() {
-            match self.changed_at {
-                None => {
-                    // Langue CJK choisie : la police avant le premier texte.
-                    if crate::i18n::config_needs_cjk(&self.cfg) {
-                        theme::need_cjk(ctx);
-                    }
-                    self.changed_at = Some(Instant::now());
-                }
-                Some(t) if t.elapsed() >= SAVE_DELAY => {
-                    let _ = self.write();
-                }
-                Some(_) => {}
+        let pending = self.unsaved() || self.save_error.is_some();
+        // Langue CJK choisie : la police avant le premier texte.
+        if pending && self.changed_at.is_none() && crate::i18n::config_needs_cjk(&self.cfg) {
+            theme::need_cjk(ctx);
+        }
+        match save_due(pending, &mut self.changed_at, Instant::now()) {
+            Some(Duration::ZERO) => {
+                let _ = self.write();
             }
+            Some(wait) => ctx.request_repaint_after(wait),
+            None => {}
         }
     }
 
@@ -1037,7 +1046,6 @@ impl VoxApp {
         self.seance_window.follow(ctx);
         if self.outgoing.running()
             || self.incoming.running()
-            || self.changed_at.is_some()
             || self.outgoing.restart_pending
             || self.incoming.restart_pending
             || self.local_models.downloading()
@@ -1566,6 +1574,30 @@ fn raise_main(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un réglage remis avant l'échéance n'attend plus rien, et le suivant
+    /// attend le même délai.
+    #[test]
+    fn a_setting_put_back_leaves_nothing_to_save() {
+        let start = Instant::now();
+        let mut since = None;
+        assert_eq!(save_due(true, &mut since, start), Some(SAVE_DELAY));
+        assert_eq!(
+            save_due(false, &mut since, start + SAVE_DELAY / 2),
+            None,
+            "remis comme au fichier"
+        );
+        assert_eq!(since, None);
+        let later = start + SAVE_DELAY * 4;
+        assert_eq!(save_due(true, &mut since, later), Some(SAVE_DELAY));
+        assert_eq!(
+            save_due(true, &mut since, later + SAVE_DELAY),
+            Some(Duration::ZERO)
+        );
+        // Après un échec : l'essai suivant dans dix secondes.
+        since = Some(later + SAVE_RETRY - SAVE_DELAY);
+        assert_eq!(save_due(true, &mut since, later), Some(SAVE_RETRY));
+    }
 
     #[test]
     fn restart_key_ignores_live_level_and_the_other_side() {

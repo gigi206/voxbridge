@@ -20,7 +20,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -258,6 +258,22 @@ fn seen() -> &'static Mutex<HashMap<PathBuf, (Stamp, Seen)>> {
     SEEN.get_or_init(Mutex::default)
 }
 
+/// Compte les réponses arrivées (carte, serveurs).
+static FACTS: AtomicU64 = AtomicU64::new(0);
+
+/// Change quand la machine a répondu à une question posée en arrière-plan : ce
+/// qui en a été déduit est à refaire.
+pub fn facts() -> u64 {
+    FACTS.load(Ordering::Relaxed)
+}
+
+fn checked() {
+    FACTS.fetch_add(1, Ordering::Relaxed);
+    if let Some(notify) = ON_CHECKED.get() {
+        notify();
+    }
+}
+
 /// Appelé quand une vérification lancée par l'interface se termine.
 static ON_CHECKED: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
@@ -312,9 +328,7 @@ fn first_usable_now(servers: Vec<PathBuf>) -> Foreign {
             if let Ok(mut map) = seen().lock() {
                 map.insert(path, (stamp, Seen::Device(device)));
             }
-            if let Some(notify) = ON_CHECKED.get() {
-                notify();
-            }
+            checked();
         });
         return Foreign::Checking(server);
     }
@@ -414,9 +428,7 @@ fn total_memory() -> Option<Result<u64, String>> {
                 read: Some((Instant::now(), read)),
                 reading: false,
             };
-            if let Some(notify) = ON_CHECKED.get() {
-                notify();
-            }
+            checked();
         });
     }
     now.read.as_ref().map(|(_, read)| read.clone())
