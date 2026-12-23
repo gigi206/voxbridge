@@ -992,7 +992,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         // Ordinaux « 1º », « 2ª », « 3.º ».
         rule(r"\b(\d+)\.?([ºª])", |t, c| {
-            let n = c[1].parse().unwrap_or(0);
+            // Trop long pour un nombre : lu comme ailleurs.
+            let Ok(n @ ..=999_999_999_999_999) = c[1].parse() else {
+                return integer(t, &c[1]);
+            };
             match t.ordinal {
                 Some(ordinal) => ordinal(n, &c[2] == "ª"),
                 None => (t.cardinal)(n),
@@ -1140,6 +1143,15 @@ mod tests {
             (1_000_000_000, "mil millones"),
         ] {
             assert_eq!(es_cardinal(n), s, "{n}");
+        }
+    }
+
+    /// Un ordinal démesuré est lu chiffre à chiffre, sans plantage.
+    #[test]
+    fn a_huge_ordinal_is_read_digit_by_digit() {
+        for language in [Language::Spanish, Language::Italian, Language::Portuguese] {
+            let said = spell_out("el 1000000000000000000º", language);
+            assert!(!said.contains('º') && !said.contains('1'), "{said}");
         }
     }
 
