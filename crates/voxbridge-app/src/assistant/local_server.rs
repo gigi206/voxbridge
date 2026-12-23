@@ -371,36 +371,55 @@ pub fn card_fits() -> Result<(), String> {
     card_fits_for(VRAM_NEEDED_MIB)
 }
 
-/// Une carte NVIDIA a au moins `needed` Mio de mémoire en tout.
+/// Une carte NVIDIA a au moins `needed` Mio de mémoire en tout. Tant qu'elle
+/// n'est pas lue, rien n'est refusé : le lancement vérifie la mémoire libre.
 pub fn card_fits_for(needed: u64) -> Result<(), String> {
     // Taille annoncée des cartes : 3 670 Mio → 4 Go, 1 800 Mio → 2 Go.
     let gb = needed.div_ceil(1024);
     // Ce qui est dit : ce qu'il faut, sans les chiffres de cette machine.
     match total_memory() {
-        Err(why) => Err(tr!("assistant_local_server.needs_an_nvidia_card_with_at")),
-        Ok(total) if total < needed => {
+        Some(Err(why)) => Err(tr!("assistant_local_server.needs_an_nvidia_card_with_at")),
+        Some(Ok(total)) if total < needed => {
             Err(tr!("assistant_local_server.needs_an_nvidia_card_with_at_2"))
         }
-        Ok(_) => Ok(()),
+        Some(Ok(_)) | None => Ok(()),
     }
 }
 
 /// `nvidia-smi` redemandé après ce délai quand il a échoué.
 const SMI_RETRY: Duration = Duration::from_secs(30);
 
-/// Mémoire totale de la carte, lue une fois ; un échec, peut-être passager,
-/// n'est retenu qu'un moment (la question revient à chaque image).
-fn total_memory() -> Result<u64, String> {
-    static TOTAL: Mutex<Option<(Instant, Result<u64, String>)>> = Mutex::new(None);
-    let mut read = TOTAL.locked();
-    match &*read {
-        Some((at, total)) if total.is_ok() || at.elapsed() < SMI_RETRY => total.clone(),
-        _ => {
-            let total = nvidia_smi("memory.total");
-            *read = Some((Instant::now(), total.clone()));
-            total
-        }
+/// Mémoire totale de la carte, sans attendre : rien tant que `nvidia-smi`
+/// (1 à 2 s au premier appel) n'a pas répondu, la question venant du fil de la
+/// fenêtre. Lue une fois ; un échec, peut-être passager, est redemandé plus
+/// tard, la dernière réponse servant en attendant.
+fn total_memory() -> Option<Result<u64, String>> {
+    #[derive(Default)]
+    struct Total {
+        read: Option<(Instant, Result<u64, String>)>,
+        reading: bool,
     }
+    static TOTAL: OnceLock<Mutex<Total>> = OnceLock::new();
+    let total = TOTAL.get_or_init(Mutex::default);
+    let mut now = total.locked();
+    let stale = now
+        .read
+        .as_ref()
+        .is_none_or(|(at, read)| read.is_err() && at.elapsed() >= SMI_RETRY);
+    if stale && !now.reading {
+        now.reading = true;
+        std::thread::spawn(move || {
+            let read = nvidia_smi("memory.total");
+            *total.locked() = Total {
+                read: Some((Instant::now(), read)),
+                reading: false,
+            };
+            if let Some(notify) = ON_CHECKED.get() {
+                notify();
+            }
+        });
+    }
+    now.read.as_ref().map(|(_, read)| read.clone())
 }
 
 /// Carte NVIDIA vue par ce `llama-server` (`CUDA0`, `Vulkan1`…).
