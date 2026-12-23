@@ -1371,9 +1371,10 @@ impl VoxApp {
     pub(super) fn engine_ready(&mut self) -> impl Fn(&usages::Engine) -> bool + use<> {
         let keys = self.service_keys();
         let gemini = self.key.is_some();
+        // Celles d'un autre programme comptent : ce sont elles qui sont lancées.
         let d3_mini = LocalModel::of_part(LocalPart::D3Mini)
             .into_iter()
-            .all(|m| self.local_models.present(m));
+            .all(|m| self.local_model_present(m));
         move |e| {
             // Mal réglé (service retiré, adresse ou modèle manquant).
             if e.sink == Sink::Nowhere {
