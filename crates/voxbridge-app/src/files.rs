@@ -42,9 +42,20 @@ pub(crate) fn save_new(
     }
 }
 
-/// Crée dans `dir` un fichier vide sous un nom libre (`stem`.`ext`,
-/// `stem`-2.`ext`…) : jamais par-dessus un fichier existant.
+/// Vérifie qu'on pourra écrire dans `dir`, créé s'il manque : avant un long
+/// traitement, pas après.
+pub(crate) fn writable(dir: &Path) -> Result<(), String> {
+    let probe = dir.join(format!(".voxbridge-{}", std::process::id()));
+    std::fs::create_dir_all(dir)
+        .and_then(|()| File::create_new(&probe))
+        .and_then(|_| std::fs::remove_file(&probe))
+        .map_err(|e| file_error(dir, &e))
+}
+
+/// Crée dans `dir`, créé s'il manque, un fichier vide sous un nom libre
+/// (`stem`.`ext`, `stem`-2.`ext`…) : jamais par-dessus un fichier existant.
 pub(crate) fn create_free(dir: &Path, stem: &str, ext: &str) -> Result<(File, PathBuf), String> {
+    std::fs::create_dir_all(dir).map_err(|e| file_error(dir, &e))?;
     for n in 1..1000 {
         let name = if n == 1 {
             format!("{stem}.{ext}")

@@ -22,7 +22,7 @@ use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use crate::analyze::{self, Job, Sound, Speakers};
 use crate::dictation::listeners::Listener;
-use crate::files::{create_free, file_error, save_new};
+use crate::files::{create_free, file_error, save_new, writable};
 use crate::flows::SharedPw;
 use crate::i18n::{colon, tr};
 use crate::reader::{Player, ReadSettings};
@@ -127,6 +127,13 @@ pub(crate) fn run(
 ) -> Result<Outcome, String> {
     if let Some(problem) = workflow.check().first() {
         return Err(describe(problem));
+    }
+    if workflow
+        .outputs
+        .iter()
+        .any(|o| matches!(o, Output::Save | Output::SaveSound))
+    {
+        writable(folder(setup)?)?;
     }
     let cancelled = || cancel.load(Ordering::Relaxed);
     let mut next = 0;
@@ -738,6 +745,19 @@ mod tests {
         assert_eq!(done.copy.as_deref(), Some("Bonjour."));
         assert_eq!(done.saved, [dir.join("essai-d.txt")]);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // Un dossier où l'on ne peut rien écrire : dit avant tout traitement.
+        let setup = Setup {
+            folder: Some(dir.join("essai-d.txt")),
+            ..setup
+        };
+        let early = run(
+            &workflow,
+            Input::Text("Bonjour.".into()),
+            &setup,
+            &cancel,
+            &|_| panic!("rien ne doit commencer"),
+        );
+        assert!(early.unwrap_err().contains("essai-d.txt"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

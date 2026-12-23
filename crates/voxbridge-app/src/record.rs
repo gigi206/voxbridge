@@ -53,7 +53,7 @@ pub(crate) fn folder(cfg: &RecordingConfig) -> Option<PathBuf> {
         .as_deref()
         .map(str::trim)
         .filter(|f| !f.is_empty())
-        .map(PathBuf::from)
+        .map(voxbridge_paths::typed_path)
         .or_else(documents)
 }
 
@@ -433,7 +433,6 @@ impl Recorder {
     }
 
     fn open(&self, sounds: &dyn Sounds, wanted: &Wanted, origin: Instant) -> Result<Track, String> {
-        std::fs::create_dir_all(&self.folder).map_err(|e| file_error(&self.folder, &e))?;
         let stem = format!("{}-{}", self.stem, file_label(&wanted.label));
         let (file, path) = create_free(&self.folder, &stem, self.format.extension())?;
         // Rien ne reste d'un fichier qui n'a pas commencé.

@@ -7,6 +7,20 @@ use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
 
+/// Chemin tapé par l'utilisateur : « ~ » est son dossier, et un chemin
+/// relatif en part (le dossier courant du processus ne lui dit rien).
+pub fn typed_path(typed: &str) -> PathBuf {
+    let rest = match typed.strip_prefix('~') {
+        Some("") => "",
+        Some(rest) if rest.starts_with('/') => rest.trim_start_matches('/'),
+        _ => typed,
+    };
+    match BaseDirs::new() {
+        Some(base) => base.home_dir().join(rest),
+        None => typed.into(),
+    }
+}
+
 /// `~/.local/state/voxbridge/<name>` (ou sous `XDG_STATE_HOME`).
 pub fn state_file(name: impl AsRef<Path>) -> Option<PathBuf> {
     let base = BaseDirs::new()?;
@@ -69,6 +83,18 @@ mod tests {
             .collect();
         assert_eq!(names, ["redirect.state"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_typed_path_starts_from_the_home_folder() {
+        let home = BaseDirs::new()
+            .expect("dossier personnel")
+            .home_dir()
+            .to_owned();
+        assert_eq!(typed_path("~"), home.join(""));
+        assert_eq!(typed_path("~/Sons"), home.join("Sons"));
+        assert_eq!(typed_path("Sons"), home.join("Sons"));
+        assert_eq!(typed_path("/srv/sons"), PathBuf::from("/srv/sons"));
     }
 
     #[test]
