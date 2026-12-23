@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -249,21 +250,48 @@ fn pcm16_to_f32(carry: &mut Option<u8>, mut bytes: &[u8], out: &mut Vec<f32>) {
     *carry = rest.first().copied();
 }
 
+/// Flux muet au-delà : la lecture échoue (comme les voix des services), sans
+/// attendre le délai total de la réponse.
+const SPEAK_SILENCE: Duration = Duration::from_secs(60);
+/// Un arrêt demandé est vu au plus tard après ce temps.
+const CANCEL_CHECK: Duration = Duration::from_millis(100);
+
+/// Une ligne de la réponse, ou pourquoi elle n'en donnera plus.
+type Line = Result<String, TtsError>;
+
 /// Synthétise `text` et passe l'audio (f32 à [`TTS_RATE`] Hz) à `on_audio` au
-/// fil de la réception. `cancel` interrompt la lecture du flux.
+/// fil de la réception. `cancel` interrompt la lecture.
 pub fn speak(
     api_key: &str,
     model: &str,
     voice: &str,
     text: &str,
     cancel: &AtomicBool,
-    mut on_audio: impl FnMut(&[f32]),
+    on_audio: impl FnMut(&[f32]),
 ) -> Result<(), TtsError> {
+    // La requête a son fil : une connexion muette ne retient ni l'arrêt ni
+    // l'échec.
+    let (lines, received) = mpsc::channel();
+    let key = api_key.to_owned();
+    let body = request_body(model, voice, text);
+    std::thread::Builder::new()
+        .name("voix-gemini".into())
+        .spawn(move || {
+            if let Err(why) = receive(&key, body, &lines) {
+                let _ = lines.send(Err(why));
+            }
+        })
+        .map_err(|e| TtsError::Network(e.to_string()))?;
+    play(&received, SPEAK_SILENCE, cancel, api_key, on_audio)
+}
+
+/// La requête, puis sa réponse ligne par ligne, tant que quelqu'un écoute.
+fn receive(api_key: &str, body: String, lines: &mpsc::Sender<Line>) -> Result<(), TtsError> {
     let response = agent()
         .post(INTERACTIONS_ENDPOINT)
         .header("x-goog-api-key", api_key)
         .header("content-type", "application/json")
-        .send(request_body(model, voice, text))
+        .send(body)
         .map_err(|e| TtsError::Network(redact(&network_cause(&e), api_key)))?;
     let status = response.status().as_u16();
     if status != 200 {
@@ -271,30 +299,55 @@ pub fn speak(
         return Err(http_error(status, &redact(&body, api_key)));
     }
     let body = response.into_body().into_with_config().limit(MAX_ANSWER);
-    let reader = BufReader::new(body.reader());
+    for line in BufReader::new(body.reader()).lines() {
+        let line = line.map_err(|e| TtsError::Network(read_cause(&e)))?;
+        if lines.send(Ok(line)).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// L'audio des lignes reçues, jusqu'à la fin annoncée.
+fn play(
+    lines: &mpsc::Receiver<Line>,
+    silence: Duration,
+    cancel: &AtomicBool,
+    api_key: &str,
+    mut on_audio: impl FnMut(&[f32]),
+) -> Result<(), TtsError> {
     let mut carry = None;
     let mut samples = Vec::new();
-    for line in reader.lines() {
+    let mut heard = Instant::now();
+    loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(TtsError::Cancelled);
         }
-        let line = line.map_err(|e| TtsError::Network(read_cause(&e)))?;
-        let Some(data) = line.strip_prefix("data:") else {
-            continue;
+        let line = match lines.recv_timeout(CANCEL_CHECK) {
+            Ok(line) => line?,
+            Err(RecvTimeoutError::Timeout) if heard.elapsed() < silence => continue,
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(TtsError::Network(tr!("i18n.no_answer").into()));
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
         };
-        match parse_event(data.trim())? {
-            SseEvent::Audio(bytes) => {
-                pcm16_to_f32(&mut carry, &bytes, &mut samples);
-                if !samples.is_empty() {
-                    on_audio(&samples);
+        if let Some(data) = line.strip_prefix("data:") {
+            match parse_event(data.trim())? {
+                SseEvent::Audio(bytes) => {
+                    pcm16_to_f32(&mut carry, &bytes, &mut samples);
+                    if !samples.is_empty() {
+                        on_audio(&samples);
+                    }
                 }
+                SseEvent::Completed => return Ok(()),
+                SseEvent::Error(message) => {
+                    return Err(TtsError::Protocol(redact(&message, api_key)));
+                }
+                SseEvent::Other => {}
             }
-            SseEvent::Completed => return Ok(()),
-            SseEvent::Error(message) => {
-                return Err(TtsError::Protocol(redact(&message, api_key)));
-            }
-            SseEvent::Other => {}
         }
+        // Après le traitement : jouer un bloc n'est pas du silence.
+        heard = Instant::now();
     }
     Err(TtsError::Network(
         tr!("gemini_tts.stream_cut_before_the_end").into(),
@@ -682,5 +735,29 @@ mod tests {
             ids,
             ["fr-fr-advisor-1", "fr-fr-advisor-2", "fr-fr-advisor-10"]
         );
+    }
+
+    /// Flux qui se tait sans se fermer : échec après le silence, et un arrêt
+    /// demandé n'attend pas.
+    #[test]
+    fn a_stalled_stream_fails_and_stop_does_not_wait() {
+        let (lines, received) = mpsc::channel::<Line>();
+        lines.send(Ok(": rien".into())).unwrap();
+        let cancel = AtomicBool::new(false);
+        let quiet = Duration::from_millis(200);
+        let t = Instant::now();
+        let failed = play(&received, quiet, &cancel, "cle", |_| {});
+        assert!(matches!(failed, Err(TtsError::Network(_))), "{failed:?}");
+        assert!(t.elapsed() >= quiet);
+        cancel.store(true, Ordering::Relaxed);
+        let t = Instant::now();
+        let stopped = play(&received, Duration::from_secs(60), &cancel, "cle", |_| {});
+        assert!(matches!(stopped, Err(TtsError::Cancelled)), "{stopped:?}");
+        assert!(t.elapsed() < Duration::from_secs(1));
+        // Flux fermé sans sa fin annoncée : coupé.
+        cancel.store(false, Ordering::Relaxed);
+        drop(lines);
+        let cut = play(&received, quiet, &cancel, "cle", |_| {});
+        assert!(matches!(cut, Err(TtsError::Network(_))), "{cut:?}");
     }
 }
