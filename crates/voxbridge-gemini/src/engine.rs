@@ -50,8 +50,11 @@ const SERVER_GAP_NOTICE: Duration = Duration::from_millis(1_500);
 /// Relevé (pongs, état TCP) dès ce délai sans réponse, avant le watchdog :
 /// diagnostique aussi les pauses du serveur qui se résolvent seules.
 const SERVER_SILENCE_PROBE: Duration = Duration::from_secs(2);
-/// Messages en attente d'envoi par connexion avant de jeter.
-const WRITER_QUEUE: usize = 64;
+/// Messages en attente d'envoi par connexion avant de jeter. La réserve d'une
+/// reconnexion y est versée d'un coup : elle doit y tenir, avec de la marge
+/// pour le direct.
+const WRITER_QUEUE: usize = BACKLOG_MAX + 64;
+const _: () = assert!(WRITER_QUEUE > BACKLOG_MAX);
 const PING_PERIOD: Duration = Duration::from_secs(15);
 /// Délai laissé à une connexion pour se fermer avant d'abandonner sa tâche.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
