@@ -10,7 +10,8 @@
 //! cadencés par la même horloge, ce qui évite la dérive entre la capture de
 //! l'original et sa relecture.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -100,7 +101,8 @@ pub(crate) struct IncomingSession {
     // M1
     sink: Option<pw::node::Node>,
     sink_serial: Option<String>,
-    redirected: BTreeSet<u32>,
+    /// Flux redirigés, et la sortie que chacun avait choisie.
+    redirected: BTreeMap<u32, Option<Target>>,
     // M2
     links: DirectLinks,
     keepalive: Vec<Keepalive>,
@@ -167,7 +169,7 @@ impl IncomingSession {
                 stats: stats.clone(),
                 sink,
                 sink_serial: None,
-                redirected: BTreeSet::new(),
+                redirected: BTreeMap::new(),
                 links: DirectLinks::new(CAPTURE_NODE),
                 keepalive,
             },
@@ -181,6 +183,7 @@ impl IncomingSession {
         core: &pw::core::CoreRc,
         nodes: &BTreeMap<u32, NodeInfo>,
         ports: &BTreeMap<u32, PortInfo>,
+        targets: &BTreeMap<u32, Target>,
         metadata: Option<&pw::metadata::Metadata>,
     ) {
         let apps = app_streams(&self.setup.app, nodes);
@@ -198,9 +201,11 @@ impl IncomingSession {
                 let (Some(metadata), Some(serial)) = (metadata, &self.sink_serial) else {
                     return;
                 };
-                self.redirected.retain(|id| apps.contains(id));
+                self.redirected.retain(|id, _| apps.contains(id));
                 for id in apps {
-                    if self.redirected.insert(id) {
+                    if let Entry::Vacant(slot) = self.redirected.entry(id) {
+                        let before = targets.get(&id).filter(|t| &t.value != serial);
+                        slot.insert(before.cloned());
                         // État écrit avant la redirection : un plantage reste réparable.
                         save_redirect_state(serial, &self.redirected);
                         metadata.set_property(id, "target.object", Some("Spa:Id"), Some(serial));
@@ -220,8 +225,8 @@ impl IncomingSession {
     /// Remet chaque flux redirigé sur son routage d'origine.
     pub(crate) fn restore(&mut self, metadata: Option<&pw::metadata::Metadata>) {
         if let Some(metadata) = metadata {
-            for id in std::mem::take(&mut self.redirected) {
-                metadata.set_property(id, "target.object", None, None);
+            for (id, before) in std::mem::take(&mut self.redirected) {
+                set_target(metadata, id, before.as_ref());
             }
         }
         if self.method == CaptureMethod::NullSinkRedirect {
@@ -506,15 +511,52 @@ fn state_file() -> Option<PathBuf> {
     voxbridge_paths::state_file("redirect.state")
 }
 
-/// Format texte : `sink_serial=<serial>` puis une ligne `stream=<id>` par flux.
-fn save_redirect_state(sink_serial: &str, streams: &BTreeSet<u32>) {
+/// Cible `target.object` d'un flux : son type dans les métadonnées et sa
+/// valeur (numéro de série ou nom du nœud).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub kind: Option<String>,
+    pub value: String,
+}
+
+/// Rend à `stream` la cible `target` (aucune : la sortie par défaut).
+fn set_target(metadata: &pw::metadata::Metadata, stream: u32, target: Option<&Target>) {
+    metadata.set_property(
+        stream,
+        "target.object",
+        target.and_then(|t| t.kind.as_deref()),
+        target.map(|t| t.value.as_str()),
+    );
+}
+
+/// Ce qu'une redirection laisse derrière un voxbridge arrêté sans la défaire
+/// (plantage, `kill -9`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stale {
+    pub sink_serial: String,
+    /// Cible d'avant des flux qui en avaient une.
+    before: BTreeMap<u32, Target>,
+}
+
+/// Format texte : `sink_serial=<serial>` puis une ligne par flux,
+/// `stream=<id>`, suivie de sa cible d'avant : ` <type ou -> <valeur>`.
+fn state_text(sink_serial: &str, streams: &BTreeMap<u32, Option<Target>>) -> String {
+    let mut text = format!("sink_serial={sink_serial}\n");
+    for (id, before) in streams {
+        text += &format!("stream={id}");
+        if let Some(t) = before {
+            text += &format!(" {} {}", t.kind.as_deref().unwrap_or("-"), t.value);
+        }
+        text.push('\n');
+    }
+    text
+}
+
+fn save_redirect_state(sink_serial: &str, streams: &BTreeMap<u32, Option<Target>>) {
     let Some(path) = state_file() else {
         return;
     };
-    let mut text = format!("sink_serial={sink_serial}\n");
-    for id in streams {
-        text += &format!("stream={id}\n");
-    }
+    let text = state_text(sink_serial, streams);
     let _ = voxbridge_paths::write_atomic(&path, text.as_bytes());
 }
 
@@ -524,28 +566,44 @@ fn remove_redirect_state() {
     }
 }
 
-/// `sink_serial` d'une redirection laissée par un voxbridge qui s'est arrêté
-/// sans la défaire (plantage, `kill -9`).
-pub(crate) fn stale_redirect_serial() -> Option<String> {
+/// Redirection laissée par un voxbridge précédent.
+pub(crate) fn stale_redirect() -> Option<Stale> {
     parse_state(&std::fs::read_to_string(state_file()?).ok()?)
 }
 
-fn parse_state(text: &str) -> Option<String> {
-    text.lines()
-        .find_map(|l| l.strip_prefix("sink_serial="))
-        .map(str::to_owned)
+fn parse_state(text: &str) -> Option<Stale> {
+    let sink_serial = text
+        .lines()
+        .find_map(|l| l.strip_prefix("sink_serial="))?
+        .to_owned();
+    let before = text
+        .lines()
+        .filter_map(|l| {
+            let (id, target) = l.strip_prefix("stream=")?.split_once(' ')?;
+            let (kind, value) = target.split_once(' ')?;
+            let target = Target {
+                kind: (kind != "-").then(|| kind.to_owned()),
+                value: value.to_owned(),
+            };
+            Some((id.parse().ok()?, target))
+        })
+        .collect();
+    Some(Stale {
+        sink_serial,
+        before,
+    })
 }
 
-/// Efface les `target.object` qui pointent vers l'ancien null sink.
+/// Rend leur cible d'avant aux flux qui pointent encore vers l'ancien null sink.
 pub(crate) fn clean_stale_redirects(
     metadata: &pw::metadata::Metadata,
-    targets: &BTreeMap<u32, String>,
-    stale_serial: &str,
+    targets: &BTreeMap<u32, Target>,
+    stale: &Stale,
 ) -> usize {
     let mut cleaned = 0;
-    for (subject, value) in targets {
-        if value == stale_serial {
-            metadata.set_property(*subject, "target.object", None, None);
+    for (subject, target) in targets {
+        if target.value == stale.sink_serial {
+            set_target(metadata, *subject, stale.before.get(subject));
             cleaned += 1;
         }
     }
@@ -559,10 +617,25 @@ mod tests {
 
     #[test]
     fn state_format_roundtrip() {
-        assert_eq!(
-            parse_state("sink_serial=4515\nstream=95\nstream=97\n").as_deref(),
-            Some("4515")
-        );
+        let chosen = Target {
+            kind: Some("Spa:Id".into()),
+            value: "77".into(),
+        };
+        let named = Target {
+            kind: None,
+            value: "sortie avec espaces".into(),
+        };
+        let streams = BTreeMap::from([
+            (95, Some(chosen.clone())),
+            (96, None),
+            (97, Some(named.clone())),
+        ]);
+        let stale = parse_state(&state_text("4515", &streams)).unwrap();
+        assert_eq!(stale.sink_serial, "4515");
+        assert_eq!(stale.before, BTreeMap::from([(95, chosen), (97, named)]));
+        // Écrit par une version d'avant : sans cible.
+        let old = parse_state("sink_serial=4515\nstream=95\n").unwrap();
+        assert!(old.before.is_empty());
         assert_eq!(parse_state("stream=95\n"), None);
     }
 }

@@ -413,7 +413,7 @@ struct Graph {
     ports: BTreeMap<u32, PortInfo>,
     default_source: Option<String>,
     /// Valeurs `target.object` des métadonnées `default`, par sujet.
-    targets: BTreeMap<u32, String>,
+    targets: BTreeMap<u32, incoming::Target>,
     /// Liens : nœud d'entrée de chaque lien.
     links: BTreeMap<u32, u32>,
 }
@@ -579,6 +579,7 @@ fn sync_session(
             core,
             &graph.nodes,
             &graph.ports,
+            &graph.targets,
             meta.as_ref().map(|(m, _)| m),
         );
     }
@@ -711,7 +712,7 @@ fn run(
                     let g = g.clone();
                     let listener = meta
                         .add_listener_local()
-                        .property(move |subject, key, _type, value| {
+                        .property(move |subject, key, kind, value| {
                             let mut graph = g.borrow_mut();
                             match key {
                                 Some("default.audio.source") => {
@@ -719,7 +720,11 @@ fn run(
                                 }
                                 Some("target.object") => match value {
                                     Some(v) => {
-                                        graph.targets.insert(subject, v.to_owned());
+                                        let target = incoming::Target {
+                                            kind: kind.map(str::to_owned),
+                                            value: v.to_owned(),
+                                        };
+                                        graph.targets.insert(subject, target);
                                     }
                                     None => {
                                         graph.targets.remove(&subject);
@@ -793,8 +798,12 @@ fn run(
 
     // Redirections laissées par un voxbridge arrêté brutalement.
     let mut cleaned = 0;
-    if let Some(stale) = incoming::stale_redirect_serial() {
-        let still_there = graph.borrow().nodes.values().any(|n| n.serial == stale);
+    if let Some(stale) = incoming::stale_redirect() {
+        let still_there = graph
+            .borrow()
+            .nodes
+            .values()
+            .any(|n| n.serial == stale.sink_serial);
         if let (false, Some((meta, _))) = (still_there, metadata.borrow().as_ref()) {
             cleaned = incoming::clean_stale_redirects(meta, &graph.borrow().targets, &stale);
         }
