@@ -1143,7 +1143,8 @@ likeness_to_your_voice = "自分の声との類似度"
 higher_the_translated_voice_sounds_more = "高いほど、翻訳の声が自分の声に近くなります。1：なし、3：推奨。"
 the_microphone_voxbridge_creates_for_your = "voxbridgeが通話用に作るマイクです。"
 in_your_call_app_zoom_teams = "通話アプリ（Zoom、Teams、Meet、Discordなど）で、マイクに「{mic}」を選んでください。"
-it_only_exists_while_translating_start = "翻訳中にだけ存在します。先に翻訳を開始してください。"
+it_stays_until_voxbridge_closes = "最初の開始で現れ、voxbridge を閉じるまで残ります。翻訳を停止している間は無音です。"
+translated_mic_is_silent = "「{mic}」は無音のまま残っています。通話の相手にあなたの声は聞こえません。翻訳を再開するか、通話アプリでご自分のマイクを選んでください。voxbridge を閉じると「{mic}」は消え、通話アプリは別のマイクに切り替わります。"
 keep_headphones_on_the_other_peoples = "ヘッドホンを着けてください。相手の声がマイクに戻らないようにするためです。"
 
 [welcome_page]

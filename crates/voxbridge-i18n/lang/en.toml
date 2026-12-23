@@ -1141,7 +1141,8 @@ likeness_to_your_voice = "Likeness to your voice"
 higher_the_translated_voice_sounds_more = "Higher, the translated voice sounds more like yours. 1: none; 3: advised."
 the_microphone_voxbridge_creates_for_your = "The microphone voxbridge creates for your calls."
 in_your_call_app_zoom_teams = "In your call app (Zoom, Teams, Meet, Discord…), pick “{mic}” as the microphone."
-it_only_exists_while_translating_start = "It only exists while translating: start the translation first."
+it_stays_until_voxbridge_closes = "It appears on the first start and stays until voxbridge closes, muted while the translation is stopped."
+translated_mic_is_silent = "“{mic}” stays, muted: nobody in your call can hear you. Start the translation again, or pick your microphone in the call app. Closing voxbridge removes “{mic}”: the app then switches to another microphone."
 keep_headphones_on_the_other_peoples = "Keep headphones on: the other people's voices must not go back into your microphone."
 
 [welcome_page]

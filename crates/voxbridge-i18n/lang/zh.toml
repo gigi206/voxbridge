@@ -1143,7 +1143,8 @@ likeness_to_your_voice = "与您声音的相似度"
 higher_the_translated_voice_sounds_more = "数值越高，译文语音越像您的声音。1：不模仿；3：推荐。"
 the_microphone_voxbridge_creates_for_your = "voxbridge 为通话创建的麦克风。"
 in_your_call_app_zoom_teams = "在通话应用（Zoom、Teams、Meet、Discord 等）中，把“{mic}”选为麦克风。"
-it_only_exists_while_translating_start = "它只在翻译时存在：请先开始翻译。"
+it_stays_until_voxbridge_closes = "首次启动时出现，一直保留到关闭 voxbridge；翻译停止时它是静音的。"
+translated_mic_is_silent = "“{mic}”仍然保留，但处于静音：通话中的人听不到您。请重新开始翻译，或在通话应用中选择您的麦克风。关闭 voxbridge 会移除“{mic}”，应用随后会切换到其他麦克风。"
 keep_headphones_on_the_other_peoples = "请戴耳机：对方的声音不能再传回您的麦克风。"
 
 [welcome_page]

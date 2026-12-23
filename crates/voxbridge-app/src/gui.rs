@@ -325,6 +325,8 @@ struct VoxApp {
     pw: SharedPw,
     /// Connexion au serveur PipeWire perdue : relancer voxbridge.
     pw_lost: Arc<AtomicBool>,
+    /// Le micro traduit est là (il reste après l'arrêt).
+    virtual_mic: Arc<AtomicBool>,
     stale_cleaned: usize,
     tx: mpsc::Sender<FlowMsg>,
     rx: mpsc::Receiver<FlowMsg>,
@@ -468,6 +470,7 @@ impl VoxApp {
             save_error: None,
             load_warning,
             pw_lost: pw.lost_flag(),
+            virtual_mic: pw.virtual_mic_flag(),
             pw: Arc::new(Mutex::new(pw)),
             stale_cleaned,
             tx,

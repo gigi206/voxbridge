@@ -1141,7 +1141,8 @@ likeness_to_your_voice = "Semelhança com a sua voz"
 higher_the_translated_voice_sounds_more = "Quanto maior, mais a voz traduzida soa como a sua. 1: nenhuma; 3: recomendado."
 the_microphone_voxbridge_creates_for_your = "O microfone que o voxbridge cria para as suas chamadas."
 in_your_call_app_zoom_teams = "No app de chamadas (Zoom, Teams, Meet, Discord…), escolha “{mic}” como microfone."
-it_only_exists_while_translating_start = "Ele só existe durante a tradução: inicie a tradução primeiro."
+it_stays_until_voxbridge_closes = "Ele aparece na primeira vez que a tradução é iniciada e fica até o voxbridge ser fechado; fica mudo com a tradução parada."
+translated_mic_is_silent = "“{mic}” continua ali, mudo: na chamada, não ouvem você. Reinicie a tradução ou escolha o seu microfone no app de chamadas. Fechar o voxbridge remove “{mic}”: o app então passa para outro microfone."
 keep_headphones_on_the_other_peoples = "Fique com os fones: a voz das outras pessoas não pode voltar para o seu microfone."
 
 [welcome_page]

@@ -291,7 +291,7 @@ fn run(
                 Ok(playout) => playout,
                 Err(e) => {
                     // Délai dépassé : la commande peut encore s'exécuter ; l'arrêt,
-                    // traité après elle, retire ce micro virtuel.
+                    // traité après elle, la détache du micro virtuel.
                     stop_audio(side, pw);
                     return Err(e.into());
                 }

@@ -2,6 +2,8 @@
 //! « Micro traduit », à choisir dans l'appli d'appel. Chaîne, listes de
 //! choix et phrases : [`super::chain`].
 
+use std::sync::atomic::Ordering;
+
 use eframe::egui::{self, Color32, Margin, RichText, Ui};
 use voxbridge_core::catalog::{Activity, EngineId, Slot};
 use voxbridge_core::config::{EngineKind, HIBIKI_CFG_RANGE, Side, virtual_mic_description};
@@ -36,6 +38,7 @@ impl VoxApp {
             tr!("voice_page.your_voice_translated_as_the_microphone"),
         );
         self.page_header(ui, ctx, Side::Outgoing, title, cs.blocked);
+        self.silent_mic_notice(ui);
         ui.add_space(22.0);
         let locked = self.outgoing.stopping || self.outgoing.restart_pending;
         let empty = (!hibiki).then(|| tr!("voice_page.what_you_say_and_its_translation"));
@@ -57,6 +60,18 @@ impl VoxApp {
             }
         });
         self.screen_failure(ui, Side::Outgoing);
+    }
+
+    /// Le micro traduit reste sans traduction : dit que l'appel n'entend rien.
+    fn silent_mic_notice(&self, ui: &mut Ui) {
+        let flow = &self.outgoing;
+        let translating = flow.running() || flow.stopping || flow.restart_pending;
+        if translating || !self.virtual_mic.load(Ordering::Relaxed) {
+            return;
+        }
+        ui.add_space(14.0);
+        let mic = virtual_mic_description();
+        kit::callout(ui, pal().warn, &tr!("voice_page.translated_mic_is_silent"));
     }
 
     fn voice_on_hibiki(&self, cs: &ChainState) -> bool {
@@ -173,7 +188,7 @@ fn translated_mic_help(ui: &mut Ui) {
             let mic = virtual_mic_description();
             for text in [
                 tr!("voice_page.in_your_call_app_zoom_teams"),
-                tr!("voice_page.it_only_exists_while_translating_start").to_owned(),
+                tr!("voice_page.it_stays_until_voxbridge_closes").to_owned(),
                 tr!("voice_page.keep_headphones_on_the_other_peoples").to_owned(),
             ] {
                 ui.add(

@@ -20,7 +20,7 @@ use crate::app_capture::{AppCaptureStats, SubtitleCapture};
 use crate::incoming::{self, IncomingSession, IncomingSetup, IncomingStats, PortInfo};
 use crate::mic::{self, CaptureStats, MicCapture};
 use crate::speech::{self, SpeechStats};
-use crate::virtual_mic::{self, PlayoutCounters};
+use crate::virtual_mic::{PlayoutCounters, VirtualMic};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Attente maximale du retour des applis redirigées avant de retirer la sortie
@@ -142,6 +142,8 @@ pub struct PwThread {
     join: Option<JoinHandle<()>>,
     /// Connexion au serveur perdue : le thread s'est arrêté.
     lost: Arc<AtomicBool>,
+    /// Le micro virtuel est dans le graphe.
+    virtual_mic: Arc<AtomicBool>,
     /// Redirections laissées par un plantage précédent et effacées au démarrage.
     pub stale_redirects_cleaned: usize,
 }
@@ -152,9 +154,11 @@ impl PwThread {
         let (ready_tx, ready_rx) = mpsc::channel();
         let lost = Arc::new(AtomicBool::new(false));
         let l = lost.clone();
+        let virtual_mic = Arc::new(AtomicBool::new(false));
+        let v = virtual_mic.clone();
         let join = std::thread::Builder::new()
             .name("pipewire".into())
-            .spawn(move || run(rx, ready_tx, l))
+            .spawn(move || run(rx, ready_tx, l, v))
             .map_err(|e| AudioError::Pipewire(e.to_string()))?;
         let stale_redirects_cleaned = ready_rx
             .recv_timeout(REPLY_TIMEOUT)
@@ -163,6 +167,7 @@ impl PwThread {
             tx,
             join: Some(join),
             lost,
+            virtual_mic,
             stale_redirects_cleaned,
         })
     }
@@ -176,6 +181,11 @@ impl PwThread {
     /// Drapeau partagé de [`Self::is_lost`], consultable sans ce `PwThread`.
     pub fn lost_flag(&self) -> Arc<AtomicBool> {
         self.lost.clone()
+    }
+
+    /// Drapeau : le micro virtuel est là, qu'un moteur l'alimente ou non.
+    pub fn virtual_mic_flag(&self) -> Arc<AtomicBool> {
+        self.virtual_mic.clone()
     }
 
     fn request<T>(&self, make: impl FnOnce(mpsc::Sender<T>) -> Command) -> Result<T, AudioError> {
@@ -208,7 +218,8 @@ impl PwThread {
         self.request(Command::ListNodes)
     }
 
-    /// `node.name` de la source par défaut (métadonnée `default.audio.source`).
+    /// `node.name` de la source par défaut (métadonnée `default.audio.source`),
+    /// jamais notre micro virtuel ([`note_default_source`]).
     pub fn default_source(&self) -> Result<Option<String>, AudioError> {
         self.request(Command::DefaultSource)
     }
@@ -316,6 +327,7 @@ impl PwThread {
     }
 
     /// Expose le micro virtuel, alimenté par `consumer` (F32 mono à `rate` Hz).
+    /// Créé au premier appel, il reste ensuite : seule sa source change.
     pub fn start_virtual_mic(
         &self,
         consumer: rtrb::Consumer<f32>,
@@ -371,7 +383,8 @@ impl PwThread {
         self.request(Command::StopSpeech)
     }
 
-    /// Arrête le flux sortant (micro physique et micro virtuel).
+    /// Arrête le flux sortant : le micro physique est rendu, le micro virtuel
+    /// reste, muet (l'appli d'appel ne repasse pas sur un autre micro).
     pub fn stop_outgoing(&self) -> Result<(), AudioError> {
         self.request(Command::StopOutgoing)
     }
@@ -580,10 +593,27 @@ fn stop_session(metadata: &SharedMetadata, session: &SharedSession) {
     }
 }
 
+/// Vrai si le graphe contient notre micro virtuel.
+fn has_virtual_mic(graph: &Graph) -> bool {
+    graph
+        .nodes
+        .values()
+        .any(|n| n.name == VIRTUAL_MIC_NODE_NAME)
+}
+
+/// Le micro par défaut annoncé. Le nôtre, gardé après l'arrêt, peut l'être :
+/// ce n'est jamais lui qu'on capture, le dernier vrai micro reste.
+fn note_default_source(graph: &mut Graph, name: Option<String>) {
+    if name.as_deref() != Some(VIRTUAL_MIC_NODE_NAME) {
+        graph.default_source = name;
+    }
+}
+
 fn run(
     rx: pw::channel::Receiver<Command>,
     ready: mpsc::Sender<Result<usize, AudioError>>,
     lost: Arc<AtomicBool>,
+    virtual_mic_there: Arc<AtomicBool>,
 ) {
     pw::init();
     let setup = || -> Result<_, AudioError> {
@@ -625,6 +655,7 @@ fn run(
     let subtitles: SharedSubtitles = Rc::default();
     let closing: SharedClosing = Rc::default();
     let mic: SharedMic = Rc::default();
+    let there = virtual_mic_there.clone();
     let (g, m, reg, core_r, sess, mic_r, subs) = (
         graph.clone(),
         metadata.clone(),
@@ -658,6 +689,7 @@ fn run(
                             serial: get("object.serial"),
                         },
                     );
+                    there.store(has_virtual_mic(&g.borrow()), Ordering::Relaxed);
                 }
                 ObjectType::Port => {
                     if let Ok(node) = get("node.id").parse() {
@@ -683,7 +715,7 @@ fn run(
                             let mut graph = g.borrow_mut();
                             match key {
                                 Some("default.audio.source") => {
-                                    graph.default_source = value.and_then(json_name);
+                                    note_default_source(&mut graph, value.and_then(json_name));
                                 }
                                 Some("target.object") => match value {
                                     Some(v) => {
@@ -716,6 +748,7 @@ fn run(
             sync_subtitles(&core_r, &g.borrow(), &subs);
         })
         .global_remove({
+            let there = virtual_mic_there.clone();
             let (g, sess, mic, m, core_r, closing, subs) = (
                 graph.clone(),
                 session.clone(),
@@ -731,6 +764,7 @@ fn run(
                     graph.nodes.remove(&id);
                     graph.ports.remove(&id);
                     graph.links.remove(&id);
+                    there.store(has_virtual_mic(&graph), Ordering::Relaxed);
                 }
                 // Une appli redirigée vient peut-être de quitter la sortie virtuelle.
                 finish_closing(&g, &closing, false);
@@ -766,8 +800,9 @@ fn run(
         }
     }
 
-    // Flux du sens sortant (le sens entrant vit dans `session`).
-    let streams: Rc<RefCell<Vec<Keepalive>>> = Rc::default();
+    // Micro virtuel du sens sortant : créé au premier départ, gardé jusqu'à la
+    // fermeture (le sens entrant vit dans `session`).
+    let translated: Rc<RefCell<Option<VirtualMic>>> = Rc::default();
     // Lecture à voix haute, indépendante des deux sens de traduction.
     let speech: Rc<RefCell<Option<Keepalive>>> = Rc::default();
     let speech_c = speech.clone();
@@ -775,7 +810,7 @@ fn run(
         mainloop.clone(),
         core.clone(),
         graph.clone(),
-        streams.clone(),
+        translated.clone(),
         metadata.clone(),
         session.clone(),
         mic.clone(),
@@ -827,17 +862,21 @@ fn run(
             playout,
             reply,
         } => {
-            // Un seul micro virtuel : un second, alimenté par un autre ring,
-            // laisserait le premier jouer du silence sous le même nom.
-            let result = if s.borrow().is_empty() {
-                virtual_mic::start(&core_c, consumer, rate, playout).map(|(keepalive, counters)| {
-                    s.borrow_mut().push(keepalive);
-                    counters
-                })
-            } else {
+            let mut mic = s.borrow_mut();
+            // Une seule source à la fois : le flux en cours la garde.
+            let result = if mic.as_ref().is_some_and(VirtualMic::is_fed) {
                 Err(AudioError::Refused(
                     tr!("audio-pw_thread.the_virtual_microphone_is_already_active").into(),
                 ))
+            } else {
+                // Une autre fréquence demande un autre flux.
+                let kept = mic.take().filter(|m| m.rate() == rate);
+                kept.map_or_else(|| VirtualMic::new(&core_c, rate), Ok)
+                    .map(|m| {
+                        let counters = m.feed(consumer, playout);
+                        *mic = Some(m);
+                        counters
+                    })
             };
             let _ = reply.send(result);
         }
@@ -953,7 +992,9 @@ fn run(
         }
         Command::StopOutgoing(reply) => {
             mic_c.borrow_mut().outgoing = None;
-            s.borrow_mut().clear();
+            if let Some(mic) = s.borrow().as_ref() {
+                mic.mute();
+            }
             let _ = reply.send(());
         }
         Command::StopIncoming(reply) => begin_stop_incoming(&m, &sess, &g, &closing_c, reply),
@@ -978,7 +1019,7 @@ fn run(
     stop_session(&metadata, &session);
     *mic.borrow_mut() = Mics::default();
     subtitles.borrow_mut().running.clear();
-    streams.borrow_mut().clear();
+    *translated.borrow_mut() = None;
     *speech.borrow_mut() = None;
     // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
     let _ = roundtrip(&mainloop, &core, &lost);
@@ -1099,6 +1140,45 @@ mod tests {
         // De nouveau possible après l'arrêt.
         pw.start_virtual_mic(consumer(), 24_000, cfg).unwrap();
         pw.stop_outgoing().unwrap();
+    }
+
+    #[test]
+    fn our_mic_is_never_the_default_one() {
+        let mut graph = Graph::default();
+        note_default_source(&mut graph, Some("alsa_input".into()));
+        note_default_source(&mut graph, Some(VIRTUAL_MIC_NODE_NAME.into()));
+        assert_eq!(graph.default_source.as_deref(), Some("alsa_input"));
+        note_default_source(&mut graph, None);
+        assert_eq!(graph.default_source, None);
+    }
+
+    /// Arrêt puis relance : le même nœud, que l'appli d'appel ne quitte pas.
+    /// Mêmes conditions que `second_virtual_mic_is_refused`.
+    #[test]
+    #[ignore = "serveur PipeWire"]
+    fn virtual_mic_stays_after_stop() {
+        let pw = PwThread::spawn().unwrap();
+        let cfg = PlayoutConfig::from_ms(24_000, 100, 100, 300);
+        let consumer = || rtrb::RingBuffer::<f32>::new(1_024).1;
+        let node = || {
+            std::thread::sleep(Duration::from_millis(300));
+            let nodes = pw.list_nodes().unwrap();
+            nodes
+                .iter()
+                .find(|n| n.name == VIRTUAL_MIC_NODE_NAME)
+                .map(|n| n.id)
+        };
+        let there = pw.virtual_mic_flag();
+        assert_eq!(node(), None);
+        assert!(!there.load(Ordering::Relaxed));
+        pw.start_virtual_mic(consumer(), 24_000, cfg).unwrap();
+        let first = node();
+        assert!(first.is_some() && there.load(Ordering::Relaxed));
+        pw.stop_outgoing().unwrap();
+        assert_eq!(node(), first, "retiré à l'arrêt");
+        assert!(there.load(Ordering::Relaxed));
+        pw.start_virtual_mic(consumer(), 24_000, cfg).unwrap();
+        assert_eq!(node(), first, "recréé à la relance");
     }
 
     #[test]
