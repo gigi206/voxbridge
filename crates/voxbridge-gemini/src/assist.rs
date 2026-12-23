@@ -32,7 +32,6 @@ use voxbridge_core::sync::LockExt as _;
 
 use crate::http::{
     MAX_ANSWER, answer_text, direct_if_local, error_message, limit_thinking, network_cause,
-    read_cause,
 };
 use crate::session::redact;
 use crate::text::{TextError, http_error, refuses_thinking, thinking_allowed};
@@ -659,10 +658,9 @@ impl Client {
             }
             let line = match line {
                 Ok(line) => line,
-                Err(e) => {
-                    let cause = self.redact(&read_cause(&e));
-                    return (text, Some(TextError::Network(cause)));
-                }
+                // Un délai dépassé reste un délai dépassé : pris pour une
+                // coupure, le même modèle serait rappelé.
+                Err(e) => return (text, Some(self.network(ureq::Error::from(e)))),
             };
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                 continue;
@@ -1068,6 +1066,8 @@ mod tests {
         Close,
         /// Flux annoncé plus long qu'envoyé, puis connexion fermée.
         Cut(String),
+        /// Flux annoncé, puis silence, connexion ouverte.
+        Stall,
     }
 
     /// Faux serveur HTTP : une connexion par réponse, dans l'ordre ; garde la
@@ -1107,6 +1107,11 @@ mod tests {
                     }
                     Reply::Hang => hung.push(stream),
                     Reply::Close => drop(stream),
+                    Reply::Stall => {
+                        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 100\r\n\r\n";
+                        stream.write_all(head.as_bytes()).unwrap();
+                        hung.push(stream);
+                    }
                     Reply::Cut(body) => {
                         let head = format!(
                             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n",
@@ -1317,6 +1322,20 @@ mod tests {
         assert_eq!(pieces, ["Le RGPD est entré"]);
         assert_eq!(fake.seen.lock().unwrap().len(), 1);
         assert_eq!(today(&calls, "secours"), 0);
+    }
+
+    /// Flux qui se tait : un délai dépassé, pas une coupure, donc un seul
+    /// appel (payant) au modèle.
+    #[test]
+    fn a_stream_that_falls_silent_is_not_asked_again() {
+        let fake = fake(vec![
+            Reply::Stall,
+            Reply::Http(200, "text/event-stream", sse(&["Oui."])),
+        ]);
+        let (c, _) = client(&fake, None);
+        let result = cause(c.ask("p", &AtomicBool::new(false), &mut |_| {}));
+        assert!(matches!(result, Err(TextError::Timeout(_))), "{result:?}");
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
     }
 
     #[test]
