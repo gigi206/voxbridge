@@ -207,11 +207,7 @@ impl TranslationEngine for GeminiEngine {
         let join = std::thread::Builder::new()
             .name(format!("gemini-{}", io.side))
             .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("runtime tokio");
-                runtime.block_on(drive(*self, io, events, stop_rx));
+                run_session(drive(*self, io, events, stop_rx));
             })
             .map_err(|e| EngineError::Start(e.to_string()))?;
         Ok(Box::new(GeminiSession {
@@ -219,6 +215,18 @@ impl TranslationEngine for GeminiEngine {
             join: Some(join),
         }))
     }
+}
+
+/// Fait tourner `session` sur son runtime, puis l'abandonne : le détruire
+/// attendrait sans limite une résolution DNS bloquée, et [`GeminiSession`]
+/// joint ce fil à la fermeture de l'application.
+fn run_session(session: impl Future<Output = ()>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime tokio");
+    runtime.block_on(session);
+    runtime.shutdown_timeout(Duration::from_millis(200));
 }
 
 struct GeminiSession {
@@ -1060,6 +1068,17 @@ async fn run_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Une tâche bloquante restée en cours (résolution DNS) ne retient pas
+    /// la fin de la session.
+    #[test]
+    fn a_stuck_lookup_does_not_hold_the_end_of_a_session() {
+        let t = std::time::Instant::now();
+        run_session(async {
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_secs(10)));
+        });
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn fault_spec() {

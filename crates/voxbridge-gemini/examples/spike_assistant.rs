@@ -336,7 +336,8 @@ fn cards(body: &Value) -> (String, Option<Vec<Value>>) {
     let parsed = text
         .find('{')
         .zip(text.rfind('}'))
-        .and_then(|(a, b)| serde_json::from_str::<Value>(&text[a..=b]).ok())
+        // `}` avant `{` : découpe vide, pas de panique.
+        .and_then(|(a, b)| serde_json::from_str::<Value>(text.get(a..=b)?).ok())
         .and_then(|v| v.get("fiches").and_then(Value::as_array).cloned());
     (text, parsed)
 }
