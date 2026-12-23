@@ -119,10 +119,13 @@ fn hibiki(w: HibikiWeights) -> Engine {
     local(w.label(), &[LocalPart::Hibiki(w)])
 }
 
-/// Hôte et port de `url` (`http://127.0.0.1:8931/v1` → `127.0.0.1:8931`).
+/// Hôte et port de `url` (`http://127.0.0.1:8931/v1` → `127.0.0.1:8931`),
+/// comme la requête les lit : un `utilisateur@` devant n'est pas la
+/// destination.
 pub fn authority(url: &str) -> &str {
     let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
-    rest.split('/').next().unwrap_or_default()
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    authority.rsplit('@').next().unwrap_or_default()
 }
 
 /// Hôte de `url` (`https://hôte:port/chemin` → `hôte`).
@@ -1206,6 +1209,14 @@ mod tests {
         }
         assert_eq!(authority("http://127.0.0.1:8931/v1"), "127.0.0.1:8931");
         assert_eq!(authority("https://api.mistral.ai/v1"), "api.mistral.ai");
+        // Ce qui précède « @ » n'est pas la destination.
+        let url = "http://localhost:80@autre.exemple/v1";
+        assert_eq!(authority(url), "autre.exemple");
+        assert_eq!(sink_of(url), Sink::Remote("autre.exemple".into()));
+        assert_eq!(
+            authority("http://moi:secret@[::1]:8080?x=a@b"),
+            "[::1]:8080"
+        );
     }
 
     #[test]
