@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use voxbridge_core::config::TriageProtocol;
+use voxbridge_core::offers;
 use voxbridge_gemini::assist::{ANTHROPIC_VERSION, needs_payment, refused_for_key};
 use voxbridge_gemini::{MAX_ANSWER, network_cause, read_cause};
 
@@ -41,6 +42,16 @@ impl std::fmt::Display for Failure {
 impl From<String> for Failure {
     fn from(why: String) -> Self {
         Failure::Other(why)
+    }
+}
+
+/// Une requête vers cette machine ne passe pas par le proxy de
+/// l'environnement, qui ne l'atteindrait pas.
+fn direct_if_local<B>(request: ureq::RequestBuilder<B>, url: &str) -> ureq::RequestBuilder<B> {
+    if offers::is_local(url) {
+        request.config().proxy(None).build()
+    } else {
+        request
     }
 }
 
@@ -80,7 +91,7 @@ impl Client {
     }
 
     pub fn get(&self, url: &str) -> Result<Answer, Failure> {
-        let mut req = self.agent.get(url);
+        let mut req = direct_if_local(self.agent.get(url), url);
         for (name, value) in self.auth() {
             req = req.header(name, value);
         }
@@ -100,7 +111,8 @@ impl Client {
         body: &[u8],
         timeout: Duration,
     ) -> Result<Answer, Failure> {
-        let mut req = self.agent.post(url).header("content-type", content_type);
+        let mut req =
+            direct_if_local(self.agent.post(url), url).header("content-type", content_type);
         for (name, value) in self.auth() {
             req = req.header(name, value);
         }

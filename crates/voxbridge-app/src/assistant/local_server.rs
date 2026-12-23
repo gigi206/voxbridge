@@ -541,6 +541,7 @@ impl LocalServer {
                     .timeout_global(Some(Duration::from_secs(1)))
                     .http_status_as_error(false)
                     .max_redirects(0)
+                    .proxy(None)
                     .build()
                     .into();
                 let url = format!("http://127.0.0.1:{port}/health");

@@ -548,6 +548,8 @@ impl Server {
             .timeout_global(Some(REQUEST_TIMEOUT))
             .http_status_as_error(false)
             .max_redirects(0)
+            // Sur cette machine : jamais par le proxy de l'environnement.
+            .proxy(None)
             .build()
             .into();
         Self {
