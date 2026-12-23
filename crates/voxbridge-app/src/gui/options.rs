@@ -112,10 +112,11 @@ struct ServiceDialog {
     /// Essai de la clé Gemini tapée.
     gemini: Option<GeminiSlot>,
     /// Type, adresse et clé de cet essai : un changement l'annule.
-    asked: (Kind, String, String),
+    asked: (Kind, String, String, String),
     list: ModelList,
     /// Adresse et protocole au moment de l'ouverture (modification).
-    original: Option<(TriageProtocol, String)>,
+    /// Service modifié : son format, son adresse et son modèle (System One).
+    original: Option<(TriageProtocol, String, String)>,
     /// Modification : une clé est enregistrée (champ vide = elle reste).
     has_key: bool,
     /// Modification : le service est déclaré sans clé.
@@ -137,7 +138,7 @@ impl ServiceDialog {
             model: String::new(),
             discovery: None,
             gemini: None,
-            asked: (kind, String::new(), String::new()),
+            asked: (kind, String::new(), String::new(), String::new()),
             list: ModelList::default(),
             original: None,
             has_key: false,
@@ -181,24 +182,36 @@ impl ServiceDialog {
     /// Un service : son format peut changer, il ne devient pas Gemini.
     fn edit(s: &ServiceConfig, has_key: bool) -> Self {
         let kind = Kind::Api(s.protocol);
+        let model = s.models.first().map(|m| m.id.clone()).unwrap_or_default();
         Self {
             name: s.name.clone(),
             base_url: s.base_url.clone(),
-            model: s.models.first().map(|m| m.id.clone()).unwrap_or_default(),
-            original: Some((s.protocol, s.base_url.clone())),
+            original: Some((s.protocol, s.base_url.clone(), model.clone())),
+            model,
             has_key,
             keyless: s.keyless,
             ..Self::new(Some(Declared::Service(s.id.clone())), APIS.to_vec(), kind)
         }
     }
 
-    /// Type, adresse et clé saisis (Gemini : pas d'adresse).
-    fn access(&self) -> (Kind, String, String) {
+    /// Type, adresse, clé et modèle saisis (Gemini : pas d'adresse ; modèle :
+    /// System One seul).
+    fn access(&self) -> (Kind, String, String, String) {
         let url = match self.kind {
             Kind::Gemini => String::new(),
             Kind::Api(_) => self.base_url.trim().to_owned(),
         };
-        (self.kind, url, self.key.trim().to_owned())
+        let key = self.key.trim().to_owned();
+        (self.kind, url, key, self.typed_model().to_owned())
+    }
+
+    /// Le modèle que l'utilisateur donne lui-même : un serveur System One n'a
+    /// pas de liste.
+    fn typed_model(&self) -> &str {
+        match self.kind {
+            Kind::Api(TriageProtocol::SystemOne) => self.model.trim(),
+            _ => "",
+        }
     }
 
     /// Le service enregistré sera déclaré sans clé. Une clé collée : non.
@@ -215,10 +228,12 @@ impl ServiceDialog {
     }
 
     /// Le service modifié répond toujours à la même adresse, dans le même
-    /// format.
+    /// format, avec le même modèle donné.
     fn unchanged(&self) -> bool {
-        self.original.as_ref().is_some_and(|(p, url)| {
-            self.kind == Kind::Api(*p) && url.trim() == self.base_url.trim()
+        self.original.as_ref().is_some_and(|(p, url, model)| {
+            self.kind == Kind::Api(*p)
+                && url.trim() == self.base_url.trim()
+                && (*p != TriageProtocol::SystemOne || model.trim() == self.typed_model())
         })
     }
 
@@ -226,7 +241,7 @@ impl ServiceDialog {
     fn moved(&self) -> bool {
         self.original
             .as_ref()
-            .is_some_and(|(_, url)| !same_server(url, &self.base_url))
+            .is_some_and(|(_, url, _)| !same_server(url, &self.base_url))
     }
 
     /// Le service dont la clé enregistrée peut partir à l'adresse saisie :
@@ -1362,7 +1377,7 @@ impl VoxApp {
                 let salt = "service_dialogue_modeles";
                 if let Some(RowAction::Try(m)) = d.list.show(ui, salt, &found.models, height, false)
                 {
-                    let (_, url, key) = d.access();
+                    let (_, url, key, _) = d.access();
                     let key = Some(key).filter(|k| !k.is_empty());
                     d.list
                         .start(protocol, &url, key, d.stored_key_id(), m, ui.ctx());
@@ -1662,6 +1677,29 @@ mod tests {
         assert!(d.can_save(), "rien de changé : pas d'essai à refaire");
         d.kind = Kind::Api(Chat);
         assert!(!d.can_save(), "autre format : un essai");
+
+        // System One : le modèle est saisi, un autre demande un essai.
+        let mut system_one = hosted();
+        system_one.protocol = TriageProtocol::SystemOne;
+        system_one.models = vec![ServiceModel {
+            id: "a".into(),
+            ..ServiceModel::default()
+        }];
+        let mut d = ServiceDialog::edit(&system_one, true);
+        assert!(d.can_save());
+        d.model = "b".into();
+        assert!(!d.can_save(), "autre modèle : un essai");
+        d.asked = d.access();
+        d.discovery = Some(Job::done(Some(Ok(Discovery {
+            models: Vec::new(),
+            errors: Vec::new(),
+            untested: 0,
+            without_chat: 0,
+            audio_unread: None,
+        }))));
+        assert!(d.can_save() && d.found().is_some());
+        d.model = "c".into();
+        assert!(d.found().is_none(), "l'essai d'un autre modèle");
     }
 
     /// Seul un ajout essayé sans clé déclare un service sans clé : « Ajouter
