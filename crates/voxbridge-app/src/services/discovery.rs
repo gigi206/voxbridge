@@ -183,11 +183,7 @@ pub fn discover(
         TriageProtocol::Anthropic => group(listing()?),
         TriageProtocol::SystemOne => (Vec::new(), 0),
     };
-    if let Some(m) = typed.filter(|m| {
-        !models
-            .iter()
-            .any(|s| s.id == *m || s.aliases.iter().any(|a| a == m))
-    }) {
+    if let Some(m) = typed.filter(|m| !models.iter().any(|s| s.is_called(m))) {
         models.insert(
             0,
             ServiceModel {

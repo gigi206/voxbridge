@@ -250,7 +250,7 @@ pub const DICTATION_TARGET: &str = "en";
 
 /// Langues d'une activité : parlées (une par voie ; « auto » : détectée) et
 /// d'arrivée (traduction, voix).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Langs {
     pub spoken: Vec<Lang>,
     pub target: Option<Lang>,
@@ -484,12 +484,7 @@ pub fn service_model<'a>(pick: &Pick, services: &'a [ServiceConfig]) -> Option<&
         return None;
     };
     let model = pick.model.as_deref()?.trim();
-    services
-        .iter()
-        .find(|s| &s.id == id)?
-        .models
-        .iter()
-        .find(|m| m.id == model || m.aliases.iter().any(|a| a == model))
+    services.iter().find(|s| &s.id == id)?.model(model)
 }
 
 /// Chaîne d'une activité : une étape par emplacement choisi.

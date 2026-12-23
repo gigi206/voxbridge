@@ -993,6 +993,11 @@ pub struct ServiceModel {
 }
 
 impl ServiceModel {
+    /// Vrai si `name` le désigne : son identifiant ou l'un de ses autres noms.
+    pub fn is_called(&self, name: &str) -> bool {
+        self.id == name || self.aliases.iter().any(|a| a == name)
+    }
+
     /// Essayé : il a répondu, ou dit pourquoi non.
     pub fn tried(&self) -> bool {
         self.refused || self.capability != Capability::Unknown || !self.error.is_empty()
@@ -1057,6 +1062,11 @@ pub fn shown_model(id: &str) -> &str {
 }
 
 impl ServiceConfig {
+    /// Son modèle désigné par `name` ([`ServiceModel::is_called`]).
+    pub fn model(&self, name: &str) -> Option<&ServiceModel> {
+        self.models.iter().find(|m| m.is_called(name))
+    }
+
     /// Nom de l'un de ses modèles ([`model_label`]).
     pub fn label(&self, model: &str) -> String {
         model_label(model, &self.name)

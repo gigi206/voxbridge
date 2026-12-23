@@ -4,11 +4,13 @@
 //! locaux ces réglages utilisent » (Réglages, profils, page « Modèles et
 //! services »).
 
-use crate::catalog::{self, Activity, Chains, EngineId, Langs, Need, Pick, Role, Slot};
+use crate::catalog::{
+    self, Activity, Chains, EngineId, GeminiFamily, Langs, Need, Pick, Role, Slot,
+};
 use crate::config::{
     AnalysisConfig, AnalysisEngine, AppConfig, DecisionEndpoint, EndpointError, EngineKind,
-    HibikiWeights, LocalAsr, LocalVoice, ServiceConfig, Side, SpeakerEngine, SubtitleEngine,
-    SubtitlesConfig, TextEndpoint, TriageConfig,
+    HibikiWeights, LocalVoice, ServiceConfig, Side, SpeakerEngine, SubtitleEngine, SubtitlesConfig,
+    TextEndpoint, TriageConfig,
 };
 use crate::i18n::tr;
 use crate::workflow::{Kind, Workflow};
@@ -279,22 +281,54 @@ fn service_engine(id: &str, model: &str, services: &[ServiceConfig]) -> Engine {
 /// Analyse d'un fichier : la transcription choisie, Silero pour les phrases,
 /// puis les modèles des voix et de la traduction, sur cette machine.
 fn analysis(a: &AnalysisConfig, services: &[ServiceConfig]) -> Engine {
-    let mut engine = match &a.engine {
-        AnalysisEngine::Cohere => local("Cohere Transcribe", &[LocalPart::Cohere]),
-        AnalysisEngine::Nemotron => local("Nemotron", &[LocalPart::Nemotron]),
-        AnalysisEngine::Service { id, model } => service_engine(id, model, services),
+    let label = match &a.engine {
+        AnalysisEngine::Cohere => "Cohere Transcribe",
+        AnalysisEngine::Nemotron => "Nemotron",
+        AnalysisEngine::Service { id, model } => {
+            let mut engine = service_engine(id, model, services);
+            engine.parts = analysis_parts(a);
+            return engine;
+        }
     };
-    engine.parts.push(LocalPart::Silero);
-    if a.speakers {
-        engine.parts.push(match a.speaker_engine {
-            SpeakerEngine::Light => LocalPart::Speakers,
-            SpeakerEngine::Precise => LocalPart::Diarizer,
-        });
+    local(label, &analysis_parts(a))
+}
+
+/// Modèles locaux qu'une analyse de fichier charge avec ces réglages.
+pub fn analysis_parts(a: &AnalysisConfig) -> Vec<LocalPart> {
+    let speakers = match a.speaker_engine {
+        SpeakerEngine::Light => EngineId::TitaNet,
+        SpeakerEngine::Precise => EngineId::Diarizer,
+    };
+    let listen = match &a.engine {
+        AnalysisEngine::Cohere => Some(EngineId::Cohere),
+        AnalysisEngine::Nemotron => Some(EngineId::Nemotron),
+        AnalysisEngine::Service { .. } => None,
+    };
+    let engines = [
+        listen,
+        a.speakers.then_some(speakers),
+        a.translate.then_some(EngineId::HyMt3),
+    ];
+    // Silero vient avec une transcription de cette machine ; un service en a
+    // besoin aussi, pour les phrases.
+    let mut parts = match engines[0] {
+        Some(_) => Vec::new(),
+        None => vec![LocalPart::Silero],
+    };
+    for engine in engines.iter().flatten() {
+        // Un fichier se passe des modèles facultatifs (voix gardées d'une
+        // séance à l'autre).
+        let needed = engine
+            .file_parts(&Langs::default(), HibikiWeights::default())
+            .into_iter()
+            .filter(|&(_, need)| need == Need::Required);
+        for (part, _) in needed {
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
     }
-    if a.translate {
-        engine.parts.push(LocalPart::HyMt3);
-    }
-    engine
+    parts
 }
 
 /// Moteur d'un choix d'une chaîne : Gemini et son modèle, un modèle d'un
@@ -398,36 +432,46 @@ fn nothing() -> Engine {
     }
 }
 
+/// Modèles locaux d'un moteur des sous-titres.
+fn live_parts(engine: EngineId) -> Vec<LocalPart> {
+    engine
+        .parts(
+            Activity::Conversation,
+            &Langs::default(),
+            Default::default(),
+        )
+        .into_iter()
+        .map(|(part, _)| part)
+        .collect()
+}
+
 /// Sous-titres : Silero sert toujours (fins de parole) ; le relais de
 /// Gemini est local (Cohere, ou Nemotron pour les langues que Cohere ignore).
 fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine>) {
     match s.engine {
         SubtitleEngine::Gemini => (
             Engine {
-                parts: vec![LocalPart::Silero],
+                parts: live_parts(EngineId::Gemini(GeminiFamily::Transcribe)),
                 ..gemini(transcribe_model)
             },
             if s.fallback {
+                let relays = [EngineId::Cohere, EngineId::Nemotron].map(live_parts);
                 vec![local(
                     tr!("core_usages.local_relay_cohere_or_nemotron"),
-                    &[
-                        LocalPart::CohereNano,
-                        LocalPart::Cohere,
-                        LocalPart::Nemotron,
-                    ],
+                    &union(relays.iter().flatten()),
                 )]
             } else {
                 Vec::new()
             },
         ),
         SubtitleEngine::Nemotron => (
-            local("Nemotron", &[LocalPart::Nemotron, LocalPart::Silero]),
+            local("Nemotron", &live_parts(EngineId::Nemotron)),
             Vec::new(),
         ),
         SubtitleEngine::Cohere => (
             local(
                 tr!("core_usages.cohere_in_two_passes"),
-                &[LocalPart::CohereNano, LocalPart::Cohere, LocalPart::Silero],
+                &live_parts(EngineId::Cohere),
             ),
             Vec::new(),
         ),
@@ -437,7 +481,7 @@ fn subtitles(s: &SubtitlesConfig, transcribe_model: &str) -> (Engine, Vec<Engine
 /// Sous-titres traduits : Gemini avec lui (le relais lancé au démarrage, si
 /// Gemini manque, traduit sur cette machine), Hy-MT3 avec un moteur local.
 fn subtitles_translated(s: &SubtitlesConfig, model: &str) -> (Engine, Vec<Engine>) {
-    let hy_mt3 = |label: &str| local(label, &[LocalPart::HyMt3]);
+    let hy_mt3 = |label: &str| local(label, &live_parts(EngineId::HyMt3));
     match s.engine {
         SubtitleEngine::Gemini => (
             gemini(model),
@@ -451,6 +495,40 @@ fn subtitles_translated(s: &SubtitlesConfig, model: &str) -> (Engine, Vec<Engine
         ),
         SubtitleEngine::Nemotron | SubtitleEngine::Cohere => (hy_mt3("Hy-MT3"), Vec::new()),
     }
+}
+
+/// Modèles des étapes d'une chaîne qui servent, relais compris.
+fn chain_parts(cfg: &AppConfig, chains: &Chains, activity: Activity) -> Vec<LocalPart> {
+    let chain = catalog::chain_of(cfg, chains, activity);
+    let langs = catalog::langs(cfg, activity);
+    let steps = catalog::active(activity, &chain, &langs, false);
+    let parts: Vec<LocalPart> = steps
+        .iter()
+        .flat_map(|step| step.picks())
+        .flat_map(|pick| pick_engine(activity, pick, &langs, cfg).parts)
+        .collect();
+    union(&parts)
+}
+
+/// Modèles locaux de la traduction d'une voie (ma voix, ou le son d'une
+/// application) avec son moteur.
+pub fn flow_parts(cfg: &AppConfig, chains: &Chains, side: Side) -> Vec<LocalPart> {
+    let activity = match side {
+        Side::Outgoing => Activity::MyVoice,
+        Side::Incoming => Activity::AppAudio,
+    };
+    chain_parts(cfg, chains, activity)
+}
+
+/// Sans doublon, dans l'ordre.
+fn union<'a>(parts: impl IntoIterator<Item = &'a LocalPart>) -> Vec<LocalPart> {
+    let mut out = Vec::new();
+    for &part in parts {
+        if !out.contains(&part) {
+            out.push(part);
+        }
+    }
+    out
 }
 
 /// Modèles locaux de la dictée : écoute (choix et relais), et traduction
@@ -475,39 +553,28 @@ pub fn subtitles_parts(s: &SubtitlesConfig) -> Vec<LocalPart> {
     }
     if s.translate && s.app.is_some() {
         let (choice, backups) = subtitles_translated(s, "");
-        for p in parts_of(&choice, &backups) {
-            if !parts.contains(&p) {
-                parts.push(p);
-            }
-        }
+        parts.extend(parts_of(&choice, &backups));
     }
-    parts
+    union(&parts)
 }
 
 /// Distinction des interlocuteurs.
 fn speakers(s: &SubtitlesConfig) -> Engine {
-    match s.speaker_engine {
-        SpeakerEngine::Light => local("TitaNet small", &[LocalPart::Speakers]),
+    let (name, engine) = match s.speaker_engine {
+        SpeakerEngine::Light => ("TitaNet small", EngineId::TitaNet),
         // TitaNet, s'il est là, reconnaît ses voix d'un démarrage à l'autre.
-        SpeakerEngine::Precise => local(
-            "Nemotron 3 Diarization",
-            &[LocalPart::Diarizer, LocalPart::Speakers],
-        ),
-    }
+        SpeakerEngine::Precise => ("Nemotron 3 Diarization", EngineId::Diarizer),
+    };
+    local(name, &live_parts(engine))
 }
 
 fn parts_of(choice: &Engine, backups: &[Engine]) -> Vec<LocalPart> {
-    let mut parts = Vec::new();
-    for p in choice
-        .parts
-        .iter()
-        .chain(backups.iter().flat_map(|b| &b.parts))
-    {
-        if !parts.contains(p) {
-            parts.push(*p);
-        }
-    }
-    parts
+    union(
+        choice
+            .parts
+            .iter()
+            .chain(backups.iter().flat_map(|b| &b.parts)),
+    )
 }
 
 /// Voix Pocket de la langue : le dossier français est celui de la lecture.
@@ -540,20 +607,9 @@ fn all_usages(cfg: &AppConfig, chains: &Chains, dictating: bool) -> Vec<Usage> {
         EngineKind::Hibiki => hibiki(cfg.hibiki.weights),
         EngineKind::Local => {
             let i = &cfg.incoming;
-            let mut parts = match i.local_asr {
-                LocalAsr::Nemotron => vec![LocalPart::Nemotron, LocalPart::Silero],
-                LocalAsr::Cohere => {
-                    vec![LocalPart::CohereNano, LocalPart::Cohere, LocalPart::Silero]
-                }
-            };
-            parts.push(LocalPart::HyMt3);
-            parts.push(match i.local_reader {
-                LocalVoice::Pocket => pocket_part(&i.flow.target_lang),
-                voice => LocalPart::Voice(voice),
-            });
             let (asr, voice) = (i.local_asr.name(), i.local_reader.label());
             let name = tr!("core_usages.hy_mt3_voice");
-            local(&name, &parts)
+            local(&name, &flow_parts(cfg, chains, side))
         }
     };
     let (_, reading_choice, reading_backups) =
@@ -774,6 +830,7 @@ pub fn online_among(
 mod tests {
     use super::*;
     use crate::catalog::GeminiFamily;
+    use crate::config::LocalAsr;
     use crate::config::{
         AssistantConfig, DEFAULT_TRANSCRIBE_MODEL, DictationConfig, DictationEngine, ReaderEngine,
         TriageProtocol,

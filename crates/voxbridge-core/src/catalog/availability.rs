@@ -104,11 +104,7 @@ pub(super) fn service_state(
     if system_one {
         return State::Unchecked;
     }
-    match s
-        .models
-        .iter()
-        .find(|m| m.id == model || m.aliases.iter().any(|a| a == model))
-    {
+    match s.model(model) {
         None => State::NotListed,
         Some(m) if m.refused => State::Refused,
         Some(m) => offers::kind_state(m.capability, wanted),
