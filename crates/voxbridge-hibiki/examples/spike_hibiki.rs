@@ -151,7 +151,14 @@ fn main() -> Result<()> {
             translator.reset();
             resets.push((step, reason, t.elapsed()));
         }
-        output.extend(out.audio);
+        // Comme l'appli : du silence à la place des pas sans audio (les deux
+        // qui suivent une réinitialisation), la sortie reste au rythme de
+        // l'entrée.
+        if out.audio.is_empty() {
+            output.extend([0.0; FRAME]);
+        } else {
+            output.extend(out.audio);
+        }
         if (step + 1).is_multiple_of(25) {
             let p50 = step_times.percentile(0.5).unwrap_or_default();
             eprint!(
