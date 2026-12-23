@@ -157,6 +157,10 @@ pub struct ReconnectConfig {
     pub watchdog_startup: Duration,
     pub backoff_base: Duration,
     pub backoff_max: Duration,
+    /// Une connexion perdue avant ce délai sans avoir répondu n'a rien donné :
+    /// à partir de la deuxième d'affilée, l'essai suivant attend, comme après
+    /// un échec d'ouverture.
+    pub stable_after: Duration,
 }
 
 impl Default for ReconnectConfig {
@@ -173,6 +177,7 @@ impl Default for ReconnectConfig {
             watchdog_startup: Duration::from_secs(8),
             backoff_base: Duration::from_secs(1),
             backoff_max: Duration::from_secs(30),
+            stable_after: Duration::from_secs(10),
         }
     }
 }
@@ -301,6 +306,7 @@ impl Reconnector {
             }
             Event::ServerContent { conn } if self.is_active(conn) => {
                 self.awaiting_since = None;
+                self.failures = 0;
                 if let Some(c) = &mut self.active {
                     c.answered = true;
                 }
@@ -337,21 +343,17 @@ impl Reconnector {
                 self.end_drain(now, DrainEnd::Closed, &mut actions);
             }
             Event::Closed { conn } if self.is_active(conn) => {
-                self.active = None;
+                // Fermée juste après la mise en route (quota, refus) : la
+                // rappeler aussitôt tournerait sans fin.
+                let dead = self.active.take().is_some_and(|c| {
+                    !c.answered && now.duration_since(c.opened_at) < self.cfg.stable_after
+                });
                 self.awaiting_since = None;
                 match self.pending {
                     // La suivante est prête : bascule immédiate (rien à drainer).
                     Some(p) if p.ready => self.switch(now, false, &mut actions),
-                    Some(_) => actions.push(Action::Status(EngineStatus::Reconnecting {
-                        attempt: self.failures + 1,
-                    })),
-                    None => {
-                        actions.push(Action::Status(EngineStatus::Reconnecting {
-                            attempt: self.failures + 1,
-                        }));
-                        self.retry_at = None;
-                        self.open(now, &mut actions);
-                    }
+                    Some(_) => actions.push(self.reconnecting()),
+                    None => self.reopen(now, dead, &mut actions),
                 }
             }
             Event::Closed { conn } | Event::OpenFailed { conn, .. } if self.is_pending(conn) => {
@@ -439,14 +441,45 @@ impl Reconnector {
         actions.push(Action::Close { conn: active.id });
         self.active = None;
         self.awaiting_since = None;
-        actions.push(Action::Status(EngineStatus::Reconnecting { attempt: 1 }));
         match self.pending {
-            Some(p) if p.ready => self.switch(now, false, actions),
-            // La suivante s'ouvre : elle devient active à son `setupComplete`.
-            Some(_) => {}
-            // Un nouvel essai est déjà programmé.
-            None if self.retry_at.is_some() => {}
-            None => self.open(now, actions),
+            Some(p) if p.ready => {
+                actions.push(self.reconnecting());
+                self.switch(now, false, actions);
+            }
+            // La suivante s'ouvre (elle devient active à son `setupComplete`)
+            // ou un nouvel essai est déjà programmé.
+            Some(_) => actions.push(self.reconnecting()),
+            None if self.retry_at.is_some() => actions.push(self.reconnecting()),
+            // Figée sans avoir jamais répondu : l'essai suivant attend.
+            None => self.reopen(now, !active.answered, actions),
+        }
+    }
+
+    fn reconnecting(&self) -> Action {
+        Action::Status(EngineStatus::Reconnecting {
+            attempt: self.failures + 1,
+        })
+    }
+
+    /// Nouvel essai après la perte de la connexion active : aussitôt ; si
+    /// elle n'avait rien donné (`dead`) et la précédente non plus, après une
+    /// attente de plus en plus longue.
+    fn reopen(&mut self, now: Instant, dead: bool, actions: &mut Vec<Action>) {
+        if !dead {
+            self.failures = 0;
+        }
+        actions.push(self.reconnecting());
+        if dead {
+            self.failures += 1;
+        }
+        // Une seule peut être un accident.
+        if self.failures > 1 {
+            // Le handle de reprise peut être en cause.
+            self.handle = None;
+            self.retry_at = Some(now + self.backoff(self.failures - 1));
+        } else {
+            self.retry_at = None;
+            self.open(now, actions);
         }
     }
 
@@ -500,7 +533,11 @@ impl Reconnector {
         self.switch_deadline = None;
         // Le watchdog repart de zéro sur la nouvelle connexion.
         self.awaiting_since = None;
-        self.failures = 0;
+        // Le `setupComplete` seul ne prouve rien : une connexion peut être
+        // fermée juste après.
+        if new.conn.answered {
+            self.failures = 0;
+        }
         self.retry_at = None;
         actions.push(Action::Status(EngineStatus::Ready));
     }
@@ -528,7 +565,7 @@ impl Reconnector {
         // Un handle refusé ou expiré ne doit pas bloquer les essais suivants.
         self.handle = None;
         self.failures += 1;
-        self.retry_at = Some(now + self.backoff());
+        self.retry_at = Some(now + self.backoff(self.failures));
         if self.active.is_none() {
             actions.push(Action::Status(EngineStatus::Reconnecting {
                 attempt: self.failures,
@@ -541,8 +578,9 @@ impl Reconnector {
             .is_some_and(|t| now.duration_since(t) >= self.cfg.quiet_input)
     }
 
-    fn backoff(&self) -> Duration {
-        let exp = self.failures.saturating_sub(1).min(16);
+    /// Attente après `failures` échecs d'affilée.
+    fn backoff(&self, failures: u32) -> Duration {
+        let exp = failures.saturating_sub(1).min(16);
         (self.cfg.backoff_base * 2u32.pow(exp)).min(self.cfg.backoff_max)
     }
 
@@ -921,6 +959,7 @@ mod tests {
         let t0 = Instant::now();
         let mut r = ready(t0);
         handle(&mut r, 0, "h1", t0);
+        r.handle(Event::ServerContent { conn: 0 }, t0 + secs(1));
         assert_eq!(
             r.handle(Event::Closed { conn: 0 }, t0 + secs(5)),
             vec![
@@ -946,6 +985,7 @@ mod tests {
         let t0 = Instant::now();
         let mut r = ready(t0);
         handle(&mut r, 0, "h1", t0);
+        r.handle(Event::ServerContent { conn: 0 }, t0);
         r.handle(Event::Closed { conn: 0 }, t0);
         // Reprise refusée : handle abandonné, nouvel essai après 1 s.
         assert_eq!(
@@ -982,8 +1022,9 @@ mod tests {
                 }]
             );
         }
-        // Un succès remet le compteur à zéro.
+        // Une réponse remet le compteur à zéro.
         r.handle(Event::SetupComplete { conn }, t);
+        r.handle(Event::ServerContent { conn }, t);
         r.handle(Event::Closed { conn }, t);
         r.handle(Event::Closed { conn: conn + 1 }, t);
         assert_eq!(
@@ -996,9 +1037,108 @@ mod tests {
     }
 
     #[test]
+    fn connections_that_give_nothing_back_off() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        // La première peut être un accident : rouverte aussitôt.
+        let mut t = t0 + ms(100);
+        assert_eq!(
+            r.handle(Event::Closed { conn: 0 }, t)[1],
+            Action::Open {
+                conn: 1,
+                resume_handle: None
+            }
+        );
+        r.handle(Event::SetupComplete { conn: 1 }, t);
+        // Les suivantes d'affilée : 1 s, puis 2 s, 4 s.
+        for (conn, wait) in [(1, 1), (2, 2), (3, 4)] {
+            t += ms(100);
+            assert_eq!(
+                r.handle(Event::Closed { conn }, t),
+                vec![Action::Status(EngineStatus::Reconnecting {
+                    attempt: conn as u32 + 1
+                })]
+            );
+            assert_eq!(r.handle(Event::Tick, t + secs(wait) - ms(1)), vec![]);
+            t += secs(wait);
+            assert_eq!(
+                r.handle(Event::Tick, t),
+                vec![Action::Open {
+                    conn: conn + 1,
+                    resume_handle: None
+                }]
+            );
+            r.handle(Event::SetupComplete { conn: conn + 1 }, t);
+        }
+        // Une réponse : la prochaine coupure rouvre aussitôt.
+        r.handle(Event::ServerContent { conn: 4 }, t);
+        assert_eq!(
+            r.handle(Event::Closed { conn: 4 }, t)[1],
+            Action::Open {
+                conn: 5,
+                resume_handle: None
+            }
+        );
+    }
+
+    #[test]
+    fn mute_connections_wait_from_the_second_one() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        r.handle(Event::AudioSent { speech: true }, t0);
+        let t = t0 + secs(8);
+        assert_eq!(
+            r.handle(Event::Tick, t)[2..],
+            [
+                Action::Status(EngineStatus::Reconnecting { attempt: 1 }),
+                Action::Open {
+                    conn: 1,
+                    resume_handle: None
+                },
+            ]
+        );
+        r.handle(Event::SetupComplete { conn: 1 }, t);
+        r.handle(Event::AudioSent { speech: true }, t);
+        let t = t + secs(8);
+        assert_eq!(
+            r.handle(Event::Tick, t),
+            vec![
+                Action::Stalled {
+                    conn: 1,
+                    since: t - secs(8)
+                },
+                Action::Close { conn: 1 },
+                Action::Status(EngineStatus::Reconnecting { attempt: 2 }),
+            ]
+        );
+        assert_eq!(
+            r.handle(Event::Tick, t + secs(1)),
+            vec![Action::Open {
+                conn: 2,
+                resume_handle: None
+            }]
+        );
+    }
+
+    /// Longtemps ouverte sans rien à répondre : sa perte n'est pas un échec.
+    #[test]
+    fn old_silent_connection_reopens_at_once() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        assert_eq!(
+            r.handle(Event::Closed { conn: 0 }, t0 + secs(60))[1],
+            Action::Open {
+                conn: 1,
+                resume_handle: None
+            }
+        );
+    }
+
+    #[test]
     fn setup_that_never_completes_times_out() {
         let t0 = Instant::now();
         let mut r = ready(t0);
+        r.handle(Event::ServerContent { conn: 0 }, t0);
         r.handle(Event::Closed { conn: 0 }, t0);
         let limit = ReconnectConfig::default().setup_timeout;
         assert_eq!(r.handle(Event::Tick, t0 + limit - ms(100)), vec![]);
@@ -1174,7 +1314,7 @@ mod tests {
             vec![
                 Action::Stalled { conn: 0, since: t },
                 Action::Close { conn: 0 },
-                Action::Status(EngineStatus::Reconnecting { attempt: 1 }),
+                Action::Status(EngineStatus::Reconnecting { attempt: 2 }),
             ]
         );
         // Le nouvel essai garde son échéance.
@@ -1255,6 +1395,7 @@ mod tests {
         let t0 = Instant::now();
         let mut r = ready(t0);
         handle(&mut r, 0, "h1", t0);
+        r.handle(Event::ServerContent { conn: 0 }, t0);
         r.handle(Event::Closed { conn: 0 }, t0);
         assert_eq!(
             r.handle(Event::Refused { conn: 1 }, t0),
