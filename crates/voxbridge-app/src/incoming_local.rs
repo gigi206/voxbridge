@@ -338,6 +338,8 @@ fn follow(
         translator.feed(text);
         let translated = translator.poll();
         if translator.untranslated() {
+            // Ce lot n'est plus à personne : écrit avant de s'arrêter.
+            relay(translated, side, events, None, written)?;
             return Err(tr!("incoming_local.local_translation_failed_translation_stopped").into());
         }
         relay(translated, side, events, Some(say), written)?;

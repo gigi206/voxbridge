@@ -291,8 +291,8 @@ impl Ears {
     }
 }
 
-/// Phrases transcrites, par numéro : de quoi les écrire même si leur
-/// traduction n'arrive jamais.
+/// Phrases transcrites, par numéro : de quoi les écrire quand elles
+/// reviennent, traduites ou non.
 struct Heard {
     translating: bool,
     phrases: Vec<Phrase>,
@@ -304,7 +304,6 @@ struct Phrase {
     end: f64,
     /// Ce qui a été entendu.
     text: String,
-    written: bool,
 }
 
 impl Heard {
@@ -327,7 +326,6 @@ impl Heard {
             start,
             end,
             text: text.to_owned(),
-            written: false,
         });
         SttEvent::Final {
             id: self.phrases.len() as u64 - 1,
@@ -348,27 +346,12 @@ impl Heard {
         }
     }
 
-    /// Écrit telles qu'entendues les phrases que personne n'a rendues ; leur
-    /// nombre.
-    fn write_rest(&mut self, transcript: &SharedTranscript) -> usize {
-        let mut transcript = lock_transcript(transcript);
-        let mut left = 0;
-        for i in 0..self.phrases.len() {
-            if !self.phrases[i].written {
-                left += 1;
-                self.put(&mut transcript, i, String::new());
-            }
-        }
-        left
-    }
-
     /// Écrit la phrase `i` avec `text` (vide : ce qui a été entendu) ; une
     /// traduction garde toujours son texte d'origine à côté.
     fn put(&mut self, transcript: &mut Transcript, i: usize, text: String) {
-        let Some(phrase) = self.phrases.get_mut(i) else {
+        let Some(phrase) = self.phrases.get(i) else {
             return;
         };
-        phrase.written = true;
         let id = i as u64;
         let text = if text.trim().is_empty() {
             phrase.text.clone()
@@ -530,16 +513,16 @@ fn transcribe(
     if let Some(translator) = translator {
         report(Progress::Translating);
         let failed = translator.failure();
+        // Trop long, arrêt, panne : il rend alors les phrases telles
+        // qu'entendues.
         said.write(
             transcript,
             translator.finish_unless(TRANSLATION_LIMIT, cancelled),
         );
-        // Trop long, arrêt, panne : rien ne se perd.
-        let left = said.write_rest(transcript);
         if let Some(why) = failed.get() {
-            report(Progress::Notice(why.clone()));
-        }
-        if left > 0 || failed.get().is_some() {
+            if !cancelled() {
+                report(Progress::Notice(why.clone()));
+            }
             report(Progress::Notice(
                 tr!("common.part_of_it_could_not_be").to_owned(),
             ));
@@ -559,9 +542,11 @@ mod tests {
         let transcript = SharedTranscript::default();
         lock_transcript(&transcript).open(Voice::Me, true);
         let mut said = Heard::new(true);
+        let (translator, _given, answer) = LocalTranslator::detached();
         for (i, text) in ["un", "deux", "trois"].into_iter().enumerate() {
             let at = i * STT_RATE as usize;
-            said.add(Voice::Me, &(at..at + STT_RATE as usize), text);
+            let event = said.add(Voice::Me, &(at..at + STT_RATE as usize), text);
+            translator.feed(vec![event]);
         }
         let translated = SttEvent::Final {
             id: 1,
@@ -570,8 +555,14 @@ mod tests {
             end: None,
             provisional: false,
         };
-        said.write(&transcript, vec![translated]);
-        assert_eq!(said.write_rest(&transcript), 2);
+        answer.send(translated).unwrap();
+        answer
+            .send(SttEvent::Original {
+                id: 1,
+                text: "deux".into(),
+            })
+            .unwrap();
+        said.write(&transcript, translator.finish(Duration::from_millis(50)));
         assert_eq!(said.len(), 3);
         let transcript = lock_transcript(&transcript);
         let got: Vec<_> = transcript

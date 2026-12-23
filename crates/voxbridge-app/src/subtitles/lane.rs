@@ -478,9 +478,16 @@ impl Lane {
         let last = match self.translator.take() {
             Some(translator) => {
                 translator.feed(last);
-                translator
-                    .finish(TRANSLATION_FINISH)
-                    .into_iter()
+                let failed = translator.failure();
+                let was_fine = failed.get().is_none();
+                let done = translator.finish(TRANSLATION_FINISH);
+                // Panne apparue à l'arrêt : des phrases restent dans leur langue.
+                if was_fine && let Some(why) = failed.get() {
+                    self.notice(tr!(
+                        "subtitles_local_translation.local_translation_sentence_left_as_is"
+                    ));
+                }
+                done.into_iter()
                     .filter(|e| {
                         matches!(
                             e,

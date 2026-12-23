@@ -748,6 +748,10 @@ impl Core {
         for leave in self.leaves.try_iter() {
             let _ = leave.left.send(Left::Done);
         }
+        // Les phrases que la voie faisait traduire : écrites avant de partir.
+        if let Some(lane) = self.lane.take() {
+            lane.write_last(Vec::new(), self.t0.elapsed().as_secs_f64());
+        }
         self.writes(false);
     }
 

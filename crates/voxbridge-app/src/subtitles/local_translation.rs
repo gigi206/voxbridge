@@ -7,6 +7,7 @@
 //! Le modèle se télécharge à la demande (version épinglée, SHA-256
 //! vérifié) ; llama.cpp est celui de l'assistant.
 
+use std::collections::BTreeMap;
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::Child;
@@ -107,6 +108,8 @@ pub struct LocalTranslator {
     /// Pourquoi du texte d'origine est passé sans traduction (serveur absent
     /// ou en panne), la première fois ; mis avant l'envoi de ce texte.
     failure: Arc<OnceLock<String>>,
+    /// Phrases définitives données et pas encore rendues, par numéro.
+    owed: Mutex<BTreeMap<u64, SttEvent>>,
 }
 
 /// Textes traduits d'un coup ([`LocalTranslator::translate_all`]).
@@ -153,6 +156,7 @@ impl LocalTranslator {
             output,
             join: Some(join),
             failure,
+            owed: Mutex::default(),
         })
     }
 
@@ -199,9 +203,52 @@ impl LocalTranslator {
     pub fn feed(&self, events: Vec<SttEvent>) {
         if let Some(input) = &self.input {
             for event in events {
+                if let SttEvent::Final { id, .. } = &event {
+                    self.owed.locked().insert(*id, event.clone());
+                }
                 let _ = input.send(event);
             }
         }
+    }
+
+    /// Ne compte plus comme dues les phrases que rendent `events` : traduites
+    /// (avec leur original) ou laissées telles quelles. Comparé au texte : la
+    /// traduction d'une version réécrite depuis ne rend pas la nouvelle.
+    fn settle(&self, events: &[SttEvent]) {
+        let mut owed = self.owed.locked();
+        for event in events {
+            let (SttEvent::Original { id, text } | SttEvent::Final { id, text, .. }) = event else {
+                continue;
+            };
+            if let Some(SttEvent::Final { text: given, .. }) = owed.get(id)
+                && given.split_whitespace().eq(text.split_whitespace())
+            {
+                owed.remove(id);
+            }
+        }
+    }
+
+    /// Phrases jamais rendues (délai, abandon, fil arrêté) : telles
+    /// qu'entendues, et la raison notée.
+    fn give_back(&self) -> Vec<SttEvent> {
+        let owed = std::mem::take(&mut *self.owed.locked());
+        let mut out = Vec::new();
+        for event in owed.into_values() {
+            if let SttEvent::Final { id, text, .. } = &event
+                && !text.trim().is_empty()
+            {
+                let original = SttEvent::Original {
+                    id: *id,
+                    text: text.clone(),
+                };
+                out.extend([event, original]);
+            }
+        }
+        if !out.is_empty() {
+            let why = tr!("subtitles_local_translation.no_answer_in_time");
+            let _ = self.failure.set(why.to_owned());
+        }
+        out
     }
 
     /// Du texte d'origine est passé sans traduction : vrai avant que ce
@@ -218,11 +265,14 @@ impl LocalTranslator {
 
     /// Français et avis reçus depuis le dernier appel.
     pub fn poll(&self) -> Vec<SttEvent> {
-        self.output.try_iter().collect()
+        let out: Vec<SttEvent> = self.output.try_iter().collect();
+        self.settle(&out);
+        out
     }
 
     /// Fin de la voie : traductions en attente faites (au plus `wait`), puis
-    /// serveur arrêté.
+    /// serveur arrêté. Toute phrase définitive donnée est rendue : traduite,
+    /// sinon telle quelle.
     pub fn finish(self, wait: Duration) -> Vec<SttEvent> {
         self.finish_unless(wait, || false)
     }
@@ -248,7 +298,25 @@ impl LocalTranslator {
         {
             let _ = join.join();
         }
+        self.settle(&out);
+        out.extend(self.give_back());
         out
+    }
+
+    /// Sans serveur : ce qui lui est donné arrive par `Receiver`, ce qu'on
+    /// envoie par `Sender` est ce qu'il rend.
+    #[cfg(test)]
+    pub(crate) fn detached() -> (Self, Receiver<SttEvent>, Sender<SttEvent>) {
+        let (input, given) = mpsc::channel();
+        let (answer, output) = mpsc::channel();
+        let translator = Self {
+            input: Some(input),
+            output,
+            join: None,
+            failure: Arc::default(),
+            owed: Mutex::default(),
+        };
+        (translator, given, answer)
     }
 }
 
@@ -629,6 +697,66 @@ fn no_target(target: &voxbridge_core::config::Lang) -> String {
 mod tests {
     use super::*;
     use voxbridge_core::config::Lang;
+
+    fn fin(id: u64, text: &str) -> SttEvent {
+        SttEvent::Final {
+            id,
+            text: text.into(),
+            start: Some(1.0),
+            end: Some(2.0),
+            provisional: false,
+        }
+    }
+
+    fn original(id: u64, text: &str) -> SttEvent {
+        SttEvent::Original {
+            id,
+            text: text.into(),
+        }
+    }
+
+    /// Traducteur muet, en retard ou mort : chaque phrase donnée revient.
+    #[test]
+    fn a_sentence_never_translated_is_given_back_as_heard() {
+        let (translator, _given, answer) = LocalTranslator::detached();
+        translator.feed(vec![fin(0, "un"), fin(1, "deux"), fin(2, "vieux")]);
+        // Réécrite pendant que sa première version se traduisait.
+        translator.feed(vec![fin(2, "neuf")]);
+        for event in [
+            fin(1, "two"),
+            original(1, "deux"),
+            fin(2, "old"),
+            original(2, "vieux"),
+        ] {
+            answer.send(event).unwrap();
+        }
+        assert_eq!(translator.poll().len(), 4);
+        let failure = translator.failure();
+        assert_eq!(
+            translator.finish(Duration::from_millis(50)),
+            [
+                fin(0, "un"),
+                original(0, "un"),
+                fin(2, "neuf"),
+                original(2, "neuf")
+            ]
+        );
+        assert!(failure.get().is_some());
+    }
+
+    /// Tout rendu : rien à redire, aucune panne notée.
+    #[test]
+    fn nothing_is_given_back_once_everything_is_rendered() {
+        let (translator, _given, answer) = LocalTranslator::detached();
+        translator.feed(vec![fin(0, "un  mot"), fin(1, "")]);
+        // Laissée telle quelle, puis traduite (texte d'origine normalisé).
+        answer.send(fin(1, "")).unwrap();
+        answer.send(fin(0, "one word")).unwrap();
+        answer.send(original(0, "un mot")).unwrap();
+        let failure = translator.failure();
+        assert_eq!(translator.finish(Duration::from_millis(50)).len(), 3);
+        assert_eq!(failure.get(), None);
+    }
 
     #[test]
     fn a_text_is_whole_only_when_every_piece_is_translated() {
