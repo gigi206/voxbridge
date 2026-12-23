@@ -147,6 +147,14 @@ pub struct LocalTranslator {
     down: Arc<AtomicBool>,
     /// Phrases définitives données et pas encore rendues, par numéro.
     owed: Mutex<BTreeMap<u64, SttEvent>>,
+    /// Dit au fil que plus personne n'attend (mis à l'abandon).
+    abandoned: Arc<AtomicBool>,
+}
+
+impl Drop for LocalTranslator {
+    fn drop(&mut self) {
+        self.abandoned.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Textes traduits d'un coup ([`LocalTranslator::translate_all`]).
@@ -185,6 +193,7 @@ impl LocalTranslator {
         let failure = Arc::new(OnceLock::new());
         let down = Arc::new(AtomicBool::new(false));
         let worker = Worker::new(name, target.clone(), rx, tx, failure.clone(), down.clone());
+        let abandoned = worker.abandoned.clone();
         let join = std::thread::Builder::new()
             .name("traduction-locale".into())
             .spawn(move || worker.run(gguf))
@@ -196,6 +205,7 @@ impl LocalTranslator {
             failure,
             down,
             owed: Mutex::default(),
+            abandoned,
         })
     }
 
@@ -355,6 +365,7 @@ impl LocalTranslator {
             failure: Arc::default(),
             down: Arc::default(),
             owed: Mutex::default(),
+            abandoned: Arc::default(),
         };
         (translator, given, answer)
     }
@@ -467,6 +478,8 @@ struct Worker {
     closed: bool,
     failure: Arc<OnceLock<String>>,
     down: Arc<AtomicBool>,
+    /// Le traducteur est lâché : ce qui reste à traduire n'intéresse plus.
+    abandoned: Arc<AtomicBool>,
 }
 
 /// Port libre de cette machine.
@@ -495,7 +508,12 @@ impl Worker {
             closed: false,
             failure,
             down,
+            abandoned: Arc::default(),
         }
+    }
+
+    fn abandoned(&self) -> bool {
+        self.abandoned.load(Ordering::Relaxed)
     }
 
     fn mark_untranslated(&self, why: &str) {
@@ -569,6 +587,9 @@ impl Worker {
         let server = Server::new(&hosting);
         // Chargement : ce qui arrive attend dans la file.
         loop {
+            if self.abandoned() {
+                return;
+            }
             if server.healthy() {
                 break;
             }
@@ -593,10 +614,31 @@ impl Worker {
         self.notice(tr!(
             "subtitles_local_translation.local_translation_ready_hy_mt3"
         ));
+        let lost = self.translate(
+            |target, to, job| server.translate(target, to, job),
+            || hosting.exited().is_some(),
+        );
+        if let Some(why) = lost {
+            self.notice(
+                tr!("subtitles_local_translation.translation_server_stopped_subtitles_without")
+                    .into(),
+            );
+            drop(hosting);
+            self.drain_untranslated(&why);
+        }
+    }
+
+    /// Traduit ce qui arrive jusqu'à la fin de la voie, ou jusqu'à ce que plus
+    /// personne n'attende. `Some` : le serveur s'est arrêté, et pourquoi.
+    fn translate(
+        &mut self,
+        mut ask: impl FnMut(&'static str, &Lang, &Job) -> Result<String, Miss>,
+        stopped: impl Fn() -> bool,
+    ) -> Option<String> {
         let mut failing = false;
-        loop {
+        while !self.abandoned() {
             if let Some(job) = self.streaming.next_job() {
-                let events = match server.translate(self.target, &self.to, &job) {
+                let events = match ask(self.target, &self.to, &job) {
                     Ok(fr) => {
                         failing = false;
                         self.streaming.done(&job, fr)
@@ -619,13 +661,8 @@ impl Worker {
                         } else {
                             self.mark_untranslated(&why);
                         }
-                        if hosting.exited().is_some() {
-                            self.notice(
-                                tr!("subtitles_local_translation.translation_server_stopped_subtitles_without")
-                                .into(),
-                            );
-                            drop(hosting);
-                            return self.drain_untranslated(&why);
+                        if stopped() {
+                            return Some(why);
                         }
                         self.streaming.failed(&job)
                     }
@@ -642,6 +679,7 @@ impl Worker {
             }
             self.receive(Duration::from_millis(50));
         }
+        None
     }
 
     /// Serveur perdu : le texte en attente part tel quel, puis tout le reste.
@@ -781,6 +819,37 @@ mod tests {
             id,
             text: text.into(),
         }
+    }
+
+    /// « Arrêter » un long texte : ce qui attend n'est plus traduit.
+    #[test]
+    fn an_abandoned_translator_stops_at_the_sentence_in_hand() {
+        let (input, rx) = mpsc::channel();
+        let (tx, _output) = mpsc::channel();
+        let mut worker = Worker::new(
+            "French",
+            Lang::new("fr"),
+            rx,
+            tx,
+            Arc::default(),
+            Arc::default(),
+        );
+        for id in 0..3 {
+            input.send(fin(id, "Some words to translate.")).unwrap();
+        }
+        drop(input);
+        worker.receive(Duration::ZERO);
+        let abandoned = worker.abandoned.clone();
+        let mut asked = 0;
+        let lost = worker.translate(
+            |_, _, _| {
+                asked += 1;
+                abandoned.store(true, Ordering::Relaxed);
+                Ok("Des mots.".into())
+            },
+            || false,
+        );
+        assert_eq!((asked, lost), (1, None));
     }
 
     /// Traducteur muet, en retard ou mort : chaque phrase donnée revient.

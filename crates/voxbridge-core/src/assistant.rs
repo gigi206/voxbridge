@@ -35,6 +35,11 @@ pub const MAX_REPLIES: usize = 60;
 /// en bout du 2026-10-20, même fiche 4 fois). Provisoire, non mesuré.
 pub const REPLY_GAP: f64 = 2.0;
 
+/// Longueur (en caractères) au-delà de laquelle une réplique se poursuit dans
+/// la suivante : sans silence (vidéo, cours), elle grossirait sans fin et
+/// repartirait entière à chaque analyse.
+pub const REPLY_MAX: usize = 800;
+
 /// Mode auto : une réplique encore en cours est analysée quand même si son
 /// plus vieux texte non analysé attend depuis ce délai (monologue). Provisoire.
 pub const AUTO_MAX_WAIT: f64 = 8.0;
@@ -144,8 +149,9 @@ fn push_text(
 ) {
     let text = text.trim();
     let gap = |r: &Reply| start.zip(r.end).map_or(0.0, |(s, e)| s - e);
+    let room = |r: &Reply| r.text.chars().count() + text.chars().count() < REPLY_MAX;
     match out.last_mut() {
-        Some(r) if r.voice == voice && r.name == name && gap(r) <= REPLY_GAP => {
+        Some(r) if r.voice == voice && r.name == name && gap(r) <= REPLY_GAP && room(r) => {
             r.text.push(' ');
             r.text.push_str(text);
             r.segments.extend(segment);
@@ -1189,6 +1195,22 @@ mod tests {
             reply,
             text: text.into(),
         }
+    }
+
+    /// Une voix sans silence (un cours) : ses répliques restent bornées.
+    #[test]
+    fn an_unbroken_monologue_is_cut_into_replies() {
+        let mut t = Transcript::default();
+        let sentence = "Et ensuite nous verrons la suite du programme de la semaine.";
+        for id in 0..40 {
+            let at = id as f64 * 3.0;
+            t.apply(Voice::Them, &fin(id, sentence, at, at + 2.5), at + 3.0);
+        }
+        let all = replies(&t);
+        assert!(all.len() > 1);
+        assert!(all.iter().all(|r| r.text.chars().count() <= REPLY_MAX));
+        assert_eq!(all.iter().map(|r| r.segments.len()).sum::<usize>(), 40);
+        assert_eq!(all[1].number, 2);
     }
 
     /// Trois répliques ; la 3ᵉ de l'interlocuteur en deux segments.

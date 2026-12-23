@@ -131,6 +131,29 @@ impl Phrases {
         self.close()
     }
 
+    /// Aucune phrase en cours.
+    pub fn idle(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
+    /// Parole écrite telle qu'entendue, sans traduction : une phrase à part,
+    /// entre deux autres ([`Self::idle`]).
+    pub fn as_is(&mut self, text: String, start: f64, end: f64) -> [SttEvent; 2] {
+        let id = self.id;
+        self.id += 1;
+        self.prev_end = self.prev_end.max(end);
+        [
+            SttEvent::Final {
+                id,
+                text: text.clone(),
+                start: Some(start),
+                end: Some(end),
+                provisional: false,
+            },
+            SttEvent::Original { id, text },
+        ]
+    }
+
     /// Arrivée du dernier fragment : avant un appel, celle de la phrase
     /// qu'il peut finir.
     pub fn last_at(&self) -> f64 {
@@ -262,8 +285,20 @@ impl Pairing {
         let closed = self.phrases.last_at();
         let mut out: Vec<SttEvent> = self.phrases.tick(now).into_iter().collect();
         self.closed(&out, closed);
+        out.extend(self.apart(now, false));
         out.extend(self.originals.align(now, false));
         out
+    }
+
+    /// La parole restée sans traduction s'écrit à part, entre deux phrases.
+    fn apart(&mut self, now: f64, finished: bool) -> Vec<SttEvent> {
+        if !self.phrases.idle() {
+            return Vec::new();
+        }
+        match self.originals.untranslated(now, finished) {
+            Some((text, start, end)) => self.phrases.as_is(text, start, end).into(),
+            None => Vec::new(),
+        }
     }
 
     /// Phrases traduites finies, leur dernier fragment arrivé à `at`.
@@ -280,6 +315,7 @@ impl Pairing {
         let at = self.phrases.last_at();
         let mut out: Vec<SttEvent> = self.phrases.finish().into_iter().collect();
         self.closed(&out, at);
+        out.extend(self.apart(at + 10.0, true));
         out.extend(self.originals.align(at + 10.0, true));
         out
     }

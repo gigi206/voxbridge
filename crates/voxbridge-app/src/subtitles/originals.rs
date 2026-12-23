@@ -29,6 +29,10 @@ const SETTLE: f64 = 2.0;
 /// traduction arrivée jusqu'à 7,4 s après la fin entendue (phrases courtes
 /// traduites avec la suivante).
 const ORPHAN: f64 = 10.0;
+/// Au plus tant de caractères après la dernière traduction : un reste de
+/// phrase, qui la rejoint. Au-delà, une parole que Gemini ne traduit pas (déjà
+/// dans la langue d'arrivée), qui s'écrit à part.
+const REMAINDER: usize = 60;
 /// Coûts : écart de longueur, regroupement, phrase sans vis-à-vis.
 const LENGTH_WEIGHT: f64 = 4.0;
 const GROUP_COST: f64 = 0.8;
@@ -243,6 +247,34 @@ impl Originals {
         }
         groups.reverse();
         groups
+    }
+
+    /// Retire la parole que Gemini ne traduira plus : ce qui est arrivé après
+    /// la dernière phrase traduite, muet depuis [`ORPHAN`] (tout, à l'arrêt :
+    /// `finished`), trop long pour en être le reste ou sans aucune traduction
+    /// à quoi se joindre. Rend (texte, début et fin approchés).
+    pub fn untranslated(&mut self, now: f64, finished: bool) -> Option<(String, f64, f64)> {
+        if finished {
+            self.close_tail();
+        }
+        let after = self.translations.last().map(|t| t.sentence.at + LEAD);
+        let from = self
+            .sources
+            .iter()
+            .position(|s| after.is_none_or(|a| s.at > a))?;
+        let later = &self.sources[from..];
+        if after.is_some() && chars(later) <= REMAINDER {
+            return None;
+        }
+        let stale = later
+            .iter()
+            .take_while(|s| finished || now - s.at >= ORPHAN)
+            .count();
+        let stale: Vec<Sentence> = self.sources.drain(from..from + stale).collect();
+        let (first, last) = (stale.first()?, stale.last()?);
+        // Sans traduction, elles ne disent rien du rapport des longueurs.
+        self.source_chars -= chars(&stale);
+        Some((joined(&stale), first.at, last.at))
     }
 
     /// Textes d'origine changés depuis le dernier passage, et la parole
@@ -611,6 +643,38 @@ mod tests {
                 }
             ]
         );
+    }
+
+    /// Réunion bilingue, sans écho : ce qui se dit dans la langue d'arrivée
+    /// n'est jamais traduit. Cela ne s'ajoute à aucune phrase et ne s'entasse
+    /// pas en mémoire.
+    #[test]
+    fn speech_never_translated_is_written_apart() {
+        let long = "Bon, je vous explique maintenant comment nous allons organiser la semaine.";
+        let mut o = Originals::default();
+        o.heard(long, 1.0);
+        assert_eq!(o.untranslated(5.0, false), None, "sa traduction peut venir");
+        assert_eq!(
+            o.untranslated(11.5, false),
+            Some((long.into(), 1.0, 1.0)),
+            "rien à quoi la joindre"
+        );
+        assert!(o.sources.is_empty());
+
+        o.heard("Salut, merci.", 20.0);
+        o.translated(0, "Hi, thanks.", 20.3);
+        o.heard(" Oui, d'accord.", 21.0);
+        assert_eq!(
+            o.untranslated(40.0, false),
+            None,
+            "un reste : il la rejoint"
+        );
+        o.heard(long, 41.0);
+        assert_eq!(
+            o.untranslated(55.0, false),
+            Some((format!("Oui, d'accord. {long}"), 21.0, 41.0))
+        );
+        assert_eq!(o.sources.len(), 1, "la phrase traduite garde la sienne");
     }
 
     #[test]
