@@ -50,6 +50,8 @@ const MAX_FILL: usize = RATE * 2;
 /// Son ajouté avant le début détecté d'un tour envoyé à Gemini (en plus du
 /// délai de détection) : mots entiers.
 const TURN_PRE_ROLL: f64 = 0.75;
+/// Attente des derniers textes de Gemini à l'arrêt (le moteur en prend 3).
+const ENGINE_FINISH: Duration = Duration::from_secs(4);
 const NEMOTRON_THREADS: i32 = 4;
 
 /// Appelé quand du nouveau arrive (l'interface se redessine).
@@ -1089,6 +1091,13 @@ impl Core {
     /// Arrêt : dernières voix de la voie, puis derniers segments du moteur
     /// (coupés par voix), phrase traduite en cours.
     fn finish(&mut self, mut engine: Engine, origin: Option<f64>) {
+        // Gemini : la phrase en cours est demandée d'abord, les deux attentes
+        // se recouvrent.
+        match &engine {
+            Engine::Turns(turns, _) => turns.finish(),
+            Engine::Gemini(stt, _) => stt.finish(),
+            Engine::Local(..) | Engine::Translate(_) => {}
+        }
         if let Some(lane) = &mut self.lane {
             lane.close_voices(origin);
         }
@@ -1098,7 +1107,7 @@ impl Core {
                 None => pipeline.finish(None),
             },
             Engine::Translate(translation) => translation.finish(),
-            Engine::Turns(..) | Engine::Gemini(..) => Vec::new(),
+            Engine::Turns(_, rx) | Engine::Gemini(_, rx) => last_events(rx, ENGINE_FINISH),
         };
         let (last, _) = self.shifted(last);
         let lane = self.lane.is_some();
@@ -1113,6 +1122,17 @@ impl Core {
         }
         self.writes(false);
     }
+}
+
+/// Derniers événements d'un moteur prié de finir : jusqu'à la fermeture de
+/// son canal, au plus `limit`.
+fn last_events(rx: &mpsc::Receiver<SttEvent>, limit: Duration) -> Vec<SttEvent> {
+    let deadline = Instant::now() + limit;
+    std::iter::from_fn(|| {
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()
+    })
+    .collect()
 }
 
 /// Page qui écrit une phrase de l'écoute dans la séance.

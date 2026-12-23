@@ -87,6 +87,9 @@ enum Cmd {
     Audio(Vec<f32>),
     Begin,
     End,
+    /// Sous-titres, arrêt : ce qui est à l'écran est rendu, puis le moteur
+    /// s'arrête.
+    Finish,
     Stop,
 }
 
@@ -126,6 +129,12 @@ impl GeminiStt {
     /// [`SttEvent::Failed`] s'il ne vient pas dans les 3 s.
     pub fn end(&self) {
         let _ = self.tx.send(Cmd::End);
+    }
+
+    /// Sous-titres, arrêt : le texte à l'écran arrive en phrase finie, puis
+    /// les événements se ferment. Garder le moteur jusque-là.
+    pub fn finish(&self) {
+        let _ = self.tx.send(Cmd::Finish);
     }
 }
 
@@ -181,6 +190,8 @@ struct Worker {
     seg: u64,
     seg_start: Option<f64>,
     seg_text: String,
+    /// Texte provisoire reçu depuis le dernier texte : rendu à l'arrêt.
+    seg_interim: String,
     /// Fin d'énoncé reçue avant son texte.
     seg_end: Option<f64>,
     /// Échantillon du flux où commence l'énoncé en cours (renvoyé après une
@@ -220,6 +231,7 @@ impl Worker {
             seg: 0,
             seg_start: None,
             seg_text: String::new(),
+            seg_interim: String::new(),
             seg_end: None,
             resume_from: 0,
             rotate: false,
@@ -252,6 +264,10 @@ impl Worker {
                     Some(Cmd::Audio(samples)) => self.on_audio(samples).await,
                     Some(Cmd::Begin) => self.on_begin().await,
                     Some(Cmd::End) => self.on_end().await,
+                    Some(Cmd::Finish) => {
+                        self.flush();
+                        break;
+                    }
                     Some(Cmd::Stop) | None => break,
                 },
                 result = poll_connecting(&mut self.connecting) => {
@@ -262,7 +278,13 @@ impl Worker {
                 () = sleep_until(deadline) => self.on_deadline().await,
             }
         }
-        self.hang_up().await;
+        // Événements fermés avant la connexion : qui les lit n'attend pas
+        // ses adieux.
+        let conn = self.conn.take();
+        drop(self);
+        if let Some(conn) = conn {
+            live::close(conn.ws).await;
+        }
     }
 
     /// Ferme la connexion, s'il y en a une.
@@ -462,6 +484,7 @@ impl Worker {
                 } else if e.permanent {
                     // Refus définitif (clé invalide…) : échec, le relais prend la suite.
                     self.refused = true;
+                    self.flush();
                     self.emit(SttEvent::Failed(wording::gemini(&e)));
                 } else {
                     let wait = self.backoff.advance();
@@ -509,7 +532,10 @@ impl Worker {
     async fn subtitle_item(&mut self, item: Incoming) {
         let base = self.conn.as_ref().map_or(0.0, |c| c.base);
         match item {
-            Incoming::Interim(text) => self.emit(SttEvent::Partial { id: self.seg, text }),
+            Incoming::Interim(text) => {
+                self.seg_interim.clone_from(&text);
+                self.emit(SttEvent::Partial { id: self.seg, text });
+            }
             Incoming::Start(offset) => {
                 if !self.seg_text.is_empty() {
                     // Texte sans fin d'énoncé : publié avant le suivant.
@@ -524,6 +550,7 @@ impl Worker {
                 // résultat : une connexion ouverte peut se refermer aussitôt.
                 self.backoff.reset();
                 self.refusals.answered();
+                self.seg_interim.clear();
                 if !self.seg_text.is_empty() {
                     self.seg_text.push(' ');
                 }
@@ -561,6 +588,20 @@ impl Worker {
         })
     }
 
+    /// Plus rien n'arrivera : ce qui est à l'écran devient la phrase.
+    fn flush(&mut self) {
+        let interim = std::mem::take(&mut self.seg_interim);
+        if !interim.is_empty() {
+            if !self.seg_text.is_empty() {
+                self.seg_text.push(' ');
+            }
+            self.seg_text.push_str(interim.trim());
+        }
+        if !self.seg_text.is_empty() {
+            self.finish_segment(None);
+        }
+    }
+
     fn finish_segment(&mut self, end: Option<f64>) {
         let text = dictation_text(&std::mem::take(&mut self.seg_text));
         let start = self.seg_start.take();
@@ -573,6 +614,7 @@ impl Worker {
         });
         self.seg += 1;
         self.seg_end = None;
+        self.seg_interim.clear();
     }
 
     /// Nouvelle session : l'audio depuis le début de l'énoncé en cours (ou
@@ -672,6 +714,7 @@ impl Worker {
             Refused::GiveUp => {
                 self.conn = None;
                 self.refused = true;
+                self.flush();
                 self.emit(SttEvent::Failed(wording::connection_lost(reason)));
                 return false;
             }
@@ -792,5 +835,28 @@ mod tests {
             assert!(worker.utterance.is_none());
             assert!(received.try_recv().is_ok());
         }
+    }
+
+    /// Arrêt en pleine phrase : le texte à l'écran la termine, sans doublon.
+    #[tokio::test]
+    async fn stopping_subtitles_keeps_the_text_on_screen() {
+        let (events, received) = mpsc::channel();
+        let notify = Arc::new(|| {});
+        let key = "cle-de-test".to_owned();
+        let mut worker = Worker::new(key, config(), Mode::Subtitles, events, notify);
+        worker
+            .subtitle_item(Incoming::Final("Bonjour.".into()))
+            .await;
+        worker
+            .subtitle_item(Incoming::Interim("ça va".into()))
+            .await;
+        worker.flush();
+        worker.flush();
+        let out: Vec<SttEvent> = received.try_iter().collect();
+        assert!(
+            matches!(&out[..], [SttEvent::Partial { .. }, SttEvent::Final { text, .. }]
+                if text.contains("Bonjour.") && text.contains("ça va")),
+            "{out:?}"
+        );
     }
 }

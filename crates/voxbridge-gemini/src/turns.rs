@@ -77,6 +77,9 @@ struct Turn {
     end: Option<usize>,
     phase: Phase,
     texts: Vec<String>,
+    /// Texte provisoire reçu depuis le dernier texte du tour : rendu avec
+    /// lui si le texte n'arrive pas.
+    interim: String,
     ended_at: Option<Instant>,
     /// `activityStart` envoyé à cet instant sur la connexion actuelle.
     opened_at: Option<Instant>,
@@ -122,6 +125,7 @@ impl Turns {
             end: None,
             phase: Phase::Waiting,
             texts: Vec::new(),
+            interim: String::new(),
             ended_at: None,
             opened_at: None,
             heard: false,
@@ -163,6 +167,13 @@ impl Turns {
             && front.phase != Phase::Waiting
         {
             front.phase = Phase::Waiting;
+            // Le texte à l'écran reste en réserve : rendu si le tour
+            // renvoyé ne donne plus rien.
+            if !front.texts.is_empty() {
+                let interim = std::mem::take(&mut front.interim);
+                front.texts.push(interim);
+                front.interim = front.texts.join(" ").trim().to_owned();
+            }
             front.texts.clear();
             front.ended_at = None;
             front.opened_at = None;
@@ -187,10 +198,12 @@ impl Turns {
         };
         match item {
             Incoming::Interim(text) if front.phase != Phase::Waiting => {
+                front.interim.clone_from(&text);
                 out.push(Action::Emit(SttEvent::Partial { id: front.id, text }));
             }
             Incoming::Final(text) if front.phase != Phase::Waiting => {
                 self.refusals.answered();
+                front.interim.clear();
                 front.texts.push(text);
             }
             Incoming::Complete if front.phase == Phase::Ended => {
@@ -216,7 +229,7 @@ impl Turns {
             && let Some(front) = self.turns.front()
         {
             let lost = front.end.unwrap_or(self.fed).saturating_sub(front.start);
-            out.push(self.finish());
+            out.push(self.finish_unanswered());
             out.push(Action::Emit(SttEvent::Notice(wording::speech_lost(
                 lost as f64 / RATE as f64,
             ))));
@@ -245,10 +258,41 @@ impl Turns {
         });
         let mut out = Vec::new();
         if late {
-            out.push(self.finish());
+            out.push(self.finish_unanswered());
         }
         out.extend(self.pump(now));
         out
+    }
+
+    /// Arrêt : le tour ouvert finit là où le son s'arrête.
+    pub(crate) fn close(&mut self, now: Instant) -> Vec<Action> {
+        self.end(self.fed, now)
+    }
+
+    /// Plus rien n'arrivera : les tours qui ont du texte, même provisoire,
+    /// sont rendus avec ; les autres sont oubliés.
+    pub(crate) fn flush(&mut self) -> Vec<Action> {
+        let mut out = Vec::new();
+        while let Some(front) = self.turns.front() {
+            if front.texts.is_empty() && front.interim.is_empty() {
+                self.turns.pop_front();
+            } else {
+                out.push(self.finish_unanswered());
+            }
+        }
+        out
+    }
+
+    /// Tour de tête clos sans la fin attendue de Google : le texte provisoire
+    /// compte aussi.
+    fn finish_unanswered(&mut self) -> Action {
+        if let Some(front) = self.turns.front_mut()
+            && !front.interim.is_empty()
+        {
+            let interim = std::mem::take(&mut front.interim);
+            front.texts.push(interim);
+        }
+        self.finish()
     }
 
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
@@ -359,6 +403,9 @@ enum Cmd {
     Audio(Vec<f32>),
     Start(usize),
     End(usize),
+    /// Arrêt : le tour en cours est fini, ses derniers textes attendus, puis
+    /// le moteur s'arrête.
+    Finish,
     Stop,
 }
 
@@ -396,6 +443,12 @@ impl GeminiTurns {
     pub fn end(&self, at: usize) {
         let _ = self.tx.send(Cmd::End(at));
     }
+
+    /// Arrêt : les derniers textes arrivent sur `events` (au plus 3 s,
+    /// provisoire compris), qui se ferme ensuite. Garder le moteur jusque-là.
+    pub fn finish(&self) {
+        let _ = self.tx.send(Cmd::Finish);
+    }
 }
 
 impl Drop for GeminiTurns {
@@ -424,6 +477,8 @@ struct Driver {
     recent: VecDeque<f32>,
     recent_start: usize,
     idle_since: Instant,
+    /// Arrêt demandé : les derniers textes sont attendus jusque-là.
+    closing: Option<Instant>,
 }
 
 impl Driver {
@@ -447,6 +502,7 @@ impl Driver {
             recent: VecDeque::new(),
             recent_start: 0,
             idle_since: Instant::now(),
+            closing: None,
         }
     }
 
@@ -466,6 +522,10 @@ impl Driver {
                     }
                     Some(Cmd::Start(at)) => self.turns.start(at, Instant::now()),
                     Some(Cmd::End(at)) => self.turns.end(at, Instant::now()),
+                    Some(Cmd::Finish) => {
+                        self.closing = Some(Instant::now() + FINAL_TIMEOUT);
+                        self.turns.close(Instant::now())
+                    }
                     Some(Cmd::Stop) | None => break,
                 },
                 result = poll_connecting(&mut self.connecting) => {
@@ -476,9 +536,30 @@ impl Driver {
                 () = sleep_until(deadline) => self.on_deadline().await,
             };
             self.apply(actions).await;
+            if let Some(until) = self.closing
+                && (self.turns.is_empty() || self.refused || Instant::now() >= until)
+            {
+                break;
+            }
         }
-        if let Some(conn) = self.conn.take() {
+        if self.closing.is_some() {
+            self.flush();
+        }
+        // Événements fermés avant la connexion : qui les lit n'attend pas
+        // ses adieux.
+        let conn = self.conn.take();
+        drop(self);
+        if let Some(conn) = conn {
             live::close(conn.ws).await;
+        }
+    }
+
+    /// Rend les tours en attente qui ont du texte.
+    fn flush(&mut self) {
+        for action in self.turns.flush() {
+            if let Action::Emit(event) = action {
+                self.emit(event);
+            }
         }
     }
 
@@ -498,6 +579,7 @@ impl Driver {
 
     fn next_deadline(&self) -> Option<Instant> {
         let mut deadlines: Vec<Instant> = self.turns.next_deadline().into_iter().collect();
+        deadlines.extend(self.closing);
         if let Some(conn) = &self.conn
             && self.turns.between_turns()
         {
@@ -536,6 +618,7 @@ impl Driver {
             Err(e) if e.permanent => {
                 // Refus définitif (clé invalide…) : échec, le relais prend la suite.
                 self.refused = true;
+                self.flush();
                 self.emit(SttEvent::Failed(wording::gemini(&e)));
                 self.turns.connect_failed(now + RETRY_MAX);
                 Vec::new()
@@ -598,6 +681,7 @@ impl Driver {
             self.conn = None;
             self.refused = true;
             self.turns.lost(None);
+            self.flush();
             self.emit(SttEvent::Failed(wording::connection_lost(&reason)));
             return Vec::new();
         };
@@ -949,6 +1033,100 @@ mod tests {
         assert_eq!(
             t.tick(at),
             vec![Action::Stalled { wait: None }, Action::Connect]
+        );
+    }
+
+    /// Arrêt pendant qu'on parle : le texte provisoire devient la phrase, une
+    /// seule fois ; un tour sans texte disparaît.
+    #[test]
+    fn stopping_keeps_what_was_being_said() {
+        let now = Instant::now();
+        let mut t = Turns::default();
+        connect(&mut t, now);
+        t.audio(s(1.0), now);
+        t.message(Incoming::Final("Bonjour.".into()), now);
+        t.message(Incoming::Interim("ça va".into()), now);
+        assert_eq!(t.close(now), vec![Action::End]);
+        let out = t.flush();
+        assert!(
+            matches!(&out[..], [Action::Emit(SttEvent::Final { id: 0, text, end: Some(e), .. })]
+                if text.contains("Bonjour.") && text.contains("ça va") && *e == 1.0),
+            "{out:?}"
+        );
+        assert!(t.flush().is_empty() && t.is_empty());
+        t.start(s(2.0), now);
+        assert!(t.flush().is_empty() && t.is_empty());
+    }
+
+    /// Texte jamais venu après la fin du tour : le provisoire reste.
+    #[test]
+    fn a_turn_without_its_text_keeps_the_interim() {
+        let now = Instant::now();
+        let mut t = Turns::default();
+        connect(&mut t, now);
+        t.audio(s(1.0), now);
+        t.end(s(1.0), now);
+        t.heard();
+        t.message(Incoming::Interim("bonsoir".into()), now);
+        let out = t.tick(now + FINAL_TIMEOUT);
+        assert!(
+            matches!(&out[..], [Action::Emit(SttEvent::Final { text, .. }), ..] if text.contains("onsoir")),
+            "{out:?}"
+        );
+    }
+
+    /// Connexion perdue pendant un tour : ce qui était à l'écran sort encore
+    /// si Google ne répond plus jamais, et un nouveau texte le remplace.
+    #[test]
+    fn text_on_screen_survives_a_lost_connection() {
+        let now = Instant::now();
+        let mut t = Turns::default();
+        connect(&mut t, now);
+        t.audio(s(1.0), now);
+        t.message(Incoming::Final("Bonjour.".into()), now);
+        t.message(Incoming::Interim("ça va".into()), now);
+        t.lost(None);
+        t.lost(None);
+        let out = t.flush();
+        assert!(
+            matches!(&out[..], [Action::Emit(SttEvent::Final { text, .. })]
+                if text.matches("Bonjour.").count() == 1 && text.contains("ça va")),
+            "{out:?}"
+        );
+        connect_again(&mut t, now);
+        t.message(Incoming::Interim("ancien".into()), now);
+        t.lost(None);
+        t.connected(now);
+        t.message(Incoming::Final("Nouveau.".into()), now);
+        let out = t.flush();
+        assert!(
+            matches!(&out[..], [Action::Emit(SttEvent::Final { text, .. })]
+                if text == "Nouveau."),
+            "{out:?}"
+        );
+    }
+
+    fn connect_again(t: &mut Turns, now: Instant) {
+        t.start(s(2.0), now);
+        t.audio(s(2.0), now);
+        t.connected(now);
+    }
+
+    /// Rien en attente : l'arrêt ne fait pas patienter.
+    #[test]
+    fn finishing_an_idle_engine_is_immediate() {
+        let (events, received) = mpsc::channel();
+        let config = TranscribeConfig {
+            model: "modele".into(),
+            languages: Vec::new(),
+            smart: false,
+        };
+        let turns =
+            GeminiTurns::spawn("cle".into(), config, events, Arc::new(|| {})).expect("moteur");
+        turns.finish();
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
         );
     }
 }
