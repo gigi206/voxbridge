@@ -4,13 +4,17 @@
 //! Mutter ne tape correctement un keysym que s'il existe dans la disposition,
 //! et seulement aux niveaux 1 et 3 (spike S-h §7 : « ë » sorti en « $ »).
 //! On calcule donc soi-même touche, Maj et AltGr (niveau 3), ou une touche
-//! morte suivie de la lettre. La disposition est lue par XKB sur XWayland
-//! (x11rb, sans code `unsafe` ; spike S-h §18) ; les signes absents sont
+//! morte suivie de la lettre. La table des touches est lue par XKB sur
+//! XWayland (x11rb, sans code `unsafe` ; spike S-h §18), pour la disposition
+//! que GNOME applique ([`super::gnome_keyboard`]) ; les signes absents sont
 //! remplacés (’ → ', — → -), les autres signalés.
 
 use std::collections::HashMap;
 
-use x11rb::protocol::xkb::{ConnectionExt as _, ID, MapPart};
+use x11rb::protocol::xkb::{ConnectionExt as _, ID, MapPart, NameDetail};
+use x11rb::protocol::xproto::ConnectionExt as _;
+
+use super::gnome_keyboard;
 
 /// Masques X des modificateurs : Maj, Verr. Maj, Mod5 (niveau 3 : AltGr
 /// pour toutes les dispositions de xkeyboard-config).
@@ -71,8 +75,14 @@ pub struct Keymap {
 pub type KeyEvents = Vec<(u32, bool)>;
 
 impl Keymap {
-    /// Lit la disposition active sur XWayland (`DISPLAY`).
-    pub fn load() -> Result<Self, String> {
+    /// Lit la disposition active : la table des touches sur XWayland
+    /// (`DISPLAY`), la disposition choisie et le Verr. Maj chez GNOME.
+    pub async fn load() -> Result<Self, String> {
+        let layout = gnome_keyboard::active_layout().await;
+        Self::read(layout.as_deref(), gnome_keyboard::caps_lock())
+    }
+
+    fn read(layout: Option<&str>, caps: Option<bool>) -> Result<Self, String> {
         let colon = crate::i18n::colon();
         let (conn, _) = x11rb::connect(None).map_err(|e| format!("XWayland{colon}{e}"))?;
         let err = |e: &dyn std::fmt::Display| format!("XKB{colon}{e}");
@@ -123,7 +133,14 @@ impl Keymap {
             .map
             .syms_rtrn
             .ok_or(crate::i18n::tr!("dictation_keymap.xkb_symbols_missing"))?;
-        let group = usize::from(u8::from(state.group));
+        // Sans nom de GNOME, ou introuvable ici : le groupe de XWayland.
+        let named = layout.and_then(|layout| {
+            let names = conn.xkb_get_names(device, NameDetail::SYMBOLS);
+            let atom = names.ok()?.reply().ok()?.value_list.symbols_name?;
+            let symbols = conn.get_atom_name(atom).ok()?.reply().ok()?.name;
+            gnome_keyboard::group_of(&String::from_utf8_lossy(&symbols), layout)
+        });
+        let group = named.unwrap_or_else(|| usize::from(u8::from(state.group)));
         let mut keys = Vec::new();
         for (i, km) in syms.iter().enumerate() {
             let x_code = u32::from(reply.first_key_sym) + i as u32;
@@ -157,7 +174,7 @@ impl Keymap {
                 levels,
             });
         }
-        let caps_locked = u16::from(state.locked_mods) & 0x02 != 0;
+        let caps_locked = caps.unwrap_or_else(|| u16::from(state.locked_mods) & 0x02 != 0);
         Ok(Self::from_keys(&keys, caps_locked))
     }
 

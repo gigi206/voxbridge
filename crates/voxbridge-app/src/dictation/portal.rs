@@ -547,7 +547,7 @@ async fn type_text(
     guard: Option<Instant>,
     send: &impl Fn(PortalEvent),
 ) -> Result<(usize, Vec<char>), String> {
-    let keymap = Keymap::load()?;
+    let keymap = Keymap::load().await?;
     let (events, missing) = keymap.events(text);
     if events.is_empty() {
         return Ok((0, missing));

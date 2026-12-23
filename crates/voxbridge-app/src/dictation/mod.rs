@@ -5,6 +5,7 @@
 //! puis d'une correction facultative par un modèle texte, puis d'une
 //! traduction facultative sur cet ordinateur.
 
+mod gnome_keyboard;
 pub mod keymap;
 pub mod launcher;
 pub mod listeners;

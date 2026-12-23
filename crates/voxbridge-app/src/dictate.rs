@@ -80,7 +80,11 @@ pub struct DictateArgs {
 
 pub fn run(args: DictateArgs) -> Result<()> {
     if let Some(text) = &args.keys {
-        let map = Keymap::load().map_err(anyhow::Error::msg)?;
+        let map = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(Keymap::load())
+            .map_err(anyhow::Error::msg)?;
         let (events, missing) = map.events(text);
         let shown: Vec<String> = events
             .iter()
