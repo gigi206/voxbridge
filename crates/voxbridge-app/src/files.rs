@@ -5,6 +5,8 @@ use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use voxbridge_media::{Format, Writer};
+
 use crate::i18n::{colon, io_reason, tr};
 
 /// Dossier Documents, à défaut le dossier personnel.
@@ -35,6 +37,23 @@ pub(crate) fn save_new(
     let (mut file, path) = create_free(dir, stem, ext)?;
     match file.write_all(content.as_bytes()) {
         Ok(()) => Ok(path),
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            Err(file_error(&path, &e))
+        }
+    }
+}
+
+/// Fichier son neuf dans `dir`, sous un nom libre, prêt à recevoir la voix ;
+/// rien ne reste d'un fichier qui n'a pas pu commencer.
+pub(crate) fn create_sound(
+    dir: &Path,
+    stem: &str,
+    format: Format,
+) -> Result<(Writer, PathBuf), String> {
+    let (file, path) = create_free(dir, stem, format.extension())?;
+    match Writer::create(file, format) {
+        Ok(writer) => Ok((writer, path)),
         Err(e) => {
             let _ = std::fs::remove_file(&path);
             Err(file_error(&path, &e))

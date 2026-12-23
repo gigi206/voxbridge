@@ -22,7 +22,7 @@ use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use crate::analyze::{self, Job, Sound, Speakers};
 use crate::dictation::listeners::Listener;
-use crate::files::{create_free, file_error, save_new, writable};
+use crate::files::{create_sound, file_error, save_new, writable};
 use crate::flows::SharedPw;
 use crate::i18n::{colon, tr};
 use crate::reader::{Player, ReadSettings};
@@ -578,12 +578,7 @@ fn speak(
     let text: String = phrases.iter().map(|p| format!("{}\n", p.text)).collect();
     let mut file = if save {
         let dir = folder(setup)?;
-        let (file, path) = create_free(
-            dir,
-            &stem(&workflow.name, &setup.stamp),
-            setup.format.extension(),
-        )?;
-        let writer = Writer::create(file, setup.format).map_err(|e| file_error(&path, &e))?;
+        let (writer, path) = create_sound(dir, &stem(&workflow.name, &setup.stamp), setup.format)?;
         Some(VoiceFile {
             writer,
             path,
@@ -609,22 +604,28 @@ fn speak(
             if let Some(player) = &player {
                 player.push(rate, samples);
             }
-            file.as_mut()
-                .map_or(Ok(()), |file| file.write(rate, samples))
+            match (&mut file, &player) {
+                (Some(file), _) => file.write(rate, samples),
+                // Rien à enregistrer : la voix n'est demandée qu'à mesure
+                // qu'elle se joue.
+                (None, Some(player)) => player.wait_room(&stop),
+                (None, None) => Ok(()),
+            }
         },
     );
-    // Ce qui a été dit reste, même si la suite a échoué.
+    // Ce qui a été dit reste, même si la suite a échoué ; sans aucun son,
+    // aucun fichier.
     match file {
-        Some(file) if spoken.is_err() && file.rate == 0 => {
+        Some(file) if file.rate == 0 => {
             let _ = std::fs::remove_file(&file.path);
         }
         Some(file) => saved.push(file.finish()?),
         None => {}
     }
     // Ce qui est déjà reçu se lit jusqu'au bout, même si la suite a échoué.
-    let played = player.map_or(Ok(()), |player| player.finish(&stop));
-    spoken?;
-    played
+    // Une sortie perdue passe devant : c'est elle qui a arrêté la synthèse.
+    player.map_or(Ok(()), |player| player.finish(&stop))?;
+    spoken
 }
 
 /// Voix écrite au fil de l'eau ; un relais peut en changer la fréquence.
@@ -863,6 +864,79 @@ mod tests {
         assert_eq!(done.copy.as_deref(), Some("Bonjour."));
         assert_eq!(done.saved, [dir.join("essai-d.txt")]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Arrêté avant le premier son : aucun fichier vide n'est laissé ni
+    /// annoncé.
+    #[test]
+    fn stopping_before_the_voice_leaves_no_file() {
+        use crate::services::http::testing::{http, serve_after};
+        use voxbridge_core::config::{Capability, ServiceModel, TriageProtocol};
+        use voxbridge_core::workflow::Source;
+
+        // Une réponse lente et sans son : « Arrêter » passe avant.
+        let (url, requests) = serve_after(
+            vec![http("200 OK", "content-type: audio/pcm\r\n", "")],
+            Duration::from_secs(1),
+        );
+        let dir = std::env::temp_dir().join(format!("voxbridge-silent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = ServiceConfig {
+            id: "s".into(),
+            name: "essai".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: url,
+            models: vec![ServiceModel {
+                id: "m".into(),
+                capability: Capability::Speech,
+                voices: vec!["v".into()],
+                ..ServiceModel::default()
+            }],
+            keyless: true,
+        };
+        let pick = catalog::Pick::new(EngineId::Service("s".into()), Some("m".into()));
+        let workflow = Workflow {
+            id: "w".into(),
+            name: "essai".into(),
+            source: Source::Text,
+            language: Lang::new("fr-FR"),
+            outputs: vec![Output::SaveSound],
+            steps: vec![Step::new(Kind::Speak, pick)],
+        };
+        let setup = Setup {
+            services: vec![service],
+            speakers_gpu: false,
+            output: None,
+            folder: Some(dir.clone()),
+            format: Format::Flac,
+            stamp: "d".into(),
+            pw: None,
+            words: Vec::new(),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut saved = Vec::new();
+        std::thread::scope(|scope| {
+            let stopper = &cancel;
+            scope.spawn(move || {
+                // La demande est partie : on arrête pendant qu'elle attend.
+                let _ = requests.recv_timeout(Duration::from_secs(10));
+                stopper.store(true, Ordering::Relaxed);
+            });
+            speak(
+                &workflow,
+                &workflow.steps[0],
+                &workflow.language,
+                &[phrase(None, None, "Bonjour.")],
+                &setup,
+                &cancel,
+                &|_| {},
+                &mut saved,
+            )
+            .unwrap();
+        });
+        assert!(saved.is_empty(), "{saved:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

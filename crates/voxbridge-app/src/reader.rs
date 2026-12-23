@@ -37,7 +37,7 @@ use crate::services::audio::AudioService;
 
 /// Ring du flux PipeWire : 10 s.
 const RING_SECONDS: usize = 10;
-/// Audio d'avance au-delà duquel le morceau suivant attend.
+/// Audio d'avance au-delà duquel la demande suivante attend.
 const AHEAD: Duration = Duration::from_secs(60);
 /// Essais d'un morceau refusé pour quota.
 const QUOTA_ATTEMPTS: u32 = 4;
@@ -618,6 +618,24 @@ impl Player {
         }
     }
 
+    /// Retient celui qui produit la voix tant qu'il reste plus que le ring à
+    /// jouer (l'avance de la synthèse, elle, reste chez lui), ou jusqu'à ce
+    /// que `stop` le dise. Erreur : la sortie ne joue plus, [`Self::finish`]
+    /// dit pourquoi.
+    pub(crate) fn wait_room(&self, stop: &dyn Fn() -> bool) -> Result<(), String> {
+        let room = Duration::from_secs(RING_SECONDS as u64);
+        while !stop() {
+            if self.join.as_ref().is_none_or(JoinHandle::is_finished) {
+                return Err(tr!("reader.the_output_no_longer_plays").to_owned());
+            }
+            if ahead(&self.shared) <= room {
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
+        Ok(())
+    }
+
     /// Attend la fin de la lecture, ou la coupe dès que `stop` le dit.
     pub(crate) fn finish(mut self, stop: &dyn Fn() -> bool) -> Result<(), String> {
         self.blocks = None;
@@ -711,19 +729,25 @@ fn synthesize(
         }
     }
     for (i, chunk) in chunks.iter().enumerate() {
-        while ahead(shared) > AHEAD {
-            if !wait(Duration::from_millis(500), &shared.cancel) {
-                return Ok(());
-            }
-        }
-        send(ReaderEvent::Chunk {
-            index: i + 1,
-            total: chunks.len(),
-        });
         // Le passage, en autant de demandes que la voix en veut ; un relais
         // reprend au morceau refusé, avec tout ce qui le suit.
         let mut rest = chunk.as_str();
+        let mut announced = false;
         while !rest.is_empty() {
+            // Avant chaque demande : ce qui est demandé d'avance est perdu si
+            // l'on arrête.
+            while ahead(shared) > AHEAD {
+                if !wait(Duration::from_millis(500), &shared.cancel) {
+                    return Ok(());
+                }
+            }
+            if !announced {
+                announced = true;
+                send(ReaderEvent::Chunk {
+                    index: i + 1,
+                    total: chunks.len(),
+                });
+            }
             let (part, after) = split_head(rest, voices[at].max_chars());
             let before = shared.voiced.load(Ordering::Relaxed);
             let failed = match &voices[at] {
@@ -1268,6 +1292,47 @@ mod tests {
         };
         assert!(read("Bonjour.").unwrap_err().contains("essai"));
         assert_eq!(read("…"), Ok(()));
+    }
+
+    /// Tant que rien n'est joué, les demandes s'arrêtent à l'avance permise,
+    /// même à l'intérieur d'un passage.
+    #[test]
+    fn requests_wait_for_what_is_already_voiced() {
+        use crate::services::http::testing::{http, serve};
+
+        // Chaque réponse : 100 s de son.
+        let long = http(
+            "200 OK",
+            "content-type: audio/pcm\r\n",
+            vec![0u8; TTS_RATE as usize * 2 * 100],
+        );
+        let (url, requests) = serve(vec![long; 3]);
+        let settings = ReadSettings {
+            voices: vec![ReadVoice::Service(ServiceVoice {
+                id: "essai".into(),
+                address: url,
+                model: "tts".into(),
+                voice: "nova".into(),
+                name: "essai".into(),
+                keyless: true,
+            })],
+            output: None,
+            chunk_chars: tts::MAX_CHUNK_CHARS,
+            words: Vec::new(),
+        };
+        // Un passage de trois demandes.
+        let chunks = ["Une phrase. ".repeat(200).trim().to_owned()];
+        let shared = Arc::new(Shared::default());
+        let (blocks, _queued) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let (shared, settings, chunks) = (&shared, &settings, &chunks);
+            let synth =
+                scope.spawn(move || synthesize(None, chunks, settings, shared, &blocks, &|_| {}));
+            assert!(requests.recv_timeout(Duration::from_secs(10)).is_ok());
+            assert!(requests.recv_timeout(Duration::from_secs(1)).is_err());
+            shared.cancel.store(true, Ordering::Relaxed);
+            assert_eq!(synth.join().expect("synthèse"), Ok(()));
+        });
     }
 
     #[test]

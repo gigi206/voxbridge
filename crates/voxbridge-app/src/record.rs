@@ -15,7 +15,7 @@ use voxbridge_core::stt::STT_RATE;
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_media::{Format, RECORD_RATE, Writer};
 
-use crate::files::{create_free, documents, file_error};
+use crate::files::{create_sound, documents, file_error};
 use crate::flows::SharedPw;
 use crate::i18n::{self, tr, tr_all};
 use crate::subtitles::Source;
@@ -456,14 +456,12 @@ impl Recorder {
 
     fn open(&self, sounds: &dyn Sounds, wanted: &Wanted, origin: Instant) -> Result<Track, String> {
         let stem = format!("{}-{}", self.stem, file_label(&wanted.label));
-        let (file, path) = create_free(&self.folder, &stem, self.format.extension())?;
+        let (writer, path) = create_sound(&self.folder, &stem, self.format)?;
         // Rien ne reste d'un fichier qui n'a pas commencé.
         let dropped = |e: String, path: &Path| {
             let _ = std::fs::remove_file(path);
             e
         };
-        let writer =
-            Writer::create(file, self.format).map_err(|e| dropped(file_error(&path, &e), &path))?;
         let (producer, input) = rtrb::RingBuffer::new(RECORD_RATE as usize * RING_SECS);
         let release = sounds
             .capture(&wanted.source, producer)
