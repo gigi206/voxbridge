@@ -1497,21 +1497,21 @@ impl VoxApp {
         format!("s{n:x}")
     }
 
-    /// « Retirer le service ? » : sa clé quitte le trousseau ; le tri et
-    /// l'assistant qui s'en servent gardent leur choix et disent pourquoi il
-    /// ne peut plus servir.
+    /// « Retirer le service ? » : sa clé, s'il en a une, quitte le
+    /// trousseau ; le tri et l'assistant qui s'en servent gardent leur choix
+    /// et disent pourquoi il ne peut plus servir.
     pub(super) fn service_remove_modal(&mut self, ctx: &egui::Context) {
         let id = match self.services_ui.remove.clone() {
             None => return,
             Some(Declared::Gemini) => return self.gemini_remove_modal(ctx),
             Some(Declared::Service(id)) => id,
         };
-        let Some(name) = self
+        let Some((name, keyless)) = self
             .cfg
             .services
             .iter()
             .find(|s| s.id == id)
-            .map(|s| s.name.clone())
+            .map(|s| (s.name.clone(), s.keyless))
         else {
             self.services_ui.remove = None;
             return;
@@ -1542,11 +1542,12 @@ impl VoxApp {
             &tr!("options.remove"),
             tr!("common.remove"),
             |ui| {
-                kit::modal_text(
-                    ui,
-                    tr!("options.the_service_disappears_from_the_list"),
-                    false,
-                );
+                let gone = if keyless {
+                    tr!("options.the_service_disappears")
+                } else {
+                    tr!("options.the_service_disappears_from_the_list")
+                };
+                kit::modal_text(ui, gone, false);
                 if used {
                     warn(ui, tr!("options.triage_uses_it_your_choice_will"));
                 }
@@ -1568,7 +1569,6 @@ impl VoxApp {
             },
         );
         if answer == Some(true) {
-            let keyless = self.cfg.services.iter().any(|s| s.id == id && s.keyless);
             match secrets::delete_service_key(&id) {
                 // Sans clé, rien à effacer : un trousseau absent ne le garde pas.
                 Err(e) if !keyless => {
