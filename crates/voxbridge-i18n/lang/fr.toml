@@ -96,6 +96,7 @@ this_computer = "Cet ordinateur"
 [analyze]
 the_chosen_transcription_no_longer_answers = "L'écoute choisie ne répond plus"
 sentences_not_transcribed = "Phrases non transcrites : {lost}."
+speakers_not_followed_to_the_end = "suivi des voix arrêté avant la fin du son : les dernières phrases n'ont pas d'interlocuteur"
 
 [assistant_local_server]
 no_nvidia_card_seen_nvidia_smi = "aucune carte NVIDIA vue (nvidia-smi absent)"

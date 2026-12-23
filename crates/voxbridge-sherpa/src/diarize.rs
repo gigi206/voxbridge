@@ -86,25 +86,40 @@ impl Diarizer {
 
     /// Fin du flux : dernières nouvelles, attendues `limit` au plus.
     pub fn finish(&mut self, limit: Duration) -> Vec<Heard> {
-        self.finish_unless(limit, || false)
+        self.finish_unless(limit, || false).0
     }
 
     /// Comme [`Self::finish`], abandonné dès que `stop` le dit (le thread
-    /// s'arrête quand `self` est lâché).
-    pub fn finish_unless(&mut self, limit: Duration, stop: impl Fn() -> bool) -> Vec<Heard> {
+    /// s'arrête quand `self` est lâché). `false` : abandonné ou délai passé,
+    /// la fin du flux n'a pas été suivie.
+    pub fn finish_unless(
+        &mut self,
+        limit: Duration,
+        stop: impl Fn() -> bool,
+    ) -> (Vec<Heard>, bool) {
         self.audio = None;
-        let deadline = Instant::now() + limit;
-        let mut out = Vec::new();
-        while !stop() {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.heard.recv_timeout(left.min(STOP_CHECK)) {
-                Ok(heard) => out.push(heard),
-                Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {}
-                Err(_) => break,
-            }
-        }
-        out
+        collect(&self.heard, limit, stop)
     }
+}
+
+/// Nouvelles jusqu'à la fin du thread (`true`), au plus `limit`.
+fn collect(
+    heard: &mpsc::Receiver<Heard>,
+    limit: Duration,
+    stop: impl Fn() -> bool,
+) -> (Vec<Heard>, bool) {
+    let deadline = Instant::now() + limit;
+    let mut out = Vec::new();
+    while !stop() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match heard.recv_timeout(left.min(STOP_CHECK)) {
+            Ok(news) => out.push(news),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return (out, true),
+            Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+        }
+    }
+    (out, false)
 }
 
 impl Drop for Diarizer {
@@ -204,5 +219,21 @@ fn run(
         if ended {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un suivi qui n'a pas fini dans le temps le dit.
+    #[test]
+    fn news_cut_short_is_told_apart_from_the_end() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Heard::Notice("a".into())).unwrap();
+        let (got, whole) = collect(&rx, Duration::from_millis(20), || false);
+        assert_eq!((got.len(), whole), (1, false));
+        drop(tx);
+        assert!(collect(&rx, Duration::from_millis(20), || false).1);
     }
 }

@@ -96,6 +96,7 @@ this_computer = "Dieser Rechner"
 [analyze]
 the_chosen_transcription_no_longer_answers = "Die gewählte Erkennung antwortet nicht mehr"
 sentences_not_transcribed = "Nicht transkribierte Sätze: {lost}."
+speakers_not_followed_to_the_end = "Stimmverfolgung vor Ende der Aufnahme abgebrochen: die letzten Sätze haben keinen Sprecher"
 
 [assistant_local_server]
 no_nvidia_card_seen_nvidia_smi = "keine NVIDIA-Karte erkannt (nvidia-smi fehlt)"

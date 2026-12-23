@@ -33,8 +33,12 @@ use crate::subtitles::local_translation::LocalTranslator;
 
 /// Lots de suite non transcrits avant d'abandonner (service en panne).
 const GIVE_UP: usize = 3;
-/// Le suivi précis des voix lit tout le fichier ; au plus ce temps.
-const SPEAKERS_LIMIT: Duration = Duration::from_secs(1800);
+/// Le suivi précis des voix lit tout le fichier ; au plus ce temps, plus
+/// [`SPEAKERS_PER_SOUND`] fois la durée du son.
+const SPEAKERS_LIMIT: Duration = Duration::from_secs(600);
+/// Sur le processeur, le suivi prend presque le temps du son : de la marge
+/// pour une machine plus lente.
+const SPEAKERS_PER_SOUND: u32 = 3;
 /// Dernières traductions attendues, au plus.
 const TRANSLATION_LIMIT: Duration = Duration::from_secs(600);
 
@@ -136,6 +140,11 @@ fn seconds(sample: usize) -> f64 {
     sample as f64 / f64::from(STT_RATE)
 }
 
+/// Temps laissé au suivi des voix pour un son de `samples` échantillons.
+fn speakers_limit(samples: usize) -> Duration {
+    SPEAKERS_LIMIT + SPEAKERS_PER_SOUND * Duration::from_secs_f64(seconds(samples))
+}
+
 /// Réunit en un les sons de `voice`, qui commencent ensemble.
 fn mix(sounds: &mut Vec<(Voice, Vec<f32>)>, voice: Voice) {
     let Some(first) = sounds.iter().position(|(v, _)| *v == voice) else {
@@ -176,9 +185,15 @@ fn tell_apart(
             }
             let mut turns = Turns::default();
             let cancelled = || cancel.load(Ordering::Relaxed);
-            let news = diarizer.finish_unless(SPEAKERS_LIMIT, cancelled);
+            let limit = speakers_limit(read.samples.len());
+            let (news, whole) = diarizer.finish_unless(limit, cancelled);
             if cancelled() {
                 return Ok(());
+            }
+            if !whole {
+                report(Progress::Notice(
+                    tr!("analyze.speakers_not_followed_to_the_end").into(),
+                ));
             }
             let (spans, notices, _) = heard(news, &mut turns);
             notices
@@ -578,6 +593,13 @@ mod tests {
                 ("trois", Some("trois")),
             ]
         );
+    }
+
+    #[test]
+    fn the_time_left_to_speaker_tracking_grows_with_the_sound() {
+        let hour = 3600 * STT_RATE as usize;
+        assert_eq!(speakers_limit(0), SPEAKERS_LIMIT);
+        assert!(speakers_limit(2 * hour) > Duration::from_secs(2 * 3600));
     }
 
     #[test]

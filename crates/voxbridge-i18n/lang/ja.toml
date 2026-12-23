@@ -98,6 +98,7 @@ this_computer = "このパソコン"
 [analyze]
 the_chosen_transcription_no_longer_answers = "選択した文字起こしが応答しなくなりました"
 sentences_not_transcribed = "文字起こしできなかった文：{lost}。"
+speakers_not_followed_to_the_end = "話者の追跡は音声の最後まで終わりませんでした。最後の文には話者がありません"
 
 [assistant_local_server]
 no_nvidia_card_seen_nvidia_smi = "NVIDIAカードが見つかりません（nvidia-smiがありません）"
