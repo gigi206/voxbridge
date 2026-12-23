@@ -1417,6 +1417,7 @@ translated_on_this_computer_hy_mt3 = ", auf diesem Rechner übersetzt (Hy-MT3)"
 gemini_unavailable_takes_over = "Gemini nicht verfügbar ({e}): {name} übernimmt{rest}"
 gemini_translation = "Gemini (Übersetzung)"
 gemini_stopped_takes_over = "Gemini beendet ({error}): {name} übernimmt{rest}"
+local_stopped_takes_over = "{error}: {name} übernimmt{rest}"
 backup = "{error}; Ersatz: {relay_error}"
 no_silero_detector = "Silero-Detektor fehlt: Gemini teilt die Sprache selbst auf (weniger zuverlässig, wenn ohne Pause gesprochen wird)"
 

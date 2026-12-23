@@ -1419,6 +1419,7 @@ translated_on_this_computer_hy_mt3 = "、このパソコンで翻訳（Hy-MT3）
 gemini_unavailable_takes_over = "Geminiを利用できません（{e}）。{name}に切り替え{rest}"
 gemini_translation = "Gemini（翻訳）"
 gemini_stopped_takes_over = "Geminiが停止しました（{error}）。{name}に切り替え{rest}"
+local_stopped_takes_over = "{error}。{name}に切り替え{rest}"
 backup = "{error}、予備：{relay_error}"
 no_silero_detector = "Silero検出器がないため、Geminiが自分で区切ります（間を置かずに話すと精度が下がります）"
 

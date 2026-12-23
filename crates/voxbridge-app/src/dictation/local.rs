@@ -40,11 +40,10 @@ impl LocalEngine {
                 let worker = CohereWorker::spawn(
                     installed(AsrModel::Cohere)?.join(asr::COHERE.0),
                     asr::cohere_threads(),
-                )
-                .map_err(|e| e.to_string())?;
+                )?;
                 // Le modèle se charge au premier travail : une seconde de silence.
                 worker
-                    .submit(vec![0.0; STT_RATE as usize], "fr", true)
+                    .submit(vec![0.0; STT_RATE as usize], "fr")
                     .recv()
                     .map_err(|_| local::cohere_stopped())??;
                 LocalEngine::Cohere { worker, silero }
@@ -88,7 +87,7 @@ impl LocalEngine {
                         let range = phrases[i].clone();
                         let heard = surroundings(phrases, i, samples.len());
                         let text = worker
-                            .submit(samples[heard].to_vec(), &lang, true)
+                            .submit(samples[heard].to_vec(), &lang)
                             .recv()
                             .map_err(|_| local::cohere_stopped())??;
                         Ok((range, text))
@@ -134,14 +133,6 @@ impl LocalEngine {
             utterance.push(chunk);
         }
         utterance.finish()
-    }
-}
-
-impl Drop for LocalEngine {
-    fn drop(&mut self) {
-        if let LocalEngine::Cohere { worker, .. } = self {
-            worker.stop();
-        }
     }
 }
 

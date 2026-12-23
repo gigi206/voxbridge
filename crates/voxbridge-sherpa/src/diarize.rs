@@ -17,7 +17,8 @@ use transcribe_cpp::{
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::STT_RATE;
 
-use crate::{asr, gate};
+use crate::asr;
+use crate::gate::{self, Gated};
 
 const THREADS: i32 = 4;
 const SAMPLES_PER_MS: usize = STT_RATE as usize / 1000;
@@ -150,7 +151,7 @@ fn run(
 ) -> Result<(), String> {
     asr::cpu_supported()?;
     let on_gpu = gpu.then(|| load(file, Backend::Cuda));
-    let mut session = match on_gpu {
+    let mut session = Gated::new(match on_gpu {
         Some(Ok(session)) => session,
         other => {
             if let Some(Err(e)) = other {
@@ -160,7 +161,7 @@ fn run(
             }
             load(file, Backend::Cpu)?
         }
-    };
+    });
     let options = DiarizeOptions {
         family: Some(DiarizeExtension::Nemotron3Diar(
             Nemotron3DiarDiarizeOptions {
@@ -168,10 +169,10 @@ fn run(
             },
         )),
     };
-    let mut stream = {
+    let mut stream = Gated::new({
         let _busy = gate::enter();
         session.stream(&options).map_err(|e| e.to_string())?
-    };
+    });
     let mut upto = 0usize;
     loop {
         let first = input.recv();

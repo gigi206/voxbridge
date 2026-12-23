@@ -152,10 +152,9 @@ impl Hearing {
         let nano = installed(AsrModel::CohereNano)?.join(asr::COHERE_NANO.0);
         let last = installed(AsrModel::Cohere)?.join(asr::COHERE.0);
         let vad = subtitle_vad()?;
-        let spawn = |file, threads| CohereWorker::spawn(file, threads).map_err(|e| e.to_string());
         let models = SubtitleModels::Cohere {
-            nano: spawn(nano, asr::NANO_THREADS)?,
-            last: spawn(last, asr::cohere_threads())?,
+            nano: CohereWorker::spawn(nano, asr::NANO_THREADS)?,
+            last: CohereWorker::spawn(last, asr::cohere_threads())?,
         };
         Ok(Engine::Local(
             Box::new(LocalSubtitles::new(models, vad, &lang)),
@@ -225,6 +224,16 @@ impl Engine {
             Engine::Turns(..) | Engine::Gemini(..) => "Gemini",
             Engine::Translate(_) => tr!("subtitles_listening.gemini_translation"),
             Engine::Local(_, name) => name,
+        }
+    }
+
+    /// Modèle de cet ordinateur qui écoute, s'il y en a un.
+    fn local_kind(&self) -> Option<LocalAsr> {
+        match self {
+            Engine::Local(_, name) => [LocalAsr::Nemotron, LocalAsr::Cohere]
+                .into_iter()
+                .find(|kind| kind.name() == *name),
+            _ => None,
         }
     }
 
@@ -1063,16 +1072,25 @@ impl Core {
                 lane.write(lane_text, at_origin, self.t0.elapsed().as_secs_f64());
             }
             if let Some(error) = failed {
-                // Gemini arrêté : relais local, segments numérotés à la suite.
-                let relay = (engine.local().is_none() && self.hearing.fallback)
-                    .then(|| self.hearing.relay());
+                // Gemini arrêté : relais local. Cohere, ce relais, illisible :
+                // Nemotron. Segments numérotés à la suite.
+                let after_gemini = self.hearing.engine == SubtitleEngine::Gemini;
+                let (relay, stopped) = match engine.local_kind() {
+                    None => (self.hearing.fallback.then(|| self.hearing.relay()), false),
+                    Some(LocalAsr::Cohere) if after_gemini => (Some(self.hearing.nemotron()), true),
+                    Some(_) => (None, true),
+                };
                 match relay {
                     Some(Ok(local)) => {
                         engine = local;
                         self.engine_from = fed;
                         self.id_base = self.next_id;
                         let (name, rest) = (engine.name(), self.hearing.untranslated());
-                        self.notice(tr!("subtitles_listening.gemini_stopped_takes_over"));
+                        self.notice(if stopped {
+                            tr!("subtitles_listening.local_stopped_takes_over")
+                        } else {
+                            tr!("subtitles_listening.gemini_stopped_takes_over")
+                        });
                         self.engine_started(&mut engine, &mut Vec::new());
                     }
                     Some(Err(relay_error)) => {

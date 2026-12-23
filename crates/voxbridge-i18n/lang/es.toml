@@ -1417,6 +1417,7 @@ translated_on_this_computer_hy_mt3 = ", traducido en este equipo (Hy-MT3)"
 gemini_unavailable_takes_over = "Gemini no disponible ({e}): {name} toma el relevo{rest}"
 gemini_translation = "Gemini (traducción)"
 gemini_stopped_takes_over = "Gemini se ha detenido ({error}): {name} toma el relevo{rest}"
+local_stopped_takes_over = "{error}: {name} toma el relevo{rest}"
 backup = "{error}; reserva: {relay_error}"
 no_silero_detector = "falta el detector Silero: Gemini divide el habla por sí mismo (menos fiable cuando se habla sin pausas)"
 

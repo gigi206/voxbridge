@@ -271,6 +271,16 @@ pub enum SubtitleModels {
     },
 }
 
+impl SubtitleModels {
+    /// Pourquoi un de ses modèles n'a pas pu être chargé.
+    fn failure(&self) -> Option<&str> {
+        match self {
+            SubtitleModels::Nemotron(_) => None,
+            SubtitleModels::Cohere { nano, last } => last.failure().or_else(|| nano.failure()),
+        }
+    }
+}
+
 /// Segment en cours.
 enum LiveSegment {
     Nemotron(NemotronStream),
@@ -328,7 +338,7 @@ impl Redecoded {
         if self.reply.is_none() && fed >= self.asked + REDECODE {
             self.asked = fed;
             let audio = recent.range(self.start..fed);
-            self.reply = Some(self.worker.submit(audio, &self.lang, false));
+            self.reply = Some(self.worker.submit(audio, &self.lang));
         }
     }
 }
@@ -353,6 +363,8 @@ pub struct LocalSubtitles {
     uncut: VecDeque<Ended>,
     pending: VecDeque<Pending>,
     limits: PhraseLimits,
+    /// Un modèle illisible a été dit.
+    reported: bool,
 }
 
 impl LocalSubtitles {
@@ -372,6 +384,7 @@ impl LocalSubtitles {
             uncut: VecDeque::new(),
             pending: VecDeque::new(),
             limits: SUBTITLE_LIMITS,
+            reported: false,
         }
     }
 
@@ -574,7 +587,7 @@ impl LocalSubtitles {
             };
             parts.push(Part {
                 id,
-                reply: last.submit(self.recent.range(from..to), &self.lang, false),
+                reply: last.submit(self.recent.range(from..to), &self.lang),
                 range,
                 result: None,
             });
@@ -582,7 +595,8 @@ impl LocalSubtitles {
         self.pending.push_back(Pending { segment, parts });
     }
 
-    /// Audio du flux (16 kHz) ; renvoie partiels et finals.
+    /// Audio du flux (16 kHz) ; renvoie partiels et finals. Un modèle qui
+    /// n'a pas pu être chargé est dit une fois ([`SttEvent::Failed`]).
     pub fn push(&mut self, samples: &[f32]) -> Vec<SttEvent> {
         self.recent.push(samples);
         let mut windows = Vec::new();
@@ -596,6 +610,12 @@ impl LocalSubtitles {
             self.cut_long(usize::MAX, &mut out);
         }
         out.extend(self.poll());
+        if !self.reported
+            && let Some(error) = self.models.failure()
+        {
+            self.reported = true;
+            out.push(SttEvent::Failed(error.to_owned()));
+        }
         out
     }
 
@@ -851,15 +871,6 @@ fn written(id: u64, text: String, range: &Range<usize>, provisional: bool) -> St
 
 /// Les modèles Cohere vivent dans leur thread : sans cet arrêt, ils
 /// garderaient leur mémoire après les sous-titres.
-impl Drop for LocalSubtitles {
-    fn drop(&mut self) {
-        if let SubtitleModels::Cohere { nano, last } = &self.models {
-            nano.stop();
-            last.stop();
-        }
-    }
-}
-
 /// Texte définitif d'un segment (Cohere, ou le direct si Cohere échoue).
 fn definitive(p: Pending) -> Vec<SttEvent> {
     let mut out = Vec::new();
@@ -932,7 +943,7 @@ impl CohereDictation {
         }
         if self.speech {
             let chunk = self.audio.range(self.boundary..at);
-            self.jobs.push(self.cohere.submit(chunk, &self.lang, true));
+            self.jobs.push(self.cohere.submit(chunk, &self.lang));
         }
         self.boundary = at;
         self.speech = self.vad.speaking();

@@ -79,6 +79,39 @@ pub(crate) fn enter() -> Busy<'static> {
     GATE.enter()
 }
 
+/// Objet d'une bibliothèque native (modèle, session, flux) détruit sous la
+/// garde : ses destructeurs ne courent jamais avec ceux de la sortie (si
+/// elle a commencé, le fil se gare et rien n'est détruit). Jamais lâché sous
+/// un autre [`enter`].
+pub(crate) struct Gated<T>(Option<T>);
+
+impl<T> Gated<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(Some(value))
+    }
+}
+
+impl<T> std::ops::Deref for Gated<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.0.as_ref().expect("présent jusqu'à la destruction")
+    }
+}
+
+impl<T> std::ops::DerefMut for Gated<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0.as_mut().expect("présent jusqu'à la destruction")
+    }
+}
+
+impl<T> Drop for Gated<T> {
+    fn drop(&mut self) {
+        let _busy = enter();
+        self.0 = None;
+    }
+}
+
 /// Avant la sortie du processus : attend (au plus `limit`) qu'aucun fil ne
 /// soit dans onnxruntime ; ceux qui voudraient y entrer ensuite restent
 /// arrêtés. Faux si la limite est atteinte. Plusieurs fils peuvent l'appeler

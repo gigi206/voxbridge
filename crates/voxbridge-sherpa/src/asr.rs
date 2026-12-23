@@ -6,11 +6,10 @@
 //! Hugging Face de transcribe.cpp. Choix et mesures : spike S-h §10-13 ;
 //! TitaNet : spike S-j.
 
-use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
 
 use sherpa_onnx::{
     LinearResampler, OnlineRecognizer, OnlineRecognizerConfig, OnlineStream,
@@ -22,10 +21,9 @@ use transcribe_cpp::{
 };
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::STT_RATE;
-use voxbridge_core::sync::LockExt as _;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
-use crate::gate;
+use crate::gate::{self, Gated};
 
 const RELEASE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/";
 
@@ -378,7 +376,7 @@ fn word_starts(text: &str, tokens: &[String], times: &[f32]) -> Vec<(usize, f32)
 
 /// Cohere Transcribe 2.0 (2B ou Nano) : un énoncé entier à la fois.
 pub struct Cohere {
-    session: Session,
+    session: Gated<Session>,
 }
 
 impl Cohere {
@@ -401,7 +399,9 @@ impl Cohere {
                     ..Default::default()
                 })
             })
-            .map(|session| Self { session })
+            .map(|session| Self {
+                session: Gated::new(session),
+            })
             .map_err(|e| {
                 let file = file.display();
                 tr!("sherpa_asr.cohere_unreadable")
@@ -465,83 +465,81 @@ struct Job {
     reply: mpsc::Sender<Result<String, String>>,
 }
 
-#[derive(Default)]
-struct Queue {
-    jobs: VecDeque<Job>,
-    stop: bool,
+/// Cohere dans son propre fil : la dictée et les sous-titres ont chacun le
+/// leur. Le dernier exemplaire lâché, le fil finit son travail en cours,
+/// abandonne les autres et libère le modèle.
+#[derive(Clone)]
+pub struct CohereWorker(Arc<Handle>);
+
+struct Handle {
+    jobs: mpsc::Sender<Job>,
+    /// Plus personne ne lira les textes en attente.
+    abandoned: Arc<AtomicBool>,
+    /// Pourquoi le modèle n'a pas pu être chargé, dès que c'est su.
+    failure: Arc<OnceLock<String>>,
 }
 
-/// Cohere dans un thread unique, partagé par la dictée et les sous-titres :
-/// un travail urgent (dictée) passe devant les autres.
-#[derive(Clone)]
-pub struct CohereWorker {
-    queue: Arc<(Mutex<Queue>, Condvar)>,
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.abandoned.store(true, Ordering::Relaxed);
+    }
 }
 
 impl CohereWorker {
-    /// Charge le modèle dans son thread (1,6 Go de mémoire au travail ; le
+    /// Charge le modèle dans son fil (1,6 Go de mémoire au travail ; le
     /// fichier est lu au premier énoncé, ≈ 1 s de plus à froid) ; les travaux
-    /// soumis entre-temps attendent.
-    pub fn spawn(file: PathBuf, threads: i32) -> std::io::Result<Self> {
-        let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
-        let q = queue.clone();
+    /// soumis entre-temps attendent. Un processeur qui ne convient pas est dit
+    /// ici, un modèle illisible par [`Self::failure`].
+    pub fn spawn(file: PathBuf, threads: i32) -> Result<Self, String> {
+        cpu_supported()?;
+        let (jobs, queue) = mpsc::channel::<Job>();
+        let abandoned = Arc::<AtomicBool>::default();
+        let failure = Arc::<OnceLock<String>>::default();
+        let (stop, report) = (abandoned.clone(), failure.clone());
         std::thread::Builder::new()
             .name("cohere".into())
             .spawn(move || {
                 let mut model = Cohere::load(&file, threads);
-                loop {
-                    let job = {
-                        let (lock, wake) = &*q;
-                        let mut queue = lock.locked();
-                        loop {
-                            if queue.stop {
-                                return;
-                            }
-                            if let Some(job) = queue.jobs.pop_front() {
-                                break job;
-                            }
-                            queue = wake.wait(queue).unwrap_or_else(|e| e.into_inner());
-                        }
-                    };
+                if let Err(e) = &model {
+                    let _ = report.set(e.clone());
+                }
+                // La file fermée avec le fil (même par une panique) ferme les
+                // réponses attendues : personne n'attend sans fin.
+                for job in queue {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let result = match &mut model {
                         Ok(model) => model.transcribe(&job.samples, &job.lang),
                         Err(e) => Err(e.clone()),
                     };
                     let _ = job.reply.send(result);
                 }
-            })?;
-        Ok(Self { queue })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self(Arc::new(Handle {
+            jobs,
+            abandoned,
+            failure,
+        })))
     }
 
     /// Soumet un énoncé ; le texte arrive sur le récepteur rendu.
-    pub fn submit(
-        &self,
-        samples: Vec<f32>,
-        lang: &str,
-        urgent: bool,
-    ) -> mpsc::Receiver<Result<String, String>> {
+    pub fn submit(&self, samples: Vec<f32>, lang: &str) -> mpsc::Receiver<Result<String, String>> {
         let (reply, rx) = mpsc::channel();
-        let job = Job {
+        // Fil arrêté : la réponse, lâchée ici, se ferme aussitôt.
+        let _ = self.0.jobs.send(Job {
             samples,
             lang: lang.to_owned(),
             reply,
-        };
-        let (lock, wake) = &*self.queue;
-        let mut queue = lock.locked();
-        if urgent {
-            queue.jobs.push_front(job);
-        } else {
-            queue.jobs.push_back(job);
-        }
-        wake.notify_one();
+        });
         rx
     }
 
-    /// Arrête le thread après le travail en cours (les autres sont abandonnés).
-    pub fn stop(&self) {
-        let (lock, wake) = &*self.queue;
-        lock.locked().stop = true;
-        wake.notify_one();
+    /// Pourquoi le modèle n'a pas pu être chargé ; rien tant que le
+    /// chargement n'a pas échoué.
+    pub fn failure(&self) -> Option<&str> {
+        self.0.failure.get().map(String::as_str)
     }
 }
 
@@ -669,6 +667,39 @@ mod tests {
         assert_eq!(words[2].1, 0.5);
         // Texte différent des morceaux : on ne coupe pas.
         assert!(word_starts("On n’a jamais,", &tokens, &times).is_empty());
+    }
+
+    /// Un modèle illisible est dit, ses travaux échouent sans attendre, et
+    /// son fil s'arrête avec le dernier exemplaire.
+    #[test]
+    fn an_unreadable_cohere_is_said_and_its_thread_ends() {
+        let threads = || {
+            std::fs::read_dir("/proc/self/task")
+                .expect("fils du processus")
+                .filter_map(Result::ok)
+                .filter(|t| {
+                    std::fs::read_to_string(t.path().join("comm"))
+                        .is_ok_and(|name| name.trim() == "cohere")
+                })
+                .count()
+        };
+        let file = std::env::temp_dir().join(format!("voxbridge-cohere-{}", std::process::id()));
+        std::fs::write(&file, b"pas un modele").expect("fichier");
+        let worker = CohereWorker::spawn(file.clone(), 1).expect("processeur pris en charge");
+        let text = worker.submit(vec![0.0; 16_000], "fr").recv();
+        assert!(
+            matches!(&text, Ok(Err(why)) if why.contains("Cohere")),
+            "{text:?}"
+        );
+        assert!(worker.failure().is_some_and(|why| why.contains("Cohere")));
+        assert_eq!(threads(), 1);
+        drop(worker);
+        let gone = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while threads() > 0 && std::time::Instant::now() < gone {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(threads(), 0);
+        std::fs::remove_file(file).expect("retrait");
     }
 
     /// `VOXBRIDGE_COHERE_WAV` : phrase dite vite ; `VOXBRIDGE_COHERE_FIN` : ses

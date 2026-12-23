@@ -163,11 +163,12 @@ fn cohere(args: &TranscribeArgs) -> Result<(CohereWorker, PathBuf)> {
     let worker = CohereWorker::spawn(
         model_dir(args, AsrModel::Cohere)?.join(asr::COHERE.0),
         asr::cohere_threads(),
-    )?;
+    )
+    .map_err(anyhow::Error::msg)?;
     // Chargement avant le premier essai, hors des délais mesurés.
     let t = Instant::now();
     worker
-        .submit(vec![0.0; STT_RATE as usize], &lang, true)
+        .submit(vec![0.0; STT_RATE as usize], &lang)
         .recv()
         .context("Cohere arrêté")?
         .map_err(anyhow::Error::msg)?;
@@ -333,9 +334,9 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
             let lang = local_lang(args, LocalAsr::Cohere)?;
             let (last, silero) = cohere(args)?;
             let nano = model_dir(args, AsrModel::CohereNano)?.join(asr::COHERE_NANO.0);
-            let nano = CohereWorker::spawn(nano, asr::NANO_THREADS)?;
+            let nano = CohereWorker::spawn(nano, asr::NANO_THREADS).map_err(anyhow::Error::msg)?;
             // Fichier lu hors des délais mesurés.
-            nano.submit(vec![0.0; STT_RATE as usize], &lang, true)
+            nano.submit(vec![0.0; STT_RATE as usize], &lang)
                 .recv()
                 .context("Cohere Nano arrêté")?
                 .map_err(anyhow::Error::msg)?;
