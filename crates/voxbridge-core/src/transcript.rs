@@ -13,6 +13,7 @@
 //! plages de parole reçoivent une voix ([`Transcript::speaker_span`]) ; un
 //! segment prend la voix qui en couvre le plus ([`Transcript::label`]).
 
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -431,7 +432,7 @@ pub struct Transcript {
 #[derive(Debug, Default)]
 struct Derived {
     phrases: OnceLock<Arc<Vec<Entry>>>,
-    fingerprint: OnceLock<Option<u64>>,
+    pieces: [OnceLock<Option<Arc<HashSet<u64>>>>; 3],
     translated: OnceLock<[bool; 4]>,
 }
 
@@ -799,28 +800,34 @@ impl Transcript {
             .clone()
     }
 
-    /// Empreinte des phrases et des voix, noms compris ; `None` : aucune
-    /// phrase.
-    pub fn fingerprint(&self) -> Option<u64> {
-        *self.derived.fingerprint.get_or_init(|| {
-            if self.entries.iter().all(|e| e.text.trim().is_empty()) {
-                return None;
-            }
-            let mut h = DefaultHasher::new();
-            for e in &self.entries {
-                (e.track, e.id, &e.text, &e.original, self.speaker(e)).hash(&mut h);
-            }
-            for track in Track::ALL {
-                let lane = self.lane(track);
-                self.distinguished(track).hash(&mut h);
-                for rank in 0..lane.names.len() {
-                    if let Some(name) = lane.given(rank) {
-                        (track, rank, name).hash(&mut h);
+    /// Ce qu'un fichier écrirait avec `view`, morceau par morceau : chaque
+    /// texte d'une phrase, avec le nom de sa voix. « Les deux » couvre les
+    /// autres vues ; une phrase sans original est la même dans toutes.
+    /// `None` : aucune phrase.
+    pub fn written_pieces(&self, view: TranslatedView) -> Option<Arc<HashSet<u64>>> {
+        self.derived.pieces[view as usize]
+            .get_or_init(|| {
+                if self.entries.iter().all(|e| e.text.trim().is_empty()) {
+                    return None;
+                }
+                let shared = self.shared_voices();
+                let mut pieces = HashSet::new();
+                for e in &self.entries {
+                    let Some((text, below)) = e.reading(view) else {
+                        continue;
+                    };
+                    let voice = (self.label(e), shared[e.voice().index()]);
+                    for text in [Some(text), below].into_iter().flatten().map(one_line) {
+                        if !text.is_empty() {
+                            let mut h = DefaultHasher::new();
+                            (e.track, e.id, &voice, text).hash(&mut h);
+                            pieces.insert(h.finish());
+                        }
                     }
                 }
-            }
-            Some(h.finish())
-        })
+                Some(Arc::new(pieces))
+            })
+            .clone()
     }
 
     fn joined(&self) -> Vec<Entry> {
@@ -2003,10 +2010,11 @@ mod tests {
         t.speaker_span(Voice::Them, 1.5, 2.5, 1);
         t.confirm_speaker(Voice::Them, 0);
         t.confirm_speaker(Voice::Them, 1);
-        let unnamed = t.fingerprint();
+        let pieces = |t: &Transcript| t.written_pieces(TranslatedView::Both);
+        let unnamed = pieces(&t);
         t.name_speaker(Voice::Them, 1, "Paul");
-        assert_ne!(t.fingerprint(), unnamed);
+        assert_ne!(pieces(&t), unnamed);
         t.name_speaker(Voice::Them, 1, "");
-        assert_eq!(t.fingerprint(), unnamed);
+        assert_eq!(pieces(&t), unnamed);
     }
 }

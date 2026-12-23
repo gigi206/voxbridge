@@ -3,7 +3,8 @@
 //! Rien n'est écrit sur le disque sans que l'utilisateur le demande.
 //!
 //! Une seule règle : « non enregistré » est ce qu'un compte rendu écrirait,
-//! les cases cochées, moins ce que les fichiers écrits ont reçu.
+//! les cases cochées et le texte choisi, moins ce que les fichiers écrits
+//! ont reçu.
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -52,8 +53,9 @@ impl Format {
 /// empreintes.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Contents {
-    /// Phrases et noms des voix ; `None` : aucune phrase.
-    sentences: Option<u64>,
+    /// Textes des phrases, avec le nom de leur voix
+    /// ([`Transcript::written_pieces`]) ; `None` : aucune phrase.
+    sentences: Option<HashSet<u64>>,
     /// Résumés et réponses aux questions, finis.
     exchanges: HashSet<u64>,
     /// Propositions de l'assistant.
@@ -63,7 +65,9 @@ struct Contents {
 impl Contents {
     /// Rien ici qui ne soit déjà dans `kept`.
     fn within(&self, kept: &Contents) -> bool {
-        (self.sentences.is_none() || self.sentences == kept.sentences)
+        self.sentences
+            .as_ref()
+            .is_none_or(|s| kept.sentences.as_ref().is_some_and(|k| s.is_subset(k)))
             && self.exchanges.is_subset(&kept.exchanges)
             && self.notes.is_subset(&kept.notes)
     }
@@ -79,7 +83,7 @@ impl Contents {
             }
         };
         Contents {
-            sentences: self.sentences,
+            sentences: self.sentences.clone(),
             exchanges: take(&self.exchanges, recap),
             notes: take(&self.notes, assistant),
         }
@@ -87,7 +91,9 @@ impl Contents {
 
     /// Un fichier a reçu `written`.
     fn add(&mut self, written: Contents) {
-        self.sentences = written.sentences;
+        if let Some(sentences) = written.sentences {
+            self.sentences.get_or_insert_default().extend(sentences);
+        }
         self.exchanges.extend(written.exchanges);
         self.notes.extend(written.notes);
     }
@@ -289,7 +295,9 @@ impl VoxApp {
         };
         let note = |n: Note| hash((n.at.map(f64::to_bits), n.about, n.text));
         Contents {
-            sentences: t.fingerprint(),
+            sentences: t
+                .written_pieces(self.cfg.subtitles.export_text)
+                .map(|p| (*p).clone()),
             exchanges: self
                 .subtitles
                 .recap
@@ -977,25 +985,32 @@ mod tests {
     /// la séance n'est plus celle du fichier ; une phrase qui se dit non plus.
     #[test]
     fn what_a_file_lacks_is_noticed() {
+        let fingerprint = |t: &Transcript| {
+            t.written_pieces(TranslatedView::Both).map(|p| {
+                let mut p: Vec<u64> = p.iter().copied().collect();
+                p.sort_unstable();
+                p
+            })
+        };
         let mut t = Transcript::default();
-        assert_eq!(t.fingerprint(), None);
+        assert_eq!(fingerprint(&t), None);
         t.apply(Voice::Them, &fin(0, "  "), 1.0);
-        assert_eq!(t.fingerprint(), None);
+        assert_eq!(fingerprint(&t), None);
         let mut seen = HashSet::new();
         t.apply(Voice::Them, &fin(1, "Bonjour."), 2.0);
-        seen.insert(t.fingerprint().unwrap());
+        seen.insert(fingerprint(&t).unwrap());
         t.apply(Voice::Them, &fin(1, "Bonsoir."), 3.0);
-        seen.insert(t.fingerprint().unwrap());
+        seen.insert(fingerprint(&t).unwrap());
         t.apply(Voice::Me, &fin(2, "Oui."), 4.0);
-        seen.insert(t.fingerprint().unwrap());
+        seen.insert(fingerprint(&t).unwrap());
         t.speaker_span(Voice::Them, 1.0, 1.5, 0);
         t.speaker_span(Voice::Them, 5.0, 6.0, 1);
         t.confirm_speaker(Voice::Them, 0);
         t.confirm_speaker(Voice::Them, 1);
         // Voix reconnue après coup, sans texte changé.
-        seen.insert(t.fingerprint().unwrap());
+        seen.insert(fingerprint(&t).unwrap());
         t.name_speaker(Voice::Them, 1, "Paul");
-        seen.insert(t.fingerprint().unwrap());
+        seen.insert(fingerprint(&t).unwrap());
         assert_eq!(seen.len(), 5);
 
         assert!(!in_progress(&t));
@@ -1012,7 +1027,7 @@ mod tests {
 
     fn contents(sentences: u64, exchanges: &[u64], notes: &[u64]) -> Contents {
         Contents {
-            sentences: Some(sentences),
+            sentences: Some(HashSet::from([sentences])),
             exchanges: exchanges.iter().copied().collect(),
             notes: notes.iter().copied().collect(),
         }
@@ -1038,6 +1053,33 @@ mod tests {
         assert!(!contents(8, &[1], &[9]).within(&kept));
         assert!(contents(7, &[], &[]).within(&kept));
         assert!(Contents::default().within(&Contents::default()));
+    }
+
+    /// Enregistrée « La traduction » seule, les originaux d'une séance
+    /// traduite manquent encore ; « Les deux » couvre chaque vue ; une phrase
+    /// sans original est la même dans toutes.
+    #[test]
+    fn a_file_keeps_only_the_texts_it_wrote() {
+        let mut t = Transcript::default();
+        t.apply(Voice::Them, &fin(1, "Hello."), 1.0);
+        let original = SttEvent::Original {
+            id: 1,
+            text: "Bonjour.".into(),
+        };
+        t.apply(Voice::Them, &original, 1.5);
+        t.apply(Voice::Me, &fin(2, "Oui."), 2.0);
+        let view = |v| Contents {
+            sentences: t.written_pieces(v).map(|p| (*p).clone()),
+            ..Contents::default()
+        };
+        let mut kept = Contents::default();
+        kept.add(view(TranslatedView::Translated));
+        assert!(!view(TranslatedView::Original).within(&kept));
+        assert!(!view(TranslatedView::Both).within(&kept));
+        kept = Contents::default();
+        kept.add(view(TranslatedView::Both));
+        assert!(view(TranslatedView::Translated).within(&kept));
+        assert!(view(TranslatedView::Original).within(&kept));
     }
 
     #[test]
