@@ -94,6 +94,9 @@ pub struct RunnerOptions {
     pub forward: Option<mpsc::Sender<AssistantEvent>>,
     /// Appelé à chaque changement de l'état.
     pub notify: Arc<dyn Fn() + Send + Sync>,
+    /// L'arrêt de l'assistant d'avant, s'il finit encore : attendu avant tout,
+    /// sinon son d3-mini répond encore et aucun autre n'est lancé.
+    pub after: Option<JoinHandle<()>>,
 }
 
 /// Assistant en cours et son fil ; arrêtés quand il est lâché (demandes en
@@ -199,6 +202,13 @@ fn run(
     stop: &AtomicBool,
     view: &SharedView,
 ) {
+    if let Some(previous) = options.after {
+        let _ = previous.join();
+    }
+    // Arrêté pendant cette attente : rien n'est lancé.
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
     let notify = options.notify.clone();
     // Réponses des assistants d'avant dans la séance : gardées en tête.
     let earlier: Vec<Given> = {

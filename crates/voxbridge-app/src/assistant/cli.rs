@@ -467,6 +467,7 @@ impl Companion for AssistantCli {
                 screen: self.screen,
                 forward: Some(tx),
                 notify: Arc::new(|| {}),
+                after: None,
             };
             let view = SharedView::default();
             match AssistantRunner::start(session.seance().clone(), settings, options, view) {

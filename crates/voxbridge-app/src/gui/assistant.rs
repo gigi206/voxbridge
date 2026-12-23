@@ -36,6 +36,8 @@ type TriageCheck = Job<TriageVerdict>;
 #[derive(Default)]
 pub(super) struct AssistantUi {
     runner: Option<AssistantRunner>,
+    /// Arrêt en arrière-plan du dernier assistant arrêté.
+    stopping: Option<std::thread::JoinHandle<()>>,
     /// État du dernier assistant, gardé après l'arrêt.
     view: Option<SharedView>,
     /// Démarrage demandé : attend que la conversation tourne.
@@ -92,7 +94,7 @@ impl AssistantUi {
     fn stop(&mut self) {
         self.pending = false;
         if let Some(runner) = self.runner.take() {
-            std::thread::spawn(move || drop(runner));
+            self.stopping = Some(std::thread::spawn(move || drop(runner)));
         }
     }
 
@@ -299,6 +301,7 @@ impl VoxApp {
                 screen: true,
                 forward: None,
                 notify: Arc::new(move || super::wake(&ctx)),
+                after: self.assistant.stopping.take(),
             };
             let settings = AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
             let seance = self.seance.access();
