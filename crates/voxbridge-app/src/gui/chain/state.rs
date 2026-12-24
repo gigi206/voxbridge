@@ -12,8 +12,8 @@ use voxbridge_core::usages::LocalPart;
 use voxbridge_core::validate::Severity;
 
 use super::{
-    ChainState, Tile, TileKind, World, engine_detail, hibiki_version, stage_icon, stage_name,
-    state_text,
+    ChainState, Tile, TileKind, World, card_trouble, engine_detail, hibiki_version, stage_icon,
+    stage_name, state_text,
 };
 use crate::gui::local_models::{self, LocalModel};
 use crate::gui::{FlowUi, VoxApp};
@@ -261,7 +261,11 @@ impl VoxApp {
             .filter_map(|(step, state)| {
                 let (stage, name) = (stage_name(step.slot), self.pick_name(&step.pick));
                 Some(match state {
-                    Availability::Gpu => tr!("chain.needs_a_bigger_graphics_card_than"),
+                    Availability::Gpu => {
+                        let why = card_trouble(&step.pick.engine, self.cfg.hibiki.weights)
+                            .unwrap_or_default();
+                        tr!("chain.pick_another_one")
+                    }
                     Availability::Language if !validated => {
                         tr!("chain.doesnt_support_these_languages_change_the")
                     }

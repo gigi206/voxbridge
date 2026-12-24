@@ -535,7 +535,10 @@ impl VoxApp {
                         hibiki_seen = true;
                         model.sizes().map_or(0, |(_, disk)| disk)
                     }
-                    LocalModel::PocketLanguage(_) => self.local_models.removable(model),
+                    // Un dossier de langue, voix ajoutées comprises.
+                    LocalModel::PocketLanguage(_) | LocalModel::Voice(LocalVoice::Pocket) => {
+                        self.local_models.removable(model)
+                    }
                     _ => model.sizes().map_or(0, |(_, disk)| disk),
                 };
             }
@@ -631,7 +634,11 @@ impl VoxApp {
         if toggle.clicked() {
             open = !open;
         }
-        ui.data_mut(|d| d.insert_temp(id, open));
+        // Fermé sans qu'on l'ait demandé : rien à retenir, une langue qui
+        // viendrait à manquer le dépliera.
+        if toggle.clicked() || open {
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
         if open {
             for language in POCKET_OTHERS {
                 kit::divider(ui);
@@ -685,7 +692,9 @@ impl VoxApp {
             |o| super::local_models::model_pages(&o.cfg, &o.chains, model, &o.list).is_some(),
         );
         let size = match model {
-            LocalModel::PocketLanguage(_) if matches!(state, Fetch::Present) => {
+            LocalModel::PocketLanguage(_) | LocalModel::Voice(LocalVoice::Pocket)
+                if matches!(state, Fetch::Present) =>
+            {
                 Some(self.local_models.removable(model))
             }
             _ => model.sizes().map(|(_, disk)| disk),

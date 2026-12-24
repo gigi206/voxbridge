@@ -262,9 +262,7 @@ impl VoxApp {
             Availability::Language => {
                 Badge::new(icons::WARNING, tr!("chain.language_not_supported"), p.warn)
             }
-            Availability::Gpu => {
-                Badge::new(icons::WARNING, tr!("chain.graphics_card_too_small"), p.warn)
-            }
+            Availability::Gpu => Badge::new(icons::WARNING, tr!("chain.cant_run_here"), p.warn),
             Availability::Reserved => {
                 Badge::new(icons::WARNING, tr!("chain.reserved_for_my_voice"), p.sub)
             }

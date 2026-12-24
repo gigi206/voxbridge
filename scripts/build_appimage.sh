@@ -49,7 +49,7 @@ echo "$SHERPA_SHA256  $SHERPA_ARCHIVE" | sha256sum --check --quiet - ||
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/doc/voxbridge"
 
-# 1. Sans CUDA : Gemini ; Hibiki refusé au démarrage (pas de GPU).
+# 1. Sans CUDA : tout sauf Hibiki, refusé au démarrage.
 cargo build --release -p voxbridge-app
 cp "$TARGET/release/voxbridge" "$APPDIR/usr/bin/voxbridge-sans-cuda"
 # grep -q lit une copie entière (< <(…)) : dans un tube, il pourrait couper

@@ -255,15 +255,7 @@ impl World {
     pub(super) fn with<R>(&self, f: impl FnOnce(&catalog::Context) -> R) -> R {
         let service_key = |id: &str| self.keys.get(id).copied().unwrap_or(false);
         let installed = |p: LocalPart| self.installed.get(&p).copied().unwrap_or(false);
-        let gpu_fits = |e: &EngineId| match e {
-            EngineId::HyMt3 => crate::assistant::local_server::card_fits_for(
-                voxbridge_core::local_translation::VRAM_NEEDED_MIB,
-            )
-            .is_ok(),
-            EngineId::D3Mini => crate::assistant::local_server::card_fits().is_ok(),
-            EngineId::Hibiki => crate::flows::hibiki_fits(self.hibiki).is_ok(),
-            _ => true,
-        };
+        let gpu_fits = |e: &EngineId| card_trouble(e, self.hibiki).is_none();
         f(&catalog::Context {
             gemini_key: self.key,
             gemini_models: self.listing.as_deref(),
@@ -273,6 +265,18 @@ impl World {
             gpu_fits: &gpu_fits,
             hibiki: self.hibiki,
         })
+    }
+}
+
+/// Pourquoi ce moteur ne peut pas tourner sur cette machine, faute de la
+/// carte graphique (ou de la version) qu'il lui faut.
+pub(super) fn card_trouble(engine: &EngineId, hibiki: HibikiWeights) -> Option<String> {
+    use crate::assistant::local_server::{card_fits, card_fits_for};
+    match engine {
+        EngineId::HyMt3 => card_fits_for(voxbridge_core::local_translation::VRAM_NEEDED_MIB).err(),
+        EngineId::D3Mini => card_fits().err(),
+        EngineId::Hibiki => crate::flows::hibiki_fits(hibiki).err(),
+        _ => None,
     }
 }
 
