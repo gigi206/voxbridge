@@ -69,6 +69,12 @@ impl TriageClient {
             TriageProtocol::Anthropic => format!("{base}/messages"),
         };
         let port = local_decision::managed_port(cfg);
+        // Un port géré n'est vérifié qu'en IPv4 : « localhost » pourrait
+        // mener à un autre programme à l'écoute en `::1`.
+        let url = match port {
+            Some(port) => format!("http://127.0.0.1:{port}/v1/systemone"),
+            None => url,
+        };
         let key = key.or_else(|| port.and_then(local_port::key_for));
         Self {
             http: Client::new(cfg.protocol, key, timeout),
@@ -115,7 +121,12 @@ impl TriageClient {
             .post(&self.url, "application/json", body.to_string().as_bytes())
             .and_then(Answer::text)
             .map_err(Verdict::Service)?;
-        parse(self.protocol, &text).map_err(Verdict::Answer)
+        parse(self.protocol, &text).map_err(|why| {
+            Verdict::Answer(match why {
+                Unreadable::Refused(said) => Unreadable::Refused(self.http.error_message(&said)),
+                other => other,
+            })
+        })
     }
 }
 
@@ -444,6 +455,30 @@ mod tests {
                 .to_lowercase()
                 .contains("authorization: bearer sk-essai")
         );
+    }
+
+    #[test]
+    fn an_error_inside_an_accepted_answer_is_masked_and_short() {
+        let body = format!(
+            r#"{{"answers":{{"{TRIAGE_QUESTION}":{{"error":"clé sk-essai refusée {}"}}}}}}"#,
+            "x".repeat(400)
+        );
+        let (url, _rx) = serve(
+            http("200 OK", "content-type: application/json\r\n", body),
+            Duration::ZERO,
+        );
+        let e = TriageClient::new(&local(&url), Some("sk-essai".into()))
+            .judge("x")
+            .unwrap_err();
+        assert!(!e.contains("sk-essai") && e.len() < 300, "{e}");
+    }
+
+    /// « localhost » peut désigner `::1`, que la vérification du port ne
+    /// regarde pas : un port géré est joint à 127.0.0.1.
+    #[test]
+    fn a_managed_port_is_reached_over_ipv4() {
+        let client = TriageClient::new(&local("http://localhost:8899/v1"), None);
+        assert_eq!(client.url, "http://127.0.0.1:8899/v1/systemone");
     }
 
     #[test]

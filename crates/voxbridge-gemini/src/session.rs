@@ -67,6 +67,8 @@ pub(crate) fn is_permanent_http(status: u16) -> bool {
 
 /// Ouvre la connexion ; le message `setup` reste à envoyer. La clé passe
 /// dans l'en-tête `x-goog-api-key` (vérifié au spike S-a), jamais dans l'URL.
+/// Un journal ne doit pas suivre `tungstenite` au niveau trace : il écrit la
+/// demande d'ouverture, en-têtes compris.
 pub async fn connect(api_key: &str) -> Result<WsStream, ConnectError> {
     connect_to(WS_ENDPOINT, api_key).await
 }

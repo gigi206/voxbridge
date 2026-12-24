@@ -26,7 +26,7 @@ pub fn unspaced(c: char) -> bool {
 /// Caractère d'une écriture qui ne sépare pas les mots : chinois, japonais
 /// ([`unspaced`]), et thaï, lao, tibétain, birman, khmer, qui mettent des
 /// espaces entre les phrases mais pas entre les mots.
-fn runs_words_together(c: char) -> bool {
+pub(crate) fn runs_words_together(c: char) -> bool {
     unspaced(c) || matches!(c as u32, 0x0E00..=0x109F | 0x1780..=0x17FF)
 }
 

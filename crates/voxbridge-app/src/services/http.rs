@@ -84,6 +84,12 @@ impl Client {
         }
     }
 
+    /// [`error_message`] avec la clé de ce client : pour une erreur que le
+    /// service rend dans une réponse acceptée.
+    pub fn error_message(&self, text: &str) -> String {
+        error_message(text, self.key.as_deref())
+    }
+
     pub fn get(&self, url: &str) -> Result<Answer, Failure> {
         let mut req = direct_if_local(self.agent.get(url), url);
         for (name, value) in self.auth() {

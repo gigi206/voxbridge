@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::text::unspaced;
+use crate::text::runs_words_together;
 
 /// Une ligne : les formes cherchées, et ce qui les remplace.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -162,13 +162,10 @@ fn continues(edge: char, next: Option<char>, beyond: Option<char>) -> bool {
         }
 }
 
-/// Lettre ou chiffre d'une écriture qui sépare ses mots. Ailleurs (chinois,
-/// japonais, thaï, lao, khmer, birman, tibétain), une forme se cherche
-/// partout.
+/// Lettre ou chiffre d'une écriture qui sépare ses mots. Dans les autres
+/// ([`runs_words_together`]), une forme se cherche partout.
 fn part_of_word(c: char) -> bool {
-    c.is_alphanumeric()
-        && !unspaced(c)
-        && !matches!(c as u32, 0x0E00..=0x0FFF | 0x1000..=0x109F | 0x1780..=0x17FF)
+    c.is_alphanumeric() && !runs_words_together(c)
 }
 
 #[cfg(test)]

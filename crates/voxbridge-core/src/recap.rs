@@ -7,6 +7,7 @@
 use std::borrow::Borrow;
 
 use crate::i18n::{self, Ui};
+use crate::text::runs_words_together;
 use crate::transcript::{Entry, Track, Transcript, Voice, display_label};
 
 /// Consigne commune au résumé et aux questions.
@@ -276,15 +277,12 @@ fn name_parts(name: &str) -> impl Iterator<Item = (&str, bool)> {
         })
 }
 
-/// `c` fait un seul mot avec une lettre voisine. Le japonais et le chinois
-/// s'écrivent sans espaces, le coréen colle ses particules aux noms : un nom
-/// y est reconnu au milieu d'une phrase.
+/// `c` fait un seul mot avec une lettre voisine. Dans une écriture sans
+/// espaces, et en coréen qui colle ses particules aux noms, un nom est reconnu
+/// au milieu d'une phrase.
 fn joins(c: char) -> bool {
-    let unspaced = matches!(c,
-        '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
-        | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ff9f}'
-        | '\u{20000}'..='\u{3ffff}');
-    c.is_alphanumeric() && !unspaced
+    let hangul = matches!(c, '\u{ac00}'..='\u{d7af}');
+    c.is_alphanumeric() && !runs_words_together(c) && !hangul
 }
 
 /// `name` au début de `text`, sans tenir compte des majuscules : longueur
@@ -579,6 +577,18 @@ mod tests {
         t.name_speaker(Voice::Them, 1, first);
         t.name_speaker(Voice::Them, 2, second);
         without_names(&t, q)
+    }
+
+    #[test]
+    fn a_name_inside_an_unspaced_sentence_is_never_sent() {
+        for (name, asked_as) in [("สมชาย", "คุณสมชายพูดอะไร"), ("ສົມຊາຍ", "ທ່ານສົມຊາຍເວົ້າຫຍັງ")]
+        {
+            let sent = asked(name, "Alex", asked_as);
+            assert!(
+                !sent.contains(name) && sent.contains("Interlocuteur 1"),
+                "{sent}"
+            );
+        }
     }
 
     /// Une partie du nom suffit à désigner quelqu'un : elle ne part pas non

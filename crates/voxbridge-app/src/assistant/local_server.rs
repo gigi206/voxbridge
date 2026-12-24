@@ -365,15 +365,18 @@ fn answering(port: u16) -> bool {
 /// Mémoire graphique (Mio) lue par `nvidia-smi` : `memory.free` ou
 /// `memory.total`.
 fn nvidia_smi(query: &str) -> Result<u64, String> {
-    let mut smi = Command::new("nvidia-smi");
+    let missing = || tr!("assistant_local_server.no_nvidia_card_seen_nvidia_smi").to_owned();
+    let program = in_path("nvidia-smi")
+        .into_iter()
+        .find(|p| executable(p))
+        .ok_or_else(missing)?;
+    let mut smi = from_root(&program);
     smi.args([
         &format!("--query-gpu={query}"),
         "--format=csv,noheader,nounits",
     ]);
     let out = output_within(&mut smi, SMI_LIMIT).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => {
-            tr!("assistant_local_server.no_nvidia_card_seen_nvidia_smi").to_owned()
-        }
+        std::io::ErrorKind::NotFound => missing(),
         _ => format!("nvidia-smi{}{e}", crate::i18n::colon()),
     })?;
     vram_mib(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {

@@ -95,7 +95,11 @@ struct Report {
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        // tungstenite écrit au niveau trace la demande d'ouverture, clé comprise.
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::from_default_env()
+                .add_directive("tungstenite=info".parse()?),
+        )
         .init();
     session::install_crypto_provider();
     let args = Arc::new(Args::parse());
