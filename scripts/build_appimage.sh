@@ -97,8 +97,11 @@ cp /usr/share/doc/nvidia-cuda-toolkit/copyright "$APPDIR/usr/share/doc/voxbridge
 cp packaging/LICENCES-TIERS.txt "$APPDIR/usr/share/doc/voxbridge/"
 
 # 5. Image squashfs (zstd) accolée au runtime.
+# Blocs de 512 Ko : image plus petite d'un dixième qu'avec les 128 Ko par
+# défaut, pour un démarrage à peine plus lent. 1 Mo la réduit encore un peu,
+# mais retarde davantage l'ouverture de la fenêtre.
 mksquashfs "$APPDIR" "$WORK/voxbridge.squashfs" -noappend -all-root \
-    -comp zstd -Xcompression-level 19 -quiet
+    -comp zstd -Xcompression-level 19 -b 512K -quiet
 mkdir -p "$(dirname "$OUT")"
 cat "$RUNTIME" "$WORK/voxbridge.squashfs" >"$OUT.tmp"
 chmod 755 "$OUT.tmp"
