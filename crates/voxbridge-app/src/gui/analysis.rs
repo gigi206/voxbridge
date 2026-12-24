@@ -141,17 +141,39 @@ fn recordings(dir: &Path) -> Vec<Recording> {
     out
 }
 
-/// « 2026-12-22-09h34 » tel qu'il se lit.
-fn shown_date(started: &str) -> String {
+/// « 2026-12-22-09h34m05 » tel qu'il se lit, avec les secondes si `seconds`.
+fn shown_date(started: &str, seconds: bool) -> String {
     let parts: Vec<&str> = started.split('-').collect();
     match parts[..] {
         [y, m, d, time] => {
             let (h, rest) = time.split_once('h').unwrap_or((time, "00"));
-            let min = rest.split_once('m').map_or(rest, |(min, _)| min);
-            tr!("analysis.at")
+            match rest.split_once('m') {
+                Some((min, s)) if seconds => tr!("analysis.at_seconds"),
+                split => {
+                    let min = split.map_or(rest, |(min, _)| min);
+                    tr!("analysis.at")
+                }
+            }
         }
         _ => started.to_owned(),
     }
+}
+
+/// Les débuts de prises tels qu'ils se lisent : les secondes seulement pour
+/// départager celles d'une même minute.
+fn shown_dates(started: &[&str]) -> Vec<String> {
+    let short: Vec<String> = started.iter().map(|s| shown_date(s, false)).collect();
+    short
+        .iter()
+        .zip(started)
+        .map(|(date, start)| {
+            if short.iter().filter(|other| *other == date).count() > 1 {
+                shown_date(start, true)
+            } else {
+                date.clone()
+            }
+        })
+        .collect()
 }
 
 /// Qui peut transcrire un fichier : le choix, son nom et ce qui le
@@ -447,7 +469,7 @@ impl VoxApp {
             self.analysis.recent = Some((Instant::now(), found));
         }
         let chosen = |path: &PathBuf| self.analysis.list.holds(path);
-        let offered: Vec<(String, String, Vec<PathBuf>)> = self
+        let offered: Vec<(&str, String, Vec<PathBuf>)> = self
             .analysis
             .recent
             .iter()
@@ -458,7 +480,7 @@ impl VoxApp {
             .map(|r| {
                 let labels: Vec<&str> = r.files.iter().map(|(_, i)| i.label.as_str()).collect();
                 (
-                    shown_date(&r.started),
+                    r.started.as_str(),
                     labels.join(", "),
                     r.files.iter().map(|(p, _)| p.clone()).collect(),
                 )
@@ -474,9 +496,10 @@ impl VoxApp {
                 .color(pal().sub),
         );
         ui.add_space(6.0);
+        let dates = shown_dates(&offered.iter().map(|o| o.0).collect::<Vec<_>>());
         let mut added = None;
         kit::group(ui, |ui| {
-            for (i, (date, labels, files)) in offered.iter().enumerate() {
+            for (i, ((_, labels, files), date)) in offered.iter().zip(&dates).enumerate() {
                 if i > 0 {
                     kit::divider(ui);
                 }
@@ -702,10 +725,15 @@ mod tests {
                 ("2026-12-21-18h00", 1),
             ]
         );
-        // Les secondes ne se lisent pas.
-        assert_eq!(
-            shown_date("2026-12-23-10h00m07"),
-            shown_date("2026-12-23-10h00")
+        // Les secondes ne se lisent que pour départager.
+        let starts: Vec<&str> = summary.iter().map(|s| s.0).collect();
+        let dates = shown_dates(&starts);
+        assert_ne!(dates[0], dates[1]);
+        assert!(
+            dates[0].ends_with(":41") && dates[1].ends_with(":07"),
+            "{dates:?}"
         );
+        assert_eq!(dates[2], shown_date("2026-12-22-09h34", true));
+        assert_eq!(dates[2], shown_date("2026-12-22-09h34", false));
     }
 }
