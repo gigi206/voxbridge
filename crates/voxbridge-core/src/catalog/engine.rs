@@ -161,25 +161,53 @@ pub enum Need {
     Optional,
 }
 
-impl EngineId {
-    /// Moteurs intégrés, ceux de cette machine d'abord.
-    pub const BUILTINS: [EngineId; 14] = [
-        Self::Nemotron,
-        Self::Cohere,
-        Self::HyMt3,
-        Self::Pocket,
-        Self::Siwis,
-        Self::Hibiki,
-        Self::TitaNet,
-        Self::Diarizer,
-        Self::D3Mini,
-        Self::Server,
-        Self::Gemini(GeminiFamily::Transcribe),
-        Self::Gemini(GeminiFamily::Translate),
-        Self::Gemini(GeminiFamily::Speech),
-        Self::Gemini(GeminiFamily::Text),
-    ];
+/// [`EngineId::BUILTINS`], et la preuve qu'il n'y manque rien : une variante
+/// (ou une famille Gemini) absente de la liste rend le `match` incomplet.
+macro_rules! builtins {
+    ($($engine:ident $(($family:ident))?),+ $(,)?) => {
+        impl EngineId {
+            /// Moteurs intégrés, ceux de cette machine d'abord.
+            pub const BUILTINS: [EngineId; [$(stringify!($engine)),+].len()] =
+                [$(Self::$engine $((GeminiFamily::$family))?),+];
+        }
+        const _: fn(&EngineId) = |engine| match engine {
+            $(EngineId::$engine $((GeminiFamily::$family))? => {})+
+            // Ajoutés par l'utilisateur, ou inconnus de cette version.
+            EngineId::Service(_) | EngineId::Unknown(_) => {}
+        };
+    };
+}
 
+builtins!(
+    Nemotron,
+    Cohere,
+    HyMt3,
+    Pocket,
+    Siwis,
+    Hibiki,
+    TitaNet,
+    Diarizer,
+    D3Mini,
+    Server,
+    Gemini(Transcribe),
+    Gemini(Translate),
+    Gemini(Speech),
+    Gemini(Text),
+);
+
+/// Ce qu'un moteur demande à la carte graphique NVIDIA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardNeed {
+    /// Hibiki : la version CUDA, et de la mémoire selon ses poids.
+    Hibiki,
+    /// Modèle servi par llama.cpp : au moins tant de Mio.
+    Llama(u64),
+}
+
+/// Ce qu'on affirme d'un moteur est écrit pour chacun : un moteur nouveau ne
+/// compile pas tant qu'il n'a pas répondu.
+#[deny(clippy::wildcard_enum_match_arm)]
+impl EngineId {
     pub fn roles(&self) -> &'static [Role] {
         match self {
             Self::Gemini(GeminiFamily::Translate) => &[Role::Interpret, Role::ListenTranslate],
@@ -207,13 +235,40 @@ impl EngineId {
         match self {
             Self::Gemini(_) => Place::Google,
             Self::Service(_) | Self::Server | Self::Unknown(_) => Place::Service,
-            _ => Place::Local,
+            Self::Hibiki
+            | Self::Nemotron
+            | Self::Cohere
+            | Self::HyMt3
+            | Self::Pocket
+            | Self::Siwis
+            | Self::TitaNet
+            | Self::Diarizer
+            | Self::D3Mini => Place::Local,
+        }
+    }
+
+    /// Ce qu'il demande à la carte graphique ; `None` : il s'en passe.
+    pub fn card_need(&self) -> Option<CardNeed> {
+        match self {
+            Self::Hibiki => Some(CardNeed::Hibiki),
+            Self::HyMt3 => Some(CardNeed::Llama(crate::local_translation::VRAM_NEEDED_MIB)),
+            Self::D3Mini => Some(CardNeed::Llama(crate::local_decision::VRAM_NEEDED_MIB)),
+            Self::Gemini(_)
+            | Self::Service(_)
+            | Self::Server
+            | Self::Unknown(_)
+            | Self::Nemotron
+            | Self::Cohere
+            | Self::Pocket
+            | Self::Siwis
+            | Self::TitaNet
+            | Self::Diarizer => None,
         }
     }
 
     /// Demande la carte graphique NVIDIA.
     pub fn needs_gpu(&self) -> bool {
-        matches!(self, Self::Hibiki | Self::HyMt3 | Self::D3Mini)
+        self.card_need().is_some()
     }
 
     /// Seule activité où il sert : Hibiki n'a qu'une instance sur la carte,
@@ -228,7 +283,17 @@ impl EngineId {
             Self::Hibiki => lang.primary() == "fr",
             Self::Nemotron => LocalAsr::Nemotron.language(lang).is_some(),
             Self::Cohere => LocalAsr::Cohere.language(lang).is_some(),
-            _ => true,
+            Self::HyMt3 => crate::local_translation::reads(lang),
+            // Langues non déclarées (en ligne), ou moteur qui n'entend pas.
+            Self::Gemini(_)
+            | Self::Service(_)
+            | Self::Server
+            | Self::Unknown(_)
+            | Self::Pocket
+            | Self::Siwis
+            | Self::TitaNet
+            | Self::Diarizer
+            | Self::D3Mini => true,
         }
     }
 
@@ -239,7 +304,17 @@ impl EngineId {
             Self::HyMt3 => crate::local_translation::target_name(lang).is_some(),
             Self::Pocket => LocalVoice::Pocket.speaks(lang),
             Self::Siwis => LocalVoice::Siwis.speaks(lang),
-            _ => true,
+            // Langues non déclarées (en ligne), ou moteur qui ne produit rien
+            // dans une langue.
+            Self::Gemini(_)
+            | Self::Service(_)
+            | Self::Server
+            | Self::Unknown(_)
+            | Self::Nemotron
+            | Self::Cohere
+            | Self::TitaNet
+            | Self::Diarizer
+            | Self::D3Mini => true,
         }
     }
 

@@ -1351,31 +1351,24 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 /// Jour et mois écrits : « 31. Januar » (de), « 1 gennaio » (it), « 1 de
 /// enero » (es, pt), « 31 januari » (nl).
 static DAY_MONTH: LazyLock<Vec<(Language, Regex)>> = LazyLock::new(|| {
-    [
-        Language::German,
-        Language::Spanish,
-        Language::Italian,
-        Language::Portuguese,
-        Language::Dutch,
-    ]
-    .into_iter()
-    .map(|language| {
-        let t = tongue(language);
-        let p = match language {
-            Language::German => r"\b(\d{1,2})\.~(MONTHS)\b",
-            Language::Spanish | Language::Portuguese => r"\b(\d{1,2})[º°]?~de~(MONTHS)\b",
-            _ => r"\b(\d{1,2})[º°]?~(MONTHS)\b",
-        };
-        let p = p
-            .replace("MONTHS", &month_names(t))
-            .replace('~', r"[^\S\r\n]?")
-            .replace(r"\d", "[0-9]");
-        (
-            language,
-            Regex::new(&format!("(?i){p}")).expect("expression valide"),
-        )
-    })
-    .collect()
+    Language::ALL
+        .into_iter()
+        .filter_map(|language| {
+            let p = match language {
+                Language::German => r"\b(\d{1,2})\.~(MONTHS)\b",
+                Language::Spanish | Language::Portuguese => r"\b(\d{1,2})[º°]?~de~(MONTHS)\b",
+                Language::Italian | Language::Dutch => r"\b(\d{1,2})[º°]?~(MONTHS)\b",
+                // Leurs règles sont à part (`rules.rs`).
+                Language::English | Language::French => return None,
+            };
+            let p = p
+                .replace("MONTHS", &month_names(tongue(language)))
+                .replace('~', r"[^\S\r\n]?")
+                .replace(r"\d", "[0-9]");
+            let p = Regex::new(&format!("(?i){p}")).expect("expression valide");
+            Some((language, p))
+        })
+        .collect()
 });
 
 fn date(t: &Tongue, day: &str, month: &str, year: &str) -> Option<String> {

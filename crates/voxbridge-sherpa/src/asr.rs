@@ -114,6 +114,21 @@ pub enum AsrModel {
     Diarizer,
 }
 
+/// [`AsrModel::ALL`], et la preuve qu'il n'y manque rien : un modèle absent de
+/// la liste rend le `match` incomplet.
+macro_rules! all_asr_models {
+    ($($model:ident),+) => {
+        impl AsrModel {
+            pub const ALL: [Self; [$(stringify!($model)),+].len()] = [$(Self::$model),+];
+        }
+        const _: fn(AsrModel) = |model| match model {
+            $(AsrModel::$model => {})+
+        };
+    };
+}
+
+all_asr_models!(Nemotron, Cohere, CohereNano, Silero, Speakers, Diarizer);
+
 impl AsrModel {
     fn dir_name(self) -> &'static str {
         match self {

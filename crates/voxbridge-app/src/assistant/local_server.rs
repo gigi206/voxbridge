@@ -389,12 +389,6 @@ fn free_vram() -> Result<u64, String> {
     nvidia_smi("memory.free")
 }
 
-/// Une carte NVIDIA peut accueillir d3-mini (mémoire totale lue une fois) :
-/// sinon, rien à télécharger ni à lancer.
-pub fn card_fits() -> Result<(), String> {
-    card_fits_for(VRAM_NEEDED_MIB)
-}
-
 /// Une carte NVIDIA a au moins `needed` Mio de mémoire en tout. Tant qu'elle
 /// n'est pas lue, rien n'est refusé : le lancement vérifie la mémoire libre.
 pub fn card_fits_for(needed: u64) -> Result<(), String> {

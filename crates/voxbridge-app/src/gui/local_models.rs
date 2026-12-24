@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui;
-use voxbridge_core::catalog::Chains;
+use voxbridge_core::catalog::{Chains, EngineId};
 use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, Lang, LocalVoice, Side};
 use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_fetch::{DownloadProgress, EXTRACTING};
@@ -20,6 +20,7 @@ use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
+use super::chain::card_trouble;
 use crate::assistant::local_server;
 use crate::i18n::{self, tr};
 use crate::language_names::pocket_language;
@@ -211,15 +212,25 @@ impl LocalModel {
     /// Ce qui empêche de s'en servir sur cette machine (rien à télécharger
     /// pour rien).
     fn unusable(self) -> Option<String> {
+        let weights = match self {
+            LocalModel::Hibiki(w) => w,
+            _ => HibikiWeights::default(),
+        };
+        card_trouble(&self.card_engine()?, weights)
+    }
+
+    /// Moteur dont la demande à la carte vaut pour ce modèle ; `None` : il
+    /// s'en passe. llama.cpp sert d3-mini et Hy-MT3 : le moins exigeant des
+    /// deux suffit.
+    fn card_engine(self) -> Option<EngineId> {
         match self {
-            LocalModel::Hibiki(w) => flows::hibiki_fits(w).err(),
-            LocalModel::D3Mini => local_server::card_fits().err(),
-            // llama.cpp sert aussi Hy-MT3, le plus petit des deux.
-            LocalModel::LlamaCpp | LocalModel::HyMt3 => {
-                local_server::card_fits_for(voxbridge_core::local_translation::VRAM_NEEDED_MIB)
-                    .err()
-            }
-            _ => None,
+            LocalModel::Hibiki(_) => Some(EngineId::Hibiki),
+            LocalModel::D3Mini => Some(EngineId::D3Mini),
+            LocalModel::LlamaCpp | LocalModel::HyMt3 => Some(EngineId::HyMt3),
+            LocalModel::Voice(_)
+            | LocalModel::Asr(_)
+            | LocalModel::PocketLanguage(_)
+            | LocalModel::PocketVoice(..) => None,
         }
     }
 
@@ -925,6 +936,27 @@ fn dictation_uses() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La page refuse un téléchargement faute de carte pour les modèles des
+    /// moteurs qui la demandent, et pour eux seuls.
+    #[test]
+    fn a_model_asks_for_the_card_like_its_engine() {
+        let langs = voxbridge_core::catalog::Langs {
+            spoken: Vec::new(),
+            target: None,
+        };
+        for engine in EngineId::BUILTINS {
+            let models: Vec<LocalModel> = engine
+                .file_parts(&langs, HibikiWeights::default())
+                .into_iter()
+                .flat_map(|(part, _)| LocalModel::of_part(part))
+                .collect();
+            if !models.is_empty() {
+                let asks = models.iter().any(|m| m.card_engine().is_some());
+                assert_eq!(asks, engine.needs_gpu(), "{engine}");
+            }
+        }
+    }
 
     #[test]
     fn long_paths_keep_their_program_and_file_name() {

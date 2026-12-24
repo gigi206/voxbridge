@@ -180,6 +180,17 @@ pub fn target_name(lang: &Lang) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
+/// Langues de la fiche absentes de [`LANGUAGES`] : écrites de deux façons,
+/// aucune de leurs écritures n'a été essayée à l'arrivée.
+const READ_ONLY: [&str; 2] = ["kk", "mn"];
+
+/// La fiche de Hy-MT3 annonce-t-elle cette langue d'origine ? Pour une autre,
+/// elle traduit sans rien promettre. « auto » : langue inconnue, rien à dire.
+pub fn reads(lang: &Lang) -> bool {
+    let code = lang.model_primary();
+    lang.is_auto() || READ_ONLY.contains(&code.as_str()) || target_name(&Lang::new(code)).is_some()
+}
+
 /// Requête brute de `/completion` : la consigne de la fiche dans le gabarit
 /// de discussion du modèle, suivie de `prefix`, début imposé de la réponse.
 pub fn prompt(target: &str, text: &str, prefix: &str) -> String {
@@ -646,6 +657,24 @@ mod tests {
         SttEvent::Original {
             id,
             text: text.into(),
+        }
+    }
+
+    #[test]
+    fn reads_what_its_card_declares() {
+        for code in [
+            "auto",
+            "fr",
+            "pt-BR",
+            "zh-Hant",
+            "cmn-Hans-CN",
+            "kk-KZ",
+            "mn-MN",
+        ] {
+            assert!(reads(&Lang::new(code)), "{code}");
+        }
+        for code in ["ha-NG", "bs-BA", "ln-CD", "rup-BG", "kea-CV"] {
+            assert!(!reads(&Lang::new(code)), "{code}");
         }
     }
 

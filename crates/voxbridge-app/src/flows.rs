@@ -212,7 +212,7 @@ fn show(
 pub fn arrival(engine: EngineKind) -> Arrival {
     match engine {
         EngineKind::Local => Arrival::Sentences,
-        _ => Arrival::Fragments,
+        EngineKind::Gemini | EngineKind::Hibiki => Arrival::Fragments,
     }
 }
 

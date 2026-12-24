@@ -85,7 +85,8 @@ pub fn run(args: IncomingArgs) -> Result<()> {
         args.app,
         match engine {
             EngineKind::Local => "traduction locale, phrase par phrase",
-            _ => "Gemini",
+            EngineKind::Gemini => "Gemini",
+            EngineKind::Hibiki => "Hibiki",
         },
         args.target,
         match mode {

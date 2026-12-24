@@ -143,6 +143,7 @@ pub fn check(
 
 /// Le choix peut-il servir dans ce rôle : carte graphique, clé, liste des
 /// modèles, puis modèles `parts` à télécharger.
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(crate) fn readiness(
     role: Role,
     pick: &Pick,
@@ -168,7 +169,16 @@ pub(crate) fn readiness(
                 State::Unchecked
             }
         }
-        _ => State::Ready,
+        EngineId::Unknown(_)
+        | EngineId::Hibiki
+        | EngineId::Nemotron
+        | EngineId::Cohere
+        | EngineId::HyMt3
+        | EngineId::Pocket
+        | EngineId::Siwis
+        | EngineId::TitaNet
+        | EngineId::Diarizer
+        | EngineId::D3Mini => State::Ready,
     };
     if state != State::Ready {
         return Availability::Model(state);

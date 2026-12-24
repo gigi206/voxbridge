@@ -273,7 +273,7 @@ fn talks(protocol: TriageProtocol, m: &Value) -> Option<bool> {
     }
     let path = match protocol {
         TriageProtocol::Anthropic => "/messages",
-        _ => "/chat/completions",
+        TriageProtocol::Chat | TriageProtocol::SystemOne => "/chat/completions",
     };
     let has = |list: &Value, ok: &dyn Fn(&str) -> bool| {
         list.as_array()

@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use voxbridge_core::catalog::{
-    self, Activity, Availability, Chain, EngineId, GeminiFamily, Langs, Offer, Pick, Slot,
+    self, Activity, Availability, CardNeed, Chain, EngineId, GeminiFamily, Langs, Offer, Pick, Slot,
 };
 use voxbridge_core::config::{HibikiWeights, Side};
 use voxbridge_core::offers::State;
@@ -271,12 +271,9 @@ impl World {
 /// Pourquoi ce moteur ne peut pas tourner sur cette machine, faute de la
 /// carte graphique (ou de la version) qu'il lui faut.
 pub(super) fn card_trouble(engine: &EngineId, hibiki: HibikiWeights) -> Option<String> {
-    use crate::assistant::local_server::{card_fits, card_fits_for};
-    match engine {
-        EngineId::HyMt3 => card_fits_for(voxbridge_core::local_translation::VRAM_NEEDED_MIB).err(),
-        EngineId::D3Mini => card_fits().err(),
-        EngineId::Hibiki => crate::flows::hibiki_fits(hibiki).err(),
-        _ => None,
+    match engine.card_need()? {
+        CardNeed::Hibiki => crate::flows::hibiki_fits(hibiki).err(),
+        CardNeed::Llama(mib) => crate::assistant::local_server::card_fits_for(mib).err(),
     }
 }
 
@@ -397,7 +394,8 @@ pub(super) fn state_text(state: &State) -> String {
         State::Incomplete => tr!("chain.incomplete").into(),
         State::ServiceGone => tr!("common.service_removed").into(),
         State::WrongKind => tr!("chain.not_made_for_this").into(),
-        _ => String::new(),
+        // Rien qui empêche de s'en servir.
+        State::Ready | State::ListUnknown | State::Unchecked => String::new(),
     }
 }
 

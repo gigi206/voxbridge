@@ -280,7 +280,10 @@ impl VoxApp {
             return None;
         }
         if matches!(flow.status, Some(EngineStatus::Connecting) | None) {
-            let local = self.cfg.flow(side).engine != EngineKind::Gemini;
+            let local = match self.cfg.flow(side).engine {
+                EngineKind::Hibiki | EngineKind::Local => true,
+                EngineKind::Gemini => false,
+            };
             return Some(if local {
                 tr!("chain.loading_the_models").into()
             } else {

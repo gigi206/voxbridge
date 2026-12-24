@@ -918,32 +918,32 @@ mod tests {
         let count = shown.len();
         shown.dedup();
         assert_eq!(shown.len(), count, "un modèle en double");
-        for asr in [
-            AsrModel::Nemotron,
-            AsrModel::Cohere,
-            AsrModel::CohereNano,
-            AsrModel::Silero,
-            AsrModel::Speakers,
-            AsrModel::Diarizer,
-        ] {
-            assert!(shown.contains(&LocalModel::Asr(asr)), "{asr:?}");
+        // Tout ce qui se télécharge, une sorte de modèle par bras : une sorte
+        // nouvelle sans bras ne compile pas.
+        macro_rules! every {
+            ($($kind:pat => $models:expr),+ $(,)?) => {{
+                let _: fn(LocalModel) = |model| match model { $($kind => {})+ };
+                [$($models),+].concat()
+            }};
         }
-        for w in HibikiWeights::ALL {
-            assert!(shown.contains(&LocalModel::Hibiki(w)));
-        }
-        for v in LocalVoice::ALL {
-            assert!(shown.contains(&LocalModel::Voice(v)));
-        }
-        // Le français est la ligne de Pocket ; les autres langues, dépliées.
-        for l in Language::ALL {
-            let model = match l {
-                Language::French => LocalModel::Voice(LocalVoice::Pocket),
-                _ => LocalModel::PocketLanguage(l),
-            };
-            assert!(shown.contains(&model), "{l:?}");
-        }
-        for m in [LocalModel::HyMt3, LocalModel::D3Mini, LocalModel::LlamaCpp] {
-            assert!(shown.contains(&m));
+        let all: Vec<LocalModel> = every!(
+            LocalModel::Hibiki(_) => HibikiWeights::ALL.map(LocalModel::Hibiki).to_vec(),
+            LocalModel::Voice(_) => LocalVoice::ALL.map(LocalModel::Voice).to_vec(),
+            LocalModel::Asr(_) => AsrModel::ALL.map(LocalModel::Asr).to_vec(),
+            LocalModel::D3Mini => vec![LocalModel::D3Mini],
+            LocalModel::LlamaCpp => vec![LocalModel::LlamaCpp],
+            LocalModel::HyMt3 => vec![LocalModel::HyMt3],
+            // Le français est la ligne de Pocket ; les autres langues, dépliées.
+            LocalModel::PocketLanguage(_) => Language::ALL
+                .into_iter()
+                .filter(|&l| l != Language::French)
+                .map(LocalModel::PocketLanguage)
+                .collect(),
+            // Une à une sous leur langue.
+            LocalModel::PocketVoice(..) => Vec::new(),
+        );
+        for model in all {
+            assert!(shown.contains(&model), "{model:?}");
         }
         // Chaque modèle d'un rôle dit ce qu'il fait.
         for role in ROLES {

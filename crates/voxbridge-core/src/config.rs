@@ -47,6 +47,15 @@ impl Lang {
             .to_ascii_lowercase()
     }
 
+    /// [`Self::primary`] tel que l'écrivent les fiches des modèles locaux : le
+    /// mandarin, `cmn` chez Google, y est `zh`.
+    pub fn model_primary(&self) -> String {
+        match self.primary() {
+            code if code == "cmn" => "zh".to_owned(),
+            code => code,
+        }
+    }
+
     /// Contrôle syntaxique minimal : sous-étiquettes ASCII alphanumériques de
     /// 1 à 8 caractères séparées par `-`, la première étant alphabétique (2-3).
     pub fn is_well_formed(&self) -> bool {
@@ -535,11 +544,7 @@ impl LocalAsr {
         if lang.is_auto() {
             return (self == LocalAsr::Nemotron).then(|| Lang::AUTO.to_owned());
         }
-        // Mandarin : `cmn` chez Google, `zh` ici.
-        let code = match lang.primary().as_str() {
-            "cmn" => "zh".to_owned(),
-            other => other.to_owned(),
-        };
+        let code = lang.model_primary();
         let known = match self {
             LocalAsr::Cohere => COHERE,
             LocalAsr::Nemotron => NEMOTRON,

@@ -130,7 +130,7 @@ impl Client {
                 .into_iter()
                 .chain([("anthropic-version", ANTHROPIC_VERSION.to_owned())])
                 .collect(),
-            _ => key
+            TriageProtocol::SystemOne | TriageProtocol::Chat => key
                 .map(|k| ("authorization", format!("Bearer {k}")))
                 .into_iter()
                 .collect(),
