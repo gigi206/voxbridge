@@ -7,9 +7,10 @@
 use std::sync::{Arc, Mutex};
 
 use keyring_core::api::CredentialStoreApi;
-use voxbridge_core::config;
 use voxbridge_core::sync::LockExt;
 use zbus_secret_service_keyring_store::Store;
+
+use crate::i18n::tr;
 
 const SERVICE: &str = "voxbridge";
 const USER: &str = "gemini-api-key";
@@ -169,10 +170,29 @@ pub fn service_key(id: &str) -> Option<String> {
     value(&KeyId::Service(id.to_owned()))
 }
 
-/// Clé à envoyer à un service ([`config::service_credential`]) : vide s'il
-/// est déclaré sans clé ; `None` : elle manque dans le trousseau.
-pub fn service_credential(id: &str, keyless: bool) -> Option<String> {
-    config::service_credential(id, keyless, service_key)
+/// Clé à envoyer à un service d'écoute ou de voix (vide : déclaré sans
+/// clé), ou pourquoi rien ne doit lui être envoyé : sa clé manque, ou le
+/// trousseau ne se lit pas. Peut attendre comme [`lookup`].
+pub fn sending_key(id: &str, name: &str, keyless: bool) -> Result<String, String> {
+    sending_key_read(name, keyless, || lookup(&KeyId::Service(id.to_owned())))
+}
+
+fn sending_key_read(
+    name: &str,
+    keyless: bool,
+    read: impl FnOnce() -> Lookup,
+) -> Result<String, String> {
+    if keyless {
+        return Ok(String::new());
+    }
+    match read() {
+        Ok(Some((key, _))) => Ok(key),
+        Ok(None) => Err(tr!("assistant.set_aside_no_key_for")),
+        Err(e) => {
+            let colon = crate::i18n::colon();
+            Err(format!("{name}{colon}{}", tr!("keys.unreadable")))
+        }
+    }
 }
 
 pub fn save_service_key(id: &str, key: &str) -> Result<(), String> {
@@ -197,6 +217,21 @@ fn delete(user: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_is_sent_to_a_service_whose_key_is_missing() {
+        let key = |read: Lookup| sending_key_read("Essai", false, move || read);
+        assert_eq!(
+            key(Ok(Some(("k".into(), KeySource::Keyring)))),
+            Ok("k".to_owned())
+        );
+        assert!(key(Ok(None)).unwrap_err().contains("Essai"));
+        let locked = key(Err("verrouillé".into())).unwrap_err();
+        assert!(locked.contains("Essai") && locked.contains("verrouillé"));
+        // Déclaré sans clé : rien n'est lu, la demande part sans.
+        let keyless = sending_key_read("Essai", true, || panic!("aucune lecture"));
+        assert_eq!(keyless, Ok(String::new()));
+    }
 
     /// Un trousseau qui ne s'est pas ouvert, ou tombé en défaut, est rouvert à
     /// l'essai suivant ; une clé absente ne le remet pas en cause.

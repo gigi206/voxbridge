@@ -65,11 +65,14 @@ enum Received {
 }
 
 impl AudioService {
-    pub fn new(base_url: &str, key: Option<String>) -> Self {
+    /// `key` : vide pour un service déclaré sans clé. Un service dont la clé
+    /// manque ne se construit pas : rien ne doit lui partir
+    /// ([`crate::secrets::sending_key`]).
+    pub fn new(base_url: &str, key: String) -> Self {
         Self {
             base: base_url.trim().trim_end_matches('/').to_owned(),
-            listen: Client::new(TriageProtocol::Chat, key.clone(), LISTEN_TIMEOUT),
-            speak: Arc::new(Client::new(TriageProtocol::Chat, key, SPEAK_CAP)),
+            listen: Client::new(TriageProtocol::Chat, Some(key.clone()), LISTEN_TIMEOUT),
+            speak: Arc::new(Client::new(TriageProtocol::Chat, Some(key), SPEAK_CAP)),
             silence: SPEAK_SILENCE,
         }
     }
@@ -450,7 +453,7 @@ mod tests {
             "content-type: application/json\r\n",
             br#"{"text":" Bonjour,  tout le monde. ","usage":{"seconds":1.2}}"#,
         )]);
-        let service = AudioService::new(&url, Some("sk-secret".into()));
+        let service = AudioService::new(&url, "sk-secret".into());
         let text = service
             .transcribe("cohere/transcribe-2", Some("fr"), &[0.0, 0.5, -0.5], 16_000)
             .unwrap();
@@ -475,7 +478,7 @@ mod tests {
     #[test]
     fn transcription_without_language_lets_the_service_guess() {
         let (url, received) = serve(vec![http("200 OK", "", br#"{"text":"hello"}"#)]);
-        let service = AudioService::new(&url, None);
+        let service = AudioService::new(&url, String::new());
         assert_eq!(
             service.transcribe("m", None, &[0.0], 16_000).unwrap(),
             "hello"
@@ -493,7 +496,7 @@ mod tests {
             pcm(&[0, 16_384, -16_384]),
         )]);
         let speech = speak_all(
-            &AudioService::new(&url, Some("k".into())),
+            &AudioService::new(&url, "k".into()),
             "hexgrad/kokoro-82m",
             "ff_siwis",
             "Bonjour.",
@@ -518,7 +521,7 @@ mod tests {
             "content-type: audio/pcm;channels=2\r\n",
             pcm(&[16_384, 0, -16_384, -16_384]),
         )]);
-        let speech = speak_all(&AudioService::new(&url, None), "m", "v", "x").unwrap();
+        let speech = speak_all(&AudioService::new(&url, String::new()), "m", "v", "x").unwrap();
         assert_eq!(speech.rate, DEFAULT_SPEECH_RATE);
         assert_eq!(speech.samples, vec![0.25, -0.5]);
     }
@@ -528,7 +531,7 @@ mod tests {
         let mut body = wav(&[0.5, -0.5], 16_000);
         body[24..28].copy_from_slice(&44_100u32.to_le_bytes());
         let (url, _r) = serve(vec![http("200 OK", "content-type: audio/wav\r\n", &body)]);
-        let speech = speak_all(&AudioService::new(&url, None), "m", "v", "x").unwrap();
+        let speech = speak_all(&AudioService::new(&url, String::new()), "m", "v", "x").unwrap();
         assert_eq!(speech.rate, 44_100);
         assert_eq!(speech.samples.len(), 2);
     }
@@ -541,7 +544,7 @@ mod tests {
                 &format!("content-type: {kind}\r\n"),
                 pcm(&[1, 2]),
             )]);
-            let e = speak_all(&AudioService::new(&url, None), "m", "v", "x").unwrap_err();
+            let e = speak_all(&AudioService::new(&url, String::new()), "m", "v", "x").unwrap_err();
             assert!(e.to_string().contains(" Hz"), "{kind}: {e}");
         }
     }
@@ -549,7 +552,7 @@ mod tests {
     #[test]
     fn speech_in_mp3_is_refused_with_its_type() {
         let (url, _r) = serve(vec![http("200 OK", "content-type: audio/mpeg\r\n", b"ID3")]);
-        let e = speak_all(&AudioService::new(&url, None), "m", "v", "x").unwrap_err();
+        let e = speak_all(&AudioService::new(&url, String::new()), "m", "v", "x").unwrap_err();
         assert!(e.to_string().contains("audio/mpeg"), "{e}");
     }
 
@@ -583,7 +586,7 @@ mod tests {
     #[test]
     fn only_silence_fails_a_voice_and_stop_never_waits_for_it() {
         let quiet = Duration::from_millis(500);
-        let service = |url: &str| AudioService::new(url, None).with_silence(quiet);
+        let service = |url: &str| AudioService::new(url, String::new()).with_silence(quiet);
         let url = trickle(6, Duration::from_millis(150), Duration::ZERO);
         let started = Instant::now();
         let speech = speak_all(&service(&url), "m", "v", "x").unwrap();
@@ -604,7 +607,7 @@ mod tests {
             stop.store(true, Ordering::Relaxed);
         });
         let started = Instant::now();
-        AudioService::new(&url, None)
+        AudioService::new(&url, String::new())
             .speak("m", "v", "x", &cancel, |_, _| true)
             .unwrap();
         assert!(started.elapsed() < Duration::from_secs(1));

@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use voxbridge_core::assistant::Card;
-use voxbridge_core::config::{self, TriageProtocol};
+use voxbridge_core::config::{self, DecisionEndpoint, TriageProtocol};
 use voxbridge_core::local_decision;
 use voxbridge_core::sync::LockExt as _;
 
@@ -243,23 +243,9 @@ fn run(
                 return;
             }
         };
-    // Clé de chaque serveur du tri : celle de son service ; une passerelle
-    // donnée à la main (commande) prend celle du trousseau, sinon de la
-    // variable. Une passerelle sans clé est écartée : elle refuserait, et le
-    // texte des répliques ne lui est pas envoyé pour rien.
     let mut settings = settings;
-    let (chain, triage_keys): (Vec<_>, Vec<_>) = std::mem::take(&mut settings.triage)
-        .into_iter()
-        .map(|t| {
-            let key = match &t.service {
-                Some(id) => config::service_credential(id, t.keyless, service_key),
-                None if t.protocol != TriageProtocol::SystemOne => keys(&KeyId::Triage),
-                None => None,
-            };
-            (t, key)
-        })
-        .filter(|(t, key)| t.protocol == TriageProtocol::SystemOne || key.is_some())
-        .unzip();
+    let (chain, triage_keys, keyless_out) =
+        keyed_triage(std::mem::take(&mut settings.triage), keys);
     settings.triage = chain;
     // d3-mini sur cette machine : lancé ici s'il ne répond pas. Ce fil vit
     // autant que l'assistant ; le serveur meurt avec lui.
@@ -293,6 +279,9 @@ fn run(
         .collect();
     let triage = prune(&mut settings.triage, &mut triage);
     let triage_on = !settings.triage.is_empty();
+    for name in keyless_out {
+        server_notes.push(tr!("assistant.set_aside_no_key_for"));
+    }
     if let Some((at, why)) = failed {
         let then = without_d3_mini(at, settings.triage.len());
         server_notes.push(tr!("assistant_runner.d3_mini_cant_be_started"));
@@ -444,9 +433,66 @@ fn without_d3_mini(at: usize, left: usize) -> &'static str {
     }
 }
 
+/// Clé de chaque serveur du tri : celle de son service ; une passerelle donnée
+/// à la main (commande) prend celle du trousseau, sinon de la variable. Une
+/// passerelle sans clé est écartée : elle refuserait, et le texte des répliques
+/// ne lui est pas envoyé pour rien. La clé d'un serveur System One est
+/// facultative. Rend les serveurs gardés, leurs clés, et le modèle de chaque
+/// serveur écarté, à dire.
+fn keyed_triage(
+    servers: Vec<DecisionEndpoint>,
+    keys: impl Fn(&KeyId) -> Option<String>,
+) -> (Vec<DecisionEndpoint>, Vec<Option<String>>, Vec<String>) {
+    let (mut kept, mut kept_keys, mut out) = (Vec::new(), Vec::new(), Vec::new());
+    for server in servers {
+        let system_one = server.protocol == TriageProtocol::SystemOne;
+        let key = match &server.service {
+            Some(id) => config::service_credential(id, server.keyless, |id| {
+                keys(&KeyId::Service(id.to_owned()))
+            }),
+            None if !system_one => keys(&KeyId::Triage),
+            None => None,
+        };
+        if key.is_none() && !system_one {
+            out.push(server.model);
+        } else {
+            kept.push(server);
+            kept_keys.push(key);
+        }
+    }
+    (kept, kept_keys, out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sans sa clé, une passerelle ne reçoit rien et c'est dit ; un serveur
+    /// System One, dont la clé est facultative, sert quand même.
+    #[test]
+    fn a_keyless_gateway_is_left_out_and_said() {
+        let server = |protocol, model: &str, service: Option<&str>| DecisionEndpoint {
+            protocol,
+            base_url: "http://127.0.0.1:1".into(),
+            model: model.into(),
+            threshold: 50,
+            service: service.map(str::to_owned),
+            keyless: false,
+        };
+        let servers = vec![
+            server(TriageProtocol::Chat, "sans-cle", Some("a")),
+            server(TriageProtocol::SystemOne, "facultative", Some("b")),
+            server(TriageProtocol::Chat, "passerelle", None),
+            server(TriageProtocol::Chat, "avec-cle", Some("c")),
+        ];
+        let (kept, keys, out) = keyed_triage(servers, |id| {
+            (id == &KeyId::Service("c".into())).then(|| "k".to_owned())
+        });
+        let models: Vec<&str> = kept.iter().map(|s| s.model.as_str()).collect();
+        assert_eq!(models, ["facultative", "avec-cle"]);
+        assert_eq!(keys, [None, Some("k".to_owned())]);
+        assert_eq!(out, ["sans-cle", "passerelle"]);
+    }
 
     /// d3-mini écarté : les serveurs restants gardent leur rang, et le
     /// message dit qui trie encore.

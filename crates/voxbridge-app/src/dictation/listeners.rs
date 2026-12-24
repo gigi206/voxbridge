@@ -110,14 +110,14 @@ impl Listener {
 /// Modèle d'écoute d'un service, prêt à transcrire.
 pub(crate) struct Hosted {
     listener: ServiceListener,
-    audio: AudioService,
+    /// Ou pourquoi rien ne lui est envoyé : sa clé manque.
+    audio: Result<AudioService, String>,
 }
 
 impl Hosted {
     /// Sa clé est lue dans le trousseau.
     pub(crate) fn new(listener: ServiceListener) -> Self {
-        let key = secrets::service_credential(&listener.id, listener.keyless);
-        let audio = AudioService::new(&listener.address, key);
+        let audio = connect(&listener);
         Self { listener, audio }
     }
 
@@ -128,8 +128,7 @@ impl Hosted {
 
     /// Relit sa clé (enregistrée ou remplacée depuis).
     pub(super) fn reread_key(&mut self) {
-        let key = secrets::service_credential(&self.listener.id, self.listener.keyless);
-        self.audio = AudioService::new(&self.listener.address, key);
+        self.audio = connect(&self.listener);
     }
 
     /// Texte de `samples` (mono, 16 kHz) ; la langue en deux lettres
@@ -138,9 +137,16 @@ impl Hosted {
     pub(crate) fn transcribe(&self, samples: &[f32], lang: &Lang) -> Result<String, String> {
         let lang = (!lang.is_auto()).then(|| lang.primary());
         self.audio
+            .as_ref()
+            .map_err(Clone::clone)?
             .transcribe(&self.listener.model, lang.as_deref(), samples, STT_RATE)
             .map_err(|e| e.to_string())
     }
+}
+
+fn connect(listener: &ServiceListener) -> Result<AudioService, String> {
+    secrets::sending_key(&listener.id, &listener.name, listener.keyless)
+        .map(|key| AudioService::new(&listener.address, key))
 }
 
 /// Moteur qui transcrit un énoncé entier.
@@ -294,7 +300,7 @@ mod tests {
             protocol: TriageProtocol::Chat,
             base_url: base_url.into(),
             models: Vec::new(),
-            keyless: false,
+            keyless: true,
         }
     }
 

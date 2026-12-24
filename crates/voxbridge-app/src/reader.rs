@@ -772,13 +772,21 @@ fn synthesize(
                     None
                 }
                 ReadVoice::Service(s) => {
-                    let Loaded::Service(audio) = loaded[at].get_or_insert_with(|| {
-                        let key = secrets::service_credential(&s.id, s.keyless);
-                        Loaded::Service(Box::new(AudioService::new(&s.address, key)))
-                    }) else {
-                        unreachable!("service prêt juste avant");
-                    };
-                    service_chunk(audio, s, &part, shared, blocks).err()
+                    let voice = loaded[at].get_or_insert_with(|| {
+                        match secrets::sending_key(&s.id, &s.name, s.keyless) {
+                            Ok(key) => {
+                                Loaded::Service(Box::new(AudioService::new(&s.address, key)))
+                            }
+                            Err(why) => Loaded::NoKey(why),
+                        }
+                    });
+                    match voice {
+                        Loaded::Service(audio) => {
+                            service_chunk(audio, s, &part, shared, blocks).err()
+                        }
+                        Loaded::NoKey(why) => Some(why.clone()),
+                        Loaded::Local(_) => unreachable!("service prêt juste avant"),
+                    }
                 }
                 ReadVoice::Unavailable { why, .. } => Some(why.clone()),
             };
@@ -831,6 +839,8 @@ fn split_head(text: &str, max_chars: usize) -> (String, &str) {
 enum Loaded {
     Local(Voice),
     Service(Box<AudioService>),
+    /// Service sans sa clé : pourquoi rien ne lui est envoyé.
+    NoKey(String),
 }
 
 /// Lit `chunk` avec le modèle de voix d'un service ; sinon, pourquoi il ne
@@ -1530,7 +1540,7 @@ mod tests {
                 model: model.into(),
                 voice: "nova".into(),
                 name: format!("{model} · Hébergeur"),
-                keyless: false,
+                keyless: true,
             })
         };
         let settings = ReadSettings {
