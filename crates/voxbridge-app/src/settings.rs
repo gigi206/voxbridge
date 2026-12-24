@@ -1109,10 +1109,11 @@ mod tests {
             taken(&mut store, &back.cfg, &stored)[0].1,
             ["ghostty", "code"]
         );
-        let mut smart = back.cfg.clone();
-        smart.dictation.smart = !smart.dictation.smart;
-        let kept = store.for_apps(dictation, &smart, &stored);
-        assert_eq!(kept[0].settings.cfg.interface, smart.interface);
+        // Un réglage hors de la dictée, qu'aucun profil ne porte.
+        let mut moved = back.cfg.clone();
+        moved.outgoing.mic = Some("autre".into());
+        let kept = store.for_apps(dictation, &moved, &stored);
+        assert_eq!(kept[0].settings.cfg.outgoing.mic.as_deref(), Some("autre"));
         let reread = load_profiles_from(dir.clone());
         assert_eq!(reread.apps(dictation, "Anglais"), ["thunderbird"]);
         assert_eq!(reread.apps(dictation, "Allemand"), ["ghostty", "code"]);
