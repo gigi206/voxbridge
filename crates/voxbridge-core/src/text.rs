@@ -99,7 +99,7 @@ pub fn without_last_unit(text: &str) -> &str {
 
 /// Ponctuation qui finit une phrase : latine, chinoise et japonaise, arabe,
 /// hindi.
-pub(crate) fn terminal(c: char) -> bool {
+pub fn terminal(c: char) -> bool {
     matches!(c, '.' | '?' | '!' | '…' | '。' | '？' | '！' | '؟' | '।')
 }
 

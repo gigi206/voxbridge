@@ -12,6 +12,7 @@ use std::sync::{Arc, mpsc};
 
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent, join_segments};
+use voxbridge_core::text::terminal;
 
 use crate::asr::{CohereWorker, Nemotron, NemotronStream, Vad, VadEvent};
 
@@ -786,7 +787,7 @@ fn sentence_start(text: &str, words: &[(usize, usize)], within: Range<usize>) ->
     words
         .iter()
         .rev()
-        .filter(|(byte, _)| text[..*byte].trim_end().ends_with(['.', '?', '!']))
+        .filter(|(byte, _)| text[..*byte].trim_end().ends_with(terminal))
         .map(|(_, time)| time.saturating_sub(WORD_LAG))
         .find(|at| within.contains(at))
 }
@@ -828,7 +829,7 @@ fn stream_words(words: Vec<(usize, f32)>, origin: usize) -> Vec<(usize, usize)> 
 /// n'écrit parfois qu'après la coupe.
 fn part_text(text: &str) -> &str {
     text.trim()
-        .trim_start_matches(|c: char| ".,;:?!…".contains(c) || c.is_whitespace())
+        .trim_start_matches(|c: char| terminal(c) || ",;:、，；：".contains(c) || c.is_whitespace())
 }
 
 /// Texte de chaque voix, dans l'ordre ; une voix sans aucun mot n'y est pas.
@@ -1063,6 +1064,12 @@ mod tests {
             Some(5 * RATE - WORD_LAG)
         );
         assert_eq!(sentence_start(text, &words, RATE..4 * RATE), None);
+        let text = "元気？はい";
+        let words = [(0, 0), (9, 5 * RATE)];
+        assert_eq!(
+            sentence_start(text, &words, RATE..8 * RATE),
+            Some(5 * RATE - WORD_LAG)
+        );
     }
 
     #[test]
@@ -1124,6 +1131,7 @@ mod tests {
         let (a, b, c) = (at(10.0), at(12.0), at(14.0));
         assert_eq!(parts(&[a..b, b..c]), ["mais donc quid", "et bah oui"]);
         assert_eq!(part_text("?  Jamais ?"), "Jamais ?");
+        assert_eq!(part_text("。、はい。"), "はい。");
         // Dernière voix sans aucun mot : rien à écrire pour elle.
         assert_eq!(parts(&[a..at(13.5), at(13.5)..c]), [text]);
         // Heures inconnues : tout à la première voix, rien de perdu.

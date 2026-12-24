@@ -21,6 +21,7 @@ use transcribe_cpp::{
 };
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::STT_RATE;
+use voxbridge_core::text::unspaced;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
 use crate::gate::{self, Gated};
@@ -377,8 +378,9 @@ impl NemotronStream {
 }
 
 /// Début des mots de `text` (octet, instant) d'après les morceaux du modèle :
-/// un mot commence à un morceau précédé d'une espace. Vide si les morceaux ne
-/// redonnent pas exactement le texte.
+/// un mot commence à un morceau précédé d'une espace, ou, dans une écriture
+/// qui n'en met pas, à chaque morceau qui commence par un caractère de mot.
+/// Vide si les morceaux ne redonnent pas exactement le texte.
 fn word_starts(text: &str, tokens: &[String], times: &[f32]) -> Vec<(usize, f32)> {
     let joined = tokens.concat();
     if joined.trim() != text || tokens.len() != times.len() {
@@ -389,7 +391,9 @@ fn word_starts(text: &str, tokens: &[String], times: &[f32]) -> Vec<(usize, f32)
     let mut at = 0;
     for (token, time) in tokens.iter().zip(times) {
         let first = out.is_empty() && !token.trim().is_empty();
-        if (first || token.starts_with(char::is_whitespace)) && at.max(lead) - lead < text.len() {
+        let new_word = token.starts_with(char::is_whitespace)
+            || token.starts_with(|c: char| c.is_alphanumeric() && unspaced(c));
+        if (first || new_word) && at.max(lead) - lead < text.len() {
             let byte = if first { 0 } else { at.max(lead) - lead };
             match out.last_mut() {
                 Some(last) if last.0 == byte => last.1 = *time,
@@ -694,6 +698,12 @@ mod tests {
         assert_eq!(words[2].1, 0.5);
         // Texte différent des morceaux : on ne coupe pas.
         assert!(word_starts("On n’a jamais,", &tokens, &times).is_empty());
+        // Japonais : aucun espace, un mot par morceau, la ponctuation collée.
+        let tokens = ["こん", "にちは", "。", "元", "気"].map(str::to_owned);
+        let text = "こんにちは。元気";
+        let words = word_starts(text, &tokens, &[0.1, 0.4, 0.9, 1.5, 1.8]);
+        let at: Vec<&str> = words.iter().map(|(b, _)| &text[*b..]).collect();
+        assert_eq!(at, [text, "にちは。元気", "元気", "気"]);
     }
 
     /// Un modèle illisible est dit, ses travaux échouent sans attendre, et
