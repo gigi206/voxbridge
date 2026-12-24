@@ -1470,6 +1470,7 @@ quit = "退出"
 voxbridge_was_built_without_hibiki = "此 voxbridge 版本未包含 Hibiki"
 
 [workflow]
+translation_incomplete = "翻译不完整：{why}"
 nothing_to_process_no_speech_heard = "没有可处理的内容：未听到语音，或文本为空"
 answer_cut_off_it_was_too = "回答过长，已被截断。"
 no_folder_to_write_to = "没有可写入的文件夹"

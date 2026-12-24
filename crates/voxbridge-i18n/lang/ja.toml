@@ -1470,6 +1470,7 @@ quit = "終了"
 voxbridge_was_built_without_hibiki = "このvoxbridgeはHibikiなしでビルドされています"
 
 [workflow]
+translation_incomplete = "翻訳が完了していません：{why}"
 nothing_to_process_no_speech_heard = "処理するものがありません：発話がないか、テキストが空です"
 answer_cut_off_it_was_too = "長すぎるため、返答が途中で切れました。"
 no_folder_to_write_to = "書き込み先のフォルダーがありません"

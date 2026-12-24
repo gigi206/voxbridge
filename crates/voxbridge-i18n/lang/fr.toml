@@ -1468,6 +1468,7 @@ quit = "Quitter"
 voxbridge_was_built_without_hibiki = "voxbridge a été compilé sans Hibiki"
 
 [workflow]
+translation_incomplete = "La traduction est incomplète : {why}"
 nothing_to_process_no_speech_heard = "rien à traiter : aucune parole entendue, ou un texte vide"
 answer_cut_off_it_was_too = "Réponse coupée : elle était trop longue."
 no_folder_to_write_to = "aucun dossier où écrire"

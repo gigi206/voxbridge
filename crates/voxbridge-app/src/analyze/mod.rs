@@ -427,15 +427,23 @@ fn read_sound(
     Ok(samples)
 }
 
-/// Analyse `job` et écrit le texte dans `transcript` (vide au départ) ; rend
-/// le nombre de phrases écrites. `cancel` arrête entre deux phrases, ce qui
-/// est écrit reste.
+/// Ce qu'une analyse menée au bout a donné.
+#[derive(Debug, Default)]
+pub(crate) struct Analyzed {
+    /// Phrases écrites.
+    pub(crate) segments: usize,
+    /// Pourquoi des phrases sont restées dans leur langue, s'il y en a.
+    pub(crate) untranslated: Option<String>,
+}
+
+/// Analyse `job` et écrit le texte dans `transcript` (vide au départ).
+/// `cancel` arrête entre deux phrases, ce qui est écrit reste.
 pub(crate) fn run(
     job: &Job,
     transcript: &SharedTranscript,
     cancel: &AtomicBool,
     report: &dyn Fn(Progress),
-) -> Result<usize, String> {
+) -> Result<Analyzed, String> {
     let cancelled = || cancel.load(Ordering::Relaxed);
     // Lecture, découpe, voix : rien n'est encore transcrit.
     let mut sounds = Vec::new();
@@ -445,7 +453,7 @@ pub(crate) fn run(
             Sound::File(path) => read_sound(path, &cancelled, report)?,
         };
         if cancelled() {
-            return Ok(0);
+            return Ok(Analyzed::default());
         }
         sounds.push((*voice, samples));
     }
@@ -482,7 +490,7 @@ fn transcribe(
     transcript: &SharedTranscript,
     cancel: &AtomicBool,
     report: &dyn Fn(Progress),
-) -> Result<usize, String> {
+) -> Result<Analyzed, String> {
     let cancelled = || cancel.load(Ordering::Relaxed);
     if let Some(speakers) = job.speakers {
         report(Progress::Speakers);
@@ -492,7 +500,7 @@ fn transcribe(
     }
     let total: usize = reads.iter().map(|r| r.phrases.len()).sum();
     if total == 0 || cancelled() {
-        return Ok(0);
+        return Ok(Analyzed::default());
     }
     report(Progress::Loading);
     let mut ears = Ears::load(job)?;
@@ -552,6 +560,7 @@ fn transcribe(
     if lost > 0 && gave_up.is_none() {
         report(Progress::Notice(tr!("analyze.sentences_not_transcribed")));
     }
+    let mut untranslated = None;
     if let Some(translator) = translator {
         report(Progress::Translating);
         let failed = translator.failure();
@@ -563,6 +572,7 @@ fn transcribe(
         );
         if let Some(why) = failed.get() {
             if !cancelled() {
+                untranslated = Some(why.clone());
                 report(Progress::Notice(why.clone()));
             }
             report(Progress::Notice(
@@ -570,7 +580,14 @@ fn transcribe(
             ));
         }
     }
-    gave_up.map_or(Ok(said.len()), Err)
+    let segments = said.len();
+    gave_up.map_or(
+        Ok(Analyzed {
+            segments,
+            untranslated,
+        }),
+        Err,
+    )
 }
 
 #[cfg(test)]

@@ -309,7 +309,8 @@ impl VoxApp {
                     let _ = tx.send(Msg::Progress(p));
                     wake(&ctx);
                 };
-                let result = analyze::run(&job, &transcript, &stop, &report);
+                let result =
+                    analyze::run(&job, &transcript, &stop, &report).map(|done| done.segments);
                 let _ = tx.send(Msg::Done(result));
                 wake(&ctx);
             });

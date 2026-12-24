@@ -27,7 +27,7 @@ use crate::flows::SharedPw;
 use crate::i18n::{colon, tr};
 use crate::reader::{Player, ReadSettings};
 use crate::seance::{SharedTranscript, lock_transcript};
-use crate::subtitles::local_translation::LocalTranslator;
+use crate::subtitles::local_translation::{LocalTranslator, Translations};
 use crate::{reader, recap, secrets};
 
 /// Dernières traductions attendues, au plus.
@@ -197,13 +197,14 @@ pub(crate) fn run(
             }
             Kind::Translate => {
                 let to = step.to.clone().unwrap_or_else(|| workflow.language.clone());
-                match translate(phrases.clone(), &to, cancel, report) {
-                    Ok(translated) => {
+                match translate(phrases.clone(), &to, cancel) {
+                    Ok((translated, why)) => {
                         phrases = translated;
                         report(Progress::Text {
                             step: i,
                             phrases: phrases.clone(),
                         });
+                        failures.extend(why);
                     }
                     Err(why) => failures.push(why),
                 }
@@ -333,23 +334,32 @@ fn listen(
     let (heard, translated) = texts();
     send(heard.clone(), translated.clone());
     let phrases = if translating { translated } else { heard };
-    // Écoute abandonnée en route : ce qui est transcrit est gardé.
-    if let Err(why) = listened {
-        if phrases.is_empty() {
-            return Err(why);
+    match listened {
+        Ok(done) => failures.extend(done.untranslated.map(incomplete_translation)),
+        // Écoute abandonnée en route : ce qui est transcrit est gardé.
+        Err(why) => {
+            if phrases.is_empty() {
+                return Err(why);
+            }
+            failures.push(why);
         }
-        failures.push(why);
     }
     Ok(phrases)
 }
 
-/// Traduction par Hy-MT3, phrase par phrase.
+/// Une traduction incomplète est un échec : rien ne doit être fait d'un texte
+/// resté en partie dans sa langue.
+fn incomplete_translation(why: String) -> String {
+    tr!("workflow.translation_incomplete")
+}
+
+/// Traduction par Hy-MT3, phrase par phrase : les phrases, et l'échec s'il en
+/// reste à traduire.
 fn translate(
     phrases: Vec<Phrase>,
     to: &Lang,
     cancel: &AtomicBool,
-    report: &dyn Fn(Progress),
-) -> Result<Vec<Phrase>, String> {
+) -> Result<(Vec<Phrase>, Option<String>), String> {
     let translator = LocalTranslator::start(to)?;
     let (owners, originals): (Vec<usize>, Vec<String>) = phrases
         .iter()
@@ -360,13 +370,20 @@ fn translate(
         cancel.load(Ordering::Relaxed)
     });
     if cancel.load(Ordering::Relaxed) {
-        return Ok(phrases);
+        return Ok((phrases, None));
     }
-    if done.failure.is_some() {
-        report(Progress::Notice(
-            tr!("common.part_of_it_could_not_be").to_owned(),
-        ));
-    }
+    Ok(reassemble(&phrases, owners, originals, done, to))
+}
+
+/// Les traductions rendues à leurs phrases ; un morceau sans réponse garde son
+/// texte.
+fn reassemble(
+    phrases: &[Phrase],
+    owners: Vec<usize>,
+    originals: Vec<String>,
+    done: Translations,
+    to: &Lang,
+) -> (Vec<Phrase>, Option<String>) {
     let mut out: Vec<Phrase> = phrases
         .iter()
         .map(|p| Phrase {
@@ -377,7 +394,7 @@ fn translate(
     for ((piece, original), owner) in done.texts.into_iter().zip(originals).zip(owners) {
         append(&mut out[owner].text, &piece.unwrap_or(original), to);
     }
-    Ok(out)
+    (out, done.failure.map(incomplete_translation))
 }
 
 /// La consigne appliquée au texte entier par le modèle choisi, sinon ses
@@ -707,6 +724,30 @@ mod tests {
             who: who.map(str::to_owned),
             text: text.into(),
         }
+    }
+
+    /// Une traduction à laquelle il manque un morceau est un échec, avec sa
+    /// raison ; le texte d'origine reste à sa place.
+    #[test]
+    fn an_incomplete_translation_is_a_failure() {
+        let phrases = [phrase(None, None, "Bonjour. Au revoir.")];
+        let done = |failure: Option<&str>| Translations {
+            texts: vec![Some("Hello.".into()), None],
+            failure: failure.map(str::to_owned),
+        };
+        let originals = vec!["Bonjour.".to_owned(), "Au revoir.".to_owned()];
+        let to = Lang::new("en");
+        let (out, why) = reassemble(
+            &phrases,
+            vec![0, 0],
+            originals.clone(),
+            done(Some("serveur arrêté")),
+            &to,
+        );
+        assert_eq!(out[0].text, "Hello. Au revoir.");
+        assert!(why.is_some_and(|w| w.contains("serveur arrêté")));
+        let (_, why) = reassemble(&phrases, vec![0, 0], originals, done(None), &to);
+        assert_eq!(why, None);
     }
 
     #[test]

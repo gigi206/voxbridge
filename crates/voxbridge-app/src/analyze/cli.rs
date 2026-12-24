@@ -100,7 +100,7 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
             }
         }
     }
-    let written = done.map_err(anyhow::Error::msg)?;
+    let written = done.map_err(anyhow::Error::msg)?.segments;
     eprintln!("{written} phrases en {:.1} s", t0.elapsed().as_secs_f64());
     Ok(())
 }
