@@ -5,8 +5,10 @@
 //! leurs modèles avec ses essais, leur retrait.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Align, Layout, RichText};
 use voxbridge_core::config::{Capability, ServiceConfig, ServiceModel, TriageProtocol};
 use voxbridge_core::usages::{self, Sink, sink_of};
@@ -141,10 +143,14 @@ struct ServiceDialog {
     /// Ouverte depuis « Sur cet ordinateur » : un serveur à une adresse de
     /// cette machine.
     here: bool,
+    /// Rang de cette ouverture : ses champs ont leur propre identifiant, egui
+    /// ne leur rend pas l'historique d'annulation d'une autre fenêtre.
+    opening: u64,
 }
 
 impl ServiceDialog {
     fn new(editing: Option<Declared>, kinds: Vec<Kind>, kind: Kind) -> Self {
+        static OPENINGS: AtomicU64 = AtomicU64::new(0);
         Self {
             editing,
             kinds,
@@ -161,6 +167,16 @@ impl ServiceDialog {
             has_key: false,
             keyless: false,
             here: false,
+            opening: OPENINGS.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// Le type vient d'être changé (il était `before`) : de Google Gemini à un
+    /// service, ou l'inverse, la clé collée ne suit pas (elle n'est pas pour
+    /// ce destinataire).
+    fn kind_changed_from(&mut self, before: Kind) {
+        if (before == Kind::Gemini) != (self.kind == Kind::Gemini) {
+            self.key.clear();
         }
     }
 
@@ -349,15 +365,22 @@ pub(super) fn add_gemini_label() -> &'static str {
 }
 
 /// La clé, masquée.
-fn key_field(ui: &mut egui::Ui, key: &mut String, hint: &str) {
+fn key_field(ui: &mut egui::Ui, key: &mut String, hint: &str) -> egui::Response {
     let width = ui.available_width();
     field_label(ui, tr!("options.key"));
-    ui.add(
+    let field = ui.add(
         theme::field(key)
             .password(true)
             .hint_text(hint)
             .desired_width(width),
     );
+    // Aucun historique d'annulation : egui le garde après la fermeture de la
+    // fenêtre, et Ctrl+Z ferait revenir la clé.
+    if let Some(mut state) = TextEditState::load(ui.ctx(), field.id) {
+        state.clear_undoer();
+        state.store(ui.ctx(), field.id);
+    }
+    field
 }
 
 /// Lit chez Google, dans son fil, les modèles que `key` ouvre.
@@ -1132,7 +1155,9 @@ impl VoxApp {
                             field_label(ui, tr!("options.type"));
                             let kinds: Vec<(Kind, &str)> =
                                 d.kinds.iter().map(|k| (*k, kind_name(*k))).collect();
+                            let before = d.kind;
                             kit::segmented(ui, &mut d.kind, &kinds);
+                            d.kind_changed_from(before);
                         }
                         line(ui, kind_help(d.kind), p.faint);
                         ui.add_space(6.0);
@@ -1143,10 +1168,10 @@ impl VoxApp {
                             d.gemini = None;
                             d.list = ModelList::default();
                         }
-                        match d.kind {
+                        ui.push_id(d.opening, |ui| match d.kind {
                             Kind::Gemini => self.gemini_fields(ui, &mut d),
                             Kind::Api(_) => self.api_fields(ui, &mut d),
-                        }
+                        });
                     });
                 ui.add_space(6.0);
                 if let Some(m) = &self.services_ui.message {
@@ -1634,6 +1659,61 @@ impl VoxApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pasted_key_does_not_follow_to_another_recipient() {
+        let mut d = ServiceDialog::add(false);
+        let change = |d: &mut ServiceDialog, kind| {
+            let before = d.kind;
+            d.kind = kind;
+            d.kind_changed_from(before);
+        };
+        d.key = "cle".into();
+        // Autre format d'API, même fournisseur possible : la clé reste.
+        change(&mut d, Kind::Api(TriageProtocol::Anthropic));
+        assert_eq!(d.key, "cle");
+        change(&mut d, Kind::Gemini);
+        assert_eq!(d.key, "");
+        d.key = "google".into();
+        change(&mut d, Kind::Api(TriageProtocol::Chat));
+        assert_eq!(d.key, "");
+        // Chaque ouverture a ses propres champs.
+        assert_ne!(d.opening, ServiceDialog::add(false).opening);
+    }
+
+    /// Ctrl+Z dans le champ clé vidé ne fait rien revenir.
+    #[test]
+    fn the_key_field_keeps_no_undo_history() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        // Deux secondes par image : egui juge la saisie posée.
+        let mut frame = |key: &mut String, events: Vec<egui::Event>| {
+            time += 2.0;
+            let input = egui::RawInput {
+                events,
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| key_field(ui, key, "").request_focus());
+            output.textures_delta.clear();
+        };
+        let mut key = String::new();
+        frame(&mut key, Vec::new());
+        frame(&mut key, vec![egui::Event::Text("sk-secret".into())]);
+        frame(&mut key, Vec::new());
+        assert_eq!(key, "sk-secret");
+        key.clear();
+        frame(&mut key, Vec::new());
+        let undo = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame(&mut key, vec![undo]);
+        assert_eq!(key, "");
+    }
 
     /// Renommer un service garde sa relecture en cours ; changer son adresse
     /// ou son protocole l'abandonne.
