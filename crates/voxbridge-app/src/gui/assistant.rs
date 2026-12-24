@@ -302,7 +302,8 @@ impl VoxApp {
             // Le fil de l'assistant reçoit les clés lues : il n'attend pas le
             // trousseau, que la fermeture attendrait avec lui.
             self.request_keys();
-            self.keys.ensure(&[KeyId::Triage]);
+            let settings = AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
+            self.keys.ensure(&triage_key_ids(&settings.triage));
             let known = self.keys.snapshot();
             let options = RunnerOptions {
                 keys: Box::new(move |id| known.get(id).cloned()),
@@ -311,7 +312,6 @@ impl VoxApp {
                 notify: Arc::new(move || super::wake(&ctx)),
                 after: self.assistant.stopping.take(),
             };
-            let settings = AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
             let seance = self.seance.access();
             let a = &mut self.assistant;
             a.pending = false;
@@ -496,9 +496,44 @@ impl VoxApp {
     }
 }
 
+/// Clés dont le tri se sert, à lire avant de lancer l'assistant : celles de
+/// ses services aussi quand ils s'en passent au besoin (System One), que
+/// [`VoxApp::request_keys`] ne demande pas.
+fn triage_key_ids(servers: &[DecisionEndpoint]) -> Vec<KeyId> {
+    let services = servers
+        .iter()
+        .filter(|s| !s.keyless)
+        .filter_map(|s| s.service.clone())
+        .map(KeyId::Service);
+    std::iter::once(KeyId::Triage).chain(services).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La clé facultative d'un serveur System One est lue comme les autres ;
+    /// un service déclaré sans clé n'en fait rien lire.
+    #[test]
+    fn every_triage_service_key_is_read() {
+        let server = |service: Option<&str>, keyless| DecisionEndpoint {
+            protocol: TriageProtocol::SystemOne,
+            base_url: String::new(),
+            model: String::new(),
+            threshold: 50,
+            service: service.map(str::to_owned),
+            keyless,
+        };
+        let servers = [
+            server(Some("un"), false),
+            server(Some("sans"), true),
+            server(None, false),
+        ];
+        assert_eq!(
+            triage_key_ids(&servers),
+            [KeyId::Triage, KeyId::Service("un".into())]
+        );
+    }
 
     #[test]
     fn a_long_reply_is_quoted_by_its_end_at_a_word() {
