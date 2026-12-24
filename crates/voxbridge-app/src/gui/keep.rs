@@ -276,7 +276,7 @@ impl VoxApp {
             let cards = view.cards.iter().map(|c| Note {
                 at: None,
                 about: format!("{} · {}", card_kind(c.kind), name(&c.name)),
-                text: c.text.clone(),
+                text: recap::with_names(t, &c.text),
             });
             answers
                 .chain(cards)

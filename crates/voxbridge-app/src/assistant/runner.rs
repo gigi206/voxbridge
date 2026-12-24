@@ -165,8 +165,8 @@ fn note(view: &mut AssistantView, event: &AssistantEvent) {
             view.cards.push(card.clone());
             let extra = view.cards.len().saturating_sub(MAX_CARDS);
             view.cards.drain(..extra);
-            view.cards_error = None;
         }
+        AssistantEvent::CardsDone { .. } => view.cards_error = None,
         AssistantEvent::CardsFailed { message, .. } => view.cards_error = Some(message.clone()),
         AssistantEvent::Calls { model, today } => view.calls = Some((model.clone(), *today)),
         AssistantEvent::Triaged { keep, relayed, .. } => {
@@ -519,5 +519,16 @@ mod tests {
         assert!(prune(&mut endpoints, &mut list).is_empty());
         assert!(endpoints.is_empty());
         assert_eq!(without_d3_mini(0, 0), "Chaque réplique part, sans tri.");
+    }
+
+    /// Une demande de fiches réussie efface l'échec affiché, même sans fiche.
+    #[test]
+    fn a_successful_request_clears_the_last_failure() {
+        let mut view = AssistantView::default();
+        let message = "quota".to_owned();
+        note(&mut view, &AssistantEvent::CardsFailed { message, at: 1.0 });
+        assert!(view.cards_error.is_some());
+        note(&mut view, &AssistantEvent::CardsDone { at: 2.0 });
+        assert_eq!(view.cards_error, None);
     }
 }

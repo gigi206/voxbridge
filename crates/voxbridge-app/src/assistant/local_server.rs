@@ -642,11 +642,8 @@ impl LocalServer {
         }
         if !self.announced && self.ready.load(Ordering::Relaxed) {
             self.announced = true;
-            return Some(format!(
-                "d3-mini prêt sur cette machine en {:.0} s (lancé par voxbridge, arrêté avec \
-                 l'assistant)",
-                self.started.elapsed().as_secs_f64()
-            ));
+            let time = crate::i18n::seconds(self.started.elapsed().as_secs_f64(), 0);
+            return Some(tr!("assistant_local_server.d3_mini_ready"));
         }
         if !self.announced && !self.late && self.started.elapsed() >= READY_LATE {
             self.late = true;
@@ -658,11 +655,10 @@ impl LocalServer {
 
     fn ended_message(&self, status: ExitStatus) -> String {
         match status.signal() {
-            Some(signal) => format!(
-                "d3-mini lancé par voxbridge arrêté de l'extérieur (signal {signal}) ; un autre \
-                 serveur peut prendre sa place sur le port {}",
-                self.port
-            ),
+            Some(signal) => {
+                let port = self.port;
+                tr!("assistant_local_server.d3_mini_stopped_from_outside")
+            }
             None => {
                 let why = last_log_line(self.log.as_deref()).map_or(String::new(), |line| {
                     format!("{}{line}", crate::i18n::colon())

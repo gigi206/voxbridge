@@ -576,9 +576,10 @@ impl Client {
         self.run(&self.ask_chain, false, Some(cancel), |slot, minimal| {
             let first =
                 self.stream_once(slot, minimal, system, max_tokens, prompt, cancel, on_text);
-            // Service compatible OpenAI, rien que de la réflexion : une seconde
-            // demande, avec plus de place ; les suivantes l'ont d'office.
-            if !matches!(slot.target.backend, Backend::OpenAi { .. })
+            // Rien que de la réflexion (Gemini sans réglage possible, service
+            // compatible OpenAI) : une seconde demande, avec plus de place ;
+            // les suivantes l'ont d'office. Anthropic l'a dès la première.
+            if matches!(slot.target.backend, Backend::Anthropic { .. })
                 || !matches!(&first, Ok((text, true)) if text.is_empty())
                 || slot.thinks.swap(true, Ordering::Relaxed)
             {
@@ -1909,5 +1910,33 @@ mod tests {
         assert!(!cut_short(
             r#"{"choices":[{"finish_reason":"stop","delta":{}}]}"#
         ));
+    }
+
+    /// Modèle Gemini qui n'a rendu que sa réflexion : une seconde demande avec
+    /// plus de place, et les suivantes l'ont d'office.
+    #[test]
+    fn a_gemini_model_that_only_thinks_gets_more_room() {
+        let only_thinks = format!(
+            "data: {}\r\n\r\n",
+            json!({"candidates": [{
+                "content": {"parts": [{"text": "…", "thought": true}]},
+                "finishReason": "MAX_TOKENS",
+            }]})
+        );
+        let fake = fake(vec![
+            Reply::Http(200, "text/event-stream", only_thinks),
+            Reply::Http(200, "text/event-stream", sse(&["Oui."])),
+            Reply::Http(200, "text/event-stream", sse(&["Oui."])),
+        ]);
+        let (c, _) = client(&fake, None);
+        let go = AtomicBool::new(false);
+        assert_eq!(c.ask("p", &go, &mut |_| {}), Ok("Oui.".into()));
+        assert_eq!(c.ask("p", &go, &mut |_| {}), Ok("Oui.".into()));
+        let seen = fake.seen.lock().unwrap();
+        let caps: Vec<_> = seen
+            .iter()
+            .map(|s| s.2["generationConfig"]["maxOutputTokens"].clone())
+            .collect();
+        assert_eq!(caps, [200, 4296, 4296]);
     }
 }

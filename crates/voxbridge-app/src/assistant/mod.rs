@@ -210,6 +210,8 @@ impl TextAccess {
 /// Ce que publie l'assistant (horloge de la transcription, en secondes).
 #[derive(Debug, Clone, PartialEq)]
 pub enum AssistantEvent {
+    /// Demande de fiches réussie, avec ou sans fiche à la suite.
+    CardsDone { at: f64 },
     /// Fiche du mode auto.
     Card { card: Card, at: f64 },
     /// Demande de fiches en échec (ses répliques seront redemandées).
@@ -676,6 +678,7 @@ impl Worker {
                 if let Some(auto) = self.auto.as_mut() {
                     match result {
                         Ok(raw) => {
+                            let _ = self.events.send(AssistantEvent::CardsDone { at });
                             for card in auto.succeeded(&req, raw) {
                                 let _ = self.events.send(AssistantEvent::Card { card, at });
                             }
@@ -735,6 +738,10 @@ fn unix_now() -> i64 {
 
 /// Appels du jour, gardés dans `~/.local/state/voxbridge/assistant-calls.json`.
 fn calls_path() -> Option<PathBuf> {
+    // Les essais ne lisent ni n'écrivent le compte de l'utilisateur.
+    if cfg!(test) {
+        return None;
+    }
     voxbridge_paths::state_file("assistant-calls.json")
 }
 

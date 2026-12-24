@@ -340,6 +340,7 @@ impl AssistantCli {
                     "voie": card.name, "texte": card.text}),
                 );
             }
+            AssistantEvent::CardsDone { .. } => {}
             AssistantEvent::CardsFailed { message, at } => {
                 println!("[{at:7.2}] Assistant        fiches : ÉCHEC {message}");
                 self.log(json!({"t": at, "evt": "echec_fiches", "message": message}));

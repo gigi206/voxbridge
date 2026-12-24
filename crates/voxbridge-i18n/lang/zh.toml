@@ -112,6 +112,8 @@ not_enough_free_memory_on_the = "显卡空闲内存不足（需要 {needed}）�
 llama_server_doesnt_see_the_nvidia = "llama-server 看不到 NVIDIA 显卡（仅 CPU 版本，用于{purpose}太慢）"
 starting = "启动 {server}：{e}"
 d3_mini_still_not_ready_after = "d3-mini {min} 分钟后仍未就绪；先保留这些语句"
+d3_mini_ready = "d3-mini 已在本机就绪，用时 {time}（由 voxbridge 启动，随助手一起停止）"
+d3_mini_stopped_from_outside = "voxbridge 启动的 d3-mini 被外部停止（信号 {signal}）；其他服务器可能在端口 {port} 上顶替它"
 d3_mini_stopped_lines_kept_without = "d3-mini 已停止（{status}）{why}；保留语句，不做本地筛选"
 
 [assistant]

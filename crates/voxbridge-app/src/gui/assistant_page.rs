@@ -1203,9 +1203,8 @@ fn cards(
                     .color(p.faint),
             );
         });
-        ui.add(
-            egui::Label::new(RichText::new(&card.text).font(regular(14.0)).color(p.text)).wrap(),
-        );
+        let said = RichText::new(names(&card.text)).font(regular(14.0));
+        ui.add(egui::Label::new(said.color(p.text)).wrap());
     }
 }
 

@@ -112,6 +112,8 @@ not_enough_free_memory_on_the = "グラフィックカードの空きメモリ�
 llama_server_doesnt_see_the_nvidia = "llama-serverがNVIDIAカードを認識しません（CPU専用ビルドのため、{purpose}には遅すぎます）"
 starting = "{server}の起動：{e}"
 d3_mini_still_not_ready_after = "d3-miniは{min}分経っても準備ができていません。その間の発言はすべて残します"
+d3_mini_ready = "d3-miniはこのコンピューターで{time}で準備できました（voxbridgeが起動し、アシスタントと一緒に停止します）"
+d3_mini_stopped_from_outside = "voxbridgeが起動したd3-miniが外部から停止されました（シグナル{signal}）。別のサーバーがポート{port}で代わりになる可能性があります"
 d3_mini_stopped_lines_kept_without = "d3-miniが停止しました（{status}）{why}。ローカルの選別なしで発言を残します"
 
 [assistant]

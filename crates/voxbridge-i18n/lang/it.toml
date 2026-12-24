@@ -110,6 +110,8 @@ not_enough_free_memory_on_the = "memoria libera insufficiente sulla scheda grafi
 llama_server_doesnt_see_the_nvidia = "llama-server non vede la scheda NVIDIA (versione solo per processore, troppo lenta per {purpose})"
 starting = "avvio di {server}: {e}"
 d3_mini_still_not_ready_after = "d3-mini ancora non pronto dopo {min} min; intanto gli interventi vengono tenuti"
+d3_mini_ready = "d3-mini pronto su questo computer in {time} (avviato da voxbridge, si ferma con l'assistente)"
+d3_mini_stopped_from_outside = "d3-mini avviato da voxbridge è stato arrestato dall'esterno (segnale {signal}); un altro server può prendere il suo posto sulla porta {port}"
 d3_mini_stopped_lines_kept_without = "d3-mini si è arrestato ({status}){why}; interventi tenuti senza filtro locale"
 
 [assistant]

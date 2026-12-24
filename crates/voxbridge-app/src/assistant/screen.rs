@@ -181,7 +181,8 @@ impl AnswerScreen {
                 self.refresh_if_shown(*id, *at);
             }
             AssistantEvent::Card { card, at } => self.show_card(card, *at),
-            AssistantEvent::CardsFailed { .. }
+            AssistantEvent::CardsDone { .. }
+            | AssistantEvent::CardsFailed { .. }
             | AssistantEvent::Calls { .. }
             | AssistantEvent::Triaged { .. }
             | AssistantEvent::TriageFailed { .. }
