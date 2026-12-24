@@ -4,7 +4,7 @@
 
 use crate::config::TranslatedView;
 use crate::i18n::tr;
-use crate::transcript::{Transcript, clock};
+use crate::transcript::{Transcript, clock, markdown_escaped};
 
 /// Résumé (sans question) ou réponse à une question, tel qu'il se lit :
 /// noms donnés et heures citées écrits.
@@ -37,12 +37,20 @@ pub struct Minutes<'a> {
 
 impl Minutes<'_> {
     pub fn to_text(&self) -> String {
+        self.written(Layout::Plain)
+    }
+
+    pub fn to_markdown(&self) -> String {
+        self.written(Layout::Markdown)
+    }
+
+    fn written(&self, layout: Layout) -> String {
         let session = tr!("common.session");
         let title = self
             .started
             .as_ref()
             .map_or_else(|| session.to_owned(), |at| tr!("core_minutes.session_of"));
-        let mut out = heading(&title, '=');
+        let mut out = layout.heading(&title, 1);
         let sentences = self.transcript.phrases();
         if let Some(end) = sentences
             .iter()
@@ -54,7 +62,7 @@ impl Minutes<'_> {
         }
         if !self.exchanges.is_empty() {
             out.push('\n');
-            out.push_str(&heading(tr!("common.summary_and_questions"), '-'));
+            out.push_str(&layout.heading(tr!("common.summary_and_questions"), 2));
             for (i, e) in self.exchanges.iter().enumerate() {
                 if i > 0 {
                     out.push('\n');
@@ -66,34 +74,70 @@ impl Minutes<'_> {
                         tr!("core_minutes.question")
                     },
                 );
-                out.push_str(&head);
-                out.push('\n');
-                out.push_str(e.text.trim());
-                out.push('\n');
+                // La réponse du modèle reste telle quelle : souvent déjà du
+                // Markdown.
+                match layout {
+                    Layout::Plain => out.push_str(&format!("{head}\n{}\n", e.text.trim())),
+                    Layout::Markdown => out.push_str(&format!(
+                        "**{}**\n\n{}\n",
+                        markdown_escaped(&head),
+                        e.text.trim()
+                    )),
+                }
             }
         }
         if !self.notes.is_empty() {
             out.push('\n');
-            out.push_str(&heading(tr!("common.assistant"), '-'));
+            out.push_str(&layout.heading(tr!("common.assistant"), 2));
             for note in &self.notes {
-                if let Some(at) = note.at {
-                    out.push_str(&format!("[{}] ", clock(at)));
-                }
-                out.push_str(&format!("{}\n", note.about.trim()));
+                let at = note
+                    .at
+                    .map_or_else(String::new, |at| format!("[{}] ", clock(at)));
+                let indent = match layout {
+                    Layout::Plain => {
+                        out.push_str(&format!("{at}{}\n", note.about.trim()));
+                        "    "
+                    }
+                    Layout::Markdown => {
+                        let about = markdown_escaped(note.about.trim());
+                        out.push_str(&format!("- **{at}{about}**\n\n"));
+                        "  "
+                    }
+                };
                 for line in note.text.trim().lines() {
-                    out.push_str(&format!("    {}\n", line.trim_end()));
+                    out.push_str(&format!("{indent}{}\n", line.trim_end()));
                 }
             }
         }
         out.push('\n');
-        out.push_str(&heading(tr!("common.conversation"), '-'));
-        out.push_str(&self.transcript.to_text(self.view));
+        out.push_str(&layout.heading(tr!("common.conversation"), 2));
+        out.push_str(&match layout {
+            Layout::Plain => self.transcript.to_text(self.view),
+            Layout::Markdown => self.transcript.to_markdown(self.view),
+        });
         out
     }
 }
 
-/// Titre souligné : se lit tel quel, et reste un titre en Markdown.
-fn heading(title: &str, line: char) -> String {
+/// Présentation d'une séance écrite.
+#[derive(Clone, Copy)]
+enum Layout {
+    Plain,
+    Markdown,
+}
+
+impl Layout {
+    /// Titre de la séance (`level` 1) ou d'une de ses parties (2).
+    fn heading(self, title: &str, level: usize) -> String {
+        match self {
+            Self::Plain => underlined(title, if level == 1 { '=' } else { '-' }),
+            Self::Markdown => format!("{} {title}\n\n", "#".repeat(level)),
+        }
+    }
+}
+
+/// Titre souligné : se lit tel quel.
+fn underlined(title: &str, line: char) -> String {
     // Une lettre chinoise prend la place de deux.
     let width: usize = title
         .chars()
@@ -208,5 +252,36 @@ mod tests {
              [00:00:04] Interlocuteur : On part lundi.\n\
              [00:00:06] Moi : Parfait.\n"
         );
+    }
+
+    /// En Markdown : de vrais titres, des phrases en puces, et la réponse du
+    /// modèle gardée telle quelle.
+    #[test]
+    fn a_session_in_markdown_has_titles_and_lists() {
+        let t = session();
+        let md = Minutes {
+            started: None,
+            transcript: &t,
+            view: TranslatedView::Translated,
+            exchanges: vec![Exchange {
+                question: None,
+                text: "- Accord de *tous*.".into(),
+            }],
+            notes: vec![Note {
+                at: Some(5.0),
+                about: "Interlocuteur : « On part lundi. »".into(),
+                text: "Parfait.\nÀ quelle heure ?".into(),
+            }],
+        }
+        .to_markdown();
+        assert!(md.starts_with("# "), "{md}");
+        assert!(md.contains("\n## "), "{md}");
+        assert!(md.contains("**\n\n- Accord de *tous*.\n"), "{md}");
+        assert!(
+            md.contains("- **[00:00:05] Interlocuteur : « On part lundi. »**\n\n  Parfait.\n  À quelle heure ?\n"),
+            "{md}"
+        );
+        assert!(md.contains("- **[00:00:04] "), "{md}");
+        assert!(!md.contains("====") && !md.contains("----"), "{md}");
     }
 }

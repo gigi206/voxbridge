@@ -38,6 +38,10 @@ enum Format {
     Text,
     /// Les phrases seulement, horodatées.
     Srt,
+    /// Le compte rendu en Markdown.
+    Markdown,
+    /// Les phrases seulement, en WebVTT.
+    Vtt,
 }
 
 impl Format {
@@ -45,7 +49,14 @@ impl Format {
         match self {
             Format::Text => "txt",
             Format::Srt => "srt",
+            Format::Markdown => "md",
+            Format::Vtt => "vtt",
         }
+    }
+
+    /// Un compte rendu (résumés et assistant compris), pas des sous-titres.
+    fn minutes(self) -> bool {
+        matches!(self, Format::Text | Format::Markdown)
     }
 }
 
@@ -76,7 +87,7 @@ impl Contents {
     /// compte rendu, aussi ce qui est coché.
     fn written(&self, format: Format, recap: bool, assistant: bool) -> Contents {
         let take = |set: &HashSet<u64>, on: bool| {
-            if format == Format::Text && on {
+            if format.minutes() && on {
                 set.clone()
             } else {
                 HashSet::new()
@@ -363,25 +374,32 @@ impl VoxApp {
             let t = lock_transcript(&t);
             match format {
                 Format::Srt => t.to_srt(s.export_text),
-                Format::Text => Minutes {
-                    started: started.map(|at| {
-                        let day = tr!("keep.date_time_format");
-                        at.strftime(day).to_string()
-                    }),
-                    transcript: &t,
-                    view: s.export_text,
-                    exchanges: if s.export_recap {
-                        self.kept_exchanges(&t)
+                Format::Vtt => t.to_vtt(s.export_text),
+                Format::Text | Format::Markdown => {
+                    let minutes = Minutes {
+                        started: started.map(|at| {
+                            let day = tr!("keep.date_time_format");
+                            at.strftime(day).to_string()
+                        }),
+                        transcript: &t,
+                        view: s.export_text,
+                        exchanges: if s.export_recap {
+                            self.kept_exchanges(&t)
+                        } else {
+                            Vec::new()
+                        },
+                        notes: if s.export_assistant {
+                            self.kept_notes(&t)
+                        } else {
+                            Vec::new()
+                        },
+                    };
+                    if format == Format::Markdown {
+                        minutes.to_markdown()
                     } else {
-                        Vec::new()
-                    },
-                    notes: if s.export_assistant {
-                        self.kept_notes(&t)
-                    } else {
-                        Vec::new()
-                    },
+                        minutes.to_text()
+                    }
                 }
-                .to_text(),
             }
         };
         let saved = documents()
@@ -436,20 +454,43 @@ impl VoxApp {
                 self.export_text_choice(ui);
             }
             self.export_contents(ui);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                let text = kit::button(ui, "", tr!("keep.minutes_txt"), Button::Confirm, true);
-                let srt = kit::button(ui, "", tr!("keep.subtitles_srt"), Button::Quiet, true)
-                    .on_hover_text(tr!("keep.the_sentences_only_timed_for_a"));
-                let wanted = [(text, Format::Text), (srt, Format::Srt)]
-                    .into_iter()
-                    .find_map(|(button, format)| button.clicked().then_some(format));
-                if let Some(format) = wanted {
-                    self.save_seance(format);
-                    ui.close();
-                }
-            });
+            let rows = [
+                (
+                    tr!("keep.minutes"),
+                    [
+                        (".txt", Format::Text, Button::Confirm),
+                        (".md", Format::Markdown, Button::Quiet),
+                    ],
+                ),
+                (
+                    tr!("keep.subtitles"),
+                    [
+                        (".srt", Format::Srt, Button::Quiet),
+                        (".vtt", Format::Vtt, Button::Quiet),
+                    ],
+                ),
+            ];
+            let mut wanted = None;
+            for (title, formats) in rows {
+                kit::list_label(ui, title);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    for (name, format, style) in formats {
+                        let mut button = kit::button(ui, "", name, style, true);
+                        if !format.minutes() {
+                            button =
+                                button.on_hover_text(tr!("keep.the_sentences_only_timed_for_a"));
+                        }
+                        if button.clicked() {
+                            wanted = Some(format);
+                        }
+                    }
+                });
+            }
+            if let Some(format) = wanted {
+                self.save_seance(format);
+                ui.close();
+            }
             ui.add_space(6.0);
         });
     }

@@ -960,32 +960,61 @@ impl Transcript {
         })
     }
 
+    /// Les répliques à écrire dans un fichier, parmi `entries` : ce qui se lit
+    /// (`view`), chaque texte sur une ligne ; rien à lire, pas de réplique.
+    fn said<'a>(
+        &'a self,
+        entries: impl IntoIterator<Item = &'a Entry> + 'a,
+        view: TranslatedView,
+    ) -> impl Iterator<Item = Said<'a>> + 'a {
+        let shared = self.shared_voices();
+        entries.into_iter().filter_map(move |entry| {
+            let (text, below) = entry.reading(view)?;
+            let text = one_line(text);
+            let below = below.map(one_line).filter(|t| !t.is_empty());
+            (!text.is_empty() || below.is_some()).then(|| Said {
+                entry,
+                who: self.exported_label(entry, shared),
+                text,
+                below,
+            })
+        })
+    }
+
     /// Sous-titres au format SubRip : un par segment, pour rester courts ;
     /// « Les deux » : la traduction sur une seconde ligne.
     pub fn to_srt(&self, view: TranslatedView) -> String {
-        let shared = self.shared_voices();
-        let mut out = String::new();
-        let texts = self.entries.iter().filter_map(|e| {
-            let (text, below) = e.reading(view)?;
-            let lines: Vec<String> = [Some(text), below]
-                .into_iter()
-                .flatten()
-                .map(one_line)
-                .filter(|t| !t.is_empty())
-                .collect();
-            (!lines.is_empty()).then(|| (e, lines.join("\n")))
-        });
-        for (n, (e, text)) in texts.enumerate() {
-            let start = e.start.unwrap_or((e.arrived - 2.0).max(0.0));
-            let end = e.end.unwrap_or(e.arrived).max(start + 0.5);
+        self.said(&self.entries, view)
+            .enumerate()
+            .map(|(n, said)| {
+                let (start, end) = said.span();
+                format!(
+                    "{}\n{} --> {}\n{}{}{}\n\n",
+                    n + 1,
+                    srt_time(start),
+                    srt_time(end),
+                    said.who,
+                    label_separator(),
+                    said.lines()
+                )
+            })
+            .collect()
+    }
+
+    /// Les mêmes sous-titres au format WebVTT : le nom passe par la balise de
+    /// voix, et les répliques se suivent dans l'ordre de leur début.
+    pub fn to_vtt(&self, view: TranslatedView) -> String {
+        let mut cues: Vec<Said> = self.said(&self.entries, view).collect();
+        cues.sort_by(|a, b| a.span().0.total_cmp(&b.span().0));
+        let mut out = String::from("WEBVTT\n\n");
+        for said in cues {
+            let (start, end) = said.span();
             out.push_str(&format!(
-                "{}\n{} --> {}\n{}{}{}\n\n",
-                n + 1,
-                srt_time(start),
-                srt_time(end),
-                self.exported_label(e, shared),
-                label_separator(),
-                text
+                "{} --> {}\n<v {}>{}\n\n",
+                vtt_time(start),
+                vtt_time(end),
+                vtt_escaped(&said.who),
+                vtt_escaped(&said.lines())
             ));
         }
         out
@@ -994,28 +1023,95 @@ impl Transcript {
     /// Texte brut : une ligne par phrase, heure de la session en tête ;
     /// « Les deux » : la traduction dessous, en retrait.
     pub fn to_text(&self, view: TranslatedView) -> String {
-        let shared = self.shared_voices();
-        self.phrases()
-            .iter()
-            .filter_map(|e| {
-                let (text, below) = e.reading(view)?;
-                let text = one_line(text);
-                let below = below.map(one_line).filter(|t| !t.is_empty());
-                if text.is_empty() && below.is_none() {
-                    return None;
-                }
+        let phrases = self.phrases();
+        self.said(phrases.iter(), view)
+            .map(|said| {
                 let head = format!(
                     "[{}] {}{}{}",
-                    clock(e.at()),
-                    self.exported_label(e, shared),
+                    clock(said.entry.at()),
+                    said.who,
                     label_separator(),
-                    text
+                    said.text
                 );
-                let below = below.map_or_else(String::new, |t| format!("    {t}\n"));
-                Some(format!("{}\n{below}", head.trim_end()))
+                let below = said
+                    .below
+                    .map_or_else(String::new, |t| format!("    {t}\n"));
+                format!("{}\n{below}", head.trim_end())
             })
             .collect()
     }
+
+    /// Comme [`Self::to_text`], en liste Markdown.
+    pub fn to_markdown(&self, view: TranslatedView) -> String {
+        let phrases = self.phrases();
+        self.said(phrases.iter(), view)
+            .map(|said| {
+                let head = format!(
+                    "- **[{}] {}**{}{}",
+                    clock(said.entry.at()),
+                    markdown_escaped(&said.who),
+                    label_separator(),
+                    markdown_escaped(&said.text)
+                );
+                // En italique : la ligne ne peut pas être lue comme un titre
+                // ou une liste.
+                let below = said.below.map_or_else(String::new, |t| {
+                    format!("    - *{}*\n", markdown_escaped(&t))
+                });
+                format!("{}\n{below}", head.trim_end())
+            })
+            .collect()
+    }
+}
+
+/// Une réplique telle qu'elle s'écrit dans un fichier.
+struct Said<'a> {
+    entry: &'a Entry,
+    who: String,
+    text: String,
+    /// « Les deux » : ce qui s'écrit dessous.
+    below: Option<String>,
+}
+
+impl Said<'_> {
+    /// Début et fin d'un sous-titre : ceux de la parole, sinon estimés à
+    /// l'arrivée du texte ; au moins une demi-seconde.
+    fn span(&self) -> (f64, f64) {
+        let e = self.entry;
+        let start = e.start.unwrap_or((e.arrived - 2.0).max(0.0));
+        (start, e.end.unwrap_or(e.arrived).max(start + 0.5))
+    }
+
+    /// Les lignes d'un sous-titre.
+    fn lines(&self) -> String {
+        [Some(&self.text), self.below.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|t| !t.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// Texte d'un sous-titre WebVTT : ce qui ouvrirait une balise, et « --> »,
+/// s'écrivent en références.
+fn vtt_escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Texte pris tel quel dans un document Markdown.
+pub(crate) fn markdown_escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Une réplique tient sur une ligne : un retour à la ligne la couperait, et
@@ -1043,11 +1139,20 @@ fn refine_end(start: Option<f64>, engine_end: f64, ends: &[f64]) -> f64 {
         .unwrap_or(engine_end)
 }
 
-/// Heure d'un fichier de sous-titres : 00:01:23,456.
+/// Heure d'un fichier SubRip : 00:01:23,456.
 pub fn srt_time(t: f64) -> String {
+    cue_time(t, ',')
+}
+
+/// Heure d'un fichier WebVTT : 00:01:23.456.
+fn vtt_time(t: f64) -> String {
+    cue_time(t, '.')
+}
+
+fn cue_time(t: f64, mark: char) -> String {
     let ms = (t.max(0.0) * 1000.0).round() as u64;
     format!(
-        "{:02}:{:02}:{:02},{:03}",
+        "{:02}:{:02}:{:02}{mark}{:03}",
         ms / 3_600_000,
         ms / 60_000 % 60,
         ms / 1000 % 60,
@@ -1587,6 +1692,45 @@ mod tests {
         );
         assert!(srt.contains("Interlocuteur : Ça va ?\n\n4\n"), "{srt}");
         assert!(srt.contains("Interlocuteur : Merci.\n\n"), "{srt}");
+    }
+
+    /// WebVTT : l'en-tête, l'heure à point, le nom dans la balise de voix,
+    /// et rien qui ouvre une balise ou finisse une réplique.
+    #[test]
+    fn webvtt_names_the_voice_and_escapes_what_it_would_read() {
+        let mut t = Transcript::default();
+        t.apply(
+            Voice::Them,
+            &fin(0, "Si a < b & b > c --> fin.", 61.5, 63.0),
+            64.0,
+        );
+        t.apply(Voice::Them, &original(0, "If a < b."), 64.0);
+        t.apply(Voice::Them, &fin(1, "Avant.", 2.0, 3.0), 65.0);
+        assert_eq!(
+            t.to_vtt(TranslatedView::Both),
+            "WEBVTT\n\n\
+             00:00:02.000 --> 00:00:03.000\n<v Interlocuteur>Avant.\n\n\
+             00:01:01.500 --> 00:01:03.000\n<v Interlocuteur>If a &lt; b.\n\
+             Si a &lt; b &amp; b &gt; c --&gt; fin.\n\n"
+        );
+    }
+
+    /// Markdown : une phrase par puce, la traduction dessous, et le texte
+    /// pris tel quel.
+    #[test]
+    fn markdown_keeps_each_sentence_apart_and_literal() {
+        let mut t = Transcript::default();
+        t.apply(
+            Voice::Them,
+            &fin(0, "Le fichier a_b *ici* [1].", 5.0, 6.0),
+            7.0,
+        );
+        t.apply(Voice::Them, &original(0, "# The file."), 7.0);
+        assert_eq!(
+            t.to_markdown(TranslatedView::Both),
+            "- **[00:00:05] Interlocuteur** : # The file.\n    \
+             - *Le fichier a\\_b \\*ici\\* \\[1\\].*\n"
+        );
     }
 
     /// Un texte à plusieurs lignes ne coupe ni le fichier de sous-titres ni
