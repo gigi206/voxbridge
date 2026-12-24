@@ -16,6 +16,14 @@ use regex::{Captures, Regex};
 use crate::Language;
 use crate::rules;
 
+/// Signes monétaires ; « US$ » et « R$ » avant le « $ » qu'ils contiennent.
+const SIGN: &str = r"\bUS\$|\bR\$|[€$£]";
+/// Mots d'échelle que la monnaie suit (« $5 Millionen » se dit « fünf
+/// Millionen Dollar »), toutes langues confondues.
+const SCALE: &str = "Billionen|Billion|billones|billón|Milliarden|Milliarde|miliardi|miliardo|\
+                     miljard|Millionen|Million|millones|millón|milioni|milione|milhões|milhão|\
+                     bilhões|bilhão|miljoen|Tausend|tausend|duizend|mille|mila|mil";
+
 /// Mots d'une langue.
 struct Tongue {
     /// Nombre entier (au plus 15 chiffres).
@@ -46,9 +54,10 @@ struct Tongue {
     range: &'static str,
     /// Degrés (un, plusieurs).
     degree: (&'static str, &'static str),
-    /// €, $, £ : (un, plusieurs).
+    /// €, $, R$, £ : (un, plusieurs).
     euro: (&'static str, &'static str),
     dollar: (&'static str, &'static str),
+    real: (&'static str, &'static str),
     pound: (&'static str, &'static str),
     /// « libra », « sterlina » : féminin.
     pound_female: bool,
@@ -234,6 +243,7 @@ static GERMAN: Tongue = Tongue {
     degree: ("Grad", "Grad"),
     euro: ("Euro", "Euro"),
     dollar: ("Dollar", "Dollar"),
+    real: ("Real", "Reais"),
     pound: ("Pfund", "Pfund"),
     months: [
         "Januar",
@@ -493,6 +503,7 @@ static SPANISH: Tongue = Tongue {
     degree: ("grado", "grados"),
     euro: ("euro", "euros"),
     dollar: ("dólar", "dólares"),
+    real: ("real", "reales"),
     pound: ("libra", "libras"),
     months: [
         "enero",
@@ -688,6 +699,7 @@ static ITALIAN: Tongue = Tongue {
     degree: ("grado", "gradi"),
     euro: ("euro", "euro"),
     dollar: ("dollaro", "dollari"),
+    real: ("real", "reais"),
     pound: ("sterlina", "sterline"),
     months: [
         "gennaio",
@@ -914,6 +926,7 @@ static PORTUGUESE: Tongue = Tongue {
     degree: ("grau", "graus"),
     euro: ("euro", "euros"),
     dollar: ("dólar", "dólares"),
+    real: ("real", "reais"),
     pound: ("libra", "libras"),
     months: [
         "janeiro",
@@ -1052,6 +1065,7 @@ static DUTCH: Tongue = Tongue {
     degree: ("graad", "graden"),
     euro: ("euro", "euro"),
     dollar: ("dollar", "dollar"),
+    real: ("real", "reais"),
     pound: ("pond", "pond"),
     months: [
         "januari",
@@ -1121,7 +1135,8 @@ type Rule = (
 
 fn rule(p: &str, f: impl Fn(&Tongue, &Captures) -> String + Send + Sync + 'static) -> Rule {
     // <N> : décimales à la virgule, ou au point suivi d'autre chose que trois
-    // chiffres.
+    // chiffres ; <S> : signe monétaire, <E> : mot d'échelle.
+    let p = &p.replace("<S>", SIGN).replace("<E>", SCALE);
     (
         rules::pattern(p, r"(\d+(?:,\d+|\.\d{1,2}\b|\.\d{4,})?)"),
         Box::new(f),
@@ -1136,7 +1151,8 @@ fn month_names(t: &Tongue) -> String {
 fn currency(t: &Tongue, sign: &str) -> ((&'static str, &'static str), bool) {
     match sign {
         "€" => (t.euro, false),
-        "$" => (t.dollar, false),
+        "$" | "US$" => (t.dollar, false),
+        "R$" => (t.real, false),
         _ => (t.pound, t.pound_female),
     }
 }
@@ -1151,36 +1167,54 @@ fn before_noun(t: &Tongue, s: &str, female: bool) -> String {
         .unwrap_or_else(|| number(t, s))
 }
 
-/// « 21 € » : le montant accordé, puis la monnaie.
-fn money(t: &Tongue, amount: &str, sign: &str) -> String {
+/// Entre un mot d'échelle et la monnaie : « millones de euros », mais « mil
+/// euros ».
+fn of(t: &Tongue, scale: &str) -> &'static str {
+    match scale {
+        "Tausend" | "tausend" | "duizend" | "mille" | "mila" | "mil" => "",
+        _ => t.of,
+    }
+}
+
+/// « 21 € » : le montant accordé, son échelle s'il y en a une, puis la
+/// monnaie.
+fn money(t: &Tongue, amount: &str, sign: &str, scale: Option<&str>) -> String {
     let ((one, many), female) = currency(t, sign);
-    format!(
-        "{} {}",
-        before_noun(t, amount, female),
-        if is_one(amount) { one } else { many }
-    )
+    match scale {
+        Some(scale) => format!(
+            "{} {scale}{} {many}",
+            before_noun(t, amount, t.female.contains(&scale)),
+            of(t, scale)
+        ),
+        None => format!(
+            "{} {}",
+            before_noun(t, amount, female),
+            if is_one(amount) { one } else { many }
+        ),
+    }
 }
 
 /// « 1.248 € » : milliers séparés, jamais lus comme une année. Monnaie écrite
-/// devant (`before`), ou ce qui les suit (`after` : monnaie, pour cent, nom).
+/// devant ou après son échelle (`before`, `scale`), ou ce qui les suit
+/// (`after` : monnaie, pour cent, nom).
 fn thousands(
     t: &Tongue,
     before: Option<&str>,
     number: &str,
     decimals: Option<&str>,
+    scale: Option<&str>,
     after: Option<&str>,
 ) -> String {
     let digits: String = number.chars().filter(char::is_ascii_digit).collect();
-    let sign = before.or(after.filter(|a| ["€", "$", "£"].contains(a)));
+    let sign = before.or(after.filter(|a| ["€", "$", "£", "US$", "R$"].contains(a)));
     let Some(n) = digits.parse::<u64>().ok().filter(|_| digits.len() <= 15) else {
         let tail = before.map(|s| currency(t, s).0.1).or(after);
-        return format!(
-            "{} {}",
-            digits_one_by_one(t, &digits),
-            tail.unwrap_or_default()
-        )
-        .trim_end()
-        .to_owned();
+        let head = digits_one_by_one(t, &digits);
+        let words: Vec<&str> = [Some(head.as_str()), scale, tail]
+            .into_iter()
+            .flatten()
+            .collect();
+        return words.join(" ");
     };
     let female = match sign {
         Some(sign) => currency(t, sign).1,
@@ -1197,9 +1231,14 @@ fn thousands(
     };
     match (sign, after) {
         (Some(sign), _) => {
-            let round = decimals.is_none() && n.is_multiple_of(1_000_000);
-            let of = if round { t.of } else { "" };
-            format!("{words}{of} {}", currency(t, sign).0.1)
+            let many = currency(t, sign).0.1;
+            if let Some(scale) = scale {
+                format!("{words} {scale}{} {many}", of(t, scale))
+            } else {
+                let round = decimals.is_none() && n.is_multiple_of(1_000_000);
+                let of = if round { t.of } else { "" };
+                format!("{words}{of} {many}")
+            }
         }
         (None, Some("%")) => format!("{words} {}", t.percent),
         (None, Some(noun)) => format!("{words} {noun}"),
@@ -1227,17 +1266,24 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // Milliers : « 1.248 », « 1 248 ». Monnaie devant : le mot qui suit
         // reste à sa place.
         rule(
-            r"([€$£])~\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?",
+            r"(<S>)~\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?(?:~(<E>)\b)?",
             |t, c| {
-                let decimals = c.get(3).map(|m| m.as_str());
-                thousands(t, Some(&c[1]), &c[2], decimals, None)
+                let part = |i| c.get(i).map(|m| m.as_str());
+                thousands(t, Some(&c[1]), &c[2], part(3), part(4), None)
             },
         ),
         rule(
-            r"\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?(?:~([€$£%]|\p{L}+))?",
+            r"\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?~(<E>)~(<S>)",
             |t, c| {
                 let part = |i| c.get(i).map(|m| m.as_str());
-                thousands(t, None, &c[1], part(2), part(3))
+                thousands(t, Some(&c[4]), &c[1], part(2), part(3), None)
+            },
+        ),
+        rule(
+            r"\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?(?:~(<S>|%|\p{L}+))?",
+            |t, c| {
+                let part = |i| c.get(i).map(|m| m.as_str());
+                thousands(t, None, &c[1], part(2), None, part(3))
             },
         ),
         // Négatifs, intervalles.
@@ -1261,8 +1307,13 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             )
         }),
         // Monnaies avant ou après le nombre.
-        rule(r"([€$£])~<N>", |t, c| money(t, &c[2], &c[1])),
-        rule(r"<N>~([€$£])", |t, c| money(t, &c[1], &c[2])),
+        rule(r"(<S>)~<N>(?:~(<E>)\b)?", |t, c| {
+            money(t, &c[2], &c[1], c.get(3).map(|m| m.as_str()))
+        }),
+        rule(r"<N>~(<E>)~(<S>)", |t, c| {
+            money(t, &c[1], &c[3], Some(&c[2]))
+        }),
+        rule(r"<N>~(<S>)", |t, c| money(t, &c[1], &c[2], None)),
         // Nom écrit : le nombre s'accorde avec lui.
         rule(r"\b<N>~(\p{L}+)\b", |t, c| {
             let noun = &c[2];
@@ -1357,26 +1408,47 @@ pub(crate) fn spell_out(text: &str, language: Language) -> String {
     rules::apply(s, &RULES, |f, c| f(t, c))
 }
 
-static ENGLISH_MONEY: LazyLock<[(Regex, Regex, &'static str); 2]> = LazyLock::new(|| {
-    let pair = |sign: &str, words: &'static str| {
-        (
-            Regex::new(&format!(r"{sign}[^\S\r\n]?([0-9][0-9,.]*[0-9]|[0-9])")).expect("valide"),
-            Regex::new(&format!(r"([0-9][0-9,.]*[0-9]|[0-9])[^\S\r\n]?{sign}")).expect("valide"),
-            words,
-        )
-    };
-    [pair("€", "euros"), pair("£", "pounds")]
+/// Montant anglais : le nombre, puis son échelle écrite (« million ») ou
+/// abrégée (« bn »).
+const ENGLISH_AMOUNT: &str =
+    r"([0-9][0-9,.]*[0-9]|[0-9])(?:[^\S\r\n]?(thousand|million|billion|trillion)\b|(k|m|M|bn)\b)?";
+
+/// Signe devant le montant, puis signe derrière.
+static ENGLISH_MONEY: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    [
+        format!(r"([€£])[^\S\r\n]?{ENGLISH_AMOUNT}"),
+        format!(r"{ENGLISH_AMOUNT}[^\S\r\n]?([€£])"),
+    ]
+    .map(|p| Regex::new(&p).expect("valide"))
 });
 
-/// Anglais : chiffres laissés (la voix les lit) ; « € » et « £ », absents de
-/// son vocabulaire, deviennent des mots.
-pub(crate) fn english(text: &str) -> String {
-    let mut s = text.to_owned();
-    for (before, after, words) in ENGLISH_MONEY.iter() {
-        s = before.replace_all(&s, format!("$1 {words}")).into_owned();
-        s = after.replace_all(&s, format!("$1 {words}")).into_owned();
+/// « €5bn » → « 5 billion euros » ; `amount` : groupe du nombre, suivi des
+/// deux de l'échelle ; `sign` : celui du signe.
+fn english_money(c: &Captures, amount: usize, sign: usize) -> String {
+    let scale = c.get(amount + 1).map(|m| m.as_str()).or_else(|| {
+        c.get(amount + 2).map(|m| match m.as_str() {
+            "k" => "thousand",
+            "bn" => "billion",
+            _ => "million",
+        })
+    });
+    let number = &c[amount];
+    let unit = if &c[sign] == "€" { "euro" } else { "pound" };
+    match scale {
+        Some(scale) => format!("{number} {scale} {unit}s"),
+        None if number == "1" => format!("{number} {unit}"),
+        None => format!("{number} {unit}s"),
     }
-    s
+}
+
+/// Anglais : chiffres laissés (la voix les lit) ; « € » et « £ », absents de
+/// son vocabulaire, deviennent des mots, après l'échelle.
+pub(crate) fn english(text: &str) -> String {
+    let [before, after] = &*ENGLISH_MONEY;
+    let s = before.replace_all(text, |c: &Captures| english_money(c, 2, 1));
+    after
+        .replace_all(&s, |c: &Captures| english_money(c, 1, 4))
+        .into_owned()
 }
 
 #[cfg(test)]
@@ -1654,6 +1726,47 @@ mod tests {
                     "{language:?} {s:?} → {t:?}"
                 );
             }
+        }
+    }
+
+    /// La monnaie se dit après l'échelle, quel que soit le côté du signe ;
+    /// « US$ » et « R$ » sont lus en entier.
+    #[test]
+    fn a_currency_follows_the_scale_word() {
+        use Language::{Dutch, German, Italian, Portuguese, Spanish};
+        for (language, written, said) in [
+            (German, "$5 Millionen", "fünf Millionen Dollar"),
+            (German, "$1 Million", "eine Million Dollar"),
+            (German, "€1.000 Millionen", "eintausend Millionen Euro"),
+            (German, "5 Millionen €", "fünf Millionen Euro"),
+            (German, "1.000 Millionen $", "eintausend Millionen Dollar"),
+            (
+                German,
+                "1.000 Millionen Menschen",
+                "eintausend Millionen Menschen",
+            ),
+            (Dutch, "€ 5 miljoen", "vijf miljoen euro"),
+            (Spanish, "US$ 5", "cinco dólares"),
+            (Spanish, "$5 millones", "cinco millones de dólares"),
+            (Spanish, "R$ 5 mil", "cinco mil reales"),
+            (Italian, "€5 miliardi", "cinque miliardi di euro"),
+            (Portuguese, "R$ 1", "um real"),
+            (Portuguese, "R$ 5", "cinco reais"),
+            (Portuguese, "R$1.000", "mil reais"),
+            (Portuguese, "US$ 5 milhões", "cinco milhões de dólares"),
+        ] {
+            assert_eq!(spell_out(written, language), said, "{written}");
+        }
+        for (written, said) in [
+            ("€5 million", "5 million euros"),
+            ("€5bn", "5 billion euros"),
+            ("£10k", "10 thousand pounds"),
+            ("5M€", "5 million euros"),
+            ("2 billion £", "2 billion pounds"),
+            ("€1 or 2 €", "1 euro or 2 euros"),
+            ("£5 minimum, €5 m", "5 pounds minimum, 5 euros m"),
+        ] {
+            assert_eq!(english(written), said, "{written}");
         }
     }
 }

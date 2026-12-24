@@ -422,35 +422,46 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 if w == "mille" { " euros" } else { " d'euros" }
             )
         }),
-        rule(r"([$£€])~<N>\b", |c| format!("{} {}", &c[2], &c[1])),
-        rule(r"\b<N>(~(?:millions?|milliards?))?~([€$£])", |c| {
-            let (one, many) = match &c[3] {
-                "€" => ("euro", "euros"),
-                "$" => ("dollar", "dollars"),
-                _ => ("livre", "livres"),
-            };
-            let female = one == "livre";
-            if let Some(scale) = c.get(2) {
-                return format!(
-                    "{} {} {}{many}",
-                    number(&c[1]),
-                    scale.as_str().trim(),
-                    if one == "euro" { "d'" } else { "de " }
+        // Signe devant : remis derrière, après l'échelle.
+        rule(
+            r"([$£€]|\bUS\$|\bR\$)~<N>\b((?:~(?:millions?|milliards?|mille)\b)?)",
+            |c| format!("{}{} {}", &c[2], &c[3], &c[1]),
+        ),
+        rule(
+            r"\b<N>(~(?:millions?|milliards?|mille))?~(US\$|R\$|[€$£])",
+            |c| {
+                let (one, many) = match &c[3] {
+                    "€" => ("euro", "euros"),
+                    "$" | "US$" => ("dollar", "dollars"),
+                    "R$" => ("réal", "réaux"),
+                    _ => ("livre", "livres"),
+                };
+                let female = one == "livre";
+                if let Some(scale) = c.get(2) {
+                    let scale = scale.as_str().trim();
+                    let of = match (scale, one) {
+                        ("mille", _) => "",
+                        (_, "euro") => "d'",
+                        _ => "de ",
+                    };
+                    return format!("{} {scale} {of}{many}", number(&c[1]));
+                }
+                let (whole, cents) = c[1].split_once(',').unwrap_or((&c[1], ""));
+                let head = format!(
+                    "{} {}",
+                    gender(whole, female),
+                    if is_one(whole) { one } else { many }
                 );
-            }
-            let (whole, cents) = c[1].split_once(',').unwrap_or((&c[1], ""));
-            let head = format!(
-                "{} {}",
-                gender(whole, female),
-                if is_one(whole) { one } else { many }
-            );
-            match cents.len() {
-                1 => format!("{head} {}", integer(&format!("{cents}0"))),
-                2 if cents != "00" => format!("{head} {}", integer(cents.trim_start_matches('0'))),
-                0 | 2 => head,
-                _ => format!("{} {many}", number(&c[1])),
-            }
-        }),
+                match cents.len() {
+                    1 => format!("{head} {}", integer(&format!("{cents}0"))),
+                    2 if cents != "00" => {
+                        format!("{head} {}", integer(cents.trim_start_matches('0')))
+                    }
+                    0 | 2 => head,
+                    _ => format!("{} {many}", number(&c[1])),
+                }
+            },
+        ),
         rule(r"~%", |_| " pour cent".into()),
         rule(r"~‰", |_| " pour mille".into()),
     ];
@@ -659,6 +670,20 @@ mod tests {
                 .collect();
             let t = spell_out(&s);
             assert!(!t.contains(|c: char| c.is_ascii_digit()), "{s:?} → {t:?}");
+        }
+    }
+
+    #[test]
+    fn a_currency_written_first_follows_the_scale_word() {
+        for (written, said) in [
+            ("$5 millions", "cinq millions de dollars"),
+            ("€ 2 milliards", "deux milliards d'euros"),
+            ("$5 mille", "cinq mille dollars"),
+            ("US$ 5", "cinq dollars"),
+            ("R$ 5", "cinq réaux"),
+            ("£21", "vingt et une livres"),
+        ] {
+            assert_eq!(spell_out(written), said, "{written}");
         }
     }
 }
