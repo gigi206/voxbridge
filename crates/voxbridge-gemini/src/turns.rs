@@ -46,7 +46,8 @@ const KEEP: usize = KEEP_SECONDS * RATE;
 /// compris (sonde du 2026-10-21) ; le tour repart sur une nouvelle connexion.
 const STALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Connexions figées de suite au bout desquelles Google est tenu pour muet
-/// (environ une demi-minute) : un relais peut prendre la suite.
+/// (une vingtaine de secondes, attentes comprises) : un relais peut prendre la
+/// suite.
 const MUTE_AFTER: u32 = 5;
 /// Tour assez long pour que son texte absent soit signalé (3 s).
 const NOTICED: usize = 3 * RATE;
