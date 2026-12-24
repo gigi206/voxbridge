@@ -493,10 +493,6 @@ impl Worker {
     async fn on_connected(&mut self, result: Result<WsStream, OpenError>) {
         match result {
             Ok(ws) => {
-                if !self.dropped.is_empty() {
-                    self.refused_words = std::mem::take(&mut self.dropped);
-                    self.emit(SttEvent::Notice(wording::words_refused()));
-                }
                 // Le décalage du serveur part du premier échantillon envoyé.
                 let first = match self.mode {
                     Mode::Subtitles => self.resume_from.max(self.recent_start),
@@ -520,10 +516,8 @@ impl Worker {
                 if e.permanent && self.retry_without_words() {
                     return;
                 }
-                if !self.dropped.is_empty() {
-                    // Refusé sans la liste aussi : elle n'y était pour rien.
-                    self.config.vocabulary = std::mem::take(&mut self.dropped);
-                }
+                // Refusé sans la liste aussi : elle n'y était pour rien.
+                self.keep_words();
                 if self.mode == Mode::Dictation {
                     if self.utterance.take().is_some() {
                         self.emit(SttEvent::Failed(wording::gemini(&e)));
@@ -708,7 +702,19 @@ impl Worker {
         self.connect();
     }
 
+    /// Le second essai n'a pas abouti : la liste retirée revient.
+    fn keep_words(&mut self) {
+        if !self.dropped.is_empty() {
+            self.config.vocabulary = std::mem::take(&mut self.dropped);
+        }
+    }
+
     fn dictation_item(&mut self, item: Incoming) {
+        // Du texte sans la liste, après un refus avec elle : c'était elle.
+        if matches!(item, Incoming::Interim(_) | Incoming::Final(_)) && !self.dropped.is_empty() {
+            self.refused_words = std::mem::take(&mut self.dropped);
+            self.emit(SttEvent::Notice(wording::words_refused()));
+        }
         let Some(u) = &mut self.utterance else {
             return;
         };
@@ -804,8 +810,10 @@ impl Worker {
     /// Connexion perdue : dictée → l'énoncé en cours échoue ; sous-titres →
     /// reconnexion, l'audio de l'énoncé en cours est renvoyé.
     fn on_vocabulary(&mut self, words: Vec<String>) {
-        let refused = !words.is_empty() && words == self.refused_words;
-        if !refused && words != self.config.vocabulary {
+        // La liste retirée, redonnée par les réglages, ne repart pas.
+        let known = !words.is_empty() && (words == self.refused_words || words == self.dropped);
+        if !known && words != self.config.vocabulary {
+            self.dropped.clear();
             self.config.vocabulary = words;
             self.stale = true;
         }
@@ -831,6 +839,7 @@ impl Worker {
     }
 
     async fn lost(&mut self, reason: String) {
+        self.keep_words();
         self.conn = None;
         match self.mode {
             Mode::Dictation => {
@@ -1017,7 +1026,7 @@ mod tests {
     }
 
     /// La liste part dans le réglage ; refusée, la dictée se rouvre sans elle
-    /// et le dit, sans perdre l'appui.
+    /// sans perdre l'appui, et le dit au premier texte.
     #[tokio::test]
     async fn refused_words_are_dropped_and_said() {
         let (url, setups) = refusing_server(false).await;
@@ -1034,17 +1043,78 @@ mod tests {
         );
         assert!(!second.contains("customVocabulary"), "{second}");
         assert!(worker.conn.is_some() && worker.utterance.is_some());
+        // Rien n'est encore prouvé, et la même liste ne repart pas.
+        assert!(events.try_recv().is_err());
+        worker.on_vocabulary(vec!["Hibiki".into()]);
+        assert!(worker.config.vocabulary.is_empty() && !worker.stale);
+        worker.dictation_item(Incoming::Final("bonjour".into()));
         let notices: Vec<SttEvent> = events.try_iter().collect();
         assert!(
             matches!(notices.as_slice(), [SttEvent::Notice(_)]),
             "{notices:?}"
         );
-        // La même liste, redonnée par les réglages, ne repart pas.
         worker.on_vocabulary(vec!["Hibiki".into()]);
         assert!(worker.config.vocabulary.is_empty() && !worker.stale);
         // Une autre liste repart, à la prochaine connexion.
         worker.on_vocabulary(vec!["Ibiki".into()]);
         assert!(worker.stale);
+    }
+
+    /// Refus au premier son, après `setupComplete` : le son de l'appui repart
+    /// sur une connexion sans la liste.
+    #[tokio::test]
+    async fn a_late_refusal_sends_the_sound_again() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (heard, mut received) = tmpsc::unbounded_channel();
+        tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let setup = ws.next().await.unwrap().unwrap().into_text().unwrap();
+                let done = Message::text(r#"{"setupComplete": {}}"#);
+                ws.send(done).await.unwrap();
+                while let Some(Ok(message)) = ws.next().await {
+                    let Ok(text) = message.into_text() else {
+                        break;
+                    };
+                    heard
+                        .send((attempt, setup.to_string(), text.to_string()))
+                        .unwrap();
+                    if attempt == 0 && text.contains("\"audio\"") {
+                        let _ = ws
+                            .close(Some(CloseFrame {
+                                code: 1007.into(),
+                                reason: "Invalid argument".into(),
+                            }))
+                            .await;
+                        break;
+                    }
+                }
+            }
+        });
+        let (mut worker, events) = worker_with_words(url);
+        worker.on_begin().await;
+        open_attempt(&mut worker).await;
+        worker.on_audio(vec![0.5; STT_RATE as usize / 5]).await;
+        let message = next_message(worker.conn.as_mut().map(|c| &mut c.ws)).await;
+        worker.on_message(message).await;
+        assert!(worker.connecting.is_some(), "pas de second essai");
+        open_attempt(&mut worker).await;
+        let again = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let (attempt, setup, message) = received.recv().await.unwrap();
+                if attempt == 1 && message.contains("\"audio\"") {
+                    return setup;
+                }
+            }
+        })
+        .await
+        .expect("le son de l'appui n'est pas reparti");
+        assert!(!again.contains("customVocabulary"), "{again}");
+        assert!(events.try_recv().is_err());
     }
 
     /// Refusé sans la liste aussi (clé invalide…) : l'échec habituel, et la

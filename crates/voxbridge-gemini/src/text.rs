@@ -180,7 +180,6 @@ pub fn correct(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn request(
     url: &str,
     api_key: &str,
@@ -375,5 +374,24 @@ mod tests {
         ));
         assert!(!plausible("bonjour", ""));
         assert!(plausible("ok", "OK."));
+    }
+
+    /// Les mots de l'utilisateur vont dans la consigne ; sans eux, elle ne
+    /// change pas.
+    #[test]
+    fn the_words_go_into_the_instruction() {
+        let system = |words: &[String]| {
+            let body: serde_json::Value =
+                serde_json::from_str(&request_body("x", "fr", false, words)).unwrap();
+            body["systemInstruction"]["parts"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(system(&[]), instruction("fr"));
+        let words = ["Hibiki".to_owned(), "Alder Creek".to_owned()];
+        let with = system(&words);
+        assert!(with.starts_with(&instruction("fr")), "{with}");
+        assert!(with.ends_with("Hibiki, Alder Creek."), "{with}");
     }
 }
