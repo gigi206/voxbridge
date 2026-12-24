@@ -778,11 +778,10 @@ fn read_range(
         sink(&buf[..n]).map_err(|e| RangeError::Fatal(e.to_string()))?;
         received += n as u64;
     }
+    // Corps plus court qu'annoncé : une connexion coupée, dite comme telle.
     if received < end - start {
-        return Err(RangeError::Transient(format!(
-            "tranche interrompue ({received}/{} octets)",
-            end - start
-        )));
+        let cut = io::ErrorKind::UnexpectedEof.into();
+        return Err(RangeError::Transient(net_reason(&cut)));
     }
     Ok(())
 }
@@ -861,6 +860,8 @@ mod tests {
         },
         /// Fichier entier (HTTP 200) même si une tranche est demandée.
         NoRanges,
+        /// Bonne tranche annoncée, corps vide.
+        Empty,
     }
 
     struct Server {
@@ -917,12 +918,18 @@ mod tests {
                             return;
                         }
                     };
+                    let announced = match mode {
+                        Serve::Empty => 0,
+                        _ => last - first + 1,
+                    };
                     let head = format!(
-                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n\
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {announced}\r\n\
                          Content-Range: bytes {first}-{last}/{len}\r\nConnection: close\r\n\r\n",
-                        last - first + 1
                     );
                     let _ = stream.write_all(head.as_bytes());
+                    if announced == 0 {
+                        return;
+                    }
                     let mut body = &data[first as usize..=last as usize];
                     if let Serve::Stall { at, .. } = mode
                         && (first..=last).contains(&at)
@@ -1111,6 +1118,17 @@ mod tests {
         assert!(error.contains("3 essais sans réponse"), "{error}");
         assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_empty_range_is_told_as_a_lost_connection() {
+        let data = pattern(1000);
+        let server = serve(vec![("f", data.clone())], Serve::Empty);
+        let path = test_dir("vide").join("f");
+        let (result, ..) = fetch_from(&server, &data, &path, &AtomicBool::new(false));
+        let lost = net_reason(&io::ErrorKind::UnexpectedEof.into());
+        let said = result.unwrap_err();
+        assert!(said.contains(&lost), "{said}");
     }
 
     #[test]
