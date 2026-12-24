@@ -4,6 +4,7 @@
 use eframe::egui::{self, Ui};
 use voxbridge_core::catalog::{self, Activity};
 use voxbridge_core::config::DictationOutput;
+use voxbridge_core::usages::{self, LocalPart, Usage};
 
 use super::VoxApp;
 use crate::dictation::{AppProfile, DictationSettings, focus};
@@ -44,6 +45,30 @@ impl VoxApp {
                 .for_apps(ACTIVITY, &self.cfg, &self.stored)
                 .iter()
                 .any(|p| typing(p.settings.cfg.dictation.output))
+    }
+
+    /// Modèles dont les profils d'application se servent en plus de la page.
+    pub(super) fn app_profile_parts(&mut self) -> Vec<LocalPart> {
+        self.profiles
+            .for_apps(ACTIVITY, &self.cfg, &self.stored)
+            .iter()
+            .flat_map(|p| usages::dictation_extra_parts(&p.settings.cfg, &p.settings.chains))
+            .collect()
+    }
+
+    /// Ce que les profils d'application envoient autrement que la page
+    /// (`page`), chacun avec son nom.
+    pub(super) fn app_profile_usages(&mut self, page: &[Usage]) -> Vec<(String, Usage)> {
+        self.profiles
+            .for_apps(ACTIVITY, &self.cfg, &self.stored)
+            .iter()
+            .flat_map(|p| {
+                let theirs = usages::usages_once_dictating(&p.settings.cfg, &p.settings.chains);
+                usages::added_by_app_profile(page, theirs)
+                    .into_iter()
+                    .map(|u| (p.name.clone(), u))
+            })
+            .collect()
     }
 
     pub(super) fn app_profiles_section(&mut self, ui: &mut Ui) {

@@ -586,9 +586,23 @@ impl VoxApp {
             ),
             Sink::Local | Sink::Nowhere => None,
         };
+        // Après les lignes de la dictée, ce qu'un profil d'application envoie
+        // autrement.
+        let added = if self.cfg.dictation.enabled {
+            self.app_profile_usages(&list)
+        } else {
+            Vec::new()
+        };
+        let at = list
+            .iter()
+            .position(|u| u.name == usages::DICTATION_TRANSLATE)
+            .map_or(list.len(), |i| i + 1);
+        let mut rows: Vec<(Option<String>, usages::Usage)> =
+            list.into_iter().map(|u| (None, u)).collect();
+        rows.splice(at..at, added.into_iter().map(|(name, u)| (Some(name), u)));
         kit::group(ui, |ui| {
             let mut first = true;
-            for u in list.iter().filter(|u| u.active) {
+            for (profile, u) in rows.iter().filter(|(_, u)| u.active) {
                 if !first {
                     kit::divider(ui);
                 }
@@ -641,16 +655,16 @@ impl VoxApp {
                     }
                 };
                 let width = badge.width(ui);
-                kit::row(
-                    ui,
-                    usage_icon(u.name),
-                    super::models_page::usage_title(u.name),
-                    &sub,
-                    width,
-                    |ui| {
-                        badge.show(ui);
-                    },
-                );
+                let usage = super::models_page::usage_title(u.name);
+                let title = match profile {
+                    Some(profile) => {
+                        tr!("shell.usage_of_profile", usage = usage, profile = profile)
+                    }
+                    None => usage.to_owned(),
+                };
+                kit::row(ui, usage_icon(u.name), &title, &sub, width, |ui| {
+                    badge.show(ui);
+                });
             }
             if let Some((reach, text)) = &workflows {
                 if !first {

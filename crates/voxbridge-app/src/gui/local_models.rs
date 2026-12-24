@@ -598,7 +598,7 @@ impl VoxApp {
     }
 
     /// Raison pour laquelle le modèle ne peut pas être supprimé maintenant.
-    pub(super) fn local_model_in_use(&self, model: LocalModel) -> Option<&'static str> {
+    pub(super) fn local_model_in_use(&mut self, model: LocalModel) -> Option<&'static str> {
         // Un llama-server d'un autre programme passe avant celui de voxbridge.
         if model == LocalModel::LlamaCpp
             && matches!(
@@ -655,8 +655,7 @@ impl VoxApp {
                 .running()
                 .then_some(crate::i18n::tr!("local_models.a_reading_is_under_way_stop")),
             LocalModel::Asr(m) => {
-                let used = usages::dictation_parts(&self.cfg, &self.chains).contains(&model.part());
-                if self.dictation.running() && used {
+                if self.dictation_needs().contains(&model.part()) {
                     Some(dictation_uses())
                 } else {
                     self.subtitles_use(m).then_some(crate::i18n::tr!(
@@ -667,14 +666,18 @@ impl VoxApp {
             LocalModel::D3Mini => (self.assistant.busy() && self.triage_runs_d3_mini()).then_some(
                 crate::i18n::tr!("local_models.the_assistants_triage_uses_it_stop"),
             ),
-            LocalModel::HyMt3 if self.dictation_translates() => Some(dictation_uses()),
+            LocalModel::HyMt3 if self.dictation_needs().contains(&LocalPart::HyMt3) => {
+                Some(dictation_uses())
+            }
             LocalModel::HyMt3 => self
                 .subtitles_translate_locally()
                 .then_some(crate::i18n::tr!(
                     "local_models.the_conversation_uses_it_stop_it"
                 )),
             LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => None,
-            LocalModel::LlamaCpp if self.dictation_translates() => Some(dictation_uses()),
+            LocalModel::LlamaCpp if self.dictation_needs().contains(&LocalPart::HyMt3) => {
+                Some(dictation_uses())
+            }
             LocalModel::LlamaCpp => {
                 if self.subtitles_translate_locally() {
                     Some(crate::i18n::tr!(
@@ -689,10 +692,15 @@ impl VoxApp {
         }
     }
 
-    /// La dictée, activée, traduit avec Hy-MT3.
-    fn dictation_translates(&self) -> bool {
-        self.dictation.running()
-            && usages::dictation_parts(&self.cfg, &self.chains).contains(&LocalPart::HyMt3)
+    /// Modèles dont la dictée activée se sert, profils d'application compris ;
+    /// arrêtée : aucun.
+    fn dictation_needs(&mut self) -> Vec<LocalPart> {
+        if !self.dictation.running() {
+            return Vec::new();
+        }
+        let mut parts = usages::dictation_parts(&self.cfg, &self.chains);
+        parts.extend(self.app_profile_parts());
+        parts
     }
 
     /// Le tri de l'assistant passe par le d3-mini que voxbridge lance.

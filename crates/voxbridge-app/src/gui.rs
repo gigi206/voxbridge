@@ -1406,7 +1406,10 @@ impl VoxApp {
             Page::App => sent(self.flow_privacy(Activity::AppAudio)),
             // Avant même « Activer » : ce qui partira en dictant.
             Page::Dictation => {
-                let list = usages::usages_once_dictating(&self.cfg, &self.chains);
+                let mut list = usages::usages_once_dictating(&self.cfg, &self.chains);
+                // Et ce qu'un profil d'application envoie de son côté.
+                let added = self.app_profile_usages(&list);
+                list.extend(added.into_iter().map(|(_, u)| u));
                 sent(self.online_sentence(list, DICTATION_USAGES))
             }
             Page::Reading => sent(self.online_text(&[usages::READING])),

@@ -8,9 +8,9 @@ use crate::catalog::{
     self, Activity, Chains, EngineId, GeminiFamily, Langs, Need, Pick, Role, Slot,
 };
 use crate::config::{
-    AnalysisConfig, AnalysisEngine, AppConfig, DecisionEndpoint, EndpointError, EngineKind,
-    HibikiWeights, LocalVoice, ServiceConfig, Side, SpeakerEngine, SubtitleEngine, SubtitlesConfig,
-    TextEndpoint, TriageConfig,
+    AnalysisConfig, AnalysisEngine, AppConfig, DecisionEndpoint, DictationTrigger, EndpointError,
+    EngineKind, HibikiWeights, LocalVoice, ServiceConfig, Side, SpeakerEngine, SubtitleEngine,
+    SubtitlesConfig, TextEndpoint, TriageConfig,
 };
 use crate::i18n::tr;
 use crate::workflow::{Kind, Workflow};
@@ -547,12 +547,40 @@ fn union<'a>(parts: impl IntoIterator<Item = &'a LocalPart>) -> Vec<LocalPart> {
 pub fn dictation_parts(cfg: &AppConfig, chains: &Chains) -> Vec<LocalPart> {
     let (_, choice, backups) = chain_usage(cfg, chains, Activity::Dictation, Slot::Listen);
     let mut parts = parts_of(&choice, &backups);
+    parts.extend(dictation_extra_parts(cfg, chains));
+    parts
+}
+
+/// Ce dont la dictée se sert hors de son écoute : sa traduction et, en mains
+/// libres, le détecteur qui arrête sur un silence. D'un profil d'application,
+/// seul cela compte : le raccourci garde l'écoute de la page.
+pub fn dictation_extra_parts(cfg: &AppConfig, chains: &Chains) -> Vec<LocalPart> {
     let (translating, translation, _) =
         chain_usage(cfg, chains, Activity::Dictation, Slot::Translate);
-    if translating {
-        parts.extend(translation.parts);
-    }
+    let mut parts = if translating {
+        translation.parts
+    } else {
+        Vec::new()
+    };
+    parts.extend(silence_detector(cfg));
     parts
+}
+
+/// Mains libres : ce détecteur entend le silence, quel que soit le moteur
+/// d'écoute.
+fn silence_detector(cfg: &AppConfig) -> Option<LocalPart> {
+    (cfg.dictation.trigger == DictationTrigger::HandsFree).then_some(LocalPart::Silero)
+}
+
+/// Ce qu'un profil d'application de la dictée (`profile`, ses usages)
+/// corrige ou traduit autrement que la page (`page`) : cela part quand le
+/// raccourci sert dans ses applications.
+pub fn added_by_app_profile(page: &[Usage], profile: Vec<Usage>) -> Vec<Usage> {
+    profile
+        .into_iter()
+        .filter(|u| u.active && [DICTATION_FIX, DICTATION_TRANSLATE].contains(&u.name))
+        .filter(|u| !page.contains(u))
+        .collect()
 }
 
 /// Modèles locaux des sous-titres (moteur, relais, empreinte de voix).
@@ -625,8 +653,13 @@ fn all_usages(cfg: &AppConfig, chains: &Chains, dictating: bool) -> Vec<Usage> {
     };
     let (_, reading_choice, reading_backups) =
         chain_usage(cfg, chains, Activity::Reading, Slot::Voice);
-    let (_, dictation_choice, dictation_backups) =
+    let (_, mut dictation_choice, dictation_backups) =
         chain_usage(cfg, chains, Activity::Dictation, Slot::Listen);
+    if let Some(detector) = silence_detector(cfg)
+        && !dictation_choice.parts.contains(&detector)
+    {
+        dictation_choice.parts.push(detector);
+    }
     let (correction, correction_choice, correction_backups) =
         chain_usage(cfg, chains, Activity::Dictation, Slot::Correct);
     let (translation, translation_choice, translation_backups) =
@@ -1097,6 +1130,52 @@ mod tests {
             leaves(usages_once_dictating(&cfg, &chains)).main,
             ["Google"]
         );
+    }
+
+    /// La correction d'un profil d'application envoie le texte même si la
+    /// page n'envoie rien ; la même que celle de la page n'est pas redite.
+    #[test]
+    fn an_app_profile_says_what_it_sends_too() {
+        let mut page_cfg = AppConfig::default();
+        page_cfg.dictation.engine = DictationEngine::Nemotron;
+        let mut profile_cfg = page_cfg.clone();
+        profile_cfg.dictation.correction = true;
+        let of = |cfg: &AppConfig| usages_once_dictating(cfg, &Chains::from_config(cfg));
+        let names = [DICTATION, DICTATION_FIX, DICTATION_TRANSLATE];
+        let mut page = of(&page_cfg);
+        let leaves = |list| online_among(list, &page_cfg.services, &names, |_| true).main;
+        assert!(leaves(page.clone()).is_empty());
+        let added = added_by_app_profile(&page, of(&profile_cfg));
+        assert_eq!(
+            added.iter().map(|u| u.name).collect::<Vec<_>>(),
+            [DICTATION_FIX]
+        );
+        page.extend(added);
+        assert_eq!(leaves(page), ["Google"]);
+        let same = of(&profile_cfg);
+        assert!(added_by_app_profile(&same, of(&profile_cfg)).is_empty());
+    }
+
+    /// Mains libres : le détecteur de parole sert à la dictée, même avec une
+    /// écoute en ligne qui n'en demande pas.
+    #[test]
+    fn hands_free_dictation_uses_the_speech_detector() {
+        let mut cfg = AppConfig::default();
+        cfg.dictation.engine = DictationEngine::Gemini;
+        cfg.dictation.fallback = None;
+        let uses = |cfg: &AppConfig| {
+            let chains = Chains::from_config(cfg);
+            let usages = usages(cfg, &chains);
+            let dictation = usages.iter().find(|u| u.name == DICTATION).unwrap();
+            (
+                dictation.uses(LocalPart::Silero),
+                dictation_parts(cfg, &chains).contains(&LocalPart::Silero),
+                dictation_extra_parts(cfg, &chains).contains(&LocalPart::Silero),
+            )
+        };
+        assert_eq!(uses(&cfg), (false, false, false));
+        cfg.dictation.trigger = DictationTrigger::HandsFree;
+        assert_eq!(uses(&cfg), (true, true, true));
     }
 
     #[test]

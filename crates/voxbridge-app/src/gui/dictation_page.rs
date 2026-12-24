@@ -357,10 +357,12 @@ impl VoxApp {
             }
             (_, Part::Top) => {}
             (TileKind::Source, _) => {
-                let open = if self.hands_free() {
+                let open = if !self.hands_free() {
+                    tr!("dictation_page.only_open_while_you_hold_the")
+                } else if AsrModel::Silero.local_dir().is_some() {
                     tr!("dictation_page.open_until_you_press_again")
                 } else {
-                    tr!("dictation_page.only_open_while_you_hold_the")
+                    tr!("dictation_page.open_until_you_press_again_no_detector")
                 };
                 self.mic_list(ui, open, |cfg| &mut cfg.dictation.mic);
             }
