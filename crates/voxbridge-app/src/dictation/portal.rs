@@ -235,6 +235,8 @@ pub enum PortalEvent {
     TypeFailed {
         why: String,
         text: String,
+        /// Aucune touche n'est partie : rien n'est écrit dans l'appli visée.
+        untouched: bool,
     },
     /// Autorisation de frappe : accordée (jeton enregistré) ou refusée.
     Authorization(Result<(), String>),
@@ -670,7 +672,29 @@ async fn deliver(text: String, send: &dyn Fn(PortalEvent), state: &Typing) {
             text,
             took: t.elapsed(),
         }),
-        Err(why) => send(PortalEvent::TypeFailed { why, text }),
+        Err(Failed { why, untouched }) => send(PortalEvent::TypeFailed {
+            why,
+            text,
+            untouched,
+        }),
+    }
+}
+
+/// Frappe qui n'a pas abouti.
+#[derive(Debug, PartialEq, Eq)]
+struct Failed {
+    why: String,
+    /// Aucune touche n'est partie.
+    untouched: bool,
+}
+
+/// Échec avant la première touche.
+impl From<String> for Failed {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            untouched: true,
+        }
     }
 }
 
@@ -681,11 +705,13 @@ async fn type_text(
     text: &str,
     send: &impl Fn(PortalEvent),
     state: &Typing,
-) -> Result<(usize, Vec<char>), String> {
+) -> Result<(usize, Vec<char>), Failed> {
     let keymap = Keymap::load().await?;
     let (events, missing) = keymap.events(text);
     if mostly_missing(text, &missing) {
-        return Err(tr!("dictation_portal.not_on_the_keyboard").into());
+        return Err(Failed::from(
+            tr!("dictation_portal.not_on_the_keyboard").to_owned(),
+        ));
     }
     let chars = text.chars().count() - missing.len();
     if events.is_empty() {
@@ -695,7 +721,9 @@ async fn type_text(
     state.open.set(true);
     if took >= DIALOG_SUSPECTED {
         let _ = session.close().await;
-        return Err(tr!("dictation_portal.typing_allowed_but_nothing_typed").into());
+        return Err(Failed::from(
+            tr!("dictation_portal.typing_allowed_but_nothing_typed").to_owned(),
+        ));
     }
     while !state.stop.get() {
         let wait = HANDS.locked().before_typing(Instant::now());
@@ -750,7 +778,7 @@ async fn send_keys(
     events: &[(u32, bool)],
     restore: impl Fn(&[(u32, bool)]) -> Vec<(u32, bool)>,
     halt: impl Fn() -> Option<String>,
-) -> Result<(), String> {
+) -> Result<(), Failed> {
     let mut down: Vec<u32> = Vec::new();
     let mut result = Ok(());
     let mut sent = 0;
@@ -775,7 +803,10 @@ async fn send_keys(
     for (code, pressed) in released.chain(restore(&events[..sent])) {
         let _ = keyboard.key(code, pressed).await;
     }
-    result
+    result.map_err(|why| Failed {
+        why,
+        untouched: sent == 0,
+    })
 }
 
 #[cfg(test)]
@@ -918,8 +949,17 @@ mod tests {
         let events = [(42, true), (30, true), (30, false), (42, false)];
         let halt = || (keys.0.borrow().len() >= 2).then(|| "arrêt".to_owned());
         let done = send_keys(&keys, &events, |_| Vec::new(), halt).await;
-        assert_eq!(done, Err("arrêt".into()));
+        let stopped = |untouched| {
+            Err(Failed {
+                why: "arrêt".into(),
+                untouched,
+            })
+        };
+        assert_eq!(done, stopped(false));
         assert_eq!(*keys.0.borrow(), events);
+        // Arrêtée avant la première touche : rien n'est écrit.
+        let done = send_keys(&keys, &events, |_| Vec::new(), || Some("arrêt".into())).await;
+        assert_eq!(done, stopped(true));
     }
 
     #[test]

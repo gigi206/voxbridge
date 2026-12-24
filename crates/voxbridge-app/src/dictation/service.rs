@@ -166,6 +166,29 @@ fn copy(board: &mut Option<arboard::Clipboard>, text: &str) -> Result<(), String
     done.map_err(|e| e.to_string())
 }
 
+/// Rien n'a été écrit dans l'appli visée : le texte va au presse-papiers (par
+/// `put`), et le message le dit. Écrit en partie, il y ferait un doublon au
+/// collage. Vrai s'il y est.
+fn keep_in_clipboard(
+    event: &mut PortalEvent,
+    put: impl FnOnce(&str) -> Result<(), String>,
+) -> bool {
+    let PortalEvent::TypeFailed {
+        why,
+        text,
+        untouched: true,
+    } = event
+    else {
+        return false;
+    };
+    if put(text).is_err() {
+        return false;
+    }
+    let error = std::mem::take(why);
+    *why = tr!("dictation_service.copied_instead");
+    true
+}
+
 /// Ordre de la bulle pour un événement de la dictée.
 pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
     Some(match event {
@@ -191,14 +214,10 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
 struct TypingNotice {
     /// Appui, écoute ou travail en cours.
     busy: bool,
-    waiting: bool,
+    waiting: Option<Order>,
 }
 
 impl TypingNotice {
-    fn message() -> Order {
-        Order::Error(tr!("bubble.not_all_typed").into())
-    }
-
     fn pressed(&mut self) {
         self.busy = true;
     }
@@ -209,16 +228,25 @@ impl TypingNotice {
             order,
             Order::Listen | Order::Level(_) | Order::Transcribe | Order::Correct | Order::Translate
         );
-        if !self.busy && std::mem::take(&mut self.waiting) {
-            return Self::message();
+        if !self.busy
+            && let Some(waiting) = self.waiting.take()
+        {
+            return waiting;
         }
         order
     }
 
-    /// La frappe a perdu du texte : quoi montrer tout de suite, s'il y a lieu.
-    fn typing_lost_text(&mut self) -> Option<Order> {
-        self.waiting = self.busy;
-        (!self.busy).then(Self::message)
+    /// La frappe a perdu du texte, `message` le dit : quoi montrer tout de
+    /// suite, s'il y a lieu.
+    fn typing_lost_text(&mut self, message: &str) -> Option<Order> {
+        let message = Order::Error(message.to_owned());
+        if self.busy {
+            self.waiting = Some(message);
+            None
+        } else {
+            self.waiting = None;
+            Some(message)
+        }
     }
 }
 
@@ -280,7 +308,8 @@ fn run(
             }
             Msg::ModelsChanged => dictation.models_changed(),
             Msg::Quit => break,
-            Msg::Portal(event) => {
+            Msg::Portal(mut event) => {
+                let copied = keep_in_clipboard(&mut event, |text| copy(&mut clipboard, text));
                 match &event {
                     PortalEvent::Pressed => {
                         notice.pressed();
@@ -299,12 +328,17 @@ fn run(
                         dictation.press_again(profile);
                     }
                     PortalEvent::TypeFailed { .. } => {
-                        if let Some(order) = notice.typing_lost_text() {
+                        let message = if copied {
+                            tr!("bubble.not_typed_copied")
+                        } else {
+                            tr!("bubble.not_all_typed")
+                        };
+                        if let Some(order) = notice.typing_lost_text(message) {
                             tell(&order);
                         }
                     }
                     PortalEvent::Typed { missing, .. } if !missing.is_empty() => {
-                        if let Some(order) = notice.typing_lost_text() {
+                        if let Some(order) = notice.typing_lost_text(tr!("bubble.not_all_typed")) {
                             tell(&order);
                         }
                     }
@@ -356,16 +390,48 @@ mod tests {
 
     use crate::dictation::{CorrectionResult, Outcome};
 
+    /// Le texte ne va au presse-papiers que si rien n'a été écrit ; le
+    /// message ne le dit que s'il y est.
+    #[test]
+    fn only_text_never_typed_goes_to_the_clipboard() {
+        let failed = |untouched| PortalEvent::TypeFailed {
+            why: "refus".into(),
+            text: "bonjour".into(),
+            untouched,
+        };
+        let why = |event: &PortalEvent| match event {
+            PortalEvent::TypeFailed { why, .. } => why.clone(),
+            _ => unreachable!(),
+        };
+        let mut put = Vec::new();
+        let mut event = failed(true);
+        assert!(keep_in_clipboard(&mut event, |text| {
+            put.push(text.to_owned());
+            Ok(())
+        }));
+        assert_eq!(put, ["bonjour"]);
+        assert!(why(&event).starts_with("refus\n"), "{}", why(&event));
+        // Frappe entamée : rien n'est copié.
+        let mut event = failed(false);
+        assert!(!keep_in_clipboard(&mut event, |_| panic!("rien à copier")));
+        assert_eq!(why(&event), "refus");
+        // Copie en échec : le message d'origine reste.
+        let mut event = failed(true);
+        assert!(!keep_in_clipboard(&mut event, |_| Err("occupé".into())));
+        assert_eq!(why(&event), "refus");
+    }
+
     /// Le texte perdu se dit tout de suite, ou après la dictée qui l'a coupé.
     #[test]
     fn lost_text_is_told_once_the_bubble_is_free() {
         let mut notice = TypingNotice::default();
-        assert!(notice.typing_lost_text().is_some());
+        let told = Order::Error("perdu".into());
+        assert_eq!(notice.typing_lost_text("perdu"), Some(told.clone()));
         notice.pressed();
-        assert!(notice.typing_lost_text().is_none());
+        assert_eq!(notice.typing_lost_text("perdu"), None);
         assert_eq!(notice.dictation(Order::Listen), Order::Listen);
         assert_eq!(notice.dictation(Order::Transcribe), Order::Transcribe);
-        assert_eq!(notice.dictation(Order::Hide), TypingNotice::message());
+        assert_eq!(notice.dictation(Order::Hide), told);
         assert_eq!(notice.dictation(Order::Hide), Order::Hide);
     }
 

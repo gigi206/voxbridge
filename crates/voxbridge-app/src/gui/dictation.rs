@@ -240,7 +240,7 @@ impl DictationUi {
                     }
                     self.typed = Some(Typed { chars, missing });
                 }
-                PortalEvent::TypeFailed { why, text } => {
+                PortalEvent::TypeFailed { why, text, .. } => {
                     self.untyped = Some(Untyped { why, text });
                 }
                 PortalEvent::Authorization(result) => {
