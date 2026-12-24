@@ -1161,20 +1161,23 @@ fn money(t: &Tongue, amount: &str, sign: &str) -> String {
     )
 }
 
-/// « 1.248 € » : milliers séparés, jamais lus comme une année, et ce qui les
-/// suit (monnaie, pour cent, nom).
-fn thousands(t: &Tongue, c: &Captures) -> String {
-    let digits: String = c[2].chars().filter(char::is_ascii_digit).collect();
-    let after = c.get(4).map(|m| m.as_str());
-    let sign = c
-        .get(1)
-        .map(|m| m.as_str())
-        .or(after.filter(|a| ["€", "$", "£"].contains(a)));
+/// « 1.248 € » : milliers séparés, jamais lus comme une année. Monnaie écrite
+/// devant (`before`), ou ce qui les suit (`after` : monnaie, pour cent, nom).
+fn thousands(
+    t: &Tongue,
+    before: Option<&str>,
+    number: &str,
+    decimals: Option<&str>,
+    after: Option<&str>,
+) -> String {
+    let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+    let sign = before.or(after.filter(|a| ["€", "$", "£"].contains(a)));
     let Some(n) = digits.parse::<u64>().ok().filter(|_| digits.len() <= 15) else {
+        let tail = before.map(|s| currency(t, s).0.1).or(after);
         return format!(
             "{} {}",
             digits_one_by_one(t, &digits),
-            after.unwrap_or_default()
+            tail.unwrap_or_default()
         )
         .trim_end()
         .to_owned();
@@ -1183,7 +1186,6 @@ fn thousands(t: &Tongue, c: &Captures) -> String {
         Some(sign) => currency(t, sign).1,
         None => after.is_some_and(|a| t.female.contains(&a)),
     };
-    let decimals = c.get(3).map(|m| m.as_str());
     let words = match decimals {
         Some(d) => format!(
             "{} {} {}",
@@ -1222,10 +1224,21 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"\b(\d{1,2})\.(\d\d)~(?:Uhr|uur)\b", |t, c| {
             time(t, &c[1], &c[2])
         }),
-        // Milliers : « 1.248 », « 1 248 ».
+        // Milliers : « 1.248 », « 1 248 ». Monnaie devant : le mot qui suit
+        // reste à sa place.
         rule(
-            r"(?:([€$£])~)?\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?(?:~([€$£%]|\p{L}+))?",
-            thousands,
+            r"([€$£])~\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?",
+            |t, c| {
+                let decimals = c.get(3).map(|m| m.as_str());
+                thousands(t, Some(&c[1]), &c[2], decimals, None)
+            },
+        ),
+        rule(
+            r"\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?(?:~([€$£%]|\p{L}+))?",
+            |t, c| {
+                let part = |i| c.get(i).map(|m| m.as_str());
+                thousands(t, None, &c[1], part(2), part(3))
+            },
         ),
         // Négatifs, intervalles.
         rule(r"(^|[\s(])[-−–](\d)", |t, c| {
@@ -1475,6 +1488,14 @@ mod tests {
             (Portuguese, "1.000.000 €", "um milhão de euros"),
             (Dutch, "1 €", "een euro"),
             (Dutch, "1.248 €", "duizend tweehonderdachtenveertig euro"),
+            // La monnaie devant : le mot qui suit le montant reste.
+            (German, "€1.000 pro Monat", "eintausend Euro pro Monat"),
+            (Dutch, "€ 1.000 per maand", "duizend euro per maand"),
+            (
+                German,
+                "€1.000 und €2.000",
+                "eintausend Euro und zweitausend Euro",
+            ),
         ] {
             assert_eq!(spell_out(written, language), said, "{written}");
         }
