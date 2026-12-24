@@ -10,6 +10,7 @@ use eframe::egui;
 
 use super::VoxApp;
 use super::keys::Trouble;
+use super::shell::Page;
 use crate::dictation::portal::PortalEvent;
 use crate::dictation::service::{DictationService, ServiceEvent, ShortcutSink};
 use crate::dictation::{DictationEvent, DictationSettings, Outcome};
@@ -274,6 +275,14 @@ impl VoxApp {
     /// Démarre, met à jour ou arrête le service selon les réglages, puis lit
     /// ses événements (appelé à chaque image).
     pub(super) fn drain_dictation(&mut self, ctx: &egui::Context) {
+        // Le bouton d'essai n'est plus tenu (page quittée au clavier, souris
+        // levée ailleurs) : sa page ne le relâcherait pas, le micro resterait
+        // ouvert.
+        if self.dictation.trial_down
+            && (self.page != Page::Dictation || !ctx.input(|i| i.pointer.primary_down()))
+        {
+            self.dictation.trial_button(false);
+        }
         let wanted = self.cfg.dictation.enabled;
         let settings = self.running_dictation_settings();
         let keys = Keys {
