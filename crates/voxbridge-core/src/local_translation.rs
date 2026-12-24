@@ -649,7 +649,6 @@ mod tests {
         }
     }
 
-    /// Sans fin de phrase : coupé après une virgule chinoise, ou d'office.
     /// Figée sa phrase, une fin ouverte en attente ou en route ne vaut plus :
     /// sinon l'écran montrerait le début de la phrase après elle.
     #[test]
@@ -681,6 +680,7 @@ mod tests {
         assert_eq!(texts, ["It costs 3.5 million dollars."]);
     }
 
+    /// Sans fin de phrase : coupé après une virgule chinoise, ou d'office.
     #[test]
     fn text_without_spaces_is_still_cut() {
         for (text, longest) in [

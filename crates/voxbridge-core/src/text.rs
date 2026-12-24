@@ -136,9 +136,11 @@ fn abbreviates(text: &str, at: usize) -> bool {
         .rsplit(|c: char| !c.is_alphabetic())
         .next()
         .unwrap_or_default();
+    // « 5G. », « 4K. » : un nombre et son unité, pas une initiale.
+    let numbered = text[..at - word.len()].ends_with(|c: char| c.is_numeric());
     let mut letters = word.chars();
     match (letters.next(), letters.next()) {
-        (Some(c), None) => c.is_uppercase() && c != 'I',
+        (Some(c), None) => c.is_uppercase() && c != 'I' && !numbered,
         _ => TITLES.contains(&word),
     }
 }
@@ -265,6 +267,10 @@ mod tests {
             ["Pommes, etc. et poires.", ""]
         );
         assert_eq!(cut("So do I. Then"), ["So do I.", "Then"]);
+        assert_eq!(
+            cut("On passe à la 5G. Elle arrive."),
+            ["On passe à la 5G.", "Elle arrive.", ""]
+        );
         assert!(!ends_sentence("I met Dr.") && !ends_sentence("Appelle M."));
         assert!(ends_sentence("Il dit non."));
         assert!(ends_sentence("यह ठीक है।"));

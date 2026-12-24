@@ -28,11 +28,12 @@ use voxbridge_core::text::{ends_sentence, unspaced};
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::GeminiEngine;
 
+use super::SOUND_PEAK;
 use super::listening::{RATE, TICK};
 use super::originals::Originals;
 use crate::flows;
 
-/// À l'arrêt : sans nouveau texte depuis ce délai, plus rien ne vient
+/// Une fois le texte arrivé : sans nouveau fragment depuis ce délai, plus rien ne vient
 /// (fragments ≈ 1 par seconde).
 const STOP_QUIET: Duration = Duration::from_millis(2000);
 /// Phrase plus courte : gardée avec la suivante (« Great. By the way… »).
@@ -337,8 +338,10 @@ pub struct Translation {
     events: mpsc::Receiver<EngineEvent>,
     pairing: Pairing,
     reconnecting: bool,
-    /// Fragments reçus, traduits ou d'origine.
-    fragments: u64,
+    /// Arrivée du dernier fragment, traduit ou d'origine.
+    heard_at: Option<Instant>,
+    /// Échantillons donnés depuis le dernier son.
+    silent_for: usize,
     /// Développement : `VOXBRIDGE_SUBTITLES_DIAG=1` fait suivre les relevés
     /// du moteur (connexion figée, serveur muet…) comme messages de la voie.
     diag: bool,
@@ -376,12 +379,18 @@ impl Translation {
             events,
             pairing: Pairing::default(),
             reconnecting: false,
-            fragments: 0,
+            heard_at: None,
+            silent_for: usize::MAX,
             diag: std::env::var_os("VOXBRIDGE_SUBTITLES_DIAG").is_some(),
         })
     }
 
     pub fn audio(&mut self, block: &[f32]) {
+        self.silent_for = if block.iter().any(|s| s.abs() > SOUND_PEAK) {
+            0
+        } else {
+            self.silent_for.saturating_add(block.len())
+        };
         for &s in block {
             if self.input.push(s).is_err() {
                 break;
@@ -404,7 +413,7 @@ impl Translation {
         let events: Vec<EngineEvent> = self.events.try_iter().collect();
         for event in events {
             if matches!(event, EngineEvent::Transcript { .. }) {
-                self.fragments += 1;
+                self.heard_at = Some(Instant::now());
             }
             match event {
                 EngineEvent::Transcript {
@@ -456,22 +465,23 @@ impl Translation {
     }
 
     /// Arrêt, à la position `now` du flux : la traduction encore en route est
-    /// attendue (le moteur reçoit du silence) jusqu'à [`STOP_QUIET`] sans
-    /// nouveau texte, au plus `limit` ; puis la phrase en cours est terminée.
+    /// attendue (le moteur reçoit du silence), au plus `limit` ; puis la phrase
+    /// en cours est terminée. Elle l'est tant que la parole est récente (le
+    /// dernier mot arrive jusqu'à [`END_WINDOW`] après elle) et tant que des
+    /// fragments se suivent à moins de [`STOP_QUIET`].
     pub fn finish(&mut self, now: f64, limit: Duration) -> Vec<SttEvent> {
+        let silent = Duration::from_secs_f64(self.silent_for as f64 / RATE as f64);
+        let owed = Duration::from_secs_f64(END_WINDOW.0).saturating_sub(silent);
         let silence = vec![0.0; (TICK.as_secs_f64() * RATE as f64) as usize];
         self.pairing.silenced(now);
         let start = Instant::now();
-        let mut last_text = start;
         let mut out = Vec::new();
-        while start.elapsed() < limit && last_text.elapsed() < STOP_QUIET {
+        while start.elapsed() < limit
+            && (start.elapsed() < owed || self.heard_at.is_some_and(|at| at.elapsed() < STOP_QUIET))
+        {
             std::thread::sleep(TICK);
             self.audio(&silence);
-            let fragments = self.fragments;
             let events = self.poll(now + start.elapsed().as_secs_f64());
-            if self.fragments != fragments {
-                last_text = Instant::now();
-            }
             let failed = events.iter().any(|e| matches!(e, SttEvent::Failed(_)));
             out.extend(events);
             if failed {
@@ -665,25 +675,33 @@ mod tests {
         assert_eq!(t, "今天天气很好。iPhone");
     }
 
-    /// À l'arrêt, ce que le moteur traduit encore est écrit ; on ne l'attend
-    /// pas au-delà du silence.
-    #[test]
-    fn what_is_still_being_translated_is_written_at_stop() {
-        let (input, _engine_input) = rtrb::RingBuffer::new(INPUT_RING);
-        let (_engine_output, output) = rtrb::RingBuffer::new(OUTPUT_RING);
+    /// Un moteur qui ne fait que ce qu'on lui fait dire par le canal rendu.
+    fn silent_engine() -> (Translation, mpsc::Sender<EngineEvent>) {
+        let (input, _) = rtrb::RingBuffer::new(INPUT_RING);
+        let (_, output) = rtrb::RingBuffer::new(OUTPUT_RING);
         let (tx, events) = mpsc::channel();
-        let mut translation = Translation {
+        let translation = Translation {
             session: None,
             input,
             output,
             events,
             pairing: Pairing::default(),
             reconnecting: false,
-            fragments: 0,
+            heard_at: None,
+            silent_for: usize::MAX,
             diag: false,
         };
+        (translation, tx)
+    }
+
+    /// Arrêté juste après une phrase, la traduction qui arrive 2,6 s plus tard
+    /// est écrite.
+    #[test]
+    fn what_is_still_being_translated_is_written_at_stop() {
+        let (mut translation, tx) = silent_engine();
+        translation.audio(&[0.5; RATE / 10]);
         let engine = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(2600));
             let fragment = EngineEvent::Transcript {
                 side: Side::Incoming,
                 kind: TranscriptKind::Translation,
@@ -693,9 +711,7 @@ mod tests {
             tx.send(fragment).unwrap();
             tx
         });
-        let start = Instant::now();
         let out = translation.finish(10.0, Duration::from_secs(20));
-        let waited = start.elapsed();
         drop(engine.join().unwrap());
         assert!(
             closed(&out)
@@ -703,9 +719,15 @@ mod tests {
                 .any(|(text, ..)| text == "Bonjour à tous."),
             "{out:?}"
         );
-        assert!(
-            waited >= STOP_QUIET && waited < Duration::from_secs(10),
-            "{waited:?}"
-        );
+    }
+
+    /// Sans parole récente ni fragment, l'arrêt ne fait pas attendre.
+    #[test]
+    fn stopping_after_a_silence_does_not_wait() {
+        let (mut translation, _tx) = silent_engine();
+        translation.audio(&[0.0; RATE / 10]);
+        let start = Instant::now();
+        assert!(translation.finish(10.0, Duration::from_secs(20)).is_empty());
+        assert!(start.elapsed() < Duration::from_millis(500));
     }
 }
