@@ -19,6 +19,7 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -44,6 +45,9 @@ const KEEP: usize = KEEP_SECONDS * RATE;
 /// à chaque `activityStart` en 10 ms (`voiceActivity`), bruit sans texte
 /// compris (sonde du 2026-10-21) ; le tour repart sur une nouvelle connexion.
 const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// Connexions figées de suite au bout desquelles Google est tenu pour muet
+/// (environ une demi-minute) : un relais peut prendre la suite.
+const MUTE_AFTER: u32 = 5;
 /// Tour assez long pour que son texte absent soit signalé (3 s).
 const NOTICED: usize = 3 * RATE;
 
@@ -206,6 +210,11 @@ impl Turns {
     pub(crate) fn go_away(&mut self, now: Instant) -> Vec<Action> {
         self.leaving = true;
         self.pump(now)
+    }
+
+    /// Aucune réponse sur [`MUTE_AFTER`] connexions de suite.
+    pub(crate) fn mute(&self) -> bool {
+        self.stalls >= MUTE_AFTER
     }
 
     /// Message du serveur, quel qu'il soit : la connexion répond.
@@ -457,6 +466,7 @@ enum Cmd {
 /// Transcription par tours dans son propre thread (runtime tokio).
 pub struct GeminiTurns {
     tx: tmpsc::UnboundedSender<Cmd>,
+    mute: Arc<AtomicBool>,
 }
 
 impl GeminiTurns {
@@ -468,10 +478,18 @@ impl GeminiTurns {
         events: mpsc::Sender<SttEvent>,
         notify: Arc<dyn Fn() + Send + Sync>,
     ) -> std::io::Result<Self> {
+        let mute = Arc::new(AtomicBool::new(false));
+        let told = mute.clone();
         let tx = live::spawn_worker("gemini-tours", events, notify, move |events, notify, rx| {
-            Driver::new(api_key, config, events, notify).run(rx)
+            Driver::new(api_key, config, events, notify, told).run(rx)
         })?;
-        Ok(Self { tx })
+        Ok(Self { tx, mute })
+    }
+
+    /// Google ne répond plus à aucune connexion ; les essais continuent, et
+    /// ceci redevient faux à sa première réponse.
+    pub fn mute(&self) -> bool {
+        self.mute.load(Ordering::Relaxed)
     }
 
     /// Audio mono 16 kHz (blocs de toute taille), en continu.
@@ -524,6 +542,8 @@ struct Driver {
     idle_since: Instant,
     /// Arrêt demandé : les derniers textes sont attendus jusque-là.
     closing: Option<Instant>,
+    /// Ce que [`GeminiTurns::mute`] rend.
+    mute: Arc<AtomicBool>,
 }
 
 impl Driver {
@@ -532,8 +552,10 @@ impl Driver {
         config: TranscribeConfig,
         events: mpsc::Sender<SttEvent>,
         notify: Arc<dyn Fn() + Send + Sync>,
+        mute: Arc<AtomicBool>,
     ) -> Self {
         Self {
+            mute,
             key,
             // Même setup que la dictée : détection du serveur coupée.
             setup: setup_message(&config, Mode::Dictation),
@@ -581,6 +603,7 @@ impl Driver {
                 () = sleep_until(deadline) => self.on_deadline().await,
             };
             self.apply(actions).await;
+            self.mute.store(self.turns.mute(), Ordering::Relaxed);
             if let Some(until) = self.closing
                 && (self.turns.is_empty() || self.refused || Instant::now() >= until)
             {
@@ -1143,9 +1166,11 @@ mod tests {
             t.tick(at);
         }
         assert_eq!(t.stalls, 44);
+        assert!(t.mute());
         // Google répond de nouveau : la série repart de zéro.
         t.connected(at);
         t.heard();
+        assert!(!t.mute());
         t.end(s(1.0), at);
         t.message(Incoming::Complete, at);
         t.start(s(2.0), at);

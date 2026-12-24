@@ -725,6 +725,23 @@ impl Core {
         }
     }
 
+    /// Le relais `local` prend la suite à l'échantillon `fed`, ses segments
+    /// numérotés après les précédents ; `said` le dit (son nom, ce qu'il ne
+    /// fait pas).
+    fn take_over(
+        &mut self,
+        engine: &mut Engine,
+        local: Engine,
+        fed: usize,
+        said: impl FnOnce(&str, &str) -> String,
+    ) {
+        *engine = local;
+        self.engine_from = fed;
+        self.id_base = self.next_id;
+        self.notice(said(engine.name(), self.hearing.untranslated()));
+        self.engine_started(engine, &mut Vec::new());
+    }
+
     fn notice(&self, message: String) {
         if let Some(lane) = &self.lane {
             lane.notice(message.clone());
@@ -954,6 +971,8 @@ impl Core {
         let mut turn_end = 0usize;
         // Dernier abonné parti : réponse après la fin.
         let mut last = None;
+        // Le relais n'a pas pu remplacer Gemini muet : pas d'autre essai.
+        let mut relay_failed = false;
         while !self.stop.load(Ordering::Relaxed) {
             std::thread::sleep(TICK);
             let mut out = Vec::new();
@@ -1081,22 +1100,34 @@ impl Core {
                     Some(_) => (None, true),
                 };
                 match relay {
-                    Some(Ok(local)) => {
-                        engine = local;
-                        self.engine_from = fed;
-                        self.id_base = self.next_id;
-                        let (name, rest) = (engine.name(), self.hearing.untranslated());
-                        self.notice(if stopped {
+                    Some(Ok(local)) => self.take_over(&mut engine, local, fed, |name, rest| {
+                        if stopped {
                             tr!("subtitles_listening.local_stopped_takes_over")
                         } else {
                             tr!("subtitles_listening.gemini_stopped_takes_over")
-                        });
-                        self.engine_started(&mut engine, &mut Vec::new());
-                    }
+                        }
+                    }),
                     Some(Err(relay_error)) => {
                         return self.fail(tr!("subtitles_listening.backup"));
                     }
                     None => return self.fail(error),
+                }
+            }
+            // Gemini muet : le relais prend la suite s'il le peut, sinon
+            // Gemini est réessayé.
+            if matches!(&engine, Engine::Turns(turns, _) if turns.mute())
+                && self.hearing.fallback
+                && !relay_failed
+            {
+                match self.hearing.relay() {
+                    Ok(local) => self.take_over(&mut engine, local, fed, |name, rest| {
+                        tr!("subtitles_listening.gemini_silent_takes_over")
+                    }),
+                    Err(relay_error) => {
+                        relay_failed = true;
+                        let error = tr!("subtitles_listening.gemini_silent");
+                        self.notice(tr!("subtitles_listening.backup"));
+                    }
                 }
             }
         }
