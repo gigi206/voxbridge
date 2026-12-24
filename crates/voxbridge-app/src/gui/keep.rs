@@ -235,7 +235,7 @@ fn left_out_text(recap: bool, notes: bool) -> Option<&'static str> {
     }
 }
 
-/// Nom d'un enregistrement : date et heure du début de la séance.
+/// Nom du texte d'une séance qu'on garde : date et heure de son début.
 pub(super) fn file_stem(started: Option<DateTime>) -> String {
     let stem = crate::record::session_word();
     started.map_or_else(
