@@ -101,6 +101,14 @@ impl Exhausted {
     }
 }
 
+/// La clé Gemini change : les quotas retenus étaient ceux de l'ancienne.
+pub(crate) fn forget_exhausted_voices() {
+    if let Some(path) = Exhausted::path() {
+        // Sans fichier, rien n'était retenu.
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

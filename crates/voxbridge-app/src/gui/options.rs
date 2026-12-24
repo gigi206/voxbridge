@@ -1324,6 +1324,7 @@ impl VoxApp {
     /// à l'essai servent tout de suite.
     fn save_gemini(&mut self, d: &ServiceDialog) -> Result<(), String> {
         secrets::save_gemini_api_key(d.key.trim())?;
+        crate::reader::forget_exhausted_voices();
         self.keys.saved(KeyId::Gemini, &d.key);
         self.note_gemini_key();
         if let Some(Ok(cache)) = d.gemini_result() {
@@ -1643,6 +1644,7 @@ impl VoxApp {
         if answer == Some(true) {
             match secrets::delete_gemini_api_key() {
                 Ok(()) => {
+                    crate::reader::forget_exhausted_voices();
                     self.refresh_key();
                     self.assistant.keys_changed();
                     self.services_ui.message = None;
