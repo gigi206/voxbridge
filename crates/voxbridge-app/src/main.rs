@@ -24,6 +24,7 @@ mod kit;
 mod language_names;
 mod listen_setup;
 mod local_voice;
+mod logout;
 mod monitor;
 mod outgoing;
 mod overlay;

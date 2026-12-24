@@ -744,6 +744,7 @@ audio_and_video = "音频和视频"
 choose_files = "选择文件"
 
 [keep]
+the_session_would_be_lost = "会话尚未保存，将会丢失。"
 quit_during_an_analysis = "分析进行中要退出吗？"
 an_analysis_is_lost = "正在分析文件：退出会中止分析，尚未写出的内容将丢失。"
 quit_during_a_workflow = "在工作流运行时退出？"

@@ -1083,6 +1083,7 @@ impl VoxApp {
         self.drain_reading();
         self.drain_models(ctx);
         self.drain_dictation(ctx);
+        self.guard_logout(ctx);
         if self.autostop.is_some_and(|t| Instant::now() >= t) {
             self.autostop = None;
             self.subtitles.request_stop();

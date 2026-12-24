@@ -742,6 +742,7 @@ audio_and_video = "Audio and video"
 choose_files = "Choose files"
 
 [keep]
+the_session_would_be_lost = "The session isn’t saved and would be lost."
 quit_during_an_analysis = "Quit during an analysis?"
 an_analysis_is_lost = "A file analysis is running: quitting stops it, and what it hasn't written yet is lost."
 quit_during_a_workflow = "Quit during a workflow?"

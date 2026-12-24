@@ -742,6 +742,7 @@ audio_and_video = "Audio et vidéo"
 choose_files = "Choisir des fichiers"
 
 [keep]
+the_session_would_be_lost = "La séance n’est pas enregistrée : elle serait perdue."
 quit_during_an_analysis = "Quitter pendant une analyse ?"
 an_analysis_is_lost = "Une analyse de fichier est en cours : quitter l'arrête, et ce qu'elle n'a pas encore écrit est perdu."
 quit_during_a_workflow = "Quitter pendant un workflow ?"

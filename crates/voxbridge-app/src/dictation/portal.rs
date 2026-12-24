@@ -380,19 +380,27 @@ async fn next<T>(stream: &mut Option<Signals<T>>) -> Option<T> {
     }
 }
 
-async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn Fn(PortalEvent)) {
-    // L'identifiant doit être déclaré avant tout autre appel aux portails,
-    // et seulement si son lanceur existe (sinon « App info not found »). Une
-    // seule fois par processus : ashpd garde une connexion D-Bus pour tout le
-    // processus, et le portail refuse une seconde déclaration (« Connection
-    // already associated with an application ID », vu le 2026-10-16 après
-    // un redémarrage du service).
+/// Se fait connaître des portails sous le nom du lanceur. L'identifiant doit
+/// être déclaré avant tout autre appel aux portails, et seulement si son
+/// lanceur existe (sinon « App info not found »). Une seule fois par
+/// processus : ashpd garde une connexion D-Bus pour tout le processus, et le
+/// portail refuse une seconde déclaration (« Connection already associated
+/// with an application ID », vu le 2026-10-16 après un redémarrage du
+/// service).
+pub(crate) async fn register_app() -> ashpd::Result<()> {
     if launcher::installed()
         && !REGISTERED.swap(true, Ordering::Relaxed)
         && let Ok(id) = launcher::APP_ID.try_into()
         && let Err(e) = ashpd::register_host_app(id).await
         && !e.to_string().contains("already associated")
     {
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn Fn(PortalEvent)) {
+    if let Err(e) = register_app().await {
         send(PortalEvent::Notice(tr!(
             "dictation_portal.registering_the_app"
         )));

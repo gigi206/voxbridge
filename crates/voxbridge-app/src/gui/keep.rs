@@ -9,6 +9,7 @@
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Layout, RichText, Ui, vec2};
 use jiff::civil::DateTime;
@@ -27,6 +28,7 @@ use crate::files::{documents, save_new};
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
+use crate::logout;
 use crate::overlay::AnswerState;
 use crate::seance::lock_transcript;
 use crate::theme::{pal, regular};
@@ -170,6 +172,10 @@ fn saved_state(kept: &Contents, unsaved: bool) -> Saved {
     }
 }
 
+/// Rythme auquel on regarde s'il faut retenir la fin de session : lire toute
+/// la séance à chaque image coûterait.
+const LOGOUT_CHECK: Duration = Duration::from_secs(1);
+
 #[derive(Default)]
 pub(super) struct Keep {
     /// Dernier enregistrement : son chemin, ou pourquoi il a échoué.
@@ -183,6 +189,9 @@ pub(super) struct Keep {
     quit: Quit,
     /// La question posée avant de remplacer la séance.
     then: Option<Then>,
+    /// Fin de session retenue, et quand on a regardé s'il le fallait.
+    logout: logout::Hold,
+    logout_checked: Option<Instant>,
 }
 
 impl Keep {
@@ -791,6 +800,24 @@ impl VoxApp {
         } else {
             self.quit_now(ctx);
         }
+    }
+
+    /// Retient la fin de session tant que quitter ferait perdre quelque
+    /// chose, ou la laisse aller.
+    pub(super) fn guard_logout(&mut self, ctx: &egui::Context) {
+        let left = self.keep.logout_checked.map_or(Duration::ZERO, |at| {
+            LOGOUT_CHECK.saturating_sub(at.elapsed())
+        });
+        if !left.is_zero() {
+            ctx.request_repaint_after(left);
+            return;
+        }
+        self.keep.logout_checked = Some(Instant::now());
+        let reason = self.work_lost().map(|(_, lost)| lost).or_else(|| {
+            self.seance_unsaved()
+                .then(|| tr!("keep.the_session_would_be_lost"))
+        });
+        self.keep.logout.set(reason);
     }
 
     /// Séance non gardée, ou workflow en cours (sa prise au micro comprise).
