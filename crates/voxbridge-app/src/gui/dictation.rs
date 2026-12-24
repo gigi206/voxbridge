@@ -223,7 +223,8 @@ impl DictationUi {
                 PortalEvent::ShortcutUnavailable(e) => self.error = Some(e),
                 PortalEvent::ShortcutsReady(_)
                 | PortalEvent::ShortcutsChanged(_)
-                | PortalEvent::AssistantPressed => {}
+                | PortalEvent::AssistantPressed
+                | PortalEvent::PressedAgain => {}
                 PortalEvent::Typed {
                     chars,
                     missing,

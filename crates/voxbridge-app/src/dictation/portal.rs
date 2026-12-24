@@ -46,7 +46,7 @@ fn typing_error(e: &ashpd::Error) -> String {
 }
 
 fn shortcut_description() -> &'static str {
-    tr!("dictation_portal.voxbridge_dictation_hold_to_talk")
+    tr!("dictation_portal.voxbridge_dictation")
 }
 /// Ctrl+Alt+D est pris par « afficher le bureau » d'Ubuntu (spike S-h §7).
 const PREFERRED_TRIGGER: &str = "CTRL+ALT+space";
@@ -218,6 +218,8 @@ pub enum PortalEvent {
     /// Raccourci de la dictée enfoncé, relâché.
     Pressed,
     Released,
+    /// Enfoncé de nouveau sans relâchement vu (répétition coupée).
+    PressedAgain,
     /// Appui sur le raccourci de l'assistant.
     AssistantPressed,
     /// Texte tapé : ses caractères écrits ; `missing` : ceux que la
@@ -463,7 +465,12 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
             Some(a) = next(&mut activated) => {
                 let now = Instant::now();
                 if a == SHORTCUT_ID {
-                    edge(trigger.activated(now, &repeat));
+                    match trigger.activated(now, &repeat) {
+                        // Ce que ce nouvel appui veut dire dépend de la façon
+                        // de dicter.
+                        Some(Edge::Release) => send(PortalEvent::PressedAgain),
+                        e => edge(e),
+                    }
                 } else if a == ASSISTANT_ID
                     // Répétition coupée : chaque `Activated` est un appui.
                     && (assistant.activated(now, &repeat) == Some(Edge::Press) || !repeat.enabled)
@@ -811,6 +818,28 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    /// Arrêt au second appui, Ctrl et Alt encore tenus : rien n'est tapé
+    /// avant leur relâchement.
+    #[test]
+    fn typing_waits_for_the_keys_of_the_second_press() {
+        let repeat = KeyRepeat::default();
+        let t0 = Instant::now();
+        let mut hands = Hands {
+            held: false,
+            released_at: None,
+        };
+        let mut t = Trigger::default();
+        for (from, until) in [(0, 200), (2000, 2400)] {
+            assert_eq!(t.activated(t0 + ms(from), &repeat), Some(Edge::Press));
+            hands.set(t.is_pressed(), t0 + ms(from));
+            assert_eq!(hands.before_typing(t0 + ms(until - 1)), Some(TICK));
+            assert_eq!(t.deactivated(), Some(Edge::Release));
+            hands.set(t.is_pressed(), t0 + ms(until));
+            assert!(hands.before_typing(t0 + ms(until + 100)).is_some());
+            assert_eq!(hands.before_typing(t0 + ms(until) + TYPE_GUARD), None);
+        }
     }
 
     #[test]

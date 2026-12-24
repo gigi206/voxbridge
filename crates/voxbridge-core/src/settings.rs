@@ -578,7 +578,7 @@ mod tests {
     use super::*;
     use crate::catalog::tests::{configs, scrubbed, service, with_chain_run_fields};
     use crate::catalog::{EngineId, Pick, Slot, from_config};
-    use crate::config::DictationOutput;
+    use crate::config::{DictationOutput, DictationTrigger};
     use crate::config::{
         EngineKind, InterfaceLanguage, Lang, LocalAsr, OverlayPosition, OverlaySize, SidebarChoice,
         SubtitleEngine, ThemeChoice,
@@ -890,8 +890,6 @@ mod tests {
         }
     }
 
-    /// Changer de profil ne touche pas aux interrupteurs : la dictée reste
-    /// prête (ou non) comme avant.
     #[test]
     fn the_dictation_output_is_kept_and_defaults_to_typing() {
         let mut cfg = AppConfig::default();
@@ -911,6 +909,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_dictation_trigger_is_kept_and_defaults_to_holding() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.dictation.trigger, DictationTrigger::Hold);
+        cfg.dictation.trigger = DictationTrigger::HandsFree;
+        let text = to_text(&cfg, &Chains::from_config(&cfg), &Active::default()).unwrap();
+        assert!(text.contains("trigger = \"hands_free\""), "{text}");
+        let read = from_text(&text).unwrap().cfg.dictation.trigger;
+        assert_eq!(read, DictationTrigger::HandsFree);
+        // Réglages écrits avant ce choix.
+        let old = text.replace("trigger = \"hands_free\"\n", "");
+        let read = from_text(&old).unwrap().cfg.dictation.trigger;
+        assert_eq!(read, DictationTrigger::Hold);
+    }
+
+    /// Changer de profil ne touche pas aux interrupteurs : la dictée reste
+    /// prête (ou non) comme avant.
     #[test]
     fn switches_stay_as_they_are() {
         let mut cfg = AppConfig::default();

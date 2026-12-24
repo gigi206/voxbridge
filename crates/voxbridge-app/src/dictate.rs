@@ -11,7 +11,7 @@ use anyhow::Result;
 use clap::ValueEnum;
 use voxbridge_audio_pw::PwThread;
 use voxbridge_core::catalog::{self, Activity, EngineId, GeminiFamily, Pick, Slot};
-use voxbridge_core::config::{Lang, LocalAsr};
+use voxbridge_core::config::{DictationTrigger, Lang, LocalAsr};
 
 use crate::bubble::BubbleProcess;
 use crate::dictation::keymap::Keymap;
@@ -62,6 +62,9 @@ pub struct DictateArgs {
     /// Attente maximale de la correction (ms).
     #[arg(long)]
     correct_timeout: Option<u32>,
+    /// Mains libres : un second appui, ou un silence, arrête l'écoute.
+    #[arg(long)]
+    mains_libres: bool,
     /// Affiche la bulle de dictée pendant l'essai.
     #[arg(long)]
     bulle: bool,
@@ -137,9 +140,13 @@ pub fn run(args: DictateArgs) -> Result<()> {
         cfg.dictation.language = Lang::new(lang);
     }
     cfg.dictation.smart |= args.smart;
+    if args.mains_libres {
+        cfg.dictation.trigger = DictationTrigger::HandsFree;
+    }
     if let Some(ms) = args.correct_timeout {
         cfg.dictation.correction_timeout_ms = ms;
     }
+    let hands_free = cfg.dictation.trigger == DictationTrigger::HandsFree;
     let pw = Arc::new(Mutex::new(PwThread::spawn()?));
     let key = secrets::gemini_key();
     let (tx, rx) = mpsc::channel();
@@ -161,6 +168,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
                 match event {
                     PortalEvent::Pressed => d.press(),
                     PortalEvent::Released => d.release(),
+                    PortalEvent::PressedAgain => d.press_again(),
                     other => println!("[{at:6.2}] portail : {other:?}"),
                 }
             }
@@ -258,10 +266,11 @@ pub fn run(args: DictateArgs) -> Result<()> {
         if pressed {
             dictation.press();
         } else {
-            dictation.release();
+            dictation.press_again();
         }
     }
-    if pressed {
+    // Mains libres : l'écoute a pu s'arrêter seule, un appui en rouvrirait une.
+    if pressed && !hands_free {
         dictation.release();
         std::thread::sleep(Duration::from_secs(5));
     }

@@ -8,9 +8,10 @@ use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, U
 use voxbridge_core::catalog::{
     self, Activity, Availability, DICTATION_TARGET, EngineId, Pick, Slot,
 };
-use voxbridge_core::config::DictationOutput;
 use voxbridge_core::config::LocalAsr;
+use voxbridge_core::config::{DictationOutput, DictationTrigger};
 use voxbridge_core::offers::State;
+use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
 use super::chain::{
@@ -146,11 +147,14 @@ impl VoxApp {
             cs.block(tr!("common.the_chosen_microphone_isnt_plugged_in").to_owned());
         }
         let keys = self.dictation_keys();
+        let hands_free = self.hands_free();
         let title = (
             ACTIVITY.title(),
-            match self.cfg.dictation.output {
-                DictationOutput::Type => tr!("dictation_page.hold_speak_let_go_the_text"),
-                DictationOutput::Copy => tr!("dictation_page.hold_speak_let_go_copy"),
+            match (self.cfg.dictation.output, hands_free) {
+                (DictationOutput::Type, false) => tr!("dictation_page.hold_speak_let_go_the_text"),
+                (DictationOutput::Copy, false) => tr!("dictation_page.hold_speak_let_go_copy"),
+                (DictationOutput::Type, true) => tr!("dictation_page.press_speak_press_again_text"),
+                (DictationOutput::Copy, true) => tr!("dictation_page.press_speak_press_again_copy"),
             },
         );
         let blocked = cs.blocked;
@@ -174,6 +178,10 @@ impl VoxApp {
         self.setup_section(ui);
         self.trial_section(ui);
         words::section(ui, words::List::Dictation, &mut self.cfg.words.dictation);
+    }
+
+    fn hands_free(&self) -> bool {
+        self.cfg.dictation.trigger == DictationTrigger::HandsFree
     }
 
     /// Touches du raccourci de la dictée : celles que GNOME a données, sinon
@@ -346,11 +354,14 @@ impl VoxApp {
                 }
             }
             (_, Part::Top) => {}
-            (TileKind::Source, _) => self.mic_list(
-                ui,
-                tr!("dictation_page.only_open_while_you_hold_the"),
-                |cfg| &mut cfg.dictation.mic,
-            ),
+            (TileKind::Source, _) => {
+                let open = if self.hands_free() {
+                    tr!("dictation_page.open_until_you_press_again")
+                } else {
+                    tr!("dictation_page.only_open_while_you_hold_the")
+                };
+                self.mic_list(ui, open, |cfg| &mut cfg.dictation.mic);
+            }
             (TileKind::Engine(Slot::Listen), _) => self.listen_options(ui),
             (TileKind::Engine(Slot::Correct), _) => self.correction_wait(ui),
             (TileKind::Output, _) => self.output_help(ui),
@@ -465,7 +476,7 @@ impl VoxApp {
                 let detail = match relay.engine.local_asr() {
                     Some(LocalAsr::Nemotron) => tr!("dictation_page.the_fastest"),
                     Some(LocalAsr::Cohere) => tr!("dictation_page.more_accurate_more_memory"),
-                    None => tr!("dictation_page.the_whole_utterance_sent_on_release"),
+                    None => tr!("dictation_page.the_whole_utterance_sent_at_the_end"),
                 };
                 kit::choice_lit(
                     ui,
@@ -573,12 +584,17 @@ impl VoxApp {
             return;
         }
         let p = pal();
+        let first_click = if self.hands_free() {
+            tr!("dictation_page.first_click_then_press")
+        } else {
+            tr!("dictation_page.first_click_where_the_text_should")
+        };
         egui::Frame::new()
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 for text in [
-                    tr!("dictation_page.first_click_where_the_text_should"),
+                    first_click,
                     tr!("dictation_page.characters_the_keyboard_layout_lacks_arent"),
                 ] {
                     ui.add(
@@ -774,6 +790,8 @@ impl VoxApp {
                 }
                 self.setup_row(ui, item);
             }
+            kit::divider(ui);
+            self.trigger_choice(ui);
         });
         match &self.dictation.launcher_message {
             Some(Ok(m)) => {
@@ -793,6 +811,34 @@ impl VoxApp {
         if let Some(e) = &self.assistant.settings_error {
             ui.add_space(8.0);
             kit::hint(ui, e);
+        }
+    }
+
+    /// Comment un appui ouvre et ferme le micro.
+    fn trigger_choice(&mut self, ui: &mut Ui) {
+        // Une dictée en cours garde sa façon de s'arrêter.
+        let free = !self.dictation.dictating();
+        let stops = if AsrModel::Silero.local_dir().is_some() {
+            tr!("dictation_page.one_press_starts_another_stops_pause")
+        } else {
+            tr!("dictation_page.one_press_starts_another_stops_no_detector")
+        };
+        for (trigger, name, detail) in [
+            (
+                DictationTrigger::Hold,
+                tr!("dictation_page.hold_to_speak"),
+                tr!("dictation_page.only_open_while_you_hold_the"),
+            ),
+            (
+                DictationTrigger::HandsFree,
+                tr!("dictation_page.hands_free"),
+                stops,
+            ),
+        ] {
+            let chosen = self.cfg.dictation.trigger == trigger;
+            if kit::choice(ui, chosen, name, detail, None, None, free).clicked() {
+                self.cfg.dictation.trigger = trigger;
+            }
         }
     }
 
@@ -873,11 +919,12 @@ impl VoxApp {
     fn trial_section(&mut self, ui: &mut Ui) {
         let p = pal();
         ui.add_space(26.0);
-        kit::section(
-            ui,
-            tr!("dictation_page.try_it"),
-            tr!("dictation_page.hold_the_button_and_speak_the"),
-        );
+        let how = if self.hands_free() {
+            tr!("dictation_page.click_the_button_speak_click_again")
+        } else {
+            tr!("dictation_page.hold_the_button_and_speak_the")
+        };
+        kit::section(ui, tr!("dictation_page.try_it"), how);
         ui.add_space(12.0);
         kit::group(ui, |ui| {
             egui::Frame::new()
@@ -939,11 +986,14 @@ impl VoxApp {
         let ready = d.ready() || d.trial_down;
         let listening = d.phase == Phase::Listening;
         let level = d.level;
+        let hands_free = self.hands_free();
         ui.horizontal(|ui| {
-            let (label, kind) = if self.dictation.trial_down {
-                (tr!("dictation_page.speak_let_go_to_finish"), Button::Stop)
-            } else {
-                (tr!("dictation_page.hold_to_speak"), Button::Quiet)
+            // Mains libres : un clic ouvre le micro, le suivant le ferme.
+            let (label, kind) = match (hands_free, listening, self.dictation.trial_down) {
+                (true, true, _) => (tr!("dictation_page.click_to_stop"), Button::Stop),
+                (true, false, _) => (tr!("dictation_page.click_to_speak"), Button::Quiet),
+                (false, _, true) => (tr!("dictation_page.speak_let_go_to_finish"), Button::Stop),
+                (false, _, false) => (tr!("dictation_page.hold_to_speak"), Button::Quiet),
             };
             let resp = kit::hold_button(ui, icons::MICROPHONE, label, kind, ready);
             let down = ready && resp.is_pointer_button_down_on();

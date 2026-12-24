@@ -61,6 +61,10 @@ impl ShortcutSink {
         let _ = self.0.send(Msg::Portal(PortalEvent::Pressed));
     }
 
+    pub fn press_again(&self) {
+        let _ = self.0.send(Msg::Portal(PortalEvent::PressedAgain));
+    }
+
     pub fn release(&self) {
         let _ = self.0.send(Msg::Portal(PortalEvent::Released));
     }
@@ -268,6 +272,10 @@ fn run(
                         dictation.press_to_deliver();
                     }
                     PortalEvent::Released => dictation.release(),
+                    PortalEvent::PressedAgain => {
+                        notice.pressed();
+                        dictation.press_again();
+                    }
                     PortalEvent::TypeFailed { .. } => {
                         if let Some(order) = notice.typing_lost_text() {
                             tell(&order);

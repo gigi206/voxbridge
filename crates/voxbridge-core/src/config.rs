@@ -499,6 +499,17 @@ impl Default for ReaderConfig {
     }
 }
 
+/// Comment un appui ouvre et ferme le micro de la dictée.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DictationTrigger {
+    /// Le micro est ouvert le temps de l'appui.
+    #[default]
+    Hold,
+    /// Mains libres : un appui l'ouvre, un autre le ferme, un silence aussi.
+    HandsFree,
+}
+
 /// Ce que le raccourci fait du texte dicté.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -597,6 +608,7 @@ pub struct DictationConfig {
     pub mic: Option<String>,
     /// Ce que le raccourci fait du texte.
     pub output: DictationOutput,
+    pub trigger: DictationTrigger,
 }
 
 impl Default for DictationConfig {
@@ -611,6 +623,7 @@ impl Default for DictationConfig {
             correction_timeout_ms: 3_000,
             mic: None,
             output: DictationOutput::Type,
+            trigger: DictationTrigger::Hold,
         }
     }
 }

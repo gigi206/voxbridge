@@ -105,6 +105,11 @@ fn dispatch(
                     d.release();
                 }
             }
+            PortalEvent::PressedAgain => {
+                if let Some(d) = &targets.locked().dictation {
+                    d.press_again();
+                }
+            }
             PortalEvent::AssistantPressed => {
                 if let Some(a) = &targets.locked().assistant {
                     let _ = a.send(());

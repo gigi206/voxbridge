@@ -6,6 +6,7 @@
 //! traduction facultative sur cet ordinateur.
 
 mod gnome_keyboard;
+mod hands_free;
 pub mod keymap;
 pub mod launcher;
 pub mod listeners;
@@ -16,10 +17,9 @@ pub mod service;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use voxbridge_core::config::DictationOutput;
 
 use voxbridge_core::catalog::{self, Activity, Chain, EngineId, GeminiFamily, Pick, Slot};
-use voxbridge_core::config::{AppConfig, Lang};
+use voxbridge_core::config::{AppConfig, DictationOutput, DictationTrigger, Lang};
 use voxbridge_core::local_translation::pieces;
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 use voxbridge_core::words::{self, Word};
@@ -30,6 +30,7 @@ use crate::flows::{SharedPw, lock};
 use crate::i18n::{self, tr};
 use crate::listen_setup::gemini_languages;
 use crate::subtitles::local_translation::LocalTranslator;
+use hands_free::HandsFree;
 pub use listeners::Listener;
 use listeners::{Hosted, Relays};
 use local::{LocalEngine, LocalUtterance};
@@ -82,6 +83,7 @@ pub struct DictationSettings {
     pub words: Vec<Word>,
     /// Ce que le raccourci fait du texte.
     pub output: DictationOutput,
+    pub trigger: DictationTrigger,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,6 +127,7 @@ impl DictationSettings {
             mic: cfg.mic_of(&d.mic),
             words: cfg.words.dictation.clone(),
             output: d.output,
+            trigger: d.trigger,
         }
     }
 
@@ -264,6 +267,9 @@ enum Cmd {
         to_deliver: bool,
     },
     Release,
+    /// Le raccourci de nouveau enfoncé, son relâchement perdu (répétition des
+    /// touches coupée).
+    PressAgain,
     Update(Box<DictationSettings>, Option<String>),
     /// Un modèle a été téléchargé ou supprimé.
     ModelsChanged,
@@ -323,6 +329,12 @@ impl Dictation {
 
     pub fn release(&self) {
         let _ = self.tx.send(Cmd::Release);
+    }
+
+    /// Le raccourci de nouveau enfoncé sans relâchement vu : il arrête
+    /// l'écoute, ou en ouvre une en mains libres.
+    pub fn press_again(&self) {
+        let _ = self.tx.send(Cmd::PressAgain);
     }
 
     /// Nouveaux réglages ou nouvelle clé (appliqués après l'appui en cours) ;
@@ -389,6 +401,8 @@ struct Listening {
     released_at: Option<Instant>,
     last_level: Instant,
     to_deliver: bool,
+    /// Mains libres : ce qui arrête l'écoute.
+    hands_free: Option<HandsFree>,
 }
 
 /// Appuis reçus pendant qu'un autre s'achève.
@@ -401,8 +415,13 @@ struct Waiting {
 }
 
 impl Waiting {
-    fn press(&mut self, to_deliver: bool) {
-        self.held = Some(to_deliver);
+    fn press(&mut self, to_deliver: bool, hands_free: bool) {
+        // Mains libres : un second appui annule celui qui attendait.
+        if hands_free && self.held.take().is_some() {
+            self.lost = true;
+        } else {
+            self.held = Some(to_deliver);
+        }
     }
 
     /// Relâchement ; vrai s'il est celui d'un appui en attente.
@@ -410,6 +429,17 @@ impl Waiting {
         let was = self.held.take().is_some();
         self.lost |= was;
         was
+    }
+}
+
+/// Ce qu'une commande du raccourci ou du bouton veut dire : en mains libres,
+/// seuls les appuis comptent.
+fn heard(cmd: Cmd, hands_free: bool) -> Option<Cmd> {
+    match cmd {
+        Cmd::Release if hands_free => None,
+        Cmd::PressAgain if hands_free => Some(Cmd::Press { to_deliver: true }),
+        Cmd::PressAgain => Some(Cmd::Release),
+        cmd => Some(cmd),
     }
 }
 
@@ -568,18 +598,31 @@ impl Worker {
                 }
             }
             let wait = if listening.is_some() { TICK } else { IDLE_TICK };
-            match rx.recv_timeout(wait) {
+            let hands_free = self.settings.trigger == DictationTrigger::HandsFree;
+            let received = match rx.recv_timeout(wait) {
+                Ok(cmd) => heard(cmd, hands_free).ok_or(mpsc::RecvTimeoutError::Timeout),
+                Err(e) => Err(e),
+            };
+            match received {
                 Ok(Cmd::Update(settings, key)) => pending = Some((*settings, key)),
                 Ok(Cmd::ModelsChanged) => models_changed = true,
                 Ok(Cmd::Press { to_deliver }) => match &mut listening {
                     None => listening = self.press(to_deliver),
+                    // Mains libres : le second appui arrête.
+                    Some(l) if l.hands_free.is_some() && l.released_at.is_none() => {
+                        l.released_at = Some(Instant::now());
+                    }
                     // Reprise aussitôt après le relâchement : le même énoncé
                     // continue.
-                    Some(l) if l.released_at.is_some() && l.to_deliver == to_deliver => {
+                    Some(l)
+                        if l.hands_free.is_none()
+                            && l.released_at.is_some()
+                            && l.to_deliver == to_deliver =>
+                    {
                         l.released_at = None;
                     }
                     // L'autre façon de dicter : après celui-ci.
-                    Some(l) if l.released_at.is_some() => waiting.press(to_deliver),
+                    Some(l) if l.released_at.is_some() => waiting.press(to_deliver, hands_free),
                     Some(_) => {}
                 },
                 Ok(Cmd::Release) => {
@@ -597,19 +640,29 @@ impl Worker {
                     break;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
+                // Déjà traduit par `heard`.
+                Ok(Cmd::PressAgain) => {}
             }
             if let Some(l) = &mut listening {
                 self.pump(l);
+                // Mains libres : silence ou durée maximale.
+                let now = Instant::now();
+                if l.released_at.is_none()
+                    && l.hands_free.as_ref().is_some_and(|h| h.over(l.opened, now))
+                {
+                    l.released_at = Some(now);
+                }
                 if l.released_at.is_some_and(|t| t.elapsed() >= RELEASE_TAIL) {
                     let l = listening.take().expect("appui en cours");
                     self.finish(l);
                     // Appuis arrivés pendant la reconnaissance.
-                    for cmd in rx.try_iter() {
+                    for cmd in rx.try_iter().filter_map(|c| heard(c, hands_free)) {
                         match cmd {
-                            Cmd::Press { to_deliver } => waiting.press(to_deliver),
+                            Cmd::Press { to_deliver } => waiting.press(to_deliver, hands_free),
                             Cmd::Release => {
                                 waiting.release();
                             }
+                            Cmd::PressAgain => {}
                             Cmd::Update(settings, key) => pending = Some((*settings, key)),
                             Cmd::ModelsChanged => models_changed = true,
                             Cmd::Quit => return,
@@ -700,6 +753,14 @@ impl Worker {
             return None;
         }
         self.send(DictationEvent::Listening);
+        // Chargé après l'ouverture du micro : le son du début est gardé.
+        let hands_free = (self.settings.trigger == DictationTrigger::HandsFree).then(|| {
+            let (hands_free, error) = HandsFree::new();
+            if let Some(e) = error {
+                self.send(DictationEvent::Notice(e));
+            }
+            hands_free
+        });
         Some(Listening {
             consumer,
             opened,
@@ -713,6 +774,7 @@ impl Worker {
             released_at: None,
             last_level: opened,
             to_deliver,
+            hands_free,
         })
     }
 
@@ -756,6 +818,9 @@ impl Worker {
         l.total += samples.len();
         let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         l.peak = l.peak.max(peak);
+        if let Some(h) = &mut l.hands_free {
+            h.hear(&samples);
+        }
         let keep = match (&self.primary, &mut l.local) {
             (_, Some(utterance)) => {
                 utterance.push(&samples);
@@ -999,10 +1064,31 @@ mod tests {
     fn a_press_made_while_recognizing_is_not_lost_in_silence() {
         let mut waiting = Waiting::default();
         assert!(!waiting.release());
-        waiting.press(true);
+        waiting.press(true, false);
         assert!(waiting.release() && waiting.lost);
-        waiting.press(false);
+        waiting.press(false, false);
         assert_eq!(waiting.held, Some(false));
+        // Mains libres : un second appui annule celui qui attendait.
+        let mut waiting = Waiting::default();
+        waiting.press(true, true);
+        waiting.press(true, true);
+        assert!(waiting.held.is_none() && waiting.lost);
+    }
+
+    #[test]
+    fn hands_free_only_counts_presses() {
+        assert!(heard(Cmd::Release, true).is_none());
+        assert!(matches!(heard(Cmd::Release, false), Some(Cmd::Release)));
+        assert!(matches!(
+            heard(Cmd::PressAgain, true),
+            Some(Cmd::Press { to_deliver: true })
+        ));
+        assert!(matches!(heard(Cmd::PressAgain, false), Some(Cmd::Release)));
+        let press = Cmd::Press { to_deliver: false };
+        assert!(matches!(
+            heard(press, true),
+            Some(Cmd::Press { to_deliver: false })
+        ));
     }
 
     #[test]
