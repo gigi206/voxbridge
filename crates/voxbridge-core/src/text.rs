@@ -99,7 +99,7 @@ pub fn without_last_unit(text: &str) -> &str {
 
 /// Ponctuation qui finit une phrase : latine, chinoise et japonaise, arabe,
 /// hindi.
-fn terminal(c: char) -> bool {
+pub(crate) fn terminal(c: char) -> bool {
     matches!(c, '.' | '?' | '!' | '…' | '。' | '？' | '！' | '؟' | '।')
 }
 
@@ -145,6 +145,45 @@ fn abbreviates(text: &str, at: usize) -> bool {
     }
 }
 
+/// Mois allemands : devant l'un d'eux, « 3. » est un jour (« am 3. Mai »).
+const GERMAN_MONTHS: [&str; 13] = [
+    "Januar",
+    "Jänner",
+    "Februar",
+    "März",
+    "April",
+    "Mai",
+    "Juni",
+    "Juli",
+    "August",
+    "September",
+    "Oktober",
+    "November",
+    "Dezember",
+];
+
+/// Le point à l'octet `at`, suivi de `after`, est de ceux que l'allemand met
+/// au milieu d'une phrase : « z. B. », ou le jour d'une date.
+fn german_dot(text: &str, at: usize, after: &str) -> bool {
+    let word = text[..at]
+        .rsplit(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    let next = after.trim_start();
+    // « z. B. », « u. A. » : une minuscule seule, puis une lettre et son point.
+    let letters = matches!(word, "z" | "d" | "u") && {
+        let mut chars = next.chars();
+        chars.next().is_some_and(char::is_alphabetic) && chars.next() == Some('.')
+    };
+    let day = (1..=2).contains(&word.len())
+        && word.bytes().all(|b| b.is_ascii_digit())
+        && GERMAN_MONTHS.iter().any(|month| {
+            next.strip_prefix(month)
+                .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
+        });
+    letters || day
+}
+
 /// Où chaque phrase finie de `text` s'arrête (l'octet qui suit sa
 /// ponctuation, guillemets fermants compris). Une ponctuation latine n'en
 /// finit une que devant une espace ou à la fin (« 3.5 » n'en finit pas), et un
@@ -171,7 +210,9 @@ pub fn sentence_ends(text: &str) -> Vec<usize> {
         }
         let wide = matches!(c, '。' | '？' | '！');
         let short = c == '.'
-            && (abbreviates(text, i) || text[end..].trim_start().starts_with(char::is_lowercase));
+            && (abbreviates(text, i)
+                || german_dot(text, i, &text[end..])
+                || text[end..].trim_start().starts_with(char::is_lowercase));
         if wide || (!short && chars.peek().is_none_or(|(_, next)| next.is_whitespace())) {
             out.push(end);
         }
@@ -252,6 +293,16 @@ mod tests {
             ["Attends...", "(Really?)", "ok"]
         );
         assert_eq!(cut("今日は。明日は？"), ["今日は。", "明日は？", ""]);
+        // Points que l'allemand met au milieu d'une phrase.
+        assert_eq!(
+            cut("Wir treffen uns am 3. Mai. Bis dann."),
+            ["Wir treffen uns am 3. Mai.", "Bis dann.", ""]
+        );
+        assert_eq!(
+            cut("Das ist z. B. ein Haus, d. h. ein Heim."),
+            ["Das ist z. B. ein Haus, d. h. ein Heim.", ""]
+        );
+        assert_eq!(cut("Il en a 3. Mais non."), ["Il en a 3.", "Mais non.", ""]);
         assert_eq!(cut("هل أنت هنا؟ نعم"), ["هل أنت هنا؟", "نعم"]);
         // Un point qui abrège ne finit pas la phrase.
         assert_eq!(

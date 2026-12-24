@@ -2,7 +2,7 @@
 //! moteurs (Gemini en direct, Nemotron, Cohere) et mise en forme du texte.
 
 use crate::config::Lang;
-use crate::text::{capitalized, ends_sentence, join};
+use crate::text::{bare_end, capitalized, join, terminal};
 
 /// Fréquence de l'audio donné aux moteurs de reconnaissance (mono).
 pub const STT_RATE: u32 = 16_000;
@@ -84,7 +84,10 @@ pub fn join_segments<S: AsRef<str>>(parts: &[S], lang: &str) -> String {
             continue;
         }
         if !out.is_empty() {
-            if ends_sentence(&out) {
+            // La ponctuation seule : après « le plan B. » la phrase est finie,
+            // et après une initiale ou « Dr. » vient un nom propre, qui garde
+            // de toute façon sa majuscule.
+            if bare_end(&out).ends_with(terminal) {
                 part = capitalized(&part);
             } else if Lang::new(lang).primary() != "de" {
                 part = lowercase_first_word(&part);
@@ -155,6 +158,15 @@ mod tests {
             "Rendez-vous à ONU demain À bientôt"
         );
         assert_eq!(join_segments::<&str>(&[], "fr"), "");
+        // Une lettre seule peut finir la phrase ; un nom propre reste tel.
+        assert_eq!(
+            join_segments(&["Je choisis le plan B.", "Ensuite on verra."], "fr"),
+            "Je choisis le plan B. Ensuite on verra."
+        );
+        assert_eq!(
+            join_segments(&["J'ai vu le Dr.", "Martin"], "fr"),
+            "J'ai vu le Dr. Martin"
+        );
     }
 
     /// Ni espace ajoutée en japonais ou chinois, ni minuscule au « I » anglais
