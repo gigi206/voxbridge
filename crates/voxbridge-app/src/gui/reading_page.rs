@@ -614,12 +614,19 @@ impl VoxApp {
         if listed.is_empty() {
             kit::list_note(ui, tr!("reading_page.the_service_doesnt_list_its_voices"));
             let mut text = step.voice(pick).unwrap_or_default().to_owned();
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut text)
-                    .id_salt((key, &pick.engine, &pick.model))
-                    .desired_width(260.0)
-                    .hint_text(tr!("reading_page.voice_name")),
-            );
+            // La marge de la note et des champs de recherche des listes.
+            let field = egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(10, 2))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .id_salt((key, &pick.engine, &pick.model))
+                            .desired_width(f32::INFINITY)
+                            .hint_text(tr!("reading_page.voice_name")),
+                    )
+                })
+                .inner;
+            ui.add_space(4.0);
             return field.changed().then_some(text);
         }
         let hint = tr!("reading_page.search_a_voice");

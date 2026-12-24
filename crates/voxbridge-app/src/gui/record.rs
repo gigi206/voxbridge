@@ -272,23 +272,28 @@ impl VoxApp {
     /// les pages.
     pub(super) fn record_notices(&mut self, ui: &mut Ui) {
         let p = pal();
-        self.record_errors(ui);
+        let recording = self.recording.recorder.is_some();
+        // Rien d'écrit : il ne reste que des échecs, à fermer dans leur cadre.
+        if !recording && self.recording.last.is_empty() && !self.recording.errors.is_empty() {
+            let text = self.recording.errors.join("\n");
+            let mut dismiss = false;
+            kit::callout_with(ui, p.warn, &text, |ui| {
+                let label = tr!("gui_record.dismiss");
+                dismiss = kit::button(ui, "", label, Button::Small, true).clicked();
+            });
+            if dismiss {
+                self.recording.errors.clear();
+            }
+        } else {
+            self.record_errors(ui);
+        }
         // Dit seulement si l'écriture se fait attendre.
         let waiting = |(_, since): &(Recorder, Instant)| since.elapsed() >= Duration::from_secs(1);
         if self.recording.ending.iter().any(waiting) {
             let text = tr!("gui_record.the_recording_is_still_being_written");
             kit::callout(ui, p.sub, text);
         }
-        if self.recording.recorder.is_some() {
-            return;
-        }
-        if self.recording.last.is_empty() {
-            // Rien d'écrit : il ne reste que des échecs, à fermer.
-            if !self.recording.errors.is_empty()
-                && kit::button(ui, "", tr!("gui_record.dismiss"), Button::Small, true).clicked()
-            {
-                self.recording.errors.clear();
-            }
+        if recording || self.recording.last.is_empty() {
             return;
         }
         let names: Vec<String> = self
