@@ -1460,6 +1460,8 @@ subtitle_overlay = "悬浮字幕：{why}"
 [subtitles_translated]
 gemini_reconnecting_attempt = "Gemini：正在重新连接（第 {attempt} 次）"
 gemini_reconnected = "Gemini：已重新连接"
+no_sound_for_a_while = "已有几分钟没有声音，音频仍在发送给 Gemini：如不再需要，请停止收听。"
+sound_is_back = "声音已恢复。"
 
 [theme]
 restore = "还原"

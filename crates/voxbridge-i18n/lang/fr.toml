@@ -1458,6 +1458,8 @@ subtitle_overlay = "sous-titres en superposition : {why}"
 [subtitles_translated]
 gemini_reconnecting_attempt = "Gemini : reconnexion (essai {attempt})"
 gemini_reconnected = "Gemini : reconnecté"
+no_sound_for_a_while = "Aucun son depuis plusieurs minutes, et l'écoute continue d'être envoyée à Gemini : arrêtez-la si vous n'en avez plus besoin."
+sound_is_back = "Le son est revenu."
 
 [theme]
 restore = "Restaurer"

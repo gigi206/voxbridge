@@ -61,6 +61,9 @@ const KEPT_MARKS: usize = 64;
 /// Audio en attente vers le moteur, et audio traduit avant d'être jeté : 2 s.
 const INPUT_RING: usize = STT_RATE as usize * 2;
 const OUTPUT_RING: usize = 48_000;
+/// Silence au bout duquel l'écoute est peut-être oubliée : le son part
+/// toujours à Gemini.
+const FORGOTTEN: usize = RATE * 300;
 
 /// Découpage en phrases du texte traduit.
 #[derive(Debug, Default)]
@@ -342,6 +345,10 @@ pub struct Translation {
     heard_at: Option<Instant>,
     /// Échantillons donnés depuis le dernier son.
     silent_for: usize,
+    /// Comme `silent_for`, mais compté aussi avant le premier son.
+    quiet: usize,
+    /// L'oubli possible a été dit pour ce silence.
+    warned: bool,
     /// Développement : `VOXBRIDGE_SUBTITLES_DIAG=1` fait suivre les relevés
     /// du moteur (connexion figée, serveur muet…) comme messages de la voie.
     diag: bool,
@@ -381,16 +388,20 @@ impl Translation {
             reconnecting: false,
             heard_at: None,
             silent_for: usize::MAX,
+            quiet: 0,
+            warned: false,
             diag: std::env::var_os("VOXBRIDGE_SUBTITLES_DIAG").is_some(),
         })
     }
 
     pub fn audio(&mut self, block: &[f32]) {
-        self.silent_for = if block.iter().any(|s| s.abs() > SOUND_PEAK) {
-            0
+        if block.iter().any(|s| s.abs() > SOUND_PEAK) {
+            self.silent_for = 0;
+            self.quiet = 0;
         } else {
-            self.silent_for.saturating_add(block.len())
-        };
+            self.silent_for = self.silent_for.saturating_add(block.len());
+            self.quiet = self.quiet.saturating_add(block.len());
+        }
         for &s in block {
             if self.input.push(s).is_err() {
                 break;
@@ -402,9 +413,32 @@ impl Translation {
         self.pairing.speech(started, at);
     }
 
-    /// Texte traduit et état du moteur depuis le dernier passage ; `now` :
-    /// position du flux de la voie.
+    /// Texte traduit et état du moteur depuis le dernier passage, et l'avis
+    /// d'une écoute peut-être oubliée ; `now` : position du flux de la voie.
     pub fn poll(&mut self, now: f64) -> Vec<SttEvent> {
+        let mut out = self.received(now);
+        out.extend(self.forgotten());
+        out
+    }
+
+    /// Dit une fois qu'aucun son n'arrive depuis longtemps, puis qu'il est
+    /// revenu : ce second avis remplace le premier à l'écran.
+    fn forgotten(&mut self) -> Option<SttEvent> {
+        let forgotten = self.quiet >= FORGOTTEN;
+        if forgotten == self.warned {
+            return None;
+        }
+        self.warned = forgotten;
+        let said = if forgotten {
+            crate::i18n::tr!("subtitles_translated.no_sound_for_a_while")
+        } else {
+            crate::i18n::tr!("subtitles_translated.sound_is_back")
+        };
+        Some(SttEvent::Notice(said.into()))
+    }
+
+    /// Ce que le moteur a envoyé depuis le dernier passage.
+    fn received(&mut self, now: f64) -> Vec<SttEvent> {
         let heard = self.output.slots();
         if let Ok(chunk) = self.output.read_chunk(heard) {
             chunk.commit_all();
@@ -481,7 +515,7 @@ impl Translation {
         {
             std::thread::sleep(TICK);
             self.audio(&silence);
-            let events = self.poll(now + start.elapsed().as_secs_f64());
+            let events = self.received(now + start.elapsed().as_secs_f64());
             let failed = events.iter().any(|e| matches!(e, SttEvent::Failed(_)));
             out.extend(events);
             if failed {
@@ -689,9 +723,44 @@ mod tests {
             reconnecting: false,
             heard_at: None,
             silent_for: usize::MAX,
+            quiet: 0,
+            warned: false,
             diag: false,
         };
         (translation, tx)
+    }
+
+    /// Une écoute sans son depuis longtemps le dit une fois, puis son retour ;
+    /// l'arrêt ne dit rien.
+    #[test]
+    fn a_long_silence_is_told_once_and_the_return_of_sound_too() {
+        let notices = |out: Vec<SttEvent>| {
+            out.into_iter()
+                .filter_map(|e| match e {
+                    SttEvent::Notice(n) => Some(n),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let lost = crate::i18n::tr!("subtitles_translated.no_sound_for_a_while");
+        let back = crate::i18n::tr!("subtitles_translated.sound_is_back");
+        let (mut translation, _tx) = silent_engine();
+        let minute = vec![0.0; RATE * 60];
+        for _ in 0..2 {
+            for _ in 0..4 {
+                translation.audio(&minute);
+                assert!(notices(translation.poll(0.0)).is_empty());
+            }
+            translation.audio(&minute);
+            assert_eq!(notices(translation.poll(0.0)), [lost]);
+            translation.audio(&minute);
+            assert!(notices(translation.poll(0.0)).is_empty());
+            translation.audio(&[0.5; 160]);
+            assert_eq!(notices(translation.poll(0.0)), [back]);
+        }
+        // Le seuil atteint pendant l'arrêt n'est plus dit.
+        translation.audio(&vec![0.0; FORGOTTEN - 1]);
+        assert!(notices(translation.finish(0.0, Duration::from_secs(1))).is_empty());
     }
 
     /// Arrêté juste après une phrase, la traduction qui arrive 2,6 s plus tard

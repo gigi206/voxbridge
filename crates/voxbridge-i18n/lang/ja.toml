@@ -1460,6 +1460,8 @@ subtitle_overlay = "字幕のオーバーレイ：{why}"
 [subtitles_translated]
 gemini_reconnecting_attempt = "Gemini：再接続中（{attempt}回目）"
 gemini_reconnected = "Gemini：再接続しました"
+no_sound_for_a_while = "数分間音声がありませんが、音声は引き続き Gemini に送信されています。不要になったら聞き取りを停止してください。"
+sound_is_back = "音声が戻りました。"
 
 [theme]
 restore = "元に戻す"
