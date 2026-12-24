@@ -452,6 +452,28 @@ impl Slot {
     fn delay(&self) -> Duration {
         self.pacer.locked().delay(Instant::now())
     }
+
+    /// Pourquoi le modèle ne servira pas à cette demande (`cards` : au
+    /// format des fiches), sans l'appeler.
+    fn unusable(&self, cards: bool) -> Option<TextError> {
+        if self.refused.load(Ordering::Relaxed) {
+            Some(TextError::Refused(
+                tr!("gemini_assist.refused_for_this_key").into(),
+            ))
+        } else if cards && self.no_schema.load(Ordering::Relaxed) {
+            Some(TextError::Unsupported(
+                tr!("gemini_assist.refuses_the_cards_format").into(),
+            ))
+        } else if self.exhausted_today() {
+            Some(TextError::RateLimited {
+                retry_after: None,
+                daily: true,
+                message: tr!("gemini_assist.s_daily_quota_already_reached").into(),
+            })
+        } else {
+            None
+        }
+    }
 }
 
 fn unix_now() -> i64 {
@@ -723,40 +745,34 @@ impl Client {
         last: &mut Option<usize>,
     ) -> Result<T, TextError> {
         let mut result = Err(TextError::Protocol(tr!("gemini_assist.no_model").into()));
+        let mut chain = chain.to_vec();
+        // Le modèle choisi attend son quota par minute : le secours passe
+        // d'abord, et s'il ne sert pas, le choisi est appelé après son attente.
+        let waits = match chain[..] {
+            [first, _] => {
+                let slot = &self.models[first];
+                slot.unusable(cards).is_none() && !slot.delay().is_zero()
+            }
+            _ => false,
+        };
+        if waits {
+            tracing::info!(
+                "assistant : {} au bout de son quota par minute, secours d'abord",
+                self.models[chain[0]].model()
+            );
+            chain.swap(0, 1);
+        }
         for (i, &at) in chain.iter().enumerate() {
             *last = Some(at);
             let slot = &self.models[at];
             let model = slot.model();
             let backup_left = i + 1 < chain.len();
-            let unusable = if slot.refused.load(Ordering::Relaxed) {
-                Some(TextError::Refused(
-                    tr!("gemini_assist.refused_for_this_key").into(),
-                ))
-            } else if cards && slot.no_schema.load(Ordering::Relaxed) {
-                Some(TextError::Unsupported(
-                    tr!("gemini_assist.refuses_the_cards_format").into(),
-                ))
-            } else if slot.exhausted_today() {
-                Some(TextError::RateLimited {
-                    retry_after: None,
-                    daily: true,
-                    message: tr!("gemini_assist.s_daily_quota_already_reached").into(),
-                })
-            } else {
-                None
-            };
-            if let Some(e) = unusable {
+            if let Some(e) = slot.unusable(cards) {
                 result = Err(e);
                 if backup_left {
                     continue;
                 }
                 return result;
-            }
-            if backup_left && !slot.delay().is_zero() {
-                tracing::info!(
-                    "assistant : {model} au bout de son quota par minute, secours d'abord"
-                );
-                continue;
             }
             let gemini = matches!(slot.target.backend, Backend::Gemini { .. });
             let mut minimal = gemini && thinking_allowed(model);
@@ -793,10 +809,14 @@ impl Client {
                 Err(_) => {}
             }
             match &result {
-                Err(e) if relay(e) && backup_left => {
-                    tracing::warn!(
-                        "assistant : {model} en échec ({e}), relais par le modèle de secours"
-                    );
+                // Passé devant le modèle choisi, le secours lui rend la main
+                // sur tout refus du serveur ; jamais après une réponse
+                // commencée.
+                Err(e)
+                    if backup_left
+                        && (relay(e) || waits && matches!(e, TextError::Http { .. })) =>
+                {
+                    tracing::warn!("assistant : {model} en échec ({e}), au modèle suivant");
                 }
                 _ => return result,
             }
@@ -1421,6 +1441,34 @@ mod tests {
         }
         assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
         assert!(fake.seen.lock().unwrap()[0].0.contains("/secours:"));
+        // Le secours refusé : le modèle choisi sert, après son attente.
+        let refused = super::tests::fake(vec![
+            Reply::Http(
+                403,
+                "application/json",
+                r#"{"error":{"message":"no"}}"#.into(),
+            ),
+            Reply::Http(200, "application/json", answer(r#"{"fiches":[]}"#)),
+        ]);
+        let (c, _) = client(&refused, Some("secours"));
+        {
+            let mut pacer = c.models[0].pacer.lock().unwrap();
+            pacer.learn("limit: 1 requests per minute");
+            let almost = Instant::now().checked_sub(Duration::from_secs(59));
+            pacer.record(almost.expect("machine démarrée depuis une minute"));
+        }
+        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
+        let seen: Vec<String> = refused
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.0.clone())
+            .collect();
+        assert!(
+            seen[0].contains("/secours:") && !seen[1].contains("/secours:"),
+            "{seen:?}"
+        );
         // Sans secours, l'attente s'annule.
         let (alone, _) = client(&fake, None);
         {
