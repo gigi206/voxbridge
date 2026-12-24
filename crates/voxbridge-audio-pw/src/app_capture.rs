@@ -21,6 +21,13 @@ use crate::thread::{AudioError, Keepalive, NodeInfo};
 /// Début du nom des nœuds de capture des écoutes (suivi de leur numéro).
 const SUBTITLE_CAPTURE_NODE: &str = "voxbridge_subtitle_capture";
 
+/// Nom du nœud de capture `base` de ce processus : les ports sont reliés au
+/// nœud retrouvé par son nom, que deux voxbridge à la fois ne doivent donc
+/// pas partager.
+pub(crate) fn capture_node(base: &str) -> String {
+    format!("{base}_{}", std::process::id())
+}
+
 /// Liens de chaque port de sortie de l'application vers les entrées du nœud
 /// de capture `node_name` (canal par canal ; mono ou canal inconnu : vers tous).
 pub(crate) struct DirectLinks {
@@ -172,7 +179,7 @@ impl SubtitleCapture {
         producer: rtrb::Producer<f32>,
     ) -> Result<(Self, Arc<AppCaptureStats>), AudioError> {
         let stats = Arc::new(AppCaptureStats::default());
-        let node = format!("{SUBTITLE_CAPTURE_NODE}_{number}");
+        let node = format!("{}_{number}", capture_node(SUBTITLE_CAPTURE_NODE));
         let props = properties! {
             *pw::keys::MEDIA_TYPE => "Audio",
             *pw::keys::MEDIA_CATEGORY => "Capture",

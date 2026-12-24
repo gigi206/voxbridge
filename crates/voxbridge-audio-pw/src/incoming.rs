@@ -24,7 +24,7 @@ use voxbridge_core::config::{OWN_APP_NAME, OriginalMix};
 use voxbridge_core::mix::{self, CaptureMethod, Ducker, DuckerTiming};
 use voxbridge_core::playout::{PlayoutBuffer, PlayoutConfig};
 
-use crate::app_capture::{DirectLinks, app_streams};
+use crate::app_capture::{DirectLinks, app_streams, capture_node};
 use crate::mic::CaptureStats;
 use crate::streams;
 use crate::thread::{AudioError, Keepalive, NodeInfo};
@@ -170,7 +170,7 @@ impl IncomingSession {
                 sink,
                 sink_serial: None,
                 redirected: BTreeMap::new(),
-                links: DirectLinks::new(CAPTURE_NODE),
+                links: DirectLinks::new(capture_node(CAPTURE_NODE)),
                 keepalive,
             },
             stats,
@@ -297,7 +297,7 @@ fn start_engine_capture(
     producer: rtrb::Producer<f32>,
     stats: Arc<IncomingStats>,
 ) -> Result<Keepalive, AudioError> {
-    let mut props = group_props(CAPTURE_NODE, "Capture");
+    let mut props = group_props(&capture_node(CAPTURE_NODE), "Capture");
     let (channels, autoconnect) = match method {
         CaptureMethod::NullSinkRedirect => {
             props.insert(*pw::keys::TARGET_OBJECT, REDIRECT_SINK);
