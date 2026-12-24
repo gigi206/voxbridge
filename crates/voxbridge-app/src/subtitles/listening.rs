@@ -1100,7 +1100,7 @@ impl Core {
                 }
             }
         }
-        self.finish(engine, origin);
+        self.finish(engine, origin, fed as f64 / RATE as f64);
         if let Some(left) = last {
             let _ = left.send(Left::Done);
         }
@@ -1108,7 +1108,7 @@ impl Core {
 
     /// Arrêt : dernières voix de la voie, puis derniers segments du moteur
     /// (coupés par voix), phrase traduite en cours.
-    fn finish(&mut self, mut engine: Engine, origin: Option<f64>) {
+    fn finish(&mut self, mut engine: Engine, origin: Option<f64>, position: f64) {
         // Gemini : la phrase en cours est demandée d'abord, les deux attentes
         // se recouvrent.
         match &engine {
@@ -1124,7 +1124,7 @@ impl Core {
                 Some(lane) => lane.voices(self.engine_from, |v| pipeline.finish(v)),
                 None => pipeline.finish(None),
             },
-            Engine::Translate(translation) => translation.finish(),
+            Engine::Translate(translation) => translation.finish(position, ENGINE_FINISH),
             Engine::Turns(_, rx) | Engine::Gemini(_, rx) => last_events(rx, ENGINE_FINISH),
         };
         let (last, _) = self.shifted(last);

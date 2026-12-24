@@ -17,6 +17,7 @@
 
 use std::collections::VecDeque;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use voxbridge_core::config::{Lang, Side};
 use voxbridge_core::engine::{
@@ -27,9 +28,13 @@ use voxbridge_core::text::{ends_sentence, unspaced};
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::GeminiEngine;
 
+use super::listening::{RATE, TICK};
 use super::originals::Originals;
 use crate::flows;
 
+/// À l'arrêt : sans nouveau texte depuis ce délai, plus rien ne vient
+/// (fragments ≈ 1 par seconde).
+const STOP_QUIET: Duration = Duration::from_millis(2000);
 /// Phrase plus courte : gardée avec la suivante (« Great. By the way… »).
 const MIN_SENTENCE: usize = 12;
 /// Phrase sans fin coupée de force à cette longueur.
@@ -305,6 +310,13 @@ impl Pairing {
         }
     }
 
+    /// Plus aucun son à partir de `now` : une parole en cours finit là.
+    fn silenced(&mut self, now: f64) {
+        if self.phrases.speaking {
+            self.speech(false, now);
+        }
+    }
+
     /// Phrase en cours terminée, textes d'origine rattachés (arrêt, panne).
     pub fn finish(&mut self) -> Vec<SttEvent> {
         let at = self.phrases.last_at();
@@ -325,6 +337,8 @@ pub struct Translation {
     events: mpsc::Receiver<EngineEvent>,
     pairing: Pairing,
     reconnecting: bool,
+    /// Fragments reçus, traduits ou d'origine.
+    fragments: u64,
     /// Développement : `VOXBRIDGE_SUBTITLES_DIAG=1` fait suivre les relevés
     /// du moteur (connexion figée, serveur muet…) comme messages de la voie.
     diag: bool,
@@ -362,6 +376,7 @@ impl Translation {
             events,
             pairing: Pairing::default(),
             reconnecting: false,
+            fragments: 0,
             diag: std::env::var_os("VOXBRIDGE_SUBTITLES_DIAG").is_some(),
         })
     }
@@ -388,6 +403,9 @@ impl Translation {
         let mut out = Vec::new();
         let events: Vec<EngineEvent> = self.events.try_iter().collect();
         for event in events {
+            if matches!(event, EngineEvent::Transcript { .. }) {
+                self.fragments += 1;
+            }
             match event {
                 EngineEvent::Transcript {
                     kind: TranscriptKind::Translation,
@@ -437,9 +455,31 @@ impl Translation {
         out
     }
 
-    /// Phrase en cours terminée, textes d'origine rattachés (arrêt, panne).
-    pub fn finish(&mut self) -> Vec<SttEvent> {
-        self.pairing.finish()
+    /// Arrêt, à la position `now` du flux : la traduction encore en route est
+    /// attendue (le moteur reçoit du silence) jusqu'à [`STOP_QUIET`] sans
+    /// nouveau texte, au plus `limit` ; puis la phrase en cours est terminée.
+    pub fn finish(&mut self, now: f64, limit: Duration) -> Vec<SttEvent> {
+        let silence = vec![0.0; (TICK.as_secs_f64() * RATE as f64) as usize];
+        self.pairing.silenced(now);
+        let start = Instant::now();
+        let mut last_text = start;
+        let mut out = Vec::new();
+        while start.elapsed() < limit && last_text.elapsed() < STOP_QUIET {
+            std::thread::sleep(TICK);
+            self.audio(&silence);
+            let fragments = self.fragments;
+            let events = self.poll(now + start.elapsed().as_secs_f64());
+            if self.fragments != fragments {
+                last_text = Instant::now();
+            }
+            let failed = events.iter().any(|e| matches!(e, SttEvent::Failed(_)));
+            out.extend(events);
+            if failed {
+                break;
+            }
+        }
+        out.extend(self.pairing.finish());
+        out
     }
 }
 
@@ -623,5 +663,49 @@ mod tests {
         append(&mut t, "天气很好。");
         append(&mut t, "iPhone");
         assert_eq!(t, "今天天气很好。iPhone");
+    }
+
+    /// À l'arrêt, ce que le moteur traduit encore est écrit ; on ne l'attend
+    /// pas au-delà du silence.
+    #[test]
+    fn what_is_still_being_translated_is_written_at_stop() {
+        let (input, _engine_input) = rtrb::RingBuffer::new(INPUT_RING);
+        let (_engine_output, output) = rtrb::RingBuffer::new(OUTPUT_RING);
+        let (tx, events) = mpsc::channel();
+        let mut translation = Translation {
+            session: None,
+            input,
+            output,
+            events,
+            pairing: Pairing::default(),
+            reconnecting: false,
+            fragments: 0,
+            diag: false,
+        };
+        let engine = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            let fragment = EngineEvent::Transcript {
+                side: Side::Incoming,
+                kind: TranscriptKind::Translation,
+                text: "Bonjour à tous.".into(),
+                lang: None,
+            };
+            tx.send(fragment).unwrap();
+            tx
+        });
+        let start = Instant::now();
+        let out = translation.finish(10.0, Duration::from_secs(20));
+        let waited = start.elapsed();
+        drop(engine.join().unwrap());
+        assert!(
+            closed(&out)
+                .iter()
+                .any(|(text, ..)| text == "Bonjour à tous."),
+            "{out:?}"
+        );
+        assert!(
+            waited >= STOP_QUIET && waited < Duration::from_secs(10),
+            "{waited:?}"
+        );
     }
 }
