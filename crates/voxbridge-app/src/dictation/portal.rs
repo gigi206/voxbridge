@@ -100,7 +100,7 @@ impl KeyRepeat {
     /// ceux par défaut (500 ms, puis toutes les 30 ms).
     pub fn from_gnome() -> Self {
         let get = |key: &str| {
-            let mut gsettings = std::process::Command::new("gsettings");
+            let mut gsettings = voxbridge_paths::command("gsettings");
             gsettings.args(["get", "org.gnome.desktop.peripherals.keyboard", key]);
             output_within(&mut gsettings, GSETTINGS_LIMIT)
                 .ok()

@@ -139,7 +139,7 @@ fn age_ms(t: Option<Instant>) -> String {
 /// dernier accusé de réception.
 fn tcp_summary(port: u16) -> String {
     let filter = format!("sport = :{port}");
-    let out = match std::process::Command::new("ss")
+    let out = match voxbridge_paths::command("ss")
         .args(["-tinH", "state", "all", &filter])
         .output()
     {

@@ -172,7 +172,7 @@ fn cjk_face((rank, language): CjkFace) -> Option<FontData> {
         .iter()
         .find_map(|path| Some((font_file(path)?, rank)));
     let (bytes, index) = known.or_else(|| {
-        let out = std::process::Command::new("fc-match")
+        let out = voxbridge_paths::command("fc-match")
             .args(["-f", "%{file}\n%{index}"])
             .arg(format!("sans-serif:lang={language}"))
             .output()

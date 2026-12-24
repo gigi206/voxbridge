@@ -1,9 +1,13 @@
-//! Dossiers de voxbridge et écriture sûre d'un fichier, communs à tous les
-//! crates. Les variables XDG vides ou relatives sont ignorées : rien ne
-//! s'écrit jamais sous le dossier courant.
+//! Dossiers de voxbridge, écriture sûre d'un fichier et programmes du
+//! `PATH`, communs à tous les crates. Les variables XDG et les dossiers du
+//! `PATH` vides ou relatifs sont ignorés : rien ne s'écrit sous le dossier
+//! courant, et rien n'en est lancé.
 
+use std::ffi::OsStr;
 use std::io::{self, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use directories::BaseDirs;
 
@@ -66,6 +70,32 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     std::fs::File::open(dir)?.sync_all()
 }
 
+pub fn executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// `name` dans les dossiers absolus de `path` : un dossier relatif (« . »)
+/// ferait lancer un programme du dossier courant.
+fn in_folders(path: &OsStr, name: &str) -> impl Iterator<Item = PathBuf> {
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .map(move |d| d.join(name))
+}
+
+/// Les programmes `name` du `PATH`, dans son ordre.
+pub fn programs(name: &str) -> Vec<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    in_folders(&path, name).filter(|p| executable(p)).collect()
+}
+
+/// Commande du premier programme `name` du `PATH` ([`programs`]) ; absent,
+/// son lancement échoue comme celui de tout programme introuvable.
+pub fn command(name: &str) -> Command {
+    let found = programs(name).into_iter().next();
+    Command::new(found.unwrap_or_else(|| Path::new("/nonexistent").join(name)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +135,20 @@ mod tests {
         let state = state_file("redirect.state").expect("dossier personnel");
         assert!(state.is_absolute());
         assert!(state.ends_with("voxbridge/redirect.state"));
+    }
+
+    /// Un dossier relatif ou vide du `PATH` ne donne aucun programme.
+    #[test]
+    fn nothing_is_found_in_a_relative_folder() {
+        let found: Vec<_> = in_folders(OsStr::new("/opt/a::.:bin:/b"), "outil").collect();
+        assert_eq!(found, ["/opt/a/outil", "/b/outil"].map(PathBuf::from));
+        assert!(command("voxbridge-introuvable").status().is_err());
+        assert!(
+            command("sh")
+                .args(["-c", "true"])
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 }

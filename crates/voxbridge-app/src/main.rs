@@ -70,7 +70,7 @@ pub(crate) fn before_exit() {
 /// Ouvre une adresse ou un fichier dans l'appli du bureau faite pour ; ou
 /// pourquoi c'est impossible.
 pub(crate) fn open_outside(what: &str) -> Result<(), String> {
-    spawn_detached(std::process::Command::new("xdg-open").arg(what))
+    spawn_detached(voxbridge_paths::command("xdg-open").arg(what))
         .map_err(|e| format!("xdg-open{}{e} ({what})", i18n::colon()))
 }
 

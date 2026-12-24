@@ -13,10 +13,8 @@
 //! s'en servent.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::fs::File;
 use std::net::{SocketAddr, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -30,6 +28,7 @@ use voxbridge_core::local_decision::{
 };
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
+use voxbridge_paths::{executable, programs};
 use voxbridge_sherpa::diarize::Compute;
 
 use super::local_port;
@@ -161,27 +160,6 @@ pub fn find_gguf() -> Option<PathBuf> {
     own_gguf().or_else(foreign_gguf)
 }
 
-fn executable(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-/// Programme `name` dans le `PATH`.
-fn in_path(name: &str) -> Vec<PathBuf> {
-    std::env::var_os("PATH")
-        .map(|path| in_folders(&path, name))
-        .unwrap_or_default()
-}
-
-/// `name` dans les dossiers absolus de `path` : un dossier relatif (« . »)
-/// ferait lancer un programme du dossier courant.
-fn in_folders(path: &OsStr, name: &str) -> Vec<PathBuf> {
-    std::env::split_paths(path)
-        .filter(|d| d.is_absolute())
-        .map(|d| d.join(name))
-        .collect()
-}
-
 /// Commande lançant `program` depuis `/` : llama.cpp charge aussi des
 /// bibliothèques du dossier courant, qui serait sinon celui d'où voxbridge a
 /// été lancé (téléchargements, dépôt cloné…). Tout chemin passé est absolu.
@@ -194,7 +172,7 @@ fn from_root(program: &Path) -> Command {
 /// `server`, qui meurt avec le fil appelant : `setpriv` pose le signal puis
 /// exécute le serveur (même processus).
 fn tied_to_caller(server: &Path) -> Command {
-    match in_path("setpriv").into_iter().find(|p| executable(p)) {
+    match programs("setpriv").into_iter().next() {
         Some(setpriv) => {
             let mut command = from_root(&setpriv);
             command.args(["--pdeathsig", "TERM", "--"]).arg(server);
@@ -208,7 +186,7 @@ fn tied_to_caller(server: &Path) -> Command {
 /// compilée dans `~/llama.cpp` (même ordre que le garde d'opencode).
 pub fn foreign_servers() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
-    let mut candidates = in_path("llama-server");
+    let mut candidates = programs("llama-server");
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
         && home.is_absolute()
     {
@@ -366,9 +344,9 @@ fn answering(port: u16) -> bool {
 /// Ce que `nvidia-smi` répond à `--query-gpu=<query>`.
 fn nvidia_smi(query: &str) -> Result<String, String> {
     let missing = || tr!("assistant_local_server.no_nvidia_card_seen_nvidia_smi").to_owned();
-    let program = in_path("nvidia-smi")
+    let program = programs("nvidia-smi")
         .into_iter()
-        .find(|p| executable(p))
+        .next()
         .ok_or_else(missing)?;
     let mut smi = from_root(&program);
     smi.args([
@@ -756,6 +734,8 @@ impl Drop for LocalServer {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     #[test]
@@ -793,10 +773,6 @@ mod tests {
     /// Rien n'est cherché ni chargé dans le dossier d'où voxbridge est lancé.
     #[test]
     fn nothing_comes_from_the_folder_voxbridge_started_in() {
-        let found = in_folders(OsStr::new("/opt/a::.:bin:/b"), "llama-server");
-        let expected = ["/opt/a/llama-server", "/b/llama-server"];
-        assert_eq!(found, expected.map(PathBuf::from));
-
         let dir = std::env::temp_dir().join(format!("voxbridge-cwd-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // Un serveur qui note son dossier courant.

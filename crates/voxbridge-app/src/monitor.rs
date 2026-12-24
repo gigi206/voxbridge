@@ -225,7 +225,7 @@ pub fn stats_line(stats: &FlowStats, output_rate: u32) -> String {
 
 /// Objets d'un type dans le graphe PipeWire (`pw-cli ls Node`, `ls Link`).
 fn count_pw_objects(kind: &str) -> Result<usize> {
-    let out = std::process::Command::new("pw-cli")
+    let out = voxbridge_paths::command("pw-cli")
         .args(["ls", kind])
         .output()?;
     let marker = format!("type PipeWire:Interface:{kind}");
@@ -237,7 +237,7 @@ fn count_pw_objects(kind: &str) -> Result<usize> {
 
 /// Redirections (`target.object`, `target.node`) dans les métadonnées `default`.
 fn count_target_metadata() -> Result<usize> {
-    let out = std::process::Command::new("pw-metadata")
+    let out = voxbridge_paths::command("pw-metadata")
         .args(["-n", "default"])
         .output()?;
     Ok(String::from_utf8_lossy(&out.stdout)
@@ -315,7 +315,7 @@ pub fn run_cycles(
             .ok()
             .filter(|c| !c.is_empty())
             .map(|cmd| {
-                std::process::Command::new("sh")
+                voxbridge_paths::command("sh")
                     .args(["-c", &cmd])
                     .output()
                     .map(|o| format!(", contrôle : {}", String::from_utf8_lossy(&o.stdout).trim()))
