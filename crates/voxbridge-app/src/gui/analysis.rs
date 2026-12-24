@@ -116,7 +116,7 @@ pub(super) fn speakers_choice(ui: &mut Ui, value: &mut Option<SpeakerEngine>) ->
     )
 }
 
-/// Séances enregistrées dans `dir`, les plus récentes d'abord.
+/// Prises enregistrées dans `dir`, les plus récentes d'abord.
 fn recordings(dir: &Path) -> Vec<Recording> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -146,7 +146,8 @@ fn shown_date(started: &str) -> String {
     let parts: Vec<&str> = started.split('-').collect();
     match parts[..] {
         [y, m, d, time] => {
-            let (h, min) = time.split_once('h').unwrap_or((time, "00"));
+            let (h, rest) = time.split_once('h').unwrap_or((time, "00"));
+            let min = rest.split_once('m').map_or(rest, |(min, _)| min);
             tr!("analysis.at")
         }
         _ => started.to_owned(),
@@ -680,6 +681,9 @@ mod tests {
             "séance-2026-12-22-09h34-micro.opus",
             "séance-2026-12-22-09h34.srt",
             "musique.mp3",
+            // Deux prises de la même minute : deux lignes.
+            "séance-2026-12-23-10h00m07-micro.opus",
+            "séance-2026-12-23-10h00m41-micro.opus",
         ] {
             std::fs::write(dir.join(name), b"").expect("fichier");
         }
@@ -689,6 +693,19 @@ mod tests {
             .iter()
             .map(|r| (r.started.as_str(), r.files.len()))
             .collect();
-        assert_eq!(summary, [("2026-12-22-09h34", 2), ("2026-12-21-18h00", 1)]);
+        assert_eq!(
+            summary,
+            [
+                ("2026-12-23-10h00m41", 1),
+                ("2026-12-23-10h00m07", 1),
+                ("2026-12-22-09h34", 2),
+                ("2026-12-21-18h00", 1),
+            ]
+        );
+        // Les secondes ne se lisent pas.
+        assert_eq!(
+            shown_date("2026-12-23-10h00m07"),
+            shown_date("2026-12-23-10h00")
+        );
     }
 }

@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use jiff::civil::DateTime;
 use voxbridge_core::config::{RecordFormat, RecordingConfig};
 use voxbridge_core::stt::STT_RATE;
 use voxbridge_core::sync::LockExt as _;
@@ -316,19 +317,26 @@ pub fn mic_label() -> &'static str {
     tr!("record.mic_label")
 }
 
-/// Un enregistrement retrouvé par son nom : début de la séance (année, mois,
+/// Début des noms de fichiers d'une prise commencée à `at` : à la seconde,
+/// pour que deux prises de la même minute ne se confondent pas. Les sons
+/// d'une prise sont calés entre eux, pas d'une prise à l'autre.
+pub fn take_stem(at: DateTime) -> String {
+    format!("{}-{}", session_word(), at.strftime("%Y-%m-%d-%Hh%Mm%S"))
+}
+
+/// Un enregistrement retrouvé par son nom : début de la prise (année, mois,
 /// jour, heure), son étiquette, et si c'est le micro.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorded {
-    /// « 2026-12-22-09h34 » : les sons d'une même séance ont le même.
+    /// « 2026-12-22-09h34m05 » : les sons d'une même prise ont le même.
     pub started: String,
     pub label: String,
     pub mic: bool,
 }
 
 /// `name` : le nom d'un fichier enregistré par une séance
-/// (« séance-2026-12-22-09h34-micro.opus », « …-micro-2.opus ») ; `None` :
-/// un autre fichier.
+/// (« séance-2026-12-22-09h34m05-micro.opus », « …-micro-2.opus », sans les
+/// secondes pour un enregistrement plus ancien) ; `None` : un autre fichier.
 pub fn recorded(name: &str) -> Option<Recorded> {
     let (stem, extension) = name.rsplit_once('.')?;
     if !Format::EXTENSIONS.contains(&extension) {
@@ -345,8 +353,12 @@ pub fn recorded(name: &str) -> Option<Recorded> {
     let month = parts.next().filter(|p| digits(p, 2))?;
     let day = parts.next().filter(|p| digits(p, 2))?;
     let hour = parts.next().filter(|p| {
-        p.split_once('h')
-            .is_some_and(|(h, m)| digits(h, 2) && digits(m, 2))
+        p.split_once('h').is_some_and(|(h, rest)| {
+            let (m, s) = rest
+                .split_once('m')
+                .map_or((rest, None), |(m, s)| (m, Some(s)));
+            digits(h, 2) && digits(m, 2) && s.is_none_or(|s| digits(s, 2))
+        })
     })?;
     let mut label = parts.next().filter(|p| !p.is_empty())?;
     // « -2 » : le nom était pris.
@@ -660,6 +672,12 @@ mod tests {
         assert_eq!((app.label.as_str(), app.mic), ("pw-play", false));
         let again = recorded("会话-2026-12-22-09h34-麦克风-2.flac").expect("repris");
         assert_eq!((again.label.as_str(), again.mic), ("麦克风", true));
+        // Le nom qu'une prise se donne est relu, à la seconde.
+        let at = jiff::civil::date(2026, 12, 22).at(10, 0, 7, 0);
+        let name = format!("{}-micro.opus", take_stem(at));
+        assert_eq!(name, "séance-2026-12-22-10h00m07-micro.opus");
+        let take = recorded(&name).expect("prise");
+        assert_eq!(take.started, "2026-12-22-10h00m07");
         for other in [
             "séance-2026-12-22-09h34.srt",
             "séance-2026-12-22-09h34.opus",

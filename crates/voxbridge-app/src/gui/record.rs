@@ -10,13 +10,12 @@ use voxbridge_core::config::{RecordFormat, RecordingConfig, Side};
 use voxbridge_media::Format;
 
 use super::VoxApp;
-use super::keep::file_stem;
 use crate::files::documents;
 use crate::flow_text;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
-use crate::record::{Recorder, Wanted, folder, format, mic_label};
+use crate::record::{Recorder, Wanted, folder, format, mic_label, take_stem};
 use crate::subtitles::Source;
 use crate::theme::{self, pal, regular};
 
@@ -127,14 +126,13 @@ impl VoxApp {
             self.recording.errors = vec![tr!("gui_record.no_folder_to_record_into").to_owned()];
             return;
         };
-        let started = self.seance.started_at().unwrap_or_else(crate::clock::now);
         self.recording.last.clear();
         self.recording.errors.clear();
         self.recording.open_error = None;
         self.recording.recorder = Some(Recorder::new(
             format(&self.cfg.recording),
             folder,
-            file_stem(Some(started)),
+            take_stem(crate::clock::now()),
         ));
         self.follow_recording();
     }
