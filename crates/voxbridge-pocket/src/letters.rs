@@ -264,6 +264,16 @@ fn amount(n: &str, one: &str, many: &str) -> String {
         if is_one(n) { one } else { many }
     )
 }
+/// « k », « M », « G », « Md » : l'échelle en mot, accordée avec `n`.
+fn scale_word(abbreviation: &str, n: &str) -> String {
+    let word = match abbreviation {
+        "k" => return "mille".into(),
+        "M" => "million",
+        _ => "milliard",
+    };
+    let plural = if is_one(n) { "" } else { "s" };
+    format!("{word}{plural}")
+}
 fn gender(s: &str, female: bool) -> String {
     let n = number(s);
     if female && !s.contains(',') && n.ends_with("un") {
@@ -360,22 +370,24 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 .collect::<Vec<_>>()
                 .join(" point ")
         }),
+        // Intervalles, avant que les heures, unités et monnaies n'écrivent
+        // le second nombre en mots (« 10-20 km »).
+        rule(r"(\d)~[-–](\d)", |c| format!("{} à {}", &c[1], &c[2])),
         // Heures (féminin, zéro de tête muet).
         rule(r"\b24~h~/~24\b", |_| {
             "vingt-quatre heures sur vingt-quatre".into()
         }),
         rule(r"\b7~j~/~7\b", |_| "sept jours sur sept".into()),
         rule(r"\b<N>~[hH](?:~([0-5]\d)(?:~min)?)?\b", |c| {
-            let h = c[1].trim_start_matches('0');
-            let h = if h.is_empty() || h.starts_with(',') {
-                &c[1]
-            } else {
-                h
+            let h = match c[1].trim_start_matches('0') {
+                "" => "0",
+                decimals if decimals.starts_with(',') => &c[1],
+                hour => hour,
             };
             let head = format!(
                 "{} heure{}",
                 gender(h, true),
-                if is_one(h) { "" } else { "s" }
+                if is_one(h) || h == "0" { "" } else { "s" }
             );
             match c.get(2).map(|m| m.as_str()) {
                 None | Some("00") => head,
@@ -398,34 +410,28 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         rule(r"\bkm/h\b", |_| "kilomètres-heure".into()),
         // Monnaies.
-        rule(r"\b<N>~([kMG])~€", |c| {
-            let w = match &c[2] {
-                "k" => "mille",
-                "M" => {
-                    if is_one(&c[1]) {
-                        "million"
-                    } else {
-                        "millions"
-                    }
-                }
-                _ => {
-                    if is_one(&c[1]) {
-                        "milliard"
-                    } else {
-                        "milliards"
-                    }
-                }
-            };
-            format!(
-                "{} {w}{}",
-                number(&c[1]),
-                if w == "mille" { " euros" } else { " d'euros" }
-            )
+        // Échelles abrégées (« 5 k€ », « $3 Md ») : écrites en mots, la
+        // monnaie suit. « k », « M » et « G » seuls disent autre chose (« 5G »).
+        rule(r"\b<N>~(k|M|G|Mds?)\.?~(US\$|R\$|[€$£])", |c| {
+            format!("{} {} {}", &c[1], scale_word(&c[2], &c[1]), &c[3])
         }),
-        // Signe devant : remis derrière, après l'échelle.
+        rule(r"([$£€]|\bUS\$|\bR\$)~<N>~(k|M|G|Mds?)\b", |c| {
+            format!("{}{} {}", &c[1], &c[2], scale_word(&c[3], &c[2]))
+        }),
+        rule(r"\b<N>~(Mds?)\b", |c| {
+            format!("{} {}", &c[1], scale_word(&c[2], &c[1]))
+        }),
+        // Signe devant : remis derrière, après l'échelle. Un chiffre juste
+        // avant (« 12€50 ») : le signe est le sien, la règle suivante le lit.
         rule(
-            r"([$£€]|\bUS\$|\bR\$)~<N>\b((?:~(?:millions?|milliards?|mille)\b)?)",
-            |c| format!("{}{} {}", &c[2], &c[3], &c[1]),
+            r"(\d~)?([$£€]|\bUS\$|\bR\$)~<N>\b((?:~(?:millions?|milliards?|mille)\b)?)",
+            |c| {
+                if c.get(1).is_some() {
+                    c[0].to_owned()
+                } else {
+                    format!("{}{} {}", &c[3], &c[4], &c[2])
+                }
+            },
         ),
         rule(
             r"\b<N>(~(?:millions?|milliards?|mille))?~(US\$|R\$|[€$£])",
@@ -447,8 +453,18 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                     return format!("{} {scale} {of}{many}", number(&c[1]));
                 }
                 let (whole, cents) = c[1].split_once(',').unwrap_or((&c[1], ""));
+                // « 2 000 000 € » : « deux millions d'euros ».
+                let round = cents.is_empty()
+                    && whole
+                        .parse::<u64>()
+                        .is_ok_and(|n| n > 0 && n % 1_000_000 == 0);
+                let of = match (round, one) {
+                    (false, _) => "",
+                    (true, "euro") => "d'",
+                    (true, _) => "de ",
+                };
                 let head = format!(
-                    "{} {}",
+                    "{} {of}{}",
                     gender(whole, female),
                     if is_one(whole) { one } else { many }
                 );
@@ -512,10 +528,15 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     }
     r.extend([
         // Ordinaux, siècles, souverains.
-        rule(r"\b1(?:re|ère)\b", |_| "première".into()),
-        rule(r"\b1er\b", |_| "premier".into()),
-        rule(r"\b(\d+)(?:e|è|ème|ième)\b", |c| ordinal(c[1].parse().unwrap_or(0))),
-        rule(r"\b([IVX]+)(?:e|è|ème)\b", |c| roman(&c[1]).map_or(c[0].into(), ordinal)),
+        rule(r"\b1(?:re|ère)(s?)\b", |c| format!("première{}", &c[1])),
+        rule(r"\b1er(s?)\b", |c| format!("premier{}", &c[1])),
+        rule(r"\b2nd(e?)(s?)\b", |c| format!("second{}{}", &c[1], &c[2])),
+        rule(r"\b(\d+)(?:e|è|ème|ième)(s?)\b", |c| {
+            format!("{}{}", ordinal(c[1].parse().unwrap_or(0)), &c[2])
+        }),
+        rule(r"\b([IVX]+)(?:e|è|ème)(s?)\b", |c| {
+            roman(&c[1]).map_or(c[0].into(), |n| format!("{}{}", ordinal(n), &c[2]))
+        }),
         rule(r"\b(Louis|Henri|Charles|François|Philippe|Napoléon|Jean-Paul|Benoît|Léon|Pie|Élisabeth|chapitre|tome|partie|Chapitre|Tome|Partie) ([IVXLC]+)\b",
             |c| roman(&c[2]).map_or(c[0].into(), |n| format!("{} {}", &c[1], match n { 1 if !c[1].to_lowercase().starts_with(['c', 't', 'p']) || &c[1] == "Charles" || &c[1] == "Philippe" || &c[1] == "Pie" => "premier".into(), _ => cardinal(n) }))),
         // Abréviations.
@@ -524,7 +545,6 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"\b(?:Dr|Pr)\b\.?", |c| if c[0].starts_with('D') { "Docteur".into() } else { "Professeur".into() }),
         rule(r"\b[nN][°º]~", |_| "numéro ".into()), rule(r"\betc\.", |_| "et cetera.".into()),
         // Signes entre nombres.
-        rule(r"(\d)~[-–](\d)", |c| format!("{} à {}", &c[1], &c[2])),
         rule(r"(\d)~/~(\d)", |c| format!("{} sur {}", &c[1], &c[2])),
         rule(r"(\d)~[×x*]~(\d)", |c| format!("{} fois {}", &c[1], &c[2])),
         rule(r"~\+~", |_| " plus ".into()), rule(r"~=~", |_| " égale ".into()), rule(r"~&~", |_| " et ".into()),
@@ -550,6 +570,33 @@ pub(crate) fn spell_out(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn written_forms_are_read_as_they_are_said() {
+        for (written, said) in [
+            // Prix : le signe entre les euros et les centimes.
+            ("12€50", "douze euros cinquante"),
+            ("5€ 10€", "cinq euros dix euros"),
+            ("€50", "cinquante euros"),
+            ("les 1ers", "les premiers"),
+            ("les 1ères fois", "les premières fois"),
+            ("les 3es et 4èmes", "les troisièmes et quatrièmes"),
+            ("la 2nde Guerre", "la seconde Guerre"),
+            ("À 00:15", "À zéro heure quinze"),
+            ("10-20 km", "dix à vingt kilomètres"),
+            ("5–10 €", "cinq à dix euros"),
+            ("1 000 000 €", "un million d'euros"),
+            ("2 000 000 $", "deux millions de dollars"),
+            ("3 Md€", "trois milliards d'euros"),
+            ("1 Md €", "un milliard d'euros"),
+            ("$3 Mds", "trois milliards de dollars"),
+            ("5 k€", "cinq mille euros"),
+            ("2 M€", "deux millions d'euros"),
+            ("la 5G", "la cinq G"),
+        ] {
+            assert_eq!(spell_out(written), said, "{written}");
+        }
+    }
+
     #[test]
     fn a_millisecond_is_feminine() {
         assert_eq!(spell_out("1 ms"), "une milliseconde");

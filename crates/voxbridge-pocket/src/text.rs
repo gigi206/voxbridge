@@ -107,11 +107,18 @@ fn lines(text: &str) -> Vec<String> {
     let item = |l: &str| l.starts_with(bullets) || l.starts_with("- ");
     let mut out = Vec::new();
     for (i, line) in raw.iter().enumerate() {
-        let body = line
-            .trim_start_matches(bullets)
-            .trim_start()
-            .trim_start_matches("- ")
-            .trim_end_matches(['*', '#', ' ']);
+        // « –5 » en tête de ligne : un signe moins, pas une puce.
+        let minus = line
+            .strip_prefix('–')
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        let unmarked = if minus {
+            line
+        } else {
+            line.trim_start_matches(bullets)
+                .trim_start()
+                .trim_start_matches("- ")
+        };
+        let body = unmarked.trim_end_matches(['*', '#', ' ']);
         if body.is_empty() {
             continue;
         }
@@ -315,6 +322,15 @@ mod tests {
             "The UK and the US: 25 euros each."
         );
         assert_eq!(en("One.Two"), "One. Two.");
+        // Le signe moins en tête, pris sinon pour un tiret ou une puce.
+        for (text, read) in [
+            ("-5 degrees tonight.", "Minus 5 degrees tonight."),
+            ("It was −5", "It was minus 5."),
+            ("–5°C tonight.", "Minus 5 degrees tonight."),
+            ("– 5 people came.", "5 people came."),
+        ] {
+            assert_eq!(en(text), read, "{text:?}");
+        }
     }
 
     #[test]

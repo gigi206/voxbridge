@@ -1384,11 +1384,52 @@ fn time(t: &Tongue, h: &str, m: &str) -> String {
     (t.time)(h, m)
 }
 
+/// Échelles abrégées de la presse : (langue, abrégé, un, plusieurs).
+const ABBREVIATED_SCALES: [(Language, &str, &str, &str); 6] = [
+    (Language::German, "Mio.", "Million", "Millionen"),
+    (Language::German, "Mrd.", "Milliarde", "Milliarden"),
+    (Language::Italian, "mln", "milione", "milioni"),
+    (Language::Italian, "mld", "miliardo", "miliardi"),
+    (Language::Dutch, "mln", "miljoen", "miljoen"),
+    (Language::Dutch, "mld", "miljard", "miljard"),
+];
+
+static ABBREVIATIONS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    ABBREVIATED_SCALES
+        .iter()
+        .map(|(_, short, ..)| {
+            let short = regex::escape(short);
+            // Un abrégé sans point ne coupe pas un mot.
+            let end = if short.ends_with('.') { "" } else { r"\b" };
+            let p = format!(r"\b([0-9]+(?:[.,][0-9]+)?)[^\S\r\n]?{short}{end}");
+            Regex::new(&p).expect("expression valide")
+        })
+        .collect()
+});
+
+/// « 5 Mio. € » : l'échelle écrite, les règles de monnaie la suivent.
+fn scales_written(text: &str, language: Language) -> String {
+    let mut s = text.to_owned();
+    for ((_, _, one, many), re) in ABBREVIATED_SCALES
+        .iter()
+        .zip(ABBREVIATIONS.iter())
+        .filter(|((l, ..), _)| *l == language)
+    {
+        s = re
+            .replace_all(&s, |c: &Captures| {
+                let word = if is_one(&c[1]) { one } else { many };
+                format!("{} {word}", &c[1])
+            })
+            .into_owned();
+    }
+    s
+}
+
 /// Écrit en toutes lettres tout ce qui contient un chiffre (allemand,
 /// espagnol, italien, portugais, néerlandais).
 pub(crate) fn spell_out(text: &str, language: Language) -> String {
     let t = tongue(language);
-    let mut s = text.to_owned();
+    let mut s = scales_written(text, language);
     if let Some((_, re)) = DAY_MONTH.iter().find(|(l, _)| *l == language) {
         s = re
             .replace_all(&s, |c: &Captures| {
@@ -1409,10 +1450,20 @@ const ENGLISH_AMOUNT: &str =
 /// Signe devant le montant, puis signe derrière.
 static ENGLISH_MONEY: LazyLock<[Regex; 2]> = LazyLock::new(|| {
     [
-        format!(r"([€£])[^\S\r\n]?{ENGLISH_AMOUNT}"),
-        format!(r"{ENGLISH_AMOUNT}[^\S\r\n]?([€£])"),
+        // Un chiffre avant le signe (« 5€50 ») : la seconde le prend.
+        format!(r"([0-9][^\S\r\n]?)?([€£])[^\S\r\n]?{ENGLISH_AMOUNT}"),
+        format!(r"{ENGLISH_AMOUNT}[^\S\r\n]?([€£])([0-9])?"),
     ]
     .map(|p| Regex::new(&p).expect("valide"))
+});
+
+/// Signe moins en tête d'un nombre, et degrés : absents du vocabulaire.
+static ENGLISH_SIGNS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    [
+        r"(^|[\s(])[-−–]([0-9])",
+        r"([0-9]+(?:[.,][0-9]+)?)[^\S\r\n]?°(?:[^\S\r\n]?([CF])\b)?",
+    ]
+    .map(|p| Regex::new(p).expect("valide"))
 });
 
 /// « €5bn » → « 5 billion euros » ; `amount` : groupe du nombre, suivi des
@@ -1434,13 +1485,35 @@ fn english_money(c: &Captures, amount: usize, sign: usize) -> String {
     }
 }
 
-/// Anglais : chiffres laissés (la voix les lit) ; « € » et « £ », absents de
-/// son vocabulaire, deviennent des mots, après l'échelle.
+/// Anglais : chiffres laissés (la voix les lit) ; « € », « £ », « ° » et le
+/// signe moins, absents de son vocabulaire, deviennent des mots.
 pub(crate) fn english(text: &str) -> String {
     let [before, after] = &*ENGLISH_MONEY;
-    let s = before.replace_all(text, |c: &Captures| english_money(c, 2, 1));
-    after
-        .replace_all(&s, |c: &Captures| english_money(c, 1, 4))
+    let s = before.replace_all(text, |c: &Captures| {
+        if c.get(1).is_some() {
+            c[0].to_owned()
+        } else {
+            english_money(c, 3, 2)
+        }
+    });
+    let s = after.replace_all(&s, |c: &Captures| {
+        let money = english_money(c, 1, 4);
+        match c.get(5) {
+            Some(cents) => format!("{money} {}", cents.as_str()),
+            None => money,
+        }
+    });
+    let [minus, degrees] = &*ENGLISH_SIGNS;
+    let s = minus.replace_all(&s, "${1}minus ${2}");
+    degrees
+        .replace_all(&s, |c: &Captures| {
+            let unit = if &c[1] == "1" { "degree" } else { "degrees" };
+            let scale = match c.get(2).map(|m| m.as_str()) {
+                Some("F") => " Fahrenheit",
+                _ => "",
+            };
+            format!("{} {unit}{scale}", &c[1])
+        })
         .into_owned()
 }
 
@@ -1689,6 +1762,30 @@ mod tests {
         );
         assert_eq!(english("10 £ or 1,500€"), "10 pounds or 1,500 euros");
         assert_eq!(english("In 2016, $5"), "In 2016, $5");
+        assert_eq!(english("It costs 5€50."), "It costs 5 euros 50.");
+        assert_eq!(english("5€ 10€"), "5 euros 10 euros");
+        assert_eq!(
+            english("-5 degrees, −1°C"),
+            "minus 5 degrees, minus 1 degree"
+        );
+        assert_eq!(
+            english("20°C or 68 °F"),
+            "20 degrees or 68 degrees Fahrenheit"
+        );
+        assert_eq!(english("from 10-20, 2020-2021"), "from 10-20, 2020-2021");
+    }
+
+    #[test]
+    fn abbreviated_scales_are_written() {
+        for (language, written, said) in [
+            (Language::German, "5 Mio. €", "fünf Millionen Euro"),
+            (Language::German, "€ 5 Mrd.", "fünf Milliarden Euro"),
+            (Language::German, "1 Mio. €", "eine Million Euro"),
+            (Language::Italian, "3 mld €", "tre miliardi di euro"),
+            (Language::Dutch, "2 mln €", "twee miljoen euro"),
+        ] {
+            assert_eq!(spell_out(written, language), said, "{written}");
+        }
     }
 
     #[test]
