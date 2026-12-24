@@ -434,6 +434,8 @@ fn read_sound(
 pub(crate) struct Analyzed {
     /// Phrases écrites.
     pub(crate) segments: usize,
+    /// Phrases dont l'écoute a échoué : elles manquent au texte.
+    pub(crate) lost: usize,
     /// Pourquoi des phrases sont restées dans leur langue, s'il y en a.
     pub(crate) untranslated: Option<String>,
 }
@@ -586,6 +588,7 @@ fn transcribe(
     gave_up.map_or(
         Ok(Analyzed {
             segments,
+            lost,
             untranslated,
         }),
         Err,

@@ -335,7 +335,7 @@ fn listen(
     send(heard.clone(), translated.clone());
     let phrases = if translating { translated } else { heard };
     match listened {
-        Ok(done) => failures.extend(done.untranslated.map(incomplete_translation)),
+        Ok(done) => failures.extend(missing_from_the_text(done)),
         // Écoute abandonnée en route : ce qui est transcrit est gardé.
         Err(why) => {
             if phrases.is_empty() {
@@ -345,6 +345,16 @@ fn listen(
         }
     }
     Ok(phrases)
+}
+
+/// Ce qui manque au texte écouté : des phrases non transcrites, ou restées
+/// dans leur langue. Des échecs, comme [`incomplete_translation`].
+fn missing_from_the_text(done: analyze::Analyzed) -> impl Iterator<Item = String> {
+    let lost = done.lost;
+    (lost > 0)
+        .then(|| tr!("analyze.sentences_not_transcribed"))
+        .into_iter()
+        .chain(done.untranslated.map(incomplete_translation))
 }
 
 /// Une traduction incomplète est un échec : rien ne doit être fait d'un texte
@@ -749,6 +759,24 @@ mod tests {
         assert!(why.is_some_and(|w| w.contains("serveur arrêté")));
         let (_, why) = reassemble(&phrases, vec![0, 0], originals, done(None), &to);
         assert_eq!(why, None);
+    }
+
+    /// Des phrases que l'écoute a perdues sont un échec : la boucle des
+    /// étapes s'arrête, et le bilan le dit.
+    #[test]
+    fn lost_sentences_are_a_failure() {
+        let heard = |lost, untranslated: Option<&str>| {
+            missing_from_the_text(analyze::Analyzed {
+                segments: 4,
+                lost,
+                untranslated: untranslated.map(str::to_owned),
+            })
+            .collect::<Vec<_>>()
+        };
+        assert!(heard(0, None).is_empty());
+        let failures = heard(2, Some("serveur arrêté"));
+        assert!(failures[0].contains('2'), "{failures:?}");
+        assert!(failures[1].contains("serveur arrêté"), "{failures:?}");
     }
 
     #[test]
