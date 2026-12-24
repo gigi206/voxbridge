@@ -102,8 +102,17 @@ echo "bibliothèques CUDA embarquées : $(cut -d' ' -f1 "$WORK/cuda-libs.txt" | 
 install -m 755 packaging/AppRun "$APPDIR/AppRun"
 cp packaging/voxbridge.desktop packaging/voxbridge.svg "$APPDIR/"
 cp packaging/icones/voxbridge-256.png "$APPDIR/.DirIcon"
-cp /usr/share/doc/nvidia-cuda-toolkit/copyright "$APPDIR/usr/share/doc/voxbridge/LICENCE-CUDA.txt"
-cp packaging/LICENCES-TIERS.txt "$APPDIR/usr/share/doc/voxbridge/"
+DOC=$APPDIR/usr/share/doc/voxbridge
+cp /usr/share/doc/nvidia-cuda-toolkit/copyright "$DOC/LICENCE-CUDA.txt"
+cp packaging/LICENCES-TIERS.txt packaging/licences/*.txt "$DOC/"
+# Bibliothèques Rust : les textes que leurs paquets fournissent, pour les
+# fonctions du programme CUDA (celui sans CUDA en lie une partie). La
+# bibliothèque standard fournit son avis.
+cargo metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu \
+    --features voxbridge-app/cuda >"$WORK/metadata.json"
+python3 -I scripts/licences_tierces.py "$WORK/metadata.json" packaging/licences \
+    "$DOC/LICENCES-RUST.txt"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$DOC/COPYRIGHT-RUST.html"
 
 # 5. Image squashfs (zstd) accolée au runtime.
 # Blocs de 512 Ko : image plus petite d'un dixième qu'avec les 128 Ko par

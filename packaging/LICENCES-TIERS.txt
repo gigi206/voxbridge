@@ -1,6 +1,12 @@
 Composants tiers des binaires voxbridge
 =======================================
 
+À côté de ce fichier : LICENCES-RUST.txt (bibliothèques Rust, avec le code C et
+les polices qu'elles embarquent), COPYRIGHT-RUST.html (bibliothèque standard de
+Rust), LICENCE-CUDA.txt (bibliothèques NVIDIA), et les textes GPL-3.0.txt,
+LGPL-3.0.txt, Apache-2.0.txt et MIT.txt. Ci-dessous, ce que ces listes ne
+disent pas.
+
 Voix locale siwis et reconnaissance vocale : sherpa-onnx v1.13.8, bibliothèque statique
 https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8
 Elle embarque (licences relevées sur les dépôts le 2026-10-16) :
@@ -17,6 +23,8 @@ Elle embarque (licences relevées sur les dépôts le 2026-10-16) :
 
 espeak-ng et piper-phonemize sont sous GPL-3.0 : qui distribue ces binaires
 doit respecter la GPL-3.0 (code source correspondant, mêmes droits).
+L'archive de sherpa-onnx ne fournit aucun texte : les avis de droits de chacun
+de ces composants sont sur son dépôt.
 
 Reconnaissance vocale Cohere et suivi des voix : transcribe.cpp v0.6.0, bibliothèque statique
 (licences relevées dans le paquet le 2026-12-17) :
@@ -28,26 +36,20 @@ Reconnaissance vocale Cohere et suivi des voix : transcribe.cpp v0.6.0, biblioth
 
 Voix locale Pocket (licences relevées sur les dépôts le 2026-12-16) :
 
-- ptts, xn (Gradium) ..... MIT ou Apache-2.0  https://github.com/gradium-ai/xn-ptts
-- tokenizers ............. Apache-2.0    https://github.com/huggingface/tokenizers
 - configuration et boucle de génération reprises de pocket-tts v4.0.1 (Kyutai) :
   MIT  https://github.com/kyutai-labs/pocket-tts
 
 Icônes de l'interface (licences relevées le 2026-12-19) :
 
-- egui-phosphor 0.14.0 ... MIT ou Apache-2.0  https://github.com/amPerl/egui-phosphor
 - Phosphor Icons (police embarquée) : MIT, © Tobias Fried et Helena Zhang
   https://github.com/phosphor-icons/web
 
 Fichiers audio, enregistrements et imports (licences relevées le 2026-12-22) :
 
 - libopus 1.6.1 (embarquée par opusic-sys) ...... BSD-3-Clause  https://opus-codec.org/license/
-- LAME 4.1 (embarquée par mp3lame-sys, et la crate mp3lame-encoder) : LGPL-3.0
+- LAME 4.1 (embarquée par mp3lame-sys) : LGPL-3.0
   https://github.com/DoumanAsh/mp3lame-sys
   liée statiquement : compatible avec la GPL-3.0 que ces binaires respectent déjà
-- Symphonia ..................................... MPL-2.0      https://github.com/pdeljanov/Symphonia
-- symphonia-adapter-libopus, opus, rubato ....... MIT ou Apache-2.0
-- ogg (BSD-3-Clause), flacenc (Apache-2.0)
 
 Téléchargés à la demande, absents de l'AppImage :
 
