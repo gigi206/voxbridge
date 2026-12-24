@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use voxbridge_core::speakers::{CONFIRM_SECONDS, THRESHOLD, Turns};
 use voxbridge_sherpa::asr::read_wav_16k;
-use voxbridge_sherpa::diarize::{Diarizer, Heard, Source};
+use voxbridge_sherpa::diarize::{Compute, Diarizer, Heard, Source};
 use voxbridge_sherpa::speakers::VoicePrint;
 
 const RATE: usize = 16_000;
@@ -181,7 +181,7 @@ fn main() {
             pair[0],
             samples.len() as f64 / RATE as f64
         );
-        let mut diarizer = Diarizer::spawn(gguf.clone(), true, Source::Live).unwrap();
+        let mut diarizer = Diarizer::spawn(gguf.clone(), Compute::Card, Source::Live).unwrap();
         for block in samples.chunks(RATE) {
             diarizer.audio(block);
         }

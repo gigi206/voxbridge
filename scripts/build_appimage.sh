@@ -69,6 +69,15 @@ cp "$TARGET/release/voxbridge" "$APPDIR/usr/bin/voxbridge"
 # shellcheck disable=SC2016
 grep -q 'RUNPATH.*\[\$ORIGIN/\.\./lib\]' < <(readelf -d "$APPDIR/usr/bin/voxbridge") ||
     { echo "RUNPATH absent du binaire CUDA" >&2; exit 1; }
+# L'appli refuse une carte plus ancienne que CUDA_COMPUTE_CAP (local_server.rs) :
+# tout le code pour la carte (Hibiki, ggml) doit viser cette génération-là.
+cap=sm_${CUDA_COMPUTE_CAP:?à lancer par mise run appimage}
+archs=$({
+    grep -ao '\.target sm_[0-9a-z]*' "$APPDIR/usr/bin/voxbridge"
+    cuobjdump -lptx -lelf "$APPDIR/usr/bin/voxbridge"
+} | grep -o 'sm_[0-9a-z]*' | sort -u || true)
+[[ $archs == "$cap" ]] ||
+    { echo "code pour la carte visant ${archs:-rien de lisible}, au lieu de $cap" >&2; exit 1; }
 
 # ggml (transcribe.cpp) réglé sur cette machine planterait sur un autre
 # processeur : voir .cargo/config.toml.

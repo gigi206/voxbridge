@@ -104,6 +104,7 @@ no_nvidia_card_seen_nvidia_smi = "nenhuma placa NVIDIA detectada (nvidia-smi aus
 graphics_memory_unreadable_nvidia_smi = "memória de vídeo ilegível (nvidia-smi)"
 needs_an_nvidia_card_with_at = "exige uma placa NVIDIA com pelo menos {gb} GB; {why}"
 needs_an_nvidia_card_with_at_2 = "exige uma placa NVIDIA com pelo menos {gb} GB: esta tem menos"
+this_nvidia_card_is_too_old = "esta placa NVIDIA é antiga demais para esta versão do voxbridge"
 it_isnt_downloaded = "não foi baixado"
 triage = "a triagem"
 llama_cpp_llama_server_not_found = "llama.cpp (llama-server) não encontrado"

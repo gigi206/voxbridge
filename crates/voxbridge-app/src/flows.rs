@@ -556,6 +556,7 @@ pub fn hibiki_fits(weights: HibikiWeights) -> Result<(), String> {
     if !cfg!(feature = "cuda") {
         return Err(crate::i18n::tr!("flows.hibiki_needs_cuda").to_owned());
     }
+    crate::assistant::local_server::card_code()?;
     crate::assistant::local_server::card_fits_for(weights.vram_needed_mib())
 }
 
@@ -564,6 +565,8 @@ fn hibiki_engine(cfg: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
     use voxbridge_hibiki::model::{HibikiFiles, TranslatorOptions};
     use voxbridge_hibiki::worker::HibikiEngine;
 
+    // Au terminal, rien n'a encore regardé la carte.
+    crate::assistant::local_server::card_code_now().map_err(anyhow::Error::msg)?;
     let dir = voxbridge_hibiki::weights::local_dir(cfg.hibiki.weights)
         .context(crate::i18n::tr!("flows.hibiki_weights_missing"))?;
     Ok(Box::new(HibikiEngine {

@@ -3,6 +3,7 @@
 
 pub mod assistant;
 pub mod calibration;
+pub mod card;
 pub mod catalog;
 pub mod config;
 pub mod engine;

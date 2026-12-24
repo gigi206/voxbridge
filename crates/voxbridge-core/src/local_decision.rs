@@ -64,13 +64,6 @@ pub fn server_args(gguf: &Path, port: u16, device: &str) -> Vec<OsString> {
     llama::server_args(gguf, port, device, LOCAL_DECISION_MODEL, &settings)
 }
 
-/// Mémoire graphique (Mio) d'après `nvidia-smi --query-gpu=memory.free`
-/// (ou `memory.total`) `--format=csv,noheader,nounits` : la plus grande des
-/// cartes.
-pub fn vram_mib(out: &str) -> Option<u64> {
-    out.lines().filter_map(|l| l.trim().parse().ok()).max()
-}
-
 /// Carte NVIDIA vue par `llama-server --list-devices` (`CUDA0`, `Vulkan1`…) :
 /// celle dont `nvidia-smi` donne la mémoire libre. Avec Vulkan, la puce
 /// graphique du processeur est aussi listée (mesurée : 2,8 s par réplique,
@@ -136,10 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn free_memory_and_devices_are_read() {
-        assert_eq!(vram_mib("146\n"), Some(146));
-        assert_eq!(vram_mib("146\n3900\n"), Some(3900));
-        assert_eq!(vram_mib("No devices were found\n"), None);
+    fn the_nvidia_device_is_read() {
         assert_eq!(
             gpu_device(
                 "Available devices:\n  CUDA0: NVIDIA GeForce RTX 3050 Ti Laptop GPU (3770 MiB, 58 MiB free)\n"

@@ -24,12 +24,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use voxbridge_core::card::{code_runs_on, compute_cap, vram_mib};
 use voxbridge_core::local_decision::{
     self, GGUF_NAME, GGUF_SHA256, GGUF_SIZE, KNOWN_GGUF_SIZES, VRAM_NEEDED_MIB, gpu_device,
-    vram_mib,
 };
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
+use voxbridge_sherpa::diarize::Compute;
 
 use super::local_port;
 use crate::i18n::tr;
@@ -362,9 +363,8 @@ fn answering(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
-/// Mémoire graphique (Mio) lue par `nvidia-smi` : `memory.free` ou
-/// `memory.total`.
-fn nvidia_smi(query: &str) -> Result<u64, String> {
+/// Ce que `nvidia-smi` répond à `--query-gpu=<query>`.
+fn nvidia_smi(query: &str) -> Result<String, String> {
     let missing = || tr!("assistant_local_server.no_nvidia_card_seen_nvidia_smi").to_owned();
     let program = in_path("nvidia-smi")
         .into_iter()
@@ -379,14 +379,24 @@ fn nvidia_smi(query: &str) -> Result<u64, String> {
         std::io::ErrorKind::NotFound => missing(),
         _ => format!("nvidia-smi{}{e}", crate::i18n::colon()),
     })?;
-    vram_mib(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Mémoire graphique (Mio) : `memory.free` ou `memory.total`.
+fn vram(query: &str) -> Result<u64, String> {
+    vram_mib(&nvidia_smi(query)?).ok_or_else(|| {
         tr!("assistant_local_server.graphics_memory_unreadable_nvidia_smi").to_owned()
     })
 }
 
+/// Génération de la carte.
+fn generation() -> Result<(u32, u32), String> {
+    compute_cap(&nvidia_smi("compute_cap")?).ok_or_else(|| "compute_cap".to_owned())
+}
+
 /// Mémoire graphique libre (Mio).
 fn free_vram() -> Result<u64, String> {
-    nvidia_smi("memory.free")
+    vram("memory.free")
 }
 
 /// Une carte NVIDIA a au moins `needed` Mio de mémoire en tout. Tant qu'elle
@@ -413,19 +423,90 @@ const DEVICES_LIMIT: Duration = Duration::from_secs(60);
 /// `nvidia-smi` redemandé après ce délai quand il a échoué.
 const SMI_RETRY: Duration = Duration::from_secs(30);
 
-/// Mémoire totale de la carte, sans attendre : rien tant que `nvidia-smi`
-/// (1 à 2 s au premier appel) n'a pas répondu, la question venant du fil de la
+/// Mémoire totale de la carte, sans attendre.
+fn total_memory() -> Option<Result<u64, String>> {
+    static TOTAL: OnceLock<Mutex<Asked<u64>>> = OnceLock::new();
+    asked(&TOTAL, || vram("memory.total"))
+}
+
+/// Génération pour laquelle le code de ce programme destiné à la carte est
+/// compilé (mise.toml) ; rien sans CUDA.
+const BUILT_FOR: Option<&str> = if cfg!(feature = "cuda") {
+    option_env!("CUDA_COMPUTE_CAP")
+} else {
+    None
+};
+
+static GENERATION: OnceLock<Mutex<Asked<(u32, u32)>>> = OnceLock::new();
+
+/// Refus d'une carte plus ancienne que celle pour laquelle ce programme est
+/// compilé. Tant que rien ne le dit (pas encore lu, illisible), rien n'est
+/// refusé.
+fn code_fits(built: Option<&str>, card: Option<Result<(u32, u32), String>>) -> Result<(), String> {
+    match (built, card) {
+        (Some(built), Some(Ok(card))) if !code_runs_on(built, card) => {
+            Err(tr!("assistant_local_server.this_nvidia_card_is_too_old").to_owned())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// La carte peut exécuter le code de ce programme, sans attendre.
+pub fn card_code() -> Result<(), String> {
+    code_fits(
+        BUILT_FOR,
+        BUILT_FOR.and_then(|_| asked(&GENERATION, generation)),
+    )
+}
+
+/// Comme [`card_code`], en attendant `nvidia-smi` au besoin (jamais dans le fil
+/// de la fenêtre).
+pub fn card_code_now() -> Result<(), String> {
+    let known = || {
+        let read = GENERATION.get()?.locked().read.clone()?;
+        read.1.ok()
+    };
+    code_fits(
+        BUILT_FOR,
+        BUILT_FOR.map(|_| known().map_or_else(generation, Ok)),
+    )
+}
+
+/// Où calculer le suivi des voix ; `wanted` : la carte graphique est demandée.
+/// Peut attendre `nvidia-smi` (jamais dans le fil de la fenêtre).
+pub fn voices_compute(wanted: bool) -> Compute {
+    match wanted.then(card_code_now) {
+        None => Compute::Processor,
+        Some(Ok(())) => Compute::Card,
+        Some(Err(why)) => Compute::Unfit(why),
+    }
+}
+
+/// Une question posée à `nvidia-smi` en arrière-plan.
+struct Asked<T> {
+    read: Option<(Instant, Result<T, String>)>,
+    reading: bool,
+}
+
+impl<T> Default for Asked<T> {
+    fn default() -> Self {
+        Self {
+            read: None,
+            reading: false,
+        }
+    }
+}
+
+/// Réponse gardée dans `cell`, sans attendre : rien tant que `nvidia-smi` (1 à
+/// 2 s au premier appel) n'a pas répondu, la question venant du fil de la
 /// fenêtre. Lue une fois ; un échec, peut-être passager, est redemandé plus
 /// tard, la dernière réponse servant en attendant.
-fn total_memory() -> Option<Result<u64, String>> {
-    #[derive(Default)]
-    struct Total {
-        read: Option<(Instant, Result<u64, String>)>,
-        reading: bool,
-    }
-    static TOTAL: OnceLock<Mutex<Total>> = OnceLock::new();
-    let total = TOTAL.get_or_init(Mutex::default);
-    let mut now = total.locked();
+fn asked<T: Clone + Send + 'static>(
+    cell: &'static OnceLock<Mutex<Asked<T>>>,
+    ask: fn() -> Result<T, String>,
+) -> Option<Result<T, String>> {
+    let kept = cell.get_or_init(Mutex::default);
+    let mut now = kept.locked();
     let stale = now
         .read
         .as_ref()
@@ -433,8 +514,8 @@ fn total_memory() -> Option<Result<u64, String>> {
     if stale && !now.reading {
         now.reading = true;
         std::thread::spawn(move || {
-            let read = nvidia_smi("memory.total");
-            *total.locked() = Total {
+            let read = ask();
+            *kept.locked() = Asked {
                 read: Some((Instant::now(), read)),
                 reading: false,
             };
@@ -676,6 +757,18 @@ impl Drop for LocalServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_older_than_the_code_is_refused_and_doubt_is_not() {
+        let card = |major, minor| Some(Ok((major, minor)));
+        assert!(code_fits(Some("86"), card(7, 5)).is_err());
+        assert!(code_fits(Some("86"), card(8, 6)).is_ok());
+        assert!(code_fits(Some("86"), card(12, 0)).is_ok());
+        // Sans CUDA, pas encore lue, illisible : rien n'est refusé.
+        assert!(code_fits(None, card(7, 5)).is_ok());
+        assert!(code_fits(Some("86"), None).is_ok());
+        assert!(code_fits(Some("86"), Some(Err("?".into()))).is_ok());
+    }
 
     /// Faux `llama-server` : écrit `devices` et compte ses appels.
     fn fake_server(dir: &Path, name: &str, devices: &str) -> (PathBuf, PathBuf) {

@@ -32,6 +32,17 @@ const BLOCK: usize = STT_RATE as usize;
 /// Cette version sait utiliser une carte graphique NVIDIA.
 pub const GPU_BUILD: bool = cfg!(feature = "cuda");
 
+/// Où calculer le suivi des voix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Compute {
+    Processor,
+    /// La carte graphique, à défaut le processeur.
+    Card,
+    /// La carte est demandée mais ne convient pas (pourquoi) : le processeur,
+    /// et le dire.
+    Unfit(String),
+}
+
 /// Ce que le suivi écoute, dont dépend son réglage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -78,8 +89,8 @@ pub struct Diarizer {
 
 impl Diarizer {
     /// `file` : modèle GGUF, chargé dans le thread (le son donné entre-temps
-    /// attend). `gpu` : carte graphique, sinon ou à défaut le processeur.
-    pub fn spawn(file: PathBuf, gpu: bool, source: Source) -> std::io::Result<Self> {
+    /// attend).
+    pub fn spawn(file: PathBuf, compute: Compute, source: Source) -> std::io::Result<Self> {
         let (audio, input) = mpsc::channel();
         let (output, heard) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -87,7 +98,7 @@ impl Diarizer {
         std::thread::Builder::new()
             .name("voix".into())
             .spawn(move || {
-                if let Err(e) = run(&file, gpu, source, &input, &output, &cancelled) {
+                if let Err(e) = run(&file, compute, source, &input, &output, &cancelled) {
                     let _ = output.send(Heard::Failed(e));
                 }
             })?;
@@ -168,14 +179,18 @@ fn load(file: &Path, backend: Backend) -> Result<DiarizeSession, String> {
 
 fn run(
     file: &Path,
-    gpu: bool,
+    compute: Compute,
     source: Source,
     input: &mpsc::Receiver<Vec<f32>>,
     output: &mpsc::Sender<Heard>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     asr::cpu_supported()?;
-    let on_gpu = gpu.then(|| load(file, Backend::Cuda));
+    let on_gpu = match compute {
+        Compute::Card => Some(load(file, Backend::Cuda)),
+        Compute::Unfit(why) => Some(Err(why)),
+        Compute::Processor => None,
+    };
     let mut session = Gated::new(match on_gpu {
         Some(Ok(session)) => session,
         other => {

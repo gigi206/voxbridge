@@ -106,6 +106,7 @@ no_nvidia_card_seen_nvidia_smi = "未检测到 NVIDIA 显卡（缺少 nvidia-smi
 graphics_memory_unreadable_nvidia_smi = "无法读取显存（nvidia-smi）"
 needs_an_nvidia_card_with_at = "需要至少 {gb} GB 显存的 NVIDIA 显卡；{why}"
 needs_an_nvidia_card_with_at_2 = "需要至少 {gb} GB 显存的 NVIDIA 显卡：本机显卡不足"
+this_nvidia_card_is_too_old = "这块 NVIDIA 显卡过旧，无法用于此版本的 voxbridge"
 it_isnt_downloaded = "尚未下载"
 triage = "筛选"
 llama_cpp_llama_server_not_found = "找不到 llama.cpp（llama-server）"
