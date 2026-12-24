@@ -203,6 +203,20 @@ pub(crate) fn pocket_title(language: voxbridge_pocket::Language) -> String {
 mod tests {
     use super::*;
 
+    /// Les langues parlées pour lesquelles la traduction préviendra de relire ;
+    /// un code parlé nouveau, ou écrit autrement que dans la fiche de Hy-MT3,
+    /// change cette liste.
+    #[test]
+    fn hy_mt3_announces_all_spoken_languages_but_these() {
+        use voxbridge_core::local_translation::reads;
+        let unannounced: Vec<&str> = SPEECH
+            .iter()
+            .copied()
+            .filter(|c| !reads(&voxbridge_core::config::Lang::new(*c)))
+            .collect();
+        assert_eq!(unannounced, ["rup-BG", "bs-BA", "kea-CV", "ha-NG", "ln-CD"]);
+    }
+
     #[test]
     fn every_code_is_valid_unique_and_named_in_every_language() {
         for (list, count) in [(List::Translated, 78), (List::Spoken, 84)] {

@@ -1095,6 +1095,11 @@ impl VoxApp {
                 self.workflow_backups(ui, world, w, i);
             }
         });
+        // Sous la carte de l'étape : traduite quand même, à relire.
+        let pick = &w.steps[i].pick;
+        if kind == Kind::Translate && world.with(|cx| w.availability(i, pick, cx)).usable() {
+            languages::unannounced_note(ui, &pick.engine, &w.language_at(i));
+        }
     }
 
     fn workflow_backups(&mut self, ui: &mut Ui, world: &World, w: &mut Workflow, i: usize) {

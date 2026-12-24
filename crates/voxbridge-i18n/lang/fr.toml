@@ -7,6 +7,7 @@ rank = 1
 decimal = ","
 
 [common]
+the_translation_model_does_not_announce = "Le modèle de traduction n'annonce pas cette langue : {language}. La traduction peut être fausse, relisez-la."
 impossible_sample_rate = "fréquence d'échantillonnage impossible ({rate} Hz)"
 part_of_it_could_not_be = "Une partie n'a pas pu être traduite : elle reste dans sa langue."
 text_model_set_aside = "modèle de texte écarté : {e}"

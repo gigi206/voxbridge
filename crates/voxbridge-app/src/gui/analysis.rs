@@ -572,6 +572,9 @@ impl VoxApp {
                 },
             );
         });
+        if a.translate && local_translation::missing_now(&a.translate_language).is_none() {
+            languages::unannounced_note(ui, &EngineId::HyMt3, &a.language);
+        }
     }
 
     fn analysis_action(&mut self, ui: &mut Ui, ctx: &egui::Context) {

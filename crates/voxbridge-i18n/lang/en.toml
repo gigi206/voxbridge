@@ -7,6 +7,7 @@ rank = 2
 decimal = "."
 
 [common]
+the_translation_model_does_not_announce = "The translation model doesn't list this language: {language}. The translation may be wrong, check it."
 impossible_sample_rate = "impossible sample rate ({rate} Hz)"
 part_of_it_could_not_be = "Part of it could not be translated: it stays in its language."
 text_model_set_aside = "text model set aside: {e}"

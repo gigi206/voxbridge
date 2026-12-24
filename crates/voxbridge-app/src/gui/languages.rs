@@ -4,13 +4,15 @@
 //! en tapant son code dans le champ de recherche.
 
 use eframe::egui;
+use voxbridge_core::catalog::EngineId;
 use voxbridge_core::config::{Lang, LocalAsr};
 
 use super::search::{self, Search};
 use super::text_models::{Rows, fold};
 use crate::i18n::{self, Ui, language_order, tr};
+use crate::kit;
 use crate::language_names::{Entry, LANGUAGES, List, find};
-use crate::theme;
+use crate::theme::{self, pal};
 
 /// Hauteur de la liste sous le champ de recherche, qui reste en haut.
 const LIST_HEIGHT: f32 = 240.0;
@@ -213,6 +215,21 @@ pub(super) fn optional_lang_combo(
     let label = value.as_ref().map_or_else(|| none.to_owned(), lang_label);
     let list = ordered(List::Translated);
     combo(ui, id, value, Some(none), (&list, true), label)
+}
+
+/// Sous une traduction : `engine` n'annonce pas la langue d'origine. Elle se
+/// fait quand même, à relire.
+pub(super) fn unannounced_note(ui: &mut egui::Ui, engine: &EngineId, spoken: &Lang) {
+    if engine.hears(spoken) {
+        return;
+    }
+    let language = label_in(List::Spoken, spoken);
+    ui.add_space(6.0);
+    kit::callout(
+        ui,
+        pal().warn,
+        &tr!("common.the_translation_model_does_not_announce"),
+    );
 }
 
 /// Langue parlée : celles que tous les moteurs locaux `engines` connaissent

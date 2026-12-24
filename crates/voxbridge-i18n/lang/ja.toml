@@ -9,6 +9,7 @@ cjk_face = 0
 fontconfig = "ja"
 
 [common]
+the_translation_model_does_not_announce = "翻訳モデルの対応言語に含まれていません：{language}。訳が誤る可能性があるので、確認してください。"
 impossible_sample_rate = "あり得ないサンプリング周波数です（{rate} Hz）"
 part_of_it_could_not_be = "一部は翻訳できませんでした。その部分は元の言語のままです。"
 text_model_set_aside = "テキストモデルを除外：{e}"

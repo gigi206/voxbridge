@@ -9,6 +9,7 @@ cjk_face = 2
 fontconfig = "zh-cn"
 
 [common]
+the_translation_model_does_not_announce = "翻译模型未声明支持此语言：{language}。译文可能有误，请核对。"
 impossible_sample_rate = "采样率异常（{rate} Hz）"
 part_of_it_could_not_be = "部分内容无法翻译：保留原文。"
 text_model_set_aside = "已排除文本模型：{e}"

@@ -643,6 +643,11 @@ impl VoxApp {
         };
         let state = cs.availability(Slot::Translate, &step.pick);
         if state.usable() {
+            let spoken = &self.cfg.dictation.language;
+            // Déjà dans la langue d'arrivée : rien n'est traduit.
+            if spoken.primary() != DICTATION_TARGET {
+                languages::unannounced_note(ui, &step.pick.engine, spoken);
+            }
             return;
         }
         if matches!(state, Availability::Download(_)) {
