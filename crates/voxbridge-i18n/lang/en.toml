@@ -149,6 +149,7 @@ tuning_interrupted = "tuning interrupted"
 test_sentence = "test sentence {n}: {e}"
 
 [bubble]
+copied = "Copied, ready to paste"
 not_all_typed = "Not all typed: see Dictation"
 the_bubble = "the bubble"
 correcting = "Correcting…"
@@ -208,6 +209,7 @@ opened_outside_the_menu = "voxbridge wasn't opened from the applications menu: t
 typing_allowed_but_nothing_typed = "typing allowed, but nothing was typed: the permission window had the keyboard. Dictate again (the text stays on the Dictation page)."
 
 [dictation_service]
+not_copied = "The text couldn’t be copied: {error}"
 not_translated = "Not translated"
 the_bubble_stopped = "the bubble stopped"
 
@@ -602,6 +604,13 @@ and_workflow_voices = "{app}, {reading} and workflow voices."
 bubble = "bubble: {e}"
 
 [dictation_page]
+copied_to_the_clipboard = "Copied to the clipboard ({} characters)."
+hold_speak_let_go_copy = "Hold {keys}, speak, let go: the text is copied, ready to paste."
+the_text_is_copied_nothing_typed = "The text is copied and you paste it wherever you like. Nothing is typed and no typing permission is asked for."
+you_paste_it_where_you_want = "You paste it wherever you like."
+the_clipboard = "The clipboard"
+what_the_shortcut_does_with = "What the shortcut does with what you say."
+where_the_text_goes = "Where the text goes"
 ctrl_alt_space = "Ctrl+Alt+Space"
 ctrl_alt_a = "Ctrl+Alt+A"
 hold_speak_let_go_the_text = "Hold {keys}, speak, let go: the text is written where the cursor is."
@@ -1097,6 +1106,7 @@ show = "Show"
 bring_back_here = "Bring back here"
 
 [shell]
+hold_speak_let_go_copy = "Hold, speak, let go: the text is copied, ready to paste."
 expand_the_sidebar = "Expand the sidebar (Ctrl+B)"
 collapse_the_sidebar = "Collapse the sidebar (Ctrl+B)"
 models_and_services = "Models and services"

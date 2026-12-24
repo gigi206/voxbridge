@@ -149,6 +149,7 @@ tuning_interrupted = "Einstellung abgebrochen"
 test_sentence = "Testsatz {n}: {e}"
 
 [bubble]
+copied = "Kopiert, bereit zum Einfügen"
 not_all_typed = "Unvollständig: siehe Diktat"
 the_bubble = "die Sprechblase"
 correcting = "Korrektur …"
@@ -208,6 +209,7 @@ opened_outside_the_menu = "voxbridge wurde nicht über das Anwendungsmenü geöf
 typing_allowed_but_nothing_typed = "Tippen erlaubt, aber nichts wurde getippt: Das Berechtigungsfenster hatte die Tastatur. Bitte erneut diktieren (der Text bleibt auf der Seite „Diktat“ sichtbar)."
 
 [dictation_service]
+not_copied = "Der Text konnte nicht kopiert werden: {error}"
 not_translated = "Nicht übersetzt"
 the_bubble_stopped = "die Sprechblase wurde beendet"
 
@@ -602,6 +604,13 @@ and_workflow_voices = "{app}, {reading} und Stimmen der Abläufe."
 bubble = "Sprechblase: {e}"
 
 [dictation_page]
+copied_to_the_clipboard = "In die Zwischenablage kopiert ({} Zeichen)."
+hold_speak_let_go_copy = "{keys} halten, sprechen, loslassen: Der Text wird kopiert und kann eingefügt werden."
+the_text_is_copied_nothing_typed = "Der Text wird kopiert und Sie fügen ihn ein, wo Sie möchten. Nichts wird getippt und keine Tipp-Erlaubnis angefragt."
+you_paste_it_where_you_want = "Sie fügen ihn ein, wo Sie möchten."
+the_clipboard = "Die Zwischenablage"
+what_the_shortcut_does_with = "Was das Tastenkürzel mit dem Gesagten macht."
+where_the_text_goes = "Wohin der Text geht"
 ctrl_alt_space = "Strg+Alt+Leertaste"
 ctrl_alt_a = "Strg+Alt+A"
 hold_speak_let_go_the_text = "{keys} halten, sprechen, loslassen: Der Text wird an der Cursorposition geschrieben."
@@ -1097,6 +1106,7 @@ show = "Anzeigen"
 bring_back_here = "Hierher zurückholen"
 
 [shell]
+hold_speak_let_go_copy = "Halten, sprechen, loslassen: Der Text wird kopiert und kann eingefügt werden."
 expand_the_sidebar = "Seitenleiste ausklappen (Strg+B)"
 collapse_the_sidebar = "Seitenleiste einklappen (Strg+B)"
 models_and_services = "Modelle und Dienste"

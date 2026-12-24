@@ -40,6 +40,8 @@ pub enum Order {
     Translate,
     /// Rien entendu (affiché brièvement).
     Nothing,
+    /// Le texte est dans le presse-papiers (affiché brièvement).
+    Copied,
     Error(String),
     Hide,
 }
@@ -53,6 +55,7 @@ impl Order {
             Order::Correct => "correction".into(),
             Order::Translate => "traduction".into(),
             Order::Nothing => "rien".into(),
+            Order::Copied => "copie".into(),
             // Une ligne par ordre : pas de saut de ligne dans le message.
             Order::Error(e) => format!("erreur {}", e.replace(['\n', '\r'], " ")),
             Order::Hide => "cacher".into(),
@@ -68,6 +71,7 @@ impl Order {
             "correction" => Order::Correct,
             "traduction" => Order::Translate,
             "rien" => Order::Nothing,
+            "copie" => Order::Copied,
             "erreur" => Order::Error(rest.to_owned()),
             "cacher" => Order::Hide,
             _ => return None,
@@ -135,6 +139,11 @@ impl Bubble {
             Order::Translate => Show::Busy(tr!("common.translating")),
             Order::Nothing => Show::Message {
                 text: tr!("bubble.nothing_heard").into(),
+                until: Instant::now() + NOTHING_FOR,
+                error: false,
+            },
+            Order::Copied => Show::Message {
+                text: tr!("bubble.copied").into(),
                 until: Instant::now() + NOTHING_FOR,
                 error: false,
             },
@@ -300,6 +309,7 @@ mod tests {
             Order::Nothing,
             Order::Error("Gemini : refus".into()),
             Order::Hide,
+            Order::Copied,
         ] {
             assert_eq!(Order::parse(&order.line()), Some(order));
         }

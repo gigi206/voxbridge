@@ -7,6 +7,7 @@
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
+use voxbridge_core::config::DictationOutput;
 
 use crate::bubble::{BubbleProcess, Order};
 use crate::flows::SharedPw;
@@ -22,6 +23,15 @@ pub enum ServiceEvent {
     Portal(PortalEvent),
     /// Bulle indisponible (pas de XWayland…).
     NoBubble(String),
+    /// Le texte du raccourci est dans le presse-papiers.
+    Copied {
+        chars: usize,
+    },
+    /// Il n'a pas pu y être mis : `text` est à montrer.
+    NotCopied {
+        why: String,
+        text: String,
+    },
 }
 
 enum Msg {
@@ -137,6 +147,19 @@ fn start_dictation(
     Dictation::spawn(pw.clone(), settings, key, dtx, Arc::new(|| {}))
 }
 
+/// Met `text` dans le presse-papiers. Il reste ouvert tant que la dictée
+/// tourne : ici, celui qui copie sert le texte à qui le colle.
+fn copy(board: &mut Option<arboard::Clipboard>, text: &str) -> Result<(), String> {
+    let done = match board {
+        Some(open) => open.set_text(text),
+        None => arboard::Clipboard::new().and_then(|open| board.insert(open).set_text(text)),
+    };
+    if done.is_err() {
+        *board = None;
+    }
+    done.map_err(|e| e.to_string())
+}
+
 /// Ordre de la bulle pour un événement de la dictée.
 pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
     Some(match event {
@@ -149,6 +172,7 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
         DictationEvent::Done(o) if matches!(o.translation, TranslationResult::Skipped(_)) => {
             Order::Error(tr!("dictation_service.not_translated").into())
         }
+        DictationEvent::Done(o) if o.deliver == Some(DictationOutput::Copy) => Order::Copied,
         DictationEvent::Done(_) => Order::Hide,
         DictationEvent::Failed(e) => Order::Error(e.clone()),
         DictationEvent::Ready { .. } | DictationEvent::Notice(_) => return None,
@@ -218,6 +242,7 @@ fn run(
         }
     };
     let mut notice = TypingNotice::default();
+    let mut clipboard = None;
     let mut tell = |order: &Order| {
         if let Some(b) = &mut bubble
             && !b.send(order)
@@ -240,7 +265,7 @@ fn run(
                 match &event {
                     PortalEvent::Pressed => {
                         notice.pressed();
-                        dictation.press_to_type();
+                        dictation.press_to_deliver();
                     }
                     PortalEvent::Released => dictation.release(),
                     PortalEvent::TypeFailed { .. } => {
@@ -258,16 +283,37 @@ fn run(
                 show(ServiceEvent::Portal(event));
             }
             Msg::Dictation(event) => {
-                if let Some(order) = bubble_order(&event) {
+                // Le texte est remis avant que la bulle ne le dise.
+                let delivered = match &event {
+                    DictationEvent::Done(o) if !o.text.is_empty() => match o.deliver {
+                        Some(DictationOutput::Type) => {
+                            portal.type_text(&o.text);
+                            None
+                        }
+                        Some(DictationOutput::Copy) => Some(match copy(&mut clipboard, &o.text) {
+                            Ok(()) => ServiceEvent::Copied {
+                                chars: o.text.chars().count(),
+                            },
+                            Err(e) => ServiceEvent::NotCopied {
+                                why: tr!("dictation_service.not_copied", error = e),
+                                text: o.text.clone(),
+                            },
+                        }),
+                        None => None,
+                    },
+                    _ => None,
+                };
+                let order = match &delivered {
+                    Some(ServiceEvent::NotCopied { why, .. }) => Some(Order::Error(why.clone())),
+                    _ => bubble_order(&event),
+                };
+                if let Some(order) = order {
                     tell(&notice.dictation(order));
                 }
-                if let DictationEvent::Done(outcome) = &event
-                    && outcome.to_type
-                    && !outcome.text.is_empty()
-                {
-                    portal.type_text(&outcome.text);
-                }
                 show(ServiceEvent::Dictation(event));
+                if let Some(delivered) = delivered {
+                    show(delivered);
+                }
             }
         }
     }
@@ -276,6 +322,9 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    use crate::dictation::{CorrectionResult, Outcome};
 
     /// Le texte perdu se dit tout de suite, ou après la dictée qui l'a coupé.
     #[test]
@@ -288,5 +337,30 @@ mod tests {
         assert_eq!(notice.dictation(Order::Transcribe), Order::Transcribe);
         assert_eq!(notice.dictation(Order::Hide), TypingNotice::message());
         assert_eq!(notice.dictation(Order::Hide), Order::Hide);
+    }
+
+    fn done(text: &str, deliver: Option<DictationOutput>) -> DictationEvent {
+        DictationEvent::Done(Outcome {
+            text: text.into(),
+            engine: "essai".into(),
+            speech: Duration::from_secs(1),
+            after_release: Duration::from_millis(100),
+            correction: CorrectionResult::NotAsked,
+            translation: TranslationResult::NotAsked,
+            mic_delay: None,
+            deliver,
+        })
+    }
+
+    /// La bulle ne dit « copié » que pour un texte à copier ; tapé ou
+    /// seulement montré, elle se cache ; vide, rien n'a été entendu.
+    #[test]
+    fn the_bubble_says_when_the_text_was_copied() {
+        let copy = Some(DictationOutput::Copy);
+        assert_eq!(bubble_order(&done("bonjour", copy)), Some(Order::Copied));
+        let typed = Some(DictationOutput::Type);
+        assert_eq!(bubble_order(&done("bonjour", typed)), Some(Order::Hide));
+        assert_eq!(bubble_order(&done("bonjour", None)), Some(Order::Hide));
+        assert_eq!(bubble_order(&done("", copy)), Some(Order::Nothing));
     }
 }

@@ -499,6 +499,17 @@ impl Default for ReaderConfig {
     }
 }
 
+/// Ce que le raccourci fait du texte dicté.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DictationOutput {
+    /// Tapé dans la fenêtre active.
+    #[default]
+    Type,
+    /// Mis dans le presse-papiers : à coller soi-même, sans frappe à autoriser.
+    Copy,
+}
+
 /// Moteur de reconnaissance de la dictée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -584,6 +595,8 @@ pub struct DictationConfig {
     pub correction_timeout_ms: u32,
     /// `node.name` du micro (défaut : source par défaut).
     pub mic: Option<String>,
+    /// Ce que le raccourci fait du texte.
+    pub output: DictationOutput,
 }
 
 impl Default for DictationConfig {
@@ -597,6 +610,7 @@ impl Default for DictationConfig {
             correction: false,
             correction_timeout_ms: 3_000,
             mic: None,
+            output: DictationOutput::Type,
         }
     }
 }

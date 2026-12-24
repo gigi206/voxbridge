@@ -149,6 +149,7 @@ tuning_interrupted = "réglage interrompu"
 test_sentence = "phrase d'essai {n} : {e}"
 
 [bubble]
+copied = "Copié, prêt à coller"
 not_all_typed = "Pas tout tapé : page Dictée"
 the_bubble = "la bulle"
 correcting = "Correction…"
@@ -208,6 +209,7 @@ opened_outside_the_menu = "voxbridge n'a pas été ouvert depuis le menu des app
 typing_allowed_but_nothing_typed = "frappe autorisée, mais rien n'a été tapé : la fenêtre d'autorisation avait le clavier. Dicter de nouveau (le texte reste affiché dans la page Dictée)."
 
 [dictation_service]
+not_copied = "Le texte n’a pas pu être copié : {error}"
 not_translated = "Non traduit"
 the_bubble_stopped = "la bulle s'est arrêtée"
 
@@ -602,6 +604,13 @@ and_workflow_voices = "{app}, {reading} et les voix des workflows."
 bubble = "bulle : {e}"
 
 [dictation_page]
+copied_to_the_clipboard = "Copié dans le presse-papiers ({} caractères)."
+hold_speak_let_go_copy = "Maintenez {keys}, parlez, relâchez : le texte est copié, prêt à coller."
+the_text_is_copied_nothing_typed = "Le texte est copié, vous le collez où vous voulez. Rien n’est tapé et aucune autorisation de frappe n’est demandée."
+you_paste_it_where_you_want = "Vous le collez où vous voulez."
+the_clipboard = "Le presse-papiers"
+what_the_shortcut_does_with = "Ce que fait le raccourci de ce que vous dites."
+where_the_text_goes = "Où va le texte"
 ctrl_alt_space = "Ctrl+Alt+Espace"
 ctrl_alt_a = "Ctrl+Alt+A"
 hold_speak_let_go_the_text = "Maintenez {keys}, parlez, relâchez : le texte s'écrit là où se trouve le curseur."
@@ -1097,6 +1106,7 @@ show = "Montrer"
 bring_back_here = "Ramener ici"
 
 [shell]
+hold_speak_let_go_copy = "Maintenir, parler, relâcher : le texte est copié, prêt à coller."
 expand_the_sidebar = "Agrandir la barre (Ctrl+B)"
 collapse_the_sidebar = "Réduire la barre (Ctrl+B)"
 models_and_services = "Modèles et services"

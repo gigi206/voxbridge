@@ -54,6 +54,8 @@ pub(super) struct DictationUi {
     pub(super) level: f32,
     pub(super) last: Option<Outcome>,
     pub(super) typed: Option<Typed>,
+    /// Caractères du dernier texte mis dans le presse-papiers.
+    pub(super) copied: Option<usize>,
     pub(super) untyped: Option<Untyped>,
     pub(super) notice: Option<String>,
     pub(super) error: Option<String>,
@@ -80,6 +82,7 @@ impl Default for DictationUi {
             level: 0.0,
             last: None,
             typed: None,
+            copied: None,
             untyped: None,
             notice: None,
             error: None,
@@ -202,6 +205,7 @@ impl DictationUi {
                     self.phase = Phase::Ready;
                     self.last = Some(outcome);
                     self.typed = None;
+                    self.copied = None;
                 }
                 DictationEvent::Notice(n) => self.notice = Some(n),
                 DictationEvent::Failed(e) => {
@@ -243,6 +247,10 @@ impl DictationUi {
                 PortalEvent::Notice(n) => self.notice = Some(n),
                 PortalEvent::Pressed | PortalEvent::Released => {}
             },
+            ServiceEvent::Copied { chars } => self.copied = Some(chars),
+            ServiceEvent::NotCopied { why, text } => {
+                self.untyped = Some(Untyped { why, text });
+            }
             ServiceEvent::NoBubble(e) => {
                 self.notice = Some(tr!("gui_dictation.bubble"));
             }

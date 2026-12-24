@@ -151,6 +151,7 @@ tuning_interrupted = "調整が中断されました"
 test_sentence = "テスト文{n}：{e}"
 
 [bubble]
+copied = "コピーしました"
 not_all_typed = "未入力あり：音声入力ページ"
 the_bubble = "吹き出し"
 correcting = "校正中…"
@@ -210,6 +211,7 @@ opened_outside_the_menu = "voxbridgeがアプリの一覧から開かれてい�
 typing_allowed_but_nothing_typed = "入力は許可されましたが、何も入力されませんでした。許可の画面がキーボードを使っていたためです。もう一度音声入力してください（テキストは「音声入力」ページに残ります）。"
 
 [dictation_service]
+not_copied = "テキストをコピーできませんでした：{error}"
 not_translated = "未翻訳"
 the_bubble_stopped = "吹き出しが停止しました"
 
@@ -604,6 +606,13 @@ and_workflow_voices = "{app}、{reading}、ワークフローの音声。"
 bubble = "吹き出し：{e}"
 
 [dictation_page]
+copied_to_the_clipboard = "クリップボードにコピーしました（{}文字）。"
+hold_speak_let_go_copy = "{keys}を押しながら話して離すと、テキストがコピーされ、貼り付けられます。"
+the_text_is_copied_nothing_typed = "テキストをコピーするので、好きな場所に貼り付けてください。入力は行わず、入力の許可も求めません。"
+you_paste_it_where_you_want = "好きな場所に貼り付けます。"
+the_clipboard = "クリップボード"
+what_the_shortcut_does_with = "ショートカットで話した内容をどうするか。"
+where_the_text_goes = "テキストの行き先"
 ctrl_alt_space = "Ctrl+Alt+Space"
 ctrl_alt_a = "Ctrl+Alt+A"
 hold_speak_let_go_the_text = "{keys}を押しながら話して離すと、カーソルの位置にテキストが入力されます。"
@@ -1099,6 +1108,7 @@ show = "表示"
 bring_back_here = "ここに戻す"
 
 [shell]
+hold_speak_let_go_copy = "押しながら話して離すと、テキストがコピーされ、貼り付けられます。"
 expand_the_sidebar = "サイドバーを広げる（Ctrl+B）"
 collapse_the_sidebar = "サイドバーをたたむ（Ctrl+B）"
 models_and_services = "モデルとサービス"

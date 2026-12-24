@@ -578,6 +578,7 @@ mod tests {
     use super::*;
     use crate::catalog::tests::{configs, scrubbed, service, with_chain_run_fields};
     use crate::catalog::{EngineId, Pick, Slot, from_config};
+    use crate::config::DictationOutput;
     use crate::config::{
         EngineKind, InterfaceLanguage, Lang, LocalAsr, OverlayPosition, OverlaySize, SidebarChoice,
         SubtitleEngine, ThemeChoice,
@@ -892,10 +893,30 @@ mod tests {
     /// Changer de profil ne touche pas aux interrupteurs : la dictée reste
     /// prête (ou non) comme avant.
     #[test]
+    fn the_dictation_output_is_kept_and_defaults_to_typing() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.dictation.output, DictationOutput::Type);
+        cfg.dictation.output = DictationOutput::Copy;
+        let text = to_text(&cfg, &Chains::from_config(&cfg), &Active::default()).unwrap();
+        assert!(text.contains("output = \"copy\""), "{text}");
+        assert_eq!(
+            from_text(&text).unwrap().cfg.dictation.output,
+            DictationOutput::Copy
+        );
+        // Réglages écrits avant ce choix.
+        let old = text.replace("output = \"copy\"\n", "");
+        assert_eq!(
+            from_text(&old).unwrap().cfg.dictation.output,
+            DictationOutput::Type
+        );
+    }
+
+    #[test]
     fn switches_stay_as_they_are() {
         let mut cfg = AppConfig::default();
         cfg.dictation.enabled = true;
         cfg.dictation.language = Lang::new("de");
+        cfg.dictation.output = DictationOutput::Copy;
         let chains = Chains::from_config(&cfg);
         let profile = Profile::capture("P", Activity::Dictation, &cfg, &chains).unwrap();
         let mut now = AppConfig::default();
@@ -905,6 +926,7 @@ mod tests {
             .unwrap();
         assert!(!got.cfg.dictation.enabled);
         assert_eq!(got.cfg.dictation.language, Lang::new("de"));
+        assert_eq!(got.cfg.dictation.output, DictationOutput::Copy);
         now.dictation.enabled = true;
         let got = profile
             .apply(Activity::Dictation, &now, &Chains::from_config(&now))

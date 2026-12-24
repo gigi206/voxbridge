@@ -3,6 +3,7 @@
 //! qui part en ligne).
 
 use std::time::{Duration, Instant};
+use voxbridge_core::config::DictationOutput;
 
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke};
 use voxbridge_core::catalog::Activity;
@@ -496,7 +497,10 @@ impl VoxApp {
                 ui,
                 icons::KEYBOARD,
                 Activity::Dictation.title(),
-                tr!("shell.hold_speak_let_go_the_text"),
+                match self.cfg.dictation.output {
+                    DictationOutput::Type => tr!("shell.hold_speak_let_go_the_text"),
+                    DictationOutput::Copy => tr!("shell.hold_speak_let_go_copy"),
+                },
                 dictation.as_deref(),
                 super::dictation_page::default_keys(),
                 declared,

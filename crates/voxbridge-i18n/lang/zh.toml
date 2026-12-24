@@ -151,6 +151,7 @@ tuning_interrupted = "调整已中断"
 test_sentence = "测试句 {n}：{e}"
 
 [bubble]
+copied = "已复制，可粘贴"
 not_all_typed = "未全部输入：见“听写”页"
 the_bubble = "气泡"
 correcting = "正在校正…"
@@ -210,6 +211,7 @@ opened_outside_the_menu = "voxbridge 不是从应用菜单打开的：快捷键�
 typing_allowed_but_nothing_typed = "已允许键入，但什么都没有键入：授权窗口占用了键盘。请重新听写（文字仍显示在“听写”页面）。"
 
 [dictation_service]
+not_copied = "无法复制文字：{error}"
 not_translated = "未翻译"
 the_bubble_stopped = "气泡已停止"
 
@@ -604,6 +606,13 @@ and_workflow_voices = "{app}、{reading}和工作流语音。"
 bubble = "气泡：{e}"
 
 [dictation_page]
+copied_to_the_clipboard = "已复制到剪贴板（{} 个字符）。"
+hold_speak_let_go_copy = "按住 {keys}，说话，松开：文字会被复制，可直接粘贴。"
+the_text_is_copied_nothing_typed = "文字会被复制，你可以粘贴到任意位置。不会输入任何内容，也不会请求输入权限。"
+you_paste_it_where_you_want = "你可以粘贴到任意位置。"
+the_clipboard = "剪贴板"
+what_the_shortcut_does_with = "快捷键如何处理你说的话。"
+where_the_text_goes = "文字去向"
 ctrl_alt_space = "Ctrl+Alt+空格"
 ctrl_alt_a = "Ctrl+Alt+A"
 hold_speak_let_go_the_text = "按住 {keys}，说话，松开：文字会写在光标所在处。"
@@ -1099,6 +1108,7 @@ show = "显示"
 bring_back_here = "移回此处"
 
 [shell]
+hold_speak_let_go_copy = "按住、说话、松开：文字会被复制，可直接粘贴。"
 expand_the_sidebar = "展开侧边栏（Ctrl+B）"
 collapse_the_sidebar = "收起侧边栏（Ctrl+B）"
 models_and_services = "模型与服务"

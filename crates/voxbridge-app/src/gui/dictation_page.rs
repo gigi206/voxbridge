@@ -8,6 +8,7 @@ use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, U
 use voxbridge_core::catalog::{
     self, Activity, Availability, DICTATION_TARGET, EngineId, Pick, Slot,
 };
+use voxbridge_core::config::DictationOutput;
 use voxbridge_core::config::LocalAsr;
 use voxbridge_core::offers::State;
 
@@ -147,7 +148,10 @@ impl VoxApp {
         let keys = self.dictation_keys();
         let title = (
             ACTIVITY.title(),
-            tr!("dictation_page.hold_speak_let_go_the_text"),
+            match self.cfg.dictation.output {
+                DictationOutput::Type => tr!("dictation_page.hold_speak_let_go_the_text"),
+                DictationOutput::Copy => tr!("dictation_page.hold_speak_let_go_copy"),
+            },
         );
         let blocked = cs.blocked;
         self.page_title(ui, ACTIVITY, (title.0, &title.1), 280.0, |app, ui| {
@@ -296,12 +300,24 @@ impl VoxApp {
                 None => {}
             }
         }
+        let (icon, name, detail) = match self.cfg.dictation.output {
+            DictationOutput::Type => (
+                icons::CURSOR_TEXT,
+                tr!("dictation_page.the_active_window"),
+                tr!("dictation_page.where_the_cursor_is"),
+            ),
+            DictationOutput::Copy => (
+                icons::CLIPBOARD,
+                tr!("dictation_page.the_clipboard"),
+                tr!("dictation_page.you_paste_it_where_you_want"),
+            ),
+        };
         tiles.push(Tile {
             kind: TileKind::Output,
-            icon: icons::CURSOR_TEXT,
+            icon,
             stage: tr!("dictation_page.written_into").into(),
-            name: tr!("dictation_page.the_active_window").into(),
-            detail: tr!("dictation_page.where_the_cursor_is").into(),
+            name: name.into(),
+            detail: detail.into(),
             badge: None,
             wanting: false,
         });
@@ -528,13 +544,34 @@ impl VoxApp {
             });
     }
 
-    /// La fenêtre active : comment le texte y arrive.
+    /// Où va le texte, et comment il y arrive.
     fn output_help(&mut self, ui: &mut Ui) {
         kit::popup_title(
             ui,
-            tr!("dictation_page.the_active_window"),
-            tr!("dictation_page.the_text_is_written_where_the"),
+            tr!("dictation_page.where_the_text_goes"),
+            tr!("dictation_page.what_the_shortcut_does_with"),
         );
+        for (output, name, detail) in [
+            (
+                DictationOutput::Type,
+                tr!("dictation_page.the_active_window"),
+                tr!("dictation_page.the_text_is_written_where_the"),
+            ),
+            (
+                DictationOutput::Copy,
+                tr!("dictation_page.the_clipboard"),
+                tr!("dictation_page.the_text_is_copied_nothing_typed"),
+            ),
+        ] {
+            let chosen = self.cfg.dictation.output == output;
+            if kit::choice(ui, chosen, name, detail, None, None, true).clicked() {
+                self.cfg.dictation.output = output;
+                ui.close();
+            }
+        }
+        if self.cfg.dictation.output == DictationOutput::Copy {
+            return;
+        }
         let p = pal();
         egui::Frame::new()
             .inner_margin(Margin::symmetric(10, 8))
@@ -709,7 +746,8 @@ impl VoxApp {
                 .triggers
                 .map(|t| t.dictation.filter(|k| !k.is_empty())),
             refused: state.error,
-            typing: Some(portal::authorized()),
+            // Copier ne demande rien à GNOME.
+            typing: (self.cfg.dictation.output == DictationOutput::Type).then(portal::authorized),
         }
     }
 
@@ -723,7 +761,11 @@ impl VoxApp {
         } else {
             tr!("dictation_page.what_gnome_asks_for_once_before").to_owned()
         };
-        kit::section(ui, tr!("dictation_page.shortcut_and_typing"), &sub);
+        let heading = match self.cfg.dictation.output {
+            DictationOutput::Type => tr!("dictation_page.shortcut_and_typing"),
+            DictationOutput::Copy => tr!("common.shortcut"),
+        };
+        kit::section(ui, heading, &sub);
         ui.add_space(12.0);
         kit::group(ui, |ui| {
             for (n, item) in items.iter().enumerate() {
@@ -847,6 +889,14 @@ impl VoxApp {
                     if let Some(o) = &d.last {
                         ui.add_space(14.0);
                         outcome_view(ui, o);
+                    }
+                    if let Some(chars) = d.copied {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(tr!("dictation_page.copied_to_the_clipboard", chars))
+                                .font(regular(12.8))
+                                .color(p.sub),
+                        );
                     }
                     if let Some(t) = &d.typed {
                         ui.add_space(6.0);

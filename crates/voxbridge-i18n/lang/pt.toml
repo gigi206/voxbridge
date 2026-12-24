@@ -149,6 +149,7 @@ tuning_interrupted = "ajuste interrompido"
 test_sentence = "frase de teste {n}: {e}"
 
 [bubble]
+copied = "Copiado, pronto para colar"
 not_all_typed = "Faltou texto: ver Ditado"
 the_bubble = "o balão"
 correcting = "Corrigindo…"
@@ -208,6 +209,7 @@ opened_outside_the_menu = "o voxbridge não foi aberto pelo menu de aplicativos:
 typing_allowed_but_nothing_typed = "digitação autorizada, mas nada foi digitado: a janela de autorização estava com o teclado. Dite novamente (o texto continua na página Ditado)."
 
 [dictation_service]
+not_copied = "Não foi possível copiar o texto: {error}"
 not_translated = "Não traduzido"
 the_bubble_stopped = "o balão parou"
 
@@ -602,6 +604,13 @@ and_workflow_voices = "{app}, {reading} e vozes dos fluxos de trabalho."
 bubble = "balão: {e}"
 
 [dictation_page]
+copied_to_the_clipboard = "Copiado para a área de transferência ({} caracteres)."
+hold_speak_let_go_copy = "Segure {keys}, fale e solte: o texto é copiado, pronto para colar."
+the_text_is_copied_nothing_typed = "O texto é copiado e você cola onde quiser. Nada é digitado e nenhuma permissão de digitação é pedida."
+you_paste_it_where_you_want = "Você cola onde quiser."
+the_clipboard = "A área de transferência"
+what_the_shortcut_does_with = "O que o atalho faz com o que você diz."
+where_the_text_goes = "Para onde vai o texto"
 ctrl_alt_space = "Ctrl+Alt+Espaço"
 ctrl_alt_a = "Ctrl+Alt+A"
 hold_speak_let_go_the_text = "Segure {keys}, fale e solte: o texto é escrito onde está o cursor."
@@ -1097,6 +1106,7 @@ show = "Mostrar"
 bring_back_here = "Trazer para cá"
 
 [shell]
+hold_speak_let_go_copy = "Segure, fale e solte: o texto é copiado, pronto para colar."
 expand_the_sidebar = "Expandir a barra lateral (Ctrl+B)"
 collapse_the_sidebar = "Recolher a barra lateral (Ctrl+B)"
 models_and_services = "Modelos e serviços"

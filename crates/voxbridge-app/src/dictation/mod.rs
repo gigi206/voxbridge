@@ -16,6 +16,7 @@ pub mod service;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use voxbridge_core::config::DictationOutput;
 
 use voxbridge_core::catalog::{self, Activity, Chain, EngineId, GeminiFamily, Pick, Slot};
 use voxbridge_core::config::{AppConfig, Lang};
@@ -79,6 +80,8 @@ pub struct DictationSettings {
     pub mic: Option<String>,
     /// Mots à écrire autrement qu'ils sont reconnus.
     pub words: Vec<Word>,
+    /// Ce que le raccourci fait du texte.
+    pub output: DictationOutput,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +124,7 @@ impl DictationSettings {
             translation,
             mic: cfg.mic_of(&d.mic),
             words: cfg.words.dictation.clone(),
+            output: d.output,
         }
     }
 
@@ -187,9 +191,9 @@ pub struct Outcome {
     pub translation: TranslationResult,
     /// De l'ouverture du micro au premier son reçu.
     pub mic_delay: Option<Duration>,
-    /// L'appui qui l'a dit demandait à le taper
-    /// ([`Dictation::press_to_type`]).
-    pub to_type: bool,
+    /// Ce qu'il faut en faire : rien pour un essai, sinon le réglage de
+    /// sortie, l'appui venant du raccourci ([`Dictation::press_to_deliver`]).
+    pub deliver: Option<DictationOutput>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -255,9 +259,9 @@ impl Skip {
 }
 
 enum Cmd {
-    /// `to_type` : le texte de cet appui sera à taper.
+    /// `to_deliver` : le texte de cet appui sera à taper.
     Press {
-        to_type: bool,
+        to_deliver: bool,
     },
     Release,
     Update(Box<DictationSettings>, Option<String>),
@@ -309,12 +313,12 @@ impl Dictation {
 
     /// Appui dont le texte est seulement rendu.
     pub fn press(&self) {
-        let _ = self.tx.send(Cmd::Press { to_type: false });
+        let _ = self.tx.send(Cmd::Press { to_deliver: false });
     }
 
-    /// Appui dont le texte est à taper ([`Outcome::to_type`]).
-    pub fn press_to_type(&self) {
-        let _ = self.tx.send(Cmd::Press { to_type: true });
+    /// Appui dont le texte est à taper ([`Outcome::to_deliver`]).
+    pub fn press_to_deliver(&self) {
+        let _ = self.tx.send(Cmd::Press { to_deliver: true });
     }
 
     pub fn release(&self) {
@@ -384,7 +388,7 @@ struct Listening {
     translator: Option<Result<LocalTranslator, String>>,
     released_at: Option<Instant>,
     last_level: Instant,
-    to_type: bool,
+    to_deliver: bool,
 }
 
 /// Appuis reçus pendant qu'un autre s'achève.
@@ -397,8 +401,8 @@ struct Waiting {
 }
 
 impl Waiting {
-    fn press(&mut self, to_type: bool) {
-        self.held = Some(to_type);
+    fn press(&mut self, to_deliver: bool) {
+        self.held = Some(to_deliver);
     }
 
     /// Relâchement ; vrai s'il est celui d'un appui en attente.
@@ -562,15 +566,15 @@ impl Worker {
             match rx.recv_timeout(wait) {
                 Ok(Cmd::Update(settings, key)) => pending = Some((*settings, key)),
                 Ok(Cmd::ModelsChanged) => models_changed = true,
-                Ok(Cmd::Press { to_type }) => match &mut listening {
-                    None => listening = self.press(to_type),
+                Ok(Cmd::Press { to_deliver }) => match &mut listening {
+                    None => listening = self.press(to_deliver),
                     // Reprise aussitôt après le relâchement : le même énoncé
                     // continue.
-                    Some(l) if l.released_at.is_some() && l.to_type == to_type => {
+                    Some(l) if l.released_at.is_some() && l.to_deliver == to_deliver => {
                         l.released_at = None;
                     }
                     // L'autre façon de dicter : après celui-ci.
-                    Some(l) if l.released_at.is_some() => waiting.press(to_type),
+                    Some(l) if l.released_at.is_some() => waiting.press(to_deliver),
                     Some(_) => {}
                 },
                 Ok(Cmd::Release) => {
@@ -597,7 +601,7 @@ impl Worker {
                     // Appuis arrivés pendant la reconnaissance.
                     for cmd in rx.try_iter() {
                         match cmd {
-                            Cmd::Press { to_type } => waiting.press(to_type),
+                            Cmd::Press { to_deliver } => waiting.press(to_deliver),
                             Cmd::Release => {
                                 waiting.release();
                             }
@@ -615,11 +619,11 @@ impl Worker {
                             tr!("dictation.press_ignored").into(),
                         ));
                     }
-                    if let Some(to_type) = held {
+                    if let Some(to_deliver) = held {
                         self.send(DictationEvent::Notice(
                             tr!("dictation.start_of_the_press_lost_the").into(),
                         ));
-                        listening = self.press(to_type);
+                        listening = self.press(to_deliver);
                     }
                 }
             } else {
@@ -642,7 +646,7 @@ impl Worker {
         }
     }
 
-    fn press(&mut self, to_type: bool) -> Option<Listening> {
+    fn press(&mut self, to_deliver: bool) -> Option<Listening> {
         if let Primary::None(reason) = &self.primary {
             self.send(DictationEvent::Failed(reason.clone()));
             return None;
@@ -703,7 +707,7 @@ impl Worker {
             translator: self.translator(),
             released_at: None,
             last_level: opened,
-            to_type,
+            to_deliver,
         })
     }
 
@@ -835,7 +839,7 @@ impl Worker {
             correction,
             translation,
             mic_delay: l.first_sound,
-            to_type: l.to_type,
+            deliver: l.to_deliver.then_some(self.settings.output),
         }));
     }
 
