@@ -7,7 +7,6 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use voxbridge_core::catalog::Activity;
 
 use super::VoxApp;
 use super::keys::Trouble;
@@ -48,6 +47,8 @@ pub(super) struct DictationUi {
     rx: Option<mpsc::Receiver<ServiceEvent>>,
     /// Réglages et clés du moteur en marche.
     applied: Option<(DictationSettings, Keys)>,
+    /// Applications ouvertes, lues quand leur liste s'ouvre.
+    pub(super) open_apps: Vec<String>,
     pub(super) phase: Phase,
     /// Moteur en marche (le relais quand Gemini ne peut pas servir).
     pub(super) engine: Option<String>,
@@ -77,6 +78,7 @@ impl Default for DictationUi {
             service: None,
             rx: None,
             applied: None,
+            open_apps: Vec::new(),
             phase: Phase::Loading,
             engine: None,
             level: 0.0,
@@ -273,7 +275,7 @@ impl VoxApp {
     /// ses événements (appelé à chaque image).
     pub(super) fn drain_dictation(&mut self, ctx: &egui::Context) {
         let wanted = self.cfg.dictation.enabled;
-        let settings = DictationSettings::new(&self.cfg, &self.chain(Activity::Dictation));
+        let settings = self.running_dictation_settings();
         let keys = Keys {
             gemini_tail: self.gemini_tail(),
             service_changes: self.service_key_changes,

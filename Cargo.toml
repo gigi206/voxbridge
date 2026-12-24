@@ -50,6 +50,8 @@ quote = "1.0.47"
 syn = { version = "2.0.119", features = ["full"] }
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 keyring-core = "1.0.1"
+# Bus d'accessibilité : l'application visée par la dictée (déjà tiré par ashpd).
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
 directories = "6.0.0"
 ureq = "3.4.2"

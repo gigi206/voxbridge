@@ -178,6 +178,7 @@ impl VoxApp {
         self.trigger_section(ui);
         self.setup_section(ui);
         self.trial_section(ui);
+        self.app_profiles_section(ui);
         words::section(ui, words::List::Dictation, &mut self.cfg.words.dictation);
     }
 
@@ -764,7 +765,7 @@ impl VoxApp {
                 .map(|t| t.dictation.filter(|k| !k.is_empty())),
             refused: state.error,
             // Copier ne demande rien à GNOME.
-            typing: (self.cfg.dictation.output == DictationOutput::Type).then(portal::authorized),
+            typing: self.dictation_may_type().then(portal::authorized),
         }
     }
 
@@ -1151,6 +1152,9 @@ fn outcome_view(ui: &mut Ui, o: &Outcome) {
         speech = number(o.speech.as_secs_f64(), 1),
         after = number(o.after_release.as_secs_f64(), 2)
     );
+    if let Some(profile) = &o.profile {
+        details.push_str(&tr!("dictation_page.with_profile"));
+    }
     match &o.correction {
         CorrectionResult::NotAsked => {}
         CorrectionResult::Applied { took, .. } => {

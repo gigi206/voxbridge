@@ -411,6 +411,53 @@ impl ProfileStore {
         out
     }
 
+    /// Applications du profil `name` de `activity`.
+    pub fn apps(&self, activity: Activity, name: &str) -> &[String] {
+        self.profiles
+            .get(activity, name)
+            .map_or(&[], |p| p.apps.as_slice())
+    }
+
+    /// Les profils inactifs de `activity` qui ont des applications et se
+    /// lisent : leur nom, leurs applications, et les réglages courants
+    /// (`cfg`) où ils remplaceraient leur activité.
+    pub fn for_apps(
+        &self,
+        activity: Activity,
+        cfg: &AppConfig,
+        stored: &Stored,
+    ) -> Vec<(&str, &[String], Settings)> {
+        let mut base = None;
+        let mut out = Vec::new();
+        for p in self.profiles.list(activity) {
+            if p.apps.is_empty() || stored.profile(activity) == Some(p.name.as_str()) {
+                continue;
+            }
+            let base = base.get_or_insert_with(|| file::Base::new(cfg, &stored.chains));
+            if let Ok(settings) = p.apply_on(activity, base) {
+                out.push((p.name.as_str(), p.apps.as_slice(), settings));
+            }
+        }
+        out
+    }
+
+    /// Donne l'application `app` au profil `to` de `activity`, ou la retire.
+    /// Seul `profiles.toml` change.
+    pub fn assign_app(
+        &mut self,
+        activity: Activity,
+        app: &str,
+        to: Option<&str>,
+        cfg: &AppConfig,
+        stored: &Stored,
+    ) -> Result<(), String> {
+        let dir = self.writable(stored)?;
+        // L'actif sans entrée dans le fichier en reçoit une.
+        let mut next = self.with_active(activity, cfg, stored)?;
+        next.assign(activity, app, to);
+        self.write(&dir, next)
+    }
+
     /// Dossier où écrire, si rien ne l'empêche.
     fn writable(&self, stored: &Stored) -> Result<PathBuf, String> {
         stored.check_writable()?;

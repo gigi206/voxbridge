@@ -31,6 +31,7 @@ use crate::{appearance, icons, kit, settings, theme};
 
 mod analysis;
 mod app_page;
+mod app_profiles;
 mod assistant;
 mod assistant_page;
 mod chain;

@@ -5,6 +5,7 @@
 //! puis d'une correction facultative par un modèle texte, puis d'une
 //! traduction facultative sur cet ordinateur.
 
+pub(crate) mod focus;
 mod gnome_keyboard;
 mod hands_free;
 pub mod keymap;
@@ -85,6 +86,16 @@ pub struct DictationSettings {
     /// Ce que le raccourci fait du texte.
     pub output: DictationOutput,
     pub trigger: DictationTrigger,
+    /// Profils pris pour l'appui selon l'application active.
+    pub per_app: Vec<AppProfile>,
+}
+
+/// Un profil de la dictée et les applications où le raccourci le prend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppProfile {
+    pub name: String,
+    pub apps: Vec<String>,
+    pub settings: DictationSettings,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,7 +140,14 @@ impl DictationSettings {
             words: cfg.words.dictation.clone(),
             output: d.output,
             trigger: d.trigger,
+            per_app: Vec::new(),
         }
+    }
+
+    /// Le profil de l'application `app`, s'il y en a un.
+    pub fn profile_for(&self, app: &str) -> Option<AppProfile> {
+        let takes = |p: &&AppProfile| p.apps.iter().any(|a| a == app);
+        self.per_app.iter().find(takes).cloned()
     }
 
     /// Un moteur demande la clé Gemini : l'écoute, un relais ou la correction.
@@ -140,6 +158,7 @@ impl DictationSettings {
                 .correction
                 .as_ref()
                 .is_some_and(|c| matches!(c.pick.engine, EngineId::Gemini(_)))
+            || self.per_app.iter().any(|p| p.settings.uses_gemini())
     }
 
     /// Passer à `next` lève la pause d'un quota de correction : le quota est
@@ -198,6 +217,8 @@ pub struct Outcome {
     /// Ce qu'il faut en faire : rien pour un essai, sinon le réglage de
     /// sortie, l'appui venant du raccourci ([`Dictation::press_to_deliver`]).
     pub deliver: Option<DictationOutput>,
+    /// Profil pris pour l'application active, s'il a remplacé les réglages.
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -263,18 +284,24 @@ impl Skip {
 }
 
 enum Cmd {
-    /// `to_deliver` : le texte de cet appui sera à taper.
-    Press {
-        to_deliver: bool,
-    },
+    Press(Press),
     Release,
     /// Le raccourci de nouveau enfoncé, son relâchement perdu (répétition des
     /// touches coupée).
-    PressAgain,
+    PressAgain(Option<Box<AppProfile>>),
     Update(Box<DictationSettings>, Option<String>),
     /// Un modèle a été téléchargé ou supprimé.
     ModelsChanged,
     Quit,
+}
+
+/// Un appui.
+#[derive(Debug, Clone, PartialEq)]
+struct Press {
+    /// Son texte sera à taper.
+    to_deliver: bool,
+    /// Profil de l'application active, à la place des réglages en cours.
+    profile: Option<Box<AppProfile>>,
 }
 
 /// Dictée dans son propre thread : [`Dictation::press`] à l'appui du
@@ -320,12 +347,21 @@ impl Dictation {
 
     /// Appui dont le texte est seulement rendu.
     pub fn press(&self) {
-        let _ = self.tx.send(Cmd::Press { to_deliver: false });
+        self.send_press(false, None);
     }
 
-    /// Appui dont le texte est à taper ([`Outcome::to_deliver`]).
-    pub fn press_to_deliver(&self) {
-        let _ = self.tx.send(Cmd::Press { to_deliver: true });
+    /// Appui dont le texte est à taper ([`Outcome::deliver`]), sous
+    /// `profile` s'il y en a un.
+    pub fn press_to_deliver(&self, profile: Option<AppProfile>) {
+        self.send_press(true, profile);
+    }
+
+    fn send_press(&self, to_deliver: bool, profile: Option<AppProfile>) {
+        let profile = profile.map(Box::new);
+        let _ = self.tx.send(Cmd::Press(Press {
+            to_deliver,
+            profile,
+        }));
     }
 
     pub fn release(&self) {
@@ -334,8 +370,8 @@ impl Dictation {
 
     /// Le raccourci de nouveau enfoncé sans relâchement vu : il arrête
     /// l'écoute, ou en ouvre une en mains libres.
-    pub fn press_again(&self) {
-        let _ = self.tx.send(Cmd::PressAgain);
+    pub fn press_again(&self, profile: Option<AppProfile>) {
+        let _ = self.tx.send(Cmd::PressAgain(profile.map(Box::new)));
     }
 
     /// Nouveaux réglages ou nouvelle clé (appliqués après l'appui en cours) ;
@@ -404,24 +440,27 @@ struct Listening {
     to_deliver: bool,
     /// Mains libres : ce qui arrête l'écoute.
     hands_free: Option<HandsFree>,
+    /// Profil de cet appui, et les réglages à reprendre après lui.
+    profile: Option<String>,
+    base: Option<Box<DictationSettings>>,
 }
 
 /// Appuis reçus pendant qu'un autre s'achève.
 #[derive(Default)]
 struct Waiting {
-    /// Celui qui est encore tenu : à taper, ou à montrer.
-    held: Option<bool>,
+    /// Celui qui est encore tenu.
+    held: Option<Press>,
     /// Un appui complet est passé sans être écouté.
     lost: bool,
 }
 
 impl Waiting {
-    fn press(&mut self, to_deliver: bool, hands_free: bool) {
+    fn press(&mut self, press: Press, hands_free: bool) {
         // Mains libres : un second appui annule celui qui attendait.
         if hands_free && self.held.take().is_some() {
             self.lost = true;
         } else {
-            self.held = Some(to_deliver);
+            self.held = Some(press);
         }
     }
 
@@ -434,12 +473,25 @@ impl Waiting {
 }
 
 /// Ce qu'une commande du raccourci ou du bouton veut dire : en mains libres,
-/// seuls les appuis comptent.
-fn heard(cmd: Cmd, hands_free: bool) -> Option<Cmd> {
+/// seuls les appuis comptent. Sans écoute en cours (`listening`), le profil
+/// de l'appui dit sa façon de dicter.
+fn heard(cmd: Cmd, hands_free: bool, listening: bool) -> Option<Cmd> {
     match cmd {
         Cmd::Release if hands_free => None,
-        Cmd::PressAgain if hands_free => Some(Cmd::Press { to_deliver: true }),
-        Cmd::PressAgain => Some(Cmd::Release),
+        Cmd::PressAgain(profile) => {
+            let hands_free = match &profile {
+                Some(p) if !listening => p.settings.trigger == DictationTrigger::HandsFree,
+                _ => hands_free,
+            };
+            Some(if hands_free {
+                Cmd::Press(Press {
+                    to_deliver: true,
+                    profile,
+                })
+            } else {
+                Cmd::Release
+            })
+        }
         cmd => Some(cmd),
     }
 }
@@ -601,14 +653,15 @@ impl Worker {
             let wait = if listening.is_some() { TICK } else { IDLE_TICK };
             let hands_free = self.settings.trigger == DictationTrigger::HandsFree;
             let received = match rx.recv_timeout(wait) {
-                Ok(cmd) => heard(cmd, hands_free).ok_or(mpsc::RecvTimeoutError::Timeout),
+                Ok(cmd) => heard(cmd, hands_free, listening.is_some())
+                    .ok_or(mpsc::RecvTimeoutError::Timeout),
                 Err(e) => Err(e),
             };
             match received {
                 Ok(Cmd::Update(settings, key)) => pending = Some((*settings, key)),
                 Ok(Cmd::ModelsChanged) => models_changed = true,
-                Ok(Cmd::Press { to_deliver }) => match &mut listening {
-                    None => listening = self.press(to_deliver),
+                Ok(Cmd::Press(press)) => match &mut listening {
+                    None => listening = self.press(press),
                     // Mains libres : le second appui arrête.
                     Some(l) if l.hands_free.is_some() && l.released_at.is_none() => {
                         l.released_at = Some(Instant::now());
@@ -618,12 +671,12 @@ impl Worker {
                     Some(l)
                         if l.hands_free.is_none()
                             && l.released_at.is_some()
-                            && l.to_deliver == to_deliver =>
+                            && l.to_deliver == press.to_deliver =>
                     {
                         l.released_at = None;
                     }
                     // L'autre façon de dicter : après celui-ci.
-                    Some(l) if l.released_at.is_some() => waiting.press(to_deliver, hands_free),
+                    Some(l) if l.released_at.is_some() => waiting.press(press, hands_free),
                     Some(_) => {}
                 },
                 Ok(Cmd::Release) => {
@@ -642,7 +695,7 @@ impl Worker {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 // Déjà traduit par `heard`.
-                Ok(Cmd::PressAgain) => {}
+                Ok(Cmd::PressAgain(_)) => {}
             }
             if let Some(l) = &mut listening {
                 self.pump(l);
@@ -657,13 +710,13 @@ impl Worker {
                     let l = listening.take().expect("appui en cours");
                     self.finish(l);
                     // Appuis arrivés pendant la reconnaissance.
-                    for cmd in rx.try_iter().filter_map(|c| heard(c, hands_free)) {
+                    for cmd in rx.try_iter().filter_map(|c| heard(c, hands_free, false)) {
                         match cmd {
-                            Cmd::Press { to_deliver } => waiting.press(to_deliver, hands_free),
+                            Cmd::Press(press) => waiting.press(press, hands_free),
                             Cmd::Release => {
                                 waiting.release();
                             }
-                            Cmd::PressAgain => {}
+                            Cmd::PressAgain(_) => {}
                             Cmd::Update(settings, key) => pending = Some((*settings, key)),
                             Cmd::ModelsChanged => models_changed = true,
                             Cmd::Quit => return,
@@ -678,11 +731,11 @@ impl Worker {
                             tr!("dictation.press_ignored").into(),
                         ));
                     }
-                    if let Some(to_deliver) = held {
+                    if let Some(press) = held {
                         self.send(DictationEvent::Notice(
                             tr!("dictation.start_of_the_press_lost_the").into(),
                         ));
-                        listening = self.press(to_deliver);
+                        listening = self.press(press);
                     }
                 }
             } else {
@@ -705,7 +758,35 @@ impl Worker {
         }
     }
 
-    fn press(&mut self, to_deliver: bool) -> Option<Listening> {
+    /// Appui sous le profil de l'application, s'il en a un : les réglages
+    /// reviennent après l'énoncé.
+    fn press(&mut self, press: Press) -> Option<Listening> {
+        let worn = press.profile.map(|p| (p.name, self.wear(p.settings)));
+        let listening = self.listen_for(press.to_deliver);
+        match (listening, worn) {
+            (Some(mut l), Some((name, base))) => {
+                (l.profile, l.base) = (Some(name), Some(Box::new(base)));
+                Some(l)
+            }
+            (None, Some((_, base))) => {
+                self.settings = base;
+                None
+            }
+            (listening, None) => listening,
+        }
+    }
+
+    /// Prend les réglages d'un profil et rend ceux qu'il remplace. Le moteur
+    /// d'écoute et ses relais restent : en charger un autre mangerait le
+    /// début de la phrase.
+    fn wear(&mut self, mut next: DictationSettings) -> DictationSettings {
+        next.listen.clone_from(&self.settings.listen);
+        next.relays.clone_from(&self.settings.relays);
+        next.per_app.clone_from(&self.settings.per_app);
+        std::mem::replace(&mut self.settings, next)
+    }
+
+    fn listen_for(&mut self, to_deliver: bool) -> Option<Listening> {
         if let Primary::None(reason) = &self.primary {
             self.send(DictationEvent::Failed(reason.clone()));
             return None;
@@ -731,6 +812,7 @@ impl Worker {
             // La connexion s'ouvre pendant que le micro démarre.
             Primary::Gemini(stt, rx) => {
                 rx.try_iter().for_each(drop);
+                stt.set_session(gemini_languages(&lang), self.settings.smart);
                 stt.begin();
             }
             Primary::Local(engine) => match engine.start(&lang) {
@@ -776,6 +858,8 @@ impl Worker {
             last_level: opened,
             to_deliver,
             hands_free,
+            profile: None,
+            base: None,
         })
     }
 
@@ -845,7 +929,16 @@ impl Worker {
         }
     }
 
+    /// Fin de l'énoncé, puis retour aux réglages qu'un profil remplaçait.
     fn finish(&mut self, mut l: Listening) {
+        let base = l.base.take();
+        self.deliver(l);
+        if let Some(base) = base {
+            self.settings = *base;
+        }
+    }
+
+    fn deliver(&mut self, mut l: Listening) {
         let _ = lock(&self.pw).stop_dictation_mic();
         self.pump(&mut l);
         let released = l.released_at.unwrap_or_else(Instant::now);
@@ -911,6 +1004,7 @@ impl Worker {
             translation,
             mic_delay: l.first_sound,
             deliver: l.to_deliver.then_some(self.settings.output),
+            profile: l.profile.take(),
         }));
     }
 
@@ -1065,31 +1159,90 @@ mod tests {
     fn a_press_made_while_recognizing_is_not_lost_in_silence() {
         let mut waiting = Waiting::default();
         assert!(!waiting.release());
-        waiting.press(true, false);
+        let press = |to_deliver| Press {
+            to_deliver,
+            profile: None,
+        };
+        waiting.press(press(true), false);
         assert!(waiting.release() && waiting.lost);
-        waiting.press(false, false);
-        assert_eq!(waiting.held, Some(false));
+        waiting.press(press(false), false);
+        assert_eq!(waiting.held, Some(press(false)));
         // Mains libres : un second appui annule celui qui attendait.
         let mut waiting = Waiting::default();
-        waiting.press(true, true);
-        waiting.press(true, true);
+        waiting.press(press(true), true);
+        waiting.press(press(true), true);
         assert!(waiting.held.is_none() && waiting.lost);
     }
 
     #[test]
     fn hands_free_only_counts_presses() {
-        assert!(heard(Cmd::Release, true).is_none());
-        assert!(matches!(heard(Cmd::Release, false), Some(Cmd::Release)));
+        assert!(heard(Cmd::Release, true, true).is_none());
         assert!(matches!(
-            heard(Cmd::PressAgain, true),
-            Some(Cmd::Press { to_deliver: true })
+            heard(Cmd::Release, false, true),
+            Some(Cmd::Release)
         ));
-        assert!(matches!(heard(Cmd::PressAgain, false), Some(Cmd::Release)));
-        let press = Cmd::Press { to_deliver: false };
+        let again = || Cmd::PressAgain(None);
         assert!(matches!(
-            heard(press, true),
-            Some(Cmd::Press { to_deliver: false })
+            heard(again(), true, true),
+            Some(Cmd::Press(Press {
+                to_deliver: true,
+                ..
+            }))
         ));
+        assert!(matches!(heard(again(), false, true), Some(Cmd::Release)));
+        let press = Cmd::Press(Press {
+            to_deliver: false,
+            profile: None,
+        });
+        assert!(matches!(
+            heard(press, true, false),
+            Some(Cmd::Press(Press {
+                to_deliver: false,
+                ..
+            }))
+        ));
+        // Au repos, le profil de l'appui dit sa façon de dicter ; pendant une
+        // écoute, c'est celle qui a commencé.
+        let cfg = AppConfig::default();
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
+        let mut settings = DictationSettings::new(&cfg, &chain);
+        settings.trigger = DictationTrigger::HandsFree;
+        let profile = || {
+            Cmd::PressAgain(Some(Box::new(AppProfile {
+                name: "Mail".into(),
+                apps: Vec::new(),
+                settings: settings.clone(),
+            })))
+        };
+        assert!(matches!(
+            heard(profile(), false, false),
+            Some(Cmd::Press(_))
+        ));
+        assert!(matches!(heard(profile(), false, true), Some(Cmd::Release)));
+    }
+
+    /// L'application dit le profil ; un profil qui corrige avec Gemini fait
+    /// demander la clé.
+    #[test]
+    fn an_application_picks_its_profile() {
+        let cfg = AppConfig::default();
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
+        let mut settings = DictationSettings::new(&cfg, &chain);
+        settings.listen = None;
+        settings.relays.clear();
+        settings.correction = None;
+        assert!(!settings.uses_gemini());
+        let mut mail = settings.clone();
+        mail.listen = Some(Listener::Gemini("m".into()));
+        settings.per_app = vec![AppProfile {
+            name: "Mail".into(),
+            apps: vec!["thunderbird".into()],
+            settings: mail,
+        }];
+        let picked = settings.profile_for("thunderbird");
+        assert_eq!(picked.map(|p| p.name).as_deref(), Some("Mail"));
+        assert!(settings.profile_for("code").is_none());
+        assert!(settings.uses_gemini());
     }
 
     #[test]

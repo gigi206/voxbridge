@@ -101,6 +101,10 @@ enum Cmd {
     Stop,
     /// Dictée : nouvelle liste de mots.
     Vocabulary(Vec<String>),
+    Session {
+        languages: Vec<String>,
+        smart: bool,
+    },
 }
 
 /// Session de transcription dans son propre thread (runtime tokio).
@@ -144,6 +148,12 @@ impl GeminiStt {
     /// Dictée : la liste de mots a changé, pour le prochain appui.
     pub fn set_vocabulary(&self, words: Vec<String>) {
         let _ = self.tx.send(Cmd::Vocabulary(words));
+    }
+
+    /// Langues et mise en forme de la dictée, à dire avant [`Self::begin`] :
+    /// un changement ouvre une nouvelle connexion.
+    pub fn set_session(&self, languages: Vec<String>, smart: bool) {
+        let _ = self.tx.send(Cmd::Session { languages, smart });
     }
 
     /// Sous-titres, arrêt : le texte à l'écran arrive en phrase finie, puis
@@ -295,6 +305,7 @@ impl Worker {
                     Some(Cmd::Begin) => self.on_begin().await,
                     Some(Cmd::End) => self.on_end().await,
                     Some(Cmd::Vocabulary(words)) => self.on_vocabulary(words),
+                    Some(Cmd::Session { languages, smart }) => self.on_session(languages, smart),
                     Some(Cmd::Finish) => {
                         self.flush();
                         break;
@@ -809,6 +820,14 @@ impl Worker {
 
     /// Connexion perdue : dictée → l'énoncé en cours échoue ; sous-titres →
     /// reconnexion, l'audio de l'énoncé en cours est renvoyé.
+    fn on_session(&mut self, languages: Vec<String>, smart: bool) {
+        if languages != self.config.languages || smart != self.config.smart {
+            self.config.languages = languages;
+            self.config.smart = smart;
+            self.stale = true;
+        }
+    }
+
     fn on_vocabulary(&mut self, words: Vec<String>) {
         // La liste retirée, redonnée par les réglages, ne repart pas.
         let known = !words.is_empty() && (words == self.refused_words || words == self.dropped);
@@ -1058,6 +1077,13 @@ mod tests {
         // Une autre liste repart, à la prochaine connexion.
         worker.on_vocabulary(vec!["Ibiki".into()]);
         assert!(worker.stale);
+        // Même langue : la connexion reste ; une autre en ouvre une.
+        worker.stale = false;
+        let (languages, smart) = (worker.config.languages.clone(), worker.config.smart);
+        worker.on_session(languages, smart);
+        assert!(!worker.stale);
+        worker.on_session(vec!["de-DE".into()], smart);
+        assert!(worker.stale && worker.config.languages == ["de-DE"]);
     }
 
     /// Refus au premier son, après `setupComplete` : le son de l'appui repart

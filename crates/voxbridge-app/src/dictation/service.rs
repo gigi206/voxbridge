@@ -14,7 +14,9 @@ use crate::flows::SharedPw;
 use crate::i18n::tr;
 
 use super::portal::{Portal, PortalEvent};
-use super::{Dictation, DictationEvent, DictationSettings, TranslationResult, join_within};
+use super::{
+    AppProfile, Dictation, DictationEvent, DictationSettings, TranslationResult, focus, join_within,
+};
 
 /// Événement montré par la fenêtre.
 #[derive(Debug, Clone, PartialEq)]
@@ -220,6 +222,15 @@ impl TypingNotice {
     }
 }
 
+/// Le profil de l'application active. Le bus n'est lu que si une application
+/// a un profil.
+fn profile_here(settings: &DictationSettings) -> Option<AppProfile> {
+    if settings.per_app.is_empty() {
+        return None;
+    }
+    settings.profile_for(&focus::active()?)
+}
+
 fn run(
     pw: SharedPw,
     settings: DictationSettings,
@@ -233,7 +244,7 @@ fn run(
         let _ = events.send(event);
         notify();
     };
-    let mut hands_free = settings.trigger == DictationTrigger::HandsFree;
+    let mut current = settings.clone();
     let dictation = start_dictation(&pw, settings, key, tx);
     let (ptx, prx) = mpsc::channel();
     forward(prx, tx.clone(), Msg::Portal);
@@ -264,7 +275,7 @@ fn run(
             Msg::TrialRelease => dictation.release(),
             Msg::Authorize => portal.authorize(),
             Msg::Reconfigure(settings, key) => {
-                hands_free = settings.trigger == DictationTrigger::HandsFree;
+                current = (*settings).clone();
                 dictation.update(*settings, key);
             }
             Msg::ModelsChanged => dictation.models_changed(),
@@ -273,15 +284,19 @@ fn run(
                 match &event {
                     PortalEvent::Pressed => {
                         notice.pressed();
-                        dictation.press_to_deliver();
+                        dictation.press_to_deliver(profile_here(&current));
                     }
                     PortalEvent::Released => dictation.release(),
                     PortalEvent::PressedAgain => {
+                        let profile = profile_here(&current);
                         // Sinon c'est un relâchement : rien ne commence.
-                        if hands_free {
+                        let trigger = profile
+                            .as_ref()
+                            .map_or(current.trigger, |p| p.settings.trigger);
+                        if trigger == DictationTrigger::HandsFree {
                             notice.pressed();
                         }
-                        dictation.press_again();
+                        dictation.press_again(profile);
                     }
                     PortalEvent::TypeFailed { .. } => {
                         if let Some(order) = notice.typing_lost_text() {
@@ -364,6 +379,7 @@ mod tests {
             translation: TranslationResult::NotAsked,
             mic_delay: None,
             deliver,
+            profile: None,
         })
     }
 

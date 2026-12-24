@@ -304,6 +304,8 @@ pub const NAME_MAX: usize = 40;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
     pub name: String,
+    /// Applications où la dictée prend ce profil ([`Profiles::assign`]).
+    pub apps: Vec<String>,
     choices: toml::Table,
 }
 
@@ -332,6 +334,7 @@ impl Profile {
         );
         Ok(Self {
             name: name.to_owned(),
+            apps: Vec::new(),
             choices,
         })
     }
@@ -436,12 +439,24 @@ impl Profiles {
         self.list(activity).iter().find(|p| p.name == name)
     }
 
-    /// Ajoute `profile`, ou remplace celui du même nom à sa place.
+    /// Ajoute `profile`, ou remplace les réglages de celui du même nom (ses
+    /// applications restent).
     pub fn put(&mut self, activity: Activity, profile: Profile) {
         let list = &mut self.lists[at(activity)];
         match list.iter_mut().find(|p| p.name == profile.name) {
-            Some(slot) => *slot = profile,
+            Some(slot) => slot.choices = profile.choices,
             None => list.push(profile),
+        }
+    }
+
+    /// Donne `app` au profil `to` de `activity`, ou à aucun : une
+    /// application n'en a qu'un.
+    pub fn assign(&mut self, activity: Activity, app: &str, to: Option<&str>) {
+        for p in &mut self.lists[at(activity)] {
+            p.apps.retain(|a| a != app);
+            if to == Some(p.name.as_str()) {
+                p.apps.push(app.to_owned());
+            }
         }
     }
 
@@ -492,6 +507,10 @@ pub fn profiles_to_text(profiles: &Profiles) -> Result<String, toml::ser::Error>
             .map(|p| {
                 let mut entry = toml::Table::new();
                 entry.insert("name".to_owned(), toml::Value::String(p.name.clone()));
+                if !p.apps.is_empty() {
+                    let apps = p.apps.iter().cloned().map(toml::Value::String);
+                    entry.insert("apps".to_owned(), toml::Value::Array(apps.collect()));
+                }
                 entry.extend(p.choices.clone());
                 toml::Value::Table(entry)
             })
@@ -532,12 +551,21 @@ pub fn profiles_from_text(text: &str) -> Result<Profiles, toml::de::Error> {
                 .map(String::deserialize)
                 .transpose()?
                 .unwrap_or_default();
+            let apps = choices
+                .remove("apps")
+                .map(Vec::<String>::deserialize)
+                .transpose()?
+                .unwrap_or_default();
             // Un nom vide ou en double (fichier retouché) : la première entrée.
             if name.trim().is_empty() || list.iter().any(|p| p.name == name) {
                 profiles.skipped[at(activity)].push(written);
                 continue;
             }
-            list.push(Profile { name, choices });
+            list.push(Profile {
+                name,
+                apps,
+                choices,
+            });
         }
     }
     profiles.unknown = table;
@@ -1096,6 +1124,37 @@ mod tests {
         assert!(profiles_from_text(&later).unwrap().newer());
         assert_eq!(profiles_from_text("").unwrap(), Profiles::default());
         assert!(profiles_from_text("reading = 3").is_err());
+    }
+
+    /// Une application n'a qu'un profil ; elle le suit quand il change de nom
+    /// ou de réglages, et s'en va avec lui.
+    #[test]
+    fn an_application_follows_its_profile() {
+        let (cfg, chains) = (AppConfig::default(), Chains::default());
+        let dictation = Activity::Dictation;
+        let mut profiles = Profiles::default();
+        for name in ["Mail", "Code"] {
+            let profile = Profile::capture(name, dictation, &cfg, &chains).unwrap();
+            profiles.put(dictation, profile);
+        }
+        let apps = |p: &Profiles, name| p.get(dictation, name).unwrap().apps.clone();
+        profiles.assign(dictation, "thunderbird", Some("Mail"));
+        profiles.assign(dictation, "code", Some("Mail"));
+        profiles.assign(dictation, "code", Some("Code"));
+        assert_eq!(apps(&profiles, "Mail"), ["thunderbird"]);
+        assert_eq!(apps(&profiles, "Code"), ["code"]);
+        // Le profil quitté est repris : ses applications restent.
+        let again = Profile::capture("Code", dictation, &cfg, &chains).unwrap();
+        profiles.put(dictation, again);
+        profiles.rename(dictation, "Code", "Programme");
+        let text = profiles_to_text(&profiles).unwrap();
+        let read = profiles_from_text(&text).unwrap();
+        assert_eq!(apps(&read, "Programme"), ["code"], "{text}");
+        assert_eq!(read, profiles);
+        profiles.assign(dictation, "code", None);
+        assert!(apps(&profiles, "Programme").is_empty());
+        profiles.remove(dictation, "Mail");
+        assert!(!profiles_to_text(&profiles).unwrap().contains("apps"));
     }
 
     #[test]

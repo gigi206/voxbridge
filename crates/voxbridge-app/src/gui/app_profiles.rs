@@ -1,0 +1,122 @@
+//! Dictée : le profil de chaque application. Au raccourci, la dictée prend
+//! celui de l'application active ([`crate::dictation::focus`]).
+
+use eframe::egui::{self, Ui};
+use voxbridge_core::catalog::{self, Activity};
+use voxbridge_core::config::DictationOutput;
+
+use super::VoxApp;
+use crate::dictation::{AppProfile, DictationSettings, focus};
+use crate::i18n::tr;
+use crate::icons;
+use crate::kit::{self, Button};
+
+const ACTIVITY: Activity = Activity::Dictation;
+const POPUP_WIDTH: f32 = 290.0;
+
+impl VoxApp {
+    /// Les réglages que la dictée fait tourner : ceux de la page, et les
+    /// profils que des applications prennent.
+    pub(super) fn running_dictation_settings(&self) -> DictationSettings {
+        let mut settings = DictationSettings::new(&self.cfg, &self.chain(ACTIVITY));
+        let profiles = self.profiles.for_apps(ACTIVITY, &self.cfg, &self.stored);
+        settings.per_app = profiles
+            .into_iter()
+            .map(|(name, apps, s)| {
+                let chain = catalog::chain_of(&s.cfg, &s.chains, ACTIVITY);
+                AppProfile {
+                    name: name.to_owned(),
+                    apps: apps.to_vec(),
+                    settings: DictationSettings::new(&s.cfg, &chain),
+                }
+            })
+            .collect();
+        settings
+    }
+
+    /// La frappe peut servir : la page la demande, ou le profil d'une
+    /// application.
+    pub(super) fn dictation_may_type(&self) -> bool {
+        let typing = |output| output == DictationOutput::Type;
+        typing(self.cfg.dictation.output)
+            || self
+                .profiles
+                .for_apps(ACTIVITY, &self.cfg, &self.stored)
+                .iter()
+                .any(|(_, _, s)| typing(s.cfg.dictation.output))
+    }
+
+    pub(super) fn app_profiles_section(&mut self, ui: &mut Ui) {
+        ui.add_space(26.0);
+        let sub = tr!("dictation_page.the_shortcut_takes_the_profile");
+        kit::section(ui, tr!("dictation_page.by_application"), sub);
+        ui.add_space(12.0);
+        let names: Vec<String> = self
+            .profiles
+            .names(ACTIVITY, &self.stored)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if names.is_empty() {
+            kit::hint(ui, tr!("dictation_page.create_a_profile_for_apps"));
+            return;
+        }
+        let locked = self.profiles.locked.is_some();
+        // L'application cochée ou décochée, et le profil qu'elle prend.
+        let mut assigned: Option<(String, Option<String>)> = None;
+        kit::group(ui, |ui| {
+            for (n, name) in names.iter().enumerate() {
+                if n > 0 {
+                    kit::divider(ui);
+                }
+                let apps = self.profiles.apps(ACTIVITY, name);
+                let sub = if apps.is_empty() {
+                    tr!("dictation_page.no_application_yet").to_owned()
+                } else {
+                    apps.join(", ")
+                };
+                let readable = self.profiles.unreadable(ACTIVITY, name).is_none();
+                let seen = &mut self.dictation.open_apps;
+                kit::row(ui, icons::SLIDERS_HORIZONTAL, name, &sub, 180.0, |ui| {
+                    let label = tr!("dictation_page.applications");
+                    let enabled = !locked && readable;
+                    let button = kit::button(ui, icons::APP_WINDOW, label, Button::Small, enabled);
+                    if button.clicked() {
+                        *seen = focus::open();
+                    }
+                    kit::popup(&button, egui::RectAlign::BOTTOM_END, POPUP_WIDTH, |ui| {
+                        let hint = tr!("dictation_page.check_those_that_take_it");
+                        kit::popup_title(ui, label, hint);
+                        ui.add_space(4.0);
+                        // Les ouvertes, et celles déjà choisies.
+                        let mut list = seen.clone();
+                        list.extend(apps.iter().filter(|a| !seen.contains(a)).cloned());
+                        list.sort_by_key(|a| a.to_lowercase());
+                        if list.is_empty() {
+                            kit::hint(ui, tr!("dictation_page.no_application_recognized"));
+                        }
+                        for app in &list {
+                            let mine = apps.contains(app);
+                            let other = names.iter().find(|other| {
+                                *other != name && self.profiles.apps(ACTIVITY, other).contains(app)
+                            });
+                            let detail = other.map_or_else(String::new, |profile| {
+                                tr!("dictation_page.in_profile")
+                            });
+                            if kit::check(ui, mine, app, &detail, true).clicked() {
+                                let to = (!mine).then(|| name.clone());
+                                assigned = Some((app.clone(), to));
+                            }
+                        }
+                    });
+                });
+            }
+        });
+        if let Some((app, to)) = assigned {
+            let done =
+                self.profiles
+                    .assign_app(ACTIVITY, &app, to.as_deref(), &self.cfg, &self.stored);
+            self.profile_result(ACTIVITY, done);
+        }
+    }
+}

@@ -168,7 +168,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
                 match event {
                     PortalEvent::Pressed => d.press(),
                     PortalEvent::Released => d.release(),
-                    PortalEvent::PressedAgain => d.press_again(),
+                    PortalEvent::PressedAgain => d.press_again(None),
                     other => println!("[{at:6.2}] portail : {other:?}"),
                 }
             }
@@ -266,7 +266,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
         if pressed {
             dictation.press();
         } else {
-            dictation.press_again();
+            dictation.press_again(None);
         }
     }
     // Mains libres : l'écoute a pu s'arrêter seule, un appui en rouvrirait une.

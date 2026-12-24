@@ -224,7 +224,7 @@ impl VoxApp {
         self.write()
     }
 
-    fn profile_result(&mut self, activity: Activity, done: Result<(), String>) {
+    pub(super) fn profile_result(&mut self, activity: Activity, done: Result<(), String>) {
         self.profile_ui.error = done.err().map(|e| (activity, e));
     }
 

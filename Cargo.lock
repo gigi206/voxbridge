@@ -5612,6 +5612,7 @@ dependencies = [
  "voxbridge-sherpa",
  "winit",
  "x11rb",
+ "zbus",
  "zbus-secret-service-keyring-store",
 ]
 
