@@ -30,7 +30,8 @@ use crate::config::Lang;
 use crate::llama;
 use crate::stt::SttEvent;
 use crate::text::{
-    common_start, ends_sentence, join, sentence_ends, units, without_last_unit, word_count,
+    bare_end, common_start, ends_sentence, join, sentence_ends, units, without_last_unit,
+    word_count,
 };
 
 /// Fichier du modèle (dépôt `tencent/Hy-MT3-1.8B-GGUF`), sa taille et son
@@ -249,6 +250,8 @@ struct Segment {
 
 impl Segment {
     fn reset_tail(&mut self) {
+        // La fin demandée ne vaut plus : sa traduction en route sera refusée.
+        self.tail.clear();
         self.tail_tr.clear();
         self.tail_words = 0;
         self.prev_tr.clear();
@@ -261,7 +264,14 @@ impl Segment {
         for sentence in &self.frozen {
             // Une espace entre deux phrases, ou aucune (chinois, japonais).
             let rest = text[covered..].trim_start();
-            if !rest.starts_with(sentence.as_str()) {
+            let Some(after) = rest.strip_prefix(sentence.as_str()) else {
+                break;
+            };
+            // Elle doit s'arrêter là : « It costs 3. » n'est pas la phrase de
+            // « It costs 3.5 million. ».
+            let whole = after.chars().next().is_none_or(char::is_whitespace)
+                || bare_end(sentence).ends_with(['。', '？', '！', '，', '、']);
+            if !whole {
                 break;
             }
             covered = text.len() - rest.len() + sentence.len();
@@ -407,6 +417,14 @@ impl Streaming {
             prefix: String::new(),
         });
         s.reset_tail();
+        self.forget_tail(id);
+    }
+
+    /// La fin ouverte en attente pour ce segment est périmée.
+    fn forget_tail(&mut self, id: u64) {
+        if self.tail.as_ref().is_some_and(|(t, _)| *t == id) {
+            self.tail = None;
+        }
     }
 
     fn partial(&mut self, id: u64, text: &str) {
@@ -421,7 +439,9 @@ impl Streaming {
             self.jobs
                 .retain(|j| j.segment != id || !matches!(j.kind, JobKind::Frozen(n) if n >= keep));
             s.reset_tail();
+            self.forget_tail(id);
         }
+        let s = &self.segments[&id];
         let (_, covered) = s.kept(text);
         let rest = text[covered..].trim().to_owned();
         let all = ends_sentence(&rest);
@@ -462,9 +482,7 @@ impl Streaming {
     }
 
     fn finish(&mut self, id: u64, text: &str, span: (Option<f64>, Option<f64>, bool)) {
-        if self.tail.as_ref().is_some_and(|(t, _)| *t == id) {
-            self.tail = None;
-        }
+        self.forget_tail(id);
         let s = self.segments.entry(id).or_default();
         s.source = text.to_owned();
         if s.last.is_some() {
@@ -632,6 +650,37 @@ mod tests {
     }
 
     /// Sans fin de phrase : coupé après une virgule chinoise, ou d'office.
+    /// Figée sa phrase, une fin ouverte en attente ou en route ne vaut plus :
+    /// sinon l'écran montrerait le début de la phrase après elle.
+    #[test]
+    fn an_open_end_is_dropped_once_its_sentence_is_frozen() {
+        let mut s = Streaming::new();
+        s.push(partial(1, "The sons of the old"));
+        s.push(partial(1, "The sons of the old king left. They"));
+        let job = s.next_job().unwrap();
+        assert_eq!(job.kind, JobKind::Frozen(0));
+        assert!(s.idle(), "la fin ouverte périmée est partie");
+        s.push(partial(2, "We will see you"));
+        let tail = std::iter::from_fn(|| s.next_job())
+            .find(|j| j.kind == JobKind::Tail)
+            .unwrap();
+        s.push(partial(2, "We will see you soon. Bye"));
+        assert!(s.done(&tail, "Nous verrons".into()).is_empty());
+    }
+
+    /// Un point en fin de texte en cours peut être celui d'un nombre pas
+    /// encore fini : la phrase figée est reprise entière.
+    #[test]
+    fn a_number_cut_at_its_point_is_translated_whole() {
+        let mut s = Streaming::new();
+        s.push(partial(1, "It costs 3."));
+        s.push(partial(1, "It costs 3.5 million dollars."));
+        let texts: Vec<String> = std::iter::from_fn(|| s.next_job())
+            .map(|j| j.text)
+            .collect();
+        assert_eq!(texts, ["It costs 3.5 million dollars."]);
+    }
+
     #[test]
     fn text_without_spaces_is_still_cut() {
         for (text, longest) in [

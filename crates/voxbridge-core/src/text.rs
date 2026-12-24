@@ -118,13 +118,36 @@ pub fn bare_end(text: &str) -> &str {
 
 /// `text` finit une phrase.
 pub fn ends_sentence(text: &str) -> bool {
-    bare_end(text).ends_with(terminal)
+    let bare = bare_end(text);
+    bare.ends_with(terminal) && !(bare.ends_with('.') && abbreviates(bare, bare.len() - 1))
+}
+
+/// Titres écrits avec un point, devant un nom. Liste courte : un mot qui
+/// finit aussi des phrases (« No. ») n'y a pas sa place.
+const TITLES: [&str; 10] = [
+    "Mr", "Mrs", "Ms", "Dr", "Dra", "Prof", "Sr", "Sra", "St", "Sig",
+];
+
+/// Le point à l'octet `at` de `text` abrège ce qui le précède au lieu de finir
+/// la phrase : une initiale (« M. », « U.S. » ; pas le « I » anglais) ou un
+/// titre (« Dr. »).
+fn abbreviates(text: &str, at: usize) -> bool {
+    let word = text[..at]
+        .rsplit(|c: char| !c.is_alphabetic())
+        .next()
+        .unwrap_or_default();
+    let mut letters = word.chars();
+    match (letters.next(), letters.next()) {
+        (Some(c), None) => c.is_uppercase() && c != 'I',
+        _ => TITLES.contains(&word),
+    }
 }
 
 /// Où chaque phrase finie de `text` s'arrête (l'octet qui suit sa
 /// ponctuation, guillemets fermants compris). Une ponctuation latine n'en
-/// finit une que devant une espace ou à la fin (« 3.5 » n'en finit pas) ;
-/// chinoise ou japonaise, elle se suffit.
+/// finit une que devant une espace ou à la fin (« 3.5 » n'en finit pas), et un
+/// point ni après une initiale ou un titre, ni devant une minuscule
+/// (« etc. et ») ; chinoise ou japonaise, elle se suffit.
 pub fn sentence_ends(text: &str) -> Vec<usize> {
     let mut out = Vec::new();
     let mut chars = text.char_indices().peekable();
@@ -145,7 +168,9 @@ pub fn sentence_ends(text: &str) -> Vec<usize> {
             chars.next();
         }
         let wide = matches!(c, '。' | '？' | '！');
-        if wide || chars.peek().is_none_or(|(_, next)| next.is_whitespace()) {
+        let short = c == '.'
+            && (abbreviates(text, i) || text[end..].trim_start().starts_with(char::is_lowercase));
+        if wide || (!short && chars.peek().is_none_or(|(_, next)| next.is_whitespace())) {
             out.push(end);
         }
     }
@@ -226,6 +251,22 @@ mod tests {
         );
         assert_eq!(cut("今日は。明日は？"), ["今日は。", "明日は？", ""]);
         assert_eq!(cut("هل أنت هنا؟ نعم"), ["هل أنت هنا؟", "نعم"]);
+        // Un point qui abrège ne finit pas la phrase.
+        assert_eq!(
+            cut("M. Dupont est arrivé. Il part."),
+            ["M. Dupont est arrivé.", "Il part.", ""]
+        );
+        assert_eq!(
+            cut("I met Dr. Smith in the U.S. Army."),
+            ["I met Dr. Smith in the U.S. Army.", ""]
+        );
+        assert_eq!(
+            cut("Pommes, etc. et poires."),
+            ["Pommes, etc. et poires.", ""]
+        );
+        assert_eq!(cut("So do I. Then"), ["So do I.", "Then"]);
+        assert!(!ends_sentence("I met Dr.") && !ends_sentence("Appelle M."));
+        assert!(ends_sentence("Il dit non."));
         assert!(ends_sentence("यह ठीक है।"));
         assert!(!ends_sentence("the sons of"));
         assert_eq!(join("今日は。", "明日は"), "今日は。明日は");
