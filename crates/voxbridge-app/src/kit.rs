@@ -249,11 +249,12 @@ pub fn segmented_width(ui: &Ui, labels: &[&str]) -> f32 {
 
 /// Entrée de la barre latérale : icône, libellé, point rouge si l'activité
 /// tourne. Barre réduite (`rail`) : l'icône seule, le libellé en bulle, au
-/// survol comme au clavier.
+/// survol comme au clavier. `keys` : son raccourci, écrit dans la bulle.
 pub fn nav_item(
     ui: &mut Ui,
     icon: &str,
     label: &str,
+    keys: Option<&str>,
     selected: bool,
     live: bool,
     rail: bool,
@@ -299,12 +300,19 @@ pub fn nav_item(
     }
     ui.add_space(2.0);
     if !rail {
-        return resp;
+        return match keys {
+            Some(keys) => resp.on_hover_text(keys),
+            None => resp,
+        };
     }
+    let tip = match keys {
+        Some(keys) => format!("{label} ({keys})"),
+        None => label.to_owned(),
+    };
     if resp.has_focus() {
-        resp.show_tooltip_text(label);
+        resp.show_tooltip_text(tip.clone());
     }
-    resp.on_hover_text(label)
+    resp.on_hover_text(tip)
 }
 
 /// Message bordé de couleur (erreur : `p.live`, avertissement : `p.warn`).

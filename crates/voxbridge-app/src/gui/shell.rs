@@ -45,6 +45,55 @@ pub(super) enum Page {
     Welcome,
 }
 
+/// Pages de la barre latérale, de haut en bas : Alt+1 à Alt+9.
+const SIDEBAR: [Page; 9] = [
+    Page::Voice,
+    Page::App,
+    Page::Conversation,
+    Page::Dictation,
+    Page::Reading,
+    Page::Files,
+    Page::Workflows,
+    Page::Models,
+    Page::Settings,
+];
+
+/// La page demandée par Alt+chiffre. La touche physique compte : sur un
+/// clavier français, la rangée des chiffres donne « & é " » sans Maj. Alt et
+/// non Ctrl : Ctrl+« - » (la touche 6 d'un tel clavier) rapetisse l'affichage.
+fn page_asked(events: &[egui::Event]) -> Option<Page> {
+    const DIGITS: [egui::Key; 9] = [
+        egui::Key::Num1,
+        egui::Key::Num2,
+        egui::Key::Num3,
+        egui::Key::Num4,
+        egui::Key::Num5,
+        egui::Key::Num6,
+        egui::Key::Num7,
+        egui::Key::Num8,
+        egui::Key::Num9,
+    ];
+    events.iter().find_map(|event| match event {
+        egui::Event::Key {
+            key,
+            physical_key,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        } if modifiers.alt && !modifiers.command && !modifiers.ctrl && !modifiers.shift => {
+            let at = physical_key.unwrap_or(*key);
+            DIGITS.iter().position(|d| *d == at).map(|i| SIDEBAR[i])
+        }
+        _ => None,
+    })
+}
+
+/// Le raccourci d'une page, écrit.
+fn page_keys(page: Page) -> Option<String> {
+    let at = SIDEBAR.iter().position(|p| *p == page)?;
+    Some(format!("Alt+{}", at + 1))
+}
+
 impl Page {
     /// Nom de la page dans la barre latérale.
     pub(super) fn label(self) -> &'static str {
@@ -120,6 +169,12 @@ impl VoxApp {
     pub(super) fn sidebar_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, radius: u8) {
         let width = ctx.content_rect().width();
         let mut toggle = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B));
+        // Une question en attente bloque la souris : le clavier aussi.
+        if ctx.memory(|m| m.top_modal_layer().is_none())
+            && let Some(page) = ctx.input(|i| page_asked(&i.events))
+        {
+            self.page = page;
+        }
         let rail = rail_shown(self.cfg.interface.sidebar, width);
         egui::Panel::left("navigation")
             .exact_size(if rail { f32::from(RAIL_W) } else { SIDEBAR_W })
@@ -194,7 +249,18 @@ impl VoxApp {
         ];
         ui.add_space(4.0);
         for (page, icon, label, live) in items {
-            if kit::nav_item(ui, icon, label, self.page == page, live, rail).clicked() {
+            let keys = page_keys(page);
+            if kit::nav_item(
+                ui,
+                icon,
+                label,
+                keys.as_deref(),
+                self.page == page,
+                live,
+                rail,
+            )
+            .clicked()
+            {
                 self.page = page;
             }
         }
@@ -208,8 +274,16 @@ impl VoxApp {
             };
             let item = f32::from(RAIL_W - 2 * SIDE);
             ui.allocate_ui(egui::vec2(item, 40.0), |ui| {
-                toggle =
-                    kit::nav_item(ui, icons::SIDEBAR_SIMPLE, tip, false, false, true).clicked();
+                toggle = kit::nav_item(
+                    ui,
+                    icons::SIDEBAR_SIMPLE,
+                    tip,
+                    Some("Ctrl+B"),
+                    false,
+                    false,
+                    true,
+                )
+                .clicked();
             });
             ui.add_space(6.0);
             let bottom = [
@@ -217,7 +291,18 @@ impl VoxApp {
                 (Page::Models, icons::CUBE, Page::Models.label()),
             ];
             for (page, icon, label) in bottom {
-                if kit::nav_item(ui, icon, label, self.page == page, false, rail).clicked() {
+                let keys = page_keys(page);
+                if kit::nav_item(
+                    ui,
+                    icon,
+                    label,
+                    keys.as_deref(),
+                    self.page == page,
+                    false,
+                    rail,
+                )
+                .clicked()
+                {
                     self.page = page;
                 }
             }
@@ -818,6 +903,36 @@ fn toggled(choice: SidebarChoice, width: f32) -> SidebarChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Alt+chiffre suit la barre latérale, quel que soit le clavier ; avec
+    /// Ctrl ou Maj en plus, ce n'est plus lui.
+    #[test]
+    fn alt_and_a_digit_open_the_page_at_that_rank() {
+        let press = |key, physical_key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(physical_key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let alt = egui::Modifiers::ALT;
+        // Clavier français : la touche 4 donne une apostrophe.
+        let azerty = press(egui::Key::Quote, egui::Key::Num4, alt);
+        assert_eq!(page_asked(&[azerty]), Some(Page::Dictation));
+        let nine = press(egui::Key::Num9, egui::Key::Num9, alt);
+        assert_eq!(page_asked(&[nine]), Some(Page::Settings));
+        for modifiers in [
+            egui::Modifiers::NONE,
+            egui::Modifiers::COMMAND,
+            egui::Modifiers::ALT | egui::Modifiers::SHIFT,
+            egui::Modifiers::ALT | egui::Modifiers::CTRL,
+        ] {
+            let other = press(egui::Key::Num1, egui::Key::Num1, modifiers);
+            assert_eq!(page_asked(&[other]), None, "{modifiers:?}");
+        }
+        assert_eq!(page_keys(Page::Models).as_deref(), Some("Alt+8"));
+        assert_eq!(page_keys(Page::Welcome), None);
+    }
 
     #[test]
     fn the_sidebar_toggles_and_goes_back_to_automatic() {
