@@ -526,7 +526,7 @@ impl VoxApp {
             last_refresh: None,
             keys: {
                 let ctx = cc.egui_ctx.clone();
-                keys::KeyStore::new(secrets::lookup, move || wake(&ctx))
+                keys::KeyStore::new(secrets::lookup_unless, move || wake(&ctx))
             },
             seen_key_tail: None,
             service_key_changes: 0,

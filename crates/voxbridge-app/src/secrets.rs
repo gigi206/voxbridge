@@ -65,14 +65,18 @@ impl std::fmt::Display for Unreadable {
 /// Lit une clé. Peut attendre longtemps (trousseau verrouillé : mot de passe
 /// demandé) : jamais sur le fil de la fenêtre.
 pub fn lookup(id: &KeyId) -> Lookup {
-    let (user, env) = entry(id);
-    with_env(keyring_key(&user), env.and_then(env_key))
+    lookup_unless(id, None)
 }
 
-/// [`lookup`] sans lire le trousseau, dont on sait qu'il refusera (`refusal`) :
-/// seule la variable d'environnement peut donner la clé.
-pub fn lookup_refused(id: &KeyId, refusal: Unreadable) -> Lookup {
-    with_env(Err(refusal), entry(id).1.and_then(env_key))
+/// [`lookup`], sans relire un trousseau qui vient de refuser (`refused`) : seule
+/// la variable d'environnement peut alors donner la clé.
+pub fn lookup_unless(id: &KeyId, refused: Option<Unreadable>) -> Lookup {
+    let (user, env) = entry(id);
+    let read = match refused {
+        Some(refusal) => Err(refusal),
+        None => keyring_key(&user),
+    };
+    with_env(read, env.and_then(env_key))
 }
 
 /// Entrée du trousseau d'une clé, et la variable qui peut la remplacer.

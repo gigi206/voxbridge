@@ -134,6 +134,12 @@ impl DictationSettings {
                 .is_some_and(|c| matches!(c.pick.engine, EngineId::Gemini(_)))
     }
 
+    /// Passer à `next` lève la pause d'un quota de correction : le quota est
+    /// celui d'une clé et d'un modèle.
+    fn lifts_quota_pause(&self, next: &Self, key_changed: bool) -> bool {
+        key_changed || self.correction != next.correction
+    }
+
     /// Passer à `next` recharge le moteur d'écoute (le relais qui le
     /// remplace sans clé compris).
     pub fn reloads(&self, next: &Self) -> bool {
@@ -505,9 +511,7 @@ impl Worker {
 
     fn apply_update(&mut self, settings: DictationSettings, key: Option<String>) {
         let reload = self.settings.reloads(&settings) || key != self.key;
-        // Le quota est celui d'une clé et d'un modèle : l'un ou l'autre
-        // changé, la correction reprend.
-        if key != self.key || settings.correction != self.settings.correction {
+        if self.settings.lifts_quota_pause(&settings, key != self.key) {
             self.correction_paused = None;
         }
         self.settings = settings;
@@ -1043,6 +1047,23 @@ mod tests {
         assert_eq!(after.words, cfg.words.dictation);
         assert_ne!(before, after);
         assert!(!before.reloads(&after));
+    }
+
+    #[test]
+    fn a_new_key_or_correction_model_lifts_the_quota_pause() {
+        let cfg = AppConfig::default();
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
+        let before = DictationSettings::new(&cfg, &chain);
+        let mut after = before.clone();
+        assert!(!before.lifts_quota_pause(&after, false));
+        assert!(before.lifts_quota_pause(&after, true));
+        after.smart = !after.smart;
+        assert!(!before.lifts_quota_pause(&after, false));
+        after.correction = Some(Correction {
+            pick: Pick::new(EngineId::Gemini(GeminiFamily::Text), Some("autre".into())),
+            timeout: Duration::from_secs(3),
+        });
+        assert!(before.lifts_quota_pause(&after, false));
     }
 
     /// Les réglages suivent la chaîne de la dictée, pas le modèle de

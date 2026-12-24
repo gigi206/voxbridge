@@ -262,8 +262,7 @@ impl VoxApp {
                 let (stage, name) = (stage_name(step.slot), self.pick_name(&step.pick));
                 Some(match state {
                     Availability::Gpu => {
-                        let why = card_trouble(&step.pick.engine, self.cfg.hibiki.weights)
-                            .unwrap_or_default();
+                        let why = card_trouble(&step.pick.engine, self.cfg.hibiki.weights)?;
                         tr!("chain.pick_another_one")
                     }
                     Availability::Language if !validated => {

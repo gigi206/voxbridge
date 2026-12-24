@@ -12,7 +12,7 @@ use super::VoxApp;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
-use crate::secrets::{self, KeyId, KeySource, Lookup};
+use crate::secrets::{KeyId, KeySource, Lookup, Unreadable};
 
 /// Attente d'une lecture demandée (un trousseau ouvert répond en quelques
 /// millisecondes) : au-delà, la fenêtre continue sans la clé.
@@ -63,16 +63,17 @@ pub(super) struct KeyStore {
 
 impl KeyStore {
     /// `read` tourne dans un seul fil : une demande de mot de passe à la fois.
-    /// Ce fil n'est jamais attendu, même à la fermeture.
+    /// Ce fil n'est jamais attendu, même à la fermeture. Son second argument :
+    /// le refus qui vient d'être essuyé ([`crate::secrets::lookup_unless`]).
     pub fn new(
-        read: impl Fn(&KeyId) -> Lookup + Send + 'static,
+        read: impl Fn(&KeyId, Option<Unreadable>) -> Lookup + Send + 'static,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let (ask, asked) = mpsc::channel::<(KeyId, u64)>();
         let (answer, answers) = mpsc::channel();
         std::thread::spawn(move || {
             while let Ok((id, serial)) = asked.recv() {
-                let found = read(&id);
+                let found = read(&id, None);
                 let refused = match &found {
                     Err(e) if e.locked => Some(e.clone()),
                     _ => None,
@@ -84,7 +85,7 @@ impl KeyStore {
                 // sans rouvrir la fenêtre du mot de passe.
                 if let Some(refusal) = refused {
                     for (id, serial) in asked.try_iter() {
-                        let found = secrets::lookup_refused(&id, refusal.clone());
+                        let found = read(&id, Some(refusal.clone()));
                         let _ = answer.send((id, serial, found));
                     }
                 }
@@ -269,20 +270,24 @@ mod tests {
 
     fn unreadable(why: &str, locked: bool) -> Lookup {
         let why = why.to_owned();
-        Err(secrets::Unreadable { why, locked })
+        Err(Unreadable { why, locked })
     }
 
     fn found(key: &str) -> Lookup {
         Ok(Some((key.to_owned(), KeySource::Keyring)))
     }
 
-    /// Réserve dont chaque lecture répond `answer(clé, rang de la lecture)`.
+    /// Réserve dont chaque lecture répond `answer(clé, rang de la lecture)` ;
+    /// après un refus, il est répété sans compter de lecture.
     fn store(
         answer: impl Fn(&KeyId, usize) -> Lookup + Send + 'static,
     ) -> (KeyStore, Arc<AtomicUsize>) {
         let reads = Arc::new(AtomicUsize::new(0));
         let count = reads.clone();
-        let read = move |id: &KeyId| answer(id, count.fetch_add(1, Ordering::SeqCst));
+        let read = move |id: &KeyId, refused: Option<Unreadable>| match refused {
+            Some(refusal) => Err(refusal),
+            None => answer(id, count.fetch_add(1, Ordering::SeqCst)),
+        };
         (KeyStore::new(read, || {}), reads)
     }
 

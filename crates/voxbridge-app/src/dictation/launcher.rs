@@ -56,7 +56,9 @@ pub fn exec_target() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = without_deleted(exe);
     let var = |name| std::env::var_os(name).map(PathBuf::from);
-    Ok(own_appimage(var("APPIMAGE"), var("APPDIR"), &exe).unwrap_or(exe))
+    // Chemin réel : `current_exe` le donne sans liens symboliques.
+    let appdir = var("APPDIR").map(|d| d.canonicalize().unwrap_or(d));
+    Ok(own_appimage(var("APPIMAGE"), appdir, &exe).unwrap_or(exe))
 }
 
 /// `APPIMAGE` n'est cru que si ce binaire vient de son montage (`APPDIR`) : un
