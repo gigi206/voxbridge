@@ -446,6 +446,8 @@ fn natural_key(id: &str) -> (String, u32) {
 /// Découpe `text` en morceaux d'au plus `max_chars` caractères, de préférence
 /// entre paragraphes, sinon entre phrases, sinon entre mots.
 pub fn split_text(text: &str, max_chars: usize) -> Vec<String> {
+    // Un morceau d'aucun caractère ne ferait jamais avancer la découpe.
+    let max_chars = max_chars.max(1);
     let mut chunks = Vec::new();
     let mut current = String::new();
     let mut current_len = 0;
@@ -656,6 +658,8 @@ mod tests {
 
     #[test]
     fn long_text_splits_at_paragraphs_then_sentences_then_words() {
+        // Aucune limite valable : un caractère à la fois, pas de boucle.
+        assert_eq!(split_text("ab", 0), ["a", "b"]);
         let text = "Un deux. Trois quatre.\n\nCinq six sept huit neuf.";
         assert_eq!(
             split_text(text, 30),
