@@ -17,6 +17,16 @@ const NOTHING_SAID: Duration = Duration::from_secs(10);
 /// Dictée la plus longue : ce que la dictée garde de son.
 const LONGEST: Duration = Duration::from_secs((super::KEEP_MAX / STT_RATE as usize) as u64);
 
+/// Silence qui arrête une dictée, en secondes entières (pour les textes).
+pub(crate) fn silence_seconds() -> u64 {
+    (PAUSE.as_secs_f32() + SUBTITLE_SILENCE).round() as u64
+}
+
+/// Dictée la plus longue, en minutes (pour les textes).
+pub(crate) fn longest_minutes() -> u64 {
+    LONGEST.as_secs() / 60
+}
+
 /// Surveillance d'une dictée mains libres.
 pub(super) struct HandsFree {
     /// Détecteur de parole ; sans lui, le silence n'arrête pas.

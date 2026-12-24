@@ -7,7 +7,7 @@
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use voxbridge_core::config::DictationOutput;
+use voxbridge_core::config::{DictationOutput, DictationTrigger};
 
 use crate::bubble::{BubbleProcess, Order};
 use crate::flows::SharedPw;
@@ -233,6 +233,7 @@ fn run(
         let _ = events.send(event);
         notify();
     };
+    let mut hands_free = settings.trigger == DictationTrigger::HandsFree;
     let dictation = start_dictation(&pw, settings, key, tx);
     let (ptx, prx) = mpsc::channel();
     forward(prx, tx.clone(), Msg::Portal);
@@ -262,7 +263,10 @@ fn run(
             Msg::TrialPress => dictation.press(),
             Msg::TrialRelease => dictation.release(),
             Msg::Authorize => portal.authorize(),
-            Msg::Reconfigure(settings, key) => dictation.update(*settings, key),
+            Msg::Reconfigure(settings, key) => {
+                hands_free = settings.trigger == DictationTrigger::HandsFree;
+                dictation.update(*settings, key);
+            }
             Msg::ModelsChanged => dictation.models_changed(),
             Msg::Quit => break,
             Msg::Portal(event) => {
@@ -273,7 +277,10 @@ fn run(
                     }
                     PortalEvent::Released => dictation.release(),
                     PortalEvent::PressedAgain => {
-                        notice.pressed();
+                        // Sinon c'est un relâchement : rien ne commence.
+                        if hands_free {
+                            notice.pressed();
+                        }
                         dictation.press_again();
                     }
                     PortalEvent::TypeFailed { .. } => {

@@ -31,6 +31,7 @@ use crate::i18n::{self, tr};
 use crate::listen_setup::gemini_languages;
 use crate::subtitles::local_translation::LocalTranslator;
 use hands_free::HandsFree;
+pub(crate) use hands_free::{longest_minutes, silence_seconds};
 pub use listeners::Listener;
 use listeners::{Hosted, Relays};
 use local::{LocalEngine, LocalUtterance};

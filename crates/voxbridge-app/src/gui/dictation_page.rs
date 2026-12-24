@@ -23,7 +23,7 @@ use super::local_models::LocalModel;
 use super::words;
 use crate::dictation::{
     CorrectionResult, DictationSettings, Listener, Outcome, Skip, TranslationResult, launcher,
-    portal,
+    longest_minutes, portal, silence_seconds,
 };
 use crate::i18n::{self, number, tr};
 use crate::icons;
@@ -175,6 +175,7 @@ impl VoxApp {
         self.chain_and_status(ui, ctx, blocked, chain, |app, ui| {
             app.dictation_status(ui, ctx, &cs);
         });
+        self.trigger_section(ui);
         self.setup_section(ui);
         self.trial_section(ui);
         words::section(ui, words::List::Dictation, &mut self.cfg.words.dictation);
@@ -790,8 +791,6 @@ impl VoxApp {
                 }
                 self.setup_row(ui, item);
             }
-            kit::divider(ui);
-            self.trigger_choice(ui);
         });
         match &self.dictation.launcher_message {
             Some(Ok(m)) => {
@@ -814,10 +813,21 @@ impl VoxApp {
         }
     }
 
-    /// Comment un appui ouvre et ferme le micro.
+    /// Comment un appui ouvre et ferme le micro, au raccourci comme au
+    /// bouton d'essai.
+    fn trigger_section(&mut self, ui: &mut Ui) {
+        ui.add_space(26.0);
+        let sub = tr!("dictation_page.what_a_press_does");
+        kit::section(ui, tr!("dictation_page.how_you_speak"), sub);
+        ui.add_space(12.0);
+        kit::group(ui, |ui| self.trigger_choice(ui));
+    }
+
     fn trigger_choice(&mut self, ui: &mut Ui) {
         // Une dictée en cours garde sa façon de s'arrêter.
         let free = !self.dictation.dictating();
+        let seconds = silence_seconds();
+        let minutes = longest_minutes();
         let stops = if AsrModel::Silero.local_dir().is_some() {
             tr!("dictation_page.one_press_starts_another_stops_pause")
         } else {
@@ -827,7 +837,7 @@ impl VoxApp {
             (
                 DictationTrigger::Hold,
                 tr!("dictation_page.hold_to_speak"),
-                tr!("dictation_page.only_open_while_you_hold_the"),
+                tr!("dictation_page.only_open_while_you_hold_the").to_owned(),
             ),
             (
                 DictationTrigger::HandsFree,
@@ -836,7 +846,7 @@ impl VoxApp {
             ),
         ] {
             let chosen = self.cfg.dictation.trigger == trigger;
-            if kit::choice(ui, chosen, name, detail, None, None, free).clicked() {
+            if kit::choice(ui, chosen, name, &detail, None, None, free).clicked() {
                 self.cfg.dictation.trigger = trigger;
             }
         }
