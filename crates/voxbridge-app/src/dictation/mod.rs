@@ -304,6 +304,14 @@ struct Press {
     profile: Option<Box<AppProfile>>,
 }
 
+impl Press {
+    /// Mains libres : son profil le dit, sinon les réglages (`base`).
+    fn hands_free(&self, base: DictationTrigger) -> bool {
+        let trigger = self.profile.as_ref().map_or(base, |p| p.settings.trigger);
+        trigger == DictationTrigger::HandsFree
+    }
+}
+
 /// Dictée dans son propre thread : [`Dictation::press`] à l'appui du
 /// raccourci, [`Dictation::release`] au relâchement.
 pub struct Dictation {
@@ -455,9 +463,9 @@ struct Waiting {
 }
 
 impl Waiting {
-    fn press(&mut self, press: Press, hands_free: bool) {
+    fn press(&mut self, press: Press, base: DictationTrigger) {
         // Mains libres : un second appui annule celui qui attendait.
-        if hands_free && self.held.take().is_some() {
+        if self.held.take_if(|held| held.hands_free(base)).is_some() {
             self.lost = true;
         } else {
             self.held = Some(press);
@@ -470,29 +478,28 @@ impl Waiting {
         self.lost |= was;
         was
     }
-}
 
-/// Ce qu'une commande du raccourci ou du bouton veut dire : en mains libres,
-/// seuls les appuis comptent. Sans écoute en cours (`listening`), le profil
-/// de l'appui dit sa façon de dicter.
-fn heard(cmd: Cmd, hands_free: bool, listening: bool) -> Option<Cmd> {
-    match cmd {
-        Cmd::Release if hands_free => None,
-        Cmd::PressAgain(profile) => {
-            let hands_free = match &profile {
-                Some(p) if !listening => p.settings.trigger == DictationTrigger::HandsFree,
-                _ => hands_free,
-            };
-            Some(if hands_free {
-                Cmd::Press(Press {
+    /// Ce qu'une commande du raccourci ou du bouton veut dire. Elle concerne
+    /// l'appui qui attend, sinon celui qu'on écoute (`listening` : en mains
+    /// libres ?), sinon celui qu'elle porte : chacun a sa façon de dicter. En
+    /// mains libres, seuls les appuis comptent.
+    fn hear(&self, cmd: Cmd, listening: Option<bool>, base: DictationTrigger) -> Option<Cmd> {
+        let current = self.held.as_ref().map(|p| p.hands_free(base)).or(listening);
+        match cmd {
+            Cmd::Release if current == Some(true) => None,
+            Cmd::PressAgain(profile) => {
+                let press = Press {
                     to_deliver: true,
                     profile,
+                };
+                Some(if current.unwrap_or_else(|| press.hands_free(base)) {
+                    Cmd::Press(press)
+                } else {
+                    Cmd::Release
                 })
-            } else {
-                Cmd::Release
-            })
+            }
+            cmd => Some(cmd),
         }
-        cmd => Some(cmd),
     }
 }
 
@@ -651,9 +658,17 @@ impl Worker {
                 }
             }
             let wait = if listening.is_some() { TICK } else { IDLE_TICK };
-            let hands_free = self.settings.trigger == DictationTrigger::HandsFree;
+            // Façon de dicter d'un appui sans profil, hors de celle que porte
+            // l'écoute en cours.
+            let base = match (&pending, listening.as_ref().and_then(|l| l.base.as_deref())) {
+                (Some((next, _)), _) => next.trigger,
+                (None, Some(set_aside)) => set_aside.trigger,
+                (None, None) => self.settings.trigger,
+            };
+            let hands_free = listening.as_ref().map(|l| l.hands_free.is_some());
             let received = match rx.recv_timeout(wait) {
-                Ok(cmd) => heard(cmd, hands_free, listening.is_some())
+                Ok(cmd) => waiting
+                    .hear(cmd, hands_free, base)
                     .ok_or(mpsc::RecvTimeoutError::Timeout),
                 Err(e) => Err(e),
             };
@@ -676,7 +691,7 @@ impl Worker {
                         l.released_at = None;
                     }
                     // L'autre façon de dicter : après celui-ci.
-                    Some(l) if l.released_at.is_some() => waiting.press(press, hands_free),
+                    Some(l) if l.released_at.is_some() => waiting.press(press, base),
                     Some(_) => {}
                 },
                 Ok(Cmd::Release) => {
@@ -694,7 +709,7 @@ impl Worker {
                     break;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                // Déjà traduit par `heard`.
+                // Déjà traduit par `Waiting::hear`.
                 Ok(Cmd::PressAgain(_)) => {}
             }
             if let Some(l) = &mut listening {
@@ -710,9 +725,15 @@ impl Worker {
                     let l = listening.take().expect("appui en cours");
                     self.finish(l);
                     // Appuis arrivés pendant la reconnaissance.
-                    for cmd in rx.try_iter().filter_map(|c| heard(c, hands_free, false)) {
+                    for cmd in rx.try_iter() {
+                        let base = pending
+                            .as_ref()
+                            .map_or(self.settings.trigger, |(next, _)| next.trigger);
+                        let Some(cmd) = waiting.hear(cmd, None, base) else {
+                            continue;
+                        };
                         match cmd {
-                            Cmd::Press(press) => waiting.press(press, hands_free),
+                            Cmd::Press(press) => waiting.press(press, base),
                             Cmd::Release => {
                                 waiting.release();
                             }
@@ -1153,49 +1174,93 @@ mod tests {
         );
     }
 
+    const HOLD: DictationTrigger = DictationTrigger::Hold;
+    const FREE: DictationTrigger = DictationTrigger::HandsFree;
+
+    fn press(to_deliver: bool) -> Press {
+        Press {
+            to_deliver,
+            profile: None,
+        }
+    }
+
+    /// Profil d'application qui dicte de cette façon.
+    fn profile_with(trigger: DictationTrigger) -> Option<Box<AppProfile>> {
+        let cfg = AppConfig::default();
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
+        let mut settings = DictationSettings::new(&cfg, &chain);
+        settings.trigger = trigger;
+        Some(Box::new(AppProfile {
+            name: "Mail".into(),
+            apps: Vec::new(),
+            settings,
+        }))
+    }
+
     /// Un appui complet reçu pendant la reconnaissance est dit perdu ; un
     /// appui encore tenu attend.
     #[test]
     fn a_press_made_while_recognizing_is_not_lost_in_silence() {
         let mut waiting = Waiting::default();
         assert!(!waiting.release());
-        let press = |to_deliver| Press {
-            to_deliver,
-            profile: None,
-        };
-        waiting.press(press(true), false);
+        waiting.press(press(true), HOLD);
         assert!(waiting.release() && waiting.lost);
-        waiting.press(press(false), false);
+        waiting.press(press(false), HOLD);
         assert_eq!(waiting.held, Some(press(false)));
         // Mains libres : un second appui annule celui qui attendait.
         let mut waiting = Waiting::default();
-        waiting.press(press(true), true);
-        waiting.press(press(true), true);
+        waiting.press(press(true), FREE);
+        waiting.press(press(true), FREE);
+        assert!(waiting.held.is_none() && waiting.lost);
+    }
+
+    /// Un relâchement concerne l'appui qui attend : sa façon de dicter compte,
+    /// pas celle de la dictée qui s'achève.
+    #[test]
+    fn a_waiting_press_is_read_with_its_own_trigger() {
+        // La dictée qui finit est en mains libres, l'appui en attente non :
+        // son relâchement l'enlève, sinon le micro resterait ouvert.
+        let mut waiting = Waiting::default();
+        waiting.press(press(true), HOLD);
+        assert!(matches!(
+            waiting.hear(Cmd::Release, Some(true), HOLD),
+            Some(Cmd::Release)
+        ));
+        // Et l'inverse : le relâchement d'un appui mains libres ne l'enlève pas.
+        let mut waiting = Waiting::default();
+        let free = Press {
+            to_deliver: true,
+            profile: profile_with(FREE),
+        };
+        waiting.press(free, HOLD);
+        assert!(waiting.hear(Cmd::Release, Some(false), HOLD).is_none());
+        // Son second appui l'annule, même sans profil.
+        waiting.press(press(true), HOLD);
         assert!(waiting.held.is_none() && waiting.lost);
     }
 
     #[test]
     fn hands_free_only_counts_presses() {
-        assert!(heard(Cmd::Release, true, true).is_none());
+        let idle = Waiting::default();
+        assert!(idle.hear(Cmd::Release, Some(true), HOLD).is_none());
         assert!(matches!(
-            heard(Cmd::Release, false, true),
+            idle.hear(Cmd::Release, Some(false), FREE),
             Some(Cmd::Release)
         ));
         let again = || Cmd::PressAgain(None);
         assert!(matches!(
-            heard(again(), true, true),
+            idle.hear(again(), Some(true), HOLD),
             Some(Cmd::Press(Press {
                 to_deliver: true,
                 ..
             }))
         ));
-        assert!(matches!(heard(again(), false, true), Some(Cmd::Release)));
-        let press = Cmd::Press(Press {
-            to_deliver: false,
-            profile: None,
-        });
         assert!(matches!(
-            heard(press, true, false),
+            idle.hear(again(), Some(false), FREE),
+            Some(Cmd::Release)
+        ));
+        assert!(matches!(
+            idle.hear(Cmd::Press(press(false)), None, FREE),
             Some(Cmd::Press(Press {
                 to_deliver: false,
                 ..
@@ -1203,22 +1268,17 @@ mod tests {
         ));
         // Au repos, le profil de l'appui dit sa façon de dicter ; pendant une
         // écoute, c'est celle qui a commencé.
-        let cfg = AppConfig::default();
-        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
-        let mut settings = DictationSettings::new(&cfg, &chain);
-        settings.trigger = DictationTrigger::HandsFree;
-        let profile = || {
-            Cmd::PressAgain(Some(Box::new(AppProfile {
-                name: "Mail".into(),
-                apps: Vec::new(),
-                settings: settings.clone(),
-            })))
-        };
+        let again = || Cmd::PressAgain(profile_with(FREE));
         assert!(matches!(
-            heard(profile(), false, false),
+            idle.hear(again(), None, HOLD),
             Some(Cmd::Press(_))
         ));
-        assert!(matches!(heard(profile(), false, true), Some(Cmd::Release)));
+        assert!(matches!(
+            idle.hear(again(), Some(false), HOLD),
+            Some(Cmd::Release)
+        ));
+        let again = || Cmd::PressAgain(profile_with(HOLD));
+        assert!(matches!(idle.hear(again(), None, FREE), Some(Cmd::Release)));
     }
 
     /// L'application dit le profil ; un profil qui corrige avec Gemini fait
