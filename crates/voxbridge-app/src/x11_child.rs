@@ -114,6 +114,7 @@ pub fn listen<T: Send + 'static>(
     tx: mpsc::Sender<T>,
     mut order: impl FnMut(Option<&str>) -> Option<T> + Send + 'static,
 ) {
+    crate::end::when_x_server_dies(|| {});
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
@@ -142,9 +143,10 @@ pub fn listen<T: Send + 'static>(
 /// Côté fenêtre, à la fin de l'entrée (session arrêtée, ou voxbridge tué) :
 /// la fenêtre se ferme à sa prochaine image, mais cachée elle n'est presque
 /// plus redessinée (≈ 2,8 s mesurées) ; le processus s'arrête donc peu après.
+/// Sans `exit` : le serveur X disparu, il ne finirait pas ([`crate::end`]).
 fn exit_soon() -> ! {
     std::thread::sleep(EXIT_AFTER);
-    std::process::exit(0)
+    crate::end::now()
 }
 
 impl Drop for X11Child {

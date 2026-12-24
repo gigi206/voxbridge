@@ -9,6 +9,7 @@ mod clock;
 mod dev_shot;
 mod dictate;
 mod dictation;
+mod end;
 mod files;
 mod flow_text;
 mod flows;

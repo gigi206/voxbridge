@@ -129,6 +129,9 @@ const SIGNAL_CLOSE_GRACE: Duration = Duration::from_secs(3);
 /// Fermeture commencée : temps laissé au plus pour finir les enregistrements
 /// et écrire les réglages.
 const CLOSE_LIMIT: Duration = Duration::from_secs(60);
+/// Arrêt tenu pour bloqué, le processus est alors tué : plus que la somme de
+/// ses attentes bornées.
+const QUIT_GUARD: Duration = Duration::from_secs(120);
 /// Où en est la fermeture de [`VoxApp`], pour le fil du signal.
 static CLOSING: AtomicU8 = AtomicU8::new(OPEN);
 const OPEN: u8 = 0;
@@ -468,8 +471,15 @@ impl VoxApp {
         // ferme pas (masquée, plus redessinée).
         let slots: Arc<Mutex<Slots>> = Arc::default();
         let quit = Arc::new(AtomicBool::new(false));
+        // Serveur X disparu : la fenêtre ne fermera rien, les applis
+        // redirigées retrouvent leur sortie d'ici.
+        let s = slots.clone();
+        crate::end::when_x_server_dies(move || Slots::stop_all(&s));
         let (s, ctx, q) = (slots.clone(), cc.egui_ctx.clone(), quit.clone());
         ctrlc::set_handler(move || {
+            // D'abord : ce fil ne rendra pas la main, un autre signal n'y
+            // ferait rien.
+            crate::end::within(QUIT_GUARD);
             // Fermeture voulue : la fenêtre ne doit pas se cacher dans la barre.
             q.store(true, Ordering::Relaxed);
             Slots::stop_all(&s);
@@ -979,6 +989,7 @@ impl VoxApp {
 impl Drop for VoxApp {
     fn drop(&mut self) {
         CLOSING.store(ENDING, Ordering::SeqCst);
+        crate::end::within(QUIT_GUARD);
         // D'abord : la suite peut attendre (des fichiers à finir).
         self.save_pending();
         self.local_models.cancel_all();
