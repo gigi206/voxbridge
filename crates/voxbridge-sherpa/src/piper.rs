@@ -16,7 +16,8 @@ use sherpa_onnx::{
 use voxbridge_core::i18n::tr;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
-use crate::{gate, spoken};
+use crate::gate::{self, Gated};
+use crate::spoken;
 
 const DIR: &str = "piper-fr_FR-siwis-medium-2026-11";
 /// Ancienne version (archive de sherpa-onnx), supprimée avec la voix ou une
@@ -218,7 +219,7 @@ fn metadata_bytes() -> Vec<u8> {
 /// Voix chargée. Le moteur de sherpa-onnx n'est pas `Send` : à créer et
 /// utiliser dans le même thread.
 pub struct PiperVoice {
-    tts: OfflineTts,
+    tts: Gated<OfflineTts>,
 }
 
 impl PiperVoice {
@@ -248,7 +249,9 @@ impl PiperVoice {
         voxbridge_fetch::is_intact(dir, VOICE.check)
             .then(|| OfflineTts::create(&config))
             .flatten()
-            .map(|tts| Self { tts })
+            .map(|tts| Self {
+                tts: Gated::new(tts),
+            })
             .ok_or_else(|| {
                 let dir = dir.display();
                 tr!("sherpa_piper.voice_unreadable")

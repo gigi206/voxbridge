@@ -10,12 +10,12 @@ use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::STT_RATE;
 
 use crate::asr::TITANET;
-use crate::gate;
+use crate::gate::{self, Gated};
 
 const THREADS: i32 = 2;
 
 pub struct VoicePrint {
-    extractor: SpeakerEmbeddingExtractor,
+    extractor: Gated<SpeakerEmbeddingExtractor>,
 }
 
 impl VoicePrint {
@@ -32,7 +32,9 @@ impl VoicePrint {
             let model = model.display();
             tr!("sherpa_speakers.unreadable_voice_print_model")
         })?;
-        Ok(Self { extractor })
+        Ok(Self {
+            extractor: Gated::new(extractor),
+        })
     }
 
     /// Empreinte normalisée (norme 1) d'une phrase 16 kHz ; `None` si elle

@@ -238,7 +238,7 @@ fn path_str(dir: &Path, name: &str) -> Option<String> {
 
 /// Nemotron 3.5 en flux (560 ms) : partiels qui ne font que s'allonger.
 pub struct Nemotron {
-    recognizer: OnlineRecognizer,
+    recognizer: Gated<OnlineRecognizer>,
 }
 
 impl Nemotron {
@@ -259,7 +259,11 @@ impl Nemotron {
         voxbridge_fetch::is_intact(dir, NEMOTRON.check)
             .then(|| OnlineRecognizer::create(&config))
             .flatten()
-            .map(|recognizer| Arc::new(Self { recognizer }))
+            .map(|recognizer| {
+                Arc::new(Self {
+                    recognizer: Gated::new(recognizer),
+                })
+            })
             .ok_or_else(|| {
                 let dir = dir.display();
                 tr!("sherpa_asr.nemotron_unreadable")
@@ -269,8 +273,9 @@ impl Nemotron {
 
 /// Énoncé en cours de Nemotron.
 pub struct NemotronStream {
+    /// Avant le modèle : un flux se détruit avant ce qui l'a créé.
+    stream: Gated<OnlineStream>,
     model: Arc<Nemotron>,
-    stream: OnlineStream,
     text: String,
 }
 
@@ -281,8 +286,8 @@ impl NemotronStream {
         let stream = model.recognizer.create_stream();
         stream.set_option("language", lang);
         Self {
+            stream: Gated::new(stream),
             model,
-            stream,
             text: String::new(),
         }
     }
@@ -562,7 +567,7 @@ pub enum VadEvent {
 
 /// Détecteur de parole Silero (fenêtres de 512 échantillons).
 pub struct Vad {
-    vad: VoiceActivityDetector,
+    vad: Gated<VoiceActivityDetector>,
     pending: Vec<f32>,
     /// Échantillons donnés au détecteur.
     fed: usize,
@@ -594,7 +599,7 @@ impl Vad {
             tr!("sherpa_asr.unreadable_speech_detector")
         })?;
         Ok(Self {
-            vad,
+            vad: Gated::new(vad),
             pending: Vec::new(),
             fed: 0,
             speaking: false,
