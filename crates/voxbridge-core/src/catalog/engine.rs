@@ -211,9 +211,9 @@ impl EngineId {
         }
     }
 
-    /// Demande la carte graphique (llama.cpp sur la carte NVIDIA).
+    /// Demande la carte graphique NVIDIA.
     pub fn needs_gpu(&self) -> bool {
-        matches!(self, Self::HyMt3 | Self::D3Mini)
+        matches!(self, Self::Hibiki | Self::HyMt3 | Self::D3Mini)
     }
 
     /// Seule activité où il sert : Hibiki n'a qu'une instance sur la carte,

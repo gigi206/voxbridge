@@ -215,6 +215,7 @@ no_default_source_pick_a_microphone = "没有默认音源：请选择麦克风"
 the_engine_stopped = "引擎已停止"
 engine_not_ready_after = "引擎在 {after} 后仍未就绪"
 hibiki_weights_missing = "缺少 Hibiki 权重"
+hibiki_needs_cuda = "Hibiki 需要 NVIDIA 显卡和 CUDA 版的 voxbridge"
 voxbridge_was_built_without_hibiki_feature = "此 voxbridge 版本未包含 Hibiki（feature `hibiki`）"
 
 [analysis]

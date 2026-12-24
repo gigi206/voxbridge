@@ -215,6 +215,7 @@ no_default_source_pick_a_microphone = "既定の音源がありません。マ�
 the_engine_stopped = "エンジンが停止しました"
 engine_not_ready_after = "{after}経ってもエンジンの準備ができません"
 hibiki_weights_missing = "Hibikiの重みがありません"
+hibiki_needs_cuda = "HibikiにはNVIDIA製カードとCUDA版のvoxbridgeが必要です"
 voxbridge_was_built_without_hibiki_feature = "このvoxbridgeはHibikiなしでビルドされています（機能`hibiki`）"
 
 [analysis]

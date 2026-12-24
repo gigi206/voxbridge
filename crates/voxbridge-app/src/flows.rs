@@ -550,6 +550,15 @@ pub fn hibiki_weights_present(weights: HibikiWeights) -> bool {
     }
 }
 
+/// Hibiki peut tourner ici : version CUDA (il ne tient pas le direct sur le
+/// processeur) et carte assez grande ; sinon la raison, rien à télécharger.
+pub fn hibiki_fits(weights: HibikiWeights) -> Result<(), String> {
+    if !cfg!(feature = "cuda") {
+        return Err(crate::i18n::tr!("flows.hibiki_needs_cuda").to_owned());
+    }
+    crate::assistant::local_server::card_fits_for(weights.vram_needed_mib())
+}
+
 #[cfg(feature = "hibiki")]
 fn hibiki_engine(cfg: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
     use voxbridge_hibiki::model::{HibikiFiles, TranslatorOptions};

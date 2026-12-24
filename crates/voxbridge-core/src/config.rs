@@ -291,6 +291,15 @@ impl HibikiWeights {
         }
     }
 
+    /// Mémoire graphique qu'une carte doit avoir en tout (Mio). Mesuré au
+    /// travail : 3 116 Mio en q8, 2 764 en q6k (essai S-d).
+    pub fn vram_needed_mib(self) -> u64 {
+        match self {
+            HibikiWeights::Q8 => 3_500,
+            HibikiWeights::Q6k => 3_000,
+        }
+    }
+
     /// Nom affiché.
     pub fn label(self) -> &'static str {
         match self {

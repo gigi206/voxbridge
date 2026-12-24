@@ -261,6 +261,7 @@ impl World {
             )
             .is_ok(),
             EngineId::D3Mini => crate::assistant::local_server::card_fits().is_ok(),
+            EngineId::Hibiki => crate::flows::hibiki_fits(self.hibiki).is_ok(),
             _ => true,
         };
         f(&catalog::Context {

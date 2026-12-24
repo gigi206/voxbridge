@@ -212,6 +212,7 @@ impl LocalModel {
     /// pour rien).
     fn unusable(self) -> Option<String> {
         match self {
+            LocalModel::Hibiki(w) => flows::hibiki_fits(w).err(),
             LocalModel::D3Mini => local_server::card_fits().err(),
             // llama.cpp sert aussi Hy-MT3, le plus petit des deux.
             LocalModel::LlamaCpp | LocalModel::HyMt3 => {

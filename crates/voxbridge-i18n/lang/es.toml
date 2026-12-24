@@ -213,6 +213,7 @@ no_default_source_pick_a_microphone = "no hay fuente predeterminada: elige un mi
 the_engine_stopped = "el motor se ha detenido"
 engine_not_ready_after = "el motor no está listo tras {after}"
 hibiki_weights_missing = "faltan los pesos de Hibiki"
+hibiki_needs_cuda = "Hibiki necesita una tarjeta NVIDIA y la versión CUDA de voxbridge"
 voxbridge_was_built_without_hibiki_feature = "voxbridge se ha compilado sin Hibiki (feature `hibiki`)"
 
 [analysis]

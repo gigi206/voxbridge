@@ -1717,3 +1717,28 @@ fn assistant_settings_are_written_and_read_back() {
     apply(&mut cfg, c, &next).unwrap();
     assert_eq!(cfg.assistant.triage.threshold, 33);
 }
+
+#[test]
+fn hibiki_needs_the_graphics_card() {
+    // Hibiki n'entend que le français.
+    let mut cfg = AppConfig::default();
+    cfg.outgoing.flow.source_lang = Some(Lang::new("fr"));
+    let a = Activity::MyVoice;
+    let small = World {
+        gpu: false,
+        ..World::ready()
+    };
+    let check_on = |world: &World| {
+        world.with(|ctx| {
+            check(
+                a,
+                Slot::Interpret,
+                &Pick::engine(EngineId::Hibiki),
+                &langs(&cfg, a),
+                ctx,
+            )
+        })
+    };
+    assert_eq!(check_on(&World::ready()), Availability::Ready);
+    assert_eq!(check_on(&small), Availability::Gpu);
+}
