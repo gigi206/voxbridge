@@ -17,17 +17,17 @@ const POPUP_WIDTH: f32 = 290.0;
 impl VoxApp {
     /// Les réglages que la dictée fait tourner : ceux de la page, et les
     /// profils que des applications prennent.
-    pub(super) fn running_dictation_settings(&self) -> DictationSettings {
+    pub(super) fn running_dictation_settings(&mut self) -> DictationSettings {
         let mut settings = DictationSettings::new(&self.cfg, &self.chain(ACTIVITY));
-        let profiles = self.profiles.for_apps(ACTIVITY, &self.cfg, &self.stored);
-        settings.per_app = profiles
-            .into_iter()
-            .map(|(name, apps, s)| {
-                let chain = catalog::chain_of(&s.cfg, &s.chains, ACTIVITY);
+        let found = self.profiles.for_apps(ACTIVITY, &self.cfg, &self.stored);
+        settings.per_app = found
+            .iter()
+            .map(|p| {
+                let chain = catalog::chain_of(&p.settings.cfg, &p.settings.chains, ACTIVITY);
                 AppProfile {
-                    name: name.to_owned(),
-                    apps: apps.to_vec(),
-                    settings: DictationSettings::new(&s.cfg, &chain),
+                    name: p.name.clone(),
+                    apps: p.apps.clone(),
+                    settings: DictationSettings::new(&p.settings.cfg, &chain),
                 }
             })
             .collect();
@@ -36,14 +36,14 @@ impl VoxApp {
 
     /// La frappe peut servir : la page la demande, ou le profil d'une
     /// application.
-    pub(super) fn dictation_may_type(&self) -> bool {
+    pub(super) fn dictation_may_type(&mut self) -> bool {
         let typing = |output| output == DictationOutput::Type;
         typing(self.cfg.dictation.output)
             || self
                 .profiles
                 .for_apps(ACTIVITY, &self.cfg, &self.stored)
                 .iter()
-                .any(|(_, _, s)| typing(s.cfg.dictation.output))
+                .any(|p| typing(p.settings.cfg.dictation.output))
     }
 
     pub(super) fn app_profiles_section(&mut self, ui: &mut Ui) {

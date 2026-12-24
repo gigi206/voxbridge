@@ -14,6 +14,9 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 pub const AT_PRESS: Duration = Duration::from_millis(150);
 /// Attente de la liste demandée depuis la page.
 pub const FOR_THE_LIST: Duration = Duration::from_millis(600);
+/// Part du temps laissée à une question : une application gelée ne mange
+/// que la sienne, les autres sont encore lues.
+const ONE_CALL: u32 = 5;
 
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -94,7 +97,7 @@ fn accessibility(limit: Duration) -> zbus::Result<Connection> {
 
 /// Ce que le registre annonce. Une application qui ne répond pas est passée.
 fn seen(limit: Duration) -> zbus::Result<Vec<Seen>> {
-    let bus = accessibility(limit)?;
+    let bus = accessibility(limit / ONE_CALL)?;
     let children = |name: &str, path: &str| -> zbus::Result<Vec<(String, OwnedObjectPath)>> {
         bus.call_method(Some(name), path, Some(ACCESSIBLE), "GetChildren", &())?
             .body()

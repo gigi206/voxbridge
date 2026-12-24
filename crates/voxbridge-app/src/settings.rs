@@ -308,6 +308,26 @@ pub struct ProfileStore {
     /// Vérifié une fois, sur les réglages par défaut : un profil ne touche
     /// que son activité.
     unreadable: Vec<(Activity, String, String)>,
+    /// Dernière réponse de [`Self::for_apps`] : l'interface la demande à
+    /// chaque image, et la recalculer réécrit toute la configuration.
+    for_apps: Option<Asked>,
+}
+
+/// Un profil inactif qui a des applications, et les réglages courants où il
+/// remplacerait son activité.
+pub struct ForApps {
+    pub name: String,
+    pub apps: Vec<String>,
+    pub settings: Settings,
+}
+
+/// Ce dont une réponse de [`ProfileStore::for_apps`] est partie.
+struct Asked {
+    activity: Activity,
+    cfg: AppConfig,
+    chains: Chains,
+    active: Option<String>,
+    found: Vec<ForApps>,
 }
 
 /// Les profils de `profiles` qui ne se lisent pas.
@@ -338,6 +358,7 @@ pub fn load_profiles() -> ProfileStore {
             profiles: Profiles::default(),
             locked: None,
             unreadable: Vec::new(),
+            for_apps: None,
         },
     }
 }
@@ -363,6 +384,7 @@ fn load_profiles_from(dir: PathBuf) -> ProfileStore {
         unreadable: unreadable_of(&profiles),
         profiles,
         locked,
+        for_apps: None,
     }
 }
 
@@ -419,26 +441,41 @@ impl ProfileStore {
     }
 
     /// Les profils inactifs de `activity` qui ont des applications et se
-    /// lisent : leur nom, leurs applications, et les réglages courants
-    /// (`cfg`) où ils remplaceraient leur activité.
-    pub fn for_apps(
-        &self,
-        activity: Activity,
-        cfg: &AppConfig,
-        stored: &Stored,
-    ) -> Vec<(&str, &[String], Settings)> {
-        let mut base = None;
-        let mut out = Vec::new();
-        for p in self.profiles.list(activity) {
-            if p.apps.is_empty() || stored.profile(activity) == Some(p.name.as_str()) {
-                continue;
+    /// lisent, leurs réglages posés sur `cfg`. Gardés tant que rien de ce
+    /// dont ils partent ne change.
+    pub fn for_apps(&mut self, activity: Activity, cfg: &AppConfig, stored: &Stored) -> &[ForApps] {
+        let active = stored.profile(activity);
+        let same = |asked: &Asked| {
+            asked.activity == activity
+                && asked.active.as_deref() == active
+                && asked.chains == stored.chains
+                && asked.cfg == *cfg
+        };
+        if !self.for_apps.as_ref().is_some_and(same) {
+            let mut base = None;
+            let mut found = Vec::new();
+            for p in self.profiles.list(activity) {
+                if p.apps.is_empty() || active == Some(p.name.as_str()) {
+                    continue;
+                }
+                let base = base.get_or_insert_with(|| file::Base::new(cfg, &stored.chains));
+                if let Ok(settings) = p.apply_on(activity, base) {
+                    found.push(ForApps {
+                        name: p.name.clone(),
+                        apps: p.apps.clone(),
+                        settings,
+                    });
+                }
             }
-            let base = base.get_or_insert_with(|| file::Base::new(cfg, &stored.chains));
-            if let Ok(settings) = p.apply_on(activity, base) {
-                out.push((p.name.as_str(), p.apps.as_slice(), settings));
-            }
+            self.for_apps = Some(Asked {
+                activity,
+                cfg: cfg.clone(),
+                chains: stored.chains.clone(),
+                active: active.map(str::to_owned),
+                found,
+            });
         }
-        out
+        self.for_apps.as_ref().map_or(&[], |asked| &asked.found)
     }
 
     /// Donne l'application `app` au profil `to` de `activity`, ou la retire.
@@ -476,6 +513,7 @@ impl ProfileStore {
             write_atomic(&dir.join(PROFILES), text.as_bytes()).map_err(|e| e.to_string())?;
             self.unreadable = unreadable_of(&next);
             self.profiles = next;
+            self.for_apps = None;
         }
         Ok(())
     }
@@ -1003,6 +1041,81 @@ mod tests {
                 .is_err()
         );
         assert_eq!(left(), "[[reading]\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Les applications d'un profil : seuls les profils inactifs en
+    /// remplacent les réglages, avec les leurs ; en changeant d'actif les
+    /// rôles s'échangent, et l'affectation n'écrit que `profiles.toml`.
+    #[test]
+    fn an_application_takes_its_profiles_settings() {
+        use voxbridge_core::config::Lang;
+        let dictation = Activity::Dictation;
+        let dir = temp_dir("settings-profils-applications");
+        let cfg = old_config();
+        let text = file::to_text(&cfg, &Chains::from_config(&cfg), &Active::default()).unwrap();
+        std::fs::write(dir.join(NEW), text).unwrap();
+        let (mut live, mut stored, _) = load_from(&dir, true);
+        let mut store = load_profiles_from(dir.clone());
+        store
+            .create(dictation, "Anglais", &live.cfg, &live.chains, &mut stored)
+            .unwrap();
+        change(&dir, &mut live, &mut stored, |c| {
+            c.dictation.language = Lang::new("en-US")
+        });
+        store
+            .create(dictation, "Allemand", &live.cfg, &live.chains, &mut stored)
+            .unwrap();
+        change(&dir, &mut live, &mut stored, |c| {
+            c.dictation.language = Lang::new("de-DE")
+        });
+        let settings = std::fs::read(dir.join(NEW)).unwrap();
+        for (app, profile) in [("thunderbird", "Anglais"), ("ghostty", "Allemand")] {
+            store
+                .assign_app(dictation, app, Some(profile), &live.cfg, &stored)
+                .unwrap();
+        }
+        assert_eq!(std::fs::read(dir.join(NEW)).unwrap(), settings);
+        let taken = |store: &mut ProfileStore, cfg: &AppConfig, stored: &Stored| {
+            store
+                .for_apps(dictation, cfg, stored)
+                .iter()
+                .map(|p| {
+                    let language = p.settings.cfg.dictation.language.clone();
+                    (p.name.clone(), p.apps.clone(), language)
+                })
+                .collect::<Vec<_>>()
+        };
+        let of = |name: &str, app: &str, lang| {
+            vec![(name.to_owned(), vec![app.to_owned()], Lang::new(lang))]
+        };
+        // « Allemand » est actif : seul « Anglais » remplace les réglages.
+        assert_eq!(
+            taken(&mut store, &live.cfg, &stored),
+            of("Anglais", "thunderbird", "en-US")
+        );
+        let (back, _) = store
+            .switch(dictation, "Anglais", &live.cfg, &mut stored)
+            .unwrap();
+        assert_eq!(
+            taken(&mut store, &back.cfg, &stored),
+            of("Allemand", "ghostty", "de-DE")
+        );
+        // Une réponse gardée suit une nouvelle affectation et un réglage.
+        store
+            .assign_app(dictation, "code", Some("Allemand"), &back.cfg, &stored)
+            .unwrap();
+        assert_eq!(
+            taken(&mut store, &back.cfg, &stored)[0].1,
+            ["ghostty", "code"]
+        );
+        let mut smart = back.cfg.clone();
+        smart.dictation.smart = !smart.dictation.smart;
+        let kept = store.for_apps(dictation, &smart, &stored);
+        assert_eq!(kept[0].settings.cfg.interface, smart.interface);
+        let reread = load_profiles_from(dir.clone());
+        assert_eq!(reread.apps(dictation, "Anglais"), ["thunderbird"]);
+        assert_eq!(reread.apps(dictation, "Allemand"), ["ghostty", "code"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

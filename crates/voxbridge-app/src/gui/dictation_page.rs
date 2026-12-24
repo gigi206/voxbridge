@@ -742,7 +742,7 @@ impl VoxApp {
 
     // ---- Mise en route ----
 
-    fn setup_inputs(&self) -> SetupInputs {
+    fn setup_inputs(&mut self) -> SetupInputs {
         if dev_setup() {
             return SetupInputs {
                 installed: true,
