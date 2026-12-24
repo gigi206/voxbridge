@@ -191,6 +191,12 @@ pub(crate) trait Companion {
     fn stop(&mut self);
 }
 
+/// `--duree` en secondes, refusée avant que rien ne soit lancé.
+fn duration_of(seconds: f64) -> Result<Duration> {
+    Duration::try_from_secs_f64(seconds)
+        .map_err(|_| anyhow::anyhow!("--duree : un nombre de secondes positif, pas « {seconds} »"))
+}
+
 pub fn run(args: SubtitlesArgs) -> Result<()> {
     run_with(args, None)
 }
@@ -202,6 +208,7 @@ pub(crate) fn run_with(
     if args.calcul == Some(ComputeArg::Carte) && !GPU_BUILD {
         anyhow::bail!("--calcul carte : cette version ne sait pas utiliser la carte graphique");
     }
+    let duration = args.duree.map(duration_of).transpose()?;
     let settings = settings_from(&args);
     let app = settings
         .voices
@@ -254,7 +261,8 @@ pub(crate) fn run_with(
     // Dernier son entendu par voie, et état affiché (son ou silence).
     let mut heard: BTreeMap<Voice, Instant> = BTreeMap::new();
     let mut sound_shown: BTreeMap<Voice, bool> = BTreeMap::new();
-    let deadline = args.duree.map(|s| t0 + Duration::from_secs_f64(s));
+    // Au-delà de ce que l'horloge sait compter : pas de fin.
+    let deadline = duration.and_then(|d| t0.checked_add(d));
     while !stop.load(Ordering::Relaxed) && deadline.is_none_or(|d| Instant::now() < d) {
         std::thread::sleep(Duration::from_millis(100));
         let at = t0.elapsed().as_secs_f64();
