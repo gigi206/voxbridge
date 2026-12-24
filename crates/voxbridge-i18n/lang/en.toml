@@ -580,6 +580,9 @@ graphics_card = "Graphics card"
 nvidia_a_little_of_its_memory = "NVIDIA; a little of its memory."
 
 [devices]
+try_the_microphone = "Try the microphone"
+speak_the_bar_moves = "Speak: the bar should move."
+nothing_heard = "Nothing is coming in: check that the microphone isn’t muted."
 device_missing = "Device missing"
 default_output = "Default output"
 settings = "{description} (Settings)"

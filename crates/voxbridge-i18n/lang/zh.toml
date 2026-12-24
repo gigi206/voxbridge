@@ -582,6 +582,9 @@ graphics_card = "显卡"
 nvidia_a_little_of_its_memory = "NVIDIA；占用少量显存。"
 
 [devices]
+try_the_microphone = "测试麦克风"
+speak_the_bar_moves = "请说话：音量条应该会动。"
+nothing_heard = "没有收到声音：请检查麦克风是否已静音。"
 device_missing = "设备未连接"
 default_output = "默认输出"
 settings = "{description}（设置）"

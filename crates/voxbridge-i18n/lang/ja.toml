@@ -582,6 +582,9 @@ graphics_card = "グラフィックカード"
 nvidia_a_little_of_its_memory = "NVIDIA。メモリを少し使います。"
 
 [devices]
+try_the_microphone = "マイクを試す"
+speak_the_bar_moves = "話すとバーが動きます。"
+nothing_heard = "音が届いていません。マイクがミュートになっていないか確認してください。"
 device_missing = "デバイスがありません"
 default_output = "既定の出力"
 settings = "{description}（設定）"

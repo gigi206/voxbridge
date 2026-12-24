@@ -98,7 +98,7 @@ impl Sounds for SharedPw {
 }
 
 /// Capture le micro `mic` à `rate` Hz, à côté de ceux qui l'écoutent déjà.
-fn mic_capture(
+pub(crate) fn mic_capture(
     pw: &SharedPw,
     mic: &str,
     rate: u32,

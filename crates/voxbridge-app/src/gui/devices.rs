@@ -242,6 +242,18 @@ impl VoxApp {
             *field(&mut self.cfg) = chosen;
             ui.close();
         }
+        ui.add_space(6.0);
+        let mic = self.mic_heard(current.as_ref());
+        self.mic_test_row(ui, mic);
+        ui.add_space(4.0);
+    }
+
+    /// `node.name` du micro qu'écoute une activité : le sien, sinon le commun,
+    /// sinon celui du système.
+    pub(super) fn mic_heard(&self, own: Option<&String>) -> Option<String> {
+        own.or(self.cfg.audio.mic.as_ref())
+            .or(self.default_source.as_ref())
+            .cloned()
     }
 
     /// Liste des sorties d'une activité.
@@ -326,6 +338,9 @@ impl VoxApp {
                     });
                 },
             );
+            let common = self.mic_heard(None);
+            self.mic_test_row(ui, common);
+            ui.add_space(8.0);
             kit::divider(ui);
             kit::row(
                 ui,

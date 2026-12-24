@@ -44,6 +44,7 @@ mod keep;
 mod keys;
 mod languages;
 mod local_models;
+mod mic_test;
 mod models;
 mod models_page;
 mod options;
@@ -374,6 +375,9 @@ struct VoxApp {
     incoming: FlowUi,
     nodes: Vec<NodeInfo>,
     default_source: Option<String>,
+    /// Essai d'un micro, tant qu'il est à l'écran, et son dernier raté.
+    mic_test: Option<mic_test::MicTest>,
+    mic_test_error: Option<String>,
     last_refresh: Option<Instant>,
     /// Clés du trousseau, lues hors du fil de la fenêtre.
     keys: keys::KeyStore,
@@ -523,6 +527,8 @@ impl VoxApp {
             incoming: FlowUi::default(),
             nodes: Vec::new(),
             default_source: None,
+            mic_test: None,
+            mic_test_error: None,
             last_refresh: None,
             keys: {
                 let ctx = cc.egui_ctx.clone();
@@ -1044,6 +1050,7 @@ impl VoxApp {
     fn logic(&mut self, ctx: &egui::Context) {
         self.tray_orders(ctx);
         self.drain_messages(ctx);
+        self.end_mic_test(ctx);
         self.stop_after_pipewire_loss();
         self.poll_analysis(ctx);
         self.poll_workflow(ctx);

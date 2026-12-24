@@ -946,7 +946,7 @@ fn wait_gemini(rx: &mpsc::Receiver<SttEvent>) -> Result<String, String> {
 }
 
 /// Niveau affiché (0 à 1) : −55 dBFS → 0, −10 dBFS → 1.
-fn level(samples: &[f32]) -> f32 {
+pub(crate) fn level(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
