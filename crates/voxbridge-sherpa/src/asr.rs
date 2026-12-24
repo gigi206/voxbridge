@@ -699,13 +699,18 @@ mod tests {
             "{text:?}"
         );
         assert!(worker.failure().is_some_and(|why| why.contains("Cohere")));
-        assert_eq!(threads(), 1);
+        // La liste de /proc peut sauter un fil quand d'autres essais en
+        // ferment : relue jusqu'au compte attendu.
+        let settled = |wanted| {
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while threads() != wanted && std::time::Instant::now() < limit {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            threads()
+        };
+        assert_eq!(settled(1), 1);
         drop(worker);
-        let gone = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while threads() > 0 && std::time::Instant::now() < gone {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(threads(), 0);
+        assert_eq!(settled(0), 0);
         std::fs::remove_file(file).expect("retrait");
     }
 
