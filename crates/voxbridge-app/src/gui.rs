@@ -1004,6 +1004,16 @@ impl Drop for VoxApp {
 impl eframe::App for Windows {
     /// Une fois par image de chaque fenêtre, avant tout le reste.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Texte collé ou saisi, dans quelque champ que ce soit : sa police
+        // avant qu'il soit dessiné.
+        for event in &raw_input.events {
+            if let egui::Event::Paste(text)
+            | egui::Event::Text(text)
+            | egui::Event::Ime(egui::ImeEvent::Commit(text)) = event
+            {
+                theme::note_text(ctx, text);
+            }
+        }
         let mut app = lock_app(&self.0);
         app.pace(raw_input.viewport_id);
         if raw_input.viewport_id == egui::ViewportId::ROOT {
