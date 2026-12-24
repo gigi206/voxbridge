@@ -18,7 +18,8 @@ cd "$(dirname "$0")/.."
 
 RUNTIME=${VOXBRIDGE_APPIMAGE_RUNTIME:-$HOME/.cache/voxbridge/appimage/runtime-x86_64}
 # Publication « continuous » du 2026-09-28 (commit 8f39b89) ; l'étiquette peut
-# bouger : l'empreinte épingle ce fichier-là.
+# bouger : l'empreinte épingle ce fichier-là. En changer : revoir sa section
+# dans packaging/LICENCES-TIERS.txt.
 RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
 RUNTIME_SHA256=156f4bdbde9c52d01814600013e0a273f0118dc2de98975f3c8c63427ec79074
 TARGET=${CARGO_TARGET_DIR:-target}

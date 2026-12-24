@@ -4,8 +4,8 @@ Composants tiers des binaires voxbridge
 À côté de ce fichier : LICENCES-RUST.txt (bibliothèques Rust, avec le code C et
 les polices qu'elles embarquent), COPYRIGHT-RUST.html (bibliothèque standard de
 Rust), LICENCE-CUDA.txt (bibliothèques NVIDIA), et les textes GPL-3.0.txt,
-LGPL-3.0.txt, Apache-2.0.txt et MIT.txt. Ci-dessous, ce que ces listes ne
-disent pas.
+LGPL-3.0.txt, LGPL-2.1.txt, Apache-2.0.txt et MIT.txt. Ci-dessous, ce que ces
+listes ne disent pas.
 
 Voix locale siwis et reconnaissance vocale : sherpa-onnx v1.13.8, bibliothèque statique
 https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8
@@ -50,6 +50,19 @@ Fichiers audio, enregistrements et imports (licences relevées le 2026-12-22) :
 - LAME 4.1 (embarquée par mp3lame-sys) : LGPL-3.0
   https://github.com/DoumanAsh/mp3lame-sys
   liée statiquement : compatible avec la GPL-3.0 que ces binaires respectent déjà
+
+Lanceur de l'AppImage : type2-runtime (commit 8f39b89), le programme placé au
+début du fichier, qui monte l'image. Il déclare contenir, aux adresses
+suivantes (libfuse : LGPL-2.1) :
+
+- runtime ....... https://github.com/AppImage/type2-runtime/blob/main/LICENSE
+- musl libc ..... https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT
+- libfuse ....... https://github.com/libfuse/libfuse/blob/master/LGPL2.txt
+- squashfuse .... https://github.com/vasi/squashfuse/blob/master/LICENSE
+- libzstd ....... https://github.com/facebook/zstd/blob/dev/LICENSE
+- zlib .......... https://zlib.net/zlib_license.html
+
+Code source et construction : https://github.com/AppImage/type2-runtime
 
 Téléchargés à la demande, absents de l'AppImage :
 
