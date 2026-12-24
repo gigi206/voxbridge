@@ -632,17 +632,18 @@ fn speak(
     );
     // Ce qui a été dit reste, même si la suite a échoué ; sans aucun son,
     // aucun fichier.
-    match file {
+    let written = match file {
         Some(file) if file.rate == 0 => {
             let _ = std::fs::remove_file(&file.path);
+            Ok(())
         }
-        Some(file) => saved.push(file.finish()?),
-        None => {}
-    }
+        Some(file) => file.finish().map(|path| saved.push(path)),
+        None => Ok(()),
+    };
     // Ce qui est déjà reçu se lit jusqu'au bout, même si la suite a échoué.
     // Une sortie perdue passe devant : c'est elle qui a arrêté la synthèse.
     player.map_or(Ok(()), |player| player.finish(&stop))?;
-    spoken
+    spoken.and(written)
 }
 
 /// Voix écrite au fil de l'eau ; un relais peut en changer la fréquence.

@@ -559,6 +559,10 @@ pub(crate) fn render(
                     ReaderEvent::NoKey { reader } => {
                         notice(describe(&ReaderEvent::NoKey { reader }))
                     }
+                    // Sans le nombre de secondes : redit à chaque attente.
+                    ReaderEvent::Waiting { .. } => {
+                        notice(tr!("reader.waiting_for_the_minute_quota").to_owned());
+                    }
                     _ => {}
                 }
             }
@@ -1658,6 +1662,35 @@ mod tests {
         assert_eq!(
             hours_minutes(Duration::from_secs(10 * 3600 + 39 * 60 + 49)),
             "10 h 39 min"
+        );
+    }
+
+    /// Un rendu (workflow) dit qu'il attend le quota par minute.
+    #[test]
+    fn rendering_says_it_waits_for_the_minute_quota() {
+        let model = "essai-quota-minute";
+        with_pacer(model, |p| {
+            p.learn("limit: 1 requests per minute");
+            p.record(Instant::now());
+        });
+        // Sans attente imposée, `tts::speak` joindrait Google : on s'arrête là.
+        assert!(!with_pacer(model, |p| p.delay(Instant::now())).is_zero());
+        let step = catalog::Step::new(Slot::Voice, Pick::gemini(GeminiFamily::Speech, model));
+        let settings = ReadSettings::of_step(&step, &Lang::new("fr-FR"), &[], &[]);
+        let start = Instant::now();
+        let notices = std::cell::RefCell::new(Vec::<String>::new());
+        let done = render(
+            Some("cle-factice"),
+            "Bonjour.",
+            &settings,
+            &|| start.elapsed() > Duration::from_millis(500),
+            &|n| notices.borrow_mut().push(n),
+            &mut |_, _| Ok(()),
+        );
+        assert_eq!(done, Ok(()));
+        assert_eq!(
+            notices.borrow().first().map(String::as_str),
+            Some(tr!("reader.waiting_for_the_minute_quota"))
         );
     }
 }

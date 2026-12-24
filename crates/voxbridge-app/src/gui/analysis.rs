@@ -67,6 +67,8 @@ pub(super) struct Analysis {
     outcome: Option<Result<usize, String>>,
     cancelled: bool,
     notices: Vec<String>,
+    /// Des fichiers ont été déposés pendant l'analyse, donc pas pris.
+    refused: bool,
     recent: Option<(Instant, Vec<Recording>)>,
 }
 
@@ -375,6 +377,7 @@ impl VoxApp {
         };
         if let Some(result) = done {
             a.run = None;
+            a.refused = false;
             a.outcome = Some(result);
             a.recent = None;
         }
@@ -390,6 +393,8 @@ impl VoxApp {
                 self.analysis.outcome = None;
             }
             files.into_iter().for_each(|f| self.analysis.add(f));
+        } else {
+            self.analysis.refused = true;
         }
         self.page = Page::Files;
     }
@@ -402,6 +407,9 @@ impl VoxApp {
         );
         let running = self.analysis.running();
         ui.add_space(20.0);
+        if running && self.analysis.refused {
+            kit::callout(ui, pal().warn, tr!("analysis.dropped_while_running"));
+        }
         ui.add_enabled_ui(!running, |ui| {
             self.analysis_sources(ui);
             ui.add_space(20.0);

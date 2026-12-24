@@ -1277,6 +1277,7 @@ impl VoxApp {
             _ => current.clone(),
         };
         let mut chosen = None;
+        let list = format!("workflow_voix_{}_{i}", w.id);
         kit::divider(ui);
         kit::row(
             ui,
@@ -1300,15 +1301,15 @@ impl VoxApp {
                     chosen = match &pick.engine {
                         EngineId::Pocket => pocket_voice_list(
                             ui,
-                            "workflow_voix",
+                            &list,
                             Language::from_code(lang.as_str()),
                             &current,
                         )
                         .map(str::to_owned),
-                        EngineId::Gemini(_) => self
-                            .gemini_voice_list(ui, "workflow_voix", &lang, &current)
-                            .flatten(),
-                        _ => self.service_voice_list(ui, "workflow_voix", &voiced, &pick),
+                        EngineId::Gemini(_) => {
+                            self.gemini_voice_list(ui, &list, &lang, &current).flatten()
+                        }
+                        _ => self.service_voice_list(ui, &list, &voiced, &pick),
                     };
                     // Un nom qu'on écrit : la liste reste ouverte.
                     if chosen.is_some() && !typed {
@@ -1443,6 +1444,10 @@ impl VoxApp {
         match answer {
             Some(true) => {
                 self.workflows.store.workflows.list.retain(|x| x.id != id);
+                // Son identifiant resservira : rien de lui ne reste.
+                self.workflows.results.take_if(|r| r.id == id);
+                self.workflows.last_take.take_if(|(of, _)| *of == id);
+                self.workflows.take_error = None;
                 self.workflows.selected = None;
                 self.workflows.changed_at = Some(Instant::now());
                 self.workflows.deleting = false;

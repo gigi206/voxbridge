@@ -616,7 +616,7 @@ impl VoxApp {
             let mut text = step.voice(pick).unwrap_or_default().to_owned();
             let field = ui.add(
                 egui::TextEdit::singleline(&mut text)
-                    .id_salt(key)
+                    .id_salt((key, &pick.engine, &pick.model))
                     .desired_width(260.0)
                     .hint_text(tr!("reading_page.voice_name")),
             );
