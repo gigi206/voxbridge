@@ -193,7 +193,10 @@ impl Hearing {
         };
         match primary {
             Err(e) if self.engine == SubtitleEngine::Gemini && self.fallback => {
-                let engine = self.relay().map_err(|l| format!("{e} ; relais : {l}"))?;
+                let engine = self.relay().map_err(|relay_error| {
+                    let error = &e;
+                    tr!("subtitles_listening.backup")
+                })?;
                 let (name, rest) = (engine.name(), self.untranslated());
                 notices.push(tr!("subtitles_listening.gemini_unavailable_takes_over"));
                 Ok(engine)
