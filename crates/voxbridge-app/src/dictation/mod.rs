@@ -488,6 +488,7 @@ impl Worker {
             model,
             languages: gemini_languages(&self.settings.language),
             smart: self.settings.smart,
+            vocabulary: words::vocabulary(&self.settings.words),
         };
         let (tx, rx) = mpsc::channel();
         let notify = self.notify.clone();
@@ -520,6 +521,10 @@ impl Worker {
         }
         self.settings = settings;
         self.key = key;
+        // Les mots ne rechargent rien : la session en marche les reçoit.
+        if !reload && let Primary::Gemini(stt, _) = &self.primary {
+            stt.set_vocabulary(words::vocabulary(&self.settings.words));
+        }
         if reload {
             // L'ancien moteur part avant que le nouveau ne charge (mémoire).
             self.primary = Primary::None("rechargement".into());
@@ -886,7 +891,15 @@ impl Worker {
         let (timeout, key) = (correction.timeout, key.clone());
         self.send(DictationEvent::Correcting);
         let t = Instant::now();
-        match text::correct(&key, &model, text, self.settings.language.as_str(), timeout) {
+        let vocabulary = words::vocabulary(&self.settings.words);
+        match text::correct(
+            &key,
+            &model,
+            text,
+            self.settings.language.as_str(),
+            timeout,
+            &vocabulary,
+        ) {
             Ok(fixed) if text::plausible(text, &fixed) => {
                 let raw = std::mem::replace(text, dictation_text(&fixed));
                 CorrectionResult::Applied {

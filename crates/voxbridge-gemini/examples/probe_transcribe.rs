@@ -35,6 +35,7 @@ async fn main() -> Result<()> {
         model: "gemini-3.5-transcribe-live".into(),
         languages: if lang == "auto" { vec![] } else { vec![lang] },
         smart: false,
+        vocabulary: Vec::new(),
     };
     let mut setup: Value = serde_json::from_str(&stt::setup_message(&config, Mode::Subtitles))?;
     if manual.is_some() {

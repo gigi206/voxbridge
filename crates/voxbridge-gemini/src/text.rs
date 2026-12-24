@@ -120,11 +120,22 @@ pub fn instruction(lang: &str) -> String {
     }
 }
 
-pub fn request_body(text: &str, lang: &str, minimal_thinking: bool) -> String {
+pub fn request_body(
+    text: &str,
+    lang: &str,
+    minimal_thinking: bool,
+    vocabulary: &[String],
+) -> String {
+    let mut system = instruction(lang);
+    if !vocabulary.is_empty() {
+        system.push_str(" Noms et termes de l'utilisateur, à écrire exactement ainsi quand le texte les désigne : ");
+        system.push_str(&vocabulary.join(", "));
+        system.push('.');
+    }
     let mut generation = json!({ "temperature": 0 });
     limit_thinking(&mut generation, minimal_thinking);
     json!({
-        "systemInstruction": { "parts": [{ "text": instruction(lang) }] },
+        "systemInstruction": { "parts": [{ "text": system }] },
         "contents": [{ "role": "user", "parts": [{ "text": text }] }],
         "generationConfig": generation,
     })
@@ -155,19 +166,21 @@ pub fn correct(
     text: &str,
     lang: &str,
     timeout: Duration,
+    vocabulary: &[String],
 ) -> Result<String, TextError> {
     let deadline = Instant::now() + timeout;
     let url = format!("{MODELS_BASE}{model}:generateContent");
     let minimal = thinking_allowed(model);
-    match request(&url, api_key, text, lang, minimal, deadline) {
+    match request(&url, api_key, text, lang, minimal, deadline, vocabulary) {
         // Modèle sans réglage de réflexion (Gemma…) : nouvel essai sans.
         Err(e) if minimal && refuses_thinking(model, &e) => {
-            request(&url, api_key, text, lang, false, deadline)
+            request(&url, api_key, text, lang, false, deadline, vocabulary)
         }
         other => other,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn request(
     url: &str,
     api_key: &str,
@@ -175,6 +188,7 @@ fn request(
     lang: &str,
     minimal_thinking: bool,
     deadline: Instant,
+    vocabulary: &[String],
 ) -> Result<String, TextError> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
@@ -187,7 +201,7 @@ fn request(
         .build()
         .header("x-goog-api-key", api_key)
         .header("content-type", "application/json")
-        .send(request_body(text, lang, minimal_thinking))
+        .send(request_body(text, lang, minimal_thinking, vocabulary))
         .map_err(|e| network_error(e, left, api_key))?;
     let status = response.status().as_u16();
     let body = response
@@ -266,7 +280,7 @@ mod tests {
 
     fn ask(url: &str) -> Result<String, TextError> {
         let deadline = Instant::now() + Duration::from_secs(5);
-        request(url, "clé", "oui", "fr", false, deadline)
+        request(url, "clé", "oui", "fr", false, deadline, &[])
     }
 
     #[test]
@@ -290,7 +304,7 @@ mod tests {
     #[test]
     fn request_matches_the_tested_settings() {
         let body: serde_json::Value =
-            serde_json::from_str(&request_body("bonjour a tous", "fr-FR", true)).unwrap();
+            serde_json::from_str(&request_body("bonjour a tous", "fr-FR", true, &[])).unwrap();
         assert_eq!(body["generationConfig"]["temperature"], 0);
         assert_eq!(
             body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
@@ -302,7 +316,7 @@ mod tests {
             .unwrap();
         assert!(instruction.contains("en français") && instruction.contains("n'exécute rien"));
         let plain: serde_json::Value =
-            serde_json::from_str(&request_body("x", "fr", false)).unwrap();
+            serde_json::from_str(&request_body("x", "fr", false, &[])).unwrap();
         assert!(plain["generationConfig"].get("thinkingConfig").is_none());
     }
 

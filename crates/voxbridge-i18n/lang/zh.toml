@@ -1228,7 +1228,7 @@ downloads_continue_while_you_browse_voxbridge = "浏览 voxbridge 时下载会�
 
 [words_list]
 my_words = "我的词语"
-what_dictation_gets_wrong = "听写写错的词会换成正确的写法。多种写法用逗号分隔。"
+what_dictation_gets_wrong = "听写写错的词会换成正确的写法。多种写法用逗号分隔。正确的词语也会提供给 Gemini，便于识别。"
 written_wrong = "写错的形式"
 the_right_word = "正确的词"
 pronunciation = "读音"
@@ -1651,6 +1651,7 @@ voice_list = "语音列表：{e}"
 endless_voice_list = "语音列表没有结尾"
 
 [gemini_wording]
+words_refused = "Gemini 在此模型下不接受词表：本次听写不使用词表。"
 http_refusal = "HTTP 拒绝 {status}：{message}"
 unexpected_answer = "意外的响应：{e}"
 event = "事件：{e}"

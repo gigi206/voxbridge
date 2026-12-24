@@ -132,6 +132,7 @@ fn gemini(args: &TranscribeArgs, mode: Mode) -> Result<(GeminiStt, mpsc::Receive
             .unwrap_or_else(|| Family::Transcribe.default_model().to_owned()),
         languages: gemini_languages(&Lang::new(args.lang.clone())),
         smart: args.smart,
+        vocabulary: Vec::new(),
     };
     let (tx, rx) = mpsc::channel();
     let stt = GeminiStt::spawn(key, config, mode, tx, Arc::new(|| {}))?;

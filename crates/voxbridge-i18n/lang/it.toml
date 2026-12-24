@@ -1226,7 +1226,7 @@ downloads_continue_while_you_browse_voxbridge = "I download continuano mentre na
 
 [words_list]
 my_words = "Le mie parole"
-what_dictation_gets_wrong = "Ciò che la dettatura scrive male, sostituito dalla parola giusta. Separa più forme con virgole."
+what_dictation_gets_wrong = "Ciò che la dettatura scrive male, sostituito dalla parola giusta. Separa più forme con virgole. Anche Gemini riceve le parole giuste, per riconoscerle meglio."
 written_wrong = "Scritto in modo sbagliato"
 the_right_word = "La parola giusta"
 pronunciation = "Pronuncia"
@@ -1649,6 +1649,7 @@ voice_list = "elenco delle voci: {e}"
 endless_voice_list = "elenco delle voci senza fine"
 
 [gemini_wording]
+words_refused = "Gemini non accetta l’elenco di parole con questo modello: si detta senza."
 http_refusal = "rifiuto HTTP {status}: {message}"
 unexpected_answer = "risposta inattesa: {e}"
 event = "evento: {e}"

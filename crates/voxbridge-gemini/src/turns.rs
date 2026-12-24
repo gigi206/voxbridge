@@ -1267,6 +1267,7 @@ mod tests {
             model: "modele".into(),
             languages: Vec::new(),
             smart: false,
+            vocabulary: Vec::new(),
         };
         let turns =
             GeminiTurns::spawn("cle".into(), config, events, Arc::new(|| {})).expect("moteur");

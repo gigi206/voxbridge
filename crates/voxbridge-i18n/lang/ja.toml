@@ -1228,7 +1228,7 @@ downloads_continue_while_you_browse_voxbridge = "voxbridgeを操作している�
 
 [words_list]
 my_words = "登録した単語"
-what_dictation_gets_wrong = "音声入力が誤って書く語を、正しい語に置き換えます。複数の表記はカンマで区切ります。"
+what_dictation_gets_wrong = "音声入力が誤って書く語を、正しい語に置き換えます。複数の表記はカンマで区切ります。正しい単語はGeminiにも渡され、認識されやすくなります。"
 written_wrong = "誤って書かれる表記"
 the_right_word = "正しい語"
 pronunciation = "読み方の指定"
@@ -1651,6 +1651,7 @@ voice_list = "声の一覧：{e}"
 endless_voice_list = "声の一覧が終わりません"
 
 [gemini_wording]
+words_refused = "このモデルではGeminiが単語リストを受け付けないため、リストなしで書き取ります。"
 http_refusal = "HTTP拒否（{status}）：{message}"
 unexpected_answer = "予期しない応答：{e}"
 event = "イベント：{e}"

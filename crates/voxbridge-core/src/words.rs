@@ -50,6 +50,28 @@ pub struct WordsConfig {
 /// de l'arabe compris.
 const SEPARATORS: [char; 6] = [',', ';', '，', '、', '；', '،'];
 
+/// Autant de mots soufflés au moteur, au plus : au-delà, Google dit que la
+/// reconnaissance y gagne moins.
+const VOCABULARY_MOST: usize = 100;
+
+/// Les mots à souffler au moteur : ce que les lignes complètes écrivent,
+/// sans doublons ni signes seuls. Jamais les formes cherchées, qui sont les
+/// erreurs.
+pub fn vocabulary(words: &[Word]) -> Vec<String> {
+    let mut list: Vec<String> = Vec::new();
+    for word in words {
+        let to = word.to.trim();
+        if !word.from.trim().is_empty()
+            && to.chars().any(char::is_alphanumeric)
+            && !list.iter().any(|w| w == to)
+        {
+            list.push(to.to_owned());
+        }
+    }
+    list.truncate(VOCABULARY_MOST);
+    list
+}
+
 /// Les formes d'une ligne. Une virgule entre deux chiffres ne sépare pas :
 /// « 3,14 » est un seul nombre.
 fn forms_of(from: &str) -> Vec<&str> {
@@ -275,5 +297,25 @@ mod tests {
     fn an_incomplete_line_does_nothing() {
         let lines = [("euh", ""), ("", "rien"), (" , ", "rien")];
         assert_eq!(with("euh, oui", &lines), "euh, oui");
+    }
+
+    /// Au moteur : les bons mots des lignes complètes, une fois chacun.
+    #[test]
+    fn only_the_right_words_are_whispered_to_the_engine() {
+        let line = |from: &str, to: &str| Word {
+            from: from.into(),
+            to: to.into(),
+        };
+        let words = [
+            line("ibiki, hi biki", "Hibiki"),
+            line("virgule", ","),
+            line("", "Incomplet"),
+            line("perdu", ""),
+            line("ibikki", " Hibiki "),
+            line("coeur", "Alder Creek"),
+        ];
+        assert_eq!(super::vocabulary(&words), ["Hibiki", "Alder Creek"]);
+        let many: Vec<Word> = (0..150).map(|n| line("x", &format!("mot{n}"))).collect();
+        assert_eq!(super::vocabulary(&many).len(), super::VOCABULARY_MOST);
     }
 }

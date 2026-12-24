@@ -178,7 +178,7 @@ pub(crate) async fn open(api_key: String, setup: String) -> Result<WsStream, Ope
     open_to(WS_ENDPOINT, api_key, setup, OPEN_TIMEOUT).await
 }
 
-async fn open_to(
+pub(crate) async fn open_to(
     url: &str,
     api_key: String,
     setup: String,

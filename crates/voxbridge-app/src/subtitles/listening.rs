@@ -124,6 +124,7 @@ impl Hearing {
             model: self.model.clone(),
             languages: gemini_languages(&self.lang),
             smart: false,
+            vocabulary: Vec::new(),
         };
         let (tx, rx) = mpsc::channel();
         if installed(AsrModel::Silero).is_ok() {

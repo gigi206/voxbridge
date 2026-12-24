@@ -73,6 +73,11 @@ pub(crate) fn gemini(e: &dyn Display) -> String {
     format!("Gemini{}{e}", colon())
 }
 
+/// La liste de mots n'est pas acceptée : la dictée continue sans elle.
+pub(crate) fn words_refused() -> String {
+    tr!("gemini_wording.words_refused").to_owned()
+}
+
 /// « Gemini : connexion fermée par Google ».
 pub(crate) fn connection_lost(reason: &str) -> String {
     tr!("gemini_wording.gemini_connection")
