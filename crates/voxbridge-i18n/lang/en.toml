@@ -145,6 +145,7 @@ tuning_interrupted = "tuning interrupted"
 test_sentence = "test sentence {n}: {e}"
 
 [bubble]
+not_all_typed = "Not all typed: see Dictation"
 the_bubble = "the bubble"
 correcting = "Correcting…"
 nothing_heard = "Nothing heard"
@@ -187,6 +188,7 @@ this_model_cant_correct_dictation_yet = "this model can't correct dictation yet"
 gemini_no_answer = "Gemini: no answer"
 
 [dictation_portal]
+not_on_the_keyboard = "Too many letters of this text are missing from the active keyboard layout: nothing was typed."
 typing_stopped_by_the_shortcut = "Typing stopped by a new press of the shortcut: the rest of the text was not typed; it is on the Dictation page."
 typing_permission_not_kept = "typing permission not saved ({e}): GNOME will ask for it again"
 typing = "typing: {e}"

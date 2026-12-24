@@ -145,6 +145,7 @@ tuning_interrupted = "ajuste interrompido"
 test_sentence = "frase de teste {n}: {e}"
 
 [bubble]
+not_all_typed = "Faltou texto: ver Ditado"
 the_bubble = "o balão"
 correcting = "Corrigindo…"
 nothing_heard = "Nada foi ouvido"
@@ -187,6 +188,7 @@ this_model_cant_correct_dictation_yet = "este modelo ainda não corrige o ditado
 gemini_no_answer = "Gemini: sem resposta"
 
 [dictation_portal]
+not_on_the_keyboard = "Faltam demasiadas letras deste texto no layout de teclado ativo: nada foi digitado."
 typing_stopped_by_the_shortcut = "A digitação parou com um novo toque no atalho: o resto do texto não foi digitado; ele está na página Ditado."
 typing_permission_not_kept = "permissão para digitar não salva ({e}): o GNOME vai pedir de novo"
 typing = "digitação: {e}"

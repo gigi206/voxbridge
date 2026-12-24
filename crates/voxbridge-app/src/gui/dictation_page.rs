@@ -573,6 +573,7 @@ impl VoxApp {
             ui.add_space(8.0);
             self.download_box(ui, ctx, &relay, Need::Relay);
         }
+        self.untyped_text(ui);
         let d = &self.dictation;
         if let Some(e) = &d.error {
             ui.add_space(8.0);
@@ -581,6 +582,32 @@ impl VoxApp {
         if let Some(n) = &d.notice {
             ui.add_space(8.0);
             kit::callout(ui, p.sub, n);
+        }
+    }
+
+    /// Ce qu'une frappe n'a pas écrit en entier, à copier.
+    fn untyped_text(&mut self, ui: &mut Ui) {
+        let Some(untyped) = &self.dictation.untyped else {
+            return;
+        };
+        let mut close = false;
+        ui.add_space(8.0);
+        kit::callout_with(ui, pal().warn, &untyped.why, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(&untyped.text).font(regular(13.5)))
+                    .wrap()
+                    .selectable(true),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if kit::button(ui, "", tr!("common.copy"), Button::Quiet, true).clicked() {
+                    ui.ctx().copy_text(untyped.text.clone());
+                }
+                close = kit::button(ui, "", tr!("common.close"), Button::Quiet, true).clicked();
+            });
+        });
+        if close {
+            self.dictation.untyped = None;
         }
     }
 

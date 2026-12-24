@@ -155,6 +155,43 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
     })
 }
 
+/// Ce que la bulle doit dire de la frappe. Elle ne prend pas la place d'une
+/// dictée en cours : le message attend sa fin.
+#[derive(Default)]
+struct TypingNotice {
+    /// Appui, écoute ou travail en cours.
+    busy: bool,
+    waiting: bool,
+}
+
+impl TypingNotice {
+    fn message() -> Order {
+        Order::Error(tr!("bubble.not_all_typed").into())
+    }
+
+    fn pressed(&mut self) {
+        self.busy = true;
+    }
+
+    /// Ordre à donner à la bulle pour cet ordre de la dictée.
+    fn dictation(&mut self, order: Order) -> Order {
+        self.busy = matches!(
+            order,
+            Order::Listen | Order::Level(_) | Order::Transcribe | Order::Correct | Order::Translate
+        );
+        if !self.busy && std::mem::take(&mut self.waiting) {
+            return Self::message();
+        }
+        order
+    }
+
+    /// La frappe a perdu du texte : quoi montrer tout de suite, s'il y a lieu.
+    fn typing_lost_text(&mut self) -> Option<Order> {
+        self.waiting = self.busy;
+        (!self.busy).then(Self::message)
+    }
+}
+
 fn run(
     pw: SharedPw,
     settings: DictationSettings,
@@ -180,6 +217,17 @@ fn run(
             None
         }
     };
+    let mut notice = TypingNotice::default();
+    let mut tell = |order: &Order| {
+        if let Some(b) = &mut bubble
+            && !b.send(order)
+        {
+            bubble = None;
+            show(ServiceEvent::NoBubble(
+                crate::i18n::tr!("dictation_service.the_bubble_stopped").into(),
+            ));
+        }
+    };
     for msg in rx {
         match msg {
             Msg::TrialPress => dictation.press(),
@@ -189,21 +237,29 @@ fn run(
             Msg::ModelsChanged => dictation.models_changed(),
             Msg::Quit => break,
             Msg::Portal(event) => {
-                match event {
-                    PortalEvent::Pressed => dictation.press_to_type(),
+                match &event {
+                    PortalEvent::Pressed => {
+                        notice.pressed();
+                        dictation.press_to_type();
+                    }
                     PortalEvent::Released => dictation.release(),
+                    PortalEvent::TypeFailed { .. } => {
+                        if let Some(order) = notice.typing_lost_text() {
+                            tell(&order);
+                        }
+                    }
+                    PortalEvent::Typed { missing, .. } if !missing.is_empty() => {
+                        if let Some(order) = notice.typing_lost_text() {
+                            tell(&order);
+                        }
+                    }
                     _ => {}
                 }
                 show(ServiceEvent::Portal(event));
             }
             Msg::Dictation(event) => {
-                if let (Some(b), Some(order)) = (&mut bubble, bubble_order(&event))
-                    && !b.send(&order)
-                {
-                    bubble = None;
-                    show(ServiceEvent::NoBubble(
-                        crate::i18n::tr!("dictation_service.the_bubble_stopped").into(),
-                    ));
+                if let Some(order) = bubble_order(&event) {
+                    tell(&notice.dictation(order));
                 }
                 if let DictationEvent::Done(outcome) = &event
                     && outcome.to_type
@@ -214,5 +270,23 @@ fn run(
                 show(ServiceEvent::Dictation(event));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Le texte perdu se dit tout de suite, ou après la dictée qui l'a coupé.
+    #[test]
+    fn lost_text_is_told_once_the_bubble_is_free() {
+        let mut notice = TypingNotice::default();
+        assert!(notice.typing_lost_text().is_some());
+        notice.pressed();
+        assert!(notice.typing_lost_text().is_none());
+        assert_eq!(notice.dictation(Order::Listen), Order::Listen);
+        assert_eq!(notice.dictation(Order::Transcribe), Order::Transcribe);
+        assert_eq!(notice.dictation(Order::Hide), TypingNotice::message());
+        assert_eq!(notice.dictation(Order::Hide), Order::Hide);
     }
 }

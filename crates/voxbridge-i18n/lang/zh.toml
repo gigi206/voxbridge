@@ -147,6 +147,7 @@ tuning_interrupted = "调整已中断"
 test_sentence = "测试句 {n}：{e}"
 
 [bubble]
+not_all_typed = "未全部输入：见“听写”页"
 the_bubble = "气泡"
 correcting = "正在校正…"
 nothing_heard = "未听到声音"
@@ -189,6 +190,7 @@ this_model_cant_correct_dictation_yet = "此模型暂不能纠正听写"
 gemini_no_answer = "Gemini：没有响应"
 
 [dictation_portal]
+not_on_the_keyboard = "当前键盘布局缺少这段文字中的许多字母，因此未输入任何内容。"
 typing_stopped_by_the_shortcut = "再次按下快捷键，输入已停止：其余文字未输入，可在听写页面查看。"
 typing_permission_not_kept = "未能保存输入许可（{e}）：GNOME 会再次询问"
 typing = "输入：{e}"

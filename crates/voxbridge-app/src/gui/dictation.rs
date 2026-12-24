@@ -28,6 +28,13 @@ pub(super) enum Phase {
     Unavailable,
 }
 
+/// Texte qu'une frappe n'a pas écrit en entier, gardé jusqu'à ce qu'on le ferme
+/// ou qu'une autre frappe en perde.
+pub(super) struct Untyped {
+    pub(super) why: String,
+    pub(super) text: String,
+}
+
 /// Ce que la dernière frappe a donné.
 pub(super) struct Typed {
     /// Caractères écrits.
@@ -47,6 +54,7 @@ pub(super) struct DictationUi {
     pub(super) level: f32,
     pub(super) last: Option<Outcome>,
     pub(super) typed: Option<Typed>,
+    pub(super) untyped: Option<Untyped>,
     pub(super) notice: Option<String>,
     pub(super) error: Option<String>,
     /// Lanceur installé, mis à jour ou retiré : ce qu'il en est.
@@ -72,6 +80,7 @@ impl Default for DictationUi {
             level: 0.0,
             last: None,
             typed: None,
+            untyped: None,
             notice: None,
             error: None,
             launcher_message: None,
@@ -211,10 +220,22 @@ impl DictationUi {
                 PortalEvent::ShortcutsReady(_)
                 | PortalEvent::ShortcutsChanged(_)
                 | PortalEvent::AssistantPressed => {}
-                PortalEvent::Typed { chars, missing, .. } => {
+                PortalEvent::Typed {
+                    chars,
+                    missing,
+                    text,
+                    ..
+                } => {
+                    if !missing.is_empty() {
+                        let chars: String = missing.iter().collect();
+                        let why = tr!("dictation_page.not_on_the_keyboard_not_written");
+                        self.untyped = Some(Untyped { why, text });
+                    }
                     self.typed = Some(Typed { chars, missing });
                 }
-                PortalEvent::TypeFailed(e) => self.error = Some(e),
+                PortalEvent::TypeFailed { why, text } => {
+                    self.untyped = Some(Untyped { why, text });
+                }
                 PortalEvent::Authorization(result) => {
                     self.authorizing = false;
                     self.authorization = Some(result);

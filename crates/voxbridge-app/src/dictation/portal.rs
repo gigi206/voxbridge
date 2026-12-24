@@ -32,7 +32,7 @@ use futures_util::{Stream, StreamExt};
 use tokio::sync::mpsc as tmpsc;
 use voxbridge_core::sync::LockExt as _;
 
-use super::keymap::Keymap;
+use super::keymap::{Keymap, mostly_missing};
 use super::launcher;
 use crate::i18n::tr;
 use crate::process::output_within;
@@ -225,9 +225,15 @@ pub enum PortalEvent {
     Typed {
         chars: usize,
         missing: Vec<char>,
+        /// Le texte demandé, à garder s'il en manque.
+        text: String,
         took: Duration,
     },
-    TypeFailed(String),
+    /// La frappe de `text` a échoué ou s'est arrêtée en route.
+    TypeFailed {
+        why: String,
+        text: String,
+    },
     /// Autorisation de frappe : accordée (jeton enregistré) ou refusée.
     Authorization(Result<(), String>),
     Notice(String),
@@ -654,9 +660,10 @@ async fn deliver(text: String, send: &dyn Fn(PortalEvent), state: &Typing) {
         Ok((chars, missing)) => send(PortalEvent::Typed {
             chars,
             missing,
+            text,
             took: t.elapsed(),
         }),
-        Err(e) => send(PortalEvent::TypeFailed(e)),
+        Err(why) => send(PortalEvent::TypeFailed { why, text }),
     }
 }
 
@@ -670,6 +677,9 @@ async fn type_text(
 ) -> Result<(usize, Vec<char>), String> {
     let keymap = Keymap::load().await?;
     let (events, missing) = keymap.events(text);
+    if mostly_missing(text, &missing) {
+        return Err(tr!("dictation_portal.not_on_the_keyboard").into());
+    }
     let chars = text.chars().count() - missing.len();
     if events.is_empty() {
         return Ok((chars, missing));

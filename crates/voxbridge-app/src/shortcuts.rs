@@ -127,7 +127,7 @@ fn dispatch(
             }
             // Frappe : pas par cette session.
             PortalEvent::Typed { .. }
-            | PortalEvent::TypeFailed(_)
+            | PortalEvent::TypeFailed { .. }
             | PortalEvent::Authorization(_) => {}
         }
     }

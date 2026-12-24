@@ -145,6 +145,7 @@ tuning_interrupted = "réglage interrompu"
 test_sentence = "phrase d'essai {n} : {e}"
 
 [bubble]
+not_all_typed = "Pas tout tapé : page Dictée"
 the_bubble = "la bulle"
 correcting = "Correction…"
 nothing_heard = "Rien entendu"
@@ -187,6 +188,7 @@ this_model_cant_correct_dictation_yet = "ce modèle ne corrige pas encore la dic
 gemini_no_answer = "Gemini : pas de réponse"
 
 [dictation_portal]
+not_on_the_keyboard = "Trop de lettres de ce texte manquent à la disposition de clavier active : rien n'a été tapé."
 typing_stopped_by_the_shortcut = "Frappe arrêtée par un nouvel appui sur le raccourci : le reste du texte n'a pas été tapé, il est sur la page Dictée."
 typing_permission_not_kept = "autorisation de frappe non gardée ({e}) : GNOME la redemandera"
 typing = "frappe : {e}"

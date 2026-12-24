@@ -352,6 +352,15 @@ fn replacement(c: char) -> Option<&'static str> {
     })
 }
 
+/// Plus d'une lettre ou d'un chiffre de `text` sur cinq manque au clavier
+/// (`missing`, rendu par [`Keymap::events`]) : ce qui serait tapé ne serait pas
+/// le texte dicté (autre écriture). En dessous, il est tapé, puis signalé.
+pub fn mostly_missing(text: &str, missing: &[char]) -> bool {
+    let wanted = text.chars().filter(|c| c.is_alphanumeric()).count();
+    let lost = missing.iter().filter(|c| c.is_alphanumeric()).count();
+    lost * 5 > wanted
+}
+
 const DEAD_GRAVE: u32 = 0xfe50;
 const DEAD_ACUTE: u32 = 0xfe51;
 const DEAD_CIRCUMFLEX: u32 = 0xfe52;
@@ -566,5 +575,22 @@ mod tests {
         assert_eq!(keysym_char(0x20ac), Some('€'));
         assert_eq!(keysym_char(ISO_LEVEL3_SHIFT), None);
         assert_eq!(keysym_char(0x7f), None);
+    }
+
+    /// Une autre écriture n'est pas tapée en morceaux ; une lettre absente dans
+    /// une phrase ne la bloque pas.
+    #[test]
+    fn another_script_is_not_typed_in_pieces() {
+        let lost = |text: &str, absent: fn(char) -> bool| {
+            let missing: Vec<char> = text.chars().filter(|&c| absent(c)).collect();
+            mostly_missing(text, &missing)
+        };
+        let not_latin = |c: char| !c.is_ascii();
+        assert!(lost("Привет, как дела?", not_latin));
+        assert!(lost("你好，世界。", not_latin));
+        assert!(lost("Открой Google", not_latin));
+        assert!(!lost("El niño duerme en la casa.", not_latin));
+        assert!(!lost("Bonjour à tous — merci.", not_latin));
+        assert!(!lost("…", not_latin));
     }
 }

@@ -147,6 +147,7 @@ tuning_interrupted = "調整が中断されました"
 test_sentence = "テスト文{n}：{e}"
 
 [bubble]
+not_all_typed = "未入力あり：音声入力ページ"
 the_bubble = "吹き出し"
 correcting = "校正中…"
 nothing_heard = "何も聞こえませんでした"
@@ -189,6 +190,7 @@ this_model_cant_correct_dictation_yet = "このモデルはまだ音声入力の
 gemini_no_answer = "Gemini：応答がありません"
 
 [dictation_portal]
+not_on_the_keyboard = "使用中のキーボード配列にはこの文章の文字の多くがないため、何も入力していません。"
 typing_stopped_by_the_shortcut = "ショートカットがもう一度押されたため入力を中止しました。残りの文章は入力されていません。音声入力ページにあります。"
 typing_permission_not_kept = "入力の許可を保存できませんでした（{e}）。GNOME がもう一度確認します"
 typing = "文字入力：{e}"
