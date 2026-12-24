@@ -60,15 +60,46 @@ const VOICE: PinnedArchive = PinnedArchive {
         "4135ccf82e1f40613491c0874d4945ae9e9c7840933d8e25a6f9e003d9ebf533",
     ),
     root: "espeak-ng-data",
+    // Les empreintes sont vérifiées au chargement : abîmé, un de ces petits
+    // fichiers fait quitter ou planter le programme dans espeak-ng.
     check: &[
         // Taille après l'ajout des métadonnées.
         (MODEL.0, 63_222_111, ""),
-        (TOKENS_FILE, TOKENS.len() as u64, ""),
-        ("phontab", 55_796, ""),
-        ("phonindex", 39_074, ""),
-        ("phondata", 550_424, ""),
-        ("intonations", 2_040, ""),
-        ("fr_dict", 63_727, ""),
+        (
+            TOKENS_FILE,
+            TOKENS.len() as u64,
+            "e8a50ae0c75612d18cfcf3f90800dca79f961e3ed97f9574f3535194469187fd",
+        ),
+        (
+            "phontab",
+            55_796,
+            "886f3fa402cb0ba73d483aa8ad000af47a6b7cc06293c75a97913fba68a530f6",
+        ),
+        (
+            "phonindex",
+            39_074,
+            "3ca7b8fa3b42624e4b0f152707e7a39245fce569aa99ea47c055d9e622fcf0c4",
+        ),
+        (
+            "phondata",
+            550_424,
+            "4e0288957874029a8c3c9f41a8f517ad4bf18127046decbdd4b9d1d6807ce3a3",
+        ),
+        (
+            "intonations",
+            2_040,
+            "3f8af65fd3eda9759a10f021d61361c120871f463515229c925995c7f90918cc",
+        ),
+        (
+            "fr_dict",
+            63_727,
+            "e399ab924c4d10beef1fc310b30ea56e4ddfd8b4b64b8ed978e9c65394d49b2d",
+        ),
+        (
+            "lang/roa/fr",
+            79,
+            "95f44834b48c075dad13eace54d2c98ff79b81aa0074dd67eebaf66c2909eef8",
+        ),
     ],
     // Modèle et phonèmes compris (357 fichiers), mesuré le 2026-12-16.
     installed: 81_214_730,
@@ -214,7 +245,9 @@ impl PiperVoice {
             ..Default::default()
         };
         let _busy = gate::enter();
-        OfflineTts::create(&config)
+        voxbridge_fetch::is_intact(dir, VOICE.check)
+            .then(|| OfflineTts::create(&config))
+            .flatten()
             .map(|tts| Self { tts })
             .ok_or_else(|| {
                 let dir = dir.display();
@@ -270,6 +303,15 @@ mod tests {
         assert_eq!(MODEL.2.len(), 64);
         assert!(ESPEAK_URL.ends_with(VOICE.file.0));
         assert!(MODEL_URL.ends_with(MODEL.0));
+    }
+
+    #[test]
+    fn the_token_list_is_the_pinned_one() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-tokens-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(TOKENS_FILE), TOKENS).unwrap();
+        assert!(voxbridge_fetch::is_intact(&dir, &VOICE.check[1..2]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

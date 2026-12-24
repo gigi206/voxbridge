@@ -149,6 +149,8 @@ pub struct SherpaOnnxOfflineTts {
 }
 
 extern "C" {
+    // voxbridge : passe par guard/guard.cc (modèle abîmé).
+    #[link_name = "VoxbridgeCreateOfflineTts"]
     pub fn SherpaOnnxCreateOfflineTts(
         config: *const OfflineTtsConfig,
     ) -> *const SherpaOnnxOfflineTts;

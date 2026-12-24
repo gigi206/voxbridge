@@ -1661,8 +1661,8 @@ pocket_voice_failed = "Pocket 语音：{e}"
 [sherpa_asr]
 resampler_unavailable = "重采样器不可用"
 this_model_needs_a_processor_with = "此模型需要支持 AVX2 的处理器"
-unreadable_speech_detector = "无法读取语音检测模型：{model}"
-nemotron_unreadable = "无法读取 {dir} 中的 Nemotron"
+unreadable_speech_detector = "无法读取语音检测模型：{model}。请在“模型与服务”中删除后重新下载。"
+nemotron_unreadable = "无法读取 {dir} 中的 Nemotron。请在“模型与服务”中删除后重新下载。"
 cohere_unreadable = "无法读取 Cohere（{file}）：{e}"
 
 [sherpa_diarize]
@@ -1670,10 +1670,10 @@ graphics_card_unavailable_voices_told_apart = "显卡不可用（{e}）：改由
 
 [sherpa_piper]
 local_speech_synthesis_failed = "本机语音合成失败"
-voice_unreadable = "无法读取 {dir} 中的本机语音"
+voice_unreadable = "无法读取 {dir} 中的本机语音。请在“模型与服务”中删除后重新下载。"
 
 [sherpa_speakers]
-unreadable_voice_print_model = "无法读取声纹模型：{model}"
+unreadable_voice_print_model = "无法读取声纹模型：{model}。请在“模型与服务”中删除后重新下载。"
 
 [sherpa_stt]
 cohere_stopped = "Cohere 已停止"

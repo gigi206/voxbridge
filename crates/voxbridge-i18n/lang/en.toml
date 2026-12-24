@@ -1659,8 +1659,8 @@ pocket_voice_failed = "Pocket voice: {e}"
 [sherpa_asr]
 resampler_unavailable = "resampler unavailable"
 this_model_needs_a_processor_with = "this model needs a processor with AVX2"
-unreadable_speech_detector = "unreadable speech detector: {model}"
-nemotron_unreadable = "Nemotron can't be read in {dir}"
+unreadable_speech_detector = "unreadable speech detector: {model}. Delete it, then download it again in “Models and services”."
+nemotron_unreadable = "Nemotron can't be read in {dir}. Delete it, then download it again in “Models and services”."
 cohere_unreadable = "Cohere can't be read ({file}): {e}"
 
 [sherpa_diarize]
@@ -1668,10 +1668,10 @@ graphics_card_unavailable_voices_told_apart = "graphics card unavailable ({e}): 
 
 [sherpa_piper]
 local_speech_synthesis_failed = "local speech synthesis failed"
-voice_unreadable = "the local voice can't be read in {dir}"
+voice_unreadable = "the local voice can't be read in {dir}. Delete it, then download it again in “Models and services”."
 
 [sherpa_speakers]
-unreadable_voice_print_model = "unreadable voice print model: {model}"
+unreadable_voice_print_model = "unreadable voice print model: {model}. Delete it, then download it again in “Models and services”."
 
 [sherpa_stt]
 cohere_stopped = "Cohere stopped"

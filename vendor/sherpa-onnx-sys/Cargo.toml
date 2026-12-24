@@ -17,6 +17,7 @@ build = "build.rs"
 links = "sherpa-onnx"
 include = [
     "src/**",
+    "guard/**",
     "build.rs",
     "Cargo.toml",
     "README.md",
@@ -51,6 +52,10 @@ static = []
 [lib]
 name = "sherpa_onnx_sys"
 path = "src/lib.rs"
+
+# voxbridge : compile guard/guard.cc.
+[build-dependencies.cc]
+version = "1.8"
 
 [build-dependencies.bzip2]
 version = "0.6"

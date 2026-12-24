@@ -38,7 +38,12 @@ pub const NEMOTRON: PinnedArchive = PinnedArchive {
         ("encoder.int8.onnx", 657_601_403, ""),
         ("decoder.int8.onnx", 14_978_075, ""),
         ("joiner.int8.onnx", 9_504_438, ""),
-        ("tokens.txt", 131_440, ""),
+        // Vérifié au chargement : abîmé, sherpa-onnx quitte le programme.
+        (
+            "tokens.txt",
+            131_440,
+            "729cc103155bafa785f9cd45746cd41cabe97eab7182fc04d594129587958f8a",
+        ),
     ],
     installed: 684_574_872,
 };
@@ -251,7 +256,9 @@ impl Nemotron {
         // celles de Nemotron coupent au milieu des phrases (spike S-h §13).
         config.enable_endpoint = false;
         let _busy = gate::enter();
-        OnlineRecognizer::create(&config)
+        voxbridge_fetch::is_intact(dir, NEMOTRON.check)
+            .then(|| OnlineRecognizer::create(&config))
+            .flatten()
             .map(|recognizer| Arc::new(Self { recognizer }))
             .ok_or_else(|| {
                 let dir = dir.display();

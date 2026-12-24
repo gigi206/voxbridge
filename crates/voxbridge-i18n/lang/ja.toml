@@ -1661,8 +1661,8 @@ pocket_voice_failed = "Pocket音声：{e}"
 [sherpa_asr]
 resampler_unavailable = "リサンプラーを利用できません"
 this_model_needs_a_processor_with = "このモデルにはAVX2対応のCPUが必要です"
-unreadable_speech_detector = "発話検出器を読み込めません：{model}"
-nemotron_unreadable = "{dir}のNemotronを読み込めません"
+unreadable_speech_detector = "発話検出器を読み込めません：{model}。「モデルとサービス」で削除してから、もう一度ダウンロードしてください。"
+nemotron_unreadable = "{dir}のNemotronを読み込めません。「モデルとサービス」で削除してから、もう一度ダウンロードしてください。"
 cohere_unreadable = "Cohereを読み込めません（{file}）：{e}"
 
 [sherpa_diarize]
@@ -1670,10 +1670,10 @@ graphics_card_unavailable_voices_told_apart = "グラフィックカードを利
 
 [sherpa_piper]
 local_speech_synthesis_failed = "ローカル音声合成に失敗しました"
-voice_unreadable = "{dir}のローカル音声を読み込めません"
+voice_unreadable = "{dir}のローカル音声を読み込めません。「モデルとサービス」で削除してから、もう一度ダウンロードしてください。"
 
 [sherpa_speakers]
-unreadable_voice_print_model = "声紋モデルを読み込めません：{model}"
+unreadable_voice_print_model = "声紋モデルを読み込めません：{model}。「モデルとサービス」で削除してから、もう一度ダウンロードしてください。"
 
 [sherpa_stt]
 cohere_stopped = "Cohereが停止しました"

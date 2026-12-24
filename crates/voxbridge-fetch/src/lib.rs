@@ -55,6 +55,16 @@ pub fn is_complete(dir: &Path, files: &[PinnedFile]) -> bool {
     })
 }
 
+/// Les fichiers de `files` dont l'empreinte est donnée ont bien ce contenu.
+/// Pour les petits fichiers que leur lecteur ne sait pas refuser (il arrête
+/// le programme) : à vérifier avant de les lui donner.
+pub fn is_intact(dir: &Path, files: &[PinnedFile]) -> bool {
+    files
+        .iter()
+        .filter(|(_, _, sha256)| !sha256.is_empty())
+        .all(|&(name, _, sha256)| file_sha256(&dir.join(name)).is_ok_and(|s| s == sha256))
+}
+
 /// Marge laissée libre sur le disque en plus de ce qu'une installation écrit.
 pub const SPACE_MARGIN: u64 = 200_000_000;
 
@@ -347,8 +357,9 @@ pub struct PinnedArchive {
     /// Dossier racine de l'archive : son contenu est extrait directement dans
     /// le dossier cible.
     pub root: &'static str,
-    /// Fichiers attendus après extraction (nom relatif, taille ; le SHA-256
-    /// n'est pas relu) : le dossier est complet s'ils sont tous là.
+    /// Fichiers attendus après extraction (nom relatif, taille) : le dossier
+    /// est complet s'ils sont tous là. Un SHA-256 donné n'est lu que par
+    /// [`is_intact`], avant le chargement.
     pub check: &'static [PinnedFile],
     /// Place occupée une fois extraite (octets) : l'archive et son contenu
     /// coexistent pendant l'extraction.
@@ -790,6 +801,28 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_file_with_the_wrong_content_is_seen() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-intact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tokens.txt"), b"abc").unwrap();
+        // SHA-256 de « abc » ; un fichier sans empreinte n'est pas lu.
+        let files: &[PinnedFile] = &[
+            (
+                "tokens.txt",
+                3,
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            ("model.onnx", 9, ""),
+        ];
+        assert!(is_intact(&dir, files));
+        std::fs::write(dir.join("tokens.txt"), b"abd").unwrap();
+        assert!(is_complete(&dir, &files[..1]) && !is_intact(&dir, files));
+        std::fs::remove_file(dir.join("tokens.txt")).unwrap();
+        assert!(!is_intact(&dir, files));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn identical_file_is_found_by_name_size_and_hash() {

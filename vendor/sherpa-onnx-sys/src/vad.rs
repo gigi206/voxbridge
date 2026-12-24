@@ -62,6 +62,8 @@ extern "C" {
     pub fn SherpaOnnxCircularBufferHead(buffer: *const CircularBuffer) -> i32;
     pub fn SherpaOnnxCircularBufferReset(buffer: *const CircularBuffer);
 
+    // voxbridge : passe par guard/guard.cc (modèle abîmé).
+    #[link_name = "VoxbridgeCreateVoiceActivityDetector"]
     pub fn SherpaOnnxCreateVoiceActivityDetector(
         config: *const VadModelConfig,
         buffer_size_in_seconds: c_float,

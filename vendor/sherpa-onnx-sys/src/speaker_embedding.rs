@@ -38,6 +38,8 @@ pub struct SpeakerEmbeddingManagerBestMatchesResult {
 }
 
 extern "C" {
+    // voxbridge : passe par guard/guard.cc (modèle abîmé).
+    #[link_name = "VoxbridgeCreateSpeakerEmbeddingExtractor"]
     pub fn SherpaOnnxCreateSpeakerEmbeddingExtractor(
         config: *const SpeakerEmbeddingExtractorConfig,
     ) -> *const SpeakerEmbeddingExtractor;

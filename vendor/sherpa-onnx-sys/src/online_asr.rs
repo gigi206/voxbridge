@@ -129,6 +129,8 @@ pub struct OnlineStream {
 }
 
 extern "C" {
+    // voxbridge : passe par guard/guard.cc (modèle abîmé).
+    #[link_name = "VoxbridgeCreateOnlineRecognizer"]
     pub fn SherpaOnnxCreateOnlineRecognizer(
         config: *const OnlineRecognizerConfig,
     ) -> *const OnlineRecognizer;

@@ -1659,8 +1659,8 @@ pocket_voice_failed = "Pocket-Stimme: {e}"
 [sherpa_asr]
 resampler_unavailable = "Resampler nicht verfügbar"
 this_model_needs_a_processor_with = "dieses Modell braucht einen Prozessor mit AVX2"
-unreadable_speech_detector = "unlesbarer Sprachdetektor: {model}"
-nemotron_unreadable = "Nemotron in {dir} ist nicht lesbar"
+unreadable_speech_detector = "unlesbarer Sprachdetektor: {model}. Löschen Sie ihn und laden Sie ihn unter „Modelle und Dienste“ erneut herunter."
+nemotron_unreadable = "Nemotron in {dir} ist nicht lesbar. Löschen Sie es und laden Sie es unter „Modelle und Dienste“ erneut herunter."
 cohere_unreadable = "Cohere ist nicht lesbar ({file}): {e}"
 
 [sherpa_diarize]
@@ -1668,10 +1668,10 @@ graphics_card_unavailable_voices_told_apart = "Grafikkarte nicht verfügbar ({e}
 
 [sherpa_piper]
 local_speech_synthesis_failed = "lokale Sprachsynthese fehlgeschlagen"
-voice_unreadable = "lokale Stimme in {dir} ist nicht lesbar"
+voice_unreadable = "lokale Stimme in {dir} ist nicht lesbar. Löschen Sie sie und laden Sie sie unter „Modelle und Dienste“ erneut herunter."
 
 [sherpa_speakers]
-unreadable_voice_print_model = "unlesbares Stimmabdruck-Modell: {model}"
+unreadable_voice_print_model = "unlesbares Stimmabdruck-Modell: {model}. Löschen Sie es und laden Sie es unter „Modelle und Dienste“ erneut herunter."
 
 [sherpa_stt]
 cohere_stopped = "Cohere beendet"

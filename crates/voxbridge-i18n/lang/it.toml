@@ -1659,8 +1659,8 @@ pocket_voice_failed = "voce Pocket: {e}"
 [sherpa_asr]
 resampler_unavailable = "ricampionatore non disponibile"
 this_model_needs_a_processor_with = "questo modello richiede un processore con AVX2"
-unreadable_speech_detector = "rilevatore del parlato illeggibile: {model}"
-nemotron_unreadable = "Nemotron illeggibile in {dir}"
+unreadable_speech_detector = "rilevatore del parlato illeggibile: {model}. Eliminalo e scaricalo di nuovo in «Modelli e servizi»."
+nemotron_unreadable = "Nemotron illeggibile in {dir}. Eliminalo e scaricalo di nuovo in «Modelli e servizi»."
 cohere_unreadable = "Cohere illeggibile ({file}): {e}"
 
 [sherpa_diarize]
@@ -1668,10 +1668,10 @@ graphics_card_unavailable_voices_told_apart = "scheda grafica non disponibile ({
 
 [sherpa_piper]
 local_speech_synthesis_failed = "sintesi vocale locale non riuscita"
-voice_unreadable = "voce locale illeggibile in {dir}"
+voice_unreadable = "voce locale illeggibile in {dir}. Eliminala e scaricala di nuovo in «Modelli e servizi»."
 
 [sherpa_speakers]
-unreadable_voice_print_model = "modello di impronta vocale illeggibile: {model}"
+unreadable_voice_print_model = "modello di impronta vocale illeggibile: {model}. Eliminalo e scaricalo di nuovo in «Modelli e servizi»."
 
 [sherpa_stt]
 cohere_stopped = "Cohere arrestato"

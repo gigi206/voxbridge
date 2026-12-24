@@ -83,12 +83,27 @@ fn try_main() -> Result<(), DynError> {
         copy_windows_runtime_dlls(&lib_dir)?;
     }
 
+    // voxbridge : avant les bibliothèques de sherpa-onnx, que la garde appelle.
+    build_guard();
+
     match link_mode {
         LinkMode::Static => emit_static_link_directives(&target_os),
         LinkMode::Shared => emit_shared_link_directives(&target_os),
     }
 
     Ok(())
+}
+
+/// voxbridge : la garde C++ des créations qui lisent un modèle. La bibliothèque
+/// C++ est liée après elle par `emit_static_link_directives`.
+fn build_guard() {
+    println!("cargo:rerun-if-changed=guard/guard.cc");
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .cpp_link_stdlib(None)
+        .file("guard/guard.cc")
+        .compile("voxbridge_guard");
 }
 
 fn resolve_link_mode(target_os: &str) -> Result<LinkMode, DynError> {
