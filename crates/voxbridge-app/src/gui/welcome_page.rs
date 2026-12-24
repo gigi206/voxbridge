@@ -466,6 +466,8 @@ impl VoxApp {
         let mut retry = false;
         let mut start: Option<Page> = None;
         let key = plan.key;
+        // Hibiki n'est proposé que là où il tourne.
+        let hibiki = crate::flows::hibiki_fits(self.cfg.hibiki.weights).is_ok();
         let intro = if key {
             [
                 tr!("welcome_page.what_can_runs_here_the_rest"),
@@ -491,15 +493,14 @@ impl VoxApp {
                     (_, Some((_, names)), _) => {
                         activity_row(ui, icon, name, End::Text(names.join(", "), p.sub));
                     }
-                    (Some(Activity::MyVoice), ..) if key => {
-                        activity_row(ui, icon, name, End::Text(online.into(), online_color));
-                    }
                     (Some(Activity::MyVoice), ..) => {
                         activity_row(ui, icon, name, End::Text(online.into(), online_color));
-                        note(
-                            ui,
-                            tr!("welcome_page.here_hibiki_only_translates_from_french"),
-                        );
+                        if !key && hibiki {
+                            note(
+                                ui,
+                                tr!("welcome_page.here_hibiki_only_translates_from_french"),
+                            );
+                        }
                     }
                     (Some(_), None, why) => {
                         activity_row(ui, icon, name, End::Text(online.into(), online_color));
