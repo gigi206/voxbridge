@@ -36,21 +36,56 @@ pub enum KeyId {
 
 /// La clé et son origine ; `Ok(None)` : il n'y en a pas ; `Err` : le trousseau
 /// ne se lit pas (verrouillé, refusé, absent) et rien d'autre ne la donne.
-pub type Lookup = Result<Option<(String, KeySource)>, String>;
+pub type Lookup = Result<Option<(String, KeySource)>, Unreadable>;
+
+/// Pourquoi le trousseau n'a pas rendu une clé.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreadable {
+    pub why: String,
+    /// Fermé à clé, ou mot de passe refusé : les clés suivantes le seraient
+    /// aussi.
+    pub locked: bool,
+}
+
+impl From<keyring_core::Error> for Unreadable {
+    fn from(e: keyring_core::Error) -> Self {
+        Self {
+            locked: matches!(e, keyring_core::Error::NoStorageAccess(_)),
+            why: e.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
 
 /// Lit une clé. Peut attendre longtemps (trousseau verrouillé : mot de passe
 /// demandé) : jamais sur le fil de la fenêtre.
 pub fn lookup(id: &KeyId) -> Lookup {
-    let (user, env) = match id {
-        KeyId::Gemini => (USER.to_owned(), Some(ENV)),
-        KeyId::Triage => (TRIAGE_USER.to_owned(), Some(TRIAGE_ENV)),
-        KeyId::Service(id) => (service_user(id), None),
-    };
+    let (user, env) = entry(id);
     with_env(keyring_key(&user), env.and_then(env_key))
 }
 
+/// [`lookup`] sans lire le trousseau, dont on sait qu'il refusera (`refusal`) :
+/// seule la variable d'environnement peut donner la clé.
+pub fn lookup_refused(id: &KeyId, refusal: Unreadable) -> Lookup {
+    with_env(Err(refusal), entry(id).1.and_then(env_key))
+}
+
+/// Entrée du trousseau d'une clé, et la variable qui peut la remplacer.
+fn entry(id: &KeyId) -> (String, Option<&'static str>) {
+    match id {
+        KeyId::Gemini => (USER.to_owned(), Some(ENV)),
+        KeyId::Triage => (TRIAGE_USER.to_owned(), Some(TRIAGE_ENV)),
+        KeyId::Service(id) => (service_user(id), None),
+    }
+}
+
 /// Le trousseau d'abord, sinon la variable d'environnement.
-fn with_env(read: Result<Option<String>, String>, env: Option<String>) -> Lookup {
+fn with_env(read: Result<Option<String>, Unreadable>, env: Option<String>) -> Lookup {
     match (read, env) {
         (Ok(Some(key)), _) => Ok(Some((key, KeySource::Keyring))),
         (_, Some(key)) => Ok(Some((key, KeySource::Environment))),
@@ -125,17 +160,17 @@ fn with_entry<T>(
     })
 }
 
-fn keyring_key(user: &str) -> Result<Option<String>, String> {
+fn keyring_key(user: &str) -> Result<Option<String>, Unreadable> {
     answered(with_entry(user, |e| e.get_password()))
 }
 
 /// Seule l'entrée qui n'existe pas (ou vide) est une clé absente : toute autre
 /// erreur laisse la question ouverte.
-fn answered(read: keyring_core::Result<String>) -> Result<Option<String>, String> {
+fn answered(read: keyring_core::Result<String>) -> Result<Option<String>, Unreadable> {
     match read {
         Ok(key) => Ok(Some(key).filter(|k| !k.trim().is_empty())),
         Err(keyring_core::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -226,7 +261,8 @@ mod tests {
             Ok("k".to_owned())
         );
         assert!(key(Ok(None)).unwrap_err().contains("Essai"));
-        let locked = key(Err("verrouillé".into())).unwrap_err();
+        let refused = keyring_core::Error::NoStorageAccess("verrouillé".into());
+        let locked = key(Err(refused.into())).unwrap_err();
         assert!(locked.contains("Essai") && locked.contains("verrouillé"));
         // Déclaré sans clé : rien n'est lu, la demande part sans.
         let keyless = sending_key_read("Essai", true, || panic!("aucune lecture"));
@@ -257,8 +293,9 @@ mod tests {
         assert_eq!(answered(Ok("  ".into())), Ok(None));
         assert_eq!(answered(Err(keyring_core::Error::NoEntry)), Ok(None));
         let locked = keyring_core::Error::NoStorageAccess("verrouillé".into());
-        assert!(answered(Err(locked)).is_err());
-        assert!(answered(Err(keyring_core::Error::NoDefaultStore)).is_err());
+        assert!(answered(Err(locked)).unwrap_err().locked);
+        let down = answered(Err(keyring_core::Error::NoDefaultStore));
+        assert!(!down.unwrap_err().locked);
     }
 
     #[test]
@@ -269,11 +306,15 @@ mod tests {
             with_env(Ok(Some("t".into())), env()),
             from("t", KeySource::Keyring)
         );
+        let x = || Unreadable {
+            why: "x".into(),
+            locked: false,
+        };
         assert_eq!(
-            with_env(Err("x".into()), env()),
+            with_env(Err(x()), env()),
             from("env", KeySource::Environment)
         );
-        assert_eq!(with_env(Err("x".into()), None), Err("x".into()));
+        assert_eq!(with_env(Err(x()), None), Err(x()));
         assert_eq!(with_env(Ok(None), None), Ok(None));
     }
 

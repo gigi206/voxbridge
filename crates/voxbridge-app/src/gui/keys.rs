@@ -12,7 +12,7 @@ use super::VoxApp;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
-use crate::secrets::{KeyId, KeySource, Lookup};
+use crate::secrets::{self, KeyId, KeySource, Lookup};
 
 /// Attente d'une lecture demandée (un trousseau ouvert répond en quelques
 /// millisecondes) : au-delà, la fenêtre continue sans la clé.
@@ -71,10 +71,22 @@ impl KeyStore {
         let (ask, asked) = mpsc::channel::<(KeyId, u64)>();
         let (answer, answers) = mpsc::channel();
         std::thread::spawn(move || {
-            for (id, serial) in asked {
+            while let Ok((id, serial)) = asked.recv() {
                 let found = read(&id);
+                let refused = match &found {
+                    Err(e) if e.locked => Some(e.clone()),
+                    _ => None,
+                };
                 if answer.send((id, serial, found)).is_err() {
                     break;
+                }
+                // Refusé une fois : les demandes déjà en attente le disent
+                // sans rouvrir la fenêtre du mot de passe.
+                if let Some(refusal) = refused {
+                    for (id, serial) in asked.try_iter() {
+                        let found = secrets::lookup_refused(&id, refusal.clone());
+                        let _ = answer.send((id, serial, found));
+                    }
                 }
                 wake();
             }
@@ -164,7 +176,7 @@ impl KeyStore {
     pub fn trouble(&self, id: &KeyId) -> Option<Trouble> {
         match self.slots.get(id) {
             Some((_, Slot::Reading)) => Some(Trouble::Reading),
-            Some((_, Slot::Read(Err(e)))) => Some(Trouble::Unreadable(e.clone())),
+            Some((_, Slot::Read(Err(e)))) => Some(Trouble::Unreadable(e.why.clone())),
             _ => None,
         }
     }
@@ -255,6 +267,11 @@ mod tests {
 
     use super::*;
 
+    fn unreadable(why: &str, locked: bool) -> Lookup {
+        let why = why.to_owned();
+        Err(secrets::Unreadable { why, locked })
+    }
+
     fn found(key: &str) -> Lookup {
         Ok(Some((key.to_owned(), KeySource::Keyring)))
     }
@@ -285,7 +302,7 @@ mod tests {
     #[test]
     fn an_unreadable_keyring_is_not_an_absent_key_and_waits_for_a_retry() {
         let (mut keys, reads) = store(|_, n| match n {
-            0 => Err("verrouillé".into()),
+            0 => unreadable("verrouillé", false),
             _ => found("abc"),
         });
         assert!(keys.get(&KeyId::Gemini).is_none());
@@ -335,5 +352,29 @@ mod tests {
         std::thread::sleep(PATIENCE);
         keys.collect();
         assert_eq!(keys.known(&KeyId::Gemini).unwrap().0, "nouvelle");
+    }
+
+    /// Mot de passe refusé : les clés déjà en attente ne le redemandent pas ;
+    /// un autre échec de lecture n'arrête rien.
+    #[test]
+    fn a_refused_keyring_is_asked_once_for_the_keys_already_queued() {
+        for (locked, expected) in [(true, 1), (false, 3)] {
+            let (release, held) = mpsc::channel::<()>();
+            let held = std::sync::Mutex::new(held);
+            let (mut keys, reads) = store(move |_, n| {
+                if n == 0 {
+                    let _ = held.lock().map(|h| h.recv());
+                }
+                unreadable("refusé", locked)
+            });
+            let ids = ["a", "b", "c"].map(|id| KeyId::Service(id.to_owned()));
+            keys.ensure(&ids);
+            drop(release);
+            std::thread::sleep(PATIENCE);
+            keys.collect();
+            let trouble = Some(Trouble::Unreadable("refusé".into()));
+            assert_eq!(keys.trouble(&ids[2]), trouble);
+            assert_eq!(reads.load(Ordering::SeqCst), expected);
+        }
     }
 }

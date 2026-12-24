@@ -134,6 +134,12 @@ impl Tray {
         Ok(Self { handle, shown })
     }
 
+    /// Redit le menu et l'infobulle, gardés en mémoire par la zone de
+    /// notification (la langue a changé).
+    pub fn refresh(&self) {
+        self.handle.update(|_| {});
+    }
+
     /// L'icône est affichée en ce moment (de quoi réafficher la fenêtre).
     pub fn shown(&self) -> bool {
         self.shown.load(Ordering::Relaxed)

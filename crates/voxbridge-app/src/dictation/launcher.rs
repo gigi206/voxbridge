@@ -53,13 +53,17 @@ pub fn installed() -> bool {
 /// compilation) : Linux ajoute « (deleted) » à son chemin, retiré ici (vu le
 /// 2026-10-16 : lanceur écrit avec ce suffixe, donc inutilisable).
 pub fn exec_target() -> Result<PathBuf, String> {
-    match std::env::var_os("APPIMAGE").map(PathBuf::from) {
-        Some(appimage) if appimage.is_absolute() => Ok(appimage),
-        _ => {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            Ok(without_deleted(exe))
-        }
-    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = without_deleted(exe);
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    Ok(own_appimage(var("APPIMAGE"), var("APPDIR"), &exe).unwrap_or(exe))
+}
+
+/// `APPIMAGE` n'est cru que si ce binaire vient de son montage (`APPDIR`) : un
+/// programme lancé depuis une autre AppImage hérite de ses variables.
+fn own_appimage(appimage: Option<PathBuf>, appdir: Option<PathBuf>, exe: &Path) -> Option<PathBuf> {
+    let appdir = appdir.filter(|d| d.is_absolute())?;
+    appimage.filter(|a| a.is_absolute() && exe.starts_with(appdir))
 }
 
 fn without_deleted(path: PathBuf) -> PathBuf {
@@ -281,5 +285,25 @@ mod tests {
     #[test]
     fn icon_is_an_svg() {
         assert!(ICON.contains("<svg"));
+    }
+
+    #[test]
+    fn an_inherited_appimage_is_not_ours() {
+        let path = |p: &str| Some(PathBuf::from(p));
+        let ours = Path::new("/tmp/.mount_vox/usr/bin/voxbridge");
+        let image = path("/home/x/voxbridge.AppImage");
+        assert_eq!(
+            own_appimage(image.clone(), path("/tmp/.mount_vox"), ours),
+            image
+        );
+        // Variables d'un autre programme, ou sans son dossier de montage.
+        let built = Path::new("/home/x/target/debug/voxbridge");
+        let other = path("/opt/editeur.AppImage");
+        assert_eq!(
+            own_appimage(other.clone(), path("/tmp/.mount_ed"), built),
+            None
+        );
+        assert_eq!(own_appimage(other, None, built), None);
+        assert_eq!(own_appimage(image, path(""), ours), None);
     }
 }

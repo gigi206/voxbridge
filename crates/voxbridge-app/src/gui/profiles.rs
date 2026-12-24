@@ -612,7 +612,12 @@ impl VoxApp {
             Some(false) => self.profile_ui.replacing = None,
             Some(true) => {
                 self.profile_ui.replacing = None;
-                self.use_profile(ctx, activity, &name);
+                // Une séance a pu démarrer pendant la question.
+                if self.activity_busy(activity) {
+                    self.profile_ui.error = Some((activity, stopped_first().to_owned()));
+                } else {
+                    self.use_profile(ctx, activity, &name);
+                }
             }
         }
     }

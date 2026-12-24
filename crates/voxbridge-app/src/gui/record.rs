@@ -279,7 +279,16 @@ impl VoxApp {
             let text = tr!("gui_record.the_recording_is_still_being_written");
             kit::callout(ui, p.sub, text);
         }
-        if self.recording.recorder.is_some() || self.recording.last.is_empty() {
+        if self.recording.recorder.is_some() {
+            return;
+        }
+        if self.recording.last.is_empty() {
+            // Rien d'écrit : il ne reste que des échecs, à fermer.
+            if !self.recording.errors.is_empty()
+                && kit::button(ui, "", tr!("gui_record.dismiss"), Button::Small, true).clicked()
+            {
+                self.recording.errors.clear();
+            }
             return;
         }
         let names: Vec<String> = self

@@ -124,8 +124,6 @@ impl DictationSettings {
         }
     }
 
-    /// Passer à `next` recharge le moteur d'écoute (le relais qui le
-    /// remplace sans clé compris).
     /// Un moteur demande la clé Gemini : l'écoute, un relais ou la correction.
     pub fn uses_gemini(&self) -> bool {
         let listens = |l: &Listener| matches!(l, Listener::Gemini(_));
@@ -136,6 +134,8 @@ impl DictationSettings {
                 .is_some_and(|c| matches!(c.pick.engine, EngineId::Gemini(_)))
     }
 
+    /// Passer à `next` recharge le moteur d'écoute (le relais qui le
+    /// remplace sans clé compris).
     pub fn reloads(&self, next: &Self) -> bool {
         self.listen != next.listen
             || self.relays != next.relays
@@ -505,6 +505,11 @@ impl Worker {
 
     fn apply_update(&mut self, settings: DictationSettings, key: Option<String>) {
         let reload = self.settings.reloads(&settings) || key != self.key;
+        // Le quota est celui d'une clé et d'un modèle : l'un ou l'autre
+        // changé, la correction reprend.
+        if key != self.key || settings.correction != self.settings.correction {
+            self.correction_paused = None;
+        }
         self.settings = settings;
         self.key = key;
         if reload {

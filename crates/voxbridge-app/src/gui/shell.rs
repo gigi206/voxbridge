@@ -666,6 +666,9 @@ impl VoxApp {
             if i18n::apply(chosen).cjk().is_some() {
                 theme::need_cjk(ui.ctx());
             }
+            if let Some(tray) = &self.tray {
+                tray.refresh();
+            }
         }
     }
 

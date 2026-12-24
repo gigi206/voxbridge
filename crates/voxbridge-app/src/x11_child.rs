@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use eframe::egui::{self, X11WindowType};
+use voxbridge_core::i18n::Ui;
 
 use crate::theme;
 
@@ -19,11 +20,19 @@ use crate::theme;
 const QUIT_WAIT: Duration = Duration::from_millis(500);
 /// Délai laissé à la fenêtre pour se fermer, entrée finie.
 const EXIT_AFTER: Duration = Duration::from_millis(200);
+/// Ordre traité ici, avant ceux de la fenêtre : la langue de l'interface.
+const LANGUAGE_ORDER: &str = "langue ";
+
+fn language_order(line: &str) -> Option<Ui> {
+    line.strip_prefix(LANGUAGE_ORDER).and_then(Ui::from_tag)
+}
 
 pub struct X11Child {
     child: Child,
     /// `None` une fois fermée (à l'arrêt).
     stdin: Option<ChildStdin>,
+    /// Langue que le processus connaît.
+    language: Ui,
 }
 
 impl X11Child {
@@ -33,10 +42,11 @@ impl X11Child {
         if std::env::var_os("DISPLAY").is_none() {
             return Err(crate::i18n::tr!("x11_child.no_x11_display_xwayland_for"));
         }
+        let language = crate::i18n::ui();
         let mut child = Command::new("/proc/self/exe")
             .arg(subcommand)
             .env_remove("WAYLAND_DISPLAY")
-            .env(voxbridge_core::i18n::CHILD_ENV, crate::i18n::ui().tag())
+            .env(voxbridge_core::i18n::CHILD_ENV, language.tag())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -49,14 +59,21 @@ impl X11Child {
         Ok(Self {
             child,
             stdin: Some(stdin),
+            language,
         })
     }
 
-    /// Envoie une ligne ; faux si le processus s'est arrêté.
+    /// Envoie une ligne ; faux si le processus s'est arrêté. Une langue
+    /// d'interface changée depuis la dernière ligne part avant elle.
     pub fn send_line(&mut self, line: &str) -> bool {
         let Some(stdin) = &mut self.stdin else {
             return false;
         };
+        let language = crate::i18n::ui();
+        if language != self.language {
+            self.language = language;
+            let _ = writeln!(stdin, "{LANGUAGE_ORDER}{}", language.tag());
+        }
         writeln!(stdin, "{line}").is_ok() && stdin.flush().is_ok()
     }
 }
@@ -100,6 +117,12 @@ pub fn listen<T: Send + 'static>(
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
+            if let Some(language) = language_order(&line) {
+                voxbridge_core::i18n::set(language);
+                theme::need_cjk(&ctx);
+                ctx.request_repaint();
+                continue;
+            }
             theme::note_text(&ctx, &line);
             if let Some(order) = order(Some(&line))
                 && tx.send(order).is_err()
@@ -138,5 +161,19 @@ impl Drop for X11Child {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_language_order_survives_the_pipe() {
+        for lang in Ui::ALL {
+            let line = format!("{LANGUAGE_ORDER}{}", lang.tag());
+            assert_eq!(language_order(&line), Some(lang));
+        }
+        assert_eq!(language_order("afficher bonjour"), None);
     }
 }
