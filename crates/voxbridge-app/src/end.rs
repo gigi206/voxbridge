@@ -30,8 +30,8 @@ pub fn within(limit: Duration) {
 }
 
 /// Le serveur X disparu, fait `last`, en `limit` au plus (demandé à ce
-/// moment-là), puis termine le processus. Il y faut sa propre connexion : le fil de la fenêtre, lui, est
-/// retenu par libX11.
+/// moment-là), puis termine le processus. Il y faut sa propre connexion : le
+/// fil de la fenêtre, lui, est retenu par libX11.
 pub fn when_x_server_dies(limit: fn() -> Duration, last: impl FnOnce() + Send + 'static) {
     if std::env::var_os("DISPLAY").is_none() {
         return;

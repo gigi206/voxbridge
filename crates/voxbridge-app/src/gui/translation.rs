@@ -36,6 +36,8 @@ pub(super) struct Slots {
     /// Arrêts lancés hors du thread UI : à attendre avant de quitter, sinon
     /// le nettoyage (retour des applis redirigées) serait interrompu.
     stopping: Vec<JoinHandle<()>>,
+    /// Tenu pendant tout [`Self::stop_all`].
+    ending: Arc<Mutex<()>>,
 }
 
 impl Slots {
@@ -46,8 +48,12 @@ impl Slots {
         }
     }
 
-    /// Arrête les flux en cours et attend la fin de tous les arrêts.
+    /// Arrête les flux en cours et attend la fin de tous les arrêts, ceux
+    /// d'un autre appel compris : un signal et la perte du serveur X peuvent
+    /// se suivre, et le processus sort au premier retour.
     pub(super) fn stop_all(slots: &Mutex<Slots>) {
+        let ending = lock_slots(slots).ending.clone();
+        let _ending = ending.locked();
         let (handles, stopping) = {
             let mut guard = lock_slots(slots);
             (
@@ -445,6 +451,31 @@ fn restart_key(cfg: &AppConfig, side: Side) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un signal et la perte du serveur X ensemble : le second attend ce que le
+    /// premier arrête.
+    #[test]
+    fn a_second_stop_waits_for_the_first() {
+        let long = Duration::from_millis(300);
+        let slots = Arc::new(Mutex::new(Slots::default()));
+        let (ended, is_ended) = std::sync::mpsc::channel();
+        lock_slots(&slots)
+            .stopping
+            .push(std::thread::spawn(move || {
+                std::thread::sleep(long);
+                let _ = ended.send(());
+            }));
+        let first = {
+            let slots = slots.clone();
+            std::thread::spawn(move || Slots::stop_all(&slots))
+        };
+        while !lock_slots(&slots).stopping.is_empty() {
+            std::thread::yield_now();
+        }
+        Slots::stop_all(&slots);
+        assert!(is_ended.try_recv().is_ok());
+        first.join().unwrap();
+    }
 
     #[test]
     fn a_flow_restarts_only_when_its_last_stop_asked_for_it() {
