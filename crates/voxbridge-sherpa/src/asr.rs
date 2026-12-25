@@ -321,6 +321,11 @@ pub struct NemotronStream {
     text: String,
 }
 
+/// Silence ajouté à la fin d'un énoncé (1,25 s) : un mot ne sort que jusqu'à
+/// deux blocs de 0,56 s après avoir été dit. Sur 90 sons coupés net, 0,5 s
+/// perdait le dernier mot une fois sur deux ; 1,25 s rend le même texte que 2 s.
+const TAIL: usize = STT_RATE as usize * 5 / 4;
+
 impl NemotronStream {
     /// `lang` : « fr », ou « auto » pour la détection.
     pub fn new(model: Arc<Nemotron>, lang: &str) -> Self {
@@ -376,7 +381,8 @@ impl NemotronStream {
             })
     }
 
-    /// Fin de l'énoncé : 0,5 s de silence vide le dernier bloc (0,07 s mesuré).
+    /// Fin de l'énoncé : du silence ([`TAIL`]) fait sortir les derniers mots
+    /// (≈ 0,2 s de calcul).
     pub fn finish(mut self) -> String {
         self.end();
         self.text
@@ -391,7 +397,7 @@ impl NemotronStream {
 
     fn end(&mut self) {
         let _busy = gate::enter();
-        self.feed(&[0.0; STT_RATE as usize / 2]);
+        self.feed(&[0.0; TAIL]);
         let r = &self.model.recognizer;
         self.stream.input_finished();
         while r.is_ready(&self.stream) {
@@ -797,6 +803,26 @@ mod tests {
         assert!(kept.upgrade().is_some(), "un flux s'en sert encore");
         drop(stream);
         assert!(kept.upgrade().is_none(), "plus personne ne s'en sert");
+    }
+
+    /// `VOXBRIDGE_NEMOTRON_WAV` : quelques phrases en anglais. Coupé n'importe
+    /// où, le son garde son dernier mot, comme s'il était suivi de silence.
+    #[test]
+    #[ignore = "modèle Nemotron téléchargé et enregistrement requis"]
+    fn a_sound_cut_short_keeps_its_last_word() {
+        let wav = std::env::var("VOXBRIDGE_NEMOTRON_WAV").expect("variable absente");
+        let samples = read_wav_16k(Path::new(&wav)).expect("WAV");
+        let dir = AsrModel::Nemotron.local_dir().expect("modèle absent");
+        let model = Nemotron::load(&dir).expect("Nemotron");
+        for end in (0..samples.len()).step_by(11_000).skip(3).take(20) {
+            let text = |silence: usize| {
+                let mut stream = NemotronStream::new(model.clone(), "en");
+                stream.accept(&samples[..end]);
+                stream.accept(&vec![0.0; silence]);
+                stream.finish()
+            };
+            assert_eq!(text(0), text(STT_RATE as usize), "coupé à {end}");
+        }
     }
 
     /// `VOXBRIDGE_COHERE_WAV` : phrase dite vite ; `VOXBRIDGE_COHERE_FIN` : ses
