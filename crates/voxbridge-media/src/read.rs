@@ -95,14 +95,47 @@ fn is_cut_mp4(file: &File) -> std::io::Result<bool> {
     Ok(false)
 }
 
+/// Un AIFF coupé : il annonce plus d'octets que le fichier n'en a.
+fn is_cut_aiff(file: &File) -> std::io::Result<bool> {
+    let len = file.metadata()?.len();
+    let mut head = [0; 12];
+    if len < head.len() as u64 {
+        return Ok(false);
+    }
+    file.read_exact_at(&mut head, 0)?;
+    let [
+        b'F',
+        b'O',
+        b'R',
+        b'M',
+        a,
+        b,
+        c,
+        d,
+        b'A',
+        b'I',
+        b'F',
+        b'F' | b'C',
+    ] = head
+    else {
+        return Ok(false);
+    };
+    Ok(u64::from(u32::from_be_bytes([a, b, c, d])) + 8 > len)
+}
+
 /// Fichier dont la fin n'est pas dite. Un MP4 coupé annonce plus de son qu'il
 /// n'en reste : Symphonia, qui connaît sa taille, écarte alors tout son (celui
 /// du dernier fragment, s'il est écrit par fragments).
-struct OpenEnded(File);
+struct OpenEnded {
+    file: File,
+    /// Faux pour un AIFF : Symphonia le refuserait en allant voir ce qui suit
+    /// son son.
+    seekable: bool,
+}
 
 impl Read for OpenEnded {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.0.read(buf)
+        self.file.read(buf)
     }
 }
 
@@ -110,14 +143,14 @@ impl Seek for OpenEnded {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
         match pos {
             SeekFrom::End(_) => Ok(i64::MAX as u64),
-            pos => self.0.seek(pos),
+            pos => self.file.seek(pos),
         }
     }
 }
 
 impl MediaSource for OpenEnded {
     fn is_seekable(&self) -> bool {
-        true
+        self.seekable
     }
 
     fn byte_len(&self) -> Option<u64> {
@@ -159,9 +192,10 @@ fn decode_within(
 ) -> Result<Decoded, ReadError> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
-    let cut = is_cut_mp4(&file)?;
+    let seekable = is_cut_mp4(&file)?;
+    let cut = seekable || is_cut_aiff(&file)?;
     let source: Box<dyn MediaSource> = if cut {
-        Box::new(OpenEnded(file))
+        Box::new(OpenEnded { file, seekable })
     } else {
         Box::new(file)
     };
@@ -515,7 +549,7 @@ mod tests {
         assert!(!got.unwrap().whole);
     }
 
-    /// AIFF, le son sans perte des Mac.
+    /// AIFF, le son sans perte des Mac ; coupé, il se lit jusque-là.
     #[test]
     fn an_aiff_is_read() {
         let chunk = |name: &[u8], content: Vec<u8>| {
@@ -531,9 +565,12 @@ mod tests {
             chunk(b"SSND", sound),
         ]
         .concat();
-        let (got, samples) = decoded("aiff", &chunk(b"FORM", content));
+        let whole = chunk(b"FORM", content);
+        let (got, samples) = decoded("aiff", &whole);
         assert!(got.whole && (got.seconds - 1.0).abs() < 0.01, "{got:?}");
         assert!(samples.iter().all(|s| (s - 0.25).abs() < 0.01));
+        let (got, _) = decoded("aiff-coupé", &whole[..whole.len() / 2]);
+        assert!(!got.whole && got.seconds > 0.3, "{got:?}");
     }
 
     /// Une position absurde arrête net la bibliothèque : ce qui précède est
