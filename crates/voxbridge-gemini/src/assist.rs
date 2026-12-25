@@ -59,10 +59,10 @@ const RECAP_MAX_TOKENS: u32 = 8192;
 /// 70 s avec 3.8 Flash ; un modèle de l'ordinateur lit d'abord tout le texte.
 const RECAP_SILENCE: Duration = Duration::from_secs(120);
 
-/// Attente du premier mot, ou du suivant, d'un serveur qui n'envoie que des
-/// lignes d'entretien : un modèle de l'ordinateur en envoie pendant qu'il lit
-/// un long texte, un serveur bloqué aussi.
-const KEPT_ALIVE: Duration = Duration::from_secs(600);
+/// Silences attendus d'un serveur qui n'envoie que de l'entretien
+/// ([`content`]) : un modèle de l'ordinateur en envoie pendant qu'il lit un
+/// long texte (dix minutes pour un résumé), un serveur bloqué aussi.
+const KEPT_ALIVE: u32 = 5;
 
 /// Réponse la plus longue : [`RECAP_MAX_TOKENS`] à deux ou trois jetons par
 /// seconde.
@@ -355,6 +355,15 @@ pub fn anthropic_stream_text(data: &str) -> Result<String, TextError> {
         }
         _ => Ok(String::new()),
     }
+}
+
+/// Ce que porte une ligne du flux ; rien pour l'entretien : commentaires, noms
+/// d'événements, « ping » d'Anthropic.
+fn content(line: &str) -> Option<&str> {
+    let data = line.strip_prefix("data:")?.trim();
+    let ping = data.contains(r#""ping""#)
+        && serde_json::from_str::<Value>(data).is_ok_and(|v| v["type"] == "ping");
+    (!ping).then_some(data)
 }
 
 /// L'événement dit que la réponse s'arrête faute de place (limite de jetons).
@@ -785,6 +794,7 @@ impl Client {
             Err(e) => return (text, Some(TextError::Network(e.to_string()))),
         };
         let mut heard = Instant::now();
+        let kept_alive = self.patience.limit() * KEPT_ALIVE;
         loop {
             let line = match lines::next(&lines, self.patience.limit(), cancel) {
                 Next::Line(Ok(line)) => line,
@@ -795,9 +805,9 @@ impl Client {
                 Next::Cancelled => return (text, Some(TextError::Cancelled)),
                 Next::End => break,
             };
-            let Some(data) = line.strip_prefix("data:").map(str::trim) else {
-                if heard.elapsed() >= KEPT_ALIVE {
-                    return (text, Some(self.timed_out()));
+            let Some(data) = content(&line) else {
+                if heard.elapsed() >= kept_alive {
+                    return (text, Some(TextError::Timeout(kept_alive.as_secs_f32())));
                 }
                 continue;
             };
@@ -1246,7 +1256,10 @@ mod tests {
                         stream.write_all(head.as_bytes()).unwrap();
                         for piece in pieces {
                             std::thread::sleep(pause);
-                            stream.write_all(piece.as_bytes()).unwrap();
+                            // Le client peut avoir raccroché avant la fin.
+                            if stream.write_all(piece.as_bytes()).is_err() {
+                                break;
+                            }
                         }
                     }
                     Reply::Cut(body) => {
@@ -2099,6 +2112,33 @@ mod tests {
             assert_eq!(stopped, Err(TextError::Cancelled));
         });
         assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Un serveur bloqué qui n'envoie que de l'entretien finit par lasser,
+    /// quelle que soit la forme de cet entretien.
+    #[test]
+    fn upkeep_alone_does_not_wait_forever() {
+        let upkeep = [
+            ": keep-alive\n\n",
+            "event: ping\ndata: {\"type\": \"ping\"}\n\n",
+        ];
+        let pause = Duration::from_millis(100);
+        let fake = fake(
+            upkeep
+                .map(|line| Reply::Drip(pause, vec![line.to_owned(); 40]))
+                .into(),
+        );
+        let calls = Arc::new(Mutex::new(DailyCalls::default()));
+        let mut c = Client::for_recap(vec![Target::gemini("m", "clé")], calls);
+        c.base = fake.base.clone();
+        c.patience = Patience::Silence(Duration::from_millis(300));
+        for line in upkeep {
+            assert_eq!(
+                cause(c.recap("s", "p", &AtomicBool::new(false), &mut |_| {})),
+                Err(TextError::Timeout(1.5)),
+                "{line}"
+            );
+        }
     }
 
     /// Serveur déclaré sans clé (clé vide) : la demande part sans en-tête de

@@ -129,6 +129,11 @@ impl Pacer {
     }
 }
 
+/// Délai le plus long que l'on croie : un quota porte au plus sur un jour. Lu
+/// dans un message du serveur, un délai démesuré écarterait le modèle pour
+/// toujours.
+const LONGEST_DELAY: Duration = Duration::from_secs(2 * 24 * 3600);
+
 /// Délai d'attente annoncé dans un message de quota (« retry in 28s »,
 /// « retry in 1.5s », « retry in 10h39m49s »).
 pub(crate) fn retry_after(message: &str) -> Option<Duration> {
@@ -159,10 +164,10 @@ pub(crate) fn retry_after(message: &str) -> Option<Duration> {
         parts += 1;
         rest = &unit[len..];
     }
-    // Délai lu dans un message du serveur : une valeur démesurée ne passe pas.
     (parts > 0)
         .then(|| Duration::try_from_secs_f64(seconds).ok())
         .flatten()
+        .filter(|&delay| delay <= LONGEST_DELAY)
 }
 
 #[cfg(test)]
@@ -172,6 +177,15 @@ mod tests {
     const MINUTE: &str = "Rate limit exceeded for model gemini-3.8-flash-lite-tts (limit: 3 requests per minute on Free Tier). Please retry in 28s";
     /// Message réel (2026-10-16).
     const DAY: &str = "Rate limit exceeded for model gemini-3.8-flash-lite-tts (limit: 10 requests per day on Free Tier). Please retry in 10h39m49s or upgrade your tier at https://ai.dev/rate-limit.";
+
+    /// Délai démesuré : le modèle ne serait plus jamais appelé.
+    #[test]
+    fn an_absurd_delay_is_not_believed() {
+        assert_eq!(retry_after(DAY), Some(Duration::from_secs(38_389)));
+        for delay in ["9999999999999999999s", "99999999h", "1e400s"] {
+            assert_eq!(retry_after(&format!("Please retry in {delay}")), None);
+        }
+    }
 
     #[test]
     fn quota_limit_is_read_from_the_refusal() {
