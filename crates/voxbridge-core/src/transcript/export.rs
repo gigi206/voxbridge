@@ -3,6 +3,13 @@
 
 use super::{Entry, Transcript, Voice, display_label, label_separator};
 use crate::config::TranslatedView;
+use crate::text::sentence_ends;
+
+/// Durée d'un sous-titre (secondes) : au-delà, il se coupe entre ses phrases ;
+/// une phrase plus brève que la seconde ne reste pas seule, elle ne se lirait
+/// pas.
+const CUE_MAX: f64 = 6.0;
+const CUE_MIN: f64 = 1.0;
 
 impl Transcript {
     /// Nom d'un segment dans un fichier exporté, dans la langue de
@@ -52,40 +59,44 @@ impl Transcript {
         })
     }
 
-    /// Sous-titres au format SubRip : un par segment, pour rester courts ;
-    /// « Les deux » : la traduction sur une seconde ligne.
+    /// Les sous-titres d'un fichier, dans l'ordre de leur début : un par
+    /// segment, ou plusieurs s'il est long.
+    fn cues(&self, view: TranslatedView) -> Vec<Cue> {
+        let said = self.said(&self.entries, view);
+        let mut cues: Vec<Cue> = said.flat_map(|said| said.cues()).collect();
+        cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+        cues
+    }
+
+    /// Sous-titres au format SubRip ; « Les deux » : la traduction sur une
+    /// seconde ligne.
     pub fn to_srt(&self, view: TranslatedView) -> String {
-        self.said(&self.entries, view)
-            .enumerate()
-            .map(|(n, said)| {
-                let (start, end) = said.span();
-                format!(
-                    "{}\n{} --> {}\n{}{}{}\n\n",
-                    n + 1,
-                    srt_time(start),
-                    srt_time(end),
-                    said.who,
-                    label_separator(),
-                    said.lines()
-                )
-            })
-            .collect()
+        let cues = self.cues(view).into_iter().enumerate();
+        cues.map(|(n, cue)| {
+            format!(
+                "{}\n{} --> {}\n{}{}{}\n\n",
+                n + 1,
+                srt_time(cue.start),
+                srt_time(cue.end),
+                cue.who,
+                label_separator(),
+                cue.lines
+            )
+        })
+        .collect()
     }
 
     /// Les mêmes sous-titres au format WebVTT : le nom passe par la balise de
-    /// voix, et les répliques se suivent dans l'ordre de leur début.
+    /// voix.
     pub fn to_vtt(&self, view: TranslatedView) -> String {
-        let mut cues: Vec<Said> = self.said(&self.entries, view).collect();
-        cues.sort_by(|a, b| a.span().0.total_cmp(&b.span().0));
         let mut out = String::from("WEBVTT\n\n");
-        for said in cues {
-            let (start, end) = said.span();
+        for cue in self.cues(view) {
             out.push_str(&format!(
                 "{} --> {}\n<v {}>{}\n\n",
-                vtt_time(start),
-                vtt_time(end),
-                vtt_escaped(&said.who),
-                vtt_escaped(&said.lines())
+                vtt_time(cue.start),
+                vtt_time(cue.end),
+                vtt_escaped(&cue.who),
+                vtt_escaped(&cue.lines)
             ));
         }
         out
@@ -144,8 +155,16 @@ struct Said<'a> {
     below: Option<String>,
 }
 
+/// Un sous-titre : ses bornes (horloge de la session), qui parle, ses lignes.
+struct Cue {
+    start: f64,
+    end: f64,
+    who: String,
+    lines: String,
+}
+
 impl Said<'_> {
-    /// Début et fin d'un sous-titre : ceux de la parole, sinon estimés à
+    /// Début et fin de la réplique : ceux de la parole, sinon estimés à
     /// l'arrivée du texte ; au moins une demi-seconde.
     fn span(&self) -> (f64, f64) {
         let e = self.entry;
@@ -153,16 +172,76 @@ impl Said<'_> {
         (start, e.end.unwrap_or(e.arrived).max(start + 0.5))
     }
 
-    /// Les lignes d'un sous-titre.
-    fn lines(&self) -> String {
-        [Some(&self.text), self.below.as_ref()]
+    /// Ses sous-titres : un seul, sauf si elle est longue ; coupée entre ses
+    /// phrases, l'heure au prorata du texte. « Les deux » : seulement si les
+    /// deux textes vont phrase à phrase, sinon ils se décaleraient.
+    fn cues(&self) -> Vec<Cue> {
+        let (start, end) = self.span();
+        let texts: Vec<(&str, Vec<usize>)> = [Some(self.text.as_str()), self.below.as_deref()]
             .into_iter()
             .flatten()
             .filter(|t| !t.is_empty())
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n")
+            .map(|t| (t, sentence_bounds(t)))
+            .collect();
+        let Some((timed, bounds)) = texts.first() else {
+            return Vec::new();
+        };
+        let sentences = bounds.len() - 1;
+        // Heure du début de la phrase `n` (ou de la fin de la dernière).
+        let chars = |text: &str| text.chars().count() as f64;
+        let at = |n: usize| start + (end - start) * chars(&timed[..bounds[n]]) / chars(timed);
+        let side_by_side = texts.iter().all(|(_, b)| b.len() == bounds.len());
+        let cuts = if end - start > CUE_MAX && side_by_side {
+            let times: Vec<f64> = (0..=sentences).map(at).collect();
+            cue_cuts(&times)
+        } else {
+            vec![0, sentences]
+        };
+        cuts.windows(2)
+            .map(|cut| {
+                let line = |(text, b): &(&str, Vec<usize>)| {
+                    // Tout le texte, même si ses phrases ne vont pas avec
+                    // celles de l'autre.
+                    let to = if cut[1] == sentences {
+                        text.len()
+                    } else {
+                        b[cut[1]]
+                    };
+                    text[b[cut[0]]..to].trim().to_owned()
+                };
+                Cue {
+                    start: at(cut[0]),
+                    end: at(cut[1]),
+                    who: self.who.clone(),
+                    lines: texts.iter().map(line).collect::<Vec<_>>().join("\n"),
+                }
+            })
+            .collect()
     }
+}
+
+/// Où commence chaque phrase du texte (octets), et sa longueur à la fin.
+fn sentence_bounds(text: &str) -> Vec<usize> {
+    let whole = text.trim_end().len();
+    let ends = sentence_ends(text).into_iter().filter(|&end| end < whole);
+    std::iter::once(0).chain(ends).chain([text.len()]).collect()
+}
+
+/// Où couper des phrases qui se suivent (`times` : le début de chacune, puis
+/// la fin de la dernière) : autant de phrases par sous-titre que [`CUE_MAX`]
+/// en laisse tenir.
+fn cue_cuts(times: &[f64]) -> Vec<usize> {
+    let last = times.len() - 1;
+    let mut cuts = vec![0];
+    for n in 1..last {
+        let begun = times[cuts[cuts.len() - 1]];
+        let (this, next) = (times[n] - begun, times[n + 1] - times[n]);
+        if this + next > CUE_MAX && this >= CUE_MIN && next >= CUE_MIN {
+            cuts.push(n);
+        }
+    }
+    cuts.push(last);
+    cuts
 }
 
 /// Texte d'un sous-titre WebVTT : ce qui ouvrirait une balise, et « --> »,
@@ -333,6 +412,50 @@ mod tests {
             "- **[00:00:05] Interlocuteur** : # The file.\n    \
              - *Le fichier a\\_b \\*ici\\* \\[1\\].*\n"
         );
+    }
+
+    /// Une réplique longue fait plusieurs sous-titres qui se suivent, dans
+    /// ses bornes ; courte, un seul.
+    #[test]
+    fn a_long_turn_makes_several_cues() {
+        let text = "Une phrase de trente signes ok. Une phrase de trente signes ok. \
+                    Oui. Une phrase de trente signes ok.";
+        let srt = |end: f64, view, below: Option<&str>| {
+            let mut t = Transcript::default();
+            t.apply(Voice::Them, &fin(0, text, 10.0, 10.0 + end), 40.0);
+            if let Some(below) = below {
+                t.apply(Voice::Them, &original(0, below), 40.0);
+            }
+            t.to_srt(view)
+        };
+        let translated = TranslatedView::Translated;
+        assert_eq!(srt(6.0, translated, None).matches("-->").count(), 1);
+        // Quatre phrases en douze secondes : trois de près de quatre, et
+        // « Oui. », trop bref pour rester seul.
+        let cut = srt(12.0, translated, None);
+        assert_eq!(
+            cut,
+            "1\n00:00:10,000 --> 00:00:13,720\nInterlocuteur : Une phrase de trente signes ok.\n\n\
+             2\n00:00:13,720 --> 00:00:18,160\nInterlocuteur : Une phrase de trente signes ok. Oui.\n\n\
+             3\n00:00:18,160 --> 00:00:22,000\nInterlocuteur : Une phrase de trente signes ok.\n\n"
+        );
+        // Les deux textes : coupés ensemble, ou pas du tout.
+        let both = srt(
+            12.0,
+            TranslatedView::Both,
+            Some("One. Two is longer than the first. Yes. Four is as long as two."),
+        );
+        assert!(
+            both.contains("One. Two is longer than the first. Yes.\nUne phrase"),
+            "{both}"
+        );
+        assert!(
+            both.contains("Interlocuteur : Four is as long as two.\nUne phrase"),
+            "{both}"
+        );
+        let apart = srt(12.0, TranslatedView::Both, Some("One. Two."));
+        assert_eq!(apart.matches("-->").count(), 1, "{apart}");
+        assert!(apart.contains(&format!("One. Two.\n{text}\n")), "{apart}");
     }
 
     /// Un texte à plusieurs lignes ne coupe ni le fichier de sous-titres ni
