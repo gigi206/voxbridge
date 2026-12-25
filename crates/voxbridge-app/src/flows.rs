@@ -608,3 +608,26 @@ pub fn single_flow(cfg: &AppConfig, side: Side) -> AppConfig {
     c.outgoing.flow.enabled = side == Side::Outgoing;
     c
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un fil qui panique le dit, puis dit sa fin.
+    #[test]
+    fn a_crashed_flow_still_ends() {
+        let (tx, rx) = mpsc::channel();
+        let crashed = std::thread::spawn(move || {
+            let post = |event| {
+                let _ = tx.send(event);
+            };
+            let _ending = Ending(&post);
+            // Sans passer par le message de panique, attendu ici.
+            std::panic::resume_unwind(Box::new(()));
+        });
+        assert!(crashed.join().is_err());
+        assert!(matches!(rx.recv(), Ok(FlowEvent::Failed(_))));
+        assert!(matches!(rx.recv(), Ok(FlowEvent::Finished)));
+        assert!(rx.recv().is_err());
+    }
+}
