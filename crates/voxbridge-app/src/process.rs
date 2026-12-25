@@ -2,6 +2,7 @@
 //! `llama-server --list-devices`) : jamais attendus sans fin.
 
 use std::io::Read;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -13,6 +14,15 @@ const POLL: Duration = Duration::from_millis(10);
 /// Temps laissé, au-delà de l'échéance, pour lire ce qu'un programme fini a
 /// écrit.
 const DRAIN: Duration = Duration::from_millis(100);
+
+/// Commande lançant `program` depuis `/` : llama.cpp charge aussi des
+/// bibliothèques du dossier courant, qui serait sinon celui d'où voxbridge a
+/// été lancé (téléchargements, dépôt cloné…). Tout chemin passé est absolu.
+pub(crate) fn from_root(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.current_dir("/");
+    command
+}
 
 /// Comme [`Command::output`], avec une échéance : au-delà de `limit`, le
 /// programme est tué et l'erreur est de genre [`std::io::ErrorKind::TimedOut`].

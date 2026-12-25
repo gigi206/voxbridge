@@ -671,7 +671,7 @@ mod tests {
             "connection: close\r\n",
             r#"{"answers":{"monde_en":{"noul":0.4}}}"#,
         )]);
-        crate::assistant::local_port::trust(&url);
+        crate::llama::port::trust(&url);
         let one = discover(TriageProtocol::SystemOne, &url, None, Some("d3-mini")).unwrap();
         assert_eq!(one.models[0].capability, Capability::Decision);
     }

@@ -23,7 +23,7 @@ use voxbridge_sherpa::stt::{LocalSubtitles, Voices};
 use super::listening::{Notify, RATE, seconds};
 use super::local_translation::{self, LocalTranslator};
 use super::{Levels, SubtitleEvent, level_slot};
-use crate::assistant::local_server;
+use crate::gpu;
 use crate::i18n::tr;
 use crate::listen_setup::installed;
 use crate::seance::Writer;
@@ -240,9 +240,8 @@ impl Lane {
             }
             SpeakerEngine::Precise => {
                 let file = installed(AsrModel::Diarizer)?.join(asr::DIARIZER.0);
-                let diarizer =
-                    Diarizer::spawn(file, local_server::voices_compute(gpu), Source::Live)
-                        .map_err(|e| e.to_string())?;
+                let diarizer = Diarizer::spawn(file, gpu::voices_compute(gpu), Source::Live)
+                    .map_err(|e| e.to_string())?;
                 // Sans TitaNet, les voix d'une relance sont nouvelles.
                 let prints = installed(AsrModel::Speakers).ok().and_then(|dir| {
                     VoicePrint::load(&dir)

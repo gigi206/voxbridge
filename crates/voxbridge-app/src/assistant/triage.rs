@@ -17,8 +17,8 @@ use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{DecisionEndpoint, TriageProtocol};
 use voxbridge_core::local_decision;
 
-use crate::assistant::local_port;
 use crate::i18n::tr;
+use crate::llama;
 use crate::services::http::{Answer, Client, Failure};
 
 /// Délai d'un verdict, requête entière : au-delà, la réplique part comme sans
@@ -73,7 +73,7 @@ impl TriageClient {
             Some(port) => format!("http://127.0.0.1:{port}/v1/systemone"),
             None => url,
         };
-        let key = key.or_else(|| port.and_then(local_port::key_for));
+        let key = key.or_else(|| port.and_then(llama::port::key_for));
         Self {
             http: Client::new(cfg.protocol, key, timeout),
             url,
@@ -99,7 +99,7 @@ impl TriageClient {
 
     pub(crate) fn verdict(&self, state: &str) -> Result<f64, Verdict> {
         if let Some(port) = self.port
-            && !local_port::may_receive(port, || self.ask(&probe()).is_ok())
+            && !llama::port::may_receive(port, || self.ask(&probe()).is_ok())
         {
             let why = tr!("assistant_triage.something_else_listens_on_port");
             return Err(Verdict::Service(Failure::Other(why)));
@@ -269,7 +269,7 @@ mod tests {
     use std::time::Duration;
 
     fn local(url: &str) -> DecisionEndpoint {
-        local_port::trust(url);
+        llama::port::trust(url);
         voxbridge_core::config::TriageConfig {
             base_url: url.into(),
             ..voxbridge_core::config::TriageConfig::local()

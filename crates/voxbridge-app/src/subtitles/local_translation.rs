@@ -26,9 +26,9 @@ use voxbridge_core::stt::SttEvent;
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile, network_cause};
 
-use crate::assistant::local_server::Loading;
-use crate::assistant::{local_port, local_server};
+use crate::gpu;
 use crate::i18n::{self, tr};
+use crate::llama::{self, Loading};
 use crate::shared::{Held, OnDemand};
 
 const GGUF_FILES: [PinnedFile; 1] = [(GGUF_NAME, GGUF_SIZE, GGUF_SHA256)];
@@ -109,12 +109,12 @@ pub fn download_gguf(
 
 /// Ce qui manque pour traduire en local vers `target` ; rien : possible.
 pub fn missing(target: &voxbridge_core::config::Lang) -> Option<String> {
-    missing_with(target, local_server::usable_server_exists)
+    missing_with(target, llama::usable_server_exists)
 }
 
 /// La même question posée à chaque image : sans attendre `llama-server`.
 pub fn missing_now(target: &voxbridge_core::config::Lang) -> Option<String> {
-    missing_with(target, local_server::usable_server_now)
+    missing_with(target, llama::usable_server_now)
 }
 
 fn missing_with(
@@ -128,7 +128,7 @@ fn missing_with(
         return Some(i18n::to_download(i18n::hy_mt3_model()));
     }
     // La carte d'abord : sans elle, « Télécharger » est grisé.
-    if let Err(why) = local_server::card_fits_for(VRAM_NEEDED_MIB) {
+    if let Err(why) = gpu::card_fits_for(VRAM_NEEDED_MIB) {
         return Some(why);
     }
     if !usable_server() {
@@ -411,7 +411,7 @@ impl Hosting {
             .name("serveur-hy-mt3".into())
             .spawn(move || {
                 let what = tr!("subtitles_local_translation.translation");
-                let started = local_server::launch("hy-mt3", VRAM_NEEDED_MIB, what, |device| {
+                let started = llama::launch("hy-mt3", VRAM_NEEDED_MIB, what, |device| {
                     mt::server_args(&gguf, port, device)
                 });
                 let (mut child, log) = match started {
@@ -430,7 +430,7 @@ impl Hosting {
                 {
                     if let Ok(Some(status)) = child.try_wait() {
                         let why =
-                            local_server::last_line(log.as_deref()).unwrap_or(status.to_string());
+                            llama::last_log_line(log.as_deref()).unwrap_or(status.to_string());
                         *watched.locked() = Some(why);
                         return;
                     }
@@ -768,7 +768,7 @@ impl Server {
 
     /// Le port est tenu par le serveur lancé, et pas par un autre programme.
     fn ours(&self) -> bool {
-        local_port::listens(self.pid, self.port)
+        llama::port::listens(self.pid, self.port)
     }
 
     fn healthy(&self) -> bool {

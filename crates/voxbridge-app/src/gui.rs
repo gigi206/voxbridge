@@ -509,8 +509,8 @@ impl VoxApp {
         theme::apply(&cc.egui_ctx);
         // `llama-server` d'un autre programme vérifié en arrière-plan.
         let ctx = cc.egui_ctx.clone();
-        crate::assistant::local_server::on_checked(move || wake(&ctx));
-        let _ = crate::assistant::local_server::foreign_server_now();
+        crate::gpu::on_checked(move || wake(&ctx));
+        let _ = crate::llama::foreign_server_now();
         // Sans PipeWire, la fenêtre s'ouvre et le dit (depuis le menu, une
         // erreur ici ne se verrait nulle part).
         let pw = PwThread::spawn().unwrap_or_else(|e| {

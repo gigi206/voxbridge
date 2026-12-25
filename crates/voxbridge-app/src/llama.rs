@@ -1,0 +1,474 @@
+//! `llama-server` de llama.cpp : trouver celui qui voit la carte (d'un autre
+//! programme, tel quel, sinon celui que voxbridge télécharge), le lancer et le
+//! joindre ([`port`]). Le serveur meurt avec le fil qui l'a lancé
+//! (`setpriv --pdeathsig`), même si voxbridge est tué. Chaque serveur lancé a
+//! sa clé : ni un autre programme ni une page web ne s'en servent.
+
+pub mod port;
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use voxbridge_core::local_decision::gpu_device;
+use voxbridge_core::sync::LockExt as _;
+use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive};
+use voxbridge_paths::{executable, programs};
+
+use crate::gpu::{self, SMI_RETRY, free_vram};
+use crate::i18n::tr;
+use crate::process::{from_root, output_within};
+
+/// llama.cpp officiel, version Vulkan (35 Mo, sans CUDA ; d3-mini juge une
+/// réplique en 0,19 s contre 0,15 s pour CUDA, mêmes décisions), épinglé
+/// (publication b11815 du 2026-10-22 ; les anciennes restent publiées, b9500 de
+/// juin vérifiée).
+const SERVER_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b11815/\
+                          llama-b11815-bin-ubuntu-vulkan-x64.tar.gz";
+
+const SERVER_ARCHIVE: PinnedArchive = PinnedArchive {
+    file: (
+        "llama-b11815-bin-ubuntu-vulkan-x64.tar.gz",
+        34_975_728,
+        "ee639c847dd321f40fec446e9c067e707637c509b5ad1848e32979ac277682c0",
+    ),
+    root: "llama-b11815",
+    // Le serveur, les bibliothèques qu'il charge et la licence.
+    check: &[
+        ("llama-server", 17_864, ""),
+        ("libllama-server-impl.so", 7_823_016, ""),
+        ("libllama-common.so.0.7.0", 6_650_904, ""),
+        ("libllama.so.0.7.0", 5_180_648, ""),
+        ("libmtmd.so.0.7.0", 2_006_688, ""),
+        ("libggml.so.0.27.0", 51_040, ""),
+        ("libggml-base.so.0.27.0", 906_024, ""),
+        ("libggml-vulkan.so", 40_666_336, ""),
+        ("libggml-cpu-x64.so", 954_768, ""),
+        ("LICENSE", 1_078, ""),
+    ],
+    installed: 97_208_766,
+};
+
+/// Dossier de llama.cpp téléchargé par voxbridge.
+pub fn own_server_dir() -> Option<PathBuf> {
+    voxbridge_paths::cache_dir("llama.cpp/b11815-vulkan")
+}
+
+/// llama.cpp téléchargé par voxbridge, complet.
+pub fn own_server() -> Option<PathBuf> {
+    own_server_dir()
+        .filter(|d| voxbridge_fetch::is_complete(d, SERVER_ARCHIVE.check))
+        .map(|d| d.join("llama-server"))
+}
+
+/// Tailles de llama.cpp : à télécharger, puis sur le disque.
+pub const SERVER_SIZES: (u64, u64) = (SERVER_ARCHIVE.file.1, SERVER_ARCHIVE.installed);
+
+/// Télécharge llama.cpp (archive épinglée, SHA-256 vérifié, extraite).
+pub fn download_server(
+    progress: &mut dyn FnMut(&DownloadProgress),
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let dir = own_server_dir().ok_or_else(crate::i18n::no_home)?;
+    voxbridge_fetch::install_archive(
+        &dir,
+        &SERVER_ARCHIVE,
+        SERVER_URL,
+        progress,
+        cancel,
+        FetchLimits::DEFAULT,
+    )
+}
+
+/// `llama-server` d'autres programmes : `PATH`, puis la version CUDA
+/// compilée dans `~/llama.cpp` (même ordre que le garde d'opencode).
+pub fn foreign_servers() -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut candidates = programs("llama-server");
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && home.is_absolute()
+    {
+        candidates.push(home.join("llama.cpp/build-cuda/bin/llama-server"));
+    }
+    for c in candidates {
+        if executable(&c) && !found.contains(&c) {
+            found.push(c);
+        }
+    }
+    found
+}
+
+/// `llama-server` dans l'ordre essayé : ceux d'autres programmes (une
+/// version CUDA y est plus rapide), puis celui de voxbridge.
+pub fn find_servers() -> Vec<PathBuf> {
+    let mut found = foreign_servers();
+    found.extend(own_server());
+    found
+}
+
+/// `llama-server` d'un autre programme, vu de l'interface.
+pub enum Foreign {
+    /// Le premier, dans l'ordre essayé, qui voit la carte NVIDIA.
+    Usable(PathBuf),
+    /// Vérification en cours (`--list-devices`, en arrière-plan).
+    Checking(PathBuf),
+    /// Aucun, ou aucun ne voit la carte NVIDIA.
+    None,
+}
+
+/// Fichier inchangé depuis la vérification : date et taille.
+type Stamp = (SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let m = path.metadata().ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+enum Seen {
+    Checking,
+    Device(Option<String>),
+    /// Pas de réponse : redemandé après [`SMI_RETRY`].
+    Silent(Instant),
+}
+
+/// Carte vue par chaque `llama-server`, gardée tant que le fichier ne change
+/// pas : `--list-devices` prend de 0,3 à 1,8 s (premier appel, CUDA).
+fn seen() -> &'static Mutex<HashMap<PathBuf, (Stamp, Seen)>> {
+    static SEEN: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Seen)>>> = OnceLock::new();
+    SEEN.get_or_init(Mutex::default)
+}
+
+/// Carte NVIDIA vue par `server`, en attendant la vérification si besoin
+/// (jamais dans le fil de l'interface). `retry` : un « non » gardé est
+/// revérifié (carte pas encore prête au retour de veille, par exemple).
+fn device_of(server: &Path, retry: bool) -> Option<String> {
+    let stamp = stamp(server)?;
+    if let Some((s, Seen::Device(d))) = seen().lock().ok()?.get(server)
+        && *s == stamp
+        && (d.is_some() || !retry)
+    {
+        return d.clone();
+    }
+    let answer = nvidia_device(server);
+    if let Ok(mut map) = seen().lock() {
+        map.insert(server.to_owned(), (stamp, seen_as(answer.clone())));
+    }
+    answer.flatten()
+}
+
+/// Ce qu'on garde d'une vérification.
+fn seen_as(answer: Option<Option<String>>) -> Seen {
+    answer.map_or_else(|| Seen::Silent(Instant::now()), Seen::Device)
+}
+
+/// `llama-server` d'un autre programme qui voit la carte, sans attendre :
+/// une vérification manquante part en arrière-plan.
+pub fn foreign_server_now() -> Foreign {
+    first_usable_now(foreign_servers())
+}
+
+fn first_usable_now(servers: Vec<PathBuf>) -> Foreign {
+    for server in servers {
+        let Some(stamp) = stamp(&server) else {
+            continue;
+        };
+        let Ok(mut map) = seen().lock() else {
+            return Foreign::None;
+        };
+        match map.get(&server) {
+            Some((s, Seen::Device(Some(_)))) if *s == stamp => return Foreign::Usable(server),
+            Some((s, Seen::Device(None))) if *s == stamp => continue,
+            Some((s, Seen::Checking)) if *s == stamp => return Foreign::Checking(server),
+            Some((s, Seen::Silent(at))) if *s == stamp && at.elapsed() < SMI_RETRY => continue,
+            _ => {}
+        }
+        map.insert(server.clone(), (stamp, Seen::Checking));
+        drop(map);
+        let path = server.clone();
+        std::thread::spawn(move || {
+            let answer = nvidia_device(&path);
+            if let Ok(mut map) = seen().lock() {
+                map.insert(path, (stamp, seen_as(answer)));
+            }
+            gpu::checked();
+        });
+        return Foreign::Checking(server);
+    }
+    Foreign::None
+}
+
+/// Un `llama-server` voit la carte NVIDIA, en attendant la vérification si
+/// besoin (jamais dans le fil de l'interface).
+pub fn usable_server_exists() -> bool {
+    find_servers().iter().any(|s| device_of(s, false).is_some())
+}
+
+/// La même question vue de l'interface, sans attendre : une vérification en
+/// cours, lancée en arrière-plan, ne dit pas encore non.
+pub fn usable_server_now() -> bool {
+    !matches!(first_usable_now(find_servers()), Foreign::None)
+}
+
+/// Réponse de `llama-server --list-devices` attendue au plus : CUDA peut
+/// mettre longtemps à démarrer la première fois.
+const DEVICES_LIMIT: Duration = Duration::from_secs(60);
+
+/// Carte NVIDIA vue par ce `llama-server` (`CUDA0`, `Vulkan1`…) ; rien : il
+/// n'a pas répondu à temps, sa carte reste inconnue.
+fn nvidia_device(server: &Path) -> Option<Option<String>> {
+    let mut command = from_root(server);
+    command.arg("--list-devices");
+    let out = match output_within(&mut command, DEVICES_LIMIT) {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return None,
+        Err(_) => return Some(None),
+    };
+    Some(
+        gpu_device(&String::from_utf8_lossy(&out.stdout))
+            .or_else(|| gpu_device(&String::from_utf8_lossy(&out.stderr))),
+    )
+}
+
+/// Serveurs en chargement, qui n'ont pas fini de prendre leur mémoire sur la
+/// carte : ce qu'elle aura de libre ensuite (Mio), par numéro.
+static LOADING: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+/// Mémoire promise à un serveur en chargement ; lâché quand il répond, ou
+/// s'arrête.
+pub struct Loading(u64);
+
+impl Loading {
+    /// Réserve `needed` Mio, s'ils sont libres une fois les autres serveurs
+    /// chargés. `nvidia-smi` est lu sous le verrou : deux lancements ne
+    /// comptent pas la même mémoire.
+    fn reserve(needed: u64) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut loading = LOADING.locked();
+        let free = left_for_another(free_vram()?, &loading);
+        if free < needed {
+            // Ce qu'il faut, sans les chiffres de cette machine.
+            let needed = crate::i18n::size(needed * 1024 * 1024);
+            return Err(tr!("assistant_local_server.not_enough_free_memory_on_the"));
+        }
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        loading.push((id, free - needed));
+        Ok(Self(id))
+    }
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        LOADING.locked().retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// Mémoire libre pour un serveur de plus : celle de la carte maintenant, ou
+/// ce qu'en laisseront ceux qui se chargent (la leur est peut-être déjà
+/// prise en partie : elle n'est pas comptée deux fois).
+fn left_for_another(free: u64, loading: &[(u64, u64)]) -> u64 {
+    loading.iter().map(|(_, left)| *left).fold(free, u64::min)
+}
+
+/// Serveur lancé par [`launch`].
+pub struct Launched {
+    pub child: Child,
+    pub log: Option<PathBuf>,
+    /// Clé sans laquelle il ne répond pas.
+    pub key: String,
+    pub loading: Loading,
+}
+
+/// Lance `llama-server` (le premier qui voit la carte NVIDIA) avec les
+/// arguments de `args(carte)`, si la carte a `vram_needed` Mio libres.
+/// Journal : `~/.local/state/voxbridge/<name>.log`. Le serveur meurt avec le
+/// fil appelant (`setpriv --pdeathsig`) et n'accepte que la clé rendue.
+pub fn launch(
+    name: &str,
+    vram_needed: u64,
+    purpose: &str,
+    args: impl FnOnce(&str) -> Vec<std::ffi::OsString>,
+) -> Result<Launched, String> {
+    let servers = find_servers();
+    if servers.is_empty() {
+        return Err(tr!("assistant_local_server.llama_cpp_llama_server_not_found").into());
+    }
+    let loading = Loading::reserve(vram_needed)?;
+    let Some((server, device)) = servers
+        .into_iter()
+        .find_map(|s| device_of(&s, true).map(|d| (s, d)))
+    else {
+        return Err(tr!(
+            "assistant_local_server.llama_server_doesnt_see_the_nvidia"
+        ));
+    };
+    let log = log_path(name);
+    let output = log.as_ref().and_then(|p| {
+        std::fs::create_dir_all(p.parent()?).ok()?;
+        File::create(p).ok()
+    });
+    let (stdout, stderr) = match output.and_then(|f| Some((f.try_clone().ok()?, f))) {
+        Some((a, b)) => (Stdio::from(a), Stdio::from(b)),
+        None => (Stdio::null(), Stdio::null()),
+    };
+    let key = port::random_key().map_err(|e| e.to_string())?;
+    let mut cmd = tied_to_caller(&server);
+    cmd.args(args(&device))
+        // Pas en argument : `ps` les montre à tous.
+        .env("LLAMA_API_KEY", &key)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .map(|child| Launched {
+            child,
+            log,
+            key,
+            loading,
+        })
+        .map_err(|e| {
+            let server = server.display();
+            tr!("assistant_local_server.starting")
+        })
+}
+
+/// `server`, qui meurt avec le fil appelant : `setpriv` pose le signal puis
+/// exécute le serveur (même processus).
+fn tied_to_caller(server: &Path) -> Command {
+    match programs("setpriv").into_iter().next() {
+        Some(setpriv) => {
+            let mut command = from_root(&setpriv);
+            command.args(["--pdeathsig", "TERM", "--"]).arg(server);
+            command
+        }
+        None => from_root(server),
+    }
+}
+
+/// Journal du serveur lancé, `~/.local/state/voxbridge/<nom>.log`
+/// (remplacé à chaque lancement).
+fn log_path(name: &str) -> Option<PathBuf> {
+    voxbridge_paths::state_file(format!("{name}.log"))
+}
+
+/// Dernière ligne du journal d'un serveur lancé par [`launch`] : la cause de
+/// son arrêt.
+pub fn last_log_line(path: Option<&Path>) -> Option<String> {
+    let text = std::fs::read_to_string(path?).ok()?;
+    let line = text.lines().rev().find(|l| !l.trim().is_empty())?;
+    Some(line.trim().chars().take(200).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    #[test]
+    fn two_servers_do_not_count_the_same_free_memory() {
+        // 6 000 Mio libres, 3 670 promis : il en restera 2 330.
+        let loading = [(0, 2330)];
+        assert_eq!(left_for_another(6000, &loading), 2330);
+        // Le premier a déjà pris la sienne : elle n'est pas ôtée deux fois.
+        assert_eq!(left_for_another(2500, &loading), 2330);
+        // Un autre programme en a pris davantage.
+        assert_eq!(left_for_another(500, &loading), 500);
+        assert_eq!(left_for_another(6000, &[]), 6000);
+    }
+
+    /// Faux `llama-server` : écrit `devices` et compte ses appels.
+    fn fake_server(dir: &Path, name: &str, devices: &str) -> (PathBuf, PathBuf) {
+        let path = dir.join(name);
+        let calls = dir.join(format!("{name}.calls"));
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\nprintf 'Available devices:\\n{devices}'\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (path, calls)
+    }
+
+    fn calls(file: &Path) -> usize {
+        std::fs::read_to_string(file).map_or(0, |t| t.lines().count())
+    }
+
+    /// Rien n'est cherché ni chargé dans le dossier d'où voxbridge est lancé.
+    #[test]
+    fn nothing_comes_from_the_folder_voxbridge_started_in() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-cwd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Un serveur qui note son dossier courant.
+        let server = dir.join("llama-server");
+        let note = dir.join("cwd");
+        std::fs::write(&server, format!("#!/bin/sh\npwd > '{}'\n", note.display())).unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        nvidia_device(&server);
+        assert_eq!(
+            std::fs::read_to_string(&note).unwrap(),
+            "/\n",
+            "vérification"
+        );
+        std::fs::remove_file(&note).unwrap();
+        tied_to_caller(&server).status().unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "/\n", "lancement");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_server_blind_to_the_card_is_skipped_and_checked_once() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-srv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cpu, cpu_calls) = fake_server(&dir, "cpu", "  CPU: processeur\\n");
+        let (gpu, gpu_calls) = fake_server(
+            &dir,
+            "gpu",
+            "  Vulkan0: Intel(R) UHD\\n  Vulkan1: NVIDIA GeForce\\n",
+        );
+        let servers = vec![cpu.clone(), gpu.clone()];
+        // Premier regard : vérification en arrière-plan, sans attendre.
+        assert!(matches!(first_usable_now(servers.clone()), Foreign::Checking(p) if p == cpu));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let found = loop {
+            match first_usable_now(servers.clone()) {
+                Foreign::Checking(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                other => break other,
+            }
+        };
+        assert!(matches!(found, Foreign::Usable(p) if p == gpu));
+        assert_eq!(device_of(&gpu, true).as_deref(), Some("Vulkan1"));
+        assert_eq!(device_of(&cpu, false), None);
+        // Chaque fichier n'est lancé qu'une fois tant qu'il ne change pas.
+        assert_eq!((calls(&cpu_calls), calls(&gpu_calls)), (1, 1));
+        // Au lancement, un « non » est revérifié.
+        assert_eq!(device_of(&cpu, true), None);
+        assert_eq!(calls(&cpu_calls), 2);
+        // Seul le serveur aveugle : rien d'utilisable, le téléchargement s'offre.
+        assert!(matches!(first_usable_now(vec![cpu.clone()]), Foreign::None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_written_line_tells_why_it_stopped() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-d3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("d3-mini.log");
+        std::fs::write(&log, "chargement\nE cudaMalloc failed: out of memory\n\n").unwrap();
+        assert_eq!(
+            last_log_line(Some(&log)).as_deref(),
+            Some("E cudaMalloc failed: out of memory")
+        );
+        assert_eq!(last_log_line(Some(&dir.join("absent.log"))), None);
+        assert_eq!(last_log_line(None), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

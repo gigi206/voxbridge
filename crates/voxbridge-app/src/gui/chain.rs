@@ -273,7 +273,7 @@ impl World {
 pub(super) fn card_trouble(engine: &EngineId, hibiki: HibikiWeights) -> Option<String> {
     match engine.card_need()? {
         CardNeed::Hibiki => crate::flows::hibiki_fits(hibiki).err(),
-        CardNeed::Llama(mib) => crate::assistant::local_server::card_fits_for(mib).err(),
+        CardNeed::Llama(mib) => crate::gpu::card_fits_for(mib).err(),
     }
 }
 

@@ -23,9 +23,9 @@ use voxbridge_sherpa::diarize::{Diarizer, Source};
 use voxbridge_sherpa::speakers::VoicePrint;
 use voxbridge_sherpa::stt as local;
 
-use crate::assistant::local_server;
 use crate::dictation::listeners::{Batch, Listener, Relays};
 use crate::dictation::local::surroundings;
+use crate::gpu;
 use crate::i18n::{colon, io_reason, tr};
 use crate::listen_setup::installed;
 use crate::seance::{SharedTranscript, lock_transcript};
@@ -234,7 +234,7 @@ fn tell_apart(
     match speakers.engine {
         SpeakerEngine::Precise => {
             let file = installed(AsrModel::Diarizer)?.join(asr::DIARIZER.0);
-            let compute = local_server::voices_compute(speakers.gpu);
+            let compute = gpu::voices_compute(speakers.gpu);
             let mut diarizer =
                 Diarizer::spawn(file, compute, Source::Recording).map_err(|e| e.to_string())?;
             for block in read.samples.chunks(STT_RATE as usize) {

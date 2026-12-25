@@ -15,7 +15,7 @@ use super::chain::{ChainState, Part, Tile, TileKind};
 use super::shell::Page;
 use super::subtitles::{HistoryView, Line, PartialLine, Phase, VoiceView};
 use super::{VoxApp, languages};
-use crate::assistant::local_server;
+use crate::gpu;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
@@ -1108,7 +1108,7 @@ impl VoxApp {
         ui.add_space(6.0);
         kit::list_label(ui, tr!("conversation_page.computed_on"));
         // Une carte trop ancienne : le choix reste gardé, le processeur sert.
-        let card = local_server::card_code();
+        let card = gpu::card_code();
         let s = &mut self.cfg.subtitles;
         if kit::choice(
             ui,

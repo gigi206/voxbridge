@@ -24,6 +24,7 @@ use super::chain::card_trouble;
 use crate::assistant::local_server;
 use crate::i18n::{self, tr};
 use crate::language_names::pocket_language;
+use crate::llama;
 use crate::subtitles::local_translation as hy_mt3;
 use crate::weights_dl::{self, DownloadMsg};
 use crate::{flows, local_voice};
@@ -174,7 +175,7 @@ impl LocalModel {
             LocalModel::Asr(m) => m.local_dir().is_some(),
             // Copies de voxbridge ; celles d'un autre programme : `foreign`.
             LocalModel::D3Mini => local_server::own_gguf().is_some(),
-            LocalModel::LlamaCpp => local_server::own_server().is_some(),
+            LocalModel::LlamaCpp => llama::own_server().is_some(),
             LocalModel::HyMt3 => hy_mt3::own_gguf().is_some(),
             LocalModel::PocketLanguage(l) => voxbridge_pocket::language_installed(l),
             LocalModel::PocketVoice(l, v) => voxbridge_pocket::installed(l, v).is_some(),
@@ -189,7 +190,7 @@ impl LocalModel {
             LocalModel::Voice(v) => Some(local_voice::sizes(v)),
             LocalModel::Asr(m) => Some(m.sizes()),
             LocalModel::D3Mini => Some(local_server::GGUF_SIZES),
-            LocalModel::LlamaCpp => Some(local_server::SERVER_SIZES),
+            LocalModel::LlamaCpp => Some(llama::SERVER_SIZES),
             LocalModel::HyMt3 => Some(hy_mt3::GGUF_SIZES),
             // La langue : son modèle et la voix par défaut.
             LocalModel::PocketLanguage(l) => {
@@ -267,11 +268,11 @@ impl LocalModel {
             LocalModel::D3Mini if local_server::own_gguf().is_none() => {
                 local_server::foreign_gguf().map(|p| (p, true))
             }
-            LocalModel::LlamaCpp if local_server::own_server().is_none() => {
-                match local_server::foreign_server_now() {
-                    local_server::Foreign::Usable(p) => Some((p, true)),
-                    local_server::Foreign::Checking(p) => Some((p, false)),
-                    local_server::Foreign::None => None,
+            LocalModel::LlamaCpp if llama::own_server().is_none() => {
+                match llama::foreign_server_now() {
+                    llama::Foreign::Usable(p) => Some((p, true)),
+                    llama::Foreign::Checking(p) => Some((p, false)),
+                    llama::Foreign::None => None,
                 }
             }
             _ => None,
@@ -287,7 +288,7 @@ impl LocalModel {
                 local_server::own_gguf_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
             }
             LocalModel::LlamaCpp => {
-                local_server::own_server_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
+                llama::own_server_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
             }
             LocalModel::HyMt3 => {
                 hy_mt3::own_gguf_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
@@ -307,7 +308,7 @@ impl LocalModel {
             LocalModel::D3Mini => local_server::own_gguf_dir()
                 .ok_or_else(crate::i18n::no_home)
                 .and_then(|d| voxbridge_fetch::remove_install(&d)),
-            LocalModel::LlamaCpp => local_server::own_server_dir()
+            LocalModel::LlamaCpp => llama::own_server_dir()
                 .ok_or_else(crate::i18n::no_home)
                 .and_then(|d| voxbridge_fetch::remove_install(&d)),
             LocalModel::HyMt3 => hy_mt3::own_gguf_dir()
@@ -336,7 +337,7 @@ impl LocalModel {
                 local_server::download_gguf(progress, cancel)
             }),
             LocalModel::LlamaCpp => spawn_fetch(tx, cancel, notify, |progress, cancel| {
-                local_server::download_server(progress, cancel)
+                llama::download_server(progress, cancel)
             }),
             LocalModel::HyMt3 => spawn_fetch(tx, cancel, notify, |progress, cancel| {
                 hy_mt3::download_gguf(progress, cancel)
@@ -579,7 +580,7 @@ impl VoxApp {
     /// Change avec ce qu'on sait de la machine : modèles là ou non, carte et
     /// serveurs vus.
     pub(super) fn machine_facts(&self) -> (u64, u64) {
-        let checked = crate::assistant::local_server::facts();
+        let checked = crate::gpu::facts();
         (self.local_models.changes, checked)
     }
 
@@ -629,10 +630,7 @@ impl VoxApp {
     pub(super) fn local_model_in_use(&mut self, model: LocalModel) -> Option<&'static str> {
         // Un llama-server d'un autre programme passe avant celui de voxbridge.
         if model == LocalModel::LlamaCpp
-            && matches!(
-                local_server::foreign_server_now(),
-                local_server::Foreign::Usable(_)
-            )
+            && matches!(llama::foreign_server_now(), llama::Foreign::Usable(_))
         {
             return None;
         }
@@ -799,8 +797,8 @@ impl VoxApp {
         // Après suppression, la copie d'un autre programme sert à sa place.
         let foreign = match model {
             LocalModel::D3Mini => local_server::foreign_gguf(),
-            LocalModel::LlamaCpp => match local_server::foreign_server_now() {
-                local_server::Foreign::Usable(p) => Some(p),
+            LocalModel::LlamaCpp => match llama::foreign_server_now() {
+                llama::Foreign::Usable(p) => Some(p),
                 _ => None,
             },
             _ => None,
