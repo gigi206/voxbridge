@@ -22,6 +22,14 @@ pub(super) fn replace(re: &Regex, text: &str, write: impl Fn(&Captures, &str) ->
     .into_owned()
 }
 
+/// Le mot par lequel `text` commence, espaces passées ; vide s'il n'y en a pas.
+pub(super) fn first_word(text: &str) -> &str {
+    let text = text.trim_start();
+    text.split(|c: char| !c.is_alphabetic())
+        .next()
+        .unwrap_or_default()
+}
+
 /// Mots par lesquels une phrase allemande commence souvent ; tous les noms y
 /// ont une majuscule, qui ne prouve donc rien.
 const GERMAN_OPENERS: [&str; 34] = [
@@ -47,8 +55,7 @@ pub(super) fn ends_sentence(after: &str, language: Language) -> bool {
     if next.len() == after.len() || next.starts_with("US$") || next.starts_with("R$") {
         return false;
     }
-    let word = next.split(|c: char| !c.is_alphabetic()).next();
-    let word = word.unwrap_or_default();
+    let word = first_word(next);
     match language {
         Language::German => GERMAN_OPENERS.contains(&word),
         Language::Dutch => DUTCH_OPENERS.contains(&word),
@@ -232,7 +239,7 @@ struct Patterns {
 }
 
 /// Monnaies que chaque langue écrit aussi en toutes lettres, avec leur signe ;
-/// pas la livre, qui se mange aussi (« 2,50 libras de carne »).
+/// pas la livre, qui est aussi un poids (« 2,50 libras de carne »).
 fn currencies(t: &Tongue) -> [(&'static str, (&'static str, &'static str)); 3] {
     [("€", t.euro), ("$", t.dollar), ("R$", t.real)]
 }
@@ -303,7 +310,8 @@ static PATTERNS: LazyLock<HashMap<Language, Patterns>> = LazyLock::new(|| {
 pub(super) fn in_full(text: &str, language: Language, t: &Tongue) -> String {
     let mut s = scales(text.to_owned(), language);
     s = replace(&HOURS, &s, |c, after| {
-        if &c[4] == "min" || after.trim_start().starts_with("min") {
+        let next = first_word(after).to_lowercase();
+        if &c[4] == "min" || next == "min" || next.starts_with("minu") {
             format!("{} {} {}{}", &c[1], &c[2], &c[3], &c[4])
         } else {
             time(t, &c[1], &c[3])
@@ -359,11 +367,9 @@ fn is_a_part(t: &Tongue, c: &Captures, tail: &str, after: &str) -> bool {
     if rules::fraction(&c[2], &c[3]).is_none() {
         return false;
     }
-    let next = after.trim_start();
-    let word = next.split(|c: char| !c.is_alphabetic()).next();
-    let word = word.unwrap_or_default();
+    let word = first_word(after);
     let unit = |name: &str| !word.is_empty() && name.split(' ').next() == Some(word);
     ["em", "até"].contains(&&*c[1].to_lowercase())
-        || next.starts_with(t.percent)
+        || after.trim_start().starts_with(t.percent)
         || t.units.iter().any(|(_, one, many)| unit(one) || unit(many))
 }

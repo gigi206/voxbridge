@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use super::abbreviated::{Units, replace};
+use super::abbreviated::{Units, first_word, replace};
 use crate::rules::{self, apart};
 
 /// Montant anglais : le nombre, puis son échelle écrite (« million ») ou
@@ -111,9 +111,12 @@ fn english_money(c: &Captures, amount: usize, sign: usize) -> String {
 pub(crate) fn english(text: &str) -> String {
     let mut signs = UNITS.in_full(text, "per", " of a");
     signs = replace(&ON_A_DAY, &signs, |c, after| {
-        let next = after.trim_start();
-        let part = rules::fraction(&c[2], &c[3]).is_some()
-            && AFTER_A_PART.iter().any(|word| next.starts_with(word));
+        let next = first_word(after);
+        let measure = ["", "s", "es"].iter().any(|plural| {
+            next.strip_suffix(plural)
+                .is_some_and(|word| AFTER_A_PART.contains(&word))
+        });
+        let part = measure && rules::fraction(&c[2], &c[3]).is_some();
         if part || after.starts_with('/') {
             c[0].to_owned()
         } else {

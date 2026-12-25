@@ -81,15 +81,16 @@ fn finish(piece: &str) -> Option<String> {
 }
 
 /// « Section 2.B » : un seul numéro, pas deux phrases collées (« 2020.Then »,
-/// « 20.I think »).
-static LABEL: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"\b(\d{1,2})\.([A-HJ-Z])\b", ""));
+/// « 20.I think », « 12.C'est »).
+static LABEL: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b(\d{1,2})\.([A-HJ-Z])($|[^\w'’])", ""));
 
 /// Texte sur une ligne, sans signe inconnu du modèle (ni chiffre, sauf en
 /// anglais).
 fn readable(text: &str, language: Language) -> String {
     let mut out = String::new();
     for line in lines(text) {
-        let line = LABEL.replace_all(&line, "${1} ${2}");
+        let line = LABEL.replace_all(&line, "${1} ${2}${3}");
         let line = capitals(&line, language);
         let line = match language {
             Language::French => letters::spell_out(&line),

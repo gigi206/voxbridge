@@ -254,3 +254,6 @@ it|1/2 ora, 1/2 h, 3/4 d'ora. → Mezza ora, mezza ora, tre quarti d'ora.
 de|1/2 Stunde, 2 1/2 Stunden, 1/2 Liter. → Eine halbe Stunde, zwei einhalb Stunden, ein halb Liter.
 de|Weihnachten 24.12. bis 26.12. zu. → Weihnachten vierundzwanzigsten Dezember bis sechsundzwanzigsten Dezember zu.
 fr|Ajoutez un 1/2 litre, une 1/2 heure, un 1/2 kg, un ½ citron. → Ajoutez un demi litre, une demi heure, un demi kilo, un demi citron.
+en|On 2/3 office hours start, on 3/4 inches, on 1/3 miles. → On 2 3 office hours start, on three quarters inches, on one third miles.
+fr|Il en reste 12.C'est peu, voir 12.C. → Il en reste douze. C'est peu, voir douze C.
+de|Es dauert 2 h 30 Minuten. → Es dauert zwei Stunden dreißig Minuten.
