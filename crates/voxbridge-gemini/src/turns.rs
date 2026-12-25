@@ -1168,7 +1168,7 @@ mod tests {
                     Action::Emit(SttEvent::Final { id: 1, text: b, .. }),
                     Action::Emit(SttEvent::Notice(m)),
                 ] if a.is_empty() && b.is_empty()
-                    && m == "Gemini : 5 s de parole perdues (coupure trop longue)"
+                    && m == "Gemini\u{a0}: 5 s de parole perdues (coupure trop longue)"
             ),
             "{out:?}"
         );

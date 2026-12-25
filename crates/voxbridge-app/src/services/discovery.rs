@@ -875,7 +875,7 @@ mod tests {
         assert!(labs.models[0].refused);
         assert_eq!(
             labs.errors[0].1,
-            "refusé pour cette clé : Model labs-1 is a Labs model."
+            "refusé pour cette clé\u{a0}: Model labs-1 is a Labs model."
         );
         // HTTP 402 (compte Mistral sans abonnement, 2026-12-17).
         let url = serve_seq(vec![

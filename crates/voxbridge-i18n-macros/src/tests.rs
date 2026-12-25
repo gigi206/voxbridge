@@ -61,6 +61,25 @@ fn every_text_of_the_catalogs_is_used() {
     assert!(unused.is_empty(), "textes sans emploi : {unused:#?}");
 }
 
+/// En français, rien ne sépare « : » ou un guillemet de son mot ; un texte
+/// écrit dans un fichier garde l'espace du clavier.
+#[test]
+fn french_punctuation_stays_with_its_word() {
+    let read = |code: &str| {
+        let texts = "[meta]\nname = \"x\"\nrank = 1\ndecimal = \",\"\n\
+                     [i18n]\ncolon = \" : \"\n\
+                     [page]\ntext = \"Dit : « oui » ; 3 : 4 ? Non !\"\n";
+        catalog::parse(code, texts, "[languages]\n").unwrap().texts
+    };
+    let french = read("fr");
+    assert_eq!(
+        french["page.text"],
+        "Dit\u{a0}: «\u{a0}oui\u{a0}»\u{a0}; 3\u{a0}: 4\u{a0}? Non\u{a0}!"
+    );
+    assert_eq!(french["i18n.colon"], " : ");
+    assert_eq!(read("en")["page.text"], "Dit : « oui » ; 3 : 4 ? Non !");
+}
+
 /// Les `.rs` des `src/` de l'espace de travail.
 fn sources(crates: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

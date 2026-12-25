@@ -2039,13 +2039,13 @@ mod tests {
         assert_eq!(RowView::gemini(None, "", true), None);
         let stored = RowView::gemini(Some(KeySource::Keyring), "abcd", false).unwrap();
         assert_eq!(stored.declared, Declared::Gemini);
-        assert!(stored.key.contains("« abcd »"), "{}", stored.key);
+        assert!(stored.key.contains("«\u{a0}abcd\u{a0}»"), "{}", stored.key);
         assert_eq!((stored.note, stored.locked), (None, None));
         let both = RowView::gemini(Some(KeySource::Keyring), "abcd", true).unwrap();
         assert!(both.note.is_some_and(|n| n.contains("GEMINI_API_KEY")));
         assert_eq!(both.locked, None);
         let env = RowView::gemini(Some(KeySource::Environment), "wxyz", true).unwrap();
-        assert!(env.key.contains("GEMINI_API_KEY") && env.key.contains("« wxyz »"));
+        assert!(env.key.contains("GEMINI_API_KEY") && env.key.contains("«\u{a0}wxyz\u{a0}»"));
         assert!(
             env.locked.is_some(),
             "retirée là où la variable est définie"
@@ -2072,7 +2072,7 @@ mod tests {
         assert!(
             RowView::service(&hosted(), Some("efgh"))
                 .key
-                .contains("« efgh »")
+                .contains("«\u{a0}efgh\u{a0}»")
         );
     }
 

@@ -319,7 +319,7 @@ mod tests {
         assert!(c.weak());
         let url = serve_seq(vec![answer, http("500 Internal Server Error", "", "panne")]);
         let e = calibrate(&local(&url), None, &mut |_, _| {}, &AtomicBool::new(false)).unwrap_err();
-        assert!(e.starts_with("phrase d'essai 2 : HTTP 500"), "{e}");
+        assert!(e.starts_with("phrase d'essai 2\u{a0}: HTTP 500"), "{e}");
         assert_eq!(
             calibrate(&ep, None, &mut |_, _| {}, &AtomicBool::new(true)),
             Err("réglage interrompu".to_owned())

@@ -333,7 +333,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(refused.permanent, "{refused}");
-        assert_eq!(refused.message, "refus 1007 : API key not valid.");
+        assert_eq!(refused.message, "refus 1007\u{a0}: API key not valid.");
         // Erreur interne de Google : passagère, nouvel essai.
         let internal = open_to_owned(serve_setup(Err((1011, "Internal error"))).await)
             .await

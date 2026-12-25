@@ -1056,7 +1056,7 @@ mod tests {
         );
         assert_eq!(
             used_by(&list, google).as_deref(),
-            Some("Sert à : Dictée, Lecture à voix haute (relais), Conversation.")
+            Some("Sert à\u{a0}: Dictée, Lecture à voix haute (relais), Conversation.")
         );
         let nowhere = |e: &usages::Engine| e.sink == Sink::Remote("exemple.org".into());
         assert_eq!(used_by(&list, nowhere), None);

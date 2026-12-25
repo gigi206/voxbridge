@@ -203,7 +203,7 @@ pub(crate) mod tests {
         let why = wording::connection_lost(&wording::lost_by(&gone));
         assert_eq!(
             why,
-            format!("Gemini : connexion perdue ({})", cause(&gone, ""))
+            format!("Gemini\u{a0}: connexion perdue ({})", cause(&gone, ""))
         );
     }
 

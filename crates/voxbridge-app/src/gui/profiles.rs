@@ -643,7 +643,7 @@ mod tests {
         assert_eq!(also_text(&[]), None);
         assert_eq!(
             also_text(&[("Réunion", Page::Conversation)]).as_deref(),
-            Some("Sert aussi au profil « Réunion » (Conversation).")
+            Some("Sert aussi au profil «\u{a0}Réunion\u{a0}» (Conversation).")
         );
         assert_eq!(
             also_text(&[
@@ -652,7 +652,9 @@ mod tests {
                 ("C", Page::Conversation)
             ])
             .as_deref(),
-            Some("Sert aussi aux profils « A » (Dictée), « B » (Dictée) et « C » (Conversation).")
+            Some(
+                "Sert aussi aux profils «\u{a0}A\u{a0}» (Dictée), «\u{a0}B\u{a0}» (Dictée) et «\u{a0}C\u{a0}» (Conversation)."
+            )
         );
     }
 }

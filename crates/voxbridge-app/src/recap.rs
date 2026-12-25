@@ -148,7 +148,7 @@ mod tests {
         let chain = [chain[0].clone(), chain[0].clone(), chain[1].clone()];
         assert_eq!(
             targets(&chain, None, |_| None).unwrap_err(),
-            "Gemini non utilisé : sa clé manque ; Mistral non utilisé : sa clé manque"
+            "Gemini non utilisé\u{a0}: sa clé manque\u{a0}; Mistral non utilisé\u{a0}: sa clé manque"
         );
         assert!(targets(&[], Some("k"), |_| None).is_err());
         let gone = ServiceConfig::default();

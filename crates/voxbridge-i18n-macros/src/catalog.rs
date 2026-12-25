@@ -119,6 +119,28 @@ fn read_all(folder: &Path) -> Result<Vec<Language>, String> {
     Ok(languages)
 }
 
+/// Écrits aussi dans les fichiers : une espace ordinaire, celle du clavier de
+/// qui y cherche « Moi : ».
+fn written_in_files(key: &str) -> bool {
+    key == "i18n.colon" || key.starts_with("core_minutes.")
+}
+
+/// Un texte français, ses espaces devant « : ; ? ! » et dans les guillemets
+/// rendues insécables : la ligne ne passe pas à la suivante là.
+fn glued(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let stuck = c == ' '
+            && (out.ends_with('«')
+                || chars
+                    .peek()
+                    .is_some_and(|next| matches!(next, ':' | ';' | '?' | '!' | '»')));
+        out.push(if stuck { '\u{a0}' } else { c });
+    }
+    out
+}
+
 pub fn parse(code: &str, texts: &str, names: &str) -> Result<Language, String> {
     let table = |text: &str| -> Result<toml::Table, String> {
         text.parse().map_err(|e: toml::de::Error| e.to_string())
@@ -163,6 +185,11 @@ pub fn parse(code: &str, texts: &str, names: &str) -> Result<Language, String> {
         for (name, text) in section(entries, &page)? {
             let key = format!("{page}.{name}");
             let text = string(&text, &key)?;
+            let text = if code == "fr" && !written_in_files(&key) {
+                glued(&text)
+            } else {
+                text
+            };
             language.texts.insert(key, text);
         }
     }

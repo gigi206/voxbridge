@@ -806,20 +806,20 @@ mod tests {
         );
         // Sans mode auto, pas de modèle pour les fiches.
         assert_eq!(text.cards, []);
-        assert_eq!(notes, ["Gemini non utilisé : sa clé manque"]);
+        assert_eq!(notes, ["Gemini non utilisé\u{a0}: sa clé manque"]);
         // Clé du service absente : Gemini prend sa place.
         let (text, notes) = TextAccess::resolve(&s, Some("cle-g"), |_| None).unwrap();
         assert_eq!(
             text.ask,
             [Target::gemini("gemini-3.5-flash-lite", "cle-g").named("Gemini 3.5 Flash Lite")]
         );
-        assert_eq!(notes, ["Mistral non utilisé : sa clé manque"]);
+        assert_eq!(notes, ["Mistral non utilisé\u{a0}: sa clé manque"]);
         // Plus rien pour un mode actif : pas de démarrage.
         assert_eq!(
             TextAccess::resolve(&s, None, |_| None),
             Err(
-                "aucun modèle de texte pour « à dire » (Mistral non utilisé : sa clé manque ; \
-                 Gemini non utilisé : sa clé manque)"
+                "aucun modèle de texte pour «\u{a0}à dire\u{a0}» (Mistral non utilisé\u{a0}: sa clé manque\u{a0}; \
+                 Gemini non utilisé\u{a0}: sa clé manque)"
                     .into()
             )
         );
@@ -844,7 +844,8 @@ mod tests {
         assert_eq!(
             TextAccess::resolve(&s, Some("cle-g"), mistral),
             Err(
-                "aucun modèle de texte pour « à dire » (modèle de texte écarté : service retiré)"
+                "aucun modèle de texte pour «\u{a0}à dire\u{a0}» (modèle de texte écarté\u{a0}: \
+                 service retiré)"
                     .into()
             )
         );
