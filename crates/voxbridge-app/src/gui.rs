@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -244,6 +245,8 @@ struct VoxApp {
     /// Raccourcis globaux (dictée, assistant) : ouverts tant que l'une des
     /// deux fonctions tourne.
     shortcuts: Option<shortcuts::Shortcuts>,
+    /// Ceux d'avant, que GNOME reprend encore : une session à la fois.
+    closing_shortcuts: Option<JoinHandle<()>>,
     /// Icône de la barre du haut ; sans elle, la croix ferme voxbridge.
     tray: Option<tray::Tray>,
     tray_rx: mpsc::Receiver<TrayOrder>,
@@ -363,6 +366,7 @@ impl VoxApp {
             seance: Default::default(),
             assistant: assistant::AssistantUi::default(),
             shortcuts: None,
+            closing_shortcuts: None,
             tray: None,
             tray_rx,
             _instance: instance,
@@ -708,15 +712,21 @@ impl VoxApp {
         let wanted = self.cfg.dictation.enabled
             || self.assistant.answers_requests()
             || (self.assistant.starting() && self.cfg.assistant.solicited);
+        self.closing_shortcuts.take_if(|j| j.is_finished());
         match (&self.shortcuts, wanted) {
-            (None, true) => {
+            (None, true) if self.closing_shortcuts.is_none() => {
                 let ctx = ctx.clone();
                 self.shortcuts = Some(shortcuts::Shortcuts::spawn(Arc::new(move || wake(&ctx))));
             }
             (Some(_), false) => {
-                // Fermeture du portail (jusqu'à 1 s) hors du fil de la fenêtre.
+                // Le portail peut tarder à les reprendre : hors du fil de la
+                // fenêtre.
                 if let Some(s) = self.shortcuts.take() {
-                    std::thread::spawn(move || drop(s));
+                    let ctx = ctx.clone();
+                    self.closing_shortcuts = Some(std::thread::spawn(move || {
+                        drop(s);
+                        wake(&ctx);
+                    }));
                 }
             }
             _ => {}

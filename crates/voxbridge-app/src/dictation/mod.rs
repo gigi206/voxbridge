@@ -8,6 +8,7 @@
 pub(crate) mod focus;
 mod gnome_keyboard;
 mod hands_free;
+mod key_names;
 pub mod keymap;
 pub mod launcher;
 pub mod listeners;
@@ -17,10 +18,12 @@ mod presses;
 pub mod service;
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use voxbridge_audio_pw::CaptureStats;
 use voxbridge_core::catalog::{self, Activity, Chain, EngineId, GeminiFamily, Pick, Slot};
 use voxbridge_core::config::{AppConfig, DictationOutput, DictationTrigger, Lang};
 use voxbridge_core::local_translation::pieces;
@@ -203,6 +206,13 @@ pub enum DictationEvent {
     Failed(String),
 }
 
+/// Quand un énoncé a été dit : ouverture du micro, puis arrêt demandé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Said {
+    pub opened: Instant,
+    pub ended: Instant,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     /// Texte prêt à taper ; vide : rien entendu.
@@ -215,8 +225,9 @@ pub struct Outcome {
     pub after_release: Duration,
     pub correction: CorrectionResult,
     pub translation: TranslationResult,
-    /// Ouverture du micro.
-    pub opened: Instant,
+    pub said: Said,
+    /// Le micro a disparu en route : il manque ce qui a été dit alors.
+    pub mic_lost: bool,
     /// De l'ouverture du micro au premier son reçu.
     pub mic_delay: Option<Duration>,
     /// Ce qu'il faut en faire : rien pour un essai, sinon le réglage de
@@ -269,7 +280,7 @@ fn translated(
 /// Pourquoi la correction n'a pas servi.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Skip {
-    /// Quota du jour atteint : plus de correction jusqu'à demain.
+    /// Quota du jour atteint : plus de correction pendant [`QUOTA_PAUSE`].
     Quota,
     /// Réponse écartée : ce n'était pas une correction du texte.
     NotACorrection,
@@ -278,7 +289,7 @@ pub enum Skip {
 }
 
 impl Skip {
-    /// En français, pour la ligne de commande.
+    /// Pour la ligne de commande.
     pub fn text(&self) -> String {
         match self {
             Skip::Quota => tr!("dictation.daily_quota_for_correction_reached").into(),
@@ -403,6 +414,7 @@ enum Primary {
 /// Appui en cours.
 struct Listening {
     consumer: rtrb::Consumer<f32>,
+    mic: Arc<CaptureStats>,
     opened: Instant,
     first_sound: Option<Duration>,
     /// Énoncé gardé pour un service et les relais (Gemini, service).
@@ -584,9 +596,7 @@ impl Worker {
         let (press, lost) = waiting.next(self.settings.trigger, Instant::now());
         if let Some(press) = press {
             let listening = self.press(press)?;
-            self.send(DictationEvent::Notice(
-                tr!("dictation.start_of_the_press_lost_the").into(),
-            ));
+            self.send(DictationEvent::Notice(late_opening(lost).into()));
             return Some(listening);
         }
         // Sans moteur, l'échec vient d'être dit.
@@ -754,13 +764,17 @@ impl Worker {
         }
         let (producer, consumer) = rtrb::RingBuffer::new(RING);
         let opened = Instant::now();
-        if let Err(e) = lock(&self.pw).start_dictation_mic(&target, STT_RATE, producer) {
-            if let Primary::Gemini(stt, _) = &self.primary {
-                stt.end();
+        let started = lock(&self.pw).start_dictation_mic(&target, STT_RATE, producer);
+        let mic = match started {
+            Ok(mic) => mic,
+            Err(e) => {
+                if let Primary::Gemini(stt, _) = &self.primary {
+                    stt.end();
+                }
+                self.send(DictationEvent::Failed(tr!("dictation.microphone")));
+                return None;
             }
-            self.send(DictationEvent::Failed(tr!("dictation.microphone")));
-            return None;
-        }
+        };
         self.send(DictationEvent::Listening);
         // Le reste se charge une fois le micro ouvert : le son du début est
         // gardé.
@@ -785,6 +799,7 @@ impl Worker {
         });
         Some(Listening {
             consumer,
+            mic,
             opened,
             first_sound: None,
             kept: Vec::new(),
@@ -878,7 +893,13 @@ impl Worker {
     }
 
     fn deliver(&mut self, mut l: Listening) {
-        let _ = lock(&self.pw).stop_dictation_mic();
+        let mic_lost = {
+            let pw = lock(&self.pw);
+            // Avant de le fermer.
+            let lost = pw.is_lost() || went_away(&l.mic);
+            let _ = pw.stop_dictation_mic();
+            lost
+        };
         self.pump(&mut l);
         let released = l.released_at.unwrap_or_else(Instant::now);
         self.send(DictationEvent::Transcribing);
@@ -934,6 +955,11 @@ impl Worker {
         // La liste de l'utilisateur a le dernier mot, avant la traduction.
         text = words::replace(&text, &self.settings.words);
         let translation = self.translate(&mut text, l.translator.take());
+        if mic_lost {
+            self.send(DictationEvent::Notice(
+                tr!("dictation.the_microphone_went_away").into(),
+            ));
+        }
         self.send(DictationEvent::Done(Outcome {
             text,
             engine,
@@ -941,7 +967,11 @@ impl Worker {
             after_release: released.elapsed(),
             correction,
             translation,
-            opened: l.opened,
+            said: Said {
+                opened: l.opened,
+                ended: released,
+            },
+            mic_lost,
             mic_delay: l.first_sound,
             deliver: l.to_deliver.then_some(self.settings.output),
             profile: l.profile.take(),
@@ -1036,6 +1066,21 @@ impl Worker {
         });
         translated(text, result, t.elapsed())
     }
+}
+
+/// Ce que dit un appui ouvert en retard : il a perdu son début, et `lost`, un
+/// autre avant lui n'a pas été écouté du tout, la plus grave des deux pertes.
+fn late_opening(lost: bool) -> &'static str {
+    if lost {
+        tr!("dictation.press_ignored")
+    } else {
+        tr!("dictation.start_of_the_press_lost_the")
+    }
+}
+
+/// Le micro de cette capture a disparu, ne serait-ce qu'un moment.
+fn went_away(mic: &CaptureStats) -> bool {
+    mic.unplugged.load(Ordering::Relaxed) || mic.replugs.load(Ordering::Relaxed) > 0
 }
 
 /// Texte (ou échec) de l'énoncé que Gemini termine.
@@ -1140,6 +1185,28 @@ mod tests {
         let (text, outcome) = after(Ok("  "));
         assert_eq!(text, "Bonjour.");
         assert!(matches!(outcome, TranslationResult::Skipped(_)));
+    }
+
+    /// Une phrase entière perdue passe avant le début perdu d'une autre.
+    #[test]
+    fn the_worst_loss_is_the_one_told() {
+        assert_eq!(late_opening(true), tr!("dictation.press_ignored"));
+        assert_eq!(
+            late_opening(false),
+            tr!("dictation.start_of_the_press_lost_the")
+        );
+    }
+
+    /// Un micro revenu pendant l'appui a manqué un moment, lui aussi.
+    #[test]
+    fn a_microphone_that_came_back_was_lost_too() {
+        let mic = CaptureStats::default();
+        assert!(!went_away(&mic));
+        mic.unplugged.store(true, Ordering::Relaxed);
+        assert!(went_away(&mic));
+        mic.unplugged.store(false, Ordering::Relaxed);
+        mic.replugs.store(1, Ordering::Relaxed);
+        assert!(went_away(&mic));
     }
 
     #[test]

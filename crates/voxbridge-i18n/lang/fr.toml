@@ -156,6 +156,7 @@ correcting = "Correction…"
 nothing_heard = "Rien entendu"
 loading = "Chargement…"
 not_ready = "Dictée pas prête"
+mic_lost = "Micro perdu : texte incomplet"
 
 [dictation_keymap]
 xkb_missing_from_xwayland = "XKB absent de XWayland"
@@ -193,6 +194,7 @@ this_model_cant_translate_dictation_yet = "ce modèle ne traduit pas encore la d
 no_engine = "aucun moteur"
 this_model_cant_correct_dictation_yet = "ce modèle ne corrige pas encore la dictée"
 gemini_no_answer = "Gemini : pas de réponse"
+the_microphone_went_away = "Le micro a disparu pendant la dictée : ce que vous avez dit pendant ce temps manque."
 
 [dictation_portal]
 not_on_the_keyboard = "Trop de lettres de ce texte manquent à la disposition de clavier active : rien n'a été tapé."
@@ -209,6 +211,10 @@ typing_not_allowed = "frappe non autorisée ({err})"
 keyboard_not_allowed_for_typing = "clavier non autorisé pour la frappe"
 opened_outside_the_menu = "voxbridge n'a pas été ouvert depuis le menu des applications : le raccourci n'y serait pas transmis"
 typing_allowed_but_nothing_typed = "frappe autorisée, mais rien n'a été tapé : la fenêtre d'autorisation avait le clavier."
+shortcuts_closed = "GNOME a fermé les raccourcis de voxbridge : ils ne répondent plus. Pour les reprendre, relancez voxbridge."
+key_ctrl = "Ctrl"
+key_shift = "Maj"
+key_space = "Espace"
 
 [dictation_service]
 copied_instead = "{error}\nLe texte est dans le presse-papiers : collez-le."

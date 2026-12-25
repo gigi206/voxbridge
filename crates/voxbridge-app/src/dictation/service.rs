@@ -197,6 +197,8 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
         DictationEvent::Transcribing => Order::Transcribe,
         DictationEvent::Correcting => Order::Correct,
         DictationEvent::Translating => Order::Translate,
+        // Le texte n'est pas entier, ou rien n'a pu être entendu.
+        DictationEvent::Done(o) if o.mic_lost => Order::Error(tr!("bubble.mic_lost").into()),
         DictationEvent::Done(o) if o.text.is_empty() => Order::Nothing,
         DictationEvent::Done(o) if matches!(o.translation, TranslationResult::Skipped(_)) => {
             Order::Error(tr!("dictation_service.not_translated").into())
@@ -367,7 +369,7 @@ fn run(
                 let delivered = match &event {
                     DictationEvent::Done(o) if !o.text.is_empty() => match o.deliver {
                         Some(DictationOutput::Type) => {
-                            portal.type_text(&o.text, o.opened);
+                            portal.type_text(&o.text, o.said);
                             None
                         }
                         Some(DictationOutput::Copy) => Some(match copy(&mut clipboard, &o.text) {
@@ -404,7 +406,7 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
-    use crate::dictation::{CorrectionResult, Outcome};
+    use crate::dictation::{CorrectionResult, Outcome, Said};
 
     /// Le texte ne va au presse-papiers que si rien n'a été écrit ; le
     /// message ne le dit que s'il y est.
@@ -451,19 +453,42 @@ mod tests {
         assert_eq!(notice.dictation(Order::Hide), Order::Hide);
     }
 
-    fn done(text: &str, deliver: Option<DictationOutput>) -> DictationEvent {
-        DictationEvent::Done(Outcome {
+    fn outcome(text: &str, deliver: Option<DictationOutput>) -> Outcome {
+        let now = Instant::now();
+        Outcome {
             text: text.into(),
             engine: "essai".into(),
             speech: Duration::from_secs(1),
             after_release: Duration::from_millis(100),
             correction: CorrectionResult::NotAsked,
             translation: TranslationResult::NotAsked,
-            opened: Instant::now(),
+            said: Said {
+                opened: now,
+                ended: now,
+            },
+            mic_lost: false,
             mic_delay: None,
             deliver,
             profile: None,
-        })
+        }
+    }
+
+    fn done(text: &str, deliver: Option<DictationOutput>) -> DictationEvent {
+        DictationEvent::Done(outcome(text, deliver))
+    }
+
+    /// Micro parti en route : la bulle le dit, que quelque chose ait été
+    /// entendu ou non.
+    #[test]
+    fn the_bubble_says_when_the_microphone_was_lost() {
+        for text in ["", "bonjour"] {
+            let lost = DictationEvent::Done(Outcome {
+                mic_lost: true,
+                ..outcome(text, Some(DictationOutput::Copy))
+            });
+            let said = bubble_order(&lost);
+            assert_eq!(said, Some(Order::Error(tr!("bubble.mic_lost").into())));
+        }
     }
 
     /// La bulle ne dit « copié » que pour un texte à copier ; tapé ou

@@ -514,11 +514,7 @@ impl VoxApp {
     fn shortcut_info(&mut self, ui: &mut Ui) {
         let p = pal();
         let state = self.shortcut_state();
-        let keys = state
-            .triggers
-            .as_ref()
-            .and_then(|t| t.assistant.clone())
-            .filter(|k| !k.is_empty());
+        let keys = state.triggers.as_ref().and_then(|t| t.assistant_keys());
         kit::list_label(ui, tr!("common.shortcut"));
         let (text, warn) = if !launcher::installed() {
             (

@@ -158,6 +158,7 @@ correcting = "校正中…"
 nothing_heard = "何も聞こえませんでした"
 loading = "読み込み中…"
 not_ready = "準備中でした"
+mic_lost = "マイク切断：文章は途中まで"
 
 [dictation_keymap]
 xkb_missing_from_xwayland = "XWaylandにXKBがありません"
@@ -195,6 +196,7 @@ this_model_cant_translate_dictation_yet = "このモデルはまだ音声入力�
 no_engine = "エンジンがありません"
 this_model_cant_correct_dictation_yet = "このモデルはまだ音声入力の校正に対応していません"
 gemini_no_answer = "Gemini：応答がありません"
+the_microphone_went_away = "音声入力中にマイクが切断されました。その間に話した内容は含まれていません。"
 
 [dictation_portal]
 not_on_the_keyboard = "使用中のキーボード配列にはこの文章の文字の多くがないため、何も入力していません。"
@@ -211,6 +213,10 @@ typing_not_allowed = "文字入力が許可されていません（{err}）"
 keyboard_not_allowed_for_typing = "文字入力のためのキーボード使用が許可されていません"
 opened_outside_the_menu = "voxbridgeがアプリメニューから開かれていないため、ショートカットが届きません"
 typing_allowed_but_nothing_typed = "入力は許可されましたが、何も入力されませんでした。許可の画面がキーボードを使っていたためです。"
+shortcuts_closed = "GNOME が voxbridge のショートカットを閉じたため、反応しなくなりました。元に戻すには voxbridge を再起動してください。"
+key_ctrl = "Ctrl"
+key_shift = "Shift"
+key_space = "Space"
 
 [dictation_service]
 copied_instead = "{error}\nテキストはクリップボードにあります。貼り付けてください。"

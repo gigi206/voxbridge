@@ -181,7 +181,15 @@ mod tests {
         assert_eq!(waiting.next(HOLD, Instant::now()), (None, false));
         let held = press(false);
         waiting.press(held.clone(), HOLD);
-        assert_eq!(waiting.next(HOLD, Instant::now()), (Some(held), false));
+        assert_eq!(
+            waiting.next(HOLD, Instant::now()),
+            (Some(held.clone()), false)
+        );
+        // Un appui complet, puis un autre encore tenu.
+        waiting.press(press(true), HOLD);
+        waiting.release();
+        waiting.press(held.clone(), HOLD);
+        assert_eq!(waiting.next(HOLD, Instant::now()), (Some(held), true));
         // Mains libres : un second appui annule celui qui attendait.
         waiting.press(press(true), FREE);
         waiting.press(press(true), FREE);

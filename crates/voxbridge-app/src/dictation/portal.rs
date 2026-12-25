@@ -19,25 +19,29 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ashpd::desktop::PersistMode;
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions};
+use ashpd::desktop::{PersistMode, Session};
 use ashpd::enumflags2::BitFlags;
-use futures_util::{Stream, StreamExt};
-use tokio::sync::{OnceCell, mpsc as tmpsc};
+use futures_util::StreamExt as _;
+use futures_util::stream::{self, LocalBoxStream, SelectAll, select_all};
+use tokio::sync::mpsc as tmpsc;
 use voxbridge_core::sync::LockExt as _;
+use zbus::proxy::{MethodFlags, OwnerChangedStream};
+use zbus::zvariant::{self, OwnedObjectPath, serialized::Context};
 
 use super::keymap::{Keymap, mostly_missing};
-use super::launcher;
+use super::{Said, key_names, launcher};
 use crate::i18n::tr;
 use crate::process::output_within;
 
-/// Identifiant de l'appli déclaré aux portails par ce processus.
-static REGISTERED: OnceCell<()> = OnceCell::const_new();
+/// Identifiant de l'appli déclaré par ce processus au portail en marche.
+static REGISTERED: tokio::sync::Mutex<bool> = tokio::sync::Mutex::const_new(false);
 /// Identifiant du raccourci (celui de l'essai du spike, déjà connu de GNOME).
 const SHORTCUT_ID: &str = "dictee-espace";
 fn typing_error(e: &ashpd::Error) -> String {
@@ -69,8 +73,20 @@ const TICK: Duration = Duration::from_millis(20);
 /// Appui le plus long sans répétition ni relâchement reçu : la dictée se dicte
 /// touches tenues…
 const MAX_HOLD: Duration = Duration::from_secs(300);
-/// … l'assistant ne demande qu'un appui bref.
+/// … un appui qui demande l'assistant, ou arrête la dictée, est bref.
 const BRIEF_HOLD: Duration = Duration::from_secs(2);
+/// Portail redémarré : attente avant de lui redonner les raccourcis…
+const REOPEN_AFTER: Duration = Duration::from_millis(500);
+/// … puis avant chaque nouvel essai s'il ne répond pas encore.
+const REOPEN_RETRIES: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+];
+/// GNOME, derrière le portail.
+const GNOME_PORTAL: &str = "org.freedesktop.impl.portal.desktop.gnome";
+/// Fermeture d'une session attendue au plus.
+const CLOSE_LIMIT: Duration = Duration::from_millis(500);
 
 /// Réponse de `gsettings` attendue au plus.
 const GSETTINGS_LIMIT: Duration = Duration::from_secs(2);
@@ -209,8 +225,8 @@ impl Trigger {
     }
 }
 
-/// Touches des raccourcis, décrites par GNOME (« Ctrl+Alt+Espace ») ;
-/// `None` : raccourci refusé.
+/// Touches des raccourcis, telles que GNOME les décrit ; `None` : raccourci
+/// refusé.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Triggers {
     pub dictation: Option<String>,
@@ -218,6 +234,16 @@ pub struct Triggers {
 }
 
 impl Triggers {
+    /// Touches de la dictée, à lire (« Ctrl+Alt+Espace »).
+    pub fn dictation_keys(&self) -> Option<String> {
+        key_names::readable(self.dictation.as_deref()?)
+    }
+
+    /// Celles de l'assistant.
+    pub fn assistant_keys(&self) -> Option<String> {
+        key_names::readable(self.assistant.as_deref()?)
+    }
+
     fn of(shortcuts: &[ashpd::desktop::global_shortcuts::Shortcut]) -> Self {
         let find = |id: &str| {
             shortcuts
@@ -269,8 +295,7 @@ pub enum PortalEvent {
 }
 
 enum Cmd {
-    /// Le texte, et l'ouverture du micro qui l'a entendu.
-    Type(String, Instant),
+    Type(String, Said),
     Authorize,
     Quit,
 }
@@ -318,10 +343,9 @@ impl Portal {
         }
     }
 
-    /// Tape `text`, entendu par un micro ouvert à `heard`, dans la fenêtre
-    /// active.
-    pub fn type_text(&self, text: &str, heard: Instant) {
-        let _ = self.tx.send(Cmd::Type(text.to_owned(), heard));
+    /// Tape `text`, dit à `said`, dans la fenêtre active.
+    pub fn type_text(&self, text: &str, said: Said) {
+        let _ = self.tx.send(Cmd::Type(text.to_owned(), said));
     }
 
     /// Demande l'autorisation de frappe (fenêtre de GNOME la première fois)
@@ -373,18 +397,23 @@ impl Hands {
         self.sees_release = sees_release;
     }
 
-    /// Un raccourci est tenu pendant que se tape un texte entendu depuis
-    /// `heard`. Quand un relâchement peut se perdre, l'appui qui a donné ce
-    /// texte ne compte plus : il est fini, et l'attendre retiendrait la frappe
-    /// [`MAX_HOLD`].
-    fn hold(&self, heard: Instant) -> bool {
-        self.held_since
-            .is_some_and(|since| self.sees_release || since > heard)
+    /// Un raccourci est tenu, à `now`, pendant que se tape un texte dit à
+    /// `said`. Quand un relâchement peut se perdre, les appuis qui ont donné
+    /// ce texte ne retiennent pas la frappe [`MAX_HOLD`] : celui qui a ouvert
+    /// le micro est fini ; celui qui l'a arrêté tient peut-être encore Ctrl
+    /// et Alt, un instant.
+    fn hold(&self, said: Said, now: Instant) -> bool {
+        self.held_since.is_some_and(|since| {
+            let stopped_it = since > said.opened && since <= said.ended;
+            self.sees_release
+                || since > said.ended
+                || (stopped_it && now.saturating_duration_since(since) < BRIEF_HOLD)
+        })
     }
 
     /// Temps à laisser avant de commencer à taper.
-    fn before_typing(&self, heard: Instant, now: Instant) -> Option<Duration> {
-        if self.hold(heard) {
+    fn before_typing(&self, said: Said, now: Instant) -> Option<Duration> {
+        if self.hold(said, now) {
             return Some(TICK);
         }
         let until = self.released_at? + TYPE_GUARD;
@@ -414,39 +443,45 @@ async fn unless_quit<T>(
     }
 }
 
-type Signals<T> = Pin<Box<dyn Stream<Item = T>>>;
-
-async fn next<T>(stream: &mut Option<Signals<T>>) -> Option<T> {
-    match stream {
-        Some(s) => s.next().await,
-        None => std::future::pending().await,
-    }
-}
-
 /// Se fait connaître des portails sous le nom du lanceur. L'identifiant doit
 /// être déclaré avant tout autre appel aux portails (qui arrive pendant la
 /// déclaration l'attend), et seulement si son lanceur existe (sinon « App info
-/// not found »). Une seule fois par processus : ashpd garde une connexion D-Bus pour tout le processus, et le
-/// portail refuse une seconde déclaration (« Connection already associated
-/// with an application ID », vu le 2026-10-16 après un redémarrage du
-/// service).
+/// not found »). Une seule fois par portail : ashpd garde une connexion D-Bus
+/// pour tout le processus, et le portail refuse une seconde déclaration
+/// (« Connection already associated with an application ID », vu le
+/// 2026-10-16 après un redémarrage du service).
 pub(crate) async fn register_app() -> ashpd::Result<()> {
     if !launcher::installed() {
         return Ok(());
     }
-    let register = || async {
-        let Ok(id) = launcher::APP_ID.try_into() else {
-            return Ok(());
-        };
+    let mut registered = REGISTERED.lock().await;
+    if *registered {
+        return Ok(());
+    }
+    if let Ok(id) = launcher::APP_ID.try_into() {
         match ashpd::register_host_app(id).await {
-            Err(e) if !e.to_string().contains("already associated") => Err(e),
-            _ => Ok(()),
+            Err(e) if !e.to_string().contains("already associated") => return Err(e),
+            _ => {}
         }
-    };
-    REGISTERED.get_or_try_init(register).await.copied()
+    }
+    *registered = true;
+    Ok(())
 }
 
-async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn Fn(PortalEvent)) {
+async fn run(shortcut: bool, rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn Fn(PortalEvent)) {
+    let mut session = None;
+    serve(shortcut, rx, send, &mut session).await;
+    close(&mut session).await;
+}
+
+/// Sert les commandes et suit les raccourcis jusqu'à `Quit` ; leur session
+/// reste dans `session`, à fermer.
+async fn serve(
+    shortcut: bool,
+    mut rx: tmpsc::UnboundedReceiver<Cmd>,
+    send: &dyn Fn(PortalEvent),
+    session: &mut Option<Rc<ShortcutSession>>,
+) {
     // Commandes arrivées pendant une attente.
     let mut later = VecDeque::new();
     match unless_quit(register_app(), &mut rx, &mut later).await {
@@ -456,28 +491,23 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
             "dictation_portal.registering_the_app"
         ))),
     }
-    let (mut activated, mut deactivated, mut changed, _session) = if shortcut {
-        let Some(bound) = unless_quit(bind_shortcuts(), &mut rx, &mut later).await else {
+    let ready = |declared: Result<(Triggers, Signals), String>| match declared {
+        Ok((triggers, signals)) => {
+            send(PortalEvent::ShortcutsReady(triggers));
+            signals
+        }
+        Err(e) => {
+            send(PortalEvent::ShortcutUnavailable(e));
+            SelectAll::new()
+        }
+    };
+    let mut signals = SelectAll::new();
+    if shortcut {
+        let Some(declared) = unless_quit(declare(session, &[]), &mut rx, &mut later).await else {
             return;
         };
-        match bound {
-            Ok((triggers, activated, deactivated, changed, session)) => {
-                send(PortalEvent::ShortcutsReady(triggers));
-                (
-                    Some(activated),
-                    Some(deactivated),
-                    Some(changed),
-                    Some(session),
-                )
-            }
-            Err(e) => {
-                send(PortalEvent::ShortcutUnavailable(e));
-                (None, None, None, None)
-            }
-        }
-    } else {
-        (None, None, None, None)
-    };
+        signals = ready(declared);
+    }
     let mut repeat = KeyRepeat::default();
     // Relus à chaque appui, avant qu'ils servent : ils changent dans les
     // Paramètres de GNOME.
@@ -499,9 +529,9 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
     let mut typing: Option<Pin<Box<dyn Future<Output = ()> + '_>>> = None;
     loop {
         if typing.is_none()
-            && let Some((text, heard)) = waiting.pop_front()
+            && let Some((text, said)) = waiting.pop_front()
         {
-            typing = Some(Box::pin(deliver(text, heard, send, &state)));
+            typing = Some(Box::pin(deliver(text, said, send, &state)));
         }
         let held_since = trigger.pressed_at.max(assistant.pressed_at);
         if shortcut {
@@ -522,40 +552,61 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
                     };
                     send(PortalEvent::Authorization(done));
                 }
-                Some(Cmd::Type(text, heard)) => waiting.push_back((text, heard)),
+                Some(Cmd::Type(text, said)) => waiting.push_back((text, said)),
                 Some(Cmd::Quit) | None => break,
             },
             () = async { typing.as_mut().expect("frappe en cours").await }, if typing.is_some() => {
                 typing = None;
             }
             Some(read) = repeat_rx.recv() => repeat = read,
-            Some(a) = next(&mut activated) => {
-                let now = Instant::now();
-                if held_since.is_none() {
-                    KeyRepeat::refresh(&repeat_tx);
-                }
-                if a == SHORTCUT_ID {
-                    match trigger.activated(now, &repeat) {
-                        // Ce que ce nouvel appui veut dire dépend de la façon
-                        // de dicter.
-                        Some(Edge::Release) => send(PortalEvent::PressedAgain),
-                        e => edge(e),
+            Some(signal) = signals.next() => match signal {
+                Signal::Activated(id) => {
+                    let now = Instant::now();
+                    if held_since.is_none() {
+                        KeyRepeat::refresh(&repeat_tx);
                     }
-                } else if a == ASSISTANT_ID
-                    // Répétition coupée : chaque `Activated` est un appui.
-                    && (assistant.activated(now, &repeat) == Some(Edge::Press) || !repeat.enabled)
-                {
-                    send(PortalEvent::AssistantPressed);
+                    if id == SHORTCUT_ID {
+                        match trigger.activated(now, &repeat) {
+                            // Ce que ce nouvel appui veut dire dépend de la
+                            // façon de dicter.
+                            Some(Edge::Release) => send(PortalEvent::PressedAgain),
+                            e => edge(e),
+                        }
+                    } else if id == ASSISTANT_ID
+                        // Répétition coupée : chaque `Activated` est un appui.
+                        && (assistant.activated(now, &repeat) == Some(Edge::Press)
+                            || !repeat.enabled)
+                    {
+                        send(PortalEvent::AssistantPressed);
+                    }
                 }
-            }
-            Some(d) = next(&mut deactivated) => {
-                if d == SHORTCUT_ID {
+                Signal::Deactivated(id) => {
+                    if id == SHORTCUT_ID {
+                        edge(trigger.deactivated());
+                    } else if id == ASSISTANT_ID {
+                        assistant.deactivated();
+                    }
+                }
+                Signal::Changed(triggers) => send(PortalEvent::ShortcutsChanged(triggers)),
+                // Plus aucun appui ne viendra : celui qui durait est fini.
+                Signal::Closed => {
                     edge(trigger.deactivated());
-                } else if d == ASSISTANT_ID {
                     assistant.deactivated();
+                    *session = None;
+                    send(PortalEvent::ShortcutUnavailable(
+                        tr!("dictation_portal.shortcuts_closed").into(),
+                    ));
                 }
-            }
-            Some(t) = next(&mut changed) => send(PortalEvent::ShortcutsChanged(t)),
+                Signal::PortalChanged => {
+                    edge(trigger.deactivated());
+                    assistant.deactivated();
+                    let again = declare_again(session);
+                    let Some(declared) = unless_quit(again, &mut rx, &mut later).await else {
+                        break;
+                    };
+                    signals = ready(declared);
+                }
+            },
             () = tokio::time::sleep(TICK), if held_since.is_some() => {
                 let now = Instant::now();
                 edge(trigger.tick(now, &repeat));
@@ -573,62 +624,171 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
     }
 }
 
-type Bound = (
-    Triggers,
-    Signals<String>,
-    Signals<String>,
-    Signals<Triggers>,
-    ashpd::desktop::Session<GlobalShortcuts>,
-);
+/// Ce que le portail annonce des raccourcis déclarés.
+enum Signal {
+    Activated(String),
+    Deactivated(String),
+    /// Touches changées dans les Paramètres de GNOME.
+    Changed(Triggers),
+    /// GNOME a fermé leur session.
+    Closed,
+    /// Le portail, ou GNOME derrière lui, s'est arrêté ou a redémarré : plus
+    /// aucun appui n'arrive.
+    PortalChanged,
+}
 
-async fn bind_shortcuts() -> Result<Bound, String> {
+type ShortcutSession = Session<GlobalShortcuts>;
+type Signals = SelectAll<LocalBoxStream<'static, Signal>>;
+
+/// Ferme la session des raccourcis. Abandonnée, elle resterait ouverte et ses
+/// touches prises : ashpd garde sa connexion D-Bus jusqu'à la fin du
+/// processus.
+async fn close(session: &mut Option<Rc<ShortcutSession>>) {
+    if let Some(session) = session.take() {
+        let _ = tokio::time::timeout(CLOSE_LIMIT, session.close()).await;
+    }
+}
+
+fn shortcut_error(e: ashpd::Error) -> String {
+    tr!("dictation_portal.global_shortcut")
+}
+
+/// Déclare les raccourcis ; leur session va dans `slot`, à fermer quand elle
+/// ne sert plus (refusés, elle l'est déjà). `retries` : attentes avant de
+/// s'adresser de nouveau à un portail qui ne répond pas ; ce que GNOME
+/// refuse, lui, ne se redemande pas.
+async fn declare(
+    slot: &mut Option<Rc<ShortcutSession>>,
+    retries: &[Duration],
+) -> Result<(Triggers, Signals), String> {
+    let mut retries = retries.iter();
+    let (proxy, session, signals) = loop {
+        match (open_shortcuts().await, retries.next()) {
+            (Ok(opened), _) => break opened,
+            (Err(e), None) => return Err(e),
+            (Err(_), Some(&wait)) => tokio::time::sleep(wait).await,
+        }
+    };
+    let declared = bind(&proxy, slot.insert(session)).await;
+    if declared.is_err() {
+        close(slot).await;
+    }
+    Ok((declared?, signals))
+}
+
+/// Les redonne au portail qui a redémarré. GNOME, derrière lui, garde la
+/// session d'avant et ses touches : la nouvelle ne recevrait aucun appui tant
+/// que l'autre reste (vu sur GNOME 50, bureau d'essai, 2026-12-25).
+async fn declare_again(
+    slot: &mut Option<Rc<ShortcutSession>>,
+) -> Result<(Triggers, Signals), String> {
+    tokio::time::sleep(REOPEN_AFTER).await;
+    // Le nouveau ne connaît pas encore voxbridge.
+    *REGISTERED.lock().await = false;
+    let _ = register_app().await;
+    if let Some(old) = slot.clone() {
+        close(slot).await;
+        let _ = tokio::time::timeout(CLOSE_LIMIT, close_behind(&old)).await;
+    }
+    declare(slot, &REOPEN_RETRIES).await
+}
+
+/// Ferme `session` chez GNOME même : le portail redémarré ne la connaît plus.
+async fn close_behind(session: &ShortcutSession) -> zbus::Result<()> {
+    // ashpd ne donne pas son chemin, mais l'écrit.
+    let written = zvariant::to_bytes(Context::new_dbus(zvariant::LE, 0), session)?;
+    let (path, _) = written.deserialize::<OwnedObjectPath>()?;
+    let bus = zbus::Connection::session().await?;
+    let interface = "org.freedesktop.impl.portal.Session";
+    let session = zbus::Proxy::new(&bus, GNOME_PORTAL, path, interface).await?;
+    let flags = MethodFlags::NoAutoStart.into();
+    session
+        .call_with_flags::<_, _, ()>("Close", flags, &())
+        .await?;
+    Ok(())
+}
+
+/// Suit GNOME derrière le portail, sur la connexion `bus`.
+async fn watch_gnome(bus: &zbus::Connection) -> zbus::Result<OwnerChangedStream<'static>> {
+    let path = "/org/freedesktop/portal/desktop";
+    let interface = "org.freedesktop.impl.portal.GlobalShortcuts";
+    zbus::Proxy::new_owned(bus.clone(), GNOME_PORTAL, path, interface)
+        .await?
+        .receive_owner_changed()
+        .await
+}
+
+type Opened = (GlobalShortcuts, Rc<ShortcutSession>, Signals);
+
+/// Ouvre une session de raccourcis, sans raccourci encore.
+async fn open_shortcuts() -> Result<Opened, String> {
     if !launcher::installed() {
         return Err(tr!("dictation_portal.no_launcher_voxbridge_isnt_in_the").into());
     }
     if !launcher::in_app_scope() {
         return Err(tr!("dictation_portal.opened_outside_the_menu").into());
     }
-    let e = |e: ashpd::Error| tr!("dictation_portal.global_shortcut");
+    // Un échec se dit par ce qui suit : sans ce nom, rien ne s'ouvre.
+    let _ = register_app().await;
+    let e = shortcut_error;
     let proxy = GlobalShortcuts::new().await.map_err(e)?;
+    let activated = proxy.receive_activated().await.map_err(e)?;
+    let deactivated = proxy.receive_deactivated().await.map_err(e)?;
+    let changed = proxy.receive_shortcuts_changed().await.map_err(e)?;
+    let portal = proxy.receive_owner_changed().await;
+    let portal = portal.map_err(|err| e(err.into()))?;
+    let gnome = watch_gnome(proxy.connection()).await;
+    let gnome = gnome.map_err(|err| e(err.into()))?;
     let session = proxy.create_session(Default::default()).await.map_err(e)?;
-    // Toujours les deux (voir l'en-tête du module).
+    let session = Rc::new(session);
+    let closed = closing(session.clone());
+    let signals = select_all([
+        activated
+            .map(|a| Signal::Activated(a.shortcut_id().to_owned()))
+            .boxed_local(),
+        deactivated
+            .map(|d| Signal::Deactivated(d.shortcut_id().to_owned()))
+            .boxed_local(),
+        changed
+            .map(|c| Signal::Changed(Triggers::of(c.shortcuts())))
+            .boxed_local(),
+        portal.map(|_| Signal::PortalChanged).boxed_local(),
+        gnome.map(|_| Signal::PortalChanged).boxed_local(),
+        stream::once(closed).boxed_local(),
+    ]);
+    Ok((proxy, session, signals))
+}
+
+/// Attend que GNOME ferme `session`.
+async fn closing(session: Rc<ShortcutSession>) -> Signal {
+    match session.receive_closed().await {
+        Ok(mut closed) => {
+            closed.next().await;
+            Signal::Closed
+        }
+        Err(_) => std::future::pending().await,
+    }
+}
+
+/// Y met les deux raccourcis, toujours ensemble (voir l'en-tête du module), et
+/// rend les touches que GNOME leur donne.
+async fn bind(proxy: &GlobalShortcuts, session: &ShortcutSession) -> Result<Triggers, String> {
     let wanted = [
         NewShortcut::new(SHORTCUT_ID, shortcut_description()).preferred_trigger(PREFERRED_TRIGGER),
         NewShortcut::new(ASSISTANT_ID, assistant_description())
             .preferred_trigger(ASSISTANT_TRIGGER),
     ];
     let bound = proxy
-        .bind_shortcuts(&session, &wanted, None, Default::default())
+        .bind_shortcuts(session, &wanted, None, Default::default())
         .await
-        .map_err(e)?
+        .map_err(shortcut_error)?
         .response()
-        .map_err(e)?;
+        .map_err(shortcut_error)?;
     let triggers = Triggers::of(bound.shortcuts());
-    if triggers.dictation.is_none() && triggers.assistant.is_none() {
+    if triggers == Triggers::default() {
         return Err(tr!("dictation_portal.shortcuts_refused").into());
     }
-    let activated = proxy
-        .receive_activated()
-        .await
-        .map_err(e)?
-        .map(|a| a.shortcut_id().to_owned());
-    let deactivated = proxy
-        .receive_deactivated()
-        .await
-        .map_err(e)?
-        .map(|d| d.shortcut_id().to_owned());
-    let changed = proxy
-        .receive_shortcuts_changed()
-        .await
-        .map_err(e)?
-        .map(|c| Triggers::of(c.shortcuts()));
-    Ok((
-        triggers,
-        Box::pin(activated),
-        Box::pin(deactivated),
-        Box::pin(changed),
-        session,
-    ))
+    Ok(triggers)
 }
 
 /// Jeton de l'autorisation de frappe (renouvelé à chaque session).
@@ -725,9 +885,9 @@ struct Typing {
 }
 
 /// Tape `text` et dit ce qu'il en est.
-async fn deliver(text: String, heard: Instant, send: &dyn Fn(PortalEvent), state: &Typing) {
+async fn deliver(text: String, said: Said, send: &dyn Fn(PortalEvent), state: &Typing) {
     let t = Instant::now();
-    let done = type_text(&text, heard, &send, state).await;
+    let done = type_text(&text, said, &send, state).await;
     state.open.set(false);
     // Arrêtée parce qu'on part : personne à qui le dire.
     if state.stop.get() {
@@ -771,7 +931,7 @@ impl From<String> for Failed {
 /// et ceux que le clavier n'a pas.
 async fn type_text(
     text: &str,
-    heard: Instant,
+    said: Said,
     send: &impl Fn(PortalEvent),
     state: &Typing,
 ) -> Result<(usize, Vec<char>), Failed> {
@@ -796,7 +956,7 @@ async fn type_text(
         ));
     }
     while !state.stop.get() {
-        let wait = HANDS.locked().before_typing(heard, Instant::now());
+        let wait = HANDS.locked().before_typing(said, Instant::now());
         let Some(wait) = wait else { break };
         tokio::time::sleep(wait).await;
     }
@@ -808,7 +968,7 @@ async fn type_text(
         // Nouvel appui : rien d'autre ne doit être tapé. La fin de l'appui
         // ne se voit pas sûrement après des touches virtuelles : pas de
         // reprise.
-        (state.stop.get() || HANDS.locked().hold(heard))
+        (state.stop.get() || HANDS.locked().hold(said, Instant::now()))
             .then(|| tr!("dictation_portal.typing_stopped_by_the_shortcut").to_owned())
     };
     let result = send_keys(&keyboard, &events, |sent| keymap.restore_caps(sent), halt).await;
@@ -889,7 +1049,7 @@ mod tests {
     async fn quitting_does_not_wait_for_an_unanswered_window() {
         let (tx, mut rx) = tmpsc::unbounded_channel();
         let mut later = VecDeque::new();
-        let _ = tx.send(Cmd::Type("bonjour".into(), Instant::now()));
+        let _ = tx.send(Cmd::Type("bonjour".into(), said(Instant::now(), 0)));
         let _ = tx.send(Cmd::Quit);
         let never = std::future::pending::<()>();
         assert_eq!(unless_quit(never, &mut rx, &mut later).await, None);
@@ -898,12 +1058,20 @@ mod tests {
         assert_eq!(unless_quit(async { 7 }, &mut rx, &mut later).await, Some(7));
     }
 
+    /// Texte entendu à partir de `opened`, pendant `for_ms`.
+    fn said(opened: Instant, for_ms: u64) -> Said {
+        Said {
+            opened,
+            ended: opened + ms(for_ms),
+        }
+    }
+
     /// Rien n'est tapé raccourci tenu, ni juste après son relâchement.
     #[test]
     fn typing_waits_for_the_hands_to_leave_the_shortcut() {
         let start = Instant::now();
         let mut hands = Hands::FREE;
-        let wait = |hands: &Hands, at| hands.before_typing(start, at);
+        let wait = |hands: &Hands, at| hands.before_typing(said(start, 0), at);
         assert_eq!(wait(&hands, start), None);
         hands.set(Some(start), true, start);
         assert!(wait(&hands, start).is_some());
@@ -915,22 +1083,28 @@ mod tests {
         assert_eq!(hands.released_at, Some(start));
     }
 
-    /// Répétition des touches coupée, relâchement perdu : le texte ne reste
-    /// pas en attente de l'appui qui l'a demandé. Un appui plus récent, lui,
-    /// tient peut-être encore Ctrl et Alt.
+    /// Répétition des touches coupée, relâchement perdu : le texte n'attend ni
+    /// l'appui qui a ouvert le micro, ni longtemps celui qui l'a arrêté. Un
+    /// appui plus récent, lui, tient peut-être encore Ctrl et Alt.
     #[test]
     fn a_lost_release_does_not_hold_the_text_back() {
-        let pressed = Instant::now();
-        let heard = pressed + ms(50);
-        let mut hands = Hands::FREE;
-        hands.set(Some(pressed), false, pressed);
-        assert!(!hands.hold(heard));
-        assert_eq!(hands.before_typing(heard, heard + ms(3000)), None);
+        let t0 = Instant::now();
+        let said = said(t0 + ms(50), 5010);
+        let held = |since: u64, sees_release, at: u64| {
+            let mut hands = Hands::FREE;
+            hands.set(Some(t0 + ms(since)), sees_release, t0 + ms(since));
+            hands.before_typing(said, t0 + ms(at)).is_some()
+        };
+        // Il a ouvert le micro.
+        assert!(!held(0, false, 5100));
         // Touches répétées : encore tenue veut dire tenue.
-        hands.set(Some(pressed), true, pressed);
-        assert!(hands.hold(heard));
-        hands.set(Some(heard + ms(2000)), false, heard + ms(2000));
-        assert!(hands.hold(heard));
+        assert!(held(0, true, 5100));
+        // Il l'a arrêté.
+        assert!(held(5050, false, 6050));
+        assert!(!held(5050, false, 7050));
+        assert!(held(5050, true, 7050));
+        // Un autre, après.
+        assert!(held(5061, false, 60_000));
     }
 
     #[test]
@@ -959,16 +1133,16 @@ mod tests {
     fn typing_waits_for_the_keys_of_the_second_press() {
         let repeat = KeyRepeat::default();
         let t0 = Instant::now();
-        let mut hands = Hands::FREE;
+        let (mut hands, said) = (Hands::FREE, said(t0, 2010));
         let mut t = Trigger::new(MAX_HOLD);
         for (from, until) in [(0, 200), (2000, 2400)] {
             assert_eq!(t.activated(t0 + ms(from), &repeat), Some(Edge::Press));
             hands.set(t.pressed_at, true, t0 + ms(from));
-            assert_eq!(hands.before_typing(t0, t0 + ms(until - 1)), Some(TICK));
+            assert_eq!(hands.before_typing(said, t0 + ms(until - 1)), Some(TICK));
             assert_eq!(t.deactivated(), Some(Edge::Release));
             hands.set(t.pressed_at, true, t0 + ms(until));
-            assert!(hands.before_typing(t0, t0 + ms(until + 100)).is_some());
-            assert_eq!(hands.before_typing(t0, t0 + ms(until) + TYPE_GUARD), None);
+            assert!(hands.before_typing(said, t0 + ms(until + 100)).is_some());
+            assert_eq!(hands.before_typing(said, t0 + ms(until) + TYPE_GUARD), None);
         }
     }
 

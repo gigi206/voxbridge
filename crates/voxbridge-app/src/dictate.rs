@@ -213,7 +213,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
                     if let Some(p) = typist.as_ref().and_then(std::sync::Weak::upgrade)
                         && !o.text.is_empty()
                     {
-                        p.type_text(&o.text, o.opened);
+                        p.type_text(&o.text, o.said);
                     }
                     let correction = match &o.correction {
                         CorrectionResult::NotAsked => String::new(),

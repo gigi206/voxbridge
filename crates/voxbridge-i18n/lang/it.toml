@@ -156,6 +156,7 @@ correcting = "Correzione…"
 nothing_heard = "Nessun parlato rilevato"
 loading = "Caricamento…"
 not_ready = "Dettatura non pronta"
+mic_lost = "Microfono perso: testo parziale"
 
 [dictation_keymap]
 xkb_missing_from_xwayland = "XKB assente da XWayland"
@@ -193,6 +194,7 @@ this_model_cant_translate_dictation_yet = "questo modello non traduce ancora la 
 no_engine = "nessun motore"
 this_model_cant_correct_dictation_yet = "questo modello non corregge ancora la dettatura"
 gemini_no_answer = "Gemini: nessuna risposta"
+the_microphone_went_away = "Il microfono è scomparso durante la dettatura: manca ciò che hai detto nel frattempo."
 
 [dictation_portal]
 not_on_the_keyboard = "Alla disposizione di tastiera attiva mancano troppe lettere di questo testo: non è stato scritto nulla."
@@ -209,6 +211,10 @@ typing_not_allowed = "digitazione non consentita ({err})"
 keyboard_not_allowed_for_typing = "tastiera non consentita per la digitazione"
 opened_outside_the_menu = "voxbridge non è stato aperto dal menu delle applicazioni: la scorciatoia non gli arriverebbe"
 typing_allowed_but_nothing_typed = "digitazione autorizzata, ma non è stato digitato nulla: la finestra di autorizzazione aveva la tastiera."
+shortcuts_closed = "GNOME ha chiuso le scorciatoie di voxbridge: non rispondono più. Per riaverle, riavvia voxbridge."
+key_ctrl = "Ctrl"
+key_shift = "Maiusc"
+key_space = "Spazio"
 
 [dictation_service]
 copied_instead = "{error}\nIl testo è negli appunti: incollalo."

@@ -129,7 +129,10 @@ fn dispatch(
                 notify();
             }
             PortalEvent::ShortcutUnavailable(e) => {
-                state.locked().error = Some(e);
+                let mut s = state.locked();
+                s.triggers = None;
+                s.error = Some(e);
+                drop(s);
                 notify();
             }
             PortalEvent::Notice(n) => {

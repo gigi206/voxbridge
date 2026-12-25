@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use icu_normalizer::properties::CanonicalCompositionBorrowed;
+use icu_normalizer::ComposingNormalizerBorrowed;
 use x11rb::protocol::xkb::{ConnectionExt as _, ID, MapPart, NameDetail};
 use x11rb::protocol::xproto::ConnectionExt as _;
 use xkeysym::Keysym;
@@ -233,7 +233,6 @@ impl Keymap {
             dead.retain(|_, s| !s.level3);
         }
         // Lettres accentuées absentes : touche morte + lettre.
-        let compose = CanonicalCompositionBorrowed::new();
         let letters: Vec<(char, Stroke)> = chars
             .iter()
             .filter_map(|(&c, typing)| match typing {
@@ -246,7 +245,7 @@ impl Keymap {
                 continue;
             };
             for &(base, b) in &letters {
-                if let Some(accented) = compose.compose(base, accent) {
+                if let Some(accented) = with_accent(base, accent) {
                     chars.entry(accented).or_insert(Typing::Dead(d, b));
                 }
             }
@@ -319,6 +318,15 @@ impl Keymap {
     }
 }
 
+/// `base` avec `accent`, en une seule lettre si elle existe : « â » et le point
+/// souscrit donnent « ậ ».
+fn with_accent(base: char, accent: char) -> Option<char> {
+    let pair = String::from_iter([base, accent]);
+    let one = ComposingNormalizerBorrowed::new_nfc().normalize(&pair);
+    let mut chars = one.chars();
+    chars.next().filter(|_| chars.next().is_none())
+}
+
 fn keep_simplest(entry: std::collections::hash_map::Entry<'_, u32, Stroke>, stroke: Stroke) {
     use std::collections::hash_map::Entry;
     match entry {
@@ -386,6 +394,8 @@ const DEAD_KEYS: &[(u32, char)] = &[
     (0xfe5a, '\u{30c}'), // caron
     (0xfe5b, '\u{327}'), // cédille
     (0xfe5c, '\u{328}'), // ogonek
+    (0xfe60, '\u{323}'), // point souscrit
+    (0xfe61, '\u{309}'), // crochet en chef
 ];
 
 #[cfg(test)]
@@ -396,6 +406,8 @@ mod tests {
     const DEAD_CIRCUMFLEX: u32 = 0xfe52;
     const DEAD_DIAERESIS: u32 = 0xfe57;
     const DEAD_CARON: u32 = 0xfe5a;
+    const DEAD_BELOWDOT: u32 = 0xfe60;
+    const DEAD_HOOK: u32 = 0xfe61;
 
     /// Extrait d'une disposition AZERTY (fr latin9), codes evdev du spike
     /// S-h §7 et §18 : niveaux (keysym, modificateurs).
@@ -521,6 +533,10 @@ mod tests {
         assert_eq!(types(&[0x7e1, DEAD_ACUTE], "αά"), 2 + 4);
         // Tchèque : « Č » n'a pas de touche non plus.
         assert_eq!(types(&[0x43, DEAD_CARON], "Č"), 4);
+        // Vietnamien : « â » et « ơ » ont une touche, pas leurs tons.
+        let (a_circumflex, o_horn) = (0xe2, 0x0100_01a1);
+        let vietnamese = [0x61, a_circumflex, o_horn, DEAD_BELOWDOT, DEAD_HOOK];
+        assert_eq!(types(&vietnamese, "ạậợẩở"), 5 * 4);
     }
 
     #[test]

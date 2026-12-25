@@ -194,8 +194,7 @@ impl VoxApp {
         }
         self.shortcut_state()
             .triggers
-            .and_then(|t| t.dictation)
-            .filter(|t| !t.is_empty())
+            .and_then(|t| t.dictation_keys())
             .unwrap_or_else(|| default_keys().to_owned())
     }
 
@@ -755,9 +754,7 @@ impl VoxApp {
             up_to_date: launcher::up_to_date(),
             from_menu: launcher::in_app_scope(),
             wanted: self.cfg.dictation.enabled,
-            answered: state
-                .triggers
-                .map(|t| t.dictation.filter(|k| !k.is_empty())),
+            answered: state.triggers.map(|t| t.dictation_keys()),
             refused: state.error,
             // Copier ne demande rien à GNOME.
             typing: self.dictation_may_type().then(portal::authorized),

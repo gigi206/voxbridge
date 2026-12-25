@@ -512,15 +512,9 @@ impl VoxApp {
         );
         ui.add_space(12.0);
         let state = dev_shortcuts().unwrap_or_else(|| self.shortcut_state());
-        let known = |k: Option<&String>| k.filter(|k| !k.is_empty()).cloned();
-        let dictation = state
-            .triggers
-            .as_ref()
-            .and_then(|t| known(t.dictation.as_ref()));
-        let assistant = state
-            .triggers
-            .as_ref()
-            .and_then(|t| known(t.assistant.as_ref()));
+        let given = state.triggers.as_ref();
+        let dictation = given.and_then(|t| t.dictation_keys());
+        let assistant = given.and_then(|t| t.assistant_keys());
         let declared = state.triggers.is_some();
         kit::group(ui, |ui| {
             self.launcher_row(ui);
@@ -856,11 +850,11 @@ fn dev_shortcuts() -> Option<crate::shortcuts::ShortcutState> {
     };
     Some(match std::env::var("VOXBRIDGE_SHORTCUTS").ok()?.as_str() {
         "gnome" => ShortcutState {
-            triggers: given(Some("Super+D"), Some("Ctrl+Alt+A")),
+            triggers: given(Some("Press <Super>d"), Some("Press <Control><Alt>a")),
             ..Default::default()
         },
         "refus" => ShortcutState {
-            triggers: given(Some("Ctrl+Alt+Espace"), None),
+            triggers: given(Some("Press <Control><Alt>space"), None),
             ..Default::default()
         },
         "erreur" => ShortcutState {
