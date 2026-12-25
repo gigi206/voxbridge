@@ -3,15 +3,16 @@
 //! entier en mémoire.
 
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::well_known::FORMAT_ID_MKV;
+use symphonia::core::formats::well_known::{FORMAT_ID_ISOMP4, FORMAT_ID_MKV, FORMAT_ID_WAVE};
 use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
 use crate::SAMPLE_RATES;
@@ -22,6 +23,9 @@ const MAX_HOURS: u64 = 12;
 /// Trou comblé à partir de cette durée ; en dessous, l'écart entre deux
 /// horloges suffit à le faire croire.
 const GAP: f64 = 0.5;
+/// Octets de son annoncés par un WAV écrit dans un tube (`0x7FFF_F000` chez
+/// SoX) : l'outil ne peut pas revenir écrire sa vraie taille.
+const PIPED_WAV: u64 = 0x7FFF_0000;
 
 /// Son décodé.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,6 +59,35 @@ pub enum ReadError {
     TooLong(u64),
 }
 
+/// Fichier dont la fin n'est pas dite. Un MP4 coupé annonce plus de son qu'il
+/// n'en reste : Symphonia, qui connaît sa taille, écarte alors tout son.
+struct OpenEnded(File);
+
+impl Read for OpenEnded {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Seek for OpenEnded {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        match pos {
+            SeekFrom::End(_) => Ok(i64::MAX as u64),
+            pos => self.0.seek(pos),
+        }
+    }
+}
+
+impl MediaSource for OpenEnded {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
 /// Codecs de Symphonia, plus Opus par libopus.
 fn codecs() -> CodecRegistry {
     let mut registry = CodecRegistry::new();
@@ -71,18 +104,25 @@ pub fn decode(
     rate: u32,
     block: &mut dyn FnMut(&[f32], Option<f32>) -> bool,
 ) -> Result<Decoded, ReadError> {
-    decode_within(path, rate, MAX_HOURS * 3600, block)
+    decode_within(path, false, rate, MAX_HOURS * 3600, block)
 }
 
-/// [`decode`] pour au plus `max_seconds` secondes de son.
+/// [`decode`] pour au plus `max_seconds` secondes de son ; `cut` : un MP4
+/// coupé, à lire tant qu'il en vient.
 fn decode_within(
     path: &Path,
+    cut: bool,
     rate: u32,
     max_seconds: u64,
     block: &mut dyn FnMut(&[f32], Option<f32>) -> bool,
 ) -> Result<Decoded, ReadError> {
     let file = File::open(path)?;
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let source: Box<dyn MediaSource> = if cut {
+        Box::new(OpenEnded(file))
+    } else {
+        Box::new(file)
+    };
+    let stream = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
@@ -107,13 +147,17 @@ fn decode_within(
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(|e| ReadError::Unsupported(e.to_string()))?;
     let id = track.id;
-    let total = track.num_frames;
+    let kind = format.format_info().format;
+    // Sans taille dite : des flottants de 32 bits.
+    let frame = params.bits_per_sample.unwrap_or(32) / 8
+        * params.channels.as_ref().map_or(0, |c| c.count()) as u32;
+    let total = track
+        .num_frames
+        .filter(|frames| kind != FORMAT_ID_WAVE || frames * u64::from(frame) < PIPED_WAV);
     let source_rate = params.sample_rate;
     // Heure de chaque paquet : en Matroska et WebM (visio, navigateur), un
     // micro coupé laisse un trou que rien d'autre ne dit.
-    let clock = track
-        .time_base
-        .filter(|_| format.format_info().format == FORMAT_ID_MKV);
+    let clock = track.time_base.filter(|_| kind == FORMAT_ID_MKV);
     let most = u64::from(rate) * max_seconds;
 
     let mut resampler: Option<(u32, Resampler)> = None;
@@ -122,7 +166,7 @@ fn decode_within(
     let mut out = Vec::new();
     let mut read = 0u64;
     let mut made = 0u64;
-    let mut whole = true;
+    let mut whole = !cut;
     let decoded = |made: u64, whole: bool| Decoded {
         seconds: made as f64 / f64::from(rate),
         whole,
@@ -135,8 +179,11 @@ fn decode_within(
             // en direct (navigateur), il n'annonce pas sa durée et finit
             // toujours ainsi : rien ne dit alors qu'il en manque.
             Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                whole = total.is_none_or(|t| read >= t);
+                whole = !cut && total.is_none_or(|t| read >= t);
                 break;
+            }
+            Err(Error::DecodeError(_)) if made == 0 && !cut && kind == FORMAT_ID_ISOMP4 => {
+                return decode_within(path, true, rate, max_seconds, block);
             }
             // Abîmé plus loin : ce qui est déjà lu vaut mieux que rien.
             Err(Error::DecodeError(_)) if made > 0 => {
@@ -301,6 +348,68 @@ mod tests {
         [&head[..], &open, &segment].concat()
     }
 
+    /// MP4 au son brut (8 kHz, mono), son index en tête : `tenths` paquets
+    /// d'un dixième de seconde.
+    fn mp4(tenths: u32) -> Vec<u8> {
+        /// Boîte : sa taille, son nom, ses contenus.
+        fn atom(name: &[u8; 4], content: &[&[u8]]) -> Vec<u8> {
+            let content = content.concat();
+            [
+                &(content.len() as u32 + 8).to_be_bytes()[..],
+                name,
+                &content,
+            ]
+            .concat()
+        }
+        /// Champs de 32 bits.
+        fn words(values: &[u32]) -> Vec<u8> {
+            values.iter().flat_map(|v| v.to_be_bytes()).collect()
+        }
+        let (rate, frames) = (8_000, 800);
+        let long = tenths * frames;
+        let matrix = [1 << 16, 0, 0, 0, 1 << 16, 0, 0, 0, 1 << 30];
+        let sound = [words(&[0, 1, 0, 0, 0x0001_0010, 0]), words(&[rate << 16])].concat();
+        let index = |data_at: u32| {
+            let stbl = atom(
+                b"stbl",
+                &[
+                    &atom(b"stsd", &[&words(&[0, 1]), &atom(b"sowt", &[&sound])]),
+                    &atom(b"stts", &[&words(&[0, 1, tenths, frames])]),
+                    &atom(b"stsc", &[&words(&[0, 1, 1, tenths, 1])]),
+                    &atom(b"stsz", &[&words(&[0, frames * 2, tenths])]),
+                    &atom(b"stco", &[&words(&[0, 1, data_at])]),
+                ],
+            );
+            let handler = [&words(&[0, 0])[..], b"soun", &[0; 13]].concat();
+            let mdia = atom(
+                b"mdia",
+                &[
+                    &atom(b"mdhd", &[&words(&[0, 0, 0, rate, long, 0x55C4_0000])]),
+                    &atom(b"hdlr", &[&handler]),
+                    &atom(b"minf", &[&atom(b"smhd", &[&words(&[0, 0])]), &stbl]),
+                ],
+            );
+            let tkhd = [
+                words(&[7, 0, 0, 1, 0, long, 0, 0, 0, 0x0100_0000]),
+                words(&matrix),
+                words(&[0, 0]),
+            ]
+            .concat();
+            let mvhd = [
+                words(&[0, 0, 0, rate, long, 1 << 16, 0x0100_0000, 0, 0]),
+                words(&matrix),
+                words(&[0, 0, 0, 0, 0, 0, 2]),
+            ]
+            .concat();
+            let trak = atom(b"trak", &[&atom(b"tkhd", &[&tkhd]), &mdia]);
+            atom(b"moov", &[&atom(b"mvhd", &[&mvhd]), &trak])
+        };
+        let kind = atom(b"ftyp", &[b"isom", &words(&[512]), b"isom"]);
+        let data_at = (kind.len() + index(0).len() + 8) as u32;
+        let data = [0x00, 0x20].repeat(long as usize);
+        [kind, index(data_at), atom(b"mdat", &[&data])].concat()
+    }
+
     fn decoded(name: &str, bytes: &[u8]) -> (Decoded, Vec<f32>) {
         let path =
             std::env::temp_dir().join(format!("voxbridge-{name}-{}.mka", std::process::id()));
@@ -332,6 +441,12 @@ mod tests {
         bytes[from..].fill(0);
         let (got, _) = decoded("abîmé", &bytes);
         assert!(!got.whole && got.seconds > 1.0, "{got:?}");
+        // MP4 coupé, son index en tête.
+        let bytes = mp4(40);
+        let (got, _) = decoded("mp4", &bytes);
+        assert!(got.whole && (got.seconds - 4.0).abs() < 0.1, "{got:?}");
+        let (got, _) = decoded("mp4-coupé", &bytes[..bytes.len() / 2]);
+        assert!(!got.whole && got.seconds > 1.5, "{got:?}");
         // WAV qui annonce plus qu'il n'a.
         let path = wav("coupé", 8_000, 16_000);
         let bytes = std::fs::read(&path).unwrap();
@@ -339,6 +454,20 @@ mod tests {
         let got = decode(&path, 8_000, &mut |_, _| true);
         std::fs::remove_file(path).unwrap();
         assert!(!got.unwrap().whole);
+    }
+
+    /// WAV sorti d'un tube : sa taille n'annonce rien, il ne manque rien.
+    #[test]
+    fn a_wav_written_to_a_pipe_is_whole() {
+        let path = wav("tube", 8_000, 16_000);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[4..8].copy_from_slice(&0x7FFF_F024_u32.to_le_bytes());
+        bytes[40..44].copy_from_slice(&0x7FFF_F000_u32.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        let got = decode(&path, 8_000, &mut |_, _| true);
+        std::fs::remove_file(path).unwrap();
+        let got = got.unwrap();
+        assert!(got.whole && (got.seconds - 2.0).abs() < 0.1, "{got:?}");
     }
 
     #[test]
@@ -360,9 +489,9 @@ mod tests {
     #[test]
     fn too_long_a_sound_is_an_error_not_a_cut() {
         let path = wav("long", 8_000, 8_000 * 3);
-        let got = decode_within(&path, 8_000, 2, &mut |_, _| true);
+        let got = decode_within(&path, false, 8_000, 2, &mut |_, _| true);
         assert!(matches!(got, Err(ReadError::TooLong(0))), "{got:?}");
-        assert!(decode_within(&path, 8_000, 3, &mut |_, _| true).is_ok());
+        assert!(decode_within(&path, false, 8_000, 3, &mut |_, _| true).is_ok());
         std::fs::remove_file(path).unwrap();
     }
 }
