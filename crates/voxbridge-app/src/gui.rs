@@ -16,7 +16,6 @@ use voxbridge_core::latency::Percentiles;
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 
-use crate::dev_shot::DevShot;
 use crate::flow_text::{self, Covered};
 use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
 use crate::i18n::tr;
@@ -35,6 +34,7 @@ mod assistant_page;
 mod chain;
 mod conversation_page;
 mod declared;
+mod dev;
 mod devices;
 mod dictation;
 mod dictation_page;
@@ -389,21 +389,7 @@ struct VoxApp {
     overlay_preview_error: Option<String>,
     /// Poids Hibiki choisis et leur présence, recalculée quand le choix change.
     hibiki_present: (HibikiWeights, bool),
-    screenshot: Option<DevShot>,
-    /// Développement : démarre `outgoing` ou `incoming` au lancement.
-    autostart: Option<String>,
-    /// Développement : arrêt de la conversation à cette heure
-    /// (`VOXBRIDGE_AUTOSTOP`, en secondes après le lancement).
-    autostop: Option<Instant>,
-    /// Développement : « Demander » puis « Résumer » à ces heures
-    /// (`VOXBRIDGE_ASK`, `VOXBRIDGE_RECAP`, en secondes après le lancement).
-    dev_ask: Option<Instant>,
-    dev_recap: Option<Instant>,
-    /// Développement : touches pressées à ces heures (`VOXBRIDGE_KEYS`,
-    /// « 2:ArrowDown,ArrowDown;3:Enter;4:Text=flash;5:Click=640/120 ;
-    /// 6:Drag=520/337/600/337;7:Scroll=600/400/-500 »),
-    /// pour essayer le clavier et les clics sans outil d'injection.
-    dev_keys: Vec<(Instant, egui::Event)>,
+    dev: dev::Dev,
     slots: Arc<Mutex<Slots>>,
     page: Page,
     /// Thème du système (portail du bureau).
@@ -550,12 +536,7 @@ impl VoxApp {
             overlay_preview: None,
             overlay_preview_error: None,
             hibiki_present: (weights, flows::hibiki_weights_present(weights)),
-            screenshot: DevShot::from_env("VOXBRIDGE_SCREENSHOT"),
-            autostart: std::env::var("VOXBRIDGE_AUTOSTART").ok(),
-            autostop: dev_time("VOXBRIDGE_AUTOSTOP"),
-            dev_ask: dev_time("VOXBRIDGE_ASK"),
-            dev_recap: dev_time("VOXBRIDGE_RECAP"),
-            dev_keys: dev_keys(),
+            dev: dev::Dev::from_env(),
             slots,
             page: std::env::var("VOXBRIDGE_TAB")
                 .ok()
@@ -616,24 +597,8 @@ impl VoxApp {
             }
         }
         app.follow_theme(&cc.egui_ctx);
-        // Développement : VOXBRIDGE_AUTOSTART=outgoing|incoming|sous-titres|assistant|lancer,
-        // plusieurs séparés par des virgules (« incoming,lancer » : l'assistant
-        // sur la traduction de l'appli). Ici plutôt que dans `logic` : la
-        // création a lieu même quand la fenêtre est masquée.
         app.record_at_launch();
-        let autostart = app.autostart.take().unwrap_or_default();
-        for what in autostart.split(',') {
-            match what.trim() {
-                "outgoing" => app.start(Side::Outgoing, &cc.egui_ctx),
-                "incoming" => app.start(Side::Incoming, &cc.egui_ctx),
-                "sous-titres" => app.start_subtitles(&cc.egui_ctx),
-                // Comme « Démarrer » : l'assistant s'il le peut.
-                "assistant" => app.start_conversation(&cc.egui_ctx),
-                // Comme « Lancer » : l'assistant sur la séance en cours.
-                "lancer" => app.start_assistant(),
-                _ => {}
-            }
-        }
+        app.dev_launch(&cc.egui_ctx);
         Ok(app)
     }
 
@@ -907,14 +872,6 @@ impl VoxApp {
             slots.stopping.push(join);
         }
     }
-
-    fn handle_screenshot(&mut self, ctx: &egui::Context) {
-        if self.screenshot.as_mut().is_some_and(|shot| shot.poll(ctx)) {
-            self.screenshot = None;
-            self.quit.store(true, Ordering::Relaxed);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-    }
 }
 
 impl VoxApp {
@@ -1048,23 +1005,6 @@ impl eframe::App for Windows {
 }
 
 impl VoxApp {
-    /// Développement : les touches et clics de `VOXBRIDGE_KEYS`, à leur
-    /// heure, dans la fenêtre principale.
-    fn dev_input(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if self.dev_keys.is_empty() {
-            return;
-        }
-        let now = Instant::now();
-        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.dev_keys)
-            .into_iter()
-            .partition(|(t, _)| *t <= now);
-        raw_input.events.extend(due.into_iter().map(|(_, e)| e));
-        if let Some(next) = later.iter().map(|(t, _)| *t).min() {
-            ctx.request_repaint_after(next.saturating_duration_since(now));
-        }
-        self.dev_keys = later;
-    }
-
     /// Relève ce qui est arrivé, à chaque image de la principale (même
     /// cachée ou réduite).
     fn logic(&mut self, ctx: &egui::Context) {
@@ -1082,21 +1022,7 @@ impl VoxApp {
         self.drain_models(ctx);
         self.drain_dictation(ctx);
         self.guard_logout(ctx);
-        if self.autostop.is_some_and(|t| Instant::now() >= t) {
-            self.autostop = None;
-            self.subtitles.request_stop();
-        }
-        if self.dev_ask.is_some_and(|t| Instant::now() >= t) && self.assistant.view().running {
-            self.dev_ask = None;
-            self.assistant.ask();
-        }
-        if self.dev_recap.is_some_and(|t| Instant::now() >= t) {
-            self.dev_recap = None;
-            self.recap_ask(None, ctx);
-        }
-        if self.dev_ask.is_some() || self.dev_recap.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
+        self.dev_due(ctx);
         self.drain_subtitles();
         self.sync_covered();
         self.follow_recording();
@@ -1207,7 +1133,7 @@ impl VoxApp {
                         bottom: PAGE_BOTTOM,
                         ..Margin::ZERO
                     });
-                if let Some(y) = dev_scroll() {
+                if let Some(y) = dev::scroll() {
                     area = area.vertical_scroll_offset(y);
                 }
                 area.show(ui, |ui| {
@@ -1262,15 +1188,6 @@ impl VoxApp {
             .map(shortcuts::Shortcuts::state)
             .unwrap_or_default()
     }
-}
-
-// ------------------------------------------------------------------ vues
-
-/// Développement : `VOXBRIDGE_SCROLL=1200` tient la page défilée de tant
-/// de points (captures du bas d'une page longue ; le défilement est figé).
-fn dev_scroll() -> Option<f32> {
-    static Y: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *Y.get_or_init(|| std::env::var("VOXBRIDGE_SCROLL").ok()?.parse().ok())
 }
 
 /// Taille de la fenêtre au lancement ; développement :
@@ -1414,111 +1331,6 @@ impl VoxApp {
             Page::Welcome => self.welcome_page(ui, ctx),
         }
     }
-}
-
-/// Développement : `VOXBRIDGE_KEYS`, chaque touche pressée puis relâchée.
-fn dev_keys() -> Vec<(Instant, egui::Event)> {
-    let Ok(spec) = std::env::var("VOXBRIDGE_KEYS") else {
-        return Vec::new();
-    };
-    let start = Instant::now();
-    let mut out = Vec::new();
-    for part in spec.split(';') {
-        let Some((secs, keys)) = part.split_once(':') else {
-            continue;
-        };
-        let Ok(secs) = secs.trim().parse::<f64>() else {
-            continue;
-        };
-        let at = start + Duration::from_secs_f64(secs);
-        for (i, token) in keys.split(',').enumerate() {
-            // Une image par touche : la liste voit chacune.
-            let at = at + Duration::from_millis(60 * i as u64);
-            if let Some(text) = token.strip_prefix("Text=") {
-                out.push((at, egui::Event::Text(text.to_owned())));
-            } else if let Some((x, y)) = token
-                .strip_prefix("Click=")
-                .and_then(|c| c.split_once('/'))
-                .and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)))
-            {
-                let pos = egui::pos2(x, y);
-                out.push((at, egui::Event::PointerMoved(pos)));
-                // Comme une souris : on arrive, puis on clique.
-                for (pressed, after) in [(true, 300), (false, 380)] {
-                    out.push((
-                        at + Duration::from_millis(after),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ));
-                }
-            } else if let Some(v) = token.strip_prefix("Drag=").and_then(|c| {
-                let v: Vec<f32> = c.split('/').filter_map(|n| n.parse().ok()).collect();
-                (v.len() == 4).then_some(v)
-            }) {
-                // Glisser de (x1, y1) à (x2, y2), en dix pas.
-                let (from, to) = (egui::pos2(v[0], v[1]), egui::pos2(v[2], v[3]));
-                let ms = |n: u64| at + Duration::from_millis(n);
-                let button = |pos, pressed| egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                };
-                out.push((at, egui::Event::PointerMoved(from)));
-                out.push((ms(300), button(from, true)));
-                for step in 1..=10u8 {
-                    let pos = from.lerp(to, f32::from(step) / 10.0);
-                    out.push((
-                        ms(300 + 40 * u64::from(step)),
-                        egui::Event::PointerMoved(pos),
-                    ));
-                }
-                out.push((ms(800), button(to, false)));
-            } else if let Some(v) = token.strip_prefix("Scroll=").and_then(|c| {
-                let v: Vec<f32> = c.split('/').filter_map(|n| n.parse().ok()).collect();
-                (v.len() == 3).then_some(v)
-            }) {
-                // Molette en (x, y) : le contenu descend de `dy` points
-                // (négatif : la page avance).
-                out.push((at, egui::Event::PointerMoved(egui::pos2(v[0], v[1]))));
-                out.push((
-                    at + Duration::from_millis(200),
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: egui::vec2(0.0, v[2]),
-                        phase: egui::TouchPhase::Move,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ));
-            } else if let Some(key) = egui::Key::from_name(token.trim()) {
-                for pressed in [true, false] {
-                    out.push((
-                        at,
-                        egui::Event::Key {
-                            key,
-                            physical_key: None,
-                            pressed,
-                            repeat: false,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Développement : une heure, `name` secondes après le lancement.
-fn dev_time(name: &str) -> Option<Instant> {
-    std::env::var(name)
-        .ok()
-        .and_then(|s| s.parse::<f64>().ok())
-        .map(|s| Instant::now() + Duration::from_secs_f64(s))
 }
 
 /// Montre la fenêtre principale, quelle que soit la fenêtre qui le demande.
