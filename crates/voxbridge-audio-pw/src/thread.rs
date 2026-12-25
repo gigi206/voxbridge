@@ -473,12 +473,11 @@ fn run(
         move |_| state.borrow_mut().on_tick()
     });
     let _ = timer.update_timer(Some(TICK), Some(TICK));
-    if ready.send(Ok(cleaned)).is_err() {
-        // [`PwThread::spawn`] n'a pas attendu : personne n'arrêterait ce fil.
-        return;
+    // Refusé : [`PwThread::spawn`] n'a pas attendu, personne n'arrêterait ce fil.
+    if ready.send(Ok(cleaned)).is_ok() {
+        mainloop.run();
+        state.borrow_mut().shut_down();
     }
-    mainloop.run();
-    state.borrow_mut().shut_down();
     // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
     let _ = roundtrip(&mainloop, &core, &lost, LAST_REQUESTS);
 }

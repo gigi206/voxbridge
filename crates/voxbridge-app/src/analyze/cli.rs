@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use clap::{Args, ValueEnum};
 use voxbridge_core::config::{Lang, LocalAsr, SpeakerEngine, TranslatedView};
 use voxbridge_core::transcript::Voice;
 
 use super::{Job, Progress, Sound, Speakers, run as analyze};
 use crate::dictation::listeners::Listener;
+use crate::exports;
 use crate::seance::{SharedTranscript, lock_transcript};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
@@ -57,6 +58,9 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
         .chain(args.mine.into_iter().map(|f| (f, Voice::Me)))
         .collect();
     anyhow::ensure!(!files.is_empty(), "aucun fichier");
+    if let Some(out) = &args.out {
+        exports::check(out)?;
+    }
     let job = Job {
         sounds: files
             .into_iter()
@@ -87,22 +91,21 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
     let done = analyze(&job, &transcript, &AtomicBool::new(false), &report);
     let transcript = lock_transcript(&transcript);
     // Échec en route : ce qui est transcrit s'imprime et s'écrit quand même.
+    let mut written = Ok(());
     if done.is_ok() || !transcript.phrases().is_empty() {
         let view = TranslatedView::Both;
         print!("{}", transcript.to_text(view));
         if let Some(out) = args.out {
-            for (ext, text) in [
-                ("srt", transcript.to_srt(view)),
-                ("txt", transcript.to_text(view)),
-            ] {
-                let path = with_added_extension(&out, ext);
-                std::fs::write(&path, text).with_context(|| path.display().to_string())?;
-            }
+            written = exports::write([
+                (with_added_extension(&out, "srt"), transcript.to_srt(view)),
+                (with_added_extension(&out, "txt"), transcript.to_text(view)),
+            ]);
         }
     }
     let done = done.map_err(anyhow::Error::msg)?;
-    let written = done.segments;
-    eprintln!("{written} phrases en {:.1} s", t0.elapsed().as_secs_f64());
+    written?;
+    let elapsed = t0.elapsed().as_secs_f64();
+    eprintln!("{} phrases en {elapsed:.1} s", done.segments);
     // Un texte incomplet n'est pas un succès pour qui lance la commande.
     let missing: Vec<String> = done.missing().collect();
     anyhow::ensure!(missing.is_empty(), "{}", missing.join("\n"));

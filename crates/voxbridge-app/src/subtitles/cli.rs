@@ -17,7 +17,7 @@ use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::{SOUND_HOLD, SOUND_PEAK, Source, SubtitleEvent, SubtitleSettings, Subtitles};
 use crate::seance::{Seance, lock_transcript};
-use crate::{monitor, secrets, settings};
+use crate::{exports, monitor, secrets, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum EngineArg {
@@ -209,6 +209,9 @@ pub(crate) fn run_with(
         anyhow::bail!("--calcul carte : cette version ne sait pas utiliser la carte graphique");
     }
     let duration = args.duree.map(duration_of).transpose()?;
+    for path in [&args.srt, &args.text, &args.tsv].into_iter().flatten() {
+        exports::check(path)?;
+    }
     let settings = settings_from(&args);
     let app = settings
         .voices
@@ -263,7 +266,11 @@ pub(crate) fn run_with(
     let mut sound_shown: BTreeMap<Voice, bool> = BTreeMap::new();
     // Au-delà de ce que l'horloge sait compter : pas de fin.
     let deadline = duration.and_then(|d| t0.checked_add(d));
-    while !stop.load(Ordering::Relaxed) && deadline.is_none_or(|d| Instant::now() < d) {
+    // Toutes les voies arrêtées sur une erreur : plus rien ne viendra.
+    while !stop.load(Ordering::Relaxed)
+        && deadline.is_none_or(|d| Instant::now() < d)
+        && failed < settings_voices.len()
+    {
         std::thread::sleep(Duration::from_millis(100));
         let at = t0.elapsed().as_secs_f64();
         for event in rx.try_iter() {
@@ -353,16 +360,18 @@ pub(crate) fn run_with(
     } else {
         TranslatedView::Original
     };
-    if let Some(path) = &args.srt {
-        std::fs::write(path, t.to_srt(view))?;
-    }
-    if let Some(path) = &args.text {
-        std::fs::write(path, t.to_text(view))?;
-    }
-    if let Some(path) = &args.tsv {
-        std::fs::write(path, tsv(&t))?;
+    let exports = [
+        args.srt.as_deref().map(|path| (path, t.to_srt(view))),
+        args.text.as_deref().map(|path| (path, t.to_text(view))),
+        args.tsv.as_deref().map(|path| (path, tsv(&t))),
+    ];
+    let written = exports::write(exports.into_iter().flatten());
+    if written.is_err() {
+        // La séance n'existe qu'ici : elle ne se perd pas avec son fichier.
+        println!("{}", t.to_text(view));
     }
     eprintln!("{} segments", t.entries().len());
+    written?;
     if failed > 0 && t.entries().is_empty() {
         bail!("aucun sous-titre (voie arrêtée sur une erreur)");
     }
