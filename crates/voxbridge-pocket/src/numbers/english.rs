@@ -1,0 +1,156 @@
+//! Anglais : sa voix lit les chiffres. Seuls les signes absents de son
+//! vocabulaire (« € », « £ », « ¥ », « ° », « ½ », « + », « @ »…) y deviennent
+//! des mots.
+
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+
+use crate::rules::{self, apart};
+
+/// Montant anglais : le nombre, puis son échelle écrite (« million ») ou
+/// abrégée (« bn »).
+const ENGLISH_AMOUNT: &str =
+    r"([0-9][0-9,.]*[0-9]|[0-9])(?:[^\S\r\n]?(thousand|million|billion|trillion)\b|([kKmM]|bn)\b)?";
+
+/// Signe devant le montant, puis signe derrière.
+static ENGLISH_MONEY: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    [
+        // Un chiffre avant le signe (« 5€50 ») : la seconde le prend.
+        format!(r"([0-9][^\S\r\n]?)?([€£¥])[^\S\r\n]?{ENGLISH_AMOUNT}"),
+        format!(r"{ENGLISH_AMOUNT}[^\S\r\n]?([€£¥])([0-9]|\p{{L}})?"),
+    ]
+    .map(|p| Regex::new(&p).expect("valide"))
+});
+
+static ENGLISH_DEGREES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"([0-9]+(?:[.,][0-9]+)?)[^\S\r\n]?°(?:[^\S\r\n]?([CF])\b|(\p{L}))?")
+        .expect("valide")
+});
+
+/// Signes absents du vocabulaire, qui changeraient le nombre s'ils se
+/// perdaient ; avant les monnaies, dont le signe passe derrière.
+static ENGLISH_SIGNS: LazyLock<[(Regex, &str); 13]> = LazyLock::new(|| {
+    [
+        (r"(^|[\s(])[-−–]([$€£¥]?[0-9])", "${1}minus ${2}"),
+        (r"(^|[^0-9/])1/2($|[^0-9/])", "${1}½${2}"),
+        (r"(^|[^0-9/])1/4($|[^0-9/])", "${1}¼${2}"),
+        (r"(^|[^0-9/])3/4($|[^0-9/])", "${1}¾${2}"),
+        ("([0-9])~½", "${1} and a half"),
+        ("([0-9])~¼", "${1} and a quarter"),
+        ("([0-9])~¾", "${1} and three quarters"),
+        (r"([\w-])@([\w-])", "${1} at ${2}"),
+        (r"([0-9])~\+~", "${1} plus "),
+        ("([0-9])~=~", "${1} equals "),
+        // « £5-10 ».
+        ("([€£¥])~([0-9]+)[-–]([0-9])", "${2} to ${1}${3}"),
+        (
+            r"([$€£¥]~[0-9][0-9.,]*(?:~(?:thousand|million|billion|trillion|[kKmM]|bn)\b)?)/(\p{L})",
+            "${1} per ${2}",
+        ),
+        (r"([0-9]~[€£¥])/(\p{L})", "${1} per ${2}"),
+    ]
+    .map(|(p, said)| (rules::pattern(p, ""), said))
+});
+
+/// « €5bn » → « 5 billion euros » ; `amount` : groupe du nombre, suivi des
+/// deux de l'échelle ; `sign` : celui du signe.
+fn english_money(c: &Captures, amount: usize, sign: usize) -> String {
+    let scale = c.get(amount + 1).map(|m| m.as_str()).or_else(|| {
+        c.get(amount + 2).map(|m| match m.as_str() {
+            "k" | "K" => "thousand",
+            "bn" => "billion",
+            _ => "million",
+        })
+    });
+    let number = &c[amount];
+    let (one, many) = match &c[sign] {
+        "€" => ("euro", "euros"),
+        "¥" => ("yen", "yen"),
+        _ => ("pound", "pounds"),
+    };
+    match scale {
+        Some(scale) => format!("{number} {scale} {many}"),
+        None if number == "1" => format!("{number} {one}"),
+        None => format!("{number} {many}"),
+    }
+}
+
+/// Anglais : chiffres laissés (la voix les lit) ; les signes absents de son
+/// vocabulaire (« € », « ° », « ½ », « + »…) deviennent des mots.
+pub(crate) fn english(text: &str) -> String {
+    let mut signs = text.to_owned();
+    for (re, said) in &*ENGLISH_SIGNS {
+        signs = re.replace_all(&signs, *said).into_owned();
+    }
+    let signs = signs
+        .replace('½', "one half")
+        .replace('¼', "one quarter")
+        .replace('¾', "three quarters");
+    let [before, after] = &*ENGLISH_MONEY;
+    let s = before.replace_all(&signs, |c: &Captures| {
+        if c.get(1).is_some() {
+            c[0].to_owned()
+        } else {
+            english_money(c, 3, 2)
+        }
+    });
+    let s = after.replace_all(&s, |c: &Captures| {
+        let money = english_money(c, 1, 4);
+        money + &apart(c.get(5))
+    });
+    ENGLISH_DEGREES
+        .replace_all(&s, |c: &Captures| {
+            let unit = if &c[1] == "1" { "degree" } else { "degrees" };
+            let scale = match c.get(2).map(|m| m.as_str()) {
+                Some("F") => " Fahrenheit",
+                _ => "",
+            };
+            format!("{} {unit}{scale}{}", &c[1], apart(c.get(3)))
+        })
+        .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_keeps_digits_but_names_currencies() {
+        assert_eq!(
+            english("costs €25 and 3% more"),
+            "costs 25 euros and 3% more"
+        );
+        assert_eq!(english("10 £ or 1,500€"), "10 pounds or 1,500 euros");
+        assert_eq!(english("In 2016, $5"), "In 2016, $5");
+        assert_eq!(english("It costs 5€50."), "It costs 5 euros 50.");
+        assert_eq!(english("5€ 10€"), "5 euros 10 euros");
+        assert_eq!(
+            english("-5 degrees, −1°C"),
+            "minus 5 degrees, minus 1 degree"
+        );
+        assert_eq!(
+            english("20°C or 68 °F"),
+            "20 degrees or 68 degrees Fahrenheit"
+        );
+        assert_eq!(english("from 10-20, 2020-2021"), "from 10-20, 2020-2021");
+        for (written, said) in [
+            ("2½ hours", "2 and a half hours"),
+            ("1/2 cup", "one half cup"),
+            ("on 1/2/2020", "on 1/2/2020"),
+            ("5+ years", "5 plus years"),
+            ("2+2=4", "2 plus 2 equals 4"),
+            ("$30/month", "$30 per month"),
+            ("£5bn/year", "5 billion pounds per year"),
+            ("£5-10", "5 to 10 pounds"),
+            ("£50K", "50 thousand pounds"),
+            ("−$5", "minus $5"),
+            ("-£5", "minus 5 pounds"),
+            ("¥500", "500 yen"),
+            ("45°N", "45 degrees N"),
+            ("ann@example.com", "ann at example.com"),
+        ] {
+            assert_eq!(english(written), said, "{written}");
+        }
+    }
+}

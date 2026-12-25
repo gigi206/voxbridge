@@ -15,6 +15,9 @@ pub(crate) fn pattern(p: &str, number: &str) -> Regex {
     .expect("expression valide")
 }
 
+/// Signes monétaires ; « US$ » et « R$ » avant le « $ » qu'ils contiennent.
+pub(crate) const SIGN: &str = r"\bUS\$|\bR\$|[€$£¥]";
+
 /// Applique chaque règle dans l'ordre, puis la dernière tant qu'elle trouve :
 /// des chiffres qu'une règle aurait laissés côte à côte.
 pub(crate) fn apply<F>(

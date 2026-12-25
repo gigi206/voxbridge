@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use crate::rules::{self, apart};
+use crate::rules::{self, SIGN, apart};
 
 const UNITS: [&str; 20] = [
     "zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze",
@@ -294,9 +294,6 @@ fn gender(s: &str, female: bool) -> String {
         n
     }
 }
-
-/// Signes monétaires ; « US$ » et « R$ » avant le « $ » qu'ils contiennent.
-const SIGN: &str = r"\bUS\$|\bR\$|[€$£¥]";
 
 /// Unités abrégées : motif, une, plusieurs. Les plus longues d'abord.
 const ABBREVIATED: [(&str, &str, &str); 41] = [
