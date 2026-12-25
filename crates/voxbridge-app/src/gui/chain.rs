@@ -446,12 +446,11 @@ impl VoxApp {
 
     fn start_button(&mut self, ui: &mut Ui, ctx: &egui::Context, side: Side, blocked: bool) {
         let flow = self.flow_ui(side);
-        if flow.stopping {
+        if flow.stopping() {
             kit::button(ui, icons::STOP, tr!("common.stopping"), Button::Stop, false);
         } else if flow.running() {
             let stop = kit::button(ui, icons::STOP, tr!("common.stop"), Button::Stop, true);
             if stop.clicked() {
-                self.flow_mut(side).restart_pending = false;
                 self.stop(side);
             }
         } else {

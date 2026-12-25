@@ -89,10 +89,7 @@ impl VoxApp {
     fn heard_sounds(&self) -> Vec<Wanted> {
         let flows = [Side::Outgoing, Side::Incoming]
             .into_iter()
-            .filter(|&side| {
-                let f = self.flow_ui(side);
-                f.running || f.restart_pending
-            })
+            .filter(|&side| self.flow_ui(side).busy())
             .filter_map(|side| flow_text::heard(&self.cfg, side));
         let conversation = self.subtitles.heard();
         let mut wanted: Vec<Wanted> = Vec::new();

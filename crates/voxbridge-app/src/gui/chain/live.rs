@@ -16,6 +16,13 @@ use crate::kit;
 use crate::seance::lock_transcript;
 use crate::theme::{pal, regular, semibold};
 
+/// Tarif payant Gemini Live Translate, $ par million de jetons audio (pages
+/// des modèles gemini-4-live-translate et gemini-3.5-live-translate-preview
+/// d'AI Studio, vérifiées le 2026-12-18 : 0,0053 $/min en entrée, 0,0315 $/min
+/// en sortie, 25 jetons par seconde de son).
+const PRICE_INPUT: f64 = 3.50;
+const PRICE_OUTPUT: f64 = 21.0;
+
 /// Deux jauges : ce que le micro entend, ce que le moteur dit.
 fn level_meters(ui: &mut Ui, levels: Option<(f32, f32)>) {
     let p = pal();
@@ -143,7 +150,7 @@ impl VoxApp {
         chain: impl FnOnce(&mut VoxApp, &mut Ui),
     ) {
         let flow = self.flow_ui(side);
-        let active = flow.running() || flow.stopping || flow.restart_pending;
+        let active = flow.busy();
         let shown = empty.is_some() || flow.running() || flow.error.is_some();
         if short_window(ctx) && (active || flow.error.is_some()) {
             let top = ui.cursor().top();
@@ -264,8 +271,8 @@ impl VoxApp {
         let flow = self.flow_ui(side);
         let gemini = self.cfg.flow(side).engine == EngineKind::Gemini;
         (gemini && flow.tokens.0 > 0).then(|| {
-            let cost = flow.tokens.0 as f64 * crate::gui::PRICE_INPUT / 1e6
-                + flow.tokens.1 as f64 * crate::gui::PRICE_OUTPUT / 1e6;
+            let cost = flow.tokens.0 as f64 * PRICE_INPUT / 1e6
+                + flow.tokens.1 as f64 * PRICE_OUTPUT / 1e6;
             tr!("chain.about", number(cost, 3))
         })
     }
@@ -273,7 +280,7 @@ impl VoxApp {
     /// Où en est la traduction, en une ligne (à droite de « En direct »).
     fn live_state(&self, side: Side) -> Option<String> {
         let flow = self.flow_ui(side);
-        if flow.restart_pending || flow.changed_since.is_some() {
+        if flow.restarting() {
             return Some(tr!("chain.restarting_with_the_change").into());
         }
         if !flow.running() {

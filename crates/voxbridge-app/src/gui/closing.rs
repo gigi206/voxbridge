@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use super::{Slots, VoxApp, wake};
+use super::translation::Slots;
+use super::{VoxApp, wake};
 use crate::tray::{self, TrayOrder};
 
 /// Après SIGINT/SIGTERM, délai laissé à la fenêtre pour se fermer d'elle-même.

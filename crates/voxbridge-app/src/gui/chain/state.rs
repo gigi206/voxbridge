@@ -15,20 +15,13 @@ use super::{
     ChainState, Tile, TileKind, World, card_trouble, engine_detail, hibiki_version, stage_icon,
     stage_name, state_text,
 };
+use crate::gui::VoxApp;
 use crate::gui::local_models::{self, LocalModel};
-use crate::gui::{FlowUi, VoxApp};
 use crate::i18n::tr;
 use crate::icons;
 use crate::language_names::lang_name;
 
 impl VoxApp {
-    pub(in crate::gui) fn flow_ui(&self, side: Side) -> &FlowUi {
-        match side {
-            Side::Outgoing => &self.outgoing,
-            Side::Incoming => &self.incoming,
-        }
-    }
-
     /// Chaîne, langues, états et blocages de `activity` d'après le seul
     /// registre (sans la validation d'un flux). `app` : voie de l'appli
     /// ouverte (conversation).

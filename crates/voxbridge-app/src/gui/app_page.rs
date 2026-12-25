@@ -38,7 +38,7 @@ impl VoxApp {
         let title = (ACTIVITY.title(), tr!("app_page.the_sound_of_the_app_you"));
         self.page_header(ui, ctx, Side::Incoming, title, cs.blocked);
         ui.add_space(22.0);
-        let locked = self.incoming.stopping || self.incoming.restart_pending;
+        let locked = self.incoming.stopping();
         // Les phrases avant les réglages : c'est ce qu'on regarde en marche.
         let empty = Some(tr!("app_page.sentences_heard_and_their_translation_will"));
         self.chain_and_sentences(ui, ctx, Side::Incoming, &cs, empty, |app, ui| {

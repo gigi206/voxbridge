@@ -40,7 +40,7 @@ impl VoxApp {
         self.page_header(ui, ctx, Side::Outgoing, title, cs.blocked);
         self.silent_mic_notice(ui);
         ui.add_space(22.0);
-        let locked = self.outgoing.stopping || self.outgoing.restart_pending;
+        let locked = self.outgoing.stopping();
         let empty = (!hibiki).then(|| tr!("voice_page.what_you_say_and_its_translation"));
         let shown = empty.is_some() || self.outgoing.running() || self.outgoing.error.is_some();
         self.chain_and_sentences(ui, ctx, Side::Outgoing, &cs, empty, |app, ui| {
@@ -64,9 +64,7 @@ impl VoxApp {
 
     /// Le micro traduit reste sans traduction : dit que l'appel n'entend rien.
     fn silent_mic_notice(&self, ui: &mut Ui) {
-        let flow = &self.outgoing;
-        let translating = flow.running() || flow.stopping || flow.restart_pending;
-        if translating || !self.virtual_mic.load(Ordering::Relaxed) {
+        if self.outgoing.busy() || !self.virtual_mic.load(Ordering::Relaxed) {
             return;
         }
         ui.add_space(14.0);

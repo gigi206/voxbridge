@@ -3,24 +3,18 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError, mpsc};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use eframe::egui::{self, CornerRadius, Margin};
 use voxbridge_audio_pw::{AudioError, NodeInfo, PwThread};
 use voxbridge_core::catalog::Chains;
-use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, OnScreen, OriginalMix, Side};
-use voxbridge_core::engine::{EngineEvent, EngineStatus};
-use voxbridge_core::latency::Percentiles;
+use voxbridge_core::config::{AppConfig, HibikiWeights};
 use voxbridge_core::sync::LockExt as _;
-use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
 
-use crate::flow_text::{self, Covered};
-use crate::flows::{self, FlowEvent, FlowHandle, FlowMsg, FlowStats, SharedPw};
+use crate::flows::{self, FlowMsg, SharedPw};
 use crate::i18n::tr;
 use crate::instance;
-use crate::screen::ScreenSwitch;
 use crate::secrets::{self, KeyId, KeySource};
 use crate::shortcuts::{self, ShortcutState};
 use crate::tray::{self, TrayOrder};
@@ -59,6 +53,7 @@ mod search;
 mod shell;
 mod subtitles;
 mod text_models;
+mod translation;
 mod voice_page;
 mod welcome_page;
 mod words;
@@ -76,12 +71,9 @@ use local_models::LocalModels;
 use models::ModelList;
 use reading::ReadingUi;
 use shell::Page;
+use translation::{FlowUi, Slots};
 
 const REFRESH_PERIOD: Duration = Duration::from_secs(2);
-/// Réglage modifié pendant la traduction : redémarrage après ce délai sans
-/// nouveau changement (on ne redémarre pas à chaque clic).
-const RESTART_DEBOUNCE: Duration = Duration::from_millis(600);
-
 /// Marge sous le contenu d'une page.
 const PAGE_BOTTOM: i8 = 20;
 const SAVE_DELAY: Duration = Duration::from_millis(800);
@@ -102,13 +94,6 @@ fn save_due(pending: bool, since: &mut Option<Instant>, now: Instant) -> Option<
 /// Temps au moins entre deux images : la cadence, puisque l'affichage
 /// n'attend pas l'écran (voir [`run`]).
 const FRAME: Duration = Duration::from_millis(16);
-/// Tarif payant Gemini Live Translate, $ par million de jetons audio (pages
-/// des modèles gemini-4-live-translate et gemini-3.5-live-translate-preview
-/// d'AI Studio, vérifiées le 2026-12-18 : 0,0053 $/min en entrée, 0,0315 $/min
-/// en sortie, 25 jetons par seconde de son).
-const PRICE_INPUT: f64 = 3.50;
-const PRICE_OUTPUT: f64 = 21.0;
-
 pub fn run() -> Result<()> {
     let listener = match instance::claim() {
         instance::Claim::First(listener) => Some(listener),
@@ -180,124 +165,6 @@ struct Windows(Arc<Mutex<VoxApp>>);
 
 fn lock_app(app: &Mutex<VoxApp>) -> std::sync::MutexGuard<'_, VoxApp> {
     app.locked()
-}
-
-/// Flux en cours, partagés avec le gestionnaire de signaux : SIGINT/SIGTERM
-/// doivent arrêter les flux même quand la fenêtre n'est plus redessinée
-/// (fenêtre masquée sous Wayland, fermeture de session).
-#[derive(Default)]
-struct Slots {
-    outgoing: Option<FlowHandle>,
-    incoming: Option<FlowHandle>,
-    /// Arrêts lancés hors du thread UI : à attendre avant de quitter, sinon
-    /// le nettoyage (retour des applis redirigées) serait interrompu.
-    stopping: Vec<JoinHandle<()>>,
-}
-
-impl Slots {
-    fn get(&mut self, side: Side) -> &mut Option<FlowHandle> {
-        match side {
-            Side::Outgoing => &mut self.outgoing,
-            Side::Incoming => &mut self.incoming,
-        }
-    }
-
-    /// Arrête les flux en cours et attend la fin de tous les arrêts.
-    fn stop_all(slots: &Mutex<Slots>) {
-        let (handles, stopping) = {
-            let mut guard = lock_slots(slots);
-            (
-                [guard.outgoing.take(), guard.incoming.take()],
-                std::mem::take(&mut guard.stopping),
-            )
-        };
-        for handle in handles.into_iter().flatten() {
-            handle.stop();
-        }
-        for join in stopping {
-            let _ = join.join();
-        }
-    }
-}
-
-fn lock_slots(slots: &Mutex<Slots>) -> std::sync::MutexGuard<'_, Slots> {
-    slots.locked()
-}
-
-/// État affiché d'un sens de traduction.
-#[derive(Default)]
-struct FlowUi {
-    running: bool,
-    stopping: bool,
-    /// Réglages avec lesquels le flux tourne (voir `restart_key`).
-    started_key: Option<String>,
-    /// Réglage modifié en marche : depuis quand (anti-rebond).
-    changed_since: Option<Instant>,
-    /// Arrêt demandé pour appliquer un changement : redémarrer une fois fini.
-    restart_pending: bool,
-    status: Option<EngineStatus>,
-    stats: Option<FlowStats>,
-    /// Niveaux crête récents (entrée, sortie), en dBFS.
-    levels: Option<(f32, f32)>,
-    offsets: Option<Percentiles>,
-    tokens: (u64, u64),
-    /// La Conversation écoute le même son : le texte est le sien.
-    covered: Covered,
-    /// Sous-titres à l'écran, lus en marche par le flux.
-    screen: ScreenSwitch,
-    /// Sous-titres à l'écran impossibles.
-    screen_error: Option<String>,
-    /// Dernière information de fonctionnement (rotation, entrée muette…).
-    notice: Option<String>,
-    error: Option<String>,
-}
-
-impl FlowUi {
-    fn running(&self) -> bool {
-        self.running
-    }
-
-    fn reset_live(&mut self) {
-        *self = FlowUi {
-            covered: std::mem::take(&mut self.covered),
-            screen: std::mem::take(&mut self.screen),
-            ..FlowUi::default()
-        };
-    }
-
-    fn on_engine(&mut self, event: EngineEvent) {
-        match event {
-            EngineEvent::Status { status, .. } => self.status = Some(status),
-            // Le texte va dans la séance (fil du flux).
-            EngineEvent::Transcript { .. }
-            | EngineEvent::Segment { .. }
-            | EngineEvent::StepTime { .. } => {}
-            EngineEvent::Levels {
-                input_dbfs,
-                output_dbfs,
-                ..
-            } => self.levels = Some((input_dbfs, output_dbfs)),
-            EngineEvent::Usage {
-                prompt_tokens,
-                response_tokens,
-                ..
-            } => {
-                self.tokens.0 += prompt_tokens;
-                self.tokens.1 += response_tokens;
-            }
-            EngineEvent::EndOffset { duration, .. } => self
-                .offsets
-                .get_or_insert_with(|| Percentiles::new(200))
-                .record(duration),
-            EngineEvent::Notice { message, .. } => self.notice = Some(message),
-            EngineEvent::Diagnostic { message, .. } => eprintln!("voxbridge : {message}"),
-            EngineEvent::Error { message, fatal, .. } => {
-                if fatal || self.error.is_none() {
-                    self.error = Some(message);
-                }
-            }
-        }
-    }
 }
 
 struct VoxApp {
@@ -541,34 +408,6 @@ impl VoxApp {
         Ok(app)
     }
 
-    /// La Conversation écoute-t-elle le son du sens `side` ?
-    fn covered(&self, side: Side) -> bool {
-        flow_text::heard(&self.cfg, side).is_some_and(|heard| {
-            flow_text::covered(
-                &self.subtitles.listening(),
-                &heard,
-                self.default_source.as_deref(),
-            )
-        })
-    }
-
-    /// Une voix, un texte : chaque flux sait si la Conversation écrit le sien.
-    fn sync_covered(&self) {
-        for side in [Side::Outgoing, Side::Incoming] {
-            self.flow_ui(side).covered.set(self.covered(side));
-        }
-    }
-
-    /// Une traduction qui écrit du texte dans la séance tourne (Hibiki n'en
-    /// a pas) ; `busy` : ou démarre, s'arrête, se relance.
-    fn flow_writes(&self, busy: bool) -> bool {
-        [Side::Outgoing, Side::Incoming].into_iter().any(|side| {
-            let f = self.flow_ui(side);
-            let on = f.running || (busy && (f.stopping || f.restart_pending));
-            on && self.cfg.flow(side).engine.caps().text
-        })
-    }
-
     /// L'assistant a de quoi lire : la Conversation, ou une traduction qui
     /// écrit du texte, tourne.
     fn assistant_reads(&self) -> bool {
@@ -583,17 +422,7 @@ impl VoxApp {
 
     /// La conversation ou une traduction écrit (ou va écrire) dans la séance.
     fn writers_busy(&self) -> bool {
-        self.subtitles.busy()
-            || [&self.outgoing, &self.incoming]
-                .iter()
-                .any(|f| f.running || f.stopping || f.restart_pending)
-    }
-
-    fn flow_mut(&mut self, side: Side) -> &mut FlowUi {
-        match side {
-            Side::Outgoing => &mut self.outgoing,
-            Side::Incoming => &mut self.incoming,
-        }
+        self.subtitles.busy() || [&self.outgoing, &self.incoming].iter().any(|f| f.busy())
     }
 
     fn refresh_nodes(&mut self) {
@@ -616,31 +445,6 @@ impl VoxApp {
         }
         if let Ok(default) = pw.default_source() {
             self.default_source = default;
-        }
-    }
-
-    fn drain_messages(&mut self, ctx: &egui::Context) {
-        while let Ok(msg) = self.rx.try_recv() {
-            if let FlowEvent::Engine(EngineEvent::Transcript { text, .. }) = &msg.event {
-                theme::note_text(ctx, text);
-            }
-            if matches!(msg.event, FlowEvent::Finished) {
-                // Fin naturelle (erreur du moteur) : le thread est terminé.
-                drop(lock_slots(&self.slots).get(msg.side).take());
-            }
-            let flow = self.flow_mut(msg.side);
-            match msg.event {
-                FlowEvent::Engine(event) => flow.on_engine(event),
-                FlowEvent::Started(stats) => flow.stats = Some(stats),
-                FlowEvent::Failed(message) => flow.error = Some(message),
-                FlowEvent::ScreenFailed(message) => flow.screen_error = Some(message),
-                FlowEvent::Finished => {
-                    flow.running = false;
-                    flow.stopping = false;
-                    flow.stats = None;
-                    flow.status = Some(EngineStatus::Stopped);
-                }
-            }
         }
     }
 
@@ -696,119 +500,6 @@ impl VoxApp {
             }
             Some(wait) => ctx.request_repaint_after(wait),
             None => {}
-        }
-    }
-
-    fn issues(&self, side: Side) -> Vec<Issue> {
-        validate(
-            &flows::single_flow(&self.cfg, side),
-            &ValidationContext {
-                gemini_key_present: self.gemini_source().is_some(),
-                hibiki_weights_present: self.hibiki_present.1,
-                local_missing: (side == Side::Incoming
-                    && self.cfg.incoming.flow.engine == EngineKind::Local)
-                    .then(|| crate::incoming_local::missing(&self.cfg.incoming))
-                    .flatten(),
-            },
-        )
-        .into_iter()
-        .filter(|i| !matches!(i, Issue::BothFlowsOnGemini | Issue::NoFlowEnabled))
-        .collect()
-    }
-
-    fn start(&mut self, side: Side, ctx: &egui::Context) {
-        if self.cfg.flow(side).engine.caps().text
-            && self.leaves_file(keep::Then::Translate(side), ctx)
-        {
-            return;
-        }
-        let api_key = self.gemini_value();
-        let ctx = ctx.clone();
-        let screen = self.flow_ui(side).screen.clone();
-        screen.set(self.cfg.on_screen(side));
-        // Le texte va dans la séance, sauf quand la Conversation écoute déjà
-        // le même son (dès le départ, puis à chaque image).
-        let covered = Covered::default();
-        covered.set(self.covered(side));
-        let handle = flows::start(
-            side,
-            flows::single_flow(&self.cfg, side),
-            api_key,
-            self.pw.clone(),
-            self.tx.clone(),
-            Arc::new(move || wake(&ctx)),
-            Some(screen),
-            Some((self.seance.access(), covered.clone())),
-        );
-        *lock_slots(&self.slots).get(side) = Some(handle);
-        let key = restart_key(&self.cfg, side);
-        let flow = self.flow_mut(side);
-        flow.reset_live();
-        flow.covered = covered;
-        flow.running = true;
-        flow.status = Some(EngineStatus::Connecting);
-        flow.started_key = Some(key);
-    }
-
-    /// Réglages modifiés pendant la traduction : le niveau de l'original
-    /// s'applique en direct ; tout autre changement redémarre le flux, une fois
-    /// l'ancien entièrement nettoyé (jamais deux redirections de l'appli à la
-    /// fois). Un réglage invalide laisse tourner le flux en cours.
-    fn apply_settings_changes(&mut self, ctx: &egui::Context) {
-        for side in [Side::Outgoing, Side::Incoming] {
-            self.flow_ui(side).screen.set(self.cfg.on_screen(side));
-        }
-        for side in [Side::Outgoing, Side::Incoming] {
-            let key = restart_key(&self.cfg, side);
-            let blocked = self
-                .issues(side)
-                .iter()
-                .any(|i| i.severity() == Severity::Error)
-                || self.pw_lost.load(Ordering::Relaxed);
-            let level = match self.cfg.incoming.original_mix {
-                OriginalMix::Ducked { level } => Some(level),
-                _ => None,
-            };
-            let flow = self.flow_mut(side);
-            if flow.restart_pending && !flow.running {
-                flow.restart_pending = false;
-                if !blocked {
-                    self.start(side, ctx);
-                    self.flow_mut(side).notice =
-                        Some(tr!("window.restarted_with_the_new_settings").into());
-                }
-                continue;
-            }
-            if !flow.running || flow.stopping {
-                flow.changed_since = None;
-                continue;
-            }
-            if let (Some(level), Some(FlowStats::Incoming(stats))) = (level, &flow.stats) {
-                stats.set_duck_floor(level);
-            }
-            if blocked || flow.started_key.as_deref() == Some(key.as_str()) {
-                flow.changed_since = None;
-                continue;
-            }
-            let since = *flow.changed_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= RESTART_DEBOUNCE {
-                flow.changed_since = None;
-                flow.restart_pending = true;
-                self.stop(side);
-            }
-        }
-    }
-
-    fn stop(&mut self, side: Side) {
-        let handle = lock_slots(&self.slots).get(side).take();
-        if let Some(handle) = handle {
-            self.flow_mut(side).stopping = true;
-            // Le nettoyage (moteur, PipeWire) peut prendre un instant : hors du
-            // thread UI. `Finished` arrivera par le canal.
-            let join = std::thread::spawn(move || handle.stop());
-            let mut slots = lock_slots(&self.slots);
-            slots.stopping.retain(|j| !j.is_finished());
-            slots.stopping.push(join);
         }
     }
 }
@@ -896,10 +587,8 @@ impl VoxApp {
         self.handle_screenshot(ctx);
         self.finish_quit(ctx);
         self.seance_window.follow(ctx);
-        if self.outgoing.running()
-            || self.incoming.running()
-            || self.outgoing.restart_pending
-            || self.incoming.restart_pending
+        if self.outgoing.busy()
+            || self.incoming.busy()
             || self.local_models.downloading()
             || self.reading.running()
             || self.workflows.running()
@@ -1058,31 +747,6 @@ fn window_size() -> [f32; 2] {
         .unwrap_or([1180.0, 800.0])
 }
 
-/// Réglages d'un sens dont le changement impose de redémarrer le flux. Le
-/// niveau de l'original (mode Baissé) et les sous-titres à l'écran n'en font
-/// pas partie : réglés en marche. Des modèles Gemini, seul celui de la
-/// traduction compte.
-fn restart_key(cfg: &AppConfig, side: Side) -> String {
-    let model = cfg.translate_model(side);
-    match side {
-        Side::Incoming => {
-            let mut inc = cfg.incoming.clone();
-            inc.output = cfg.output_of(&inc.output);
-            if let OriginalMix::Ducked { level } = &mut inc.original_mix {
-                *level = 0.0;
-            }
-            inc.on_screen = OnScreen::Off;
-            format!("{inc:?} {model}")
-        }
-        Side::Outgoing => {
-            let mut out = cfg.outgoing.clone();
-            out.mic = cfg.mic_of(&out.mic);
-            out.on_screen = OnScreen::Off;
-            format!("{out:?} {:?} {model}", cfg.hibiki)
-        }
-    }
-}
-
 impl VoxApp {
     /// Demande la clé Gemini et celles des services : au lancement, et
     /// quand elle a pu changer.
@@ -1215,61 +879,5 @@ mod tests {
         // Après un échec : l'essai suivant dans dix secondes.
         since = Some(later + SAVE_RETRY - SAVE_DELAY);
         assert_eq!(save_due(true, &mut since, later), Some(SAVE_RETRY));
-    }
-
-    #[test]
-    fn restart_key_ignores_live_level_and_the_other_side() {
-        let base = AppConfig::default();
-        let key = |cfg: &AppConfig, side| restart_key(cfg, side);
-
-        // Niveau de l'original : appliqué en direct, pas de redémarrage.
-        let mut level = base.clone();
-        level.incoming.original_mix = OriginalMix::Ducked { level: 0.55 };
-        assert_eq!(key(&level, Side::Incoming), key(&base, Side::Incoming));
-
-        // Sous-titres à l'écran : réglés en marche, pas de redémarrage.
-        for side in [Side::Incoming, Side::Outgoing] {
-            let mut screen = base.clone();
-            *screen.on_screen_mut(side) = OnScreen::WithOriginal;
-            assert_eq!(key(&screen, side), key(&base, side));
-        }
-
-        // Micro et sortie communs : suivis par le flux qui n'a pas les siens.
-        let mut common = base.clone();
-        common.audio.mic = Some("alsa_input.usb".into());
-        common.audio.output = Some("alsa_output.usb".into());
-        for side in [Side::Incoming, Side::Outgoing] {
-            assert_ne!(key(&common, side), key(&base, side));
-        }
-        let mut own = base.clone();
-        own.outgoing.mic = Some("alsa_input.usb".into());
-        assert_eq!(key(&own, Side::Outgoing), key(&common, Side::Outgoing));
-
-        // Changement de mode : redémarrage du flux entrant seulement.
-        let mut mode = base.clone();
-        mode.incoming.original_mix = OriginalMix::Unchanged;
-        assert_ne!(key(&mode, Side::Incoming), key(&base, Side::Incoming));
-        assert_eq!(key(&mode, Side::Outgoing), key(&base, Side::Outgoing));
-
-        // Ressemblance de voix : redémarrage du flux sortant seulement.
-        let mut cfg = base.clone();
-        cfg.hibiki.cfg_alpha = 6.0;
-        assert_ne!(key(&cfg, Side::Outgoing), key(&base, Side::Outgoing));
-        assert_eq!(key(&cfg, Side::Incoming), key(&base, Side::Incoming));
-
-        // Modèle de traduction : le flux de son sens redémarre, pas l'autre ;
-        // celui des sous-titres : aucun.
-        let mut model = base.clone();
-        model.gemini.model = "gemini-9.9-live-translate".into();
-        assert_ne!(key(&model, Side::Incoming), key(&base, Side::Incoming));
-        assert_eq!(key(&model, Side::Outgoing), key(&base, Side::Outgoing));
-        let mut model = base.clone();
-        model.gemini.outgoing_model = "gemini-9.9-live-translate".into();
-        assert_eq!(key(&model, Side::Incoming), key(&base, Side::Incoming));
-        assert_ne!(key(&model, Side::Outgoing), key(&base, Side::Outgoing));
-        let mut model = base.clone();
-        model.gemini.subtitles_model = "gemini-9.9-live-translate".into();
-        assert_eq!(key(&model, Side::Incoming), key(&base, Side::Incoming));
-        assert_eq!(key(&model, Side::Outgoing), key(&base, Side::Outgoing));
     }
 }

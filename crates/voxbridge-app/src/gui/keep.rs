@@ -989,10 +989,7 @@ impl VoxApp {
     pub(super) fn stop_listening(&mut self) {
         self.subtitles.request_stop();
         for side in [Side::Outgoing, Side::Incoming] {
-            self.flow_mut(side).restart_pending = false;
-            if self.flow_ui(side).running {
-                self.stop(side);
-            }
+            self.stop(side);
         }
     }
 }
