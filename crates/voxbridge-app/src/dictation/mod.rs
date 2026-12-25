@@ -456,6 +456,7 @@ impl Drop for OpenMic {
     }
 }
 
+/// Appui en cours.
 struct Listening {
     consumer: rtrb::Consumer<f32>,
     /// Rendu à la fin de l'écoute, avant de transcrire.
