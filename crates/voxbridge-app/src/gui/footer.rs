@@ -106,18 +106,11 @@ impl VoxApp {
         let Some(online) = self.assistant.online().filter(|_| reads) else {
             return (reach, text);
         };
-        let comma = tr!("common.list_comma");
-        let (to, backup) = (online.main.join(comma), online.backup.join(comma));
-        let assistant = match online.reach() {
-            Reach::Local => return (reach, text),
-            Reach::Backup => tr!("window.the_assistant_sends_the_text_as_a_backup"),
-            Reach::Sent if backup.is_empty() => tr!("window.the_assistant_sends_the_text"),
-            Reach::Sent => tr!("window.the_assistant_sends_the_text_and_a_backup"),
-        };
-        match reach {
+        match (reach, assistant_phrase(online)) {
+            (_, None) => (reach, text),
             // « Rien ne quitte cet ordinateur » serait faux.
-            Reach::Local => (online.reach(), assistant),
-            _ => (reach, format!("{text} {assistant}")),
+            (Reach::Local, Some(assistant)) => (online.reach(), assistant),
+            (_, Some(assistant)) => (reach, format!("{text} {assistant}")),
         }
     }
 
@@ -215,5 +208,39 @@ fn online_phrase(online: &Online) -> String {
         Reach::Backup => tr!("window.sent_online_as_a_backup_only"),
         Reach::Sent if backup.is_empty() => tr!("window.sent_online"),
         Reach::Sent => tr!("window.sent_online_only_as_a_backup"),
+    }
+}
+
+/// La phrase de ce que l'assistant envoie, s'il envoie quelque chose.
+fn assistant_phrase(online: &Online) -> Option<String> {
+    let comma = tr!("common.list_comma");
+    let (to, backup) = (online.main.join(comma), online.backup.join(comma));
+    Some(match online.reach() {
+        Reach::Local => return None,
+        Reach::Backup => tr!("window.the_assistant_sends_the_text_as_a_backup"),
+        Reach::Sent if backup.is_empty() => tr!("window.the_assistant_sends_the_text"),
+        Reach::Sent => tr!("window.the_assistant_sends_the_text_and_a_backup"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Chaque phrase nomme toutes les destinations, seulement celles-là.
+    #[test]
+    fn every_destination_is_named() {
+        let some = |on: bool, name: &str| on.then(|| name.to_owned()).into_iter().collect();
+        for (main, backup) in [(true, false), (false, true), (true, true)] {
+            let online = Online {
+                main: some(main, "Google"),
+                backup: some(backup, "Mistral"),
+            };
+            for text in [online_phrase(&online), assistant_phrase(&online).unwrap()] {
+                assert_eq!(text.contains("Google"), main, "{text}");
+                assert_eq!(text.contains("Mistral"), backup, "{text}");
+            }
+        }
+        assert_eq!(assistant_phrase(&Online::default()), None);
     }
 }

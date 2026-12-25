@@ -1367,7 +1367,7 @@ sent_online = "オンラインに送信：{main}。"
 sent_online_only_as_a_backup = "オンラインに送信：{main}（{backup}は予備のみ）。"
 sent_online_as_a_backup_only = "オンラインへの送信は予備のみ：{backup}。"
 the_assistant_sends_the_text = "アシスタントはテキストを{to}に送信します。"
-the_assistant_sends_the_text_as_a_backup = "アシスタントがテキストを{to}に送信するのは予備のときのみです。"
+the_assistant_sends_the_text_as_a_backup = "アシスタントがテキストを{backup}に送信するのは予備のときのみです。"
 the_assistant_sends_the_text_and_a_backup = "アシスタントはテキストを{to}に送信します（{backup}は予備のみ）。"
 
 [i18n]

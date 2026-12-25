@@ -1365,7 +1365,7 @@ sent_online = "Enviado pela internet: {main}."
 sent_online_only_as_a_backup = "Enviado pela internet: {main}; {backup} só como reserva."
 sent_online_as_a_backup_only = "Enviado pela internet só como reserva: {backup}."
 the_assistant_sends_the_text = "O assistente envia o texto para {to}."
-the_assistant_sends_the_text_as_a_backup = "O assistente envia o texto para {to} só como reserva."
+the_assistant_sends_the_text_as_a_backup = "O assistente envia o texto para {backup} só como reserva."
 the_assistant_sends_the_text_and_a_backup = "O assistente envia o texto para {to}; {backup} só como reserva."
 
 [i18n]
