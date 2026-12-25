@@ -1499,6 +1499,7 @@ translation_server_stopped_subtitles_without = "servidor de traducción detenido
 unreadable_answer = "respuesta ilegible"
 answer_without_text = "respuesta sin texto"
 hy_mt3_doesnt_translate_into = "Hy-MT3 no traduce a «{code}»"
+local_translation_stopped_relaunching = "traducción local detenida ({why}): se reinicia y las frases siguientes la esperan"
 
 [subtitles]
 no_source_pick_an_app_or = "sin fuente: elige una app o el micrófono"

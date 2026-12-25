@@ -548,6 +548,11 @@ impl Streaming {
         })
     }
 
+    /// Rien en attente de traduction.
+    pub fn idle(&self) -> bool {
+        self.jobs.is_empty() && self.tail.is_none()
+    }
+
     /// `job` n'a pas pu être traduit : une phrase finie reste telle quelle ;
     /// d'une fin ouverte, rien, sa source serait imposée en début des
     /// traductions suivantes.
@@ -628,13 +633,6 @@ impl Streaming {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    impl Streaming {
-        /// Rien en attente de traduction.
-        fn idle(&self) -> bool {
-            self.jobs.is_empty() && self.tail.is_none()
-        }
-    }
 
     fn partial(id: u64, text: &str) -> SttEvent {
         SttEvent::Partial {

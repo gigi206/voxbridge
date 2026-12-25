@@ -1501,6 +1501,7 @@ translation_server_stopped_subtitles_without = "翻译服务器已停止：字�
 unreadable_answer = "无法读取响应"
 answer_without_text = "响应中没有文本"
 hy_mt3_doesnt_translate_into = "Hy-MT3 无法译成“{code}”"
+local_translation_stopped_relaunching = "本地翻译已停止（{why}）：正在重新启动，后面的句子会等它"
 
 [subtitles]
 no_source_pick_an_app_or = "没有音源：请选择应用或麦克风"

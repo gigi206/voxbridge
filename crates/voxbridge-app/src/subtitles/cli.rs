@@ -271,7 +271,8 @@ pub(crate) fn run_with(
                 SubtitleEvent::Ready { voice, engine } => {
                     eprintln!("[{at:7.2}] {} : {engine} prêt", voice.label())
                 }
-                SubtitleEvent::Notice { voice, message } => {
+                SubtitleEvent::Relay { voice, message }
+                | SubtitleEvent::Notice { voice, message } => {
                     eprintln!("[{at:7.2}] {} : {message}", voice.label())
                 }
                 SubtitleEvent::Failed { voice, message } => {

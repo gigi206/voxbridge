@@ -460,6 +460,9 @@ impl VoxApp {
         } else if v.silent && v.engine.is_some() {
             hint(ui, tr!("conversation_page.silence"), p.faint);
         }
+        if let Some(relay) = &v.relay {
+            hint(ui, relay, p.sub);
+        }
         if let Some(notice) = &v.notice {
             hint(ui, notice, p.faint);
         }

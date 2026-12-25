@@ -553,12 +553,61 @@ pub fn start(port: u16) -> Start {
         local_decision::server_args(&gguf, port, device)
     });
     match launched {
-        Ok((child, log, key)) => {
-            local_port::launched(port, child.id(), key);
-            Start::Running(LocalServer::watch(child, port, log))
+        Ok(server) => {
+            local_port::launched(port, server.child.id(), server.key.clone());
+            Start::Running(LocalServer::watch(server, port))
         }
         Err(why) => Start::Failed(why),
     }
+}
+
+/// Serveurs en chargement, qui n'ont pas fini de prendre leur mémoire sur la
+/// carte : ce qu'elle aura de libre ensuite (Mio), par numéro.
+static LOADING: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+/// Mémoire promise à un serveur en chargement ; lâché quand il répond, ou
+/// s'arrête.
+pub struct Loading(u64);
+
+impl Loading {
+    /// Réserve `needed` Mio, s'ils sont libres une fois les autres serveurs
+    /// chargés. `nvidia-smi` est lu sous le verrou : deux lancements ne
+    /// comptent pas la même mémoire.
+    fn reserve(needed: u64) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut loading = LOADING.locked();
+        let free = left_for_another(free_vram()?, &loading);
+        if free < needed {
+            // Ce qu'il faut, sans les chiffres de cette machine.
+            let needed = crate::i18n::size(needed * 1024 * 1024);
+            return Err(tr!("assistant_local_server.not_enough_free_memory_on_the"));
+        }
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        loading.push((id, free - needed));
+        Ok(Self(id))
+    }
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        LOADING.locked().retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// Mémoire libre pour un serveur de plus : celle de la carte maintenant, ou
+/// ce qu'en laisseront ceux qui se chargent (la leur est peut-être déjà
+/// prise en partie : elle n'est pas comptée deux fois).
+fn left_for_another(free: u64, loading: &[(u64, u64)]) -> u64 {
+    loading.iter().map(|(_, left)| *left).fold(free, u64::min)
+}
+
+/// Serveur lancé par [`launch`].
+pub struct Launched {
+    pub child: Child,
+    pub log: Option<PathBuf>,
+    /// Clé sans laquelle il ne répond pas.
+    pub key: String,
+    pub loading: Loading,
 }
 
 /// Lance `llama-server` (le premier qui voit la carte NVIDIA) avec les
@@ -570,17 +619,12 @@ pub fn launch(
     vram_needed: u64,
     purpose: &str,
     args: impl FnOnce(&str) -> Vec<std::ffi::OsString>,
-) -> Result<(Child, Option<PathBuf>, String), String> {
+) -> Result<Launched, String> {
     let servers = find_servers();
     if servers.is_empty() {
         return Err(tr!("assistant_local_server.llama_cpp_llama_server_not_found").into());
     }
-    let free = free_vram()?;
-    if free < vram_needed {
-        // Ce qu'il faut, sans les chiffres de cette machine.
-        let needed = crate::i18n::size(vram_needed * 1024 * 1024);
-        return Err(tr!("assistant_local_server.not_enough_free_memory_on_the"));
-    }
+    let loading = Loading::reserve(vram_needed)?;
     let Some((server, device)) = servers
         .into_iter()
         .find_map(|s| device_of(&s, true).map(|d| (s, d)))
@@ -607,7 +651,12 @@ pub fn launch(
         .stdout(stdout)
         .stderr(stderr)
         .spawn()
-        .map(|child| (child, log, key))
+        .map(|child| Launched {
+            child,
+            log,
+            key,
+            loading,
+        })
         .map_err(|e| {
             let server = server.display();
             tr!("assistant_local_server.starting")
@@ -635,13 +684,21 @@ pub struct LocalServer {
 }
 
 impl LocalServer {
-    fn watch(child: Child, port: u16, log: Option<PathBuf>) -> Self {
+    fn watch(server: Launched, port: u16) -> Self {
+        let Launched {
+            child,
+            log,
+            loading,
+            ..
+        } = server;
         let ready = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let (r, d) = (ready.clone(), done.clone());
         let spawned = std::thread::Builder::new()
             .name("d3-mini-pret".into())
             .spawn(move || {
+                // Sa mémoire n'est plus à prendre dès qu'il répond.
+                let _loading = loading;
                 let agent: ureq::Agent = ureq::Agent::config_builder()
                     .timeout_global(Some(Duration::from_secs(1)))
                     .http_status_as_error(false)
@@ -737,6 +794,18 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
+
+    #[test]
+    fn two_servers_do_not_count_the_same_free_memory() {
+        // 6 000 Mio libres, 3 670 promis : il en restera 2 330.
+        let loading = [(0, 2330)];
+        assert_eq!(left_for_another(6000, &loading), 2330);
+        // Le premier a déjà pris la sienne : elle n'est pas ôtée deux fois.
+        assert_eq!(left_for_another(2500, &loading), 2330);
+        // Un autre programme en a pris davantage.
+        assert_eq!(left_for_another(500, &loading), 500);
+        assert_eq!(left_for_another(6000, &[]), 6000);
+    }
 
     #[test]
     fn a_card_older_than_the_code_is_refused_and_doubt_is_not() {

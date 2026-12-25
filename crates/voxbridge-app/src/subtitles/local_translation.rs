@@ -26,6 +26,7 @@ use voxbridge_core::stt::SttEvent;
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile, network_cause};
 
+use crate::assistant::local_server::Loading;
 use crate::assistant::{local_port, local_server};
 use crate::i18n::{self, tr};
 use crate::shared::{Held, OnDemand};
@@ -33,6 +34,9 @@ use crate::shared::{Held, OnDemand};
 const GGUF_FILES: [PinnedFile; 1] = [(GGUF_NAME, GGUF_SIZE, GGUF_SHA256)];
 /// Attente du serveur (chargement mesuré : 2 à 4 s).
 const READY_WAIT: Duration = Duration::from_secs(120);
+/// Serveur perdu après avoir servi au moins ce temps : relancé. Plus tôt, la
+/// même cause l'arrêterait encore.
+const RELAUNCH_AFTER: Duration = Duration::from_secs(60);
 /// Une traduction ne dure jamais si longtemps (0,2 s mesurées).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Jetons d'une demande au plus, large pour un morceau ([`mt::PIECE_MAX`]) :
@@ -196,7 +200,7 @@ impl LocalTranslator {
         let abandoned = worker.abandoned.clone();
         let join = std::thread::Builder::new()
             .name("traduction-locale".into())
-            .spawn(move || worker.run(gguf))
+            .spawn(move || worker.run(|w| w.serve(gguf.clone())))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             input: Some(input),
@@ -283,14 +287,10 @@ impl LocalTranslator {
         let owed = std::mem::take(&mut *self.owed.locked());
         let mut out = Vec::new();
         for event in owed.into_values() {
-            if let SttEvent::Final { id, text, .. } = &event
+            if let SttEvent::Final { text, .. } = &event
                 && !text.trim().is_empty()
             {
-                let original = SttEvent::Original {
-                    id: *id,
-                    text: text.clone(),
-                };
-                out.extend([event, original]);
+                out.extend(event.untranslated());
             }
         }
         if !out.is_empty() {
@@ -385,6 +385,8 @@ struct Hosting {
     /// Le serveur lancé, et sa clé.
     pid: u32,
     key: String,
+    /// Mémoire de la carte qui lui est promise tant qu'il se charge.
+    loading: Mutex<Option<Loading>>,
     /// Pourquoi le serveur s'est arrêté, s'il l'a fait.
     exit: Arc<Mutex<Option<String>>>,
     /// Lâché : le fil arrête le serveur.
@@ -413,9 +415,10 @@ impl Hosting {
                     mt::server_args(&gguf, port, device)
                 });
                 let (mut child, log) = match started {
-                    Ok((child, log, key)) => {
-                        let _ = launched_tx.send(Ok((child.id(), key)));
-                        (child, log)
+                    Ok(server) => {
+                        let id = server.child.id();
+                        let _ = launched_tx.send(Ok((id, server.key, server.loading)));
+                        (server.child, server.log)
                     }
                     Err(why) => {
                         let _ = launched_tx.send(Err(why));
@@ -436,10 +439,11 @@ impl Hosting {
             })
             .map_err(|e| e.to_string())?;
         match launched.recv() {
-            Ok(Ok((pid, key))) => Ok(Self {
+            Ok(Ok((pid, key, loading))) => Ok(Self {
                 port,
                 pid,
                 key,
+                loading: Mutex::new(Some(loading)),
                 exit,
                 stop: Some(quit),
                 join: Some(join),
@@ -466,6 +470,13 @@ impl Drop for Hosting {
             let _ = join.join();
         }
     }
+}
+
+/// Service arrêté, ou jamais prêt.
+struct Lost {
+    why: String,
+    /// Temps pendant lequel il a servi.
+    served: Duration,
 }
 
 struct Worker {
@@ -566,29 +577,57 @@ impl Worker {
     }
 
     /// Sans traduction : tout passe tel quel jusqu'à la fin de la voie.
-    fn pass_through(&mut self, why: &str) {
-        self.mark_down(why);
+    fn pass_through(&mut self) {
         while let Ok(event) = self.input.recv() {
-            let _ = self.output.send(event);
+            for event in event.untranslated() {
+                let _ = self.output.send(event);
+            }
         }
     }
 
-    fn run(mut self, gguf: PathBuf) {
+    /// Traduit jusqu'à la fin de la voie. Un serveur perdu après avoir bien
+    /// servi est relancé (`serve`) ; sinon le reste passe sans traduction.
+    fn run(mut self, mut serve: impl FnMut(&mut Self) -> Option<Lost>) {
+        while let Some(lost) = serve(&mut self) {
+            self.mark_down(&lost.why);
+            self.leave_waiting();
+            if self.closed {
+                return;
+            }
+            if lost.served < RELAUNCH_AFTER {
+                return self.pass_through();
+            }
+            let why = lost.why;
+            self.notice(tr!(
+                "subtitles_local_translation.local_translation_stopped_relaunching"
+            ));
+        }
+    }
+
+    /// Un serveur, de son chargement à la fin de la voie ; `Some` : il
+    /// manque, ou s'est arrêté.
+    fn serve(&mut self, gguf: PathBuf) -> Option<Lost> {
         let started = Instant::now();
+        let never = |why: String| {
+            Some(Lost {
+                why,
+                served: Duration::ZERO,
+            })
+        };
         let hosting = match Hosting::get(gguf) {
             Ok(hosting) => hosting,
             Err(why) => {
                 self.notice(tr!(
                     "subtitles_local_translation.local_translation_unavailable_subtitles_without"
                 ));
-                return self.pass_through(&why);
+                return never(why);
             }
         };
         let server = Server::new(&hosting);
         // Chargement : ce qui arrive attend dans la file.
         loop {
-            if self.abandoned() {
-                return;
+            if self.abandoned() || (self.closed && self.streaming.idle()) {
+                return None;
             }
             if server.healthy() {
                 break;
@@ -597,16 +636,13 @@ impl Worker {
                 self.notice(tr!(
                     "subtitles_local_translation.local_translation_stopped_subtitles_without"
                 ));
-                drop(hosting);
-                return self.drain_untranslated(&why);
+                return never(why);
             }
             if started.elapsed() > READY_WAIT {
                 self.notice(
                     tr!("subtitles_local_translation.local_translation_not_ready_after_2").into(),
                 );
-                drop(hosting);
-                return self
-                    .drain_untranslated(tr!("subtitles_local_translation.not_ready_after_2_min"));
+                return never(tr!("subtitles_local_translation.not_ready_after_2_min").to_owned());
             }
             self.receive(Duration::from_millis(200));
         }
@@ -614,18 +650,21 @@ impl Worker {
         self.notice(tr!(
             "subtitles_local_translation.local_translation_ready_hy_mt3"
         ));
-        let lost = self.translate(
+        hosting.loading.locked().take();
+        self.down.store(false, Ordering::Relaxed);
+        let ready = Instant::now();
+        let why = self.translate(
             |target, to, job| server.translate(target, to, job),
             || hosting.exited().is_some(),
-        );
-        if let Some(why) = lost {
+        )?;
+        let served = ready.elapsed();
+        if served < RELAUNCH_AFTER {
             self.notice(
                 tr!("subtitles_local_translation.translation_server_stopped_subtitles_without")
                     .into(),
             );
-            drop(hosting);
-            self.drain_untranslated(&why);
         }
+        Some(Lost { why, served })
     }
 
     /// Traduit ce qui arrive jusqu'à la fin de la voie, ou jusqu'à ce que plus
@@ -638,6 +677,7 @@ impl Worker {
         let mut failing = false;
         while !self.abandoned() {
             if let Some(job) = self.streaming.next_job() {
+                let mut lost = None;
                 let events = match ask(self.target, &self.to, &job) {
                     Ok(fr) => {
                         failing = false;
@@ -661,14 +701,15 @@ impl Worker {
                         } else {
                             self.mark_untranslated(&why);
                         }
-                        if stopped() {
-                            return Some(why);
-                        }
+                        lost = stopped().then_some(why);
                         self.streaming.failed(&job)
                     }
                 };
                 for event in events {
                     let _ = self.output.send(event);
+                }
+                if lost.is_some() {
+                    return lost;
                 }
                 // Ce qui est arrivé pendant la traduction, sans attendre.
                 self.receive(Duration::ZERO);
@@ -682,17 +723,12 @@ impl Worker {
         None
     }
 
-    /// Serveur perdu : le texte en attente part tel quel, puis tout le reste.
-    fn drain_untranslated(&mut self, why: &str) {
-        self.mark_down(why);
+    /// Serveur perdu : le texte en attente part tel quel.
+    fn leave_waiting(&mut self) {
         while let Some(job) = self.streaming.next_job() {
-            let text = job.text.clone();
-            for event in self.streaming.done(&job, text) {
+            for event in self.streaming.failed(&job) {
                 let _ = self.output.send(event);
             }
-        }
-        if !self.closed {
-            self.pass_through(why);
         }
     }
 }
@@ -824,16 +860,7 @@ mod tests {
     /// « Arrêter » un long texte : ce qui attend n'est plus traduit.
     #[test]
     fn an_abandoned_translator_stops_at_the_sentence_in_hand() {
-        let (input, rx) = mpsc::channel();
-        let (tx, _output) = mpsc::channel();
-        let mut worker = Worker::new(
-            "French",
-            Lang::new("fr"),
-            rx,
-            tx,
-            Arc::default(),
-            Arc::default(),
-        );
+        let (input, mut worker, _output) = worker();
         for id in 0..3 {
             input.send(fin(id, "Some words to translate.")).unwrap();
         }
@@ -850,6 +877,53 @@ mod tests {
             || false,
         );
         assert_eq!((asked, lost), (1, None));
+    }
+
+    fn worker() -> (Sender<SttEvent>, Worker, Receiver<SttEvent>) {
+        let (input, rx) = mpsc::channel();
+        let (tx, output) = mpsc::channel();
+        let to = Lang::new("fr");
+        let worker = Worker::new("French", to, rx, tx, Arc::default(), Arc::default());
+        (input, worker, output)
+    }
+
+    /// Le serveur s'arrête sur une phrase finie : elle est rendue tout de
+    /// suite, telle quelle.
+    #[test]
+    fn the_sentence_in_hand_survives_a_lost_server() {
+        let (input, mut worker, output) = worker();
+        input.send(fin(0, "Yes, of course.")).unwrap();
+        worker.receive(Duration::ZERO);
+        let lost = worker.translate(|_, _, _| Err(Miss::Down("arrêté".into())), || true);
+        assert_eq!(lost.as_deref(), Some("arrêté"));
+        let given: Vec<SttEvent> = output.try_iter().collect();
+        assert!(given.contains(&fin(0, "Yes, of course.")), "{given:?}");
+        assert!(given.contains(&original(0, "Yes, of course.")));
+    }
+
+    /// Un serveur perdu après avoir bien servi est relancé, pas un serveur
+    /// qui tombe aussitôt ; ce qui suit passe alors avec son original.
+    #[test]
+    fn a_server_that_served_is_relaunched_once_it_is_lost() {
+        let (input, worker, output) = worker();
+        input.send(fin(0, "Deux.")).unwrap();
+        drop(input);
+        let mut served = vec![Duration::ZERO, RELAUNCH_AFTER];
+        let mut launched = 0;
+        worker.run(|_| {
+            launched += 1;
+            let served = served.pop()?;
+            Some(Lost {
+                why: "arrêté".into(),
+                served,
+            })
+        });
+        assert_eq!(launched, 2);
+        let given: Vec<SttEvent> = output
+            .try_iter()
+            .filter(|e| !matches!(e, SttEvent::Notice(_)))
+            .collect();
+        assert_eq!(given, fin(0, "Deux.").untranslated());
     }
 
     /// Traducteur muet, en retard ou mort : chaque phrase donnée revient.
@@ -871,12 +945,9 @@ mod tests {
         let failure = translator.failure();
         assert_eq!(
             translator.finish(Duration::from_millis(50)),
-            [
-                fin(0, "un"),
-                original(0, "un"),
-                fin(2, "neuf"),
-                original(2, "neuf")
-            ]
+            [fin(0, "un"), fin(2, "neuf")]
+                .map(SttEvent::untranslated)
+                .concat()
         );
         assert!(failure.get().is_some());
     }

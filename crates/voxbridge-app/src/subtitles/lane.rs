@@ -81,6 +81,9 @@ pub(crate) struct Lane {
     levels: Levels,
     translate: Option<Lang>,
     translator: Option<LocalTranslator>,
+    /// À traduire, et personne pour le faire (Hy-MT3 absent, ou voie déjà
+    /// dans la langue d'arrivée) : le texte du moteur local reste tel quel.
+    as_heard: bool,
     split: Option<VoiceSplit>,
     /// Silero : prises de parole (et phrases, pour les empreintes).
     speech: Option<Vad>,
@@ -123,6 +126,7 @@ impl Lane {
             levels,
             translate,
             translator: None,
+            as_heard: false,
             split: None,
             speech: None,
             post_roll: TURN_POST_ROLL,
@@ -191,6 +195,18 @@ impl Lane {
         {
             self.translator = self.local_translator(&target);
         }
+        self.as_heard = local && self.translate.is_some() && self.translator.is_none();
+    }
+
+    /// Texte du moteur, son propre original s'il n'est pas traduit.
+    fn given(&self, events: Vec<SttEvent>) -> Vec<SttEvent> {
+        if !self.as_heard {
+            return events;
+        }
+        events
+            .into_iter()
+            .flat_map(SttEvent::untranslated)
+            .collect()
     }
 
     /// Traduction sur cette machine ; rien si la voie parle déjà la langue
@@ -351,21 +367,26 @@ impl Lane {
                 v.map(|v| pipeline.cut(v)).unwrap_or_default()
             }));
         }
-        // Empreintes, calculées hors de la séance (≈ 15 ms par phrase).
-        if let Some(VoiceSplit::Prints(prints)) = &self.split {
-            for r in self.phrases.drain(..) {
-                let samples = recent(&self.history, self.history_start, r.clone());
-                if let Some(e) = prints.embed(&samples) {
-                    self.printed.push((r, e));
-                }
-            }
-        }
-        self.phrases.clear();
+        self.print_phrases();
         let keep = seconds(f64::from(VOICE_HISTORY));
         if self.history.len() > keep {
             let extra = self.history.len() - keep;
             self.history.drain(..extra);
             self.history_start += extra;
+        }
+    }
+
+    /// Empreintes des phrases terminées, calculées hors de la séance
+    /// (≈ 15 ms par phrase).
+    fn print_phrases(&mut self) {
+        let phrases = std::mem::take(&mut self.phrases);
+        if let Some(VoiceSplit::Prints(prints)) = &self.split {
+            for r in phrases {
+                let samples = recent(&self.history, self.history_start, r.clone());
+                if let Some(e) = prints.embed(&samples) {
+                    self.printed.push((r, e));
+                }
+            }
         }
     }
 
@@ -377,6 +398,7 @@ impl Lane {
             translator.feed(std::mem::take(&mut out));
             out = translator.poll();
         }
+        let out = self.given(out);
         let origin = self.origin(origin);
         let marks: Vec<(bool, f64)> = self
             .marks
@@ -424,8 +446,27 @@ impl Lane {
     }
 
     /// Arrêt, avant la fin du moteur : dernières voix entendues, rattachées
-    /// puis apprises par la séance.
+    /// puis apprises par la séance. La phrase que Silero n'a pas vue finir
+    /// l'est ici.
     pub(super) fn close_voices(&mut self, origin: Option<f64>) {
+        if matches!(self.split, Some(VoiceSplit::Prints(_)))
+            && let Some(vad) = &mut self.speech
+        {
+            let ended = vad.flush().into_iter().filter_map(|event| match event {
+                VadEvent::Segment(r) => Some(r),
+                VadEvent::Started(_) => None,
+            });
+            self.phrases.extend(ended);
+            self.print_phrases();
+            if let Some(origin) = origin {
+                let origin = self.origin(origin);
+                let printed = std::mem::take(&mut self.printed);
+                let mut transcript = self.writer.lock();
+                let voices = assign(transcript.voices_mut(self.voice), printed);
+                attribute(&mut transcript, self.voice, voices, origin);
+            }
+            return;
+        }
         let mut bridge = None;
         if let Some(VoiceSplit::Tracked {
             diarizer,
@@ -501,7 +542,7 @@ impl Lane {
                     })
                     .collect()
             }
-            None => last,
+            None => self.given(last),
         };
         if !last.is_empty() {
             let mut transcript = self.writer.lock();

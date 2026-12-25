@@ -48,7 +48,7 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Connexions figées de suite au bout desquelles Google est tenu pour muet
 /// (une vingtaine de secondes, attentes comprises) : un relais peut prendre la
 /// suite.
-const MUTE_AFTER: u32 = 5;
+pub const MUTE_AFTER: u32 = 5;
 /// Tour assez long pour que son texte absent soit signalé (3 s).
 const NOTICED: usize = 3 * RATE;
 

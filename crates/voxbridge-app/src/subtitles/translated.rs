@@ -27,6 +27,7 @@ use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 use voxbridge_core::text::{ends_sentence, unspaced};
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::GeminiEngine;
+use voxbridge_gemini::turns::MUTE_AFTER;
 
 use super::SOUND_PEAK;
 use super::listening::{RATE, TICK};
@@ -332,6 +333,37 @@ impl Pairing {
     }
 }
 
+/// Connexions de suite mises en route puis lâchées sans une réponse : Google
+/// accepte et se tait. Une connexion qui ne s'ouvre pas (réseau coupé) ne
+/// compte pas : elle est réessayée.
+#[derive(Debug, Default)]
+struct Unanswered {
+    open: bool,
+    count: u32,
+}
+
+impl Unanswered {
+    fn ready(&mut self) {
+        self.open = true;
+    }
+
+    fn answered(&mut self) {
+        self.count = 0;
+    }
+
+    /// Connexion perdue ; `attempt` 1 : la précédente avait répondu.
+    fn lost(&mut self, attempt: u32) {
+        if attempt == 1 {
+            self.count = 0;
+        }
+        self.count += u32::from(std::mem::take(&mut self.open));
+    }
+
+    fn mute(&self) -> bool {
+        self.count >= MUTE_AFTER
+    }
+}
+
 /// Traduction en cours d'une voie : moteur de la traduction entrante
 /// (rotation, reprise, chien de garde, refus définitifs), audio jeté.
 pub struct Translation {
@@ -341,6 +373,7 @@ pub struct Translation {
     events: mpsc::Receiver<EngineEvent>,
     pairing: Pairing,
     reconnecting: bool,
+    unanswered: Unanswered,
     /// Arrivée du dernier fragment, traduit ou d'origine.
     heard_at: Option<Instant>,
     /// Échantillons donnés depuis le dernier son.
@@ -386,6 +419,7 @@ impl Translation {
             events,
             pairing: Pairing::default(),
             reconnecting: false,
+            unanswered: Unanswered::default(),
             heard_at: None,
             silent_for: usize::MAX,
             quiet: 0,
@@ -421,6 +455,12 @@ impl Translation {
         out
     }
 
+    /// Gemini accepte les connexions et ne répond plus : un relais peut
+    /// prendre la suite.
+    pub fn mute(&self) -> bool {
+        self.unanswered.mute()
+    }
+
     /// Dit une fois qu'aucun son n'arrive depuis longtemps, puis qu'il est
     /// revenu : ce second avis remplace le premier à l'écran.
     fn forgotten(&mut self) -> Option<SttEvent> {
@@ -448,6 +488,7 @@ impl Translation {
         for event in events {
             if matches!(event, EngineEvent::Transcript { .. }) {
                 self.heard_at = Some(Instant::now());
+                self.unanswered.answered();
             }
             match event {
                 EngineEvent::Transcript {
@@ -463,15 +504,22 @@ impl Translation {
                 EngineEvent::Status { status, .. } => match status {
                     EngineStatus::Reconnecting { attempt } => {
                         self.reconnecting = true;
+                        self.unanswered.lost(attempt);
+                        if self.mute() {
+                            // Rien ne viendra la finir : rendue avant le relais.
+                            out.extend(self.pairing.finish());
+                        }
                         out.push(SttEvent::Notice(crate::i18n::tr!(
                             "subtitles_translated.gemini_reconnecting_attempt"
                         )));
                     }
-                    EngineStatus::Ready if self.reconnecting => {
-                        self.reconnecting = false;
-                        out.push(SttEvent::Notice(
-                            crate::i18n::tr!("subtitles_translated.gemini_reconnected").into(),
-                        ));
+                    EngineStatus::Ready => {
+                        self.unanswered.ready();
+                        if std::mem::take(&mut self.reconnecting) {
+                            out.push(SttEvent::Notice(
+                                crate::i18n::tr!("subtitles_translated.gemini_reconnected").into(),
+                            ));
+                        }
                     }
                     _ => {}
                 },
@@ -498,7 +546,8 @@ impl Translation {
         out
     }
 
-    /// Arrêt, à la position `now` du flux : la traduction encore en route est
+    /// Arrêt, à la position `now` du flux : ce qui est déjà arrivé est lu
+    /// d'abord (il dit si une suite est attendue), la traduction encore en route est
     /// attendue (le moteur reçoit du silence), au plus `limit` ; puis la phrase
     /// en cours est terminée. Elle l'est tant que la parole est récente (le
     /// dernier mot arrive jusqu'à [`END_WINDOW`] après elle) et tant que des
@@ -509,18 +558,15 @@ impl Translation {
         let silence = vec![0.0; (TICK.as_secs_f64() * RATE as f64) as usize];
         self.pairing.silenced(now);
         let start = Instant::now();
-        let mut out = Vec::new();
-        while start.elapsed() < limit
+        let failed = |events: &[SttEvent]| events.iter().any(|e| matches!(e, SttEvent::Failed(_)));
+        let mut out = self.received(now);
+        while !failed(&out)
+            && start.elapsed() < limit
             && (start.elapsed() < owed || self.heard_at.is_some_and(|at| at.elapsed() < STOP_QUIET))
         {
             std::thread::sleep(TICK);
             self.audio(&silence);
-            let events = self.received(now + start.elapsed().as_secs_f64());
-            let failed = events.iter().any(|e| matches!(e, SttEvent::Failed(_)));
-            out.extend(events);
-            if failed {
-                break;
-            }
+            out.extend(self.received(now + start.elapsed().as_secs_f64()));
         }
         out.extend(self.pairing.finish());
         out
@@ -721,6 +767,7 @@ mod tests {
             events,
             pairing: Pairing::default(),
             reconnecting: false,
+            unanswered: Unanswered::default(),
             heard_at: None,
             silent_for: usize::MAX,
             quiet: 0,
@@ -728,6 +775,65 @@ mod tests {
             diag: false,
         };
         (translation, tx)
+    }
+
+    fn said(text: &str) -> EngineEvent {
+        EngineEvent::Transcript {
+            side: Side::Incoming,
+            kind: TranscriptKind::Translation,
+            text: text.into(),
+            lang: None,
+        }
+    }
+
+    fn texts(events: &[SttEvent]) -> Vec<String> {
+        closed(events).into_iter().map(|(text, ..)| text).collect()
+    }
+
+    #[test]
+    fn connections_that_never_answer_are_mute_not_a_network_that_is_down() {
+        let status = |status| EngineEvent::Status {
+            side: Side::Incoming,
+            status,
+        };
+        let (mut t, tx) = silent_engine();
+        let unanswered = |attempt| {
+            tx.send(status(EngineStatus::Ready)).unwrap();
+            tx.send(status(EngineStatus::Reconnecting { attempt }))
+                .unwrap();
+        };
+        tx.send(said("Hello there, my dear friends")).unwrap();
+        for attempt in 1..MUTE_AFTER {
+            unanswered(attempt);
+        }
+        assert!(texts(&t.poll(1.0)).is_empty());
+        assert!(!t.mute());
+        unanswered(MUTE_AFTER);
+        // La phrase commencée est rendue avant que le relais prenne la suite.
+        assert_eq!(texts(&t.poll(1.0)), ["Hello there, my dear friends"]);
+        assert!(t.mute());
+        // Une réponse : Gemini est revenu.
+        tx.send(said("Again.")).unwrap();
+        t.poll(2.0);
+        assert!(!t.mute());
+        // Réseau coupé : aucune connexion ne s'ouvre.
+        let (mut t, tx) = silent_engine();
+        for attempt in 1..=2 * MUTE_AFTER {
+            tx.send(status(EngineStatus::Reconnecting { attempt }))
+                .unwrap();
+        }
+        t.poll(1.0);
+        assert!(!t.mute());
+    }
+
+    /// Silence depuis longtemps à l'arrêt : le texte arrivé juste avant est
+    /// quand même lu.
+    #[test]
+    fn text_already_here_is_kept_when_stopping_in_silence() {
+        let (mut t, tx) = silent_engine();
+        tx.send(said("Hello there, my dear friends.")).unwrap();
+        let out = t.finish(10.0, Duration::ZERO);
+        assert_eq!(texts(&out), ["Hello there, my dear friends."]);
     }
 
     /// Une écoute sans son depuis longtemps le dit une fois, puis son retour ;
@@ -771,23 +877,12 @@ mod tests {
         translation.audio(&[0.5; RATE / 10]);
         let engine = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(2600));
-            let fragment = EngineEvent::Transcript {
-                side: Side::Incoming,
-                kind: TranscriptKind::Translation,
-                text: "Bonjour à tous.".into(),
-                lang: None,
-            };
-            tx.send(fragment).unwrap();
+            tx.send(said("Bonjour à tous.")).unwrap();
             tx
         });
         let out = translation.finish(10.0, Duration::from_secs(20));
         drop(engine.join().unwrap());
-        assert!(
-            closed(&out)
-                .iter()
-                .any(|(text, ..)| text == "Bonjour à tous."),
-            "{out:?}"
-        );
+        assert_eq!(texts(&out), ["Bonjour à tous."]);
     }
 
     /// Sans parole récente ni fragment, l'arrêt ne fait pas attendre.

@@ -1499,6 +1499,7 @@ translation_server_stopped_subtitles_without = "translation server stopped: subt
 unreadable_answer = "unreadable answer"
 answer_without_text = "answer without text"
 hy_mt3_doesnt_translate_into = "Hy-MT3 doesn't translate into “{code}”"
+local_translation_stopped_relaunching = "local translation stopped ({why}): restarting it, the next sentences wait for it"
 
 [subtitles]
 no_source_pick_an_app_or = "no source: pick an app or the microphone"

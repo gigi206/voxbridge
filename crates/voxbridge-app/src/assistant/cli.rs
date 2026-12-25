@@ -12,7 +12,7 @@ use std::sync::{Arc, mpsc};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use voxbridge_core::config::{
-    DecisionRef, EndpointError, TextEndpoint, TriageConfig, find_service,
+    DecisionRef, EndpointError, TextEndpoint, TriageConfig, TriageProtocol, find_service,
 };
 use voxbridge_core::transcript::Voice;
 
@@ -71,8 +71,9 @@ pub struct AssistantArgs {
     /// lieu du serveur local.
     #[arg(long, requires_all = ["tri_adresse", "tri_modele"])]
     tri_passerelle: bool,
-    /// Adresse du modèle de décision (sans /systemone ni /chat/completions).
-    #[arg(long)]
+    /// Adresse du modèle de décision (sans /systemone ni /chat/completions),
+    /// au lieu du service des réglages.
+    #[arg(long, conflicts_with = "tri_service")]
     tri_adresse: Option<String>,
     /// Nom du modèle de décision.
     #[arg(long)]
@@ -102,6 +103,48 @@ pub struct AssistantArgs {
     /// Journal des événements de l'assistant (une ligne JSON chacun).
     #[arg(long)]
     journal: Option<PathBuf>,
+}
+
+/// Tri des réglages, changé par les options de la commande.
+fn triage_from(
+    args: &AssistantArgs,
+    mut triage: TriageConfig,
+    service_id: impl Fn(&Option<String>) -> Result<Option<String>>,
+) -> Result<TriageConfig> {
+    if args.tri_passerelle {
+        triage = TriageConfig::gateway();
+    }
+    if args.tri_service.is_some() {
+        triage.service = service_id(&args.tri_service)?;
+    }
+    if let Some(model) = &args.tri_secours {
+        triage.backup = Some(DecisionRef {
+            service: service_id(&args.tri_secours_service)?,
+            base_url: args
+                .tri_secours_adresse
+                .clone()
+                .unwrap_or_else(|| TriageConfig::local().base_url),
+            model: model.clone(),
+            threshold: 30,
+        });
+    }
+    triage.enabled |= args.tri || args.tri_passerelle || args.tri_service.is_some();
+    if let Some(url) = &args.tri_adresse {
+        triage.base_url = url.clone();
+        // Cette adresse, pas le service des réglages : les répliques ne
+        // partent pas ailleurs.
+        triage.service = None;
+        if !args.tri_passerelle {
+            triage.protocol = TriageProtocol::SystemOne;
+        }
+    }
+    if let Some(model) = &args.tri_modele {
+        triage.model = model.clone();
+    }
+    if let Some(threshold) = args.tri_seuil {
+        triage.threshold = threshold;
+    }
+    Ok(triage)
 }
 
 pub fn run(args: AssistantArgs) -> Result<()> {
@@ -135,33 +178,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     if let Some(context) = &args.contexte {
         cfg.context = context.clone();
     }
-    if args.tri_passerelle {
-        cfg.triage = TriageConfig::gateway();
-    }
-    if args.tri_service.is_some() {
-        cfg.triage.service = service_id(&args.tri_service)?;
-    }
-    if let Some(model) = &args.tri_secours {
-        cfg.triage.backup = Some(DecisionRef {
-            service: service_id(&args.tri_secours_service)?,
-            base_url: args
-                .tri_secours_adresse
-                .clone()
-                .unwrap_or_else(|| TriageConfig::local().base_url),
-            model: model.clone(),
-            threshold: 30,
-        });
-    }
-    cfg.triage.enabled |= args.tri || args.tri_passerelle || args.tri_service.is_some();
-    if let Some(url) = &args.tri_adresse {
-        cfg.triage.base_url = url.clone();
-    }
-    if let Some(model) = &args.tri_modele {
-        cfg.triage.model = model.clone();
-    }
-    if let Some(threshold) = args.tri_seuil {
-        cfg.triage.threshold = threshold;
-    }
+    cfg.triage = triage_from(&args, cfg.triage, service_id)?;
     if !cfg.auto && !cfg.solicited {
         bail!("ni mode auto, ni mode sollicité : rien à faire");
     }
@@ -544,5 +561,63 @@ impl Companion for AssistantCli {
         if let Some(f) = &mut self.journal {
             let _ = f.flush();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser as _;
+
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: AssistantArgs,
+    }
+
+    /// Une adresse de cet ordinateur : rien ne part au service des réglages.
+    #[test]
+    fn an_address_replaces_the_service_of_the_settings() {
+        let settings = TriageConfig {
+            enabled: true,
+            service: Some("en-ligne".into()),
+            protocol: TriageProtocol::Chat,
+            ..TriageConfig::local()
+        };
+        let triage = |options: &[&str]| {
+            let options = std::iter::once("assistant").chain(options.iter().copied());
+            let args = Cli::try_parse_from(options)
+                .map_err(|e| e.to_string())?
+                .args;
+            triage_from(&args, settings.clone(), |name| Ok(name.clone())).map_err(|e| e.to_string())
+        };
+        let url = "http://127.0.0.1:8899/v1";
+        let local = triage(&["--tri-adresse", url, "--tri-modele", "d3-mini"]).unwrap();
+        assert_eq!(
+            (local.service, local.protocol),
+            (None, TriageProtocol::SystemOne)
+        );
+        assert_eq!(local.base_url, url);
+        let gateway = [
+            "--tri-passerelle",
+            "--tri-adresse",
+            url,
+            "--tri-modele",
+            "m",
+        ];
+        assert_eq!(triage(&gateway).unwrap().protocol, TriageProtocol::Chat);
+        // Rien de demandé : le tri des réglages.
+        assert_eq!(triage(&[]).unwrap(), settings);
+        assert!(
+            triage(&[
+                "--tri-adresse",
+                url,
+                "--tri-service",
+                "s",
+                "--tri-modele",
+                "m"
+            ])
+            .is_err()
+        );
     }
 }

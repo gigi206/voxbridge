@@ -48,6 +48,30 @@ impl SttEvent {
             Self::Notice(_) | Self::Failed(_) => None,
         }
     }
+
+    /// Texte laissé tel quel dans une voie à traduire : il est aussi son
+    /// propre original, pour que la vue « L'original » le montre comme les
+    /// autres et que celui de la phrase d'avant ne reste pas à l'écran.
+    pub fn untranslated(self) -> Vec<Self> {
+        let originals = match &self {
+            Self::Partial { id, text } => vec![Self::OriginalPartial {
+                id: Some(*id),
+                text: text.clone(),
+            }],
+            Self::Final { id, text, .. } => vec![
+                Self::Original {
+                    id: *id,
+                    text: text.clone(),
+                },
+                Self::OriginalPartial {
+                    id: Some(*id),
+                    text: String::new(),
+                },
+            ],
+            _ => Vec::new(),
+        };
+        std::iter::once(self).chain(originals).collect()
+    }
 }
 
 /// Texte prêt à taper ou à afficher : sauts de ligne (mode SMART de Gemini)

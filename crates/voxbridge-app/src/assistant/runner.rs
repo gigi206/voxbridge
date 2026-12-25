@@ -345,6 +345,11 @@ fn run(
         overlay.retry();
         overlay.keep()
     });
+    // Appuis faits pendant le chargement : un seul, sinon le deuxième
+    // cacherait la réponse demandée par le premier.
+    if presses.try_iter().count() > 0 {
+        assistant.press();
+    }
     while !stop.load(Ordering::Relaxed) {
         match presses.recv_timeout(TICK) {
             Ok(()) => assistant.press(),

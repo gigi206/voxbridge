@@ -1501,6 +1501,7 @@ translation_server_stopped_subtitles_without = "翻訳サーバーが停止し�
 unreadable_answer = "応答を読み取れません"
 answer_without_text = "応答にテキストがありません"
 hy_mt3_doesnt_translate_into = "Hy-MT3は「{code}」への翻訳に対応していません"
+local_translation_stopped_relaunching = "ローカル翻訳が停止しました（{why}）。再起動中です。続きの文は再開を待ちます"
 
 [subtitles]
 no_source_pick_an_app_or = "音源がありません。アプリかマイクを選んでください"

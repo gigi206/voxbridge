@@ -1499,6 +1499,7 @@ translation_server_stopped_subtitles_without = "Übersetzungsserver beendet: Unt
 unreadable_answer = "unlesbare Antwort"
 answer_without_text = "Antwort ohne Text"
 hy_mt3_doesnt_translate_into = "Hy-MT3 übersetzt nicht nach „{code}“"
+local_translation_stopped_relaunching = "lokale Übersetzung angehalten ({why}): Sie wird neu gestartet, die nächsten Sätze warten darauf"
 
 [subtitles]
 no_source_pick_an_app_or = "keine Quelle: App oder Mikrofon wählen"

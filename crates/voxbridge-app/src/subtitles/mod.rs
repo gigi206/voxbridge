@@ -148,7 +148,10 @@ impl SubtitleSettings {
 pub enum SubtitleEvent {
     /// Moteur prêt.
     Ready { voice: Voice, engine: &'static str },
-    /// Information : relais, reconnexion de Gemini…
+    /// Un modèle de cet ordinateur a pris la suite : pourquoi (gardé, les
+    /// informations suivantes ne le remplacent pas).
+    Relay { voice: Voice, message: String },
+    /// Information : reconnexion de Gemini, chargement…
     Notice { voice: Voice, message: String },
     /// La voie s'est arrêtée sur une erreur.
     Failed { voice: Voice, message: String },

@@ -12,7 +12,7 @@ use std::time::Instant;
 use eframe::egui::{self, Color32};
 use voxbridge_core::config::TranslatedView;
 use voxbridge_core::recap;
-use voxbridge_core::transcript::{Entry, Partial, Track, Transcript, Voice};
+use voxbridge_core::transcript::{Entry, Partial, Track, Transcript, Voice, same_words};
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
@@ -46,6 +46,8 @@ enum Session {
 #[derive(Default)]
 struct VoiceState {
     engine: Option<&'static str>,
+    /// Pourquoi un modèle de cet ordinateur a pris la suite.
+    relay: Option<String>,
     notice: Option<String>,
     failed: Option<String>,
     /// Dernière crête au-dessus de [`SOUND_PEAK`].
@@ -124,6 +126,7 @@ impl SubtitlesUi {
                     source: source.clone(),
                     engine: state.engine,
                     failed: state.failed.clone(),
+                    relay: state.relay.clone(),
                     notice: state.notice.clone(),
                     silent: state.heard.is_none_or(|t| t.elapsed() >= SOUND_HOLD),
                     speakers,
@@ -274,6 +277,9 @@ impl SubtitlesUi {
             SubtitleEvent::Ready { voice, engine } => {
                 self.states[slot(voice)].engine = Some(engine);
             }
+            SubtitleEvent::Relay { voice, message } => {
+                self.states[slot(voice)].relay = Some(message);
+            }
             SubtitleEvent::Notice { voice, message } => {
                 self.states[slot(voice)].notice = Some(message);
             }
@@ -381,6 +387,8 @@ pub(super) struct VoiceView {
     pub(super) source: Source,
     pub(super) engine: Option<&'static str>,
     pub(super) failed: Option<String>,
+    /// Pourquoi un modèle de cet ordinateur a pris la suite.
+    pub(super) relay: Option<String>,
     pub(super) notice: Option<String>,
     /// Rien entendu depuis un moment.
     pub(super) silent: bool,
@@ -408,7 +416,11 @@ fn partial_texts(
     match (view, original, translated) {
         (TranslatedView::Translated, _, translated) => translated.map(|t| (t, None)),
         (TranslatedView::Original, original, _) => original.map(|o| (o, None)),
-        (TranslatedView::Both, Some(o), translated) => Some((o, translated)),
+        // Laissée telle quelle : une ligne suffit, comme une phrase finie.
+        (TranslatedView::Both, Some(o), translated) => {
+            let translated = translated.filter(|t| !same_words(t, &o));
+            Some((o, translated))
+        }
         (TranslatedView::Both, None, translated) => translated.map(|t| (t, None)),
     }
 }
@@ -540,6 +552,38 @@ impl VoxApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La raison du relais reste à l'écran quand le chargement de la
+    /// traduction s'annonce, et la voie nomme le moteur qui écoute.
+    #[test]
+    fn a_relay_keeps_its_reason_and_its_name_on_screen() {
+        let voice = Voice::Them;
+        let mut s = SubtitlesUi::default();
+        for event in [
+            SubtitleEvent::Ready {
+                voice,
+                engine: "Gemini",
+            },
+            SubtitleEvent::Relay {
+                voice,
+                message: "clé refusée".into(),
+            },
+            SubtitleEvent::Ready {
+                voice,
+                engine: "Cohere",
+            },
+            SubtitleEvent::Notice {
+                voice,
+                message: "chargement".into(),
+            },
+        ] {
+            s.on_event(event);
+        }
+        let state = &s.states[slot(voice)];
+        assert_eq!(state.engine, Some("Cohere"));
+        assert_eq!(state.relay.as_deref(), Some("clé refusée"));
+        assert_eq!(state.notice.as_deref(), Some("chargement"));
+    }
 
     #[test]
     fn only_voices_that_write_are_listening() {
