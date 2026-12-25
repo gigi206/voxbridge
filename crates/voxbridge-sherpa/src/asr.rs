@@ -260,7 +260,9 @@ pub struct Nemotron {
 
 /// Fils de calcul de Nemotron. Mesuré sur deux voix : 4 coûtent presque deux
 /// fois plus de processeur que 2, pour 30 ms de moins par bloc ; sur 4 cœurs,
-/// ils se gênent (jusqu'à 840 ms pour un bloc de 560, contre 210).
+/// ils se gênent (jusqu'à 840 ms pour un bloc de 560, contre 210). Le direct
+/// l'emporte : sur 16 cœurs, un fichier prend un quart de temps en plus, sur 4
+/// il en prend deux cinquièmes de moins.
 fn nemotron_threads() -> i32 {
     half_the_cores().min(2)
 }
