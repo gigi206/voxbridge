@@ -16,11 +16,10 @@ use voxbridge_core::config::{
 };
 use voxbridge_core::transcript::Voice;
 
-use super::runner::{AssistantRunner, RunnerOptions, SharedView, lock_view};
+use super::runner::{AssistantRunner, KeyReader, RunnerOptions, SharedView, lock_view};
 use super::screen::kind_label;
 use super::{AssistantEvent, AssistantSettings, TextAccess};
 use crate::seance::lock_transcript;
-use crate::secrets::KeyId;
 use crate::subtitles::Subtitles;
 use crate::subtitles::cli::{Companion, SubtitlesArgs, run_with};
 use crate::{secrets, settings};
@@ -194,9 +193,8 @@ pub fn run(args: AssistantArgs) -> Result<()> {
         .filter_map(|(on, name)| on.then_some(name))
         .collect();
     // Clés des modèles de texte : vérifiées avant de lancer les sous-titres.
-    let key = secrets::gemini_key();
-    let (_, notes) = TextAccess::resolve(&settings, key.as_deref(), secrets::service_key)
-        .map_err(anyhow::Error::msg)?;
+    let keys = secrets::reader();
+    let (_, notes) = TextAccess::resolve(&settings, &keys).map_err(anyhow::Error::msg)?;
     for note in &notes {
         eprintln!("Assistant : {note}");
     }
@@ -245,8 +243,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     }
     let mut companion = AssistantCli {
         google_day: settings.main_model().is_some_and(|m| m.service.is_none()),
-        settings: Some(settings),
-        key,
+        settings: Some((settings, Box::new(keys))),
         screen: args.subtitles.superposition(),
         runner: None,
         events: None,
@@ -289,12 +286,11 @@ fn chain_label(chain: &[Result<TextEndpoint, EndpointError>]) -> String {
 }
 
 struct AssistantCli {
-    settings: Option<AssistantSettings>,
+    /// Pris au départ, avec les clés déjà lues.
+    settings: Option<(AssistantSettings, KeyReader)>,
     /// Le modèle principal est chez Google : ses appels se comptent par jour
     /// de quota de Google.
     google_day: bool,
-    /// Clé Gemini (aucune : seuls des modèles de services servent).
-    key: Option<String>,
     /// Réponse aussi dans la superposition (`--superposition`).
     screen: bool,
     runner: Option<AssistantRunner>,
@@ -479,14 +475,10 @@ impl AssistantCli {
 
 impl Companion for AssistantCli {
     fn tick(&mut self, session: &Subtitles) {
-        if let Some(settings) = self.settings.take() {
+        if let Some((settings, keys)) = self.settings.take() {
             let (tx, rx) = mpsc::channel();
-            let key = self.key.clone();
             let options = RunnerOptions {
-                keys: Box::new(move |id| match (id, &key) {
-                    (KeyId::Gemini, Some(k)) => Some(k.clone()),
-                    _ => secrets::value(id),
-                }),
+                keys,
                 screen: self.screen,
                 forward: Some(tx),
                 notify: Arc::new(|| {}),

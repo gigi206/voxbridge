@@ -121,7 +121,6 @@ none_chosen = "none chosen"
 no_text_model_for = "no text model for {mode} ({why})"
 cards = "cards"
 what_to_say = "“what to say”"
-set_aside_gemini_key_missing = "Gemini not used: its key is missing"
 set_aside_no_key_for = "{name} not used: its key is missing"
 no_server = "no server"
 

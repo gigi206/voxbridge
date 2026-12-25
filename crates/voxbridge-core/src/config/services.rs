@@ -165,21 +165,6 @@ impl ServiceConfig {
     }
 }
 
-/// Clé à envoyer au service `id`, lue par `lookup` (le trousseau) : vide
-/// pour un service déclaré sans clé (rien n'est lu, la demande part sans) ;
-/// `None` : sa clé manque.
-pub fn service_credential(
-    id: &str,
-    keyless: bool,
-    lookup: impl FnOnce(&str) -> Option<String>,
-) -> Option<String> {
-    if keyless {
-        Some(String::new())
-    } else {
-        lookup(id)
-    }
-}
-
 /// [`ServiceConfig`] dans le fichier : un service compatible Anthropic y est
 /// `protocol = "chat"` et `anthropic = true`, champ qu'un binaire plus ancien
 /// ignore.

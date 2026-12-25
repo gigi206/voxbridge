@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use voxbridge_core::assistant::Card;
-use voxbridge_core::config::{self, DecisionEndpoint, TriageProtocol};
+use voxbridge_core::config::{DecisionEndpoint, TriageProtocol};
 use voxbridge_core::local_decision;
 use voxbridge_core::sync::LockExt as _;
 
@@ -20,7 +20,7 @@ use super::{Assistant, AssistantEvent, AssistantSettings, TextAccess, TriageAcce
 use crate::i18n::tr;
 use crate::overlay::{Answer, Order, OverlayError};
 use crate::seance::{Access, lock_transcript};
-use crate::secrets::KeyId;
+use crate::secrets::{KeyId, KeyRead, key_for};
 
 /// Attente d'un appui entre deux passages : une réponse prête est à l'écran
 /// au plus tant après l'appui (plus le passage du fil de l'assistant).
@@ -85,10 +85,10 @@ pub fn lock_view(view: &SharedView) -> MutexGuard<'_, AssistantView> {
 }
 
 /// Où le fil de l'assistant trouve les clés.
-pub type KeyReader = Box<dyn Fn(&KeyId) -> Option<String> + Send>;
+pub type KeyReader = Box<dyn Fn(&KeyId) -> KeyRead + Send>;
 
 pub struct RunnerOptions {
-    /// [`crate::secrets::value`] pour une commande ; la fenêtre donne celles
+    /// [`crate::secrets::reader`] pour une commande ; la fenêtre donne celles
     /// qu'elle a lues.
     pub keys: KeyReader,
     /// Réponse dans la superposition de la session.
@@ -225,24 +225,15 @@ fn run(
         lock_view(view).error = Some(message);
         notify();
     };
-    // Clé de chaque modèle de texte : Gemini (lue seulement s'il en sert un),
-    // ou celle de son service. Un modèle sans clé est écarté, le suivant sert.
-    let wants_gemini = settings
-        .cards
-        .iter()
-        .chain(&settings.ask)
-        .any(|r| matches!(r, Ok(ep) if ep.service.is_none()));
+    // Un modèle sans clé est écarté, le suivant sert.
     let keys = &options.keys;
-    let service_key = |id: &str| keys(&KeyId::Service(id.to_owned()));
-    let gemini_key = wants_gemini.then(|| keys(&KeyId::Gemini)).flatten();
-    let (text, text_notes) =
-        match TextAccess::resolve(&settings, gemini_key.as_deref(), service_key) {
-            Ok(found) => found,
-            Err(e) => {
-                fail(e);
-                return;
-            }
-        };
+    let (text, text_notes) = match TextAccess::resolve(&settings, keys) {
+        Ok(found) => found,
+        Err(e) => {
+            fail(e);
+            return;
+        }
+    };
     let mut settings = settings;
     let (chain, triage_keys, keyless_out) =
         keyed_triage(std::mem::take(&mut settings.triage), keys);
@@ -279,9 +270,7 @@ fn run(
         .collect();
     let triage = prune(&mut settings.triage, &mut triage);
     let triage_on = !settings.triage.is_empty();
-    for name in keyless_out {
-        server_notes.push(tr!("assistant.set_aside_no_key_for"));
-    }
+    server_notes.extend(keyless_out);
     if let Some((at, why)) = failed {
         let then = without_d3_mini(at, settings.triage.len());
         server_notes.push(tr!("assistant_runner.d3_mini_cant_be_started"));
@@ -442,27 +431,29 @@ fn without_d3_mini(at: usize, left: usize) -> &'static str {
 /// à la main (commande) prend celle du trousseau, sinon de la variable. Une
 /// passerelle sans clé est écartée : elle refuserait, et le texte des répliques
 /// ne lui est pas envoyé pour rien. La clé d'un serveur System One est
-/// facultative. Rend les serveurs gardés, leurs clés, et le modèle de chaque
-/// serveur écarté, à dire.
+/// facultative. Rend les serveurs gardés, leurs clés, et pourquoi chacun des
+/// autres est écarté, à dire.
 fn keyed_triage(
     servers: Vec<DecisionEndpoint>,
-    keys: impl Fn(&KeyId) -> Option<String>,
+    keys: impl Fn(&KeyId) -> KeyRead,
 ) -> (Vec<DecisionEndpoint>, Vec<Option<String>>, Vec<String>) {
     let (mut kept, mut kept_keys, mut out) = (Vec::new(), Vec::new(), Vec::new());
     for server in servers {
         let system_one = server.protocol == TriageProtocol::SystemOne;
         let key = match &server.service {
-            Some(id) => config::service_credential(id, server.keyless, |id| {
-                keys(&KeyId::Service(id.to_owned()))
-            }),
-            None if !system_one => keys(&KeyId::Triage),
-            None => None,
+            Some(id) => {
+                let id = KeyId::Service(id.clone());
+                key_for(&server.model, server.keyless, || keys(&id))
+            }
+            None if system_one => Err(String::new()),
+            None => key_for(&server.model, false, || keys(&KeyId::Triage)),
         };
-        if key.is_none() && !system_one {
-            out.push(server.model);
-        } else {
-            kept.push(server);
-            kept_keys.push(key);
+        match key {
+            Err(why) if !system_one => out.push(why),
+            key => {
+                kept.push(server);
+                kept_keys.push(key.ok());
+            }
         }
     }
     (kept, kept_keys, out)
@@ -491,12 +482,13 @@ mod tests {
             server(TriageProtocol::Chat, "avec-cle", Some("c")),
         ];
         let (kept, keys, out) = keyed_triage(servers, |id| {
-            (id == &KeyId::Service("c".into())).then(|| "k".to_owned())
+            Ok((id == &KeyId::Service("c".into())).then(|| "k".to_owned()))
         });
         let models: Vec<&str> = kept.iter().map(|s| s.model.as_str()).collect();
         assert_eq!(models, ["facultative", "avec-cle"]);
         assert_eq!(keys, [None, Some("k".to_owned())]);
-        assert_eq!(out, ["sans-cle", "passerelle"]);
+        assert_eq!(out.len(), 2);
+        assert!(out[0].contains("sans-cle") && out[1].contains("passerelle"));
     }
 
     /// d3-mini écarté : les serveurs restants gardent leur rang, et le

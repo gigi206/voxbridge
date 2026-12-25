@@ -34,6 +34,7 @@ use voxbridge_gemini::text::TextError;
 
 use crate::i18n::tr;
 use crate::seance::{Access, SharedTranscript, lock_transcript};
+use crate::secrets::{KeyId, KeyRead, key_for};
 use triage::TriageClient;
 
 /// Passage du fil de l'assistant.
@@ -112,18 +113,17 @@ impl TextAccess {
     /// second) ; `Err` quand un mode actif n'a plus aucun modèle.
     pub fn resolve(
         settings: &AssistantSettings,
-        gemini_key: Option<&str>,
-        service_key: impl Fn(&str) -> Option<String>,
+        keys: &impl Fn(&KeyId) -> KeyRead,
     ) -> Result<(Self, Vec<String>), String> {
         let mut notes: Vec<String> = Vec::new();
         // Les modèles des fiches ne servent qu'au mode auto : pas de remarque
         // sur eux sans lui.
         let cards = if settings.auto {
-            Self::usable(&settings.cards, gemini_key, &service_key, &mut notes)
+            Self::usable(&settings.cards, keys, &mut notes)
         } else {
             Vec::new()
         };
-        let ask = Self::usable(&settings.ask, gemini_key, &service_key, &mut notes);
+        let ask = Self::usable(&settings.ask, keys, &mut notes);
         let empty = |mode: &str| {
             let why = if notes.is_empty() {
                 tr!("assistant.none_chosen").to_owned()
@@ -145,15 +145,14 @@ impl TextAccess {
     /// écartés s'ajoute à `notes`, une fois chaque raison.
     pub fn usable(
         chain: &[Result<TextEndpoint, EndpointError>],
-        gemini_key: Option<&str>,
-        service_key: &impl Fn(&str) -> Option<String>,
+        keys: &impl Fn(&KeyId) -> KeyRead,
         notes: &mut Vec<String>,
     ) -> Vec<Target> {
         let mut found = Vec::new();
         for ep in chain {
             let why = match ep {
                 Err(e) => tr!("common.text_model_set_aside"),
-                Ok(ep) => match Self::target(ep, gemini_key, service_key) {
+                Ok(ep) => match Self::target(ep, keys) {
                     Ok(target) => {
                         found.push(target);
                         continue;
@@ -170,38 +169,25 @@ impl TextAccess {
 
     /// `ep` avec sa clé (celle de Gemini, ou celle de son service), ou
     /// pourquoi il est écarté.
-    pub fn target(
-        ep: &TextEndpoint,
-        gemini_key: Option<&str>,
-        service_key: &impl Fn(&str) -> Option<String>,
-    ) -> Result<Target, String> {
+    pub fn target(ep: &TextEndpoint, keys: &impl Fn(&KeyId) -> KeyRead) -> Result<Target, String> {
         match &ep.service {
-            None => match gemini_key {
-                Some(key) => Ok(Target::gemini(&ep.model, key).named(models::label(&ep.model))),
-                None => Err(tr!("assistant.set_aside_gemini_key_missing").into()),
-            },
+            None => {
+                let key = key_for("Gemini", false, || keys(&KeyId::Gemini))?;
+                Ok(Target::gemini(&ep.model, &key).named(models::label(&ep.model)))
+            }
             Some(s) => {
-                match voxbridge_core::config::service_credential(&s.id, s.keyless, service_key) {
-                    Some(key) => Ok(Target {
-                        model: ep.model.clone(),
-                        name: s.label(&ep.model),
-                        backend: if s.protocol == TriageProtocol::Anthropic {
-                            Backend::Anthropic {
-                                base_url: s.base_url.clone(),
-                                key,
-                            }
-                        } else {
-                            Backend::OpenAi {
-                                base_url: s.base_url.clone(),
-                                key,
-                            }
-                        },
-                    }),
-                    None => {
-                        let name = &s.name;
-                        Err(tr!("assistant.set_aside_no_key_for"))
-                    }
-                }
+                let id = KeyId::Service(s.id.clone());
+                let key = key_for(&s.name, s.keyless, || keys(&id))?;
+                let base_url = s.base_url.clone();
+                Ok(Target {
+                    model: ep.model.clone(),
+                    name: s.label(&ep.model),
+                    backend: if s.protocol == TriageProtocol::Anthropic {
+                        Backend::Anthropic { base_url, key }
+                    } else {
+                        Backend::OpenAi { base_url, key }
+                    },
+                })
             }
         }
     }
@@ -789,10 +775,14 @@ mod tests {
             backup_model: Some("gemini-3.5-flash-lite".into()),
             ..AssistantConfig::default()
         };
-        let mistral = |id: &str| (id == "m1").then(|| "cle-m".to_owned());
+        let mistral = |id: &KeyId| {
+            let known = id == &KeyId::Service("m1".into());
+            Ok(known.then(|| "cle-m".to_owned()))
+        };
+        let gemini = |id: &KeyId| Ok((id == &KeyId::Gemini).then(|| "cle-g".to_owned()));
         let s = AssistantSettings::from_config(&cfg, &services);
         // Sans clé Gemini : Mistral seul, le secours écarté.
-        let (text, notes) = TextAccess::resolve(&s, None, mistral).unwrap();
+        let (text, notes) = TextAccess::resolve(&s, &mistral).unwrap();
         assert_eq!(
             text.ask,
             [Target {
@@ -808,7 +798,7 @@ mod tests {
         assert_eq!(text.cards, []);
         assert_eq!(notes, ["Gemini non utilisé\u{a0}: sa clé manque"]);
         // Clé du service absente : Gemini prend sa place.
-        let (text, notes) = TextAccess::resolve(&s, Some("cle-g"), |_| None).unwrap();
+        let (text, notes) = TextAccess::resolve(&s, &gemini).unwrap();
         assert_eq!(
             text.ask,
             [Target::gemini("gemini-3.5-flash-lite", "cle-g").named("Gemini 3.5 Flash Lite")]
@@ -816,21 +806,29 @@ mod tests {
         assert_eq!(notes, ["Mistral non utilisé\u{a0}: sa clé manque"]);
         // Plus rien pour un mode actif : pas de démarrage.
         assert_eq!(
-            TextAccess::resolve(&s, None, |_| None),
+            TextAccess::resolve(&s, &|_| Ok(None)),
             Err(
                 "aucun modèle de texte pour «\u{a0}à dire\u{a0}» (Mistral non utilisé\u{a0}: sa clé manque\u{a0}; \
                  Gemini non utilisé\u{a0}: sa clé manque)"
                     .into()
             )
         );
+        // Un trousseau qui ne se lit pas n'est pas une clé qui manque.
+        let locked = |_: &KeyId| -> KeyRead { Err("verrouillé".into()) };
+        let why = TextAccess::resolve(&s, &locked).unwrap_err();
+        assert!(why.contains("Mistral : verrouillé"), "{why}");
+        assert!(!why.contains("manque"), "{why}");
         // Service déclaré sans clé : il sert sans, rien n'est cherché.
         let keyless = [ServiceConfig {
             keyless: true,
             ..services[0].clone()
         }];
         let s = AssistantSettings::from_config(&cfg, &keyless);
-        let never = |_: &str| -> Option<String> { panic!("aucune clé à chercher") };
-        let (text, _) = TextAccess::resolve(&s, None, never).unwrap();
+        let gemini_only = |id: &KeyId| match id {
+            KeyId::Gemini => Ok(None),
+            _ => panic!("aucune clé à chercher"),
+        };
+        let (text, _) = TextAccess::resolve(&s, &gemini_only).unwrap();
         assert_eq!(
             text.ask[0].backend,
             Backend::OpenAi {
@@ -842,7 +840,7 @@ mod tests {
         cfg.backup_model = None;
         let s = AssistantSettings::from_config(&cfg, &[]);
         assert_eq!(
-            TextAccess::resolve(&s, Some("cle-g"), mistral),
+            TextAccess::resolve(&s, &gemini),
             Err(
                 "aucun modèle de texte pour «\u{a0}à dire\u{a0}» (modèle de texte écarté\u{a0}: \
                  service retiré)"

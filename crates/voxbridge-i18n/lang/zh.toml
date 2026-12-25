@@ -123,7 +123,6 @@ none_chosen = "未选择"
 no_text_model_for = "{mode}没有文本模型（{why}）"
 cards = "提示卡"
 what_to_say = "“回答建议”"
-set_aside_gemini_key_missing = "未使用 Gemini：缺少密钥"
 set_aside_no_key_for = "未使用 {name}：缺少密钥"
 no_server = "没有服务器"
 

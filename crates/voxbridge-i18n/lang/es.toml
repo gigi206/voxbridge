@@ -121,7 +121,6 @@ none_chosen = "ninguno elegido"
 no_text_model_for = "ningún modelo de texto para {mode} ({why})"
 cards = "las fichas"
 what_to_say = "«qué decir»"
-set_aside_gemini_key_missing = "Gemini no se usa: falta su clave"
 set_aside_no_key_for = "{name} no se usa: falta su clave"
 no_server = "ningún servidor"
 

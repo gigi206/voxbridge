@@ -4,6 +4,8 @@
 //! développement avec mise ; `VOXBRIDGE_TRIAGE_API_KEY`) ; pour les services
 //! déclarés, le trousseau seulement. Jamais écrites dans un fichier.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use keyring_core::api::CredentialStoreApi;
@@ -95,6 +97,44 @@ fn with_env(read: Result<Option<String>, Unreadable>, env: Option<String>) -> Lo
         (Ok(Some(key)), _) => Ok(Some((key, KeySource::Keyring))),
         (_, Some(key)) => Ok(Some((key, KeySource::Environment))),
         (read, None) => read.map(|_| None),
+    }
+}
+
+/// Une clé pour s'en servir. `Ok(None)` : il n'y en a pas ; `Err` : pourquoi
+/// on ne le sait pas, à dire.
+pub type KeyRead = Result<Option<String>, String>;
+
+fn to_use(found: Lookup) -> KeyRead {
+    found
+        .map(|found| found.map(|(key, _)| key))
+        .map_err(|e| tr!("keys.unreadable"))
+}
+
+/// Lit les clés d'un travail, chacune une fois ; après un refus, le trousseau
+/// n'est plus relu (une seule demande de mot de passe). Attend comme
+/// [`lookup`].
+pub fn reader() -> impl Fn(&KeyId) -> KeyRead + Send {
+    reader_with(lookup_unless)
+}
+
+fn reader_with(
+    read: impl Fn(&KeyId, Option<Unreadable>) -> Lookup + Send,
+) -> impl Fn(&KeyId) -> KeyRead + Send {
+    let seen = RefCell::new((HashMap::<KeyId, KeyRead>::new(), None::<Unreadable>));
+    move |id| {
+        let (known, refused) = &mut *seen.borrow_mut();
+        if let Some(found) = known.get(id) {
+            return found.clone();
+        }
+        let found = read(id, refused.clone());
+        if let Err(e) = &found
+            && e.locked
+        {
+            *refused = Some(e.clone());
+        }
+        let found = to_use(found);
+        known.insert(id.clone(), found.clone());
+        found
     }
 }
 
@@ -230,7 +270,7 @@ fn trial_key_read(
     }
     match read() {
         Ok(None) if !s.needs_key() => Ok(None),
-        read => sending_key_read(&s.name, false, || read).map(Some),
+        read => key_for(&s.name, false, || to_use(read)).map(Some),
     }
 }
 
@@ -243,24 +283,23 @@ pub fn service_key(id: &str) -> Option<String> {
 /// clé), ou pourquoi rien ne doit lui être envoyé : sa clé manque, ou le
 /// trousseau ne se lit pas. Peut attendre comme [`lookup`].
 pub fn sending_key(id: &str, name: &str, keyless: bool) -> Result<String, String> {
-    sending_key_read(name, keyless, || lookup(&KeyId::Service(id.to_owned())))
+    let id = KeyId::Service(id.to_owned());
+    key_for(name, keyless, || to_use(lookup(&id)))
 }
 
-fn sending_key_read(
+/// [`sending_key`] pour `name`, quel qu'il soit, sa clé lue par `read`.
+pub fn key_for(
     name: &str,
     keyless: bool,
-    read: impl FnOnce() -> Lookup,
+    read: impl FnOnce() -> KeyRead,
 ) -> Result<String, String> {
     if keyless {
         return Ok(String::new());
     }
     match read() {
-        Ok(Some((key, _))) => Ok(key),
+        Ok(Some(key)) => Ok(key),
         Ok(None) => Err(tr!("assistant.set_aside_no_key_for")),
-        Err(e) => {
-            let colon = crate::i18n::colon();
-            Err(format!("{name}{colon}{}", tr!("keys.unreadable")))
-        }
+        Err(why) => Err(format!("{name}{}{why}", crate::i18n::colon())),
     }
 }
 
@@ -290,7 +329,7 @@ mod tests {
 
     #[test]
     fn nothing_is_sent_to_a_service_whose_key_is_missing() {
-        let key = |read: Lookup| sending_key_read("Essai", false, move || read);
+        let key = |read: Lookup| key_for("Essai", false, move || to_use(read));
         assert_eq!(
             key(Ok(Some(("k".into(), KeySource::Keyring)))),
             Ok("k".to_owned())
@@ -300,8 +339,35 @@ mod tests {
         let locked = key(Err(refused.into())).unwrap_err();
         assert!(locked.contains("Essai") && locked.contains("verrouillé"));
         // Déclaré sans clé : rien n'est lu, la demande part sans.
-        let keyless = sending_key_read("Essai", true, || panic!("aucune lecture"));
+        let keyless = key_for("Essai", true, || panic!("aucune lecture"));
         assert_eq!(keyless, Ok(String::new()));
+    }
+
+    /// Un travail lit chaque clé une fois ; le mot de passe refusé n'est pas
+    /// redemandé pour les suivantes, et la raison reste dite.
+    #[test]
+    fn a_job_reads_each_key_once_and_asks_for_the_password_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let keys = reader_with(move |id, refused| {
+            if let Some(refusal) = refused {
+                return Err(refusal);
+            }
+            count.fetch_add(1, Ordering::SeqCst);
+            match id {
+                KeyId::Gemini => Ok(Some(("g".into(), KeySource::Keyring))),
+                _ => Err(keyring_core::Error::NoStorageAccess("verrouillé".into()).into()),
+            }
+        });
+        assert_eq!(keys(&KeyId::Gemini), Ok(Some("g".to_owned())));
+        assert_eq!(keys(&KeyId::Gemini), Ok(Some("g".to_owned())));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        for id in ["a", "b", "a"] {
+            let why = keys(&KeyId::Service(id.into())).unwrap_err();
+            assert!(why.contains("verrouillé"), "{why}");
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
     /// Un essai ne part pas sans la clé que le service exige ; un serveur

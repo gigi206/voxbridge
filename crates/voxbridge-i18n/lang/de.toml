@@ -121,7 +121,6 @@ none_chosen = "keines gewählt"
 no_text_model_for = "kein Textmodell für {mode} ({why})"
 cards = "die Infokarten"
 what_to_say = "„Antwortvorschlag“"
-set_aside_gemini_key_missing = "Gemini nicht verwendet: Der Schlüssel fehlt"
 set_aside_no_key_for = "{name} nicht verwendet: Der Schlüssel fehlt"
 no_server = "kein Server"
 

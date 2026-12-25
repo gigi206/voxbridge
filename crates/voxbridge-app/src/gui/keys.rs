@@ -12,7 +12,7 @@ use super::VoxApp;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
-use crate::secrets::{KeyId, KeySource, Lookup, Unreadable};
+use crate::secrets::{KeyId, KeyRead, KeySource, Lookup, Unreadable};
 
 /// Attente d'une lecture demandée (un trousseau ouvert répond en quelques
 /// millisecondes) : au-delà, la fenêtre continue sans la clé.
@@ -200,11 +200,20 @@ impl KeyStore {
         !matches!(self.slots.get(id), Some((_, Slot::Read(Ok(None)))))
     }
 
-    /// Toutes les clés lues, pour un fil qui ne doit pas lire le trousseau.
-    pub fn snapshot(&self) -> HashMap<KeyId, String> {
+    /// La clé, telle qu'on la sait : pas encore lue ou illisible, c'est dit.
+    pub fn read(&self, id: &KeyId) -> KeyRead {
+        match self.trouble(id) {
+            Some(trouble) => Err(trouble.short().to_owned()),
+            None => Ok(self.known(id).map(|(key, _)| key.clone())),
+        }
+    }
+
+    /// Toutes les clés demandées, pour un fil qui ne doit pas lire le
+    /// trousseau.
+    pub fn snapshot(&self) -> HashMap<KeyId, KeyRead> {
         self.slots
             .keys()
-            .filter_map(|id| Some((id.clone(), self.known(id)?.0.clone())))
+            .map(|id| (id.clone(), self.read(id)))
             .collect()
     }
 
@@ -301,7 +310,7 @@ mod tests {
         assert!(keys.collect());
         assert!(!keys.collect());
         assert!(keys.may_exist(&KeyId::Gemini));
-        assert_eq!(keys.snapshot()[&KeyId::Gemini], "abc");
+        assert_eq!(keys.snapshot()[&KeyId::Gemini], Ok(Some("abc".to_owned())));
     }
 
     #[test]

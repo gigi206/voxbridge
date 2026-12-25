@@ -12,7 +12,7 @@ use voxbridge_gemini::assist::{Client, Target};
 
 use crate::assistant::{TextAccess, save_calls, shared_calls};
 use crate::i18n::tr;
-use crate::secrets;
+use crate::secrets::{self, KeyId, KeyRead};
 
 /// Réponse, au fil de son arrivée.
 #[derive(Debug, Clone, Default)]
@@ -80,11 +80,10 @@ impl Recap {
 /// Modèles de `chain` qui ont leur clé, ou pourquoi il n'y en a aucun.
 pub fn targets(
     chain: &[Result<TextEndpoint, EndpointError>],
-    gemini_key: Option<&str>,
-    service_key: impl Fn(&str) -> Option<String>,
+    keys: &impl Fn(&KeyId) -> KeyRead,
 ) -> Result<Vec<Target>, String> {
     let mut notes = Vec::new();
-    let found = TextAccess::usable(chain, gemini_key, &service_key, &mut notes);
+    let found = TextAccess::usable(chain, keys, &mut notes);
     if !found.is_empty() {
         Ok(found)
     } else if notes.is_empty() {
@@ -103,13 +102,7 @@ pub(crate) fn run(
     cancel: &AtomicBool,
     on_text: &mut dyn FnMut(&str),
 ) -> Result<bool, String> {
-    let gemini = chain
-        .iter()
-        .any(|r| matches!(r, Ok(ep) if ep.service.is_none()))
-        .then(secrets::gemini_api_key)
-        .flatten()
-        .map(|(key, _)| key);
-    let targets = targets(chain, gemini.as_deref(), secrets::service_key)?;
+    let targets = targets(chain, &secrets::reader())?;
     let calls = shared_calls();
     let result = Client::for_recap(targets, calls.clone()).recap(system, prompt, cancel, on_text);
     save_calls(&calls.locked());
@@ -141,25 +134,21 @@ mod tests {
             service: None,
         };
         let chain = [Ok(gemini), Ok(mistral)];
-        let found = targets(&chain, None, |_| Some("clé".into())).unwrap();
+        let service = |id: &KeyId| Ok((id != &KeyId::Gemini).then(|| "clé".to_owned()));
+        let none = |_: &KeyId| Ok(None);
+        let found = targets(&chain, &service).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].model, "petit");
         // Deux modèles sans la même clé : la raison n'est dite qu'une fois.
         let chain = [chain[0].clone(), chain[0].clone(), chain[1].clone()];
         assert_eq!(
-            targets(&chain, None, |_| None).unwrap_err(),
+            targets(&chain, &none).unwrap_err(),
             "Gemini non utilisé\u{a0}: sa clé manque\u{a0}; Mistral non utilisé\u{a0}: sa clé manque"
         );
-        assert!(targets(&[], Some("k"), |_| None).is_err());
+        assert!(targets(&[], &service).is_err());
         let gone = ServiceConfig::default();
-        assert!(
-            targets(
-                &[Err(EndpointError::ServiceGone(gone.id))],
-                Some("k"),
-                |_| None
-            )
-            .is_err()
-        );
+        let chain = [Err(EndpointError::ServiceGone(gone.id))];
+        assert!(targets(&chain, &service).is_err());
     }
 
     /// Transcription d'un enregistrement « .txt » de voxbridge.

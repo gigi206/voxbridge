@@ -338,7 +338,7 @@ impl VoxApp {
             self.keys.ensure(&triage_key_ids(&settings.triage));
             let known = self.keys.snapshot();
             let options = RunnerOptions {
-                keys: Box::new(move |id| known.get(id).cloned()),
+                keys: Box::new(move |id| known.get(id).cloned().unwrap_or(Ok(None))),
                 screen: true,
                 forward: None,
                 notify: Arc::new(move || super::wake(&ctx)),
@@ -405,14 +405,11 @@ impl VoxApp {
     }
 
     /// Pourquoi l'assistant ne démarrerait pas, décidé comme au lancement
-    /// (`TextAccess::resolve`, clés d'après leur présence seulement).
+    /// (`TextAccess::resolve`).
     pub(super) fn text_blocked(&mut self) -> Option<String> {
-        let keys = self.service_keys();
+        self.request_keys();
         let settings = AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
-        TextAccess::resolve(&settings, self.gemini_source().map(|_| ""), |id| {
-            keys.get(id).copied().unwrap_or(false).then(String::new)
-        })
-        .err()
+        TextAccess::resolve(&settings, &|id: &KeyId| self.keys.read(id)).err()
     }
 
     // ---- Essai des modèles de texte ----

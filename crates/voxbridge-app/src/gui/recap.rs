@@ -11,6 +11,7 @@ use super::VoxApp;
 use crate::i18n::tr;
 use crate::recap::{Recap, targets};
 use crate::seance::lock_transcript;
+use crate::secrets::KeyId;
 
 pub(super) struct Exchange {
     /// Aucune question : un résumé.
@@ -45,12 +46,9 @@ impl RecapUi {
 impl VoxApp {
     /// Pourquoi aucune demande ne peut partir (aucun modèle avec sa clé).
     pub(super) fn recap_blocked(&mut self) -> Option<String> {
-        let keys = self.service_keys();
+        self.request_keys();
         let chain = self.cfg.assistant.recap_chain(&self.cfg.services);
-        targets(&chain, self.gemini_source().map(|_| ""), |id| {
-            keys.get(id).copied().unwrap_or(false).then(String::new)
-        })
-        .err()
+        targets(&chain, &|id: &KeyId| self.keys.read(id)).err()
     }
 
     /// Demande un résumé (`question` vide) ou pose une question sur la

@@ -123,7 +123,6 @@ none_chosen = "未選択"
 no_text_model_for = "{mode}用のテキストモデルがありません（{why}）"
 cards = "カード"
 what_to_say = "「返答案」"
-set_aside_gemini_key_missing = "Geminiは使いません。キーがありません"
 set_aside_no_key_for = "{name}は使いません。キーがありません"
 no_server = "サーバーがありません"
 
