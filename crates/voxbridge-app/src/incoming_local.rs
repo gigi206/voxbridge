@@ -463,18 +463,24 @@ fn speak(
     let ahead = (rate as f32 * VOICE_AHEAD) as usize;
     let slice_len = (rate / VOICE_SLICES) as usize;
     let output = Arc::new(Mutex::new(output));
+    let prefill = EngineKind::Local.caps().playout_ms.0;
+    let silence = vec![0.0; (rate * prefill / 1000) as usize];
+    let mut next = None;
     while !stop.load(Ordering::Relaxed) {
-        let text = match said.recv_timeout(Duration::from_millis(100)) {
-            Ok(text) => text,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
+        let text = match next.take() {
+            Some(text) => text,
+            None => match said.recv_timeout(Duration::from_millis(100)) {
+                Ok(text) => text,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
         };
         // La voix rend parfois plusieurs secondes d'un coup (calcul en avance
         // pendant l'attente) : écrites par tranches, chacune à son heure.
-        let (output, stop) = (output.clone(), stop.clone());
+        let (sound, stop) = (output.clone(), stop.clone());
         let mut block = Vec::new();
         let spoken = voice.speak(&text, move |samples| {
-            let sink = || output.locked();
+            let sink = || sound.locked();
             for slice in samples.chunks(slice_len) {
                 if stop.load(Ordering::Relaxed) {
                     return false;
@@ -501,6 +507,12 @@ fn speak(
                 side,
                 message: tr!("incoming_local.voice_sentence_skipped"),
             });
+        }
+        next = said.try_recv().ok();
+        if next.is_none() {
+            // Après un manque, le tampon attend de se remplir pour jouer : sans
+            // rien derrière elle, la fin de la phrase attendrait la suivante.
+            output.locked().write(&silence);
         }
     }
 }

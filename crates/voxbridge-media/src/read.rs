@@ -9,6 +9,7 @@ use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::well_known::FORMAT_ID_MKV;
 use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
@@ -18,6 +19,18 @@ use crate::resample::Resampler;
 
 /// Durée de son au plus dans un fichier : l'analyse le garde entier en mémoire.
 const MAX_HOURS: u64 = 12;
+/// Trou comblé à partir de cette durée ; en dessous, l'écart entre deux
+/// horloges suffit à le faire croire.
+const GAP: f64 = 0.5;
+
+/// Son décodé.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Decoded {
+    /// Sa durée, en secondes.
+    pub seconds: f64,
+    /// Lu jusqu'au bout ; sinon le fichier est interrompu, ou abîmé plus loin.
+    pub whole: bool,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
@@ -52,12 +65,12 @@ fn codecs() -> CodecRegistry {
 
 /// Décode `path` en mono à `rate`. `block` reçoit le son au fur et à mesure,
 /// avec la part du fichier déjà lue (0 à 1) quand la durée est connue ; il
-/// renvoie `false` pour arrêter. Rend la durée décodée, en secondes.
+/// renvoie `false` pour arrêter.
 pub fn decode(
     path: &Path,
     rate: u32,
     block: &mut dyn FnMut(&[f32], Option<f32>) -> bool,
-) -> Result<f64, ReadError> {
+) -> Result<Decoded, ReadError> {
     decode_within(path, rate, MAX_HOURS * 3600, block)
 }
 
@@ -67,7 +80,7 @@ fn decode_within(
     rate: u32,
     max_seconds: u64,
     block: &mut dyn FnMut(&[f32], Option<f32>) -> bool,
-) -> Result<f64, ReadError> {
+) -> Result<Decoded, ReadError> {
     let file = File::open(path)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -96,6 +109,12 @@ fn decode_within(
     let id = track.id;
     let total = track.num_frames;
     let source_rate = params.sample_rate;
+    // Heure de chaque paquet : en Matroska et WebM (visio, navigateur), un
+    // micro coupé laisse un trou que rien d'autre ne dit.
+    let clock = track
+        .time_base
+        .filter(|_| format.format_info().format == FORMAT_ID_MKV);
+    let most = u64::from(rate) * max_seconds;
 
     let mut resampler: Option<(u32, Resampler)> = None;
     let mut interleaved: Vec<f32> = Vec::new();
@@ -103,27 +122,45 @@ fn decode_within(
     let mut out = Vec::new();
     let mut read = 0u64;
     let mut made = 0u64;
+    let mut whole = true;
+    let decoded = |made: u64, whole: bool| Decoded {
+        seconds: made as f64 / f64::from(rate),
+        whole,
+    };
     loop {
         let packet = match format.next_packet() {
             Ok(Some(packet)) => packet,
             Ok(None) => break,
-            // Un fichier interrompu s'arrête au dernier paquet entier.
-            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            // Un fichier interrompu s'arrête au dernier paquet entier. Écrit
+            // en direct (navigateur), il n'annonce pas sa durée et finit
+            // toujours ainsi : rien ne dit alors qu'il en manque.
+            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                whole = total.is_none_or(|t| read >= t);
+                break;
+            }
+            // Abîmé plus loin : ce qui est déjà lu vaut mieux que rien.
+            Err(Error::DecodeError(_)) if made > 0 => {
+                whole = false;
+                break;
+            }
             Err(e) => return Err(ReadError::Decode(e.to_string())),
         };
         if packet.track_id != id {
             continue;
         }
-        let decoded = match decoder.decode(&packet) {
-            Ok(decoded) => decoded,
+        let at = clock
+            .and_then(|c| c.calc_time(packet.pts))
+            .map(|t| t.as_secs_f64());
+        let audio = match decoder.decode(&packet) {
+            Ok(audio) => audio,
             // Un paquet abîmé se saute.
             Err(Error::IoError(_) | Error::DecodeError(_)) => continue,
             Err(e) => return Err(ReadError::Decode(e.to_string())),
         };
-        let spec_rate = decoded.spec().rate();
-        let channels = decoded.spec().channels().count().max(1);
+        let spec_rate = audio.spec().rate();
+        let channels = audio.spec().channels().count().max(1);
         interleaved.clear();
-        decoded.copy_to_vec_interleaved(&mut interleaved);
+        audio.copy_to_vec_interleaved(&mut interleaved);
         mono.clear();
         mono.extend(
             interleaved
@@ -145,16 +182,30 @@ fn decode_within(
             return Err(ReadError::RateChanged);
         }
         out.clear();
+        // Une heure absurde (au-delà de ce qui se lit) ne compte pas.
+        let missing = at.map_or(0.0, |at| at - made as f64 / f64::from(rate));
+        let silence = (missing * f64::from(rate)) as u64;
+        if missing >= GAP && made + silence <= most {
+            made += silence;
+            let mut left = silence as usize;
+            while left > 0 {
+                let part = left.min(rate as usize);
+                left -= part;
+                if !block(&vec![0.0; part], None) {
+                    return Ok(decoded(made, true));
+                }
+            }
+        }
         r.push(&mono, &mut out).map_err(ReadError::Decode)?;
         made += out.len() as u64;
-        if made > u64::from(rate) * max_seconds {
+        if made > most {
             return Err(ReadError::TooLong(max_seconds / 3600));
         }
         let progress = total
             .filter(|&t| t > 0 && source_rate.is_some())
             .map(|t| (read as f64 / t as f64).min(1.0) as f32);
         if !out.is_empty() && !block(&out, progress) {
-            return Ok(made as f64 / f64::from(rate));
+            return Ok(decoded(made, true));
         }
     }
     let Some((_, r)) = resampler else {
@@ -166,7 +217,7 @@ fn decode_within(
     if !out.is_empty() {
         block(&out, Some(1.0));
     }
-    Ok(made as f64 / f64::from(rate))
+    Ok(decoded(made, whole))
 }
 
 #[cfg(test)]
@@ -193,6 +244,101 @@ mod tests {
             std::env::temp_dir().join(format!("voxbridge-{name}-{}.wav", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         path
+    }
+
+    /// WebM au son brut (8 kHz, mono) : un groupe d'une seconde à chacune des
+    /// `at` (secondes).
+    fn matroska(at: &[u16]) -> Vec<u8> {
+        /// Élément EBML : son numéro, sa taille sur 4 octets, son contenu.
+        fn element(id: &[u8], content: &[u8]) -> Vec<u8> {
+            let size = (content.len() as u32 | 0x1000_0000).to_be_bytes();
+            [id, &size, content].concat()
+        }
+        let audio = [
+            element(&[0xB5], &8000f64.to_be_bytes()),
+            element(&[0x9F], &[1]),
+            element(&[0x62, 0x64], &[16]),
+        ]
+        .concat();
+        let track = [
+            element(&[0xD7], &[1]),
+            element(&[0x73, 0xC5], &[1]),
+            element(&[0x83], &[2]),
+            element(&[0x86], b"A_PCM/INT/LIT"),
+            element(&[0xE1], &audio),
+        ]
+        .concat();
+        let info = [
+            element(&[0x2A, 0xD7, 0xB1], &[0x0F, 0x42, 0x40]),
+            element(&[0x4D, 0x80], b"essai"),
+            element(&[0x57, 0x41], b"essai"),
+        ]
+        .concat();
+        let mut segment = [
+            element(&[0x15, 0x49, 0xA9, 0x66], &info),
+            element(&[0x16, 0x54, 0xAE, 0x6B], &element(&[0xAE], &track)),
+        ]
+        .concat();
+        for &at in at {
+            let mut cluster = element(&[0xE7], &(u32::from(at) * 1000).to_be_bytes());
+            for tenth in 0..10u16 {
+                let mut block = vec![0x81];
+                block.extend((tenth * 100).to_be_bytes());
+                block.push(0x80);
+                block.extend([0x00, 0x20].repeat(800));
+                cluster.extend(element(&[0xA3], &block));
+            }
+            segment.extend(element(&[0x1F, 0x43, 0xB6, 0x75], &cluster));
+        }
+        let head = element(
+            &[0x1A, 0x45, 0xDF, 0xA3],
+            &element(&[0x42, 0x82], b"matroska"),
+        );
+        // Taille inconnue, comme l'écrit un navigateur.
+        let open = [
+            0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        ];
+        [&head[..], &open, &segment].concat()
+    }
+
+    fn decoded(name: &str, bytes: &[u8]) -> (Decoded, Vec<f32>) {
+        let path =
+            std::env::temp_dir().join(format!("voxbridge-{name}-{}.mka", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let mut sound = Vec::new();
+        let got = decode(&path, 8_000, &mut |block, _| {
+            sound.extend_from_slice(block);
+            true
+        });
+        std::fs::remove_file(path).unwrap();
+        (got.unwrap(), sound)
+    }
+
+    /// Micro coupé pendant une visio : la suite garde son heure.
+    #[test]
+    fn a_hole_in_the_sound_is_silence() {
+        let (got, sound) = decoded("trou", &matroska(&[0, 1, 5]));
+        assert!(got.whole && (got.seconds - 6.0).abs() < 0.05, "{got:?}");
+        let loud = |at: f64| sound[(at * 8_000.0) as usize].abs() > 0.1;
+        assert!(loud(0.5) && loud(1.5) && !loud(3.0) && loud(5.5));
+    }
+
+    /// Abîmé au milieu, ou interrompu : ce qui précède est gardé, et dit.
+    #[test]
+    fn a_damaged_file_keeps_what_was_read() {
+        let mut bytes = matroska(&[0, 1, 2, 3]);
+        assert!(decoded("entier", &bytes).0.whole);
+        let from = bytes.len() / 2 + 200;
+        bytes[from..].fill(0);
+        let (got, _) = decoded("abîmé", &bytes);
+        assert!(!got.whole && got.seconds > 1.0, "{got:?}");
+        // WAV qui annonce plus qu'il n'a.
+        let path = wav("coupé", 8_000, 16_000);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
+        let got = decode(&path, 8_000, &mut |_, _| true);
+        std::fs::remove_file(path).unwrap();
+        assert!(!got.unwrap().whole);
     }
 
     #[test]

@@ -635,7 +635,9 @@ mod tests {
     }
 
     fn seconds(path: &Path) -> f64 {
-        voxbridge_media::decode(path, 16_000, &mut |_, _| true).expect("relire")
+        voxbridge_media::decode(path, 16_000, &mut |_, _| true)
+            .expect("relire")
+            .seconds
     }
 
     #[test]

@@ -43,12 +43,13 @@ impl Scratch {
 
     fn read(&self, rate: u32) -> (Vec<f32>, f64) {
         let mut samples = Vec::new();
-        let seconds = decode(&self.0, rate, &mut |block, _| {
+        let read = decode(&self.0, rate, &mut |block, _| {
             samples.extend_from_slice(block);
             true
         })
         .unwrap_or_else(|e| panic!("relire {} : {e}", self.0.display()));
-        (samples, seconds)
+        assert!(read.whole, "{} passe pour abîmé", self.0.display());
+        (samples, read.seconds)
     }
 }
 
@@ -175,12 +176,12 @@ fn a_file_that_is_not_audio_is_refused() {
 fn decode_the_file_given_by_the_environment() {
     let path = std::env::var("VOXBRIDGE_DECODE").expect("VOXBRIDGE_DECODE");
     let mut samples = Vec::new();
-    let seconds = decode(path.as_ref(), 16_000, &mut |block, _| {
+    let read = decode(path.as_ref(), 16_000, &mut |block, _| {
         samples.extend_from_slice(block);
         true
     })
     .expect("décoder");
-    println!("{path} : {seconds:.3} s, niveau {:.4}", rms(&samples));
+    println!("{path} : {read:?}, niveau {:.4}", rms(&samples));
 }
 
 /// Mesure à la main : chaque WAV de `VOXBRIDGE_REENCODE` (dossier) passe par

@@ -756,6 +756,7 @@ mod tests {
                 segments: 4,
                 lost,
                 untranslated: untranslated.map(str::to_owned),
+                ..Default::default()
             };
             done.missing().collect::<Vec<_>>()
         };

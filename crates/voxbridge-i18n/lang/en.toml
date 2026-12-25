@@ -97,6 +97,7 @@ this_computer = "This computer"
 the_chosen_transcription_no_longer_answers = "The chosen transcription no longer answers"
 sentences_not_transcribed = "Sentences not transcribed: {lost}."
 speakers_not_followed_to_the_end = "speaker tracking stopped before the end of the audio: the last sentences have no speaker"
+file_damaged_read_up_to = "{name} is damaged or incomplete: sound read only up to {at}"
 
 [assistant_local_server]
 no_nvidia_card_seen_nvidia_smi = "no NVIDIA card seen (nvidia-smi missing)"

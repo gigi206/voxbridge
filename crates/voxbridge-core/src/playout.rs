@@ -161,6 +161,16 @@ mod tests {
         assert_eq!((cfg.prefill, cfg.target, cfg.max), (2_400, 2_400, 7_200));
     }
 
+    /// Un manque juste avant la fin d'une phrase : le silence écrit après elle
+    /// (autant que le préremplissage) fait sortir ses derniers mots.
+    #[test]
+    fn the_silence_after_a_sentence_lets_its_end_out() {
+        let mut b = connected();
+        b.plan(2_400, 2_880, 10 * MS);
+        assert_eq!(b.plan(1_000, 480, 20 * MS).play, 0);
+        assert_eq!(b.plan(1_000 + 2_400, 480, 30 * MS).play, 480);
+    }
+
     #[test]
     fn waits_for_prefill_then_plays() {
         let mut b = connected();

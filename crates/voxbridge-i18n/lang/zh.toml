@@ -99,6 +99,7 @@ this_computer = "本机"
 the_chosen_transcription_no_longer_answers = "所选转写引擎已无响应"
 sentences_not_transcribed = "未能转写的句子：{lost}。"
 speakers_not_followed_to_the_end = "说话人跟踪在音频结束前中断：最后几句没有说话人"
+file_damaged_read_up_to = "{name} 已损坏或不完整：声音只读取到 {at}"
 
 [assistant_local_server]
 no_nvidia_card_seen_nvidia_smi = "未检测到 NVIDIA 显卡（缺少 nvidia-smi）"

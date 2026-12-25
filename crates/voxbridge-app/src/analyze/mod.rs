@@ -16,7 +16,7 @@ use std::time::Duration;
 use voxbridge_core::config::{Lang, SpeakerEngine};
 use voxbridge_core::speakers::{Settled, Turns};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
-use voxbridge_core::transcript::{Transcript, Voice};
+use voxbridge_core::transcript::{Transcript, Voice, clock};
 use voxbridge_media::ReadError;
 use voxbridge_sherpa::asr::{self, AsrModel, Vad, VadEvent};
 use voxbridge_sherpa::diarize::{Diarizer, Source};
@@ -458,12 +458,13 @@ impl Heard {
 }
 
 /// Son du fichier `path` à la fréquence de la transcription, sa lecture dite
-/// à chaque point gagné ; `cancelled` l'arrête.
+/// à chaque point gagné, et ce qui en manque s'il est abîmé ou interrompu ;
+/// `cancelled` l'arrête.
 fn read_sound(
     path: &Path,
     cancelled: &dyn Fn() -> bool,
     report: &dyn Fn(Progress),
-) -> Result<Vec<f32>, String> {
+) -> Result<(Vec<f32>, Option<String>), String> {
     let name = name_of(path);
     report(Progress::Reading {
         name: name.clone(),
@@ -471,7 +472,7 @@ fn read_sound(
     });
     let mut samples = Vec::new();
     let mut said = 0;
-    voxbridge_media::decode(path, STT_RATE, &mut |block, part| {
+    let read = voxbridge_media::decode(path, STT_RATE, &mut |block, part| {
         samples.extend_from_slice(block);
         if let Some(part) = part {
             let percent = (part * 100.0) as u32;
@@ -486,7 +487,11 @@ fn read_sound(
         !cancelled()
     })
     .map_err(|e| format!("{}{}{}", name_of(path), colon(), read_error(&e)))?;
-    Ok(samples)
+    let cut = (!read.whole).then(|| {
+        let at = clock(read.seconds);
+        tr!("analyze.file_damaged_read_up_to")
+    });
+    Ok((samples, cut))
 }
 
 /// Ce qu'une analyse menée au bout a donné.
@@ -494,6 +499,8 @@ fn read_sound(
 pub(crate) struct Analyzed {
     /// Phrases écrites.
     pub(crate) segments: usize,
+    /// Fichiers qui n'ont pas pu être lus jusqu'au bout.
+    pub(crate) cut: Vec<String>,
     /// Phrases dont l'écoute a échoué : elles manquent au texte.
     pub(crate) lost: usize,
     /// Pourquoi des phrases sont restées dans leur langue, s'il y en a.
@@ -501,13 +508,13 @@ pub(crate) struct Analyzed {
 }
 
 impl Analyzed {
-    /// Ce qui manque au texte : des phrases non transcrites, ou restées dans
-    /// leur langue. Des échecs, comme [`incomplete_translation`].
+    /// Ce qui manque au texte : la fin d'un fichier abîmé, des phrases non
+    /// transcrites, ou restées dans leur langue. Des échecs, comme [`incomplete_translation`].
     pub(crate) fn missing(self) -> impl Iterator<Item = String> {
         let lost = self.lost;
-        (lost > 0)
-            .then(|| tr!("analyze.sentences_not_transcribed"))
+        self.cut
             .into_iter()
+            .chain((lost > 0).then(|| tr!("analyze.sentences_not_transcribed")))
             .chain(self.untranslated.map(incomplete_translation))
     }
 }
@@ -529,10 +536,15 @@ pub(crate) fn run(
     let cancelled = || cancel.load(Ordering::Relaxed);
     // Lecture, découpe, voix : rien n'est encore transcrit.
     let mut sounds = Vec::new();
+    let mut cut = Vec::new();
     for (sound, voice) in &job.sounds {
         let samples = match sound {
             Sound::Take(samples) => samples.to_vec(),
-            Sound::File(path) => read_sound(path, &cancelled, report)?,
+            Sound::File(path) => {
+                let (samples, missing) = read_sound(path, &cancelled, report)?;
+                cut.extend(missing);
+                samples
+            }
         };
         if cancelled() {
             return Ok(Analyzed::default());
@@ -576,7 +588,7 @@ pub(crate) fn run(
     for voice in Voice::ALL {
         lock_transcript(transcript).close(voice);
     }
-    done
+    done.map(|done| Analyzed { cut, ..done })
 }
 
 fn transcribe(
@@ -681,6 +693,7 @@ fn transcribe(
             segments,
             lost,
             untranslated,
+            cut: Vec::new(),
         }),
         Err,
     )
@@ -711,7 +724,8 @@ mod tests {
             }
         });
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(samples.unwrap().len(), STT_RATE as usize * 20);
+        let (samples, cut) = samples.unwrap();
+        assert_eq!((samples.len(), cut), (STT_RATE as usize * 20, None));
         let parts = parts.into_inner();
         assert_eq!(parts[0], None);
         let read: Vec<f32> = parts.iter().flatten().copied().collect();

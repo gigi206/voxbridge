@@ -6,7 +6,7 @@ mod read;
 mod resample;
 mod write;
 
-pub use read::{ReadError, decode};
+pub use read::{Decoded, ReadError, decode};
 
 /// Fréquences d'échantillonnage qu'un fichier ou un service peut annoncer : au-delà,
 /// la donnée est fausse, et la suivre ferait réserver des gigaoctets.
