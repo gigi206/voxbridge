@@ -105,7 +105,7 @@ impl Hearing {
         let last = installed(AsrModel::Cohere)?.join(asr::COHERE.0);
         let vad = subtitle_vad()?;
         let models = SubtitleModels::Cohere {
-            nano: CohereWorker::spawn(nano, asr::NANO_THREADS)?,
+            nano: CohereWorker::spawn(nano, asr::nano_threads())?,
             last: CohereWorker::spawn(last, asr::cohere_threads())?,
         };
         Ok(Engine::Local(

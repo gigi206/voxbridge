@@ -338,7 +338,8 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
             let lang = local_lang(args, LocalAsr::Cohere)?;
             let (last, silero) = cohere(args)?;
             let nano = model_dir(args, AsrModel::CohereNano)?.join(asr::COHERE_NANO.0);
-            let nano = CohereWorker::spawn(nano, asr::NANO_THREADS).map_err(anyhow::Error::msg)?;
+            let nano =
+                CohereWorker::spawn(nano, asr::nano_threads()).map_err(anyhow::Error::msg)?;
             // Fichier lu hors des délais mesurés.
             nano.submit(vec![0.0; STT_RATE as usize], &lang)
                 .recv()

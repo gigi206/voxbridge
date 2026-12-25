@@ -258,8 +258,12 @@ pub struct Nemotron {
     recognizer: Gated<OnlineRecognizer>,
 }
 
-/// Fils de calcul de Nemotron.
-const NEMOTRON_THREADS: i32 = 4;
+/// Fils de calcul de Nemotron. Mesuré sur deux voix : 4 coûtent presque deux
+/// fois plus de processeur que 2, pour 30 ms de moins par bloc ; sur 4 cœurs,
+/// ils se gênent (jusqu'à 840 ms pour un bloc de 560, contre 210).
+fn nemotron_threads() -> i32 {
+    half_the_cores().min(2)
+}
 
 /// Nemotron en service, et son dossier.
 static NEMOTRON_IN_USE: Mutex<Option<(PathBuf, Weak<Nemotron>)>> = Mutex::new(None);
@@ -293,7 +297,7 @@ impl Nemotron {
             joiner: path_str(dir, "joiner.int8.onnx"),
         };
         config.model_config.tokens = path_str(dir, "tokens.txt");
-        config.model_config.num_threads = NEMOTRON_THREADS;
+        config.model_config.num_threads = nemotron_threads();
         // Les fins d'énoncé viennent du détecteur de parole ou du relâchement :
         // celles de Nemotron coupent au milieu des phrases (spike S-h §13).
         config.enable_endpoint = false;
@@ -515,14 +519,24 @@ pub(crate) fn cpu_supported() -> Result<(), String> {
 /// déformé et moins de ponctuation en dictée, un mot ajouté en sous-titres.
 const COHERE_PAD: usize = STT_RATE as usize / 10;
 
-/// Fils de Cohere : la moitié des cœurs (8 sur 16 ; avec 4, le texte définitif
-/// des sous-titres arrive 0,3 s plus tard, et 16 est bien plus lent).
-pub fn cohere_threads() -> i32 {
+/// Plus de fils de calcul que de cœurs libres s'attendent les uns les autres :
+/// plusieurs fois plus lent.
+fn half_the_cores() -> i32 {
     std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).max(1) as i32)
 }
 
-/// Fils du Nano : il tourne en même temps que le 2B.
-pub const NANO_THREADS: i32 = 4;
+/// Fils de Cohere (8 sur 16 cœurs ; avec 4, le texte définitif des sous-titres
+/// arrive 0,3 s plus tard, et 16 est bien plus lent).
+pub fn cohere_threads() -> i32 {
+    half_the_cores()
+}
+
+/// Fils du Nano, qui tourne en même temps que le 2B : au-delà de 4, il ne gagne
+/// presque plus rien ; sur 4 cœurs, 4 le rendent près de cinq fois plus lent
+/// que 2.
+pub fn nano_threads() -> i32 {
+    half_the_cores().min(4)
+}
 
 struct Job {
     samples: Vec<f32>,
