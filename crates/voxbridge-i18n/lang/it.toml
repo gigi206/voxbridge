@@ -1445,12 +1445,12 @@ unreadable_answer_from_the_service = "risposta illeggibile dal servizio"
 [settings]
 configuration_folder_not_found = "cartella di configurazione non trovata"
 settings_written_by_a_newer_version = "Impostazioni scritte da una versione più recente di voxbridge: lette, ma nessuna modifica verrà salvata."
-written_by_a_newer_version_of = "{NEW} scritto da una versione più recente di voxbridge, illeggibile qui ({why}): impostazioni riprese da {OLD}, file lasciato com'è; nessuna modifica verrà salvata."
+written_by_a_newer_version_of = "{NEW} scritto da una versione più recente di voxbridge, illeggibile qui ({why}): {instead}, file lasciato com'è; nessuna modifica verrà salvata."
 old_file_kept_in = "vecchio file conservato in {backup}"
 old_file_not_set_aside = "vecchio file non messo da parte ({e}): nessuna modifica verrà salvata"
 unreadable_settings_not_saved = "{NEW} illeggibile e non messo da parte: non viene salvato nulla, per non sovrascriverlo"
 file_left_as_is = "file lasciato com'è"
-unreadable_settings_taken_from_2 = "{NEW} illeggibile ({why}): impostazioni riprese da {OLD}; {kept}"
+unreadable_settings_taken_from_2 = "{NEW} illeggibile ({why}): {instead}; {kept}"
 unreadable_default_settings = "{OLD} illeggibile ({e}): impostazioni predefinite"
 unreadable_default_settings_file_left_as = "{OLD} illeggibile ({why}): impostazioni predefinite, file lasciato com'è"
 my_translated_voice = "la mia voce tradotta"
@@ -1465,6 +1465,8 @@ profiles_written_by_a_newer_version = "profili scritti da una versione più rece
 unreadable_profiles_cant_be_changed_file = "{PROFILES} illeggibile ({why}): i profili non si possono modificare, file lasciato com'è"
 profile_already_active = "profilo già attivo"
 profile_not_found = "profilo «{to}» non trovato"
+taken_from_old = "impostazioni riprese da {OLD}"
+default_settings = "impostazioni predefinite"
 
 [subtitles_lane]
 speakers_not_told_apart = "{e}: interlocutori non distinti"

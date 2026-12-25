@@ -1445,12 +1445,12 @@ unreadable_answer_from_the_service = "unreadable answer from the service"
 [settings]
 configuration_folder_not_found = "configuration folder not found"
 settings_written_by_a_newer_version = "Settings written by a newer version of voxbridge: read, but no change will be saved."
-written_by_a_newer_version_of = "{NEW} written by a newer version of voxbridge, unreadable here ({why}): settings taken from {OLD}, file left as is; no change will be saved."
+written_by_a_newer_version_of = "{NEW} written by a newer version of voxbridge, unreadable here ({why}): {instead}, file left as is; no change will be saved."
 old_file_kept_in = "old file kept in {backup}"
 old_file_not_set_aside = "old file not set aside ({e}): no change will be saved"
 unreadable_settings_not_saved = "{NEW} unreadable and not set aside: nothing is saved, so as not to overwrite it"
 file_left_as_is = "file left as is"
-unreadable_settings_taken_from_2 = "{NEW} unreadable ({why}): settings taken from {OLD}; {kept}"
+unreadable_settings_taken_from_2 = "{NEW} unreadable ({why}): {instead}; {kept}"
 unreadable_default_settings = "{OLD} unreadable ({e}): default settings"
 unreadable_default_settings_file_left_as = "{OLD} unreadable ({why}): default settings, file left as is"
 my_translated_voice = "my translated voice"
@@ -1465,6 +1465,8 @@ profiles_written_by_a_newer_version = "profiles written by a newer version of vo
 unreadable_profiles_cant_be_changed_file = "{PROFILES} unreadable ({why}): profiles can't be changed, file left as is"
 profile_already_active = "profile already active"
 profile_not_found = "profile “{to}” not found"
+taken_from_old = "settings taken from {OLD}"
+default_settings = "default settings"
 
 [subtitles_lane]
 speakers_not_told_apart = "{e}: speakers not told apart"

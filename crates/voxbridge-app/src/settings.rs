@@ -100,7 +100,7 @@ impl Stored {
 
 /// Réglages au lancement de l'interface, et un avertissement s'il y a lieu.
 /// Un `settings.toml` illisible est mis de côté (`settings.toml.bak`) et
-/// les réglages repris de `config.toml`.
+/// les réglages repris de `config.toml` s'il y en a un.
 pub fn load() -> (Live, Stored, Option<String>) {
     match config_dir() {
         Some(dir) => load_from(&dir, true),
@@ -145,7 +145,7 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
     let settings = match std::fs::read_to_string(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => migrate(dir, &mut warnings),
         Err(e) => {
-            left_unread = keep_unreadable(&path, set_aside, &e.to_string(), &mut warnings);
+            left_unread = keep_unreadable(dir, set_aside, &e.to_string(), &mut warnings);
             migrate(dir, &mut warnings)
         }
         Ok(text) => match file::from_text(&text) {
@@ -158,7 +158,7 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
             // Ce qu'une version plus récente a écrit ne se lit pas ici : le
             // fichier reste à elle, rien ne s'y enregistre.
             Err(e) if file::written_version(&text).is_some_and(|v| v > file::VERSION) => {
-                let why = e.message();
+                let (why, instead) = (e.message(), instead(dir));
                 warnings.push(tr!("settings.written_by_a_newer_version_of"));
                 Settings {
                     version: file::written_version(&text).unwrap_or(file::VERSION),
@@ -166,7 +166,7 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
                 }
             }
             Err(e) => {
-                left_unread = keep_unreadable(&path, set_aside, e.message(), &mut warnings);
+                left_unread = keep_unreadable(dir, set_aside, e.message(), &mut warnings);
                 migrate(dir, &mut warnings)
             }
         },
@@ -192,9 +192,10 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
 /// Un `settings.toml` qui ne se lit pas : mis de côté si `set_aside`, sans
 /// écraser une copie précédente, et dit dans `warnings`. Vrai : il est resté
 /// en place, rien ne doit s'écrire par-dessus.
-fn keep_unreadable(path: &Path, set_aside: bool, why: &str, warnings: &mut Vec<String>) -> bool {
+fn keep_unreadable(dir: &Path, set_aside: bool, why: &str, warnings: &mut Vec<String>) -> bool {
+    let path = dir.join(NEW);
     let (kept, left) = if set_aside {
-        match free_backup(path).and_then(|to| std::fs::rename(path, &to).map(|()| to)) {
+        match free_backup(&path).and_then(|to| std::fs::rename(&path, &to).map(|()| to)) {
             Ok(to) => {
                 let backup = to.display();
                 (tr!("settings.old_file_kept_in"), false)
@@ -204,8 +205,18 @@ fn keep_unreadable(path: &Path, set_aside: bool, why: &str, warnings: &mut Vec<S
     } else {
         (tr!("settings.file_left_as_is").to_owned(), true)
     };
+    let instead = instead(dir);
     warnings.push(tr!("settings.unreadable_settings_taken_from_2"));
     left
+}
+
+/// Les réglages qui servent à la place des illisibles ([`migrate`]).
+fn instead(dir: &Path) -> String {
+    if dir.join(OLD).exists() {
+        tr!("settings.taken_from_old")
+    } else {
+        tr!("settings.default_settings").to_owned()
+    }
 }
 
 /// `settings.toml.bak`, puis `.bak2`… : le premier nom libre.
@@ -778,11 +789,25 @@ mod tests {
         assert_eq!(live.cfg, old_config());
         let warning = warning.unwrap();
         assert!(warning.contains("settings.toml.bak"), "{warning}");
+        assert!(warning.contains("repris de config.toml"), "{warning}");
         assert_eq!(names(&dir), ["config.toml", "settings.toml.bak"]);
         assert_eq!(
             std::fs::read_to_string(dir.join("settings.toml.bak")).unwrap(),
             "[outgoing\nmic = 3"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Sans l'ancien fichier, ce sont les réglages par défaut, et c'est dit.
+    #[test]
+    fn unreadable_settings_alone_fall_back_to_the_defaults() {
+        let dir = temp_dir("settings-illisible-seul");
+        std::fs::write(dir.join(NEW), "[outgoing\nmic = 3").unwrap();
+        let (live, _, warning) = load_from(&dir, true);
+        assert_eq!(live.cfg, AppConfig::default());
+        let warning = warning.unwrap();
+        assert!(warning.contains("réglages par défaut"), "{warning}");
+        assert!(!warning.contains(OLD), "{warning}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
