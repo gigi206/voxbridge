@@ -1,6 +1,6 @@
 [package]
 name = "voxbridge-pocket"
-description = "Voix locale Pocket TTS de voxbridge (français, CPU)"
+description = "Voix locale Pocket TTS de voxbridge (CPU)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

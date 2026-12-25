@@ -1225,7 +1225,6 @@ keep_headphones_on_the_other_peoples = "No te quites los auriculares: las voces 
 
 [welcome_page]
 it_cant_move_to_this_computer = "Tal como está configurada, no puede pasar a este equipo."
-this_computer_would_need_a_bigger = "{stage}: en este equipo haría falta una tarjeta gráfica NVIDIA con suficiente memoria."
 these_languages_arent_available_on_this = "{stage}: estos idiomas no están disponibles en este equipo."
 no_engine_runs_on_this_computer = "{stage}: ningún motor funciona en este equipo para esto."
 welcome_to_voxbridge = "Te damos la bienvenida a voxbridge"
@@ -1718,8 +1717,8 @@ pocket_voice_failed = "voz Pocket: {e}"
 [sherpa_asr]
 resampler_unavailable = "remuestreador no disponible"
 this_model_needs_a_processor_with = "este modelo requiere un procesador con AVX2"
-unreadable_speech_detector = "detector de voz ilegible: {model}. Elimínelo y vuelva a descargarlo en «Modelos y servicios»."
-nemotron_unreadable = "no se puede leer Nemotron en {dir}. Elimínelo y vuelva a descargarlo en «Modelos y servicios»."
+unreadable_speech_detector = "detector de voz ilegible: {model}. Elimínalo y vuelve a descargarlo en «Modelos y servicios»."
+nemotron_unreadable = "no se puede leer Nemotron en {dir}. Elimínalo y vuelve a descargarlo en «Modelos y servicios»."
 cohere_unreadable = "no se puede leer Cohere ({file}): {e}"
 
 [sherpa_diarize]
@@ -1727,10 +1726,10 @@ graphics_card_unavailable_voices_told_apart = "tarjeta gráfica no disponible ({
 
 [sherpa_piper]
 local_speech_synthesis_failed = "ha fallado la síntesis de voz local"
-voice_unreadable = "no se puede leer la voz local en {dir}. Elimínela y vuelva a descargarla en «Modelos y servicios»."
+voice_unreadable = "no se puede leer la voz local en {dir}. Elimínala y vuelve a descargarla en «Modelos y servicios»."
 
 [sherpa_speakers]
-unreadable_voice_print_model = "modelo de huella de voz ilegible: {model}. Elimínelo y vuelva a descargarlo en «Modelos y servicios»."
+unreadable_voice_print_model = "modelo de huella de voz ilegible: {model}. Elimínalo y vuelve a descargarlo en «Modelos y servicios»."
 
 [sherpa_stt]
 cohere_stopped = "Cohere detenido"

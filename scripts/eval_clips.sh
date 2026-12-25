@@ -11,7 +11,11 @@ mkdir -p samples/eval/src
 cd samples/eval
 
 download() {
-    [[ -s src/$1.mp3 ]] || curl -sSL --max-time 300 -o "src/$1.mp3" "$2"
+    # Sous un nom provisoire : une page d'erreur ou un fichier coupé ne passe
+    # pas pour l'extrait.
+    [[ -s src/$1.mp3 ]] && return
+    curl -fsSL --max-time 300 -o "src/$1.mp3.part" "$2"
+    mv "src/$1.mp3.part" "src/$1.mp3"
 }
 download belle_01 https://archive.org/download/labelleetlabete_ezwa_1004_librivox/labelleetlabete_01_villeneuve_64kb.mp3
 download canadiens_01 https://archive.org/download/les_anciens_canadiens_2203_librivox/ancienscanadiens_01_gaspe_64kb.mp3

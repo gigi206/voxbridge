@@ -36,8 +36,9 @@ wait_ready() {
 BEFORE="$(pactl get-default-sink) | $(pactl get-default-source)"
 MODULES=()
 APP_PID=""
+VB=""
 cleanup() {
-    pkill -INT -f "^${VB_BIN:-./target/release/voxbridge} incoming" 2>/dev/null || true
+    [[ -n $VB ]] && kill -INT "$VB" 2>/dev/null || true
     sleep 1
     [[ -n $APP_PID ]] && kill "$APP_PID" 2>/dev/null || true
     for m in "${MODULES[@]}"; do pactl unload-module "$m" 2>/dev/null || true; done
@@ -64,6 +65,7 @@ wait_ready "$LOG1"
 sleep 3
 echo "pendant : $(app_sink) | fichier d'état : $(state_file)"
 kill -INT "$VB"; wait "$VB" || true
+VB=""
 sleep 1
 echo "après arrêt normal : $(app_sink) | métadonnées target.* : $(stale_targets) | fichier d'état : $(state_file)"
 
@@ -75,6 +77,7 @@ wait_ready "$LOG2"
 sleep 3
 echo "pendant : $(app_sink)"
 kill -9 "$VB"; wait "$VB" 2>/dev/null || true
+VB=""
 sleep 1
 echo "après kill -9 : $(app_sink) | métadonnées target.* : $(stale_targets) | fichier d'état : $(state_file)"
 LOG3=$OUT_DIR/recovery_3.log

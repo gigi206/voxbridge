@@ -310,6 +310,8 @@ pub fn switch(activity: Activity, chain: &Chain, slot: Slot, on: bool) -> (Chain
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotLocal {
     pub slot: Slot,
+    /// Le moteur local refusé, et pourquoi.
+    pub engine: Option<EngineId>,
     pub local: Option<Availability>,
 }
 
@@ -358,6 +360,7 @@ pub fn keep_local(
             None => {
                 return Err(NotLocal {
                     slot,
+                    engine: local.first().map(|o| o.pick.engine.clone()),
                     local: local.first().map(|o| o.availability.clone()),
                 });
             }
@@ -379,6 +382,7 @@ pub fn keep_local(
         if !step.slot.is_assistant() && !(here(step.slot, &step.pick) && local) {
             return Err(NotLocal {
                 slot: step.slot,
+                engine: None,
                 local: None,
             });
         }

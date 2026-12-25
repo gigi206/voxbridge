@@ -966,10 +966,7 @@ struct AskArgs {
     out: PathBuf,
 }
 
-/// Texte de la réplique de l'interlocuteur disponible à l'instant `at` :
-/// le définitif s'il est déjà là, sinon le dernier partiel. Les partiels du
-/// journal sont tronqués (50 derniers caractères) : le début vient du texte
-/// définitif, `exact` dit si la fin affichée y correspond.
+/// Réplique du journal : ses partiels datés, puis son texte définitif.
 struct Segment {
     finals_at: f64,
     final_text: String,
@@ -1019,6 +1016,9 @@ fn segments(path: &Path) -> Result<Vec<Segment>> {
     Ok(out.into_values().collect())
 }
 
+/// Texte de la réplique disponible à l'instant `at` : le définitif s'il est
+/// déjà là, sinon le dernier partiel. Les partiels du journal sont tronqués
+/// (50 derniers caractères) : le début vient du texte définitif.
 /// (texte, nature : « définitif » | « partiel » | « partiel approx. » | « rien »).
 fn available(seg: &Segment, at: f64) -> (String, &'static str) {
     if seg.finals_at <= at {

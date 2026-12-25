@@ -66,9 +66,12 @@ Code source et construction : https://github.com/AppImage/type2-runtime
 
 Téléchargés à la demande, absents de l'AppImage :
 
-- Pocket TTS (Kyutai), petit modèle français : dépôt sous CC-BY 4.0 ; l'origine de
-  l'enregistrement de sa voix « Estelle » n'y est pas précisée
+- Pocket TTS (Kyutai), modèles de ses langues et leurs voix, vérifié le 2026-12-25 :
+  dépôt sous CC-BY 4.0 ; l'origine de l'enregistrement de sa voix « Estelle » n'y est pas
+  précisée ; les autres voix ont chacune leur licence, selon leur jeu d'enregistrements
+  (dont Expresso et EARS, réservés à un usage non commercial)
   https://huggingface.co/kyutai/pocket-tts-without-voice-cloning
+  https://huggingface.co/kyutai/tts-voices
 
 - voix Piper fr_FR « siwis » (medium) : données SIWIS, CC-BY 4.0
   https://datashare.is.ed.ac.uk/handle/10283/2353
@@ -87,6 +90,8 @@ Téléchargés à la demande, absents de l'AppImage :
 - Cohere Transcribe 2.0 Nano, GGUF Q8_0 du même auteur, vérifié le 2026-12-17 :
   Apache-2.0  https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
   https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf
+- Hy-MT3 1.8B (Tencent), GGUF de son auteur, vérifié le 2026-12-25 : Apache-2.0
+  https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF
 - empreinte de voix (export sherpa-onnx, release speaker-recongition-models), vérifié le 2026-10-19 :
   - NeMo TitaNet small (NVIDIA) : licence de NeMo Toolkit, Apache-2.0
     https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small

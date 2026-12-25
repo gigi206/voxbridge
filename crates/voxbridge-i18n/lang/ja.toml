@@ -1227,7 +1227,6 @@ keep_headphones_on_the_other_peoples = "ヘッドホンを着けてください�
 
 [welcome_page]
 it_cant_move_to_this_computer = "現在の設定のままでは、このパソコンに移せません。"
-this_computer_would_need_a_bigger = "{stage}：このパソコンには、十分な容量のNVIDIAグラフィックカードが必要です。"
 these_languages_arent_available_on_this = "{stage}：このパソコンではこれらの言語を使えません。"
 no_engine_runs_on_this_computer = "{stage}：このパソコンで動くエンジンがありません。"
 welcome_to_voxbridge = "voxbridgeへようこそ"

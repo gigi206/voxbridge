@@ -1,6 +1,6 @@
 [package]
 name = "voxbridge-i18n"
-description = "Langue des messages de voxbridge (français, anglais, chinois)"
+description = "Langue des messages de voxbridge"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

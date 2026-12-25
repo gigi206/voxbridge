@@ -833,6 +833,7 @@ fn going_local_without_a_card_keeps_the_app_online() {
             Activity::AppAudio,
             NotLocal {
                 slot: Slot::Translate,
+                engine: Some(EngineId::HyMt3),
                 local: Some(Availability::Gpu),
             }
         )]

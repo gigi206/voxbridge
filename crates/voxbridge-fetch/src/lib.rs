@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use voxbridge_i18n::{colon, net_reason, number, tr};
+use voxbridge_i18n::{colon, io_reason, net_reason, number, tr};
 
 /// Fichier attendu : nom (relatif au dossier), taille en octets, SHA-256.
 pub type PinnedFile = (&'static str, u64, &'static str);
@@ -102,14 +102,45 @@ pub fn free_space(path: &Path) -> Result<u64, String> {
         .ancestors()
         .find(|p| p.exists())
         .ok_or_else(|| tr!("fetch.no_existing_folder"))?;
-    let stat = rustix::fs::statvfs(existing).map_err(|e| e.to_string())?;
+    let stat = rustix::fs::statvfs(existing).map_err(|e| disk(e.into()))?;
     Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
+/// Pourquoi le disque refuse, dans la langue en service.
+fn disk(e: io::Error) -> String {
+    io_reason(&e)
+}
+
+/// Pourquoi une requête n'a pas abouti, en clair (le texte du système pour
+/// les causes rares).
+pub fn network_cause(e: &ureq::Error) -> String {
+    match e {
+        ureq::Error::Io(e) => net_reason(e),
+        ureq::Error::Timeout(_) => tr!("i18n.no_answer").into(),
+        ureq::Error::HostNotFound => tr!("i18n.host_not_found").into(),
+        ureq::Error::ConnectionFailed => tr!("i18n.connection_refused").into(),
+        ureq::Error::BodyExceedsLimit(_) => tr!("i18n.answer_too_large").into(),
+        ureq::Error::StatusCode(code) => tr!("fetch.http_refusal"),
+        e => tr!("i18n.network_error"),
+    }
+}
+
+/// Comme [`network_cause`], pour une erreur de lecture du corps : celle de
+/// la bibliothèque HTTP y arrive enveloppée.
+pub fn read_cause(e: &io::Error) -> String {
+    match e.get_ref().and_then(|i| i.downcast_ref::<ureq::Error>()) {
+        Some(inner) => network_cause(inner),
+        None => net_reason(e),
+    }
 }
 
 /// Refuse une installation qui écrirait `needed` octets dans `dir` sans
 /// laisser [`SPACE_MARGIN`] libres.
 pub fn check_space(dir: &Path, needed: u64) -> Result<(), String> {
-    let free = free_space(dir)?;
+    enough(free_space(dir)?, needed)
+}
+
+fn enough(free: u64, needed: u64) -> Result<(), String> {
     let wanted = needed.saturating_add(SPACE_MARGIN);
     if wanted > free {
         let (wanted, free) = (human_size(wanted), human_size(free));
@@ -161,14 +192,14 @@ pub fn remove_install(dir: &Path) -> Result<u64, String> {
         Ok(lock) => lock,
         // Dossier parent absent : rien d'installé.
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(disk(e)),
     };
     lock.try_lock().map_err(|_| busy_here())?;
     let partial = sibling(dir, "partial");
     let freed = removable_size(dir);
     for d in [dir, partial.as_path()] {
         if d.exists() {
-            std::fs::remove_dir_all(d).map_err(|e| e.to_string())?;
+            std::fs::remove_dir_all(d).map_err(disk)?;
         }
     }
     drop(lock);
@@ -205,7 +236,7 @@ pub fn add_file(
         let dir = dir.display();
         return Err(tr!("fetch.incomplete"));
     }
-    let lock = File::create(sibling(dir, "lock")).map_err(|e| e.to_string())?;
+    let lock = File::create(sibling(dir, "lock")).map_err(disk)?;
     lock.try_lock().map_err(|_| busy_elsewhere())?;
     if is_complete(dir, &[file]) {
         return Ok(());
@@ -223,10 +254,8 @@ pub fn add_file(
     .inspect_err(|_| {
         let _ = std::fs::remove_file(&partial);
     })?;
-    std::fs::rename(&partial, &target).map_err(|e| e.to_string())?;
-    File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| e.to_string())
+    std::fs::rename(&partial, &target).map_err(disk)?;
+    File::open(dir).and_then(|d| d.sync_all()).map_err(disk)
 }
 
 /// Retire un fichier ajouté par [`add_file`], sous le verrou des
@@ -235,7 +264,7 @@ pub fn remove_file(dir: &Path, name: &str) -> Result<u64, String> {
     let lock = match File::create(sibling(dir, "lock")) {
         Ok(lock) => lock,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(disk(e)),
     };
     lock.try_lock().map_err(|_| busy_here())?;
     let path = dir.join(name);
@@ -243,7 +272,7 @@ pub fn remove_file(dir: &Path, name: &str) -> Result<u64, String> {
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(size),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(disk(e)),
     }
 }
 
@@ -271,10 +300,10 @@ pub fn install(
         return Ok(());
     }
     let parent = dir.parent().ok_or_else(bad_destination)?;
-    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(parent).map_err(disk)?;
     // Un seul téléchargement à la fois (interface et `download-weights`) :
     // verrou libéré à la fin de cette fonction, même en cas d'erreur.
-    let lock = File::create(sibling(dir, "lock")).map_err(|e| e.to_string())?;
+    let lock = File::create(sibling(dir, "lock")).map_err(disk)?;
     lock.try_lock().map_err(|_| busy_elsewhere())?;
     if is_complete(dir, files) {
         return Ok(());
@@ -303,9 +332,9 @@ pub fn install(
             let (dir, partial) = (dir.display(), partial.display());
             return Err(tr!("fetch.incomplete_and_present_delete_one_of"));
         }
-        std::fs::rename(dir, &partial).map_err(|e| e.to_string())?;
+        std::fs::rename(dir, &partial).map_err(disk)?;
     }
-    std::fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&partial).map_err(disk)?;
     let total: u64 = files.iter().map(|(_, size, _)| size).sum();
     let mut done_before = 0u64;
     for &(name, size, sha256) in files {
@@ -341,11 +370,9 @@ pub fn install(
             total,
         });
     }
-    std::fs::rename(&partial, dir).map_err(|e| e.to_string())?;
+    std::fs::rename(&partial, dir).map_err(disk)?;
     // Le renommage lui-même doit survivre à une coupure de courant.
-    File::open(parent)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| e.to_string())
+    File::open(parent).and_then(|d| d.sync_all()).map_err(disk)
 }
 
 /// Archive `.tar.bz2` (ou `.tar.gz`, d'après son nom) épinglée, extraite
@@ -409,30 +436,30 @@ pub fn install_archive_with(
         return Ok(());
     }
     let parent = dir.parent().ok_or_else(bad_destination)?;
-    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let lock = File::create(sibling(dir, "lock")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(parent).map_err(disk)?;
+    let lock = File::create(sibling(dir, "lock")).map_err(disk)?;
     lock.try_lock().map_err(|_| busy_elsewhere())?;
     if is_complete(dir, archive.check) {
         return Ok(());
     }
     // Contenu extrait incomplet : on l'extrait de nouveau.
     if dir.exists() {
-        std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+        std::fs::remove_dir_all(dir).map_err(disk)?;
     }
     let partial = sibling(dir, "partial");
     let (name, size, sha256) = archive.file;
     let archive_path = partial.join(name);
     // Seule l'archive (entière ou commencée) d'un essai précédent est gardée.
     if partial.exists() {
-        for entry in std::fs::read_dir(&partial).map_err(|e| e.to_string())? {
-            let path = entry.map_err(|e| e.to_string())?.path();
+        for entry in std::fs::read_dir(&partial).map_err(disk)? {
+            let path = entry.map_err(disk)?.path();
             if path != archive_path {
                 let removed = if path.is_dir() {
                     std::fs::remove_dir_all(&path)
                 } else {
                     std::fs::remove_file(&path)
                 };
-                removed.map_err(|e| e.to_string())?;
+                removed.map_err(disk)?;
             }
         }
     }
@@ -444,7 +471,7 @@ pub fn install_archive_with(
         size - resumable(&archive_path, size)
     };
     check_space(parent, to_fetch + archive.installed)?;
-    std::fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&partial).map_err(disk)?;
     let present = archive_path.metadata().is_ok_and(|m| m.len() == size)
         && file_sha256(&archive_path)? == sha256;
     if !present {
@@ -463,14 +490,15 @@ pub fn install_archive_with(
     });
     extract(&archive_path, archive.root, &partial, cancel)?;
     finish(&partial, &mut on_progress)?;
-    std::fs::remove_file(&archive_path).map_err(|e| e.to_string())?;
+    // Écrits pour de bon avant de retirer l'archive dont ils viennent.
+    let written = File::open(&partial).map_err(disk)?;
+    rustix::fs::syncfs(written).map_err(|e| disk(e.into()))?;
+    std::fs::remove_file(&archive_path).map_err(disk)?;
     if !is_complete(&partial, archive.check) {
         return Err(tr!("fetch.expected_files_missing_after_extraction"));
     }
-    std::fs::rename(&partial, dir).map_err(|e| e.to_string())?;
-    File::open(parent)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| e.to_string())
+    std::fs::rename(&partial, dir).map_err(disk)?;
+    File::open(parent).and_then(|d| d.sync_all()).map_err(disk)
 }
 
 /// Extrait le contenu du dossier `root` de l'archive dans `dest`. Seuls les
@@ -478,20 +506,20 @@ pub fn install_archive_with(
 /// sont acceptés, sous `root` et sans `..` ; un fichier exécutable dans
 /// l'archive le reste.
 fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), String> {
-    let file = io::BufReader::new(File::open(archive).map_err(|e| e.to_string())?);
+    let file = io::BufReader::new(File::open(archive).map_err(disk)?);
     let decoder: Box<dyn Read> = if archive.to_string_lossy().ends_with(".tar.gz") {
         Box::new(flate2::read::GzDecoder::new(file))
     } else {
         Box::new(bzip2::read::BzDecoder::new(file))
     };
     let mut tar = tar::Archive::new(decoder);
-    let entries = tar.entries().map_err(|e| e.to_string())?;
+    let entries = tar.entries().map_err(disk)?;
     for entry in entries {
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
         let mut entry = entry.map_err(|e| tr!("fetch.unreadable_archive"))?;
-        let path = entry.path().map_err(|e| e.to_string())?.into_owned();
+        let path = entry.path().map_err(disk)?.into_owned();
         let kind = entry.header().entry_type();
         if kind.is_pax_global_extensions() {
             continue;
@@ -501,23 +529,24 @@ fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Resu
         };
         let target = dest.join(&relative);
         if kind.is_dir() {
-            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&target).map_err(disk)?;
         } else if kind.is_file() {
             if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(parent).map_err(disk)?;
             }
-            let mut out = File::create(&target).map_err(|e| e.to_string())?;
-            io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            check_space(dest, entry.size())?;
+            let mut out = File::create(&target).map_err(disk)?;
+            io::copy(&mut entry, &mut out).map_err(disk)?;
             if entry.header().mode().is_ok_and(|m| m & 0o111 != 0) {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))
-                    .map_err(|e| e.to_string())?;
+                    .map_err(disk)?;
             }
         } else if kind.is_symlink() {
             // `libllama.so.0` → `libllama.so.0.7.0` : jamais hors du dossier.
             let link = entry
                 .link_name()
-                .map_err(|e| e.to_string())?
+                .map_err(disk)?
                 .filter(|l| plain_name(l))
                 .ok_or_else(|| {
                     let path = path.display();
@@ -525,12 +554,12 @@ fn extract(archive: &Path, root: &str, dest: &Path, cancel: &AtomicBool) -> Resu
                 })?
                 .into_owned();
             if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(parent).map_err(disk)?;
             }
             if target.symlink_metadata().is_ok() {
-                std::fs::remove_file(&target).map_err(|e| e.to_string())?;
+                std::fs::remove_file(&target).map_err(disk)?;
             }
-            std::os::unix::fs::symlink(&link, &target).map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(&link, &target).map_err(disk)?;
         } else {
             let path = path.display();
             return Err(tr!("fetch.entry_type_refused_in_the_archive"));
@@ -586,6 +615,9 @@ pub struct FetchLimits {
     pub max_stalls: u32,
     /// Pause avant un nouvel essai sans aucun octet reçu, doublée à chacun.
     pub stall_pause: Duration,
+    /// Place libre, regardée avant chaque tranche : d'autres téléchargements
+    /// (ou programmes) remplissent le même disque.
+    pub free: fn(&Path) -> Result<u64, String>,
 }
 
 impl FetchLimits {
@@ -597,6 +629,7 @@ impl FetchLimits {
         // Une coupure du réseau d'une demi-minute passe.
         max_stalls: 5,
         stall_pause: Duration::from_secs(2),
+        free: free_space,
     };
 }
 
@@ -607,8 +640,10 @@ pub fn cancelled() -> String {
 
 enum RangeError {
     Cancelled,
-    /// Inutile de réessayer (refus du serveur, disque).
+    /// Le serveur refuse : inutile de réessayer.
     Fatal(String),
+    /// Le disque refuse.
+    Disk(String),
     /// Délai dépassé, connexion coupée : on reprend où on en est.
     Transient(String),
 }
@@ -647,10 +682,11 @@ pub fn fetch(
             let _ = std::fs::remove_file(path);
             File::create(path)
         }
-        .map_err(|e| e.to_string())?;
+        .map_err(disk)?;
         let mut stalls = 0;
         while written < size {
             let start = written;
+            enough((limits.free)(path)?, size - start)?;
             let end = size.min(start + limits.chunk);
             let mut sink = |data: &[u8]| -> io::Result<()> {
                 file.write_all(data)?;
@@ -663,6 +699,7 @@ pub fn fetch(
                 Ok(()) => stalls = 0,
                 Err(RangeError::Cancelled) => return Err(cancelled()),
                 Err(RangeError::Fatal(e)) => return Err(format!("{url}{}{e}", colon())),
+                Err(RangeError::Disk(e)) => return Err(e),
                 // Progrès malgré l'interruption : reprise immédiate.
                 Err(RangeError::Transient(_)) if written > start => stalls = 0,
                 Err(RangeError::Transient(e)) => {
@@ -677,7 +714,7 @@ pub fn fetch(
                 return Err(cancelled());
             }
         }
-        file.sync_all().map_err(|e| e.to_string())?;
+        file.sync_all().map_err(disk)?;
         let got = hex(&hasher.finalize());
         if got == sha256 {
             return Ok(());
@@ -709,13 +746,13 @@ fn hash_into(
     buf: &mut [u8],
     cancel: &AtomicBool,
 ) -> Result<u64, String> {
-    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut file = File::open(path).map_err(disk)?;
     let mut read = 0;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
-        let n = file.read(buf).map_err(|e| e.to_string())?;
+        let n = file.read(buf).map_err(disk)?;
         if n == 0 {
             return Ok(read);
         }
@@ -747,8 +784,7 @@ fn read_range(
         {
             return Err(RangeError::Fatal(tr!("fetch.http_refusal")));
         }
-        Err(ureq::Error::Io(e)) => return Err(RangeError::Transient(net_reason(&e))),
-        Err(e) => return Err(RangeError::Transient(e.to_string())),
+        Err(e) => return Err(RangeError::Transient(network_cause(&e))),
     };
     if response.status() != 206 {
         let status = response.status().as_u16();
@@ -771,11 +807,11 @@ fn read_range(
         }
         let n = reader
             .read(buf)
-            .map_err(|e| RangeError::Transient(net_reason(&e)))?;
+            .map_err(|e| RangeError::Transient(read_cause(&e)))?;
         if n == 0 {
             break;
         }
-        sink(&buf[..n]).map_err(|e| RangeError::Fatal(e.to_string()))?;
+        sink(&buf[..n]).map_err(|e| RangeError::Disk(disk(e)))?;
         received += n as u64;
     }
     // Corps plus court qu'annoncé : une connexion coupée, dite comme telle.
@@ -957,6 +993,7 @@ mod tests {
         body: Duration::from_millis(300),
         max_stalls: 3,
         stall_pause: Duration::ZERO,
+        free: |_| Ok(u64::MAX),
     };
 
     fn pattern(len: usize) -> Vec<u8> {
@@ -1116,8 +1153,38 @@ mod tests {
             fetch_from(&server, &data, &dir.join("f"), &AtomicBool::new(false));
         let error = result.unwrap_err();
         assert!(error.contains("3 essais sans réponse"), "{error}");
+        assert!(error.contains(tr!("i18n.no_answer")), "{error}");
+        assert!(!error.contains("timeout"), "{error}");
         assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Le disque se remplit pendant le téléchargement : il s'arrête, le dit,
+    /// et garde ce qui est écrit.
+    #[test]
+    fn a_disk_filling_up_stops_the_download() {
+        /// Large tant que le fichier est vide, puis juste sous la marge.
+        fn filling(path: &Path) -> Result<u64, String> {
+            let written = path.metadata().map_or(0, |m| m.len());
+            Ok(if written == 0 {
+                SPACE_MARGIN * 2
+            } else {
+                SPACE_MARGIN
+            })
+        }
+        let path = test_dir("disque plein").join("f");
+        let data = pattern(100_000);
+        let server = serve(vec![("f", data.clone())], Serve::Ranges);
+        let limits = FetchLimits {
+            free: filling,
+            ..TEST_LIMITS
+        };
+        let url = format!("{}/f", server.base);
+        let sha = hex(&Sha256::digest(&data));
+        let go = AtomicBool::new(false);
+        let said = fetch(&url, &path, 100_000, &sha, &go, limits, |_| {}).unwrap_err();
+        assert!(said.contains("place insuffisante"), "{said}");
+        assert_eq!(path.metadata().unwrap().len(), TEST_LIMITS.chunk);
     }
 
     #[test]
@@ -1485,10 +1552,7 @@ mod tests {
         // Étape oubliée : dossier refusé.
         assert!(run(&|_| Ok(())).is_err());
         assert!(!dir.exists());
-        run(&|partial| {
-            std::fs::write(partial.join("model.onnx"), b"abc").map_err(|e| e.to_string())
-        })
-        .unwrap();
+        run(&|partial| std::fs::write(partial.join("model.onnx"), b"abc").map_err(disk)).unwrap();
         assert!(is_complete(&dir, archive.check));
         std::fs::remove_dir_all(root_dir).unwrap();
     }

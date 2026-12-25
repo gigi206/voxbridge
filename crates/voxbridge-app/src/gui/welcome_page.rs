@@ -7,12 +7,13 @@
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use voxbridge_core::catalog::{self, Activity, Availability, NotLocal};
+use voxbridge_core::config::HibikiWeights;
 
 use super::VoxApp;
-use super::chain::{fetch_row, stage_name};
+use super::chain::{card_trouble, fetch_row, stage_name};
 use super::local_models::{Fetch, LocalModel};
 use super::shell::Page;
-use crate::i18n::{self, tr};
+use crate::i18n::{self, colon, tr};
 use crate::icons;
 use crate::kit::{self, Badge, Button};
 use crate::settings::Live;
@@ -91,14 +92,19 @@ fn activity_name(activity: Activity) -> (&'static str, &'static str) {
     }
 }
 
-/// Pourquoi une activité reste en ligne, en mots simples.
-fn stays_online(why: Option<&NotLocal>) -> String {
+/// Pourquoi une activité reste en ligne, en mots simples ; `hibiki` : les
+/// poids choisis, dont dépend la carte qu'il faut.
+fn stays_online(why: Option<&NotLocal>, hibiki: HibikiWeights) -> String {
     let Some(why) = why else {
         return tr!("welcome_page.it_cant_move_to_this_computer").to_owned();
     };
     let stage = stage_name(why.slot);
     match &why.local {
-        Some(Availability::Gpu) => tr!("welcome_page.this_computer_would_need_a_bigger"),
+        Some(Availability::Gpu) => {
+            let engine = why.engine.as_ref();
+            let reason = engine.and_then(|e| card_trouble(e, hibiki));
+            format!("{stage}{}{}", colon(), reason.unwrap_or_default())
+        }
         Some(Availability::Language) => tr!("welcome_page.these_languages_arent_available_on_this"),
         _ => tr!("welcome_page.no_engine_runs_on_this_computer"),
     }
@@ -467,7 +473,8 @@ impl VoxApp {
         let mut start: Option<Page> = None;
         let key = plan.key;
         // Hibiki n'est proposé que là où il tourne.
-        let hibiki = crate::flows::hibiki_fits(self.cfg.hibiki.weights).is_ok();
+        let weights = self.cfg.hibiki.weights;
+        let hibiki = crate::flows::hibiki_fits(weights).is_ok();
         let intro = if key {
             [
                 tr!("welcome_page.what_can_runs_here_the_rest"),
@@ -509,7 +516,10 @@ impl VoxApp {
                     }
                     (Some(_), None, why) => {
                         activity_row(ui, icon, name, End::Text(online.into(), online_color));
-                        note(ui, &stays_online(why.and_then(|(_, w)| w.as_ref())));
+                        note(
+                            ui,
+                            &stays_online(why.and_then(|(_, w)| w.as_ref()), weights),
+                        );
                     }
                     // L'assistant : aucun modèle de texte ne tourne ici.
                     (None, ..) if key => {

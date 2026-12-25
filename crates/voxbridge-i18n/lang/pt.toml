@@ -1225,7 +1225,6 @@ keep_headphones_on_the_other_peoples = "Fique com os fones: a voz das outras pes
 
 [welcome_page]
 it_cant_move_to_this_computer = "Do jeito que está configurada, ela não pode passar para este computador."
-this_computer_would_need_a_bigger = "{stage}: seria preciso uma placa de vídeo NVIDIA com memória suficiente neste computador."
 these_languages_arent_available_on_this = "{stage}: estes idiomas não estão disponíveis neste computador."
 no_engine_runs_on_this_computer = "{stage}: nenhum motor roda neste computador para isto."
 welcome_to_voxbridge = "Boas-vindas ao voxbridge"

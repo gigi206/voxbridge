@@ -1227,7 +1227,6 @@ keep_headphones_on_the_other_peoples = "请戴耳机：对方的声音不能再�
 
 [welcome_page]
 it_cant_move_to_this_computer = "按当前设置无法改为在本机运行。"
-this_computer_would_need_a_bigger = "{stage}：本机需要显存足够的 NVIDIA 显卡。"
 these_languages_arent_available_on_this = "{stage}：本机不支持这些语言。"
 no_engine_runs_on_this_computer = "{stage}：本机没有可用的引擎。"
 welcome_to_voxbridge = "欢迎使用 voxbridge"

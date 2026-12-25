@@ -5680,6 +5680,7 @@ dependencies = [
  "tracing-subscriber",
  "ureq 3.4.2",
  "voxbridge-core",
+ "voxbridge-fetch",
  "voxbridge-paths",
 ]
 

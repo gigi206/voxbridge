@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use voxbridge_core::i18n::{net_reason, tr};
 use voxbridge_core::offers;
+pub use voxbridge_fetch::{network_cause, read_cause};
 
 /// Délai de connexion et de réponse ; la réponse elle-même (un flux audio,
 /// par exemple) peut durer plusieurs minutes.
@@ -34,31 +34,9 @@ pub(crate) fn agent() -> ureq::Agent {
         .into()
 }
 
-/// Pourquoi la requête n'a pas abouti, en clair (le texte du système pour
-/// les causes rares).
-pub fn network_cause(e: &ureq::Error) -> String {
-    match e {
-        ureq::Error::Io(e) => net_reason(e),
-        ureq::Error::Timeout(_) => tr!("i18n.no_answer").into(),
-        ureq::Error::HostNotFound => tr!("i18n.host_not_found").into(),
-        ureq::Error::ConnectionFailed => tr!("i18n.connection_refused").into(),
-        ureq::Error::BodyExceedsLimit(_) => tr!("i18n.answer_too_large").into(),
-        e => tr!("i18n.network_error"),
-    }
-}
-
 /// Réponse d'un service au plus (audio d'un long passage compris) : au-delà,
 /// elle ne peut être que fausse, et la mémoire s'épuiserait.
 pub const MAX_ANSWER: u64 = 64 * 1024 * 1024;
-
-/// Comme [`network_cause`], pour une erreur de lecture du corps : celle de
-/// la bibliothèque HTTP y arrive enveloppée.
-pub fn read_cause(e: &std::io::Error) -> String {
-    match e.get_ref().and_then(|i| i.downcast_ref::<ureq::Error>()) {
-        Some(inner) => network_cause(inner),
-        None => net_reason(e),
-    }
-}
 
 /// Message d'un objet `error` de l'API, sinon l'objet entier.
 pub(crate) fn error_message(error: &Value) -> String {

@@ -24,7 +24,7 @@ use voxbridge_core::local_translation::{
 };
 use voxbridge_core::stt::SttEvent;
 use voxbridge_core::sync::LockExt as _;
-use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile};
+use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile, network_cause};
 
 use crate::assistant::{local_port, local_server};
 use crate::i18n::{self, tr};
@@ -777,7 +777,7 @@ impl Server {
                 "assistant_triage.something_else_listens_on_port"
             )));
         }
-        let down = |e: ureq::Error| Miss::Down(e.to_string());
+        let down = |e: ureq::Error| Miss::Down(network_cause(&e));
         let response = self
             .agent
             .post(&format!("{}/completion", self.base))
