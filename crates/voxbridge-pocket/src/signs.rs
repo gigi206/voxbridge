@@ -155,6 +155,8 @@ struct Patterns {
     arrow: Regex,
     /// « 1'000 », à la suisse.
     thousands: Regex,
+    /// « × » entre deux espaces : une multiplication, ou la croix qui ferme.
+    cross: Regex,
     /// « 1920×1080 », puis « 3 × 4 », puis « 1920x1080 ».
     size: Regex,
     times: Regex,
@@ -175,6 +177,7 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| {
         letter_power: rules::pattern(r"(^|[^\d\p{L}/]|\p{L}~)\b([\p{L}--m])([²³⁴-⁹])", ""),
         arrow: rules::pattern("[-=]{1,2}>|={2,}", ""),
         thousands: rules::pattern(r"\b(\d{1,3})((?:['’]\d{3})+)\b", ""),
+        cross: rules::pattern(r"(^|[\s(«“])×([\s.,;:!?)»”]|$)", ""),
         size: rules::pattern(r"(\d{3})~[x×]~(\d{3})", ""),
         times: rules::pattern(r"(\d)~×~(\d)", ""),
         by: rules::pattern(r"([\d.,]*\d)~[x*]~(\d)", ""),
@@ -201,11 +204,38 @@ fn multiplies(after: &str) -> bool {
     rest.starts_with(['=', '€', '$', '£', '%']) || COUNTED.contains(&rules::first_word(rest))
 }
 
+/// « × » entre `before` et `after` multiplie : un nombre d'un côté, une lettre
+/// seule de chaque côté, ou une égalité dans la phrase. Sinon, c'est un bouton (« cliquez sur
+/// × à côté du nom »), et il ne se dit pas.
+fn multiplied(before: &str, after: &str) -> bool {
+    const ENDS: [char; 4] = ['.', '!', '?', '\n'];
+    let alone = |word: Option<&str>| {
+        let mut letters = word
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| c.is_alphanumeric());
+        letters.next().is_some() && letters.next().is_none()
+    };
+    let equal = |part: Option<&str>| part.is_some_and(|p| p.contains('='));
+    before.ends_with(|c: char| c.is_ascii_digit())
+        || after.starts_with(|c: char| c.is_ascii_digit())
+        || alone(before.split_whitespace().last()) && alone(after.split_whitespace().next())
+        || equal(before.rsplit(ENDS).next())
+        || equal(after.split(ENDS).next())
+}
+
 /// Les signes de `text` en mots ; les nombres restent.
 pub(crate) fn in_words(text: &str, language: Language) -> String {
     let p = &*PATTERNS;
     let said = signs(language);
-    let mut s = replace(&p.power, text, |c, _| {
+    let mut s = replace(&p.cross, text, |c, after| {
+        let before = &text[..c.get(0).map_or(0, |m| m.start())];
+        match multiplied(before, after) {
+            true => c[0].to_owned(),
+            false => format!("{}{}", &c[1], &c[2]),
+        }
+    });
+    s = replace(&p.power, &s, |c, _| {
         let exponent = match (c.get(2), c.get(3)) {
             (Some(plain), _) => plain.as_str().to_owned(),
             (None, small) => {

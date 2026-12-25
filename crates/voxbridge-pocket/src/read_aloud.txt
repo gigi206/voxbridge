@@ -508,3 +508,11 @@ de|Erzeuge IV, statt als IV zu nutzen. Hartz IV wurde ersetzt, er bekommt Hartz 
 es|Generar IV en el modo, como IV. Utilice IV aleatorio. En Rocky IV, capítulo IV. → Generar IV en el modo, como IV. Utilice IV aleatorio. En Rocky cuatro, capítulo cuatro.
 it|Usa un IV casuale, come IV. Articolo IV. Enrico IV. → Usa un IV casuale, come IV. Articolo IV. Enrico quarto.
 pt|Gerar IV em modo, como IV. Henrique IV e o século IV. → Gerar IV em modo, como IV. Henrique quarto e o século quarto.
+fr|Cliquez sur × à côté du nom, ou fermez avec ×. La croix (×) ferme, le bouton « × » aussi. → Cliquez sur à côté du nom, ou fermez avec. La croix, ferme, le bouton aussi.
+fr|Surface = longueur × largeur, puis a × b × c et 5 × la dose. → Surface égale longueur fois largeur, puis a fois b fois c et cinq fois la dose.
+en|Click the × next to the name. Area = width × height, 5 × the dose. → Click the next to the name. Area equals width times height, 5 times the dose.
+de|Klicken Sie auf × neben dem Namen. Fläche = Länge × Breite. → Klicken Sie auf neben dem Namen. Fläche gleich Länge mal Breite.
+es|Haga clic en × junto al nombre. Área = largo × ancho. → Haga clic en junto al nombre. Área igual a largo por ancho.
+it|Fai clic su × accanto al nome. Area = lunghezza × larghezza. → Fai clic su accanto al nome. Area uguale a lunghezza per larghezza.
+pt|Clique em × ao lado do nome. Área = largura × altura. → Clique em ao lado do nome. Área igual a largura vezes altura.
+nl|Klik op × naast de naam. Oppervlakte = lengte × breedte. → Klik op naast de naam. Oppervlakte is gelijk aan lengte keer breedte.
