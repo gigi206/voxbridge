@@ -27,7 +27,7 @@ use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 use voxbridge_core::text::{ends_sentence, unspaced};
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::GeminiEngine;
-use voxbridge_gemini::turns::MUTE_AFTER;
+use voxbridge_gemini::turns::{MUTE_AFTER, UNREACHABLE_AFTER};
 
 use super::SOUND_PEAK;
 use super::listening::{RATE, TICK};
@@ -333,34 +333,41 @@ impl Pairing {
     }
 }
 
-/// Connexions de suite mises en route puis lâchées sans une réponse : Google
-/// accepte et se tait. Une connexion qui ne s'ouvre pas (réseau coupé) ne
-/// compte pas : elle est réessayée.
+/// Gemini qui ne répond plus : connexions de suite mises en route puis
+/// lâchées sans une réponse, ou plus aucune qui s'ouvre (réseau coupé).
 #[derive(Debug, Default)]
 struct Unanswered {
     open: bool,
     count: u32,
+    /// Dernière connexion perdue, aucune ouverte depuis.
+    closed_since: Option<Instant>,
 }
 
 impl Unanswered {
     fn ready(&mut self) {
         self.open = true;
+        self.closed_since = None;
     }
 
     fn answered(&mut self) {
         self.count = 0;
     }
 
-    /// Connexion perdue ; `attempt` 1 : la précédente avait répondu.
-    fn lost(&mut self, attempt: u32) {
+    /// Connexion perdue, ou pas ouverte ; `attempt` 1 : la précédente avait
+    /// répondu.
+    fn lost(&mut self, attempt: u32, now: Instant) {
         if attempt == 1 {
             self.count = 0;
         }
         self.count += u32::from(std::mem::take(&mut self.open));
+        self.closed_since.get_or_insert(now);
     }
 
-    fn mute(&self) -> bool {
+    fn mute(&self, now: Instant) -> bool {
         self.count >= MUTE_AFTER
+            || self
+                .closed_since
+                .is_some_and(|t| now.saturating_duration_since(t) >= UNREACHABLE_AFTER)
     }
 }
 
@@ -374,6 +381,8 @@ pub struct Translation {
     pairing: Pairing,
     reconnecting: bool,
     unanswered: Unanswered,
+    /// Ce que rend [`Self::mute`].
+    mute: bool,
     /// Arrivée du dernier fragment, traduit ou d'origine.
     heard_at: Option<Instant>,
     /// Échantillons donnés depuis le dernier son.
@@ -420,6 +429,7 @@ impl Translation {
             pairing: Pairing::default(),
             reconnecting: false,
             unanswered: Unanswered::default(),
+            mute: false,
             heard_at: None,
             silent_for: usize::MAX,
             quiet: 0,
@@ -455,10 +465,10 @@ impl Translation {
         out
     }
 
-    /// Gemini accepte les connexions et ne répond plus : un relais peut
-    /// prendre la suite.
+    /// Au dernier passage, Gemini ne répondait plus, ou n'était plus
+    /// joignable : un relais peut prendre la suite.
     pub fn mute(&self) -> bool {
-        self.unanswered.mute()
+        self.mute
     }
 
     /// Dit une fois qu'aucun son n'arrive depuis longtemps, puis qu'il est
@@ -504,11 +514,7 @@ impl Translation {
                 EngineEvent::Status { status, .. } => match status {
                     EngineStatus::Reconnecting { attempt } => {
                         self.reconnecting = true;
-                        self.unanswered.lost(attempt);
-                        if self.mute() {
-                            // Rien ne viendra la finir : rendue avant le relais.
-                            out.extend(self.pairing.finish());
-                        }
+                        self.unanswered.lost(attempt, Instant::now());
                         out.push(SttEvent::Notice(crate::i18n::tr!(
                             "subtitles_translated.gemini_reconnecting_attempt"
                         )));
@@ -543,6 +549,12 @@ impl Translation {
             }
         }
         out.extend(self.pairing.tick(now));
+        let mute = self.unanswered.mute(Instant::now());
+        if mute && !self.mute {
+            // Rien ne finira la phrase commencée : rendue avant le relais.
+            out.extend(self.pairing.finish());
+        }
+        self.mute = mute;
         out
     }
 
@@ -768,6 +780,7 @@ mod tests {
             pairing: Pairing::default(),
             reconnecting: false,
             unanswered: Unanswered::default(),
+            mute: false,
             heard_at: None,
             silent_for: usize::MAX,
             quiet: 0,
@@ -791,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn connections_that_never_answer_are_mute_not_a_network_that_is_down() {
+    fn connections_that_never_answer_are_mute() {
         let status = |status| EngineEvent::Status {
             side: Side::Incoming,
             status,
@@ -816,14 +829,23 @@ mod tests {
         tx.send(said("Again.")).unwrap();
         t.poll(2.0);
         assert!(!t.mute());
-        // Réseau coupé : aucune connexion ne s'ouvre.
-        let (mut t, tx) = silent_engine();
+    }
+
+    /// Réseau coupé : aucune connexion ne s'ouvre. Une minute de patience.
+    #[test]
+    fn an_unreachable_gemini_is_mute_after_a_minute() {
+        let now = Instant::now();
+        let mut lost = Unanswered::default();
+        lost.ready();
+        lost.answered();
         for attempt in 1..=2 * MUTE_AFTER {
-            tx.send(status(EngineStatus::Reconnecting { attempt }))
-                .unwrap();
+            lost.lost(attempt, now + Duration::from_secs(attempt.into()));
         }
-        t.poll(1.0);
-        assert!(!t.mute());
+        let back = now + Duration::from_secs(1) + UNREACHABLE_AFTER;
+        assert!(!lost.mute(back - Duration::from_secs(1)));
+        assert!(lost.mute(back));
+        lost.ready();
+        assert!(!lost.mute(back));
     }
 
     /// Silence depuis longtemps à l'arrêt : le texte arrivé juste avant est

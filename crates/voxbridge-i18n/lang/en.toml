@@ -1704,6 +1704,8 @@ gemini_no_text_for_s_of_speech = "Gemini: no text for {n} s of speech"
 gemini_s_of_speech_lost_outage = "Gemini: {n} s of speech lost (outage too long)"
 gemini_no_answer_after_the_turn = "Gemini: no answer {stall} after the turn began; reconnecting"
 gemini_no_answer_after_the_turn_2 = "Gemini: no answer {stall} after the turn began; retrying in {w}"
+lost = "lost"
+lost_because = "lost ({cause})"
 
 [hibiki_model]
 reading = "reading {path}: {source}"

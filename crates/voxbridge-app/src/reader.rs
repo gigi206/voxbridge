@@ -27,7 +27,8 @@ use voxbridge_core::config::{AppConfig, Lang, LocalVoice, ServiceConfig};
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::words::{self, Word};
 use voxbridge_gemini::models;
-use voxbridge_gemini::tts::{self, Pacer, QuotaPeriod, TTS_RATE, TtsError};
+use voxbridge_gemini::quota::{Pacer, QuotaPeriod};
+use voxbridge_gemini::tts::{self, TTS_RATE, TtsError};
 
 use crate::flows::SharedPw;
 use crate::i18n::tr;
@@ -957,8 +958,11 @@ impl GeminiVoice<'_> {
         }
         let mut attempt = 1;
         loop {
-            let delay = with_pacer(model, |p| p.delay(Instant::now()));
-            if !delay.is_zero() {
+            loop {
+                let delay = with_pacer(model, |p| p.take(Instant::now()));
+                if delay.is_zero() {
+                    break;
+                }
                 send(ReaderEvent::Waiting {
                     seconds: delay.as_secs_f64().ceil() as u64,
                 });
@@ -966,7 +970,6 @@ impl GeminiVoice<'_> {
                     return Gemini::Cancelled;
                 }
             }
-            with_pacer(model, |p| p.record(Instant::now()));
             let result = tts::speak(
                 self.key,
                 model,
@@ -996,11 +999,9 @@ impl GeminiVoice<'_> {
                 // Quota par minute : le régulateur apprend la limite et règle
                 // l'attente ; le délai annoncé par le serveur sert de plancher.
                 Err(TtsError::RateLimited {
-                    retry_after,
-                    message,
-                    ..
+                    retry_after, quota, ..
                 }) if attempt < QUOTA_ATTEMPTS => {
-                    with_pacer(model, |p| p.learn(&message));
+                    with_pacer(model, |p| p.learn(quota));
                     let floor = retry_after.unwrap_or_default().max(QUOTA_MIN_WAIT);
                     let delay = with_pacer(model, |p| p.delay(Instant::now())).max(floor);
                     send(ReaderEvent::Waiting {
@@ -1771,8 +1772,8 @@ mod tests {
     fn rendering_says_it_waits_for_the_minute_quota() {
         let model = "essai-quota-minute";
         with_pacer(model, |p| {
-            p.learn("limit: 1 requests per minute");
-            p.record(Instant::now());
+            p.learn(Some((1, QuotaPeriod::Minute)));
+            let _ = p.take(Instant::now());
         });
         // Sans attente imposée, `tts::speak` joindrait Google : on s'arrête là.
         assert!(!with_pacer(model, |p| p.delay(Instant::now())).is_zero());

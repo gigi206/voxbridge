@@ -48,6 +48,21 @@ pub fn redact(text: &str, secret: &str) -> String {
     }
 }
 
+/// Cause d'une erreur de connexion, dans la langue de l'interface (le texte de
+/// la bibliothèque est en anglais) et sans la clé.
+pub(crate) fn cause(e: &tungstenite::Error, api_key: &str) -> String {
+    use tungstenite::error::{Error, ProtocolError};
+    match e {
+        Error::Io(e) => redact(&net_reason(e), api_key),
+        Error::ConnectionClosed
+        | Error::AlreadyClosed
+        | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
+            tr!("i18n.connection_lost").to_owned()
+        }
+        e => redact(&tr!("i18n.network_error"), api_key),
+    }
+}
+
 /// Fermeture qui refuse une connexion avant son setup : 1007 (clé API
 /// invalide, setup refusé ; vérifié avec une clé bidon).
 pub(crate) fn is_refusal_close(reason: &str) -> bool {
@@ -92,13 +107,7 @@ pub(crate) async fn connect_to(url: &str, api_key: &str) -> Result<WsStream, Con
                 api_key,
             ),
         }),
-        Err(e) => {
-            let cause = match e {
-                tungstenite::Error::Io(e) => net_reason(&e),
-                e => tr!("i18n.network_error"),
-            };
-            Err(ConnectError::WebSocket(redact(&cause, api_key)))
-        }
+        Err(e) => Err(ConnectError::WebSocket(cause(&e, api_key))),
     }
 }
 
@@ -178,6 +187,24 @@ pub(crate) mod tests {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         });
         url
+    }
+
+    #[test]
+    fn a_cut_connection_is_told_in_plain_words() {
+        use tungstenite::error::{Error, ProtocolError};
+        for e in [
+            Error::Protocol(ProtocolError::ResetWithoutClosingHandshake),
+            Error::Io(std::io::ErrorKind::ConnectionReset.into()),
+        ] {
+            assert_eq!(cause(&e, "cle"), "connexion coupée");
+            assert_eq!(wording::lost_by(&e), "perdue");
+        }
+        let gone = Error::Io(std::io::ErrorKind::NetworkUnreachable.into());
+        let why = wording::connection_lost(&wording::lost_by(&gone));
+        assert_eq!(
+            why,
+            format!("Gemini : connexion perdue ({})", cause(&gone, ""))
+        );
     }
 
     #[test]

@@ -14,8 +14,8 @@ use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::sync::LockExt as _;
 
 use crate::http::{answer_text, body_error, limit_thinking, network_cause};
+use crate::quota::{Quota, QuotaPeriod, quota_of, retry_after};
 use crate::session::redact;
-use crate::tts::{QuotaPeriod, quota_limit, retry_after};
 use crate::wording;
 
 const MODELS_BASE: &str = concat!(rest_base!(), "/models/");
@@ -73,8 +73,7 @@ pub enum TextError {
     #[error("{}", quota_reached(.message))]
     RateLimited {
         retry_after: Option<Duration>,
-        /// Quota du jour (et non de la minute).
-        daily: bool,
+        quota: Option<Quota>,
         message: String,
     },
     #[error("{}", wording::http_refusal(*.status, .message))]
@@ -98,6 +97,17 @@ pub enum TextError {
 }
 
 impl TextError {
+    /// Quota du jour atteint (et non celui de la minute).
+    pub fn daily_quota(&self) -> bool {
+        matches!(
+            self.cause(),
+            Self::RateLimited {
+                quota: Some((_, QuotaPeriod::Day)),
+                ..
+            }
+        )
+    }
+
     /// L'échec lui-même, sans le nom du modèle.
     pub fn cause(&self) -> &Self {
         match self {
@@ -225,7 +235,7 @@ pub(crate) fn http_error(status: u16, body: &str) -> TextError {
     if status == 429 {
         TextError::RateLimited {
             retry_after: retry_after(&message),
-            daily: matches!(quota_limit(&message), Some((_, QuotaPeriod::Day))),
+            quota: quota_of(body),
             message,
         }
     } else {
@@ -340,18 +350,7 @@ mod tests {
     #[test]
     fn quota_errors_are_recognized() {
         let body = r#"{"error":{"code":429,"message":"Quota exceeded, limit: 500 requests per day. Please retry in 10h39m49s.","status":"RESOURCE_EXHAUSTED"}}"#;
-        match http_error(429, body) {
-            TextError::RateLimited {
-                retry_after, daily, ..
-            } => {
-                assert!(daily);
-                assert_eq!(
-                    retry_after,
-                    Some(Duration::from_secs(10 * 3600 + 39 * 60 + 49))
-                );
-            }
-            other => panic!("{other:?}"),
-        }
+        assert!(http_error(429, body).daily_quota());
         assert!(matches!(
             http_error(503, r#"{"error":{"message":"high demand"}}"#),
             TextError::Http { status: 503, .. }

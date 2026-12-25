@@ -20,7 +20,7 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
-use voxbridge_core::text::join_all;
+use voxbridge_core::text::{join, join_all};
 
 use crate::protocol::WS_ENDPOINT;
 
@@ -30,7 +30,7 @@ use crate::live::{
     poll_connecting, sleep_until,
 };
 use crate::protocol::{self, ServerMessage};
-use crate::session::{WsStream, redact};
+use crate::session::WsStream;
 use crate::wording;
 
 /// Sous-titres : nouvelle session à la première fin d'énoncé passé
@@ -407,8 +407,7 @@ impl Worker {
         };
         match live::send(&mut conn.ws, text).await {
             Ok(()) => true,
-            Err(e) => {
-                let reason = redact(&e, &self.key);
+            Err(reason) => {
                 self.lost(reason).await;
                 false
             }
@@ -569,8 +568,8 @@ impl Worker {
                 return;
             }
             Some(Ok(_)) => return,
-            Some(Err(e)) => {
-                self.lost(e).await;
+            Some(Err(reason)) => {
+                self.lost(reason).await;
                 return;
             }
             None => {
@@ -635,10 +634,7 @@ impl Worker {
                 self.backoff.reset();
                 self.refusals.answered();
                 self.seg_interim.clear();
-                if !self.seg_text.is_empty() {
-                    self.seg_text.push(' ');
-                }
-                self.seg_text.push_str(text.trim());
+                self.seg_text = join(&self.seg_text, &text);
                 if let Some(end) = self.seg_end {
                     self.finish_segment(Some(end));
                 }
@@ -676,10 +672,7 @@ impl Worker {
     fn flush(&mut self) {
         let interim = std::mem::take(&mut self.seg_interim);
         if !interim.is_empty() {
-            if !self.seg_text.is_empty() {
-                self.seg_text.push(' ');
-            }
-            self.seg_text.push_str(interim.trim());
+            self.seg_text = join(&self.seg_text, &interim);
         }
         if !self.seg_text.is_empty() {
             self.finish_segment(None);
@@ -784,10 +777,8 @@ impl Worker {
                 self.hang_up().await;
             }
             Mode::Subtitles if conn.opened + ROTATE_FORCE <= now => {
-                // Pas de fin d'énoncé depuis 40 s : rotation d'office.
-                if !self.seg_text.is_empty() {
-                    self.finish_segment(None);
-                }
+                // Pas de fin d'énoncé depuis 1 min 40 : rotation d'office.
+                self.publish_received();
                 self.rotate_session().await;
             }
             _ => {}
@@ -818,8 +809,6 @@ impl Worker {
         true
     }
 
-    /// Connexion perdue : dictée → l'énoncé en cours échoue ; sous-titres →
-    /// reconnexion, l'audio de l'énoncé en cours est renvoyé.
     fn on_session(&mut self, languages: Vec<String>, smart: bool) {
         if languages != self.config.languages || smart != self.config.smart {
             self.config.languages = languages;
@@ -857,6 +846,18 @@ impl Worker {
         true
     }
 
+    /// Texte définitif reçu, la fin de l'énoncé pas encore : publié avant de
+    /// changer de connexion, et son audio n'y est plus renvoyé (la phrase
+    /// sortirait deux fois).
+    fn publish_received(&mut self) {
+        if !self.seg_text.is_empty() {
+            self.flush();
+            self.resume_from = self.fed;
+        }
+    }
+
+    /// Connexion perdue : dictée → l'énoncé en cours échoue ; sous-titres →
+    /// reconnexion, l'audio de l'énoncé en cours est renvoyé.
     async fn lost(&mut self, reason: String) {
         self.keep_words();
         self.conn = None;
@@ -870,6 +871,7 @@ impl Worker {
                 self.emit(SttEvent::Notice(wording::connection_lost_reconnecting(
                     &reason,
                 )));
+                self.publish_received();
                 self.sent = self.resume_from.max(self.recent_start);
                 self.retry_at = Some(Instant::now() + self.backoff.advance());
             }
@@ -936,6 +938,31 @@ mod tests {
             activity_message(false),
             r#"{"realtimeInput":{"activityEnd":{}}}"#
         );
+    }
+
+    /// Texte reçu, puis coupure avant la fin de l'énoncé : une seule phrase,
+    /// et son audio ne repart pas.
+    #[tokio::test]
+    async fn a_sentence_already_received_is_not_sent_again() {
+        let (events, received) = mpsc::channel();
+        let key = "cle-de-test".to_owned();
+        let notify = Arc::new(|| {});
+        let mut worker = Worker::new(key, config(), Mode::Subtitles, events, notify);
+        worker.fed = 48_000;
+        worker.subtitle_item(Incoming::Start(Some(0.0))).await;
+        // Deux morceaux chinois : réunis sans espace.
+        worker.subtitle_item(Incoming::Final("你好".into())).await;
+        worker.subtitle_item(Incoming::Final("世界".into())).await;
+        worker.lost("fermée".into()).await;
+        assert_eq!((worker.resume_from, worker.sent), (48_000, 48_000));
+        let texts: Vec<String> = received
+            .try_iter()
+            .filter_map(|e| match e {
+                SttEvent::Final { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["你好世界"]);
     }
 
     /// Texte en retard d'un appui : la connexion est lâchée, pour qu'il ne

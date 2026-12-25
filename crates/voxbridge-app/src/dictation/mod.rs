@@ -27,7 +27,7 @@ use voxbridge_core::local_translation::pieces;
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 use voxbridge_core::words::{self, Word};
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
-use voxbridge_gemini::text::{self, TextError};
+use voxbridge_gemini::text;
 
 use crate::flows::{SharedPw, lock};
 use crate::i18n::{self, tr};
@@ -60,7 +60,8 @@ const SILENT_PEAK: f32 = 0.003;
 const GEMINI_WAIT: Duration = Duration::from_secs(15);
 /// Attente maximale de l'arrêt du thread de dictée.
 const STOP_WAIT: Duration = Duration::from_secs(1);
-/// Correction suspendue après un refus pour quota sans délai annoncé.
+/// Correction suspendue après un refus pour le quota du jour ; le délai
+/// annoncé avec lui est celui d'un autre quota (« 1 s », vu en vrai).
 const QUOTA_PAUSE: Duration = Duration::from_secs(3600);
 /// Attente de la traduction après le relâchement, chargement du modèle
 /// compris (prêt en 0,7 s, 3 s relu du disque)…
@@ -1004,12 +1005,8 @@ impl Worker {
                 }
             }
             Ok(_) => CorrectionResult::Skipped(Skip::NotACorrection),
-            Err(TextError::RateLimited {
-                retry_after,
-                daily: true,
-                ..
-            }) => {
-                let until = Instant::now() + retry_after.unwrap_or(QUOTA_PAUSE);
+            Err(e) if e.daily_quota() => {
+                let until = Instant::now() + QUOTA_PAUSE;
                 self.corrections_paused.insert(model, until);
                 CorrectionResult::Skipped(Skip::Quota)
             }

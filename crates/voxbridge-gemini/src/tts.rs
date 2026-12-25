@@ -6,7 +6,6 @@
 //! langue ne change rien. Niveau gratuit de `gemini-3.8-flash-lite-tts` :
 //! 3 requêtes par minute, les requêtes refusées comptant aussi.
 
-use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -21,6 +20,7 @@ use voxbridge_core::pcm::i16_to_f32;
 use voxbridge_core::text::sentence_ends;
 
 use crate::http::{MAX_ANSWER, agent, body_error, error_message, network_cause, read_cause};
+use crate::quota::{Quota, quota_of, retry_after};
 use crate::session::redact;
 use crate::wording;
 
@@ -45,7 +45,7 @@ pub enum TtsError {
         /// Délai indiqué par le serveur (« Please retry in 28s »).
         retry_after: Option<Duration>,
         /// Limite annoncée (« limit: 3 requests per minute »).
-        quota: Option<(usize, QuotaPeriod)>,
+        quota: Option<Quota>,
         message: String,
     },
     #[error("{}", wording::http_refusal(*.status, .message))]
@@ -118,116 +118,6 @@ pub fn parse_event(data: &str) -> Result<SseEvent, TtsError> {
         ))),
         _ => Ok(SseEvent::Other),
     }
-}
-
-/// Période d'un quota de requêtes. Niveau gratuit de
-/// `gemini-3.8-flash-lite-tts` (relevé le 2026-10-16) : 3 par minute et
-/// 10 par jour ; le quota quotidien revient à minuit, heure du Pacifique.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QuotaPeriod {
-    Minute,
-    Day,
-}
-
-/// Limite annoncée dans un message de quota (« limit: 3 requests per minute »,
-/// « limit: 10 requests per day »).
-pub fn quota_limit(message: &str) -> Option<(usize, QuotaPeriod)> {
-    let rest = &message[message.find("limit: ")? + "limit: ".len()..];
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    let limit = digits.parse().ok().filter(|&n| n > 0)?;
-    let period = &rest[digits.len()..];
-    if period.starts_with(" requests per minute") {
-        Some((limit, QuotaPeriod::Minute))
-    } else if period.starts_with(" requests per day") {
-        Some((limit, QuotaPeriod::Day))
-    } else {
-        None
-    }
-}
-
-/// Rythme des requêtes TTS : au plus `limit` requêtes par minute glissante,
-/// refusées comprises. Le délai annoncé par le serveur n'est pas fiable (au
-/// spike : nouveau refus après l'attente de « retry in 28s ») ; la fenêtre
-/// glissante de 60 s explique les refus observés. La limite, inconnue au
-/// départ (elle dépend du niveau du compte), est lue dans le premier refus.
-#[derive(Debug, Default)]
-pub struct Pacer {
-    limit: Option<usize>,
-    sent: VecDeque<Instant>,
-}
-
-const PACER_WINDOW: Duration = Duration::from_secs(60);
-const PACER_MARGIN: Duration = Duration::from_secs(1);
-
-impl Pacer {
-    /// Attente avant la prochaine requête (nulle tant que la limite est inconnue).
-    pub fn delay(&self, now: Instant) -> Duration {
-        let Some(limit) = self.limit else {
-            return Duration::ZERO;
-        };
-        let recent: Vec<Instant> = self
-            .sent
-            .iter()
-            .copied()
-            .filter(|&t| now.saturating_duration_since(t) < PACER_WINDOW)
-            .collect();
-        if recent.len() < limit {
-            return Duration::ZERO;
-        }
-        // La plus ancienne des `limit` dernières doit sortir de la fenêtre.
-        let oldest = recent[recent.len() - limit];
-        (oldest + PACER_WINDOW + PACER_MARGIN).saturating_duration_since(now)
-    }
-
-    pub fn record(&mut self, at: Instant) {
-        self.sent.push_back(at);
-        while self.sent.len() > 64 {
-            self.sent.pop_front();
-        }
-    }
-
-    /// Retient la limite d'un message de quota.
-    pub fn learn(&mut self, message: &str) {
-        if let Some((limit, QuotaPeriod::Minute)) = quota_limit(message) {
-            self.limit = Some(limit);
-        }
-    }
-}
-
-/// Délai d'attente annoncé dans un message de quota (« retry in 28s »,
-/// « retry in 1.5s », « retry in 10h39m49s »).
-pub fn retry_after(message: &str) -> Option<Duration> {
-    let mut rest = &message[message.find("retry in ")? + "retry in ".len()..];
-    let mut seconds = 0.0;
-    let mut parts = 0;
-    loop {
-        let number: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.')
-            .collect();
-        let Ok(value) = number.parse::<f64>() else {
-            break;
-        };
-        let unit = &rest[number.len()..];
-        let (factor, len) = if unit.starts_with("ms") {
-            (0.001, 2)
-        } else if unit.starts_with('h') {
-            (3600.0, 1)
-        } else if unit.starts_with('m') {
-            (60.0, 1)
-        } else if unit.starts_with('s') {
-            (1.0, 1)
-        } else {
-            break;
-        };
-        seconds += value * factor;
-        parts += 1;
-        rest = &unit[len..];
-    }
-    // Délai lu dans un message du serveur : une valeur démesurée ne passe pas.
-    (parts > 0)
-        .then(|| Duration::try_from_secs_f64(seconds).ok())
-        .flatten()
 }
 
 /// Convertit des octets PCM16 LE en échantillons ; un octet impair est gardé
@@ -360,7 +250,7 @@ fn http_error(status: u16, body: &str) -> TtsError {
     if status == 429 {
         TtsError::RateLimited {
             retry_after: retry_after(&message),
-            quota: quota_limit(&message),
+            quota: quota_of(body),
             message,
         }
     } else {
@@ -528,6 +418,7 @@ fn split_after(text: &str, at: impl Fn(&str, usize) -> bool) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quota::QuotaPeriod;
 
     #[test]
     fn endpoints_are_unchanged_by_the_api_version_constant() {
@@ -591,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn quota_message_gives_the_delay() {
+    fn a_quota_refusal_gives_its_limit_and_its_delay() {
         // Message réel (2026-10-16).
         let body = r#"{"error":{"message":"Rate limit exceeded for model gemini-3.8-flash-lite-tts (limit: 3 requests per minute on Free Tier). Please retry in 28s or upgrade your tier at https://ai.dev/rate-limit.","code":"too_many_requests"}}"#;
         match http_error(429, body) {
@@ -606,25 +497,6 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert_eq!(
-            retry_after("Please retry in 1.5s"),
-            Some(Duration::from_millis(1500))
-        );
-        assert_eq!(
-            retry_after("retry in 250ms"),
-            Some(Duration::from_millis(250))
-        );
-        assert_eq!(retry_after("no delay"), None);
-        // Trop grand pour une durée : ignoré, sans panique.
-        assert_eq!(retry_after(&format!("retry in {}s", "9".repeat(40))), None);
-        // Quota quotidien (message réel, 2026-10-16).
-        let daily = "Rate limit exceeded for model gemini-3.8-flash-lite-tts (limit: 10 requests per day on Free Tier). Please retry in 10h39m49s or upgrade your tier at https://ai.dev/rate-limit.";
-        assert_eq!(
-            retry_after(daily),
-            Some(Duration::from_secs(10 * 3600 + 39 * 60 + 49))
-        );
-        assert_eq!(quota_limit(daily), Some((10, QuotaPeriod::Day)));
-        assert_eq!(retry_after("retry in 1m5s"), Some(Duration::from_secs(65)));
         assert_eq!(
             http_error(400, "pas du json"),
             TtsError::Http {
@@ -705,36 +577,6 @@ mod tests {
         assert!(chunks.iter().all(|c| c.chars().count() <= MAX_CHUNK_CHARS));
         let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(words(&chunks.join(" ")), words(&long));
-    }
-
-    #[test]
-    fn quota_limit_is_read_from_the_refusal() {
-        let message = "Rate limit exceeded for model gemini-3.8-flash-lite-tts (limit: 3 requests per minute on Free Tier). Please retry in 28s";
-        assert_eq!(quota_limit(message), Some((3, QuotaPeriod::Minute)));
-        assert_eq!(quota_limit("limit: 10 requests per hour"), None);
-        assert_eq!(quota_limit("rien"), None);
-        // Un quota quotidien ne règle pas le rythme par minute.
-        let mut pacer = Pacer::default();
-        pacer.learn("limit: 10 requests per day");
-        pacer.record(Instant::now());
-        assert_eq!(pacer.delay(Instant::now()), Duration::ZERO);
-    }
-
-    #[test]
-    fn pacer_spaces_requests_once_the_limit_is_known() {
-        let t0 = Instant::now();
-        let s = Duration::from_secs;
-        let mut pacer = Pacer::default();
-        for i in 0..4 {
-            pacer.record(t0 + s(i));
-        }
-        // Limite inconnue : aucune attente.
-        assert_eq!(pacer.delay(t0 + s(4)), Duration::ZERO);
-        pacer.learn("(limit: 3 requests per minute on Free Tier)");
-        // Requêtes à 0, 1, 2, 3 s : la 2e des 3 dernières (1 s) sort à 61 s.
-        assert_eq!(pacer.delay(t0 + s(4)), s(61 + 1 - 4));
-        assert_eq!(pacer.delay(t0 + s(62)), Duration::ZERO);
-        assert_eq!(pacer.delay(t0 + s(70)), Duration::ZERO);
     }
 
     #[test]

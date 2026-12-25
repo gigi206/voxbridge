@@ -1706,6 +1706,8 @@ gemini_no_text_for_s_of_speech = "Gemini：{n}秒分の発話のテキストが�
 gemini_s_of_speech_lost_outage = "Gemini：{n}秒の発話が失われました（中断が長すぎます）"
 gemini_no_answer_after_the_turn = "Gemini：ターン開始から{stall}経っても応答がありません。再接続します"
 gemini_no_answer_after_the_turn_2 = "Gemini：ターン開始から{stall}経っても応答がありません。{w}後に再試行します"
+lost = "途切れました"
+lost_because = "途切れました（{cause}）"
 
 [hibiki_model]
 reading = "{path}の読み込み：{source}"

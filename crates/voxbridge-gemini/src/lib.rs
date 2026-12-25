@@ -24,6 +24,7 @@ mod http;
 mod live;
 pub mod models;
 pub mod protocol;
+pub mod quota;
 pub mod reconnect;
 pub mod session;
 pub mod stt;

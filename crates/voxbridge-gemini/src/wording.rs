@@ -4,7 +4,8 @@
 use std::fmt::Display;
 use std::time::Duration;
 
-use voxbridge_core::i18n::{colon, number, seconds, tr};
+use tokio_tungstenite::tungstenite;
+use voxbridge_core::i18n::{colon, net_reason, number, seconds, tr};
 
 /// « refus HTTP 403 : … ».
 pub(crate) fn http_refusal(status: u16, message: &str) -> String {
@@ -60,6 +61,28 @@ pub(crate) fn closed_by_google(detail: Option<String>) -> String {
     match detail {
         None => tr!("gemini_wording.closed_by_google").to_owned(),
         Some(d) => tr!("gemini_wording.closed_by_google_2"),
+    }
+}
+
+/// Connexion ouverte qui s'arrête sur une erreur, à mettre après
+/// « connexion » : « perdue », et pourquoi quand cela dit autre chose.
+pub(crate) fn lost_by(e: &tungstenite::Error) -> String {
+    use std::io::ErrorKind as Kind;
+    match e {
+        tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => closed(),
+        tungstenite::Error::Io(e)
+            if !matches!(
+                e.kind(),
+                Kind::ConnectionReset
+                    | Kind::ConnectionAborted
+                    | Kind::BrokenPipe
+                    | Kind::UnexpectedEof
+            ) =>
+        {
+            let cause = net_reason(e);
+            tr!("gemini_wording.lost_because")
+        }
+        _ => tr!("gemini_wording.lost").to_owned(),
     }
 }
 

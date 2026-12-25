@@ -33,9 +33,9 @@ use voxbridge_core::sync::LockExt as _;
 use crate::http::{
     MAX_ANSWER, answer_text, direct_if_local, error_message, limit_thinking, network_cause,
 };
+use crate::quota::{Pacer, QuotaPeriod, quota_limit};
 use crate::session::redact;
 use crate::text::{TextError, http_error, refuses_thinking, thinking_allowed};
-use crate::tts::Pacer;
 use crate::wording;
 
 const MODELS_BASE: &str = concat!(rest_base!(), "/models/");
@@ -327,7 +327,9 @@ fn relay(e: &TextError) -> bool {
         | TextError::Network(_)
         | TextError::Refused(_)
         | TextError::Unsupported(_) => true,
-        TextError::Http { status, .. } => *status >= 500,
+        // Panne, clé refusée, modèle retiré : l'autre modèle peut répondre.
+        // Une demande mal formée (400) le resterait.
+        TextError::Http { status, .. } => *status >= 500 || matches!(status, 401 | 403 | 404),
         TextError::Cancelled | TextError::Protocol(_) => false,
         TextError::Named { error, .. } => relay(error),
     }
@@ -467,7 +469,7 @@ impl Slot {
         } else if self.exhausted_today() {
             Some(TextError::RateLimited {
                 retry_after: None,
-                daily: true,
+                quota: Some((0, QuotaPeriod::Day)),
                 message: tr!("gemini_assist.s_daily_quota_already_reached").into(),
             })
         } else {
@@ -746,12 +748,15 @@ impl Client {
     ) -> Result<T, TextError> {
         let mut result = Err(TextError::Protocol(tr!("gemini_assist.no_model").into()));
         let mut chain = chain.to_vec();
-        // Le modèle choisi attend son quota par minute : le secours passe
-        // d'abord, et s'il ne sert pas, le choisi est appelé après son attente.
+        // Le modèle choisi attend son quota par minute plus longtemps que le
+        // secours : celui-ci passe d'abord, et s'il ne sert pas, le choisi est
+        // appelé après son attente.
         let waits = match chain[..] {
-            [first, _] => {
-                let slot = &self.models[first];
-                slot.unusable(cards).is_none() && !slot.delay().is_zero()
+            [first, second] => {
+                let (first, second) = (&self.models[first], &self.models[second]);
+                first.unusable(cards).is_none()
+                    && second.unusable(cards).is_none()
+                    && second.delay() < first.delay()
             }
             _ => false,
         };
@@ -796,9 +801,9 @@ impl Client {
             }
             match &result {
                 Ok(_) => return result,
-                Err(TextError::RateLimited { message, daily, .. }) => {
-                    slot.pacer.locked().learn(message);
-                    if *daily {
+                Err(e @ TextError::RateLimited { quota, .. }) => {
+                    slot.pacer.locked().learn(*quota);
+                    if e.daily_quota() {
                         *slot.exhausted.locked() = Some(quota_day(unix_now()));
                     }
                 }
@@ -824,21 +829,20 @@ impl Client {
         result
     }
 
-    /// Attend que le régulateur du modèle permette un appel (`cancel` l'interrompt).
+    /// Attend que le régulateur du modèle permette un appel. Demande annulée,
+    /// même sans attente : rien ne part, ce serait un appel de plus compté
+    /// pour une réponse jetée.
     fn wait_turn(&self, slot: &Slot, cancel: Option<&AtomicBool>) -> Result<(), TextError> {
-        let until = Instant::now() + slot.delay();
-        while Instant::now() < until {
+        loop {
             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return Err(TextError::Cancelled);
             }
-            std::thread::sleep(
-                until
-                    .saturating_duration_since(Instant::now())
-                    .min(PACE_STEP),
-            );
+            let wait = slot.pacer.locked().take(Instant::now());
+            if wait.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(wait.min(PACE_STEP));
         }
-        slot.pacer.locked().record(Instant::now());
-        Ok(())
     }
 
     fn record(&self, model: &str) {
@@ -964,7 +968,7 @@ fn chat_error(status: u16, body: &str) -> TextError {
     if status == 429 {
         TextError::RateLimited {
             retry_after: None,
-            daily: false,
+            quota: quota_limit(&message),
             message,
         }
     } else {
@@ -1421,9 +1425,77 @@ mod tests {
         *alone.models[0].exhausted.lock().unwrap() = Some(quota_day(unix_now()));
         assert!(matches!(
             cause(alone.cards("p", &AtomicBool::new(false))),
-            Err(TextError::RateLimited { daily: true, .. })
+            Err(e) if e.daily_quota()
         ));
         assert_eq!(today(&calls, "principal"), 0);
+    }
+
+    /// Le modèle `at` ne permet qu'une demande par minute, faite il y a `ago`.
+    fn paced(c: &Client, at: usize, ago: Duration) {
+        let then = Instant::now().checked_sub(ago);
+        let mut pacer = c.models[at].pacer.lock().unwrap();
+        pacer.learn(Some((1, QuotaPeriod::Minute)));
+        let _ = pacer.take(then.expect("machine démarrée depuis une minute"));
+    }
+
+    /// Modèle retiré, ou clé révoquée : le secours répond.
+    #[test]
+    fn a_model_that_is_gone_leaves_the_backup_to_answer() {
+        let fake = fake(vec![
+            Reply::Http(
+                404,
+                "application/json",
+                r#"{"error":{"message":"not found"}}"#.into(),
+            ),
+            Reply::Http(200, "application/json", answer(r#"{"fiches":[]}"#)),
+        ]);
+        let (c, calls) = client(&fake, Some("secours"));
+        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
+        assert_eq!(today(&calls, "secours"), 1);
+    }
+
+    /// Les deux au bout de leur quota par minute : le premier prêt sert.
+    #[test]
+    fn a_backup_that_waits_longer_does_not_go_first() {
+        let fake = fake(vec![Reply::Http(
+            200,
+            "application/json",
+            answer(r#"{"fiches":[]}"#),
+        )]);
+        let (c, _) = client(&fake, Some("secours"));
+        paced(&c, 0, Duration::from_secs(60));
+        paced(&c, 1, Duration::ZERO);
+        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
+        assert!(fake.seen.lock().unwrap()[0].0.contains("/principal:"));
+    }
+
+    /// Demande annulée pendant un appel qui échoue : rien n'est relancé.
+    #[test]
+    fn a_cancelled_request_is_not_sent_again() {
+        let fake = fake(vec![Reply::Http(
+            503,
+            "application/json",
+            r#"{"error":{"message":"high demand"}}"#.into(),
+        )]);
+        let (c, calls) = client(&fake, Some("secours"));
+        let cancel = AtomicBool::new(false);
+        let mut last = None;
+        let asked = c.try_chain(
+            &[0, 1],
+            false,
+            Some(&cancel),
+            |slot, _| {
+                cancel.store(true, Ordering::Relaxed);
+                c.record(slot.model());
+                Err::<(), _>(TextError::Network("coupée".into()))
+            },
+            &mut last,
+        );
+        assert_eq!(asked, Err(TextError::Cancelled));
+        assert_eq!(
+            (today(&calls, "principal"), today(&calls, "secours")),
+            (1, 0)
+        );
     }
 
     #[test]
@@ -1434,11 +1506,7 @@ mod tests {
             answer(r#"{"fiches":[]}"#),
         )]);
         let (c, _) = client(&fake, Some("secours"));
-        {
-            let mut pacer = c.models[0].pacer.lock().unwrap();
-            pacer.learn("limit: 1 requests per minute");
-            pacer.record(Instant::now());
-        }
+        paced(&c, 0, Duration::ZERO);
         assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
         assert!(fake.seen.lock().unwrap()[0].0.contains("/secours:"));
         // Le secours refusé : le modèle choisi sert, après son attente.
@@ -1451,12 +1519,7 @@ mod tests {
             Reply::Http(200, "application/json", answer(r#"{"fiches":[]}"#)),
         ]);
         let (c, _) = client(&refused, Some("secours"));
-        {
-            let mut pacer = c.models[0].pacer.lock().unwrap();
-            pacer.learn("limit: 1 requests per minute");
-            let almost = Instant::now().checked_sub(Duration::from_secs(59));
-            pacer.record(almost.expect("machine démarrée depuis une minute"));
-        }
+        paced(&c, 0, Duration::from_secs(59));
         assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
         let seen: Vec<String> = refused
             .seen
@@ -1471,11 +1534,7 @@ mod tests {
         );
         // Sans secours, l'attente s'annule.
         let (alone, _) = client(&fake, None);
-        {
-            let mut pacer = alone.models[0].pacer.lock().unwrap();
-            pacer.learn("limit: 1 requests per minute");
-            pacer.record(Instant::now());
-        }
+        paced(&alone, 0, Duration::ZERO);
         let cancel = AtomicBool::new(true);
         assert_eq!(
             alone.ask("p", &cancel, &mut |_| {}),
@@ -1554,19 +1613,19 @@ mod tests {
         )]);
         let (c, _) = client(&fake, None);
         match cause(c.cards("p", &AtomicBool::new(false))) {
-            Err(TextError::RateLimited { daily, message, .. }) => {
-                assert!(!daily);
+            Err(TextError::RateLimited { quota, message, .. }) => {
+                assert_eq!(quota, Some((15, QuotaPeriod::Minute)));
                 assert!(!message.contains("clé-secrète"));
             }
             other => panic!("{other:?}"),
         }
         // Limite apprise : 15 appels de plus dans la minute imposent une attente.
-        let pacer = &c.models[0].pacer;
+        let mut pacer = c.models[0].pacer.lock().unwrap();
         let now = Instant::now();
         for _ in 0..15 {
-            pacer.lock().unwrap().record(now);
+            let _ = pacer.take(now);
         }
-        assert!(!pacer.lock().unwrap().delay(now).is_zero());
+        assert!(!pacer.delay(now).is_zero());
     }
 
     /// Modèle d'un service compatible OpenAI servi par le faux serveur ; clé

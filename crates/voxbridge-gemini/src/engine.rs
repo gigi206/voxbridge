@@ -976,7 +976,7 @@ async fn run_connection(
                 conn,
                 ConnEvent::Failed {
                     status: None,
-                    error: wording::sending_setup(&e),
+                    error: wording::sending_setup(&session::cause(&e, &api_key)),
                 },
             ))
             .await;
@@ -996,6 +996,7 @@ async fn run_connection(
             outgoing_msg = outgoing.recv() => match outgoing_msg {
                 Some(msg) => {
                     if let Err(e) = sink.send(msg).await {
+                        let e = session::cause(&e, &api_key);
                         break tr!("gemini_engine.sending");
                     }
                     continue;
@@ -1022,7 +1023,10 @@ async fn run_connection(
                     break frame.map_or(String::new(), |f| format!("{} {}", f.code, f.reason));
                 }
                 Some(Ok(_)) => continue,
-                Some(Err(e)) => break tr!("gemini_engine.receiving"),
+                Some(Err(e)) => {
+                    let e = session::cause(&e, &api_key);
+                    break tr!("gemini_engine.receiving");
+                }
                 None => break tr!("gemini_engine.stream_ended").into(),
                 }
             },

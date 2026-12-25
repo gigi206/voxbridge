@@ -16,7 +16,7 @@ use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 
 use crate::protocol::{ServerMessage, WS_ENDPOINT};
-use crate::session::{self, ConnectError, WsStream, is_permanent_http, is_refusal_close, redact};
+use crate::session::{self, ConnectError, WsStream, is_permanent_http, is_refusal_close};
 use crate::wording;
 
 /// Bloc envoyé : 100 ms.
@@ -195,7 +195,7 @@ pub(crate) async fn open_to(
         })?;
     let answer = tokio::time::timeout_at(deadline, async {
         ws.send(Message::text(setup)).await.map_err(|e| {
-            OpenError::passing(wording::sending_setup(&redact(&e.to_string(), &api_key)))
+            OpenError::passing(wording::sending_setup(&session::cause(&e, &api_key)))
         })?;
         while let Some(message) = ws.next().await {
             match message {
@@ -216,7 +216,7 @@ pub(crate) async fn open_to(
                     ));
                 }
                 Ok(_) => {}
-                Err(e) => return Err(OpenError::passing(redact(&e.to_string(), &api_key))),
+                Err(e) => return Err(OpenError::passing(session::cause(&e, &api_key))),
             }
         }
         Err(OpenError::passing(tr!(
@@ -274,8 +274,8 @@ pub(crate) fn message_text(message: &Message) -> String {
     }
 }
 
-/// Envoi borné. `Err` : la connexion est perdue (la raison, à épurer de la clé
-/// avant de l'afficher) ; elle est à lâcher sans la fermer.
+/// Envoi borné. `Err` : la connexion est perdue ([`wording::lost_by`]) ; elle
+/// est à lâcher sans la fermer.
 pub(crate) async fn send(ws: &mut WsStream, text: String) -> Result<(), String> {
     send_within(ws, text, WRITE_TIMEOUT).await
 }
@@ -283,7 +283,7 @@ pub(crate) async fn send(ws: &mut WsStream, text: String) -> Result<(), String> 
 async fn send_within(ws: &mut WsStream, text: String, limit: Duration) -> Result<(), String> {
     match tokio::time::timeout(limit, ws.send(Message::text(text))).await {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Err(e)) => Err(wording::lost_by(&e)),
         Err(_) => Err(wording::lost_while_sending()),
     }
 }
@@ -310,7 +310,7 @@ pub(crate) async fn poll_connecting(
 /// Prochain message de la connexion ; sans connexion, n'arrive jamais.
 pub(crate) async fn next_message(ws: Option<&mut WsStream>) -> Option<Result<Message, String>> {
     match ws {
-        Some(ws) => ws.next().await.map(|r| r.map_err(|e| e.to_string())),
+        Some(ws) => ws.next().await.map(|r| r.map_err(|e| wording::lost_by(&e))),
         None => std::future::pending().await,
     }
 }

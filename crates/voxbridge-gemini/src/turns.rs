@@ -35,7 +35,7 @@ use crate::live::{
     poll_connecting, sleep_until,
 };
 use crate::protocol::{self, ServerMessage};
-use crate::session::{WsStream, redact};
+use crate::session::WsStream;
 use crate::stt::{Mode, TranscribeConfig, activity_message, setup_message};
 use crate::wording;
 
@@ -49,6 +49,10 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// (une vingtaine de secondes, attentes comprises) : un relais peut prendre la
 /// suite.
 pub const MUTE_AFTER: u32 = 5;
+/// Plus une connexion ne s'ouvre depuis ce temps (réseau coupé, Google en
+/// panne) : de même. Assez long pour qu'une coupure brève ne fasse pas quitter
+/// Gemini.
+pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(60);
 /// Tour assez long pour que son texte absent soit signalé (3 s).
 const NOTICED: usize = 3 * RATE;
 
@@ -98,6 +102,10 @@ struct Turn {
     opened_at: Option<Instant>,
     /// Un message du serveur est arrivé depuis.
     heard: bool,
+    /// Un message du serveur est arrivé depuis `activityEnd`.
+    heard_ended: bool,
+    /// Déjà renvoyé parce que la connexion s'était tue après sa fin.
+    resent: bool,
 }
 
 /// File des tours : logique pure, sans réseau (testée seule).
@@ -115,6 +123,8 @@ pub(crate) struct Turns {
     retry_at: Option<Instant>,
     /// Connexions figées de suite (remis à zéro au premier message du serveur).
     stalls: u32,
+    /// Première des ouvertures échouées de suite.
+    unreachable_since: Option<Instant>,
     /// Fermetures par Google d'affilée sans aucun texte entre elles.
     refusals: Refusals,
     /// Google a annoncé qu'il fermerait la connexion (`goAway`).
@@ -144,6 +154,8 @@ impl Turns {
             ended_at: None,
             opened_at: None,
             heard: false,
+            heard_ended: false,
+            resent: false,
         });
         self.next_id += 1;
         self.pump(now)
@@ -163,13 +175,15 @@ impl Turns {
         self.connected = true;
         self.connecting = false;
         self.retry_at = None;
+        self.unreachable_since = None;
         self.pump(now)
     }
 
-    /// Ouverture échouée : nouvel essai à `retry_at`.
-    pub(crate) fn connect_failed(&mut self, retry_at: Instant) {
+    /// Ouverture échouée à `now` : nouvel essai après `wait`.
+    pub(crate) fn connect_failed(&mut self, now: Instant, wait: Duration) {
         self.connecting = false;
-        self.retry_at = Some(retry_at);
+        self.retry_at = Some(now + wait);
+        self.unreachable_since.get_or_insert(now);
     }
 
     /// Connexion perdue (ou fermée exprès) : le tour en cours chez Google
@@ -194,6 +208,7 @@ impl Turns {
             front.ended_at = None;
             front.opened_at = None;
             front.heard = false;
+            front.heard_ended = false;
         }
     }
 
@@ -213,9 +228,13 @@ impl Turns {
         self.pump(now)
     }
 
-    /// Aucune réponse sur [`MUTE_AFTER`] connexions de suite.
-    pub(crate) fn mute(&self) -> bool {
+    /// Aucune réponse sur [`MUTE_AFTER`] connexions de suite, ou plus aucune
+    /// connexion depuis [`UNREACHABLE_AFTER`].
+    pub(crate) fn mute(&self, now: Instant) -> bool {
         self.stalls >= MUTE_AFTER
+            || self
+                .unreachable_since
+                .is_some_and(|t| now.saturating_duration_since(t) >= UNREACHABLE_AFTER)
     }
 
     /// Message du serveur, quel qu'il soit : la connexion répond.
@@ -225,6 +244,7 @@ impl Turns {
             && front.phase != Phase::Waiting
         {
             front.heard = true;
+            front.heard_ended = front.phase == Phase::Ended;
         }
     }
 
@@ -250,7 +270,13 @@ impl Turns {
             }
             Incoming::Complete if front.phase == Phase::Ended => {
                 self.refusals.answered();
-                out.push(self.finish());
+                // Renvoyé et resté sans texte : celui de la connexion
+                // d'avant, encore à l'écran, vaut mieux que rien.
+                out.push(if front.texts.is_empty() {
+                    self.finish_unanswered()
+                } else {
+                    self.finish()
+                });
                 out.extend(self.pump(now));
             }
             _ => {}
@@ -299,6 +325,21 @@ impl Turns {
             t.phase == Phase::Ended && t.ended_at.is_some_and(|e| e + FINAL_TIMEOUT <= now)
         });
         let mut out = Vec::new();
+        // Du texte à l'écran, puis plus un message depuis la fin du tour : la
+        // connexion est morte, la suite de la phrase s'y est perdue. Renvoyé,
+        // une fois.
+        if late
+            && let Some(front) = self.turns.front_mut()
+            && !front.heard_ended
+            && !front.resent
+            && !front.interim.is_empty()
+        {
+            front.resent = true;
+            self.lost(None);
+            out.push(Action::Abandon);
+            out.extend(self.pump(now));
+            return out;
+        }
         if late && let Some(front) = self.turns.front() {
             let nothing = front.texts.is_empty() && front.interim.is_empty();
             let length = front.end.map_or(0, |end| end.saturating_sub(front.start));
@@ -353,7 +394,10 @@ impl Turns {
             .filter(|t| t.phase == Phase::Ended)
             .and_then(|t| t.ended_at)
             .map(|e| e + FINAL_TIMEOUT);
-        [final_due, self.stall_due(), self.retry_at]
+        // Rien à envoyer : l'heure du prochain essai ne réveille personne (le
+        // prochain tour la relira).
+        let retry = self.retry_at.filter(|_| !self.turns.is_empty());
+        [final_due, self.stall_due(), retry]
             .into_iter()
             .flatten()
             .min()
@@ -402,7 +446,8 @@ impl Turns {
             && end <= front.start.max(kept)
         {
             lost += end - front.start;
-            out.push(self.finish());
+            // Ce qui s'en lisait déjà reste.
+            out.push(self.finish_unanswered());
         }
         if lost > 0 {
             out.push(Action::Emit(SttEvent::Notice(wording::speech_lost(
@@ -487,8 +532,8 @@ impl GeminiTurns {
         Ok(Self { tx, mute })
     }
 
-    /// Google ne répond plus à aucune connexion ; les essais continuent, et
-    /// ceci redevient faux à sa première réponse.
+    /// Google ne répond plus à aucune connexion, ou plus aucune ne s'ouvre
+    /// depuis une minute ; les essais continuent, et ceci redevient faux à sa première réponse.
     pub fn mute(&self) -> bool {
         self.mute.load(Ordering::Relaxed)
     }
@@ -604,7 +649,8 @@ impl Driver {
                 () = sleep_until(deadline) => self.on_deadline().await,
             };
             self.apply(actions).await;
-            self.mute.store(self.turns.mute(), Ordering::Relaxed);
+            self.mute
+                .store(self.turns.mute(Instant::now()), Ordering::Relaxed);
             if let Some(until) = self.closing
                 && (self.turns.is_empty() || self.refused || Instant::now() >= until)
             {
@@ -689,13 +735,13 @@ impl Driver {
                 self.refused = true;
                 self.flush();
                 self.emit(SttEvent::Failed(wording::gemini(&e)));
-                self.turns.connect_failed(now + RETRY_MAX);
+                self.turns.connect_failed(now, RETRY_MAX);
                 Vec::new()
             }
             Err(e) => {
                 let wait = self.backoff.advance();
                 self.emit(SttEvent::Notice(wording::retry_in(&e, wait)));
-                self.turns.connect_failed(now + wait);
+                self.turns.connect_failed(now, wait);
                 Vec::new()
             }
         }
@@ -719,7 +765,7 @@ impl Driver {
                 };
             }
             Some(Ok(_)) => return Vec::new(),
-            Some(Err(e)) => return self.on_lost(redact(&e, &self.key)),
+            Some(Err(reason)) => return self.on_lost(reason),
             None => return self.on_lost(wording::closed()),
         };
         let Ok(parsed) = ServerMessage::parse(&text) else {
@@ -1011,7 +1057,7 @@ mod tests {
         // Échec d'ouverture : pas de nouvel essai avant l'heure.
         let mut u = Turns::default();
         assert_eq!(u.start(0, now), vec![Action::Connect]);
-        u.connect_failed(now + Duration::from_secs(2));
+        u.connect_failed(now, Duration::from_secs(2));
         assert!(u.audio(10, now + Duration::from_secs(1)).is_empty());
         assert_eq!(u.tick(now + Duration::from_secs(2)), vec![Action::Connect]);
     }
@@ -1101,8 +1147,9 @@ mod tests {
         let mut t = Turns::default();
         assert_eq!(t.start(0, now), vec![Action::Connect]);
         // Coupure longue : la connexion ne revient pas avant 2 min.
-        let back = now + Duration::from_secs(120);
-        t.connect_failed(back);
+        let away = Duration::from_secs(120);
+        let back = now + away;
+        t.connect_failed(now, away);
         t.audio(s(5.0), now);
         t.end(s(5.0), now);
         // Tour vide (début et fin au même échantillon).
@@ -1167,11 +1214,11 @@ mod tests {
             t.tick(at);
         }
         assert_eq!(t.stalls, 44);
-        assert!(t.mute());
+        assert!(t.mute(at));
         // Google répond de nouveau : la série repart de zéro.
         t.connected(at);
         t.heard();
-        assert!(!t.mute());
+        assert!(!t.mute(at));
         t.end(s(1.0), at);
         t.message(Incoming::Complete, at);
         t.start(s(2.0), at);
@@ -1249,6 +1296,101 @@ mod tests {
         assert!(
             matches!(&out[..], [Action::Emit(SttEvent::Final { text, .. })]
                 if text == "Nouveau."),
+            "{out:?}"
+        );
+    }
+
+    /// Réseau coupé : muet au bout d'une minute, pas avant, et plus dès qu'une
+    /// connexion s'ouvre.
+    #[test]
+    fn a_network_down_for_a_minute_is_told_to_the_relay() {
+        let now = Instant::now();
+        let mut t = Turns::default();
+        t.start(0, now);
+        t.audio(s(1.0), now);
+        for after in [0, 5, 59] {
+            let at = now + Duration::from_secs(after);
+            t.connect_failed(at, Duration::from_secs(1));
+            assert!(!t.mute(at));
+        }
+        let at = now + UNREACHABLE_AFTER;
+        assert!(t.mute(at));
+        t.connected(at);
+        assert!(!t.mute(at));
+    }
+
+    /// Réseau coupé, puis plus personne ne parle : le tour trop vieux est clos
+    /// et plus rien ne réveille le moteur (l'heure de l'essai, passée, le
+    /// faisait tourner sans fin).
+    #[test]
+    fn nothing_wakes_the_engine_once_the_queue_is_empty() {
+        let now = Instant::now();
+        for failed_after in [false, true] {
+            let mut t = Turns::default();
+            t.start(0, now);
+            t.audio(s(2.0), now);
+            t.end(s(2.0), now);
+            if !failed_after {
+                t.connect_failed(now, RETRY_MAX);
+            }
+            t.audio(s(100.0), now);
+            assert!(t.is_empty());
+            if failed_after {
+                t.connect_failed(now, RETRY_MAX);
+            }
+            assert_eq!(t.next_deadline(), None);
+            // Le prochain tour attend quand même l'heure prévue.
+            assert!(t.start(s(102.0), now).is_empty());
+            assert_eq!(t.next_deadline(), Some(now + RETRY_MAX));
+        }
+    }
+
+    /// Texte à l'écran, puis coupure : renvoyé, le tour finit sans texte, ou
+    /// son audio n'est plus gardé. Ce qui se lisait reste.
+    #[test]
+    fn text_on_screen_is_not_erased_by_an_empty_answer() {
+        let now = Instant::now();
+        let seen = |out: &[Action]| {
+            out.iter().any(
+                |a| matches!(a, Action::Emit(SttEvent::Final { text, .. }) if text == "bonjour"),
+            )
+        };
+        let spoken = || {
+            let mut t = Turns::default();
+            connect(&mut t, now);
+            t.audio(s(1.0), now);
+            t.message(Incoming::Interim("bonjour".into()), now);
+            t.end(s(1.0), now);
+            t.lost(Some(now + RETRY_MAX));
+            t
+        };
+        let mut t = spoken();
+        t.connected(now);
+        assert!(seen(&t.message(Incoming::Complete, now)));
+        let mut t = spoken();
+        assert!(seen(&t.audio(s(95.0), now)));
+    }
+
+    /// La connexion meurt après le début du texte : le tour est renvoyé, une
+    /// seule fois.
+    #[test]
+    fn a_turn_whose_connection_died_is_sent_once_more() {
+        let now = Instant::now();
+        let mut t = Turns::default();
+        connect(&mut t, now);
+        t.audio(s(1.0), now);
+        t.heard();
+        t.message(Incoming::Interim("bon".into()), now);
+        t.end(s(1.0), now);
+        let at = now + FINAL_TIMEOUT;
+        assert_eq!(t.tick(at), vec![Action::Abandon, Action::Connect]);
+        assert_eq!(t.connected(at)[0], Action::Start);
+        t.heard();
+        t.message(Incoming::Interim("bonj".into()), at);
+        let out = t.tick(at + FINAL_TIMEOUT);
+        assert!(
+            matches!(&out[..], [Action::Emit(SttEvent::Final { text, .. }), Action::Abandon]
+                if text == "bonj"),
             "{out:?}"
         );
     }
