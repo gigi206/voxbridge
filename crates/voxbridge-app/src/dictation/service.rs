@@ -161,6 +161,68 @@ fn start_dictation(
     Dictation::spawn(pw.clone(), settings, key, dtx, Arc::new(|| {}))
 }
 
+/// La dictée du service, et de quoi la relancer après un plantage.
+struct Running<'a> {
+    pw: SharedPw,
+    tx: &'a mpsc::Sender<Msg>,
+    settings: DictationSettings,
+    key: Option<String>,
+    dictation: Dictation,
+    /// Elle a planté : son fil n'écoute plus rien.
+    crashed: bool,
+    /// Un appui ne serait écouté qu'une fois le moteur chargé : la bulle le
+    /// dit.
+    loading: bool,
+}
+
+impl<'a> Running<'a> {
+    fn start(
+        pw: SharedPw,
+        settings: DictationSettings,
+        key: Option<String>,
+        tx: &'a mpsc::Sender<Msg>,
+    ) -> Self {
+        Self {
+            dictation: start_dictation(&pw, settings.clone(), key.clone(), tx),
+            pw,
+            tx,
+            settings,
+            key,
+            crashed: false,
+            loading: true,
+        }
+    }
+
+    /// La dictée, relancée si elle a planté. À la demande seulement : une
+    /// dictée qui plante en chargeant ne se relance pas sans fin.
+    fn awake(&mut self) -> &Dictation {
+        if self.crashed {
+            let (settings, key) = (self.settings.clone(), self.key.clone());
+            *self = Self::start(self.pw.clone(), settings, key, self.tx);
+        }
+        &self.dictation
+    }
+
+    fn update(&mut self, update: Box<Update>) {
+        self.settings = update.settings.clone();
+        self.key.clone_from(&update.key);
+        if self.crashed {
+            self.awake();
+        } else {
+            self.dictation.update(update);
+        }
+    }
+
+    fn heard(&mut self, event: &DictationEvent) {
+        match event {
+            DictationEvent::Loading => self.loading = true,
+            DictationEvent::Ready { .. } | DictationEvent::Failed(_) => self.loading = false,
+            DictationEvent::Stopped(_) => (self.loading, self.crashed) = (false, true),
+            _ => {}
+        }
+    }
+}
+
 /// Met `text` dans le presse-papiers. Il reste ouvert tant que la dictée
 /// tourne : ici, celui qui copie sert le texte à qui le colle.
 fn copy(board: &mut Option<arboard::Clipboard>, text: &str) -> Result<(), String> {
@@ -285,8 +347,7 @@ fn run(
         let _ = events.send(event);
         notify();
     };
-    let mut current = settings.clone();
-    let dictation = start_dictation(&pw, settings, key, tx);
+    let mut dictation = Running::start(pw, settings, key, tx);
     let (ptx, prx) = mpsc::channel();
     forward(prx, tx.clone(), Msg::Portal);
     // Frappe seulement : le raccourci est déclaré par l'appli (`crate::shortcuts`).
@@ -299,8 +360,6 @@ fn run(
         }
     };
     let mut notice = TypingNotice::default();
-    // Un appui ne serait écouté qu'une fois le moteur chargé : la bulle le dit.
-    let mut loading = true;
     let mut clipboard = None;
     let mut tell = |order: &Order| {
         if let Some(b) = &mut bubble
@@ -314,39 +373,38 @@ fn run(
     };
     for msg in rx {
         match msg {
-            Msg::TrialPress => dictation.press(),
-            Msg::TrialRelease => dictation.release(),
+            Msg::TrialPress => dictation.awake().press(),
+            Msg::TrialRelease => dictation.dictation.release(),
             Msg::Authorize => portal.authorize(),
-            Msg::Reconfigure(update) => {
-                current = update.settings.clone();
-                dictation.update(update);
-            }
-            Msg::ModelsChanged => dictation.models_changed(),
+            Msg::Reconfigure(update) => dictation.update(update),
+            Msg::ModelsChanged => dictation.awake().models_changed(),
             Msg::Quit => break,
             Msg::Portal(mut event) => {
                 let copied = keep_in_clipboard(&mut event, |text| copy(&mut clipboard, text));
                 match &event {
                     PortalEvent::Pressed => {
                         notice.pressed();
-                        if loading {
+                        let profile = profile_here(&dictation.settings);
+                        dictation.awake().press_to_deliver(profile);
+                        if dictation.loading {
                             tell(&Order::Load);
                         }
-                        dictation.press_to_deliver(profile_here(&current));
                     }
-                    PortalEvent::Released => dictation.release(),
+                    PortalEvent::Released => dictation.dictation.release(),
                     PortalEvent::PressedAgain => {
-                        let profile = profile_here(&current);
+                        let profile = profile_here(&dictation.settings);
                         // Sinon c'est un relâchement : rien ne commence.
                         let trigger = profile
                             .as_ref()
-                            .map_or(current.trigger, |p| p.settings.trigger);
-                        if trigger == DictationTrigger::HandsFree {
+                            .map_or(dictation.settings.trigger, |p| p.settings.trigger);
+                        let starts = trigger == DictationTrigger::HandsFree;
+                        dictation.awake().press_again(profile);
+                        if starts {
                             notice.pressed();
-                            if loading {
+                            if dictation.loading {
                                 tell(&Order::Load);
                             }
                         }
-                        dictation.press_again(profile);
                     }
                     PortalEvent::TypeFailed { .. } => {
                         let message = if copied {
@@ -368,13 +426,7 @@ fn run(
                 show(ServiceEvent::Portal(event));
             }
             Msg::Dictation(event) => {
-                match event {
-                    DictationEvent::Loading => loading = true,
-                    DictationEvent::Ready { .. }
-                    | DictationEvent::Failed(_)
-                    | DictationEvent::Stopped(_) => loading = false,
-                    _ => {}
-                }
+                dictation.heard(&event);
                 // Le texte est remis avant que la bulle ne le dise.
                 let delivered = match &event {
                     DictationEvent::Done(o) if !o.text.is_empty() => match o.deliver {
@@ -415,6 +467,9 @@ fn run(
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    use voxbridge_core::catalog::{self, Activity};
+    use voxbridge_core::config::AppConfig;
 
     use crate::dictation::{CorrectionResult, Outcome, Said};
 
@@ -515,5 +570,41 @@ mod tests {
         // bulle ne reste pas dessus.
         let ignored = bubble_order(&DictationEvent::Ignored);
         assert!(matches!(ignored, Some(Order::Error(_))));
+    }
+
+    /// Une dictée qui a planté repart à l'appui suivant, avec les réglages du
+    /// moment.
+    #[test]
+    #[ignore = "serveur PipeWire"]
+    fn a_crashed_dictation_starts_again() {
+        let pw = voxbridge_audio_pw::PwThread::spawn().unwrap();
+        let cfg = AppConfig::default();
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
+        let mut settings = DictationSettings::new(&cfg, &chain);
+        (settings.listen, settings.relays) = (None, Vec::new());
+        let (tx, rx) = mpsc::channel();
+        let next = || match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Msg::Dictation(event)) => event,
+            _ => panic!("rien de la dictée"),
+        };
+        let pw = Arc::new(std::sync::Mutex::new(pw));
+        let mut running = Running::start(pw, settings.clone(), None, &tx);
+        // Aucun moteur choisi : le chargement échoue aussitôt.
+        assert_eq!(next(), DictationEvent::Loading);
+        let failed = next();
+        running.heard(&failed);
+        assert!(!running.loading);
+        running.awake();
+        assert!(rx.try_recv().is_err(), "relancée sans avoir planté");
+        running.heard(&DictationEvent::Stopped("essai".into()));
+        settings.smart = !settings.smart;
+        running.update(Box::new(Update {
+            settings: settings.clone(),
+            key: None,
+            reread: false,
+        }));
+        assert!(running.loading && !running.crashed);
+        assert_eq!(running.settings, settings);
+        assert_eq!((next(), next()), (DictationEvent::Loading, failed));
     }
 }

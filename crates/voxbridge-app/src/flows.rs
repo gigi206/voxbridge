@@ -293,6 +293,8 @@ fn run(
     let (prefill, target, max) = caps.playout_ms;
     let playout_cfg = PlayoutConfig::from_ms(caps.output_rate, prefill, target, max);
 
+    // Avant la session : elle s'arrête la première.
+    let _audio = HeldAudio { side, pw };
     let mut pending = match side {
         Side::Outgoing => {
             let name = match cfg.mic_of(&cfg.outgoing.mic) {
@@ -301,16 +303,10 @@ fn run(
                     "flows.no_default_source_pick_a_microphone"
                 ))?,
             };
-            let started = lock(pw).start_virtual_mic(out_consumer, caps.output_rate, playout_cfg);
-            let playout = match started {
-                Ok(playout) => playout,
-                Err(e) => {
-                    // Délai dépassé : la commande peut encore s'exécuter ; l'arrêt,
-                    // traité après elle, la détache du micro virtuel.
-                    stop_audio(side, pw);
-                    return Err(e.into());
-                }
-            };
+            // Délai dépassé : la commande peut encore s'exécuter ; l'arrêt,
+            // traité après elle, la détache du micro virtuel.
+            let playout =
+                lock(pw).start_virtual_mic(out_consumer, caps.output_rate, playout_cfg)?;
             Some(PendingAudio::Mic {
                 name,
                 rate: caps.input_rate,
@@ -338,28 +334,16 @@ fn run(
         }
     };
 
-    let engine = match build_engine(side, cfg, api_key, pw, seance) {
-        Ok(engine) => engine,
-        Err(e) => {
-            stop_audio(side, pw);
-            return Err(e);
-        }
-    };
+    let engine = build_engine(side, cfg, api_key, pw, seance)?;
     let (events_tx, events) = mpsc::channel();
-    let session = match engine.start(
+    let session = engine.start(
         EngineIo {
             side,
             input: in_consumer,
             output: OutputSink::new(out_producer),
         },
         events_tx,
-    ) {
-        Ok(session) => session,
-        Err(e) => {
-            stop_audio(side, pw);
-            return Err(e.into());
-        }
-    };
+    )?;
 
     let lost = lock(pw).lost_flag();
     let result = pump(side, pw, &lost, stop, send, tick, &events, &mut pending);
@@ -367,7 +351,6 @@ fn run(
     while let Ok(event) = events.try_recv() {
         send(FlowEvent::Engine(event));
     }
-    stop_audio(side, pw);
     result
 }
 
@@ -453,17 +436,26 @@ fn connect_audio(side: Side, pw: &SharedPw, audio: PendingAudio) -> Result<FlowS
     })
 }
 
-fn stop_audio(side: Side, pw: &SharedPw) {
-    match side {
-        Side::Outgoing => {
-            let _ = lock(pw).stop_outgoing();
-        }
-        Side::Incoming => {
-            // Verrou rendu avant d'attendre : « Arrêter la lecture » le prend
-            // depuis la fenêtre.
-            let pending = lock(pw).stop_incoming();
-            if let Ok(pending) = pending {
-                let _ = pending.wait();
+/// Le son d'un flux. Lâché, même par un plantage, il est rendu : l'appli
+/// traduite resterait baissée ou muette, et le micro virtuel pris.
+struct HeldAudio<'a> {
+    side: Side,
+    pw: &'a SharedPw,
+}
+
+impl Drop for HeldAudio<'_> {
+    fn drop(&mut self) {
+        match self.side {
+            Side::Outgoing => {
+                let _ = lock(self.pw).stop_outgoing();
+            }
+            Side::Incoming => {
+                // Verrou rendu avant d'attendre : « Arrêter la lecture » le
+                // prend depuis la fenêtre.
+                let pending = lock(self.pw).stop_incoming();
+                if let Ok(pending) = pending {
+                    let _ = pending.wait();
+                }
             }
         }
     }
@@ -630,5 +622,41 @@ mod tests {
         assert!(matches!(rx.recv(), Ok(FlowEvent::Failed(_))));
         assert!(matches!(rx.recv(), Ok(FlowEvent::Finished)));
         assert!(rx.recv().is_err());
+    }
+
+    /// Un flux qui plante rend le micro virtuel et le son de l'appli : le
+    /// suivant les prend. Demande une appli `essai-appli` qui joue.
+    #[test]
+    #[ignore = "serveur PipeWire"]
+    fn a_crashed_flow_gives_the_sound_back() {
+        let pw: SharedPw = Arc::new(Mutex::new(PwThread::spawn().unwrap()));
+        let playout = PlayoutConfig::from_ms(24_000, 100, 100, 300);
+        let sound = || rtrb::RingBuffer::<f32>::new(48_000).1;
+        let start = |side| match side {
+            Side::Outgoing => lock(&pw)
+                .start_virtual_mic(sound(), 24_000, playout)
+                .map(drop),
+            Side::Incoming => {
+                let setup = IncomingSetup {
+                    app: "essai-appli".into(),
+                    output: None,
+                    mode: voxbridge_core::config::OriginalMix::Ducked { level: 0.2 },
+                    engine_rate: 16_000,
+                    translation_rate: 24_000,
+                    playout,
+                };
+                lock(&pw).start_incoming(setup, None, sound()).map(drop)
+            }
+        };
+        for side in [Side::Outgoing, Side::Incoming] {
+            let crashed = crate::guarded::crash_of(|| {
+                let _audio = HeldAudio { side, pw: &pw };
+                start(side).unwrap();
+                assert!(start(side).is_err(), "pris par le premier");
+                std::panic::resume_unwind(Box::new(()));
+            });
+            assert!(crashed.is_some());
+            start(side).unwrap();
+        }
     }
 }

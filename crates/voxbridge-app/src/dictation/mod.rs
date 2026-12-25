@@ -429,9 +429,38 @@ enum Primary {
 }
 
 /// Appui en cours.
+/// Le micro de la dictée, ouvert. Lâché, même par un plantage, il est rendu :
+/// sinon il resterait ouvert, et aucune écoute ne reprendrait.
+struct OpenMic {
+    pw: SharedPw,
+    stats: Arc<CaptureStats>,
+}
+
+impl OpenMic {
+    fn open(pw: &SharedPw, target: &str, producer: rtrb::Producer<f32>) -> Result<Self, String> {
+        let started = lock(pw).start_dictation_mic(target, STT_RATE, producer);
+        Ok(Self {
+            stats: started.map_err(|e| e.to_string())?,
+            pw: pw.clone(),
+        })
+    }
+
+    /// Rend le micro ; vrai s'il s'était perdu.
+    fn close(self) -> bool {
+        lock(&self.pw).is_lost() || went_away(&self.stats)
+    }
+}
+
+impl Drop for OpenMic {
+    fn drop(&mut self) {
+        let _ = lock(&self.pw).stop_dictation_mic();
+    }
+}
+
 struct Listening {
     consumer: rtrb::Consumer<f32>,
-    mic: Arc<CaptureStats>,
+    /// Rendu à la fin de l'écoute, avant de transcrire.
+    mic: Option<OpenMic>,
     opened: Instant,
     first_sound: Option<Duration>,
     /// Énoncé gardé pour un service et les relais (Gemini, service).
@@ -712,9 +741,6 @@ impl Worker {
                 self.idle_events();
             }
         }
-        if listening.is_some() {
-            let _ = lock(&self.pw).stop_dictation_mic();
-        }
     }
 
     /// Entre deux appuis : informations de Gemini (connexion fermée…).
@@ -785,8 +811,7 @@ impl Worker {
         }
         let (producer, consumer) = rtrb::RingBuffer::new(RING);
         let opened = Instant::now();
-        let started = lock(&self.pw).start_dictation_mic(&target, STT_RATE, producer);
-        let mic = match started {
+        let mic = match OpenMic::open(&self.pw, &target, producer) {
             Ok(mic) => mic,
             Err(e) => {
                 if let Primary::Gemini(stt, _) = &self.primary {
@@ -803,7 +828,7 @@ impl Worker {
             Primary::Local(engine) => match engine.start(&lang) {
                 Ok(utterance) => Some(utterance),
                 Err(e) => {
-                    let _ = lock(&self.pw).stop_dictation_mic();
+                    drop(mic);
                     self.send(DictationEvent::Failed(e));
                     return None;
                 }
@@ -820,7 +845,7 @@ impl Worker {
         });
         Some(Listening {
             consumer,
-            mic,
+            mic: Some(mic),
             opened,
             first_sound: None,
             kept: Vec::new(),
@@ -914,13 +939,7 @@ impl Worker {
     }
 
     fn deliver(&mut self, mut l: Listening) {
-        let mic_lost = {
-            let pw = lock(&self.pw);
-            // Avant de le fermer.
-            let lost = pw.is_lost() || went_away(&l.mic);
-            let _ = pw.stop_dictation_mic();
-            lost
-        };
+        let mic_lost = l.mic.take().is_some_and(OpenMic::close);
         self.pump(&mut l);
         let released = l.released_at.unwrap_or_else(Instant::now);
         self.send(DictationEvent::Transcribing);
@@ -1206,6 +1225,57 @@ mod tests {
         let (text, outcome) = after(Ok("  "));
         assert_eq!(text, "Bonjour.");
         assert!(matches!(outcome, TranslationResult::Skipped(_)));
+    }
+
+    /// Une dictée qui plante pendant l'écoute rend le micro : la suivante
+    /// écoute. Demande une source `faux_micro`.
+    #[test]
+    #[ignore = "serveur PipeWire"]
+    fn a_crash_gives_the_microphone_back() {
+        let pw: SharedPw = Arc::new(std::sync::Mutex::new(
+            voxbridge_audio_pw::PwThread::spawn().unwrap(),
+        ));
+        let cfg = AppConfig::default();
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
+        let mut settings = DictationSettings::new(&cfg, &chain);
+        settings.mic = Some("faux_micro".into());
+        settings.relays.clear();
+        settings.listen = Some(Listener::Service(listeners::ServiceListener {
+            id: "essai".into(),
+            keyless: true,
+            address: "http://127.0.0.1:9".into(),
+            model: "m".into(),
+            name: "m · Essai".into(),
+        }));
+        // Plante à l'annonce suivante une fois `armed`.
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let press = |armed: &Arc<std::sync::atomic::AtomicBool>| {
+            let (tx, rx) = mpsc::channel();
+            let bomb = armed.clone();
+            let notify = move || assert!(!bomb.swap(false, Ordering::SeqCst), "essai");
+            let dictation =
+                Dictation::spawn(pw.clone(), settings.clone(), None, tx, Arc::new(notify));
+            let wait = |wanted: fn(&DictationEvent) -> bool| {
+                std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok()).find(wanted)
+            };
+            assert!(wait(|e| matches!(e, DictationEvent::Ready { .. })).is_some());
+            dictation.press();
+            let opened =
+                wait(|e| matches!(e, DictationEvent::Listening | DictationEvent::Failed(_)));
+            (dictation, opened, rx)
+        };
+        let (dictation, opened, rx) = press(&armed);
+        assert_eq!(opened, Some(DictationEvent::Listening));
+        armed.store(true, Ordering::SeqCst);
+        assert!(rx.iter().any(|e| matches!(e, DictationEvent::Stopped(_))));
+        drop(dictation);
+        // Rendu aussi au relâchement : la troisième écoute.
+        for _ in 0..2 {
+            let (dictation, opened, rx) = press(&armed);
+            assert_eq!(opened, Some(DictationEvent::Listening));
+            dictation.release();
+            assert!(rx.iter().any(|e| matches!(e, DictationEvent::Done(_))));
+        }
     }
 
     /// Une phrase entière perdue passe avant le début perdu d'une autre.
