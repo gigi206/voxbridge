@@ -428,7 +428,6 @@ enum Primary {
     None(String),
 }
 
-/// Appui en cours.
 /// Le micro de la dictée, ouvert. Lâché, même par un plantage, il est rendu :
 /// sinon il resterait ouvert, et aucune écoute ne reprendrait.
 struct OpenMic {

@@ -216,16 +216,13 @@ impl DictationUi {
                     self.notice = Some(tr!("dictation.press_ignored").into());
                 }
                 DictationEvent::Notice(n) => self.notice = Some(n),
-                DictationEvent::Failed(e) => {
+                // Plantée, elle repart à l'appui suivant.
+                DictationEvent::Failed(e) | DictationEvent::Stopped(e) => {
                     if self.phase == Phase::Loading {
                         self.phase = Phase::Unavailable;
                     } else if self.phase != Phase::Unavailable {
                         self.phase = Phase::Ready;
                     }
-                    self.error = Some(e);
-                }
-                DictationEvent::Stopped(e) => {
-                    self.phase = Phase::Unavailable;
                     self.error = Some(e);
                 }
             },
