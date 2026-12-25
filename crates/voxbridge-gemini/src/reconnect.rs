@@ -492,11 +492,14 @@ impl Reconnector {
                 actions.push(self.reconnecting());
                 self.switch(now, false, actions);
             }
-            // La suivante s'ouvre (elle devient active à son `setupComplete`)
-            // ou un nouvel essai est déjà programmé.
+            // La suivante s'ouvre (elle devient active à son `setupComplete`).
             Some(_) => actions.push(self.reconnecting()),
-            None if self.retry_at.is_some() => actions.push(self.reconnecting()),
-            // Figée sans avoir jamais répondu : l'essai suivant attend.
+            // Figée avant d'avoir servi, un nouvel essai est déjà programmé.
+            None if self.retry_at.is_some() && !active.answered => {
+                actions.push(self.reconnecting());
+            }
+            // Figée sans avoir jamais répondu : l'essai suivant attend ;
+            // sinon aussitôt, même si la rotation espaçait les siens.
             None => self.reopen(now, !active.answered, actions),
         }
     }
@@ -1260,6 +1263,53 @@ mod tests {
         }
     }
 
+    /// Rotation en échec, essais espacés, puis l'active se fige : on rouvre
+    /// aussitôt, plus rien ne traduit.
+    #[test]
+    fn a_freeze_during_a_failing_rotation_reopens_at_once() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        r.handle(Event::AudioSent { speech: true }, t0 + secs(1));
+        r.handle(Event::ServerContent { conn: 0 }, t0 + secs(2));
+        let mut t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        for (conn, wait) in (1..).zip([1, 2, 4, 8]) {
+            let http_status = Some(503);
+            r.handle(Event::OpenFailed { conn, http_status }, t);
+            t += secs(wait);
+            r.handle(Event::Tick, t);
+        }
+        let http_status = Some(503);
+        r.handle(
+            Event::OpenFailed {
+                conn: 5,
+                http_status,
+            },
+            t,
+        );
+        r.handle(Event::AudioSent { speech: true }, t);
+        let actions = r.handle(Event::Tick, t + secs(3));
+        assert!(
+            matches!(
+                actions[..],
+                [
+                    Action::Stalled { conn: 0, .. },
+                    Action::Close { conn: 0 },
+                    Action::Status(EngineStatus::Reconnecting { attempt: 1 }),
+                    Action::Open { conn: 6, .. },
+                ]
+            ),
+            "{actions:?}"
+        );
+        assert_eq!(
+            r.handle(Event::SetupComplete { conn: 6 }, t + secs(4)),
+            vec![
+                Action::RouteAudio { conn: 6 },
+                Action::Status(EngineStatus::Ready)
+            ]
+        );
+    }
+
     #[test]
     fn watchdog_fires_when_audio_gets_no_answer() {
         let t0 = Instant::now();
@@ -1359,52 +1409,6 @@ mod tests {
             r.handle(Event::SetupComplete { conn: 1 }, t + secs(4)),
             vec![
                 Action::RouteAudio { conn: 1 },
-                Action::Status(EngineStatus::Ready)
-            ]
-        );
-    }
-
-    #[test]
-    fn watchdog_fires_while_a_retry_is_scheduled() {
-        let t0 = Instant::now();
-        let mut r = Reconnector::new(ReconnectConfig {
-            backoff_base: secs(10),
-            ..Default::default()
-        });
-        r.handle(Event::Start, t0);
-        r.handle(Event::SetupComplete { conn: 0 }, t0);
-        audio(&mut r, true, t0, t0 + secs(1));
-        let t = t0 + secs(480);
-        r.handle(Event::Tick, t);
-        r.handle(
-            Event::OpenFailed {
-                conn: 1,
-                http_status: None,
-            },
-            t,
-        );
-        r.handle(Event::AudioSent { speech: true }, t);
-        assert_eq!(
-            r.handle(Event::Tick, t + secs(3)),
-            vec![
-                Action::Stalled { conn: 0, since: t },
-                Action::Close { conn: 0 },
-                Action::Status(EngineStatus::Reconnecting { attempt: 2 }),
-            ]
-        );
-        // Le nouvel essai garde son échéance.
-        assert_eq!(r.handle(Event::Tick, t + ms(9_900)), vec![]);
-        assert_eq!(
-            r.handle(Event::Tick, t + secs(10)),
-            vec![Action::Open {
-                conn: 2,
-                resume_handle: None
-            }]
-        );
-        assert_eq!(
-            r.handle(Event::SetupComplete { conn: 2 }, t + secs(11)),
-            vec![
-                Action::RouteAudio { conn: 2 },
                 Action::Status(EngineStatus::Ready)
             ]
         );

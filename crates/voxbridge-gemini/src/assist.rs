@@ -59,6 +59,11 @@ const RECAP_MAX_TOKENS: u32 = 8192;
 /// 70 s avec 3.8 Flash ; un modèle de l'ordinateur lit d'abord tout le texte.
 const RECAP_SILENCE: Duration = Duration::from_secs(120);
 
+/// Attente du premier mot, ou du suivant, d'un serveur qui n'envoie que des
+/// lignes d'entretien : un modèle de l'ordinateur en envoie pendant qu'il lit
+/// un long texte, un serveur bloqué aussi.
+const KEPT_ALIVE: Duration = Duration::from_secs(600);
+
 /// Réponse la plus longue : [`RECAP_MAX_TOKENS`] à deux ou trois jetons par
 /// seconde.
 const LONGEST: Duration = Duration::from_secs(3600);
@@ -779,6 +784,7 @@ impl Client {
             Ok(lines) => lines,
             Err(e) => return (text, Some(TextError::Network(e.to_string()))),
         };
+        let mut heard = Instant::now();
         loop {
             let line = match lines::next(&lines, self.patience.limit(), cancel) {
                 Next::Line(Ok(line)) => line,
@@ -790,8 +796,12 @@ impl Client {
                 Next::End => break,
             };
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+                if heard.elapsed() >= KEPT_ALIVE {
+                    return (text, Some(self.timed_out()));
+                }
                 continue;
             };
+            heard = Instant::now();
             // Fin du flux d'un service compatible OpenAI.
             if data == "[DONE]" {
                 break;
