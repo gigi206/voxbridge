@@ -52,7 +52,6 @@ const MAX_FILL: usize = RATE * 2;
 const TURN_PRE_ROLL: f64 = 0.75;
 /// Attente des derniers textes de Gemini à l'arrêt (le moteur en prend 3).
 const ENGINE_FINISH: Duration = Duration::from_secs(4);
-const NEMOTRON_THREADS: i32 = 4;
 
 /// Appelé quand du nouveau arrive (l'interface se redessine).
 pub(super) type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -147,7 +146,7 @@ impl Hearing {
 
     fn nemotron(&self) -> Result<Engine, String> {
         let lang = language(LocalAsr::Nemotron, &self.lang)?;
-        let nemotron = Nemotron::load(&installed(AsrModel::Nemotron)?, NEMOTRON_THREADS)?;
+        let nemotron = Nemotron::load(&installed(AsrModel::Nemotron)?)?;
         let models = SubtitleModels::Nemotron(nemotron);
         Ok(Engine::Local(
             Box::new(LocalSubtitles::new(models, subtitle_vad()?, &lang)),

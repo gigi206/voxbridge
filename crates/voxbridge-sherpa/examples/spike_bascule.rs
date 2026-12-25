@@ -47,7 +47,7 @@ fn main() -> Result<(), String> {
         .split(',')
         .map(|s| (s.parse::<f64>().expect("instant en secondes") * RATE as f64) as usize)
         .collect();
-    let model = Nemotron::load(std::path::Path::new(nemotron), 4)?;
+    let model = Nemotron::load(std::path::Path::new(nemotron))?;
     let mut audio = read_wav_16k(std::path::Path::new(wav))?;
     audio.extend(std::iter::repeat_n(0.0, RATE * 2));
     let passes = [

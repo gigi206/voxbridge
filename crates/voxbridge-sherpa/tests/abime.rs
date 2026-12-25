@@ -46,7 +46,7 @@ fn damaged_text_files_are_refused() {
             "fr_FR-siwis-medium.onnx",
         ],
     );
-    assert!(Nemotron::load(&dir, 1).is_err());
+    assert!(Nemotron::load(&dir).is_err());
     assert!(PiperVoice::load(&dir).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }

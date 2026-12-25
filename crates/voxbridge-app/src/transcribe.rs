@@ -199,7 +199,7 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
         EngineArg::Gemini => gemini_stt = Some(gemini(args, Mode::Dictation)?),
         EngineArg::Nemotron => {
             nemotron = Some(
-                Nemotron::load(&model_dir(args, AsrModel::Nemotron)?, 4)
+                Nemotron::load(&model_dir(args, AsrModel::Nemotron)?)
                     .map_err(anyhow::Error::msg)?,
             )
         }
@@ -320,7 +320,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
             Runner::Gemini(stt, rx)
         }
         EngineArg::Nemotron => {
-            let nemotron = Nemotron::load(&model_dir(args, AsrModel::Nemotron)?, 4)
+            let nemotron = Nemotron::load(&model_dir(args, AsrModel::Nemotron)?)
                 .map_err(anyhow::Error::msg)?;
             let silero = model_dir(args, AsrModel::Silero)?.join(asr::SILERO.0);
             let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)

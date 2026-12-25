@@ -13,9 +13,6 @@ use voxbridge_sherpa::stt::{self as local, CohereDictation};
 
 use crate::listen_setup::{installed, language};
 
-/// Threads de Nemotron (comme aux essais de D2b).
-const NEMOTRON_THREADS: i32 = 4;
-
 /// Moteur local chargé.
 pub(crate) enum LocalEngine {
     Nemotron(Arc<Nemotron>),
@@ -33,7 +30,7 @@ impl LocalEngine {
         let engine = match kind {
             LocalAsr::Nemotron => {
                 let dir = installed(AsrModel::Nemotron)?;
-                LocalEngine::Nemotron(Nemotron::load(&dir, NEMOTRON_THREADS)?)
+                LocalEngine::Nemotron(Nemotron::load(&dir)?)
             }
             LocalAsr::Cohere => {
                 let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);

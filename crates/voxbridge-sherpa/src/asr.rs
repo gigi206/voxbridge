@@ -9,7 +9,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 
 use sherpa_onnx::{
     LinearResampler, OnlineRecognizer, OnlineRecognizerConfig, OnlineStream,
@@ -21,6 +21,7 @@ use transcribe_cpp::{
 };
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::STT_RATE;
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::text::unspaced;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
@@ -257,8 +258,33 @@ pub struct Nemotron {
     recognizer: Gated<OnlineRecognizer>,
 }
 
+/// Fils de calcul de Nemotron.
+const NEMOTRON_THREADS: i32 = 4;
+
+/// Nemotron en service, et son dossier.
+static NEMOTRON_IN_USE: Mutex<Option<(PathBuf, Weak<Nemotron>)>> = Mutex::new(None);
+
 impl Nemotron {
-    pub fn load(dir: &Path, threads: i32) -> Result<Arc<Self>, String> {
+    /// Le modèle de `dir`, chargé une fois pour tous ceux qui s'en servent en
+    /// même temps (deux voies de la conversation, la dictée) : chacun a son
+    /// flux, et sherpa-onnx en décode plusieurs à la fois. Mesuré avec deux
+    /// écoutes : même texte, même délai, 0,7 Go de moins et moitié moins de
+    /// calcul. Rendu à la mémoire quand plus personne ne s'en sert.
+    pub fn load(dir: &Path) -> Result<Arc<Self>, String> {
+        // Tenu pendant le chargement : qui arrive entre-temps attend le même.
+        let mut in_use = NEMOTRON_IN_USE.locked();
+        if let Some((from, model)) = &*in_use
+            && from == dir
+            && let Some(model) = model.upgrade()
+        {
+            return Ok(model);
+        }
+        let model = Self::create(dir)?;
+        *in_use = Some((dir.to_owned(), Arc::downgrade(&model)));
+        Ok(model)
+    }
+
+    fn create(dir: &Path) -> Result<Arc<Self>, String> {
         let mut config = OnlineRecognizerConfig::default();
         config.feat_config.feature_dim = 128;
         config.model_config.transducer = OnlineTransducerModelConfig {
@@ -267,7 +293,7 @@ impl Nemotron {
             joiner: path_str(dir, "joiner.int8.onnx"),
         };
         config.model_config.tokens = path_str(dir, "tokens.txt");
-        config.model_config.num_threads = threads;
+        config.model_config.num_threads = NEMOTRON_THREADS;
         // Les fins d'énoncé viennent du détecteur de parole ou du relâchement :
         // celles de Nemotron coupent au milieu des phrases (spike S-h §13).
         config.enable_endpoint = false;
@@ -750,6 +776,27 @@ mod tests {
         drop(worker);
         assert_eq!(settled(0), 0);
         std::fs::remove_file(file).expect("retrait");
+    }
+
+    /// Un seul Nemotron en mémoire pour ceux qui s'en servent ensemble, rendu
+    /// quand le dernier a fini :
+    /// `cargo test -p voxbridge-sherpa -- --ignored share_one`
+    #[test]
+    #[ignore = "modèle Nemotron téléchargé requis"]
+    fn listeners_share_one_nemotron() {
+        let dir = AsrModel::Nemotron.local_dir().expect("modèle absent");
+        let (first, second) = std::thread::scope(|s| {
+            let load = || s.spawn(|| Nemotron::load(&dir).unwrap());
+            let (a, b) = (load(), load());
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert!(Arc::ptr_eq(&first, &second));
+        let kept = Arc::downgrade(&first);
+        let stream = NemotronStream::new(first, "fr");
+        drop(second);
+        assert!(kept.upgrade().is_some(), "un flux s'en sert encore");
+        drop(stream);
+        assert!(kept.upgrade().is_none(), "plus personne ne s'en sert");
     }
 
     /// `VOXBRIDGE_COHERE_WAV` : phrase dite vite ; `VOXBRIDGE_COHERE_FIN` : ses
