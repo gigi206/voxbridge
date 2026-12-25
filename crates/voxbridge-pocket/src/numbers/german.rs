@@ -660,12 +660,12 @@ fn reads(text: &str, c: &Captures, linked: bool) -> Reads {
     }
     let day: u8 = c[1].parse().unwrap_or(0);
     let next = after.trim_start();
-    // « Konzert 3.7. in Berlin », « Ankunft 5.6., Abreise 8.6. » : au milieu
-    // d'une phrase, après un nom, le point est celui d'une date.
+    // « Konzert 3.7. in Berlin », « Ankunft 5.6., Abreise 8.6. », « wurde 5.6.
+    // gesehen » : au milieu d'une phrase, le point est celui d'une date.
     let inside =
         after.starts_with(',') || next.len() < after.len() && next.starts_with(char::is_lowercase);
-    let noun = bare == word && bare.starts_with(char::is_uppercase);
-    if inside && noun && !linked && !OPENING.contains(&bare) {
+    let announced = bare == word && !bare.is_empty() && !OPENING.contains(&bare);
+    if inside && announced && !linked {
         return Reads::Date;
     }
     if day <= 12 {

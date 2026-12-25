@@ -477,3 +477,4 @@ nl|Willem II won met 3-0, Peter V. (34) is aangehouden. → Willem twee won met 
 nl|Koning Willem II stierf. → Koning Willem de tweede stierf.
 nl|Neem 2 x 200 g boter, een bed van 90 x 200 cm. → Neem twee keer tweehonderd gram boter, een bed van negentig bij tweehonderd centimeter.
 nl|WO I en WO II. → WO een en WO twee.
+de|Er wurde 5.6. geboren. → Er wurde fünften Juni geboren.
