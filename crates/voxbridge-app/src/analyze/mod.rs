@@ -30,7 +30,7 @@ use crate::i18n::{colon, io_reason, tr};
 use crate::listen_setup::installed;
 use crate::seance::{SharedTranscript, lock_transcript};
 use crate::subtitles::lane::{assign, attribute, heard, print_of};
-use crate::subtitles::local_translation::LocalTranslator;
+use crate::subtitles::local_translation::{LocalTranslator, long_wait};
 
 /// Lots de suite non transcrits avant d'abandonner (service en panne).
 const GIVE_UP: usize = 3;
@@ -40,8 +40,6 @@ const SPEAKERS_LIMIT: Duration = Duration::from_secs(600);
 /// Bien plus que le suivi ne prend, même sur le processeur : de la marge pour
 /// une machine lente.
 const SPEAKERS_PER_SOUND: u32 = 3;
-/// Dernières traductions attendues, au plus.
-const TRANSLATION_LIMIT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Speakers {
@@ -197,8 +195,8 @@ pub(crate) fn several_takes<'a>(files: impl Iterator<Item = &'a Path>) -> bool {
     takes.is_some_and(|takes| takes.len() > 1)
 }
 
-/// Met bout à bout les prises qui se suivent (`takes`, une par son) : une
-/// seconde de silence les sépare. Le son d'une prise prolonge celui de la même
+/// Met bout à bout les prises qui se suivent (`takes`, une par son), séparées
+/// par assez de silence pour ne jamais être lues d'un seul flux. Le son d'une prise prolonge celui de la même
 /// voix, s'il y en a un. Rend aussi où commence chaque prise.
 fn line_up(
     takes: &[String],
@@ -228,7 +226,7 @@ fn line_up(
             sound.extend(samples);
         }
         let longest = out.iter().map(|(_, s)| s.len()).max().unwrap_or(0);
-        from = longest + STT_RATE as usize;
+        from = longest + local::GROUP_PAUSE;
     }
     (out, starts)
 }
@@ -575,7 +573,10 @@ pub(crate) fn run(
             Sound::Take(samples) => samples.to_vec(),
             Sound::File(path) => {
                 let (samples, missing) = read_sound(path, &cancelled, report)?;
-                cut.extend(missing);
+                if let Some(missing) = missing {
+                    report(Progress::Notice(missing.clone()));
+                    cut.push(missing);
+                }
                 samples
             }
         };
@@ -707,10 +708,8 @@ fn transcribe(
         let failed = translator.failure();
         // Trop long, arrêt, panne : il rend alors les phrases telles
         // qu'entendues.
-        said.write(
-            transcript,
-            translator.finish_unless(TRANSLATION_LIMIT, cancelled),
-        );
+        let wait = long_wait(translator.owed());
+        said.write(transcript, translator.finish_unless(wait, cancelled));
         if let Some(why) = failed.get() {
             if !cancelled() {
                 untranslated = Some(why.clone());
@@ -737,20 +736,62 @@ fn transcribe(
 mod tests {
     use super::*;
 
-    #[test]
-    fn reading_a_long_file_says_how_far_it_is() {
+    /// WAV muet de `seconds` secondes, à effacer.
+    fn silent_wav(name: &str, seconds: u32) -> PathBuf {
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: STT_RATE,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };
-        let path = std::env::temp_dir().join(format!("vb-lecture-{}.wav", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vb-{name}-{}.wav", std::process::id()));
         let mut wav = hound::WavWriter::create(&path, spec).unwrap();
-        for _ in 0..STT_RATE * 20 {
+        for _ in 0..STT_RATE * seconds {
             wav.write_sample(0i16).unwrap();
         }
         wav.finalize().unwrap();
+        path
+    }
+
+    /// Un fichier coupé est analysé jusqu'où il va, et la page le dit.
+    #[test]
+    fn a_cut_file_is_told_while_it_is_analyzed() {
+        let path = silent_wav("coupé", 4);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
+        let job = Job {
+            sounds: vec![(Sound::File(path.clone()), Voice::Them)],
+            listener: Listener::Unavailable {
+                name: String::new(),
+                why: String::new(),
+            },
+            backups: Vec::new(),
+            language: Lang::new("fr"),
+            speakers: None,
+            translate: None,
+        };
+        let notices = std::cell::RefCell::new(Vec::new());
+        // Sans le découpeur de phrases, l'analyse s'arrête là : le fichier est
+        // déjà lu.
+        let _ = run(
+            &job,
+            &SharedTranscript::default(),
+            &AtomicBool::new(false),
+            &|p| {
+                if let Progress::Notice(notice) = p {
+                    notices.borrow_mut().push(notice);
+                }
+            },
+        );
+        std::fs::remove_file(&path).unwrap();
+        let notices = notices.into_inner();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains(&name_of(&path)), "{notices:?}");
+    }
+
+    #[test]
+    fn reading_a_long_file_says_how_far_it_is() {
+        let path = silent_wav("lecture", 20);
         let parts = std::cell::RefCell::new(Vec::new());
         let samples = read_sound(&path, &|| false, &|p| {
             if let Progress::Reading { part, .. } = p {
@@ -842,14 +883,16 @@ mod tests {
         assert_eq!(lined[0], (Voice::Me, vec![0.1, 0.1]));
         let (voice, them) = &lined[1];
         assert_eq!((*voice, lined.len()), (Voice::Them, 2));
-        assert_eq!(them.len(), 2 + STT_RATE as usize + 1);
+        assert_eq!(them.len(), 2 + local::GROUP_PAUSE + 1);
         assert_eq!((them[0], them[1], them.last()), (0.2, 0.0, Some(&0.3)));
         // Chaque prise se découpe à part ; rien pour celle où la voix manque.
-        let next = 2 + STT_RATE as usize;
+        let next = 2 + local::GROUP_PAUSE;
         assert_eq!(starts, [0, next]);
         let parts = [0..next, next..next + 1];
         assert_eq!(stretches(&starts, them.len()), parts);
         assert_eq!(stretches(&[0, next, 2 * next], them.len()), parts);
+        // Deux phrases aux bords de deux prises ne partagent pas leur flux.
+        assert_eq!(local::groups(&[0..2, next..next + 1]).len(), 2);
     }
 
     #[test]

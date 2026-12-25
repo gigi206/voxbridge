@@ -154,7 +154,7 @@ fn cut_at(text: &str, words: &[(usize, usize)], at: usize) -> usize {
 
 /// Écart à partir duquel Nemotron repart d'un flux neuf sur un enregistrement,
 /// et durée au-delà de laquelle un flux est fermé à la pause suivante.
-const GROUP_PAUSE: usize = RATE * 2;
+pub const GROUP_PAUSE: usize = RATE * 2;
 const GROUP_LEN: usize = RATE * 60;
 
 /// Enregistrement : phrases voisines que Nemotron lit d'un seul flux (indices

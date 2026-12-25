@@ -272,11 +272,17 @@ fn listen(
         hearing,
         kind: Kind::Tap(Tap::new(tap)),
     };
+    // Arrêtée pendant que la voix se chargeait : rien d'autre ne se charge.
     let listening = voice_loaded.and_then(|()| {
-        Listening::open(engine.listenings.as_ref(), engine.pw, engine.t0, subscriber)
+        (!stop.load(Ordering::Relaxed))
+            .then(|| Listening::open(engine.listenings.as_ref(), engine.pw, engine.t0, subscriber))
+            .transpose()
     });
     let mut written = Written::default();
     let result = listening.and_then(|listening| {
+        let Some(listening) = listening else {
+            return Ok(());
+        };
         let result = follow(
             &heard_rx,
             &translator,
@@ -319,6 +325,12 @@ fn follow(
     stop: &AtomicBool,
     written: &mut Written,
 ) -> Result<(), String> {
+    // Une phrase restée dans sa langue s'écrit, elle ne se dit pas.
+    let voiced = |id: u64, text: String| {
+        if !translator.left_as_is(id) {
+            let _ = say.send(text);
+        }
+    };
     while !stop.load(Ordering::Relaxed) {
         let text = match heard.recv_timeout(TICK) {
             Ok(TapEvent::Ready) => {
@@ -337,12 +349,12 @@ fn follow(
         };
         translator.feed(text);
         let translated = translator.poll();
-        if translator.untranslated() {
+        if translator.gone() {
             // Ce lot n'est plus à personne : écrit avant de s'arrêter.
             relay(translated, side, events, None, written)?;
             return Err(tr!("incoming_local.local_translation_failed_translation_stopped").into());
         }
-        relay(translated, side, events, Some(say), written)?;
+        relay(translated, side, events, Some(&voiced), written)?;
     }
     Ok(())
 }
@@ -387,7 +399,7 @@ fn relay(
     translated: Vec<SttEvent>,
     side: Side,
     events: &Sender<EngineEvent>,
-    say: Option<&Sender<String>>,
+    say: Option<&dyn Fn(u64, String)>,
     written: &Written,
 ) -> Result<(), String> {
     let transcript = |kind, text: &str| {
@@ -419,7 +431,7 @@ fn relay(
                 said = Some(id);
                 transcript(TranscriptKind::Translation, &text);
                 if let Some(say) = say {
-                    let _ = say.send(text);
+                    say(id, text);
                 }
             }
             SttEvent::Original { id, text } if said == Some(id) && !text.trim().is_empty() => {
@@ -545,8 +557,9 @@ mod tests {
             event: fin(1, "Hello.", true),
             write: true,
         }]);
+        let voiced = |_, text| say.send(text).unwrap();
         for batch in batches {
-            relay(batch, Side::Incoming, &events, Some(&say), &written).unwrap();
+            relay(batch, Side::Incoming, &events, Some(&voiced), &written).unwrap();
         }
         let shown: Vec<(TranscriptKind, String)> = rx
             .try_iter()
@@ -595,7 +608,8 @@ mod tests {
         let (events, rx) = std::sync::mpsc::channel();
         let (say, said) = std::sync::mpsc::channel();
         let translated = vec![partial(1), fin(1, "Un."), partial(2), fin(2, "Deux.")];
-        relay(translated, Side::Incoming, &events, Some(&say), &written).unwrap();
+        let voiced = |_, text| say.send(text).unwrap();
+        relay(translated, Side::Incoming, &events, Some(&voiced), &written).unwrap();
         // Toutes ses phrases (l'écran les montre), chacune dite à qui
         // l'écrit dans la séance.
         let segments: Vec<(Option<u64>, bool)> = rx

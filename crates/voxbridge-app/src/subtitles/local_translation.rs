@@ -7,7 +7,7 @@
 //! Le modèle se télécharge à la demande (version épinglée, SHA-256
 //! vérifié) ; llama.cpp est celui de l'assistant.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::Child;
@@ -42,6 +42,21 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Jetons d'une demande au plus, large pour un morceau ([`mt::PIECE_MAX`]) :
 /// atteint, la réponse est coupée et n'est pas gardée.
 const MAX_TOKENS: u32 = 512;
+
+/// Après une demande ratée : le temps que l'arrêt du serveur, s'il en est la
+/// cause, soit connu (il est regardé toutes les 200 ms).
+const EXIT_KNOWN: Duration = Duration::from_millis(300);
+/// Phrases laissées telles quelles retenues au plus.
+const LEFT_KEPT: usize = 256;
+/// Attente des traductions d'un enregistrement ou d'un long texte :
+/// chargement compris, et bien plus par phrase qu'elle n'en prend.
+const LONG_WAIT: Duration = Duration::from_secs(600);
+const LONG_PIECE_WAIT: Duration = Duration::from_secs(1);
+
+/// Temps laissé à `pieces` phrases d'un long texte.
+pub(crate) fn long_wait(pieces: usize) -> Duration {
+    LONG_WAIT + LONG_PIECE_WAIT * u32::try_from(pieces).unwrap_or(u32::MAX)
+}
 
 /// Pourquoi une demande n'a pas donné de traduction.
 #[derive(Debug, PartialEq)]
@@ -147,8 +162,10 @@ pub struct LocalTranslator {
     /// ou en panne, réponse coupée), la première fois ; mis avant l'envoi de
     /// ce texte.
     failure: Arc<OnceLock<String>>,
-    /// Le traducteur est absent ou en panne ; mis comme [`Self::failure`].
-    down: Arc<AtomicBool>,
+    /// Plus rien ne sera traduit ; mis avant l'envoi du texte d'origine.
+    gone: Arc<AtomicBool>,
+    /// Phrases laissées telles quelles, en tout ou en partie ; mises de même.
+    left: Arc<Mutex<BTreeSet<u64>>>,
     /// Phrases définitives données et pas encore rendues, par numéro.
     owed: Mutex<BTreeMap<u64, SttEvent>>,
     /// Dit au fil que plus personne n'attend (mis à l'abandon).
@@ -195,8 +212,8 @@ impl LocalTranslator {
         let (input, rx) = mpsc::channel();
         let (tx, output) = mpsc::channel();
         let failure = Arc::new(OnceLock::new());
-        let down = Arc::new(AtomicBool::new(false));
-        let worker = Worker::new(name, target.clone(), rx, tx, failure.clone(), down.clone());
+        let worker = Worker::new(name, target.clone(), rx, tx, failure.clone());
+        let (gone, left) = (worker.gone.clone(), worker.left.clone());
         let abandoned = worker.abandoned.clone();
         let join = std::thread::Builder::new()
             .name("traduction-locale".into())
@@ -207,7 +224,8 @@ impl LocalTranslator {
             output,
             join: Some(join),
             failure,
-            down,
+            gone,
+            left,
             owed: Mutex::default(),
             abandoned,
         })
@@ -215,11 +233,13 @@ impl LocalTranslator {
 
     /// Traduit ces textes et s'arrête là, au plus `wait` d'attente
     /// (chargement compris), sans plus attendre dès que `stop` le dit.
+    /// `on_text` reçoit chacun dès qu'il est rendu, avec son rang.
     pub fn translate_all(
         self,
         texts: Vec<String>,
         wait: Duration,
         stop: impl Fn() -> bool,
+        mut on_text: impl FnMut(usize, &str),
     ) -> Translations {
         let mut done = vec![None; texts.len()];
         self.feed(
@@ -235,7 +255,12 @@ impl LocalTranslator {
                 .collect(),
         );
         let failure = self.failure();
-        for event in self.finish_unless(wait, stop) {
+        let rendered = self.finish_with(wait, stop, |event| {
+            if let SttEvent::Final { id, text, .. } = event {
+                on_text(*id as usize, text);
+            }
+        });
+        for event in rendered {
             if let SttEvent::Final { id, text, .. } = event
                 && let Some(slot) = done.get_mut(id as usize)
             {
@@ -300,10 +325,20 @@ impl LocalTranslator {
         out
     }
 
-    /// Du texte d'origine est passé sans traduction : vrai avant que ce
-    /// texte n'arrive par [`Self::poll`].
-    pub fn untranslated(&self) -> bool {
-        self.down.load(Ordering::Relaxed)
+    /// Plus rien ne sera traduit : vrai avant que du texte d'origine n'arrive
+    /// par [`Self::poll`] pour cette raison.
+    pub fn gone(&self) -> bool {
+        self.gone.load(Ordering::Relaxed)
+    }
+
+    /// La phrase `id` est restée, en tout ou en partie, dans sa langue.
+    pub fn left_as_is(&self, id: u64) -> bool {
+        self.left.locked().contains(&id)
+    }
+
+    /// Phrases données et pas encore rendues.
+    pub fn owed(&self) -> usize {
+        self.owed.locked().len()
     }
 
     /// Pourquoi, lisible aussi après [`Self::finish`] ; vide : tout est
@@ -327,14 +362,27 @@ impl LocalTranslator {
     }
 
     /// Comme [`Self::finish`], sans plus attendre dès que `stop` le dit.
-    pub fn finish_unless(mut self, wait: Duration, stop: impl Fn() -> bool) -> Vec<SttEvent> {
+    pub fn finish_unless(self, wait: Duration, stop: impl Fn() -> bool) -> Vec<SttEvent> {
+        self.finish_with(wait, stop, |_| {})
+    }
+
+    /// Comme [`Self::finish_unless`] ; `each` voit chaque événement arriver.
+    fn finish_with(
+        mut self,
+        wait: Duration,
+        stop: impl Fn() -> bool,
+        mut each: impl FnMut(&SttEvent),
+    ) -> Vec<SttEvent> {
         self.input = None;
         let deadline = Instant::now() + wait;
         let mut out = Vec::new();
         while !stop() {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.output.recv_timeout(left.min(STOP_CHECK)) {
-                Ok(event) => out.push(event),
+                Ok(event) => {
+                    each(&event);
+                    out.push(event);
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {}
                 Err(_) => break,
             }
@@ -363,7 +411,8 @@ impl LocalTranslator {
             output,
             join: None,
             failure: Arc::default(),
-            down: Arc::default(),
+            gone: Arc::default(),
+            left: Arc::default(),
             owed: Mutex::default(),
             abandoned: Arc::default(),
         };
@@ -488,7 +537,9 @@ struct Worker {
     streaming: Streaming,
     closed: bool,
     failure: Arc<OnceLock<String>>,
-    down: Arc<AtomicBool>,
+    /// Voir [`LocalTranslator`].
+    gone: Arc<AtomicBool>,
+    left: Arc<Mutex<BTreeSet<u64>>>,
     /// Le traducteur est lâché : ce qui reste à traduire n'intéresse plus.
     abandoned: Arc<AtomicBool>,
 }
@@ -508,7 +559,6 @@ impl Worker {
         input: Receiver<SttEvent>,
         output: Sender<SttEvent>,
         failure: Arc<OnceLock<String>>,
-        down: Arc<AtomicBool>,
     ) -> Self {
         Self {
             target,
@@ -518,7 +568,8 @@ impl Worker {
             streaming: Streaming::new(),
             closed: false,
             failure,
-            down,
+            gone: Arc::default(),
+            left: Arc::default(),
             abandoned: Arc::default(),
         }
     }
@@ -532,10 +583,25 @@ impl Worker {
         let _ = self.failure.set(why.to_owned());
     }
 
-    /// Le traducteur ne sert plus, ou pas pour l'instant.
-    fn mark_down(&self, why: &str) {
-        self.down.store(true, Ordering::Relaxed);
+    /// `job` n'est pas traduit : ce qui reste tel quel est noté, puis envoyé ;
+    /// vrai s'il y en a. D'une fin ouverte, rien ne l'est : elle sera
+    /// redemandée.
+    fn leave(&mut self, job: &Job, why: &str) -> bool {
+        let events = self.streaming.failed(job);
+        if events.is_empty() {
+            return false;
+        }
         self.mark_untranslated(why);
+        let mut left = self.left.locked();
+        left.insert(job.segment);
+        if left.len() > LEFT_KEPT {
+            left.pop_first();
+        }
+        drop(left);
+        for event in events {
+            let _ = self.output.send(event);
+        }
+        true
     }
 
     fn notice(&self, message: String) {
@@ -589,12 +655,16 @@ impl Worker {
     /// servi est relancé (`serve`) ; sinon le reste passe sans traduction.
     fn run(mut self, mut serve: impl FnMut(&mut Self) -> Option<Lost>) {
         while let Some(lost) = serve(&mut self) {
-            self.mark_down(&lost.why);
-            self.leave_waiting();
+            // Le texte en attente part tel quel.
+            while let Some(job) = self.streaming.next_job() {
+                self.leave(&job, &lost.why);
+            }
             if self.closed {
                 return;
             }
             if lost.served < RELAUNCH_AFTER {
+                self.mark_untranslated(&lost.why);
+                self.gone.store(true, Ordering::Relaxed);
                 return self.pass_through();
             }
             let why = lost.why;
@@ -651,11 +721,10 @@ impl Worker {
             "subtitles_local_translation.local_translation_ready_hy_mt3"
         ));
         hosting.loading.locked().take();
-        self.down.store(false, Ordering::Relaxed);
         let ready = Instant::now();
         let why = self.translate(
             |target, to, job| server.translate(target, to, job),
-            || hosting.exited().is_some(),
+            || hosting.exited(),
         )?;
         let served = ready.elapsed();
         if served < RELAUNCH_AFTER {
@@ -668,68 +737,70 @@ impl Worker {
     }
 
     /// Traduit ce qui arrive jusqu'à la fin de la voie, ou jusqu'à ce que plus
-    /// personne n'attende. `Some` : le serveur s'est arrêté, et pourquoi.
+    /// personne n'attende. `Some` : le serveur s'est arrêté (`stopped` le
+    /// dit, même entre deux phrases), et pourquoi.
     fn translate(
         &mut self,
         mut ask: impl FnMut(&'static str, &Lang, &Job) -> Result<String, Miss>,
-        stopped: impl Fn() -> bool,
+        stopped: impl Fn() -> Option<String>,
     ) -> Option<String> {
         let mut failing = false;
         while !self.abandoned() {
-            if let Some(job) = self.streaming.next_job() {
-                let mut lost = None;
-                let events = match ask(self.target, &self.to, &job) {
-                    Ok(fr) => {
-                        failing = false;
-                        self.streaming.done(&job, fr)
+            if let Some(why) = stopped() {
+                return Some(why);
+            }
+            let Some(job) = self.streaming.next_job() else {
+                if self.closed {
+                    break;
+                }
+                self.receive(Duration::from_millis(50));
+                continue;
+            };
+            match ask(self.target, &self.to, &job) {
+                Ok(translated) => {
+                    failing = false;
+                    for event in self.streaming.done(&job, translated) {
+                        let _ = self.output.send(event);
                     }
-                    Err(miss) => {
-                        // Réponse coupée : ce texte seulement, le traducteur
-                        // marche.
-                        let (why, down) = match miss {
-                            Miss::Cut => (tr!("overlay.incomplete_answer_cut_off").into(), false),
-                            Miss::Down(why) => (why, true),
-                        };
+                }
+                Err(miss) => {
+                    let why = match miss {
+                        // Ce texte seulement : le traducteur marche.
+                        Miss::Cut => tr!("overlay.incomplete_answer_cut_off").into(),
+                        Miss::Down(why) => match within(EXIT_KNOWN, &stopped) {
+                            Some(cause) => {
+                                self.leave(&job, &cause);
+                                return Some(cause);
+                            }
+                            None => why,
+                        },
+                    };
+                    if self.leave(&job, &why) {
                         if !failing {
                             self.notice(tr!(
                                 "subtitles_local_translation.local_translation_sentence_left_as_is"
                             ));
                         }
                         failing = true;
-                        if down {
-                            self.mark_down(&why);
-                        } else {
-                            self.mark_untranslated(&why);
-                        }
-                        lost = stopped().then_some(why);
-                        self.streaming.failed(&job)
                     }
-                };
-                for event in events {
-                    let _ = self.output.send(event);
                 }
-                if lost.is_some() {
-                    return lost;
-                }
-                // Ce qui est arrivé pendant la traduction, sans attendre.
-                self.receive(Duration::ZERO);
-                continue;
             }
-            if self.closed {
-                break;
-            }
-            self.receive(Duration::from_millis(50));
+            // Ce qui est arrivé pendant la traduction, sans attendre.
+            self.receive(Duration::ZERO);
         }
         None
     }
+}
 
-    /// Serveur perdu : le texte en attente part tel quel.
-    fn leave_waiting(&mut self) {
-        while let Some(job) = self.streaming.next_job() {
-            for event in self.streaming.failed(&job) {
-                let _ = self.output.send(event);
-            }
+/// Ce que `ask` finit par dire, en attendant au plus `wait`.
+fn within<T>(wait: Duration, ask: impl Fn() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let found = ask();
+        if found.is_some() || Instant::now() >= deadline {
+            return found;
         }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -839,6 +910,7 @@ fn no_target(target: &voxbridge_core::config::Lang) -> String {
 mod tests {
     use super::*;
     use voxbridge_core::config::Lang;
+    use voxbridge_core::local_translation::JobKind;
 
     fn fin(id: u64, text: &str) -> SttEvent {
         SttEvent::Final {
@@ -874,7 +946,7 @@ mod tests {
                 abandoned.store(true, Ordering::Relaxed);
                 Ok("Des mots.".into())
             },
-            || false,
+            || None,
         );
         assert_eq!((asked, lost), (1, None));
     }
@@ -883,7 +955,7 @@ mod tests {
         let (input, rx) = mpsc::channel();
         let (tx, output) = mpsc::channel();
         let to = Lang::new("fr");
-        let worker = Worker::new("French", to, rx, tx, Arc::default(), Arc::default());
+        let worker = Worker::new("French", to, rx, tx, Arc::default());
         (input, worker, output)
     }
 
@@ -894,11 +966,79 @@ mod tests {
         let (input, mut worker, output) = worker();
         input.send(fin(0, "Yes, of course.")).unwrap();
         worker.receive(Duration::ZERO);
-        let lost = worker.translate(|_, _, _| Err(Miss::Down("arrêté".into())), || true);
-        assert_eq!(lost.as_deref(), Some("arrêté"));
+        // L'arrêt n'est connu qu'un peu après la demande ratée : c'est lui, la
+        // cause.
+        let looked = std::cell::Cell::new(0);
+        let lost = worker.translate(
+            |_, _, _| Err(Miss::Down("port muet".into())),
+            || {
+                looked.set(looked.get() + 1);
+                (looked.get() > 3).then(|| "tué".to_owned())
+            },
+        );
+        assert_eq!(lost.as_deref(), Some("tué"));
         let given: Vec<SttEvent> = output.try_iter().collect();
         assert!(given.contains(&fin(0, "Yes, of course.")), "{given:?}");
         assert!(given.contains(&original(0, "Yes, of course.")));
+    }
+
+    /// Arrêté entre deux phrases : su tout de suite, sans rien demander.
+    #[test]
+    fn a_server_lost_in_the_silence_is_noticed_at_once() {
+        let (_input, mut worker, output) = worker();
+        let lost = worker.translate(
+            |_, _, _| panic!("rien à traduire"),
+            || Some("tué".to_owned()),
+        );
+        assert_eq!(lost.as_deref(), Some("tué"));
+        assert_eq!(output.try_iter().count(), 0);
+    }
+
+    /// Une demande ratée ne condamne que sa phrase ; celle d'une phrase encore
+    /// dite ne laisse rien tel quel.
+    #[test]
+    fn a_missed_request_costs_one_sentence_at_most() {
+        let (input, mut worker, output) = worker();
+        let open = SttEvent::Partial {
+            id: 0,
+            text: "Yes, of course we can do that".into(),
+        };
+        let mut asked = Vec::new();
+        let mut ask = |worker: &mut Worker| {
+            worker.receive(Duration::ZERO);
+            worker.closed = true;
+            worker.translate(
+                |_, _, job| {
+                    asked.push(job.kind);
+                    match job.segment {
+                        0 => Err(Miss::Down("trop lent".into())),
+                        _ => Ok("Au revoir.".into()),
+                    }
+                },
+                || None,
+            )
+        };
+        input.send(open).unwrap();
+        assert_eq!(ask(&mut worker), None);
+        assert!(!output.try_iter().any(|e| matches!(e, SttEvent::Notice(_))));
+        assert!(worker.left.locked().is_empty() && worker.failure.get().is_none());
+        for (id, text) in [(0, "Yes, of course."), (1, "Goodbye.")] {
+            worker.closed = false;
+            input.send(fin(id, text)).unwrap();
+            assert_eq!(ask(&mut worker), None);
+        }
+        let given: Vec<SttEvent> = output.try_iter().collect();
+        assert!(given.contains(&fin(0, "Yes, of course.")), "{given:?}");
+        assert!(given.contains(&fin(1, "Au revoir.")), "{given:?}");
+        assert_eq!(*worker.left.locked(), BTreeSet::from([0]));
+        assert!(!worker.gone.load(Ordering::Relaxed));
+        assert_eq!(asked, [JobKind::Tail, JobKind::Final, JobKind::Final]);
+    }
+
+    #[test]
+    fn a_long_text_is_given_time_for_each_sentence() {
+        assert_eq!(long_wait(0), LONG_WAIT);
+        assert!(long_wait(5000) > Duration::from_secs(5000));
     }
 
     /// Un serveur perdu après avoir bien servi est relancé, pas un serveur
@@ -970,7 +1110,7 @@ mod tests {
     fn a_long_text_is_asked_sentence_by_sentence() {
         let job = |text: String, prefix: &str| Job {
             segment: 0,
-            kind: voxbridge_core::local_translation::JobKind::Final,
+            kind: JobKind::Final,
             text,
             prefix: prefix.into(),
         };

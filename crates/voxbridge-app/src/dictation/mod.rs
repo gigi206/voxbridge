@@ -1033,7 +1033,7 @@ impl Worker {
             let pieces = pieces(text);
             let wait = TRANSLATE_WAIT + TRANSLATE_PIECE_WAIT * pieces.len() as u32;
             translator
-                .translate_all(pieces, wait, || false)
+                .translate_all(pieces, wait, || false, |_, _| {})
                 .whole(&target)
         });
         translated(text, result, t.elapsed())
