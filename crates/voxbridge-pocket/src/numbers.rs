@@ -10,6 +10,7 @@
 //! L'ordre des règles compte (une date avant un nombre, une heure avant une
 //! décimale).
 
+mod abbreviated;
 mod dutch;
 mod english;
 mod german;
@@ -25,6 +26,8 @@ use crate::Language;
 use crate::rules::{self, SIGN, apart};
 
 pub(crate) use english::english;
+
+use abbreviated::Unit;
 
 /// Mots d'échelle que la monnaie suit (« $5 Millionen » se dit « fünf
 /// Millionen Dollar »), toutes langues confondues.
@@ -74,8 +77,11 @@ struct Tongue {
     plus: &'static str,
     equals: &'static str,
     per: &'static str,
-    /// ½, ¼, ¾ : seuls, puis après un nombre (« zwei einhalb »).
-    fractions: [(&'static str, &'static str, &'static str); 2],
+    /// Avant les centimes (« doce euros con cincuenta »).
+    cents: &'static str,
+    /// ½, ¼, ¾, ⅓, ⅔ : seuls, puis après un nombre (« zwei einhalb »).
+    fractions: [[&'static str; 5]; 2],
+    units: &'static [Unit],
     /// « . » et « @ » d'une adresse.
     address: (&'static str, &'static str),
     months: [&'static str; 12],
@@ -182,16 +188,13 @@ type Rule = (
 
 fn rule(p: &str, f: impl Fn(&Tongue, &Captures) -> String + Send + Sync + 'static) -> Rule {
     // <N> : décimales à la virgule, ou au point suivi d'autre chose que trois
-    // chiffres ; <S> : signe monétaire, <E> : mot d'échelle.
+    // chiffres (« 0.125 » n'est pas un millier) ; <S> : signe monétaire,
+    // <E> : mot d'échelle.
     let p = &p.replace("<S>", SIGN).replace("<E>", SCALE);
     (
-        rules::pattern(p, r"(\d+(?:,\d+|\.\d{1,2}\b|\.\d{4,})?)"),
+        rules::pattern(p, r"(0\.\d+|\d+(?:,\d+|\.\d{1,2}\b|\.\d{4,})?)"),
         Box::new(f),
     )
-}
-
-fn month_names(t: &Tongue) -> String {
-    t.months.join("|")
 }
 
 /// Monnaie (un, plusieurs) et son genre.
@@ -234,11 +237,27 @@ fn money(t: &Tongue, amount: &str, sign: &str, scale: Option<&str>) -> String {
             before_noun(t, amount, t.female.contains(&scale)),
             of(t, scale)
         ),
-        None => format!(
-            "{} {}",
-            before_noun(t, amount, female),
-            if is_one(amount) { one } else { many }
-        ),
+        None => {
+            let (whole, cents) = match amount.split_once([',', '.']) {
+                Some((whole, cents)) if cents.len() == 2 => (whole, Some(cents)),
+                _ => (amount, None),
+            };
+            format!(
+                "{} {}{}",
+                before_noun(t, whole, female),
+                if is_one(whole) { one } else { many },
+                cents.map_or_else(String::new, |c| in_cents(t, c))
+            )
+        }
+    }
+}
+
+/// Les deux décimales d'un prix, après sa monnaie (« zwölf Euro fünfzig ») ;
+/// « ,00 » ne se dit pas.
+fn in_cents(t: &Tongue, cents: &str) -> String {
+    match cents.parse() {
+        Ok(0) | Err(_) => String::new(),
+        Ok(n) => format!("{} {}", t.cents, (t.cardinal)(n)),
     }
 }
 
@@ -268,7 +287,9 @@ fn thousands(
         Some(sign) => currency(t, sign).1,
         None => after.is_some_and(|a| t.female.contains(&a)),
     };
-    let words = match decimals {
+    // « 1.248,50 € » : la monnaie se dit entre les deux.
+    let cents = decimals.filter(|d| d.len() == 2 && sign.is_some() && scale.is_none());
+    let words = match decimals.filter(|_| cents.is_none()) {
         Some(d) => format!(
             "{} {} {}",
             (t.cardinal)(n),
@@ -285,13 +306,22 @@ fn thousands(
             } else {
                 let round = decimals.is_none() && n.is_multiple_of(1_000_000);
                 let of = if round { t.of } else { "" };
-                format!("{words}{of} {many}")
+                let cents = cents.map_or_else(String::new, |c| in_cents(t, c));
+                format!("{words}{of} {many}{cents}")
             }
         }
         (None, Some("%")) => format!("{words} {}", t.percent),
         (None, Some(noun)) => format!("{words} {noun}"),
         (None, None) => words,
     }
+}
+
+/// Lettres entre deux chiffres (« 3x4 », « R2D2 ») : à part, sans quoi le
+/// second nombre se colle à elles.
+fn between_digits() -> Rule {
+    rule(r"(\d)([\p{L}--[ºª]]+)(\d)", |_, c| {
+        format!("{} {} {}", &c[1], &c[2], &c[3])
+    })
 }
 
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
@@ -320,28 +350,33 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"\b(\d{1,2})\.(\d\d)~(?:Uhr|uur)\b", |t, c| {
             time(t, &c[1], &c[2])
         }),
-        // Lettres entre deux chiffres (« 3x4 », « R2D2 ») : à part, sans quoi
-        // le second nombre se colle à elles.
-        rule(r"(\d)([\p{L}--[ºª]]+)(\d)", |_, c| {
-            format!("{} {} {}", &c[1], &c[2], &c[3])
+        // Versions et adresses : « 2.0.1 », « 192.168.1.1 ».
+        rule(r"\b\d+(?:\.\d+){2,}", |t, c| {
+            if rules::dotted_thousands(&c[0]) {
+                return c[0].to_owned();
+            }
+            let parts: Vec<String> = c[0].split('.').map(|part| integer(t, part)).collect();
+            parts.join(&format!(" {} ", t.address.0))
         }),
+        between_digits(),
+        // Un chiffre seul entre deux lettres (« A1B2C3 ») a servi à la
+        // première : la seconde fois, il sert à celles qui le suivent.
+        between_digits(),
         // Fractions et signes : perdus, ils changeraient le nombre.
-        rule(r"(^|[^\d/])([13])/([24])($|[^\d/])", |_, c| {
-            let part = match (&c[2], &c[3]) {
-                ("1", "2") => '½',
-                ("1", "4") => '¼',
-                ("3", "4") => '¾',
-                _ => return c[0].into(),
-            };
-            format!("{}{part}{}", &c[1], &c[4])
+        rule(r"(^|[^\d/\p{L}])([1-3])/([234])($|[^\d/])", |_, c| {
+            rules::fraction(&c[2], &c[3])
+                .map_or_else(|| c[0].into(), |sign| format!("{}{sign}{}", &c[1], &c[4]))
         }),
-        rule("(\\d)?~([½¼¾])", |t, c| {
+        rule("(\\d)?~([½¼¾⅓⅔])", |t, c| {
             let whole = c.get(1).map_or("", |m| m.as_str());
-            let (half, quarter, three) = t.fractions[usize::from(!whole.is_empty())];
+            let [half, quarter, three_quarters, third, two_thirds] =
+                t.fractions[usize::from(!whole.is_empty())];
             let part = match &c[2] {
                 "½" => half,
                 "¼" => quarter,
-                _ => three,
+                "¾" => three_quarters,
+                "⅓" => third,
+                _ => two_thirds,
             };
             format!("{whole} {part}")
         }),
@@ -357,21 +392,21 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // Milliers : « 1.248 », « 1 248 ». Monnaie devant : le mot qui suit
         // reste à sa place.
         rule(
-            r"(<S>)~\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?(?:~(<E>)\b)?",
+            r"(<S>)~\b([1-9]\d{0,2}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?(?:~(<E>)\b)?",
             |t, c| {
                 let part = |i| c.get(i).map(|m| m.as_str());
                 thousands(t, Some(&c[1]), &c[2], part(3), part(4), None)
             },
         ),
         rule(
-            r"\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?~(<E>)~(<S>)",
+            r"\b([1-9]\d{0,2}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?~(<E>)~(<S>)",
             |t, c| {
                 let part = |i| c.get(i).map(|m| m.as_str());
                 thousands(t, Some(&c[4]), &c[1], part(2), part(3), None)
             },
         ),
         rule(
-            r"\b(\d{1,3}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?(?:~(<S>|%|\p{L}+))?",
+            r"\b([1-9]\d{0,2}(?:[. \u{a0}\u{202f}]\d{3})+)\b(?:,(\d{1,2})\b)?(?:~(<S>|%|\p{L}+))?",
             |t, c| {
                 let part = |i| c.get(i).map(|m| m.as_str());
                 thousands(t, None, &c[1], part(2), None, part(3))
@@ -380,6 +415,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // Intervalles.
         rule(r"(\d)~[-–]~(\d)", |t, c| {
             format!("{} {} {}", &c[1], t.range, &c[2])
+        }),
+        // « 100%ig », « 5%ige » : un seul mot, en allemand.
+        rule(r"<N>~%(ig\p{L}*)", |t, c| {
+            let percent = t.percent.to_lowercase();
+            format!("{}{percent}{}", before_noun(t, &c[1], false), &c[2])
         }),
         rule(r"<N>~%(\p{L})?", |t, c| {
             let after = apart(c.get(2));
@@ -440,25 +480,6 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     ]
 });
 
-/// Jour et mois écrits : « 31. Januar » (de), « 1 gennaio » (it), « 1 de
-/// enero » (es, pt), « 31 januari » (nl).
-static DAY_MONTH: LazyLock<Vec<(Language, Regex)>> = LazyLock::new(|| {
-    Language::ALL
-        .into_iter()
-        .filter_map(|language| {
-            let p = match language {
-                Language::German => r"\b(\d{1,2})\.~(MONTHS)\b",
-                Language::Spanish | Language::Portuguese => r"\b(\d{1,2})[º°]?~de~(MONTHS)\b",
-                Language::Italian | Language::Dutch => r"\b(\d{1,2})[º°]?~(MONTHS)\b",
-                // L'anglais lit ses dates ; le français a `letters.rs`.
-                Language::English | Language::French => return None,
-            };
-            let p = p.replace("MONTHS", &month_names(tongue(language)));
-            Some((language, rules::pattern(&format!("(?i){p}"), "")))
-        })
-        .collect()
-});
-
 fn date(t: &Tongue, day: &str, month: &str, year: &str) -> Option<String> {
     let (d, month) = rules::day_month(day, month, &t.months)?;
     Some((t.date)(&(t.day)(d), month, &integer(t, year)))
@@ -472,87 +493,13 @@ fn time(t: &Tongue, h: &str, m: &str) -> String {
     (t.time)(h, m)
 }
 
-/// Abréviations que la voix allemande lit de travers.
-static GERMAN_WORDS: LazyLock<[(Regex, &str); 4]> = LazyLock::new(|| {
-    [
-        (r"\bz\.~B\.", "zum Beispiel"),
-        (r"\bd\.~h\.", "das heißt"),
-        (r"\busw\b", "und so weiter"),
-        (r"\bbzw\.", "beziehungsweise"),
-    ]
-    .map(|(p, said)| (rules::pattern(p, ""), said))
-});
-
-/// Échelles abrégées de la presse : (langue, abrégé, un, plusieurs).
-const ABBREVIATED_SCALES: [(Language, &str, &str, &str); 6] = [
-    (Language::German, "Mio", "Million", "Millionen"),
-    (Language::German, "Mrd", "Milliarde", "Milliarden"),
-    (Language::Italian, "mln", "milione", "milioni"),
-    (Language::Italian, "mld", "miliardo", "miliardi"),
-    (Language::Dutch, "mln", "miljoen", "miljoen"),
-    (Language::Dutch, "mld", "miljard", "miljard"),
-];
-
-/// « am 25.12. » : l'allemand écrit une date sans son année avec deux points.
-static GERMAN_DAY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b([0-9]{1,2})\.([0-9]{1,2})\.($|[^0-9])").expect("expression valide")
-});
-
-static ABBREVIATIONS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    ABBREVIATED_SCALES
-        .iter()
-        .map(|(_, short, ..)| {
-            // Avec son point en allemand, ou sans.
-            let p = format!(r"\b([0-9]+(?:[.,][0-9]+)?)[^\S\r\n]?{short}\b\.?");
-            Regex::new(&p).expect("expression valide")
-        })
-        .collect()
-});
-
-/// « 5 Mio. € » : l'échelle écrite, les règles de monnaie la suivent.
-fn scales_written(text: &str, language: Language) -> String {
-    let mut s = text.to_owned();
-    for ((_, _, one, many), re) in ABBREVIATED_SCALES
-        .iter()
-        .zip(ABBREVIATIONS.iter())
-        .filter(|((l, ..), _)| *l == language)
-    {
-        s = re
-            .replace_all(&s, |c: &Captures| {
-                let word = if is_one(&c[1]) { one } else { many };
-                format!("{} {word}", &c[1])
-            })
-            .into_owned();
-    }
-    s
-}
-
 /// Écrit en toutes lettres tout ce qui contient un chiffre (allemand,
 /// espagnol, italien, portugais, néerlandais).
 pub(crate) fn spell_out(text: &str, language: Language) -> String {
     let t = tongue(language);
-    let mut s = scales_written(text, language);
-    if let Some((_, re)) = DAY_MONTH.iter().find(|(l, _)| *l == language) {
-        s = re
-            .replace_all(&s, |c: &Captures| {
-                let d = c[1].parse().unwrap_or(0);
-                let day = (t.day)(d);
-                (t.date)(&day, &c[2], "")
-            })
-            .into_owned();
-    }
+    let mut s = abbreviated::in_full(text, language, t);
     if language == Language::German {
-        for (re, said) in &*GERMAN_WORDS {
-            s = re.replace_all(&s, *said).into_owned();
-        }
-        s = GERMAN_DAY
-            .replace_all(&s, |c: &Captures| {
-                rules::day_month(&c[1], &c[2], &t.months).map_or_else(
-                    || c[0].to_owned(),
-                    |(d, month)| format!("{}{}", (t.date)(&(t.day)(d), month, ""), &c[3]),
-                )
-            })
-            .into_owned();
+        s = german::in_full(&s);
     }
     rules::apply(s, &RULES, |f, c| f(t, c))
 }
@@ -598,7 +545,7 @@ mod tests {
             (
                 Spanish,
                 "€1.248,50",
-                "mil doscientos cuarenta y ocho coma cinco cero euros",
+                "mil doscientos cuarenta y ocho euros con cincuenta",
             ),
             (Italian, "1 €", "un euro"),
             (Italian, "1 $", "un dollaro"),
@@ -712,7 +659,7 @@ mod tests {
                 "zum Beispiel beispiel Punkt de",
             ),
             (German, "a.b@web.de", "a Punkt b at web Punkt de"),
-            (German, "am 25.12.", "am fünfundzwanzigsten Dezember"),
+            (German, "am 25.12.", "am fünfundzwanzigsten Dezember."),
             (
                 German,
                 "am 25.12. gibt",
@@ -733,7 +680,7 @@ mod tests {
     fn abbreviated_scales_are_written() {
         for (language, written, said) in [
             (Language::German, "5 Mio. €", "fünf Millionen Euro"),
-            (Language::German, "€ 5 Mrd.", "fünf Milliarden Euro"),
+            (Language::German, "€ 5 Mrd.", "fünf Milliarden Euro."),
             (Language::German, "1 Mio. €", "eine Million Euro"),
             (Language::Italian, "3 mld €", "tre miliardi di euro"),
             (Language::Dutch, "2 mln €", "twee miljoen euro"),

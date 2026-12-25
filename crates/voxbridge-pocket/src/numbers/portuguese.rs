@@ -1,6 +1,6 @@
 //! Portugais (du Brésil) : nombres, dates et heures en toutes lettres.
 
-use super::{Tongue, agree_after, date_with_de, ordinal_up_to_ten};
+use super::{Tongue, Unit, agree_after, date_with_de, ordinal_up_to_ten};
 
 const UNITS: [&str; 20] = [
     "zero",
@@ -149,6 +149,24 @@ fn time(h: u64, m: u64) -> String {
     }
 }
 
+const UNITS_OF_MEASURE: [Unit; 15] = [
+    ("km/h", "quilômetro por hora", "quilômetros por hora"),
+    ("m/s", "metro por segundo", "metros por segundo"),
+    ("km²", "quilômetro quadrado", "quilômetros quadrados"),
+    ("m²", "metro quadrado", "metros quadrados"),
+    ("m³", "metro cúbico", "metros cúbicos"),
+    ("km", "quilômetro", "quilômetros"),
+    ("m", "metro", "metros"),
+    ("cm", "centímetro", "centímetros"),
+    ("mm", "milímetro", "milímetros"),
+    ("kg", "quilo", "quilos"),
+    ("g", "grama", "gramas"),
+    ("l", "litro", "litros"),
+    ("h", "hora", "horas"),
+    ("min", "minuto", "minutos"),
+    ("s", "segundo", "segundos"),
+];
+
 pub(super) static PORTUGUESE: Tongue = Tongue {
     cardinal,
     year: cardinal,
@@ -184,6 +202,14 @@ pub(super) static PORTUGUESE: Tongue = Tongue {
         "quilómetros",
         "quilo",
         "quilos",
+        "centímetro",
+        "centímetros",
+        "milímetro",
+        "milímetros",
+        "grama",
+        "gramas",
+        "litro",
+        "litros",
     ],
     female: &[
         "libra",
@@ -194,6 +220,14 @@ pub(super) static PORTUGUESE: Tongue = Tongue {
         "semanas",
         "tonelada",
         "toneladas",
+        "pessoa",
+        "pessoas",
+        "vez",
+        "vezes",
+        "página",
+        "páginas",
+        "mulher",
+        "mulheres",
     ],
     pound_female: true,
     decimal: "vírgula",
@@ -209,10 +243,24 @@ pub(super) static PORTUGUESE: Tongue = Tongue {
     plus: "mais",
     equals: "igual a",
     per: "por",
+    cents: " e",
     fractions: [
-        ("meio", "um quarto", "três quartos"),
-        ("e meio", "e um quarto", "e três quartos"),
+        [
+            "meio",
+            "um quarto",
+            "três quartos",
+            "um terço",
+            "dois terços",
+        ],
+        [
+            "e meio",
+            "e um quarto",
+            "e três quartos",
+            "e um terço",
+            "e dois terços",
+        ],
     ],
+    units: &UNITS_OF_MEASURE,
     address: ("ponto", "arroba"),
     months: [
         "janeiro",

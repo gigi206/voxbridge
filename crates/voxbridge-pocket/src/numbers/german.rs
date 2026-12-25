@@ -1,6 +1,13 @@
 //! Allemand : nombres, dates et heures en toutes lettres.
 
-use super::{Tongue, plain_date};
+use std::sync::LazyLock;
+
+use regex::{Captures, Match, Regex};
+
+use super::abbreviated::ends_sentence;
+use super::{Tongue, Unit, plain_date};
+use crate::Language;
+use crate::rules;
 
 const UNITS: [&str; 20] = [
     "null",
@@ -118,6 +125,24 @@ fn time(h: u64, m: u64) -> String {
     }
 }
 
+const UNITS_OF_MEASURE: [Unit; 15] = [
+    ("km/h", "Kilometer pro Stunde", "Kilometer pro Stunde"),
+    ("m/s", "Meter pro Sekunde", "Meter pro Sekunde"),
+    ("km²", "Quadratkilometer", "Quadratkilometer"),
+    ("m²", "Quadratmeter", "Quadratmeter"),
+    ("m³", "Kubikmeter", "Kubikmeter"),
+    ("km", "Kilometer", "Kilometer"),
+    ("m", "Meter", "Meter"),
+    ("cm", "Zentimeter", "Zentimeter"),
+    ("mm", "Millimeter", "Millimeter"),
+    ("kg", "Kilo", "Kilo"),
+    ("g", "Gramm", "Gramm"),
+    ("l", "Liter", "Liter"),
+    ("h", "Stunde", "Stunden"),
+    ("min", "Minute", "Minuten"),
+    ("s", "Sekunde", "Sekunden"),
+];
+
 pub(super) static GERMAN: Tongue = Tongue {
     cardinal,
     year,
@@ -142,6 +167,13 @@ pub(super) static GERMAN: Tongue = Tongue {
         "Kilometer",
         "Kilo",
         "Kilogramm",
+        "Quadratkilometer",
+        "Quadratmeter",
+        "Kubikmeter",
+        "Zentimeter",
+        "Millimeter",
+        "Gramm",
+        "Liter",
     ],
     female: &[
         "Million",
@@ -167,10 +199,24 @@ pub(super) static GERMAN: Tongue = Tongue {
     plus: "plus",
     equals: "gleich",
     per: "pro",
+    cents: "",
     fractions: [
-        ("ein halb", "ein Viertel", "drei Viertel"),
-        ("einhalb", "ein Viertel", "drei Viertel"),
+        [
+            "ein halb",
+            "ein Viertel",
+            "drei Viertel",
+            "ein Drittel",
+            "zwei Drittel",
+        ],
+        [
+            "einhalb",
+            "ein Viertel",
+            "drei Viertel",
+            "ein Drittel",
+            "zwei Drittel",
+        ],
     ],
+    units: &UNITS_OF_MEASURE,
     address: ("Punkt", "at"),
     months: [
         "Januar",
@@ -187,6 +233,150 @@ pub(super) static GERMAN: Tongue = Tongue {
         "Dezember",
     ],
 };
+
+/// Abréviations que la voix lit de travers.
+static WORDS: LazyLock<[(Regex, &str); 4]> = LazyLock::new(|| {
+    [
+        (r"\bz\.~B\.", "zum Beispiel"),
+        (r"\bd\.~h\.", "das heißt"),
+        (r"\busw\b", "und so weiter"),
+        (r"\bbzw\.", "beziehungsweise"),
+    ]
+    .map(|(p, said)| (rules::pattern(p, ""), said))
+});
+
+/// Noms devant lesquels « 3. » est un ordinal, avec les mois : ceux dont le
+/// point ne finit pas la phrase (`voxbridge_core::text`), masculins à part.
+const COUNTED: [&str; 11] = [
+    "Jahrhunderts",
+    "Jahrhundert",
+    "Weltkriegs",
+    "Etage",
+    "Klasse",
+    "Kapitel",
+    "Runde",
+    "Minute",
+    "Mal",
+    "Geburtstags",
+    "Jahrestags",
+];
+const COUNTED_MALE: [&str; 6] = [
+    "Platz",
+    "Stock",
+    "Tag",
+    "Geburtstag",
+    "Jahrestag",
+    "Weltkrieg",
+];
+
+/// « der 3. Platz », « im 19. Jahrhundert », « am 24. und 25. Dezember » : un
+/// article, un premier ordinal et ce qui le lie au second, puis le second et
+/// son nom.
+static ORDINAL: LazyLock<Regex> = LazyLock::new(|| {
+    let nouns = [&COUNTED[..], &COUNTED_MALE[..], &GERMAN.months[..]]
+        .concat()
+        .join("|");
+    let p = format!(
+        r"\b(?:([Dd](?:er|ie|as)) )?(?:(\d{{1,2}})\.~(und|oder|bis(?: zum)?|[-–])~)?(\d{{1,2}})\.~({nouns})\b"
+    );
+    rules::pattern(&p, "")
+});
+
+/// « am 25.12. », « 24. und 25.12. » : l'allemand écrit une date sans son
+/// année avec deux points.
+static SHORT_DATE: LazyLock<Regex> = LazyLock::new(|| {
+    rules::pattern(
+        r"(?:\b(\d{1,2})\.~(und|oder|bis(?: zum)?|[-–])~)?\b(\d{1,2})\.(\d{1,2})\.",
+        "",
+    )
+});
+
+/// Ce qui annonce une date de cette forme, sans quoi « 3.12. » est une version
+/// ou un chapitre : une préposition, un jour, ou une date déjà lue.
+static ANNOUNCED: LazyLock<Regex> = LazyLock::new(|| {
+    let p = format!(
+        r"(?i)(?:(?:^|[^\p{{L}}])(?:(?:am|vom|zum|ab|seit|den|dem)|(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag),?)\s+|(?:^|\p{{L}},?\s+)bis\s+|(?:{})\s*(?:und|oder|bis|bis\s+zum|[,–-])\s*)$",
+        GERMAN.months.join("|")
+    );
+    Regex::new(&p).expect("expression valide")
+});
+
+/// Le premier de deux jours : « vierundzwanzigsten und ».
+fn first_day(day: Option<Match>, link: Option<Match>) -> String {
+    let (Some(first), Some(link)) = (day, link) else {
+        return String::new();
+    };
+    let link = match link.as_str() {
+        "-" | "–" => "bis",
+        word => word,
+    };
+    format!("{} {link} ", ordinal(first.as_str()))
+}
+
+fn ordinal(digits: &str) -> String {
+    day(digits.parse().unwrap_or(0))
+}
+
+/// Ordinaux, dates sans année et abréviations.
+pub(super) fn in_full(text: &str) -> String {
+    let mut s = short_dates(text);
+    s = ORDINAL
+        .replace_all(&s, |c: &Captures| {
+            let mut second = ordinal(&c[4]);
+            let article = c.get(1).map(|m| m.as_str());
+            // « der dritte Platz », « die zweite Runde » ; « im dritten ».
+            let male = !COUNTED.contains(&&c[5]);
+            let nominative = match article {
+                Some("der" | "Der") => male,
+                Some(_) => true,
+                None => false,
+            };
+            if nominative && c.get(2).is_none() {
+                second.pop();
+            }
+            let article = article.map_or_else(String::new, |a| format!("{a} "));
+            let first = first_day(c.get(2), c.get(3));
+            format!("{article}{first}{second} {}", &c[5])
+        })
+        .into_owned();
+    for (re, said) in &*WORDS {
+        s = re.replace_all(&s, *said).into_owned();
+    }
+    s
+}
+
+fn short_dates(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for c in SHORT_DATE.captures_iter(text) {
+        let whole = c.get(0).map_or(0..0, |m| m.range());
+        let after = &text[whole.end..];
+        out.push_str(&text[at..whole.start]);
+        at = whole.end;
+        let date = rules::day_month(&c[3], &c[4], &GERMAN.months)
+            .filter(|_| !after.starts_with(|c: char| c.is_ascii_digit()))
+            .filter(|_| ANNOUNCED.is_match(&out));
+        let Some((d, month)) = date else {
+            // « Kapitel 3.1. und 3.2. » : ce point ne finit pas la phrase.
+            let inside = after
+                .trim_start_matches([')', ' '])
+                .starts_with(char::is_lowercase);
+            out.push_str(if inside {
+                c[0].trim_end_matches('.')
+            } else {
+                &c[0]
+            });
+            continue;
+        };
+        out.push_str(&first_day(c.get(1), c.get(2)));
+        out.push_str(&plain_date(&day(d), month, ""));
+        if ends_sentence(after, Language::German) {
+            out.push('.');
+        }
+    }
+    out.push_str(&text[at..]);
+    out
+}
 
 #[cfg(test)]
 mod tests {

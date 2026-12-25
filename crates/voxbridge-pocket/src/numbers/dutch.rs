@@ -1,6 +1,6 @@
 //! Néerlandais : nombres, dates et heures en toutes lettres.
 
-use super::{Tongue, plain_date};
+use super::{Tongue, Unit, plain_date};
 
 const UNITS: [&str; 20] = [
     "nul",
@@ -102,6 +102,26 @@ fn time(h: u64, m: u64) -> String {
     }
 }
 
+const UNITS_OF_MEASURE: [Unit; 17] = [
+    ("km/h", "kilometer per uur", "kilometer per uur"),
+    ("km/u", "kilometer per uur", "kilometer per uur"),
+    ("m/s", "meter per seconde", "meter per seconde"),
+    ("km²", "vierkante kilometer", "vierkante kilometer"),
+    ("m²", "vierkante meter", "vierkante meter"),
+    ("m³", "kubieke meter", "kubieke meter"),
+    ("km", "kilometer", "kilometer"),
+    ("m", "meter", "meter"),
+    ("cm", "centimeter", "centimeter"),
+    ("mm", "millimeter", "millimeter"),
+    ("kg", "kilo", "kilo"),
+    ("g", "gram", "gram"),
+    ("l", "liter", "liter"),
+    ("h", "uur", "uur"),
+    ("u", "uur", "uur"),
+    ("min", "minuut", "minuten"),
+    ("s", "seconde", "seconden"),
+];
+
 pub(super) static DUTCH: Tongue = Tongue {
     cardinal,
     year,
@@ -127,10 +147,24 @@ pub(super) static DUTCH: Tongue = Tongue {
     plus: "plus",
     equals: "is gelijk aan",
     per: "per",
+    cents: "",
     fractions: [
-        ("een half", "een kwart", "drie kwart"),
-        ("en een half", "en een kwart", "en drie kwart"),
+        [
+            "een half",
+            "een kwart",
+            "drie kwart",
+            "een derde",
+            "twee derde",
+        ],
+        [
+            "en een half",
+            "en een kwart",
+            "en drie kwart",
+            "en een derde",
+            "en twee derde",
+        ],
     ],
+    units: &UNITS_OF_MEASURE,
     address: ("punt", "apenstaartje"),
     months: [
         "januari",

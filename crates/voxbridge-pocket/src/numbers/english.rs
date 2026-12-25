@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use super::abbreviated::Units;
 use crate::rules::{self, apart};
 
 /// Montant anglais : le nombre, puis son échelle écrite (« million ») ou
@@ -30,15 +31,21 @@ static ENGLISH_DEGREES: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Signes absents du vocabulaire, qui changeraient le nombre s'ils se
 /// perdaient ; avant les monnaies, dont le signe passe derrière.
-static ENGLISH_SIGNS: LazyLock<[(Regex, &str); 13]> = LazyLock::new(|| {
+static ENGLISH_SIGNS: LazyLock<[(Regex, &str); 18]> = LazyLock::new(|| {
     [
         (r"(^|[\s(])[-−–]([$€£¥]?[0-9])", "${1}minus ${2}"),
-        (r"(^|[^0-9/])1/2($|[^0-9/])", "${1}½${2}"),
-        (r"(^|[^0-9/])1/4($|[^0-9/])", "${1}¼${2}"),
-        (r"(^|[^0-9/])3/4($|[^0-9/])", "${1}¾${2}"),
+        // « on 2/3 » : une date, lue nombre à nombre.
+        (r"\b([oO]n )(\d{1,2})/(\d{1,2})($|[^\d/])", "${1}${2} ${3}${4}"),
+        (r"(^|[^\d/\p{L}])1/2($|[^\d/])", "${1}½${2}"),
+        (r"(^|[^\d/\p{L}])1/3($|[^\d/])", "${1}⅓${2}"),
+        (r"(^|[^\d/\p{L}])2/3($|[^\d/])", "${1}⅔${2}"),
+        (r"(^|[^\d/\p{L}])1/4($|[^\d/])", "${1}¼${2}"),
+        (r"(^|[^\d/\p{L}])3/4($|[^\d/])", "${1}¾${2}"),
         ("([0-9])~½", "${1} and a half"),
         ("([0-9])~¼", "${1} and a quarter"),
         ("([0-9])~¾", "${1} and three quarters"),
+        ("([0-9])~⅓", "${1} and a third"),
+        ("([0-9])~⅔", "${1} and two thirds"),
         (r"([\w-])@([\w-])", "${1} at ${2}"),
         (r"([0-9])~\+~", "${1} plus "),
         ("([0-9])~=~", "${1} equals "),
@@ -51,6 +58,22 @@ static ENGLISH_SIGNS: LazyLock<[(Regex, &str); 13]> = LazyLock::new(|| {
         (r"([0-9]~[€£¥])/(\p{L})", "${1} per ${2}"),
     ]
     .map(|(p, said)| (rules::pattern(p, ""), said))
+});
+
+/// Unités : « ² » et « / » se perdraient. Les lettres seules (« 5 m ») disent
+/// aussi autre chose.
+static UNITS: LazyLock<Units> = LazyLock::new(|| {
+    Units::new(&[
+        ("km/h", "kilometer per hour", "kilometers per hour"),
+        ("m/s", "meter per second", "meters per second"),
+        ("km²", "square kilometer", "square kilometers"),
+        ("m²", "square meter", "square meters"),
+        ("m³", "cubic meter", "cubic meters"),
+        ("km", "kilometer", "kilometers"),
+        ("cm", "centimeter", "centimeters"),
+        ("mm", "millimeter", "millimeters"),
+        ("kg", "kilogram", "kilograms"),
+    ])
 });
 
 /// « €5bn » → « 5 billion euros » ; `amount` : groupe du nombre, suivi des
@@ -79,14 +102,16 @@ fn english_money(c: &Captures, amount: usize, sign: usize) -> String {
 /// Anglais : chiffres laissés (la voix les lit) ; les signes absents de son
 /// vocabulaire (« € », « ° », « ½ », « + »…) deviennent des mots.
 pub(crate) fn english(text: &str) -> String {
-    let mut signs = text.to_owned();
+    let mut signs = UNITS.in_full(text, "per");
     for (re, said) in &*ENGLISH_SIGNS {
         signs = re.replace_all(&signs, *said).into_owned();
     }
     let signs = signs
         .replace('½', "one half")
         .replace('¼', "one quarter")
-        .replace('¾', "three quarters");
+        .replace('¾', "three quarters")
+        .replace('⅓', "one third")
+        .replace('⅔', "two thirds");
     let [before, after] = &*ENGLISH_MONEY;
     let s = before.replace_all(&signs, |c: &Captures| {
         if c.get(1).is_some() {

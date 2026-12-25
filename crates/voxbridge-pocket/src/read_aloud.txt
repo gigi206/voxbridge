@@ -1,0 +1,171 @@
+fr|La version 2.0 sort le 14 juillet. → La version deux point zéro sort le quatorze juillet.
+fr|On passe à Python 3.12. Ensuite on verra. → On passe à Python trois point douze. Ensuite on verra.
+fr|Le noyau 6.12.100 est sorti. → Le noyau six point douze point cent est sorti.
+fr|Il pèse 72,5 kg et mesure 1,82 m. → Il pèse soixante-douze virgule cinq kilos et mesure un mètre quatre-vingt-deux.
+fr|Il mesure 1.80 m. → Il mesure un mètre quatre-vingts.
+fr|Une planche de 3 m 50 cm. → Une planche de trois mètres cinquante centimètres.
+fr|Le 400 m 43 s 03. → Le quatre cents mètres quarante-trois secondes zéro trois.
+fr|Le 1/3 des voix, le 2/3 de la salle. → Le tiers des voix, les deux tiers de la salle.
+fr|Un verre au 3/4 plein. → Un verre aux trois quarts plein.
+fr|C'est du 10/10. → C'est du dix sur dix.
+fr|Du 10/10 au 15/10. → Du dix octobre au quinze octobre.
+fr|Il est né le 14/07/89 à Lyon. → Il est né le quatorze juillet quatre-vingt-neuf à Lyon.
+fr|Rendez-vous le 25/12/25. → Rendez-vous le vingt-cinq décembre deux mille vingt-cinq.
+fr|L'adresse 192.168.1.100 répond. → L'adresse cent quatre-vingt-douze point cent soixante-huit point un point cent répond.
+fr|L'adresse 192.168.100.200 répond. → L'adresse cent quatre-vingt-douze point cent soixante-huit point cent point deux cents répond.
+fr|10.000 manifestants et 1.500.000 € de dégâts. → Dix mille manifestants et un million cinq cent mille euros de dégâts.
+fr|Alésia tombe en 52 av. J.-C. César rentre. → Alésia tombe en cinquante-deux avant Jésus-Christ. César rentre.
+fr|En 52 av. J.-C. et après. → En cinquante-deux avant Jésus-Christ et après.
+fr|Une éolienne de 5 MW. → Une éolienne de cinq mégawatts.
+fr|Il a couru 1h5m30s. → Il a couru une heure cinq minutes trente secondes.
+fr|Il a couru 1h05m30s puis 1h30min20s. → Il a couru une heure cinq minutes trente secondes puis une heure trente minutes vingt secondes.
+fr|9,81 m/s², 6 l/100 km, 70 €/MWh, 15 €/m²/mois. → Neuf virgule quatre-vingt-un mètres par seconde au carré, six litres aux cent kilomètres, soixante-dix euros par mégawattheure, quinze euros par mètre carré par mois.
+fr|Partie A, partie B, partie C, chapitre IV, tome XL. → Partie A, partie B, partie C, chapitre quatre, tome quarante.
+fr|2 1/2 tasses de farine et 1/2 citron. → Deux et demi tasses de farine et un demi citron.
+fr|1/4 de finale samedi à 20h45. → Un quart de finale samedi à vingt heures quarante-cinq.
+fr|Le train de 8h05 part à 8 h 12. → Le train de huit heures cinq part à huit heures douze.
+fr|45 m² à 3 500 €/m². → Quarante-cinq mètres carrés à trois mille cinq cents euros par mètre carré.
+fr|Le SMIC à 11,88 € de l'heure. → Le SMIC à onze euros quatre-vingt-huit de l'heure.
+fr|La température est de -3,5 °C. → La température est de moins trois virgule cinq degrés.
+fr|99,9 % des cas, 3 ‰ d'alcool. → Quatre-vingt-dix-neuf virgule neuf pour cent des cas, trois pour mille d'alcool.
+fr|Entre 10 et 20 personnes, soit 10-20. → Entre dix et vingt personnes, soit dix à vingt.
+fr|Appelez le 06 12 34 56 78. → Appelez le zéro six, douze, trente-quatre, cinquante-six, soixante-dix-huit.
+fr|Score final : 3-2 après 120 min. → Score final, trois à deux après cent vingt minutes.
+fr|En 1998, la France gagne 3 à 0. → En mille neuf cent quatre-vingt-dix-huit, la France gagne trois à zéro.
+fr|Il court le 100 m en 9,58 s. → Il court le cent mètres en neuf virgule cinquante-huit secondes.
+fr|Une dette de 3 200 Md€. → Une dette de trois mille deux cents milliards d'euros.
+fr|Le 2e étage, la 1re porte, au XIXe siècle. → Le deuxième étage, la première porte, au dix-neuvième siècle.
+fr|M. Dupont habite au n° 12. → Monsieur Dupont habite au numéro douze.
+fr|Un écran 4K à 120 Hz pour 499,99 €. → Un écran quatre K à cent vingt hertz pour quatre cent quatre-vingt-dix-neuf euros quatre-vingt-dix-neuf.
+fr|5 000 km en 3 jours. → Cinq mille kilomètres en trois jours.
+fr|La note est de 12/20. → La note est de douze sur vingt.
+de|Wir nutzen Python 3.12. → Wir nutzen Python drei Komma eins zwei.
+de|Siehe Kapitel 3.2. → Siehe Kapitel drei Komma zwei.
+de|3.2. Methoden → Drei Komma zwei. Methoden.
+de|Die Adresse ist 192.168.1.1. → Die Adresse ist einhundertzweiundneunzig Punkt einhundertachtundsechzig Punkt eins Punkt eins.
+de|Kapitel 3.1. und 3.2. lesen. → Kapitel drei Komma eins und drei Komma zwei lesen.
+de|Wir kommen am 25.12. Danach fahren wir. → Wir kommen am fünfundzwanzigsten Dezember. Danach fahren wir.
+de|vom 24.12. bis 26.12. geschlossen → Vom vierundzwanzigsten Dezember bis sechsundzwanzigsten Dezember geschlossen.
+de|Geöffnet bis 24.12. abends. → Geöffnet bis vierundzwanzigsten Dezember abends.
+de|Am 24. und 25. Dezember frei. → Am vierundzwanzigsten und fünfundzwanzigsten Dezember frei.
+de|am 24. und 25.12. frei → Am vierundzwanzigsten und fünfundzwanzigsten Dezember frei.
+de|Montag, 5.4. um 10 Uhr. → Montag, fünften April um zehn Uhr.
+de|100%ig sicher, eine 5%ige Lösung. → Einhundertprozentig sicher, eine fünfprozentige Lösung.
+de|19%MwSt auf alles. → Neunzehn Prozent MwSt auf alles.
+de|5 Mio. Das ist viel. → Fünf Millionen. Das ist viel.
+de|3 Mrd. € Schulden. → Drei Milliarden Euro Schulden.
+de|Version 2.0.1 ist da. → Version zwei Punkt null Punkt eins ist da.
+de|Im 19. Jahrhundert, der 3. Platz, die 2. Runde, das 3. Mal. → Im neunzehnten Jahrhundert, der dritte Platz, die zweite Runde, das dritte Mal.
+de|in der 2. Runde, im 5. Stock, am 1. Tag → In der zweiten Runde, im fünften Stock, am ersten Tag.
+de|2/3 der Wähler, 1/3 der Stimmen, 3/4 davon. → Zwei Drittel der Wähler, ein Drittel der Stimmen, drei Viertel davon.
+de|Eine Wohnung von 50 m² für 12,50 €/m². → Eine Wohnung von fünfzig Quadratmeter für zwölf Euro fünfzig pro Quadratmeter.
+de|130 km/h auf 5 km, 80 kg, 1,80 m. → Einhundertdreißig Kilometer pro Stunde auf fünf Kilometer, achtzig Kilo, eins Komma acht null Meter.
+de|Es kostet 12,50 € oder 0,99 €. → Es kostet zwölf Euro fünfzig oder null Euro neunundneunzig.
+de|Es kostet 1.248,50 €. → Es kostet eintausendzweihundertachtundvierzig Euro fünfzig.
+de|Um 15.30 Uhr und um 8:05 Uhr. → Um fünfzehn Uhr dreißig und um acht Uhr fünf.
+de|Es sind -5 °C. → Es sind minus fünf Grad.
+de|2020 waren es 1.500 Menschen. → Zweitausendzwanzig waren es eintausendfünfhundert Menschen.
+de|z. B. 3 Euro → Zum Beispiel drei Euro.
+de|Gleis 7, Zug 512. → Gleis sieben, Zug fünfhundertzwölf.
+de|zwischen 10 und 20 Prozent, 10-20 % → Zwischen zehn und zwanzig Prozent, zehn bis zwanzig Prozent.
+de|Er lief 100 m in 9,58 s. → Er lief einhundert Meter in neun Komma fünf acht Sekunden.
+es|A las 14h30 y a las 9 h. → A las catorce y treinta y a las nueve horas.
+es|Cuesta 12,50 € o 1.248,50 €. → Cuesta doce euros con cincuenta o mil doscientos cuarenta y ocho euros con cincuenta.
+es|Un piso de 50 m² a 130 km/h. → Un piso de cincuenta metros cuadrados a ciento treinta kilómetros por hora.
+es|Versión 2.0.1 y 192.168.1.100. → Versión dos punto cero punto uno y ciento noventa y dos punto ciento sesenta y ocho punto uno punto cien.
+es|El 3/4 llega. → El tres de abril llega.
+es|El 3/4 de la población, 2/3 del total, 1/2 litro. → El tres cuartos de la población, dos tercios del total, medio litro.
+es|21 km y 1 kg. → Veintiún kilómetros y un kilo.
+es|El 31 de enero de 2020 a las 15:30 h. → El treinta y uno de enero de dos mil veinte a las quince y treinta.
+es|1.500 personas, un 8 % más. → Mil quinientas personas, un ocho por ciento más.
+es|30 €/noche, 5 €/m². → Treinta euros por noche, cinco euros por metro cuadrado.
+es|Tengo 21 años y 1 hermana. → Tengo veintiún años y uno hermana.
+es|El 1º de mayo, la 2ª vez. → El uno de mayo, la segunda vez.
+es|El siglo XXI empezó en 2001. → El siglo XXI empezó en dos mil uno.
+it|Costa 12,50 € a persona. → Costa dodici euro e cinquanta a persona.
+it|30 €/notte, 5 €/m². → Trenta euro per notte, cinque euro per metro quadrato.
+it|Alle 14.30 o alle 15:30. → Alle quattordici e trenta o alle quindici e trenta.
+it|dalle 9.00 alle 18.00 → Dalle nove alle diciotto.
+it|Un utile di 5 mln. Nel 2024 meno. → Un utile di cinque milioni. Nel duemilaventiquattro meno.
+it|3 mld. € di debito. → Tre miliardi di euro di debito.
+it|2/3 dei voti, 1/3 degli elettori. → Due terzi dei voti, un terzo degli elettori.
+it|Una casa di 50 m² a 5 km. → Una casa di cinquanta metri quadrati a cinque chilometri.
+it|Versione 2.0.1. → Versione due punto zero punto uno.
+it|Il 3/4 arriva. → Il tre aprile arriva.
+it|1.500 persone, 8% in meno. → Millecinquecento persone, otto per cento in meno.
+it|21 anni, 28 giorni, 1 ora. → Ventuno anni, ventotto giorni, una ora.
+it|Il 1 gennaio 2020. → Il primo gennaio duemilaventi.
+it|5 l'anno, 3 m di altezza. → Cinque l'anno, tre metri di altezza.
+pt|Às 14h30, às 14h. → Às catorze e trinta, às catorze horas.
+pt|Custa R$ 12,50 ou R$ 1.248,50. → Custa doze reais e cinquenta ou mil duzentos e quarenta e oito reais e cinquenta.
+pt|Um apartamento de 50 m² a 5 km. → Um apartamento de cinquenta metros quadrados a cinco quilômetros.
+pt|2/3 dos votos, 1/3 da população. → Dois terços dos votos, um terço da população.
+pt|A 130 km/h com 80 kg. → A cento e trinta quilômetros por hora com oitenta quilos.
+pt|Versão 2.0.1. → Versão dois ponto zero ponto um.
+pt|No dia 3/4 ele chega. → No dia três de abril ele chega.
+pt|1.500 pessoas, 8% a mais. → Mil e quinhentas pessoas, oito por cento a mais.
+pt|21 horas, 2 semanas. → Vinte e uma horas, duas semanas.
+pt|Em 1 de janeiro de 2020. → Em primeiro de janeiro de dois mil e vinte.
+pt|R$ 0,99 cada. → Zero reais e noventa e nove cada.
+nl|Het kost € 12,50 of € 1.248,50. → Het kost twaalf euro vijftig of duizend tweehonderdachtenveertig euro vijftig.
+nl|Een huis van 50 m² op 5 km. → Een huis van vijftig vierkante meter op vijf kilometer.
+nl|2/3 van de stemmen. → Twee derde van de stemmen.
+nl|5 mln. Dat is veel. → Vijf miljoen. Dat is veel.
+nl|Om 15.30 uur of 8:05. → Om vijftien uur dertig of acht uur vijf.
+nl|130 km/u en 130 km/h. → Honderddertig kilometer per uur en honderddertig kilometer per uur.
+nl|Versie 2.0.1. → Versie twee punt nul punt een.
+nl|31 januari 1990. → Eenendertig januari negentienhonderdnegentig.
+nl|1.500 mensen, 8% meer. → Duizend vijfhonderd mensen, acht procent meer.
+en|It started in 2020.Then it grew. → It started in 2020. Then it grew.
+en|One.Two and U.S. Army. → One. Two and U.S. Army.
+en|2/3 of voters, 1/3 cup, 1/2 cup, 2 1/2 cups. → Two thirds of voters, one third cup, one half cup, 2 and a half cups.
+en|In Q3/4 we grew. → In Q3 4 we grew.
+en|On 2/3 we meet, on 1/2/2020 too. → On 2 3 we meet, on 1 2 2020 too.
+en|A 50 m² flat, 130 km/h, 5 km², 3 m³. → A 50 square meters flat, 130 kilometers per hour, 5 square kilometers, 3 cubic meters.
+en|He weighs 80 kg and ran 5 km. → He weighs 80 kilograms and ran 5 kilometers.
+en|Version 2.0.1 at 192.168.1.100. → Version 2.0.1 at 192.168.1.100.
+en|It costs $12.50 or €12.50. → It costs $12.50 or 12.50 euros.
+en|At 3:30 pm, 25% more. → At 3:30 pm, 25% more.
+en|1,500 people in 1998. → 1,500 people in 1998.
+fr|Du 1/3 au 3/4, le 24/12 et au 3/4 vide. → Du premier mars au trois avril, le vingt-quatre décembre et aux trois quarts vide.
+fr|Il a fait 1h00m30s, puis 2 h 05 min 20 s, soit 1 h 45 min. → Il a fait une heure trente secondes, puis deux heures cinq minutes vingt secondes, soit une heure quarante-cinq.
+fr|Le 14/07/89, le 12/03/05 et le 01/01/2000. → Le quatorze juillet quatre-vingt-neuf, le douze mars deux mille cinq et le premier janvier deux mille.
+fr|Le code A1B2C3 et R2D2. → Le code A un B deux C trois et R deux D deux.
+fr|Un moteur de 110 kW, 20 kWh/100 km, 3 t/ha. → Un moteur de cent dix kilowatts, vingt kilowattheures aux cent kilomètres, trois tonnes par hectare.
+fr|La v2.1, la 1.100.1 et la 0.125. → La version deux point un, la un point cent point un et la zéro point cent vingt-cinq.
+fr|1 200 personnes, 3 200,50 € et 0,50 €. → Mille deux cents personnes, trois mille deux cents euros cinquante et zéro euro cinquante.
+fr|Il y a 2/3 des gens et 3/4 d'heure. → Il y a deux tiers des gens et trois quarts d'heure.
+fr|En 20 apr. J.-C., tout change. → En vingt après Jésus-Christ, tout change.
+fr|Il a dit : « 5 MW. » → Il a dit, cinq mégawatts.
+fr|Une surface de 3 km² à 5 cm près. → Une surface de trois kilomètres carrés à cinq centimètres près.
+de|Der 3. Oktober ist Feiertag, am 3. Oktober 2020. → Der dritte Oktober ist Feiertag, am dritten Oktober zweitausendzwanzig.
+de|vom 24. bis 26. Dezember, 24.-26. Dezember → Vom vierundzwanzigsten bis sechsundzwanzigsten Dezember, vierundzwanzigsten bis sechsundzwanzigsten Dezember.
+de|Die Tagung (Kapitel 3.2.) beginnt am Sonntag, 5.4. → Die Tagung, Kapitel drei Komma zwei, beginnt am Sonntag, fünften April.
+de|Ab 1.5. gilt das. Seit 3.2. auch. → Ab ersten Mai gilt das. Seit dritten Februar auch.
+de|Er zahlt 1,5 Mio. Euro und 2 Mrd. Dollar. → Er zahlt eins Komma fünf Millionen Euro und zwei Milliarden Dollar.
+de|Um 14h30 am 1.5.2020. → Um vierzehn Uhr dreißig am ersten Mai zweitausendzwanzig.
+de|Die 30er Jahre, 5G, MP3, A1B2C3. → Die dreißig er Jahre, fünf G, MP drei, A eins B zwei C drei.
+de|8 m²-Wohnung, 5 km-Lauf, 5 s-Bahnen. → Acht Quadratmeter-Wohnung, fünf Kilometer-Lauf, fünf s-Bahnen.
+de|3 m 50 cm, 2 kg/m³, 90 km/Tag. → Drei Meter fünfzig Zentimeter, zwei Kilo pro Kubikmeter, neunzig Kilometer pro Tag.
+de|0.125 und 0,125 und 1.500.000. → Null Komma eins zwei fünf und null Komma eins zwei fünf und eine Million fünfhunderttausend.
+de|2 1/2 Stunden, 1/2/2020 → Zwei einhalb Stunden, ersten Februar zweitausendzwanzig.
+es|1,00 €, 1,50 €, 0,50 €, 12,5 €, 12,50 %. → Un euro, un euro con cincuenta, cero euros con cincuenta, doce coma cinco euros, doce coma cinco cero por ciento.
+es|Del 3/4 al 15/4, el 25/12/2020. → Del tres de abril al quince de abril, el veinticinco de diciembre de dos mil veinte.
+es|15 h, 5 min, 3 s, 21 h. → Quince horas, cinco minutos, tres segundos, veintiuna horas.
+es|5 millones de personas, 2,5 kg. → Cinco millones de personas, dos coma cinco kilos.
+it|1 h, 5 min, 1 kg, 3 l d'acqua. → Una ora, cinque minuti, un chilo, tre litri d'acqua.
+it|Il 25/12 e il 1/3 dei voti. → Il venticinque dicembre e il un terzo dei voti.
+it|5 mln di euro, 2 mld. → Cinque milioni di euro, due miliardi.
+pt|1 pessoa, 1 km, 21 kg, 2 h. → Uma pessoa, um quilômetro, vinte e um quilos, duas horas.
+pt|Em 25/12, dia 1/2. → Em vinte e cinco de dezembro, dia primeiro de fevereiro.
+nl|Om 14u30, 5 u, 1 min. → Om veertien uur dertig, vijf uur, een minuut.
+nl|3 mld. euro, 1,50 euro. → Drie miljard euro, een euro vijftig.
+en|1 km, 1 kg, 1 m², 3 km/h, £50/m², $30/kg. → 1 kilometer, 1 kilogram, 1 square meter, 3 kilometers per hour, 50 pounds per square meter, $30 per kilogram.
+en|2 1/3 cups, by 2/3, on 1/2. → 2 and a third cups, by two thirds, on 1 2.
+en|A 5-km run, 5 mm rain, 5 m. → A 5-km run, 5 millimeters rain, 5 m.
+fr|Il coûte 12,50 euros ou 3,05 dollars, soit 12 euros. → Il coûte douze euros cinquante ou trois dollars cinq, soit douze euros.
+de|12,50 Euro, 1,05 Dollar, 12 Euro, 1.248,50 Euro. → Zwölf Euro fünfzig, ein Dollar fünf, zwölf Euro, eintausendzweihundertachtundvierzig Euro fünfzig.
+es|12,50 euros, 1,50 euros, 3,25 dólares. → Doce euros con cincuenta, un euro con cincuenta, tres dólares con veinticinco.
+it|12,50 euro, 3,25 dollari. → Dodici euro e cinquanta, tre dollari e venticinque.
+pt|12,50 reais, 1,50 euro. → Doze reais e cinquenta, um euro e cinquenta.
+nl|1,50 euro, 12,50 dollar. → Een euro vijftig, twaalf dollar vijftig.

@@ -53,3 +53,31 @@ pub(crate) fn day_month<'a>(day: &str, month: &str, months: &[&'a str]) -> Optio
     (1..=31).contains(&day).then_some(())?;
     Some((day, months.get(month.checked_sub(1)?)?))
 }
+
+/// « 1/2 », « 2/3 »… : la fraction en un seul signe.
+pub(crate) fn fraction(part: &str, whole: &str) -> Option<char> {
+    Some(match (part, whole) {
+        ("1", "2") => '½',
+        ("1", "3") => '⅓',
+        ("2", "3") => '⅔',
+        ("1", "4") => '¼',
+        ("3", "4") => '¾',
+        _ => return None,
+    })
+}
+
+/// « 1.500.000 » : des milliers séparés par des points ; ni une version
+/// (« 6.12.100 ») ni une adresse (« 192.168.100.200 »).
+pub(crate) fn dotted_thousands(number: &str) -> bool {
+    let groups: Vec<&str> = number.split('.').collect();
+    let [first, rest @ ..] = &groups[..] else {
+        return false;
+    };
+    let byte = |g: &&str| (*g == "0" || !g.starts_with('0')) && g.parse::<u8>().is_ok();
+    let address = groups.len() == 4 && groups.iter().all(byte);
+    !address
+        && !rest.is_empty()
+        && first.len() <= 3
+        && !first.starts_with('0')
+        && rest.iter().all(|g| g.len() == 3)
+}

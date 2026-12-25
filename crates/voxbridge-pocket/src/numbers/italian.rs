@@ -1,6 +1,6 @@
 //! Italien : nombres, dates et heures en toutes lettres.
 
-use super::{Tongue, ordinal_up_to_ten, plain_date};
+use super::{Tongue, Unit, ordinal_up_to_ten, plain_date};
 
 const UNITS: [&str; 20] = [
     "zero",
@@ -127,6 +127,24 @@ fn time(h: u64, m: u64) -> String {
     }
 }
 
+const UNITS_OF_MEASURE: [Unit; 15] = [
+    ("km/h", "chilometro orario", "chilometri orari"),
+    ("m/s", "metro al secondo", "metri al secondo"),
+    ("km²", "chilometro quadrato", "chilometri quadrati"),
+    ("m²", "metro quadrato", "metri quadrati"),
+    ("m³", "metro cubo", "metri cubi"),
+    ("km", "chilometro", "chilometri"),
+    ("m", "metro", "metri"),
+    ("cm", "centimetro", "centimetri"),
+    ("mm", "millimetro", "millimetri"),
+    ("kg", "chilo", "chili"),
+    ("g", "grammo", "grammi"),
+    ("l", "litro", "litri"),
+    ("h", "ora", "ore"),
+    ("min", "minuto", "minuti"),
+    ("s", "secondo", "secondi"),
+];
+
 pub(super) static ITALIAN: Tongue = Tongue {
     cardinal,
     year: cardinal,
@@ -150,8 +168,20 @@ pub(super) static ITALIAN: Tongue = Tongue {
         "metro",
         "chilometro",
         "chilo",
+        "centimetro",
+        "millimetro",
+        "grammo",
+        "litro",
     ],
-    female: &["sterlina", "ora", "settimana", "tonnellata"],
+    female: &[
+        "sterlina",
+        "ora",
+        "settimana",
+        "tonnellata",
+        "persona",
+        "volta",
+        "pagina",
+    ],
     pound_female: true,
     decimal: "virgola",
     percent: "per cento",
@@ -165,11 +195,19 @@ pub(super) static ITALIAN: Tongue = Tongue {
     yen: ("yen", "yen"),
     plus: "più",
     equals: "uguale a",
-    per: "al",
+    per: "per",
+    cents: " e",
     fractions: [
-        ("mezzo", "un quarto", "tre quarti"),
-        ("e mezzo", "e un quarto", "e tre quarti"),
+        ["mezzo", "un quarto", "tre quarti", "un terzo", "due terzi"],
+        [
+            "e mezzo",
+            "e un quarto",
+            "e tre quarti",
+            "e un terzo",
+            "e due terzi",
+        ],
     ],
+    units: &UNITS_OF_MEASURE,
     address: ("punto", "chiocciola"),
     months: [
         "gennaio",

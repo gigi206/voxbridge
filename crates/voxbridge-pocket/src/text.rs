@@ -153,7 +153,14 @@ fn capitals(line: &str, language: Language) -> String {
             word.push(c);
             continue;
         }
-        out.push_str(&capital_word(&std::mem::take(&mut word), shout, language));
+        // « 5 MW » : une unité, que la conversion des nombres écrit.
+        let unit = word == "MW" && out.trim_end().ends_with(|c: char| c.is_ascii_digit());
+        if unit {
+            out.push_str(&word);
+            word.clear();
+        } else {
+            out.push_str(&capital_word(&std::mem::take(&mut word), shout, language));
+        }
         out.push(c);
     }
     out.pop();
@@ -203,9 +210,16 @@ fn character(c: char, language: Language) -> char {
 /// (« example.com », `next` en minuscule).
 fn inner_dot(text: &str, next: char) -> bool {
     let mut before = text.chars().rev();
-    before.next() == Some('.')
-        && before.next().is_some_and(char::is_alphanumeric)
-        && (!next.is_uppercase() || before.next().is_none_or(|c| !c.is_alphabetic()))
+    if before.next() != Some('.') {
+        return false;
+    }
+    let last = before.next();
+    if next.is_uppercase() {
+        // Une initiale : une lettre seule (« 2020.Then » finit une phrase).
+        last.is_some_and(char::is_alphabetic) && before.next().is_none_or(|c| !c.is_alphabetic())
+    } else {
+        last.is_some_and(char::is_alphanumeric)
+    }
 }
 
 /// Espaces et virgules en double retirés, pas d'espace avant la ponctuation
@@ -221,8 +235,9 @@ fn tidy(text: &str) -> String {
                 if out.ends_with(',') {
                     out.pop();
                 }
-                // Points de suspension gardés ; « ?. » et « !. » non.
-                if c != '.' || !out.ends_with(['!', '?']) {
+                // Points de suspension gardés ; « ?. », « !. » et « . . » (un
+                // guillemet retiré entre les deux) non.
+                if c != '.' || !(out.ends_with(['!', '?']) || space && out.ends_with('.')) {
                     out.push(c);
                 }
                 // Signe collé au mot suivant (« fin.Puis ») : deux phrases.
@@ -260,6 +275,26 @@ mod tests {
 
     fn one(text: &str) -> String {
         pieces(text, Language::French, 1000, words).join(" | ")
+    }
+
+    /// `read_aloud.txt` : « langue|écrit → dit », une phrase par ligne. Autant
+    /// de voisines que de formes visées : une règle de plus ne doit changer que
+    /// ce qu'elle vise.
+    #[test]
+    fn what_is_written_is_read_as_it_is_said() {
+        for line in include_str!("read_aloud.txt").lines() {
+            let (code, rest) = line.split_once('|').unwrap();
+            let (written, said) = rest.split_once(" → ").unwrap();
+            let language = Language::ALL
+                .into_iter()
+                .find(|l| l.code() == code)
+                .unwrap_or_else(|| panic!("langue inconnue : {line}"));
+            assert_eq!(
+                pieces(written, language, 1000, words).join(" | "),
+                said,
+                "{code} {written:?}"
+            );
+        }
     }
 
     #[test]
