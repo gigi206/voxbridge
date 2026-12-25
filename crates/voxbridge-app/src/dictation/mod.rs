@@ -34,6 +34,7 @@ use voxbridge_gemini::text;
 
 use crate::assistant::count_call;
 use crate::flows::{SharedPw, lock};
+use crate::guarded::crash_of;
 use crate::i18n::{self, tr};
 use crate::listen_setup::gemini_languages;
 use crate::subtitles::local_translation::LocalTranslator;
@@ -216,6 +217,8 @@ pub enum DictationEvent {
     Notice(String),
     /// Échec d'un appui (le suivant peut réussir), ou moteur indisponible.
     Failed(String),
+    /// La dictée a planté : plus rien ne sera écouté.
+    Stopped(String),
 }
 
 /// Quand un énoncé a été dit : ouverture du micro, puis arrêt demandé.
@@ -342,7 +345,9 @@ impl Dictation {
                     relays: Relays::new(Vec::new()),
                     corrections_paused: HashMap::new(),
                 };
-                worker.run(&rx);
+                if let Some(message) = crash_of(|| worker.run(&rx)) {
+                    worker.send(DictationEvent::Stopped(message));
+                }
             })
             .expect("création du thread de dictée");
         Self {

@@ -224,6 +224,10 @@ impl DictationUi {
                     }
                     self.error = Some(e);
                 }
+                DictationEvent::Stopped(e) => {
+                    self.phase = Phase::Unavailable;
+                    self.error = Some(e);
+                }
             },
             ServiceEvent::Portal(event) => match event {
                 // Portail de la frappe : ses propres échecs seulement (les

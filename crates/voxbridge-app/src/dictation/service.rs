@@ -11,6 +11,7 @@ use voxbridge_core::config::{DictationOutput, DictationTrigger};
 
 use crate::bubble::{BubbleProcess, Order};
 use crate::flows::SharedPw;
+use crate::guarded::crash_of;
 use crate::i18n::tr;
 
 use super::portal::{Portal, PortalEvent};
@@ -86,7 +87,13 @@ impl DictationService {
         let tx_loop = tx.clone();
         let join = std::thread::Builder::new()
             .name("service-dictee".into())
-            .spawn(move || run(pw, settings, key, &tx_loop, &rx, &events, &*notify))
+            .spawn(move || {
+                let work = || run(pw, settings, key, &tx_loop, &rx, &events, &*notify);
+                if let Some(message) = crash_of(work) {
+                    let _ = events.send(ServiceEvent::Dictation(DictationEvent::Stopped(message)));
+                    notify();
+                }
+            })
             .expect("création du thread de la dictée");
         Self {
             tx,
@@ -206,7 +213,7 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
         }
         DictationEvent::Done(o) if o.deliver == Some(DictationOutput::Copy) => Order::Copied,
         DictationEvent::Done(_) => Order::Hide,
-        DictationEvent::Failed(e) => Order::Error(e.clone()),
+        DictationEvent::Failed(e) | DictationEvent::Stopped(e) => Order::Error(e.clone()),
         DictationEvent::Ignored => Order::Error(tr!("bubble.not_ready").into()),
         DictationEvent::Loading | DictationEvent::Ready { .. } | DictationEvent::Notice(_) => {
             return None;
@@ -363,7 +370,9 @@ fn run(
             Msg::Dictation(event) => {
                 match event {
                     DictationEvent::Loading => loading = true,
-                    DictationEvent::Ready { .. } | DictationEvent::Failed(_) => loading = false,
+                    DictationEvent::Ready { .. }
+                    | DictationEvent::Failed(_)
+                    | DictationEvent::Stopped(_) => loading = false,
                     _ => {}
                 }
                 // Le texte est remis avant que la bulle ne le dise.

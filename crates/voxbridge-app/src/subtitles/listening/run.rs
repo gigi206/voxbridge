@@ -14,6 +14,7 @@ use super::engine::{Engine, Hearing, Relay, Trouble};
 use super::owners::{Owners, Writer, shift};
 use super::registry::Listenings;
 use super::{Kind, Leave, Left, Notify, RATE, Recognized, Subscriber, TICK, Tap, TapEvent, Who};
+use crate::guarded::guarded;
 use crate::i18n::tr;
 use crate::listen_setup::language;
 use crate::subtitles::SubtitleEvent;
@@ -510,7 +511,20 @@ impl Core {
         (events, failed)
     }
 
-    pub(super) fn run(mut self) {
+    /// Écoute jusqu'au départ du dernier abonné.
+    pub(super) fn run(self) {
+        self.or_failed(Self::listen);
+    }
+
+    /// `listen`, son erreur ou son plantage dits aux abonnés : sans cela, la
+    /// page resterait « En direct », muette.
+    fn or_failed(mut self, listen: impl FnOnce(&mut Self) -> Result<(), String>) {
+        if let Err(message) = guarded(|| listen(&mut self)) {
+            self.fail(message);
+        }
+    }
+
+    fn listen(&mut self) -> Result<(), String> {
         let mut notices = Vec::new();
         let notify = self
             .lane
@@ -520,10 +534,7 @@ impl Core {
         for message in notices {
             self.notice(message);
         }
-        let (mut engine, relay) = match first {
-            Ok(first) => first,
-            Err(message) => return self.fail(message),
-        };
+        let (mut engine, relay) = first?;
         if let Some(why) = relay {
             self.relayed(why);
         }
@@ -600,16 +611,15 @@ impl Core {
                 Some(error) => Some(Trouble::Stopped(error)),
                 None => (engine.mute() && !self.relay_failed).then_some(Trouble::Silent),
             };
-            if let Some(trouble) = trouble
-                && let Err(message) = self.replace(&mut engine, trouble, sound.fed, origin)
-            {
-                return self.fail(message);
+            if let Some(trouble) = trouble {
+                self.replace(&mut engine, trouble, sound.fed, origin)?;
             }
         }
         self.finish(engine, sound.origin, sound.position());
         if let Some(left) = last {
             let _ = left.send(Left::Done);
         }
+        Ok(())
     }
 
     /// Arrêt : dernières voix de la voie, puis derniers segments du moteur
@@ -663,13 +673,48 @@ mod tests {
         assert!(settings(&[lane("auto"), tap("fr")]).unwrap().0.is_auto());
     }
 
+    /// Une écoute qui plante le dit à ses abonnés.
+    #[test]
+    fn a_crash_is_said() {
+        let (core, heard) = tapped();
+        core.or_failed(|_| panic!("essai"));
+        assert!(matches!(
+            &heard.try_iter().collect::<Vec<_>>()[..],
+            [TapEvent::Failed(e)] if e == crate::i18n::stopped_unexpectedly()
+        ));
+    }
+
+    /// Une écoute de Cohere sans son, et ce qu'en reçoit la voix abonnée.
+    fn tapped() -> (Core, mpsc::Receiver<TapEvent>) {
+        let (source, lang) = (crate::subtitles::Source::Mic(None), Lang::new("fr"));
+        let limits = voxbridge_sherpa::stt::SUBTITLE_LIMITS;
+        let hearing = Hearing::local(source, lang, LocalAsr::Cohere, limits);
+        let links = Links {
+            input: rtrb::RingBuffer::new(1).1,
+            captured: Arc::default(),
+            t0: Instant::now(),
+            stop: Arc::default(),
+            joins: mpsc::channel().1,
+            leaves: mpsc::channel().1,
+            registry: None,
+            id: None,
+            sound: String::new(),
+        };
+        let (tap, heard) = mpsc::channel();
+        let subscriber = Subscriber {
+            hearing: hearing.clone(),
+            kind: Kind::Tap(Tap::new(tap)),
+        };
+        let core = Core::new(hearing, links, (Who::Tap(0), subscriber));
+        (core, heard)
+    }
+
     /// Gemini ne répond plus au milieu d'une phrase : elle est donnée avec ses
     /// bornes avant que le relais, numéroté après elle, commence.
     #[test]
     fn a_sentence_on_screen_is_given_before_the_relay() {
         use voxbridge_gemini::stt::TranscribeConfig;
         use voxbridge_gemini::turns::GeminiTurns;
-        use voxbridge_sherpa::stt::SUBTITLE_LIMITS;
         let engine = |events: Vec<SttEvent>| {
             let (tx, rx) = mpsc::channel();
             let config = TranscribeConfig {
@@ -685,30 +730,7 @@ mod tests {
             let turns = GeminiTurns::spawn(String::new(), config, tx, Arc::new(|| {})).unwrap();
             Engine::Turns { turns, rx, sent: 0 }
         };
-        let hearing = || {
-            let (source, lang) = (crate::subtitles::Source::Mic(None), Lang::new("fr"));
-            Hearing::local(source, lang, LocalAsr::Cohere, SUBTITLE_LIMITS)
-        };
-        let (_capture, input) = rtrb::RingBuffer::new(1);
-        let (_joins, joins) = mpsc::channel();
-        let (_leaves, leaves) = mpsc::channel();
-        let links = Links {
-            input,
-            captured: Arc::default(),
-            t0: Instant::now(),
-            stop: Arc::default(),
-            joins,
-            leaves,
-            registry: None,
-            id: None,
-            sound: String::new(),
-        };
-        let (tap, heard) = mpsc::channel();
-        let subscriber = Subscriber {
-            hearing: hearing(),
-            kind: Kind::Tap(Tap::new(tap)),
-        };
-        let mut core = Core::new(hearing(), links, (Who::Tap(0), subscriber));
+        let (mut core, heard) = tapped();
         (core.id_base, core.next_id, core.engine_from) = (3, 5, 2 * RATE);
         let mut current = engine(vec![SttEvent::Final {
             id: 2,

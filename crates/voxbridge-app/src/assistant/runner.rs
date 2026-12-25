@@ -17,6 +17,7 @@ use voxbridge_core::sync::LockExt as _;
 use super::local_server::{self, Start};
 use super::screen::{AnswerScreen, Given, MAX_GIVEN, named};
 use super::{Assistant, AssistantEvent, AssistantSettings, TextAccess, TriageAccess, triage};
+use crate::guarded::crash_of;
 use crate::i18n::tr;
 use crate::overlay::{Answer, Order, OverlayError};
 use crate::seance::{Access, lock_transcript};
@@ -76,6 +77,13 @@ impl AssistantView {
             ..Self::default()
         };
     }
+
+    /// L'assistant ne tourne plus ; rend la réponse qu'il montrait.
+    fn stopped(&mut self) -> Option<Answer> {
+        self.running = false;
+        self.given_on_screen = None;
+        self.answer.take()
+    }
 }
 
 pub type SharedView = Arc<Mutex<AssistantView>>;
@@ -124,7 +132,23 @@ impl AssistantRunner {
         let (flag, shared) = (stop.clone(), view.clone());
         let join = std::thread::Builder::new()
             .name("assistant-ecran".into())
-            .spawn(move || run(seance, settings, options, &rx, &flag, &shared))
+            .spawn(move || {
+                let notify = options.notify.clone();
+                let screen = options.screen.then(|| seance.screen());
+                let work = || run(seance, settings, options, &rx, &flag, &shared);
+                // Un plantage : dit, sinon l'assistant passerait pour allumé.
+                if let Some(message) = crash_of(work) {
+                    let answer = {
+                        let mut v = lock_view(&shared);
+                        v.error = Some(message);
+                        v.stopped()
+                    };
+                    if let Some(screen) = screen.filter(|_| answer.is_some()) {
+                        let _ = screen.send(&Order::NoAnswer);
+                    }
+                    notify();
+                }
+            })
             .map_err(|e| e.to_string())?;
         Ok(Self {
             presses,
@@ -402,11 +426,7 @@ fn run(
         let _ = overlay.send(&Order::NoAnswer);
     }
     drop(held);
-    let mut v = lock_view(view);
-    v.running = false;
-    v.answer = None;
-    v.given_on_screen = None;
-    drop(v);
+    lock_view(view).stopped();
     notify();
 }
 
@@ -449,9 +469,34 @@ fn keyed_triage(
 
 #[cfg(test)]
 mod tests {
-    use voxbridge_core::config::TriageProtocol;
+    use voxbridge_core::config::{AssistantConfig, TriageProtocol};
 
     use super::*;
+    use crate::i18n::stopped_unexpectedly;
+
+    /// Un assistant qui plante le dit ; il ne passe pas pour allumé.
+    #[test]
+    fn a_crash_is_said() {
+        let cfg = AssistantConfig {
+            solicited: true,
+            ..AssistantConfig::default()
+        };
+        let settings = AssistantSettings::from_config(&cfg, &[]);
+        let options = RunnerOptions {
+            keys: Box::new(|_| panic!("essai")),
+            screen: false,
+            forward: None,
+            notify: Arc::new(|| {}),
+            after: None,
+        };
+        let view = SharedView::default();
+        let access = crate::seance::Seance::default().access();
+        let mut runner = AssistantRunner::start(access, settings, options, view.clone()).unwrap();
+        runner.join.take().unwrap().join().unwrap();
+        let v = lock_view(&view);
+        assert_eq!(v.error.as_deref(), Some(stopped_unexpectedly()));
+        assert!(!v.running);
+    }
 
     /// Sans sa clé, une passerelle ne reçoit rien et c'est dit ; un serveur
     /// System One, dont la clé est facultative, sert quand même.

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::Ui;
 
 use super::VoxApp;
+use crate::guarded::guarded;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
@@ -84,7 +85,7 @@ impl KeyStore {
         let (answer, answers) = mpsc::channel();
         std::thread::spawn(move || {
             while let Ok((id, serial)) = asked.recv() {
-                let found = read(&id, None);
+                let found = guarded(|| read(&id, None));
                 let refused = match &found {
                     Err(e) if e.locked => Some(e.clone()),
                     _ => None,
@@ -96,7 +97,7 @@ impl KeyStore {
                 // sans rouvrir la fenêtre du mot de passe.
                 if let Some(refusal) = refused {
                     for (id, serial) in asked.try_iter() {
-                        let found = read(&id, Some(refusal.clone()));
+                        let found = guarded(|| read(&id, Some(refusal.clone())));
                         let _ = answer.send((id, serial, found));
                     }
                 }
@@ -296,6 +297,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::i18n::stopped_unexpectedly;
 
     fn unreadable(why: &str, locked: bool) -> Lookup {
         let why = why.to_owned();
@@ -388,6 +390,22 @@ mod tests {
         assert_eq!(keys.trouble(&KeyId::Gemini), Some(Trouble::Reading));
         assert!(keys.may_exist(&KeyId::Gemini));
         drop(release);
+    }
+
+    /// Une lecture qui plante est une clé illisible, et la suivante est lue.
+    #[test]
+    fn a_reading_that_crashes_is_said() {
+        let (mut keys, _) = store(|_, n| {
+            assert!(n > 0, "essai");
+            found("abc")
+        });
+        assert!(keys.get(&KeyId::Gemini).is_none());
+        assert_eq!(
+            keys.trouble(&KeyId::Gemini),
+            Some(Trouble::Unreadable(stopped_unexpectedly().to_owned()))
+        );
+        keys.retry();
+        assert_eq!(keys.known(&KeyId::Gemini).unwrap().0, "abc");
     }
 
     #[test]

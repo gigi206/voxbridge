@@ -253,7 +253,9 @@ pub fn run(args: DictateArgs) -> Result<()> {
                     }
                 }
                 DictationEvent::Notice(n) => println!("[{at:6.2}] info : {n}"),
-                DictationEvent::Failed(e) => println!("[{at:6.2}] échec : {e}"),
+                DictationEvent::Failed(e) | DictationEvent::Stopped(e) => {
+                    println!("[{at:6.2}] échec : {e}")
+                }
             }
         }
     });
