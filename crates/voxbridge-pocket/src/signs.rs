@@ -159,6 +159,8 @@ struct Patterns {
     size: Regex,
     times: Regex,
     by: Regex,
+    /// La fin d'un nombre, puis une longueur (« 90 x 200 cm »).
+    sized: Regex,
     /// « < 5 », « >= 10 % ».
     compared: Regex,
     /// « ~5 € ».
@@ -173,9 +175,13 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| {
         letter_power: rules::pattern(r"(^|[^\d\p{L}/]|\p{L}~)\b([\p{L}--m])([²³⁴-⁹])", ""),
         arrow: rules::pattern("[-=]{1,2}>|={2,}", ""),
         thousands: rules::pattern(r"\b(\d{1,3})((?:['’]\d{3})+)\b", ""),
-        size: rules::pattern(r"(\d{3})×(\d{3})", ""),
+        size: rules::pattern(r"(\d{3})~[x×]~(\d{3})", ""),
         times: rules::pattern(r"(\d)~×~(\d)", ""),
-        by: rules::pattern(r"(\d)~[x*]~(\d)", ""),
+        by: rules::pattern(r"([\d.,]*\d)~[x*]~(\d)", ""),
+        sized: rules::pattern(
+            r"^[\d.,]*(?:~x~[\d.,]+)*~(?:[ckm]?m|px|ft|feet|inch(?:es)?|[pP]ixels?|p[ií]xeles|(?:[zZ]enti|centi)?[mM]eters?|(?:cent[ií])?metros?|(?:centi)?metri)\b",
+            "",
+        ),
         compared: rules::pattern(&format!(r"(^|[^-=<>])([<>])(=)?([^\S\r\n]?)({number})"), ""),
         about: rules::pattern(&format!(r"(^|[\s(])[\x7E∼]~({number})"), ""),
         section: rules::pattern("§{1,2}~", ""),
@@ -226,23 +232,33 @@ pub(crate) fn in_words(text: &str, language: Language) -> String {
     s = replace(&p.thousands, &s, |c, _| {
         c[0].chars().filter(char::is_ascii_digit).collect()
     });
-    for (re, word) in [
-        (&p.size, said.by),
-        (&p.times, Some(said.times)),
-        (&p.by, said.by),
-    ] {
-        let Some(word) = word.filter(|_| said.by.is_some()) else {
-            continue;
-        };
+    // « x » seul ne dit pas lequel : « 3 x 1 » est aussi un score.
+    let crosses = |by| {
+        [
+            (&p.size, Some(by)),
+            (&p.times, Some(said.times)),
+            (&p.by, None),
+        ]
+    };
+    for (re, word) in said.by.map(crosses).into_iter().flatten() {
         // Deux fois : un chiffre seul entre deux signes sert aux deux.
         for _ in 0..2 {
             s = replace(re, &s, |c, after| {
+                // « 0x01 = » : un hexadécimal.
+                if c[0].starts_with("0x") {
+                    return c[0].to_owned();
+                }
+                let once = language == Language::Portuguese && c[1] == *"1";
                 // « 2 x 200 g », « 2 * 3 », « 2 x 3 = 6 » : pas des dimensions.
                 let word = match c[0].contains('*') || multiplies(after) {
-                    true => said.times,
-                    false => word,
+                    true if once => Some("vez"),
+                    true => Some(said.times),
+                    false => word.or(said.by.filter(|_| p.sized.is_match(after))),
                 };
-                format!("{} {word} {}", &c[1], &c[2])
+                match word {
+                    Some(word) => format!("{} {word} {}", &c[1], &c[2]),
+                    None => c[0].to_owned(),
+                }
             });
         }
     }

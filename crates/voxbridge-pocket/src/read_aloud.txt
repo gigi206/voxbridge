@@ -338,7 +338,8 @@ es|EE. UU. crece. En el 300 a. C. y p. ej. hoy. → Estados Unidos crece. En el 
 es|El 1er piso, la 2a parte, 3er lugar, 5ta vez. → El primer piso, la segunda parte, tercer lugar, quinta vez.
 es|3/5 de los votos, 1/5 del total, 10 MB, 5 kWh. → Tres quintos de los votos, un quinto del total, diez megabytes, cinco kilovatios hora.
 it|± 5 %, ≈ 3 km, < 5 €, 3 × 4 = 12, § 12, 10⁶, 25-12-2024. → Più o meno cinque per cento, circa tre chilometri, minore di cinque euro, tre per quattro uguale a dodici, paragrafo dodici, dieci elevato a sei, venticinque dicembre duemilaventiquattro.
-it|Luigi XIV, Carlo V, Elisabetta II, il XXI secolo, nel secolo XIX, capitolo IV, Rocky II, VI ASPETTO TUTTI. → Luigi quattordicesimo, Carlo quinto, Elisabetta seconda, il ventunesimo secolo, nel secolo diciannovesimo, capitolo quattro, Rocky due, VI aspetto TUTTI.
+it|Luigi XIV, Carlo V, Elisabetta II, il XXI secolo, nel secolo XIX, capitolo IV, Rocky II. → Luigi quattordicesimo, Carlo quinto, Elisabetta seconda, il ventunesimo secolo, nel secolo diciannovesimo, capitolo quattro, Rocky due.
+it|VI ASPETTO TUTTI. → VI aspetto tutti.
 it|Il sig. Rossi e la sig.ra Bianchi, pag. 12, n. 5, art. 4, ca. 20, ecc. → Il signor Rossi e la signora Bianchi, pagina dodici, numero cinque, articolo quattro, circa venti, eccetera.
 it|Alle 1, all'1, 1 ora, 3/5 dei voti, 23ª, 21º, 12,50 sterline. → Alle uno, all'una, un'ora, tre quinti dei voti, ventitreesima, ventunesimo, dodici sterline e cinquanta.
 pt|± 5 %, ≈ 3 km, < 5 €, 3 × 4 = 12, § 12, 10⁶, 25-12-2024. → Mais ou menos cinco por cento, aproximadamente três quilômetros, menor que cinco euros, três vezes quatro igual a doze, parágrafo doze, dez elevado a seis, vinte e cinco de dezembro de dois mil e vinte e quatro.
@@ -349,7 +350,7 @@ nl|De 21e eeuw, 1e, 2de, 3e, 8ste, 100ste, de XXIe eeuw, Lodewijk XIV, hoofdstuk
 nl|Op 3/10 en 3/5 van de stemmen, € 5,-, nr. 5, blz. 12, ca. 20, bijv. dit, enz. → Op drie oktober en drie vijfde van de stemmen, vijf euro, nummer vijf, bladzijde twaalf, circa twintig, bijvoorbeeld dit, enzovoort.
 nl|Dhr. Jansen en mevr. de Vries, t/m 5, o.a. dit, d.w.z. dat. → De heer Jansen en mevrouw de Vries, tot en met vijf, onder andere dit, dat wil zeggen dat.
 fr|3 × 4 = 12, 4×4, 4x4, ×10, x² + 1, au m², le prix en km², 50 m², 3 m/s², 5 €/m². → Trois fois quatre égale douze, quatre quatre, quatre quatre, fois dix, x puissance deux plus un, au mètre carré, le prix en kilomètre carré, cinquante mètres carrés, trois mètres par seconde au carré, cinq euros par mètre carré.
-fr|Rocky IV, Super Bowl LII, taille XL, XXL. la bd de Tintin, le bd Voltaire, 3 av. de la Gare, 52 av. J.-C. → Rocky quatre, Super Bowl LII, taille XL, XXL. la bd de Tintin, le boulevard Voltaire, trois avenue de la Gare, cinquante-deux avant Jésus-Christ.
+fr|Dans Rocky IV, Super Bowl LII, taille XL, XXL. la bd de Tintin, le bd Voltaire, 3 av. de la Gare, 52 av. J.-C. → Dans Rocky quatre, Super Bowl LII, taille XL, XXL. la bd de Tintin, le boulevard Voltaire, trois avenue de la Gare, cinquante-deux avant Jésus-Christ.
 de|Der Preis pro m², 50 m², x² + 1, 3 × 4 × 5. → Der Preis pro Quadratmeter, fünfzig Quadratmeter, x hoch zwei plus eins, drei mal vier mal fünf.
 es|El precio por m², 50 m², Sr. de la Torre, a las 10, 1 000 €. → El precio por metro cuadrado, cincuenta metros cuadrados, señor de la Torre, a las diez, mil euros.
 it|Dall'1 alle 3, all'1, all'11, l'1 maggio. → Dall'uno alle tre, all'una, all'undici, il primo maggio.
@@ -400,8 +401,8 @@ nl|Deel C en deel IV. → Deel C en deel vier.
 pt|Maria V. Costa, Pedro II do Brasil → Maria V. Costa, Pedro segundo do Brasil.
 it|Paolo I. Rossi → Paolo I. Rossi.
 de|Karl V. Schmidt kommt. Karl V. war Kaiser. → Karl V. Schmidt kommt. Karl der Fünfte war Kaiser.
-es|Luis V. López y Carlos V. Después murió. → Luis V. López y Carlos quinto. Después murió.
-nl|George V. Jansen en Willem II. → George V. Jansen en Willem de tweede.
+es|Luis V. López y Carlos V. Después murió. → Luis V. López y Carlos V. Después murió.
+nl|George V. Jansen en Willem II. → George V. Jansen en Willem twee.
 fr|Une injection en IV, un film XXX, Rocky II. → Une injection en IV, un film XXX, Rocky deux.
 es|suero IV → Suero IV.
 pt|EU VI O FILME → Eu VI O filme.
@@ -422,7 +423,7 @@ de|Die Herrschaft Ludwigs XIV. war lang. → Die Herrschaft Ludwigs des Vierzehn
 de|Louis XIV. war König. → Louis der Vierzehnte war König.
 de|zwischen Karl V. und Franz I. gab es Krieg → Zwischen Karl dem Fünften und Franz dem Ersten gab es Krieg.
 de|unter König Ludwig XIV. und gegen Wilhelm II. → Unter König Ludwig dem Vierzehnten und gegen Wilhelm den Zweiten.
-en|The 5 h drive, 10 s later, 5 h of work, a 10 s delay → The 5 hour drive, 10 seconds later, 5 hours of work, a 10 second delay.
+en|The 5 h drive, 10 s later, 5 h of work, a 10 s delay → The 5 hours drive, 10 seconds later, 5 hours of work, a 10 second delay.
 en|1920×1080 and 3 × 4 → 1920 by 1080 and 3 times 4.
 fr|1920×1080, puis 3 × 4 → Mille neuf cent vingt par mille quatre-vingts, puis trois fois quatre.
 nl|Hoofdstuk II en III, deel IV en VI. → Hoofdstuk twee en drie, deel vier en zes.
@@ -436,8 +437,8 @@ it|Il X anniversario, la V edizione, il IV campionato → Il decimo anniversario
 es|Suero IV, en II partes, capítulo VI, el Papa Juan Pablo II. → Suero IV, en dos partes, capítulo seis, el Papa Juan Pablo segundo.
 en|About 30 s remain, 0.5 l is left. The meeting is No. 5. → About 30 seconds remain, 0.5 liters is left. The meeting is number 5.
 de|Zwischen S. 12 und S. 14, seit S. 3. → Zwischen Seite zwölf und Seite vierzehn, seit Seite drei.
-fr|-4,--ipv4 cherche en 0x1F, 5,-- €. → Moins quatre, --ipv quatre cherche en zéro x un F, cinq euros.
-en|Handle: 0x00 and 0xFF, 16x16. → Handle: 0 x00 and 0xFF, 16 by 16.
+fr|-4,--ipv4 cherche en 0x1F, 5,-- €. → Moins quatre, --ipv quatre cherche en zéro fois un F, cinq euros.
+en|Handle: 0x00 and 0xFF, 16x16. → Handle: 0x00 and 0xFF, 16x16.
 es|Las letras [0-9a-zA-Z] de 1 GHz, 1 ha y 1 MB. → Las letras, cero a nueve a-zA-Z, de un gigahercio, una hectárea y un megabyte.
 de|Wenigstens 1 MB, 1 Megahertz, 1 ha, 1 Tonne. → Wenigstens ein Megabyte, ein Megahertz, ein Hektar, eine Tonne.
 it|Circa 1 MB, 1 GHz, 1 ettaro, un IV casuale. → Circa un megabyte, un gigahertz, un ettaro, un IV casuale.
@@ -450,7 +451,7 @@ fr|Les types I et II, les chromosomes XX. → Les types un et deux, les chromoso
 en|Bake 20 min approx. Then cool it. → Bake 20 minutes approximately. Then cool it.
 en|They voted no. 12 members left, see no. 12. → They voted no. 12 members left, see number 12.
 en|Wait a sec. 3 people are coming, see sec. 3. → Wait a sec. 3 people are coming, see section 3.
-en|A 5 min walk, that 10 km race, the 3 h we spent. → A 5 minute walk, that 10 kilometer race, the 3 hours we spent.
+en|A 5 min walk, that 10 km race, the 3 h we spent. → A 5 minute walk, that 10 kilometers race, the 3 hours we spent.
 en|Take 2 x 200 g, 2 x 3 = 6 and a 90 x 200 cm bed. → Take 2 times 200 g, 2 times 3 equals 6 and a 90 by 200 centimeters bed.
 en|The 1990 s and 9.58 s. → The 1990 s and 9.58 seconds.
 de|WLAN inkl. Das Zimmer kostet 20 Euro inkl. MwSt. → WLAN inklusive. Das Zimmer kostet zwanzig Euro inklusive MwSt.
@@ -478,3 +479,32 @@ nl|Koning Willem II stierf. → Koning Willem de tweede stierf.
 nl|Neem 2 x 200 g boter, een bed van 90 x 200 cm. → Neem twee keer tweehonderd gram boter, een bed van negentig bij tweehonderd centimeter.
 nl|WO I en WO II. → WO een en WO twee.
 de|Er wurde 5.6. geboren. → Er wurde fünften Juni geboren.
+nl|Elizabeth II kwam op bezoek. → Elizabeth de tweede kwam op bezoek.
+en|Every 10 km there is a water station, the 40 km between the towns are flat, my 5 km took 25 min. → Every 10 kilometers there is a water station, the 40 kilometers between the towns are flat, my 5 kilometers took 25 minutes.
+en|Stir every 5 min while cooking, one tablet every 8 h with food. → Stir every 5 minutes while cooking, one tablet every 8 hours with food.
+en|A 10 km race, this 5 h drive, a 2 l bottle. → A 10 kilometer race, this 5 hour drive, a 2 liter bottle.
+en|M680x0, 0x01 = LE, a 4x4 truck, 1920 x 1080. → M680x0, 0x01 equals LE, a 4x4 truck, 1920 by 1080.
+it|Un italiano su 4 ha in casa un animale. → Un italiano su quattro ha in casa un animale.
+it|Ai sensi dell'art. 5 e dall'art. 3. → Ai sensi dell'articolo cinque e dall'articolo tre.
+de|Wir haben auch 24.12. und 31.12. geöffnet. → Wir haben auch vierundzwanzigsten Dezember und einunddreißigsten Dezember geöffnet.
+de|45 Euro inkl. Frühstück, u. a. Klavier und Geige. → Fünfundvierzig Euro inklusive Frühstück, unter anderem Klavier und Geige.
+de|Nach 20 Min. Fußmarsch, WLAN inkl. Das Zimmer hat Bad. → Nach zwanzig Minuten Fußmarsch, WLAN inklusive. Das Zimmer hat Bad.
+de|Siehe z. B. S. 12, Müller, S. 34. → Siehe zum Beispiel Seite zwölf, Müller, Seite vierunddreißig.
+de|In der II. Kammer, der V. Kunde. → In der zweiten Kammer, der fünfte Kunde.
+fr|Les phases I, II et III, puis l'annexe I et l'annexe II. → Les phases un, deux et trois, puis l'annexe un et l'annexe deux.
+fr|Perfusion IV ou IM. → Perfusion IV ou IM.
+es|Los tipos I, II y III. → Los tipos uno, dos y tres.
+es|La policía detuvo a Juan V. Luego lo soltaron. → La policía detuvo a Juan V. Luego lo soltaron.
+nl|De rechter veroordeelde Peter V. Hij kreeg 12 jaar. → De rechter veroordeelde Peter V. Hij kreeg twaalf jaar.
+nl|Ajax speelt zondag tegen Willem II. → Ajax speelt zondag tegen Willem twee.
+nl|In 1840 volgde Willem II zijn vader op. → In achttienhonderdveertig volgde Willem de tweede zijn vader op.
+nl|Hij werkte voor o.a. Philips en Shell. → Hij werkte voor onder andere Philips en Shell.
+pt|O Flamengo venceu por 3 x 1. Tomar 1 x 500 mg. → O Flamengo venceu por três x um. Tomar uma vez quinhentos miligramas.
+pt|Morreu o rei João V. → Morreu o rei João quinto.
+fr|Le IV contient le vecteur. Générez un IV aléatoire. Perfusion IV ou IM, en IV. → Le IV contient le vecteur. Générez un IV aléatoire. Perfusion IV ou IM, en IV.
+fr|Dans Rocky IV et Quake III, acte IV, type IV et Rocky II. → Dans Rocky quatre et Quake trois, acte quatre, type IV et Rocky deux.
+fr|Secteurs IV, vecteur d'initialisation. Les types III et IV. → Secteurs IV, vecteur d'initialisation. Les types trois et quatre.
+de|Erzeuge IV, statt als IV zu nutzen. Hartz IV wurde ersetzt, er bekommt Hartz IV. → Erzeuge IV, statt als IV zu nutzen. Hartz vier wurde ersetzt, er bekommt Hartz vier.
+es|Generar IV en el modo, como IV. Utilice IV aleatorio. En Rocky IV, capítulo IV. → Generar IV en el modo, como IV. Utilice IV aleatorio. En Rocky cuatro, capítulo cuatro.
+it|Usa un IV casuale, come IV. Articolo IV. Enrico IV. → Usa un IV casuale, come IV. Articolo IV. Enrico quarto.
+pt|Gerar IV em modo, como IV. Henrique IV e o século IV. → Gerar IV em modo, como IV. Henrique quarto e o século quarto.

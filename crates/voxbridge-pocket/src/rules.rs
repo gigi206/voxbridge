@@ -130,6 +130,79 @@ pub(crate) fn replace(re: &Regex, text: &str, write: impl Fn(&Captures, &str) ->
     .into_owned()
 }
 
+/// Ce qui lie deux chiffres romains, toutes langues confondues ; en italien,
+/// un article peut suivre (« il I e il V secolo »).
+pub(crate) const LINK: &str =
+    r" (?:y|e|en|et|und|oder|of|o|u|ou|bis|tot|al?|à) (?:(?:el|il|o) )?|~[-–]~";
+
+/// Une suite de chiffres romains, après le mot qui l'annonce : « phases I, II
+/// et III ».
+pub(crate) fn romans() -> String {
+    format!(r"(\p{{L}}{{2,}}) ([IVX]+(?:(?:, |{LINK})[IVX]+)+)\b")
+}
+
+/// La suite que [`romans`] a trouvée, lue en entier par `read`, ou laissée en
+/// entier ; seules, « I », « V » et « X » sont aussi des lettres.
+pub(crate) fn all_romans(c: &Captures, read: impl Fn(&str) -> Option<String>) -> String {
+    static EACH: LazyLock<Regex> = LazyLock::new(|| pattern("[IVX]+", ""));
+    let each = || EACH.find_iter(&c[2]).map(|m| m.as_str());
+    let said: Option<Vec<String>> = each().map(read).collect();
+    match said.filter(|_| each().any(|one| one.len() > 1)) {
+        Some(said) => {
+            let mut said = said.into_iter();
+            let list = EACH.replace_all(&c[2], |_: &Captures| said.next().unwrap_or_default());
+            format!("{} {list}", &c[1])
+        }
+        None => c[0].to_owned(),
+    }
+}
+
+/// « IV », après le mot que finit `before`, n'est pas un nombre : un vecteur
+/// d'initialisation, une perfusion (« le IV », « Generar IV »). Un nom propre
+/// au milieu d'une phrase en fait un (« dans Rocky IV »).
+pub(crate) fn unproven_four(before: &str, numeral: &str) -> bool {
+    let mut words = before.split_whitespace().rev();
+    let name = words
+        .next()
+        .is_some_and(|w| w.starts_with(char::is_uppercase));
+    let inside = words
+        .next()
+        .is_some_and(|w| !w.ends_with(['.', '!', '?', ':']));
+    numeral == "IV" && !(name && inside)
+}
+
+/// Les mots de `text` qu'un nombre romain sûr suit : l'« annexe » d'« annexe
+/// II », qu'« annexe I » accompagne souvent.
+pub(crate) fn numbered(text: &str) -> Vec<String> {
+    static SURE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(\p{L}+) ([IVX]{2,})\b", ""));
+    SURE.captures_iter(text)
+        // « la II … la I » : un mot trop court pour en annoncer un autre.
+        .filter(|c| c[1].starts_with(char::is_uppercase) || c[1].chars().count() > 3)
+        .filter(|c| roman(&c[2]).is_some())
+        .map(|c| c[1].to_owned())
+        .collect()
+}
+
+/// « annexe I », dans un texte où l'annexe est [`numbered`] : lu par `read`,
+/// qui reçoit aussi la suite du texte.
+pub(crate) fn lone_romans(
+    text: String,
+    numbered: &[String],
+    read: impl Fn(&str, &str) -> Option<String>,
+) -> String {
+    static LONE: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b(\p{L}{2,}) ([IVX])\b", ""));
+    if numbered.is_empty() {
+        return text;
+    }
+    replace(&LONE, &text, |c, after| {
+        let known = numbered.iter().any(|word| *word == c[1]);
+        match known.then(|| read(&c[2], after)).flatten() {
+            Some(said) => format!("{} {said}", &c[1]),
+            None => c[0].to_owned(),
+        }
+    })
+}
+
 /// Le mot par lequel `text` commence, espaces passées ; vide s'il n'y en a pas.
 pub(crate) fn first_word(text: &str) -> &str {
     let text = text.trim_start();
@@ -203,12 +276,12 @@ const GERMAN_OPENERS: [&str; 58] = [
 
 /// Les mêmes en néerlandais, où les peuples ont une majuscule (« 17 mln.
 /// Nederlanders »).
-const DUTCH_OPENERS: [&str; 52] = [
+const DUTCH_OPENERS: [&str; 53] = [
     "Aan", "Als", "Bij", "Daar", "Daarna", "Dan", "Dat", "De", "Deze", "Die", "Dit", "Door", "Een",
     "En", "Er", "Het", "Hier", "Hij", "Ik", "In", "Maar", "Met", "Na", "Nu", "Om", "Ook", "Op",
     "Toen", "Van", "Voor", "Wat", "We", "Wij", "Ze", "Alle", "Daarom", "Dus", "Niet", "Omdat",
     "Ondanks", "Sinds", "Tijdens", "Toch", "Vandaag", "Volgens", "Waar", "Wie", "Zij", "Zo",
-    "Daarvan", "Eerst", "Morgen",
+    "Daarvan", "Eerst", "Laat", "Morgen",
 ];
 
 /// Les mêmes en espagnol, en italien et en portugais, où un nom propre a aussi

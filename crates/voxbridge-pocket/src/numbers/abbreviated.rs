@@ -8,7 +8,7 @@ use regex::{Captures, Regex};
 
 use super::{Tongue, is_one, time, tongue};
 use crate::Language;
-use crate::rules::{self, SIGN, ends_sentence, first_word, replace, then_a_capital};
+use crate::rules::{self, SIGN, ends_sentence, first_word, replace};
 
 /// Unité : son abrégé, une, plusieurs.
 pub(super) type Unit = (&'static str, &'static str, &'static str);
@@ -28,27 +28,6 @@ const SCALES: [(Language, &str, &str, &str); 10] = [
     (Language::Dutch, "mld", "miljard", "miljard"),
 ];
 
-/// Durées allemandes de [`SCALES`].
-const DURATIONS: [&str; 3] = ["Std", "Min", "Sek"];
-
-/// Un nom allemand qu'une durée mesure, à ses dernières lettres.
-fn lasts(noun: &str) -> bool {
-    const ENDS: [&str; 10] = [
-        "arbeit",
-        "fahrt",
-        "flug",
-        "pause",
-        "ruhe",
-        "training",
-        "ung",
-        "unterricht",
-        "weg",
-        "zeit",
-    ];
-    let noun = noun.to_lowercase();
-    ENDS.iter().any(|end| noun.ends_with(end))
-}
-
 static SCALE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     SCALES
         .iter()
@@ -61,18 +40,14 @@ const NUMBER: &str = r"(\d+(?:[.,]\d+)?)";
 /// « 5 Mio. € » : l'échelle écrite, les règles de monnaie la suivent.
 fn scales(text: String, language: Language) -> String {
     let mut s = text;
-    for ((_, short, one, many), re) in SCALES
+    for ((_, _, one, many), re) in SCALES
         .iter()
         .zip(SCALE_PATTERNS.iter())
         .filter(|((l, ..), _)| *l == language)
     {
         s = replace(re, &s, |c, after| {
             let word = if is_one(&c[1]) { one } else { many };
-            // « 20 Min. Verspätung », mais « 20 Min. Anschließend abkühlen ».
-            let ends = match DURATIONS.contains(short) {
-                true => then_a_capital(after) && !lasts(first_word(after)),
-                false => ends_sentence(after, language),
-            };
+            let ends = ends_sentence(after, language);
             let dot = if c.get(2).is_some() && ends { "." } else { "" };
             format!("{} {word}{dot}", &c[1])
         });
@@ -114,9 +89,9 @@ static ALONE: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(^|[^\p{L}])([
 /// qui précède le nombre.
 fn counts_hectares(before: &str, number: &str, after: &str) -> bool {
     /// Ce qui annonce une mesure (« un terreno di 5 ha in collina »).
-    const MEASURED: [&str; 21] = [
+    const MEASURED: [&str; 20] = [
         "casi", "circa", "con", "da", "de", "di", "hasta", "mide", "misura", "más", "ogni",
-        "oltre", "per", "più", "quasi", "sobre", "son", "sono", "su", "tiene", "unas",
+        "oltre", "per", "più", "quasi", "sobre", "son", "sono", "tiene", "unas",
     ];
     let next = after.trim_start();
     if next.is_empty() || next.starts_with(['.', ')']) {

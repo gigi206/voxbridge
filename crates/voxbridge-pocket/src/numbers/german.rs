@@ -310,8 +310,9 @@ pub(super) fn rank(article: &str, n: u64, noun: &str) -> String {
     let mut ordinal = day(n);
     let feminine = [
         "ung", "heit", "keit", "schaft", "ion", "iga", "sse", "ode", "ik", "ie", "tät", "ale",
-        "kammer", "unde", "tufe", "eihe",
+        "kammer", "runde", "stunde", "stufe", "reihe",
     ];
+    let noun = noun.to_lowercase();
     let nominative = match &*article.to_lowercase() {
         "der" => !feminine.iter().any(|end| noun.ends_with(end)),
         article => ["das", "die", "ins", "ans"].contains(&article),
@@ -437,14 +438,13 @@ const DAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 
 /// Mots après lesquels vient un numéro, un renvoi ou une heure, même au-delà
 /// du douze (« Kapitel 13.2. », « um 15.10. »).
-const BEFORE_A_NUMBER: [&str; 31] = [
+const BEFORE_A_NUMBER: [&str; 30] = [
     "abbildung",
     "absatz",
     "abschnitt",
     "anhang",
     "anlage",
     "artikel",
-    "auch",
     "auf",
     "aufgabe",
     "gegen",

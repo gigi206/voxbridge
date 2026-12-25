@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::Language;
-use crate::rules::{self, first_word, opens_a_sentence, replace, then_a_capital};
+use crate::rules::{self, ends_sentence, first_word, opens_a_sentence, replace, then_a_capital};
 
 /// Abréviations d'une langue : (motif, mot).
 struct Table {
@@ -346,14 +346,10 @@ pub(crate) fn in_full(text: &str, language: Language) -> String {
             }
             let mut said = String::new();
             c.expand(&rule.word, &mut said);
-            let never = match rule.ends {
-                Ends::Never => true,
-                Ends::BeforeACapital => false,
-                Ends::UnlessItOpens => opens(before, &c[0], after),
-            };
-            let ends = match never {
-                true => after.trim_start().is_empty(),
-                false => then_a_capital(after),
+            let ends = match rule.ends {
+                Ends::BeforeACapital => then_a_capital(after),
+                Ends::UnlessItOpens if !opens(before, &c[0]) => ends_sentence(after, language),
+                Ends::Never | Ends::UnlessItOpens => after.trim_start().is_empty(),
             };
             if c[0].ends_with('.') && ends {
                 said.push('.');
@@ -364,15 +360,13 @@ pub(crate) fn in_full(text: &str, language: Language) -> String {
     s
 }
 
-/// `found` ouvre ce qui suit, au lieu de finir la phrase : « Ca. Mitte Mai »,
-/// « (inkl. MwSt.) », « im Juni, evtl. Ende Juni ».
-fn opens(before: &str, found: &str, after: &str) -> bool {
-    const PRECISED: [&str; 6] = ["Anfang", "BTW", "Ende", "Mitte", "MwSt", "USt"];
+/// `found` ouvre ce qui suit, au lieu de finir la phrase : « Env. 20 personnes »,
+/// « (approx. Paris) », « en juin, env. Paris ».
+fn opens(before: &str, found: &str) -> bool {
     let before = before.trim_end();
     before.is_empty()
         || before.ends_with([',', ';', ':', '(', '–', '—'])
         || found.starts_with(char::is_uppercase)
-        || PRECISED.contains(&first_word(after))
 }
 
 /// `found`, entre `before` et `after`, n'est pas l'abréviation : une adresse,
@@ -403,7 +397,7 @@ fn another_word(language: Language, found: &str, before: &str, after: &str) -> b
         (Language::French | Language::German | Language::Dutch, "max") => short == "Max" && !first,
         // « Une galerie d'art. 5 tableaux ».
         (Language::German, "art") => ANOTHER_KIND.contains(&&*lower),
-        (_, "art") => word.ends_with(['\'', '’']) && lower.starts_with('d'),
+        (_, "art") => ["d'", "d’"].contains(&&*lower),
         // « Martin et al. 2020 ».
         (Language::French, "al") => word == "et",
         // « Un vol. 3 personnes arrêtées. »
@@ -434,6 +428,7 @@ fn another_word(language: Language, found: &str, before: &str, after: &str) -> b
         (Language::German, "s") => {
             word.starts_with(char::is_uppercase)
                 && !first
+                && !word.ends_with(',')
                 && !BEFORE_A_PAGE.contains(&word)
                 && !opens_a_sentence(word, language)
         }
@@ -480,9 +475,10 @@ const ANOTHER_KIND: [&str; 12] = [
 /// Mots allemands qui annoncent une page, même en tête de phrase (« Siehe
 /// S. 12 »), avec ceux qui en commencent une ; un autre mot en majuscule est un
 /// prénom ou un nom (« Thomas S. », « Größe S. »).
-const BEFORE_A_PAGE: [&str; 8] = [
+const BEFORE_A_PAGE: [&str; 9] = [
     "Ab",
     "Aus",
+    "Beispiel",
     "Gemäß",
     "Laut",
     "Lies",

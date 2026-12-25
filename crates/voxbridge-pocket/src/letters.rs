@@ -817,7 +817,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             reign,
         ),
         // Une lettre seule n'est un nombre qu'en I, V ou X (« partie C »).
-        rule(r"\b([cC]hapitre|[tT]ome|[pP]artie) ([IVXLC]{2,}|[IVX])\b", |c| {
+        rule(r"\b([cC]hapitre|[tT]ome|[pP]artie|[vV]olume|[aA]cte|[pP]hase|[tT]itre|[lL]ivre) ([IVXLC]{2,}|[IVX])\b", |c| {
             roman(&c[2]).map_or(c[0].into(), |n| format!("{} {}", &c[1], cardinal(n)))
         }),
         // Abréviations.
@@ -834,27 +834,17 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         rule(r"\b(?:Dr|Pr)\b\.?", |c| if c[0].starts_with('D') { "Docteur".into() } else { "Professeur".into() }),
         rule(r"\b[nN][°º]~", |_| "numéro ".into()), rule(r"\betc[.…]", |_| "et cetera.".into()),
-        // « types I et II » : les deux.
-        rule(
-            r"(\p{L}{2,} )([IVX]+)( (?:et|ou|à) )([IVX]+)\b",
-            |c| match (roman(&c[2]), roman(&c[4])) {
-                (Some(n), Some(to)) if c[2].len() + c[4].len() > 2 => {
-                    format!("{}{}{}{}", &c[1], cardinal(n), &c[3], cardinal(to))
-                }
-                _ => c[0].into(),
-            },
-        ),
+        // « phases I, II et III ».
+        rule(&rules::romans(), |c| rules::all_romans(c, |one| roman(one).map(cardinal))),
         // « Rocky II », « acte III ».
-        rule(r"(\p{L}+)([.,]?[^\S\r\n])([IVX]{2,})\b", |c| {
-            // « Un film XXX », « une injection en IV » : des lettres.
-            let letters = &c[3] == "XXX" && c[1].starts_with(char::is_lowercase)
-                || &c[3] == "XX" && c[1].starts_with("chromosome")
-                || &c[3] == "IV"
-                    && ["en", "injection", "par", "perfusion", "une", "Une", "voie"]
-                        .contains(&&c[1]);
-            roman(&c[3])
+        rule(r"((?:\S+\s+)?\b)(\p{L}+)([.,]?[^\S\r\n])([IVX]{2,})\b", |c| {
+            // « Un film XXX », « une perfusion IV » : des lettres.
+            let letters = &c[4] == "XXX" && c[2].starts_with(char::is_lowercase)
+                || &c[4] == "XX" && c[2].starts_with("chromosome")
+                || rules::unproven_four(&format!("{}{}", &c[1], &c[2]), &c[4]);
+            roman(&c[4])
                 .filter(|_| !letters)
-                .map_or(c[0].into(), |n| format!("{}{}{}", &c[1], &c[2], cardinal(n)))
+                .map_or(c[0].into(), |n| format!("{}{}{}{}", &c[1], &c[2], &c[3], cardinal(n)))
         }),
         // Signes entre nombres. « La saison 2023/2024 » : deux années.
         rule(r"\b((?:19|20)\d\d)/((?:19|20)?\d\d)\b", |c| {
@@ -882,7 +872,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 /// Écrit en toutes lettres tout ce qui contient un chiffre, et les
 /// abréviations courantes.
 pub(crate) fn spell_out(text: &str) -> String {
-    rules::apply(text.to_owned(), &RULES, |f, c| f(c))
+    let numbered = rules::numbered(text);
+    let said = rules::apply(text.to_owned(), &RULES, |f, c| f(c));
+    rules::lone_romans(said, &numbered, |one, _| roman(one).map(cardinal))
 }
 
 #[cfg(test)]

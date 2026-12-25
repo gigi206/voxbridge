@@ -110,7 +110,7 @@ fn part(c: &Captures) -> Option<String> {
 /// « 9.58 s », « 5 l » : l'espace distingue l'unité de « the 90s ». L'article
 /// d'abord, s'il y en a un : lui aussi change les unités qu'[`UNITS`] lit.
 static LETTERS: LazyLock<Regex> = LazyLock::new(|| {
-    const THE: &str = "[aA]n?|[tT]he|[tT]h(?:is|at)|[eE]very|[mM]y|[yY]our|[hH](?:is|er)|[oO]ur";
+    const THE: &str = "[aA]n?|[tT]his";
     rules::pattern(
         &format!(
             r"(?:\b({THE}) \b(\d[\d,.]*)[ \u{{a0}}\u{{202f}}](min|km|kg|[shl])|\b(\d[\d,.]*)[ \u{{a0}}\u{{202f}}]([shl]))\b(['’-]\p{{L}})?"
@@ -119,11 +119,12 @@ static LETTERS: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// Ce qui suit une durée au pluriel, même après un article ; un autre nom la
-/// porte (« a 5 h drive » : « a 5 hour drive »).
-const AFTER_A_LENGTH: [&str; 24] = [
-    "after", "and", "are", "at", "before", "for", "from", "had", "he", "i", "in", "is", "it", "of",
-    "on", "or", "she", "that", "they", "to", "was", "we", "were", "you",
+/// Ce qui suit une durée au pluriel, même après « a » ou « this » ; un autre
+/// nom la porte (« a 5 h drive » : « a 5 hour drive »). Les autres mots ne le
+/// prouvent pas (« the 40 km between the towns », « every 10 km there is »).
+const AFTER_A_LENGTH: [&str; 14] = [
+    "after", "and", "at", "before", "for", "from", "in", "is", "of", "on", "or", "that", "to",
+    "was",
 ];
 
 fn letter_unit(c: &Captures, after: &str) -> String {
