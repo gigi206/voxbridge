@@ -275,8 +275,22 @@ impl VoxApp {
     }
 
     /// Ce qui n'a pas marché à l'enregistrement du son, là où son bouton
-    /// est : la principale et la fenêtre « Séance ».
-    pub(super) fn record_errors(&self, ui: &mut Ui) {
+    /// est : la principale et la fenêtre « Séance ». `closable` : une fois
+    /// l'enregistrement fini, « Fermer » est dans le cadre.
+    pub(super) fn record_errors(&mut self, ui: &mut Ui, closable: bool) {
+        let finished = self.recording.recorder.is_none() && !self.recording.errors.is_empty();
+        if closable && finished {
+            let text = self.recording.errors.join("\n");
+            let mut dismiss = false;
+            kit::callout_with(ui, pal().warn, &text, |ui| {
+                let label = tr!("gui_record.dismiss");
+                dismiss = kit::button(ui, "", label, Button::Small, true).clicked();
+            });
+            if dismiss {
+                self.recording.errors.clear();
+            }
+            return;
+        }
         let recorder = self.recording.recorder.as_ref();
         let running = recorder.map_or(&[][..], Recorder::errors);
         for e in self.recording.errors.iter().chain(running) {
@@ -289,20 +303,8 @@ impl VoxApp {
     pub(super) fn record_notices(&mut self, ui: &mut Ui) {
         let p = pal();
         let recording = self.recording.recorder.is_some();
-        // Rien d'écrit : il ne reste que des échecs, à fermer dans leur cadre.
-        if !recording && self.recording.last.is_empty() && !self.recording.errors.is_empty() {
-            let text = self.recording.errors.join("\n");
-            let mut dismiss = false;
-            kit::callout_with(ui, p.warn, &text, |ui| {
-                let label = tr!("gui_record.dismiss");
-                dismiss = kit::button(ui, "", label, Button::Small, true).clicked();
-            });
-            if dismiss {
-                self.recording.errors.clear();
-            }
-        } else {
-            self.record_errors(ui);
-        }
+        // Un fichier écrit : sa ligne, dessous, ferme le tout.
+        self.record_errors(ui, self.recording.last.is_empty());
         // Dit seulement si l'écriture se fait attendre.
         let waiting = |e: &Ending| e.stopped.elapsed() >= Duration::from_secs(1);
         if self.recording.ending.iter().any(waiting) {

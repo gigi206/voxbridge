@@ -279,7 +279,7 @@ impl VoxApp {
                 bottom: if wide { MARGIN } else { GAP },
             }))
             .show(ui, |ui| {
-                self.record_errors(ui);
+                self.record_errors(ui, true);
                 scrolled(ui, "seance_fil", |ui| {
                     self.conversation_live(ui, Place::Window);
                 });

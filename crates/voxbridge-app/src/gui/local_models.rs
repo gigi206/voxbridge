@@ -455,6 +455,25 @@ struct Download {
     progress: Option<(String, u64, u64)>,
 }
 
+impl Download {
+    /// Lit ce qui est arrivé ; rend le résultat s'il est fini, un fil mort
+    /// compris.
+    fn drain(&mut self) -> Option<Result<(), String>> {
+        loop {
+            match self.rx.try_recv() {
+                Ok(DownloadMsg::Progress { file, done, total }) => {
+                    self.progress = Some((file, done, total));
+                }
+                Ok(DownloadMsg::Done(result)) => return Some(result),
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Some(Err(i18n::stopped_unexpectedly().to_owned()));
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct LocalModels {
     downloads: HashMap<LocalModel, Download>,
@@ -544,13 +563,8 @@ impl VoxApp {
     pub(super) fn drain_local_models(&mut self) {
         let mut finished = Vec::new();
         for (&model, dl) in &mut self.local_models.downloads {
-            while let Ok(msg) = dl.rx.try_recv() {
-                match msg {
-                    DownloadMsg::Progress { file, done, total } => {
-                        dl.progress = Some((file, done, total));
-                    }
-                    DownloadMsg::Done(result) => finished.push((model, result)),
-                }
+            if let Some(result) = dl.drain() {
+                finished.push((model, result));
             }
         }
         for (model, result) in finished {
@@ -656,6 +670,22 @@ impl VoxApp {
         if reading_voice && self.reading.running() {
             return Some(crate::i18n::tr!("local_models.a_reading_is_under_way_stop"));
         }
+        if self.subtitles.busy() && used(&usages::subtitles_parts(&self.cfg.subtitles)) {
+            // Arrêt compris : le moteur local écrit ses dernières phrases.
+            return Some(crate::i18n::tr!(
+                "local_models.the_conversation_uses_it_stop_it"
+            ));
+        }
+        if self.assistant.busy() && used(&[LocalPart::D3Mini]) && self.triage_runs_d3_mini() {
+            return Some(crate::i18n::tr!(
+                "local_models.the_assistants_triage_uses_it_stop"
+            ));
+        }
+        if used(&self.dictation_needs()) {
+            return Some(crate::i18n::tr!(
+                "local_models.dictation_uses_it_turn_dictation_off"
+            ));
+        }
         match model {
             // Le flux tourne avec les poids choisis à son démarrage : aucune
             // variante n'est supprimée pendant qu'Hibiki traduit.
@@ -668,41 +698,7 @@ impl VoxApp {
                 .reading
                 .running()
                 .then_some(crate::i18n::tr!("local_models.a_reading_is_under_way_stop")),
-            LocalModel::Asr(m) => {
-                if self.dictation_needs().contains(&model.part()) {
-                    Some(dictation_uses())
-                } else {
-                    self.subtitles_use(m).then_some(crate::i18n::tr!(
-                        "local_models.the_conversation_uses_it_stop_it"
-                    ))
-                }
-            }
-            LocalModel::D3Mini => (self.assistant.busy() && self.triage_runs_d3_mini()).then_some(
-                crate::i18n::tr!("local_models.the_assistants_triage_uses_it_stop"),
-            ),
-            LocalModel::HyMt3 if self.dictation_needs().contains(&LocalPart::HyMt3) => {
-                Some(dictation_uses())
-            }
-            LocalModel::HyMt3 => self
-                .subtitles_translate_locally()
-                .then_some(crate::i18n::tr!(
-                    "local_models.the_conversation_uses_it_stop_it"
-                )),
-            LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => None,
-            LocalModel::LlamaCpp if self.dictation_needs().contains(&LocalPart::HyMt3) => {
-                Some(dictation_uses())
-            }
-            LocalModel::LlamaCpp => {
-                if self.subtitles_translate_locally() {
-                    Some(crate::i18n::tr!(
-                        "local_models.the_conversation_uses_it_stop_it"
-                    ))
-                } else {
-                    (self.assistant.busy() && self.triage_runs_d3_mini()).then_some(
-                        crate::i18n::tr!("local_models.the_assistants_triage_uses_it_stop"),
-                    )
-                }
-            }
+            _ => None,
         }
     }
 
@@ -951,13 +947,41 @@ fn pocket_voice_serves(
 }
 
 /// Pourquoi un modèle de la dictée en marche reste là.
-fn dictation_uses() -> &'static str {
-    crate::i18n::tr!("local_models.dictation_uses_it_turn_dictation_off")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un fil mort sans rien dire finit le téléchargement, en échec ; une fin
+    /// normale ferme aussi son canal, sans devenir une erreur.
+    #[test]
+    fn a_dead_download_ends_with_an_error() {
+        let download = |last: Option<DownloadMsg>| {
+            let (tx, rx) = mpsc::channel();
+            let progress = DownloadMsg::Progress {
+                file: "modele".into(),
+                done: 1,
+                total: 2,
+            };
+            tx.send(progress).unwrap();
+            if let Some(last) = last {
+                tx.send(last).unwrap();
+            }
+            let dl = Download {
+                rx,
+                cancel: Arc::default(),
+                progress: None,
+            };
+            (tx, dl)
+        };
+        let (alive, mut dl) = download(None);
+        assert_eq!(dl.drain(), None);
+        assert_eq!(dl.progress, Some(("modele".into(), 1, 2)));
+        drop(alive);
+        assert_eq!(dl.drain(), Some(Err(i18n::stopped_unexpectedly().into())));
+        let (done, mut dl) = download(Some(DownloadMsg::Done(Ok(()))));
+        drop(done);
+        assert_eq!(dl.drain(), Some(Ok(())));
+    }
 
     /// La page refuse un téléchargement faute de carte pour les modèles des
     /// moteurs qui la demandent, et pour eux seuls.

@@ -432,8 +432,8 @@ impl VoxApp {
 
     /// Modèles à télécharger avant de démarrer : la liste, l'état de
     /// chacun, et un seul bouton pour tout.
-    /// `required` faux : modèles conseillés (relais, découpage), sans
-    /// lesquels on démarre quand même.
+    /// `need` : ce qu'ils empêchent, ou ce qu'ils apportent ; sans les
+    /// modèles conseillés (relais, découpage), on démarre quand même.
     pub(in crate::gui) fn download_box(
         &mut self,
         ui: &mut Ui,

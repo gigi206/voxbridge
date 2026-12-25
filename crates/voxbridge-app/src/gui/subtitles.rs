@@ -13,10 +13,8 @@ use eframe::egui::{self, Color32};
 use voxbridge_core::config::TranslatedView;
 use voxbridge_core::recap;
 use voxbridge_core::transcript::{Entry, Partial, Track, Transcript, Voice, same_words};
-use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
-use super::local_models::LocalModel;
 use super::recap::RecapUi;
 use crate::i18n::stopped_unexpectedly;
 use crate::seance::{Seance, lock_transcript};
@@ -531,21 +529,6 @@ impl VoxApp {
         s.overlay = None;
         self.assistant.new_seance();
         self.keep.new_seance(saved);
-    }
-
-    /// Les sous-titres en cours traduisent sur cette machine (Hy-MT3).
-    pub(super) fn subtitles_translate_locally(&self) -> bool {
-        self.subtitles.busy()
-            && voxbridge_core::usages::subtitles_parts(&self.cfg.subtitles)
-                .contains(&voxbridge_core::usages::LocalPart::HyMt3)
-    }
-
-    /// Le modèle local sert aux sous-titres en cours (arrêt compris : le
-    /// moteur local écrit ses dernières phrases).
-    pub(super) fn subtitles_use(&self, model: AsrModel) -> bool {
-        self.subtitles.busy()
-            && voxbridge_core::usages::subtitles_parts(&self.cfg.subtitles)
-                .contains(&LocalModel::Asr(model).part())
     }
 }
 
