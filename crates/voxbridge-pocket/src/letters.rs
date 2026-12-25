@@ -405,6 +405,21 @@ fn the_part(article: &str, part: char) -> String {
     format!("{article} {name}")
 }
 
+/// « ½ », seul ou après un nombre (« et demi »).
+fn part_in_words(part: &str, after_a_number: bool) -> &'static str {
+    match (part, after_a_number) {
+        ("½", false) => "un demi",
+        ("½", true) => "et demi",
+        ("¼", false) => "un quart",
+        ("¼", true) => "et quart",
+        ("⅓", false) => "un tiers",
+        ("⅓", true) => "et un tiers",
+        ("⅔", false) => "deux tiers",
+        ("⅔", true) => "et deux tiers",
+        _ => "trois quarts",
+    }
+}
+
 /// Lettres entre deux chiffres (« 3min20s », « R2D2 ») : à part, sans quoi le
 /// second nombre se colle à elles.
 fn between_digits() -> Rule {
@@ -435,10 +450,16 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         rule(r"(\d~)EUR\b", |c| format!("{}€", &c[1])),
         // Un prix, son nom écrit : « 12,50 euros » se lit comme « 12,50 € ».
-        rule(r"(\d,\d\d~)(euro|dollar)s?\b", |c| {
-            let sign = if &c[2] == "euro" { "€" } else { "$" };
-            format!("{}{sign}", &c[1])
-        }),
+        rule(
+            r"(\d,\d\d~)(euro|dollar)s?\b(~(?:am[ée]ricain|australien|canadien|néo-zélandais)s?\b)?",
+            |c| match (c.get(3), &c[2]) {
+                // « 3,25 dollars américains » : la monnaie ne se dit pas au
+                // milieu.
+                (Some(_), _) => c[0].into(),
+                (None, "euro") => format!("{}€", &c[1]),
+                (None, _) => format!("{}$", &c[1]),
+            },
+        ),
         // Téléphone : groupes de deux.
         rule(
             r"(?:\+33~|\b0)([1-9])((?:[ .\u{a0}\u{202f}-]?\d\d){4})\b",
@@ -473,18 +494,23 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 _ => c[0].into(),
             },
         ),
+        // « c'est du 10/10 » : une note.
         rule(
-            r"\b([lL]e|[dD]u|[aA]u)[ \u{a0}](\d{1,2})/(\d{1,2})\b(~(?:d['’]|(?:de|des|du|plein|vide)\b))?",
+            r"\b([cCnN]['’](?:est|était)(?: \p{L}+)? du) (\d{1,2})/(\d{1,2})\b",
+            |c| format!("{} {} sur {}", &c[1], &c[2], &c[3]),
+        ),
+        rule(
+            r"\b([lL]e|[dD]u|[aA]u)[ \u{a0}](\d{1,2})/(\d{1,2})\b(~(?:d['’]|(?:de|des|du|plein|vide)\b)(~\d{1,2}~(?:h\b|h\d|heures?\b|:\d))?)?",
             |c| {
                 let tail = c.get(4).map(|m| m.as_str());
-                // « le 1/3 des voix ».
-                let part = tail.and_then(|_| rules::fraction(&c[2], &c[3]));
+                // « le 1/3 des voix », mais « le 1/3 de 10h à 18h ».
+                let part = tail
+                    .filter(|_| c.get(5).is_none())
+                    .and_then(|_| rules::fraction(&c[2], &c[3]));
                 if let Some(part) = part {
                     return format!("{}{}", the_part(&c[1], part), tail.unwrap_or_default());
                 }
-                // « c'est du 10/10 ».
-                let mark = c[2] == c[3] && c[1].eq_ignore_ascii_case("du");
-                day(&c[2], &c[3]).filter(|_| !mark).map_or_else(
+                day(&c[2], &c[3]).map_or_else(
                     || c[0].into(),
                     |day| format!("{} {day}{}", &c[1], tail.unwrap_or_default()),
                 )
@@ -513,31 +539,42 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"<N>~½~h(?:eures?)?\b", |c| {
             format!("{} et demie", amount(&c[1], "heure", "heures"))
         }),
+        // « 3/4 l », « 2½ kg ».
+        rule(r"\b([1-3])/([234])\b", |c| {
+            rules::fraction(&c[1], &c[2]).map_or_else(|| c[0].into(), String::from)
+        }),
+        rule(
+            r"(?:\b(\d+)~)?([½¼¾⅓⅔])~(km|kg|ha|[ghlLt])\b(['’‐-]\p{L})?",
+            |c| {
+                if c.get(4).is_some() {
+                    return c[0].into();
+                }
+                let unit = per(&c[3]);
+                let e = if ["heure", "tonne"].contains(&unit) {
+                    "e"
+                } else {
+                    ""
+                };
+                let Some(whole) = c.get(1) else {
+                    let of = if unit.starts_with('h') { "d'" } else { "de " };
+                    return match &c[2] {
+                        "½" => format!("un{e} demi {unit}"),
+                        part => format!("{} {of}{unit}", part_in_words(part, false)),
+                    };
+                };
+                let whole = amount(whole.as_str(), unit, &format!("{unit}s"));
+                match &c[2] {
+                    "½" => format!("{whole} et demi{e}"),
+                    part => format!("{whole} {}", part_in_words(part, true)),
+                }
+            },
+        ),
         rule("(\\d)?~([½¼¾⅓⅔])", |c| {
             let whole = c.get(1).map_or("", |m| m.as_str());
-            let part = match (whole, &c[2]) {
-                ("", "½") => "un demi",
-                ("", "¼") => "un quart",
-                (_, "½") => "et demi",
-                (_, "¼") => "et quart",
-                ("", "⅓") => "un tiers",
-                ("", "⅔") => "deux tiers",
-                (_, "⅓") => "et un tiers",
-                (_, "⅔") => "et deux tiers",
-                _ => "trois quarts",
-            };
-            format!("{whole} {part}")
+            format!("{whole} {}", part_in_words(&c[2], !whole.is_empty()))
         }),
-        rule(r"\b([1-3])/([234])\b", |c| {
-            match rules::fraction(&c[1], &c[2]) {
-                Some('½') => "un demi".into(),
-                Some('⅓') => "un tiers".into(),
-                Some('⅔') => "deux tiers".into(),
-                Some('¼') => "un quart".into(),
-                Some(_) => "trois quarts".into(),
-                None => c[0].into(),
-            }
-        }),
+        // « un 1/2 litre ».
+        rule(r"\b([uU]ne?)  ?une? demi\b", |c| format!("{} demi", &c[1])),
         // Milliers : « 1 248 ».
         rule(r"\b\d{1,3}(?:[ \u{a0}\u{202f}]\d{3})+\b", |c| {
             c[0].chars().filter(char::is_ascii_digit).collect()
@@ -577,13 +614,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"(\d)~[×x*]~(\d)", |c| format!("{} fois {}", &c[1], &c[2])),
         // « 1h5m30s » : des minutes, pas des mètres.
         rule(r"\b(\d+)~h~(\d{1,2})~m(\d|\b)", |c| {
-            let minutes = c[2].trim_start_matches('0');
-            let minutes = if minutes.is_empty() {
-                String::new()
-            } else {
-                format!("{minutes} min ")
-            };
-            format!("{} h {minutes}{}", &c[1], &c[3])
+            let head = format!("{} h", &c[1]);
+            match (c[2].trim_start_matches('0'), &c[3]) {
+                ("", seconds) => format!("{head} {seconds}"),
+                (minutes, "") => format!("{head} {minutes} min"),
+                (minutes, seconds) => format!("{head} {minutes} min {seconds}"),
+            }
         }),
         // « 1m80 » ; pas « 3 m 50 cm ».
         rule(r"\b(\d+)~m~([1-9]\d)\b(~(?:cm|mm|min|s|h|kg|km)\b)?", |c| {
@@ -698,10 +734,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 }
                 let (whole, cents) = c[1].split_once(',').unwrap_or((&c[1], ""));
                 // « 2 000 000 € » : « deux millions d'euros ».
-                let round = cents.is_empty()
-                    && whole
-                        .parse::<u64>()
-                        .is_ok_and(|n| n > 0 && n % 1_000_000 == 0);
+                let round = whole
+                    .parse::<u64>()
+                    .is_ok_and(|n| n > 0 && n % 1_000_000 == 0);
                 let of = match (round, one) {
                     (false, _) => "",
                     (true, "euro") => "d'",

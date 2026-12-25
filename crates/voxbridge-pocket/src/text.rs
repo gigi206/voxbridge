@@ -6,7 +6,11 @@
 //! ï, Ê…) et « ! » ne sont pas dans le vocabulaire français, mais il les
 //! prononce bien (essayé le 2026-12-16, retranscrit par deux moteurs).
 
-use crate::{Language, letters, numbers};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::{Language, letters, numbers, rules};
 
 /// Morceaux d'au plus `max` jetons (comptés par `count`), à lire l'un après
 /// l'autre : phrases entières si possible, sinon coupées aux virgules, puis
@@ -76,11 +80,16 @@ fn finish(piece: &str) -> Option<String> {
     Some(format!("{}{rest}{end}", first.to_uppercase()))
 }
 
+/// « Section 2.B » : un seul numéro, pas deux phrases collées (« 2020.Then »,
+/// « 20.I think »).
+static LABEL: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"\b(\d{1,2})\.([A-HJ-Z])\b", ""));
+
 /// Texte sur une ligne, sans signe inconnu du modèle (ni chiffre, sauf en
 /// anglais).
 fn readable(text: &str, language: Language) -> String {
     let mut out = String::new();
     for line in lines(text) {
+        let line = LABEL.replace_all(&line, "${1} ${2}");
         let line = capitals(&line, language);
         let line = match language {
             Language::French => letters::spell_out(&line),

@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use super::abbreviated::Units;
+use super::abbreviated::{Units, replace};
 use crate::rules::{self, apart};
 
 /// Montant anglais : le nombre, puis son échelle écrite (« million ») ou
@@ -29,13 +29,20 @@ static ENGLISH_DEGREES: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valide")
 });
 
+/// « on 2/3 » : une date, lue nombre à nombre.
+static ON_A_DAY: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b([oO]n )(\d{1,2})/(\d{1,2})\b", ""));
+
+/// Ce qui suit une fraction (« on 3/4 of the land », « on 1/2 inch pipes »).
+const AFTER_A_PART: [&str; 8] = [
+    "of", "acre", "cup", "hour", "inch", "mile", "pound", "teaspoon",
+];
+
 /// Signes absents du vocabulaire, qui changeraient le nombre s'ils se
 /// perdaient ; avant les monnaies, dont le signe passe derrière.
-static ENGLISH_SIGNS: LazyLock<[(Regex, &str); 18]> = LazyLock::new(|| {
+static ENGLISH_SIGNS: LazyLock<[(Regex, &str); 17]> = LazyLock::new(|| {
     [
         (r"(^|[\s(])[-−–]([$€£¥]?[0-9])", "${1}minus ${2}"),
-        // « on 2/3 » : une date, lue nombre à nombre.
-        (r"\b([oO]n )(\d{1,2})/(\d{1,2})($|[^\d/])", "${1}${2} ${3}${4}"),
         (r"(^|[^\d/\p{L}])1/2($|[^\d/])", "${1}½${2}"),
         (r"(^|[^\d/\p{L}])1/3($|[^\d/])", "${1}⅓${2}"),
         (r"(^|[^\d/\p{L}])2/3($|[^\d/])", "${1}⅔${2}"),
@@ -102,7 +109,17 @@ fn english_money(c: &Captures, amount: usize, sign: usize) -> String {
 /// Anglais : chiffres laissés (la voix les lit) ; les signes absents de son
 /// vocabulaire (« € », « ° », « ½ », « + »…) deviennent des mots.
 pub(crate) fn english(text: &str) -> String {
-    let mut signs = UNITS.in_full(text, "per");
+    let mut signs = UNITS.in_full(text, "per", " of a");
+    signs = replace(&ON_A_DAY, &signs, |c, after| {
+        let next = after.trim_start();
+        let part = rules::fraction(&c[2], &c[3]).is_some()
+            && AFTER_A_PART.iter().any(|word| next.starts_with(word));
+        if part || after.starts_with('/') {
+            c[0].to_owned()
+        } else {
+            format!("{}{} {}", &c[1], &c[2], &c[3])
+        }
+    });
     for (re, said) in &*ENGLISH_SIGNS {
         signs = re.replace_all(&signs, *said).into_owned();
     }

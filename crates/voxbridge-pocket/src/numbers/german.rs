@@ -2,9 +2,9 @@
 
 use std::sync::LazyLock;
 
-use regex::{Captures, Match, Regex};
+use regex::{Match, Regex};
 
-use super::abbreviated::ends_sentence;
+use super::abbreviated::{ends_sentence, replace};
 use super::{Tongue, Unit, plain_date};
 use crate::Language;
 use crate::rules;
@@ -216,6 +216,7 @@ pub(super) static GERMAN: Tongue = Tongue {
             "zwei Drittel",
         ],
     ],
+    half_female: ["eine halbe", "einhalb"],
     units: &UNITS_OF_MEASURE,
     address: ("Punkt", "at"),
     months: [
@@ -273,33 +274,81 @@ const COUNTED_MALE: [&str; 6] = [
 /// article, un premier ordinal et ce qui le lie au second, puis le second et
 /// son nom.
 static ORDINAL: LazyLock<Regex> = LazyLock::new(|| {
-    let nouns = [&COUNTED[..], &COUNTED_MALE[..], &GERMAN.months[..]]
-        .concat()
-        .join("|");
+    let nouns = [&COUNTED[..], &COUNTED_MALE[..]].concat().join("|");
+    let months = GERMAN.months.join("|");
     let p = format!(
-        r"\b(?:([Dd](?:er|ie|as)) )?(?:(\d{{1,2}})\.~(und|oder|bis(?: zum)?|[-–])~)?(\d{{1,2}})\.~({nouns})\b"
+        r"\b(?:([Dd](?:er|ie|as)) )?(?:(\d{{1,2}})\.~(und|oder|bis(?: zum)?|[-–])~)?(\d{{1,2}})\.~(?:({nouns})|((?i:{months})))\b"
     );
     rules::pattern(&p, "")
 });
 
-/// « am 25.12. », « 24. und 25.12. » : l'allemand écrit une date sans son
-/// année avec deux points.
-static SHORT_DATE: LazyLock<Regex> = LazyLock::new(|| {
-    rules::pattern(
-        r"(?:\b(\d{1,2})\.~(und|oder|bis(?: zum)?|[-–])~)?\b(\d{1,2})\.(\d{1,2})\.",
-        "",
-    )
-});
+/// « 25.12. », « 25.12.24 », « 25.12.2024 » ; aussi un chapitre (« 3.2. ») ou
+/// une version (« 3.12.10 »).
+static SHORT_DATE: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4}\b|\d\d\b)?", ""));
 
-/// Ce qui annonce une date de cette forme, sans quoi « 3.12. » est une version
-/// ou un chapitre : une préposition, un jour, ou une date déjà lue.
-static ANNOUNCED: LazyLock<Regex> = LazyLock::new(|| {
-    let p = format!(
-        r"(?i)(?:(?:^|[^\p{{L}}])(?:(?:am|vom|zum|ab|seit|den|dem)|(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag),?)\s+|(?:^|\p{{L}},?\s+)bis\s+|(?:{})\s*(?:und|oder|bis|bis\s+zum|[,–-])\s*)$",
-        GERMAN.months.join("|")
-    );
-    Regex::new(&p).expect("expression valide")
-});
+/// Mots devant une date qui finit la phrase ; un autre nom (« Python 3.12. »)
+/// y porte un numéro.
+const BEFORE_A_DATE: [&str; 28] = [
+    "ab",
+    "abgabe",
+    "am",
+    "beginn",
+    "bis",
+    "datum",
+    "dem",
+    "den",
+    "der",
+    "dienstag",
+    "donnerstag",
+    "ende",
+    "freitag",
+    "frist",
+    "heute",
+    "mittwoch",
+    "montag",
+    "morgen",
+    "nach",
+    "samstag",
+    "seit",
+    "sonnabend",
+    "sonntag",
+    "stand",
+    "start",
+    "termin",
+    "vom",
+    "zum",
+];
+
+/// Mots après lesquels vient toujours un numéro, un renvoi ou une heure.
+const BEFORE_A_NUMBER: [&str; 26] = [
+    "abb.",
+    "abbildung",
+    "abs.",
+    "absatz",
+    "abschnitt",
+    "anhang",
+    "art.",
+    "artikel",
+    "auf",
+    "aufgabe",
+    "gegen",
+    "gemäß",
+    "in",
+    "kap.",
+    "kapitel",
+    "laut",
+    "nr.",
+    "nummer",
+    "punkt",
+    "s.",
+    "siehe",
+    "tabelle",
+    "um",
+    "unter",
+    "version",
+    "vgl.",
+];
 
 /// Le premier de deux jours : « vierundzwanzigsten und ».
 fn first_day(day: Option<Match>, link: Option<Match>) -> String {
@@ -319,48 +368,75 @@ fn ordinal(digits: &str) -> String {
 
 /// Ordinaux, dates sans année et abréviations.
 pub(super) fn in_full(text: &str) -> String {
-    let mut s = short_dates(text);
-    s = ORDINAL
-        .replace_all(&s, |c: &Captures| {
-            let mut second = ordinal(&c[4]);
-            let article = c.get(1).map(|m| m.as_str());
-            // « der dritte Platz », « die zweite Runde » ; « im dritten ».
-            let male = !COUNTED.contains(&&c[5]);
-            let nominative = match article {
-                Some("der" | "Der") => male,
-                Some(_) => true,
-                None => false,
-            };
-            if nominative && c.get(2).is_none() {
-                second.pop();
-            }
-            let article = article.map_or_else(String::new, |a| format!("{a} "));
-            let first = first_day(c.get(2), c.get(3));
-            format!("{article}{first}{second} {}", &c[5])
-        })
-        .into_owned();
+    let mut s = replace(&ORDINAL, &short_dates(text), |c, after| {
+        let article = c.get(1).map(|m| m.as_str());
+        let (noun, month) = match (c.get(5), c.get(6)) {
+            (Some(noun), _) => (noun.as_str(), false),
+            (None, month) => (month.map_or("", |m| m.as_str()), true),
+        };
+        // « Seite 12. Kapitel 3 beginnt » : le nom a son propre numéro.
+        let numbered = after.trim_start().starts_with(|c: char| c.is_ascii_digit());
+        if !month && article.is_none() && numbered {
+            return c[0].to_owned();
+        }
+        let mut second = ordinal(&c[4]);
+        // « der dritte Platz », « die zweite Runde » ; « im dritten ».
+        let male = !COUNTED.contains(&noun);
+        let nominative = match article {
+            Some("der" | "Der") => male,
+            Some(_) => true,
+            None => false,
+        };
+        if nominative && c.get(2).is_none() {
+            second.pop();
+        }
+        let article = article.map_or_else(String::new, |a| format!("{a} "));
+        let first = first_day(c.get(2), c.get(3));
+        format!("{article}{first}{second} {noun}")
+    });
     for (re, said) in &*WORDS {
         s = re.replace_all(&s, *said).into_owned();
     }
     s
 }
 
+/// « 25.12. » → « 25. Dezember », que la règle des ordinaux lit ; le point
+/// d'un chapitre au milieu d'une phrase (« Kapitel 3.1. und 3.2. ») s'en va.
 fn short_dates(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
+    // Ce qu'était le précédent, dont suit le sort celui que « und » lui lie.
+    let mut last = None;
     for c in SHORT_DATE.captures_iter(text) {
         let whole = c.get(0).map_or(0..0, |m| m.range());
-        let after = &text[whole.end..];
-        out.push_str(&text[at..whole.start]);
+        let (before, after) = (&text[..whole.start], &text[whole.end..]);
+        let between = &text[at..whole.start];
+        let year = c.get(3).map(|m| m.as_str());
+        let is_date = match year {
+            Some(year) if year.len() == 4 => true,
+            // « 25.12.24 », pas « 3.12.10 ».
+            Some(_) if c[1].len() < 2 || c[2].len() < 2 => false,
+            _ => match last {
+                Some(before) if linked(between) => before,
+                _ => reads_as_a_date(before, &c[1], after),
+            },
+        };
+        // « 192.10.12.24 » : une adresse.
+        let digit = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
+        let inside_a_number = before.ends_with('.')
+            || digit(after)
+            || year.is_some() && after.strip_prefix('.').is_some_and(digit);
+        let date =
+            rules::day_month(&c[1], &c[2], &GERMAN.months).filter(|_| is_date && !inside_a_number);
+        let range = last == Some(true) && date.is_some() && matches!(between.trim(), "-" | "–");
+        out.push_str(if range { " bis " } else { between });
         at = whole.end;
-        let date = rules::day_month(&c[3], &c[4], &GERMAN.months)
-            .filter(|_| !after.starts_with(|c: char| c.is_ascii_digit()))
-            .filter(|_| ANNOUNCED.is_match(&out));
+        last = Some(date.is_some());
         let Some((d, month)) = date else {
-            // « Kapitel 3.1. und 3.2. » : ce point ne finit pas la phrase.
-            let inside = after
-                .trim_start_matches([')', ' '])
-                .starts_with(char::is_lowercase);
+            let inside = after.starts_with(',')
+                || after
+                    .trim_start_matches([')', ' '])
+                    .starts_with(char::is_lowercase);
             out.push_str(if inside {
                 c[0].trim_end_matches('.')
             } else {
@@ -368,14 +444,49 @@ fn short_dates(text: &str) -> String {
             });
             continue;
         };
-        out.push_str(&first_day(c.get(1), c.get(2)));
-        out.push_str(&plain_date(&day(d), month, ""));
-        if ends_sentence(after, Language::German) {
-            out.push('.');
+        out.push_str(&format!("{d}. {month}"));
+        match year {
+            Some(year) => out.push_str(&format!(" {year}")),
+            None if ends_sentence(after, Language::German) => out.push('.'),
+            None => {}
         }
     }
     out.push_str(&text[at..]);
     out
+}
+
+/// Ce qui sépare deux nombres d'une même liste (« 3.1. und 3.2. », « § 3.1.a
+/// und 3.2. »).
+fn linked(between: &str) -> bool {
+    let words: Vec<&str> = between.split_whitespace().collect();
+    words.len() <= 2
+        && words
+            .last()
+            .is_some_and(|w| ["und", "oder", "bis", "zum", ",", "-", "–"].contains(w))
+}
+
+/// « 3.2. » après `before` est un jour et un mois, non un chapitre, un renvoi
+/// ou une version.
+fn reads_as_a_date(before: &str, day: &str, after: &str) -> bool {
+    let next = after.trim_start();
+    if before.trim().is_empty() {
+        // « 3.2. Methoden » : un titre ; « 24.12. Heiligabend » : une date.
+        return !next.starts_with(char::is_uppercase) || day.parse().is_ok_and(|day: u8| day > 12);
+    }
+    let word = before.trim_end().rsplit([' ', '\u{a0}', '(']).next();
+    let word = word.unwrap_or_default();
+    let lower = word.to_lowercase();
+    // « iOS 17.2. », « USB 3.2. ».
+    let name = word.chars().skip(1).any(char::is_uppercase);
+    if name || word.starts_with('§') || BEFORE_A_NUMBER.contains(&&*lower) {
+        return false;
+    }
+    // Au milieu d'une phrase, le point est celui d'une date.
+    let ends = next.is_empty() || next.starts_with(char::is_uppercase);
+    !ends
+        || BEFORE_A_DATE.contains(&&*lower)
+        || word.ends_with([',', ':', ';', '.', '-', '–'])
+        || !word.starts_with(char::is_uppercase)
 }
 
 #[cfg(test)]

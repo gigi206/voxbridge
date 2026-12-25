@@ -164,6 +164,7 @@ pub(super) static DUTCH: Tongue = Tongue {
             "en twee derde",
         ],
     ],
+    half_female: ["een half", "en een half"],
     units: &UNITS_OF_MEASURE,
     address: ("punt", "apenstaartje"),
     months: [

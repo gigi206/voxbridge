@@ -81,6 +81,8 @@ struct Tongue {
     cents: &'static str,
     /// ½, ¼, ¾, ⅓, ⅔ : seuls, puis après un nombre (« zwei einhalb »).
     fractions: [[&'static str; 5]; 2],
+    /// ½ devant un nom féminin (« media hora », « dos y media horas »).
+    half_female: [&'static str; 2],
     units: &'static [Unit],
     /// « . » et « @ » d'une adresse.
     address: (&'static str, &'static str),
@@ -304,7 +306,9 @@ fn thousands(
             if let Some(scale) = scale {
                 format!("{words} {scale}{} {many}", of(t, scale))
             } else {
-                let round = decimals.is_none() && n.is_multiple_of(1_000_000);
+                // Ses décimales, s'il en a, se disent après la monnaie.
+                let whole = decimals.is_none() || cents.is_some();
+                let round = whole && n.is_multiple_of(1_000_000);
                 let of = if round { t.of } else { "" };
                 let cents = cents.map_or_else(String::new, |c| in_cents(t, c));
                 format!("{words}{of} {many}{cents}")
@@ -350,13 +354,14 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"\b(\d{1,2})\.(\d\d)~(?:Uhr|uur)\b", |t, c| {
             time(t, &c[1], &c[2])
         }),
-        // Versions et adresses : « 2.0.1 », « 192.168.1.1 ».
-        rule(r"\b\d+(?:\.\d+){2,}", |t, c| {
-            if rules::dotted_thousands(&c[0]) {
+        // Versions et adresses : « v2.0.1 », « 192.168.1.1 ».
+        rule(r"\b([vV]?)(\d+(?:\.\d+){2,})", |t, c| {
+            if rules::dotted_thousands(&c[2]) {
                 return c[0].to_owned();
             }
-            let parts: Vec<String> = c[0].split('.').map(|part| integer(t, part)).collect();
-            parts.join(&format!(" {} ", t.address.0))
+            let parts: Vec<String> = c[2].split('.').map(|part| integer(t, part)).collect();
+            let number = parts.join(&format!(" {} ", t.address.0));
+            format!("{} {number}", &c[1]).trim_start().to_owned()
         }),
         between_digits(),
         // Un chiffre seul entre deux lettres (« A1B2C3 ») a servi à la
@@ -367,18 +372,21 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             rules::fraction(&c[2], &c[3])
                 .map_or_else(|| c[0].into(), |sign| format!("{}{sign}{}", &c[1], &c[4]))
         }),
-        rule("(\\d)?~([½¼¾⅓⅔])", |t, c| {
+        rule(r"(\d)?~([½¼¾⅓⅔])(?:(~)(\p{L}+))?", |t, c| {
             let whole = c.get(1).map_or("", |m| m.as_str());
-            let [half, quarter, three_quarters, third, two_thirds] =
-                t.fractions[usize::from(!whole.is_empty())];
+            let after = usize::from(!whole.is_empty());
+            let [half, quarter, three_quarters, third, two_thirds] = t.fractions[after];
+            let noun = c.get(4).map_or("", |m| m.as_str());
             let part = match &c[2] {
+                "½" if t.female.contains(&noun) => t.half_female[after],
                 "½" => half,
                 "¼" => quarter,
                 "¾" => three_quarters,
                 "⅓" => third,
                 _ => two_thirds,
             };
-            format!("{whole} {part}")
+            let space = c.get(3).map_or("", |m| m.as_str());
+            format!("{whole} {part}{space}{noun}")
         }),
         rule(r"(\d)~\+~", |t, c| format!("{} {} ", &c[1], t.plus)),
         rule(r"(\d)~=~", |t, c| format!("{} {} ", &c[1], t.equals)),
@@ -665,7 +673,7 @@ mod tests {
                 "am 25.12. gibt",
                 "am fünfundzwanzigsten Dezember gibt",
             ),
-            (Spanish, "2½ horas", "dos y medio horas"),
+            (Spanish, "2½ horas", "dos y media horas"),
             (Spanish, "2+2=4", "dos más dos igual a cuatro"),
             (Italian, "3/4 del totale", "tre quarti del totale"),
             (Portuguese, "R$30/mês", "trinta reais por mês"),

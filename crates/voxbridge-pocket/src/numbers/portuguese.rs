@@ -260,6 +260,7 @@ pub(super) static PORTUGUESE: Tongue = Tongue {
             "e dois terços",
         ],
     ],
+    half_female: ["meia", "e meia"],
     units: &UNITS_OF_MEASURE,
     address: ("ponto", "arroba"),
     months: [

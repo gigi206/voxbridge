@@ -267,6 +267,7 @@ pub(super) static SPANISH: Tongue = Tongue {
             "y dos tercios",
         ],
     ],
+    half_female: ["media", "y media"],
     units: &UNITS_OF_MEASURE,
     address: ("punto", "arroba"),
     months: [

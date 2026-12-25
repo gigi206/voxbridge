@@ -207,6 +207,7 @@ pub(super) static ITALIAN: Tongue = Tongue {
             "e due terzi",
         ],
     ],
+    half_female: ["mezza", "e mezza"],
     units: &UNITS_OF_MEASURE,
     address: ("punto", "chiocciola"),
     months: [
