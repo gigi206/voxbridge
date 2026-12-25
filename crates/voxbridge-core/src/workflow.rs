@@ -176,6 +176,12 @@ impl Step {
         }
     }
 
+    /// Le moteur choisi ; un secours qui le devient n'en est plus un.
+    pub fn choose(&mut self, pick: Pick) {
+        self.backups.retain(|b| !b.same_choice(&pick));
+        self.pick = pick;
+    }
+
     /// Le moteur, puis ses secours.
     pub fn picks(&self) -> impl Iterator<Item = &Pick> {
         std::iter::once(&self.pick).chain(&self.backups)
@@ -649,6 +655,15 @@ mod tests {
             to: Some(lang(to)),
             ..step(Kind::Translate, EngineId::HyMt3)
         }
+    }
+
+    #[test]
+    fn a_backup_chosen_as_the_engine_is_no_longer_a_backup() {
+        let pick = |id: &str| Pick::new(EngineId::Service(id.into()), Some("m".into()));
+        let mut step = Step::new(Kind::Instruct, pick("a"));
+        step.backups = vec![pick("b"), pick("c")];
+        step.choose(pick("b"));
+        assert_eq!((step.pick, step.backups), (pick("b"), vec![pick("c")]));
     }
 
     /// Une étape « Dire » s'entend d'office, sauf si sa voix sort déjà.

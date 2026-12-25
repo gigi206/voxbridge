@@ -69,8 +69,6 @@ pub(super) struct Analysis {
     outcome: Option<Result<usize, String>>,
     cancelled: bool,
     notices: Vec<String>,
-    /// Des fichiers ont été déposés pendant l'analyse, donc pas pris.
-    refused: bool,
     recent: Option<(Instant, Vec<Recording>)>,
 }
 
@@ -97,10 +95,15 @@ impl Analysis {
         }
     }
 
-    fn add(&mut self, path: PathBuf) {
-        if self.list.add(path) {
-            self.outcome = None;
+    fn take(&mut self, files: Vec<PathBuf>) {
+        if self.list.take(files, self.run.is_some()) {
+            self.forget_outcome();
         }
+    }
+
+    /// La liste est analysée jusqu'au bout.
+    fn over(&self) -> bool {
+        !self.cancelled && matches!(self.outcome, Some(Ok(_)))
     }
 }
 
@@ -252,9 +255,17 @@ impl VoxApp {
         self.absent_models(voxbridge_core::usages::analysis_parts(&a))
     }
 
+    /// Le service choisi pour transcrire, si sa clé manque.
+    fn analysis_without_key(&mut self) -> Option<Pick> {
+        let AnalysisEngine::Service { id, model } = self.cfg.analysis.engine.clone() else {
+            return None;
+        };
+        let ready = self.service_keys().get(&id).copied();
+        (ready == Some(false)).then(|| Pick::new(EngineId::Service(id), Some(model)))
+    }
+
     /// Pourquoi « Analyser » ne peut pas partir.
-    fn analysis_blocked(&self) -> Option<String> {
-        let a = &self.cfg.analysis;
+    fn analysis_blocked(&mut self) -> Option<String> {
         if self.analysis.list.is_empty() {
             return Some(tr!("common.add_a_file_first").to_owned());
         }
@@ -274,7 +285,7 @@ impl VoxApp {
                 if let Some(e) = missing(model).or_else(|| missing(AsrModel::Silero)) {
                     return Some(e);
                 }
-                if kind.language(&a.language).is_none() {
+                if kind.language(&self.cfg.analysis.language).is_none() {
                     return Some(tr!("analysis.doesnt_know_the_chosen_language", kind.name()));
                 }
             }
@@ -283,8 +294,12 @@ impl VoxApp {
                 if let Some(e) = missing(AsrModel::Silero) {
                     return Some(e);
                 }
+                if let Some(pick) = self.analysis_without_key() {
+                    return Some(self.no_key_for(&pick));
+                }
             }
         }
+        let a = &self.cfg.analysis;
         if self.voices_to_tell() {
             let model = match a.speaker_engine {
                 SpeakerEngine::Precise => AsrModel::Diarizer,
@@ -350,9 +365,8 @@ impl VoxApp {
                 wake(&ctx);
             });
         let a = &mut self.analysis;
-        a.outcome = None;
+        a.forget_outcome();
         a.cancelled = false;
-        a.notices.clear();
         match spawned {
             Ok(_) => {
                 a.run = Some(Run {
@@ -381,12 +395,14 @@ impl VoxApp {
             if self.page == Page::Workflows && self.workflows.takes_files() {
                 self.workflows.add_files(dropped);
             } else {
-                self.analyze_files(dropped);
+                // Une analyse ratée ou arrêtée est à refaire : ses fichiers
+                // restent.
+                self.open_files(dropped, self.analysis.over());
             }
         }
         let a = &mut self.analysis;
-        if a.list.poll() {
-            a.outcome = None;
+        if a.list.poll(a.run.is_some()) {
+            a.forget_outcome();
         }
         let Some(run) = &mut a.run else {
             return;
@@ -410,25 +426,23 @@ impl VoxApp {
         };
         if let Some(result) = done {
             a.run = None;
-            a.refused = false;
             a.outcome = Some(result);
             a.recent = None;
         }
     }
 
-    /// Prend ces fichiers et ouvre la page (fichiers déposés, ou bouton
-    /// « Analyser » après un enregistrement).
-    pub(super) fn analyze_files(&mut self, files: Vec<PathBuf>) {
-        if !self.analysis.running() {
-            // Les fichiers d'une analyse finie laissent la place.
-            if self.analysis.outcome.is_some() {
-                self.analysis.list.clear();
-                self.analysis.outcome = None;
-            }
-            files.into_iter().for_each(|f| self.analysis.add(f));
-        } else {
-            self.analysis.refused = true;
+    /// « Analyser » après un enregistrement : lui, et non ce qu'on analysait
+    /// avant.
+    pub(super) fn analyze_recording(&mut self, files: Vec<PathBuf>) {
+        self.open_files(files, self.analysis.outcome.is_some());
+    }
+
+    /// Ouvre la page avec ces fichiers ; `alone` : à la place des autres.
+    fn open_files(&mut self, files: Vec<PathBuf>, alone: bool) {
+        if alone {
+            self.analysis.list.clear();
         }
+        self.analysis.take(files);
         self.page = Page::Files;
     }
 
@@ -440,14 +454,9 @@ impl VoxApp {
         );
         let running = self.analysis.running();
         ui.add_space(20.0);
-        if running && self.analysis.refused {
-            kit::callout(ui, pal().warn, tr!("analysis.dropped_while_running"));
-        }
-        ui.add_enabled_ui(!running, |ui| {
-            self.analysis_sources(ui);
-            ui.add_space(20.0);
-            self.analysis_options(ui);
-        });
+        self.analysis_sources(ui);
+        ui.add_space(20.0);
+        ui.add_enabled_ui(!running, |ui| self.analysis_options(ui));
         ui.add_space(16.0);
         self.analysis_action(ui, ctx);
         if self.seance.holds_file() {
@@ -458,8 +467,9 @@ impl VoxApp {
 
     fn analysis_sources(&mut self, ui: &mut Ui) {
         let together = tr!("analysis.analyzed_together_these_files_are_taken");
-        if self.analysis.list.show(ui, together) {
-            self.analysis.outcome = None;
+        let running = self.analysis.running();
+        if self.analysis.list.show(ui, together, running) {
+            self.analysis.forget_outcome();
         }
         self.recent_recordings(ui);
     }
@@ -521,7 +531,7 @@ impl VoxApp {
             }
         });
         if let Some(files) = added {
-            self.analyze_files(files);
+            self.analysis.take(files);
         }
     }
 
@@ -625,13 +635,20 @@ impl VoxApp {
                 self.download_box(ui, ctx, &missing, Need::Required);
                 ui.add_space(12.0);
             }
+            let without_key = self.analysis_without_key();
+            if let Some(pick) = &without_key {
+                kit::callout_with(ui, p.warn, &self.no_key_for(pick), |ui| {
+                    self.add_key_button(ui, Some(pick));
+                });
+                ui.add_space(12.0);
+            }
             let blocked = self.analysis_blocked();
             let go = kit::gated_button(
                 ui,
                 icons::WAVEFORM,
                 tr!("common.analyze"),
                 blocked.is_none(),
-                blocked.as_deref(),
+                blocked.as_deref().filter(|_| without_key.is_none()),
             )
             .clicked();
             if go {
@@ -707,6 +724,25 @@ pub(super) fn progress_text(progress: Option<&Progress>) -> (String, Option<f32>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_changed_list_forgets_what_was_said_of_the_former_one() {
+        let mut a = Analysis {
+            outcome: Some(Err("modèle illisible".into())),
+            notices: vec!["Phrases non transcrites : 3.".into()],
+            ..Analysis::default()
+        };
+        a.list.add("/x/a.mp3".into());
+        // Ratée : à refaire avec le fichier ajouté.
+        assert!(!a.over());
+        a.take(vec!["/x/b.mp3".into()]);
+        assert_eq!(a.list.files().len(), 2);
+        assert!(a.outcome.is_none() && a.notices.is_empty());
+        a.outcome = Some(Ok(12));
+        assert!(a.over());
+        a.cancelled = true;
+        assert!(!a.over());
+    }
 
     #[test]
     fn recordings_of_a_folder_are_grouped_by_session_newest_first() {

@@ -252,7 +252,6 @@ doesnt_know_the_chosen_language = "{} 不支持所选语言。"
 the_analysis_stopped_unexpectedly = "分析意外停止"
 text_subtitles_speakers_and_translation_from = "从录音或任意音频、视频文件中获得文字、字幕、说话人和译文。"
 analyzed_together_these_files_are_taken = "一起分析的文件视为同时开始：句子按说出的时间交错排列。"
-dropped_while_running = "未接收文件：正在进行分析。请在结束后重新拖入。"
 recent_recordings = "最近的录音"
 removed_service = "已移除的服务"
 transcription = "转写"
@@ -756,6 +755,7 @@ no_file_at_this_path = "该路径下没有文件。"
 audio_and_video = "音频和视频"
 choose_files = "选择文件"
 recordings_follow_each_other = "这些录音是先后录制的：将按顺序首尾相接处理。"
+not_taken_while_running = "未添加文件：列表正在处理中。请在结束后重新添加。"
 
 [keep]
 the_session_would_be_lost = "会话尚未保存，将会丢失。"
@@ -1353,6 +1353,7 @@ at_the_end = "完成后"
 the_result_is_always_shown_here = "结果总会显示在此；另外："
 the_mic_went_away_during_the = "录音过程中麦克风断开：期间所说的内容缺失。"
 the_voice_goes_nowhere = "语音既不播放也不保存：请勾选其中一项以便收听。"
+the_output_of_reading_aloud_isnt = "朗读的输出设备未连接：请重新连接，或在“朗读”中选择其他设备。"
 
 [window]
 restarted_with_the_new_settings = "已按新设置重新启动。"

@@ -250,7 +250,6 @@ doesnt_know_the_chosen_language = "{} não conhece o idioma escolhido."
 the_analysis_stopped_unexpectedly = "a análise parou inesperadamente"
 text_subtitles_speakers_and_translation_from = "Texto, legendas, interlocutores e tradução a partir de uma gravação ou de qualquer arquivo de áudio ou vídeo."
 analyzed_together_these_files_are_taken = "Analisados juntos, estes arquivos são tratados como se começassem no mesmo momento: as frases se intercalam conforme a hora em que são ditas."
-dropped_while_running = "Arquivo não recebido: há uma análise em andamento. Solte-o de novo quando ela terminar."
 recent_recordings = "Gravações recentes"
 removed_service = "Serviço removido"
 transcription = "Transcrição"
@@ -754,6 +753,7 @@ no_file_at_this_path = "Nenhum arquivo neste caminho."
 audio_and_video = "Áudio e vídeo"
 choose_files = "Escolher arquivos"
 recordings_follow_each_other = "Estas gravações foram feitas uma após a outra: elas são unidas em sequência, na ordem."
+not_taken_while_running = "Arquivo não recebido: a lista está sendo processada. Adicione-o de novo quando terminar."
 
 [keep]
 the_session_would_be_lost = "A sessão não está salva e seria perdida."
@@ -1351,6 +1351,7 @@ at_the_end = "No final"
 the_result_is_always_shown_here = "O resultado sempre aparece aqui; além disso:"
 the_mic_went_away_during_the = "O microfone sumiu durante a gravação: falta o que você disse nesse intervalo."
 the_voice_goes_nowhere = "A voz não é tocada nem salva: marque uma das duas opções para ouvi-la."
+the_output_of_reading_aloud_isnt = "A saída da leitura em voz alta não está conectada: reconecte-a ou escolha outra em “Leitura em voz alta”."
 
 [window]
 restarted_with_the_new_settings = "Reiniciado com as novas configurações."

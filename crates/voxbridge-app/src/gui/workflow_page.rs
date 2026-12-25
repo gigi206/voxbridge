@@ -107,6 +107,8 @@ struct Running {
     name: String,
     listening: Option<analyze::Progress>,
     step: usize,
+    /// Il traite la liste de fichiers.
+    files: bool,
     /// Modèles qu'il charge et où part ce qu'il traite, tels qu'au
     /// lancement.
     parts: Vec<LocalPart>,
@@ -125,6 +127,8 @@ struct Results {
     /// Fin : fichiers écrits, ou pourquoi il a échoué.
     end: Option<Result<Outcome, String>>,
     cancelled: bool,
+    /// Le dossier des fichiers écrits ne s'est pas ouvert.
+    open_error: Option<String>,
 }
 
 impl WorkflowUi {
@@ -192,9 +196,12 @@ impl WorkflowUi {
     }
 
     pub(super) fn add_files(&mut self, files: Vec<PathBuf>) {
-        for file in files {
-            self.files.add(file);
-        }
+        self.files.take(files, self.reading_files());
+    }
+
+    /// Un lancement traite la liste de fichiers.
+    fn reading_files(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| r.files)
     }
 
     pub(super) fn list(&self) -> &[Workflow] {
@@ -388,7 +395,9 @@ impl VoxApp {
         );
         ui.add_space(12.0);
         ui.add_enabled_ui(editable, |ui| {
-            self.workflow_source(ui, &world, &mut edited);
+            // La prise en cours est pour lui : il part du micro.
+            let taken = self.workflows.busy(&edited.id);
+            ui.add_enabled_ui(!taken, |ui| self.workflow_source(ui, &world, &mut edited));
             self.workflow_steps(ui, &world, &mut edited);
             workflow_outputs(ui, &mut edited);
         });
@@ -402,7 +411,8 @@ impl VoxApp {
             Source::Text => self.workflow_text_input(ui),
             Source::Files => {
                 let together = tr!("workflow_page.processed_together_these_files_are_taken");
-                self.workflows.files.show(ui, together);
+                let busy = self.workflows.reading_files();
+                self.workflows.files.show(ui, together, busy);
             }
             Source::Microphone => {}
         }
@@ -447,6 +457,10 @@ impl VoxApp {
             tr!("workflow_page.a_file_analysis_is_running_files")
         } else if w.outputs.contains(&Output::Play) && self.reading.running() {
             tr!("workflow_page.reading_aloud_is_running_stop_it")
+        } else if w.outputs.contains(&Output::Play) && self.reading_output_absent() {
+            // PipeWire la jouerait sur la sortie par défaut, peut-être les
+            // haut-parleurs.
+            tr!("workflow_page.the_output_of_reading_aloud_isnt")
         } else {
             return None;
         };
@@ -706,6 +720,7 @@ impl VoxApp {
 
     fn start_workflow(&mut self, w: &Workflow, input: Input, ctx: &egui::Context) {
         let plays = w.outputs.contains(&Output::Play);
+        let files = matches!(input, Input::Files(_));
         let setup = Setup::new(&self.cfg, None, plays.then(|| self.pw.clone()));
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
@@ -729,6 +744,7 @@ impl VoxApp {
             notices: Vec::new(),
             end: None,
             cancelled: false,
+            open_error: None,
         };
         match spawned {
             Ok(_) => {
@@ -741,6 +757,7 @@ impl VoxApp {
                     name: title_of(w),
                     listening: None,
                     step: 0,
+                    files,
                 });
             }
             Err(e) => results.end = Some(Err(e.to_string())),
@@ -752,7 +769,7 @@ impl VoxApp {
     pub(super) fn poll_workflow(&mut self, ctx: &egui::Context) {
         self.watch_take();
         let ui = &mut self.workflows;
-        ui.files.poll();
+        ui.files.poll(ui.run.as_ref().is_some_and(|r| r.files));
         let (Some(run), Some(results)) = (&mut ui.run, &mut ui.results) else {
             return;
         };
@@ -795,9 +812,9 @@ impl VoxApp {
     }
 
     /// Ce qu'a rendu le dernier lancement de ce workflow.
-    fn workflow_results(&self, ui: &mut Ui, w: &Workflow) {
+    fn workflow_results(&mut self, ui: &mut Ui, w: &Workflow) {
         let p = pal();
-        let Some(results) = self.workflows.results.as_ref().filter(|r| r.id == w.id) else {
+        let Some(results) = self.workflows.results.as_mut().filter(|r| r.id == w.id) else {
             return;
         };
         for notice in &results.notices {
@@ -836,7 +853,12 @@ impl VoxApp {
                         tr!("workflow_page.text_copied_to_the_clipboard"),
                     );
                 }
-                saved_files(ui, &outcome.saved);
+                if let Some(opened) = saved_files(ui, &outcome.saved) {
+                    results.open_error = opened.err();
+                }
+                if let Some(e) = &results.open_error {
+                    kit::callout(ui, p.warn, e);
+                }
             }
             None => {}
         }
@@ -1126,7 +1148,7 @@ impl VoxApp {
                 CONTROL,
                 |ui| {
                     if let Some(p) = self.workflow_engine(ui, world, w, i, Choosing::Main) {
-                        w.steps[i].pick = p;
+                        w.steps[i].choose(p);
                     }
                 },
             );
@@ -1581,26 +1603,19 @@ fn result_card(ui: &mut Ui, step: usize, kind: Kind, text: &str) {
     });
 }
 
-/// Les fichiers écrits, et leur dossier à ouvrir.
-fn saved_files(ui: &mut Ui, saved: &[PathBuf]) {
+/// Les fichiers écrits, et leur dossier à ouvrir ; ce que l'ouverture a
+/// donné, si on l'a demandée.
+fn saved_files(ui: &mut Ui, saved: &[PathBuf]) -> Option<Result<(), String>> {
     let p = pal();
     for path in saved {
         let name = path.display().to_string();
         kit::status_line(ui, icons::FLOPPY_DISK, p.sub, &name);
     }
-    if let Some(folder) = saved.first().and_then(|p| p.parent())
-        && kit::button(
-            ui,
-            icons::ARROW_SQUARE_OUT,
-            tr!("common.open_the_folder"),
-            Button::Small,
-            true,
-        )
+    let folder = saved.first().and_then(|p| p.parent())?;
+    let open = tr!("common.open_the_folder");
+    kit::button(ui, icons::ARROW_SQUARE_OUT, open, Button::Small, true)
         .clicked()
-        && let Err(e) = crate::open_outside(&folder.display().to_string())
-    {
-        eprintln!("voxbridge : {e}");
-    }
+        .then(|| crate::open_outside(&folder.display().to_string()))
 }
 
 fn listen_options(ui: &mut Ui, step: &mut Step) {

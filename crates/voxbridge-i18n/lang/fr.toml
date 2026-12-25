@@ -250,7 +250,6 @@ doesnt_know_the_chosen_language = "{} ne connaît pas la langue choisie."
 the_analysis_stopped_unexpectedly = "l'analyse s'est arrêtée de façon inattendue"
 text_subtitles_speakers_and_translation_from = "Texte, sous-titres, interlocuteurs et traduction, à partir d'un enregistrement ou de tout fichier audio ou vidéo."
 analyzed_together_these_files_are_taken = "Analysés ensemble, ces fichiers sont traités comme s'ils commençaient au même moment : leurs phrases s'entremêlent selon l'heure où elles sont dites."
-dropped_while_running = "Fichier non pris : une analyse est en cours. Déposez-le de nouveau à sa fin."
 recent_recordings = "Enregistrements récents"
 removed_service = "Service retiré"
 transcription = "Transcription"
@@ -754,6 +753,7 @@ no_file_at_this_path = "Aucun fichier à ce chemin."
 audio_and_video = "Audio et vidéo"
 choose_files = "Choisir des fichiers"
 recordings_follow_each_other = "Ces enregistrements ont été faits l'un après l'autre : ils sont mis bout à bout, dans l'ordre."
+not_taken_while_running = "Fichier non pris : la liste est en cours de traitement. Ajoutez-le de nouveau à la fin."
 
 [keep]
 the_session_would_be_lost = "La séance n'est pas enregistrée : elle serait perdue."
@@ -1351,6 +1351,7 @@ at_the_end = "À la fin"
 the_result_is_always_shown_here = "Le résultat s'affiche toujours ici ; en plus :"
 the_mic_went_away_during_the = "Le micro a disparu pendant la prise : ce que vous avez dit pendant ce temps manque."
 the_voice_goes_nowhere = "La voix n'est ni jouée ni enregistrée : cochez l'une des deux pour l'entendre."
+the_output_of_reading_aloud_isnt = "La sortie de la lecture à voix haute n'est pas branchée : rebranchez-la, ou choisissez-en une autre dans « Lecture à voix haute »."
 
 [window]
 restarted_with_the_new_settings = "Redémarré avec les nouveaux réglages."

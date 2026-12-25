@@ -169,6 +169,15 @@ impl Batch {
         }
     }
 
+    /// Lui-même s'il peut transcrire ; sinon pourquoi rien n'est envoyé au
+    /// service.
+    pub(crate) fn ready(self) -> Result<Self, String> {
+        if let Self::Service(hosted) = &self {
+            hosted.audio.as_ref().map_err(Clone::clone)?;
+        }
+        Ok(self)
+    }
+
     /// Enregistrement : lots de phrases lues ensemble, et leur texte (voir
     /// [`LocalEngine::groups`]) ; un service les lit une à une.
     pub(crate) fn groups(&self, phrases: &[Range<usize>]) -> Vec<Range<usize>> {

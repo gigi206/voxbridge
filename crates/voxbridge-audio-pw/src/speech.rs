@@ -83,12 +83,13 @@ pub(crate) fn start(
         *pw::keys::NODE_DESCRIPTION => tr!("common.read_aloud"),
         *pw::keys::APP_NAME => OWN_APP_NAME,
     };
-    // Sortie choisie : jamais déplacée vers une autre si elle disparaît (les
-    // haut-parleurs).
+    // Sortie choisie : jamais remplacée par une autre (les haut-parleurs),
+    // absente au départ ou disparue en route.
     if let Some(output) = output {
         props.insert(*pw::keys::TARGET_OBJECT, output);
         props.insert("node.dont-move", "true");
         props.insert("node.dont-reconnect", "true");
+        props.insert("node.dont-fallback", "true");
     }
     let stats = Arc::new(SpeechStats::default());
     let stream = pw::stream::StreamRc::new(core.clone(), "voxbridge-lecture", props)?;

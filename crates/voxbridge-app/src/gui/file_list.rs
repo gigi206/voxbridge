@@ -34,6 +34,8 @@ pub(super) struct FileList {
     no_picker: Option<String>,
     path_field: String,
     path_error: Option<String>,
+    /// Des fichiers sont arrivés pendant un traitement, donc pas pris.
+    refused: bool,
 }
 
 impl FileList {
@@ -66,18 +68,31 @@ impl FileList {
         true
     }
 
-    /// Réponse du sélecteur ; vrai si des fichiers se sont ajoutés.
-    pub(super) fn poll(&mut self) -> bool {
+    /// Prend ces fichiers ; pas pendant un traitement (`busy`), parti avec la
+    /// liste d'avant : la page le dit. Vrai si des fichiers se sont ajoutés.
+    pub(super) fn take(&mut self, files: Vec<PathBuf>, busy: bool) -> bool {
+        if busy {
+            self.refused |= !files.is_empty();
+            return false;
+        }
+        let before = self.files.len();
+        for file in files {
+            self.add(file);
+        }
+        self.files.len() > before
+    }
+
+    /// À chaque image : la réponse du sélecteur, prise comme [`Self::take`].
+    pub(super) fn poll(&mut self, busy: bool) -> bool {
+        self.refused &= busy;
         let Some(rx) = &self.picker else {
             return false;
         };
         let mut added = false;
         match rx.try_recv() {
             Ok(Picked::Files(files)) => {
-                for file in files {
-                    added |= self.add(file);
-                }
                 self.picker = None;
+                added = self.take(files, busy);
             }
             Ok(Picked::Nothing) | Err(TryRecvError::Disconnected) => self.picker = None,
             Ok(Picked::Unavailable(why)) => {
@@ -90,8 +105,17 @@ impl FileList {
     }
 
     /// Les fichiers, chacun avec qui y parle, puis de quoi en ajouter ;
-    /// `together` se dit à partir de deux. Vrai si la liste a changé.
-    pub(super) fn show(&mut self, ui: &mut Ui, together: &str) -> bool {
+    /// `together` se dit à partir de deux. Pendant un traitement (`busy`), la
+    /// liste ne change pas. Vrai si elle a changé.
+    pub(super) fn show(&mut self, ui: &mut Ui, together: &str, busy: bool) -> bool {
+        if self.refused {
+            kit::callout(ui, pal().warn, tr!("file_list.not_taken_while_running"));
+            ui.add_space(10.0);
+        }
+        ui.add_enabled_ui(!busy, |ui| self.rows(ui, together)).inner
+    }
+
+    fn rows(&mut self, ui: &mut Ui, together: &str) -> bool {
         let p = pal();
         let mut removed = None;
         let mut changed = false;
@@ -307,5 +331,26 @@ mod tests {
         assert!(!list.add("/x/séance-2026-12-22-09h34-micro.opus".into()));
         let voices: Vec<Voice> = list.files().iter().map(|(_, v)| *v).collect();
         assert_eq!(voices, [Voice::Me, Voice::Them]);
+    }
+
+    /// Le sélecteur resté ouvert répond pendant l'analyse : le fichier
+    /// paraîtrait analysé.
+    #[test]
+    fn a_file_chosen_while_running_is_refused_and_told() {
+        let mut list = FileList::default();
+        assert!(list.take(vec!["/x/a.mp3".into()], false));
+        let choose = |list: &mut FileList, busy| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Picked::Files(vec!["/x/b.mp3".into()])).unwrap();
+            list.picker = Some(rx);
+            list.poll(busy)
+        };
+        assert!(!choose(&mut list, true));
+        assert!(list.refused && list.picker.is_none());
+        assert_eq!(list.files().len(), 1);
+        // Le traitement fini, l'avis s'efface et le fichier se prend.
+        assert!(choose(&mut list, false));
+        assert!(!list.refused);
+        assert_eq!(list.files().len(), 2);
     }
 }

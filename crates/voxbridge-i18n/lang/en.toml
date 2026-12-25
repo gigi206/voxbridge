@@ -250,7 +250,6 @@ doesnt_know_the_chosen_language = "{} doesn't know the chosen language."
 the_analysis_stopped_unexpectedly = "the analysis stopped unexpectedly"
 text_subtitles_speakers_and_translation_from = "Text, subtitles, speakers and translation, from a recording or any audio or video file."
 analyzed_together_these_files_are_taken = "Analyzed together, these files are treated as starting at the same moment: their sentences are interleaved in the order they are spoken."
-dropped_while_running = "File not taken: an analysis is running. Drop it again once it has finished."
 recent_recordings = "Recent recordings"
 removed_service = "Removed service"
 transcription = "Transcription"
@@ -754,6 +753,7 @@ no_file_at_this_path = "No file at this path."
 audio_and_video = "Audio and video"
 choose_files = "Choose files"
 recordings_follow_each_other = "These recordings were made one after another: they are put end to end, in order."
+not_taken_while_running = "File not taken: the list is being processed. Add it again once it has finished."
 
 [keep]
 the_session_would_be_lost = "The session isn't saved and would be lost."
@@ -1351,6 +1351,7 @@ at_the_end = "At the end"
 the_result_is_always_shown_here = "The result is always shown here; in addition:"
 the_mic_went_away_during_the = "The microphone went away during the recording: what you said meanwhile is missing."
 the_voice_goes_nowhere = "The voice is neither played nor saved: tick one of the two to hear it."
+the_output_of_reading_aloud_isnt = "The output of reading aloud isn't plugged in: plug it back in, or choose another one in “Read aloud”."
 
 [window]
 restarted_with_the_new_settings = "Restarted with the new settings."

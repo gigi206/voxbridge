@@ -449,7 +449,8 @@ impl VoxApp {
         )
     }
 
-    fn reading_output_absent(&self) -> bool {
+    /// La sortie de la lecture est choisie et pas branchée.
+    pub(super) fn reading_output_absent(&self) -> bool {
         self.output_unplugged(self.cfg.reader.output.as_ref())
     }
 
@@ -690,6 +691,7 @@ impl VoxApp {
 
     /// « Écouter » la voix choisie de ce lieu, et ce que ça coûte.
     fn preview_row(&mut self, ui: &mut Ui, place: Place, ready: bool, note: &str) {
+        let unplugged = self.reading_output_absent();
         ui.add_space(8.0);
         egui::Frame::new()
             .inner_margin(Margin::symmetric(10, 2))
@@ -700,8 +702,14 @@ impl VoxApp {
                         icons::PLAY,
                         tr!("reading_page.listen"),
                         Button::Quiet,
-                        ready && !self.reading.running(),
+                        ready && !self.reading.running() && !unplugged,
                     );
+                    let listen = if unplugged {
+                        listen
+                            .on_disabled_hover_text(tr!("common.the_chosen_output_isnt_plugged_in"))
+                    } else {
+                        listen
+                    };
                     if listen.clicked() {
                         let text = preview_text(&self.cfg.reader.language);
                         let ctx = ui.ctx().clone();

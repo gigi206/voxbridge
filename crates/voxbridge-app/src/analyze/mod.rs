@@ -342,7 +342,7 @@ struct Ears {
 
 impl Ears {
     fn load(job: &Job) -> Result<Self, String> {
-        let chosen = Batch::load(&job.listener);
+        let chosen = Batch::load(&job.listener).and_then(Batch::ready);
         if let Err(why) = &chosen
             && job.backups.is_empty()
         {
@@ -565,6 +565,12 @@ pub(crate) fn run(
     report: &dyn Fn(Progress),
 ) -> Result<Analyzed, String> {
     let cancelled = || cancel.load(Ordering::Relaxed);
+    // Un service sans sa clé se dit avant de tout lire ; un modèle d'ici, lui,
+    // attend que celui des voix ait rendu la mémoire.
+    let ready = match job.listener.local() {
+        None => Some(Ears::load(job)?),
+        Some(_) => None,
+    };
     // Lecture, découpe, voix : rien n'est encore transcrit.
     let mut sounds = Vec::new();
     let mut cut = Vec::new();
@@ -619,7 +625,7 @@ pub(crate) fn run(
             lock_transcript(transcript).open(voice, translating);
         }
     }
-    let done = transcribe(job, &mut reads, transcript, cancel, report);
+    let done = transcribe(job, ready, &mut reads, transcript, cancel, report);
     for voice in Voice::ALL {
         lock_transcript(transcript).close(voice);
     }
@@ -628,6 +634,7 @@ pub(crate) fn run(
 
 fn transcribe(
     job: &Job,
+    ready: Option<Ears>,
     reads: &mut [Read],
     transcript: &SharedTranscript,
     cancel: &AtomicBool,
@@ -645,7 +652,10 @@ fn transcribe(
         return Ok(Analyzed::default());
     }
     report(Progress::Loading);
-    let mut ears = Ears::load(job)?;
+    let mut ears = match ready {
+        Some(ears) => ears,
+        None => Ears::load(job)?,
+    };
     let translator = job
         .translate
         .as_ref()
@@ -734,6 +744,8 @@ fn transcribe(
 
 #[cfg(test)]
 mod tests {
+    use voxbridge_core::config::LocalAsr;
+
     use super::*;
 
     /// WAV muet de `seconds` secondes, à effacer.
@@ -753,26 +765,43 @@ mod tests {
         path
     }
 
+    fn job_of(path: &Path, listener: Listener) -> Job {
+        Job {
+            sounds: vec![(Sound::File(path.to_owned()), Voice::Them)],
+            listener,
+            backups: Vec::new(),
+            language: Lang::new("fr"),
+            speakers: None,
+            translate: None,
+        }
+    }
+
+    /// Une heure de réunion lue pour rien, sinon.
+    #[test]
+    fn a_service_that_cannot_listen_is_told_before_reading() {
+        let path = silent_wav("sans-clé", 1);
+        let job = job_of(
+            &path,
+            Listener::Unavailable {
+                name: String::new(),
+                why: "pas de clé".into(),
+            },
+        );
+        let (transcript, go) = (SharedTranscript::default(), AtomicBool::new(false));
+        let done = run(&job, &transcript, &go, &|p| panic!("déjà {p:?}"));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(done.err().as_deref(), Some("pas de clé"));
+    }
+
     /// Un fichier coupé est analysé jusqu'où il va, et la page le dit.
     #[test]
     fn a_cut_file_is_told_while_it_is_analyzed() {
         let path = silent_wav("coupé", 4);
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
-        let job = Job {
-            sounds: vec![(Sound::File(path.clone()), Voice::Them)],
-            listener: Listener::Unavailable {
-                name: String::new(),
-                why: String::new(),
-            },
-            backups: Vec::new(),
-            language: Lang::new("fr"),
-            speakers: None,
-            translate: None,
-        };
+        let job = job_of(&path, Listener::Local(LocalAsr::Nemotron));
         let notices = std::cell::RefCell::new(Vec::new());
-        // Sans le découpeur de phrases, l'analyse s'arrête là : le fichier est
-        // déjà lu.
+        // Rien n'y est dit : aucun modèle n'est chargé.
         let _ = run(
             &job,
             &SharedTranscript::default(),

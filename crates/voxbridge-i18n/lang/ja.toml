@@ -252,7 +252,6 @@ doesnt_know_the_chosen_language = "{}は選択した言語に対応していま�
 the_analysis_stopped_unexpectedly = "解析が予期せず停止しました"
 text_subtitles_speakers_and_translation_from = "録音や音声・動画ファイルから、テキスト、字幕、話者、翻訳を作成します。"
 analyzed_together_these_files_are_taken = "まとめて解析する場合、これらのファイルは同時に始まったものとして扱われ、文は発言時刻の順に組み合わされます。"
-dropped_while_running = "ファイルは受け付けられませんでした。解析の実行中です。終了後にもう一度ドロップしてください。"
 recent_recordings = "最近の録音"
 removed_service = "削除されたサービス"
 transcription = "文字起こし"
@@ -756,6 +755,7 @@ no_file_at_this_path = "このパスにファイルはありません。"
 audio_and_video = "音声と動画"
 choose_files = "ファイルを選択"
 recordings_follow_each_other = "これらの録音は順番に行われたものです。時間順につなげて処理されます。"
+not_taken_while_running = "ファイルは追加されませんでした。リストを処理中です。終了後にもう一度追加してください。"
 
 [keep]
 the_session_would_be_lost = "セッションは保存されていないため、失われます。"
@@ -1353,6 +1353,7 @@ at_the_end = "最後に"
 the_result_is_always_shown_here = "結果は常にここに表示します。さらに："
 the_mic_went_away_during_the = "録音中にマイクが切断されました。その間に話した内容は含まれていません。"
 the_voice_goes_nowhere = "音声は再生も保存もされません。聞くにはどちらかをオンにしてください。"
+the_output_of_reading_aloud_isnt = "読み上げの出力が接続されていません。接続し直すか、「読み上げ」で別の出力を選んでください。"
 
 [window]
 restarted_with_the_new_settings = "新しい設定で再起動しました。"

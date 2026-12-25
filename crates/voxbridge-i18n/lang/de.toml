@@ -250,7 +250,6 @@ doesnt_know_the_chosen_language = "{} kennt die gewählte Sprache nicht."
 the_analysis_stopped_unexpectedly = "die Analyse wurde unerwartet beendet"
 text_subtitles_speakers_and_translation_from = "Text, Untertitel, Sprecher und Übersetzung aus einer Aufnahme oder einer beliebigen Audio- oder Videodatei."
 analyzed_together_these_files_are_taken = "Gemeinsam analysiert, gelten diese Dateien als gleichzeitig entstanden: Die Sätze werden nach dem Zeitpunkt verschränkt, zu dem sie gesagt werden."
-dropped_while_running = "Datei nicht übernommen: Eine Analyse läuft. Legen Sie sie nach deren Ende erneut ab."
 recent_recordings = "Letzte Aufnahmen"
 removed_service = "Dienst entfernt"
 transcription = "Transkription"
@@ -754,6 +753,7 @@ no_file_at_this_path = "Keine Datei unter diesem Pfad."
 audio_and_video = "Audio und Video"
 choose_files = "Dateien auswählen"
 recordings_follow_each_other = "Diese Aufnahmen sind nacheinander entstanden: Sie werden der Reihe nach aneinandergehängt."
+not_taken_while_running = "Datei nicht übernommen: Die Liste wird gerade verarbeitet. Fügen Sie sie nach dem Ende erneut hinzu."
 
 [keep]
 the_session_would_be_lost = "Die Sitzung ist nicht gespeichert und ginge verloren."
@@ -1351,6 +1351,7 @@ at_the_end = "Am Ende"
 the_result_is_always_shown_here = "Das Ergebnis wird immer hier angezeigt; zusätzlich:"
 the_mic_went_away_during_the = "Das Mikrofon war während der Aufnahme weg: Was Sie währenddessen gesagt haben, fehlt."
 the_voice_goes_nowhere = "Die Stimme wird weder abgespielt noch gespeichert: Aktivieren Sie eine der beiden Optionen, um sie zu hören."
+the_output_of_reading_aloud_isnt = "Die Ausgabe des Vorlesens ist nicht angeschlossen: Schließen Sie sie wieder an oder wählen Sie unter „Vorlesen“ eine andere."
 
 [window]
 restarted_with_the_new_settings = "Mit den neuen Einstellungen neu gestartet."

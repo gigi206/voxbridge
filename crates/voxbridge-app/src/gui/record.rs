@@ -367,7 +367,7 @@ impl VoxApp {
             });
         });
         if analyze {
-            self.analyze_files(self.recording.last.clone());
+            self.analyze_recording(self.recording.last.clone());
         }
         if open {
             self.recording.open_error = crate::open_outside(&folder).err();
