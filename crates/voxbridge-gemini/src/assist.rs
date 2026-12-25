@@ -31,7 +31,9 @@ use voxbridge_core::i18n::{self, tr};
 use voxbridge_core::quota::{DailyCalls, quota_day};
 use voxbridge_core::sync::LockExt as _;
 
-use crate::http::{answer_text, body_error, direct_if_local, limit_thinking, network_cause, short};
+use crate::http::{
+    answer_text, body_error, direct_if_local, limit_thinking, network_cause, reason, short,
+};
 use crate::lines::{self, Next};
 use crate::quota::{Pacer, QuotaPeriod};
 use crate::session::redact;
@@ -1030,7 +1032,7 @@ impl Client {
         let body = response.into_body();
         if status == 402 {
             let pay = needs_payment();
-            let why = short(&body_error(&self.refusal(body)));
+            let why = reason(&body_error(&self.refusal(body)));
             return Err(TextError::Refused(tr!("gemini_assist.refused")));
         }
         if status != 200 {

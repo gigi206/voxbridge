@@ -7,17 +7,17 @@ use std::time::Duration;
 use tokio_tungstenite::tungstenite;
 use voxbridge_core::i18n::{colon, net_reason, number, seconds, tr};
 
-use crate::http::short;
+use crate::http::{reason, short};
 
 /// « refus HTTP 403 : … ».
 pub(crate) fn http_refusal(status: u16, message: &str) -> String {
-    let message = short(message);
+    let message = reason(message);
     tr!("gemini_wording.http_refusal")
 }
 
 /// « erreur du service : … ».
 pub(crate) fn service_error(message: &str) -> String {
-    let message = short(message);
+    let message = reason(message);
     tr!("gemini_wording.service_error")
 }
 

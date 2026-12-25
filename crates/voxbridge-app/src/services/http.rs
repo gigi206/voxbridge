@@ -16,7 +16,7 @@ use serde_json::Value;
 use voxbridge_core::config::TriageProtocol;
 use voxbridge_gemini::assist::{ANTHROPIC_VERSION, needs_payment, refused_for_key};
 use voxbridge_gemini::{
-    MAX_ANSWER, direct_if_local, network_cause, read_cause, refusal_message, short,
+    MAX_ANSWER, direct_if_local, network_cause, read_cause, reason, refusal_message,
 };
 
 use crate::i18n::tr;
@@ -177,10 +177,10 @@ impl Client {
             ));
         }
         // Corps illisible : le code HTTP reste dit, et jugé.
-        let why = answer
-            .text()
-            .map(|body| error_message(&body, self.key.as_deref()))
-            .unwrap_or_default();
+        let why = answer.text().map_or_else(
+            |_| reason(""),
+            |body| error_message(&body, self.key.as_deref()),
+        );
         Err(match status {
             402 => Failure::Refused(format!("{}{}{why}", needs_payment(), crate::i18n::colon())),
             401 | 403 => Failure::Refused(tr!("services_http.refused_for_this_key")),
@@ -276,7 +276,7 @@ fn hide(message: String, key: Option<&str>) -> String {
 pub fn error_message(text: &str, key: Option<&str>) -> String {
     let message = refusal_message(text).unwrap_or_else(|| text.to_owned());
     // Avant de couper : un bout de clé resterait.
-    short(&hide(message, key))
+    reason(&hide(message, key))
 }
 
 /// Faux service des essais : une réponse par connexion, dans l'ordre ; rend
@@ -592,6 +592,17 @@ mod tests {
             .unwrap();
         assert!(e.to_string().starts_with("pas de réponse en 0,3 s"), "{e}");
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_refusal_without_a_word_says_so() {
+        let (url, _) = testing::serve(vec![testing::http("500 Internal Server Error", "", "")]);
+        let client = Client::new(TriageProtocol::Chat, None, Duration::from_secs(5));
+        let refused = client.get(&url).map(|_| ());
+        assert_eq!(
+            refused,
+            Err(Failure::Other("HTTP 500 : erreur sans détail".into()))
+        );
     }
 
     #[test]

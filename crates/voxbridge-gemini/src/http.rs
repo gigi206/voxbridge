@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use voxbridge_core::i18n::tr;
 use voxbridge_core::offers;
 pub use voxbridge_fetch::{network_cause, read_cause};
 
@@ -73,6 +74,15 @@ pub fn short(message: &str) -> String {
         return line;
     }
     line.chars().take(SHORT - 1).chain(['…']).collect()
+}
+
+/// [`short`] d'un refus, dont le service peut ne rien dire (corps vide).
+pub fn reason(message: &str) -> String {
+    let said = short(message);
+    if said.is_empty() {
+        return tr!("gemini_tts.error_without_details").to_owned();
+    }
+    said
 }
 
 /// Texte d'une réponse ou d'un événement du flux, réflexion exclue ; `None`

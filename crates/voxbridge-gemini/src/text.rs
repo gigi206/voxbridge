@@ -13,7 +13,7 @@ use serde_json::json;
 use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::sync::LockExt as _;
 
-use crate::http::{answer_text, body_error, limit_thinking, network_cause, short};
+use crate::http::{answer_text, body_error, limit_thinking, network_cause, reason};
 use crate::quota::{Quota, QuotaPeriod, quota_of};
 use crate::session::redact;
 use crate::wording;
@@ -63,7 +63,7 @@ pub(crate) fn refuses_thinking(model: &str, e: &TextError) -> bool {
 }
 
 fn quota_reached(message: &str) -> String {
-    let message = short(message);
+    let message = reason(message);
     tr!("gemini_text.quota_reached")
 }
 
