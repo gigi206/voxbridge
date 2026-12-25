@@ -245,71 +245,7 @@ impl VoxApp {
         tiles: &[Tile],
         list: fn(&mut VoxApp, &mut Ui, TileKind, Part),
     ) {
-        let n = tiles.len();
-        let width = ui.available_width();
-        let inline = width - GAP * (n - 1) as f32 >= TILE_MIN * n as f32;
-        let running = cs.running;
-        let mut rects: Vec<Rect> = Vec::new();
-        let mut clicked: Vec<(TileKind, Response)> = Vec::new();
-        if inline {
-            // Les extrémités (appli, sortie) un peu plus étroites que les moteurs.
-            let weights: Vec<f32> = tiles
-                .iter()
-                .map(|t| match t.kind {
-                    TileKind::Engine(_) if n == 3 => 2.2,
-                    TileKind::Engine(_) => 1.0,
-                    _ => 0.95,
-                })
-                .collect();
-            let mins: Vec<f32> = tiles.iter().map(|t| tile_min_width(ui, t)).collect();
-            let widths = shares(width - GAP * (n - 1) as f32, &weights, &mins);
-            let height = tiles
-                .iter()
-                .zip(&widths)
-                .map(|(t, &w)| tile_height(ui, t, w))
-                .fold(108.0_f32, f32::max);
-            let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-            let mut x = area.left();
-            for (tile, &w) in tiles.iter().zip(&widths) {
-                let rect = Rect::from_min_size(pos2(x, area.top()), vec2(w, height));
-                x += rect.width() + GAP;
-                let resp = tile_click(ui, rect, cs.activity, tile.kind);
-                let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
-                paint_tile(ui, rect, tile, resp.hovered(), open);
-                rects.push(rect);
-                clicked.push((tile.kind, resp));
-            }
-            for pair in rects.windows(2).filter(|_| cs.linked) {
-                wire(
-                    ui,
-                    pair[0].right_center() + vec2(1.0, 0.0),
-                    pair[1].left_center() - vec2(1.0, 0.0),
-                    running,
-                );
-            }
-        } else {
-            let text_x = row_text_x(ui, tiles);
-            for (i, tile) in tiles.iter().enumerate() {
-                if i > 0 {
-                    ui.add_space(8.0);
-                }
-                let (rect, _) = ui.allocate_exact_size(vec2(width, 50.0), Sense::hover());
-                let resp = tile_click(ui, rect, cs.activity, tile.kind);
-                let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
-                paint_row(ui, rect, tile, text_x, resp.hovered(), open);
-                if let Some(prev) = rects.last().filter(|_| cs.linked) {
-                    let x = rect.left() + 26.0;
-                    wire(
-                        ui,
-                        pos2(x, prev.bottom() + 1.0),
-                        pos2(x, rect.top() - 1.0),
-                        running,
-                    );
-                }
-                rects.push(rect);
-                clicked.push((tile.kind, resp));
-            }
-        }
+        let clicked = place_tiles(ui, cs, tiles);
         let middle = ui.max_rect().center().x;
         for (kind, resp) in clicked {
             // Sous l'étape, du côté où la liste a la place.
@@ -318,80 +254,7 @@ impl VoxApp {
             } else {
                 RectAlign::BOTTOM_START
             };
-            let view = self.chain_views.get(cs.activity);
-            // Liste qui s'ouvre : son choix est amené en vue pendant ses
-            // premières images (la première ne sert qu'à mesurer la fenêtre
-            // surgissante, et la partie qui défile ne prend sa hauteur
-            // qu'une fois le reste mesuré).
-            let mut opened_now = resp.clicked();
-            if view.open.as_deref() == Some(kind.dev_name()) {
-                view.open = None;
-                opened_now = true;
-                Popup::open_id(ui.ctx(), Popup::default_response_id(&resp));
-            }
-            let open_id = egui::Id::new(("liste_ouverte", cs.activity, kind.dev_name()));
-            let frame = ui.ctx().cumulative_frame_nr();
-            if opened_now {
-                ui.data_mut(|d| d.insert_temp(open_id, (frame, frame)));
-            }
-            // (ouverte à l'image, ramenée sur son choix jusqu'à)
-            let opening: Option<(u64, u64)> = ui.data(|d| d.get_temp(open_id));
-            let opened = opening.is_some_and(|(_, at)| frame <= at + OPENING_FRAMES);
-            let shown = kit::popup(&resp, align, POPUP_WIDTH, |ui| {
-                // Session en cours : seul l'affichage (la sortie) change.
-                if cs.frozen && kind != TileKind::Output {
-                    ui.disable();
-                }
-                // Les étapes de moteur : la liste du registre, puis ce que la
-                // page y ajoute.
-                if let TileKind::Engine(slot) = kind {
-                    self.engine_list(ui, cs, slot, opened, |app, ui| {
-                        list(app, ui, kind, Part::Top)
-                    });
-                    list(self, ui, kind, Part::Bottom);
-                    return;
-                }
-                // Le reste ne se mesure pas d'avance (relais de la lecture :
-                // voix en ligne puis locales, dites par la page) : jamais
-                // plus haut que la fenêtre, quitte à défiler en entier.
-                let max = ui.ctx().content_rect().height() - POPUP_MARGIN;
-                egui::ScrollArea::vertical()
-                    .id_salt(("liste_page", cs.activity, kind.dev_name()))
-                    .auto_shrink([false, true])
-                    // Demandée, pas seulement permise : à sa première image,
-                    // une fenêtre surgissante n'offre que 400 points.
-                    .min_scrolled_height(max)
-                    .max_height(max)
-                    .show(ui, |ui| {
-                        if let TileKind::Backup(slot) = kind
-                            && cs.activity != Activity::Reading
-                        {
-                            self.backup_list(ui, cs, slot, opened);
-                        }
-                        list(self, ui, kind, Part::Bottom);
-                    });
-            });
-            // Ce qui ne défile pas (titre, recherche, réglages dessous) : la
-            // partie qui défile laisse sa place à l'image suivante, pour que
-            // la liste entière tienne dans la fenêtre.
-            if let (Some(shown), TileKind::Engine(slot)) = (shown, kind) {
-                let id = fixed_part_id(cs.activity, slot);
-                let ctx = ui.ctx();
-                let scrolled: f32 = ctx.data(|d| d.get_temp(id.with("défile"))).unwrap_or(0.0);
-                let fixed = shown.response.rect.height() - scrolled;
-                let before: f32 = ctx.data(|d| d.get_temp(id)).unwrap_or(0.0);
-                if (fixed - before).abs() > 1.0 {
-                    ctx.data_mut(|d| d.insert_temp(id, fixed));
-                    ctx.request_repaint();
-                    // Encore en train de s'ouvrir : la partie qui défile
-                    // change de hauteur, son choix y est ramené.
-                    if let Some((first, _)) = opening.filter(|_| opened)
-                        && frame <= first + OPENING_MAX_FRAMES
-                    {
-                        ctx.data_mut(|d| d.insert_temp(open_id, (first, frame)));
-                    }
-                }
-            }
+            self.tile_popup(ui, cs, kind, &resp, align, list);
         }
         if let Some((text, refused)) = &self.chain_views.get(cs.activity).note {
             ui.add_space(10.0);
@@ -399,6 +262,171 @@ impl VoxApp {
             ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(color)).wrap());
         }
     }
+
+    /// La liste d'une étape, sous elle : ouverte d'un clic (ou par les essais),
+    /// ramenée sur son choix.
+    fn tile_popup(
+        &mut self,
+        ui: &mut Ui,
+        cs: &ChainState,
+        kind: TileKind,
+        resp: &Response,
+        align: RectAlign,
+        list: fn(&mut VoxApp, &mut Ui, TileKind, Part),
+    ) {
+        let view = self.chain_views.get(cs.activity);
+        // Liste qui s'ouvre : son choix est amené en vue pendant ses
+        // premières images (la première ne sert qu'à mesurer la fenêtre
+        // surgissante, et la partie qui défile ne prend sa hauteur
+        // qu'une fois le reste mesuré).
+        let mut opened_now = resp.clicked();
+        if view.open.as_deref() == Some(kind.dev_name()) {
+            view.open = None;
+            opened_now = true;
+            Popup::open_id(ui.ctx(), Popup::default_response_id(resp));
+        }
+        let open_id = egui::Id::new(("liste_ouverte", cs.activity, kind.dev_name()));
+        let frame = ui.ctx().cumulative_frame_nr();
+        if opened_now {
+            ui.data_mut(|d| d.insert_temp(open_id, (frame, frame)));
+        }
+        // (ouverte à l'image, ramenée sur son choix jusqu'à)
+        let opening: Option<(u64, u64)> = ui.data(|d| d.get_temp(open_id));
+        let opened = opening.is_some_and(|(_, at)| frame <= at + OPENING_FRAMES);
+        let shown = kit::popup(resp, align, POPUP_WIDTH, |ui| {
+            // Session en cours : seul l'affichage (la sortie) change.
+            if cs.frozen && kind != TileKind::Output {
+                ui.disable();
+            }
+            // Les étapes de moteur : la liste du registre, puis ce que la
+            // page y ajoute.
+            if let TileKind::Engine(slot) = kind {
+                self.engine_list(ui, cs, slot, opened, |app, ui| {
+                    list(app, ui, kind, Part::Top)
+                });
+                list(self, ui, kind, Part::Bottom);
+                return;
+            }
+            // Le reste ne se mesure pas d'avance (relais de la lecture :
+            // voix en ligne puis locales, dites par la page) : jamais
+            // plus haut que la fenêtre, quitte à défiler en entier.
+            let max = ui.ctx().content_rect().height() - POPUP_MARGIN;
+            egui::ScrollArea::vertical()
+                .id_salt(("liste_page", cs.activity, kind.dev_name()))
+                .auto_shrink([false, true])
+                // Demandée, pas seulement permise : à sa première image,
+                // une fenêtre surgissante n'offre que 400 points.
+                .min_scrolled_height(max)
+                .max_height(max)
+                .show(ui, |ui| {
+                    if let TileKind::Backup(slot) = kind
+                        && cs.activity != Activity::Reading
+                    {
+                        self.backup_list(ui, cs, slot, opened);
+                    }
+                    list(self, ui, kind, Part::Bottom);
+                });
+        });
+        if let (Some(shown), TileKind::Engine(slot)) = (shown, kind) {
+            let height = shown.response.rect.height();
+            if remember_fixed_part(ui.ctx(), cs.activity, slot, height)
+                // Encore en train de s'ouvrir : la partie qui défile change de
+                // hauteur, son choix y est ramené.
+                && let Some((first, _)) = opening.filter(|_| opened)
+                && frame <= first + OPENING_MAX_FRAMES
+            {
+                ui.data_mut(|d| d.insert_temp(open_id, (first, frame)));
+            }
+        }
+    }
+}
+
+/// Dessine les étapes, reliées : en ligne si chacune a sa place, sinon l'une
+/// sous l'autre. Rend chaque étape et ce qu'on en a cliqué.
+fn place_tiles(ui: &mut Ui, cs: &ChainState, tiles: &[Tile]) -> Vec<(TileKind, Response)> {
+    let n = tiles.len();
+    let width = ui.available_width();
+    let inline = width - GAP * (n - 1) as f32 >= TILE_MIN * n as f32;
+    let running = cs.running;
+    let mut rects: Vec<Rect> = Vec::new();
+    let mut clicked: Vec<(TileKind, Response)> = Vec::new();
+    if inline {
+        // Les extrémités (appli, sortie) un peu plus étroites que les moteurs.
+        let weights: Vec<f32> = tiles
+            .iter()
+            .map(|t| match t.kind {
+                TileKind::Engine(_) if n == 3 => 2.2,
+                TileKind::Engine(_) => 1.0,
+                _ => 0.95,
+            })
+            .collect();
+        let mins: Vec<f32> = tiles.iter().map(|t| tile_min_width(ui, t)).collect();
+        let widths = shares(width - GAP * (n - 1) as f32, &weights, &mins);
+        let height = tiles
+            .iter()
+            .zip(&widths)
+            .map(|(t, &w)| tile_height(ui, t, w))
+            .fold(108.0_f32, f32::max);
+        let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let mut x = area.left();
+        for (tile, &w) in tiles.iter().zip(&widths) {
+            let rect = Rect::from_min_size(pos2(x, area.top()), vec2(w, height));
+            x += rect.width() + GAP;
+            let resp = tile_click(ui, rect, cs.activity, tile.kind);
+            let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
+            paint_tile(ui, rect, tile, resp.hovered(), open);
+            rects.push(rect);
+            clicked.push((tile.kind, resp));
+        }
+        for pair in rects.windows(2).filter(|_| cs.linked) {
+            wire(
+                ui,
+                pair[0].right_center() + vec2(1.0, 0.0),
+                pair[1].left_center() - vec2(1.0, 0.0),
+                running,
+            );
+        }
+    } else {
+        let text_x = row_text_x(ui, tiles);
+        for (i, tile) in tiles.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(8.0);
+            }
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 50.0), Sense::hover());
+            let resp = tile_click(ui, rect, cs.activity, tile.kind);
+            let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
+            paint_row(ui, rect, tile, text_x, resp.hovered(), open);
+            if let Some(prev) = rects.last().filter(|_| cs.linked) {
+                let x = rect.left() + 26.0;
+                wire(
+                    ui,
+                    pos2(x, prev.bottom() + 1.0),
+                    pos2(x, rect.top() - 1.0),
+                    running,
+                );
+            }
+            rects.push(rect);
+            clicked.push((tile.kind, resp));
+        }
+    }
+    clicked
+}
+
+/// Ce qui ne défile pas dans la liste d'un moteur (titre, recherche, réglages
+/// dessous), d'après la hauteur `shown` de la liste entière : la partie qui
+/// défile lui laisse sa place à l'image suivante, pour que tout tienne dans la
+/// fenêtre. Vrai si cela vient de changer.
+fn remember_fixed_part(ctx: &egui::Context, activity: Activity, slot: Slot, shown: f32) -> bool {
+    let id = fixed_part_id(activity, slot);
+    let scrolled: f32 = ctx.data(|d| d.get_temp(id.with("défile"))).unwrap_or(0.0);
+    let fixed = shown - scrolled;
+    let before: f32 = ctx.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let changed = (fixed - before).abs() > 1.0;
+    if changed {
+        ctx.data_mut(|d| d.insert_temp(id, fixed));
+        ctx.request_repaint();
+    }
+    changed
 }
 
 #[cfg(test)]
