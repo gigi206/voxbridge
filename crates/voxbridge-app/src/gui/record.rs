@@ -12,7 +12,7 @@ use voxbridge_media::Format;
 use super::VoxApp;
 use crate::files::documents;
 use crate::flow_text;
-use crate::i18n::tr;
+use crate::i18n::{colon, tr};
 use crate::icons;
 use crate::kit::{self, Button};
 use crate::record::{Recorder, Wanted, folder, format, mic_label, take_stem};
@@ -56,6 +56,16 @@ fn format_name(format: Format) -> String {
         Format::Opus(k) => format!("Opus {k} kbit/s"),
         Format::Mp3(k) => format!("MP3 {k} kbit/s"),
         Format::Flac => "FLAC".to_owned(),
+    }
+}
+
+/// De quoi il s'agit, puis chaque échec : à la suite s'il est seul, sinon un
+/// par ligne.
+fn errors_text(errors: &[&str]) -> String {
+    let (what, colon) = (tr!("gui_record.sound_recording"), colon());
+    match errors {
+        [one] => format!("{what}{colon}{one}"),
+        several => format!("{what}{}\n{}", colon.trim_end(), several.join("\n")),
     }
 }
 
@@ -218,11 +228,12 @@ impl VoxApp {
         };
         let text = match recorder.since() {
             Some(since) if recorder.live() > 0 => clock(since.elapsed().as_secs()),
+            _ if recorder.failing() => tr!("gui_record.nothing_is_being_recorded").to_owned(),
             _ => tr!("gui_record.waiting_for_sound").to_owned(),
         };
         ui.ctx().request_repaint_after(Duration::from_millis(500));
         let resp = kit::button(ui, icons::STOP, &text, Button::SmallStop, true)
-            .on_hover_text(tr!("gui_record.the_sound_is_being_recorded_click"));
+            .on_hover_text(tr!("gui_record.click_to_stop_the_recording"));
         if resp.clicked() {
             self.stop_recording();
         }
@@ -275,23 +286,30 @@ impl VoxApp {
     /// est : la principale et la fenêtre « Séance ». `closable` : une fois
     /// l'enregistrement fini, « Fermer » est dans le cadre.
     pub(super) fn record_errors(&mut self, ui: &mut Ui, closable: bool) {
-        let finished = self.recording.recorder.is_none() && !self.recording.errors.is_empty();
-        if closable && finished {
-            let text = self.recording.errors.join("\n");
-            let mut dismiss = false;
-            kit::callout_with(ui, pal().warn, &text, |ui| {
-                let label = tr!("gui_record.dismiss");
-                dismiss = kit::button(ui, "", label, Button::Small, true).clicked();
-            });
-            if dismiss {
-                self.recording.errors.clear();
-            }
-            return;
-        }
         let recorder = self.recording.recorder.as_ref();
         let running = recorder.map_or(&[][..], Recorder::errors);
-        for e in self.recording.errors.iter().chain(running) {
-            kit::callout(ui, pal().warn, e);
+        let errors: Vec<&str> = self
+            .recording
+            .errors
+            .iter()
+            .chain(running)
+            .map(String::as_str)
+            .collect();
+        if errors.is_empty() {
+            return;
+        }
+        let text = errors_text(&errors);
+        if !closable || recorder.is_some() {
+            kit::callout(ui, pal().warn, &text);
+            return;
+        }
+        let mut dismiss = false;
+        kit::callout_with(ui, pal().warn, &text, |ui| {
+            let label = tr!("gui_record.dismiss");
+            dismiss = kit::button(ui, "", label, Button::Small, true).clicked();
+        });
+        if dismiss {
+            self.recording.errors.clear();
         }
     }
 
@@ -463,5 +481,12 @@ mod tests {
         assert_eq!(clock(0), "0:00");
         assert_eq!(clock(187), "3:07");
         assert_eq!(clock(3729), "1:02:09");
+    }
+
+    #[test]
+    fn failures_say_what_failed() {
+        let one = errors_text(&["a.opus : accès refusé"]);
+        assert_eq!(one, "Enregistrement du son : a.opus : accès refusé");
+        assert_eq!(errors_text(&["a", "b"]), "Enregistrement du son :\na\nb");
     }
 }

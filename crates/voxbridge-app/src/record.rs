@@ -542,6 +542,12 @@ impl Recorder {
         self.tracks.len()
     }
 
+    /// Un son demandé ne s'enregistre pas : sa capture ou son écriture a
+    /// échoué.
+    pub(crate) fn failing(&self) -> bool {
+        !self.failed.is_empty()
+    }
+
     /// Depuis quand du son s'enregistre.
     pub(crate) fn since(&self) -> Option<Instant> {
         self.since
@@ -783,6 +789,7 @@ mod tests {
         recorder.follow(&fake, &[app("x")]);
         assert_eq!(fake.asked.borrow().len(), 1);
         assert_eq!(recorder.errors(), ["refus"]);
+        assert!(recorder.failing());
         assert_eq!(recorder.live(), 0);
         assert!(recorder.since().is_none());
         assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
