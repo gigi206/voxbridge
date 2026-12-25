@@ -18,6 +18,9 @@ struct Table {
     numbered: &'static [(&'static str, &'static str)],
     /// Devant un nom (« Sr. García », « av. de la Gare » ; pas « av. J.-C. »).
     named: &'static [(&'static str, &'static str)],
+    /// Partout, au milieu d'une phrase : la majuscule qui suit n'en commence
+    /// pas une autre (« p. ex. Paris », « vs. Lyon »).
+    midway: &'static [(&'static str, &'static str)],
     /// Partout.
     anywhere: &'static [(&'static str, &'static str)],
 }
@@ -33,6 +36,8 @@ fn table(language: Language) -> Table {
                 (r"[cC]hap\.", "chapitre"),
                 (r"[fF]ig\.", "figure"),
                 (r"[vV]ol\.", "volume"),
+                // « Avec Max. » : un prénom.
+                (r"Max\.", "maximum"),
             ],
             named: &[
                 (r"[aA]v\.", "avenue"),
@@ -41,17 +46,25 @@ fn table(language: Language) -> Table {
                 (r"St\.", "Saint"),
                 (r"Ste\.", "Sainte"),
             ],
-            anywhere: &[
-                // Sans point : « une bd de Tintin » est autre chose.
-                (r"\b[bB]d (\p{Lu}\p{L})", "boulevard ${1}"),
+            midway: &[
                 (r"\b(?:[pP]\.~ex|[pP]ar ex)\.", "par exemple"),
                 (r"\([eE]x\.", "(exemple,"),
                 (r"\b[cC]\.?-à-d\.", "c'est-à-dire"),
                 (r"\b[cC]f\.", "confer"),
                 (r"\b[eE]nv\.", "environ"),
-                (r"\b[mM]ax\.", "maximum"),
+                // « Rien vu de tel. »
+                (r"\b[tT]el\.~(:|\+|0\d)", "téléphone ${1}"),
+            ],
+            anywhere: &[
+                // Sans point, après un numéro ou au masculin : « la bd
+                // Astérix » est autre chose.
+                (
+                    r"(\d,? (?:(?:bis|ter),? )?|\b(?:[lL]e|[dD]u|[aA]u) )[bB]d (\p{Lu}\p{L})",
+                    "${1}boulevard ${2}",
+                ),
+                (r"\bmax\.", "maximum"),
                 (r"\b[rR][ée]f\.", "référence"),
-                (r"\b[tT][ée]l\.", "téléphone"),
+                (r"\b[tT]él\.", "téléphone"),
                 (r"\bCie\b", "Compagnie"),
                 (r"(\d~)min\.", "${1}min"),
                 (r"(\d~)pers\.", "${1}personnes"),
@@ -71,19 +84,18 @@ fn table(language: Language) -> Table {
                 (r"[pP]p\.", "pages"),
                 (r"[cC]h\.", "chapter"),
                 (r"[fF]ig\.", "figure"),
+                (r"[nN]o\.", "number"),
                 (r"[sS]ec\.", "section"),
                 (r"[vV]ol\.", "volume"),
             ],
             named: &[],
-            anywhere: &[
-                // Pas en tête de phrase : « No. 5 people came ».
-                (r"([\p{L},(]~)[nN]o\.~(\d)", "${1}number ${2}"),
+            midway: &[
                 (r"\b[aA]pprox\.", "approximately"),
                 (r"\b[eE]\.~g\.", "for example"),
                 (r"\b[iI]\.~e\.", "that is"),
                 (r"\bvs\b\.?", "versus"),
-                (r"(\d~)min\.", "${1}min"),
             ],
+            anywhere: &[(r"(\d~)min\.", "${1}min")],
         },
         Language::German => Table {
             numbered: &[
@@ -96,9 +108,10 @@ fn table(language: Language) -> Table {
                 (r"[kK]ap\.", "Kapitel"),
                 (r"[tT]el\.", "Telefon"),
                 (r"[zZ]iff\.", "Ziffer"),
+                (r"Max\.", "maximal"),
             ],
             named: &[],
-            anywhere: &[
+            midway: &[
                 (r"\b[bB]spw\.", "beispielsweise"),
                 (r"\b[bB]zw\.", "beziehungsweise"),
                 (r"\b[cC]a\.", "circa"),
@@ -107,13 +120,15 @@ fn table(language: Language) -> Table {
                 (r"\b[gG]gf\.", "gegebenenfalls"),
                 (r"\b[iI]\.~d\.~R\.", "in der Regel"),
                 (r"\b[iI]nkl\.", "inklusive"),
-                (r"\b[mM]ax\.", "maximal"),
                 (r"\b[mM]ind\.", "mindestens"),
-                (r"\b[uU]\.~a\.", "unter anderem"),
-                (r"\b[uU]sw\b\.?", "und so weiter"),
                 (r"\b[vV]gl\.", "vergleiche"),
                 (r"\b[zZ]\.~B\.", "zum Beispiel"),
                 (r"\b[zZ]\.~Hd\.", "zu Händen"),
+            ],
+            anywhere: &[
+                (r"\bmax\.", "maximal"),
+                (r"\b[uU]\.~a\.", "unter anderem"),
+                (r"\b[uU]sw\b\.?", "und so weiter"),
                 (r"\b[vV]\.~Chr\.", "vor Christus"),
                 (r"\b[nN]\.~Chr\.", "nach Christus"),
                 (r"(\p{Ll})str\.~(\d)", "${1}straße ${2}"),
@@ -128,7 +143,8 @@ fn table(language: Language) -> Table {
         },
         Language::Spanish => Table {
             numbered: &[
-                (r"(?:[nN]\.?[ºo°]|[nN]úm\.)", "número"),
+                // Pas « no 2 veces ».
+                (r"(?:[nN](?:\.?[º°]|\.o)|[nN]úm\.)", "número"),
                 (r"[pP](?:ág)?\.", "página"),
                 (r"[pP]ágs\.", "páginas"),
                 (r"[aA]rt\.", "artículo"),
@@ -146,10 +162,12 @@ fn table(language: Language) -> Table {
                 (r"Dra\.", "doctora"),
                 (r"[aA]vda\.", "avenida"),
             ],
-            anywhere: &[
+            midway: &[
                 (r"\b[aA]prox\.", "aproximadamente"),
-                (r"\b[mM]áx\.", "máximo"),
                 (r"\b[pP]\.~ej\.", "por ejemplo"),
+            ],
+            anywhere: &[
+                (r"\b[mM]áx\.", "máximo"),
                 (r"\bEE\.~UU\b\.?", "Estados Unidos"),
                 (r"\ba\.~C\.", "antes de Cristo"),
                 (r"\bd\.~C\.", "después de Cristo"),
@@ -173,15 +191,18 @@ fn table(language: Language) -> Table {
                 (r"[sS]ig\.ra", "signora"),
                 (r"[dD]ott\.", "dottor"),
                 (r"[dD]ott\.ssa", "dottoressa"),
+                (r"[pP]rof\.ssa", "professoressa"),
                 (r"[pP]rof\.", "professor"),
                 (r"[aA]vv\.", "avvocato"),
                 (r"[iI]ng\.", "ingegner"),
             ],
-            anywhere: &[
+            midway: &[
                 (r"\b[cC]a\.", "circa"),
-                (r"\b[eE]cc\.", "eccetera"),
                 (r"\b([aA]d|[pP]er) es\.", "${1} esempio"),
                 (r"\b[pP]\.~es\.", "per esempio"),
+            ],
+            anywhere: &[
+                (r"\b[eE]cc\.", "eccetera"),
                 (r"\ba\.~C\.", "avanti Cristo"),
                 (r"\bd\.~C\.", "dopo Cristo"),
                 (r"(\d~)min\.", "${1}min"),
@@ -189,7 +210,8 @@ fn table(language: Language) -> Table {
         },
         Language::Portuguese => Table {
             numbered: &[
-                (r"[nN]\.?[ºo°]", "número"),
+                // Pas « no 1º semestre ».
+                (r"[nN](?:\.?[º°]|\.o)", "número"),
                 (r"[pP](?:ág)?\.", "página"),
                 (r"[pP]ágs\.", "páginas"),
                 (r"[aA]rt\.", "artigo"),
@@ -208,10 +230,12 @@ fn table(language: Language) -> Table {
                 (r"Profa\.", "professora"),
                 (r"[aA]v\.", "avenida"),
             ],
-            anywhere: &[
+            midway: &[
                 (r"\b[aA]prox\.", "aproximadamente"),
-                (r"\b[mM]áx\.", "máximo"),
                 (r"\b[pP]\.~ex\.", "por exemplo"),
+            ],
+            anywhere: &[
+                (r"\b[mM]áx\.", "máximo"),
                 (r"\ba\.~C\.", "antes de Cristo"),
                 (r"\bd\.~C\.", "depois de Cristo"),
                 (r"\b[eE]tc\.", "et cetera"),
@@ -226,21 +250,24 @@ fn table(language: Language) -> Table {
                 (r"[aA]rt\.", "artikel"),
                 (r"[hH]fst\.", "hoofdstuk"),
                 (r"[tT]el\.", "telefoon"),
+                (r"Max\.", "maximaal"),
             ],
             named: &[
                 (r"[dD]hr\.", "de heer"),
                 (r"(?:[mM]evr|[mM]w)\.", "mevrouw"),
             ],
-            anywhere: &[
+            midway: &[
                 (r"\b[bB](?:ij)?v\.", "bijvoorbeeld"),
                 (r"\b[cC]a\.", "circa"),
                 (r"\b[dD]\.~w\.~z\.", "dat wil zeggen"),
-                (r"\b[eE]nz\.", "enzovoort"),
                 (r"\b[eE]xcl\.", "exclusief"),
                 (r"\b[iI]ncl\.", "inclusief"),
                 (r"\b[mM]\.~a\.~w\.", "met andere woorden"),
-                (r"\b[mM]ax\.", "maximaal"),
                 (r"\b[oO]\.~a\.", "onder andere"),
+            ],
+            anywhere: &[
+                (r"\b[eE]nz\.", "enzovoort"),
+                (r"\bmax\.", "maximaal"),
                 (r"\bt/m\b", "tot en met"),
                 (r"\b[vV]\.~Chr\.", "voor Christus"),
                 (r"\b[nN]\.~Chr\.", "na Christus"),
@@ -250,20 +277,37 @@ fn table(language: Language) -> Table {
     }
 }
 
-static PATTERNS: LazyLock<HashMap<Language, Vec<(Regex, String)>>> = LazyLock::new(|| {
+/// Une abréviation et ce qui la remplace.
+struct Rule {
+    short: Regex,
+    word: String,
+    /// Elle ne finit pas une phrase ([`Table::midway`]).
+    midway: bool,
+}
+
+static RULES: LazyLock<HashMap<Language, Vec<Rule>>> = LazyLock::new(|| {
     let of = |language| {
         let table = table(language);
         let before = |next: &'static str| {
-            move |(short, word): &(&str, &str)| {
-                let pattern = rules::pattern(&format!(r"\b{short}~({next})"), "");
-                (pattern, format!("{word} ${{1}}"))
+            move |(short, word): &(&str, &str)| Rule {
+                short: rules::pattern(&format!(r"\b{short}{next}"), ""),
+                word: format!("{word} ${{1}}${{2}}"),
+                midway: false,
             }
         };
-        let anywhere = |(short, word): &(&str, &str)| (rules::pattern(short, ""), (*word).into());
+        let alone = |midway| {
+            move |(short, word): &(&str, &str)| Rule {
+                short: rules::pattern(short, ""),
+                word: (*word).into(),
+                midway,
+            }
+        };
         (table.numbered.iter())
-            .map(before(r"\d|[IVXL]+\b"))
-            .chain(table.named.iter().map(before(r"\p{L}{2}")))
-            .chain(table.anywhere.iter().map(anywhere))
+            .map(before(r"~(?:(\d)|([IVXL]+)\b)"))
+            // Collé, un nom a sa majuscule : « Sig.ra » est un autre abrégé.
+            .chain((table.named.iter()).map(before(r"(?:[^\S\r\n](\p{L}{2})|(\p{Lu}\p{L}))")))
+            .chain(table.midway.iter().map(alone(true)))
+            .chain(table.anywhere.iter().map(alone(false)))
             .collect()
     };
     Language::ALL.map(|l| (l, of(l))).into()
@@ -273,19 +317,26 @@ static PATTERNS: LazyLock<HashMap<Language, Vec<(Regex, String)>>> = LazyLock::n
 /// phrase.
 pub(crate) fn in_full(text: &str, language: Language) -> String {
     let mut s = text.to_owned();
-    for (re, word) in PATTERNS.get(&language).into_iter().flatten() {
-        if !re.is_match(&s) {
+    for rule in RULES.get(&language).into_iter().flatten() {
+        if !rule.short.is_match(&s) {
             continue;
         }
-        s = replace(re, &s, |c, after| {
-            // « die U.S. 10-Jahre-Rendite » : la fin d'un sigle.
-            let start = c.get(0).map_or(0, |m| m.start());
-            if s[..start].ends_with('.') && c[0].starts_with(char::is_alphabetic) {
+        s = replace(&rule.short, &s, |c, after| {
+            let before = &s[..c.get(0).map_or(0, |m| m.start())];
+            if another_word(language, &c[0], before, after) {
                 return c[0].to_owned();
             }
             let mut said = String::new();
-            c.expand(word, &mut said);
-            if c[0].ends_with('.') && ends_sentence(after, language) {
+            c.expand(&rule.word, &mut said);
+            // « 30 env. Le reste », « 100 € excl. Dat » : après son nombre,
+            // elle peut finir.
+            let counted = |c: char| c.is_ascii_digit() || "€$£¥%".contains(c);
+            let midway = rule.midway && !before.trim_end().ends_with(counted);
+            let ends = match midway {
+                true => after.trim_start().is_empty(),
+                false => ends_sentence(after, language),
+            };
+            if c[0].ends_with('.') && ends {
                 said.push('.');
             }
             said
@@ -293,6 +344,58 @@ pub(crate) fn in_full(text: &str, language: Language) -> String {
     }
     s
 }
+
+/// `found`, entre `before` et `after`, n'est pas l'abréviation : une adresse,
+/// des initiales, un mot que son point finit.
+fn another_word(language: Language, found: &str, before: &str, after: &str) -> bool {
+    // « max.dupont@… », « ca.wikipedia.org ».
+    let glued = after.split(char::is_whitespace).next().unwrap_or_default();
+    if glued.contains('@') || found.ends_with('.') && glued.starts_with(char::is_alphabetic) {
+        return true;
+    }
+    // « die U.S. 10-Jahre-Rendite » : la fin d'un sigle.
+    if before.ends_with('.') && found.starts_with(char::is_alphabetic) {
+        return true;
+    }
+    // « P. I. Tchaïkovski » : des initiales.
+    let (short, next) = found.split_once('.').unwrap_or((found, ""));
+    let initials = short.len() == 1 && ["I", "V", "X", "L"].contains(&next.trim_start());
+    if initials && after.starts_with('.') {
+        return true;
+    }
+    let word = before.trim_end().rsplit([' ', '\u{a0}', '(']).next();
+    let word = word.unwrap_or_default();
+    match (language, &*short.to_lowercase()) {
+        // « Martin et al. 2020 ».
+        (Language::French, "al") => word == "et",
+        // « Un vol. 3 personnes arrêtées. »
+        (Language::French, "vol") => ["un", "Un", "ce", "Ce", "en", "En", "de"].contains(&word),
+        // « 52 av. JC ».
+        (Language::French, "av") => {
+            let next = format!("{}{after}", next.trim_start());
+            ["JC", "ji-cé", "Jésus"].iter().any(|c| next.starts_with(c))
+        }
+        // « The answer is no. 5 people came. », « No. 5 people came. »
+        (Language::English, "no") => {
+            word.is_empty()
+                || word.ends_with(['.', '!', '?', ':'])
+                || short == "no" && BEFORE_A_REFUSAL.contains(&&*word.to_lowercase())
+        }
+        // « In 5 sec. 3 people left. »
+        (Language::English, "sec") => word.ends_with(|c: char| c.is_ascii_digit()),
+        // « Thomas S. 12 Jahre alt. »
+        (Language::German, "s") => {
+            let years = after.trim_start_matches(|c: char| c.is_ascii_digit());
+            years.starts_with(" Jahre") && word.starts_with(char::is_uppercase)
+        }
+        _ => false,
+    }
+}
+
+/// « The answer is no. »
+const BEFORE_A_REFUSAL: [&str; 12] = [
+    "answer", "answered", "are", "be", "is", "or", "replied", "said", "say", "says", "still", "was",
+];
 
 #[cfg(test)]
 mod tests {

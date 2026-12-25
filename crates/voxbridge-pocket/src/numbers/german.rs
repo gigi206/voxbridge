@@ -130,6 +130,11 @@ const UNITS_OF_MEASURE: &[Unit] = &[
     ("km²", "Quadratkilometer", "Quadratkilometer"),
     ("m²", "Quadratmeter", "Quadratmeter"),
     ("m³", "Kubikmeter", "Kubikmeter"),
+    ("cm²", "Quadratzentimeter", "Quadratzentimeter"),
+    ("mm²", "Quadratmillimeter", "Quadratmillimeter"),
+    ("km³", "Kubikkilometer", "Kubikkilometer"),
+    ("cm³", "Kubikzentimeter", "Kubikzentimeter"),
+    ("mm³", "Kubikmillimeter", "Kubikmillimeter"),
     ("km", "Kilometer", "Kilometer"),
     ("m", "Meter", "Meter"),
     ("cm", "Zentimeter", "Zentimeter"),
@@ -172,17 +177,7 @@ pub(super) static GERMAN: Tongue = Tongue {
         "Tag",
         "Monat",
         "Jahr",
-        "Meter",
-        "Kilometer",
-        "Kilo",
         "Kilogramm",
-        "Quadratkilometer",
-        "Quadratmeter",
-        "Kubikmeter",
-        "Zentimeter",
-        "Millimeter",
-        "Gramm",
-        "Liter",
     ],
     female: &[
         "Million",
@@ -231,6 +226,7 @@ pub(super) static GERMAN: Tongue = Tongue {
         "Fünftel", "Sechstel", "Siebtel", "Achtel", "Neuntel", "Zehntel",
     ],
     several_parts: str::to_owned,
+    da_means_of: false,
     units: UNITS_OF_MEASURE,
     address: ("Punkt", "at"),
     months: [
@@ -249,14 +245,65 @@ pub(super) static GERMAN: Tongue = Tongue {
     ],
 };
 
-/// « Ludwig XIV. » : « der Vierzehnte ».
-pub(super) fn reign(n: u64, female: bool) -> String {
-    let ordinal = day(n);
-    // « vierzehnten » : le nominatif, avec sa majuscule.
-    let mut letters = ordinal[..ordinal.len() - 1].chars();
+/// Cas d'un souverain, que son nombre suit.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Case {
+    Nominative,
+    Accusative,
+    Dative,
+    Genitive,
+}
+
+/// Le cas que demande la fin de `before`, un titre passé (« unter König »).
+pub(super) fn case_after(before: &str) -> Case {
+    const TITLES: [&str; 7] = [
+        "Herzog", "Kaiser", "Kaiserin", "König", "Königin", "Papst", "Zar",
+    ];
+    let mut words = before.split_whitespace().rev();
+    let word = words.find(|w| !TITLES.contains(w)).unwrap_or_default();
+    match &*word.to_lowercase() {
+        "aus" | "bei" | "mit" | "nach" | "neben" | "seit" | "unter" | "von" | "vor" | "zu"
+        | "zwischen" => Case::Dative,
+        "durch" | "für" | "gegen" | "ohne" | "um" | "über" => Case::Accusative,
+        _ => Case::Nominative,
+    }
+}
+
+/// « Ludwig XIV. » : « der Vierzehnte » ; « unter Ludwig XIV. » : « dem
+/// Vierzehnten ».
+pub(super) fn reign(n: u64, female: bool, case: Case) -> String {
+    let article = match (case, female) {
+        (Case::Nominative, false) | (Case::Dative | Case::Genitive, true) => "der",
+        (Case::Nominative | Case::Accusative, true) => "die",
+        (Case::Accusative, false) => "den",
+        (Case::Dative, false) => "dem",
+        (Case::Genitive, false) => "des",
+    };
+    let mut ordinal = day(n);
+    if case == Case::Nominative || case == Case::Accusative && female {
+        ordinal.pop();
+    }
+    let mut letters = ordinal.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     let name: String = first.chain(letters).collect();
-    format!("{} {name}", if female { "die" } else { "der" })
+    format!("{article} {name}")
+}
+
+/// Le rang d'un nom, accordé avec son article : « das dritte Reich », « im
+/// zweiten Weltkrieg », « der zweiten Liga ».
+pub(super) fn rank(article: &str, n: u64, noun: &str) -> String {
+    let mut ordinal = day(n);
+    let feminine = [
+        "ung", "heit", "keit", "schaft", "tion", "iga", "sse", "ode", "ik",
+    ];
+    let nominative = match &*article.to_lowercase() {
+        "der" => !feminine.iter().any(|end| noun.ends_with(end)),
+        article => ["das", "die", "ins", "ans"].contains(&article),
+    };
+    if nominative {
+        ordinal.pop();
+    }
+    ordinal
 }
 
 /// Noms devant lesquels « 3. » est un ordinal, avec les mois : ceux dont le
@@ -301,7 +348,7 @@ static SHORT_DATE: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4}\b|\d\d\b)?", ""));
 
 /// Mots qui annoncent une date.
-const BEFORE_A_DATE: [&str; 44] = [
+const BEFORE_A_DATE: [&str; 54] = [
     "ab",
     "abgabe",
     "abreise",
@@ -343,9 +390,25 @@ const BEFORE_A_DATE: [&str; 44] = [
     "tag",
     "vom",
     "weihnachten",
+    "treffen",
+    "ankunft",
+    "konzert",
+    "hochzeit",
+    "premiere",
+    "prüfung",
+    "sitzung",
+    "feier",
+    "eröffnung",
+    "rückkehr",
     "zeitraum",
     "zum",
     "übermorgen",
+];
+
+/// Majuscules de début de phrase, qui ne sont pas des noms : « Zu 3.2. wird
+/// nichts beschlossen ».
+const OPENING: [&str; 12] = [
+    "Aus", "Bei", "Da", "Die", "Es", "Für", "In", "Mit", "Nach", "Und", "Wie", "Zu",
 ];
 
 /// « Mo., 24.12. » ; sans ponctuation, « so » et « do » sont d'autres mots.
@@ -353,7 +416,7 @@ const DAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 
 /// Mots après lesquels vient un numéro, un renvoi ou une heure, même au-delà
 /// du douze (« Kapitel 13.2. », « um 15.10. »).
-const BEFORE_A_NUMBER: [&str; 25] = [
+const BEFORE_A_NUMBER: [&str; 30] = [
     "abbildung",
     "absatz",
     "abschnitt",
@@ -367,10 +430,13 @@ const BEFORE_A_NUMBER: [&str; 25] = [
     "in",
     "kapitel",
     "laut",
+    "note",
     "nummer",
+    "paragraf",
     "punkt",
     "punkte",
     "seite",
+    "satz",
     "siehe",
     "tabelle",
     "teil",
@@ -378,7 +444,9 @@ const BEFORE_A_NUMBER: [&str; 25] = [
     "unter",
     "vergleiche",
     "version",
+    "vertrag",
     "ziffer",
+    "ziffern",
 ];
 
 /// Le premier de deux jours juste avant (« am 3. und »).
@@ -407,7 +475,12 @@ fn ordinal(digits: &str) -> String {
 
 /// Ordinaux et dates sans année.
 pub(super) fn in_full(text: &str) -> String {
-    let text = short_dates(text);
+    let text = IN_ONE.replace_all(text, |c: &Captures| {
+        let one = if c.get(2).is_some() { "einer" } else { "einem" };
+        let noun = c.get(2).or(c.get(3)).map_or("", |m| m.as_str());
+        format!("{} {one} {noun}", &c[1])
+    });
+    let text = short_dates(&text);
     replace(&ORDINAL, &text, |c, after| {
         let article = c.get(1).map(|m| m.as_str());
         let (noun, month) = match (c.get(5), c.get(6)) {
@@ -562,10 +635,18 @@ fn reads(text: &str, c: &Captures, linked: bool) -> Reads {
         return Reads::Date;
     }
     let day: u8 = c[1].parse().unwrap_or(0);
+    let next = after.trim_start();
+    // « Konzert 3.7. in Berlin », « Ankunft 5.6., Abreise 8.6. » : au milieu
+    // d'une phrase, après un nom, le point est celui d'une date.
+    let inside =
+        after.starts_with(',') || next.len() < after.len() && next.starts_with(char::is_lowercase);
+    let noun = bare == word && bare.starts_with(char::is_uppercase);
+    if inside && noun && !linked && !OPENING.contains(&bare) {
+        return Reads::Date;
+    }
     if day <= 12 {
         return Reads::Unsure;
     }
-    let next = after.trim_start();
     let title = before.trim_end().is_empty() || word.ends_with(['.', '!', '?']);
     let date = if title && next.starts_with(char::is_uppercase) {
         // « 13.2. Haftung » : un titre ; « 24.12. Heiligabend » : une date.
@@ -578,6 +659,14 @@ fn reads(text: &str, c: &Captures, linked: bool) -> Reads {
     };
     if date { Reads::Date } else { Reads::Unsure }
 }
+
+/// « In 1 Stunde », « seit 1 Jahr » : au datif.
+static IN_ONE: LazyLock<Regex> = LazyLock::new(|| {
+    rules::pattern(
+        r"(?i)\b(in|nach|vor|seit|mit|von|binnen|innerhalb von) 1 (?:(Stunde|Minute|Sekunde|Woche)|(Tag|Monat|Jahr))\b",
+        "",
+    )
+});
 
 #[cfg(test)]
 mod tests {

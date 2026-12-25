@@ -90,6 +90,8 @@ struct Tongue {
     /// pluriel.
     parts: [&'static str; 6],
     several_parts: fn(&str) -> String,
+    /// « 3/5 da população ».
+    da_means_of: bool,
     units: &'static [Unit],
     /// « . » et « @ » d'une adresse.
     address: (&'static str, &'static str),
@@ -190,6 +192,15 @@ fn is_one(s: &str) -> bool {
     s == "1"
 }
 
+/// `noun` commence le nom d'une unité (« gigahercio », « giga-hertz ») ; les
+/// féminines sont dans [`Tongue::female`].
+fn is_unit(t: &Tongue, noun: &str) -> bool {
+    let named = |name: &str| name.split([' ', '-']).next() == Some(noun);
+    t.units
+        .iter()
+        .any(|(_, one, many)| named(one) || named(many))
+}
+
 type Rule = (
     Regex,
     Box<dyn Fn(&Tongue, &Captures) -> String + Send + Sync>,
@@ -227,8 +238,13 @@ fn before_noun(t: &Tongue, s: &str, female: bool) -> String {
         .unwrap_or_else(|| number(t, s))
 }
 
-/// « 3/5 » : « tres quintos » ; rien si ce n'en est pas une partie.
-fn part_of_a_whole(t: &Tongue, part: &str, whole: &str) -> Option<String> {
+/// « 3/5 », suivi de `of` : « tres quintos » ; rien si ce n'en est pas une
+/// partie.
+fn part_of_a_whole(t: &Tongue, part: &str, whole: &str, of: &str) -> Option<String> {
+    // « il 3/5 da Milano », « el 3/5 da comienzo » : une date.
+    if rules::first_word(of) == "da" && !t.da_means_of {
+        return None;
+    }
     let (part, whole): (u64, usize) = (part.parse().ok()?, whole.parse().ok()?);
     let name = t.parts.get(whole.checked_sub(5)?)?;
     match part {
@@ -397,7 +413,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(
             &format!(r"(^|[^\d/\p{{L}}])([1-9])/([5-9]|10)\b({})", rules::OF_THE),
             |t, c| {
-                part_of_a_whole(t, &c[2], &c[3])
+                part_of_a_whole(t, &c[2], &c[3], &c[4])
                     .map_or_else(|| c[0].into(), |part| format!("{}{part}{}", &c[1], &c[4]))
             },
         ),
@@ -489,7 +505,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"\b<N>~(\p{L}+)\b", |t, c| {
             let noun = &c[2];
             let female = t.female.contains(&noun);
-            if female || t.male.contains(&noun) {
+            if female || t.male.contains(&noun) || is_unit(t, noun) {
                 let count = before_noun(t, &c[1], female);
                 // « un'ora ».
                 if count == "una" && t.elides && noun.starts_with(['a', 'e', 'i', 'o', 'u']) {

@@ -88,7 +88,11 @@ static LABEL: LazyLock<Regex> =
 
 /// « 5,- € », « 5,-- » : le tiret tient lieu de centimes.
 static PRICE_DASH: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r"(\d),[-–—]{1,2}($|[^\d\p{L}])", ""));
+    LazyLock::new(|| rules::pattern(r"(\d),[-–—]{1,2}($|[^\d\p{L}–—-])", ""));
+
+/// « 0x1F » : ni « 0 par 1 », ni « 0 fois 1 ». Le même signe muet y sépare le
+/// zéro du reste.
+static HEXADECIMAL: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"\b0x(\d)", ""));
 
 /// Texte sur une ligne, sans signe inconnu du modèle (ni chiffre, sauf en
 /// anglais).
@@ -97,6 +101,7 @@ fn readable(text: &str, language: Language) -> String {
     for line in lines(&signs::plain(text)) {
         let line = LABEL.replace_all(&line, "${1}\u{2060}${2}${3}");
         let line = PRICE_DASH.replace_all(&line, "${1}${2}");
+        let line = HEXADECIMAL.replace_all(&line, "0\u{2060}x${1}");
         let line = capitals(&line, language);
         let line = abbreviations::in_full(&line, language);
         let line = signs::in_words(&line, language);

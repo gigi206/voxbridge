@@ -60,7 +60,7 @@ pub(crate) fn day_month<'a>(day: &str, month: &str, months: &[&'a str]) -> Optio
 
 /// Ce qui suit une partie d'un tout (« 3/5 des voix », « 1/8 der Stimmen »),
 /// toutes langues confondues ; pas « de cada año », qui suit une date.
-pub(crate) const OF_THE: &str = r" (?:d(?:es|u|er|el|e (?:la|los|las|sus?|leurs?|ses|nos))\b|de l['’]|dell(?:[aoe]\b|['’])|dei\b|degli\b|d[oa]s?\b|aller\b|vom\b|von den\b|van (?:de|het|alle|onze?)\b)";
+pub(crate) const OF_THE: &str = r" (?:d(?:es|u|er|el|e (?:la|los|las|sus?|leurs?|ses|nos))\b|de l['’]|dell(?:[aoe]\b|['’])|dei\b|degli\b|do\b|d[oa]s \p{L}|da\b|aller\b|vom\b|von den\b|van (?:de|het|alle|onze?)\b)";
 
 /// « 1/2 », « 2/3 »… : la fraction en un seul signe.
 pub(crate) fn fraction(part: &str, whole: &str) -> Option<char> {
@@ -155,6 +155,38 @@ const DUTCH_OPENERS: [&str; 49] = [
     "Ondanks", "Sinds", "Tijdens", "Toch", "Vandaag", "Volgens", "Waar", "Wie", "Zij", "Zo",
 ];
 
+/// Les mêmes en espagnol, en italien et en portugais, où un nom propre a aussi
+/// sa majuscule (« Luis V. López », « reinó Carlos V. Después… »).
+const SPANISH_OPENERS: [&str; 36] = [
+    "Al", "Ante", "Aunque", "Como", "Con", "Cuando", "De", "Del", "Desde", "Después", "Durante",
+    "El", "Ella", "En", "Entonces", "Era", "Este", "Esta", "Fue", "Hoy", "La", "Las", "Los",
+    "Luego", "Más", "No", "Para", "Pero", "Por", "Se", "Su", "Sus", "Tras", "Un", "Una", "Y",
+];
+const ITALIAN_OPENERS: [&str; 36] = [
+    "Al", "Alla", "Anche", "Che", "Come", "Con", "Da", "Di", "Dopo", "Durante", "E", "Era", "Fu",
+    "Gli", "I", "Il", "In", "La", "Le", "Lo", "Ma", "Nel", "Nella", "Non", "Oggi", "Per", "Poi",
+    "Quando", "Questa", "Questo", "Si", "Sua", "Suo", "Tra", "Un", "Una",
+];
+const PORTUGUESE_OPENERS: [&str; 36] = [
+    "A", "Ao", "Após", "As", "Com", "Como", "Da", "De", "Depois", "Desde", "Do", "Durante", "E",
+    "Ela", "Ele", "Em", "Então", "Era", "Esta", "Este", "Foi", "Hoje", "Mas", "Na", "No", "Não",
+    "O", "Os", "Para", "Por", "Quando", "Se", "Seu", "Sua", "Um", "Uma",
+];
+
+/// `word`, une majuscule en tête, commence souvent une phrase : ce n'est pas
+/// un nom propre.
+pub(crate) fn opens_a_sentence(word: &str, language: Language) -> bool {
+    let openers: &[&str] = match language {
+        Language::German => &GERMAN_OPENERS,
+        Language::Dutch => &DUTCH_OPENERS,
+        Language::Spanish => &SPANISH_OPENERS,
+        Language::Italian => &ITALIAN_OPENERS,
+        Language::Portuguese => &PORTUGUESE_OPENERS,
+        Language::French | Language::English => &[],
+    };
+    openers.contains(&word)
+}
+
 /// Le point d'un abrégé, suivi de `after`, finit aussi la phrase.
 pub(crate) fn ends_sentence(after: &str, language: Language) -> bool {
     let next = after.trim_start();
@@ -166,8 +198,7 @@ pub(crate) fn ends_sentence(after: &str, language: Language) -> bool {
     }
     let word = first_word(next);
     match language {
-        Language::German => GERMAN_OPENERS.contains(&word),
-        Language::Dutch => DUTCH_OPENERS.contains(&word),
+        Language::German | Language::Dutch => opens_a_sentence(word, language),
         // « 5 mln. Euro ».
         _ => word.starts_with(char::is_uppercase) && !["Euro", "Dollari"].contains(&word),
     }

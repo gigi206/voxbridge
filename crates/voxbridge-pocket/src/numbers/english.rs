@@ -6,7 +6,9 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use super::Unit;
 use super::abbreviated::Units;
+use crate::Language;
 use crate::rules::{self, apart, first_word, replace};
 
 /// Montant anglais : le nombre, puis son échelle écrite (« million ») ou
@@ -70,19 +72,25 @@ static ENGLISH_SIGNS: LazyLock<[(Regex, &str); 17]> = LazyLock::new(|| {
 /// Unités : « ² » et « / » se perdraient. Les lettres seules (« 5 m ») disent
 /// aussi autre chose.
 static UNITS: LazyLock<Units> = LazyLock::new(|| {
-    Units::new(&[
+    let units: &[Unit] = &[
         ("km/h", "kilometer per hour", "kilometers per hour"),
         ("m/s", "meter per second", "meters per second"),
         ("km²", "square kilometer", "square kilometers"),
         ("m²", "square meter", "square meters"),
         ("m³", "cubic meter", "cubic meters"),
+        ("cm²", "square centimeter", "square centimeters"),
+        ("mm²", "square millimeter", "square millimeters"),
+        ("km³", "cubic kilometer", "cubic kilometers"),
+        ("cm³", "cubic centimeter", "cubic centimeters"),
+        ("mm³", "cubic millimeter", "cubic millimeters"),
         ("km", "kilometer", "kilometers"),
         ("cm", "centimeter", "centimeters"),
         ("mm", "millimeter", "millimeters"),
         ("kg", "kilogram", "kilograms"),
         ("ml", "milliliter", "milliliters"),
         ("min", "minute", "minutes"),
-    ])
+    ];
+    Units::new(units, Language::English)
 });
 
 /// « 3/5 of » : « three fifths of » ; les autres fractions ont leur signe.
@@ -99,21 +107,39 @@ fn part(c: &Captures) -> Option<String> {
     })
 }
 
-/// « 9.58 s », « 5 l » : l'espace distingue l'unité de « the 90s ».
-static LETTERS: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r"\b(\d[\d,.]*)[ \u{a0}\u{202f}]([shl])\b(['’-]\p{L})?", ""));
+/// « 9.58 s », « 5 l » : l'espace distingue l'unité de « the 90s ». L'article
+/// d'abord, s'il y en a un.
+static LETTERS: LazyLock<Regex> = LazyLock::new(|| {
+    rules::pattern(
+        r"(\b(?:[aA]n?|[tT]he|[tT]his|[eE]very) )?\b(\d[\d,.]*)[ \u{a0}\u{202f}]([shl])\b(['’-]\p{L})?",
+        "",
+    )
+});
 
-fn letter_unit(c: &Captures) -> String {
-    let name = match &c[2] {
+/// Ce qui suit une durée au pluriel, même après un article ; un autre nom la
+/// porte (« a 5 h drive » : « a 5 hour drive »).
+const AFTER_A_LENGTH: [&str; 14] = [
+    "after", "and", "are", "at", "before", "for", "from", "in", "it", "of", "on", "or", "to",
+    "were",
+];
+
+fn letter_unit(c: &Captures, after: &str) -> String {
+    if c.get(4).is_some() {
+        return c[0].to_owned();
+    }
+    let next = first_word(after);
+    let carried = c.get(1).is_some()
+        && after.starts_with(' ')
+        && next.starts_with(char::is_lowercase)
+        && !AFTER_A_LENGTH.contains(&next);
+    let name = match &c[3] {
         "s" => "second",
         "h" => "hour",
         _ => "liter",
     };
-    match c.get(3) {
-        Some(_) => c[0].to_owned(),
-        None if &c[1] == "1" => format!("1 {name}"),
-        None => format!("{} {name}s", &c[1]),
-    }
+    let article = c.get(1).map_or("", |m| m.as_str());
+    let plural = if carried || &c[2] == "1" { "" } else { "s" };
+    format!("{article}{} {name}{plural}", &c[2])
 }
 
 /// « €5bn » → « 5 billion euros » ; `amount` : groupe du nombre, suivi des
@@ -159,7 +185,7 @@ pub(crate) fn english(text: &str) -> String {
     signs = replace(&PARTS, &signs, |c, _| {
         part(c).unwrap_or_else(|| c[0].into())
     });
-    signs = replace(&LETTERS, &signs, |c, _| letter_unit(c));
+    signs = replace(&LETTERS, &signs, letter_unit);
     for (re, said) in &*ENGLISH_SIGNS {
         signs = re.replace_all(&signs, *said).into_owned();
     }

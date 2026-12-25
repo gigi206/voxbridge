@@ -66,8 +66,58 @@ static HOURS: LazyLock<Regex> =
 /// « all'1 » : une heure. « Dall'1 al 5 maggio » : non.
 static ONE_O_CLOCK: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"\b([aA]ll)['’]1\b", ""));
 
+/// Ce qui suit « all'1 » quand ce n'est pas une heure : « all'1% »,
+/// « all'1,5 », « all'1-0 », « all'1:30 » (sa règle la lit).
+static NOT_AN_HOUR: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"^(?:~%|[.,:/–-]\d|~per (?:cento|mille)\b)", ""));
+
+/// « l'1 maggio » : « il primo maggio » ; l'article et la préposition qu'il
+/// a, puis le mois.
+static FIRST_OF_THE_MONTH: LazyLock<Regex> = LazyLock::new(|| {
+    let months = tongue(Language::Italian).months.join("|");
+    rules::pattern(
+        &format!(r"\b(?:([lL])|([dD]e|[aA]|[dD]a|[nN]e|[sS]u)ll)['’]1[º°]? ({months})\b"),
+        "",
+    )
+});
+
 /// « 50 m2 » : écrit « 50 m² ».
-static POWERS: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(\d~|/)(k?m)([23])\b", ""));
+static POWERS: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(\d~|/)([kcm]?m)([23])\b", ""));
+
+/// « el precio por m² » : l'unité seule, pas la fin de « cm² ».
+static ALONE: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(^|[^\p{L}])([kcm]?m[²³])", ""));
+
+/// « ha », suivi de `after`, compte des hectares ; sinon, le verbe avoir
+/// (« El artículo 5 ha cambiado », « Nel 2024 ha vinto »).
+fn counts_hectares(after: &str) -> bool {
+    let mut words = after.split_whitespace();
+    let Some(next) = words
+        .next()
+        .filter(|_| after.starts_with(char::is_whitespace))
+    else {
+        return true;
+    };
+    let then = words.next().unwrap_or_default();
+    let then = then.trim_end_matches(|c: char| !c.is_alphabetic());
+    match next {
+        // « ha de cambiar », mais « 5 ha de olivar ».
+        "de" => {
+            let verb = ["ar", "er", "ir", "se"]
+                .iter()
+                .any(|end| then.ends_with(end));
+            !verb || ["olivar", "palmar", "pinar"].contains(&then)
+        }
+        // « ha di nuovo vinto ».
+        "di" => ![
+            "certo", "fatto", "meglio", "nuovo", "più", "recente", "solito",
+        ]
+        .contains(&then),
+        "aprox." | "circa" | "con" | "e" | "en" | "in" | "o" | "para" | "per" | "totales"
+        | "totali" | "y" => true,
+        next if next.starts_with("cultivad") || next.starts_with("coltivat") => true,
+        next => !next.starts_with(char::is_alphanumeric),
+    }
+}
 
 /// « 100 km/hora » : écrit « 100 km/h ».
 static SPEEDS: LazyLock<Regex> =
@@ -83,16 +133,19 @@ pub(super) struct Units {
     units: &'static [Unit],
     price: Regex,
     measure: Regex,
+    /// « ha » y est aussi un verbe (espagnol, italien).
+    has: bool,
 }
 
 impl Units {
-    pub(super) fn new(units: &'static [Unit]) -> Self {
+    pub(super) fn new(units: &'static [Unit], language: Language) -> Self {
         // Les plus longues d'abord : « km/h » avant « km ».
         let mut names: Vec<&str> = units.iter().map(|(short, ..)| *short).collect();
         names.sort_by_key(|n| std::cmp::Reverse(n.len()));
         let names = names.join("|");
         Self {
             units,
+            has: matches!(language, Language::Spanish | Language::Italian),
             price: rules::pattern(
                 &format!(r"((?:{SIGN})~\d[\d.,]*|\d~(?:{SIGN}))/({names})"),
                 "",
@@ -133,9 +186,11 @@ impl Units {
             // « 15:30 h » est une heure.
             let clock = before.ends_with(':');
             let part = part_of_one(before, &c[1]);
+            let after = &s[whole.end..];
+            let verb = &c[2] == "ha" && self.has && !counts_hectares(after);
             let Some(unit) = self
                 .name(&c[2], is_one(&c[1]) || part.is_some())
-                .filter(|_| !clock && stands_alone(&c[2], &s[whole.end..]))
+                .filter(|_| !clock && !verb && stands_alone(&c[2], after))
             else {
                 return c[0].to_owned();
             };
@@ -151,13 +206,11 @@ impl Units {
             };
             format!("{}{of} {unit}{by}", &c[1])
         });
-        // « el precio por m² » : l'unité seule.
-        ["km²", "m²", "m³"]
-            .into_iter()
-            .filter(|short| s.contains(short))
-            .fold(s.clone().into_owned(), |s, short| {
-                s.replace(short, self.name(short, true).unwrap_or(short))
+        ALONE
+            .replace_all(&s, |c: &Captures| {
+                format!("{}{}", &c[1], self.name(&c[2], true).unwrap_or(&c[2]))
             })
+            .into_owned()
     }
 }
 
@@ -250,7 +303,8 @@ impl SlashedDay {
         }
         if rules::fraction(&c[2], &c[3]).is_none() {
             // « em 1/5 dos casos », mais « el 1/5 de cada año ».
-            return OF_THE.is_match(after) && super::part_of_a_whole(t, &c[2], &c[3]).is_some();
+            return OF_THE.is_match(after)
+                && super::part_of_a_whole(t, &c[2], &c[3], after).is_some();
         }
         word == "em"
             || self.of.is_match(after)
@@ -323,7 +377,7 @@ static PATTERNS: LazyLock<HashMap<Language, Patterns>> = LazyLock::new(|| {
                 _ => None,
             };
             let patterns = Patterns {
-                units: Units::new(t.units),
+                units: Units::new(t.units, language),
                 price: rules::pattern(
                     &format!(r"(\d[.,]\d\d~)({})\b", {
                         let names: Vec<String> = currencies(t)
@@ -370,6 +424,16 @@ pub(super) fn in_full(text: &str, language: Language, t: &Tongue) -> String {
         });
     }
     s = patterns.units.in_full(&s, t.per, t.of);
+    if language == Language::Italian {
+        s = replace(&FIRST_OF_THE_MONTH, &s, |c, _| {
+            let the = match (c.get(1), c.get(2)) {
+                (Some(l), _) if l.as_str() == "L" => "Il".to_owned(),
+                (Some(_), _) => "il".to_owned(),
+                (None, of) => format!("{}l", of.map_or("", |m| m.as_str())),
+            };
+            format!("{the} 1 {}", &c[3])
+        });
+    }
     s = replace(&patterns.price, &s, |c, after| {
         let national = NATIONAL.iter().any(|n| after.trim_start().starts_with(n));
         let sign = currencies(t)
@@ -385,7 +449,12 @@ pub(super) fn in_full(text: &str, language: Language, t: &Tongue) -> String {
         });
     }
     if language == Language::Italian {
-        s = ONE_O_CLOCK.replace_all(&s, "${1}'una").into_owned();
+        s = replace(&ONE_O_CLOCK, &s, |c, after| {
+            match NOT_AN_HOUR.is_match(after) {
+                true => c[0].to_owned(),
+                false => format!("{}'una", &c[1]),
+            }
+        });
     }
     if let Some(slashed) = &patterns.slashed_day {
         s = replace(&slashed.day, &s, |c, after| {
@@ -399,11 +468,12 @@ pub(super) fn in_full(text: &str, language: Language, t: &Tongue) -> String {
         });
     }
     if let Some((re, ordinal)) = patterns.ordinal.as_ref().zip(t.ordinal) {
-        s = replace(re, &s, |c, _| {
+        s = replace(re, &s, |c, after| {
             let n = c[1].parse().unwrap_or(0);
             let end = &c[2];
-            // « 12a » d'une adresse ; en néerlandais, tous.
-            if n == 0 || n > 10 && language != Language::Dutch {
+            // « 12a » d'une adresse ; en néerlandais, tous. « [0-9a-z] ».
+            let dutch = language == Language::Dutch;
+            if n == 0 || !dutch && (n > 10 || after.starts_with('-')) {
                 return c[0].to_owned();
             }
             let said = ordinal(n, end.ends_with('a'));

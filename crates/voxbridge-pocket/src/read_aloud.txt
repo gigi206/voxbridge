@@ -325,7 +325,7 @@ en|10⁶ people and H₂O, 10^-3. → 10 to the power of 6 people and H2O, 10 to
 de|± 5 %, ≈ 3 km, < 5 €, > 10 %, ≤ 3, ≥ 4, § 12, ~5 km. → Plus minus fünf Prozent, ungefähr drei Kilometer, kleiner als fünf Euro, größer als zehn Prozent, höchstens drei, mindestens vier, Paragraf zwölf, ungefähr fünf Kilometer.
 de|3 × 4 = 12, 1920x1080, x = 5, 10⁶, 25-12-2024, 1'000 Franken. → Drei mal vier gleich zwölf, neunzehnhundertzwanzig mal eintausendachtzig, x gleich fünf, zehn hoch sechs, fünfundzwanzigsten Dezember zweitausendvierundzwanzig, eintausend Franken.
 de|Siehe S. 12 und Nr. 5 im Buch, Abs. 2, Kapitel IV. → Siehe Seite zwölf und Nummer fünf im Buch, Absatz zwei, Kapitel vier.
-de|Es sind ca. 30 Leute, in 45 Min. oder 2 Std. Das reicht. In 1 Std. Pause. → Es sind circa dreißig Leute, in fünfundvierzig Minuten oder zwei Stunden. Das reicht. In eine Stunde Pause.
+de|Es sind ca. 30 Leute, in 45 Min. oder 2 Std. Das reicht. In 1 Std. Pause. → Es sind circa dreißig Leute, in fünfundvierzig Minuten oder zwei Stunden. Das reicht. In einer Stunde Pause.
 de|Ludwig XIV. war König, Elisabeth II. auch. Im XIX. Jahrhundert. → Ludwig der Vierzehnte war König, Elisabeth die Zweite auch. Im neunzehnten Jahrhundert.
 de|Eine Datei von 10 MB und 5 kWh Strom, Hauptstr. 5, inkl. Versand. → Eine Datei von zehn Megabyte und fünf Kilowattstunden Strom, Hauptstraße fünf, inklusive Versand.
 de|z. B. heute, usw. und so, usw. Dann, d. h. morgen, u. a. er. → Zum Beispiel heute, und so weiter und so, und so weiter. Dann, das heißt morgen, unter anderem er.
@@ -339,7 +339,7 @@ es|El 1er piso, la 2a parte, 3er lugar, 5ta vez. → El primer piso, la segunda 
 es|3/5 de los votos, 1/5 del total, 10 MB, 5 kWh. → Tres quintos de los votos, un quinto del total, diez megabytes, cinco kilovatios hora.
 it|± 5 %, ≈ 3 km, < 5 €, 3 × 4 = 12, § 12, 10⁶, 25-12-2024. → Più o meno cinque per cento, circa tre chilometri, minore di cinque euro, tre per quattro uguale a dodici, paragrafo dodici, dieci elevato a sei, venticinque dicembre duemilaventiquattro.
 it|Luigi XIV, Carlo V, Elisabetta II, il XXI secolo, nel secolo XIX, capitolo IV, Rocky II, VI ASPETTO TUTTI. → Luigi quattordicesimo, Carlo quinto, Elisabetta seconda, il ventunesimo secolo, nel secolo diciannovesimo, capitolo quattro, Rocky due, VI aspetto TUTTI.
-it|Il sig. Rossi e la sig.ra Bianchi, pag. 12, n. 5, art. 4, ca. 20, ecc. → Il signor Rossi e la signor ra Bianchi, pagina dodici, numero cinque, articolo quattro, circa venti, eccetera.
+it|Il sig. Rossi e la sig.ra Bianchi, pag. 12, n. 5, art. 4, ca. 20, ecc. → Il signor Rossi e la signora Bianchi, pagina dodici, numero cinque, articolo quattro, circa venti, eccetera.
 it|Alle 1, all'1, 1 ora, 3/5 dei voti, 23ª, 21º, 12,50 sterline. → Alle uno, all'una, un'ora, tre quinti dei voti, ventitreesima, ventunesimo, dodici sterline e cinquanta.
 pt|± 5 %, ≈ 3 km, < 5 €, 3 × 4 = 12, § 12, 10⁶, 25-12-2024. → Mais ou menos cinco por cento, aproximadamente três quilômetros, menor que cinco euros, três vezes quatro igual a doze, parágrafo doze, dez elevado a seis, vinte e cinco de dezembro de dois mil e vinte e quatro.
 pt|Luís XIV, Carlos V, o século XXI, capítulo IV, 1a vez, 2o lugar. → Luís catorze, Carlos quinto, o século vinte e um, capítulo quatro, primeira vez, segundo lugar.
@@ -352,6 +352,93 @@ fr|3 × 4 = 12, 4×4, 4x4, ×10, x² + 1, au m², le prix en km², 50 m², 3 m/s
 fr|Rocky IV, Super Bowl LII, taille XL, XXL. la bd de Tintin, le bd Voltaire, 3 av. de la Gare, 52 av. J.-C. → Rocky quatre, Super Bowl LII, taille XL, XXL. la bd de Tintin, le boulevard Voltaire, trois avenue de la Gare, cinquante-deux avant Jésus-Christ.
 de|Der Preis pro m², 50 m², x² + 1, 3 × 4 × 5. → Der Preis pro Quadratmeter, fünfzig Quadratmeter, x hoch zwei plus eins, drei mal vier mal fünf.
 es|El precio por m², 50 m², Sr. de la Torre, a las 10, 1 000 €. → El precio por metro cuadrado, cincuenta metros cuadrados, señor de la Torre, a las diez, mil euros.
-it|Dall'1 alle 3, all'1, all'11, l'1 maggio. → Dall'uno alle tre, all'una, all'undici, l'primo maggio.
+it|Dall'1 alle 3, all'1, all'11, l'1 maggio. → Dall'uno alle tre, all'una, all'undici, il primo maggio.
 nl|Mevr. de Vries en dhr. Jansen. Hij zegt. → Mevrouw de Vries en de heer Jansen. Hij zegt.
 en|3 × 4 × 5, x² + 1, price per m², the m² price. → 3 times 4 times 5, x to the power of 2 plus 1, price per square meter, the square meter price.
+es|El artículo 5 ha cambiado. → El artículo cinco ha cambiado.
+it|Il 5 ha 3 figli. → Il cinque ha tre figli.
+it|Nel 2024 ha vinto il premio. → Nel duemilaventiquattro ha vinto il premio.
+es|La finca tiene 5 ha y 3 casas, o 12 ha. → La finca tiene cinco hectáreas y tres casas, o doce hectáreas.
+it|Un bosco di 5 ha e 2 ha di bosco. → Un bosco di cinque ettari e due ettari di bosco.
+pt|No 25 de Abril, no 1º semestre. → No vinte e cinco de Abril, no primeiro semestre.
+es|No 100 euros, sino 200, y no 2 veces. → No cien euros, sino doscientos, y no dos veces.
+es|El n.º 5 y el nº 7, n.o 3. → El número cinco y el número siete, número tres.
+it|Il tasso è sceso all'1%, poi all'1,5%. → Il tasso è sceso all'un per cento, poi all'uno virgola cinque per cento.
+it|La partita è finita all'1-0, pari all'1/3 del totale. → La partita è finita all'uno a zero, pari all'un terzo del totale.
+it|All'1:30 esco. Esco all'1. → All'una e trenta esco. Esco all'una.
+it|Dall'1 maggio, all'1 aprile, l'1º maggio. → Dal primo maggio, al primo aprile, il primo maggio.
+de|12 cm² pro Stück, 5 km³ Wasser, 3 cm3. → Zwölf Quadratzentimeter pro Stück, fünf Kubikkilometer Wasser, drei Kubikzentimeter.
+en|It is 3 mm² and 5 km³. → It is 3 square millimeters and 5 cubic kilometers.
+es|12 cm², 5 mm³ y el precio por cm². → Doce centímetros cuadrados, cinco milímetros cúbicos y el precio por centímetro cuadrado.
+fr|Avec Max. Puis 12 cm². → Avec Max. Puis douze centimètres carrés.
+de|Das war Max. → Das war Max.
+nl|Dat is Max. Dan gaat hij. → Dat is Max. Dan gaat hij.
+fr|Max. 5 personnes, 10 max. Le reste attend. → Maximum cinq personnes, dix maximum. Le reste attend.
+fr|Rien vu de tel. Tel. 01 23 45 67 89, tél. fixe. → Rien vu de tel. téléphone zéro un, vingt-trois, quarante-cinq, soixante-sept, quatre-vingt-neuf, téléphone fixe.
+en|The answer is no. 5 people came. → The answer is no. 5 people came.
+en|See no. 5 and No. 7, sec. 3 and vol. 2. → See number 5 and number 7, section 3 and volume 2.
+en|In 5 sec. 3 people left. → In 5 sec. 3 people left.
+fr|Un vol. 3 personnes arrêtées. → Un vol. trois personnes arrêtées.
+fr|Dans le vol. 3 du livre, art. 3, al. 2. → Dans le volume trois du livre, article trois, alinéa deux.
+de|Thomas S. 12 Jahre alt. → Thomas S. zwölf Jahre alt.
+de|Siehe S. 12, Müller 2010, S. 14. → Siehe Seite zwölf, Müller zweitausendzehn, Seite vierzehn.
+fr|Martin et al. 2020 → Martin et al. deux mille vingt.
+fr|P. I. Tchaïkovski → P. I. Tchaïkovski.
+en|P. L. Travers and P. V. Sindhu → P. L. Travers and P. V. Sindhu.
+en|max.dupont@gmail.com or vs.team@x.com → Max.dupont at gmail.com or vs.team at x.com.
+de|ca.wikipedia.org und nr.5@web.de → Ca Punkt wikipedia Punkt org und nr Punkt fünf at web Punkt de.
+es|la II Guerra Mundial, el I Congreso, el III Reich, el X aniversario → La segunda Guerra Mundial, el primer Congreso, el tercer Reich, el décimo aniversario.
+it|La II guerra mondiale, il V Congresso → La seconda guerra mondiale, il quinto Congresso.
+pt|A II Guerra Mundial, o III Reich → A segunda Guerra Mundial, o terceiro Reich.
+de|Das III. Reich. Im II. Weltkrieg, der II. Weltkrieg, in der II. Liga → Das dritte Reich. Im zweiten Weltkrieg, der zweite Weltkrieg, in der zweiten Liga.
+it|Leggo il libro I promessi sposi. I secoli passati. → Leggo il libro I promessi sposi. I secoli passati.
+it|Nella parte I ragazzi giocano. Parte I del libro, parte II. → Nella parte I ragazzi giocano. Parte uno del libro, parte due.
+it|Il I secolo e il XXI secolo. → Il primo secolo e il ventunesimo secolo.
+es|La parte C del examen, parte I, Título XL. → La parte C del examen, parte uno, Título cuarenta.
+de|Teil C und Teil IV, Band X. → Teil C und Teil vier, Band zehn.
+nl|Deel C en deel IV. → Deel C en deel vier.
+pt|Maria V. Costa, Pedro II do Brasil → Maria V. Costa, Pedro segundo do Brasil.
+it|Paolo I. Rossi → Paolo I. Rossi.
+de|Karl V. Schmidt kommt. Karl V. war Kaiser. → Karl V. Schmidt kommt. Karl der Fünfte war Kaiser.
+es|Luis V. López y Carlos V. Después murió. → Luis V. López y Carlos quinto. Después murió.
+nl|George V. Jansen en Willem II. → George V. Jansen en Willem de tweede.
+fr|Une injection en IV, un film XXX, Rocky II. → Une injection en IV, un film XXX, Rocky deux.
+es|suero IV → Suero IV.
+pt|EU VI O FILME → Eu VI O filme.
+fr|Note : 7/10 du jury, 3/5 des voix. → Note, sept sur dix du jury, trois cinquièmes des voix.
+de|z. B. Der Mann, bzw. Die Linke, d. h. Sie müssen gehen. → Zum Beispiel Der Mann, beziehungsweise Die Linke, das heißt Sie müssen gehen.
+fr|p. ex. Paris, env. 30, il y en a 30 env. Le reste suit. → Par exemple Paris, environ trente, il y en a trente environ. Le reste suit.
+en|e.g. London, Real vs. Barcelona, approx. Monday → For example London, Real versus Barcelona, approximately Monday.
+de|Nächstes Treffen: 5.6. → Nächstes Treffen, fünften Juni.
+de|Ankunft 5.6., Abreise 8.6. → Ankunft fünften Juni, Abreise achten Juni.
+de|Konzert 3.7. in Berlin. → Konzert dritten Juli in Berlin.
+it|La sig.ra Rossi, la Dott.ssa Neri, Prof.ssa Bianchi, il sig. Verdi → La signora Rossi, la dottoressa Neri, professoressa Bianchi, il signor Verdi.
+fr|En 52 av. JC, puis 12 av. Jésus-Christ, av. Foch, 52 av. J.-C. → En cinquante-deux avant Jésus-Christ, puis douze avant Jésus-Christ, avenue Foch, cinquante-deux avant Jésus-Christ.
+fr|J'ai lu la bd Astérix, 3 bd Foch, 12 bis bd Voltaire, le bd Raspail. → J'ai lu la bd Astérix, trois boulevard Foch, douze bis boulevard Voltaire, le boulevard Raspail.
+it|Il treno parte il 3/5 da Milano. → Il treno parte il tre maggio da Milano.
+pt|Cerca de 3/5 da população e 1/5 dos votos. → Cerca de três quintos da população e um quinto dos votos.
+es|El 3/5 da comienzo el curso. → El tres de mayo da comienzo el curso.
+de|Die Herrschaft Ludwigs XIV. war lang. → Die Herrschaft Ludwigs des Vierzehnten war lang.
+de|Louis XIV. war König. → Louis der Vierzehnte war König.
+de|zwischen Karl V. und Franz I. gab es Krieg → Zwischen Karl dem Fünften und Franz dem Ersten gab es Krieg.
+de|unter König Ludwig XIV. und gegen Wilhelm II. → Unter König Ludwig dem Vierzehnten und gegen Wilhelm den Zweiten.
+en|The 5 h drive, 10 s later, 5 h of work, a 10 s delay → The 5 hour drive, 10 seconds later, 5 hours of work, a 10 second delay.
+en|1920×1080 and 3 × 4 → 1920 by 1080 and 3 times 4.
+fr|1920×1080, puis 3 × 4 → Mille neuf cent vingt par mille quatre-vingts, puis trois fois quatre.
+nl|Hoofdstuk II en III, deel IV en VI. → Hoofdstuk twee en drie, deel vier en zes.
+de|Siehe Kap. V. Danach Kap. IV. → Siehe Kapitel fünf. Danach Kapitel vier.
+es|Tiene 5 ha de maíz, 3 ha de pinar y 2 ha cultivadas. El 5 ha de cambiar. → Tiene cinco hectáreas de maíz, tres hectáreas de pinar y dos hectáreas cultivadas. El cinco ha de cambiar.
+it|Ha 5 ha di grano. Il 5 ha di nuovo vinto. Vende 3 ha. → Ha cinque ettari di grano. Il cinque ha di nuovo vinto. Vende tre ettari.
+fr|Appelle-moi par tél. Merci. → Appelle-moi par téléphone. Merci.
+fr|Le Super Bowl XXX, Philippe II et Louis XIV. → Le Super Bowl trente, Philippe deux et Louis quatorze.
+nl|Het kost 100 € excl. Dat is veel. Prijs excl. BTW, o.a. Amsterdam. → Het kost honderd euro exclusief. Dat is veel. Prijs exclusief BTW, onder andere Amsterdam.
+it|Il X anniversario, la V edizione, il IV campionato → Il decimo anniversario, la quinta edizione, il quarto campionato.
+es|Suero IV, en II partes, capítulo VI, el Papa Juan Pablo II. → Suero IV, en dos partes, capítulo seis, el Papa Juan Pablo segundo.
+en|About 30 s remain, 0.5 l is left. The meeting is No. 5. → About 30 seconds remain, 0.5 liters is left. The meeting is number 5.
+de|Zwischen S. 12 und S. 14, seit S. 3. → Zwischen Seite zwölf und Seite vierzehn, seit Seite drei.
+fr|-4,--ipv4 cherche en 0x1F, 5,-- €. → Moins quatre, --ipv quatre cherche en zéro x un F, cinq euros.
+en|Handle: 0x00 and 0xFF, 16x16. → Handle: 0 x00 and 0xFF, 16 by 16.
+es|Las letras [0-9a-zA-Z] de 1 GHz, 1 ha y 1 MB. → Las letras, cero a nueve a-zA-Z, de un gigahercio, una hectárea y un megabyte.
+de|Wenigstens 1 MB, 1 Megahertz, 1 ha, 1 Tonne. → Wenigstens ein Megabyte, ein Megahertz, ein Hektar, eine Tonne.
+it|Circa 1 MB, 1 GHz, 1 ettaro, un IV casuale. → Circa un megabyte, un gigahertz, un ettaro, un IV casuale.
+de|Kernel 4.9.xx wird alt. → Kernel vier.neun xx wird alt.

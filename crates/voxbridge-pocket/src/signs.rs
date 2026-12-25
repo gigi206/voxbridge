@@ -155,7 +155,8 @@ struct Patterns {
     arrow: Regex,
     /// « 1'000 », à la suisse.
     thousands: Regex,
-    /// « 3 × 4 », puis « 1920x1080 ».
+    /// « 1920×1080 », puis « 3 × 4 », puis « 1920x1080 ».
+    size: Regex,
     times: Regex,
     by: Regex,
     /// « < 5 », « >= 10 % ».
@@ -172,6 +173,7 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| {
         letter_power: rules::pattern(r"(^|[^\d\p{L}/]|\p{L}~)\b([\p{L}--m])([²³⁴-⁹])", ""),
         arrow: rules::pattern("[-=]{1,2}>|={2,}", ""),
         thousands: rules::pattern(r"\b(\d{1,3})((?:['’]\d{3})+)\b", ""),
+        size: rules::pattern(r"(\d{3})×(\d{3})", ""),
         times: rules::pattern(r"(\d)~×~(\d)", ""),
         by: rules::pattern(r"(\d)~[x*]~(\d)", ""),
         compared: rules::pattern(&format!(r"(^|[^-=<>])([<>])(=)?([^\S\r\n]?)({number})"), ""),
@@ -211,7 +213,11 @@ pub(crate) fn in_words(text: &str, language: Language) -> String {
     s = replace(&p.thousands, &s, |c, _| {
         c[0].chars().filter(char::is_ascii_digit).collect()
     });
-    for (re, word) in [(&p.times, Some(said.times)), (&p.by, said.by)] {
+    for (re, word) in [
+        (&p.size, said.by),
+        (&p.times, Some(said.times)),
+        (&p.by, said.by),
+    ] {
         let Some(word) = word.filter(|_| said.by.is_some()) else {
             continue;
         };

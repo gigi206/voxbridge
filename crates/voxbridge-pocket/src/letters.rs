@@ -505,9 +505,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 )
             },
         ),
-        // « 3/5 des voix ».
+        // « 3/5 des voix », mais « 8/10 de la presse » : une note.
         rule(
-            &format!(r"(^|[^\d/\p{{L}}])([1-9])/([5-9]|10)\b({})", rules::OF_THE),
+            &format!(r"(^|[^\d/\p{{L}}])([1-9])/([5-9])\b({})", rules::OF_THE),
             |c| {
                 let (part, whole): (u64, u64) = (integer_of(&c[2]), integer_of(&c[3]));
                 if part >= whole {
@@ -613,6 +613,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // le second nombre en mots (« 10-20 km »).
         rule(r"(\d)~[-–](\d)", |c| format!("{} à {}", &c[1], &c[2])),
         rule(r"\b4[x×]4\b", |_| "quatre quatre".into()),
+        // « 1920×1080 ».
+        rule(r"(\d{3})[×x](\d{3})", |c| {
+            format!("{} par {}", &c[1], &c[2])
+        }),
         rule(r"(\d)~[×x*]~(\d)", |c| format!("{} fois {}", &c[1], &c[2])),
         rule(r"~×~", |_| " fois ".into()),
         // « 1h5m30s » : des minutes, pas des mètres.
@@ -819,7 +823,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"\bSt(e?)-(\p{Lu})", |c| format!("Saint{}-{}", &c[1], &c[2])),
         // Son dernier point finit aussi la phrase, à la fin ou devant une
         // majuscule.
-        rule(r"\b(av|apr)\.~J\.~-~C\.($|[^\S\r\n]+\p{Lu})?", |c| {
+        rule(r"\b(av|apr)\.~(?:J\.~-~C\.|JC\b|ji-cé\b|Jésus-Christ\b)($|[^\S\r\n]+\p{Lu})?", |c| {
             let when = if &c[1] == "av" { "avant" } else { "après" };
             let end = c.get(2).map_or_else(String::new, |m| format!(".{}", m.as_str()));
             format!("{when} Jésus-Christ{end}")
@@ -827,8 +831,13 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"\b(?:Dr|Pr)\b\.?", |c| if c[0].starts_with('D') { "Docteur".into() } else { "Professeur".into() }),
         rule(r"\b[nN][°º]~", |_| "numéro ".into()), rule(r"\betc[.…]", |_| "et cetera.".into()),
         // « Rocky II », « acte III ».
-        rule(r"(\p{L}[.,]?[^\S\r\n])([IVX]{2,})\b", |c| {
-            roman(&c[2]).map_or(c[0].into(), |n| format!("{}{}", &c[1], cardinal(n)))
+        rule(r"(\p{L}+)([.,]?[^\S\r\n])([IVX]{2,})\b", |c| {
+            // « Un film XXX », « une injection en IV » : des lettres.
+            let letters = &c[3] == "XXX" && c[1].starts_with(char::is_lowercase)
+                || &c[3] == "IV" && ["en", "injection", "perfusion", "voie"].contains(&&c[1]);
+            roman(&c[3])
+                .filter(|_| !letters)
+                .map_or(c[0].into(), |n| format!("{}{}{}", &c[1], &c[2], cardinal(n)))
         }),
         // Signes entre nombres. « La saison 2023/2024 » : deux années.
         rule(r"\b((?:19|20)\d\d)/((?:19|20)?\d\d)\b", |c| {
