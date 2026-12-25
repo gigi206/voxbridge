@@ -506,7 +506,7 @@ impl VoxApp {
         if save {
             let saved = match d.kind {
                 Kind::Gemini => self.save_gemini(&d),
-                Kind::Api(protocol) => self.save_service(&d, protocol),
+                Kind::Api(protocol) => self.save_service(&mut d, protocol),
             };
             match saved {
                 Ok(()) => {}
@@ -740,7 +740,11 @@ impl VoxApp {
     /// Un service : sa clé suit [`ServiceDialog::key_change`] (et, pour le
     /// service, [`ServiceDialog::keyless_after`]), le service et ses modèles
     /// rejoignent la configuration.
-    fn save_service(&mut self, d: &ServiceDialog, protocol: TriageProtocol) -> Result<(), String> {
+    fn save_service(
+        &mut self,
+        d: &mut ServiceDialog,
+        protocol: TriageProtocol,
+    ) -> Result<(), String> {
         let id = match &d.editing {
             Some(Declared::Service(id)) => id.clone(),
             _ => self.new_service_id(),
@@ -792,7 +796,14 @@ impl VoxApp {
             Some(s) => *s = service,
             None => self.cfg.services.push(service),
         }
-        self.services_ui.lists.remove(&id);
+        // Un essai encore en cours rendra sa réponse au service enregistré.
+        if d.found().is_some() {
+            self.services_ui
+                .lists
+                .insert(id.clone(), d.list.still_trying());
+        } else if stale {
+            self.services_ui.lists.remove(&id);
+        }
         if stale {
             self.services_ui.rediscover.remove(&id);
         }

@@ -121,6 +121,14 @@ impl ModelList {
         self.trials.len() < before
     }
 
+    /// Les essais en cours, dans une liste à part.
+    pub(super) fn still_trying(&mut self) -> Self {
+        Self {
+            trials: std::mem::take(&mut self.trials),
+            ..Self::default()
+        }
+    }
+
     /// Affiche `models` sur `height` au plus ; renvoie ce qui a été cliqué.
     /// `brief` : une longue liste ne montre que les modèles déjà essayés, tant
     /// qu'on ne cherche rien ; ceux-là peuvent en être retirés.
@@ -397,6 +405,39 @@ impl VoxApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// « Enregistrer » pendant un essai ne perd pas sa réponse.
+    #[test]
+    fn a_trial_outlives_the_window_it_was_asked_in() {
+        let untried = ServiceModel {
+            id: "m".into(),
+            ..ServiceModel::default()
+        };
+        let answer = ServiceModel {
+            capability: Capability::Text,
+            ..untried.clone()
+        };
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let trial = Job::spawn_or(
+            &egui::Context::default(),
+            ServiceModel::default,
+            move || {
+                let _ = wait.recv();
+                answer
+            },
+        );
+        let mut dialog = ModelList::default();
+        dialog.trials.insert("m".into(), trial);
+        let mut kept = dialog.still_trying();
+        drop(dialog);
+        let mut saved = [untried];
+        assert!(!kept.collect(&mut saved));
+        drop(go);
+        while !kept.collect(&mut saved) {
+            std::thread::yield_now();
+        }
+        assert_eq!(saved[0].capability, Capability::Text);
+    }
 
     /// Une clé remplacée sans essai ne laisse pas ses refus ; ce que le modèle
     /// sait faire reste.

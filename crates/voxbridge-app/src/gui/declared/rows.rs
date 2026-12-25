@@ -62,8 +62,9 @@ impl RowView {
     }
 
     /// Un service à son adresse (son hôte ; sur cet ordinateur, son port
-    /// aussi) ; `tail` : la fin de sa clé, s'il en a une.
-    fn service(s: &ServiceConfig, tail: Option<&str>) -> Self {
+    /// aussi) ; `tail` : la fin de sa clé, si on la connaît ; `keyring` : ce
+    /// qui empêche de la lire.
+    fn service(s: &ServiceConfig, tail: Option<&str>, keyring: Option<&Trouble>) -> Self {
         let (icon, address) = match sink_of(&s.base_url) {
             Sink::Remote(host) => (icons::GLOBE_SIMPLE, host),
             _ => (icons::DESKTOP, usages::authority(&s.base_url).to_owned()),
@@ -71,7 +72,9 @@ impl RowView {
         let key = match tail {
             Some(tail) => keyring_line(tail),
             None if !s.needs_key() => tr!("options.no_key").into(),
-            None => tr!("options.key_not_found_in_the_keyring").into(),
+            None => keyring
+                .map_or(tr!("options.key_not_found_in_the_keyring"), Trouble::short)
+                .into(),
         };
         Self {
             declared: Declared::Service(s.id.clone()),
@@ -152,7 +155,8 @@ impl VoxApp {
             .iter()
             .map(|s| {
                 let tail = (!s.keyless).then(|| self.service_tail(&s.id)).flatten();
-                RowView::service(s, tail.as_deref())
+                let trouble = self.keys.trouble(&KeyId::Service(s.id.clone()));
+                RowView::service(s, tail.as_deref(), trouble.as_ref())
             })
             .collect()
     }
@@ -245,7 +249,11 @@ impl VoxApp {
                 {
                     let dialog = match &service {
                         None => ServiceDialog::edit_gemini(),
-                        Some(s) => ServiceDialog::edit(s, self.service_tail(&s.id).is_some()),
+                        Some(s) => {
+                            // Pas lue : elle est peut-être là.
+                            let id = KeyId::Service(s.id.clone());
+                            ServiceDialog::edit(s, !s.keyless && self.keys.may_exist(&id))
+                        }
                     };
                     self.open_service_dialog(dialog);
                 }
@@ -311,12 +319,17 @@ mod tests {
             "retirée là où la variable est définie"
         );
 
-        let row = RowView::service(&hosted(), None);
+        let row = RowView::service(&hosted(), None, None);
         assert_eq!(row.declared, Declared::Service("s1".into()));
         assert_eq!(row.sub, "Compatible Anthropic · h.example");
         assert_eq!(row.icon, icons::GLOBE_SIMPLE);
         assert!(row.key.starts_with("Clé introuvable"), "{}", row.key);
         assert_eq!(row.locked, None);
+        // Trousseau fermé : elle y est peut-être, la recoller ne servirait à
+        // rien.
+        let closed = Trouble::Unreadable("fermé".into());
+        let row = RowView::service(&hosted(), None, Some(&closed));
+        assert_eq!(row.key, closed.short());
         // Un serveur sur cet ordinateur, déclaré sans clé : son port dit
         // lequel.
         let here = ServiceConfig {
@@ -325,12 +338,12 @@ mod tests {
             keyless: true,
             ..hosted()
         };
-        let row = RowView::service(&here, None);
+        let row = RowView::service(&here, None, None);
         assert_eq!(row.sub, "Compatible OpenAI · 127.0.0.1:8931");
         assert_eq!(row.icon, icons::DESKTOP);
         assert_eq!(row.key, "Sans clé.");
         assert!(
-            RowView::service(&hosted(), Some("efgh"))
+            RowView::service(&hosted(), Some("efgh"), None)
                 .key
                 .contains("«\u{a0}efgh\u{a0}»")
         );
