@@ -2,6 +2,8 @@
 //! Gemini (la clé, ses modèles) et les services ajoutés ; sur cet
 //! ordinateur, les modèles rangés par rôle, à télécharger ou supprimer.
 
+use std::path::PathBuf;
+
 use eframe::egui::{self, Align, Layout, Margin, RichText, Ui, vec2};
 use voxbridge_core::catalog::Activity;
 use voxbridge_core::config::{HibikiWeights, LocalVoice};
@@ -681,11 +683,29 @@ impl VoxApp {
         uses: &Uses,
         depth: u8,
     ) {
-        let nested = depth > 0;
-        let p = pal();
+        let view = self.line_view(model, uses);
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(18, if depth > 0 { 9 } else { 12 }))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.set_min_height(28.0);
+                    ui.add_space(INDENT * f32::from(depth));
+                    let control = 250.0;
+                    let width = (ui.available_width() - control - 16.0).max(160.0);
+                    line_text(ui, model, &view, depth, width);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        self.line_control(ui, ctx, model, &view);
+                    });
+                });
+                line_note(ui, &view, depth);
+            });
+    }
+
+    /// Ce que la ligne d'un modèle montre.
+    fn line_view(&mut self, model: LocalModel, uses: &Uses) -> LineView {
         let state = self.fetch_state(model);
-        let in_use = self.local_model_in_use(model);
-        let foreign = model.foreign();
         let used = uses.with_others(
             self.model_pages(model, &uses.list)
                 .map(|pages| serves(&pages)),
@@ -699,176 +719,108 @@ impl VoxApp {
             }
             _ => model.sizes().map(|(_, disk)| disk),
         };
-        let delete_error = self.local_error(model);
-        let notice = self.local_notice(model);
-        // Téléchargement commencé, arrêté avant la fin.
         let leftover = if matches!(state, Fetch::Running { .. }) {
             0
         } else {
             self.local_models.leftover(model)
         };
-        egui::Frame::new()
-            .inner_margin(Margin::symmetric(18, if nested { 9 } else { 12 }))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.set_min_height(28.0);
-                    ui.add_space(31.0 * f32::from(depth));
-                    let control = 250.0;
-                    let width = (ui.available_width() - control - 16.0).max(160.0);
-                    // Ligne dépliée sans « Sert à » : un seul texte, centré
-                    // à la main sur le bouton (egui le poserait en haut).
-                    let single = nested && used.is_none() && leftover == 0;
-                    ui.vertical(|ui| {
-                        ui.set_max_width(width);
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        if single {
-                            ui.add_space(5.0);
-                        }
-                        let title = name(model);
-                        let name = ui.label(
-                            RichText::new(title)
-                                .font(regular(if nested { 14.0 } else { 15.0 }))
-                                .color(p.text),
-                        );
-                        if let Some(source) = model.source() {
-                            name.on_hover_text(tr!("models_page.downloaded_from"));
-                        }
-                        if !about(model).is_empty() {
-                            line(ui, about(model), p.sub);
-                        }
-                        if let Some((path, true)) = &foreign {
-                            let short = super::local_models::short_path(path);
-                            line(ui, &tr!("models_page.reused_file"), p.faint);
-                        }
-                        if leftover > 0 {
-                            let size = crate::i18n::size(leftover);
-                            line(ui, &tr!("models_page.download_started"), p.faint);
-                        }
-                        // Absent mais attendu : en orange. Présent et
-                        // inutilisé : dit, pour décider d'une suppression.
-                        let here = foreign.is_some() || !matches!(state, Fetch::Absent { .. });
-                        match &used {
-                            Some(used) if here => line(ui, used, p.faint),
-                            Some(used) => line(ui, used, p.warn),
-                            None if here && !nested => line(ui, unused(), p.faint),
-                            None => {}
-                        }
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        if let Some((path, checked)) = &foreign {
-                            let text = if *checked {
-                                tr!("models_page.another_programs_copy_reused")
-                            } else {
-                                tr!("models_page.checking")
-                            };
-                            ui.label(RichText::new(text).font(regular(12.8)).color(p.sub))
-                                .on_hover_text(super::local_models::home_relative(path));
-                            self.delete_leftover_button(ui, model, leftover);
-                            return;
-                        }
-                        match &state {
-                            Fetch::Running { fraction, done } => {
-                                if kit::button(ui, "", tr!("common.cancel"), Button::Small, true)
-                                    .clicked()
-                                {
-                                    self.cancel_local_download(model);
-                                }
-                                let text = super::local_models::progress_text(*done);
-                                ui.allocate_ui_with_layout(
-                                    vec2(150.0, 30.0),
-                                    Layout::top_down(Align::Max),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.y = 4.0;
-                                        ui.label(
-                                            RichText::new(text).font(regular(12.0)).color(p.sub),
-                                        );
-                                        kit::progress_bar(ui, *fraction, 150.0);
-                                    },
-                                );
-                            }
-                            Fetch::Present => {
-                                let freed = crate::i18n::size(self.local_models.removable(model));
-                                let delete = kit::button(
-                                    ui,
-                                    icons::TRASH,
-                                    tr!("common.delete"),
-                                    Button::Small,
-                                    in_use.is_none(),
-                                )
-                                .on_hover_text(tr!("models_page.frees_after_confirmation"))
-                                .on_disabled_hover_text(in_use.unwrap_or_default());
-                                if delete.clicked() {
-                                    self.ask_local_delete(model);
-                                }
-                                if let Some(size) = size {
-                                    ui.label(
-                                        RichText::new(crate::i18n::size(size))
-                                            .font(regular(12.8))
-                                            .color(p.sub),
-                                    );
-                                }
-                            }
-                            Fetch::Absent {
-                                size,
-                                blocked,
-                                busy,
-                                ..
-                            } => {
-                                let label = match size {
-                                    Some(s) => tr!("models_page.download", crate::i18n::size(*s)),
-                                    None => tr!("models_page.download_2").to_owned(),
-                                };
-                                let why = blocked.clone().or_else(|| {
-                                    busy.then(|| {
-                                        tr!("models_page.another_download_of_this_language_is")
-                                            .to_owned()
-                                    })
-                                });
-                                let enabled = size.is_some() && why.is_none();
-                                let get = kit::button(
-                                    ui,
-                                    icons::DOWNLOAD_SIMPLE,
-                                    &label,
-                                    Button::Small,
-                                    enabled,
-                                )
-                                .on_hover_text(tr!("models_page.checked_on_arrival_free_space_is"))
-                                .on_disabled_hover_text(
-                                    why.unwrap_or_else(|| {
-                                        tr!("models_page.not_downloadable_in_this_version_of")
-                                            .to_owned()
-                                    }),
-                                );
-                                if get.clicked() {
-                                    self.start_local_download(model, ctx);
-                                }
-                                self.delete_leftover_button(ui, model, leftover);
-                            }
-                        }
-                    });
-                });
-                let error = match &state {
-                    Fetch::Absent { error, .. } => error.clone(),
-                    _ => None,
-                }
-                .or(delete_error);
-                // Sous le nom, à sa profondeur.
-                let indent = |ui: &mut Ui, add: &dyn Fn(&mut Ui)| {
-                    ui.horizontal(|ui| {
-                        ui.add_space(31.0 * f32::from(depth));
-                        ui.vertical(|ui| add(ui));
-                    });
+        let error = match &state {
+            Fetch::Absent { error, .. } => error.clone(),
+            _ => None,
+        }
+        .or_else(|| self.local_error(model));
+        LineView {
+            in_use: self.local_model_in_use(model),
+            foreign: model.foreign(),
+            used,
+            size,
+            leftover,
+            error,
+            notice: self.local_notice(model),
+            state,
+        }
+    }
+
+    /// Le contrôle au bout de la ligne, de droite à gauche.
+    fn line_control(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        model: LocalModel,
+        view: &LineView,
+    ) {
+        let p = pal();
+        let small = |text: &str| RichText::new(text).font(regular(12.8)).color(p.sub);
+        match (&view.foreign, &view.state) {
+            (Some((path, checked)), _) => {
+                let text = if *checked {
+                    tr!("models_page.another_programs_copy_reused")
+                } else {
+                    tr!("models_page.checking")
                 };
-                if let Some(e) = error {
-                    ui.add_space(6.0);
-                    indent(ui, &|ui| kit::callout(ui, p.warn, &e));
-                } else if let Some(n) = notice {
-                    ui.add_space(4.0);
-                    indent(ui, &|ui| line(ui, &n, p.sub));
+                ui.label(small(text))
+                    .on_hover_text(super::local_models::home_relative(path));
+                self.delete_leftover_button(ui, model, view.leftover);
+            }
+            (None, Fetch::Running { fraction, done }) => {
+                if kit::button(ui, "", tr!("common.cancel"), Button::Small, true).clicked() {
+                    self.cancel_local_download(model);
                 }
-            });
+                let text = super::local_models::progress_text(*done);
+                let size = vec2(150.0, 30.0);
+                ui.allocate_ui_with_layout(size, Layout::top_down(Align::Max), |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(RichText::new(text).font(regular(12.0)).color(p.sub));
+                    kit::progress_bar(ui, *fraction, 150.0);
+                });
+            }
+            (None, Fetch::Present) => {
+                let freed = crate::i18n::size(self.local_models.removable(model));
+                let delete = kit::button(
+                    ui,
+                    icons::TRASH,
+                    tr!("common.delete"),
+                    Button::Small,
+                    view.in_use.is_none(),
+                )
+                .on_hover_text(tr!("models_page.frees_after_confirmation"))
+                .on_disabled_hover_text(view.in_use.unwrap_or_default());
+                if delete.clicked() {
+                    self.ask_local_delete(model);
+                }
+                if let Some(size) = view.size {
+                    ui.label(small(&crate::i18n::size(size)));
+                }
+            }
+            (
+                None,
+                Fetch::Absent {
+                    size,
+                    blocked,
+                    busy,
+                    ..
+                },
+            ) => {
+                let label = match size {
+                    Some(s) => tr!("models_page.download", crate::i18n::size(*s)),
+                    None => tr!("models_page.download_2").to_owned(),
+                };
+                let busy = || {
+                    busy.then(|| tr!("models_page.another_download_of_this_language_is").to_owned())
+                };
+                let why = blocked.clone().or_else(busy);
+                let enabled = size.is_some() && why.is_none();
+                let get = kit::button(ui, icons::DOWNLOAD_SIMPLE, &label, Button::Small, enabled)
+                    .on_hover_text(tr!("models_page.checked_on_arrival_free_space_is"))
+                    .on_disabled_hover_text(why.unwrap_or_else(|| {
+                        tr!("models_page.not_downloadable_in_this_version_of").to_owned()
+                    }));
+                if get.clicked() {
+                    self.start_local_download(model, ctx);
+                }
+                self.delete_leftover_button(ui, model, view.leftover);
+            }
+        }
     }
 
     /// « Supprimer » ce qu'un téléchargement arrêté a laissé.
@@ -885,8 +837,98 @@ impl VoxApp {
     }
 }
 
+/// Décalage d'une ligne dépliée, par niveau.
+const INDENT: f32 = 31.0;
+
+/// Ce que la ligne d'un modèle de cet ordinateur montre.
+struct LineView {
+    state: Fetch,
+    /// Pourquoi il ne peut pas être supprimé maintenant.
+    in_use: Option<&'static str>,
+    /// Copie d'un autre programme : son chemin, et si elle est vérifiée.
+    foreign: Option<(PathBuf, bool)>,
+    /// « Sert à : … ».
+    used: Option<String>,
+    size: Option<u64>,
+    /// Place prise par un téléchargement arrêté avant la fin.
+    leftover: u64,
+    error: Option<String>,
+    notice: Option<String>,
+}
+
+impl LineView {
+    /// À qui il sert, et la couleur de cette ligne : absent mais attendu, en
+    /// orange ; présent et inutilisé, dit (pour décider d'une suppression),
+    /// sauf sur une ligne dépliée.
+    fn served(&self, nested: bool) -> Option<(&str, egui::Color32)> {
+        let p = pal();
+        let here = self.foreign.is_some() || !matches!(self.state, Fetch::Absent { .. });
+        match &self.used {
+            Some(used) if here => Some((used, p.faint)),
+            Some(used) => Some((used, p.warn)),
+            None if here && !nested => Some((unused(), p.faint)),
+            None => None,
+        }
+    }
+}
+
+/// À gauche : le nom, ce que le modèle fait, d'où vient le fichier, à qui il
+/// sert.
+fn line_text(ui: &mut Ui, model: LocalModel, view: &LineView, depth: u8, width: f32) {
+    let p = pal();
+    let nested = depth > 0;
+    // Ligne dépliée sans « Sert à » : un seul texte, centré à la main sur le
+    // bouton (egui le poserait en haut).
+    let single = nested && view.used.is_none() && view.leftover == 0;
+    ui.vertical(|ui| {
+        ui.set_max_width(width);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        if single {
+            ui.add_space(5.0);
+        }
+        let font = regular(if nested { 14.0 } else { 15.0 });
+        let name = ui.label(RichText::new(name(model)).font(font).color(p.text));
+        if let Some(source) = model.source() {
+            name.on_hover_text(tr!("models_page.downloaded_from"));
+        }
+        if !about(model).is_empty() {
+            line(ui, about(model), p.sub);
+        }
+        if let Some((path, true)) = &view.foreign {
+            let short = super::local_models::short_path(path);
+            line(ui, &tr!("models_page.reused_file"), p.faint);
+        }
+        if view.leftover > 0 {
+            let size = crate::i18n::size(view.leftover);
+            line(ui, &tr!("models_page.download_started"), p.faint);
+        }
+        if let Some((used, color)) = view.served(nested) {
+            line(ui, used, color);
+        }
+    });
+}
+
+/// Sous le nom, à sa profondeur : l'erreur, sinon l'avis.
+fn line_note(ui: &mut Ui, view: &LineView, depth: u8) {
+    let indent = |ui: &mut Ui, add: &dyn Fn(&mut Ui)| {
+        ui.horizontal(|ui| {
+            ui.add_space(INDENT * f32::from(depth));
+            ui.vertical(|ui| add(ui));
+        });
+    };
+    if let Some(e) = &view.error {
+        ui.add_space(6.0);
+        indent(ui, &|ui| kit::callout(ui, pal().warn, e));
+    } else if let Some(n) = &view.notice {
+        ui.add_space(4.0);
+        indent(ui, &|ui| line(ui, n, pal().sub));
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
     use voxbridge_core::usages::Engine;
 
@@ -910,14 +952,13 @@ mod tests {
 
     #[test]
     fn every_downloadable_model_is_on_the_page_once() {
-        let mut shown: Vec<LocalModel> = ROLES
+        let shown: Vec<LocalModel> = ROLES
             .iter()
             .flat_map(|r| r.models().iter().copied())
             .chain(POCKET_OTHERS.map(LocalModel::PocketLanguage))
             .collect();
-        let count = shown.len();
-        shown.dedup();
-        assert_eq!(shown.len(), count, "un modèle en double");
+        let unique: HashSet<_> = shown.iter().collect();
+        assert_eq!(unique.len(), shown.len(), "un modèle en double");
         // Tout ce qui se télécharge, une sorte de modèle par bras : une sorte
         // nouvelle sans bras ne compile pas.
         macro_rules! every {
@@ -951,6 +992,49 @@ mod tests {
                 assert!(!about(m).is_empty(), "{m:?}");
             }
         }
+    }
+
+    /// Attendu et absent : en orange. Présent et inutile : dit, sauf déplié.
+    #[test]
+    fn a_line_says_what_its_model_serves() {
+        let absent = || Fetch::Absent {
+            size: None,
+            blocked: None,
+            busy: false,
+            error: None,
+        };
+        let view = |state, used: Option<&str>| LineView {
+            state,
+            in_use: None,
+            foreign: None,
+            used: used.map(str::to_owned),
+            size: None,
+            leftover: 0,
+            error: None,
+            notice: None,
+        };
+        let p = pal();
+        let served = |v: LineView, nested| v.served(nested).map(|(t, c)| (t.to_owned(), c));
+        let page = || Some("Dictée");
+        assert_eq!(
+            served(view(absent(), page()), false),
+            Some(("Dictée".into(), p.warn))
+        );
+        assert_eq!(served(view(absent(), None), false), None);
+        assert_eq!(
+            served(view(Fetch::Present, page()), true),
+            Some(("Dictée".into(), p.faint))
+        );
+        assert_eq!(
+            served(view(Fetch::Present, None), false),
+            Some((unused().into(), p.faint))
+        );
+        assert_eq!(served(view(Fetch::Present, None), true), None);
+        let elsewhere = LineView {
+            foreign: Some((PathBuf::from("/ailleurs"), true)),
+            ..view(absent(), page())
+        };
+        assert_eq!(served(elsewhere, false), Some(("Dictée".into(), p.faint)));
     }
 
     #[test]
