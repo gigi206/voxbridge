@@ -26,8 +26,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use voxbridge_core::assistant::{DailyCalls, RawCard, quota_day};
+use voxbridge_core::assistant::RawCard;
 use voxbridge_core::i18n::{self, tr};
+use voxbridge_core::quota::{DailyCalls, quota_day};
 use voxbridge_core::sync::LockExt as _;
 
 use crate::http::{

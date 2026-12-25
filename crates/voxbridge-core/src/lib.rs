@@ -19,6 +19,7 @@ pub mod mix;
 pub mod offers;
 pub mod pcm;
 pub mod playout;
+pub mod quota;
 pub mod recap;
 pub mod settings;
 pub mod speakers;

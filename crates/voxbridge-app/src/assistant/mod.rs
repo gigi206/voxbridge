@@ -21,12 +21,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use voxbridge_core::assistant::{
-    Action, Anticipation, AskRequest, Auto, AutoStep, Card, CardsRequest, DailyCalls, EarlyPress,
-    RawCard, Reply, TriageItem, with_context,
+    Action, Anticipation, AskRequest, Auto, AutoStep, Card, CardsRequest, EarlyPress, RawCard,
+    Reply, TriageItem, with_context,
 };
 use voxbridge_core::config::{
     AssistantConfig, DecisionEndpoint, EndpointError, ServiceConfig, TextEndpoint, TriageProtocol,
 };
+use voxbridge_core::quota::DailyCalls;
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_gemini::assist::{Backend, Client, Target};
 use voxbridge_gemini::models;
