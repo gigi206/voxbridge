@@ -24,7 +24,7 @@ use voxbridge_core::engine::{
     EngineEvent, EngineIo, EngineStatus, SessionControl, TranscriptKind, TranslationEngine,
 };
 use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
-use voxbridge_core::text::{ends_sentence, unspaced};
+use voxbridge_core::text::{ends_sentence, sentence_ends, unspaced};
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::GeminiEngine;
 use voxbridge_gemini::turns::{MUTE_AFTER, UNREACHABLE_AFTER};
@@ -104,6 +104,7 @@ impl Phrases {
         if ends_sentence(&self.text)
             && self.text.trim().chars().count() >= MIN_SENTENCE
             && starts_sentence(fragment)
+            && self.still_ends_before(fragment)
         {
             out.extend(self.close());
         }
@@ -122,6 +123,14 @@ impl Phrases {
             }
         }
         out
+    }
+
+    /// Avec la suite, le point finit toujours la phrase : pas « am 3. » devant
+    /// « Mai ».
+    fn still_ends_before(&self, fragment: &str) -> bool {
+        let mut joined = self.text.clone();
+        append(&mut joined, fragment);
+        sentence_ends(&joined).contains(&self.text.trim_end().len())
     }
 
     /// Phrase finie par le silence de la traduction.
@@ -680,6 +689,21 @@ mod tests {
                 68.87
             )])
         );
+    }
+
+    /// Le point d'un ordinal allemand : « Mai » continue la phrase.
+    #[test]
+    fn a_point_the_next_words_continue_does_not_close() {
+        let mut p = Phrases::default();
+        let events = feed(
+            &mut p,
+            &[("Wir treffen uns am 3.", 3.0), (" Mai in Berlin.", 4.0)],
+        );
+        assert!(!events.iter().any(|e| matches!(e, SttEvent::Final { .. })));
+        assert!(matches!(
+            p.finish(),
+            Some(SttEvent::Final { text, .. }) if text == "Wir treffen uns am 3. Mai in Berlin."
+        ));
     }
 
     #[test]

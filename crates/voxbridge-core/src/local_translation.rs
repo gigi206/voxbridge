@@ -30,8 +30,7 @@ use crate::config::Lang;
 use crate::llama;
 use crate::stt::SttEvent;
 use crate::text::{
-    bare_end, common_start, ends_sentence, join, sentence_ends, units, without_last_unit,
-    word_count,
+    common_start, ends_sentence, join, sentence_ends, units, without_last_unit, word_count,
 };
 
 /// Fichier du modèle (dépôt `tencent/Hy-MT3-1.8B-GGUF`), sa taille et son
@@ -278,10 +277,12 @@ impl Segment {
             let Some(after) = rest.strip_prefix(sentence.as_str()) else {
                 break;
             };
-            // Elle doit s'arrêter là : « It costs 3. » n'est pas la phrase de
-            // « It costs 3.5 million. ».
-            let whole = after.chars().next().is_none_or(char::is_whitespace)
-                || bare_end(sentence).ends_with(['。', '？', '！', '，', '、']);
+            // Elle doit toujours s'arrêter là : « It costs 3. » n'est pas la
+            // phrase de « It costs 3.5 million. », ni « am 3. » celle de « am
+            // 3. Mai ». Une virgule n'en finit pas : on a choisi d'y couper.
+            let whole = after.is_empty()
+                || sentence.ends_with([',', '，', '、'])
+                || sentence_ends(rest).contains(&sentence.len());
             if !whole {
                 break;
             }
@@ -729,6 +730,34 @@ mod tests {
             .map(|j| j.text)
             .collect();
         assert_eq!(texts, ["It costs 3.5 million dollars."]);
+    }
+
+    /// De même quand la suite montre que le point abrégeait, ou faisait un
+    /// ordinal ; une vraie phrase reste figée.
+    #[test]
+    fn a_point_that_did_not_end_the_sentence_is_taken_back() {
+        let texts = |first: &str, then: &str| {
+            let mut s = Streaming::new();
+            s.push(partial(1, first));
+            s.push(partial(1, then));
+            std::iter::from_fn(|| s.next_job())
+                .map(|j| j.text)
+                .collect::<Vec<_>>()
+        };
+        for (first, then) in [
+            (
+                "Wir treffen uns am 3.",
+                "Wir treffen uns am 3. Mai in Berlin.",
+            ),
+            ("Voir la page p.", "Voir la page p. 12 du livre."),
+            ("Des pommes, etc.", "Des pommes, etc. et des poires."),
+        ] {
+            assert_eq!(texts(first, then), [then]);
+        }
+        assert_eq!(
+            texts("Il en a 3.", "Il en a 3. Mais non."),
+            ["Il en a 3.", "Mais non."]
+        );
     }
 
     /// Sans fin de phrase : coupé après une virgule chinoise, ou d'office.

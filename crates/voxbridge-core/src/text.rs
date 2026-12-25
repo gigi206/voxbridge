@@ -119,7 +119,16 @@ pub fn bare_end(text: &str) -> &str {
 /// `text` finit une phrase.
 pub fn ends_sentence(text: &str) -> bool {
     let bare = bare_end(text);
-    bare.ends_with(terminal) && !(bare.ends_with('.') && abbreviates(bare, bare.len() - 1))
+    let Some(before) = bare.strip_suffix('.') else {
+        return bare.ends_with(terminal);
+    };
+    !abbreviates(bare, before.len()) && !NEVER_LAST.contains(&last_word(before))
+}
+
+fn last_word(text: &str) -> &str {
+    text.rsplit(|c: char| !c.is_alphabetic())
+        .next()
+        .unwrap_or_default()
 }
 
 /// Titres écrits avec un point, devant un nom. Liste courte : un mot qui
@@ -130,18 +139,20 @@ const TITLES: [&str; 11] = [
 
 /// Abrégés devant un numéro (« p. 12 », « No. 10 ») ; ailleurs, le point
 /// finit la phrase.
-const NUMBERED: [&str; 12] = [
-    "p", "pp", "n", "ca", "Nr", "No", "Nos", "Art", "Abs", "Vol", "Fig", "Kap",
+const NUMBERED: [&str; 18] = [
+    "p", "pp", "n", "ca", "Nr", "No", "Nos", "Art", "art", "Abs", "Vol", "vol", "Fig", "fig",
+    "Kap", "chap", "cap", "pág",
 ];
+
+/// Ceux d'entre eux qui ne finissent jamais une phrase : leur numéro n'est pas
+/// encore arrivé (« Art » et « No » sont aussi des mots).
+const NEVER_LAST: [&str; 5] = ["pp", "Nr", "Abs", "Fig", "Kap"];
 
 /// Le point à l'octet `at` de `text` abrège ce qui le précède au lieu de finir
 /// la phrase : une initiale (« M. », « U.S. » ; pas le « I » anglais) ou un
 /// titre (« Dr. »).
 fn abbreviates(text: &str, at: usize) -> bool {
-    let word = text[..at]
-        .rsplit(|c: char| !c.is_alphabetic())
-        .next()
-        .unwrap_or_default();
+    let word = last_word(&text[..at]);
     // « 5G. », « 4K. » : un nombre et son unité, pas une initiale.
     let numbered = text[..at - word.len()].ends_with(|c: char| c.is_numeric());
     let mut letters = word.chars();
@@ -245,9 +256,8 @@ pub fn sentence_ends(text: &str) -> Vec<usize> {
         let wide = matches!(c, '。' | '？' | '！');
         let after = text[end..].trim_start();
         let numbered = || {
-            let word = text[..i].rsplit(|c: char| !c.is_alphabetic()).next();
             after.starts_with(|c: char| c.is_ascii_digit())
-                && word.is_some_and(|w| NUMBERED.contains(&w))
+                && NUMBERED.contains(&last_word(&text[..i]))
         };
         let short = match c {
             '.' => {
@@ -317,6 +327,16 @@ mod tests {
     }
 
     /// Une seule idée de la fin de phrase, pour toutes les langues lues.
+    /// Le numéro qu'annonce un abrégé n'est pas encore là.
+    #[test]
+    fn an_abbreviation_waits_for_its_number() {
+        assert!(!ends_sentence("Siehe Nr."));
+        assert!(!ends_sentence("voir pp."));
+        assert!(ends_sentence("Das ist eine besondere Art."));
+        assert!(ends_sentence("He said No."));
+        assert!(ends_sentence("C'est de l'art."));
+    }
+
     #[test]
     fn sentences_end_in_every_script() {
         let cut = |text: &str| {
@@ -354,6 +374,7 @@ mod tests {
             "Siehe Nr. 5 oder ca. 30 Seiten.",
             "Voir p. 12 du livre du Pr. Raoult.",
             "He lives at No. 10 Downing Street.",
+            "Selon l'art. 5 du Code, voir fig. 2 et chap. 4.",
             "Je pense que… oui, peut-être.",
             "Je pense que... oui, peut-être.",
         ] {
