@@ -10,7 +10,7 @@
 //! configuration (une configuration d'essai a sa propre fenêtre).
 
 use std::fs::{self, File, TryLockError};
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,8 +26,8 @@ const SHOW: &[u8] = b"afficher\n";
 /// raccroche sans rien dire.
 const CLOSING: &[u8] = b"fermeture\n";
 
-/// Temps laissé à l'autre pour répondre : lancé au même instant, il a le
-/// verrou un peu avant d'écouter.
+/// Temps laissé à l'autre pour prendre l'appel (lancé au même instant, il a le
+/// verrou un peu avant le socket), puis pour y répondre.
 const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 
 pub enum Claim {
@@ -117,7 +117,7 @@ fn take(socket: PathBuf, lock: File) -> Claim {
 
 fn remove(socket: &Path) -> io::Result<()> {
     match fs::remove_file(socket) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
 }
@@ -133,8 +133,14 @@ fn call(socket: &Path) -> io::Result<Answer> {
     stream.write_all(SHOW)?;
     stream.set_read_timeout(Some(ANSWER_LIMIT))?;
     let mut answer = Vec::new();
-    // Coupée : il s'est fermé entre-temps.
-    stream.read_to_end(&mut answer)?;
+    match stream.read_to_end(&mut answer) {
+        // Il démarre encore : la demande l'attend, il y répondra en ouvrant sa
+        // fenêtre.
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+        // Coupée : il s'est fermé entre-temps.
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
     Ok(match answer.as_slice() {
         CLOSING => Answer::Closing,
         _ => Answer::Shown,
@@ -244,6 +250,26 @@ mod tests {
         assert!(matches!(claim_in(&dir, "essai"), Claim::First(_)));
         assert!(start.elapsed() > ANSWER_LIMIT);
         closing.join().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Relancé pendant un démarrage lent : pas de seconde fenêtre, et la
+    /// première se montre dès qu'elle écoute.
+    #[test]
+    fn a_launch_during_a_slow_start_does_not_open_a_second_window() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-lent-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let Claim::First(listening) = claim_in(&dir, "essai") else {
+            panic!("la place est libre");
+        };
+        assert!(matches!(claim_in(&dir, "essai"), Claim::AlreadyRunning));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let serving = serve(listening, move || {
+            let _ = tx.send(());
+            true
+        });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        drop(serving);
         fs::remove_dir_all(&dir).unwrap();
     }
 
