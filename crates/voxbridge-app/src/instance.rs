@@ -22,6 +22,13 @@ use crate::settings;
 
 /// Demande envoyée par un nouveau lancement.
 const SHOW: &[u8] = b"afficher\n";
+/// Réponse d'un voxbridge qui se ferme : sa place est bientôt libre. Sinon il
+/// raccroche sans rien dire.
+const CLOSING: &[u8] = b"fermeture\n";
+
+/// Temps laissé à l'autre pour répondre : lancé au même instant, il a le
+/// verrou un peu avant d'écouter.
+const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 
 pub enum Claim {
     /// Premier lancement : écouter les suivants avec [`serve`].
@@ -71,21 +78,40 @@ fn claim_in(dir: &Path, name: &str) -> Claim {
         Ok(lock) => lock,
         Err(e) => return Claim::Unchecked(e.to_string()),
     };
-    match lock.try_lock() {
-        // Le verrou est à nous : un socket resté là ne répond plus à personne.
-        Ok(()) => match remove(&socket).and_then(|()| UnixListener::bind(&socket)) {
-            Ok(listener) => Claim::First(Listening {
-                listener,
-                socket,
-                _lock: lock,
-            }),
-            Err(e) => Claim::Unchecked(e.to_string()),
-        },
-        Err(TryLockError::WouldBlock) => match show_the_other(&socket) {
-            Ok(()) => Claim::AlreadyRunning,
-            Err(e) => Claim::Unchecked(format!("voxbridge déjà ouvert injoignable : {e}")),
-        },
-        Err(TryLockError::Error(e)) => Claim::Unchecked(e.to_string()),
+    let (start, mut limit) = (Instant::now(), ANSWER_LIMIT);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return take(socket, lock),
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(e)) => return Claim::Unchecked(e.to_string()),
+        }
+        let trouble = match call(&socket) {
+            Ok(Answer::Shown) => return Claim::AlreadyRunning,
+            Ok(Answer::Closing) => {
+                if limit == ANSWER_LIMIT {
+                    eprintln!("voxbridge se ferme : ce lancement attend qu'il ait fini");
+                    limit = crate::end::QUIT_GUARD;
+                }
+                "il n'a pas fini de se fermer".to_owned()
+            }
+            Err(e) => e.to_string(),
+        };
+        if start.elapsed() >= limit {
+            return Claim::Unchecked(format!("voxbridge déjà ouvert injoignable : {trouble}"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Le verrou est à nous : un socket resté là ne répond plus à personne.
+fn take(socket: PathBuf, lock: File) -> Claim {
+    match remove(&socket).and_then(|()| UnixListener::bind(&socket)) {
+        Ok(listener) => Claim::First(Listening {
+            listener,
+            socket,
+            _lock: lock,
+        }),
+        Err(e) => Claim::Unchecked(e.to_string()),
     }
 }
 
@@ -96,21 +122,28 @@ fn remove(socket: &Path) -> io::Result<()> {
     }
 }
 
-/// Deux lancements au même instant : le premier a le verrou un peu avant
-/// d'écouter.
-fn show_the_other(socket: &Path) -> io::Result<()> {
-    let until = Instant::now() + Duration::from_secs(1);
-    loop {
-        match UnixStream::connect(socket).and_then(|mut s| s.write_all(SHOW)) {
-            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
-            done => return done,
-        }
-    }
+enum Answer {
+    Shown,
+    Closing,
+}
+
+/// Demande au voxbridge déjà ouvert de se montrer.
+fn call(socket: &Path) -> io::Result<Answer> {
+    let mut stream = UnixStream::connect(socket)?;
+    stream.write_all(SHOW)?;
+    stream.set_read_timeout(Some(ANSWER_LIMIT))?;
+    let mut answer = Vec::new();
+    // Coupée : il s'est fermé entre-temps.
+    stream.read_to_end(&mut answer)?;
+    Ok(match answer.as_slice() {
+        CLOSING => Answer::Closing,
+        _ => Answer::Shown,
+    })
 }
 
 /// Écoute des lancements suivants, fermée (place libérée) à sa destruction :
-/// le processus peut encore durer quelques secondes après la fenêtre (modèle
-/// local en chargement), un nouveau lancement ne doit pas tomber sur lui.
+/// le processus peut encore durer quelques secondes après (modèle local en
+/// chargement), un nouveau lancement ne doit pas tomber sur lui.
 pub struct Serving {
     stop: Arc<AtomicBool>,
     socket: PathBuf,
@@ -132,8 +165,9 @@ impl Drop for Serving {
     }
 }
 
-/// Écoute les lancements suivants ; `show` à chaque demande.
-pub fn serve(listening: Listening, show: impl Fn() + Send + 'static) -> Option<Serving> {
+/// Écoute les lancements suivants ; `show` à chaque demande, `false` si la
+/// fenêtre se ferme : le lancement attend alors la place.
+pub fn serve(listening: Listening, show: impl Fn() -> bool + Send + 'static) -> Option<Serving> {
     let Listening {
         listener,
         socket,
@@ -145,17 +179,23 @@ pub fn serve(listening: Listening, show: impl Fn() + Send + 'static) -> Option<S
         .name("instance".into())
         .spawn(move || {
             for stream in listener.incoming() {
-                if stopped.load(Ordering::SeqCst) {
+                let stopped = stopped.load(Ordering::SeqCst);
+                let mut stream = match stream {
+                    Ok(stream) => stream,
+                    Err(_) if stopped => return,
+                    Err(_) => continue,
+                };
+                if stopped {
+                    let _ = stream.write_all(CLOSING);
                     return;
                 }
-                let Ok(mut stream) = stream else { continue };
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
                 let mut buf = [0u8; 16];
-                if stream
+                let asked = stream
                     .read(&mut buf)
-                    .is_ok_and(|n| buf[..n].starts_with(SHOW))
-                {
-                    show();
+                    .is_ok_and(|n| buf[..n].starts_with(SHOW));
+                if asked && !show() {
+                    let _ = stream.write_all(CLOSING);
                 }
             }
         });
@@ -184,6 +224,29 @@ mod tests {
         // Bien sous la limite de 108 octets d'un chemin de socket, dossier compris.
         assert!(name().len() < 64);
     }
+
+    /// Relancé pendant la fermeture : il attend la place, sans appeler une
+    /// fenêtre qui disparaît.
+    #[test]
+    fn a_launch_during_the_close_waits_for_its_place() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-fermeture-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let Claim::First(listening) = claim_in(&dir, "essai") else {
+            panic!("la place est libre");
+        };
+        let serving = serve(listening, || false).unwrap();
+        let start = Instant::now();
+        let closing = std::thread::spawn(move || {
+            // Plus que le délai laissé à une réponse.
+            std::thread::sleep(ANSWER_LIMIT + Duration::from_millis(300));
+            drop(serving);
+        });
+        assert!(matches!(claim_in(&dir, "essai"), Claim::First(_)));
+        assert!(start.elapsed() > ANSWER_LIMIT);
+        closing.join().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_second_launch_shows_the_first_until_it_ends() {
         let dir = std::env::temp_dir().join(format!("voxbridge-instance-{}", std::process::id()));
@@ -196,6 +259,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let serving = serve(listening, move || {
             let _ = tx.send(());
+            true
         })
         .unwrap();
         assert!(matches!(claim_in(&dir, "essai"), Claim::AlreadyRunning));

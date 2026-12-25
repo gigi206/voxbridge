@@ -21,6 +21,10 @@ pub fn now() -> ! {
     std::process::abort()
 }
 
+/// Arrêt de voxbridge tenu pour bloqué, le processus est alors tué : plus que
+/// la somme de ses attentes bornées.
+pub const QUIT_GUARD: Duration = Duration::from_secs(120);
+
 /// Termine le processus s'il n'a pas fini de lui-même d'ici `limit`.
 pub fn within(limit: Duration) {
     std::thread::spawn(move || {

@@ -302,10 +302,14 @@ impl VoxApp {
         let (tray_tx, tray_rx) = mpsc::channel();
         // Lancements suivants : même effet que « Afficher voxbridge » de l'icône.
         let instance = listener.and_then(|listener| {
-            let (tx, ctx) = (tray_tx.clone(), cc.egui_ctx.clone());
+            let (tx, ctx, quit) = (tray_tx.clone(), cc.egui_ctx.clone(), quit.clone());
             instance::serve(listener, move || {
+                if closing::under_way(&quit) {
+                    return false;
+                }
                 let _ = tx.send(TrayOrder::Show);
                 wake(&ctx);
+                true
             })
         });
         let mut app = Self {
