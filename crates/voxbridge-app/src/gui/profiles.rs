@@ -234,7 +234,7 @@ impl VoxApp {
     /// Passe `activity` au profil `name` (elle ne travaille pas) : ses
     /// réglages remplacent ceux de la page d'un coup, comme au lancement ;
     /// les autres pages ne changent pas.
-    fn use_profile(&mut self, ctx: &egui::Context, activity: Activity, name: &str) {
+    fn use_profile(&mut self, activity: Activity, name: &str) {
         let switched = self.settle().and_then(|()| {
             self.profiles
                 .switch(activity, name, &self.cfg, &mut self.stored)
@@ -250,9 +250,6 @@ impl VoxApp {
                     self.load_warning = warning;
                 }
                 *self.chain_views.get(activity) = Default::default();
-                if crate::i18n::config_needs_cjk(&self.cfg) {
-                    theme::need_cjk(ctx);
-                }
                 self.profile_ui.error = None;
             }
             Err(e) => self.profile_ui.error = Some((activity, e)),
@@ -261,11 +258,11 @@ impl VoxApp {
 
     /// Choisi dans la liste : des réglages sans nom seraient perdus, à
     /// confirmer.
-    fn pick_profile(&mut self, ctx: &egui::Context, activity: Activity, name: String) {
+    fn pick_profile(&mut self, activity: Activity, name: String) {
         if self.stored.profile(activity).is_none() {
             self.profile_ui.replacing = Some((activity, name));
         } else {
-            self.use_profile(ctx, activity, &name);
+            self.use_profile(activity, &name);
         }
     }
 
@@ -349,7 +346,7 @@ impl VoxApp {
             });
         });
         if let Some(name) = picked {
-            self.pick_profile(ui.ctx(), activity, name);
+            self.pick_profile(activity, name);
         }
         if new {
             self.open_naming(activity, None);
@@ -627,7 +624,7 @@ impl VoxApp {
                 if self.activity_busy(activity) {
                     self.profile_ui.stop_first = Some(activity);
                 } else {
-                    self.use_profile(ctx, activity, &name);
+                    self.use_profile(activity, &name);
                 }
             }
         }

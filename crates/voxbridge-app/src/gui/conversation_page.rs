@@ -1167,9 +1167,6 @@ fn sentence(
 ) -> egui::Response {
     let p = pal();
     let e = &line.entry;
-    for t in std::iter::once(text).chain(below) {
-        crate::theme::note_text(ui.ctx(), t);
-    }
     if named {
         ui.add_space(8.0);
     }
@@ -1214,9 +1211,6 @@ fn sentence(
 /// Phrase en cours d'une voie, en italique.
 fn partial_sentence(ui: &mut Ui, l: &PartialLine) {
     let p = pal();
-    for t in std::iter::once(l.text.as_str()).chain(l.below.as_deref()) {
-        crate::theme::note_text(ui.ctx(), t);
-    }
     ui.add_space(8.0);
     ui.horizontal_top(|ui| {
         ui.add_sized(

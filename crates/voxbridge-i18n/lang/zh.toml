@@ -824,6 +824,8 @@ use_the_code = "使用代码“{code}”"
 not_in_the_list_the_translator = "不在列表中：翻译器（Gemini 或 Hy-MT3）可能不接受。"
 no_language_found = "未找到语言"
 automatic = "自动"
+no_font_writes_it = "这台电脑上没有能显示该语言的字体，文字会显示为方块。请安装一种字体，例如 Noto 系列。"
+words_shown_in_reverse_order = "该语言从右向左阅读，但 voxbridge 会从左向右排列其单词。复制、输入或保存的文本顺序正确。"
 
 [local_models]
 the_next_download_will_start_over = "下次下载将从头开始。"

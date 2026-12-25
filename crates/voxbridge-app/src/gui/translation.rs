@@ -20,7 +20,6 @@ use crate::flow_text::{self, Covered};
 use crate::flows::{self, FlowEvent, FlowHandle, FlowStats};
 use crate::i18n::tr;
 use crate::screen::ScreenSwitch;
-use crate::theme;
 
 /// Réglage modifié pendant la traduction : redémarrage après ce délai sans
 /// nouveau changement (on ne redémarre pas à chaque clic).
@@ -279,11 +278,8 @@ impl VoxApp {
         })
     }
 
-    pub(super) fn drain_messages(&mut self, ctx: &egui::Context) {
+    pub(super) fn drain_messages(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
-            if let FlowEvent::Engine(EngineEvent::Transcript { text, .. }) = &msg.event {
-                theme::note_text(ctx, text);
-            }
             if matches!(msg.event, FlowEvent::Finished) {
                 // Fin naturelle (erreur du moteur) : le thread est terminé.
                 drop(lock_slots(&self.slots).get(msg.side).take());

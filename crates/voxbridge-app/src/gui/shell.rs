@@ -778,7 +778,7 @@ impl VoxApp {
             tr!("shell.the_language_of_voxbridges_menus_and"),
             240.0,
             |ui| {
-                let combo = egui::ComboBox::from_id_salt("langue_interface")
+                egui::ComboBox::from_id_salt("langue_interface")
                     .width(240.0)
                     // Toutes les langues sans défilement.
                     .height(400.0)
@@ -788,17 +788,11 @@ impl VoxApp {
                             ui.selectable_value(&mut chosen, choice, label(choice));
                         }
                     });
-                // Les noms du chinois et du japonais : la police avant la liste.
-                if combo.response.hovered() || combo.inner.is_some() {
-                    theme::need_cjk(ui.ctx());
-                }
             },
         );
         if chosen != current {
             self.cfg.interface.language = chosen;
-            if i18n::apply(chosen).cjk().is_some() {
-                theme::need_cjk(ui.ctx());
-            }
+            i18n::apply(chosen);
             if let Some(tray) = &self.tray {
                 tray.refresh();
             }

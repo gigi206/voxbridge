@@ -15,6 +15,7 @@ mod files;
 mod flow_text;
 mod flows;
 mod focus;
+mod fonts;
 mod gpu;
 mod guarded;
 mod gui;

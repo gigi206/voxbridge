@@ -91,9 +91,6 @@ pub(super) fn section(ui: &mut Ui, list: List, words: &mut Vec<Word>) {
                     removed = Some(i);
                 }
             });
-            // Un mot chinois ou japonais : sa police avant qu'il s'affiche.
-            theme::note_text(ui.ctx(), &word.from);
-            theme::note_text(ui.ctx(), &word.to);
         }
         if !words.is_empty() {
             kit::divider(ui);

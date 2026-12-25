@@ -296,10 +296,7 @@ impl VoxApp {
         // dedans (`peek` ne fait que lire).
         crate::i18n::apply(settings::peek().cfg.interface.language);
         let (settings::Live { cfg, chains }, stored, load_warning) = settings::load();
-        let ui = crate::i18n::apply(cfg.interface.language);
-        if ui.cjk().is_some() || crate::i18n::config_needs_cjk(&cfg) {
-            theme::need_cjk(&cc.egui_ctx);
-        }
+        crate::i18n::apply(cfg.interface.language);
         let weights = cfg.hibiki.weights;
         let (tx, rx) = mpsc::channel();
         let (tray_tx, tray_rx) = mpsc::channel();
@@ -496,10 +493,6 @@ impl VoxApp {
 
     fn autosave(&mut self, ctx: &egui::Context) {
         let pending = self.unsaved() || self.save_error.is_some();
-        // Langue CJK choisie : la police avant le premier texte.
-        if pending && self.changed_at.is_none() && crate::i18n::config_needs_cjk(&self.cfg) {
-            theme::need_cjk(ctx);
-        }
         match save_due(pending, &mut self.changed_at, Instant::now()) {
             Some(Duration::ZERO) => {
                 let _ = self.write();
@@ -524,16 +517,6 @@ impl VoxApp {
 impl eframe::App for Windows {
     /// Une fois par image de chaque fenêtre, avant tout le reste.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        // Texte collé ou saisi, dans quelque champ que ce soit : sa police
-        // avant qu'il soit dessiné.
-        for event in &raw_input.events {
-            if let egui::Event::Paste(text)
-            | egui::Event::Text(text)
-            | egui::Event::Ime(egui::ImeEvent::Commit(text)) = event
-            {
-                theme::note_text(ctx, text);
-            }
-        }
         let mut app = lock_app(&self.0);
         app.pace(raw_input.viewport_id);
         if raw_input.viewport_id == egui::ViewportId::ROOT {
@@ -562,7 +545,7 @@ impl VoxApp {
     /// cachée ou réduite).
     fn logic(&mut self, ctx: &egui::Context) {
         self.tray_orders(ctx);
-        self.drain_messages(ctx);
+        self.drain_messages();
         self.end_mic_test(ctx);
         self.stop_after_pipewire_loss();
         self.poll_analysis(ctx);

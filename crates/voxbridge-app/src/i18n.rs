@@ -74,45 +74,6 @@ pub fn parse_number(text: &str) -> Option<f64> {
 
 pub use voxbridge_core::text::unspaced;
 
-/// Le texte contient du chinois, du japonais ou du coréen (idéogrammes,
-/// kana, hangûl, ponctuation pleine chasse) : la police CJK doit être
-/// chargée pour l'afficher (elle couvre les trois).
-pub fn has_cjk(text: &str) -> bool {
-    text.chars().any(|c| {
-        matches!(c as u32,
-            0x1100..=0x11FF      // jamo coréens
-            | 0x2E80..=0x2FDF    // radicaux
-            | 0x3000..=0x30FF    // ponctuation CJK, hiragana, katakana
-            | 0x3130..=0x318F    // jamo de compatibilité
-            | 0x3400..=0x4DBF    // extension A
-            | 0x4E00..=0x9FFF    // idéogrammes unifiés
-            | 0xAC00..=0xD7AF    // syllabes hangûl
-            | 0xF900..=0xFAFF    // compatibilité
-            | 0xFF00..=0xFFEF    // pleine chasse
-            | 0x20000..=0x2FA1F) // extensions B et suivantes
-    })
-}
-
-/// Une activité entend ou produit une langue CJK : la police doit être
-/// prête avant le premier texte.
-pub fn config_needs_cjk(cfg: &voxbridge_core::config::AppConfig) -> bool {
-    use voxbridge_core::catalog::{Activity, langs};
-    Activity::ALL.into_iter().any(|activity| {
-        let l = langs(cfg, activity);
-        l.spoken
-            .iter()
-            .chain(l.target.as_ref())
-            .any(|lang| cjk_language(lang.as_str()))
-    })
-}
-
-/// Langue écrite avec la police CJK (code ISO 639-1 ou -3 : chinois,
-/// cantonais, japonais, coréen).
-pub fn cjk_language(code: &str) -> bool {
-    let primary = code.split(['-', '_']).next().unwrap_or_default();
-    matches!(primary, "zh" | "yue" | "cmn" | "ja" | "ko")
-}
-
 /// Modèle à télécharger avant de servir : « Nemotron : à télécharger dans
 /// « Modèles et services » ».
 pub fn to_download(what: &str) -> String {
@@ -219,17 +180,5 @@ mod tests {
         assert_eq!(parse_number(" 2,5 "), Some(2.5));
         assert_eq!(parse_number("2.5"), Some(2.5));
         assert_eq!(parse_number("deux"), None);
-    }
-
-    #[test]
-    fn chinese_text_is_recognised() {
-        assert!(has_cjk("你好"));
-        assert!(has_cjk("Bonjour，"));
-        assert!(!has_cjk("Bonjour, ça va ? Ünïcödé"));
-        assert!(!has_cjk("Привет"));
-        assert!(has_cjk("こんにちは"));
-        assert!(has_cjk("안녕하세요"));
-        assert!(cjk_language("zh-CN") && cjk_language("ja") && cjk_language("ko"));
-        assert!(!cjk_language("fr") && !cjk_language("auto"));
     }
 }

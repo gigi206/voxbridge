@@ -9,6 +9,7 @@ use voxbridge_core::config::{Lang, LocalAsr};
 
 use super::search::{self, Search};
 use super::text_models::{Rows, fold};
+use crate::fonts::Script;
 use crate::i18n::{self, Ui, language_order, tr};
 use crate::kit;
 use crate::language_names::{Entry, LANGUAGES, List, find};
@@ -79,6 +80,22 @@ fn typed_code(query: &str) -> Option<Lang> {
         .collect();
     let code = parts.join("-");
     (!LANGUAGES.contains(&code.as_str())).then(|| Lang::new(code))
+}
+
+/// Au survol de `language` : ce que son texte a de particulier à l'écran.
+fn note_on_hover(response: egui::Response, language: &Lang) -> egui::Response {
+    // La police ne se cherche qu'au survol : une recherche par écriture.
+    let script = Script::of_language(language).filter(|_| response.hovered());
+    let Some(script) = script else {
+        return response;
+    };
+    if script.missing() {
+        response.on_hover_text(tr!("language_picker.no_font_writes_it"))
+    } else if script.right_to_left() {
+        response.on_hover_text(tr!("language_picker.words_shown_in_reverse_order"))
+    } else {
+        response
+    }
 }
 
 /// Libellé de la liste fermée, large de `width` : sans le code quand il n'y
@@ -154,7 +171,8 @@ fn combo(
                 .max_height(LIST_HEIGHT)
                 .show(ui, |ui| {
                     for row in &found {
-                        rows.row(ui, format!("{} ({})", row.name(), row.code), None);
+                        let r = rows.row(ui, format!("{} ({})", row.name(), row.code), None);
+                        note_on_hover(r, &Lang::new(row.code));
                     }
                     if let Some(code) = &typed {
                         rows.row(
@@ -174,10 +192,14 @@ fn combo(
             }
         })
         .response;
-    if shortened {
+    let response = if shortened {
         response.on_hover_text(selected)
     } else {
         response
+    };
+    match value {
+        Some(language) => note_on_hover(response, language),
+        None => response,
     }
 }
 

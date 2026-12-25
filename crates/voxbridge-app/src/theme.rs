@@ -1,18 +1,12 @@
-//! Thème de l'interface : la palette claire ou sombre ([`pal`]), les polices
-//! (CJK chargées à la demande), le style d'egui, les champs de
-//! saisie et le cadre de fenêtre maison (barre de titre, boutons, bords de
+//! Thème de l'interface : la palette claire ou sombre ([`pal`]), le style
+//! d'egui, les champs de saisie et le cadre de fenêtre maison (barre de titre, boutons, bords de
 //! redimensionnement). Les éléments des pages sont dans [`crate::kit`].
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Id,
-    LayerId, Margin, Order, Rect, RichText, Sense, Shadow, Stroke, StrokeKind, TextStyle,
-    ViewportCommand, vec2, viewport::ResizeDirection,
+    self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Id, LayerId, Margin, Order, Rect,
+    RichText, Sense, Shadow, Stroke, StrokeKind, TextStyle, ViewportCommand, vec2,
+    viewport::ResizeDirection,
 };
-use voxbridge_core::sync::LockExt as _;
 
 use crate::i18n::tr;
 
@@ -61,129 +55,8 @@ pub fn mix(base: Color32, color: Color32, amount: f32) -> Color32 {
     )
 }
 
-/// Polices d'interface déjà installées (Warp utilise Roboto, absente ici) :
-/// première paire (normale, demi-grasse) lisible. Fichiers statiques : une
-/// police variable ne donnerait que sa graisse par défaut.
-const UI_FONTS: &[(&str, &str)] = &[
-    (
-        "/usr/share/fonts/truetype/lato/Lato-Regular.ttf",
-        "/usr/share/fonts/truetype/lato/Lato-Semibold.ttf",
-    ),
-    (
-        "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
-        "/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf",
-    ),
-];
-const SEMIBOLD: &str = "demi-gras";
-
 pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
-}
-
-/// Fichiers Noto Sans CJK connus ; ailleurs, fontconfig la trouve.
-const CJK_FONTS: &[&str] = &[
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-];
-
-/// Face demandée d'une police CJK : son rang dans les collections
-/// `NotoSansCJK` connues et la langue pour fontconfig. Les mêmes caractères
-/// s'écrivent autrement en Chine et au Japon.
-type CjkFace = (u32, &'static str);
-
-/// Pour du texte CJK sous une interface qui n'a pas sa propre face : celle du
-/// chinois simplifié.
-const DEFAULT_FACE: CjkFace = (2, "zh-cn");
-
-/// Celle que demande la langue de l'interface (catalogue), sinon
-/// [`DEFAULT_FACE`].
-fn interface_face() -> CjkFace {
-    crate::i18n::ui().cjk().unwrap_or(DEFAULT_FACE)
-}
-
-/// Face CJK demandée (elle le reste : remise après chaque `set_fonts`).
-static CJK_WANTED: Mutex<Option<CjkFace>> = Mutex::new(None);
-/// Chaque face lue une seule fois ; `None` : pas de police CJK sur ce système.
-static CJK_FACES: Mutex<BTreeMap<u32, Option<FontData>>> = Mutex::new(BTreeMap::new());
-/// Fichiers de ces polices (une collection porte plusieurs faces), lus une
-/// fois et gardés jusqu'à la fermeture : egui copie les octets d'une police
-/// qu'il ne sait pas permanente.
-static CJK_FILES: Mutex<BTreeMap<PathBuf, &'static [u8]>> = Mutex::new(BTreeMap::new());
-
-fn font_file(path: impl AsRef<Path>) -> Option<&'static [u8]> {
-    let path = path.as_ref();
-    let mut files = CJK_FILES.locked();
-    if let Some(bytes) = files.get(path) {
-        return Some(bytes);
-    }
-    let bytes: &'static [u8] = std::fs::read(path).ok()?.leak();
-    files.insert(path.to_owned(), bytes);
-    Some(bytes)
-}
-
-fn wanted_face() -> Option<CjkFace> {
-    *CJK_WANTED.locked()
-}
-
-/// Retient `face` ; `true` si elle change.
-fn want_face(face: CjkFace) -> bool {
-    let mut wanted = CJK_WANTED.locked();
-    wanted.replace(face) != Some(face)
-}
-
-fn cached_face(face: CjkFace) -> Option<FontData> {
-    let mut faces = CJK_FACES.locked();
-    faces
-        .entry(face.0)
-        .or_insert_with(|| cjk_face(face))
-        .clone()
-}
-
-/// Charge la police CJK (Noto Sans CJK : chinois, japonais, coréen ; une
-/// face, +57 Mo de mémoire mesurés, donc seulement si besoin), en secours
-/// des autres : interface d'une de ces langues, langue CJK choisie, ou texte
-/// CJK reçu. Une fois chargée, elle le reste jusqu'à la fermeture ; sa face
-/// suit la langue de l'interface.
-pub fn need_cjk(ctx: &egui::Context) {
-    if want_face(interface_face()) {
-        // Les polices sont refaites, la CJK à sa place ([`fonts`]).
-        ctx.set_fonts(fonts());
-    }
-}
-
-/// Appelle [`need_cjk`] si `text` en a besoin.
-pub fn note_text(ctx: &egui::Context, text: &str) {
-    if wanted_face().is_none() && crate::i18n::has_cjk(text) {
-        need_cjk(ctx);
-    }
-}
-
-/// Place la police CJK avant celle des emoji d'egui : celle-ci dessine aussi
-/// des « ！（）？ » et des chiffres pleine largeur, qui passeraient sinon devant
-/// ceux du chinois. Les symboles des autres polices gardent leur place.
-fn before_emoji(family: &mut Vec<String>, name: &str) {
-    let at = family.iter().position(|f| f == "emoji-icon-font");
-    family.insert(at.unwrap_or(family.len()), name.to_owned());
-}
-
-fn cjk_face((rank, language): CjkFace) -> Option<FontData> {
-    let known = CJK_FONTS
-        .iter()
-        .find_map(|path| Some((font_file(path)?, rank)));
-    let (bytes, index) = known.or_else(|| {
-        let out = voxbridge_paths::command("fc-match")
-            .args(["-f", "%{file}\n%{index}"])
-            .arg(format!("sans-serif:lang={language}"))
-            .output()
-            .ok()?;
-        let text = String::from_utf8(out.stdout).ok()?;
-        let (file, index) = text.split_once('\n')?;
-        Some((font_file(file)?, index.trim().parse().ok()?))
-    })?;
-    let mut data = FontData::from_static(bytes);
-    data.index = index;
-    Some(data)
+    FontId::new(size, FontFamily::Name(crate::fonts::SEMIBOLD.into()))
 }
 
 /// Polices et styles des deux thèmes ; sombre jusqu'au choix du thème
@@ -191,12 +64,7 @@ fn cjk_face((rank, language): CjkFace) -> Option<FontData> {
 /// sombre : elles passent sur des vidéos.
 pub fn apply(ctx: &egui::Context) {
     crate::focus::install(ctx);
-    // Interface d'une langue CJK : la police d'emblée, dans tout processus qui
-    // dessine (les fenêtres annexes ont la langue dès leur lancement).
-    if let Some(face) = crate::i18n::ui().cjk() {
-        want_face(face);
-    }
-    ctx.set_fonts(fonts());
+    crate::fonts::install(ctx);
     ctx.style_mut_of(egui::Theme::Dark, |s| style(s, DARK));
     ctx.style_mut_of(egui::Theme::Light, |s| style(s, LIGHT));
     set_dark(ctx, true);
@@ -303,56 +171,6 @@ pub fn set_dark(ctx: &egui::Context, dark: bool) {
 
 pub fn regular(size: f32) -> FontId {
     FontId::proportional(size)
-}
-
-/// Polices choisies en tête, celles d'egui derrière en secours : elles seules
-/// ont les symboles (▶ ⏹ ✔ ⚠). Monospace : Hack, comme Warp (déjà dans egui).
-fn fonts() -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
-    let defaults = fonts
-        .families
-        .get(&FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
-    let mut semibold = defaults.clone();
-    let pair = UI_FONTS.iter().find_map(|(regular, bold)| {
-        Some((std::fs::read(regular).ok()?, std::fs::read(bold).ok()?))
-    });
-    let pair_loaded = pair.is_some();
-    if let Some((regular, bold)) = pair {
-        for (name, data) in [("ui", regular), ("ui-demi-gras", bold)] {
-            fonts
-                .font_data
-                .insert(name.into(), Arc::new(FontData::from_owned(data)));
-        }
-        if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
-            family.insert(0, "ui".into());
-        }
-        semibold.insert(0, "ui-demi-gras".into());
-    }
-    // Icônes Phosphor derrière les polices de texte, avant celles d'egui
-    // (qui ont d'autres symboles dans la même zone privée).
-    fonts
-        .font_data
-        .insert("icones".into(), Arc::new(crate::icons::font()));
-    let at = usize::from(pair_loaded);
-    if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
-        family.insert(at, "icones".into());
-    }
-    semibold.insert(at, "icones".into());
-    fonts
-        .families
-        .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
-    // Police CJK déjà demandée : `set_fonts` remplace tout, elle en fait partie.
-    if let Some(data) = wanted_face().and_then(cached_face) {
-        fonts.font_data.insert("cjk".into(), Arc::new(data));
-        for family in [FontFamily::Proportional, FontFamily::Name(SEMIBOLD.into())] {
-            if let Some(list) = fonts.families.get_mut(&family) {
-                before_emoji(list, "cjk");
-            }
-        }
-    }
-    fonts
 }
 
 /// Style des widgets d'egui aux couleurs de la palette `p`.
@@ -686,20 +504,4 @@ fn window_button(ui: &mut egui::Ui, icon: WindowIcon, tip: &str) -> egui::Respon
         }
     }
     response.on_hover_text(tip)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// La ponctuation chinoise ne vient pas de la police des emoji, et les
-    /// symboles des polices d'egui gardent leur place.
-    #[test]
-    fn the_cjk_face_comes_before_the_emoji_font() {
-        let mut list = FontDefinitions::default().families[&FontFamily::Proportional].clone();
-        before_emoji(&mut list, "cjk");
-        let at = |name: &str| list.iter().position(|f| f == name).expect(name);
-        assert!(at("Ubuntu-Light") < at("cjk") && at("NotoEmoji-Regular") < at("cjk"));
-        assert!(at("cjk") < at("emoji-icon-font"));
-    }
 }

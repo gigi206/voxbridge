@@ -822,6 +822,8 @@ use_the_code = "usa il codice «{code}»"
 not_in_the_list_the_translator = "Non è nell'elenco: il traduttore (Gemini o Hy-MT3) potrebbe rifiutarla."
 no_language_found = "nessuna lingua trovata"
 automatic = "automatica"
+no_font_writes_it = "Nessun carattere di questo computer scrive questa lingua: il testo apparirà come quadratini. Installane uno, per esempio della famiglia Noto."
+words_shown_in_reverse_order = "Questa lingua si legge da destra a sinistra, ma voxbridge mostra le parole da sinistra a destra. Il testo copiato, digitato o salvato è nell'ordine giusto."
 
 [local_models]
 the_next_download_will_start_over = "Il prossimo download ripartirà dall'inizio."

@@ -102,7 +102,7 @@ impl Rows {
         ui: &mut egui::Ui,
         text: impl Into<egui::WidgetText>,
         hover: Option<&str>,
-    ) {
+    ) -> egui::Response {
         let i = self.next;
         self.next += 1;
         let mut r = ui.selectable_label(i == self.cursor, text);
@@ -115,6 +115,7 @@ impl Rows {
         if r.clicked() {
             self.clicked = Some(i);
         }
+        r
     }
 }
 

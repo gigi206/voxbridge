@@ -18,8 +18,6 @@ use x11rb::connection::Connection as _;
 use x11rb::protocol::randr::{ConnectionExt as _, MonitorInfo, NotifyMask};
 use x11rb::rust_connection::RustConnection;
 
-use crate::theme;
-
 /// Attente de l'arrêt de lui-même, entrée fermée, avant l'arrêt forcé.
 const QUIT_WAIT: Duration = Duration::from_millis(500);
 /// Délai laissé à la fenêtre pour se fermer, entrée finie.
@@ -211,11 +209,9 @@ pub fn listen<T: Send + 'static>(
             let Ok(line) = line else { break };
             if let Some(language) = language_order(&line) {
                 voxbridge_core::i18n::set(language);
-                theme::need_cjk(&ctx);
                 ctx.request_repaint();
                 continue;
             }
-            theme::note_text(&ctx, &line);
             if let Some(order) = order(Some(&line))
                 && tx.send(order).is_err()
             {
