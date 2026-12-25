@@ -442,3 +442,38 @@ es|Las letras [0-9a-zA-Z] de 1 GHz, 1 ha y 1 MB. → Las letras, cero a nueve a-
 de|Wenigstens 1 MB, 1 Megahertz, 1 ha, 1 Tonne. → Wenigstens ein Megabyte, ein Megahertz, ein Hektar, eine Tonne.
 it|Circa 1 MB, 1 GHz, 1 ettaro, un IV casuale. → Circa un megabyte, un gigahertz, un ettaro, un IV casuale.
 de|Kernel 4.9.xx wird alt. → Kernel vier.neun xx wird alt.
+fr|Cuire 20 min env. Laissez refroidir, env. Paris. → Cuire vingt minutes environ. Laissez refroidir, environ Paris.
+fr|J'ai raté mon vol. 2 heures plus tard, le vol. 3 était là. → J'ai raté mon vol. deux heures plus tard, le volume trois était là.
+fr|Une galerie d'art. 5 tableaux, l'art. 5, avec Max. 5 minutes. → Une galerie d'art. cinq tableaux, l'article cinq, avec Max. cinq minutes.
+fr|Ouvert 5/7 du lundi au vendredi, 3/5 du parc. → Ouvert cinq sur sept du lundi au vendredi, trois cinquièmes du parc.
+fr|Les types I et II, les chromosomes XX. → Les types un et deux, les chromosomes XX.
+en|Bake 20 min approx. Then cool it. → Bake 20 minutes approximately. Then cool it.
+en|They voted no. 12 members left, see no. 12. → They voted no. 12 members left, see number 12.
+en|Wait a sec. 3 people are coming, see sec. 3. → Wait a sec. 3 people are coming, see section 3.
+en|A 5 min walk, that 10 km race, the 3 h we spent. → A 5 minute walk, that 10 kilometer race, the 3 hours we spent.
+en|Take 2 x 200 g, 2 x 3 = 6 and a 90 x 200 cm bed. → Take 2 times 200 g, 2 times 3 equals 6 and a 90 by 200 centimeters bed.
+en|The 1990 s and 9.58 s. → The 1990 s and 9.58 seconds.
+de|WLAN inkl. Das Zimmer kostet 20 Euro inkl. MwSt. → WLAN inklusive. Das Zimmer kostet zwanzig Euro inklusive MwSt.
+de|Äpfel usw. Alles frisch, 20 Min. Anschließend essen, 20 Min. Verspätung. → Äpfel und so weiter. Alles frisch, zwanzig Minuten. Anschließend essen, zwanzig Minuten Verspätung.
+de|Abgabetermin: 5.6. Der Kurs beginnt 7.8. und dauert. → Abgabetermin, fünften Juni. Der Kurs beginnt siebten August und dauert.
+de|Thomas S. 2019 zog er um, siehe S. 12. → Thomas S. zweitausendneunzehn zog er um, siehe Seite zwölf.
+de|Bücher dieser Art. 3 Leute lesen Art. 3. → Bücher dieser Art. drei Leute lesen Artikel drei.
+de|Von Papst Johannes Paul II. ernannt, mit dem König Ludwig XIV. gereist. → Von Papst Johannes Paul dem Zweiten ernannt, mit dem König Ludwig dem Vierzehnten gereist.
+de|Peter V. wurde festgenommen. → Peter V. wurde festgenommen.
+de|1 kWh kostet mehr in der II. Zivilkammer. → Eine Kilowattstunde kostet mehr in der zweiten Zivilkammer.
+de|Typ I und II im XV. und XVI. Jahrhundert. → Typ eins und zwei im fünfzehnten und sechzehnten Jahrhundert.
+es|Hornear 20 min aprox. Dejar enfriar. → Hornear veinte minutos aproximadamente. Dejar enfriar.
+es|El X Factor, el I Ching y el X Congreso. → El X Factor, el I Ching y el décimo Congreso.
+es|Los siglos I y V, los siglos XV-XVI. → Los siglos primero y quinto, los siglos quince-dieciséis.
+es|Desde 2020 ha, según fuentes, cambiado; un campo de 5 ha, llano. → Desde dos mil veinte ha, según fuentes, cambiado, un campo de cinco hectáreas, llano.
+it|Nel 2024 ha in programma un tour, l'articolo 5 ha per oggetto un terreno di 5 ha in collina. → Nel duemilaventiquattro ha in programma un tour, l'articolo cinque ha per oggetto un terreno di cinque ettari in collina.
+it|La prof. Neri e il prof. Rossi. → La prof. Neri e il professor Rossi.
+it|Tra il I e il V secolo, tipo I e II. → Tra il primo e il quinto secolo, tipo uno e due.
+pt|Tomar 2 x 200 ml, uma cama de 90 x 200 cm. → Tomar duas vezes duzentos mililitros, uma cama de noventa por duzentos centímetros.
+nl|Geachte dhr. Bakker, geachte dhr./mevr. Jansen, dhr. Bakker. → Geachte heer Bakker, geachte heer of mevrouw Jansen, de heer Bakker.
+nl|Brood, kaas, enz. Morgen eet hij soep. → Brood, kaas, enzovoort. Morgen eet hij soep.
+nl|Hij werkt sinds 3/4 jaar hier, open vanaf 3/4. → Hij werkt sinds drie kwart jaar hier, open vanaf drie april.
+nl|Willem II won met 3-0, Peter V. (34) is aangehouden. → Willem twee won met drie tot nul, Peter V. vierendertig, is aangehouden.
+nl|Koning Willem II stierf. → Koning Willem de tweede stierf.
+nl|Neem 2 x 200 g boter, een bed van 90 x 200 cm. → Neem twee keer tweehonderd gram boter, een bed van negentig bij tweehonderd centimeter.
+nl|WO I en WO II. → WO een en WO twee.

@@ -78,6 +78,7 @@ fn announced(language: Language) -> Option<Announced> {
 }
 
 struct Patterns {
+    kings: &'static str,
     /// « Luis XIV » : un souverain, sinon une souveraine.
     reign: Regex,
     /// « siglo XXI », puis « XXI secolo ».
@@ -88,7 +89,14 @@ struct Patterns {
     rank: Option<Regex>,
     /// « Rocky II » : à deux lettres, plus rien d'autre qu'un nombre.
     any: Regex,
+    /// « Typ I und II » ; puis « Typ I », dans un texte où « Typ II » se lit.
+    linked: Regex,
+    single: Regex,
 }
+
+/// Ce qui lie deux chiffres romains, toutes langues confondues ; en italien,
+/// un article peut suivre (« il I e il V secolo »).
+const LINK: &str = r" (?:y|e|en|und|oder|of|o|u|ou|bis|tot|al?) (?:(?:el|il|o) )?|~[-–]~";
 
 static PATTERNS: LazyLock<HashMap<Language, Patterns>> = LazyLock::new(|| {
     let of = |language| {
@@ -106,16 +114,28 @@ static PATTERNS: LazyLock<HashMap<Language, Patterns>> = LazyLock::new(|| {
             )),
         };
         let patterns = Patterns {
+            kings,
             reign: rules::pattern(
                 &format!(r"\b(?:({kings})|({queens})){genitive} ([IVX]+)\b(\.)?"),
                 "",
             ),
-            century: rules::pattern(&format!(r"\b({century}) ([IVX]+)\b"), ""),
-            after: rules::pattern(&format!(r"\b([IVX]+)(?:\.|e|de|ste)? ({century})\b"), ""),
+            // « siglos XV y XVI », « XV-XVI secolo » : les deux.
+            century: rules::pattern(
+                &format!(r"\b({century}) ([IVX]+)(?:({LINK})([IVX]+))?\b"),
+                "",
+            ),
+            after: rules::pattern(
+                &format!(
+                    r"\b(?:([IVX]+)(?:\.|e|de|ste)?({LINK}))?([IVX]+)(?:\.|e|de|ste)? ({century})\b"
+                ),
+                "",
+            ),
             // « Teil C » : une lettre.
             part: rules::pattern(&format!(r"\b({part}) ([IVXLC]{{2,}}|[IVX])\b"), ""),
             rank: rank.map(|p| rules::pattern(&p, "")),
             any: rules::pattern(r"(\p{L}+)([.,]?[^\S\r\n])([IVX]{2,})\b", ""),
+            linked: rules::pattern(&format!(r"(\p{{L}}{{2,}} )([IVX]+)({LINK})([IVX]+)\b"), ""),
+            single: rules::pattern(r"\b(\p{L}{2,}) ([IVX])\b", ""),
         };
         Some((language, patterns))
     };
@@ -164,18 +184,32 @@ pub(super) fn in_full(text: &str, language: Language, t: &Tongue) -> String {
     let Some(p) = PATTERNS.get(&language) else {
         return text.to_owned();
     };
+    let reigns = speaks_of_a_reign(language, text);
     // « zwischen Karl V. und Franz I. » : le second a le cas du premier.
     let last = Cell::new((0, Case::Nominative));
     let mut s = replace(&p.reign, text, |c, after| {
         let Some(n) = roman(&c[4]) else {
             return c[0].to_owned();
         };
-        let dotted = c.get(5).is_some();
+        let (dotted, single) = (c.get(5).is_some(), c[4].len() == 1);
         // « Luis V. López » : une initiale.
         let next = first_word(after);
         let surname = next.starts_with(char::is_uppercase) && !opens_a_sentence(next, language);
-        if dotted && c[4].len() == 1 && surname {
+        if dotted && single && surname {
             return c[0].to_owned();
+        }
+        // « Peter V. wurde festgenommen », « Luis V., de 34 años » : quelqu'un
+        // dont on tait le nom. En allemand, un souverain a aussi ce point.
+        let unnamed = match language {
+            Language::German => !reigns && c[3].is_empty(),
+            _ => dotted && !ends_sentence(after, language),
+        };
+        if single && unnamed {
+            return c[0].to_owned();
+        }
+        // « Willem II » : aussi un club, et une rue.
+        if language == Language::Dutch && c[0] == *"Willem II" && !reigns {
+            return "Willem twee".to_owned();
         }
         let female = c.get(2).is_some();
         let name = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
@@ -184,7 +218,7 @@ pub(super) fn in_full(text: &str, language: Language, t: &Tongue) -> String {
             "s" => Case::Genitive,
             _ => match text[..whole.start].strip_suffix(" und ") {
                 Some(first) if first.len() == last.get().0 => last.get().1,
-                _ => german::case_after(&text[..whole.start]),
+                _ => german::case_after(&text[..whole.start], p.kings),
             },
         };
         last.set((whole.end, case));
@@ -204,17 +238,30 @@ pub(super) fn in_full(text: &str, language: Language, t: &Tongue) -> String {
         Some(ordinal) => ordinal(n, false),
         None => (t.cardinal)(n),
     };
-    s = replace(&p.century, &s, |c, _| match roman(&c[2]) {
-        Some(n) => format!("{} {}", &c[1], ordinal(n)),
-        None => c[0].to_owned(),
+    s = replace(&p.century, &s, |c, _| {
+        let second = c.get(4).map(|m| (&c[3], roman(m.as_str())));
+        match (roman(&c[2]), second) {
+            (Some(n), None) => format!("{} {}", &c[1], ordinal(n)),
+            (Some(n), Some((link, Some(to)))) => {
+                format!("{} {}{link}{}", &c[1], ordinal(n), ordinal(to))
+            }
+            _ => c[0].to_owned(),
+        }
     });
-    s = replace(&p.after, &s, |c, _| match roman(&c[1]) {
-        // « I secoli passati » : un article.
-        Some(_) if &c[1] == "I" && c[2].ends_with("secoli") => c[0].to_owned(),
+    s = replace(&p.after, &s, |c, _| {
+        let first = c.get(1).map(|m| (roman(m.as_str()), &c[2]));
         // « 19. Jahrhundert » : sa règle l'accorde.
-        Some(n) if language == Language::German => format!("{n}. {}", &c[2]),
-        Some(n) => format!("{} {}", ordinal(n), &c[2]),
-        None => c[0].to_owned(),
+        let said = |n| match language {
+            Language::German => format!("{n}."),
+            _ => ordinal(n),
+        };
+        match (first, roman(&c[3])) {
+            // « I secoli passati » : un article.
+            (None, Some(1)) if c[4].ends_with("secoli") => c[0].to_owned(),
+            (None, Some(n)) => format!("{} {}", said(n), &c[4]),
+            (Some((Some(n), link)), Some(to)) => format!("{}{link}{} {}", said(n), said(to), &c[4]),
+            _ => c[0].to_owned(),
+        }
     });
     s = replace(&p.part, &s, |c, after| match roman(&c[2]) {
         // « Nella parte I ragazzi giocano » : un article.
@@ -234,12 +281,78 @@ pub(super) fn in_full(text: &str, language: Language, t: &Tongue) -> String {
             said.unwrap_or_else(|| c[0].to_owned())
         });
     }
-    replace(&p.any, &s, |c, _| {
-        match roman(&c[3]).filter(|_| !only_letters(language, &c[1], &c[3])) {
+    // « Typ I und II » : l'un et l'autre, ou aucun.
+    s = replace(&p.linked, &s, |c, _| {
+        let before = c[1].trim_end();
+        let read = |s: &str| roman(s).filter(|_| !only_letters(language, before, s));
+        match (read(&c[2]), read(&c[4])) {
+            (Some(n), Some(to)) if c[2].len() + c[4].len() > 2 => {
+                format!("{}{}{}{}", &c[1], (t.cardinal)(n), &c[3], (t.cardinal)(to))
+            }
+            _ => c[0].to_owned(),
+        }
+    });
+    let mut numbered = Vec::new();
+    for c in p.any.captures_iter(&s) {
+        // « la II … la I » : un mot trop court pour en annoncer un autre.
+        let name = c[1].starts_with(char::is_uppercase) || c[1].chars().count() > 3;
+        if name && &c[2] == " " && roman(&c[3]).is_some() {
+            numbered.push(c[1].to_owned());
+        }
+    }
+    s = replace(&p.any, &s, |c, after| {
+        let other =
+            only_letters(language, &c[1], &c[3]) || &c[3] == "XX" && chromosome(&c[1], after);
+        match roman(&c[3]).filter(|_| !other) {
             Some(n) => format!("{}{}{}", &c[1], &c[2], (t.cardinal)(n)),
             None => c[0].to_owned(),
         }
+    });
+    if numbered.is_empty() {
+        return s;
+    }
+    replace(&p.single, &s, |c, after| {
+        let plural = language == Language::Italian && &c[2] == "I" && article(after);
+        match roman(&c[2]).filter(|_| numbered.iter().any(|word| *word == c[1]) && !plural) {
+            Some(n) => format!("{} {}", &c[1], (t.cardinal)(n)),
+            None => c[0].to_owned(),
+        }
     })
+}
+
+/// « cromosomi XX », « zwei XX-Chromosomen ».
+fn chromosome(before: &str, after: &str) -> bool {
+    const STEMS: [&str; 3] = ["chromosom", "cromosom", "cromossom"];
+    let named = |s: &str| STEMS.iter().any(|stem| s.to_lowercase().starts_with(stem));
+    named(before) || after.strip_prefix('-').is_some_and(named)
+}
+
+/// `text` parle de souverains : un titre, un trône, ou un nom qu'un nombre
+/// d'au moins deux lettres suit, ou deux noms (« Karl V. und Franz I. »).
+fn speaks_of_a_reign(language: Language, text: &str) -> bool {
+    static GERMAN: LazyLock<Regex> = LazyLock::new(|| {
+        rules::pattern(
+            r"\b(?:König(?:e|en|s|in|reich)?|Kaiser(?:s|in|reich)?|Papst(?:es|tum)?|Päpste|Herzogs?|Zar(?:en)?|Thron(?:es)?|Dynastie|gekrönt|regierte|herrschte|Jahrhunderts?)\b",
+            "",
+        )
+    });
+    static DUTCH: LazyLock<Regex> = LazyLock::new(|| {
+        rules::pattern(
+            r"\b(?:[kK]oning(?:in|en|s)?|[kK]eizers?|[pP]rins|[sS]tadhouder|[pP]aus|[tT]roon|regeerde|abdiceerde)\b",
+            "",
+        )
+    });
+    match language {
+        Language::German => {
+            let several = |p: &Patterns| {
+                p.reign.find_iter(text).count() > 1
+                    || (p.reign.captures_iter(text)).any(|c| c[4].len() > 1 || !c[3].is_empty())
+            };
+            GERMAN.is_match(text) || PATTERNS.get(&language).is_some_and(several)
+        }
+        Language::Dutch => DUTCH.is_match(text),
+        _ => false,
+    }
 }
 
 /// En italien, « I » suivi de `after` est l'article des noms au pluriel, non
@@ -256,25 +369,63 @@ fn article(after: &str) -> bool {
 
 /// « la II Guerra Mundial » : « la segunda Guerra Mundial ».
 fn latin_rank(t: &Tongue, language: Language, c: &Captures) -> Option<String> {
-    /// Ce qu'un seul chiffre compte sans majuscule (« el X aniversario »).
-    const COUNTED: [&str; 8] = [
+    /// Ce que « I » ou « X » comptent (« el X aniversario ») ; devant un autre
+    /// nom, ce sont des lettres (« El X Factor », « el I Ching »).
+    const COUNTED: [&str; 44] = [
         "anivers",
         "anniversar",
+        "asamblea",
+        "assemble",
+        "bienal",
+        "biennal",
         "campeona",
         "campiona",
         "centen",
+        "certam",
+        "comunión",
+        "concors",
+        "concurs",
+        "conferen",
         "congres",
+        "convegn",
+        "copa",
+        "cumbre",
+        "dinast",
+        "distrit",
         "edi",
+        "encontro",
+        "encuentr",
+        "feria",
+        "festival",
+        "forum",
+        "foro",
+        "fórum",
+        "guerra",
+        "império",
+        "imperio",
+        "internaci",
+        "jornada",
         "legislatur",
+        "liga",
+        "maratón",
+        "municip",
+        "olimpi",
+        "premio",
+        "prêmio",
+        "república",
+        "semana",
+        "simp",
+        "torneo",
     ];
     let (article, female) = match (c.get(1), c.get(2)) {
         (Some(male), _) => (male.as_str(), false),
         (None, female) => (female?.as_str(), true),
     };
     let noun = &c[4];
-    let counted = noun.starts_with(char::is_uppercase)
-        || c[3].len() > 1
-        || COUNTED.iter().any(|stem| noun.starts_with(stem));
+    let lower = noun.to_lowercase();
+    let counted = c[3].len() > 1
+        || &c[3] == "V" && lower != *noun
+        || COUNTED.iter().any(|stem| lower.starts_with(stem));
     let n = roman(&c[3]).filter(|_| counted)?;
     let said = (t.ordinal?)(n, female);
     // « el primer Congreso », « el tercer ».

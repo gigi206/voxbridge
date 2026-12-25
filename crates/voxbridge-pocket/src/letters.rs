@@ -507,10 +507,14 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         // « 3/5 des voix », mais « 8/10 de la presse » : une note.
         rule(
-            &format!(r"(^|[^\d/\p{{L}}])([1-9])/([5-9])\b({})", rules::OF_THE),
+            &format!(
+                r"(^|[^\d/\p{{L}}])([1-9])/([5-9])\b({})( (?:(?:lun|mar|mercre|jeu|vendre|same)di|dimanche|matin|midi|soir)\b)?",
+                rules::OF_THE
+            ),
             |c| {
                 let (part, whole): (u64, u64) = (integer_of(&c[2]), integer_of(&c[3]));
-                if part >= whole {
+                // « Ouvert 5/7 du lundi au vendredi ».
+                if part >= whole || c.get(5).is_some() {
                     return c[0].into();
                 }
                 let several = if part > 1 { "s" } else { "" };
@@ -830,11 +834,24 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         rule(r"\b(?:Dr|Pr)\b\.?", |c| if c[0].starts_with('D') { "Docteur".into() } else { "Professeur".into() }),
         rule(r"\b[nN][°º]~", |_| "numéro ".into()), rule(r"\betc[.…]", |_| "et cetera.".into()),
+        // « types I et II » : les deux.
+        rule(
+            r"(\p{L}{2,} )([IVX]+)( (?:et|ou|à) )([IVX]+)\b",
+            |c| match (roman(&c[2]), roman(&c[4])) {
+                (Some(n), Some(to)) if c[2].len() + c[4].len() > 2 => {
+                    format!("{}{}{}{}", &c[1], cardinal(n), &c[3], cardinal(to))
+                }
+                _ => c[0].into(),
+            },
+        ),
         // « Rocky II », « acte III ».
         rule(r"(\p{L}+)([.,]?[^\S\r\n])([IVX]{2,})\b", |c| {
             // « Un film XXX », « une injection en IV » : des lettres.
             let letters = &c[3] == "XXX" && c[1].starts_with(char::is_lowercase)
-                || &c[3] == "IV" && ["en", "injection", "perfusion", "voie"].contains(&&c[1]);
+                || &c[3] == "XX" && c[1].starts_with("chromosome")
+                || &c[3] == "IV"
+                    && ["en", "injection", "par", "perfusion", "une", "Une", "voie"]
+                        .contains(&&c[1]);
             roman(&c[3])
                 .filter(|_| !letters)
                 .map_or(c[0].into(), |n| format!("{}{}{}", &c[1], &c[2], cardinal(n)))

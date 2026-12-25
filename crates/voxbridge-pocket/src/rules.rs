@@ -140,19 +140,75 @@ pub(crate) fn first_word(text: &str) -> &str {
 
 /// Mots par lesquels une phrase allemande commence souvent ; tous les noms y
 /// ont une majuscule, qui ne prouve donc rien.
-const GERMAN_OPENERS: [&str; 34] = [
-    "Aber", "Als", "Am", "Auch", "Auf", "Bei", "Da", "Danach", "Dann", "Das", "Der", "Deshalb",
-    "Die", "Dies", "Diese", "Dort", "Ein", "Eine", "Er", "Es", "Heute", "Hier", "Ich", "Im", "In",
-    "Jetzt", "Mit", "Nach", "Sie", "So", "Und", "Was", "Wenn", "Wir",
+const GERMAN_OPENERS: [&str; 58] = [
+    "Aber",
+    "Alle",
+    "Als",
+    "Am",
+    "Anschließend",
+    "Auch",
+    "Auf",
+    "Außerdem",
+    "Bei",
+    "Bis",
+    "Bitte",
+    "Da",
+    "Damit",
+    "Danach",
+    "Dann",
+    "Das",
+    "Davon",
+    "Dem",
+    "Den",
+    "Der",
+    "Deshalb",
+    "Die",
+    "Dies",
+    "Diese",
+    "Doch",
+    "Dort",
+    "Ein",
+    "Eine",
+    "Er",
+    "Es",
+    "Für",
+    "Heute",
+    "Hier",
+    "Ich",
+    "Im",
+    "In",
+    "Insgesamt",
+    "Jetzt",
+    "Man",
+    "Mit",
+    "Nach",
+    "Noch",
+    "Nun",
+    "Nur",
+    "Seit",
+    "Sie",
+    "So",
+    "Trotzdem",
+    "Und",
+    "Von",
+    "Vor",
+    "Was",
+    "Wenn",
+    "Wir",
+    "Zu",
+    "Zum",
+    "Zur",
+    "Zuvor",
 ];
 
 /// Les mêmes en néerlandais, où les peuples ont une majuscule (« 17 mln.
 /// Nederlanders »).
-const DUTCH_OPENERS: [&str; 49] = [
+const DUTCH_OPENERS: [&str; 52] = [
     "Aan", "Als", "Bij", "Daar", "Daarna", "Dan", "Dat", "De", "Deze", "Die", "Dit", "Door", "Een",
     "En", "Er", "Het", "Hier", "Hij", "Ik", "In", "Maar", "Met", "Na", "Nu", "Om", "Ook", "Op",
     "Toen", "Van", "Voor", "Wat", "We", "Wij", "Ze", "Alle", "Daarom", "Dus", "Niet", "Omdat",
     "Ondanks", "Sinds", "Tijdens", "Toch", "Vandaag", "Volgens", "Waar", "Wie", "Zij", "Zo",
+    "Daarvan", "Eerst", "Morgen",
 ];
 
 /// Les mêmes en espagnol, en italien et en portugais, où un nom propre a aussi
@@ -187,19 +243,23 @@ pub(crate) fn opens_a_sentence(word: &str, language: Language) -> bool {
     openers.contains(&word)
 }
 
-/// Le point d'un abrégé, suivi de `after`, finit aussi la phrase.
-pub(crate) fn ends_sentence(after: &str, language: Language) -> bool {
+/// `after` commence par une majuscule, ou il n'y a plus rien : le point qui le
+/// précède peut finir une phrase. « 5 mln. Euro » n'en commence pas une.
+pub(crate) fn then_a_capital(after: &str) -> bool {
     let next = after.trim_start();
-    if next.is_empty() {
-        return true;
-    }
-    if next.len() == after.len() || next.starts_with("US$") || next.starts_with("R$") {
-        return false;
-    }
     let word = first_word(next);
-    match language {
-        Language::German | Language::Dutch => opens_a_sentence(word, language),
-        // « 5 mln. Euro ».
-        _ => word.starts_with(char::is_uppercase) && !["Euro", "Dollari"].contains(&word),
-    }
+    next.is_empty()
+        || next.len() < after.len()
+            && word.starts_with(char::is_uppercase)
+            && !["Euro", "Dollari"].contains(&word)
+            && !next.starts_with("US$")
+            && !next.starts_with("R$")
+}
+
+/// Le point d'un abrégé, suivi de `after`, finit aussi la phrase, là où un nom
+/// peut le suivre (« 5 Mio. Menschen »).
+pub(crate) fn ends_sentence(after: &str, language: Language) -> bool {
+    let nouns = matches!(language, Language::German | Language::Dutch);
+    then_a_capital(after)
+        && (!nouns || after.trim().is_empty() || opens_a_sentence(first_word(after), language))
 }

@@ -8,7 +8,7 @@ use regex::{Captures, Regex};
 
 use super::{Tongue, is_one, time, tongue};
 use crate::Language;
-use crate::rules::{self, SIGN, ends_sentence, first_word, replace};
+use crate::rules::{self, SIGN, ends_sentence, first_word, replace, then_a_capital};
 
 /// Unité : son abrégé, une, plusieurs.
 pub(super) type Unit = (&'static str, &'static str, &'static str);
@@ -28,6 +28,27 @@ const SCALES: [(Language, &str, &str, &str); 10] = [
     (Language::Dutch, "mld", "miljard", "miljard"),
 ];
 
+/// Durées allemandes de [`SCALES`].
+const DURATIONS: [&str; 3] = ["Std", "Min", "Sek"];
+
+/// Un nom allemand qu'une durée mesure, à ses dernières lettres.
+fn lasts(noun: &str) -> bool {
+    const ENDS: [&str; 10] = [
+        "arbeit",
+        "fahrt",
+        "flug",
+        "pause",
+        "ruhe",
+        "training",
+        "ung",
+        "unterricht",
+        "weg",
+        "zeit",
+    ];
+    let noun = noun.to_lowercase();
+    ENDS.iter().any(|end| noun.ends_with(end))
+}
+
 static SCALE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     SCALES
         .iter()
@@ -40,18 +61,19 @@ const NUMBER: &str = r"(\d+(?:[.,]\d+)?)";
 /// « 5 Mio. € » : l'échelle écrite, les règles de monnaie la suivent.
 fn scales(text: String, language: Language) -> String {
     let mut s = text;
-    for ((_, _, one, many), re) in SCALES
+    for ((_, short, one, many), re) in SCALES
         .iter()
         .zip(SCALE_PATTERNS.iter())
         .filter(|((l, ..), _)| *l == language)
     {
         s = replace(re, &s, |c, after| {
             let word = if is_one(&c[1]) { one } else { many };
-            let dot = if c.get(2).is_some() && ends_sentence(after, language) {
-                "."
-            } else {
-                ""
+            // « 20 Min. Verspätung », mais « 20 Min. Anschließend abkühlen ».
+            let ends = match DURATIONS.contains(short) {
+                true => then_a_capital(after) && !lasts(first_word(after)),
+                false => ends_sentence(after, language),
             };
+            let dot = if c.get(2).is_some() && ends { "." } else { "" };
             format!("{} {word}{dot}", &c[1])
         });
     }
@@ -69,7 +91,7 @@ static ONE_O_CLOCK: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"\b([aA]l
 /// Ce qui suit « all'1 » quand ce n'est pas une heure : « all'1% »,
 /// « all'1,5 », « all'1-0 », « all'1:30 » (sa règle la lit).
 static NOT_AN_HOUR: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r"^(?:~%|[.,:/–-]\d|~per (?:cento|mille)\b)", ""));
+    LazyLock::new(|| rules::pattern(r"^(?:~[%°]|[.,:/–-]\d|~per (?:cento|mille)\b)", ""));
 
 /// « l'1 maggio » : « il primo maggio » ; l'article et la préposition qu'il
 /// a, puis le mois.
@@ -87,18 +109,30 @@ static POWERS: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(\d~|/)([kcm]
 /// « el precio por m² » : l'unité seule, pas la fin de « cm² ».
 static ALONE: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(^|[^\p{L}])([kcm]?m[²³])", ""));
 
-/// « ha », suivi de `after`, compte des hectares ; sinon, le verbe avoir
-/// (« El artículo 5 ha cambiado », « Nel 2024 ha vinto »).
-fn counts_hectares(after: &str) -> bool {
-    let mut words = after.split_whitespace();
-    let Some(next) = words
-        .next()
-        .filter(|_| after.starts_with(char::is_whitespace))
-    else {
+/// « ha », entre `number` et `after`, compte des hectares ; sinon, le verbe
+/// avoir (« El artículo 5 ha cambiado », « Nel 2024 ha vinto »). `before` : ce
+/// qui précède le nombre.
+fn counts_hectares(before: &str, number: &str, after: &str) -> bool {
+    /// Ce qui annonce une mesure (« un terreno di 5 ha in collina »).
+    const MEASURED: [&str; 21] = [
+        "casi", "circa", "con", "da", "de", "di", "hasta", "mide", "misura", "más", "ogni",
+        "oltre", "per", "più", "quasi", "sobre", "son", "sono", "su", "tiene", "unas",
+    ];
+    let next = after.trim_start();
+    if next.is_empty() || next.starts_with(['.', ')']) {
         return true;
-    };
+    }
+    // « Nel 2024 ha in programma un tour ».
+    if number.len() == 4 && ["19", "20"].iter().any(|c| number.starts_with(c)) {
+        return false;
+    }
+    let mut words = after.split_whitespace();
+    let next = words.next().unwrap_or_default();
     let then = words.next().unwrap_or_default();
+    // « 5 ha y 10 ha ».
+    let counted = then.starts_with(|c: char| c.is_ascii_digit());
     let then = then.trim_end_matches(|c: char| !c.is_alphabetic());
+    let announced = before.split_whitespace().next_back().unwrap_or_default();
     match next {
         // « ha de cambiar », mais « 5 ha de olivar ».
         "de" => {
@@ -112,10 +146,17 @@ fn counts_hectares(after: &str) -> bool {
             "certo", "fatto", "meglio", "nuovo", "più", "recente", "solito",
         ]
         .contains(&then),
-        "aprox." | "circa" | "con" | "e" | "en" | "in" | "o" | "para" | "per" | "totales"
-        | "totali" | "y" => true,
+        "aprox." | "totales" | "totali" => true,
+        "e" | "o" | "y" if counted => true,
         next if next.starts_with("cultivad") || next.starts_with("coltivat") => true,
-        next => !next.starts_with(char::is_alphanumeric),
+        // « L'articolo 5 ha per oggetto », « 5 ha, tutti in collina ».
+        "circa" | "con" | "e" | "en" | "in" | "o" | "para" | "per" | "y" => {
+            MEASURED.contains(&&*announced.to_lowercase())
+        }
+        next => {
+            !next.starts_with(char::is_alphanumeric)
+                && MEASURED.contains(&&*announced.to_lowercase())
+        }
     }
 }
 
@@ -187,7 +228,7 @@ impl Units {
             let clock = before.ends_with(':');
             let part = part_of_one(before, &c[1]);
             let after = &s[whole.end..];
-            let verb = &c[2] == "ha" && self.has && !counts_hectares(after);
+            let verb = &c[2] == "ha" && self.has && !counts_hectares(before, &c[1], after);
             let Some(unit) = self
                 .name(&c[2], is_one(&c[1]) || part.is_some())
                 .filter(|_| !clock && !verb && stands_alone(&c[2], after))
@@ -316,7 +357,7 @@ impl SlashedDay {
 static OF_THE: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(&format!("^(?:{})", rules::OF_THE), ""));
 
-/// « el 1/2 litro » ; « il 3/4 secondo il programma » : « selon », pas une
+/// « el 1/2 litro », « sinds 3/4 jaar » ; « il 3/4 secondo il programma » : « selon », pas une
 /// seconde.
 fn followed_by_a_unit(t: &Tongue, after: &str) -> bool {
     let word = first_word(after);
@@ -328,7 +369,11 @@ fn followed_by_a_unit(t: &Tongue, after: &str) -> bool {
             .any(|name| name.split(' ').next() == Some(word));
         named && !(*short == "s" && more)
     };
-    !word.is_empty() && t.units.iter().any(unit)
+    let period = [
+        "anno", "ano", "año", "dag", "eeuw", "jaar", "maand", "mijl", "secolo", "siglo", "século",
+        "week",
+    ];
+    !word.is_empty() && (period.contains(&word) || t.units.iter().any(unit))
 }
 
 /// Monnaies que chaque langue écrit aussi en toutes lettres, avec leur signe ;

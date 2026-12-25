@@ -108,23 +108,42 @@ fn part(c: &Captures) -> Option<String> {
 }
 
 /// « 9.58 s », « 5 l » : l'espace distingue l'unité de « the 90s ». L'article
-/// d'abord, s'il y en a un.
+/// d'abord, s'il y en a un : lui aussi change les unités qu'[`UNITS`] lit.
 static LETTERS: LazyLock<Regex> = LazyLock::new(|| {
+    const THE: &str = "[aA]n?|[tT]he|[tT]h(?:is|at)|[eE]very|[mM]y|[yY]our|[hH](?:is|er)|[oO]ur";
     rules::pattern(
-        r"(\b(?:[aA]n?|[tT]he|[tT]his|[eE]very) )?\b(\d[\d,.]*)[ \u{a0}\u{202f}]([shl])\b(['’-]\p{L})?",
+        &format!(
+            r"(?:\b({THE}) \b(\d[\d,.]*)[ \u{{a0}}\u{{202f}}](min|km|kg|[shl])|\b(\d[\d,.]*)[ \u{{a0}}\u{{202f}}]([shl]))\b(['’-]\p{{L}})?"
+        ),
         "",
     )
 });
 
 /// Ce qui suit une durée au pluriel, même après un article ; un autre nom la
 /// porte (« a 5 h drive » : « a 5 hour drive »).
-const AFTER_A_LENGTH: [&str; 14] = [
-    "after", "and", "are", "at", "before", "for", "from", "in", "it", "of", "on", "or", "to",
-    "were",
+const AFTER_A_LENGTH: [&str; 24] = [
+    "after", "and", "are", "at", "before", "for", "from", "had", "he", "i", "in", "is", "it", "of",
+    "on", "or", "she", "that", "they", "to", "was", "we", "were", "you",
 ];
 
 fn letter_unit(c: &Captures, after: &str) -> String {
-    if c.get(4).is_some() {
+    let (number, unit) = (c.get(2).or(c.get(4)), c.get(3).or(c.get(5)));
+    let number = number.map_or("", |m| m.as_str());
+    let name = match unit.map_or("", |m| m.as_str()) {
+        "min" => "minute",
+        "km" => "kilometer",
+        "kg" => "kilogram",
+        "s" => "second",
+        "h" => "hour",
+        _ => "liter",
+    };
+    // « the 1990 s », « Chapter 5 s. 3 » ; « 100 km/h », « 5 km² ».
+    let year = number.len() == 4 && number.bytes().all(|b| b.is_ascii_digit());
+    let numbered = after
+        .strip_prefix(". ")
+        .is_some_and(|next| next.starts_with(|c: char| c.is_ascii_digit()));
+    let longer = after.starts_with(['/', '²', '³']);
+    if c.get(6).is_some() || longer || name == "second" && (year || numbered) {
         return c[0].to_owned();
     }
     let next = first_word(after);
@@ -132,14 +151,11 @@ fn letter_unit(c: &Captures, after: &str) -> String {
         && after.starts_with(' ')
         && next.starts_with(char::is_lowercase)
         && !AFTER_A_LENGTH.contains(&next);
-    let name = match &c[3] {
-        "s" => "second",
-        "h" => "hour",
-        _ => "liter",
-    };
-    let article = c.get(1).map_or("", |m| m.as_str());
-    let plural = if carried || &c[2] == "1" { "" } else { "s" };
-    format!("{article}{} {name}{plural}", &c[2])
+    let article = c
+        .get(1)
+        .map_or_else(String::new, |m| format!("{} ", m.as_str()));
+    let plural = if carried || number == "1" { "" } else { "s" };
+    format!("{article}{number} {name}{plural}")
 }
 
 /// « €5bn » → « 5 billion euros » ; `amount` : groupe du nombre, suivi des
@@ -168,7 +184,10 @@ fn english_money(c: &Captures, amount: usize, sign: usize) -> String {
 /// Anglais : chiffres laissés (la voix les lit) ; les signes absents de son
 /// vocabulaire (« € », « ° », « ½ », « + »…) deviennent des mots.
 pub(crate) fn english(text: &str) -> String {
-    let mut signs = UNITS.in_full(text, "per", " of a");
+    let mut signs = replace(&LETTERS, text, letter_unit);
+    signs = UNITS.in_full(&signs, "per", " of a");
+    // « 6 l/100 km » : l'unité seule depuis que l'autre est lue.
+    signs = replace(&LETTERS, &signs, letter_unit);
     signs = replace(&ON_A_DAY, &signs, |c, after| {
         let next = first_word(after);
         let measure = ["", "s", "es"].iter().any(|plural| {
@@ -185,7 +204,6 @@ pub(crate) fn english(text: &str) -> String {
     signs = replace(&PARTS, &signs, |c, _| {
         part(c).unwrap_or_else(|| c[0].into())
     });
-    signs = replace(&LETTERS, &signs, letter_unit);
     for (re, said) in &*ENGLISH_SIGNS {
         signs = re.replace_all(&signs, *said).into_owned();
     }

@@ -188,6 +188,7 @@ pub(super) static GERMAN: Tongue = Tongue {
         "Sekunde",
         "Woche",
         "Tonne",
+        "Kilowattstunde",
     ],
     pound_female: false,
     decimal: "Komma",
@@ -254,14 +255,28 @@ pub(super) enum Case {
     Genitive,
 }
 
-/// Le cas que demande la fin de `before`, un titre passé (« unter König »).
-pub(super) fn case_after(before: &str) -> Case {
-    const TITLES: [&str; 7] = [
-        "Herzog", "Kaiser", "Kaiserin", "König", "Königin", "Papst", "Zar",
+/// Le cas que demande la fin de `before`, ses prénoms (`names`, séparés par
+/// « | ») et son titre passés : « unter König », « von Papst Johannes ».
+pub(super) fn case_after(before: &str, names: &str) -> Case {
+    const TITLES: [&str; 12] = [
+        "Herzog", "Herzogs", "Kaiser", "Kaiserin", "Kaisers", "König", "Königin", "Königs",
+        "Papst", "Papstes", "Zar", "Zaren",
     ];
+    let mut title = "";
     let mut words = before.split_whitespace().rev();
-    let word = words.find(|w| !TITLES.contains(w)).unwrap_or_default();
-    match &*word.to_lowercase() {
+    let word = words.find(|w| {
+        if TITLES.contains(w) {
+            title = w;
+            return false;
+        }
+        !names.split('|').any(|name| name == *w)
+    });
+    match &*word.unwrap_or_default().to_lowercase() {
+        // « mit dem König Ludwig XIV. », « des Kaisers Karl V. ».
+        "dem" if !title.is_empty() => Case::Dative,
+        "den" if !title.is_empty() => Case::Accusative,
+        "des" if !title.is_empty() => Case::Genitive,
+        "der" if title.ends_with("in") => Case::Dative,
         "aus" | "bei" | "mit" | "nach" | "neben" | "seit" | "unter" | "von" | "vor" | "zu"
         | "zwischen" => Case::Dative,
         "durch" | "für" | "gegen" | "ohne" | "um" | "über" => Case::Accusative,
@@ -294,7 +309,8 @@ pub(super) fn reign(n: u64, female: bool, case: Case) -> String {
 pub(super) fn rank(article: &str, n: u64, noun: &str) -> String {
     let mut ordinal = day(n);
     let feminine = [
-        "ung", "heit", "keit", "schaft", "tion", "iga", "sse", "ode", "ik",
+        "ung", "heit", "keit", "schaft", "ion", "iga", "sse", "ode", "ik", "ie", "tät", "ale",
+        "kammer", "unde", "tufe", "eihe",
     ];
     let nominative = match &*article.to_lowercase() {
         "der" => !feminine.iter().any(|end| noun.ends_with(end)),
@@ -348,7 +364,7 @@ static SHORT_DATE: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4}\b|\d\d\b)?", ""));
 
 /// Mots qui annoncent une date.
-const BEFORE_A_DATE: [&str; 54] = [
+const BEFORE_A_DATE: [&str; 59] = [
     "ab",
     "abgabe",
     "abreise",
@@ -403,6 +419,11 @@ const BEFORE_A_DATE: [&str; 54] = [
     "zeitraum",
     "zum",
     "übermorgen",
+    "beginnt",
+    "endet",
+    "frühestens",
+    "spätestens",
+    "startet",
 ];
 
 /// Majuscules de début de phrase, qui ne sont pas des noms : « Zu 3.2. wird
@@ -416,13 +437,14 @@ const DAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 
 /// Mots après lesquels vient un numéro, un renvoi ou une heure, même au-delà
 /// du douze (« Kapitel 13.2. », « um 15.10. »).
-const BEFORE_A_NUMBER: [&str; 30] = [
+const BEFORE_A_NUMBER: [&str; 31] = [
     "abbildung",
     "absatz",
     "abschnitt",
     "anhang",
     "anlage",
     "artikel",
+    "auch",
     "auf",
     "aufgabe",
     "gegen",
@@ -627,7 +649,9 @@ fn reads(text: &str, c: &Captures, linked: bool) -> Reads {
         if name || word.starts_with('§') || BEFORE_A_NUMBER.contains(&&*lower) {
             return Reads::Number;
         }
-        if BEFORE_A_DATE.contains(&&*lower) || DAYS.contains(&bare) && bare != word {
+        // « Abgabetermin: 5.6. ».
+        let announced = word.ends_with([',', ':', ';', '-', '–']);
+        if announced || BEFORE_A_DATE.contains(&&*lower) || DAYS.contains(&bare) && bare != word {
             return Reads::Date;
         }
     }

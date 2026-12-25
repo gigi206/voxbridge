@@ -182,6 +182,19 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| {
     }
 });
 
+/// Le nombre dont `after` donne la fin est multiplié : ce qu'il compte n'est
+/// pas une longueur.
+fn multiplies(after: &str) -> bool {
+    const COUNTED: [&str; 27] = [
+        "cl", "days", "g", "gram", "gramas", "grams", "h", "horas", "hours", "kg", "l", "liter",
+        "liters", "litros", "mg", "min", "minuten", "minutes", "minutos", "ml", "s", "seconden",
+        "seconds", "segundos", "uur", "weeks", "weken",
+    ];
+    let rest = after.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','));
+    let rest = rest.trim_start();
+    rest.starts_with(['=', '€', '$', '£', '%']) || COUNTED.contains(&rules::first_word(rest))
+}
+
 /// Les signes de `text` en mots ; les nombres restent.
 pub(crate) fn in_words(text: &str, language: Language) -> String {
     let p = &*PATTERNS;
@@ -223,7 +236,14 @@ pub(crate) fn in_words(text: &str, language: Language) -> String {
         };
         // Deux fois : un chiffre seul entre deux signes sert aux deux.
         for _ in 0..2 {
-            s = replace(re, &s, |c, _| format!("{} {word} {}", &c[1], &c[2]));
+            s = replace(re, &s, |c, after| {
+                // « 2 x 200 g », « 2 * 3 », « 2 x 3 = 6 » : pas des dimensions.
+                let word = match c[0].contains('*') || multiplies(after) {
+                    true => said.times,
+                    false => word,
+                };
+                format!("{} {word} {}", &c[1], &c[2])
+            });
         }
     }
     s = replace(&p.compared, &s, |c, after| {
