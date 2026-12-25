@@ -393,13 +393,13 @@ impl Streaming {
 
     /// Événement de la reconnaissance vocale (identifiants et bornes de la
     /// voie) ; rend le texte d'origine en cours, ou l'événement s'il n'est pas
-    /// à traduire.
-    pub fn push(&mut self, event: SttEvent) -> Option<SttEvent> {
+    /// à traduire, et la phrase confirmée telle qu'elle est déjà traduite.
+    pub fn push(&mut self, event: SttEvent) -> Vec<SttEvent> {
         match event {
             SttEvent::Partial { id, text } => {
                 let text = normalize(&text);
                 self.partial(id, &text);
-                Some(SttEvent::OriginalPartial { id: Some(id), text })
+                vec![SttEvent::OriginalPartial { id: Some(id), text }]
             }
             SttEvent::Final {
                 id,
@@ -408,13 +408,14 @@ impl Streaming {
                 end,
                 provisional,
             } => {
-                self.finish(id, &normalize(&text), (start, end, provisional));
-                Some(SttEvent::OriginalPartial {
+                let mut out = vec![SttEvent::OriginalPartial {
                     id: Some(id),
                     text: String::new(),
-                })
+                }];
+                out.extend(self.finish(id, &normalize(&text), (start, end, provisional)));
+                out
             }
-            other => Some(other),
+            other => vec![other],
         }
     }
 
@@ -492,9 +493,20 @@ impl Streaming {
         }
     }
 
-    fn finish(&mut self, id: u64, text: &str, span: (Option<f64>, Option<f64>, bool)) {
+    /// Texte définitif de la phrase ; rend sa traduction si elle est déjà faite.
+    fn finish(
+        &mut self,
+        id: u64,
+        text: &str,
+        span: (Option<f64>, Option<f64>, bool),
+    ) -> Vec<SttEvent> {
         self.forget_tail(id);
         let s = self.segments.entry(id).or_default();
+        if s.last.is_some() && s.source == text {
+            // Confirmé tel quel : sa traduction, faite ou en route, vaut.
+            s.last = Some(span);
+            return self.settled(id).unwrap_or_default();
+        }
         s.source = text.to_owned();
         if s.last.is_some() {
             // Texte définitif réécrit (Cohere, ou coupé par voix) : tout est
@@ -512,7 +524,7 @@ impl Streaming {
                 text: text.to_owned(),
                 prefix: String::new(),
             });
-            return;
+            return Vec::new();
         }
         let (keep, covered) = s.kept(text);
         s.frozen.truncate(keep);
@@ -530,6 +542,35 @@ impl Streaming {
             text: rest,
             prefix: String::new(),
         });
+        Vec::new()
+    }
+
+    /// Phrase finie dont tout est traduit : sa traduction et son original.
+    fn settled(&mut self, id: u64) -> Option<Vec<SttEvent>> {
+        let s = self.segments.get_mut(&id)?;
+        let (start, end, provisional) = s.last?;
+        if s.final_tr.is_none() || s.frozen.len() != s.frozen_tr.len() {
+            return None;
+        }
+        s.shown = s.display();
+        let out = vec![
+            SttEvent::Final {
+                id,
+                text: s.shown.clone(),
+                start,
+                end,
+                provisional,
+            },
+            SttEvent::Original {
+                id,
+                text: s.source.clone(),
+            },
+        ];
+        // Segment clos : son état ne sert plus qu'à une réécriture.
+        if !provisional {
+            self.segments.remove(&id);
+        }
+        Some(out)
     }
 
     /// Prochaine traduction : les obligatoires d'abord, sinon la dernière fin
@@ -601,27 +642,10 @@ impl Streaming {
         }
         let id = job.segment;
         let display = s.display();
-        let complete = s.final_tr.is_some() && s.frozen.len() == s.frozen_tr.len();
-        if complete {
-            let (start, end, provisional) = s.last.expect("texte définitif");
-            s.shown = display.clone();
-            let event = SttEvent::Final {
-                id,
-                text: display,
-                start,
-                end,
-                provisional,
-            };
-            let original = SttEvent::Original {
-                id,
-                text: s.source.clone(),
-            };
-            // Segment clos : son état ne sert plus qu'à une réécriture.
-            if !provisional {
-                self.segments.remove(&id);
-            }
-            return vec![event, original];
+        if let Some(settled) = self.settled(id) {
+            return settled;
         }
+        let s = self.segments.get_mut(&id).expect("segment en cours");
         if display.is_empty() || display == s.shown {
             return Vec::new();
         }
@@ -745,18 +769,64 @@ mod tests {
         let mut s = Streaming::new();
         assert_eq!(
             s.push(partial(0, "Hello  there")),
-            Some(SttEvent::OriginalPartial {
+            [SttEvent::OriginalPartial {
                 id: Some(0),
                 text: "Hello there".into(),
-            })
+            }]
         );
         assert_eq!(
             s.push(fin(0, "Hello there.")),
-            Some(SttEvent::OriginalPartial {
+            [SttEvent::OriginalPartial {
                 id: Some(0),
                 text: String::new(),
-            })
+            }]
         );
+    }
+
+    /// Écrite provisoire, puis confirmée une fois les voix connues : une seule
+    /// traduction, que le texte soit confirmé avant ou après elle.
+    #[test]
+    fn a_confirmed_sentence_is_not_translated_again() {
+        let provisional = |text: &str| SttEvent::Final {
+            id: 0,
+            text: text.into(),
+            start: Some(1.0),
+            end: Some(2.5),
+            provisional: true,
+        };
+        let done = |provisional, end| {
+            vec![
+                SttEvent::Final {
+                    id: 0,
+                    text: "Bonjour à tous.".into(),
+                    start: Some(1.0),
+                    end: Some(end),
+                    provisional,
+                },
+                original(0, "Hello everyone."),
+            ]
+        };
+        // Déjà traduite : rendue aussitôt, définitive.
+        let mut s = Streaming::new();
+        s.push(provisional("Hello everyone."));
+        let job = s.next_job().unwrap();
+        assert_eq!(s.done(&job, "Bonjour à tous.".into()), done(true, 2.5));
+        assert_eq!(s.push(fin(0, "Hello everyone."))[1..], done(false, 2.0));
+        assert!(s.idle());
+        // En route : celle-là sert.
+        let mut s = Streaming::new();
+        s.push(provisional("Hello everyone."));
+        let job = s.next_job().unwrap();
+        assert_eq!(s.push(fin(0, "Hello everyone.")).len(), 1);
+        assert!(s.idle());
+        assert_eq!(s.done(&job, "Bonjour à tous.".into()), done(false, 2.0));
+        // Réécrite : retraduite.
+        let mut s = Streaming::new();
+        s.push(provisional("Hello every one."));
+        let job = s.next_job().unwrap();
+        s.push(fin(0, "Hello everyone."));
+        assert!(s.done(&job, "Bonjour chacun.".into()).is_empty());
+        assert_eq!(s.next_job().unwrap().text, "Hello everyone.");
     }
 
     /// Traducteur d'essai : « FR(texte) », début imposé respecté.

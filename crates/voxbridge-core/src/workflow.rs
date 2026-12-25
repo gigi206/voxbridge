@@ -337,21 +337,8 @@ impl Workflow {
         let mut parts = vec![LocalPart::Silero, LocalPart::Speakers, LocalPart::Diarizer];
         for index in 0..=self.steps.len() {
             let langs = self.langs_at(index);
-            let targets = self.steps.get(index).and_then(|s| s.to.clone());
             for engine in EngineId::BUILTINS {
                 for (part, _) in engine.file_parts(&langs, hibiki) {
-                    if !parts.contains(&part) {
-                        parts.push(part);
-                    }
-                }
-            }
-            // La voix Pocket de la langue d'arrivée d'une traduction à venir.
-            if let Some(target) = targets {
-                let after = Langs {
-                    spoken: vec![target.clone()],
-                    target: Some(target),
-                };
-                for (part, _) in EngineId::Pocket.file_parts(&after, hibiki) {
                     if !parts.contains(&part) {
                         parts.push(part);
                     }
@@ -647,6 +634,7 @@ mod tests {
     use crate::catalog::GeminiFamily;
     use crate::config::HibikiWeights;
     use crate::offers::State;
+    use crate::usages::pocket_part;
 
     fn lang(tag: &str) -> Lang {
         Lang::new(tag)
@@ -704,6 +692,16 @@ mod tests {
             gpu_fits: &gpu_fits,
             hibiki: HibikiWeights::default(),
         })
+    }
+
+    /// La voix de la langue d'arrivée est cherchée avant d'être ajoutée.
+    #[test]
+    fn the_voice_of_a_translation_is_looked_for() {
+        let german = pocket_part(&lang("de"));
+        let mut w = workflow(Source::Text, Vec::new());
+        assert!(!w.parts(HibikiWeights::default()).contains(&german));
+        w.steps.push(translate("de"));
+        assert!(w.parts(HibikiWeights::default()).contains(&german));
     }
 
     #[test]

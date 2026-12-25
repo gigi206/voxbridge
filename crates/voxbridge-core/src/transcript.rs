@@ -5,9 +5,9 @@
 //! (secondes depuis son démarrage) ; les segments sont rangés par début de
 //! parole, toutes les pistes entremêlées.
 //!
-//! Les fins d'énoncé du moteur Gemini tombent ≈ 1,5 s après la vraie fin
-//! (spike S-i) : une détection locale de la parole donne des fins plus justes
-//! ([`Transcript::speech`]), retenues pour borner les segments.
+//! Un moteur finit son segment un peu après la parole (le silence gardé
+//! autour) : la détection locale de la parole ([`Transcript::speech`]) donne
+//! une fin plus juste, retenue pour borner le segment.
 //!
 //! Plusieurs interlocuteurs dans le son de l'application (option) : des
 //! plages de parole reçoivent une voix ([`Transcript::speaker_span`]) ; un
@@ -229,8 +229,10 @@ pub struct Partial {
 /// Fins de parole locales gardées par voie (de quoi borner les segments récents).
 const KEPT_ENDS: usize = 64;
 /// Une fin locale est retenue si elle tombe au plus tant avant la fin du
-/// moteur (Gemini : ≈ 1,5 s de retard mesuré, marge comprise).
-const END_LAG_MAX: f64 = 3.0;
+/// moteur : le silence gardé après un tour (0,2 s), et une marge. Plus loin,
+/// c'est une pause au milieu d'une phrase, coupée après elle sans silence (une
+/// autre voix) : ses derniers mots viennent ensuite.
+const END_LAG_MAX: f64 = 0.3;
 
 /// Une phrase coupée par une pause continue si la même personne reprend dans
 /// ce délai, jusqu'à cette longueur (caractères).
@@ -558,8 +560,16 @@ impl Transcript {
                 if !text.is_empty() {
                     lane.heard_at = Some(now);
                 }
-                lane.original_partial =
-                    (!text.is_empty()).then(|| (n.as_ref().map(id), text.to_owned()));
+                let n = n.as_ref().map(id);
+                if !text.is_empty() {
+                    lane.original_partial = Some((n, text.to_owned()));
+                } else if !matches!(
+                    (n, &lane.original_partial),
+                    (Some(ended), Some((Some(current), _))) if ended != *current
+                ) {
+                    // Sauf l'original de la phrase suivante, déjà en cours.
+                    lane.original_partial = None;
+                }
             }
             SttEvent::Notice(_) | SttEvent::Failed(_) => {}
         }
@@ -902,7 +912,9 @@ impl Transcript {
 
     /// Une longue phrase peut être coupée au milieu d'un mot, que le moteur
     /// devine alors des deux côtés : il est retiré avant la coupe. Seulement
-    /// entre deux textes définitifs qui se touchent, de la même voix.
+    /// entre deux textes définitifs qui se touchent, de la même voix ; pas une
+    /// traduction, dont les bornes sont souvent estimées bout à bout : le mot
+    /// y a été dit deux fois.
     fn drop_repeat(&mut self, at: usize) {
         let next = &self.entries[at];
         let Some((i, last)) = self.entries[..at]
@@ -917,6 +929,7 @@ impl Transcript {
         };
         let heard = self.heard(next);
         if (start - end).abs() > CUT_GAP
+            || next.translated
             || last.provisional
             || next.provisional
             || heard == Some(Speaker::Unknown)
@@ -1269,12 +1282,18 @@ mod tests {
         t.speech(Voice::Them, false, 8.5);
         assert_eq!(t.speaking(Voice::Them), None);
         assert_eq!(t.last_speech_end(Voice::Them), Some(8.5));
-        // Gemini : fin déclarée 1,5 s après la vraie fin.
-        t.apply(Voice::Them, &fin(0, "phrase", 0.5, 10.0), 10.5);
+        // Le moteur garde un peu de silence après la parole.
+        t.apply(Voice::Them, &fin(0, "phrase", 0.5, 8.7), 9.5);
         assert_eq!(t.entries()[0].end, Some(8.5));
         // Fin locale trop ancienne (avant le début) : celle du moteur est gardée.
         t.apply(Voice::Them, &fin(1, "autre", 20.0, 22.0), 22.4);
         assert_eq!(t.entries()[1].end, Some(22.0));
+        // Une pause, puis la suite, coupée sans silence par une autre voix.
+        t.speech(Voice::Them, true, 30.0);
+        t.speech(Voice::Them, false, 39.8);
+        t.speech(Voice::Them, true, 40.0);
+        t.apply(Voice::Them, &fin(2, "longue phrase", 30.0, 42.0), 42.4);
+        assert_eq!(t.entries()[2].end, Some(42.0));
         // Fin de parole sans début connu : ignorée.
         t.speech(Voice::Me, false, 3.0);
         assert_eq!(t.last_speech_end(Voice::Me), None);
@@ -1472,6 +1491,17 @@ mod tests {
                 "très drôle"
             ]
         );
+        // Une traduction : le mot est dit deux fois.
+        t.open(Voice::Me, true);
+        t.apply(Voice::Me, &fin(0, "Oui, c'est bon.", 0.0, 3.0), 5.0);
+        t.apply(Voice::Me, &fin(1, "Bon, on y va.", 3.0, 5.0), 7.0);
+        let mine: Vec<&str> = t
+            .entries()
+            .iter()
+            .filter(|e| e.voice() == Voice::Me)
+            .map(|e| e.text.as_str())
+            .collect();
+        assert_eq!(mine, ["Oui, c'est bon.", "Bon, on y va."]);
         // Un morceau réduit au mot répété reste.
         assert_eq!(repeated("Oui.", "oui, oui"), None);
         assert_eq!(repeated("", "oui"), None);
@@ -1809,12 +1839,12 @@ mod tests {
                 id: 0,
                 text: "oui tres".into(),
                 start: Some(3.25),
-                end: Some(6.0),
+                end: Some(5.25),
                 provisional: true,
             },
             6.5,
         );
-        t.apply(Voice::Me, &fin(0, "Oui, très bien.", 3.25, 6.0), 7.0);
+        t.apply(Voice::Me, &fin(0, "Oui, très bien.", 3.25, 5.25), 7.0);
         t.apply(Voice::Them, &fin(3, "I wanted to check in.", 6.5, 8.0), 9.0);
         t.apply(Voice::Them, &original(3, "Je voulais faire le point."), 9.0);
         t.apply(Voice::Them, &fin(0, "Hi.", 0.5, 1.0), 9.5);
@@ -2107,6 +2137,15 @@ mod tests {
         assert_eq!(t.original_of(Voice::Them, 2), Some("Then we left"));
         assert_eq!(t.original_of(Voice::Them, 1), None);
         assert_eq!(t.original_partial(Voice::Them), Some("Then we left"));
+        // La phrase d'avant devient définitive : le sien reste.
+        let ended = |id| SttEvent::OriginalPartial {
+            id,
+            text: String::new(),
+        };
+        t.apply(Voice::Them, &ended(Some(1)), 1.5);
+        assert_eq!(t.original_partial(Voice::Them), Some("Then we left"));
+        t.apply(Voice::Them, &ended(Some(2)), 1.5);
+        assert_eq!(t.original_partial(Voice::Them), None);
         // Un second écrivain reprend après les phrases du premier.
         let fin = SttEvent::Final {
             id: 2,

@@ -468,14 +468,26 @@ fn line_pieces(line: &str, lines: &[Line], done: bool) -> Vec<Piece> {
     out
 }
 
+/// Mots qu'un modèle met autour des numéros, dans les langues de l'interface
+/// (minuscules) ; en chinois et en japonais, [`CITED_MARKS`].
+const CITED_WORDS: [&str; 24] = [
+    "ligne", "lignes", "et", "à", // français
+    "line", "lines", "and", "to", // anglais
+    "zeile", "zeilen", "und", "bis", // allemand
+    "línea", "líneas", "y", "a", // espagnol
+    "riga", "righe", "e", "al", // italien
+    "linha", "linhas", "ao", "até", // portugais
+];
+/// Ce qui sépare deux numéros, ou s'y colle (« 12行 », « 第12行 »).
+const CITED_MARKS: &str = ",;-–、，；～第行目と和至";
+
 /// Numéros d'une citation (« 12 », « 12, 15 », « 12-14 », « lignes 3 et 4 ») ;
 /// rien si les crochets contiennent autre chose.
 fn citation(inside: &str) -> Option<Vec<usize>> {
     let mut numbers = Vec::new();
-    for word in inside.split(|c: char| c.is_whitespace() || ",;-–".contains(c)) {
-        match word {
-            "" | "ligne" | "lignes" | "et" | "à" => {}
-            _ => numbers.push(word.parse().ok()?),
+    for word in inside.split(|c: char| c.is_whitespace() || CITED_MARKS.contains(c)) {
+        if !word.is_empty() && !CITED_WORDS.contains(&word.to_lowercase().as_str()) {
+            numbers.push(word.parse().ok()?);
         }
     }
     numbers.dedup();
@@ -730,6 +742,26 @@ mod tests {
             to_text(&p[..1], |t| format!("{t:.0} s")),
             "Essentiel [0 s, 20 s]."
         );
+    }
+
+    #[test]
+    fn citations_are_read_in_every_language_of_the_interface() {
+        for inside in [
+            "12、15",
+            "12，15",
+            "第12行和第15行",
+            "12行目と15行目",
+            "Zeilen 12 und 15",
+            "lines 12 and 15",
+            "líneas 12 y 15",
+            "righe 12 e 15",
+            "linhas 12 e 15",
+        ] {
+            assert_eq!(citation(inside), Some(vec![12, 15]), "{inside}");
+        }
+        for inside in ["Interlocuteur 2", "inaudible", "Speaker 1"] {
+            assert_eq!(citation(inside), None, "{inside}");
+        }
     }
 
     #[test]

@@ -570,8 +570,8 @@ impl Worker {
             }
         }
         for event in events {
-            if let Some(other) = self.streaming.push(event) {
-                let _ = self.output.send(other);
+            for event in self.streaming.push(event) {
+                let _ = self.output.send(event);
             }
         }
     }
