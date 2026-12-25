@@ -8,7 +8,7 @@
 //! Profils de chaque activité ([`ProfileStore`]) : `settings.toml` porte le
 //! profil actif de chacune, son nom compris ; les autres sont dans
 //! `profiles.toml`, écrit seulement quand on crée, quitte, renomme ou
-//! supprime un profil.
+//! supprime un profil, ou qu'on lui donne ou retire une application.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -85,6 +85,11 @@ impl Stored {
             }
             Some(Frozen::Unreadable) => Err(tr!("settings.unreadable_settings_not_saved")),
         }
+    }
+
+    /// Aucun changement ne sera enregistré (voir [`Frozen`]).
+    pub fn frozen(&self) -> bool {
+        self.frozen.is_some()
     }
 
     /// Profil actif de `activity` ; aucun : ses réglages n'ont pas de nom.
@@ -295,9 +300,10 @@ fn write_settings(
 }
 
 /// Les profils de chaque activité : ceux de `profiles.toml`, et ce qui
-/// empêche de les changer. Chaque changement écrit d'abord `profiles.toml`
+/// empêche de les changer. Changer de profil écrit d'abord `profiles.toml`
 /// (le profil quitté y est gardé), puis `settings.toml` : un échec au second
-/// laisse les réglages sous leur ancien nom, rien n'est perdu.
+/// laisse les réglages sous leur ancien nom, rien n'est perdu. Donner une
+/// application à un profil n'écrit que `profiles.toml`.
 pub struct ProfileStore {
     dir: Option<PathBuf>,
     profiles: Profiles,

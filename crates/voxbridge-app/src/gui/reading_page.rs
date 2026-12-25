@@ -863,7 +863,7 @@ impl VoxApp {
                 .map(|m| self.models.name(m))
                 .collect();
             if !untried.is_empty() {
-                let names = untried.join(", ");
+                let names = untried.join(tr!("common.list_comma"));
                 ui.add_space(8.0);
                 kit::callout(
                     ui,

@@ -379,7 +379,7 @@ impl Written {
     }
 }
 
-/// Transmet le texte à l'interface et les phrases françaises terminées à la
+/// Transmet le texte à l'interface et les phrases traduites terminées à la
 /// voix, s'il y en a une (une fois chacune : les `Final` définitifs). Le fil
 /// de séance reçoit tout, numéroté et borné (`Segment`) ; le texte brut
 /// (`Transcript`), les seules phrases définitives et leur original.

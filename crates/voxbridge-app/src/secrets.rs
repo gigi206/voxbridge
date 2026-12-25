@@ -172,14 +172,22 @@ fn keyring_key(user: &str) -> Result<Option<String>, Unreadable> {
 /// erreur laisse la question ouverte.
 fn answered(read: keyring_core::Result<String>) -> Result<Option<String>, Unreadable> {
     match read {
-        Ok(key) => Ok(Some(key).filter(|k| !k.trim().is_empty())),
+        Ok(key) => Ok(cleaned(&key)),
         Err(keyring_core::Error::NoEntry) => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
 
 fn env_key(env: &str) -> Option<String> {
-    std::env::var(env).ok().filter(|k| !k.trim().is_empty())
+    cleaned(&std::env::var(env).ok()?)
+}
+
+/// Une clé sans les blancs autour (fin de ligne d'un fichier, copie) : avec
+/// eux, elle serait refusée. Vide : pas de clé.
+fn cleaned(key: &str) -> Option<String> {
+    Some(key.trim())
+        .filter(|k| !k.is_empty())
+        .map(str::to_owned)
 }
 
 /// Les 4 derniers caractères : reconnaître une clé sans l'afficher.
@@ -271,6 +279,16 @@ mod tests {
         // Déclaré sans clé : rien n'est lu, la demande part sans.
         let keyless = sending_key_read("Essai", true, || panic!("aucune lecture"));
         assert_eq!(keyless, Ok(String::new()));
+    }
+
+    /// Une clé lue avec sa fin de ligne sert sans elle.
+    #[test]
+    fn a_key_loses_the_blanks_around_it() {
+        assert_eq!(
+            answered(Ok("abc\r\n".into())).unwrap().as_deref(),
+            Some("abc")
+        );
+        assert_eq!(answered(Ok(" \n".into())).unwrap(), None);
     }
 
     /// Un trousseau qui ne s'est pas ouvert, ou tombé en défaut, est rouvert à

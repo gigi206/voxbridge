@@ -93,7 +93,6 @@ no_answer_within = "{after}内没有响应"
 conversation = "对话"
 input_back = "输入已恢复"
 list_and = "{first}、{last}"
-list_separator = "、"
 this_computer = "本机"
 
 [analyze]
@@ -1549,7 +1548,6 @@ no_input = "{name}：没有输入"
 
 [audio-pw_thread]
 the_pipewire_thread_no_longer_answers = "PipeWire 线程不再响应"
-connection_to_pipewire_lost_server_restarted = "与 PipeWire 的连接已断开（服务器重启了？）：请重新启动 voxbridge"
 a_microphone_is_already_captured = "已有麦克风正在采集"
 the_virtual_microphone_is_already_active = "虚拟麦克风已在运行"
 an_incoming_stream_is_already_active = "已有传入音频流在运行"
@@ -1557,6 +1555,7 @@ voxbridge_doesnt_capture_itself = "voxbridge 不会采集自身"
 is_voxbridges_virtual_microphone_capturing_it = "“{target}”是 voxbridge 的虚拟麦克风：采集它会形成回路"
 isnt_an_audio_source = "“{target}”不是音频源（{class}）"
 microphone_not_found = "找不到麦克风“{target}”"
+no_connection_to_pipewire = "未连接到 PipeWire（已停止或已重启？）：请重新启动 voxbridge"
 
 [core_catalog]
 translate_my_voice = "翻译我的声音"

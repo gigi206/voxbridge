@@ -305,7 +305,7 @@ impl VoxApp {
             .parent()
             .map(|f| f.display().to_string())
             .unwrap_or_default();
-        let files = names.join(tr!("common.list_separator"));
+        let files = names.join(tr!("common.list_comma"));
         let text = tr!("gui_record.sound_recorded", files = files);
         let mut open = false;
         let mut dismiss = false;

@@ -23,6 +23,7 @@ use voxbridge_gemini::protocol::Compression;
 use voxbridge_gemini::reconnect::ReconnectConfig;
 
 use crate::flow_text::{Arrival, Covered, FlowText};
+use crate::i18n::stopped_unexpectedly;
 use crate::screen::{ScreenHold, ScreenSwitch, Shown};
 use crate::seance::Access;
 use crate::subtitles::Source;
@@ -87,6 +88,19 @@ impl Drop for FlowHandle {
     }
 }
 
+/// La fin du fil d'un flux, dite même s'il panique : sans elle, la page
+/// resterait « en marche », puis sur « Arrêt… ».
+struct Ending<F: Fn(FlowEvent)>(F);
+
+impl<F: Fn(FlowEvent)> Drop for Ending<F> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            (self.0)(FlowEvent::Failed(stopped_unexpectedly().to_owned()));
+        }
+        (self.0)(FlowEvent::Finished);
+    }
+}
+
 /// Démarre le sens `side` de `cfg`. `notify` est appelé après chaque message
 /// (l'interface s'en sert pour se redessiner). `screen` : sous-titres de la
 /// traduction à l'écran, réglables en marche. `seance` : la séance où écrire
@@ -107,6 +121,11 @@ pub fn start(
     let join = std::thread::Builder::new()
         .name(format!("flux-{side}"))
         .spawn(move || {
+            let post = |event| {
+                let _ = out.send(FlowMsg { side, event });
+                notify();
+            };
+            let _ending = Ending(&post);
             let arrival = arrival(cfg.flow(side).engine);
             // Horloge et écoutes de la séance (sans séance : l'horloge du
             // flux, aucune écoute partagée).
@@ -126,10 +145,6 @@ pub fn start(
                 ),
                 _ => None,
             });
-            let post = |event| {
-                let _ = out.send(FlowMsg { side, event });
-                notify();
-            };
             let send = |event: FlowEvent| {
                 if let FlowEvent::Engine(e) = &event {
                     if let Some(text) = text.borrow_mut().as_mut() {
@@ -158,7 +173,6 @@ pub fn start(
             // d'annoncer la fin.
             drop(text.take());
             drop(shown.take());
-            send(FlowEvent::Finished);
         })
         .expect("création du thread de flux");
     FlowHandle {

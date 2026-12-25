@@ -102,7 +102,7 @@ fn also_text(profiles: &[(&str, Page)]) -> Option<String> {
         [] => None,
         [one] => Some(tr!("profiles.also_used_by_one", one = one)),
         [first @ .., last] => {
-            let first = first.join(tr!("common.list_separator"));
+            let first = first.join(tr!("common.list_comma"));
             let list = tr!("common.list_and", first = first, last = last);
             Some(tr!("profiles.also_used_by_several", list = list))
         }

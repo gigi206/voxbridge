@@ -511,7 +511,12 @@ impl VoxApp {
         let ctx = cc.egui_ctx.clone();
         crate::assistant::local_server::on_checked(move || wake(&ctx));
         let _ = crate::assistant::local_server::foreign_server_now();
-        let pw = PwThread::spawn()?;
+        // Sans PipeWire, la fenêtre s'ouvre et le dit (depuis le menu, une
+        // erreur ici ne se verrait nulle part).
+        let pw = PwThread::spawn().unwrap_or_else(|e| {
+            eprintln!("voxbridge : {e}");
+            PwThread::lost()
+        });
         let stale_cleaned = pw.stale_redirects_cleaned;
         // La langue d'abord : les avertissements du chargement sont écrits
         // dedans (`peek` ne fait que lire).
@@ -1387,12 +1392,26 @@ impl VoxApp {
         if let Some(e) = &self.save_error {
             kit::callout(ui, p.live, &tr!("window.settings_not_saved"));
         }
+        let close = |ui: &mut egui::Ui| {
+            kit::button(ui, "", tr!("common.close"), kit::Button::Quiet, true).clicked()
+        };
+        // Toujours vrai tant que rien ne s'enregistre : sans « Fermer ».
+        let lasting = self.stored.frozen();
         if let Some(warning) = &self.load_warning {
-            kit::callout(ui, p.warn, warning);
+            let mut read = false;
+            kit::callout_with(ui, p.warn, warning, |ui| read = !lasting && close(ui));
+            if read {
+                self.load_warning = None;
+            }
         }
         if self.stale_cleaned > 0 {
             let n = self.stale_cleaned;
-            kit::hint(ui, &tr!("window.redirection_s_left_by_an_earlier"));
+            let text = tr!("window.redirection_s_left_by_an_earlier");
+            let mut read = false;
+            kit::callout_with(ui, p.warn, &text, |ui| read = close(ui));
+            if read {
+                self.stale_cleaned = 0;
+            }
         }
         self.record_notices(ui);
         if ui.cursor().top() > before {
@@ -1502,7 +1521,8 @@ impl Footer {
 /// La phrase de ce qui part en ligne. Chaque secours relaie son propre choix,
 /// pas forcément le premier nommé : dit sans le nommer.
 fn online_phrase(online: &usages::Online) -> String {
-    let (main, backup) = (online.main.join(", "), online.backup.join(", "));
+    let comma = tr!("common.list_comma");
+    let (main, backup) = (online.main.join(comma), online.backup.join(comma));
     match online.reach() {
         Reach::Local => tr!("common.nothing_leaves_this_computer").to_owned(),
         Reach::Backup => tr!("window.sent_online_as_a_backup_only"),

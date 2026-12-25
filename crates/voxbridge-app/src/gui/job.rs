@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-use crate::i18n::tr;
+use crate::i18n::stopped_unexpectedly;
 
 pub(super) struct Job<T>(Arc<Mutex<Option<T>>>);
 
@@ -19,11 +19,6 @@ impl<X> Crashed for Result<X, String> {
     fn crashed() -> Self {
         Err(stopped_unexpectedly().to_owned())
     }
-}
-
-/// Ce que dit un travail mort sans résultat.
-pub(super) fn stopped_unexpectedly() -> &'static str {
-    tr!("job.stopped_unexpectedly")
 }
 
 /// `work`, ou `crashed` s'il panique : sans résultat, la tâche resterait « en

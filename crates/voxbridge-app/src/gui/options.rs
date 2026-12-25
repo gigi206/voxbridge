@@ -16,12 +16,12 @@ use voxbridge_gemini::models::{self as gemini_models, Family, ModelCache, ModelI
 
 use super::VoxApp;
 use super::chain::key_missing_badge;
-use super::job::{Job, stopped_unexpectedly};
+use super::job::Job;
 use super::keys::Trouble;
 use super::models_page::{block, line, unused, used_by, used_pages};
 use super::profiles::Uses;
 use super::text_models::fold;
-use crate::i18n::tr;
+use crate::i18n::{stopped_unexpectedly, tr};
 use crate::icons;
 use crate::kit::{self, Badge, Button};
 use crate::secrets::{self, KeyId, KeySource};

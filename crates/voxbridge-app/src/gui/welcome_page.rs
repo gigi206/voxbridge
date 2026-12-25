@@ -491,7 +491,12 @@ impl VoxApp {
                 let stuck = activity.and_then(|a| plan.online.iter().find(|(o, _)| *o == a));
                 match (activity, local, stuck) {
                     (_, Some((_, names)), _) => {
-                        activity_row(ui, icon, name, End::Text(names.join(", "), p.sub));
+                        activity_row(
+                            ui,
+                            icon,
+                            name,
+                            End::Text(names.join(tr!("common.list_comma")), p.sub),
+                        );
                     }
                     (Some(Activity::MyVoice), ..) => {
                         activity_row(ui, icon, name, End::Text(online.into(), online_color));

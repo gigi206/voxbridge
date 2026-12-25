@@ -11,7 +11,8 @@
 //! profil actif de chaque activité ([`Active`]), et ses réglages sont ceux de
 //! ce profil (une seule source) ; les autres vivent dans `profiles.toml`
 //! ([`Profiles`]), écrit seulement quand on crée, quitte, renomme ou
-//! supprime un profil. Services, interface et enregistrement restent communs.
+//! supprime un profil, ou qu'on lui donne ou retire une application.
+//! Services, interface et enregistrement restent communs.
 
 use std::collections::BTreeMap;
 
@@ -21,11 +22,14 @@ use crate::catalog::{Activity, Chain, Chains, Unrepresentable};
 use crate::config::AppConfig;
 
 /// Version du format ; un fichier d'une version plus récente se lit, mais
-/// ne se réécrit pas (ce qu'elle seule connaît serait perdu).
+/// ne se réécrit pas (ce qu'elle seule connaît serait perdu). Un champ
+/// ajouté l'augmente : `a_new_field_asks_for_a_new_version` le rappelle.
 /// 2 : modèles d'écoute et de voix des services, et leurs voix.
 /// 3 : services déclarés sans clé (`keyless`).
 /// 4 : langues d'interface autres que le français, l'anglais et le chinois.
-pub const VERSION: u32 = 4;
+/// 5 : liste de mots, sortie et déclenchement de la dictée, barre latérale,
+/// applications des profils.
+pub const VERSION: u32 = 5;
 
 /// Champs de `config.toml` que les chaînes possèdent, absents de
 /// `settings.toml` (la section entière quand il n'en reste rien).
@@ -603,6 +607,8 @@ pub fn profile_name<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::catalog::tests::{configs, scrubbed, service, with_chain_run_fields};
     use crate::catalog::{EngineId, Pick, Slot, from_config};
@@ -1177,6 +1183,81 @@ mod tests {
             profile_name(&"é".repeat(NAME_MAX + 1), taken),
             Err(NameProblem::TooLong)
         );
+    }
+
+    /// Les champs que cette version écrit, une ligne par table.
+    fn written_fields() -> String {
+        fn note(name: &str, value: &toml::Value, out: &mut BTreeMap<String, BTreeSet<String>>) {
+            match value {
+                toml::Value::Table(t) => {
+                    for (key, v) in t {
+                        out.entry(name.to_owned()).or_default().insert(key.clone());
+                        note(format!("{name}.{key}").trim_start_matches('.'), v, out);
+                    }
+                }
+                toml::Value::Array(list) => list.iter().for_each(|v| note(name, v, out)),
+                _ => {}
+            }
+        }
+        let word = crate::words::Word {
+            from: "a".into(),
+            ..Default::default()
+        };
+        let mut fields = BTreeMap::new();
+        for mut cfg in configs() {
+            cfg.words.dictation = vec![word.clone()];
+            cfg.words.reading = vec![word.clone()];
+            // Facultatifs, écrits seulement remplis.
+            for name in [
+                &mut cfg.audio.mic,
+                &mut cfg.audio.output,
+                &mut cfg.outgoing.mic,
+                &mut cfg.incoming.output,
+                &mut cfg.reader.output,
+                &mut cfg.dictation.mic,
+                &mut cfg.subtitles.mic,
+                &mut cfg.recording.folder,
+            ] {
+                *name = Some("a".into());
+            }
+            let rest = toml::Value::Table(rest_of(&cfg).unwrap());
+            note("", &rest, &mut fields);
+        }
+        let line = |(name, keys): (String, BTreeSet<String>)| {
+            format!("[{name}] {}", Vec::from_iter(keys).join(" "))
+        };
+        fields.into_iter().map(line).collect::<Vec<_>>().join("\n")
+    }
+
+    const WRITTEN: &str = "\
+         [] analysis assistant audio dictation hibiki incoming interface outgoing reader recording services subtitles words\n\
+         [analysis] engine language speaker_engine speakers translate translate_language\n\
+         [assistant] auto cards_on_screen context immediate_press solicited\n\
+         [audio] mic output\n\
+         [dictation] correction_timeout_ms enabled language mic output smart trigger\n\
+         [hibiki] cfg_alpha weights\n\
+         [incoming] flow on_screen original_mix output\n\
+         [incoming.flow] enabled target_lang\n\
+         [incoming.original_mix] level mode\n\
+         [interface] language overlay sidebar theme welcomed\n\
+         [interface.overlay] position size\n\
+         [outgoing] flow mic on_screen\n\
+         [outgoing.flow] enabled target_lang\n\
+         [reader] language output\n\
+         [recording] folder format mp3_kbps opus_kbps\n\
+         [services] base_url id models name protocol\n\
+         [services.models] aliases capability id refused\n\
+         [subtitles] app app_language export_assistant export_recap export_text mic mic_enabled mic_language overlay speakers_gpu translate_language translated_view\n\
+         [words] dictation reading\n\
+         [words.dictation] from to\n\
+         [words.reading] from to";
+
+    /// Une version d'avant ignore un champ qu'elle ne connaît pas, puis
+    /// réécrit le fichier sans lui. En ajouter un : augmenter [`VERSION`],
+    /// puis mettre cette liste à jour.
+    #[test]
+    fn a_new_field_asks_for_a_new_version() {
+        assert_eq!((VERSION, written_fields().as_str()), (5, WRITTEN));
     }
 
     #[test]

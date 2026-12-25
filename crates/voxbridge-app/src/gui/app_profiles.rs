@@ -98,7 +98,7 @@ impl VoxApp {
                 let sub = if apps.is_empty() {
                     tr!("dictation_page.no_application_yet").to_owned()
                 } else {
-                    apps.join(", ")
+                    apps.join(tr!("common.list_comma"))
                 };
                 let readable = self.profiles.unreadable(ACTIVITY, name).is_none();
                 let seen = &mut self.dictation.open_apps;

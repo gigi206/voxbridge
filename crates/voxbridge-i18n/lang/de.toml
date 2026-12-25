@@ -91,7 +91,6 @@ no_answer_within = "keine Antwort innerhalb von {after}"
 conversation = "Gespräch"
 input_back = "Eingang wieder da"
 list_and = "{first} und {last}"
-list_separator = ", "
 this_computer = "Dieser Rechner"
 
 [analyze]
@@ -1547,7 +1546,6 @@ no_input = "{name}: keine Eingabe"
 
 [audio-pw_thread]
 the_pipewire_thread_no_longer_answers = "der PipeWire-Thread antwortet nicht mehr"
-connection_to_pipewire_lost_server_restarted = "Verbindung zu PipeWire verloren (Server neu gestartet?): voxbridge neu starten"
 a_microphone_is_already_captured = "ein Mikrofon wird bereits aufgenommen"
 the_virtual_microphone_is_already_active = "das virtuelle Mikrofon ist bereits aktiv"
 an_incoming_stream_is_already_active = "ein eingehender Stream ist bereits aktiv"
@@ -1555,6 +1553,7 @@ voxbridge_doesnt_capture_itself = "voxbridge nimmt sich nicht selbst auf"
 is_voxbridges_virtual_microphone_capturing_it = "„{target}“ ist das virtuelle Mikrofon von voxbridge: Seine Aufnahme ergäbe eine Schleife"
 isnt_an_audio_source = "„{target}“ ist keine Audioquelle ({class})"
 microphone_not_found = "Mikrofon „{target}“ nicht gefunden"
+no_connection_to_pipewire = "keine Verbindung zu PipeWire (beendet oder neu gestartet?): voxbridge neu starten"
 
 [core_catalog]
 translate_my_voice = "Meine Stimme übersetzen"

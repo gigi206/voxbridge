@@ -16,9 +16,9 @@ use voxbridge_core::transcript::{Entry, Partial, Track, Transcript, Voice};
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
-use super::job::stopped_unexpectedly;
 use super::local_models::LocalModel;
 use super::recap::RecapUi;
+use crate::i18n::stopped_unexpectedly;
 use crate::seance::{Seance, lock_transcript};
 use crate::subtitles::colors::speaker_color;
 use crate::subtitles::{

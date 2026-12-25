@@ -491,7 +491,7 @@ impl VoxApp {
                 let labels: Vec<&str> = r.files.iter().map(|(_, i)| i.label.as_str()).collect();
                 (
                     r.started.as_str(),
-                    labels.join(", "),
+                    labels.join(tr!("common.list_comma")),
                     r.files.iter().map(|(p, _)| p.clone()).collect(),
                 )
             })

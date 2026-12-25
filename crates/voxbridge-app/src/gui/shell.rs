@@ -640,7 +640,7 @@ impl VoxApp {
                     }
                 }
                 let sub = if !later.is_empty() {
-                    let later = later.join(", ");
+                    let later = later.join(tr!("common.list_comma"));
                     tr!("shell.only_as_a_backup")
                 } else if at == Some(0) {
                     head

@@ -49,10 +49,11 @@ mod x11_child;
 
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use voxbridge_core::catalog::{self, Activity, EngineId, GeminiFamily, Pick, Slot};
 use voxbridge_core::config::{HibikiWeights, Lang, LocalVoice};
+use voxbridge_core::usages::engine_name;
 
 /// Attente des modèles locaux à la sortie : chargement ou calcul en cours,
 /// plus long lu à froid depuis le disque.
@@ -383,7 +384,7 @@ fn main() -> Result<()> {
                 Some(path) => std::fs::read_to_string(path)?,
                 None => args.text.join(" "),
             };
-            reader::run_cli(&text, read_settings(&args)?)
+            reader::run_cli(&text, read_settings(&args, &settings::peek())?)
         }
         Some(Cmd::DownloadVoice { voice }) => reader::download_voice_cli(voice.into()),
         Some(Cmd::Models) => list_models(),
@@ -410,8 +411,7 @@ fn main() -> Result<()> {
 
 /// Réglages de `voxbridge read` : la chaîne de la lecture, retouchée par
 /// les options.
-fn read_settings(args: &ReadArgs) -> Result<reader::ReadSettings> {
-    let live = settings::peek();
+fn read_settings(args: &ReadArgs, live: &settings::Live) -> Result<reader::ReadSettings> {
     let mut cfg = live.cfg.clone();
     let mut chain = live.chain(Activity::Reading);
     if let Some(lang) = &args.lang {
@@ -458,11 +458,25 @@ fn read_settings(args: &ReadArgs) -> Result<reader::ReadSettings> {
         chain = catalog::choose(Activity::Reading, &chain, Slot::Voice, pick).0;
     }
     if let Some(step) = chain.steps.iter_mut().find(|s| s.slot == Slot::Voice) {
-        if let Some(voice) = &args.voice {
-            step.set_voice(&Pick::engine(speech), voice);
-        }
-        if let Some(voice) = &args.pocket_voice {
-            step.set_voice(&Pick::engine(EngineId::Pocket), voice);
+        // Une voix d'un moteur qui ne lit pas en premier serait ignorée ; le
+        // mettre en tête enverrait le texte en ligne sans que la commande le
+        // dise.
+        let first = step.picks().next().map(|p| p.engine.clone());
+        for (option, voice, engine, hint) in [
+            ("--voice", &args.voice, speech, "--engine gemini"),
+            (
+                "--pocket-voice",
+                &args.pocket_voice,
+                EngineId::Pocket,
+                "--engine local --local-voice pocket",
+            ),
+        ] {
+            let Some(voice) = voice else { continue };
+            if first.as_ref() != Some(&engine) {
+                let by = first.as_ref().and_then(engine_name).unwrap_or("un service");
+                bail!("{option} : la lecture commence par {by} ; ajouter {hint}");
+            }
+            step.set_voice(&Pick::engine(engine), voice);
         }
     }
     Ok(reader::ReadSettings {
@@ -552,4 +566,48 @@ fn download_weights(weights: HibikiWeights) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Une voix donnée à un moteur qui ne lit pas en premier est refusée,
+    /// au lieu d'être ignorée.
+    #[test]
+    fn a_voice_is_only_taken_by_the_engine_that_reads_first() {
+        let first = |engine: EngineId| {
+            let live = settings::Live::default();
+            let chain = live.chain(Activity::Reading);
+            let chain =
+                catalog::choose(Activity::Reading, &chain, Slot::Voice, Pick::engine(engine)).0;
+            let mut live = live;
+            *live.chains.get_mut(Activity::Reading) = chain;
+            live
+        };
+        let read = |live: &settings::Live, options: &[&str]| {
+            let Some(Cmd::Read(args)) =
+                Cli::parse_from([&["voxbridge", "read"], options, &["bonjour"]].concat()).cmd
+            else {
+                panic!("commande de lecture attendue")
+            };
+            read_settings(&args, live).map(|_| ())
+        };
+        let gemini = first(EngineId::Gemini(GeminiFamily::Speech));
+        let pocket = first(EngineId::Pocket);
+        assert!(read(&gemini, &["--voice", "Kore"]).is_ok());
+        assert!(read(&pocket, &["--pocket-voice", "alba"]).is_ok());
+        let refused = read(&pocket, &["--voice", "Kore"]).unwrap_err().to_string();
+        assert!(refused.contains("--engine gemini"), "{refused}");
+        assert!(read(&gemini, &["--pocket-voice", "alba"]).is_err());
+        let hint = [
+            "--pocket-voice",
+            "alba",
+            "--engine",
+            "local",
+            "--local-voice",
+            "pocket",
+        ];
+        assert!(read(&gemini, &hint).is_ok());
+    }
 }

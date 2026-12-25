@@ -93,7 +93,6 @@ no_answer_within = "{after}以内に応答がありません"
 conversation = "会話"
 input_back = "入力が戻りました"
 list_and = "{first}、{last}"
-list_separator = "、"
 this_computer = "このパソコン"
 
 [analyze]
@@ -1549,7 +1548,6 @@ no_input = "{name}：入力がありません"
 
 [audio-pw_thread]
 the_pipewire_thread_no_longer_answers = "PipeWireのスレッドが応答しなくなりました"
-connection_to_pipewire_lost_server_restarted = "PipeWireとの接続が切れました（サーバーが再起動された可能性があります）。voxbridgeを再起動してください"
 a_microphone_is_already_captured = "マイクはすでに取り込み中です"
 the_virtual_microphone_is_already_active = "仮想マイクはすでに有効です"
 an_incoming_stream_is_already_active = "受信ストリームはすでに有効です"
@@ -1557,6 +1555,7 @@ voxbridge_doesnt_capture_itself = "voxbridgeは自分自身を取り込みませ
 is_voxbridges_virtual_microphone_capturing_it = "「{target}」はvoxbridgeの仮想マイクです。取り込むとループになります"
 isnt_an_audio_source = "「{target}」は音声ソースではありません（{class}）"
 microphone_not_found = "マイク「{target}」が見つかりません"
+no_connection_to_pipewire = "PipeWireに接続できません（停止または再起動された可能性があります）。voxbridgeを再起動してください"
 
 [core_catalog]
 translate_my_voice = "自分の声を翻訳"

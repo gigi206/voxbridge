@@ -62,6 +62,11 @@ pub fn size(bytes: u64) -> String {
     voxbridge_fetch::human_size(bytes)
 }
 
+/// Ce que dit un travail dont le fil a paniqué : sans résultat ni raison.
+pub fn stopped_unexpectedly() -> &'static str {
+    tr!("job.stopped_unexpectedly")
+}
+
 /// Nombre saisi : virgule ou point décimal, quelle que soit la langue.
 pub fn parse_number(text: &str) -> Option<f64> {
     text.trim().replace(',', ".").parse().ok()

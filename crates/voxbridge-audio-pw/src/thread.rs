@@ -47,7 +47,7 @@ pub enum AudioError {
     ThreadGone,
     #[error(
         "{}",
-        tr!("audio-pw_thread.connection_to_pipewire_lost_server_restarted")
+        tr!("audio-pw_thread.no_connection_to_pipewire")
     )]
     Lost,
     #[error("{0}")]
@@ -170,6 +170,18 @@ impl PwThread {
             virtual_mic,
             stale_redirects_cleaned,
         })
+    }
+
+    /// Sans serveur PipeWire : aucun fil, chaque demande rend
+    /// [`AudioError::Lost`].
+    pub fn lost() -> Self {
+        Self {
+            tx: pw::channel::channel().0,
+            join: None,
+            lost: Arc::new(AtomicBool::new(true)),
+            virtual_mic: Arc::default(),
+            stale_redirects_cleaned: 0,
+        }
     }
 
     /// Vrai si la connexion au serveur PipeWire est perdue (redémarrage ou
