@@ -441,6 +441,8 @@ struct Hosting {
     key: String,
     /// Mémoire de la carte qui lui est promise tant qu'il se charge.
     loading: Mutex<Option<Loading>>,
+    /// Prêt depuis, pour le premier qui l'a vu l'être.
+    ready: OnceLock<Instant>,
     /// Pourquoi le serveur s'est arrêté, s'il l'a fait.
     exit: Arc<Mutex<Option<String>>>,
     /// Lâché : le fil arrête le serveur.
@@ -507,6 +509,7 @@ impl Hosting {
                 pid,
                 key,
                 loading: Mutex::new(Some(loading)),
+                ready: OnceLock::new(),
                 exit,
                 stop: Some(quit),
                 join: Some(join),
@@ -523,6 +526,12 @@ impl Hosting {
 
     fn exited(&self) -> Option<String> {
         self.exit.locked().clone()
+    }
+
+    /// Depuis combien de temps il sert, tous traducteurs compris : un second,
+    /// arrivé juste avant sa perte, a droit lui aussi à celui qui le relance.
+    fn served(&self) -> Duration {
+        self.ready.get().map_or(Duration::ZERO, Instant::elapsed)
     }
 
     /// En service ; sinon, attend qu'il ait rendu la carte au suivant.
@@ -558,7 +567,7 @@ impl Drop for Hosting {
 #[derive(Debug)]
 struct Lost {
     why: String,
-    /// Temps pendant lequel il a bien servi.
+    /// Temps pendant lequel il a bien servi ([`Hosting::served`]).
     served: Duration,
 }
 
@@ -747,10 +756,13 @@ impl Worker {
                 break;
             }
             if let Some(why) = hosting.exited() {
-                self.notice(tr!(
-                    "subtitles_local_translation.local_translation_stopped_subtitles_without"
-                ));
-                return never(why);
+                let served = hosting.served();
+                if served < RELAUNCH_AFTER {
+                    self.notice(tr!(
+                        "subtitles_local_translation.local_translation_stopped_subtitles_without"
+                    ));
+                }
+                return Some(Lost { why, served });
             }
             if started.elapsed() > READY_WAIT {
                 self.notice(
@@ -767,10 +779,13 @@ impl Worker {
             "subtitles_local_translation.local_translation_ready_hy_mt3"
         ));
         hosting.loading.locked().take();
-        let lost = self.translate(
+        hosting.ready.get_or_init(Instant::now);
+        let before = hosting.served();
+        let mut lost = self.translate(
             |target, to, job| server.translate(target, to, job),
             || hosting.exited(),
         )?;
+        lost.served += before;
         hosting.condemn(&lost.why);
         if lost.served < RELAUNCH_AFTER {
             self.notice(
@@ -1178,6 +1193,10 @@ mod tests {
         };
         let (first, second) = (get(), get());
         assert_eq!(first.pid, second.pid);
+        // Prêt depuis longtemps pour l'un, il l'est pour l'autre.
+        assert_eq!(second.served(), Duration::ZERO);
+        first.ready.set(Instant::now() - RELAUNCH_AFTER).unwrap();
+        assert!(second.served() >= RELAUNCH_AFTER);
         first.condemn("bloqué");
         assert_eq!(second.exited().as_deref(), Some("bloqué"));
         let third = get();
