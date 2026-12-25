@@ -17,8 +17,8 @@ use voxbridge_core::sync::LockExt as _;
 use super::local_server::{self, Start};
 use super::screen::{AnswerScreen, Given, MAX_GIVEN, named};
 use super::{Assistant, AssistantEvent, AssistantSettings, TextAccess, TriageAccess, triage};
-use crate::guarded::crash_of;
-use crate::i18n::tr;
+use crate::guarded::guarded;
+use crate::i18n::{stopped_unexpectedly, tr};
 use crate::overlay::{Answer, Order, OverlayError};
 use crate::seance::{Access, lock_transcript};
 use crate::secrets::{KeyId, KeyRead};
@@ -136,8 +136,8 @@ impl AssistantRunner {
                 let notify = options.notify.clone();
                 let screen = options.screen.then(|| seance.screen());
                 let work = || run(seance, settings, options, &rx, &flag, &shared);
-                // Un plantage : dit, sinon l'assistant passerait pour allumé.
-                if let Some(message) = crash_of(work) {
+                // Un plantage aussi est dit : l'assistant passerait pour allumé.
+                if let Err(message) = guarded(work) {
                     let answer = {
                         let mut v = lock_view(&shared);
                         v.error = Some(message);
@@ -228,13 +228,13 @@ fn run(
     presses: &mpsc::Receiver<()>,
     stop: &AtomicBool,
     view: &SharedView,
-) {
+) -> Result<(), String> {
     if let Some(previous) = options.after {
         let _ = previous.join();
     }
     // Arrêté pendant cette attente : rien n'est lancé.
     if stop.load(Ordering::Relaxed) {
-        return;
+        return Ok(());
     }
     let notify = options.notify.clone();
     // Réponses des assistants d'avant dans la séance : gardées en tête.
@@ -245,19 +245,9 @@ fn run(
         v.given.drain(..extra);
         v.given.clone()
     };
-    let fail = |message: String| {
-        lock_view(view).error = Some(message);
-        notify();
-    };
     // Un modèle sans clé est écarté, le suivant sert.
     let keys = &options.keys;
-    let (text, mut left_out) = match TextAccess::resolve(&settings, keys) {
-        Ok(found) => found,
-        Err(e) => {
-            fail(e);
-            return;
-        }
-    };
+    let (text, mut left_out) = TextAccess::resolve(&settings, keys)?;
     let mut settings = settings;
     let (chain, triage_keys, keyless_out) =
         keyed_triage(std::mem::take(&mut settings.triage), keys);
@@ -302,13 +292,8 @@ fn run(
     }
     let (tx, events) = mpsc::channel();
     let cards_on_screen = settings.cards_on_screen;
-    let assistant = match Assistant::start(&seance, settings, text, triage, tx) {
-        Ok(a) => a,
-        Err(e) => {
-            fail(tr!("assistant_runner.cant_start"));
-            return;
-        }
-    };
+    let assistant = Assistant::start(&seance, settings, text, triage, tx)
+        .map_err(|e| tr!("assistant_runner.cant_start"))?;
     {
         let mut v = lock_view(view);
         v.running = true;
@@ -413,6 +398,10 @@ fn run(
         if changed || screen_changed {
             notify();
         }
+        // Son fil a planté : plus rien ne répondrait.
+        if assistant.ended() {
+            return Err(stopped_unexpectedly().to_owned());
+        }
     }
     // Demandes en cours annulées, derniers événements transmis ; d3-mini
     // lancé ici arrêté.
@@ -428,6 +417,7 @@ fn run(
     drop(held);
     lock_view(view).stopped();
     notify();
+    Ok(())
 }
 
 /// Retire du tri les serveurs écartés (`None` dans `access`), en gardant
@@ -472,7 +462,6 @@ mod tests {
     use voxbridge_core::config::{AssistantConfig, TriageProtocol};
 
     use super::*;
-    use crate::i18n::stopped_unexpectedly;
 
     /// Un assistant qui plante le dit ; il ne passe pas pour allumé.
     #[test]

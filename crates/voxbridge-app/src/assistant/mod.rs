@@ -450,6 +450,11 @@ impl Assistant {
     pub fn press(&self) {
         let _ = self.commands.send(Command::Press);
     }
+
+    /// Son fil a fini sans qu'on l'arrête : il a planté.
+    fn ended(&self) -> bool {
+        self.join.as_ref().is_none_or(JoinHandle::is_finished)
+    }
 }
 
 impl Drop for Assistant {
