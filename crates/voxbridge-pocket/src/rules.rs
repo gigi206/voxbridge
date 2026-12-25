@@ -1,7 +1,7 @@
 //! Ce que partagent les règles de mise en toutes lettres : l'écriture des
 //! motifs, leur application et la lecture d'un jour et d'un mois.
 
-use regex::{Captures, Regex};
+use regex::{Captures, Match, Regex};
 
 /// Motif d'une règle : `~` espace facultative (insécable comprise), `<N>` un
 /// nombre tel que `number` le reconnaît ; `\d` reste aux chiffres 0-9, sans
@@ -36,6 +36,12 @@ pub(crate) fn apply<F>(
         }
     }
     s
+}
+
+/// Lettre ou chiffre collés à un signe : séparés du mot qui le remplace
+/// (« 45°N », « 99€HT »).
+pub(crate) fn apart(stuck: Option<Match>) -> String {
+    stuck.map_or_else(String::new, |m| format!(" {}", m.as_str()))
 }
 
 /// Jour (1 à 31) et nom du mois (`months`, de janvier à décembre).

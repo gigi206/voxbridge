@@ -124,8 +124,14 @@ pub fn ends_sentence(text: &str) -> bool {
 
 /// Titres écrits avec un point, devant un nom. Liste courte : un mot qui
 /// finit aussi des phrases (« No. ») n'y a pas sa place.
-const TITLES: [&str; 10] = [
-    "Mr", "Mrs", "Ms", "Dr", "Dra", "Prof", "Sr", "Sra", "St", "Sig",
+const TITLES: [&str; 11] = [
+    "Mr", "Mrs", "Ms", "Dr", "Dra", "Pr", "Prof", "Sr", "Sra", "St", "Sig",
+];
+
+/// Abrégés devant un numéro (« p. 12 », « No. 10 ») ; ailleurs, le point
+/// finit la phrase.
+const NUMBERED: [&str; 12] = [
+    "p", "pp", "n", "ca", "Nr", "No", "Nos", "Art", "Abs", "Vol", "Fig", "Kap",
 ];
 
 /// Le point à l'octet `at` de `text` abrège ce qui le précède au lieu de finir
@@ -145,8 +151,9 @@ fn abbreviates(text: &str, at: usize) -> bool {
     }
 }
 
-/// Mois allemands : devant l'un d'eux, « 3. » est un jour (« am 3. Mai »).
-const GERMAN_MONTHS: [&str; 13] = [
+/// Noms allemands devant lesquels « 3. » est un ordinal (« am 3. Mai », « im
+/// 19. Jahrhundert ») : les mois, et ce qui se compte le plus.
+const GERMAN_COUNTED: [&str; 28] = [
     "Januar",
     "Jänner",
     "Februar",
@@ -160,35 +167,62 @@ const GERMAN_MONTHS: [&str; 13] = [
     "Oktober",
     "November",
     "Dezember",
+    "Jahrhundert",
+    "Jahrhunderts",
+    "Jahrestag",
+    "Geburtstag",
+    "Weltkrieg",
+    "Weltkriegs",
+    "Platz",
+    "Stock",
+    "Etage",
+    "Klasse",
+    "Kapitel",
+    "Runde",
+    "Minute",
+    "Tag",
+    "Mal",
 ];
 
 /// Le point à l'octet `at`, suivi de `after`, est de ceux que l'allemand met
-/// au milieu d'une phrase : « z. B. », ou le jour d'une date.
+/// au milieu d'une phrase : « z. B. », « d. h. », ou un ordinal.
 fn german_dot(text: &str, at: usize, after: &str) -> bool {
     let word = text[..at]
         .rsplit(|c: char| !c.is_alphanumeric())
         .next()
         .unwrap_or_default();
     let next = after.trim_start();
+    let opens = |word: &str| matches!(word, "z" | "d" | "u");
     // « z. B. », « u. A. » : une minuscule seule, puis une lettre et son point.
-    let letters = matches!(word, "z" | "d" | "u") && {
+    let letters = opens(word) && {
         let mut chars = next.chars();
         chars.next().is_some_and(char::is_alphabetic) && chars.next() == Some('.')
     };
-    let day = (1..=2).contains(&word.len())
+    // « d. h. Autos » : la seconde lettre, un nom la suit.
+    let second = matches!(word, "h" | "a") && !next.is_empty() && {
+        let before = text[..at - word.len()].trim_end().strip_suffix('.');
+        before.is_some_and(|b| {
+            opens(
+                b.rsplit(|c: char| !c.is_alphanumeric())
+                    .next()
+                    .unwrap_or_default(),
+            )
+        })
+    };
+    let ordinal = (1..=2).contains(&word.len())
         && word.bytes().all(|b| b.is_ascii_digit())
-        && GERMAN_MONTHS.iter().any(|month| {
-            next.strip_prefix(month)
+        && GERMAN_COUNTED.iter().any(|noun| {
+            next.strip_prefix(noun)
                 .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
         });
-    letters || day
+    letters || second || ordinal
 }
 
 /// Où chaque phrase finie de `text` s'arrête (l'octet qui suit sa
 /// ponctuation, guillemets fermants compris). Une ponctuation latine n'en
 /// finit une que devant une espace ou à la fin (« 3.5 » n'en finit pas), et un
 /// point ni après une initiale ou un titre, ni devant une minuscule
-/// (« etc. et ») ; chinoise ou japonaise, elle se suffit.
+/// (« etc. et », de même « … oui ») ; chinoise ou japonaise, elle se suffit.
 pub fn sentence_ends(text: &str) -> Vec<usize> {
     let mut out = Vec::new();
     let mut chars = text.char_indices().peekable();
@@ -209,10 +243,22 @@ pub fn sentence_ends(text: &str) -> Vec<usize> {
             chars.next();
         }
         let wide = matches!(c, '。' | '？' | '！');
-        let short = c == '.'
-            && (abbreviates(text, i)
-                || german_dot(text, i, &text[end..])
-                || text[end..].trim_start().starts_with(char::is_lowercase));
+        let after = text[end..].trim_start();
+        let numbered = || {
+            let word = text[..i].rsplit(|c: char| !c.is_alphabetic()).next();
+            after.starts_with(|c: char| c.is_ascii_digit())
+                && word.is_some_and(|w| NUMBERED.contains(&w))
+        };
+        let short = match c {
+            '.' => {
+                abbreviates(text, i)
+                    || german_dot(text, i, after)
+                    || numbered()
+                    || after.starts_with(char::is_lowercase)
+            }
+            '…' => after.starts_with(char::is_lowercase),
+            _ => false,
+        };
         if wide || (!short && chars.peek().is_none_or(|(_, next)| next.is_whitespace())) {
             out.push(end);
         }
@@ -303,6 +349,18 @@ mod tests {
             ["Das ist z. B. ein Haus, d. h. ein Heim.", ""]
         );
         assert_eq!(cut("Il en a 3. Mais non."), ["Il en a 3.", "Mais non.", ""]);
+        for whole in [
+            "Im 19. Jahrhundert, d. h. Autos gab es nicht.",
+            "Siehe Nr. 5 oder ca. 30 Seiten.",
+            "Voir p. 12 du livre du Pr. Raoult.",
+            "He lives at No. 10 Downing Street.",
+            "Je pense que… oui, peut-être.",
+            "Je pense que... oui, peut-être.",
+        ] {
+            assert_eq!(cut(whole), [whole, ""], "{whole}");
+        }
+        assert_eq!(cut("He said No. Then left"), ["He said No.", "Then left"]);
+        assert_eq!(cut("Attends… Puis viens"), ["Attends…", "Puis viens"]);
         assert_eq!(cut("هل أنت هنا؟ نعم"), ["هل أنت هنا؟", "نعم"]);
         // Un point qui abrège ne finit pas la phrase.
         assert_eq!(

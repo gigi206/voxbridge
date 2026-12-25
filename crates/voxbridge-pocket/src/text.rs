@@ -87,6 +87,8 @@ fn readable(text: &str, language: Language) -> String {
             Language::English => numbers::english(&line),
             other => numbers::spell_out(&line, other),
         };
+        // Deux phrases, même collées (« Je pense…oui »).
+        let line = line.replace('…', ". ");
         out.extend(line.chars().map(|c| character(c, language)));
         out.push(' ');
     }
@@ -107,10 +109,10 @@ fn lines(text: &str) -> Vec<String> {
     let item = |l: &str| l.starts_with(bullets) || l.starts_with("- ");
     let mut out = Vec::new();
     for (i, line) in raw.iter().enumerate() {
-        // « –5 » en tête de ligne : un signe moins, pas une puce.
-        let minus = line
-            .strip_prefix('–')
-            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        // « –5 », « –$5 » en tête de ligne : un signe moins, pas une puce.
+        let minus = line.strip_prefix('–').is_some_and(|rest| {
+            rest.starts_with(|c: char| c.is_ascii_digit() || "$€£¥".contains(c))
+        });
         let unmarked = if minus {
             line
         } else {
@@ -136,7 +138,9 @@ fn lines(text: &str) -> Vec<String> {
 /// Majuscules : lues lettre par lettre ou de travers par le modèle. Une ligne
 /// tout en majuscules et les mots longs passent en minuscules ; les sigles
 /// sans voyelle (« SNCF ») sont épelés en français (noms des lettres
-/// français), laissés tels quels ailleurs.
+/// français), laissés tels quels ailleurs. Ceux qui se liraient en chiffres
+/// romains (« CDD », « DVD », « CV ») aussi : la voix les épelle d'elle-même
+/// (écoutés et retranscrits le 2026-12-25).
 fn capitals(line: &str, language: Language) -> String {
     let words = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count();
     let shout = !line.chars().any(char::is_lowercase)
@@ -185,7 +189,6 @@ fn character(c: char, language: Language) -> char {
         '’' | '‘' | 'ʼ' | '´' => '\'',
         ';' | ':' | '–' | '—' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => ',',
         '‑' | '‐' => '-',
-        '…' => '.',
         '.' | ',' | '!' | '?' | '\'' | '-' => c,
         // Lettres latines, accents étrangers compris.
         c if c.is_alphabetic() && c < '\u{250}' => c,
@@ -193,6 +196,16 @@ fn character(c: char, language: Language) -> char {
         // écritures : rien à dire.
         _ => ' ',
     }
+}
+
+/// `text` finit sur un point qui n'a pas d'espace après lui : dans un sigle ou
+/// une abréviation (« p.m. », « U.S. », « av. J.-C. »), une adresse
+/// (« example.com », `next` en minuscule).
+fn inner_dot(text: &str, next: char) -> bool {
+    let mut before = text.chars().rev();
+    before.next() == Some('.')
+        && before.next().is_some_and(char::is_alphanumeric)
+        && (!next.is_uppercase() || before.next().is_none_or(|c| !c.is_alphabetic()))
 }
 
 /// Espaces et virgules en double retirés, pas d'espace avant la ponctuation
@@ -223,7 +236,9 @@ fn tidy(text: &str) -> String {
                     && c.is_ascii_digit()
                     && matches!(tail.next(), Some('.' | ','))
                     && tail.next().is_some_and(|d| d.is_ascii_digit());
-                if !inside_number && (space || out.ends_with([',', '.', '!', '?'])) {
+                if space
+                    || !inside_number && out.ends_with([',', '.', '!', '?']) && !inner_dot(&out, c)
+                {
                     out.push(' ');
                 }
                 out.push(c);
@@ -265,6 +280,15 @@ mod tests {
                 "Kévin, Zoé et Noël à WhatsApp.",
             ),
             ("Fin.Puis suite", "Fin. Puis suite."),
+            ("Je pense…oui", "Je pense. oui."),
+            (
+                "Rendez-vous à St.Jean, av. Foch",
+                "Rendez-vous à St. Jean, av. Foch.",
+            ),
+            (
+                "Va sur impots.gouv.fr",
+                "Va sur impots point gouv point effe-erre.",
+            ),
             ("Il est 14 h 35.", "Il est quatorze heures trente-cinq."),
         ] {
             assert_eq!(one(text), read, "{text:?}");
@@ -322,6 +346,13 @@ mod tests {
             "The UK and the US: 25 euros each."
         );
         assert_eq!(en("One.Two"), "One. Two.");
+        for text in [
+            "At 3 p.m. the U.S. economy grew.",
+            "See example.com today.",
+            "The year 2020 ended.",
+        ] {
+            assert_eq!(en(text), text);
+        }
         // Le signe moins en tête, pris sinon pour un tiret ou une puce.
         for (text, read) in [
             ("-5 degrees tonight.", "Minus 5 degrees tonight."),

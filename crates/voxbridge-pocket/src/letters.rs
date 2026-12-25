@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use crate::rules;
+use crate::rules::{self, apart};
 
 const UNITS: [&str; 20] = [
     "zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze",
@@ -163,6 +163,14 @@ fn roman(s: &str) -> Option<u64> {
         .sum::<i64>();
     u64::try_from(total).ok()
 }
+/// « Louis XIV », « François Ier » écrit « François I ».
+fn reign(c: &Captures) -> String {
+    match roman(&c[2]) {
+        Some(1) => format!("{} premier", &c[1]),
+        Some(n) => format!("{} {}", &c[1], cardinal(n)),
+        None => c[0].into(),
+    }
+}
 const MONTHS: [&str; 12] = [
     "janvier",
     "février",
@@ -223,13 +231,17 @@ fn rule(p: &str, f: impl Fn(&Captures) -> String + Send + Sync + 'static) -> Rul
     (rules::pattern(p, r"(\d+(?:,\d+)?)"), Box::new(f))
 }
 fn date(d: &str, m: &str, y: &str) -> Option<String> {
+    Some(format!("{} {}", day(d, m)?, integer(y)))
+}
+/// Jour et mois.
+fn day(d: &str, m: &str) -> Option<String> {
     let (d, month) = rules::day_month(d, m, &MONTHS)?;
     let day = if d == 1 {
         "premier".into()
     } else {
         cardinal(d)
     };
-    Some(format!("{day} {month} {}", integer(y)))
+    Some(format!("{day} {month}"))
 }
 /// Unité écrite en toutes lettres (« 3 minutes »).
 fn unit(p: &'static str, one: &'static str, many: &'static str) -> Rule {
@@ -267,7 +279,7 @@ fn amount(n: &str, one: &str, many: &str) -> String {
 /// « k », « M », « G », « Md » : l'échelle en mot, accordée avec `n`.
 fn scale_word(abbreviation: &str, n: &str) -> String {
     let word = match abbreviation {
-        "k" => return "mille".into(),
+        "k" | "K" => return "mille".into(),
         "M" => "million",
         _ => "milliard",
     };
@@ -283,28 +295,113 @@ fn gender(s: &str, female: bool) -> String {
     }
 }
 
+/// Signes monétaires ; « US$ » et « R$ » avant le « $ » qu'ils contiennent.
+const SIGN: &str = r"\bUS\$|\bR\$|[€$£¥]";
+
+/// Unités abrégées : motif, une, plusieurs. Les plus longues d'abord.
+const ABBREVIATED: [(&str, &str, &str); 41] = [
+    ("°~C\\b", "degré", "degrés"),
+    ("°~F\\b", "degré Fahrenheit", "degrés Fahrenheit"),
+    ("km²", "kilomètre carré", "kilomètres carrés"),
+    ("km³", "kilomètre cube", "kilomètres cubes"),
+    ("cm²", "centimètre carré", "centimètres carrés"),
+    ("cm³", "centimètre cube", "centimètres cubes"),
+    ("mm²", "millimètre carré", "millimètres carrés"),
+    ("mm³", "millimètre cube", "millimètres cubes"),
+    ("m²", "mètre carré", "mètres carrés"),
+    ("m³", "mètre cube", "mètres cubes"),
+    ("km\\b", "kilomètre", "kilomètres"),
+    ("cm\\b", "centimètre", "centimètres"),
+    ("mm\\b", "millimètre", "millimètres"),
+    ("m\\b", "mètre", "mètres"),
+    ("ha\\b", "hectare", "hectares"),
+    ("kg\\b", "kilo", "kilos"),
+    ("mg\\b", "milligramme", "milligrammes"),
+    ("g\\b", "gramme", "grammes"),
+    ("t\\b", "tonne", "tonnes"),
+    ("cl\\b", "centilitre", "centilitres"),
+    ("ml\\b", "millilitre", "millilitres"),
+    ("[lL]\\b", "litre", "litres"),
+    ("min\\b", "minute", "minutes"),
+    ("ms\\b", "milliseconde", "millisecondes"),
+    ("s\\b", "seconde", "secondes"),
+    ("j\\b", "jour", "jours"),
+    ("[kK]o\\b", "kilooctet", "kilooctets"),
+    ("Mo\\b", "mégaoctet", "mégaoctets"),
+    ("Go\\b", "gigaoctet", "gigaoctets"),
+    ("To\\b", "téraoctet", "téraoctets"),
+    ("MWh\\b", "mégawattheure", "mégawattheures"),
+    ("MW\\b", "mégawatt", "mégawatts"),
+    ("kWh\\b", "kilowattheure", "kilowattheures"),
+    ("kW\\b", "kilowatt", "kilowatts"),
+    ("W\\b", "watt", "watts"),
+    ("V\\b", "volt", "volts"),
+    ("dB\\b", "décibel", "décibels"),
+    ("GHz\\b", "gigahertz", "gigahertz"),
+    ("MHz\\b", "mégahertz", "mégahertz"),
+    ("kHz\\b", "kilohertz", "kilohertz"),
+    ("Hz\\b", "hertz", "hertz"),
+];
+
+/// Ce qui suit « par » (« 3 500 €/m² », « 5 m/s »).
+fn per(what: &str) -> &str {
+    match what {
+        "s" => "seconde",
+        "min" => "minute",
+        "h" => "heure",
+        "j" => "jour",
+        "m²" => "mètre carré",
+        "m³" => "mètre cube",
+        "km" => "kilomètre",
+        "l" | "L" => "litre",
+        "g" => "gramme",
+        "kg" => "kilo",
+        "t" => "tonne",
+        "kWh" => "kilowattheure",
+        word => word,
+    }
+}
+
+/// Numéro de version : « deux point un ».
+fn version(number: &str) -> String {
+    let parts: Vec<String> = number.split('.').map(integer).collect();
+    parts.join(" point ")
+}
+
+/// Adresse : chaque point se dit, et une fin de deux lettres s'épelle.
+fn address(name: &str) -> String {
+    let Some((head, end)) = name.rsplit_once('.') else {
+        return name.to_owned();
+    };
+    let end = if end.len() == 2 {
+        spell(end)
+    } else {
+        end.to_owned()
+    };
+    format!("{} point {end}", head.replace('.', " point "))
+}
+
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+    let units: Vec<&str> = ABBREVIATED.iter().map(|(p, ..)| *p).collect();
+    let units = units.join("|");
     let mut r = vec![
         // Adresses.
         rule(r"https?://(?:www\.)?", |_| String::new()),
         rule(r"\bwww\.", |_| String::new()),
-        rule(r"([\w-])@([\w-])", |c| {
-            format!("{} arobase {}", &c[1], &c[2])
+        rule(r"([\w-]+(?:\.[\w-]+)*)@([\w-]+(?:\.[\w-]+)*)", |c| {
+            let name = c[1].replace('.', " point ");
+            format!("{name} arobase {}", address(&c[2]))
         }),
         rule(
-            r"(\p{L}[\w-]*)\.(fr|com|org|net|eu|io|ai|dev|be|ch|ca)\b",
-            |c| {
-                format!(
-                    "{} point {}",
-                    &c[1],
-                    if c[2].len() == 2 {
-                        spell(&c[2])
-                    } else {
-                        c[2].into()
-                    }
-                )
-            },
+            r"\b((?:[\w-]+\.)*\p{L}[\w-]*\.(?:fr|com|org|net|eu|io|ai|dev|be|ch|ca))\b",
+            |c| address(&c[1]),
         ),
+        // Écritures ramenées à une seule : « 50 m2 », « 50 EUR ».
+        rule(r"(\d~|/)([kcm]?m)([23])\b", |c| {
+            let power = if &c[3] == "2" { "²" } else { "³" };
+            format!("{}{}{power}", &c[1], &c[2])
+        }),
+        rule(r"(\d~)EUR\b", |c| format!("{}€", &c[1])),
         // Téléphone : groupes de deux.
         rule(
             r"(?:\+33~|\b0)([1-9])((?:[ .\u{a0}\u{202f}-]?\d\d){4})\b",
@@ -325,6 +422,14 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"\b(\d{4})-(\d\d)-(\d\d)\b", |c| {
             date(&c[3], &c[2], &c[1]).unwrap_or_else(|| c[0].into())
         }),
+        rule(r"\b(\d{1,2})/(\d{1,2})/(\d\d)\b", |c| {
+            date(&c[1], &c[2], &format!("20{}", &c[3])).unwrap_or_else(|| c[0].into())
+        }),
+        // Sans année, un jour s'annonce (« 12/20 » est une note).
+        rule(
+            r"\b([lL]e|[dD]u|[aA]u)( |\u{a0})(\d{1,2})/(\d{1,2})\b",
+            |c| day(&c[3], &c[4]).map_or_else(|| c[0].into(), |day| format!("{} {day}", &c[1])),
+        ),
         rule(r"\b(\d{1,2}):(\d\d)(?::\d\d)?\b", |c| {
             format!("{} h {}", &c[1], &c[2])
         }),
@@ -336,10 +441,24 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 integer(&c[3])
             )
         }),
-        rule(r"(^|[\s(])[-−–](\d)", |c| {
+        rule(r"(^|[\s(])[-−–]([€$£¥]?\d)", |c| {
             format!("{}moins {}", &c[1], &c[2])
         }),
-        rule("~½", |_| " un demi".into()),
+        rule(r"\b([JH])-(\d)", |c| format!("{} moins {}", &c[1], &c[2])),
+        rule(r"<N>~½~h(?:eures?)?\b", |c| {
+            format!("{} et demie", amount(&c[1], "heure", "heures"))
+        }),
+        rule("(\\d)?~([½¼¾])", |c| {
+            let whole = c.get(1).map_or("", |m| m.as_str());
+            let part = match (whole, &c[2]) {
+                ("", "½") => "un demi",
+                ("", "¼") => "un quart",
+                (_, "½") => "et demi",
+                (_, "¼") => "et quart",
+                _ => "trois quarts",
+            };
+            format!("{whole} {part}")
+        }),
         rule(r"\b([1-3])/([234])\b", |c| match (&c[1], &c[2]) {
             ("1", "2") => "un demi".into(),
             ("1", "3") => "un tiers".into(),
@@ -348,31 +467,47 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             ("3", "4") => "trois quarts".into(),
             _ => c[0].into(),
         }),
-        rule(r"\b(\d+),([1-9]\d)~m\b", |c| {
-            format!(
-                "{} mètre{} {}",
-                integer(&c[1]),
-                if is_one(&c[1]) { "" } else { "s" },
-                integer(&c[2])
-            )
+        // « 1,80 m » ; pas une surface ni un volume.
+        rule(r"\b(\d+),([1-9]\d)~m\b([²³])?", |c| match c.get(3) {
+            Some(_) => c[0].into(),
+            None => format!("{} {}", amount(&c[1], "mètre", "mètres"), integer(&c[2])),
         }),
         // Milliers : « 1 248 ».
         rule(r"\b\d{1,3}(?:[ \u{a0}\u{202f}]\d{3})+\b", |c| {
             c[0].chars().filter(char::is_ascii_digit).collect()
         }),
         rule(r"\b[vV]\.?~(\d+(?:\.\d+)*)\b", |c| {
-            format!("version {}", &c[1])
+            format!("version {}", version(&c[1]))
         }),
+        // Milliers et décimales au point : « 1.500 € », « 3.5 km ».
+        rule(r"\b([1-9]\d{0,2}(?:\.\d{3})+)($|[^\d.]|\.(?:$|\D))", |c| {
+            format!("{}{}", c[1].replace('.', ""), &c[2])
+        }),
+        rule(
+            &format!(
+                r"\b(\d+)\.(\d{{1,2}})(~(?:{SIGN}|(?:[kKMG]|Mds?)\.?~(?:{SIGN})|(?:Mds?|millions?|milliards?|mille)\b|{units}|[°%‰]))(['’‐-]\p{{L}})?"
+            ),
+            |c| match c.get(4) {
+                // « Claude 3.5 s'améliore ».
+                Some(_) => c[0].into(),
+                None => format!("{},{}{}", &c[1], &c[2], &c[3]),
+            },
+        ),
         // Versions : « 1.100.1 » ; puis décimale à l'anglaise.
-        rule(r"\b\d+(?:\.\d+)+\b", |c| {
-            c[0].split('.')
-                .map(integer)
-                .collect::<Vec<_>>()
-                .join(" point ")
-        }),
+        rule(r"\b\d+(?:\.\d+)+\b", |c| version(&c[0])),
         // Intervalles, avant que les heures, unités et monnaies n'écrivent
         // le second nombre en mots (« 10-20 km »).
         rule(r"(\d)~[-–](\d)", |c| format!("{} à {}", &c[1], &c[2])),
+        rule(r"\b4[x×]4\b", |_| "quatre quatre".into()),
+        rule(r"(\d)~[×x*]~(\d)", |c| format!("{} fois {}", &c[1], &c[2])),
+        rule(r"\b(\d+)~m~([1-9]\d)\b", |c| {
+            format!("{} {}", amount(&c[1], "mètre", "mètres"), integer(&c[2]))
+        }),
+        // Lettres entre deux chiffres (« 3min20s », « R2D2 ») : à part, sans
+        // quoi le second nombre se colle à elles.
+        rule(r"(\d)(\p{L}+)(\d)", |c| {
+            format!("{} {} {}", &c[1], &c[2], &c[3])
+        }),
         // Heures (féminin, zéro de tête muet).
         rule(r"\b24~h~/~24\b", |_| {
             "vingt-quatre heures sur vingt-quatre".into()
@@ -397,26 +532,27 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"~Mbits?/s\b", |_| " mégabits par seconde".into()),
         rule(r"~Gbits?/s\b", |_| " gigabits par seconde".into()),
         // « 10 €/mois », « 5 m/s ».
+        rule(r"(\d)?~\bkm/h\b|(\d)km/h\b", |c| {
+            let digit = c.get(1).or(c.get(2)).map_or("", |d| d.as_str());
+            format!("{digit} kilomètres-heure")
+        }),
         rule(
-            r"(\d~(?:€|\$|m|g|kg|l|L|Mo|Go))/(s\b|h\b|\p{Ll}{2})",
-            |c| {
-                let per = match &c[2] {
-                    "s" => "seconde",
-                    "h" => "heure",
-                    other => other,
-                };
-                format!("{} par {per}", &c[1])
-            },
+            r"([€$£¥]|\d~(?:km|m|kg|mg|g|[lL]|Mo|Go|kWh))/(kWh\b|m[²³]|\p{Ll}{2,}|[shjtlLg]\b)",
+            |c| format!("{} par {}", &c[1], per(&c[2])),
         ),
-        rule(r"\bkm/h\b", |_| "kilomètres-heure".into()),
         // Monnaies.
         // Échelles abrégées (« 5 k€ », « $3 Md ») : écrites en mots, la
         // monnaie suit. « k », « M » et « G » seuls disent autre chose (« 5G »).
-        rule(r"\b<N>~(k|M|G|Mds?)\.?~(US\$|R\$|[€$£])", |c| {
+        rule(&format!(r"\b<N>~([kKMG]|Mds?)\.?~({SIGN})"), |c| {
             format!("{} {} {}", &c[1], scale_word(&c[2], &c[1]), &c[3])
         }),
-        rule(r"([$£€]|\bUS\$|\bR\$)~<N>~(k|M|G|Mds?)\b", |c| {
-            format!("{}{} {}", &c[1], &c[2], scale_word(&c[3], &c[2]))
+        // Un chiffre avant le signe : il est le sien (« 20 € 5G illimitée »).
+        rule(&format!(r"(\d~)?({SIGN})~<N>~([kKMG]|Mds?)\b"), |c| {
+            if c.get(1).is_some() {
+                c[0].to_owned()
+            } else {
+                format!("{}{} {}", &c[2], &c[3], scale_word(&c[4], &c[3]))
+            }
         }),
         rule(r"\b<N>~(Mds?)\b", |c| {
             format!("{} {}", &c[1], scale_word(&c[2], &c[1]))
@@ -424,7 +560,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // Signe devant : remis derrière, après l'échelle. Un chiffre juste
         // avant (« 12€50 ») : le signe est le sien, la règle suivante le lit.
         rule(
-            r"(\d~)?([$£€]|\bUS\$|\bR\$)~<N>\b((?:~(?:millions?|milliards?|mille)\b)?)",
+            &format!(r"(\d~)?({SIGN})~<N>\b((?:~(?:millions?|milliards?|mille)\b)?)"),
             |c| {
                 if c.get(1).is_some() {
                     c[0].to_owned()
@@ -434,12 +570,14 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             },
         ),
         rule(
-            r"\b<N>(~(?:millions?|milliards?|mille))?~(US\$|R\$|[€$£])",
+            &format!(r"\b<N>(~(?:millions?|milliards?|mille))?~({SIGN})(\p{{L}})?"),
             |c| {
+                let after = apart(c.get(4));
                 let (one, many) = match &c[3] {
                     "€" => ("euro", "euros"),
                     "$" | "US$" => ("dollar", "dollars"),
                     "R$" => ("réal", "réaux"),
+                    "¥" => ("yen", "yens"),
                     _ => ("livre", "livres"),
                 };
                 let female = one == "livre";
@@ -450,7 +588,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                         (_, "euro") => "d'",
                         _ => "de ",
                     };
-                    return format!("{} {scale} {of}{many}", number(&c[1]));
+                    return format!("{} {scale} {of}{many}{after}", number(&c[1]));
                 }
                 let (whole, cents) = c[1].split_once(',').unwrap_or((&c[1], ""));
                 // « 2 000 000 € » : « deux millions d'euros ».
@@ -468,56 +606,27 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                     gender(whole, female),
                     if is_one(whole) { one } else { many }
                 );
-                match cents.len() {
+                let said = match cents.len() {
                     1 => format!("{head} {}", integer(&format!("{cents}0"))),
                     2 if cents != "00" => {
                         format!("{head} {}", integer(cents.trim_start_matches('0')))
                     }
                     0 | 2 => head,
                     _ => format!("{} {many}", number(&c[1])),
-                }
+                };
+                format!("{said}{after}")
             },
         ),
-        rule(r"~%", |_| " pour cent".into()),
+        rule(r"~%(\p{L})?", |c| format!(" pour cent{}", apart(c.get(1)))),
         rule(r"~‰", |_| " pour mille".into()),
     ];
-    for (p, one, many) in [
-        ("°~C\\b", "degré", "degrés"),
-        ("°~F\\b", "degré Fahrenheit", "degrés Fahrenheit"),
-        ("°", "degré", "degrés"),
-        ("km²", "kilomètre carré", "kilomètres carrés"),
-        ("m²", "mètre carré", "mètres carrés"),
-        ("m³", "mètre cube", "mètres cubes"),
-        ("km\\b", "kilomètre", "kilomètres"),
-        ("cm\\b", "centimètre", "centimètres"),
-        ("mm\\b", "millimètre", "millimètres"),
-        ("m\\b", "mètre", "mètres"),
-        ("kg\\b", "kilo", "kilos"),
-        ("mg\\b", "milligramme", "milligrammes"),
-        ("g\\b", "gramme", "grammes"),
-        ("t\\b", "tonne", "tonnes"),
-        ("cl\\b", "centilitre", "centilitres"),
-        ("ml\\b", "millilitre", "millilitres"),
-        ("[lL]\\b", "litre", "litres"),
-        ("min\\b", "minute", "minutes"),
-        ("ms\\b", "milliseconde", "millisecondes"),
-        ("s\\b", "seconde", "secondes"),
-        ("j\\b", "jour", "jours"),
-        ("[kK]o\\b", "kilooctet", "kilooctets"),
-        ("Mo\\b", "mégaoctet", "mégaoctets"),
-        ("Go\\b", "gigaoctet", "gigaoctets"),
-        ("To\\b", "téraoctet", "téraoctets"),
-        ("kWh\\b", "kilowattheure", "kilowattheures"),
-        ("kW\\b", "kilowatt", "kilowatts"),
-        ("W\\b", "watt", "watts"),
-        ("V\\b", "volt", "volts"),
-        ("GHz\\b", "gigahertz", "gigahertz"),
-        ("MHz\\b", "mégahertz", "mégahertz"),
-        ("kHz\\b", "kilohertz", "kilohertz"),
-        ("Hz\\b", "hertz", "hertz"),
-    ] {
+    for (p, one, many) in ABBREVIATED {
         r.push(symbol(p, one, many));
     }
+    // Ce qui suit le signe commence un mot (« 45°N »).
+    r.push(rule(r"<N>~°(\p{L})?", |c| {
+        format!("{}{}", amount(&c[1], "degré", "degrés"), apart(c.get(2)))
+    }));
     for (p, one, many) in [
         ("heures?\\b", "heure", "heures"),
         ("minutes?\\b", "minute", "minutes"),
@@ -528,29 +637,50 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     }
     r.extend([
         // Ordinaux, siècles, souverains.
-        rule(r"\b1(?:re|ère)(s?)\b", |c| format!("première{}", &c[1])),
+        rule(r"\b1(?:re|ère|ere)(s?)\b", |c| format!("première{}", &c[1])),
         rule(r"\b1er(s?)\b", |c| format!("premier{}", &c[1])),
         rule(r"\b2nd(e?)(s?)\b", |c| format!("second{}{}", &c[1], &c[2])),
-        rule(r"\b(\d+)(?:e|è|ème|ième)(s?)\b", |c| {
+        rule(r"\b2de(s?)\b", |c| format!("seconde{}", &c[1])),
+        rule(r"\bI(er|re)\b", |c| {
+            if &c[1] == "er" { "premier" } else { "première" }.into()
+        }),
+        rule(r"\b(\d+)(?:e|è|ème|eme|ième|ieme)(s?)\b", |c| {
             format!("{}{}", ordinal(c[1].parse().unwrap_or(0)), &c[2])
         }),
-        rule(r"\b([IVX]+)(?:e|è|ème)(s?)\b", |c| {
+        rule(r"\b([IVX]+)(?:e|è|ème|eme)(s?)\b", |c| {
             roman(&c[1]).map_or(c[0].into(), |n| format!("{}{}", ordinal(n), &c[2]))
         }),
-        rule(r"\b(Louis|Henri|Charles|François|Philippe|Napoléon|Jean-Paul|Benoît|Léon|Pie|Élisabeth|chapitre|tome|partie|Chapitre|Tome|Partie) ([IVXLC]+)\b",
-            |c| roman(&c[2]).map_or(c[0].into(), |n| format!("{} {}", &c[1], match n { 1 if !c[1].to_lowercase().starts_with(['c', 't', 'p']) || &c[1] == "Charles" || &c[1] == "Philippe" || &c[1] == "Pie" => "premier".into(), _ => cardinal(n) }))),
+        rule(
+            r"\b(Louis|Henri|Charles|François|Philippe|Napoléon|Jean-Paul|Benoît|Léon|Pie|Élisabeth|Elisabeth|Elizabeth|Vatican) ([IVX]+)\b",
+            reign,
+        ),
+        // Prénoms courants : une lettre seule y est une initiale.
+        rule(
+            r"\b(Jean|Paul|Guillaume|Frédéric|Alexandre|Nicolas) ([IVX]{2,})\b",
+            reign,
+        ),
+        rule(r"\b([cC]hapitre|[tT]ome|[pP]artie) ([IVXLC]+)\b", |c| {
+            roman(&c[2]).map_or(c[0].into(), |n| format!("{} {}", &c[1], cardinal(n)))
+        }),
         // Abréviations.
         rule(r"\bM\.([^\S\r\n]+\p{Lu})", |c| format!("Monsieur{}", &c[1])),
         rule(r"\bMM\.", |_| "Messieurs".into()), rule(r"\bMme\b", |_| "Madame".into()), rule(r"\bMlle\b", |_| "Mademoiselle".into()),
+        rule(r"\bMmes\b", |_| "Mesdames".into()),
+        rule(r"\bSt(e?)-(\p{Lu})", |c| format!("Saint{}-{}", &c[1], &c[2])),
+        rule(r"\bav\.~J\.~-~C\.", |_| "avant Jésus-Christ".into()),
+        rule(r"\bapr\.~J\.~-~C\.", |_| "après Jésus-Christ".into()),
         rule(r"\b(?:Dr|Pr)\b\.?", |c| if c[0].starts_with('D') { "Docteur".into() } else { "Professeur".into() }),
-        rule(r"\b[nN][°º]~", |_| "numéro ".into()), rule(r"\betc\.", |_| "et cetera.".into()),
+        rule(r"\b[nN][°º]~", |_| "numéro ".into()), rule(r"\betc[.…]", |_| "et cetera.".into()),
         // Signes entre nombres.
         rule(r"(\d)~/~(\d)", |c| format!("{} sur {}", &c[1], &c[2])),
-        rule(r"(\d)~[×x*]~(\d)", |c| format!("{} fois {}", &c[1], &c[2])),
         rule(r"~\+~", |_| " plus ".into()), rule(r"~=~", |_| " égale ".into()), rule(r"~&~", |_| " et ".into()),
         // « 81 tables » : féminin des noms les plus courants.
-        rule(r"\b(\d*1)~(années?|fois|pages?|personnes?|places?|semaines?|voix|femmes?|filles?|chaises?|tables?|lignes?|photos?|questions?|réponses?|chambres?|voitures?|villes?|langues?|phrases?)\b",
-            |c| format!("{} {}", gender(&c[1], true), &c[2])),
+        // Pas celui d'une décimale (« 2,1 fois »).
+        rule(r"\b(\d+,)?(\d*1)~(années?|fois|pages?|personnes?|places?|semaines?|voix|femmes?|filles?|chaises?|tables?|lignes?|photos?|questions?|réponses?|chambres?|voitures?|villes?|langues?|phrases?)\b",
+            |c| match c.get(1) {
+                Some(_) => c[0].into(),
+                None => format!("{} {}", gender(&c[2], true), &c[3]),
+            }),
         // Ce qui reste : nombres, même collés à des lettres (« MP3 », « GPT-5 »).
         rule(r"(\p{L}-?)?(\d+(?:,\d+)?)(\p{L})?", |c| {
             let before = c.get(1).map_or(String::new(), |m| format!("{} ", m.as_str().trim_end_matches('-')));
@@ -592,6 +722,95 @@ mod tests {
             ("5 k€", "cinq mille euros"),
             ("2 M€", "deux millions d'euros"),
             ("la 5G", "la cinq G"),
+            // Point décimal ou de milliers.
+            ("12.50 €", "douze euros cinquante"),
+            ("38.5°C", "trente-huit virgule cinq degrés"),
+            ("3.5 km", "trois virgule cinq kilomètres"),
+            ("3.5km", "trois virgule cinq kilomètres"),
+            ("3.5M€", "trois virgule cinq millions d'euros"),
+            ("3.5 millions €", "trois virgule cinq millions d'euros"),
+            ("10.000 manifestants", "dix mille manifestants"),
+            ("10.000km.", "dix mille kilomètres."),
+            ("1.500 €", "mille cinq cents euros"),
+            ("1.500,50 €", "mille cinq cents euros cinquante"),
+            ("la 1.100.1", "la un point cent point un"),
+            ("0.125", "zéro point cent vingt-cinq"),
+            (
+                "Claude 3.5 s'améliore",
+                "Claude trois point cinq s'améliore",
+            ),
+            // Lettres entre deux nombres.
+            ("Il mesure 1m80", "Il mesure un mètre quatre-vingts"),
+            ("2 m 05", "deux mètres zéro cinq"),
+            ("4x100 m", "quatre fois cent mètres"),
+            ("3min20s", "trois minutes vingt secondes"),
+            ("R2D2", "R deux D deux"),
+            ("H1N1", "H un N un"),
+            ("14h30", "quatorze heures trente"),
+            ("un 4x4", "un quatre quatre"),
+            // Surfaces et volumes.
+            ("45,30 m²", "quarante-cinq virgule trente mètres carrés"),
+            ("1,20 m³", "un virgule vingt mètre cube"),
+            ("5 cm²", "cinq centimètres carrés"),
+            ("125 cm³", "cent vingt-cinq centimètres cubes"),
+            ("50 m2", "cinquante mètres carrés"),
+            ("50m2", "cinquante mètres carrés"),
+            // Par.
+            ("3 500 €/m²", "trois mille cinq cents euros par mètre carré"),
+            ("1,80 €/L", "un euro quatre-vingts par litre"),
+            ("2,50 €/kg", "deux euros cinquante par kilo"),
+            ("130km/h", "cent trente kilomètres-heure"),
+            ("5 M€/an", "cinq millions d'euros par an"),
+            ("2,1 fois plus", "deux virgule un fois plus"),
+            ("12,1 années", "douze virgule un années"),
+            // Ordinaux et souverains.
+            ("la 1ere fois", "la première fois"),
+            ("le 2eme étage", "le deuxième étage"),
+            ("3ieme", "troisième"),
+            ("en 2de", "en seconde"),
+            ("François Ier", "François premier"),
+            ("Élisabeth Ire", "Élisabeth première"),
+            ("Jean XXIII", "Jean vingt-trois"),
+            ("Vatican II", "Vatican deux"),
+            ("Jean C. et Louis C.", "Jean C. et Louis C."),
+            ("chapitre I", "chapitre un"),
+            // Dates.
+            (
+                "le 25/12/25",
+                "le vingt-cinq décembre deux mille vingt-cinq",
+            ),
+            ("le 24/12", "le vingt-quatre décembre"),
+            ("Du 1/3 au 3/4", "Du premier mars au trois avril"),
+            ("12/20", "douze sur vingt"),
+            // Monnaies et signes collés.
+            (
+                "Forfait 20 € 5G illimitée",
+                "Forfait vingt euros cinq G illimitée",
+            ),
+            ("45 K€", "quarante-cinq mille euros"),
+            ("¥500", "cinq cents yens"),
+            ("50 EUR", "cinquante euros"),
+            ("-$5", "moins cinq dollars"),
+            ("99€HT", "quatre-vingt-dix-neuf euros HT"),
+            ("45°N", "quarante-cinq degrés N"),
+            ("¾ d'heure", " trois quarts d'heure"),
+            ("2½ heures", "deux heures et demie"),
+            ("2½ tasses", "deux et demi tasses"),
+            ("52 av. J.-C.", "cinquante-deux avant Jésus-Christ"),
+            // Adresses.
+            ("impots.gouv.fr", "impots point gouv point effe-erre"),
+            (
+                "jean.dupont@gmail.com",
+                "jean point dupont arobase gmail point com",
+            ),
+            // Abréviations.
+            ("J-10", "J moins dix"),
+            ("Mmes Roy", "Mesdames Roy"),
+            ("St-Malo et Ste-Anne", "Saint-Malo et Sainte-Anne"),
+            (
+                "12 ha, 60 dB, 5 MW",
+                "douze hectares, soixante décibels, cinq mégawatts",
+            ),
         ] {
             assert_eq!(spell_out(written), said, "{written}");
         }

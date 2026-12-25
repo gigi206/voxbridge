@@ -68,7 +68,8 @@ impl EngineKind {
                 text: false,
             },
             // Nemotron à 16 kHz, voix Pocket à 24 kHz. Langues : voir
-            // `validate` (vers le français seulement, voix installée).
+            // `validate` (celles que parle la voix choisie : sept pour
+            // Pocket, le français pour siwis).
             EngineKind::Local => EngineCaps {
                 pairs: SupportedPairs::Any,
                 input_rate: 16_000,
