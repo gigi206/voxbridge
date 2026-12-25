@@ -68,8 +68,8 @@ pub fn is_intact(dir: &Path, files: &[PinnedFile]) -> bool {
 /// Marge laissée libre sur le disque en plus de ce qu'une installation écrit.
 pub const SPACE_MARGIN: u64 = 200_000_000;
 
-/// « 4,6 Go », « 475 Mo », « 12 Ko » (unités décimales) ; « 4.6 GB »… en
-/// anglais et en chinois.
+/// « 4,6 Go », « 475 Mo », « 12 ko » (unités décimales), dans la langue de
+/// l'interface.
 pub fn human_size(bytes: u64) -> String {
     let (giga, mega, kilo) = (tr!("fetch.gb"), tr!("fetch.mb"), tr!("fetch.kb"));
     if bytes >= 1_000_000_000 {
@@ -1172,7 +1172,8 @@ mod tests {
                 SPACE_MARGIN
             })
         }
-        let path = test_dir("disque plein").join("f");
+        let dir = test_dir("disque plein");
+        let path = dir.join("f");
         let data = pattern(100_000);
         let server = serve(vec![("f", data.clone())], Serve::Ranges);
         let limits = FetchLimits {
@@ -1185,17 +1186,20 @@ mod tests {
         let said = fetch(&url, &path, 100_000, &sha, &go, limits, |_| {}).unwrap_err();
         assert!(said.contains("place insuffisante"), "{said}");
         assert_eq!(path.metadata().unwrap().len(), TEST_LIMITS.chunk);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn an_empty_range_is_told_as_a_lost_connection() {
         let data = pattern(1000);
         let server = serve(vec![("f", data.clone())], Serve::Empty);
-        let path = test_dir("vide").join("f");
+        let dir = test_dir("vide");
+        let path = dir.join("f");
         let (result, ..) = fetch_from(&server, &data, &path, &AtomicBool::new(false));
         let lost = net_reason(&io::ErrorKind::UnexpectedEof.into());
         let said = result.unwrap_err();
         assert!(said.contains(&lost), "{said}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -441,6 +441,18 @@ impl Fetch {
     }
 }
 
+/// Ajoute `size` octets à ceux qui arrivent (`coming`), si `room` dit que
+/// l'ensemble tient.
+fn reserve(
+    coming: &mut u64,
+    size: u64,
+    room: impl Fn(u64) -> Result<(), String>,
+) -> Result<(), String> {
+    room(*coming + size)?;
+    *coming += size;
+    Ok(())
+}
+
 /// Où en est un téléchargement : ses octets, ou rien pendant l'extraction.
 pub(super) fn progress_text(done: Option<(u64, u64)>) -> String {
     match done {
@@ -514,6 +526,16 @@ impl LocalModels {
             (false, size) => size,
             _ => 0,
         }
+    }
+
+    /// Octets que les téléchargements en cours ont encore à écrire.
+    fn still_coming(&self) -> u64 {
+        let left = |(model, dl): (&LocalModel, &Download)| match &dl.progress {
+            Some((file, done, total)) if file != EXTRACTING => total.saturating_sub(*done),
+            Some(_) => 0,
+            None => model.sizes().map_or(0, |(download, _)| download),
+        };
+        self.downloads.iter().map(left).sum()
     }
 
     /// Un autre téléchargement écrit dans son dossier : celui de sa langue
@@ -768,16 +790,31 @@ impl VoxApp {
         }
     }
 
-    /// Lance ceux qui peuvent l'être ; deux voix d'une même langue Pocket :
-    /// une à la fois.
+    /// Lance ceux qui peuvent l'être et qui tiennent ensemble sur le disque ;
+    /// deux voix d'une même langue Pocket : une à la fois.
     pub(super) fn start_downloads(
         &mut self,
         models: impl IntoIterator<Item = LocalModel>,
         ctx: &egui::Context,
     ) {
+        let cache = voxbridge_paths::cache_dir("").unwrap_or_default();
+        let mut coming = self.local_models.still_coming();
         for model in models {
-            if self.fetch_state(model).startable() {
-                self.start_local_download(model, ctx);
+            let state = self.fetch_state(model);
+            if !state.startable() {
+                continue;
+            }
+            // Un téléchargement repris a déjà une part de ses octets.
+            let left = state
+                .missing_bytes()
+                .saturating_sub(self.local_models.leftover(model));
+            match reserve(&mut coming, left, |all| {
+                voxbridge_fetch::check_space(&cache, all)
+            }) {
+                Ok(()) => self.start_local_download(model, ctx),
+                Err(e) => {
+                    self.local_models.errors.insert(model, e);
+                }
             }
         }
     }
@@ -964,6 +1001,21 @@ fn pocket_voice_serves(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// « Tout télécharger » : ce qui tient part, dans l'ordre ; un plus petit
+    /// après un trop gros aussi.
+    #[test]
+    fn downloads_start_only_if_they_fit_together() {
+        let started = |free: u64, sizes: &[u64]| -> Vec<u64> {
+            let mut coming = 1;
+            let room = |all| (all <= free).then_some(()).ok_or_else(String::new);
+            let fits = |size: &&u64| reserve(&mut coming, **size, room).is_ok();
+            sizes.iter().filter(fits).copied().collect()
+        };
+        assert_eq!(started(10, &[6, 6]), [6]);
+        assert_eq!(started(13, &[6, 6]), [6, 6]);
+        assert_eq!(started(10, &[12, 3]), [3]);
+    }
 
     /// La langue Pocket et ses voix partagent un dossier : rien ne s'y supprime
     /// pendant un téléchargement, et sa fin efface le refus.
