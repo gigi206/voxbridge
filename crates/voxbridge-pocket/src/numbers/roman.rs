@@ -268,14 +268,6 @@ pub(super) fn in_full(text: &str, language: Language, t: &Tongue) -> String {
             _ => c[0].to_owned(),
         }
     });
-    s = replace(&p.part, &s, |c, after| match roman(&c[2]) {
-        // « Nella parte I ragazzi giocano » : un article.
-        Some(_) if language == Language::Italian && &c[2] == "I" && article(after) => {
-            c[0].to_owned()
-        }
-        Some(n) => format!("{} {}", &c[1], (t.cardinal)(n)),
-        None => c[0].to_owned(),
-    });
     if let Some(rank) = &p.rank {
         s = replace(rank, &s, |c, _| {
             let said = match language {
@@ -286,12 +278,21 @@ pub(super) fn in_full(text: &str, language: Language, t: &Tongue) -> String {
             said.unwrap_or_else(|| c[0].to_owned())
         });
     }
+    // Avant les chapitres, qui n'en liraient que le premier.
     s = replace(&p.listed, &s, |c, _| {
         rules::all_romans(c, |one| {
             roman(one)
                 .filter(|_| !only_letters(language, &c[1], one))
                 .map(t.cardinal)
         })
+    });
+    s = replace(&p.part, &s, |c, after| match roman(&c[2]) {
+        // « Nella parte I ragazzi giocano » : un article.
+        Some(_) if language == Language::Italian && &c[2] == "I" && article(after) => {
+            c[0].to_owned()
+        }
+        Some(n) => format!("{} {}", &c[1], (t.cardinal)(n)),
+        None => c[0].to_owned(),
     });
     let numbered = rules::numbered(&s);
     s = replace(&p.any, &s, |c, after| {

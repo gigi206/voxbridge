@@ -816,10 +816,6 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             r"\b(Jean|Paul|Guillaume|Frédéric|Alexandre|Nicolas) ([IVX]{2,})\b",
             reign,
         ),
-        // Une lettre seule n'est un nombre qu'en I, V ou X (« partie C »).
-        rule(r"\b([cC]hapitre|[tT]ome|[pP]artie|[vV]olume|[aA]cte|[pP]hase|[tT]itre|[lL]ivre) ([IVXLC]{2,}|[IVX])\b", |c| {
-            roman(&c[2]).map_or(c[0].into(), |n| format!("{} {}", &c[1], cardinal(n)))
-        }),
         // Abréviations.
         rule(r"\bM\.([^\S\r\n]+\p{Lu})", |c| format!("Monsieur{}", &c[1])),
         rule(r"\bMM\.", |_| "Messieurs".into()), rule(r"\bMme\b", |_| "Madame".into()), rule(r"\bMlle\b", |_| "Mademoiselle".into()),
@@ -834,8 +830,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         rule(r"\b(?:Dr|Pr)\b\.?", |c| if c[0].starts_with('D') { "Docteur".into() } else { "Professeur".into() }),
         rule(r"\b[nN][°º]~", |_| "numéro ".into()), rule(r"\betc[.…]", |_| "et cetera.".into()),
-        // « phases I, II et III ».
+        // « phases I, II et III », avant qu'un chapitre n'en lise que le premier.
         rule(&rules::romans(), |c| rules::all_romans(c, |one| roman(one).map(cardinal))),
+        // Une lettre seule n'est un nombre qu'en I, V ou X (« partie C »).
+        rule(r"\b([cC]hapitre|[tT]ome|[pP]artie|[vV]olume|[aA]cte|[pP]hase|[tT]itre|[lL]ivre) ([IVXLC]{2,}|[IVX])\b", |c| {
+            roman(&c[2]).map_or(c[0].into(), |n| format!("{} {}", &c[1], cardinal(n)))
+        }),
         // « Rocky II », « acte III ».
         rule(r"((?:\S+\s+)?\b)(\p{L}+)([.,]?[^\S\r\n])([IVX]{2,})\b", |c| {
             // « Un film XXX », « une perfusion IV » : des lettres.
