@@ -29,6 +29,7 @@ use voxbridge_core::words::{self, Word};
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_gemini::text;
 
+use crate::assistant::count_call;
 use crate::flows::{SharedPw, lock};
 use crate::i18n::{self, tr};
 use crate::listen_setup::gemini_languages;
@@ -989,14 +990,11 @@ impl Worker {
         self.send(DictationEvent::Correcting);
         let t = Instant::now();
         let vocabulary = words::vocabulary(&self.settings.words);
-        match text::correct(
-            &key,
-            &model,
-            text,
-            self.settings.language.as_str(),
-            timeout,
-            &vocabulary,
-        ) {
+        let lang = self.settings.language.as_str();
+        let corrected = text::correct(&key, &model, text, lang, timeout, &vocabulary);
+        // Le quota du jour est celui du modèle : l'assistant montre ce compte.
+        count_call(&model);
+        match corrected {
             Ok(fixed) if text::plausible(text, &fixed) => {
                 let raw = std::mem::replace(text, dictation_text(&fixed));
                 CorrectionResult::Applied {

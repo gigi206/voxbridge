@@ -933,6 +933,17 @@ mod tests {
         let sent = rx.recv().unwrap();
         let body: Value = serde_json::from_str(sent.split_once("\n\n").unwrap().1).unwrap();
         assert_eq!(body["max_tokens"], 256);
+        // OpenAI : ses modèles qui réfléchissent veulent un autre nom.
+        let no = r#"{"error":{"message":"Use 'max_completion_tokens' instead of 'max_tokens'."}}"#;
+        let (url, asked) = testing::serve(vec![http("400 Bad Request", "", no), answer()]);
+        assert_eq!(
+            recognize(TriageProtocol::Chat, &url, "penseur", None),
+            Ok(Capability::Text)
+        );
+        asked.recv().unwrap();
+        let second: Value = serde_json::from_str(&asked.recv().unwrap().body_text()).unwrap();
+        assert_eq!(second["max_completion_tokens"], 256);
+        assert!(second.get("max_tokens").is_none());
         // Le tri lui-même n'en met pas (mesures faites ainsi).
         let ep = DecisionEndpoint {
             protocol: TriageProtocol::Chat,

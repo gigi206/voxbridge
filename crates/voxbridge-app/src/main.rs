@@ -15,6 +15,7 @@ mod flow_text;
 mod flows;
 mod focus;
 mod gpu;
+mod guarded;
 mod gui;
 mod i18n;
 mod icons;

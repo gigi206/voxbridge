@@ -128,9 +128,11 @@ impl Anticipation {
     pub fn poll(&mut self, t: &Transcript, now: f64) -> Option<Action> {
         let them = Them::of(t, self.delay);
         let quiet = !them.speaking;
-        // Sous-titres traduits sans texte encore : l'appui attend le texte,
-        // et le dit au bout de WAIT_MAX.
-        let text_wait = them.current.readiness == Readiness::Settled && !current_text(t);
+        // Traduction sans texte encore (sous-titres, appli) : l'appui attend
+        // le texte, et le dit au bout de WAIT_MAX.
+        let translated =
+            them.current.readiness == Readiness::Settled || !detects_speech(t, them.current.track);
+        let text_wait = translated && !current_text(t);
         if let Some(since) = self.waiting_since
             && text_wait
             && now - since >= WAIT_MAX
@@ -149,7 +151,8 @@ impl Anticipation {
             }
             return Some(action);
         }
-        if !quiet || now < self.retry_at {
+        // Calcul d'avance suspendu après un échec, sauf pour qui l'attend.
+        if !quiet || (now < self.retry_at && self.waiting_since.is_none()) {
             return None;
         }
         let end = them.end()?;
@@ -350,6 +353,62 @@ mod tests {
         assert!(req.prompt.contains("TCP et UDP ?\n\nMoi demande"));
         assert!(a.poll(&t, 9.0).is_none(), "une demande par réplique");
         assert_eq!(a.press(&t, 9.5), Action::Show(req.id));
+    }
+
+    /// Appui sur une réplique entendue, pas encore traduite : la réponse à la
+    /// précédente ne passe pas pour la sienne.
+    #[test]
+    fn a_press_before_the_translation_does_not_show_the_previous_answer() {
+        let spoken = |early| {
+            let mut t = flow_seance();
+            let mut a = Anticipation::with_delay(0.7, early);
+            t.apply(FLOW, &heard(0, "Hello everyone"), 0.5);
+            t.apply(FLOW, &heard(0, ""), 1.5);
+            t.apply(FLOW, &fin(0, "Bonjour à tous.", 0.0, 1.5), 2.0);
+            let first = asked(a.poll(&t, 2.8));
+            a.answered(first.id);
+            assert_eq!(a.press(&t, 3.0), Action::Show(first.id));
+            t.apply(FLOW, &heard(1, "And the"), 4.0);
+            (t, a, first)
+        };
+        let (mut t, mut a, _) = spoken(EarlyPress::AskNow);
+        assert_eq!(a.press(&t, 4.2), Action::NoText);
+        // Un début de traduction suffit.
+        t.apply(FLOW, &partial(1, "Et le"), 4.6);
+        assert!(matches!(a.press(&t, 4.7), Action::Ask(req) if req.prompt.contains("Et le")));
+        // En attente : dite au bout de 3 s, puis la réponse à cette réplique.
+        let (mut t, mut a, first) = spoken(EarlyPress::Wait);
+        assert_eq!(a.press(&t, 4.2), Action::Wait);
+        assert!(a.poll(&t, 6.0).is_none());
+        assert_eq!(a.poll(&t, 7.3), Some(Action::TextPending));
+        t.apply(FLOW, &heard(1, ""), 7.5);
+        t.apply(FLOW, &fin(1, "Et le calendrier ?", 3.8, 7.5), 8.0);
+        let req = asked(a.poll(&t, 8.8));
+        assert!(req.wanted && req.id > first.id && req.prompt.contains("calendrier"));
+    }
+
+    /// Une demande vient d'échouer : la pause des calculs d'avance ne retient
+    /// pas un appui.
+    #[test]
+    fn a_press_does_not_wait_for_the_pause_after_a_failure() {
+        let failed = || {
+            let mut t = Transcript::default();
+            let mut a = Anticipation::with_delay(1.0, EarlyPress::Wait);
+            them_speaks(&mut t, 0, "Première question ?", 0.0, 2.0);
+            t.apply(Voice::Them, &fin(0, "Première question ?", 0.0, 2.0), 2.3);
+            let first = asked(a.poll(&t, 3.1));
+            a.failed(first.id, 4.0, false);
+            them_speaks(&mut t, 1, "Et la seconde ?", 4.5, 6.0);
+            t.apply(Voice::Them, &fin(1, "Et la seconde ?", 4.5, 6.0), 6.2);
+            (t, a)
+        };
+        let (t, mut a) = failed();
+        assert_eq!(a.press(&t, 6.3), Action::Wait);
+        assert!(asked(a.poll(&t, 7.05)).wanted);
+        // Personne n'attend : rien avant la fin de la pause (4,0 + 5 s).
+        let (t, mut a) = failed();
+        assert!(a.poll(&t, 7.05).is_none());
+        assert!(!asked(a.poll(&t, 9.1)).wanted);
     }
 
     #[test]

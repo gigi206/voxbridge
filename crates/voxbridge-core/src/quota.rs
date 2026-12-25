@@ -1,5 +1,6 @@
 //! Appels du jour de quota de Google (minuit, heure du Pacifique), par modèle
-//! ([`DailyCalls`]) : l'assistant, les résumés et « Tester » les partagent.
+//! ([`DailyCalls`]) : l'assistant, les résumés, « Tester » et la correction de
+//! la dictée les partagent.
 
 use std::collections::BTreeMap;
 
@@ -62,8 +63,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 /// Appels du jour de quota, par modèle (le quota gratuit est compté par
 /// modèle). Les appels en échec comptent aussi : on ignore si Google les
-/// décompte. À partager avec la correction de la dictée si elle utilise le
-/// même modèle.
+/// décompte.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DailyCalls {
     day: i64,

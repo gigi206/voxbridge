@@ -10,17 +10,17 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use voxbridge_core::assistant::Card;
-use voxbridge_core::config::{DecisionEndpoint, TriageProtocol};
+use voxbridge_core::config::DecisionEndpoint;
 use voxbridge_core::local_decision;
 use voxbridge_core::sync::LockExt as _;
 
 use super::local_server::{self, Start};
 use super::screen::{AnswerScreen, Given, MAX_GIVEN, named};
-use super::{Assistant, AssistantEvent, AssistantSettings, TextAccess, TriageAccess};
+use super::{Assistant, AssistantEvent, AssistantSettings, TextAccess, TriageAccess, triage};
 use crate::i18n::tr;
 use crate::overlay::{Answer, Order, OverlayError};
 use crate::seance::{Access, lock_transcript};
-use crate::secrets::{KeyId, KeyRead, key_for};
+use crate::secrets::{KeyId, KeyRead};
 
 /// Attente d'un appui entre deux passages : une réponse prête est à l'écran
 /// au plus tant après l'appui (plus le passage du fil de l'assistant).
@@ -227,7 +227,7 @@ fn run(
     };
     // Un modèle sans clé est écarté, le suivant sert.
     let keys = &options.keys;
-    let (text, text_notes) = match TextAccess::resolve(&settings, keys) {
+    let (text, mut left_out) = match TextAccess::resolve(&settings, keys) {
         Ok(found) => found,
         Err(e) => {
             fail(e);
@@ -238,6 +238,8 @@ fn run(
     let (chain, triage_keys, keyless_out) =
         keyed_triage(std::mem::take(&mut settings.triage), keys);
     settings.triage = chain;
+    // Dits à part de l'état de d3-mini, que le suivant remplace.
+    left_out.extend(keyless_out);
     // d3-mini sur cette machine : lancé ici s'il ne répond pas. Ce fil vit
     // autant que l'assistant ; le serveur meurt avec lui.
     let mut servers = Vec::new();
@@ -270,7 +272,6 @@ fn run(
         .collect();
     let triage = prune(&mut settings.triage, &mut triage);
     let triage_on = !settings.triage.is_empty();
-    server_notes.extend(keyless_out);
     if let Some((at, why)) = failed {
         let then = without_d3_mini(at, settings.triage.len());
         server_notes.push(tr!("assistant_runner.d3_mini_cant_be_started"));
@@ -315,7 +316,7 @@ fn run(
             forward(event);
         }
     }
-    for message in text_notes {
+    for message in left_out {
         let event = AssistantEvent::Notice {
             message,
             at: seance.now(),
@@ -427,33 +428,20 @@ fn without_d3_mini(at: usize, left: usize) -> &'static str {
     }
 }
 
-/// Clé de chaque serveur du tri : celle de son service ; une passerelle donnée
-/// à la main (commande) prend celle du trousseau, sinon de la variable. Une
-/// passerelle sans clé est écartée : elle refuserait, et le texte des répliques
-/// ne lui est pas envoyé pour rien. La clé d'un serveur System One est
-/// facultative. Rend les serveurs gardés, leurs clés, et pourquoi chacun des
-/// autres est écarté, à dire.
+/// Serveurs du tri gardés, leurs clés ([`triage::server_key`]), et pourquoi
+/// chacun des autres est écarté, à dire.
 fn keyed_triage(
     servers: Vec<DecisionEndpoint>,
     keys: impl Fn(&KeyId) -> KeyRead,
 ) -> (Vec<DecisionEndpoint>, Vec<Option<String>>, Vec<String>) {
     let (mut kept, mut kept_keys, mut out) = (Vec::new(), Vec::new(), Vec::new());
     for server in servers {
-        let system_one = server.protocol == TriageProtocol::SystemOne;
-        let key = match &server.service {
-            Some(id) => {
-                let id = KeyId::Service(id.clone());
-                key_for(&server.model, server.keyless, || keys(&id))
-            }
-            None if system_one => Err(String::new()),
-            None => key_for(&server.model, false, || keys(&KeyId::Triage)),
-        };
-        match key {
-            Err(why) if !system_one => out.push(why),
-            key => {
+        match triage::server_key(&server, &keys) {
+            Ok(key) => {
                 kept.push(server);
-                kept_keys.push(key.ok());
+                kept_keys.push(key);
             }
+            Err(why) => out.push(why),
         }
     }
     (kept, kept_keys, out)
@@ -461,6 +449,8 @@ fn keyed_triage(
 
 #[cfg(test)]
 mod tests {
+    use voxbridge_core::config::TriageProtocol;
+
     use super::*;
 
     /// Sans sa clé, une passerelle ne reçoit rien et c'est dit ; un serveur
@@ -489,6 +479,26 @@ mod tests {
         assert_eq!(keys, [None, Some("k".to_owned())]);
         assert_eq!(out.len(), 2);
         assert!(out[0].contains("sans-cle") && out[1].contains("passerelle"));
+        // Trousseau illisible : même une clé facultative peut y être.
+        let servers = vec![server(TriageProtocol::SystemOne, "facultative", Some("b"))];
+        let (kept, _, out) = keyed_triage(servers, |_| Err("verrouillé".into()));
+        assert!(kept.is_empty() && out[0].contains("verrouillé"), "{out:?}");
+        // Dit une fois pour toutes : « d3-mini prêt » ne l'efface pas.
+        let mut view = AssistantView::default();
+        let message = |m: &str| m.to_owned();
+        for event in [
+            AssistantEvent::Notice {
+                message: message("écarté"),
+                at: 0.0,
+            },
+            AssistantEvent::TriageServer {
+                message: message("prêt"),
+                at: 1.0,
+            },
+        ] {
+            note(&mut view, &event);
+        }
+        assert_eq!(view.notices, ["écarté"]);
     }
 
     /// d3-mini écarté : les serveurs restants gardent leur rang, et le

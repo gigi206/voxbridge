@@ -138,16 +138,6 @@ fn reader_with(
     }
 }
 
-/// La clé, ou rien (absente comme illisible).
-pub fn value(id: &KeyId) -> Option<String> {
-    lookup(id).ok().flatten().map(|(key, _)| key)
-}
-
-/// La clé et son origine, s'il y en a une.
-pub fn gemini_api_key() -> Option<(String, KeySource)> {
-    lookup(&KeyId::Gemini).ok().flatten()
-}
-
 /// La clé Gemini d'une commande qui en a besoin, ou pourquoi elle manque.
 pub fn require_gemini() -> Result<String, String> {
     match lookup(&KeyId::Gemini) {
@@ -159,9 +149,18 @@ pub fn require_gemini() -> Result<String, String> {
     }
 }
 
-/// La clé Gemini, sans sa provenance.
-pub fn gemini_key() -> Option<String> {
-    gemini_api_key().map(|(key, _)| key)
+/// La clé Gemini. Peut attendre comme [`lookup`].
+pub fn gemini_key() -> KeyRead {
+    to_use(lookup(&KeyId::Gemini))
+}
+
+/// [`gemini_key`] pour une commande qui a peut-être un relais : pourquoi le
+/// trousseau ne se lit pas est dit au terminal, puis elle continue sans clé.
+pub fn gemini_key_or_say() -> Option<String> {
+    gemini_key().unwrap_or_else(|why| {
+        eprintln!("voxbridge : {why}");
+        None
+    })
 }
 
 /// Une clé est aussi définie dans la variable d'environnement.
@@ -272,11 +271,6 @@ fn trial_key_read(
         Ok(None) if !s.needs_key() => Ok(None),
         read => key_for(&s.name, false, || to_use(read)).map(Some),
     }
-}
-
-/// Clé d'un service déclaré (trousseau seulement).
-pub fn service_key(id: &str) -> Option<String> {
-    value(&KeyId::Service(id.to_owned()))
 }
 
 /// Clé à envoyer à un service d'écoute ou de voix (vide : déclaré sans

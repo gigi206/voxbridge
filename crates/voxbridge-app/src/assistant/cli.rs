@@ -15,6 +15,7 @@ use voxbridge_core::config::{
     DecisionRef, EndpointError, TextEndpoint, TriageConfig, TriageProtocol, find_service,
 };
 use voxbridge_core::transcript::Voice;
+use voxbridge_gemini::assist::Backend;
 
 use super::runner::{AssistantRunner, KeyReader, RunnerOptions, SharedView, lock_view};
 use super::screen::kind_label;
@@ -194,7 +195,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
         .collect();
     // Clés des modèles de texte : vérifiées avant de lancer les sous-titres.
     let keys = secrets::reader();
-    let (_, notes) = TextAccess::resolve(&settings, &keys).map_err(anyhow::Error::msg)?;
+    let (text, notes) = TextAccess::resolve(&settings, &keys).map_err(anyhow::Error::msg)?;
     for note in &notes {
         eprintln!("Assistant : {note}");
     }
@@ -242,7 +243,9 @@ pub fn run(args: AssistantArgs) -> Result<()> {
         });
     }
     let mut companion = AssistantCli {
-        google_day: settings.main_model().is_some_and(|m| m.service.is_none()),
+        google_day: text
+            .counted()
+            .is_some_and(|t| matches!(t.backend, Backend::Gemini { .. })),
         settings: Some((settings, Box::new(keys))),
         screen: args.subtitles.superposition(),
         runner: None,

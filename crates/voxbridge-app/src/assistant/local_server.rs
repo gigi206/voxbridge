@@ -11,17 +11,18 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, ExitStatus};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use voxbridge_core::local_decision::{
     self, GGUF_NAME, GGUF_SHA256, GGUF_SIZE, KNOWN_GGUF_SIZES, VRAM_NEEDED_MIB,
 };
+use voxbridge_core::sync::LockExt as _;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile};
 
 use crate::i18n::tr;
-use crate::llama::{self, Launched, last_log_line, launch};
+use crate::llama::{self, Launched, Loading, last_log_line, launch};
 
 /// Attente de `/health` avant de le dire en retard (chargement mesuré :
 /// quelques secondes).
@@ -135,6 +136,9 @@ pub struct LocalServer {
     ready: Arc<AtomicBool>,
     /// Fin de l'attente de `/health`.
     done: Arc<AtomicBool>,
+    /// Mémoire qui lui est promise tant qu'il se charge : rendue dès qu'il
+    /// répond ou s'arrête, sans attendre le fil qui le guette.
+    loading: Arc<Mutex<Option<Loading>>>,
     log: Option<PathBuf>,
     started: Instant,
     ended: bool,
@@ -152,12 +156,11 @@ impl LocalServer {
         } = server;
         let ready = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
-        let (r, d) = (ready.clone(), done.clone());
+        let loading = Arc::new(Mutex::new(Some(loading)));
+        let (r, d, held) = (ready.clone(), done.clone(), loading.clone());
         let spawned = std::thread::Builder::new()
             .name("d3-mini-pret".into())
             .spawn(move || {
-                // Sa mémoire n'est plus à prendre dès qu'il répond.
-                let _loading = loading;
                 let agent: ureq::Agent = ureq::Agent::config_builder()
                     .timeout_global(Some(Duration::from_secs(1)))
                     .http_status_as_error(false)
@@ -168,6 +171,7 @@ impl LocalServer {
                 let url = format!("http://127.0.0.1:{port}/health");
                 while !d.load(Ordering::Relaxed) {
                     if agent.get(&url).call().is_ok_and(|r| r.status() == 200) {
+                        held.locked().take();
                         r.store(true, Ordering::Relaxed);
                         return;
                     }
@@ -176,6 +180,7 @@ impl LocalServer {
             });
         if spawned.is_err() {
             // Sans attente : jugé tout de suite (échecs comptés comme ailleurs).
+            loading.locked().take();
             ready.store(true, Ordering::Relaxed);
         }
         Self {
@@ -183,6 +188,7 @@ impl LocalServer {
             port,
             ready,
             done,
+            loading,
             log,
             started: Instant::now(),
             ended: false,
@@ -204,6 +210,7 @@ impl LocalServer {
         if let Ok(Some(status)) = self.child.try_wait() {
             self.ended = true;
             self.done.store(true, Ordering::Relaxed);
+            self.loading.locked().take();
             // Plus d'attente : jugé comme un autre serveur (pause après trois
             // échecs ; un autre serveur qui prend le port sert).
             self.ready.store(true, Ordering::Relaxed);
@@ -245,6 +252,7 @@ impl Drop for LocalServer {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+        self.loading.locked().take();
     }
 }
 
@@ -254,6 +262,28 @@ mod tests {
 
     use super::*;
     use crate::llama::{download_server, own_server, own_server_dir};
+
+    /// Lâché avant d'avoir répondu : sa mémoire est rendue aussitôt, le
+    /// suivant peut se lancer.
+    #[test]
+    fn a_dropped_server_gives_its_memory_back_at_once() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let child = std::process::Command::new("sleep").arg("30").spawn();
+        let server = Launched {
+            child: child.unwrap(),
+            log: None,
+            key: String::new(),
+            loading: Loading::for_test(),
+        };
+        let server = LocalServer::watch(server, port);
+        assert!(Loading::test_is_held());
+        drop(server);
+        assert!(!Loading::test_is_held());
+    }
 
     /// Essai réel des boutons Télécharger : `VOXBRIDGE_TEST_D3_DOWNLOAD=
     /// modele,serveur` (ou l'un des deux).

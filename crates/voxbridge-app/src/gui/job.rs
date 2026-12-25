@@ -1,31 +1,13 @@
 //! Travail ponctuel lancé dans son fil : son résultat se lit quand il est là,
 //! et la fenêtre est alors réveillée.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-use crate::i18n::stopped_unexpectedly;
+use crate::guarded::{Crashed, guarded_or};
 
 pub(super) struct Job<T>(Arc<Mutex<Option<T>>>);
-
-/// Résultat d'un travail dont le fil a paniqué.
-pub(super) trait Crashed {
-    fn crashed() -> Self;
-}
-
-impl<X> Crashed for Result<X, String> {
-    fn crashed() -> Self {
-        Err(stopped_unexpectedly().to_owned())
-    }
-}
-
-/// `work`, ou `crashed` s'il panique : sans résultat, la tâche resterait « en
-/// cours » sans fin.
-pub(super) fn guarded<T>(crashed: impl FnOnce() -> T, work: impl FnOnce() -> T) -> T {
-    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| crashed())
-}
 
 impl<T: Send + 'static> Job<T> {
     pub(super) fn spawn(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Self
@@ -44,7 +26,7 @@ impl<T: Send + 'static> Job<T> {
         let slot = Arc::new(Mutex::new(None));
         let (out, ctx) = (slot.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let result = guarded(crashed, work);
+            let result = guarded_or(crashed, work);
             if let Ok(mut s) = out.lock() {
                 *s = Some(result);
             }
@@ -87,6 +69,7 @@ impl<T> Job<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::stopped_unexpectedly;
 
     #[test]
     fn a_job_that_panics_ends_with_an_error() {

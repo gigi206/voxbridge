@@ -105,8 +105,9 @@ impl std::fmt::Display for Side {
 pub enum EngineKind {
     Gemini,
     Hibiki,
-    /// Flux entrant sur cette machine : Nemotron écoute, Hy-MT3 traduit
-    /// chaque phrase, la voix Pocket la lit.
+    /// Flux entrant sur cette machine : une écoute locale
+    /// ([`IncomingConfig::local_asr`]), Hy-MT3 traduit chaque phrase, une voix
+    /// locale la lit ([`IncomingConfig::local_reader`]).
     Local,
 }
 
@@ -1179,7 +1180,8 @@ pub struct SubtitlesConfig {
     pub mic_language: Lang,
     /// Dernières phrases en bas de l'écran, par-dessus les fenêtres.
     pub overlay: bool,
-    /// Voie « Interlocuteur » traduite (moteur Gemini).
+    /// Voie « Interlocuteur » traduite (Gemini, ou Hy-MT3 derrière une écoute
+    /// locale).
     pub translate: bool,
     /// Langue de la traduction (BCP-47).
     pub translate_language: Lang,

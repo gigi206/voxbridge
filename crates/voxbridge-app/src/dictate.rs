@@ -148,7 +148,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
     }
     let hands_free = cfg.dictation.trigger == DictationTrigger::HandsFree;
     let pw = Arc::new(Mutex::new(PwThread::spawn()?));
-    let key = secrets::gemini_key();
+    let key = secrets::gemini_key_or_say();
     let (tx, rx) = mpsc::channel();
     let t0 = Instant::now();
     let dictation = Arc::new(Dictation::spawn(

@@ -88,17 +88,6 @@ impl AssistantSettings {
 }
 
 impl AssistantSettings {
-    /// Modèle dont on compte les appels du jour : celui de « à dire » en
-    /// mode sollicité, sinon celui des fiches.
-    pub fn main_model(&self) -> Option<&TextEndpoint> {
-        let chain = if self.solicited {
-            &self.ask
-        } else {
-            &self.cards
-        };
-        chain.first().and_then(|r| r.as_ref().ok())
-    }
-
     /// Clés dont cette session se sert, chacune une fois : celles des modèles
     /// de texte des modes choisis, et du tri.
     pub fn key_ids(&self) -> Vec<KeyId> {
@@ -148,14 +137,13 @@ impl TextAccess {
         keys: &impl Fn(&KeyId) -> KeyRead,
     ) -> Result<(Self, Vec<String>), String> {
         let mut notes: Vec<String> = Vec::new();
-        // Les modèles des fiches ne servent qu'au mode auto : pas de remarque
-        // sur eux sans lui.
-        let cards = if settings.auto {
-            Self::usable(&settings.cards, keys, &mut notes)
-        } else {
-            Vec::new()
+        // Les modèles d'un mode éteint ne servent pas : aucune remarque sur eux.
+        let mut of_mode = |on: bool, chain| match on {
+            true => Self::usable(chain, keys, &mut notes),
+            false => Vec::new(),
         };
-        let ask = Self::usable(&settings.ask, keys, &mut notes);
+        let cards = of_mode(settings.auto, &settings.cards);
+        let ask = of_mode(settings.solicited, &settings.ask);
         let empty = |mode: &str| {
             let why = if notes.is_empty() {
                 tr!("assistant.none_chosen").to_owned()
@@ -171,6 +159,13 @@ impl TextAccess {
             return Err(empty(tr!("assistant.what_to_say")));
         }
         Ok((Self { cards, ask }, notes))
+    }
+
+    /// Modèle dont on compte les appels du jour : celui de « à dire » en mode
+    /// sollicité, sinon celui des fiches. Un modèle écarté n'y est pas : on
+    /// compte celui qui répond à sa place.
+    pub fn counted(&self) -> Option<&Target> {
+        self.ask.first().or(self.cards.first())
     }
 
     /// Modèles de `chain` qui peuvent servir ; pourquoi les autres sont
@@ -391,6 +386,7 @@ impl Assistant {
         events: mpsc::Sender<AssistantEvent>,
     ) -> Result<Self, String> {
         let calls = shared_calls();
+        let counted = text.counted().cloned();
         let client = Arc::new(Client::with_chains(text.cards, text.ask, calls.clone()));
         let judges: Vec<Judge> = settings
             .triage
@@ -433,6 +429,7 @@ impl Assistant {
             settings,
             client,
             calls,
+            counted,
             events,
             in_flight: InFlight::default(),
             stop: stop.clone(),
@@ -473,6 +470,8 @@ struct Worker {
     settings: AssistantSettings,
     client: Arc<Client>,
     calls: Arc<Mutex<DailyCalls>>,
+    /// [`TextAccess::counted`].
+    counted: Option<Target>,
     events: mpsc::Sender<AssistantEvent>,
     in_flight: InFlight,
     /// Assistant arrêté : ce qui attend son tour ne part plus.
@@ -738,12 +737,12 @@ impl Worker {
     }
 
     fn emit_calls(&self) {
-        let Some(main) = self.settings.main_model() else {
+        let Some(counted) = &self.counted else {
             return;
         };
-        let today = self.calls.locked().count(&main.model, unix_now());
+        let today = self.calls.locked().count(&counted.model, unix_now());
         self.emit(AssistantEvent::Calls {
-            model: main.label(),
+            model: counted.name.clone(),
             today,
         });
     }
@@ -764,7 +763,8 @@ fn calls_path() -> Option<PathBuf> {
     voxbridge_paths::state_file("assistant-calls.json")
 }
 
-/// Compte commun à toute l'application (assistant, « Tester », résumés) :
+/// Compte commun à toute l'application (assistant, « Tester », résumés,
+/// correction de la dictée) :
 /// chacun l'enregistre sans effacer les appels des autres.
 pub(crate) fn shared_calls() -> Arc<Mutex<DailyCalls>> {
     static CALLS: OnceLock<Arc<Mutex<DailyCalls>>> = OnceLock::new();
@@ -778,6 +778,14 @@ fn load_calls() -> DailyCalls {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
+}
+
+/// Compte et garde un appel fait hors du client de l'assistant.
+pub(crate) fn count_call(model: &str) {
+    let calls = shared_calls();
+    let mut calls = calls.locked();
+    calls.record(model, unix_now());
+    save_calls(&calls);
 }
 
 pub(crate) fn save_calls(calls: &DailyCalls) {
@@ -882,6 +890,18 @@ mod tests {
             [Target::gemini("gemini-3.5-flash-lite", "cle-g").named("Gemini 3.5 Flash Lite")]
         );
         assert_eq!(notes, ["Mistral non utilisé\u{a0}: sa clé manque"]);
+        // Ses appels sont ceux que la page compte, sous son nom affiché.
+        assert_eq!(text.counted().unwrap().name, "Gemini 3.5 Flash Lite");
+        // « À dire » éteint : aucune remarque sur ses modèles.
+        let auto_only = AssistantSettings {
+            auto: true,
+            solicited: false,
+            cards: vec![s.ask[1].clone()],
+            ..s.clone()
+        };
+        let (text, notes) = TextAccess::resolve(&auto_only, &gemini).unwrap();
+        assert_eq!((text.ask.len(), notes.len()), (0, 0));
+        assert_eq!(text.counted(), text.cards.first());
         // Plus rien pour un mode actif : pas de démarrage.
         assert_eq!(
             TextAccess::resolve(&s, &|_| Ok(None)),
@@ -936,7 +956,7 @@ mod tests {
         assert!(!s.cards_on_screen);
         assert_eq!(s.early, EarlyPress::Wait);
         assert_eq!(s.cards.len(), 1);
-        assert_eq!(s.main_model().unwrap().model, "gemini-3.5-flash-lite");
+        assert_eq!(s.ask[0].as_ref().unwrap().model, "gemini-3.5-flash-lite");
         cfg.immediate_press = true;
         cfg.backup_model = Some(cfg.model.clone());
         cfg.auto = true;

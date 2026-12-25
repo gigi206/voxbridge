@@ -266,6 +266,19 @@ impl Drop for Loading {
     }
 }
 
+#[cfg(test)]
+impl Loading {
+    /// Réservation d'essai, qui ne prend rien aux autres.
+    pub fn for_test() -> Self {
+        LOADING.locked().push((u64::MAX, u64::MAX));
+        Self(u64::MAX)
+    }
+
+    pub fn test_is_held() -> bool {
+        LOADING.locked().iter().any(|(id, _)| *id == u64::MAX)
+    }
+}
+
 /// Mémoire libre pour un serveur de plus : celle de la carte maintenant, ou
 /// ce qu'en laisseront ceux qui se chargent (la leur est peut-être déjà
 /// prise en partie : elle n'est pas comptée deux fois).

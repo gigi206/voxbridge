@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use voxbridge_core::calibration::Calibration;
-use voxbridge_core::config::{DecisionEndpoint, EndpointError, TriageProtocol, text_endpoint};
+use voxbridge_core::config::{DecisionEndpoint, EndpointError, text_endpoint};
 use voxbridge_core::local_decision;
 use voxbridge_core::usages::Online;
 
 use super::VoxApp;
 use super::footer::ASSISTANT_USAGES;
-use super::job::{Crashed, Job, guarded};
+use super::job::Job;
 use super::keys::KeyStore;
 use super::text_models::{TrialOutcome, TrialRun};
 use crate::assistant::runner::{
@@ -25,6 +25,7 @@ use crate::assistant::runner::{
 };
 use crate::assistant::triage::{self, TriageClient};
 use crate::assistant::{AssistantSettings, TextAccess, triage_key_ids};
+use crate::guarded::guarded;
 use crate::i18n::tr;
 use crate::secrets::{self, KeyId, KeyRead};
 
@@ -231,36 +232,6 @@ impl AssistantUi {
     }
 }
 
-/// Où trouver la clé d'un serveur de décision.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum KeyRef {
-    None,
-    /// Service de « Modèles et services » (trousseau).
-    Service(String),
-    /// Passerelle donnée à la main (trousseau du tri, sinon variable).
-    Typed,
-}
-
-impl KeyRef {
-    fn of(ep: &DecisionEndpoint) -> Self {
-        match (&ep.service, ep.protocol) {
-            (Some(_), _) if ep.keyless => KeyRef::None,
-            (Some(id), _) => KeyRef::Service(id.clone()),
-            (None, TriageProtocol::Chat | TriageProtocol::Anthropic) => KeyRef::Typed,
-            (None, TriageProtocol::SystemOne) => KeyRef::None,
-        }
-    }
-
-    /// La clé (trousseau : à lire hors du fil de la fenêtre si possible).
-    fn resolve(&self) -> Option<String> {
-        match self {
-            KeyRef::None => None,
-            KeyRef::Service(id) => secrets::service_key(id),
-            KeyRef::Typed => secrets::value(&KeyId::Triage),
-        }
-    }
-}
-
 /// Avancement d'un réglage du seuil (fil à part).
 #[derive(Debug, Clone, Default)]
 struct CalibrationState {
@@ -302,14 +273,14 @@ impl CalibrationRun {
         };
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let key = KeyRef::of(&ep).resolve();
             let mut progress = |done, total| {
                 if let Ok(mut s) = slot.lock() {
                     (s.done, s.total) = (done, total);
                 }
                 super::wake(&ctx);
             };
-            let result = guarded(Result::crashed, || {
+            let result = guarded(|| {
+                let key = triage::server_key(&ep, secrets::reader())?;
                 triage::calibrate(&ep, key, &mut progress, &cancel)
             });
             if let Ok(mut s) = slot.lock() {
@@ -558,7 +529,8 @@ impl VoxApp {
         };
         let ep = server.clone();
         let check = Job::spawn(ctx, move || {
-            let client = TriageClient::new(&ep, KeyRef::of(&ep).resolve());
+            let key = triage::server_key(&ep, secrets::reader())?;
+            let client = TriageClient::new(&ep, key);
             let started = Instant::now();
             client.judge(triage::SAMPLE).map(|p| (p, started.elapsed()))
         });
@@ -641,6 +613,8 @@ impl VoxApp {
 
 #[cfg(test)]
 mod tests {
+    use voxbridge_core::config::TriageProtocol;
+
     use super::*;
 
     /// Arrêtée pendant l'essai des modèles, la conversation avait démarré :

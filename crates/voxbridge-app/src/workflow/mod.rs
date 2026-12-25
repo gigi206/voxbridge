@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use voxbridge_core::catalog::EngineId;
+use voxbridge_core::catalog::{EngineId, Pick};
 use voxbridge_core::config::{AppConfig, Lang, ServiceConfig, text_endpoint};
 use voxbridge_core::local_translation::{append, pieces};
 use voxbridge_core::transcript::{Voice, clock, srt_time};
@@ -626,12 +626,16 @@ fn speak(
         return Ok(());
     }
     let settings = ReadSettings::of_step(&step.voiced(), lang, &setup.services, &setup.words);
-    let api_key = step
-        .picks()
-        .any(|p| matches!(p.engine, EngineId::Gemini(_)))
-        .then(secrets::gemini_api_key)
-        .flatten()
-        .map(|(key, _)| key);
+    let gemini = |p: &Pick| matches!(p.engine, EngineId::Gemini(_));
+    let api_key = match step.picks().any(gemini).then(secrets::gemini_key) {
+        Some(Ok(key)) => key,
+        // Dit, puis lu sans clé : un relais peut servir.
+        Some(Err(why)) => {
+            report(Progress::Notice(why));
+            None
+        }
+        None => None,
+    };
     let text: String = phrases.iter().map(|p| format!("{}\n", p.text)).collect();
     let mut file = if save {
         let dir = folder(setup)?;
@@ -760,7 +764,6 @@ pub(crate) fn describe(problem: &voxbridge_core::workflow::Problem) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voxbridge_core::catalog::Pick;
 
     fn phrase(start: Option<f64>, who: Option<&str>, text: &str) -> Phrase {
         Phrase {

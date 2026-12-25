@@ -16,9 +16,11 @@ use voxbridge_core::assistant::{TRIAGE_INSTRUCTIONS, TRIAGE_QUESTION};
 use voxbridge_core::calibration::{self, Calibration};
 use voxbridge_core::config::{DecisionEndpoint, TriageProtocol};
 use voxbridge_core::local_decision;
+use voxbridge_gemini::assist::{MAX_COMPLETION_TOKENS, MAX_TOKENS, wants_completion_tokens};
 
 use crate::i18n::tr;
 use crate::llama;
+use crate::secrets::{KeyId, KeyRead, key_for};
 use crate::services::http::{Answer, Client, Failure};
 
 /// Délai d'un verdict, requête entière : au-delà, la réplique part comme sans
@@ -109,23 +111,53 @@ impl TriageClient {
 
     fn ask(&self, state: &str) -> Result<f64, Verdict> {
         let mut body = request_body(self.server.protocol, &self.server.model, state);
-        if let Some(n) = self
+        let limit = self
             .max_tokens
-            .filter(|_| self.server.protocol != TriageProtocol::SystemOne)
-        {
-            body["max_tokens"] = json!(n);
+            .filter(|_| self.server.protocol == TriageProtocol::Chat);
+        if let Some(n) = limit {
+            body[MAX_TOKENS] = json!(n);
         }
-        let text = self
-            .http
-            .post(&self.url, "application/json", body.to_string().as_bytes())
-            .and_then(Answer::text)
-            .map_err(Verdict::Service)?;
+        let mut answer = self.send(&body);
+        if let (Err(Failure::Rejected(why)), Some(n)) = (&answer, limit)
+            && wants_completion_tokens(why)
+        {
+            body.as_object_mut().map(|b| b.remove(MAX_TOKENS));
+            body[MAX_COMPLETION_TOKENS] = json!(n);
+            answer = self.send(&body);
+        }
+        let text = answer.map_err(Verdict::Service)?;
         parse(self.server.protocol, &text).map_err(|why| {
             Verdict::Answer(match why {
                 Unreadable::Refused(said) => Unreadable::Refused(self.http.error_message(&said)),
                 other => other,
             })
         })
+    }
+
+    fn send(&self, body: &Value) -> Result<String, Failure> {
+        self.http
+            .post(&self.url, "application/json", body.to_string().as_bytes())
+            .and_then(Answer::text)
+    }
+}
+
+/// Clé à envoyer à un serveur du tri (`Ok(None)` : aucune), lue par `keys` ;
+/// `Err` : pourquoi rien ne doit lui être envoyé. Celle de son service ; une
+/// passerelle donnée à la main (commande) prend celle du trousseau, sinon de la
+/// variable. Sans clé, une passerelle refuserait, et le texte des répliques ne
+/// lui est pas envoyé pour rien. La clé d'un serveur System One est facultative
+/// : il s'en passe si elle n'existe pas, pas si le trousseau ne se lit pas.
+pub fn server_key(server: &DecisionEndpoint, keys: impl Fn(&KeyId) -> KeyRead) -> KeyRead {
+    let system_one = server.protocol == TriageProtocol::SystemOne;
+    let id = match &server.service {
+        _ if server.keyless => return Ok(None),
+        Some(id) => KeyId::Service(id.clone()),
+        None if system_one => return Ok(None),
+        None => KeyId::Triage,
+    };
+    match keys(&id) {
+        Ok(None) if system_one => Ok(None),
+        read => key_for(&server.model, false, || read).map(Some),
     }
 }
 

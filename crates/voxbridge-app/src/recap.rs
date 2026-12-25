@@ -11,6 +11,7 @@ use voxbridge_core::sync::LockExt as _;
 use voxbridge_gemini::assist::{Client, Target};
 
 use crate::assistant::{TextAccess, save_calls, shared_calls};
+use crate::guarded::guarded;
 use crate::i18n::tr;
 use crate::secrets::{self, KeyId, KeyRead};
 
@@ -49,9 +50,11 @@ impl Recap {
         let (out, stop) = (answer.clone(), cancel.clone());
         let system = system();
         std::thread::spawn(move || {
-            let result = run(&system, &prompt, &chain, &stop, &mut |piece| {
-                out.locked().text.push_str(piece);
-                notify();
+            let result = guarded(|| {
+                run(&system, &prompt, &chain, &stop, &mut |piece| {
+                    out.locked().text.push_str(piece);
+                    notify();
+                })
             });
             out.locked().done = Some(result);
             notify();
@@ -204,7 +207,7 @@ mod tests {
                 name: "essai".into(),
                 protocol: voxbridge_core::config::TriageProtocol::Chat,
                 base_url: (*base_url).into(),
-                keyless: crate::secrets::service_key(id).is_none(),
+                keyless: secrets::lookup(&KeyId::Service((*id).into())) == Ok(None),
             }),
         };
         let asks = std::iter::once(("RÉSUMÉ", summary(&t)))

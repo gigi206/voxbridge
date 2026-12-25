@@ -77,9 +77,18 @@ pub(super) fn settled(t: &Transcript, voice: Voice) -> bool {
 /// à 2 s, E1), le texte provisoire en tient lieu ; s'il y en a davantage, la
 /// transcription a du retard et son texte provisoire est celui d'une prise de
 /// parole plus ancienne (essai de bout en bout du 2026-10-20 : Gemini muet
-/// 80 s, puis tous les textes d'un coup). Sans détection locale, rien n'est
-/// en attente.
+/// 80 s, puis tous les textes d'un coup). Sans détection locale : un texte en
+/// cours, ou plus rien d'entendu depuis la dernière phrase (une piste qui n'a
+/// rien entendu n'attend rien).
 pub(super) fn track_current_text(t: &Transcript, track: Track) -> bool {
+    let has_partial = || t.partial(track).is_some_and(|p| !p.text.trim().is_empty());
+    if !detects_speech(t, track) {
+        return t.last_heard(track).is_none_or(|heard| {
+            let last = t.entries().iter().rev().find(|e| e.track == track);
+            has_partial()
+                || t.original_partial(track).is_none() && last.is_some_and(|e| e.arrived >= heard)
+        });
+    }
     let covered = t
         .entries()
         .iter()
@@ -94,7 +103,7 @@ pub(super) fn track_current_text(t: &Transcript, track: Track) -> bool {
     let speaking = t.speaking(track).is_some();
     match (uncovered, speaking) {
         (0, false) => true,
-        (0 | 1, _) => t.partial(track).is_some_and(|p| !p.text.trim().is_empty()),
+        (0 | 1, _) => has_partial(),
         _ => false,
     }
 }

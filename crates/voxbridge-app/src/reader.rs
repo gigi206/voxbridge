@@ -31,6 +31,7 @@ use voxbridge_gemini::quota::{Pacer, QuotaPeriod};
 use voxbridge_gemini::tts::{self, TTS_RATE, TtsError};
 
 use crate::flows::SharedPw;
+use crate::guarded::guarded;
 use crate::i18n::tr;
 use crate::local_voice::{self, Speaker, Voice};
 use crate::secrets;
@@ -511,14 +512,10 @@ pub fn start(
         std::thread::Builder::new()
             .name("lecture-synthese".into())
             .spawn(move || {
-                let result = synthesize(
-                    api_key.as_deref(),
-                    &chunks,
-                    &settings,
-                    &shared,
-                    &blocks_tx,
-                    &send,
-                );
+                let result = guarded(|| {
+                    let key = api_key.as_deref();
+                    synthesize(key, &chunks, &settings, &shared, &blocks_tx, &send)
+                });
                 if let Err(message) = result {
                     send(ReaderEvent::Failed(message));
                 }
@@ -529,8 +526,9 @@ pub fn start(
         let (shared, pw) = (shared.clone(), pw.clone());
         std::thread::Builder::new()
             .name("lecture-alimentation".into())
-            .spawn(
-                move || match feed(&pw, output.as_deref(), blocks_rx, &shared) {
+            .spawn(move || {
+                let fed = guarded(|| feed(&pw, output.as_deref(), blocks_rx, &shared));
+                match fed {
                     Ok(true) => send(ReaderEvent::Finished),
                     Ok(false) => {}
                     Err(message) => {
@@ -539,8 +537,8 @@ pub fn start(
                         send(ReaderEvent::Failed(message));
                         send(ReaderEvent::Finished);
                     }
-                },
-            )?
+                }
+            })?
     };
     Ok(ReaderHandle {
         shared,
@@ -643,7 +641,7 @@ impl Player {
         let (blocks, rx) = mpsc::channel();
         let join = {
             let (shared, pw) = (shared.clone(), pw.clone());
-            std::thread::spawn(move || feed(&pw, output.as_deref(), rx, &shared))
+            std::thread::spawn(move || guarded(|| feed(&pw, output.as_deref(), rx, &shared)))
         };
         Self {
             blocks: Some(blocks),
@@ -1190,7 +1188,7 @@ fn feed(
 
 /// `voxbridge read` : lit le texte et rend la main à la fin (ou sur Ctrl+C).
 pub fn run_cli(text: &str, settings: ReadSettings) -> Result<()> {
-    let api_key = crate::secrets::gemini_key();
+    let api_key = crate::secrets::gemini_key_or_say();
     let stop = crate::monitor::stop_flag()?;
     let pw: SharedPw = Arc::new(std::sync::Mutex::new(voxbridge_audio_pw::PwThread::spawn()?));
     let (tx, rx) = mpsc::channel();
