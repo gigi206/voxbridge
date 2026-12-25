@@ -23,7 +23,13 @@ use crate::config::TranslatedView;
 use crate::i18n::tr;
 use crate::speakers::Clusters;
 use crate::stt::SttEvent;
-use crate::text::{bare_end, ends_sentence, join, sentence_ends};
+
+mod export;
+mod phrases;
+
+pub(crate) use export::markdown_escaped;
+use export::one_line;
+pub use export::{clock, srt_time};
 
 /// Qui parle : l'interlocuteur (le son d'une appli) ou moi (le micro).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -198,25 +204,6 @@ pub fn same_words(a: &str, b: &str) -> bool {
     simple(a) == simple(b)
 }
 
-/// Réunit les textes d'origine de deux morceaux d'une même phrase ; une
-/// traduction dont l'original n'est pas encore là n'en ajoute aucun.
-fn joined_original(last: &Entry, next: &Entry) -> Option<String> {
-    if last.original.is_none() && next.original.is_none() {
-        return None;
-    }
-    let pending = |e: &Entry| e.translated && e.original.is_none();
-    fn side(e: &Entry) -> &str {
-        match &e.original {
-            Some(original) => original,
-            None if e.translated => "",
-            None => &e.text,
-        }
-    }
-    let original = join(side(last), side(next));
-    // Rien à montrer tant qu'il est attendu, plutôt que « couvert ».
-    (!original.is_empty() || !(pending(last) || pending(next))).then_some(original)
-}
-
 /// Texte provisoire de la phrase en cours d'une voie.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Partial {
@@ -233,82 +220,6 @@ const KEPT_ENDS: usize = 64;
 /// c'est une pause au milieu d'une phrase, coupée après elle sans silence (une
 /// autre voix) : ses derniers mots viennent ensuite.
 const END_LAG_MAX: f64 = 0.3;
-
-/// Une phrase coupée par une pause continue si la même personne reprend dans
-/// ce délai, jusqu'à cette longueur (caractères).
-const RESUME_GAP: f64 = 2.0;
-const PHRASE_MAX: usize = 400;
-
-/// Phrase finie : point, point d'exclamation ou d'interrogation, mais pas des
-/// points de suspension (hésitation, ou phrase coupée).
-fn finished(text: &str) -> bool {
-    // Des points de suspension : la phrase continue.
-    let bare = bare_end(text);
-    ends_sentence(bare) && !bare.ends_with("..") && !bare.ends_with('…')
-}
-
-/// Deux morceaux d'une parole coupée sans pause se touchent à ce délai près.
-const CUT_GAP: f64 = 0.15;
-/// Mots répétés cherchés de part et d'autre d'une coupe.
-const REPEATED_WORDS: usize = 4;
-
-/// Longueur de `last` sans les mots par lesquels `next` recommence ; rien s'il
-/// n'y en a pas, ou si `last` n'a que ceux-là.
-fn repeated(last: &str, next: &str) -> Option<usize> {
-    let word = |w: &str| {
-        w.trim_matches(|c: char| !c.is_alphanumeric())
-            .to_lowercase()
-    };
-    let words = |text: &str| -> Vec<(usize, String)> {
-        text.split_whitespace()
-            .map(|w| (w.as_ptr() as usize - text.as_ptr() as usize, word(w)))
-            .filter(|(_, w)| !w.is_empty())
-            .collect()
-    };
-    let (last_words, next_words) = (words(last), words(next));
-    let most = REPEATED_WORDS
-        .min(last_words.len().saturating_sub(1))
-        .min(next_words.len());
-    (1..=most)
-        .rev()
-        .find(|&n| {
-            last_words[last_words.len() - n..]
-                .iter()
-                .map(|(_, w)| w)
-                .eq(next_words[..n].iter().map(|(_, w)| w))
-        })
-        .map(|n| last[..last_words[last_words.len() - n].0].trim_end().len())
-}
-
-/// Fin de la dernière phrase finie du texte, s'il continue après.
-fn sentence_end(text: &str) -> Option<usize> {
-    let whole = text.trim_end().len();
-    sentence_ends(text)
-        .into_iter()
-        .rev()
-        .find(|&end| end < whole && finished(&text[..end]))
-}
-
-/// Phrases finies d'un texte.
-fn sentences(text: &str) -> usize {
-    sentence_ends(text)
-        .into_iter()
-        .filter(|&end| finished(&text[..end]))
-        .count()
-}
-
-/// Où couper un segment trop long, avant sa phrase commencée : dans son texte
-/// et, de même, dans son original. Rien si les deux ne vont pas phrase à
-/// phrase : la coupe les décalerait.
-fn breaks(e: &Entry) -> Option<(usize, Option<usize>)> {
-    let at = sentence_end(&e.text)?;
-    let Some(original) = e.original.as_deref().filter(|o| !o.is_empty()) else {
-        return Some((at, None));
-    };
-    let original_at = sentence_end(original)?;
-    (sentences(&original[..original_at]) == sentences(&e.text[..at]))
-        .then_some((at, Some(original_at)))
-}
 
 /// Plage de parole attribuée à une voix (numéro interne du regroupement).
 #[derive(Debug, Clone, Copy)]
@@ -806,7 +717,7 @@ impl Transcript {
     pub fn phrases(&self) -> Arc<Vec<Entry>> {
         self.derived
             .phrases
-            .get_or_init(|| Arc::new(self.joined()))
+            .get_or_init(|| Arc::new(phrases::joined(&self.entries, |e| self.speaker(e))))
             .clone()
     }
 
@@ -840,57 +751,6 @@ impl Transcript {
             .clone()
     }
 
-    fn joined(&self) -> Vec<Entry> {
-        let mut out: Vec<(Entry, Option<Speaker>)> = Vec::new();
-        for e in self.entries.iter().filter(|e| !e.text.trim().is_empty()) {
-            let speaker = self.speaker(e);
-            if let Some((last, voice)) = out.last_mut()
-                && last.track == e.track
-                && *voice == speaker
-                && speaker != Some(Speaker::Unknown)
-                && !last.provisional
-                && !e.provisional
-                && !finished(&last.text)
-                && let (Some(end), Some(start)) = (last.end, e.start)
-                && start - end <= RESUME_GAP
-            {
-                if last.text.chars().count() + e.text.chars().count() < PHRASE_MAX {
-                    last.original = joined_original(last, e);
-                    last.text = join(&last.text, &e.text);
-                    last.end = e.end;
-                    last.arrived = last.arrived.max(e.arrived);
-                    continue;
-                }
-                // Trop long : la phrase commencée passe entière à la ligne,
-                // avec son original.
-                if let Some((at, original_at)) = breaks(last) {
-                    // Heure de la coupe : au prorata du texte.
-                    let part = at as f64 / last.text.len() as f64;
-                    let from = last.start.unwrap_or(end);
-                    let cut = from + (end - from) * part;
-                    let mut next = e.clone();
-                    let begun = Entry {
-                        text: last.text.split_off(at),
-                        original: match (original_at, &mut last.original) {
-                            (Some(o), Some(original)) => Some(original.split_off(o)),
-                            // Couvert par la phrase d'avant : rien à emporter.
-                            (_, original) => original.as_ref().map(|_| String::new()),
-                        },
-                        ..next.clone()
-                    };
-                    last.end = Some(cut);
-                    next.start = Some(cut);
-                    next.original = joined_original(&begun, e);
-                    next.text = join(&begun.text, &e.text);
-                    out.push((next, speaker));
-                    continue;
-                }
-            }
-            out.push((e.clone(), speaker));
-        }
-        out.into_iter().map(|(e, _)| e).collect()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.lanes.iter().all(|l| l.partial.is_none())
     }
@@ -910,34 +770,18 @@ impl Transcript {
         i
     }
 
-    /// Une longue phrase peut être coupée au milieu d'un mot, que le moteur
-    /// devine alors des deux côtés : il est retiré avant la coupe. Seulement
-    /// entre deux textes définitifs qui se touchent, de la même voix ; pas une
-    /// traduction, dont les bornes sont souvent estimées bout à bout : le mot
-    /// y a été dit deux fois.
+    /// Retire du segment d'avant le mot que celui-ci (`at`) recommence.
     fn drop_repeat(&mut self, at: usize) {
         let next = &self.entries[at];
-        let Some((i, last)) = self.entries[..at]
-            .iter()
-            .enumerate()
-            .rfind(|(_, e)| e.track == next.track)
-        else {
-            return;
-        };
-        let (Some(end), Some(start)) = (last.end, next.start) else {
+        let mut before = self.entries[..at].iter().enumerate();
+        let Some((i, last)) = before.rfind(|(_, e)| e.track == next.track) else {
             return;
         };
         let heard = self.heard(next);
-        if (start - end).abs() > CUT_GAP
-            || next.translated
-            || last.provisional
-            || next.provisional
-            || heard == Some(Speaker::Unknown)
-            || self.heard(last) != heard
+        if heard != Some(Speaker::Unknown)
+            && self.heard(last) == heard
+            && let Some(keep) = phrases::cut_word(last, next)
         {
-            return;
-        }
-        if let Some(keep) = repeated(&last.text, &next.text) {
             self.entries[i].text.truncate(keep);
         }
     }
@@ -946,196 +790,6 @@ impl Transcript {
     pub fn who(&self, e: &Entry) -> String {
         display_label(&self.label(e), false)
     }
-
-    /// Nom d'un segment dans un fichier exporté, dans la langue de
-    /// l'interface ; avec son activité si une autre a écrit la même voix
-    /// (`shared`, de [`Self::shared_voices`]).
-    fn exported_label(&self, e: &Entry, shared: [bool; 2]) -> String {
-        let label = display_label(&self.label(e), false);
-        if shared[e.voice().index()] {
-            format!("{label} ({})", e.track.activity().title())
-        } else {
-            label
-        }
-    }
-
-    /// Par voix : plusieurs pistes l'ont écrite.
-    fn shared_voices(&self) -> [bool; 2] {
-        Voice::ALL.map(|voice| {
-            let mut tracks = self
-                .entries
-                .iter()
-                .filter(|e| e.voice() == voice)
-                .map(|e| e.track);
-            tracks
-                .next()
-                .is_some_and(|first| tracks.any(|s| s != first))
-        })
-    }
-
-    /// Les répliques à écrire dans un fichier, parmi `entries` : ce qui se lit
-    /// (`view`), chaque texte sur une ligne ; rien à lire, pas de réplique.
-    fn said<'a>(
-        &'a self,
-        entries: impl IntoIterator<Item = &'a Entry> + 'a,
-        view: TranslatedView,
-    ) -> impl Iterator<Item = Said<'a>> + 'a {
-        let shared = self.shared_voices();
-        entries.into_iter().filter_map(move |entry| {
-            let (text, below) = entry.reading(view)?;
-            let text = one_line(text);
-            let below = below.map(one_line).filter(|t| !t.is_empty());
-            (!text.is_empty() || below.is_some()).then(|| Said {
-                entry,
-                who: self.exported_label(entry, shared),
-                text,
-                below,
-            })
-        })
-    }
-
-    /// Sous-titres au format SubRip : un par segment, pour rester courts ;
-    /// « Les deux » : la traduction sur une seconde ligne.
-    pub fn to_srt(&self, view: TranslatedView) -> String {
-        self.said(&self.entries, view)
-            .enumerate()
-            .map(|(n, said)| {
-                let (start, end) = said.span();
-                format!(
-                    "{}\n{} --> {}\n{}{}{}\n\n",
-                    n + 1,
-                    srt_time(start),
-                    srt_time(end),
-                    said.who,
-                    label_separator(),
-                    said.lines()
-                )
-            })
-            .collect()
-    }
-
-    /// Les mêmes sous-titres au format WebVTT : le nom passe par la balise de
-    /// voix, et les répliques se suivent dans l'ordre de leur début.
-    pub fn to_vtt(&self, view: TranslatedView) -> String {
-        let mut cues: Vec<Said> = self.said(&self.entries, view).collect();
-        cues.sort_by(|a, b| a.span().0.total_cmp(&b.span().0));
-        let mut out = String::from("WEBVTT\n\n");
-        for said in cues {
-            let (start, end) = said.span();
-            out.push_str(&format!(
-                "{} --> {}\n<v {}>{}\n\n",
-                vtt_time(start),
-                vtt_time(end),
-                vtt_escaped(&said.who),
-                vtt_escaped(&said.lines())
-            ));
-        }
-        out
-    }
-
-    /// Texte brut : une ligne par phrase, heure de la session en tête ;
-    /// « Les deux » : la traduction dessous, en retrait.
-    pub fn to_text(&self, view: TranslatedView) -> String {
-        let phrases = self.phrases();
-        self.said(phrases.iter(), view)
-            .map(|said| {
-                let head = format!(
-                    "[{}] {}{}{}",
-                    clock(said.entry.at()),
-                    said.who,
-                    label_separator(),
-                    said.text
-                );
-                let below = said
-                    .below
-                    .map_or_else(String::new, |t| format!("    {t}\n"));
-                format!("{}\n{below}", head.trim_end())
-            })
-            .collect()
-    }
-
-    /// Comme [`Self::to_text`], en liste Markdown.
-    pub fn to_markdown(&self, view: TranslatedView) -> String {
-        let phrases = self.phrases();
-        self.said(phrases.iter(), view)
-            .map(|said| {
-                let head = format!(
-                    "- **[{}] {}**{}{}",
-                    clock(said.entry.at()),
-                    markdown_escaped(&said.who),
-                    label_separator(),
-                    markdown_escaped(&said.text)
-                );
-                // En italique : la ligne ne peut pas être lue comme un titre
-                // ou une liste.
-                let below = said.below.map_or_else(String::new, |t| {
-                    format!("    - *{}*\n", markdown_escaped(&t))
-                });
-                format!("{}\n{below}", head.trim_end())
-            })
-            .collect()
-    }
-}
-
-/// Une réplique telle qu'elle s'écrit dans un fichier.
-struct Said<'a> {
-    entry: &'a Entry,
-    who: String,
-    text: String,
-    /// « Les deux » : ce qui s'écrit dessous.
-    below: Option<String>,
-}
-
-impl Said<'_> {
-    /// Début et fin d'un sous-titre : ceux de la parole, sinon estimés à
-    /// l'arrivée du texte ; au moins une demi-seconde.
-    fn span(&self) -> (f64, f64) {
-        let e = self.entry;
-        let start = e.start.unwrap_or((e.arrived - 2.0).max(0.0));
-        (start, e.end.unwrap_or(e.arrived).max(start + 0.5))
-    }
-
-    /// Les lignes d'un sous-titre.
-    fn lines(&self) -> String {
-        [Some(&self.text), self.below.as_ref()]
-            .into_iter()
-            .flatten()
-            .filter(|t| !t.is_empty())
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
-
-/// Texte d'un sous-titre WebVTT : ce qui ouvrirait une balise, et « --> »,
-/// s'écrivent en références.
-fn vtt_escaped(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-/// Texte pris tel quel dans un document Markdown.
-pub(crate) fn markdown_escaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// Une réplique tient sur une ligne : un retour à la ligne la couperait, et
-/// une ligne vide couperait le fichier de sous-titres.
-fn one_line(text: &str) -> String {
-    let lines: Vec<&str> = text
-        .split(['\n', '\r'])
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    lines.join(" ")
 }
 
 /// Fin d'un segment : la dernière fin de parole locale comprise entre son
@@ -1150,33 +804,6 @@ fn refine_end(start: Option<f64>, engine_end: f64, ends: &[f64]) -> f64 {
             Some(best.map_or(l, |b| b.max(l)))
         })
         .unwrap_or(engine_end)
-}
-
-/// Heure d'un fichier SubRip : 00:01:23,456.
-pub fn srt_time(t: f64) -> String {
-    cue_time(t, ',')
-}
-
-/// Heure d'un fichier WebVTT : 00:01:23.456.
-fn vtt_time(t: f64) -> String {
-    cue_time(t, '.')
-}
-
-fn cue_time(t: f64, mark: char) -> String {
-    let ms = (t.max(0.0) * 1000.0).round() as u64;
-    format!(
-        "{:02}:{:02}:{:02}{mark}{:03}",
-        ms / 3_600_000,
-        ms / 60_000 % 60,
-        ms / 1000 % 60,
-        ms % 1000
-    )
-}
-
-/// Heure de la séance : 00:01:23.
-pub fn clock(t: f64) -> String {
-    let s = t.max(0.0) as u64;
-    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
 /// Nom d'un segment dans la langue de l'interface. `label` vient de
@@ -1217,7 +844,7 @@ pub fn label_separator() -> &'static str {
 mod tests {
     use super::*;
 
-    fn fin(id: u64, text: &str, start: f64, end: f64) -> SttEvent {
+    pub(super) fn fin(id: u64, text: &str, start: f64, end: f64) -> SttEvent {
         SttEvent::Final {
             id,
             text: text.into(),
@@ -1333,181 +960,6 @@ mod tests {
     }
 
     #[test]
-    fn the_pieces_of_a_sentence_are_read_together() {
-        let mut t = Transcript::default();
-        for (id, text, start, end) in [
-            (0, "Et franchement...", 0.0, 1.0),
-            (1, "On n'a jamais été entraîné à ça.", 1.7, 3.0),
-            // Phrase finie avant : nouvelle ligne.
-            (2, "Il y a des gens", 3.5, 5.0),
-            // Un autre parle.
-            (3, "mais donc là", 5.1, 6.0),
-            (4, "sur ton caractère", 6.1, 7.0),
-            // Longue pause.
-            (5, "et après", 9.5, 10.0),
-        ] {
-            t.apply(Voice::Them, &fin(id, text, start, end), end + 0.5);
-            t.speaker_span(Voice::Them, start, end, u32::from(id == 3));
-        }
-        t.confirm_speaker(Voice::Them, 0);
-        t.confirm_speaker(Voice::Them, 1);
-        let phrases = t.phrases();
-        let texts: Vec<&str> = phrases.iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(
-            texts,
-            [
-                "Et franchement... On n'a jamais été entraîné à ça.",
-                "Il y a des gens",
-                "mais donc là",
-                "sur ton caractère",
-                "et après"
-            ]
-        );
-        assert_eq!((phrases[0].start, phrases[0].end), (Some(0.0), Some(3.0)));
-        assert_eq!(t.entries().len(), 6);
-        // Suite provisoire : réunie seulement une fois définitive.
-        let mut next = fin(6, "on verra", 10.3, 11.0);
-        if let SttEvent::Final { provisional, .. } = &mut next {
-            *provisional = true;
-        }
-        t.apply(Voice::Them, &next, 11.2);
-        t.speaker_span(Voice::Them, 10.3, 11.0, 0);
-        assert_eq!(t.phrases().len(), 6);
-        t.apply(Voice::Them, &fin(6, "on verra", 10.3, 11.0), 11.5);
-        assert_eq!(t.phrases()[4].text, "et après on verra");
-    }
-
-    #[test]
-    fn a_long_paragraph_breaks_between_sentences() {
-        let mut t = Transcript::default();
-        let long = "mot ".repeat(95);
-        t.apply(
-            Voice::Them,
-            &fin(0, &format!("{long}fini. C'est un fan de"), 0.0, 12.0),
-            12.5,
-        );
-        t.apply(Voice::Them, &fin(1, "course automobile.", 12.0, 14.0), 14.5);
-        let phrases = t.phrases();
-        assert!(phrases[0].text.ends_with("fini."));
-        assert_eq!(phrases[1].text, "C'est un fan de course automobile.");
-        // La fin commencée avant la coupe compte dans l'heure.
-        let start = phrases[1].start.expect("début");
-        assert!((11.0..12.0).contains(&start), "{start}");
-        assert_eq!(phrases[0].end, Some(start));
-        assert_eq!(sentence_end("Et voilà... donc"), None);
-    }
-
-    /// Sans espaces entre les mots : chaque phrase finie reste une ligne, et
-    /// un long paragraphe se coupe après sa dernière phrase finie, sans
-    /// espace ajoutée.
-    #[test]
-    fn japanese_sentences_are_joined_and_cut_without_spaces() {
-        let mut t = Transcript::default();
-        t.apply(Voice::Them, &fin(0, "今日は。", 0.0, 1.0), 1.5);
-        t.apply(Voice::Them, &fin(1, "明日は", 1.0, 2.0), 2.5);
-        t.apply(Voice::Them, &fin(2, "晴れです。", 2.0, 3.0), 3.5);
-        let phrases = t.phrases();
-        let texts: Vec<&str> = phrases.iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(texts, ["今日は。", "明日は晴れです。"]);
-
-        let mut t = Transcript::default();
-        let long = "あ".repeat(390);
-        t.apply(
-            Voice::Them,
-            &fin(0, &format!("{long}。それで"), 0.0, 12.0),
-            12.5,
-        );
-        t.apply(
-            Voice::Them,
-            &fin(1, "終わりにしましょう。", 12.0, 14.0),
-            14.5,
-        );
-        let phrases = t.phrases();
-        assert_eq!(phrases[0].text, format!("{long}。"));
-        assert_eq!(phrases[1].text, "それで終わりにしましょう。");
-    }
-
-    /// La phrase commencée passe à la ligne avec son original ; si les deux ne
-    /// vont pas phrase à phrase, rien n'est coupé.
-    #[test]
-    fn a_long_translated_paragraph_keeps_its_original_beside_it() {
-        let long = "mot ".repeat(95);
-        for (heard, lines) in [
-            (
-                "Fini. C'est un fan de",
-                ["Done.", "He is a fan of car racing."],
-            ),
-            (
-                "Fini. Oui. C'est un fan de",
-                ["Done. He is a fan of", "car racing."],
-            ),
-        ] {
-            let mut t = Transcript::default();
-            let said = format!("{long}Done. He is a fan of");
-            t.apply(Voice::Them, &fin(0, &said, 0.0, 12.0), 12.5);
-            t.apply(Voice::Them, &original(0, heard), 12.5);
-            t.apply(Voice::Them, &fin(1, "car racing.", 12.0, 14.0), 14.5);
-            t.apply(Voice::Them, &original(1, "course automobile."), 14.5);
-            let p = t.phrases();
-            assert_eq!(p.len(), 2, "{heard}");
-            assert!(p[0].text.ends_with(lines[0]), "{}", p[0].text);
-            assert_eq!(p[1].text, lines[1]);
-            let originals: Vec<_> = p.iter().map(|e| e.original.as_deref()).collect();
-            let expected = if lines[1].starts_with("He") {
-                ["Fini.", "C'est un fan de course automobile."]
-            } else {
-                [heard, "course automobile."]
-            };
-            assert_eq!(originals, expected.map(Some), "{heard}");
-        }
-    }
-
-    #[test]
-    fn a_word_cut_in_two_is_written_once() {
-        let mut t = Transcript::default();
-        t.speaker_span(Voice::Them, 0.0, 20.0, 0);
-        t.speaker_span(Voice::Them, 20.0, 30.0, 1);
-        t.confirm_speaker(Voice::Them, 0);
-        let pieces = [
-            (0, "Il est malin. De.", 0.0, 5.0),
-            (1, "De ce fait, il part. Oui", 5.07, 10.0),
-            // Une pause : vraie répétition.
-            (2, "oui, et c'est pas une.", 10.6, 15.0),
-            (3, "C'est pas une blague très", 15.0, 20.0),
-            // Une autre voix.
-            (4, "très drôle", 20.0, 22.0),
-        ];
-        for (id, text, start, end) in pieces {
-            t.apply(Voice::Them, &fin(id, text, start, end), end + 1.0);
-        }
-        let texts: Vec<&str> = t.entries().iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(
-            texts,
-            [
-                "Il est malin.",
-                "De ce fait, il part. Oui",
-                "oui, et",
-                "C'est pas une blague très",
-                "très drôle"
-            ]
-        );
-        // Une traduction : le mot est dit deux fois.
-        t.open(Voice::Me, true);
-        t.apply(Voice::Me, &fin(0, "Oui, c'est bon.", 0.0, 3.0), 5.0);
-        t.apply(Voice::Me, &fin(1, "Bon, on y va.", 3.0, 5.0), 7.0);
-        let mine: Vec<&str> = t
-            .entries()
-            .iter()
-            .filter(|e| e.voice() == Voice::Me)
-            .map(|e| e.text.as_str())
-            .collect();
-        assert_eq!(mine, ["Oui, c'est bon.", "Bon, on y va."]);
-        // Un morceau réduit au mot répété reste.
-        assert_eq!(repeated("Oui.", "oui, oui"), None);
-        assert_eq!(repeated("", "oui"), None);
-    }
-
-    #[test]
     fn a_named_voice_is_renamed_everywhere() {
         let mut t = Transcript::default();
         for (i, at) in [0.0, 2.0, 4.0].into_iter().enumerate() {
@@ -1570,34 +1022,7 @@ mod tests {
         assert_eq!(t.speaker(&t.entries()[1]), Some(Speaker::Unknown));
     }
 
-    #[test]
-    fn exports_srt_and_text() {
-        let mut t = Transcript::default();
-        t.apply(Voice::Them, &fin(0, "Salut.", 0.5, 1.25), 2.0);
-        t.apply(Voice::Me, &fin(0, "", 1.5, 1.6), 2.0);
-        t.apply(
-            Voice::Me,
-            &SttEvent::Final {
-                id: 1,
-                text: "Oui.".into(),
-                start: None,
-                end: None,
-                provisional: false,
-            },
-            3_725.5,
-        );
-        assert_eq!(
-            t.to_srt(TranslatedView::Translated),
-            "1\n00:00:00,500 --> 00:00:01,250\nInterlocuteur : Salut.\n\n\
-             2\n01:02:03,500 --> 01:02:05,500\nMoi : Oui.\n\n"
-        );
-        assert_eq!(
-            t.to_text(TranslatedView::Translated),
-            "[00:00:00] Interlocuteur : Salut.\n[01:02:05] Moi : Oui.\n"
-        );
-    }
-
-    fn original(id: u64, text: &str) -> SttEvent {
+    pub(super) fn original(id: u64, text: &str) -> SttEvent {
         SttEvent::Original {
             id,
             text: text.into(),
@@ -1683,121 +1108,6 @@ mod tests {
         assert_eq!(them.reading(Translated), Some(("Merci.", None)));
         // Original pas encore là : rien de faux sous « Vous ».
         assert_eq!(waiting.reading(Translated), None);
-    }
-
-    /// « Les deux » : ce qui est dit, sa traduction dessous ; une traduction
-    /// sans texte à elle (couverte) garde sa ligne, un texte déjà dans la
-    /// bonne langue ne s'écrit qu'une fois.
-    #[test]
-    fn both_texts_are_exported_together() {
-        let mut t = Transcript::default();
-        t.apply(Voice::Them, &fin(0, "Bonjour.", 0.5, 1.0), 2.0);
-        t.apply(Voice::Them, &original(0, "Hello."), 2.0);
-        t.apply(
-            Voice::Them,
-            &fin(1, "Je voulais faire le point.", 5.0, 6.0),
-            7.0,
-        );
-        t.apply(
-            Voice::Them,
-            &original(1, "I wanted to check in. How are you?"),
-            7.0,
-        );
-        t.apply(Voice::Them, &fin(2, "Ça va ?", 6.0, 7.0), 8.0);
-        t.apply(Voice::Them, &original(2, ""), 8.0);
-        t.apply(Voice::Them, &fin(3, "Merci.", 9.0, 9.5), 10.0);
-        t.apply(Voice::Them, &original(3, "merci"), 10.0);
-        assert_eq!(
-            t.to_text(TranslatedView::Both),
-            "[00:00:00] Interlocuteur : Hello.\n    Bonjour.\n\
-             [00:00:05] Interlocuteur : I wanted to check in. How are you?\n    \
-             Je voulais faire le point.\n\
-             [00:00:06] Interlocuteur :\n    Ça va ?\n\
-             [00:00:09] Interlocuteur : Merci.\n"
-        );
-        let srt = t.to_srt(TranslatedView::Both);
-        assert!(
-            srt.contains("Interlocuteur : Hello.\nBonjour.\n\n"),
-            "{srt}"
-        );
-        assert!(srt.contains("Interlocuteur : Ça va ?\n\n4\n"), "{srt}");
-        assert!(srt.contains("Interlocuteur : Merci.\n\n"), "{srt}");
-    }
-
-    /// WebVTT : l'en-tête, l'heure à point, le nom dans la balise de voix,
-    /// et rien qui ouvre une balise ou finisse une réplique.
-    #[test]
-    fn webvtt_names_the_voice_and_escapes_what_it_would_read() {
-        let mut t = Transcript::default();
-        t.apply(
-            Voice::Them,
-            &fin(0, "Si a < b & b > c --> fin.", 61.5, 63.0),
-            64.0,
-        );
-        t.apply(Voice::Them, &original(0, "If a < b."), 64.0);
-        t.apply(Voice::Them, &fin(1, "Avant.", 2.0, 3.0), 65.0);
-        assert_eq!(
-            t.to_vtt(TranslatedView::Both),
-            "WEBVTT\n\n\
-             00:00:02.000 --> 00:00:03.000\n<v Interlocuteur>Avant.\n\n\
-             00:01:01.500 --> 00:01:03.000\n<v Interlocuteur>If a &lt; b.\n\
-             Si a &lt; b &amp; b &gt; c --&gt; fin.\n\n"
-        );
-    }
-
-    /// Markdown : une phrase par puce, la traduction dessous, et le texte
-    /// pris tel quel.
-    #[test]
-    fn markdown_keeps_each_sentence_apart_and_literal() {
-        let mut t = Transcript::default();
-        t.apply(
-            Voice::Them,
-            &fin(0, "Le fichier a_b *ici* [1].", 5.0, 6.0),
-            7.0,
-        );
-        t.apply(Voice::Them, &original(0, "# The file."), 7.0);
-        assert_eq!(
-            t.to_markdown(TranslatedView::Both),
-            "- **[00:00:05] Interlocuteur** : # The file.\n    \
-             - *Le fichier a\\_b \\*ici\\* \\[1\\].*\n"
-        );
-    }
-
-    /// Un texte à plusieurs lignes ne coupe ni le fichier de sous-titres ni
-    /// la ligne du texte.
-    #[test]
-    fn line_breaks_never_split_an_exported_line() {
-        let mut t = Transcript::default();
-        t.apply(Voice::Them, &fin(0, "Oui.\n\nVoilà.\r\n", 0.5, 1.0), 2.0);
-        t.apply(Voice::Them, &original(0, "Yes.\nThere."), 2.0);
-        assert_eq!(
-            t.to_srt(TranslatedView::Both),
-            "1\n00:00:00,500 --> 00:00:01,000\nInterlocuteur : Yes. There.\nOui. Voilà.\n\n"
-        );
-        assert_eq!(
-            t.to_text(TranslatedView::Both),
-            "[00:00:00] Interlocuteur : Yes. There.\n    Oui. Voilà.\n"
-        );
-    }
-
-    #[test]
-    fn session_clock_is_hours_minutes_seconds() {
-        assert_eq!(clock(83.7), "00:01:23");
-        assert_eq!(clock(3725.0), "01:02:05");
-        assert_eq!(clock(-1.0), "00:00:00");
-    }
-
-    #[test]
-    fn the_original_of_joined_pieces_is_joined() {
-        let mut t = Transcript::default();
-        t.apply(Voice::Them, &fin(0, "I wanted", 0.5, 1.0), 2.0);
-        t.apply(Voice::Them, &original(0, "Je voulais"), 2.0);
-        t.apply(Voice::Them, &fin(1, "to check in.", 1.5, 2.0), 3.0);
-        t.apply(Voice::Them, &original(1, "faire le point."), 3.0);
-        let p = t.phrases();
-        assert_eq!(p.len(), 1);
-        assert_eq!(p[0].text, "I wanted to check in.");
-        assert_eq!(p[0].original.as_deref(), Some("Je voulais faire le point."));
     }
 
     #[test]
@@ -2074,28 +1384,6 @@ mod tests {
         t.apply(Voice::Me, &fin(0, "Ça va ?", 3.0, 3.5), 4.0);
         let mine: Vec<_> = t.entries().iter().map(Entry::mine).collect();
         assert_eq!(mine, [Some("Bonjour."), Some("Ça va ?")]);
-    }
-
-    #[test]
-    fn exports_name_the_track_only_when_two_write_the_same_voice() {
-        let mut t = Transcript::default();
-        t.apply(Voice::Them, &fin(0, "Salut.", 0.5, 1.0), 2.0);
-        t.apply(Track::Flow(Voice::Me), &fin(0, "Hi.", 1.5, 2.0), 3.0);
-        assert_eq!(
-            t.to_text(TranslatedView::Translated),
-            "[00:00:00] Interlocuteur : Salut.\n[00:00:01] Moi : Hi.\n"
-        );
-        t.apply(Track::Flow(Voice::Them), &fin(0, "Hello.", 2.5, 3.0), 4.0);
-        assert_eq!(
-            t.to_text(TranslatedView::Translated),
-            "[00:00:00] Interlocuteur (Conversation) : Salut.\n\
-             [00:00:01] Moi : Hi.\n\
-             [00:00:02] Interlocuteur (Traduire une appli) : Hello.\n"
-        );
-        assert!(
-            t.to_srt(TranslatedView::Translated)
-                .contains("Interlocuteur (Traduire une appli) : Hello.")
-        );
     }
 
     #[test]
