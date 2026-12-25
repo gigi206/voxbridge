@@ -56,3 +56,21 @@ impl VoicePrint {
         Some(e)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Modèle abîmé : une erreur, pas l'arrêt du programme (le texte se passe
+    /// alors des interlocuteurs).
+    #[test]
+    fn a_broken_model_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-empreintes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dossier");
+        for broken in [&b""[..], b"pas un modele"] {
+            std::fs::write(dir.join(TITANET.0), broken).expect("fichier");
+            assert!(VoicePrint::load(&dir).is_err());
+        }
+        std::fs::remove_dir_all(dir).expect("retrait");
+    }
+}

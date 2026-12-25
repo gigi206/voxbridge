@@ -1504,7 +1504,7 @@ sound_lost_too_slow = "Este ordenador se está quedando atrás: parte del sonido
 
 [subtitles_local_translation]
 llama_cpp_missing_or_without_nvidia = "llama.cpp ausente o sin soporte para la tarjeta NVIDIA: hay que descargarlo en «Modelos y servicios»"
-no_answer_in_time = "no ha habido respuesta a tiempo"
+no_answer_in_time = "no ha respondido a tiempo"
 no_free_port = "no hay ningún puerto libre"
 translation = "la traducción"
 server_lost_while_starting = "se ha perdido el servidor al iniciarse"

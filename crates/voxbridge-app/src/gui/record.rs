@@ -51,6 +51,18 @@ pub(super) struct Recording {
     open_error: Option<String>,
 }
 
+impl Recording {
+    /// La prise de rang `take` a fini de s'écrire. Une autre a commencé : ces
+    /// fichiers ne sont pas des siens (« Enregistrements récents » les
+    /// montre) ; ses échecs se disent toujours.
+    fn written(&mut self, take: u64, files: Vec<PathBuf>, errors: Vec<String>) {
+        if take == self.take {
+            self.last.extend(files);
+        }
+        self.errors.extend(errors);
+    }
+}
+
 fn format_name(format: Format) -> String {
     match format {
         Format::Opus(k) => format!("Opus {k} kbit/s"),
@@ -196,12 +208,7 @@ impl VoxApp {
         for e in &errors {
             eprintln!("voxbridge : {e}");
         }
-        // Une autre prise a commencé : ces fichiers ne sont pas des siens
-        // (« Enregistrements récents » les montre).
-        if ending.take == self.recording.take {
-            self.recording.last.extend(files);
-        }
-        self.recording.errors.extend(errors);
+        self.recording.written(ending.take, files, errors);
     }
 
     /// Le bouton de la barre de titre : « Enregistrer le son », puis, mis, le
@@ -475,6 +482,22 @@ fn bitrate(ui: &mut Ui, cfg: &mut RecordingConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// « Analyser » n'envoie que la dernière prise, même quand celle d'avant
+    /// finit de s'écrire pendant qu'elle dure.
+    #[test]
+    fn a_late_take_does_not_join_the_next_one() {
+        let mut recording = Recording {
+            take: 2,
+            ..Recording::default()
+        };
+        recording.written(1, vec!["prise 1".into()], vec!["disque plein".into()]);
+        assert!(recording.last.is_empty());
+        assert_eq!(recording.errors, ["disque plein"]);
+        recording.written(2, vec!["micro".into()], Vec::new());
+        recording.written(2, vec!["appli".into()], Vec::new());
+        assert_eq!(recording.last, [PathBuf::from("micro"), "appli".into()]);
+    }
 
     #[test]
     fn durations_read_like_a_clock() {
