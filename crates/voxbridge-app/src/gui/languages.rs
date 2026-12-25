@@ -81,6 +81,21 @@ fn typed_code(query: &str) -> Option<Lang> {
     (!LANGUAGES.contains(&code.as_str())).then(|| Lang::new(code))
 }
 
+/// Libellé de la liste fermée, large de `width` : sans le code quand il n'y
+/// tient pas.
+fn closed_label<'a>(ui: &egui::Ui, label: &'a str, width: f32) -> &'a str {
+    let spacing = ui.spacing();
+    let room = width - 2.0 * spacing.button_padding.x - spacing.icon_spacing - spacing.icon_width;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER);
+    match label.rsplit_once(" (") {
+        Some((name, _)) if text.size().x > room => name,
+        _ => label,
+    }
+}
+
 /// Liste des langues avec un champ de recherche ; ↑ et ↓ passent d'une langue
 /// à l'autre, Entrée ou un clic choisit. `none` : libellé d'une entrée en tête
 /// qui vaut `None`, cachée pendant une recherche. `typed` : un code hors de
@@ -95,13 +110,17 @@ fn combo(
 ) -> egui::Response {
     let search_id = ui.make_persistent_id((id_salt, "recherche"));
     let width = theme::field_width(ui);
-    egui::ComboBox::from_id_salt(id_salt)
+    let closed = closed_label(ui, &selected, width);
+    let shortened = closed.len() < selected.len();
+    let response = egui::ComboBox::from_id_salt(id_salt)
         .width(width)
+        // Jamais plus large que sa place dans la rangée.
+        .truncate()
         // Plus haute que son contenu : seule la liste défile, pas le champ.
         .height(LIST_HEIGHT + 200.0)
         // Un clic dans le champ ne ferme pas la liste ; un choix la ferme.
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .selected_text(selected)
+        .selected_text(closed)
         .show_ui(ui, |ui| {
             crate::kit::list_look(ui);
             let search = Search::show(ui, search_id, true, |ui, query, field| {
@@ -154,7 +173,12 @@ fn combo(
                 ui.close();
             }
         })
-        .response
+        .response;
+    if shortened {
+        response.on_hover_text(selected)
+    } else {
+        response
+    }
 }
 
 /// Largeur d'une liste de langue dans une rangée, et sa hauteur.
@@ -344,6 +368,33 @@ mod tests {
     fn labels() {
         assert_eq!(lang_label(&Lang::new("sv")), "suédois (sv)");
         assert_eq!(lang_label(&Lang::new("cy")), "cy");
+    }
+
+    /// La liste fermée garde sa largeur : le code s'en va d'abord, puis la
+    /// fin du nom.
+    #[test]
+    fn a_long_language_never_widens_its_row() {
+        for code in ["fr", "en-US", "cmn-Hans-CN", "zh-Hant"] {
+            for list in [List::Translated, List::Spoken] {
+                let label = label_in(list, &Lang::new(code));
+                let mut width = 0.0;
+                drive_ui(vec![vec![], vec![]], |ui| {
+                    lang_field(ui, |ui| {
+                        let mut value = None;
+                        let rows = (&[][..], false);
+                        let shown = combo(ui, "large", &mut value, None, rows, label.clone());
+                        width = shown.rect.width();
+                    });
+                });
+                assert!((width - LANG_W).abs() < 1.0, "{label} : {width}");
+            }
+        }
+        drive_ui(vec![vec![]], |ui| {
+            let long = "anglais (États-Unis) (en-US)";
+            assert_eq!(closed_label(ui, long, 400.0), long);
+            assert_eq!(closed_label(ui, long, 100.0), "anglais (États-Unis)");
+            assert_eq!(closed_label(ui, "automatique", 20.0), "automatique");
+        });
     }
 
     fn drive(value: &mut Option<Lang>, frames: Vec<Vec<egui::Event>>) {

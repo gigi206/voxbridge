@@ -547,6 +547,7 @@ impl VoxApp {
                 |ui| {
                     egui::ComboBox::from_id_salt("analyse_moteur")
                         .width(300.0)
+                        .truncate()
                         .selected_text(name)
                         .show_ui(ui, |ui| {
                             for e in &engines {
