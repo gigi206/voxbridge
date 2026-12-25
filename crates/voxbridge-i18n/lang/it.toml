@@ -805,8 +805,8 @@ waiting = "Il portachiavi non ha ancora risposto: forse sta chiedendo una passwo
 unreadable = "Impossibile leggere il portachiavi: {e}"
 waiting_short = "Il portachiavi non ha ancora risposto"
 unreadable_short = "Impossibile leggere il portachiavi"
-waiting_badge = "portachiavi in attesa"
-unreadable_badge = "portachiavi illeggibile"
+waiting_badge = "chiavi in attesa"
+unreadable_badge = "chiavi illeggibili"
 
 [language_picker]
 search_for_a_language_or_type = "cerca una lingua o digita un codice"

@@ -806,7 +806,7 @@ unreadable = "Der Schlüsselbund lässt sich nicht lesen: {e}"
 waiting_short = "Der Schlüsselbund hat noch nicht geantwortet"
 unreadable_short = "Der Schlüsselbund lässt sich nicht lesen"
 waiting_badge = "Schlüsselbund wartet"
-unreadable_badge = "Schlüsselbund nicht lesbar"
+unreadable_badge = "Schlüssel unlesbar"
 
 [language_picker]
 search_for_a_language_or_type = "Sprache suchen oder Code eingeben"

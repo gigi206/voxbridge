@@ -808,7 +808,7 @@ unreadable = "キーリングを読み取れません：{e}"
 waiting_short = "キーリングからの応答がまだありません"
 unreadable_short = "キーリングを読み取れません"
 waiting_badge = "キーリング待ち"
-unreadable_badge = "キーリング読取不可"
+unreadable_badge = "キー読取不可"
 
 [language_picker]
 search_for_a_language_or_type = "言語を検索するか、コードを入力"
