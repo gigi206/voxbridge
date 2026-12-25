@@ -254,7 +254,7 @@ impl PocketVoice {
                     }
                     previous = Some(latent);
                 }
-                tracing::warn!(piece, "voix Pocket : fin non détectée, morceau coupé");
+                eprintln!("voxbridge : voix Pocket : fin non détectée, morceau coupé");
                 Ok(())
             })();
             drop(tx);

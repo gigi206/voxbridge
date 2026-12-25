@@ -1725,7 +1725,7 @@ invalid_config_toml = "config.toml 无效：{e}"
 input_silent_silence_is_translated_in = "输入无声：改为翻译静音"
 
 [pocket_model]
-unexpected_voice_state_format = "语音格式异常：状态格式不符"
+unexpected_voice_state_format = "语音文件异常：状态格式不符"
 the_decoder_crashed = "解码器崩溃"
 unknown_voice = "未知语音：{voice}"
 unexpected_voice_file = "语音文件异常：形状 {shape}"

@@ -1723,7 +1723,7 @@ invalid_config_toml = "config.toml no válido: {e}"
 input_silent_silence_is_translated_in = "entrada muda: en su lugar se traduce silencio"
 
 [pocket_model]
-unexpected_voice_state_format = "voz inesperada: formato del estado"
+unexpected_voice_state_format = "archivo de voz inesperado: formato del estado"
 the_decoder_crashed = "el decodificador ha fallado"
 unknown_voice = "voz desconocida: {voice}"
 unexpected_voice_file = "archivo de voz inesperado: forma {shape}"

@@ -759,8 +759,8 @@ impl Client {
             _ => false,
         };
         if waits {
-            tracing::info!(
-                "assistant : {} au bout de son quota par minute, secours d'abord",
+            eprintln!(
+                "voxbridge : assistant : {} au bout de son quota par minute, secours d'abord",
                 self.models[chain[0]].model()
             );
             chain.swap(0, 1);
@@ -793,7 +793,7 @@ impl Client {
             // un nouvel essai sur le même modèle (choix de l'utilisateur). Pas
             // après un délai dépassé : le serveur est lent, pas la connexion.
             if matches!(result, Err(TextError::Network(_))) {
-                tracing::info!("assistant : coupure réseau avec {model}, nouvel essai");
+                eprintln!("voxbridge : assistant : coupure réseau avec {model}, nouvel essai");
                 self.wait_turn(slot, cancel)?;
                 result = call(slot, minimal);
             }
@@ -819,7 +819,7 @@ impl Client {
                     if backup_left
                         && (relay(e) || waits && matches!(e, TextError::Http { .. })) =>
                 {
-                    tracing::warn!("assistant : {model} en échec ({e}), au modèle suivant");
+                    eprintln!("voxbridge : assistant : {model} en échec ({e}), au modèle suivant");
                 }
                 _ => return result,
             }

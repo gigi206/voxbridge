@@ -18,7 +18,6 @@ xn = "0.2.16"
 safetensors = "0.7.0"
 serde_json.workspace = true
 regex.workspace = true
-tracing.workspace = true
 
 [lints]
 workspace = true

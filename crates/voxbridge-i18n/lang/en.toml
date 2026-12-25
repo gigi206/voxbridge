@@ -1723,7 +1723,7 @@ invalid_config_toml = "invalid config.toml: {e}"
 input_silent_silence_is_translated_in = "input silent: silence is translated in its place"
 
 [pocket_model]
-unexpected_voice_state_format = "unexpected voice: state format"
+unexpected_voice_state_format = "unexpected voice file: state format"
 the_decoder_crashed = "the decoder crashed"
 unknown_voice = "unknown voice: {voice}"
 unexpected_voice_file = "unexpected voice file: shape {shape}"

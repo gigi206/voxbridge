@@ -1725,7 +1725,7 @@ invalid_config_toml = "config.tomlが無効です：{e}"
 input_silent_silence_is_translated_in = "入力が無音のため、代わりに無音を翻訳します"
 
 [pocket_model]
-unexpected_voice_state_format = "予期しない声です：状態の形式"
+unexpected_voice_state_format = "想定外の音声ファイルです：状態の形式"
 the_decoder_crashed = "デコーダーがクラッシュしました"
 unknown_voice = "不明な音声です：{voice}"
 unexpected_voice_file = "想定外の音声ファイルです：形状{shape}"
