@@ -11,8 +11,10 @@
 
 use std::collections::HashMap;
 
+use icu_normalizer::properties::CanonicalCompositionBorrowed;
 use x11rb::protocol::xkb::{ConnectionExt as _, ID, MapPart, NameDetail};
 use x11rb::protocol::xproto::ConnectionExt as _;
+use xkeysym::Keysym;
 
 use super::gnome_keyboard;
 
@@ -231,13 +233,22 @@ impl Keymap {
             dead.retain(|_, s| !s.level3);
         }
         // Lettres accentuées absentes : touche morte + lettre.
-        for &(accented, dead_keysym, base) in DEAD_COMPOSE {
-            if chars.contains_key(&accented) {
+        let compose = CanonicalCompositionBorrowed::new();
+        let letters: Vec<(char, Stroke)> = chars
+            .iter()
+            .filter_map(|(&c, typing)| match typing {
+                Typing::Direct(stroke) if c.is_alphabetic() => Some((c, *stroke)),
+                _ => None,
+            })
+            .collect();
+        for &(dead_keysym, accent) in DEAD_KEYS {
+            let Some(&d) = dead.get(&dead_keysym) else {
                 continue;
-            }
-            if let (Some(&d), Some(Typing::Direct(b))) = (dead.get(&dead_keysym), chars.get(&base))
-            {
-                chars.insert(accented, Typing::Dead(d, *b));
+            };
+            for &(base, b) in &letters {
+                if let Some(accented) = compose.compose(base, accent) {
+                    chars.entry(accented).or_insert(Typing::Dead(d, b));
+                }
             }
         }
         Self {
@@ -323,15 +334,14 @@ fn keep_simplest(entry: std::collections::hash_map::Entry<'_, u32, Stroke>, stro
 }
 
 /// Keysym → caractère : Latin-1 tel quel, keysyms Unicode, et les anciens
-/// keysyms des signes du français absents de Latin-1.
+/// keysyms de chaque écriture (« ą » du polonais, « а » du russe, « œ »…), que
+/// les dispositions emploient encore. Pas ceux des touches (Tab, Entrée, pavé
+/// numérique) : un signe du texte n'est pas une commande.
 fn keysym_char(keysym: u32) -> Option<char> {
     match keysym {
-        0x20..=0x7e | 0xa0..=0xff => char::from_u32(keysym),
-        0x0100_0100..=0x0110_ffff => char::from_u32(keysym - 0x0100_0000),
-        0x13bc => Some('Œ'),
-        0x13bd => Some('œ'),
-        0x13be => Some('Ÿ'),
-        0x20ac => Some('€'),
+        0x20..=0x7e | 0xa0..=0xff | 0x01a1..=0x20ff | 0x0100_0100..=0x0110_ffff => {
+            Keysym::new(keysym).key_char()
+        }
         _ => None,
     }
 }
@@ -361,68 +371,31 @@ pub fn mostly_missing(text: &str, missing: &[char]) -> bool {
     lost * 5 > wanted
 }
 
-const DEAD_GRAVE: u32 = 0xfe50;
-const DEAD_ACUTE: u32 = 0xfe51;
-const DEAD_CIRCUMFLEX: u32 = 0xfe52;
-const DEAD_TILDE: u32 = 0xfe53;
-const DEAD_DIAERESIS: u32 = 0xfe57;
-
-/// Lettres accentuées tapées par touche morte : (lettre, touche morte, base).
-const DEAD_COMPOSE: &[(char, u32, char)] = &[
-    ('à', DEAD_GRAVE, 'a'),
-    ('è', DEAD_GRAVE, 'e'),
-    ('ì', DEAD_GRAVE, 'i'),
-    ('ò', DEAD_GRAVE, 'o'),
-    ('ù', DEAD_GRAVE, 'u'),
-    ('À', DEAD_GRAVE, 'A'),
-    ('È', DEAD_GRAVE, 'E'),
-    ('Ì', DEAD_GRAVE, 'I'),
-    ('Ò', DEAD_GRAVE, 'O'),
-    ('Ù', DEAD_GRAVE, 'U'),
-    ('á', DEAD_ACUTE, 'a'),
-    ('é', DEAD_ACUTE, 'e'),
-    ('í', DEAD_ACUTE, 'i'),
-    ('ó', DEAD_ACUTE, 'o'),
-    ('ú', DEAD_ACUTE, 'u'),
-    ('ý', DEAD_ACUTE, 'y'),
-    ('Á', DEAD_ACUTE, 'A'),
-    ('É', DEAD_ACUTE, 'E'),
-    ('Í', DEAD_ACUTE, 'I'),
-    ('Ó', DEAD_ACUTE, 'O'),
-    ('Ú', DEAD_ACUTE, 'U'),
-    ('Ý', DEAD_ACUTE, 'Y'),
-    ('â', DEAD_CIRCUMFLEX, 'a'),
-    ('ê', DEAD_CIRCUMFLEX, 'e'),
-    ('î', DEAD_CIRCUMFLEX, 'i'),
-    ('ô', DEAD_CIRCUMFLEX, 'o'),
-    ('û', DEAD_CIRCUMFLEX, 'u'),
-    ('Â', DEAD_CIRCUMFLEX, 'A'),
-    ('Ê', DEAD_CIRCUMFLEX, 'E'),
-    ('Î', DEAD_CIRCUMFLEX, 'I'),
-    ('Ô', DEAD_CIRCUMFLEX, 'O'),
-    ('Û', DEAD_CIRCUMFLEX, 'U'),
-    ('ã', DEAD_TILDE, 'a'),
-    ('ñ', DEAD_TILDE, 'n'),
-    ('õ', DEAD_TILDE, 'o'),
-    ('Ã', DEAD_TILDE, 'A'),
-    ('Ñ', DEAD_TILDE, 'N'),
-    ('Õ', DEAD_TILDE, 'O'),
-    ('ä', DEAD_DIAERESIS, 'a'),
-    ('ë', DEAD_DIAERESIS, 'e'),
-    ('ï', DEAD_DIAERESIS, 'i'),
-    ('ö', DEAD_DIAERESIS, 'o'),
-    ('ü', DEAD_DIAERESIS, 'u'),
-    ('ÿ', DEAD_DIAERESIS, 'y'),
-    ('Ä', DEAD_DIAERESIS, 'A'),
-    ('Ë', DEAD_DIAERESIS, 'E'),
-    ('Ï', DEAD_DIAERESIS, 'I'),
-    ('Ö', DEAD_DIAERESIS, 'O'),
-    ('Ü', DEAD_DIAERESIS, 'U'),
+/// Touches mortes et l'accent que chacune pose sur la lettre qui la suit.
+const DEAD_KEYS: &[(u32, char)] = &[
+    (0xfe50, '\u{300}'), // grave
+    (0xfe51, '\u{301}'), // aigu
+    (0xfe52, '\u{302}'), // circonflexe
+    (0xfe53, '\u{303}'), // tilde
+    (0xfe54, '\u{304}'), // macron
+    (0xfe55, '\u{306}'), // brève
+    (0xfe56, '\u{307}'), // point en chef
+    (0xfe57, '\u{308}'), // tréma
+    (0xfe58, '\u{30a}'), // rond
+    (0xfe59, '\u{30b}'), // double aigu
+    (0xfe5a, '\u{30c}'), // caron
+    (0xfe5b, '\u{327}'), // cédille
+    (0xfe5c, '\u{328}'), // ogonek
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DEAD_ACUTE: u32 = 0xfe51;
+    const DEAD_CIRCUMFLEX: u32 = 0xfe52;
+    const DEAD_DIAERESIS: u32 = 0xfe57;
+    const DEAD_CARON: u32 = 0xfe5a;
 
     /// Extrait d'une disposition AZERTY (fr latin9), codes evdev du spike
     /// S-h §7 et §18 : niveaux (keysym, modificateurs).
@@ -522,6 +495,34 @@ mod tests {
         assert!(map.events("Œ").1.is_empty());
     }
 
+    /// Les lettres du polonais, du russe et du grec sont écrites sous leurs
+    /// anciens numéros dans `/usr/share/X11/xkb/symbols` ; celles à accent se
+    /// tapent par une touche morte, hors du français aussi.
+    #[test]
+    fn letters_of_other_languages_are_on_their_keyboard() {
+        let key = |code, keysyms: &[u32]| KeyLevels {
+            code,
+            levels: keysyms.iter().map(|&k| (k, Some(0))).collect(),
+        };
+        let one_each = |keysyms: &[u32]| -> Vec<KeyLevels> {
+            let codes = 1..;
+            codes.zip(keysyms).map(|(c, &k)| key(c, &[k])).collect()
+        };
+        let types = |keysyms: &[u32], text: &str| {
+            let (events, missing) = Keymap::from_keys(&one_each(keysyms), false).events(text);
+            assert!(missing.is_empty(), "{text} : {missing:?}");
+            events.len()
+        };
+        types(&[0x1b1, 0x1ea, 0x1b3, 0x1bf], "ąęłż");
+        // Привет
+        types(&[0x6f0, 0x6d2, 0x6c9, 0x6d7, 0x6c5, 0x6d4], "Привет");
+        types(&[0x2bb, 0x2b9, 0x1ba], "ğış");
+        // Grec : « ά » n'a pas de touche, c'est l'accent puis « α ».
+        assert_eq!(types(&[0x7e1, DEAD_ACUTE], "αά"), 2 + 4);
+        // Tchèque : « Č » n'a pas de touche non plus.
+        assert_eq!(types(&[0x43, DEAD_CARON], "Č"), 4);
+    }
+
     #[test]
     fn caps_lock_is_released_while_typing() {
         let map = Keymap::from_keys(&azerty(), true);
@@ -575,6 +576,10 @@ mod tests {
         assert_eq!(keysym_char(0x20ac), Some('€'));
         assert_eq!(keysym_char(ISO_LEVEL3_SHIFT), None);
         assert_eq!(keysym_char(0x7f), None);
+        // Touches : Tab, Entrée, chiffre du pavé numérique.
+        for key in [0xff09, 0xff0d, 0xffb1] {
+            assert_eq!(keysym_char(key), None);
+        }
     }
 
     /// Une autre écriture n'est pas tapée en morceaux ; une lettre absente dans

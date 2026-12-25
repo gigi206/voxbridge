@@ -5591,6 +5591,7 @@ dependencies = [
  "egui-phosphor",
  "futures-util",
  "hound",
+ "icu_normalizer",
  "jiff",
  "keyring-core",
  "ksni",
@@ -5613,6 +5614,7 @@ dependencies = [
  "voxbridge-sherpa",
  "winit",
  "x11rb",
+ "xkeysym",
  "zbus",
  "zbus-secret-service-keyring-store",
 ]

@@ -34,6 +34,8 @@ ashpd.workspace = true
 zbus.workspace = true
 percent-encoding.workspace = true
 x11rb.workspace = true
+xkeysym.workspace = true
+icu_normalizer.workspace = true
 rustix = { workspace = true, features = ["process"] }
 # Presse-papiers hors fenêtre : la dictée « copiée ». Déjà tiré par egui.
 arboard = { version = "3.6.1", default-features = false }
