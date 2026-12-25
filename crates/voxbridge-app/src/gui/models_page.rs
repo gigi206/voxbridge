@@ -724,18 +724,13 @@ impl VoxApp {
         } else {
             self.local_models.leftover(model)
         };
-        let error = match &state {
-            Fetch::Absent { error, .. } => error.clone(),
-            _ => None,
-        }
-        .or_else(|| self.local_error(model));
         LineView {
             in_use: self.local_model_in_use(model),
             foreign: model.foreign(),
             used,
             size,
             leftover,
-            error,
+            error: self.local_error(model),
             notice: self.local_notice(model),
             state,
         }
@@ -829,8 +824,10 @@ impl VoxApp {
             return;
         }
         let freed = crate::i18n::size(leftover);
-        let delete = kit::button(ui, icons::TRASH, tr!("common.delete"), Button::Small, true)
-            .on_hover_text(tr!("models_page.frees_after_confirmation"));
+        let busy = self.local_models.shares_a_download(model);
+        let delete = kit::button(ui, icons::TRASH, tr!("common.delete"), Button::Small, !busy)
+            .on_hover_text(tr!("models_page.frees_after_confirmation"))
+            .on_disabled_hover_text(tr!("models_page.another_download_of_this_language_is"));
         if delete.clicked() {
             self.ask_local_delete(model);
         }

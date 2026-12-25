@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use super::VoxApp;
-use super::keys::Trouble;
+use super::keys::{KeyStore, Seen, Trouble};
 use super::shell::Page;
 use crate::dictation::portal::PortalEvent;
 use crate::dictation::service::{DictationService, ServiceEvent, ShortcutSink};
-use crate::dictation::{DictationEvent, DictationSettings, Outcome};
+use crate::dictation::{DictationEvent, DictationSettings, Outcome, Update};
 use crate::i18n::tr;
 use crate::secrets::KeyId;
 
@@ -275,13 +275,27 @@ impl DictationUi {
     }
 }
 
-/// Les clés que le moteur en marche a lues : la fin de celle de Gemini
-/// (changée : rechargement) et le compte des clés de service changées
-/// (relues sans recharger).
+/// Les clés que le moteur en marche a lues. Celle de Gemini changée, il
+/// recharge ; celle d'un service (enregistrée, lue après un refus du
+/// trousseau), il la relit seulement.
 #[derive(Debug, Clone, PartialEq)]
 struct Keys {
-    gemini_tail: Option<String>,
+    gemini: Seen,
+    services: Vec<Seen>,
+    /// Compte des clés de service enregistrées ou retirées : deux clés
+    /// peuvent finir pareil.
     service_changes: u64,
+}
+
+impl Keys {
+    fn of(settings: &DictationSettings, keys: &KeyStore, service_changes: u64) -> Self {
+        let service = |id: &str| keys.seen(&KeyId::Service(id.to_owned()));
+        Self {
+            gemini: keys.seen(&KeyId::Gemini),
+            services: settings.key_services().into_iter().map(service).collect(),
+            service_changes,
+        }
+    }
 }
 
 impl VoxApp {
@@ -298,10 +312,7 @@ impl VoxApp {
         }
         let wanted = self.cfg.dictation.enabled;
         let settings = self.running_dictation_settings();
-        let keys = Keys {
-            gemini_tail: self.gemini_tail(),
-            service_changes: self.service_key_changes,
-        };
+        let keys = Keys::of(&settings, &self.keys, self.service_key_changes);
         let gemini = self.gemini_value();
         // La clé arrive encore (mot de passe demandé) : un moteur qui la
         // demande l'attend, plutôt que de charger un relais pour rien.
@@ -339,10 +350,13 @@ impl VoxApp {
                 d.authorizing = false;
             }
             (Some(service), true) => {
-                if d.applied.as_ref() != Some(&(settings.clone(), keys.clone())) {
-                    // Les mêmes réglages (une clé de service changée) : le
-                    // moteur relit les clés des services, sans recharger.
-                    service.reconfigure(settings.clone(), gemini);
+                let reread = d.applied.as_ref().is_none_or(|(_, read)| *read != keys);
+                if reread || d.applied.as_ref().is_none_or(|(s, _)| *s != settings) {
+                    service.reconfigure(Update {
+                        settings: settings.clone(),
+                        key: gemini,
+                        reread,
+                    });
                     d.applied = Some((settings, keys));
                 }
             }

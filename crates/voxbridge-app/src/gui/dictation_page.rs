@@ -665,6 +665,19 @@ impl VoxApp {
         }
     }
 
+    /// Pourquoi `pick` ne sert pas, en quelques mots.
+    fn why_not(&self, pick: &Pick, state: &Availability) -> String {
+        let reason = match state {
+            Availability::Model(s) => Some(super::chain::state_text(s)),
+            Availability::Language => Some(tr!("dictation_page.not_in_this_language").into()),
+            Availability::Gpu => super::chain::card_trouble(&pick.engine, self.cfg.hibiki.weights),
+            _ => None,
+        };
+        reason
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| tr!("dictation_page.unavailable_2").into())
+    }
+
     /// Pourquoi la correction allumée ne servira pas, s'il y a lieu, et son
     /// choix quand c'est faute de clé.
     fn correction_problem(&mut self, cs: &ChainState) -> Option<(String, Option<Pick>)> {
@@ -674,16 +687,7 @@ impl VoxApp {
             return None;
         }
         let no_key = matches!(state, Availability::Model(State::NoKey)).then(|| step.pick.clone());
-        let reason = match &state {
-            Availability::Model(s) => super::chain::state_text(s),
-            Availability::Language => tr!("dictation_page.not_in_this_language").into(),
-            _ => String::new(),
-        };
-        let reason = if reason.is_empty() {
-            tr!("dictation_page.unavailable_2").into()
-        } else {
-            reason
-        };
+        let reason = self.why_not(&step.pick, &state);
         let name = self.pick_name(&step.pick);
         let text = tr!("dictation_page.cant_correct_the_text_will_be");
         Some((text, no_key))
@@ -712,12 +716,13 @@ impl VoxApp {
             }
             return;
         }
+        let reason = self.why_not(&step.pick, &state);
         let name = self.pick_name(&step.pick);
         ui.add_space(6.0);
         kit::callout(
             ui,
             pal().warn,
-            &tr!("dictation_page.cant_translate_here_the_text_will"),
+            &tr!("dictation_page.cant_translate_the_text_will_be"),
         );
     }
 

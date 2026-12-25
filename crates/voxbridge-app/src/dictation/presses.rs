@@ -18,10 +18,19 @@ pub(super) enum Cmd {
     /// Le raccourci de nouveau enfoncé, son relâchement perdu (répétition des
     /// touches coupée).
     PressAgain(Press),
-    Update(Box<DictationSettings>, Option<String>),
+    Update(Box<Update>),
     /// Un modèle a été téléchargé ou supprimé.
     ModelsChanged,
     Quit,
+}
+
+/// Réglages et clé Gemini à prendre.
+pub struct Update {
+    pub settings: DictationSettings,
+    pub key: Option<String>,
+    /// La clé d'un service a pu changer : à relire dans le trousseau, qui peut
+    /// alors redemander son mot de passe.
+    pub reread: bool,
 }
 
 /// Un appui.
@@ -57,8 +66,7 @@ pub(super) struct Waiting {
     held: Option<Press>,
     /// Un appui est passé sans être écouté.
     lost: bool,
-    /// Réglages et clé à prendre.
-    pub settings: Option<(DictationSettings, Option<String>)>,
+    pub update: Option<Box<Update>>,
     pub models_changed: bool,
     pub quit: bool,
 }
@@ -67,9 +75,9 @@ impl Waiting {
     /// Façon de dicter d'un appui sans profil : celle des réglages qui
     /// attendent, sinon des réglages en cours.
     pub fn trigger(&self, current: DictationTrigger) -> DictationTrigger {
-        self.settings
+        self.update
             .as_ref()
-            .map_or(current, |(next, _)| next.trigger)
+            .map_or(current, |next| next.settings.trigger)
     }
 
     pub fn press(&mut self, press: Press, base: DictationTrigger) {
@@ -108,7 +116,12 @@ impl Waiting {
     /// Garde ce qui n'est pas un appui.
     pub fn keep(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Update(settings, key) => self.settings = Some((*settings, key)),
+            Cmd::Update(mut next) => {
+                // Une relecture demandée reste due, quels que soient les
+                // réglages arrivés après elle.
+                next.reread |= self.update.take().is_some_and(|before| before.reread);
+                self.update = Some(next);
+            }
             Cmd::ModelsChanged => self.models_changed = true,
             Cmd::Quit => self.quit = true,
             Cmd::Press(_) | Cmd::Release | Cmd::PressAgain(_) => {}
@@ -146,7 +159,7 @@ impl Waiting {
 mod tests {
     use super::*;
     use voxbridge_core::catalog::{self, Activity};
-    use voxbridge_core::config::AppConfig;
+    use voxbridge_core::config::{AppConfig, Lang};
 
     const HOLD: DictationTrigger = DictationTrigger::Hold;
     const FREE: DictationTrigger = DictationTrigger::HandsFree;
@@ -194,6 +207,32 @@ mod tests {
         waiting.press(press(true), FREE);
         waiting.press(press(true), FREE);
         assert_eq!(waiting.next(FREE, Instant::now()), (None, true));
+    }
+
+    /// Une lettre tapée dans « Mes mots » juste après une clé relue : les
+    /// derniers réglages, et la relecture toujours due.
+    #[test]
+    fn a_key_to_read_again_survives_the_next_settings() {
+        let update = |language: &str, reread| {
+            let cfg = AppConfig::default();
+            let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
+            let mut settings = DictationSettings::new(&cfg, &chain);
+            settings.language = Lang::new(language);
+            let key = None;
+            Cmd::Update(Box::new(Update {
+                settings,
+                key,
+                reread,
+            }))
+        };
+        let mut waiting = Waiting::default();
+        waiting.keep(update("fr", true));
+        waiting.keep(update("de", false));
+        let kept = waiting.update.take().expect("une mise à jour");
+        assert_eq!((kept.settings.language.as_str(), kept.reread), ("de", true));
+        // Prise une fois.
+        waiting.keep(update("de", false));
+        assert!(!waiting.update.take().expect("une mise à jour").reread);
     }
 
     /// Appuyé pendant que le moteur se charge : la phrase entière est dite

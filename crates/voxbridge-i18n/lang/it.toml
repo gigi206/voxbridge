@@ -691,7 +691,6 @@ characters_the_keyboard_layout_lacks_arent = "I caratteri che mancano alla dispo
 not_in_this_language = "non in questa lingua"
 unavailable_2 = "non disponibile"
 cant_correct_the_text_will_be = "{name} non può correggere ({reason}): il testo verrà scritto così come riconosciuto."
-cant_translate_here_the_text_will = "{name} non può tradurre qui: il testo verrà scritto senza traduzione."
 everything_is_ready = "È tutto pronto."
 what_gnome_asks_for_once_before = "Ciò che GNOME chiede una sola volta, prima della prima dettatura."
 shortcut_and_typing = "Scorciatoia e digitazione"
@@ -742,6 +741,7 @@ before_translation = "Prima della traduzione: {original}"
 the_text_stays_in_the_language = "Il testo resta nella lingua parlata."
 the_text_is_written_as_recognised = "Il testo viene scritto così come riconosciuto."
 off = "Disattivata"
+cant_translate_the_text_will_be = "{name} non può tradurre ({reason}): il testo verrà scritto senza traduzione."
 
 [file_list]
 remove_from_the_list = "Rimuovi dall'elenco"

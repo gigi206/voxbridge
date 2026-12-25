@@ -15,7 +15,8 @@ use crate::i18n::tr;
 
 use super::portal::{Portal, PortalEvent};
 use super::{
-    AppProfile, Dictation, DictationEvent, DictationSettings, TranslationResult, focus, join_within,
+    AppProfile, Dictation, DictationEvent, DictationSettings, TranslationResult, Update, focus,
+    join_within,
 };
 
 /// Événement montré par la fenêtre.
@@ -41,7 +42,7 @@ enum Msg {
     TrialPress,
     TrialRelease,
     Authorize,
-    Reconfigure(Box<DictationSettings>, Option<String>),
+    Reconfigure(Box<Update>),
     ModelsChanged,
     Quit,
     Dictation(DictationEvent),
@@ -112,8 +113,8 @@ impl DictationService {
     }
 
     /// Réglages ou clé changés (moteur rechargé seulement si nécessaire).
-    pub fn reconfigure(&self, settings: DictationSettings, key: Option<String>) {
-        let _ = self.tx.send(Msg::Reconfigure(Box::new(settings), key));
+    pub fn reconfigure(&self, update: Update) {
+        let _ = self.tx.send(Msg::Reconfigure(Box::new(update)));
     }
 
     /// Un modèle a été téléchargé ou supprimé.
@@ -309,9 +310,9 @@ fn run(
             Msg::TrialPress => dictation.press(),
             Msg::TrialRelease => dictation.release(),
             Msg::Authorize => portal.authorize(),
-            Msg::Reconfigure(settings, key) => {
-                current = (*settings).clone();
-                dictation.update(*settings, key);
+            Msg::Reconfigure(update) => {
+                current = update.settings.clone();
+                dictation.update(update);
             }
             Msg::ModelsChanged => dictation.models_changed(),
             Msg::Quit => break,

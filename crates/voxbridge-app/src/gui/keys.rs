@@ -12,7 +12,7 @@ use super::VoxApp;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
-use crate::secrets::{KeyId, KeyRead, KeySource, Lookup, Unreadable};
+use crate::secrets::{KeyId, KeyRead, KeySource, Lookup, Unreadable, key_tail};
 
 /// Attente d'une lecture demandée (un trousseau ouvert répond en quelques
 /// millisecondes) : au-delà, la fenêtre continue sans la clé.
@@ -48,6 +48,17 @@ impl Trouble {
             Self::Unreadable(e) => tr!("keys.unreadable"),
         }
     }
+}
+
+/// Ce qui est su d'une clé, sans elle : à comparer d'une image à l'autre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Seen {
+    /// Pas encore lue.
+    Unread,
+    Unreadable,
+    Absent,
+    /// Sa fin ([`key_tail`]).
+    Tail(String),
 }
 
 pub(super) struct KeyStore {
@@ -182,6 +193,15 @@ impl KeyStore {
         }
     }
 
+    pub fn seen(&self, id: &KeyId) -> Seen {
+        match self.slots.get(id) {
+            None | Some((_, Slot::Reading)) => Seen::Unread,
+            Some((_, Slot::Read(Err(_)))) => Seen::Unreadable,
+            Some((_, Slot::Read(Ok(None)))) => Seen::Absent,
+            Some((_, Slot::Read(Ok(Some((key, _)))))) => Seen::Tail(key_tail(key)),
+        }
+    }
+
     /// Ce qui cache des clés : un trousseau illisible, sinon pas encore lu.
     pub fn any_trouble(&self) -> Option<Trouble> {
         let mut waiting = None;
@@ -311,6 +331,24 @@ mod tests {
         assert!(!keys.collect());
         assert!(keys.may_exist(&KeyId::Gemini));
         assert_eq!(keys.snapshot()[&KeyId::Gemini], Ok(Some("abc".to_owned())));
+    }
+
+    /// « Réessayer » se voit de qui compare ce qui est su, la clé jamais
+    /// montrée.
+    #[test]
+    fn a_retry_changes_what_is_seen() {
+        let (mut keys, _) = store(|_, n| match n {
+            0 => unreadable("verrouillé", false),
+            _ => found("sk-secrete-1234"),
+        });
+        let id = KeyId::Service("groq".into());
+        assert_eq!(keys.seen(&id), Seen::Unread);
+        keys.ensure(std::slice::from_ref(&id));
+        assert_eq!(keys.seen(&id), Seen::Unreadable);
+        assert_eq!(keys.seen(&id), keys.seen(&id));
+        keys.retry();
+        assert_eq!(keys.seen(&id), Seen::Tail("1234".into()));
+        assert!(!format!("{:?}", keys.seen(&id)).contains("secrete"));
     }
 
     #[test]

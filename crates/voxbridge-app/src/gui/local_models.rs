@@ -516,6 +516,29 @@ impl LocalModels {
         }
     }
 
+    /// Un autre téléchargement écrit dans son dossier : celui de sa langue
+    /// Pocket, ou d'une voix de cette langue.
+    pub(super) fn shares_a_download(&self, model: LocalModel) -> bool {
+        model.pocket_language().is_some_and(|language| {
+            self.downloads
+                .keys()
+                .any(|m| *m != model && m.pocket_language() == Some(language))
+        })
+    }
+
+    /// `model` a changé sur le disque : ce qui en était su, et de ce qui
+    /// partage son dossier (la langue, ses voix et, en français, la voix de
+    /// lecture), est à revoir ; un refus de supprimer un voisin ne tient plus.
+    fn changed(&mut self, model: LocalModel) {
+        self.changes += 1;
+        self.status.remove(&model);
+        if let Some(language) = model.pocket_language() {
+            let elsewhere = |m: &LocalModel| m.pocket_language() != Some(language);
+            self.status.retain(|m, _| elsewhere(m));
+            self.errors.retain(|m, _| *m == model || elsewhere(m));
+        }
+    }
+
     pub(super) fn downloading(&self) -> bool {
         !self.downloads.is_empty()
     }
@@ -585,14 +608,7 @@ impl VoxApp {
     }
 
     fn local_model_changed(&mut self, model: LocalModel) {
-        self.local_models.changes += 1;
-        self.local_models.status.remove(&model);
-        // Même dossier : la langue, ses voix et (français) la voix de lecture.
-        if let Some(language) = model.pocket_language() {
-            self.local_models
-                .status
-                .retain(|m, _| m.pocket_language() != Some(language));
-        }
+        self.local_models.changed(model);
         if let LocalModel::Hibiki(_) = model {
             self.refresh_hibiki_present(true);
         }
@@ -628,6 +644,11 @@ impl VoxApp {
 
     /// Raison pour laquelle le modèle ne peut pas être supprimé maintenant.
     pub(super) fn local_model_in_use(&mut self, model: LocalModel) -> Option<&'static str> {
+        if self.local_models.shares_a_download(model) {
+            return Some(crate::i18n::tr!(
+                "models_page.another_download_of_this_language_is"
+            ));
+        }
         // Un llama-server d'un autre programme passe avant celui de voxbridge.
         if model == LocalModel::LlamaCpp
             && matches!(llama::foreign_server_now(), llama::Foreign::Usable(_))
@@ -733,16 +754,10 @@ impl VoxApp {
         if self.local_model_present(model) {
             return Fetch::Present;
         }
-        let busy_language = model.pocket_language().is_some_and(|language| {
-            self.local_models
-                .downloads
-                .keys()
-                .any(|m| m.pocket_language() == Some(language))
-        });
         Fetch::Absent {
             size: model.sizes().map(|(download, _)| download),
             blocked: model.unusable(),
-            busy: busy_language,
+            busy: self.local_models.shares_a_download(model),
             error: self.local_models.errors.get(&model).cloned(),
         }
     }
@@ -949,6 +964,33 @@ fn pocket_voice_serves(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La langue Pocket et ses voix partagent un dossier : rien ne s'y supprime
+    /// pendant un téléchargement, et sa fin efface le refus.
+    #[test]
+    fn neighbours_in_a_folder_wait_for_each_other() {
+        let language = LocalModel::PocketLanguage(Language::French);
+        let voice = LocalModel::PocketVoice(Language::French, voxbridge_pocket::VOICES[0]);
+        let other = LocalModel::PocketLanguage(Language::German);
+        let mut models = LocalModels::default();
+        let dl = Download {
+            rx: mpsc::channel().1,
+            cancel: Arc::default(),
+            progress: None,
+        };
+        models.downloads.insert(voice, dl);
+        assert!(models.shares_a_download(language));
+        // Le sien se montre autrement ; une autre langue a son dossier.
+        assert!(!models.shares_a_download(voice) && !models.shares_a_download(other));
+        for model in [language, voice, other] {
+            models.errors.insert(model, "refusé".into());
+        }
+        models.downloads.remove(&voice);
+        models.changed(voice);
+        let mut left: Vec<LocalModel> = models.errors.keys().copied().collect();
+        left.sort_by_key(|m| *m == other);
+        assert_eq!(left, [voice, other]);
+    }
 
     /// Un fil mort sans rien dire finit le téléchargement, en échec ; une fin
     /// normale ferme aussi son canal, sans devenir une erreur.

@@ -42,6 +42,7 @@ pub(crate) use hands_free::{longest_minutes, silence_seconds};
 pub use listeners::Listener;
 use listeners::{Hosted, Relays};
 use local::{LocalEngine, LocalUtterance};
+pub use presses::Update;
 use presses::{Cmd, Press, Waiting};
 
 /// Cadence de lecture du micro pendant l'appui.
@@ -167,6 +168,17 @@ impl DictationSettings {
                 .as_ref()
                 .is_some_and(|c| matches!(c.pick.engine, EngineId::Gemini(_)))
             || self.per_app.iter().any(|p| p.settings.uses_gemini())
+    }
+
+    /// Services dont l'écoute ou un relais envoie la clé.
+    pub fn key_services(&self) -> Vec<&str> {
+        let listeners = self.listen.iter().chain(&self.relays);
+        listeners
+            .filter_map(|l| match l {
+                Listener::Service(s) if !s.keyless => Some(s.id.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Passer à `next` recharge le moteur d'écoute (le relais qui le
@@ -367,8 +379,8 @@ impl Dictation {
     /// Nouveaux réglages ou nouvelle clé (appliqués après l'appui en cours) ;
     /// le moteur n'est rechargé que si l'écoute, ses relais, la langue, le
     /// mode ou la clé changent ([`DictationSettings::reloads`]).
-    pub fn update(&self, settings: DictationSettings, key: Option<String>) {
-        let _ = self.tx.send(Cmd::Update(Box::new(settings), key));
+    pub fn update(&self, update: Box<Update>) {
+        let _ = self.tx.send(Cmd::Update(update));
     }
 
     /// Un modèle a changé sur le disque : un moteur qui n'avait pas pu se
@@ -540,7 +552,12 @@ impl Worker {
     }
 
     /// Vrai si le moteur a été rechargé.
-    fn apply_update(&mut self, settings: DictationSettings, key: Option<String>) -> bool {
+    fn apply_update(&mut self, update: Update) -> bool {
+        let Update {
+            settings,
+            key,
+            reread,
+        } = update;
         let reload = self.settings.reloads(&settings) || key != self.key;
         if key != self.key {
             self.corrections_paused.clear();
@@ -556,9 +573,8 @@ impl Worker {
             self.primary = Primary::None("rechargement".into());
             self.relays = Relays::new(Vec::new());
             self.load();
-        } else {
-            // La clé d'un service a pu changer (l'interface envoie alors
-            // les mêmes réglages) : relue, sans recharger un moteur local.
+        } else if reread {
+            // Sans recharger un moteur local.
             if let Primary::Service(hosted) = &mut self.primary {
                 hosted.reread_key();
             }
@@ -582,8 +598,8 @@ impl Worker {
     /// Vrai si le moteur a été rechargé : du temps a passé.
     fn settle(&mut self, waiting: &mut Waiting) -> bool {
         let mut loaded = false;
-        if let Some((settings, key)) = waiting.settings.take() {
-            loaded = self.apply_update(settings, key);
+        if let Some(update) = waiting.update.take() {
+            loaded = self.apply_update(*update);
         }
         if std::mem::take(&mut waiting.models_changed) {
             loaded |= self.retry_loading();

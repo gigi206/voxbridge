@@ -693,7 +693,6 @@ characters_the_keyboard_layout_lacks_arent = "键盘布局中没有的字符不�
 not_in_this_language = "不支持此语言"
 unavailable_2 = "不可用"
 cant_correct_the_text_will_be = "{name} 无法纠正（{reason}）：文字将按识别结果写出。"
-cant_translate_here_the_text_will = "{name} 无法在此翻译：文字将不经翻译写出。"
 everything_is_ready = "一切就绪。"
 what_gnome_asks_for_once_before = "首次听写前，GNOME 需要的一次性设置。"
 shortcut_and_typing = "快捷键与输入"
@@ -744,6 +743,7 @@ before_translation = "翻译前：{original}"
 the_text_stays_in_the_language = "文字保持所说的语言。"
 the_text_is_written_as_recognised = "文字按识别结果写出。"
 off = "关闭"
+cant_translate_the_text_will_be = "{name} 无法翻译（{reason}）：文字将不经翻译写出。"
 
 [file_list]
 remove_from_the_list = "从列表中移除"

@@ -691,7 +691,6 @@ characters_the_keyboard_layout_lacks_arent = "Characters the keyboard layout lac
 not_in_this_language = "not in this language"
 unavailable_2 = "unavailable"
 cant_correct_the_text_will_be = "{name} can't correct ({reason}): the text will be written as recognized."
-cant_translate_here_the_text_will = "{name} can't translate here: the text will be written untranslated."
 everything_is_ready = "Everything is ready."
 what_gnome_asks_for_once_before = "What GNOME asks for once, before the first dictation."
 shortcut_and_typing = "Shortcut and typing"
@@ -742,6 +741,7 @@ before_translation = "Before translation: {original}"
 the_text_stays_in_the_language = "The text stays in the language spoken."
 the_text_is_written_as_recognised = "The text is written as recognized."
 off = "Off"
+cant_translate_the_text_will_be = "{name} can't translate ({reason}): the text will be written untranslated."
 
 [file_list]
 remove_from_the_list = "Remove from the list"
