@@ -201,7 +201,10 @@ pub(crate) fn run(
                 match translate(phrases.clone(), &to, cancel, &show) {
                     Ok((translated, why)) => {
                         phrases = translated;
-                        show(phrases.clone());
+                        // Arrêtée : ce qui en est traduit reste à l'écran.
+                        if !cancel.load(Ordering::Relaxed) {
+                            show(phrases.clone());
+                        }
                         failures.extend(why);
                     }
                     Err(why) => failures.push(why),
