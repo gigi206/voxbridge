@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::RangeInclusive;
 use std::os::unix::fs::FileExt as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -132,6 +133,12 @@ fn codecs() -> CodecRegistry {
     registry
 }
 
+/// Un appel à Symphonia, qui panique sur certains fichiers abîmés au lieu de
+/// rendre une erreur (une position au-delà de 2⁶³, dans un MP4).
+fn guarded<T>(call: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    catch_unwind(AssertUnwindSafe(call)).unwrap_or(Err(Error::DecodeError("fichier abîmé")))
+}
+
 /// Décode `path` en mono à `rate`. `block` reçoit le son au fur et à mesure,
 /// avec la part du fichier déjà lue (0 à 1) quand la durée est connue ; il
 /// renvoie `false` pour arrêter.
@@ -163,13 +170,9 @@ fn decode_within(
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    let mut format = symphonia::default::get_probe()
-        .probe(
-            &hint,
-            stream,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
+    let probe = symphonia::default::get_probe();
+    let (options, tags) = (FormatOptions::default(), MetadataOptions::default());
+    let mut format = guarded(|| probe.probe(&hint, stream, options, tags))
         .map_err(|e| ReadError::Unsupported(e.to_string()))?;
     let track = format
         .default_track(TrackType::Audio)
@@ -209,7 +212,7 @@ fn decode_within(
         whole,
     };
     loop {
-        let packet = match format.next_packet() {
+        let packet = match guarded(|| format.next_packet()) {
             Ok(Some(packet)) => packet,
             Ok(None) => break,
             // Un fichier interrompu s'arrête au dernier paquet entier. Écrit
@@ -232,16 +235,19 @@ fn decode_within(
         let at = clock
             .and_then(|c| c.calc_time(packet.pts))
             .map(|t| t.as_secs_f64());
-        let audio = match decoder.decode(&packet) {
-            Ok(audio) => audio,
+        interleaved.clear();
+        let spec = guarded(|| {
+            let audio = decoder.decode(&packet)?;
+            audio.copy_to_vec_interleaved(&mut interleaved);
+            let spec = audio.spec();
+            Ok((spec.rate(), spec.channels().count().max(1)))
+        });
+        let (spec_rate, channels) = match spec {
+            Ok(spec) => spec,
             // Un paquet abîmé se saute.
             Err(Error::IoError(_) | Error::DecodeError(_)) => continue,
             Err(e) => return Err(ReadError::Decode(e.to_string())),
         };
-        let spec_rate = audio.spec().rate();
-        let channels = audio.spec().channels().count().max(1);
-        interleaved.clear();
-        audio.copy_to_vec_interleaved(&mut interleaved);
         mono.clear();
         mono.extend(
             interleaved
@@ -384,7 +390,7 @@ mod tests {
     }
 
     /// MP4 au son brut (8 kHz, mono), son index en tête : `tenths` paquets
-    /// d'un dixième de seconde.
+    /// d'un dixième de seconde, en deux moitiés.
     fn mp4(tenths: u32) -> Vec<u8> {
         /// Boîte : sa taille, son nom, ses contenus.
         fn atom(name: &[u8; 4], content: &[&[u8]]) -> Vec<u8> {
@@ -410,9 +416,9 @@ mod tests {
                 &[
                     &atom(b"stsd", &[&words(&[0, 1]), &atom(b"sowt", &[&sound])]),
                     &atom(b"stts", &[&words(&[0, 1, tenths, frames])]),
-                    &atom(b"stsc", &[&words(&[0, 1, 1, tenths, 1])]),
+                    &atom(b"stsc", &[&words(&[0, 1, 1, tenths / 2, 1])]),
                     &atom(b"stsz", &[&words(&[0, frames * 2, tenths])]),
-                    &atom(b"stco", &[&words(&[0, 1, data_at])]),
+                    &atom(b"co64", &[&words(&[0, 2, 0, data_at, 0, data_at + long])]),
                 ],
             );
             let handler = [&words(&[0, 0])[..], b"soun", &[0; 13]].concat();
@@ -507,6 +513,47 @@ mod tests {
         let got = decode(&path, 8_000, &mut |_, _| true);
         std::fs::remove_file(path).unwrap();
         assert!(!got.unwrap().whole);
+    }
+
+    /// AIFF, le son sans perte des Mac.
+    #[test]
+    fn an_aiff_is_read() {
+        let chunk = |name: &[u8], content: Vec<u8>| {
+            [name, &(content.len() as u32).to_be_bytes(), &content].concat()
+        };
+        // Mono, 8 000 échantillons de 16 bits, 8 000 Hz (flottant de 80 bits).
+        let rate = [0x40, 0x0B, 0xFA, 0, 0, 0, 0, 0, 0, 0];
+        let common = [&[0, 1, 0, 0, 0x1F, 0x40, 0, 16][..], &rate].concat();
+        let sound = [vec![0; 8], [0x20, 0].repeat(8_000)].concat();
+        let content = [
+            b"AIFF".to_vec(),
+            chunk(b"COMM", common),
+            chunk(b"SSND", sound),
+        ]
+        .concat();
+        let (got, samples) = decoded("aiff", &chunk(b"FORM", content));
+        assert!(got.whole && (got.seconds - 1.0).abs() < 0.01, "{got:?}");
+        assert!(samples.iter().all(|s| (s - 0.25).abs() < 0.01));
+    }
+
+    /// Une position absurde arrête net la bibliothèque : ce qui précède est
+    /// gardé, et le fichier est dit abîmé.
+    #[test]
+    fn a_library_that_gives_up_is_a_damaged_file() {
+        let whole = mp4(40);
+        let index = whole.windows(4).position(|w| w == b"co64").unwrap() + 12;
+        let astray = |half: usize| {
+            let mut bytes = whole.clone();
+            bytes[index + half * 8] = 0xFF;
+            bytes
+        };
+        let (got, _) = decoded("seconde-moitié", &astray(1));
+        assert!(!got.whole && (got.seconds - 2.0).abs() < 0.1, "{got:?}");
+        let path = std::env::temp_dir().join(format!("voxbridge-egare-{}", std::process::id()));
+        std::fs::write(&path, astray(0)).unwrap();
+        let got = decode(&path, 8_000, &mut |_, _| true);
+        std::fs::remove_file(path).unwrap();
+        assert!(matches!(got, Err(ReadError::Decode(_))), "{got:?}");
     }
 
     /// Un MP4 se dit coupé d'après ses boîtes, fragments compris ; ce qui suit
