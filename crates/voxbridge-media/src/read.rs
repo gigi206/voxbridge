@@ -4,13 +4,15 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::ops::RangeInclusive;
+use std::os::unix::fs::FileExt as _;
 use std::path::Path;
 
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::well_known::{FORMAT_ID_ISOMP4, FORMAT_ID_MKV, FORMAT_ID_WAVE};
+use symphonia::core::formats::well_known::{FORMAT_ID_MKV, FORMAT_ID_WAVE};
 use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
@@ -24,8 +26,9 @@ const MAX_HOURS: u64 = 12;
 /// horloges suffit à le faire croire.
 const GAP: f64 = 0.5;
 /// Octets de son annoncés par un WAV écrit dans un tube (`0x7FFF_F000` chez
-/// SoX) : l'outil ne peut pas revenir écrire sa vraie taille.
-const PIPED_WAV: u64 = 0x7FFF_0000;
+/// SoX, 2 Gio chez d'autres) : l'outil ne peut pas revenir écrire sa vraie
+/// taille.
+const PIPED_WAV: RangeInclusive<u64> = 0x7FFF_0000..=0x8000_0000;
 
 /// Son décodé.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,8 +62,41 @@ pub enum ReadError {
     TooLong(u64),
 }
 
+/// Un MP4 coupé : une boîte de son ou d'index y finirait après le fichier.
+fn is_cut_mp4(file: &File) -> std::io::Result<bool> {
+    let len = file.metadata()?.len();
+    let mut at = 0;
+    while at + 8 <= len {
+        let mut head = [0; 8];
+        file.read_exact_at(&mut head, at)?;
+        let [a, b, c, d, name @ ..] = head;
+        if at == 0 && !matches!(&name, b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free") {
+            return Ok(false);
+        }
+        let size = match u32::from_be_bytes([a, b, c, d]) {
+            // Jusqu'à la fin du fichier.
+            0 => return Ok(false),
+            1 if at + 16 <= len => {
+                let mut long = [0; 8];
+                file.read_exact_at(&mut long, at + 8)?;
+                u64::from_be_bytes(long)
+            }
+            size => u64::from(size),
+        };
+        if size < 8 {
+            return Ok(false);
+        }
+        if size > len - at {
+            return Ok(matches!(&name, b"moov" | b"moof" | b"mdat"));
+        }
+        at += size;
+    }
+    Ok(false)
+}
+
 /// Fichier dont la fin n'est pas dite. Un MP4 coupé annonce plus de son qu'il
-/// n'en reste : Symphonia, qui connaît sa taille, écarte alors tout son.
+/// n'en reste : Symphonia, qui connaît sa taille, écarte alors tout son (celui
+/// du dernier fragment, s'il est écrit par fragments).
 struct OpenEnded(File);
 
 impl Read for OpenEnded {
@@ -104,19 +140,19 @@ pub fn decode(
     rate: u32,
     block: &mut dyn FnMut(&[f32], Option<f32>) -> bool,
 ) -> Result<Decoded, ReadError> {
-    decode_within(path, false, rate, MAX_HOURS * 3600, block)
+    decode_within(path, rate, MAX_HOURS * 3600, block)
 }
 
-/// [`decode`] pour au plus `max_seconds` secondes de son ; `cut` : un MP4
-/// coupé, à lire tant qu'il en vient.
+/// [`decode`] pour au plus `max_seconds` secondes de son.
 fn decode_within(
     path: &Path,
-    cut: bool,
     rate: u32,
     max_seconds: u64,
     block: &mut dyn FnMut(&[f32], Option<f32>) -> bool,
 ) -> Result<Decoded, ReadError> {
     let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let cut = is_cut_mp4(&file)?;
     let source: Box<dyn MediaSource> = if cut {
         Box::new(OpenEnded(file))
     } else {
@@ -151,9 +187,10 @@ fn decode_within(
     // Sans taille dite : des flottants de 32 bits.
     let frame = params.bits_per_sample.unwrap_or(32) / 8
         * params.channels.as_ref().map_or(0, |c| c.count()) as u32;
-    let total = track
-        .num_frames
-        .filter(|frames| kind != FORMAT_ID_WAVE || frames * u64::from(frame) < PIPED_WAV);
+    let total = track.num_frames.filter(|frames| {
+        let bytes = frames * u64::from(frame);
+        kind != FORMAT_ID_WAVE || !PIPED_WAV.contains(&bytes) || bytes < size
+    });
     let source_rate = params.sample_rate;
     // Heure de chaque paquet : en Matroska et WebM (visio, navigateur), un
     // micro coupé laisse un trou que rien d'autre ne dit.
@@ -181,9 +218,6 @@ fn decode_within(
             Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 whole = !cut && total.is_none_or(|t| read >= t);
                 break;
-            }
-            Err(Error::DecodeError(_)) if made == 0 && !cut && kind == FORMAT_ID_ISOMP4 => {
-                return decode_within(path, true, rate, max_seconds, block);
             }
             // Abîmé plus loin : ce qui est déjà lu vaut mieux que rien.
             Err(Error::DecodeError(_)) if made > 0 => {
@@ -456,18 +490,44 @@ mod tests {
         assert!(!got.unwrap().whole);
     }
 
-    /// WAV sorti d'un tube : sa taille n'annonce rien, il ne manque rien.
+    /// Un MP4 se dit coupé d'après ses boîtes, fragments compris ; ce qui suit
+    /// la dernière n'en est pas une.
+    #[test]
+    fn a_cut_mp4_is_known_by_its_boxes() {
+        let atom = |name: &[u8; 4], len: u32| {
+            let head = [(len + 8).to_be_bytes(), *name].concat();
+            [head, vec![0xFF; len as usize]].concat()
+        };
+        let parts = [(b"ftyp", 16), (b"moov", 40), (b"moof", 24), (b"mdat", 90)];
+        let bytes = parts.map(|(name, len)| atom(name, len)).concat();
+        let path = std::env::temp_dir().join(format!("voxbridge-boîtes-{}", std::process::id()));
+        let cut = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            is_cut_mp4(&File::open(&path).unwrap()).unwrap()
+        };
+        assert!(!cut(&bytes));
+        assert!(cut(&bytes[..bytes.len() - 50]));
+        assert!(!cut(&[&bytes[..], &[0xFF; 30]].concat()));
+        assert!(!cut(b"RIFF\xFF\xFF\xFF\x7FWAVEfmt "));
+        assert!(!cut(b""));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// WAV sorti d'un tube : sa taille n'annonce rien, il ne manque rien. Plus
+    /// gros que ce que les outils y écrivent, il est coupé.
     #[test]
     fn a_wav_written_to_a_pipe_is_whole() {
         let path = wav("tube", 8_000, 16_000);
         let mut bytes = std::fs::read(&path).unwrap();
-        bytes[4..8].copy_from_slice(&0x7FFF_F024_u32.to_le_bytes());
-        bytes[40..44].copy_from_slice(&0x7FFF_F000_u32.to_le_bytes());
-        std::fs::write(&path, &bytes).unwrap();
-        let got = decode(&path, 8_000, &mut |_, _| true);
+        for (size, whole) in [(0x7FFF_F000_u32, true), (0x9000_0000, false)] {
+            bytes[4..8].copy_from_slice(&(size + 36).to_le_bytes());
+            bytes[40..44].copy_from_slice(&size.to_le_bytes());
+            std::fs::write(&path, &bytes).unwrap();
+            let got = decode(&path, 8_000, &mut |_, _| true).unwrap();
+            assert_eq!(got.whole, whole, "{size:x}");
+            assert!((got.seconds - 2.0).abs() < 0.1, "{got:?}");
+        }
         std::fs::remove_file(path).unwrap();
-        let got = got.unwrap();
-        assert!(got.whole && (got.seconds - 2.0).abs() < 0.1, "{got:?}");
     }
 
     #[test]
@@ -489,9 +549,9 @@ mod tests {
     #[test]
     fn too_long_a_sound_is_an_error_not_a_cut() {
         let path = wav("long", 8_000, 8_000 * 3);
-        let got = decode_within(&path, false, 8_000, 2, &mut |_, _| true);
+        let got = decode_within(&path, 8_000, 2, &mut |_, _| true);
         assert!(matches!(got, Err(ReadError::TooLong(0))), "{got:?}");
-        assert!(decode_within(&path, false, 8_000, 3, &mut |_, _| true).is_ok());
+        assert!(decode_within(&path, 8_000, 3, &mut |_, _| true).is_ok());
         std::fs::remove_file(path).unwrap();
     }
 }
