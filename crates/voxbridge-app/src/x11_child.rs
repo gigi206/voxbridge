@@ -11,8 +11,12 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use eframe::egui::{self, X11WindowType};
+use eframe::egui::{self, Pos2, Rect, Vec2, ViewportCommand, X11WindowType};
 use voxbridge_core::i18n::{Ui, io_reason};
+
+use x11rb::connection::Connection as _;
+use x11rb::protocol::randr::{ConnectionExt as _, MonitorInfo, NotifyMask};
+use x11rb::rust_connection::RustConnection;
 
 use crate::theme;
 
@@ -102,7 +106,94 @@ pub fn window(title: &str, size: [f32; 2]) -> eframe::NativeOptions {
             .with_active(false)
             .with_always_on_top()
             .with_taskbar(false),
+        // Sans attendre l'écran : hors de lui, XWayland ne rend la main qu'une
+        // fois par seconde, et l'ordre de paraître attendait jusqu'à 2 s
+        // (mesuré ; 15 ms ainsi).
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: false,
+            ..Default::default()
+        },
         ..Default::default()
+    }
+}
+
+/// L'écran principal, où se placent les fenêtres d'appoint. Suivi : un écran
+/// se branche, se débranche, change de résolution pendant qu'elles tournent.
+pub struct Screen {
+    /// Connexion au serveur X et fenêtre racine.
+    x: Option<(RustConnection, u32)>,
+    /// En pixels.
+    area: Option<Rect>,
+}
+
+impl Screen {
+    pub fn watch() -> Self {
+        let watch = || -> Result<(RustConnection, u32)> {
+            let (x, screen) = x11rb::connect(None)?;
+            let root = x.setup().roots[screen].root;
+            // `RRGetMonitors` demande la version 1.5.
+            x.randr_query_version(1, 5)?.reply()?;
+            let changes =
+                NotifyMask::SCREEN_CHANGE | NotifyMask::CRTC_CHANGE | NotifyMask::OUTPUT_CHANGE;
+            x.randr_select_input(root, changes)?.check()?;
+            Ok((x, root))
+        };
+        let x = watch()
+            .map_err(|e| eprintln!("voxbridge : écrans non suivis ({e})"))
+            .ok();
+        Self { x, area: None }
+    }
+
+    /// Sa place et sa taille, en points ; `None` : pas encore connues.
+    pub fn area(&mut self, ctx: &egui::Context) -> Option<Rect> {
+        if let Some((x, root)) = &self.x {
+            let mut changed = self.area.is_none();
+            while let Ok(Some(_)) = x.poll_for_event() {
+                changed = true;
+            }
+            if changed {
+                let monitors = x.randr_get_monitors(*root, true).ok();
+                let monitors = monitors.and_then(|asked| asked.reply().ok());
+                // Plus aucun écran, le temps d'un changement : l'ancien reste.
+                self.area = monitors
+                    .and_then(|reply| main_area(&reply.monitors))
+                    .or(self.area);
+            }
+        }
+        match self.area {
+            Some(area) => Some(area / ctx.pixels_per_point()),
+            // Sans RandR : la taille de l'écran où s'est ouverte la fenêtre.
+            None => {
+                let size = ctx.input(|i| i.viewport().monitor_size)?;
+                Some(Rect::from_min_size(Pos2::ZERO, size))
+            }
+        }
+    }
+}
+
+/// L'écran principal ; à défaut, le premier.
+fn main_area(monitors: &[MonitorInfo]) -> Option<Rect> {
+    let main = monitors.iter().find(|m| m.primary).or(monitors.first())?;
+    Some(Rect::from_min_size(
+        Pos2::new(f32::from(main.x), f32::from(main.y)),
+        Vec2::new(f32::from(main.width), f32::from(main.height)),
+    ))
+}
+
+/// Place d'une fenêtre d'appoint cachée : hors de l'écran, en plus de ne rien
+/// dessiner (au cas où la transparence manquerait).
+const AWAY: Pos2 = Pos2::new(-4000.0, -4000.0);
+
+/// Met la fenêtre à sa place, ou hors de l'écran quand elle ne montre rien.
+#[derive(Default)]
+pub struct Place(Option<Pos2>);
+
+impl Place {
+    pub fn set(&mut self, ctx: &egui::Context, shown_at: Option<Pos2>) {
+        let at = shown_at.unwrap_or(AWAY);
+        if self.0.replace(at) != Some(at) {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
+        }
     }
 }
 
@@ -169,6 +260,28 @@ impl Drop for X11Child {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deux écrans côte à côte : la place compte celle de l'écran principal.
+    #[test]
+    fn the_main_screen_may_not_start_at_the_origin() {
+        let monitor = |primary, x, width| MonitorInfo {
+            name: 0,
+            primary,
+            automatic: true,
+            x,
+            y: 0,
+            width,
+            height: 1080,
+            width_in_millimeters: 0,
+            height_in_millimeters: 0,
+            outputs: Vec::new(),
+        };
+        let area = |monitors: &[MonitorInfo]| main_area(monitors).map(|r| (r.left(), r.width()));
+        let both = [monitor(false, 0, 1920), monitor(true, 1920, 2560)];
+        assert_eq!(area(&both), Some((1920.0, 2560.0)));
+        assert_eq!(area(&both[..1]), Some((0.0, 1920.0)));
+        assert_eq!(area(&[]), None);
+    }
 
     #[test]
     fn the_language_order_survives_the_pipe() {

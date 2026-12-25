@@ -18,7 +18,7 @@ use eframe::egui::{
 
 use crate::i18n::tr;
 use crate::theme;
-use crate::x11_child::{self, X11Child};
+use crate::x11_child::{self, Place, Screen, X11Child};
 
 const W: f32 = 220.0;
 const H: f32 = 52.0;
@@ -115,15 +115,9 @@ struct Bubble {
     show: Show,
     levels: Vec<f32>,
     start: Instant,
-    /// Position à l'écran (bas, au centre), connue à la première image.
-    home: Option<Pos2>,
-    /// La fenêtre est à sa place (sinon hors de l'écran).
-    shown: bool,
+    screen: Screen,
+    place: Place,
 }
-
-/// Position de la bulle cachée : hors de l'écran, en plus de ne rien
-/// dessiner (au cas où la transparence manquerait).
-const AWAY: Pos2 = Pos2::new(-4000.0, -4000.0);
 
 impl Bubble {
     fn apply(&mut self, order: Order) {
@@ -250,22 +244,15 @@ impl eframe::App for Bubble {
         {
             self.show = Show::Hidden;
         }
-        if self.home.is_none()
-            && let Some(m) = ctx.input(|i| i.viewport().monitor_size)
-        {
-            self.home = Some(Pos2::new((m.x - W) / 2.0, m.y - H - BOTTOM));
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(AWAY));
-        }
         let visible = self.show != Show::Hidden;
-        if visible != self.shown
-            && let Some(home) = self.home
-        {
-            let pos = if visible { home } else { AWAY };
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
-            self.shown = visible;
-        }
+        // En bas de l'écran, au centre.
+        let home = self
+            .screen
+            .area(&ctx)
+            .map(|s| Pos2::new(s.center().x - W / 2.0, s.bottom() - H - BOTTOM));
+        self.place.set(&ctx, home.filter(|_| visible));
         // Cachée : rien n'est dessiné (fenêtre transparente, clics traversants).
-        if self.show != Show::Hidden {
+        if visible {
             self.draw(ui);
             ctx.request_repaint_after(Duration::from_millis(33));
         }
@@ -291,8 +278,8 @@ pub fn run() -> Result<()> {
                 show: Show::Hidden,
                 levels: Vec::new(),
                 start: Instant::now(),
-                home: None,
-                shown: false,
+                screen: Screen::watch(),
+                place: Place::default(),
             }))
         }),
     )

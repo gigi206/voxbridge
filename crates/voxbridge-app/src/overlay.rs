@@ -34,7 +34,7 @@ use voxbridge_core::sync::LockExt as _;
 use crate::dev_shot::DevShot;
 use crate::i18n::{tr, unspaced};
 use crate::theme;
-use crate::x11_child::{self, X11Child};
+use crate::x11_child::{self, Place, Screen, X11Child};
 
 // Mesures à la taille moyenne ([`Geometry`] les met à l'échelle).
 const W: f32 = 1100.0;
@@ -358,9 +358,6 @@ impl SharedOverlay {
     }
 }
 
-/// Position cachée : hors de l'écran, en plus de ne rien dessiner.
-const AWAY: Pos2 = Pos2::new(-4000.0, -4000.0);
-
 /// Mesures pour une taille et un bord de l'écran : en bas, la réponse est
 /// au-dessus des sous-titres ; en haut, en dessous (les sous-titres restent
 /// contre le bord).
@@ -416,16 +413,16 @@ impl Geometry {
         }
     }
 
-    /// Largeur de la fenêtre sur un écran de `monitor` (rétrécie s'il est
-    /// étroit) et sa place : centrée contre le bord choisi.
-    fn place(self, monitor: Vec2) -> (f32, Pos2) {
-        let width = self.width().min(monitor.x - 40.0).max(200.0);
+    /// Largeur de la fenêtre sur cet écran (rétrécie s'il est étroit) et sa
+    /// place : centrée contre le bord choisi.
+    fn place(self, screen: Rect) -> (f32, Pos2) {
+        let width = self.width().min(screen.width() - 40.0).max(200.0);
         let y = if self.top {
-            TOP
+            screen.top() + TOP
         } else {
-            monitor.y - self.win_h() - BOTTOM
+            screen.bottom() - self.win_h() - BOTTOM
         };
-        (width, Pos2::new((monitor.x - width) / 2.0, y))
+        (width, Pos2::new(screen.center().x - width / 2.0, y))
     }
 }
 
@@ -447,11 +444,10 @@ struct Overlay {
     /// Dernier changement des sous-titres.
     changed: Instant,
     answer: Option<Answer>,
-    /// Position à l'écran (au centre du bord choisi), connue à la première
-    /// image et après un changement de réglages.
-    home: Option<Pos2>,
-    shown: bool,
-    width: f32,
+    screen: Screen,
+    place: Place,
+    /// Taille donnée à la fenêtre.
+    size: Vec2,
     screenshot: Option<DevShot>,
 }
 
@@ -638,7 +634,7 @@ impl Overlay {
         let painter = ui.painter();
         let geo = self.geo;
         let pad = geo.pad();
-        let width = self.width - 2.0 * pad.x;
+        let width = self.size.x - 2.0 * pad.x;
         let mut title = LayoutJob::default();
         title.append(
             tr!("common.assistant"),
@@ -669,7 +665,7 @@ impl Overlay {
         let size = text + 2.0 * pad;
         let frame = Rect::from_min_size(
             Pos2::new(
-                (self.width - size.x) / 2.0,
+                (self.size.x - size.x) / 2.0,
                 geo.answer_top(size.y, self.heard_seen),
             ),
             size,
@@ -698,7 +694,7 @@ impl Overlay {
         let painter = ui.painter();
         let geo = self.geo;
         let pad = geo.pad();
-        let width = self.width - 2.0 * pad.x;
+        let width = self.size.x - 2.0 * pad.x;
         let Some((newest, older)) = self.lines.split_last() else {
             return;
         };
@@ -753,7 +749,7 @@ impl Overlay {
         // Cadre contre le bord de l'écran, centré, à la taille du texte.
         let size = text + 2.0 * pad;
         let frame = Rect::from_min_size(
-            Pos2::new((self.width - size.x) / 2.0, geo.lines_top(size.y)),
+            Pos2::new((self.size.x - size.x) / 2.0, geo.lines_top(size.y)),
             size,
         );
         painter.rect_filled(
@@ -765,7 +761,7 @@ impl Overlay {
         for (g, above) in galleys {
             y += above;
             let h = g.size().y;
-            painter.galley(Pos2::new(self.width / 2.0, y), g, theme::col::text());
+            painter.galley(Pos2::new(self.size.x / 2.0, y), g, theme::col::text());
             y += h;
         }
     }
@@ -787,15 +783,7 @@ impl eframe::App for Overlay {
         loop {
             match self.rx.try_recv() {
                 Ok(Msg::Order(order)) => self.apply(order),
-                Ok(Msg::Look(look)) => {
-                    let geo = Geometry::of(look);
-                    if geo != self.geo {
-                        // Replacée à l'image suivante, à sa nouvelle taille.
-                        self.geo = geo;
-                        self.home = None;
-                        self.shown = false;
-                    }
-                }
+                Ok(Msg::Look(look)) => self.geo = Geometry::of(look),
                 // Entrée fermée : la session s'est arrêtée.
                 Ok(Msg::End) | Err(mpsc::TryRecvError::Disconnected) => {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -804,26 +792,17 @@ impl eframe::App for Overlay {
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
-        if self.home.is_none()
-            && let Some(m) = ctx.input(|i| i.viewport().monitor_size)
-        {
-            let (width, home) = self.geo.place(m);
-            self.width = width;
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
-                width,
-                self.geo.win_h(),
-            )));
-            self.home = Some(home);
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(AWAY));
-        }
         let visible = self.visible();
-        if visible != self.shown
-            && let Some(home) = self.home
-        {
-            let pos = if visible { home } else { AWAY };
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
-            self.shown = visible;
+        let placed = self.screen.area(&ctx).map(|screen| self.geo.place(screen));
+        if let Some((width, _)) = placed {
+            let size = Vec2::new(width, self.geo.win_h());
+            if size != self.size {
+                self.size = size;
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            }
         }
+        let home = placed.map(|(_, home)| home);
+        self.place.set(&ctx, home.filter(|_| visible));
         if visible {
             self.draw(ui);
         }
@@ -907,9 +886,9 @@ pub fn run() -> Result<()> {
                 heard_seen: false,
                 changed: Instant::now(),
                 answer: None,
-                home: None,
-                shown: false,
-                width: geo.width(),
+                screen: Screen::watch(),
+                place: Place::default(),
+                size: Vec2::new(geo.width(), geo.win_h()),
                 screenshot: DevShot::from_env("VOXBRIDGE_OVERLAY_SCREENSHOT"),
             }))
         }),
@@ -927,15 +906,16 @@ mod tests {
         const SIZES: [OverlaySize; 3] =
             [OverlaySize::Small, OverlaySize::Medium, OverlaySize::Large];
         let close = |a: f32, b: f32| (a - b).abs() < 0.01;
-        let monitor = Vec2::new(1920.0, 1080.0);
+        // Écran principal à droite d'un autre.
+        let screen = Rect::from_min_size(Pos2::new(1280.0, 200.0), Vec2::new(1920.0, 1080.0));
         for size in SIZES {
             let bottom = Geometry::of(OverlayLook {
                 size,
                 position: OverlayPosition::Bottom,
             });
-            let (width, home) = bottom.place(monitor);
-            assert!(close(home.y + bottom.win_h() + BOTTOM, monitor.y));
-            assert!(close(2.0 * home.x + width, monitor.x));
+            let (width, home) = bottom.place(screen);
+            assert!(close(home.y + bottom.win_h() + BOTTOM, screen.bottom()));
+            assert!(close(home.x + width / 2.0, screen.center().x));
             // Sous-titres contre le bas de la fenêtre, réponse au-dessus.
             assert!(close(bottom.lines_top(50.0) + 50.0, bottom.win_h()));
             let answer = ANSWER_H * bottom.k;
@@ -945,7 +925,7 @@ mod tests {
                 size,
                 position: OverlayPosition::Top,
             });
-            assert!(close(top.place(monitor).1.y, TOP));
+            assert!(close(top.place(screen).1.y, screen.top() + TOP));
             // Sous-titres contre le haut, réponse en dessous.
             assert!(close(top.lines_top(50.0), 0.0));
             assert!(close(top.answer_top(answer, true) + answer, top.win_h()));
@@ -964,7 +944,8 @@ mod tests {
             size: OverlaySize::Large,
             position: OverlayPosition::Bottom,
         });
-        assert!(close(large.place(Vec2::new(1280.0, 800.0)).0, 1240.0));
+        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        assert!(close(large.place(narrow).0, 1240.0));
     }
 
     #[test]
