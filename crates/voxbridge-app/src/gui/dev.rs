@@ -130,10 +130,9 @@ fn keys_from_env() -> Vec<(Instant, egui::Event)> {
         let Some((secs, keys)) = part.split_once(':') else {
             continue;
         };
-        let Ok(secs) = secs.trim().parse::<f64>() else {
+        let Some(at) = after(start, secs) else {
             continue;
         };
-        let at = start + Duration::from_secs_f64(secs);
         for (i, token) in keys.split(',').enumerate() {
             // Une image par touche : la liste voit chacune.
             let at = at + Duration::from_millis(60 * i as u64);
@@ -218,8 +217,11 @@ fn keys_from_env() -> Vec<(Instant, egui::Event)> {
 
 /// Une heure, `name` secondes après le lancement.
 fn after_launch(name: &str) -> Option<Instant> {
-    std::env::var(name)
-        .ok()
-        .and_then(|s| s.parse::<f64>().ok())
-        .map(|s| Instant::now() + Duration::from_secs_f64(s))
+    after(Instant::now(), &std::env::var(name).ok()?)
+}
+
+/// `secs` secondes après `start` ; rien si ce n'est pas une durée.
+pub(super) fn after(start: Instant, secs: &str) -> Option<Instant> {
+    let secs = Duration::try_from_secs_f64(secs.trim().parse().ok()?).ok()?;
+    start.checked_add(secs)
 }

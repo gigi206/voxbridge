@@ -102,12 +102,8 @@ impl Default for DictationUi {
 fn dev_trial() -> Option<(Instant, Instant)> {
     let value = std::env::var("VOXBRIDGE_TRIAL").ok()?;
     let (from, to) = value.split_once(':')?;
-    let at = |s: &str| {
-        s.parse::<f64>()
-            .ok()
-            .map(|s| Instant::now() + Duration::from_secs_f64(s))
-    };
-    Some((at(from)?, at(to)?))
+    let now = Instant::now();
+    Some((super::dev::after(now, from)?, super::dev::after(now, to)?))
 }
 
 impl DictationUi {

@@ -376,7 +376,8 @@ pub fn run_cli(
         Some(access),
     );
     let stop = stop_flag()?;
-    let deadline = duration.map(|d| Instant::now() + Duration::from_secs(d));
+    // Au-delà de ce que l'horloge sait compter : pas de fin.
+    let deadline = duration.and_then(|d| Instant::now().checked_add(Duration::from_secs(d)));
     let mut monitor = Monitor::new();
     monitor.print_origin();
     let mut stats: Option<FlowStats> = None;

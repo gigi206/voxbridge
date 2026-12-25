@@ -300,6 +300,9 @@ enum Runner {
 }
 
 fn subtitles(args: &TranscribeArgs) -> Result<()> {
+    if !(0.0..=3600.0).contains(&args.gap) {
+        bail!("--gap : entre 0 et 3600 s");
+    }
     // 0,5 s de silence, puis chaque fichier suivi de `gap` s.
     let mut audio = vec![0.0f32; STT_RATE as usize / 2];
     let mut clips = Vec::new();
