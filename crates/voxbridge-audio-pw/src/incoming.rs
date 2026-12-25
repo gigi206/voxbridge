@@ -25,9 +25,10 @@ use voxbridge_core::mix::{self, CaptureMethod, Ducker, DuckerTiming};
 use voxbridge_core::playout::{PlayoutBuffer, PlayoutConfig};
 
 use crate::app_capture::{DirectLinks, app_streams, capture_node};
+use crate::graph::{NodeInfo, PortInfo};
 use crate::mic::CaptureStats;
 use crate::streams::{self, Flow};
-use crate::thread::{AudioError, Keepalive, NodeInfo};
+use crate::thread::{AudioError, Keepalive};
 use crate::virtual_mic::PlayoutCounters;
 
 /// Null sink privé de la méthode M1 (nom ASCII : `pactl -f json` refuse le reste).
@@ -82,14 +83,6 @@ impl IncomingStats {
     pub fn duck_gain(&self) -> f32 {
         f32::from_bits(self.duck_gain.load(Ordering::Relaxed))
     }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PortInfo {
-    pub node: u32,
-    pub output: bool,
-    pub monitor: bool,
-    pub channel: String,
 }
 
 /// Session active, réagit aux changements du graphe (flux de l'appli qui

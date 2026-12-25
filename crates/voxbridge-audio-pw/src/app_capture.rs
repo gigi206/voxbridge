@@ -13,10 +13,10 @@ use pw::properties::properties;
 use pw::spa;
 use voxbridge_core::config::OWN_APP_NAME;
 
-use crate::incoming::PortInfo;
+use crate::graph::{NodeInfo, PortInfo};
 use crate::mic::CaptureStats;
 use crate::streams::{self, Flow};
-use crate::thread::{AudioError, Keepalive, NodeInfo};
+use crate::thread::{AudioError, Keepalive};
 
 /// Début du nom des nœuds de capture des écoutes (suivi de leur numéro).
 const SUBTITLE_CAPTURE_NODE: &str = "voxbridge_subtitle_capture";

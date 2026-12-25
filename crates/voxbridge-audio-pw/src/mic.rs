@@ -111,7 +111,7 @@ pub(crate) fn start(
     core: &pw::core::CoreRc,
     node_name: &str,
     target: &str,
-    target_id: Option<u32>,
+    target_id: u32,
     rate: u32,
     producer: rtrb::Producer<f32>,
 ) -> Result<(MicCapture, Arc<CaptureStats>), AudioError> {
@@ -150,7 +150,7 @@ pub(crate) fn start(
             flow: Flow::new(stream, listener),
             rate,
             target: target.to_owned(),
-            target_id,
+            target_id: Some(target_id),
             retry_at: None,
             stats: stats.clone(),
         },
