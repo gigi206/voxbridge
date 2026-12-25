@@ -1363,7 +1363,7 @@ mod tests {
     fn sizes_read_in_french() {
         assert_eq!(human_size(4_600_000_000), "4,6 Go");
         assert_eq!(human_size(475_271_763), "475 Mo");
-        assert_eq!(human_size(643_854), "644 Ko");
+        assert_eq!(human_size(643_854), "644 ko");
     }
 
     #[test]

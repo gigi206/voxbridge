@@ -642,8 +642,12 @@ impl VoxApp {
                 ui.add_space(10.0);
                 let text = match (*n, self.analysis.cancelled) {
                     (0, true) => tr!("analysis.analysis_cancelled_nothing_was_written").to_owned(),
+                    (1, true) => {
+                        tr!("analysis.analysis_cancelled_1_sentence_written_before").to_owned()
+                    }
                     (n, true) => tr!("analysis.analysis_cancelled_sentences_written_before"),
                     (0, false) => tr!("analysis.no_speech_found_in_these_files").to_owned(),
+                    (1, false) => tr!("analysis.analysis_done_1_sentence").to_owned(),
                     (n, false) => tr!("analysis.analysis_done_sentences"),
                 };
                 let (icon, color) = if self.analysis.cancelled {
