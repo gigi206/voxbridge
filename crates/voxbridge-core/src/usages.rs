@@ -893,6 +893,12 @@ pub fn online_among(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::GeminiFamily;
+    use crate::config::LocalAsr;
+    use crate::config::{
+        AssistantConfig, DEFAULT_TRANSCRIBE_MODEL, DictationConfig, DictationEngine, ReaderEngine,
+        TriageProtocol,
+    };
 
     /// Ce qu'envoie un travail lancé s'ajoute à ce qu'enverraient les choix.
     #[test]
@@ -909,12 +915,6 @@ mod tests {
         let both = online(&["a.fr"], &["Google"]).and(&sent);
         assert_eq!(both, online(&["a.fr", "Google"], &["b.fr"]));
     }
-    use crate::catalog::GeminiFamily;
-    use crate::config::LocalAsr;
-    use crate::config::{
-        AssistantConfig, DEFAULT_TRANSCRIBE_MODEL, DictationConfig, DictationEngine, ReaderEngine,
-        TriageProtocol,
-    };
 
     impl DictationEngine {
         /// Moteur local correspondant (aucun pour Gemini).

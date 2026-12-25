@@ -16,7 +16,7 @@ use super::shell::Page;
 use super::subtitles::{HistoryView, Line, PartialLine, Phase, VoiceView};
 use super::{VoxApp, languages};
 use crate::gpu;
-use crate::i18n::tr;
+use crate::i18n::{colon, tr};
 use crate::icons;
 use crate::kit::{self, Button};
 use crate::seance::lock_transcript;
@@ -204,10 +204,11 @@ impl VoxApp {
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
+                    let line = ui.available_width();
                     let shown = tiles.iter().filter(|t| t.kind != TileKind::Output);
                     for (n, tile) in shown.enumerate() {
                         // Flèche, icône et nom d'un bloc : passent à la ligne
-                        // ensemble.
+                        // ensemble ; plus long qu'une ligne, le nom est coupé.
                         let mut item = egui::text::LayoutJob::default();
                         let format = |size, color| egui::TextFormat {
                             font_id: regular(size),
@@ -221,8 +222,14 @@ impl VoxApp {
                         let gap = if n > 0 { 6.0 } else { 0.0 };
                         item.append(tile.icon, gap, format(13.5, p.faint));
                         item.append(&tile.name, 6.0, format(13.5, p.sub));
-                        ui.add(egui::Label::new(item).extend())
-                            .on_hover_text(&tile.stage);
+                        item.wrap = egui::text::TextWrapping::truncate_at_width(line);
+                        let item = ui.painter().layout_job(item);
+                        let about = if item.elided {
+                            format!("{}{}{}", tile.stage, colon(), tile.name)
+                        } else {
+                            tile.stage.clone()
+                        };
+                        ui.add(egui::Label::new(item)).on_hover_text(about);
                     }
                 });
             });
@@ -409,14 +416,6 @@ impl VoxApp {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(12.0, 20.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 4.0, color);
-            ui.label(
-                RichText::new(self.voice_name(v))
-                    .font(semibold(13.5))
-                    .color(p.text),
-            );
-            if !detail.is_empty() {
-                ui.label(RichText::new(detail).font(regular(12.8)).color(p.sub));
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (text, tone) = match (&v.failed, v.engine) {
                     (Some(_), _) => (tr!("conversation_page.stopped").to_owned(), p.warn),
@@ -428,6 +427,28 @@ impl VoxApp {
                     ui.add_space(4.0);
                 }
                 ui.label(RichText::new(text).font(regular(12.8)).color(tone));
+                // Le reste de la ligne : un long nom d'appli ou de micro y est
+                // coupé, entier au survol.
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let room = ui.available_width();
+                    let font = regular(12.8);
+                    let wanted = ui
+                        .painter()
+                        .layout_no_wrap(detail.clone(), font.clone(), p.sub)
+                        .size()
+                        .x;
+                    let name = RichText::new(self.voice_name(v))
+                        .font(semibold(13.5))
+                        .color(p.text);
+                    ui.scope(|ui| {
+                        ui.set_max_width((room - wanted - 8.0).max(room / 2.0));
+                        ui.add(egui::Label::new(name).truncate());
+                    });
+                    if !detail.is_empty() {
+                        let detail = RichText::new(detail).font(font).color(p.sub);
+                        ui.add(egui::Label::new(detail).truncate());
+                    }
+                });
             });
         });
         let hint = |ui: &mut Ui, text: &str, color| {

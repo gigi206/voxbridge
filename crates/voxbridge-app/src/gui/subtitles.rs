@@ -13,8 +13,10 @@ use eframe::egui::{self, Color32};
 use voxbridge_core::config::TranslatedView;
 use voxbridge_core::recap;
 use voxbridge_core::transcript::{Entry, Partial, Track, Transcript, Voice, same_words};
+use voxbridge_core::usages::Online;
 
 use super::VoxApp;
+use super::footer::CONVERSATION_USAGES;
 use super::recap::RecapUi;
 use crate::i18n::stopped_unexpectedly;
 use crate::seance::{Seance, lock_transcript};
@@ -63,6 +65,8 @@ pub(super) struct SubtitlesUi {
     to_place: bool,
     /// Voies de la session et leur source.
     voices: Vec<(Voice, Source)>,
+    /// Ce que la session envoie, tel qu'à son départ.
+    online: Online,
     states: [VoiceState; 2],
     error: Option<String>,
     /// Superposition impossible ou arrêtée.
@@ -78,6 +82,7 @@ impl Default for SubtitlesUi {
             cited: None,
             to_place: false,
             voices: Vec::new(),
+            online: Online::default(),
             states: Default::default(),
             error: None,
             overlay: None,
@@ -238,6 +243,11 @@ impl SubtitlesUi {
     /// Session ouverte, en cours d'ouverture ou d'arrêt.
     pub(super) fn busy(&self) -> bool {
         !matches!(self.session, Session::Idle)
+    }
+
+    /// Où part ce qu'écoute la session en marche.
+    pub(super) fn online(&self) -> Option<&Online> {
+        self.busy().then_some(&self.online)
     }
 
     /// Session en cours (ouverte, pas en arrêt).
@@ -497,7 +507,9 @@ impl VoxApp {
         // La séance continue : lignes, résumé et passage cité restent.
         let seance = self.seance.access();
         let key = self.gemini_value();
+        let online = self.online(CONVERSATION_USAGES);
         let s = &mut self.subtitles;
+        s.online = online;
         s.voices = settings
             .voices
             .iter()

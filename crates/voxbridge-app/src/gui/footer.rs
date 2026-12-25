@@ -16,7 +16,7 @@ use crate::secrets::KeyId;
 use crate::{icons, kit, theme};
 
 /// Usages de la conversation, pour dire ce qui part en ligne.
-const CONVERSATION_USAGES: &[&str] = &[
+pub(super) const CONVERSATION_USAGES: &[&str] = &[
     usages::SUBTITLES,
     usages::SUBTITLES_TRANSLATED,
     usages::SPEAKERS,
@@ -55,26 +55,33 @@ impl VoxApp {
                 list.extend(added.into_iter().map(|(_, u)| u));
                 sent(self.online_sentence(list, DICTATION_USAGES))
             }
-            Page::Reading => sent(self.online_text(&[usages::READING])),
+            Page::Reading => {
+                let online = self.online(&[usages::READING]);
+                let running = self.reading.online().cloned().unwrap_or_default();
+                sent(online_sentence(&online.and(&running)))
+            }
             // Deux chaînes sur la page (ou la séance en cours) : une seule
             // phrase pour les deux.
             // L'assistant compte avant le départ (il part avec elle) ou s'il
             // tourne ; le résumé toujours (« Résumer » reste à portée).
             Page::Conversation => {
-                let running = self.assistant.online().cloned();
+                let assistant = self.assistant.online().cloned();
+                let running = self.subtitles.online().cloned().unwrap_or_default();
                 let idle = self.subtitles.phase() == super::subtitles::Phase::Idle;
                 let mut names = [CONVERSATION_USAGES, &[usages::RECAP]].concat();
-                if idle && running.is_none() {
+                if idle && assistant.is_none() {
                     names.extend(ASSISTANT_USAGES);
                 }
-                let online = self.online(&names).and(&running.unwrap_or_default());
-                sent(online_sentence(&online))
+                let online = self.online(&names).and(&running);
+                sent(online_sentence(&online.and(&assistant.unwrap_or_default())))
             }
             // Avec un texte sous les yeux, « Résumer » aussi.
             Page::Files => {
                 let names = [usages::ANALYSIS, usages::RECAP];
                 let shown = if self.seance.holds_file() { 2 } else { 1 };
-                sent(self.online_text(&names[..shown]))
+                let online = self.online(&names[..shown]);
+                let running = self.analysis.online().cloned().unwrap_or_default();
+                sent(online_sentence(&online.and(&running)))
             }
             // Ce que le workflow montré enverrait, et ce qu'envoie celui qui
             // tourne.
@@ -100,25 +107,18 @@ impl VoxApp {
             return (reach, text);
         };
         let comma = tr!("common.list_comma");
-        let to = [online.main.as_slice(), &online.backup]
-            .concat()
-            .join(comma);
+        let (to, backup) = (online.main.join(comma), online.backup.join(comma));
         let assistant = match online.reach() {
             Reach::Local => return (reach, text),
             Reach::Backup => tr!("window.the_assistant_sends_the_text_as_a_backup"),
-            Reach::Sent => tr!("window.the_assistant_sends_the_text"),
+            Reach::Sent if backup.is_empty() => tr!("window.the_assistant_sends_the_text"),
+            Reach::Sent => tr!("window.the_assistant_sends_the_text_and_a_backup"),
         };
         match reach {
             // « Rien ne quitte cet ordinateur » serait faux.
             Reach::Local => (online.reach(), assistant),
             _ => (reach, format!("{text} {assistant}")),
         }
-    }
-
-    /// Ce qui part en ligne pour ces usages ([`usages`]), clés et relais
-    /// compris : jusqu'où, et la phrase qui le dit.
-    pub(super) fn online_text(&mut self, names: &[&str]) -> (Reach, String) {
-        online_sentence(&self.online(names))
     }
 
     /// Où partent ces usages, clés et relais compris.
@@ -133,8 +133,7 @@ impl VoxApp {
         usages::online_among(list, &self.cfg.services, names, ready)
     }
 
-    /// [`Self::online_text`] sur des usages déjà établis (ceux d'un
-    /// enchaînement).
+    /// Jusqu'où partent ces usages, et la phrase qui le dit.
     pub(super) fn online_sentence(
         &mut self,
         list: Vec<usages::Usage>,

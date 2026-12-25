@@ -210,6 +210,26 @@ impl LocalModel {
         }
     }
 
+    /// Octets qu'il faut en plus de ceux du téléchargement : une archive est
+    /// extraite à côté d'elle-même (les autres fichiers sont posés tels
+    /// quels, à la même taille).
+    fn unpacked(self) -> u64 {
+        match self.sizes() {
+            Some((download, disk)) if download != disk => disk,
+            _ => 0,
+        }
+    }
+
+    /// Octets qu'un téléchargement lancé a encore à écrire.
+    fn left(self, progress: Option<&(String, u64, u64)>) -> u64 {
+        let download = match progress {
+            Some((file, ..)) if file == EXTRACTING => 0,
+            Some((_, done, total)) => total.saturating_sub(*done),
+            None => self.sizes().map_or(0, |(download, _)| download),
+        };
+        download + self.unpacked()
+    }
+
     /// Ce qui empêche de s'en servir sur cette machine (rien à télécharger
     /// pour rien).
     fn unusable(self) -> Option<String> {
@@ -530,11 +550,7 @@ impl LocalModels {
 
     /// Octets que les téléchargements en cours ont encore à écrire.
     fn still_coming(&self) -> u64 {
-        let left = |(model, dl): (&LocalModel, &Download)| match &dl.progress {
-            Some((file, done, total)) if file != EXTRACTING => total.saturating_sub(*done),
-            Some(_) => 0,
-            None => model.sizes().map_or(0, |(download, _)| download),
-        };
+        let left = |(model, dl): (&LocalModel, &Download)| model.left(dl.progress.as_ref());
         self.downloads.iter().map(left).sum()
     }
 
@@ -807,7 +823,8 @@ impl VoxApp {
             // Un téléchargement repris a déjà une part de ses octets.
             let left = state
                 .missing_bytes()
-                .saturating_sub(self.local_models.leftover(model));
+                .saturating_sub(self.local_models.leftover(model))
+                + model.unpacked();
             match reserve(&mut coming, left, |all| {
                 voxbridge_fetch::check_space(&cache, all)
             }) {
@@ -1015,6 +1032,24 @@ mod tests {
         assert_eq!(started(10, &[6, 6]), [6]);
         assert_eq!(started(13, &[6, 6]), [6, 6]);
         assert_eq!(started(10, &[12, 3]), [3]);
+    }
+
+    /// Une archive s'extrait à côté d'elle-même : la place des deux, jusqu'à
+    /// la fin de l'extraction.
+    #[test]
+    fn an_archive_needs_room_for_what_it_holds() {
+        let archive = LocalModel::Asr(AsrModel::Nemotron);
+        let (download, disk) = archive.sizes().unwrap();
+        let at = |file: &str, done| (file.to_owned(), done, download);
+        assert_eq!(archive.left(None), download + disk);
+        assert_eq!(
+            archive.left(Some(&at("a.tar.bz2", 100))),
+            download - 100 + disk
+        );
+        assert_eq!(archive.left(Some(&at(EXTRACTING, download))), disk);
+        // Un fichier posé tel quel.
+        let file = LocalModel::Asr(AsrModel::Cohere);
+        assert_eq!(file.left(None), file.sizes().unwrap().0);
     }
 
     /// La langue Pocket et ses voix partagent un dossier : rien ne s'y supprime

@@ -6,6 +6,7 @@ use std::sync::{Arc, mpsc};
 use eframe::egui;
 use voxbridge_core::catalog::{Activity, EngineId, Pick, Place, Slot};
 use voxbridge_core::config::Lang;
+use voxbridge_core::usages::{self, Online, Sink};
 use voxbridge_core::words::Word;
 use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
 
@@ -84,6 +85,8 @@ pub(super) enum Status {
 pub(super) struct ReadingUi {
     pub(super) text: String,
     handle: Option<ReaderHandle>,
+    /// Ce que la lecture envoie, tel qu'à son départ.
+    online: Online,
     rx: Option<mpsc::Receiver<ReaderEvent>>,
     /// La lecture en cours est l'essai d'une voix.
     pub(super) preview: bool,
@@ -100,6 +103,7 @@ impl Default for ReadingUi {
         Self {
             text: String::new(),
             handle: None,
+            online: Online::default(),
             rx: None,
             preview: false,
             status: None,
@@ -137,6 +141,11 @@ impl ReadCount {
 impl ReadingUi {
     pub(super) fn running(&self) -> bool {
         self.handle.is_some()
+    }
+
+    /// Où part le texte de la lecture en cours.
+    pub(super) fn online(&self) -> Option<&Online> {
+        self.running().then_some(&self.online)
     }
 
     /// Arrête la lecture en cours (le son se coupe tout de suite).
@@ -278,6 +287,7 @@ impl VoxApp {
             Arc::new(move || super::wake(&ctx)),
         ) {
             Ok(handle) => {
+                self.reading.online = self.reading_online(preview);
                 self.reading.handle = Some(handle);
                 self.reading.rx = Some(rx);
                 self.reading.preview = preview.is_some();
@@ -285,6 +295,21 @@ impl VoxApp {
             }
             Err(e) => self.reading.error = Some(format!("{e:#}")),
         }
+    }
+
+    /// Où part une lecture lancée maintenant ; l'essai d'une voix (`preview`)
+    /// ne sert que celles de ce lieu.
+    fn reading_online(&mut self, preview: Option<Place>) -> Online {
+        let ready = self.engine_ready();
+        let served = |e: &usages::Engine| match preview {
+            None => true,
+            Some(Place::Local) => false,
+            Some(Place::Google) => e.sink == Sink::Google,
+            Some(Place::Service) => e.service.is_some(),
+        };
+        usages::online(&self.cfg, &self.chains, &[usages::READING], |e| {
+            ready(e) && served(e)
+        })
     }
 }
 

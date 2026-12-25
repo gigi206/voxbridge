@@ -39,7 +39,10 @@ impl VoxApp {
         self.silent_mic_notice(ui);
         ui.add_space(22.0);
         let locked = self.outgoing.stopping();
-        let empty = (!hibiki).then(|| tr!("voice_page.what_you_say_and_its_translation"));
+        // En marche, le moteur du départ : un choix pas encore repris ne cache
+        // pas ses phrases.
+        let writes = self.flow_engine(Side::Outgoing).caps().text;
+        let empty = writes.then(|| tr!("voice_page.what_you_say_and_its_translation"));
         let shown = empty.is_some() || self.outgoing.running() || self.outgoing.error.is_some();
         self.chain_and_sentences(ui, ctx, Side::Outgoing, &cs, empty, |app, ui| {
             ui.add_enabled_ui(!locked, |ui| {

@@ -1366,6 +1366,7 @@ sent_online_only_as_a_backup = "Envoyé en ligne : {main} ; {backup} seulement c
 sent_online_as_a_backup_only = "Envoyé en ligne seulement comme relais : {backup}."
 the_assistant_sends_the_text = "L'assistant envoie le texte à {to}."
 the_assistant_sends_the_text_as_a_backup = "L'assistant envoie le texte à {to}, seulement comme relais."
+the_assistant_sends_the_text_and_a_backup = "L'assistant envoie le texte à {to} ; {backup} seulement comme relais."
 
 [i18n]
 answer_too_large = "réponse trop grosse du service"

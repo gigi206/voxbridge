@@ -1366,6 +1366,7 @@ sent_online_only_as_a_backup = "Inviato online: {main}; {backup} solo come riser
 sent_online_as_a_backup_only = "Inviato online solo come riserva: {backup}."
 the_assistant_sends_the_text = "L'assistente invia il testo a {to}."
 the_assistant_sends_the_text_as_a_backup = "L'assistente invia il testo a {to} solo come riserva."
+the_assistant_sends_the_text_and_a_backup = "L'assistente invia il testo a {to}; {backup} solo come riserva."
 
 [i18n]
 answer_too_large = "la risposta del servizio è troppo grande"

@@ -1368,6 +1368,7 @@ sent_online_only_as_a_backup = "会发送到在线服务：{main}；{backup} 仅
 sent_online_as_a_backup_only = "仅作备用时发送到在线服务：{backup}。"
 the_assistant_sends_the_text = "助手会把文本发送到{to}。"
 the_assistant_sends_the_text_as_a_backup = "助手仅在作备用时才把文本发送到{to}。"
+the_assistant_sends_the_text_and_a_backup = "助手会把文本发送到{to}；{backup} 仅作备用。"
 
 [i18n]
 answer_too_large = "服务返回的内容过大"
