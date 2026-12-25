@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, RichText};
 use voxbridge_core::config::{ServiceConfig, TriageProtocol};
-use voxbridge_core::usages::{Sink, sink_of};
+use voxbridge_core::usages::{Sink, sends_in_clear, sink_of};
 use voxbridge_gemini::models::{self as gemini_models, Family, ModelCache, ModelInfo};
 
 use super::Declared;
@@ -481,6 +481,10 @@ impl VoxApp {
                     );
                 } else {
                     kit::callout(ui, p.sub, kind_receives(d.kind));
+                    if d.kind != Kind::Gemini && sends_in_clear(&d.base_url) {
+                        ui.add_space(8.0);
+                        kit::callout(ui, p.warn, tr!("options.http_can_be_read_on_the_way"));
+                    }
                 }
                 can_save.set(d.can_save());
                 gemini.set(d.kind == Kind::Gemini);

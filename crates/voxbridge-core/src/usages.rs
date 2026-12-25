@@ -149,6 +149,16 @@ pub fn sink_of(base_url: &str) -> Sink {
     if here { Sink::Local } else { Sink::Remote(h) }
 }
 
+/// Ce qui part à `base_url` passe en clair sur le réseau, clé comprise :
+/// `http`, ailleurs que sur cet ordinateur.
+pub fn sends_in_clear(base_url: &str) -> bool {
+    let http = base_url
+        .trim()
+        .split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"));
+    http && matches!(sink_of(base_url), Sink::Remote(host) if !host.is_empty())
+}
+
 /// Le service d'un choix a été retiré.
 fn service_gone() -> &'static str {
     tr!("common.service_removed")
@@ -1358,6 +1368,26 @@ mod tests {
             online(&cfg, &chains, &[DICTATION], |_| true),
             Online::default()
         );
+    }
+
+    #[test]
+    fn only_http_leaving_this_computer_goes_in_clear() {
+        for url in ["http://192.168.1.20:8080/v1", " HTTP://exemple.fr/v1"] {
+            assert!(sends_in_clear(url), "{url}");
+        }
+        let kept = [
+            "https://exemple.fr/v1",
+            "http://127.0.0.1:8931/v1",
+            "http://[::1]/v1",
+            "http://localhost",
+            // Pas encore fini de taper.
+            "http://",
+            "exemple.fr",
+            "",
+        ];
+        for url in kept {
+            assert!(!sends_in_clear(url), "{url}");
+        }
     }
 
     /// Un serveur sur cet ordinateur (adresse de boucle locale) : rien ne

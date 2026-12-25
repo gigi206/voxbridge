@@ -1017,6 +1017,7 @@ its_key_ending_with_is_erased = "Its key, ending with “{tail}”, is erased fr
 the_gemini_api_key_variable_will = "The GEMINI_API_KEY variable will take over."
 used_by_these_choices_will_stay = "Used by: {pages}. These choices will stay; their backups will take over if they have any, otherwise another key will be needed."
 used_by_these_choices_will_stay_service = "Used by: {pages}. These choices stay; their backups take over if they have any, otherwise another engine will have to be chosen."
+http_can_be_read_on_the_way = "This address uses http: the key and everything sent can be read on the network. Prefer an https address if the service has one."
 
 [profiles]
 stop_this_page_to_switch_profiles = "Stop this page to switch profiles."

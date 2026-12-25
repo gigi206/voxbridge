@@ -1017,6 +1017,7 @@ its_key_ending_with_is_erased = "Sein Schlüssel, endend auf „{tail}“, wird 
 the_gemini_api_key_variable_will = "Die Variable GEMINI_API_KEY übernimmt."
 used_by_these_choices_will_stay = "Genutzt von: {pages}. Diese Auswahl bleibt; ein vorhandener Ersatz übernimmt, sonst ist ein anderer Schlüssel nötig."
 used_by_these_choices_will_stay_service = "Genutzt von: {pages}. Diese Auswahl bleibt; ein vorhandener Ersatz übernimmt, sonst ist eine andere Wahl nötig."
+http_can_be_read_on_the_way = "Adresse mit http: Der Schlüssel und alles Gesendete können im Netzwerk mitgelesen werden. Nehmen Sie eine https-Adresse, wenn der Dienst eine hat."
 
 [profiles]
 stop_this_page_to_switch_profiles = "Stoppen Sie diese Seite, um das Profil zu wechseln."
