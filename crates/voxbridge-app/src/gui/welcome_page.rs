@@ -61,7 +61,8 @@ pub(super) struct WelcomeUi {
     /// Hauteurs de chaque carte (image précédente).
     heights: [Heights; 2],
     /// « Sur cet ordinateur » a éteint l'assistant faute de clé : une clé
-    /// enregistrée ensuite le rallume.
+    /// enregistrée ensuite le rallume (avant la fermeture : ce n'est pas
+    /// gardé d'un lancement à l'autre).
     assistant_off: bool,
 }
 
@@ -178,6 +179,17 @@ impl VoxApp {
         self.page = page;
     }
 
+    /// Une clé Gemini est là : l'assistant éteint faute d'elle se rallume, à
+    /// moins qu'un de ses modes n'ait été choisi depuis.
+    pub(super) fn assistant_back_on(&mut self) {
+        let a = &mut self.cfg.assistant;
+        if std::mem::take(&mut self.welcome.assistant_off) && !a.solicited && !a.auto {
+            let start = voxbridge_core::config::AssistantConfig::default();
+            a.solicited = start.solicited;
+            a.auto = start.auto;
+        }
+    }
+
     pub(super) fn welcome_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = pal();
         let facts = self.machine_facts();
@@ -189,15 +201,9 @@ impl VoxApp {
         }) {
             self.welcome.plan = Some(self.local_plan());
         }
-        // Une clé enregistrée ici est un choix fait ; elle rallume
-        // l'assistant que « sur cet ordinateur » avait éteint faute d'elle.
+        // Une clé enregistrée ici est un choix fait.
         if self.gemini_source().is_some() {
             self.cfg.interface.welcomed = true;
-            if std::mem::take(&mut self.welcome.assistant_off) {
-                let start = voxbridge_core::config::AssistantConfig::default();
-                self.cfg.assistant.solicited = start.solicited;
-                self.cfg.assistant.auto = start.auto;
-            }
         }
         ui.horizontal(|ui| {
             ui.vertical(|ui| {

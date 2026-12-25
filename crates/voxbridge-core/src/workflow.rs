@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{self, Availability, Context, EngineId, Langs, Need, Pick, Role, VoiceKey};
+use crate::catalog::{
+    self, Availability, Context, EngineId, Langs, Need, Pick, Role, Slot, VoiceKey,
+};
 use crate::config::{HibikiWeights, Lang, SpeakerEngine};
 use crate::i18n::tr;
 use crate::usages::LocalPart;
@@ -164,6 +166,16 @@ impl Step {
         }
     }
 
+    /// L'étape « Dire » comme celle de la voix d'une chaîne : son moteur, ses
+    /// secours et leurs voix.
+    pub fn voiced(&self) -> catalog::Step {
+        catalog::Step {
+            backups: self.backups.clone(),
+            voices: self.voices.clone(),
+            ..catalog::Step::new(Slot::Voice, self.pick.clone())
+        }
+    }
+
     /// Le moteur, puis ses secours.
     pub fn picks(&self) -> impl Iterator<Item = &Pick> {
         std::iter::once(&self.pick).chain(&self.backups)
@@ -249,7 +261,8 @@ impl Workflow {
             .collect()
     }
 
-    fn speaks(&self) -> bool {
+    /// Une étape dit le texte.
+    pub fn speaks(&self) -> bool {
         self.steps.iter().any(|s| s.kind == Kind::Speak)
     }
 
@@ -287,6 +300,27 @@ impl Workflow {
             _ => {}
         }
         self.prune_outputs();
+    }
+
+    /// Ajoute une étape à la suite. Une voix sans sortie ne ferait rien
+    /// entendre : elle se joue d'office.
+    pub fn add_step(&mut self, step: Step) {
+        let speaks = step.kind == Kind::Speak;
+        self.steps.push(step);
+        if speaks && !self.voice_goes_out() {
+            self.add_output(Output::Play);
+        }
+    }
+
+    /// La voix est jouée ou enregistrée.
+    pub fn voice_goes_out(&self) -> bool {
+        self.outputs.iter().any(|o| o.takes() == Data::Audio)
+    }
+
+    pub fn add_output(&mut self, output: Output) {
+        self.outputs.push(output);
+        self.outputs
+            .sort_by_key(|o| Output::ALL.iter().position(|x| x == o));
     }
 
     /// Retire les sorties que plus rien ne nourrit (étape retirée, autre
@@ -627,6 +661,22 @@ mod tests {
             to: Some(lang(to)),
             ..step(Kind::Translate, EngineId::HyMt3)
         }
+    }
+
+    /// Une étape « Dire » s'entend d'office, sauf si sa voix sort déjà.
+    #[test]
+    fn an_added_voice_is_heard() {
+        let speak = || step(Kind::Speak, EngineId::Pocket);
+        let mut w = workflow(Source::Text, Vec::new());
+        w.outputs = vec![Output::Copy];
+        w.add_step(translate("en"));
+        assert_eq!(w.outputs, [Output::Copy]);
+        w.add_step(speak());
+        assert_eq!(w.outputs, [Output::Copy, Output::Play]);
+        let mut w = workflow(Source::Text, Vec::new());
+        w.outputs = vec![Output::SaveSound];
+        w.add_step(speak());
+        assert_eq!(w.outputs, [Output::SaveSound]);
     }
 
     fn workflow(source: Source, steps: Vec<Step>) -> Workflow {

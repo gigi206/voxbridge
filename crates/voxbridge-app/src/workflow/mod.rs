@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use voxbridge_core::catalog::{self, EngineId, Slot};
+use voxbridge_core::catalog::EngineId;
 use voxbridge_core::config::{AppConfig, Lang, ServiceConfig, text_endpoint};
 use voxbridge_core::local_translation::{append, pieces};
 use voxbridge_core::transcript::{Voice, clock, srt_time};
@@ -592,10 +592,7 @@ fn speak(
     if !play && !save {
         return Ok(());
     }
-    let mut voice = catalog::Step::new(Slot::Voice, step.pick.clone());
-    voice.backups = step.backups.clone();
-    voice.voices = step.voices.clone();
-    let settings = ReadSettings::of_step(&voice, lang, &setup.services, &setup.words);
+    let settings = ReadSettings::of_step(&step.voiced(), lang, &setup.services, &setup.words);
     let api_key = step
         .picks()
         .any(|p| matches!(p.engine, EngineId::Gemini(_)))
@@ -713,6 +710,9 @@ pub(crate) fn describe(problem: &voxbridge_core::workflow::Problem) -> String {
         P::NoTarget { step } => tr!("workflow.step_choose_the_target_language", n(step)),
         P::NoInstruction { step } => tr!("workflow.step_write_the_instruction", n(step)),
         P::WrongEngine { step, .. } => tr!("workflow.step_this_engine_doesnt_do_this", n(step)),
+        P::Language { step, lang, .. } if lang.is_auto() => {
+            tr!("workflow.step_this_engine_needs_the_language", n(step))
+        }
         P::Language { step, lang, .. } => {
             let name = lang.as_str();
             tr!("workflow.step_an_engine_doesnt_handle_this", n(step))
@@ -727,6 +727,7 @@ pub(crate) fn describe(problem: &voxbridge_core::workflow::Problem) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voxbridge_core::catalog::Pick;
 
     fn phrase(start: Option<f64>, who: Option<&str>, text: &str) -> Phrase {
         Phrase {
@@ -817,7 +818,7 @@ mod tests {
             }],
             keyless: true,
         };
-        let pick = catalog::Pick::new(EngineId::Service("s".into()), Some("m".into()));
+        let pick = Pick::new(EngineId::Service("s".into()), Some("m".into()));
         let workflow = Workflow {
             id: "w".into(),
             name: "essai".into(),
@@ -894,8 +895,7 @@ mod tests {
             ],
             keyless: true,
         };
-        let pick =
-            |model: &str| catalog::Pick::new(EngineId::Service("s".into()), Some(model.to_owned()));
+        let pick = |model: &str| Pick::new(EngineId::Service("s".into()), Some(model.to_owned()));
         let mut instruct = Step::new(Kind::Instruct, pick("texte"));
         instruct.instruction = Some("Résume.".into());
         let workflow = Workflow {
@@ -964,7 +964,7 @@ mod tests {
             }],
             keyless: true,
         };
-        let pick = catalog::Pick::new(EngineId::Service("s".into()), Some("m".into()));
+        let pick = Pick::new(EngineId::Service("s".into()), Some("m".into()));
         let workflow = Workflow {
             id: "w".into(),
             name: "essai".into(),

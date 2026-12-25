@@ -34,8 +34,25 @@ const VOICE_LANGUAGES: &[&str] = &[
     "fr-FR", "de-DE", "de-CH", "es-ES", "es-419", "it-IT", "nl-NL", "pt-BR", "pt-PT",
 ];
 
+/// Les voix à proposer pour `lang` : celles de sa région, sinon de sa langue
+/// (« es-US » : celles d'Espagne et d'Amérique latine) ; toutes tant que la
+/// langue n'est pas connue. Leur région s'affiche.
+pub(super) fn voices_in<'a>(voices: &'a [Voice], lang: &Lang) -> Vec<&'a Voice> {
+    if lang.is_auto() {
+        return voices.iter().collect();
+    }
+    let of =
+        |lang: &Lang| -> Vec<&'a Voice> { voices.iter().filter(|v| speaks(v, lang)).collect() };
+    let exact = of(lang);
+    if exact.is_empty() {
+        of(&Lang::new(lang.primary()))
+    } else {
+        exact
+    }
+}
+
 /// Voix Gemini de la langue `lang` (région comprise si elle est donnée).
-pub(super) fn speaks(v: &Voice, lang: &Lang) -> bool {
+fn speaks(v: &Voice, lang: &Lang) -> bool {
     if lang.as_str().contains(['-', '_']) {
         v.language_code.eq_ignore_ascii_case(lang.as_str())
     } else {
@@ -327,5 +344,25 @@ mod tests {
         assert!(!speaks(&gb, &Lang::new("fr")));
         assert!(!speaks(&gb, &Lang::new("en-US")));
         assert!(speaks(&v, &Lang::new("fr")));
+    }
+
+    #[test]
+    fn a_region_without_voices_gets_those_of_its_language() {
+        let voice = |region: &str| Voice {
+            id: region.into(),
+            language_code: region.into(),
+            gender: String::new(),
+            pitch: String::new(),
+            description: String::new(),
+        };
+        let voices = ["es-ES", "es-419", "pt-BR", "pt-PT"].map(voice);
+        let ids = |lang: &str| -> Vec<&str> {
+            let shown = voices_in(&voices, &Lang::new(lang));
+            shown.into_iter().map(|v| v.id.as_str()).collect()
+        };
+        assert_eq!(ids("es-US"), ["es-ES", "es-419"]);
+        assert_eq!(ids("pt-PT"), ["pt-PT"]);
+        assert_eq!(ids("auto").len(), 4, "langue pas encore connue");
+        assert!(ids("ja").is_empty());
     }
 }

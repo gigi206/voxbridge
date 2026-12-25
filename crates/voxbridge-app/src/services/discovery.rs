@@ -96,18 +96,20 @@ pub fn try_model(
             error: String::new(),
             ..m.clone()
         },
-        None => trial(protocol, base_url, key, m),
+        None => trial(protocol, base_url, key, m).0,
     }
 }
 
 /// Essaie `m` (un appel) et note ce qu'il sait faire, ou pourquoi il n'a pas
-/// répondu.
+/// répondu ; vrai : l'échec ne dit rien du modèle (limite par minute, panne,
+/// délai).
 fn trial(
     protocol: TriageProtocol,
     base_url: &str,
     key: Option<&str>,
     m: &ServiceModel,
-) -> ServiceModel {
+) -> (ServiceModel, bool) {
+    let mut passing = false;
     let mut m = ServiceModel {
         capability: Capability::Unknown,
         refused: false,
@@ -120,23 +122,32 @@ fn trial(
             m.refused = true;
             m.error = why;
         }
-        Err(Failure::Rejected(e) | Failure::Other(e)) => m.error = e,
+        Err(Failure::Rejected(e)) => m.error = e,
+        Err(Failure::Other(e)) => {
+            m.error = e;
+            passing = true;
+        }
     }
-    m
+    (m, passing)
 }
 
-/// Reprend dans `found` les essais déjà faits (`known`) des modèles qu'une
-/// nouvelle liste n'a pas réessayés. `same_key` faux : la clé a changé, seuls
-/// les essais réussis sont repris.
-pub fn keep_trials(found: &mut [ServiceModel], known: &[ServiceModel], same_key: bool) {
-    for m in found.iter_mut().filter(|m| !m.tried()) {
-        if let Some(old) = known
-            .iter()
-            .find(|k| k.tried() && k.id == m.id && (same_key || k.error.is_empty() && !k.refused))
-        {
-            m.capability = old.capability;
-            m.refused = old.refused;
-            m.error = old.error.clone();
+impl Discovery {
+    /// Reprend les essais déjà faits (`known`) des modèles que cette liste n'a
+    /// pas réessayés, et ce que savait faire un modèle dont l'essai vient
+    /// d'échouer en passant. `same_key` faux : la clé a changé, seuls les
+    /// essais réussis sont repris.
+    pub fn keep_trials(&mut self, known: &[ServiceModel], same_key: bool) {
+        for m in &mut self.models {
+            let Some(old) = known.iter().find(|k| k.tried() && k.id == m.id) else {
+                continue;
+            };
+            if !m.tried() && (same_key || old.error.is_empty() && !old.refused) {
+                m.capability = old.capability;
+                m.refused = old.refused;
+                m.error.clone_from(&old.error);
+            } else if same_key && self.passing.contains(&m.id) {
+                m.capability = old.capability;
+            }
         }
     }
 }
@@ -147,6 +158,8 @@ pub struct Discovery {
     pub models: Vec<ServiceModel>,
     /// Modèle → pourquoi il n'a pas répondu.
     pub errors: Vec<(String, String)>,
+    /// Parmi eux, ceux dont l'échec ne dit rien du modèle.
+    pub passing: Vec<String>,
     /// Modèles listés mais pas essayés (plus de [`DISCOVER_MAX`]).
     pub untested: usize,
     /// Modèles que le service dit sans conversation, ni d'écoute ni de voix
@@ -202,6 +215,7 @@ pub fn discover(
     let mut found = Discovery {
         models: Vec::new(),
         errors: Vec::new(),
+        passing: Vec::new(),
         untested: 0,
         without_chat,
         audio_unread,
@@ -215,11 +229,14 @@ pub fn discover(
         return Ok(found);
     }
     for m in models {
-        let m = if m.tried() {
-            m
+        let (m, passing) = if m.tried() {
+            (m, false)
         } else {
             trial(protocol, base_url, key, &m)
         };
+        if passing {
+            found.passing.push(m.id.clone());
+        }
         if !m.error.is_empty() {
             found.errors.push((m.id.clone(), m.error.clone()));
         }
@@ -698,11 +715,41 @@ mod tests {
                 ..ServiceModel::default()
             },
         ];
-        keep_trials(&mut found.models, &known, false);
+        found.keep_trials(&known, false);
         assert_eq!(found.models[1], known[0]);
         assert!(!found.models[2].refused);
-        keep_trials(&mut found.models, &known, true);
+        found.keep_trials(&known, true);
         assert_eq!(found.models[2], known[1]);
+    }
+
+    /// Un modèle qui marchait garde son emploi quand la relecture tombe sur
+    /// une limite passagère, pas quand le service ne le connaît plus.
+    #[test]
+    fn a_passing_failure_keeps_what_a_model_could_do() {
+        let list = r#"{"data":[{"id":"m"}]}"#;
+        let known = [ServiceModel {
+            id: "m".into(),
+            capability: Capability::Text,
+            ..ServiceModel::default()
+        }];
+        let reread = |status: &str| {
+            let close = "connection: close\r\n";
+            let url = serve_seq(vec![
+                http("200 OK", close, list),
+                http(status, close, r#"{"error":{"message":"non"}}"#),
+            ]);
+            let mut found = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+            found.keep_trials(&known, true);
+            found.models.remove(0)
+        };
+        let busy = reread("429 Too Many Requests");
+        assert_eq!(busy.capability, Capability::Text);
+        assert!(!busy.error.is_empty(), "l'échec reste dit");
+        assert_eq!(
+            reread("503 Service Unavailable").capability,
+            Capability::Text
+        );
+        assert_eq!(reread("404 Not Found").capability, Capability::Unknown);
     }
 
     #[test]

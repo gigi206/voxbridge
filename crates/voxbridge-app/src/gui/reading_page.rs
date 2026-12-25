@@ -10,7 +10,6 @@ use voxbridge_core::catalog::{
     self, Activity, Availability, EngineId, GeminiFamily, Pick, Place, Slot, Step,
 };
 use voxbridge_core::config::{AppConfig, Lang, LocalVoice, POCKET_LANGUAGES};
-use voxbridge_gemini::tts::Voice;
 use voxbridge_pocket::Language;
 
 use super::VoxApp;
@@ -21,7 +20,7 @@ use super::chain::{
 use super::languages;
 use super::local_models::{self, LocalModel, voices_for};
 use super::reading::{
-    ReadingUi, Status, VoiceList, preview_text, speaks, voice_name, voice_traits,
+    ReadingUi, Status, VoiceList, preview_text, voice_name, voice_traits, voices_in,
 };
 use super::words;
 use crate::i18n::tr;
@@ -178,12 +177,9 @@ impl VoxApp {
         };
         let lang = &self.cfg.reader.language;
         let current = self.gemini_voice();
-        let first = voices
-            .iter()
-            .find(|v| speaks(v, lang))
-            .map(|v| v.id.clone());
-        if let Some(first) = first
-            && !voices.iter().any(|v| v.id == current && speaks(v, lang))
+        let known = voices_in(voices, lang);
+        if let Some(first) = known.first().map(|v| v.id.clone())
+            && !known.iter().any(|v| v.id == current)
         {
             self.edit_reading(|s| s.set_voice(&gemini_speech(), first));
         }
@@ -541,7 +537,7 @@ impl VoxApp {
                 return None;
             }
         };
-        let shown: Vec<&Voice> = voices.iter().filter(|v| speaks(v, lang)).collect();
+        let shown = voices_in(voices, lang);
         if shown.is_empty() {
             kit::list_note(ui, tr!("reading_page.no_gemini_voice_in_this_language"));
             return None;

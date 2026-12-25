@@ -1338,6 +1338,8 @@ precise_voices_followed_through_the_whole = "Genau: Stimmen über den ganzen Ton
 instruction = "Anweisung"
 at_the_end = "Am Ende"
 the_result_is_always_shown_here = "Das Ergebnis wird immer hier angezeigt; zusätzlich:"
+the_mic_went_away_during_the = "Das Mikrofon war während der Aufnahme weg: Was Sie währenddessen gesagt haben, fehlt."
+the_voice_goes_nowhere = "Die Stimme wird weder abgespielt noch gespeichert: Aktivieren Sie eine der beiden Optionen, um sie zu hören."
 
 [window]
 restarted_with_the_new_settings = "Mit den neuen Einstellungen neu gestartet."
@@ -1533,6 +1535,7 @@ step_this_engine_doesnt_do_this = "Schritt {}: Diese Engine kann diese Aufgabe n
 step_an_engine_doesnt_handle_this = "Schritt {}: Eine Engine unterstützt diese Sprache nicht ({name})"
 no_step_gives_this_output_any = "kein Schritt liefert dieser Ausgabe Text"
 add_a_speak_step_to_get = "fügen Sie einen Schritt „Vorlesen“ hinzu, um eine Stimme zu erhalten"
+step_this_engine_needs_the_language = "Schritt {}: Diese Engine muss die Sprache kennen; wählen Sie sie am Anfang oder übersetzen Sie zuerst"
 
 [workflow_store]
 no_configuration_folder = "kein Konfigurationsordner"

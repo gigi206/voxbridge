@@ -59,10 +59,11 @@ const SIDEBAR: [Page; 9] = [
     Page::Settings,
 ];
 
-/// La page demandée par Alt+chiffre. La touche physique compte : sur un
-/// clavier français, la rangée des chiffres donne « & é " » sans Maj. Alt et
-/// non Ctrl : Ctrl+« - » (la touche 6 d'un tel clavier) rapetisse l'affichage.
-fn page_asked(events: &[egui::Event]) -> Option<Page> {
+/// Alt+chiffre : le rang du chiffre, et si la touche est tenue. La touche
+/// physique compte : sur un clavier français, la rangée des chiffres donne
+/// « & é " » sans Maj. Alt et non Ctrl : Ctrl+« - » (la touche 6 d'un tel
+/// clavier) rapetisse l'affichage.
+fn alt_digit(event: &egui::Event) -> Option<(usize, bool)> {
     const DIGITS: [egui::Key; 9] = [
         egui::Key::Num1,
         egui::Key::Num2,
@@ -74,25 +75,52 @@ fn page_asked(events: &[egui::Event]) -> Option<Page> {
         egui::Key::Num8,
         egui::Key::Num9,
     ];
-    events.iter().find_map(|event| match event {
+    match event {
         egui::Event::Key {
             key,
             physical_key,
             pressed: true,
-            repeat: false,
+            repeat,
             modifiers,
         } if modifiers.alt && !modifiers.command && !modifiers.ctrl && !modifiers.shift => {
             let at = physical_key.unwrap_or(*key);
-            DIGITS.iter().position(|d| *d == at).map(|i| SIDEBAR[i])
+            let rank = DIGITS.iter().position(|d| *d == at)?;
+            Some((rank, *repeat))
         }
         _ => None,
-    })
+    }
+}
+
+/// La page demandée par Alt+chiffre.
+fn page_asked(events: &[egui::Event]) -> Option<Page> {
+    let mut asked = events.iter().filter_map(alt_digit);
+    asked.find(|(_, held)| !held).map(|(rank, _)| SIDEBAR[rank])
+}
+
+/// Un Alt+chiffre n'écrit pas dans le champ où l'on tape (egui donne aussi
+/// son caractère comme texte), même tenu ou devant une question.
+fn drop_digit_text(events: &mut Vec<egui::Event>) {
+    if events.iter().any(|e| alt_digit(e).is_some()) {
+        events.retain(|e| !matches!(e, egui::Event::Text(_)));
+    }
 }
 
 /// Le raccourci d'une page, écrit.
 fn page_keys(page: Page) -> Option<String> {
     let at = SIDEBAR.iter().position(|p| *p == page)?;
     Some(format!("Alt+{}", at + 1))
+}
+
+/// Ce qui manque à un moteur pour servir : son modèle, sa clé ; mal réglé,
+/// son libellé le dit déjà.
+fn why_not_ready(e: &usages::Engine) -> String {
+    let choice = &e.label;
+    match e.sink {
+        Sink::Nowhere => choice.clone(),
+        // Un serveur déclaré de cet ordinateur n'attend que sa clé.
+        Sink::Local if e.service.is_none() => tr!("shell.model_not_downloaded"),
+        _ => tr!("shell.key_missing"),
+    }
 }
 
 impl Page {
@@ -176,6 +204,7 @@ impl VoxApp {
         {
             self.page = page;
         }
+        ctx.input_mut(|i| drop_digit_text(&mut i.events));
         let rail = rail_shown(self.cfg.interface.sidebar, width);
         egui::Panel::left("navigation")
             .exact_size(if rail { f32::from(RAIL_W) } else { SIDEBAR_W })
@@ -356,7 +385,10 @@ impl VoxApp {
         };
         // Une session affiche déjà la sienne (qui suit les changements) :
         // pas de seconde fenêtre par-dessus.
-        let session = self.subtitles.busy() || self.assistant.busy() || self.incoming.running();
+        let session = self.subtitles.busy()
+            || self.assistant.busy()
+            || self.incoming.running()
+            || self.outgoing.running();
         let mut clicked = false;
         kit::section_head(
             ui,
@@ -613,13 +645,7 @@ impl VoxApp {
                     std::iter::once(&u.choice).chain(&u.backups).collect();
                 let at = engines.iter().position(|e| ready(e));
                 let choice = &u.choice.label;
-                // Ce qui manque au choix : son modèle (sur cet ordinateur), sa
-                // clé (en ligne) ; mal réglé, son libellé le dit déjà.
-                let why = match u.choice.sink {
-                    Sink::Nowhere => choice.clone(),
-                    Sink::Local => tr!("shell.model_not_downloaded"),
-                    _ => tr!("shell.key_missing"),
-                };
+                let why = why_not_ready(&u.choice);
                 let head = match at {
                     Some(0) => choice.clone(),
                     Some(i) => {
@@ -960,6 +986,48 @@ mod tests {
         }
         assert_eq!(page_keys(Page::Models).as_deref(), Some("Alt+8"));
         assert_eq!(page_keys(Page::Welcome), None);
+    }
+
+    /// Alt+chiffre change de page sans écrire dans le champ ouvert.
+    #[test]
+    fn alt_and_a_digit_write_nothing() {
+        let held = |repeat, modifiers| {
+            let mut events = vec![
+                egui::Event::Key {
+                    key: egui::Key::Minus,
+                    physical_key: Some(egui::Key::Num6),
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                },
+                egui::Event::Text("-".into()),
+            ];
+            drop_digit_text(&mut events);
+            events.len()
+        };
+        assert_eq!(held(false, egui::Modifiers::ALT), 1);
+        assert_eq!(held(true, egui::Modifiers::ALT), 1, "touche tenue");
+        assert_eq!(held(false, egui::Modifiers::NONE), 2);
+        // AltGr+chiffre écrit « @ » ou « # » : ce n'est pas Alt.
+        let altgr = egui::Modifiers::ALT | egui::Modifiers::CTRL;
+        assert_eq!(held(false, altgr), 2);
+    }
+
+    #[test]
+    fn a_missing_key_is_not_a_missing_model() {
+        let engine = |sink, service: Option<&str>| usages::Engine {
+            label: "moteur".into(),
+            sink,
+            service: service.map(str::to_owned),
+            parts: Vec::new(),
+        };
+        let choice = "moteur";
+        let model = tr!("shell.model_not_downloaded");
+        let key = tr!("shell.key_missing");
+        assert_eq!(why_not_ready(&engine(Sink::Local, None)), model);
+        assert_eq!(why_not_ready(&engine(Sink::Local, Some("s1"))), key);
+        assert_eq!(why_not_ready(&engine(Sink::Google, None)), key);
+        assert_eq!(why_not_ready(&engine(Sink::Nowhere, None)), "moteur");
     }
 
     #[test]

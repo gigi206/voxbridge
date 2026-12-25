@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use keyring_core::api::CredentialStoreApi;
+use voxbridge_core::config::ServiceConfig;
 use voxbridge_core::sync::LockExt;
 use zbus_secret_service_keyring_store::Store;
 
@@ -212,6 +213,27 @@ fn service_user(id: &str) -> String {
     format!("service-{id}")
 }
 
+/// Clé d'un essai (« Relire ses modèles », « Essayer ») : aucune pour un
+/// service qui s'en passe. Une clé exigée mais absente ou illisible est une
+/// erreur : partie sans elle, la demande ferait passer de bons modèles pour
+/// refusés. Peut attendre comme [`lookup`].
+pub fn trial_key(s: &ServiceConfig) -> Result<Option<String>, String> {
+    trial_key_read(s, || lookup(&KeyId::Service(s.id.clone())))
+}
+
+fn trial_key_read(
+    s: &ServiceConfig,
+    read: impl FnOnce() -> Lookup,
+) -> Result<Option<String>, String> {
+    if s.keyless {
+        return Ok(None);
+    }
+    match read() {
+        Ok(None) if !s.needs_key() => Ok(None),
+        read => sending_key_read(&s.name, false, || read).map(Some),
+    }
+}
+
 /// Clé d'un service déclaré (trousseau seulement).
 pub fn service_key(id: &str) -> Option<String> {
     value(&KeyId::Service(id.to_owned()))
@@ -264,6 +286,7 @@ fn delete(user: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voxbridge_core::config::TriageProtocol;
 
     #[test]
     fn nothing_is_sent_to_a_service_whose_key_is_missing() {
@@ -279,6 +302,41 @@ mod tests {
         // Déclaré sans clé : rien n'est lu, la demande part sans.
         let keyless = sending_key_read("Essai", true, || panic!("aucune lecture"));
         assert_eq!(keyless, Ok(String::new()));
+    }
+
+    /// Un essai ne part pas sans la clé que le service exige ; un serveur
+    /// System One, dont elle est facultative, s'en passe.
+    #[test]
+    fn a_trial_never_leaves_without_a_required_key() {
+        let service = |protocol, keyless| ServiceConfig {
+            id: "s1".into(),
+            name: "Essai".into(),
+            protocol,
+            base_url: "https://h.example/v1".into(),
+            models: Vec::new(),
+            keyless,
+        };
+        let chat = service(TriageProtocol::Chat, false);
+        let one = service(TriageProtocol::SystemOne, false);
+        let stored = || Ok(Some(("k".into(), KeySource::Keyring)));
+        let refused = || Err(keyring_core::Error::NoStorageAccess("verrouillé".into()).into());
+        assert_eq!(trial_key_read(&chat, stored), Ok(Some("k".into())));
+        assert!(
+            trial_key_read(&chat, || Ok(None))
+                .unwrap_err()
+                .contains("Essai")
+        );
+        assert_eq!(trial_key_read(&one, || Ok(None)), Ok(None));
+        for s in [&chat, &one] {
+            assert!(
+                trial_key_read(s, refused)
+                    .unwrap_err()
+                    .contains("verrouillé")
+            );
+        }
+        let keyless = service(TriageProtocol::Chat, true);
+        let read = trial_key_read(&keyless, || panic!("aucune lecture"));
+        assert_eq!(read, Ok(None));
     }
 
     /// Une clé lue avec sa fin de ligne sert sans elle.

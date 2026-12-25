@@ -1126,6 +1126,7 @@ impl VoxApp {
         self.end_recordings(ctx);
         self.drain_assistant(ctx);
         self.drain_shortcuts(ctx);
+        self.overlay_preview_tick(ctx);
         self.refresh_hibiki_present(false);
         self.refresh_nodes();
         self.autosave(ctx);
@@ -1157,7 +1158,6 @@ impl VoxApp {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.follow_theme(&ctx);
-        self.overlay_preview_tick(&ctx);
         // Cachée ou réduite, elle n'a rien à dessiner (egui la passe quand
         // même en revue tant que la Séance est visible).
         if !self.hidden && ctx.input(|i| i.viewport().visible() != Some(false)) {
@@ -1363,6 +1363,9 @@ impl VoxApp {
         }
         self.seen_key_tail = tail;
         self.key_env = secrets::env_key_present();
+        if self.gemini_source().is_some() {
+            self.assistant_back_on();
+        }
     }
 
     /// D'où vient la clé Gemini ; `None` : pas de clé lue.

@@ -57,11 +57,34 @@ pub(super) struct WorkflowUi {
     run: Option<Running>,
     /// Ce qu'a donné le dernier lancement.
     results: Option<Results>,
-    /// Prise au micro en cours, et le workflow qu'elle lancera.
-    take: Option<(String, MicTake)>,
+    /// Prise au micro en cours.
+    take: Option<Take>,
     /// La dernière prise traitée : relancée sans reparler.
-    last_take: Option<(String, Arc<Vec<f32>>)>,
+    last_take: Option<LastTake>,
     take_error: Option<String>,
+    /// Workflows supprimés : leur identifiant ressert, pas l'historique
+    /// (Ctrl+Z) de leurs champs.
+    deleted: usize,
+    /// Étapes ajoutées ou retirées : le rang d'une consigne ressert aussi.
+    reshaped: usize,
+}
+
+/// Une prise au micro en cours.
+struct Take {
+    /// Le workflow qu'elle lancera.
+    workflow: String,
+    /// Micro pris (`node.name`).
+    mic: String,
+    /// Le micro a disparu un moment : une partie manque.
+    cut: bool,
+    samples: MicTake,
+}
+
+/// Une prise finie.
+struct LastTake {
+    workflow: String,
+    samples: Arc<Vec<f32>>,
+    cut: bool,
 }
 
 /// Ce qu'on demande à la prise au micro.
@@ -121,7 +144,7 @@ impl WorkflowUi {
         if let Some(run) = &self.run {
             return run.parts.clone();
         }
-        let taken = self.take.as_ref().map(|(id, _)| id);
+        let taken = self.take.as_ref().map(|t| &t.workflow);
         self.store
             .workflows
             .list
@@ -132,7 +155,7 @@ impl WorkflowUi {
 
     /// Le workflow `id` est pris au micro ou lancé.
     fn busy(&self, id: &str) -> bool {
-        self.take.as_ref().is_some_and(|(taken, _)| taken == id)
+        self.take.as_ref().is_some_and(|t| t.workflow == id)
             || self.run.is_some() && self.results.as_ref().is_some_and(|r| r.id == id)
     }
 
@@ -468,13 +491,14 @@ impl VoxApp {
     fn workflow_take(&mut self, ui: &mut Ui, ctx: &egui::Context, w: &Workflow, ready: bool) {
         let p = pal();
         let mut order = None;
-        if let Some((id, take)) = &self.workflows.take {
-            let seconds = take.elapsed().as_secs();
+        if let Some(take) = &self.workflows.take {
+            let elapsed = take.samples.elapsed();
+            let seconds = elapsed.as_secs();
             let name = self
                 .workflows
                 .list()
                 .iter()
-                .find(|x| &x.id == id)
+                .find(|x| x.id == take.workflow)
                 .map_or_else(String::new, title_of);
             ui.horizontal(|ui| {
                 ui.label(
@@ -486,7 +510,10 @@ impl VoxApp {
                 let text = tr!("workflow_page.recording_for");
                 ui.label(RichText::new(text).font(regular(14.0)).color(p.text));
             });
-            if take.elapsed() >= TAKE_MOST {
+            if take.cut {
+                kit::callout(ui, p.warn, mic_was_cut());
+            }
+            if elapsed >= TAKE_MOST {
                 kit::callout(
                     ui,
                     p.warn,
@@ -527,7 +554,7 @@ impl VoxApp {
                 .workflows
                 .last_take
                 .as_ref()
-                .is_some_and(|(id, _)| id == &w.id);
+                .is_some_and(|t| t.workflow == w.id);
             ui.horizontal(|ui| {
                 if kit::button(
                     ui,
@@ -588,8 +615,13 @@ impl VoxApp {
                     return;
                 };
                 match MicTake::start(&self.pw, &mic) {
-                    Ok(take) => {
-                        self.workflows.take = Some((w.id.clone(), take));
+                    Ok(samples) => {
+                        self.workflows.take = Some(Take {
+                            workflow: w.id.clone(),
+                            mic,
+                            cut: false,
+                            samples,
+                        });
                         self.workflows.results = None;
                     }
                     Err(e) => self.workflows.take_error = Some(e),
@@ -597,32 +629,53 @@ impl VoxApp {
             }
             TakeOrder::Abandon => self.workflows.take = None,
             TakeOrder::Finish => {
-                let Some((id, take)) = self.workflows.take.take() else {
+                let Some(take) = self.workflows.take.take() else {
                     return;
                 };
-                self.run_take(id, Arc::new(take.finish()), ctx);
+                let last = LastTake {
+                    workflow: take.workflow,
+                    samples: Arc::new(take.samples.finish()),
+                    cut: take.cut,
+                };
+                self.run_take(last, ctx);
             }
             TakeOrder::Again => {
-                let Some((id, samples)) = self.workflows.last_take.take() else {
-                    return;
-                };
-                self.run_take(id, samples, ctx);
+                if let Some(last) = self.workflows.last_take.take() {
+                    self.run_take(last, ctx);
+                }
             }
         }
     }
 
-    /// Lance le workflow `id` sur la prise, gardée pour la relancer.
-    fn run_take(&mut self, id: String, samples: Arc<Vec<f32>>, ctx: &egui::Context) {
-        let Some(w) = self.workflows.list().iter().find(|x| x.id == id).cloned() else {
+    /// Lance le workflow de la prise, gardée pour la relancer.
+    fn run_take(&mut self, take: LastTake, ctx: &egui::Context) {
+        let mut list = self.workflows.list().iter();
+        let Some(w) = list.find(|x| x.id == take.workflow).cloned() else {
             return;
         };
         // Son résultat s'affiche, même si on en regardait un autre.
-        self.workflows.selected = Some(id.clone());
-        self.workflows.last_take = Some((id, samples.clone()));
+        self.workflows.selected = Some(w.id.clone());
+        let (samples, cut) = (take.samples.clone(), take.cut);
+        self.workflows.last_take = Some(take);
         // Une lecture a pu démarrer pendant la prise : elle est gardée, et la
         // page dit pourquoi le workflow attend.
         if self.workflow_blocked(&w).is_none() {
             self.start_workflow(&w, Input::Take(samples), ctx);
+            if let Some(results) = self.workflows.results.as_mut().filter(|_| cut) {
+                results.notices.push(mic_was_cut().to_owned());
+            }
+        }
+    }
+
+    /// Le micro d'une prise a disparu (débranché, son du système arrêté) :
+    /// noté même si on regarde une autre page.
+    fn watch_take(&mut self) {
+        let Some(take) = &self.workflows.take else {
+            return;
+        };
+        let gone = self.pw_lost.load(Ordering::Relaxed) || self.mic_unplugged(Some(&take.mic));
+        if gone && let Some(take) = &mut self.workflows.take {
+            take.cut = true;
         }
     }
 
@@ -688,6 +741,7 @@ impl VoxApp {
 
     /// Messages du lancement et du sélecteur de fichiers : à chaque image.
     pub(super) fn poll_workflow(&mut self, ctx: &egui::Context) {
+        self.watch_take();
         let ui = &mut self.workflows;
         ui.files.poll();
         let (Some(run), Some(results)) = (&mut ui.run, &mut ui.results) else {
@@ -908,7 +962,7 @@ impl VoxApp {
                 |ui| {
                     // Un champ par workflow : Ctrl+Z ne reprend pas le nom
                     // d'un autre.
-                    let salt = ("workflow_nom", edited.id.clone());
+                    let salt = ("workflow_nom", edited.id.clone(), self.workflows.deleted);
                     ui.add_enabled(
                         editable,
                         theme::field(&mut edited.name)
@@ -990,6 +1044,7 @@ impl VoxApp {
         if let Some(i) = removed {
             w.steps.remove(i);
             w.prune_outputs();
+            self.workflows.reshaped += 1;
         }
         let next = w.next_kinds();
         if next.is_empty() {
@@ -1026,7 +1081,8 @@ impl VoxApp {
                 let current = w.language_at(w.steps.len());
                 step.to = (target.primary() != current.primary()).then_some(target);
             }
-            w.steps.push(step);
+            w.add_step(step);
+            self.workflows.reshaped += 1;
         }
     }
 
@@ -1085,7 +1141,8 @@ impl VoxApp {
                 Kind::Instruct => {
                     // Le même rang dans un autre workflow, ou après un retrait,
                     // est un autre champ.
-                    let salt = egui::Id::new(("workflow_consigne", &w.id, i, w.steps.len()));
+                    let (deleted, reshaped) = (self.workflows.deleted, self.workflows.reshaped);
+                    let salt = egui::Id::new(("workflow_consigne", &w.id, i, deleted, reshaped));
                     instruction_field(ui, &mut w.steps[i], salt);
                 }
                 Kind::Speak => self.workflow_voice(ui, w, i),
@@ -1271,8 +1328,7 @@ impl VoxApp {
             return;
         }
         let lang = w.language_at(i);
-        let mut voiced = catalog::Step::new(Slot::Voice, pick.clone());
-        voiced.voices = w.steps[i].voices.clone();
+        let mut voiced = w.steps[i].voiced();
         let current = voiced
             .voice_or_default(&pick, &self.cfg.services)
             .unwrap_or_default();
@@ -1417,9 +1473,7 @@ impl VoxApp {
         if step.kind != Kind::Speak || pick.engine != EngineId::Pocket {
             return None;
         }
-        let mut voiced = catalog::Step::new(Slot::Voice, step.pick.clone());
-        voiced.voices = step.voices.clone();
-        let voice = voiced.voice_or_default(pick, &self.cfg.services)?;
+        let voice = step.voiced().voice_or_default(pick, &self.cfg.services)?;
         LocalModel::pocket_voice(&w.language_at(i), &voice)
             .filter(|&m| !self.local_model_present(m))
     }
@@ -1451,7 +1505,8 @@ impl VoxApp {
                 self.workflows.store.workflows.list.retain(|x| x.id != id);
                 // Son identifiant resservira : rien de lui ne reste.
                 self.workflows.results.take_if(|r| r.id == id);
-                self.workflows.last_take.take_if(|(of, _)| *of == id);
+                self.workflows.last_take.take_if(|t| t.workflow == id);
+                self.workflows.deleted += 1;
                 self.workflows.take_error = None;
                 self.workflows.selected = None;
                 self.workflows.changed_at = Some(Instant::now());
@@ -1461,6 +1516,10 @@ impl VoxApp {
             None => {}
         }
     }
+}
+
+fn mic_was_cut() -> &'static str {
+    tr!("workflow_page.the_mic_went_away_during_the")
 }
 
 /// Étape visée par un empêchement.
@@ -1606,12 +1665,14 @@ fn workflow_outputs(ui: &mut Ui, w: &mut Workflow) {
                 if on {
                     w.outputs.retain(|&o| o != output);
                 } else {
-                    w.outputs.push(output);
-                    w.outputs
-                        .sort_by_key(|o| Output::ALL.iter().position(|x| x == o));
+                    w.add_output(output);
                 }
             }
         }
         ui.add_space(4.0);
     });
+    if w.speaks() && !w.voice_goes_out() {
+        ui.add_space(8.0);
+        kit::hint(ui, tr!("workflow_page.the_voice_goes_nowhere"));
+    }
 }

@@ -21,7 +21,7 @@ use super::keys::Trouble;
 use super::models_page::{block, line, unused, used_by, used_pages};
 use super::profiles::Uses;
 use super::text_models::fold;
-use crate::i18n::{stopped_unexpectedly, tr};
+use crate::i18n::{colon, stopped_unexpectedly, tr};
 use crate::icons;
 use crate::kit::{self, Badge, Button};
 use crate::secrets::{self, KeyId, KeySource};
@@ -98,9 +98,40 @@ pub(super) struct ServicesUi {
     rediscover: HashMap<String, DiscoverySlot>,
     /// Liste des modèles de chaque carte, par identifiant.
     lists: HashMap<String, ModelList>,
-    message: Option<String>,
+    /// Dernier échec de chaque service (trousseau, relecture) : il tient
+    /// jusqu'à ce que ce service soit relu, enregistré ou retiré.
+    messages: Vec<(Declared, String)>,
     /// Le navigateur n'a pas pu ouvrir la page des clés Gemini.
     link_error: Option<String>,
+}
+
+impl ServicesUi {
+    /// Ce qu'on dit de `of` ; rien : ce qui en était dit s'efface.
+    fn tell(&mut self, of: Declared, what: Option<String>) {
+        self.messages.retain(|(d, _)| *d != of);
+        self.messages.extend(what.map(|m| (of, m)));
+    }
+}
+
+/// La clé d'un essai.
+enum TrialKey {
+    /// Tapée dans la fenêtre.
+    Typed(String),
+    /// Celle du service enregistré.
+    Of(ServiceConfig),
+    /// Sans clé.
+    Without,
+}
+
+impl TrialKey {
+    /// Peut attendre le trousseau : hors du fil de la fenêtre.
+    fn read(self) -> Result<Option<String>, String> {
+        match self {
+            Self::Typed(key) => Ok(Some(key)),
+            Self::Of(service) => secrets::trial_key(&service),
+            Self::Without => Ok(None),
+        }
+    }
 }
 
 /// La clé d'un service à l'enregistrement.
@@ -133,7 +164,8 @@ struct ServiceDialog {
     /// Type, adresse et clé de cet essai : un changement l'annule.
     asked: (Kind, String, String, String),
     list: ModelList,
-    /// Adresse et protocole au moment de l'ouverture (modification).
+    /// L'enregistrement a échoué.
+    failure: Option<String>,
     /// Service modifié : son format, son adresse et son modèle (System One).
     original: Option<(TriageProtocol, String, String)>,
     /// Modification : une clé est enregistrée (champ vide = elle reste).
@@ -163,6 +195,7 @@ impl ServiceDialog {
             gemini: None,
             asked: (kind, String::new(), String::new(), String::new()),
             list: ModelList::default(),
+            failure: None,
             original: None,
             has_key: false,
             keyless: false,
@@ -283,6 +316,22 @@ impl ServiceDialog {
         self.service_id().filter(|_| !self.moved())
     }
 
+    /// La clé d'un essai de ce qui est saisi, au format `protocol`.
+    fn trial_key(&self, services: &[ServiceConfig], protocol: TriageProtocol) -> TrialKey {
+        let typed = self.key.trim();
+        if !typed.is_empty() {
+            return TrialKey::Typed(typed.to_owned());
+        }
+        self.stored_key_id()
+            .and_then(|id| services.iter().find(|s| s.id == id))
+            .map_or(TrialKey::Without, |s| {
+                TrialKey::Of(ServiceConfig {
+                    protocol,
+                    ..s.clone()
+                })
+            })
+    }
+
     /// Ce que l'enregistrement fait de la clé du trousseau.
     fn key_change(&self) -> KeyChange<'_> {
         match self.key.trim() {
@@ -401,23 +450,21 @@ fn gemini_reach(models: &[ModelInfo]) -> String {
     tr!("options.for_live_translation_for_listening_for")
 }
 
-/// Lance une découverte dans son fil ; `key` absente : celle du service `id`.
-/// `known` : essais déjà faits, repris.
+/// Lance une découverte dans son fil. `known` : essais déjà faits, repris.
 fn spawn_discovery(
     protocol: TriageProtocol,
     base_url: String,
-    key: Option<String>,
-    id: Option<String>,
+    key: TrialKey,
     model: Option<String>,
     known: Vec<ServiceModel>,
     ctx: &egui::Context,
 ) -> DiscoverySlot {
     Job::spawn(ctx, move || {
-        let same_key = key.is_none();
-        let key = key.or_else(|| id.as_deref().and_then(secrets::service_key));
+        let same_key = !matches!(key, TrialKey::Typed(_));
+        let key = key.read()?;
         let mut result = discovery::discover(protocol, &base_url, key.as_deref(), model.as_deref());
         if let Ok(d) = &mut result {
-            discovery::keep_trials(&mut d.models, &known, same_key);
+            d.keep_trials(&known, same_key);
             if d.audio_unread.is_some() {
                 discovery::keep_audio(&mut d.models, &known);
             }
@@ -555,13 +602,12 @@ impl ModelList {
         wanted
     }
 
-    /// Essaie `m` dans son fil ; `key` absente : celle du service `id`.
+    /// Essaie `m` dans son fil.
     fn start(
         &mut self,
         protocol: TriageProtocol,
         base_url: &str,
-        key: Option<String>,
-        id: Option<String>,
+        key: TrialKey,
         m: ServiceModel,
         ctx: &egui::Context,
     ) {
@@ -574,13 +620,26 @@ impl ModelList {
         let trial = Job::spawn_or(
             ctx,
             move || failed,
-            move || {
-                let key = key.or_else(|| id.as_deref().and_then(secrets::service_key));
-                discovery::try_model(protocol, &base_url, key.as_deref(), &m)
+            move || match key.read() {
+                Ok(key) => discovery::try_model(protocol, &base_url, key.as_deref(), &m),
+                Err(error) => ServiceModel { error, ..m },
             },
         );
         self.trials.insert(id_of, trial);
     }
+}
+
+/// Les modèles d'un service enregistré sans nouvel essai. Un refus valait
+/// pour l'ancienne clé : une nouvelle l'efface.
+fn kept_models(models: &[ServiceModel], new_key: bool) -> Vec<ServiceModel> {
+    let mut models = models.to_vec();
+    if new_key {
+        for m in models.iter_mut().filter(|m| m.refused) {
+            m.refused = false;
+            m.error.clear();
+        }
+    }
+    models
 }
 
 /// Modèles dont le nom ou un alias contient chaque mot de `query`, les essayés
@@ -878,15 +937,24 @@ impl VoxApp {
         self.open_service_dialog(ServiceDialog::add_gemini());
     }
 
-    /// Ouvre une fenêtre neuve : sans le message d'une autre.
     fn open_service_dialog(&mut self, dialog: ServiceDialog) {
-        self.services_ui.message = None;
         self.services_ui.dialog = Some(dialog);
     }
 
-    /// Dernier message des services (trousseau, découverte en échec).
-    pub(super) fn services_message(&self) -> Option<String> {
-        self.services_ui.message.clone()
+    /// Ce qui a échoué, service par service (trousseau, relecture).
+    pub(super) fn services_messages(&self) -> Vec<String> {
+        let name = |of: &Declared| match of {
+            Declared::Gemini => Some(kind_name(Kind::Gemini)),
+            Declared::Service(id) => {
+                let service = self.cfg.services.iter().find(|s| s.id == *id);
+                service.map(|s| s.name.as_str())
+            }
+        };
+        self.services_ui
+            .messages
+            .iter()
+            .filter_map(|(of, m)| Some(format!("{}{}{m}", name(of)?, colon())))
+            .collect()
     }
 
     /// Fin de la clé d'un service.
@@ -937,22 +1005,24 @@ impl VoxApp {
             .collect();
         for (id, result) in done {
             self.services_ui.rediscover.remove(&id);
-            match result {
+            let message = match result {
                 Ok(mut d) => {
+                    let mut unread = None;
                     if let Some(s) = self.cfg.services.iter_mut().find(|s| s.id == id) {
                         // Essais finis pendant la découverte.
-                        discovery::keep_trials(&mut d.models, &s.models, true);
+                        d.keep_trials(&s.models, true);
                         if let Some(why) = &d.audio_unread {
                             discovery::keep_audio(&mut d.models, &s.models);
-                            self.services_ui.message =
-                                Some(tr!("services_discovery.audio_lists_unread"));
+                            unread = Some(tr!("services_discovery.audio_lists_unread"));
                         }
                         s.models = d.models;
                     }
                     self.assistant.keys_changed();
+                    unread
                 }
-                Err(e) => self.services_ui.message = Some(e),
-            }
+                Err(e) => Some(e),
+            };
+            self.services_ui.tell(Declared::Service(id), message);
         }
         for s in &mut self.cfg.services {
             if let Some(list) = self.services_ui.lists.get_mut(&s.id)
@@ -1087,13 +1157,13 @@ impl VoxApp {
         let slot = spawn_discovery(
             service.protocol,
             service.base_url.clone(),
-            None,
-            Some(service.id.clone()),
+            TrialKey::Of(service.clone()),
             model,
             Vec::new(),
             ctx,
         );
-        self.services_ui.message = None;
+        self.services_ui
+            .tell(Declared::Service(service.id.clone()), None);
         self.services_ui.rediscover.insert(service.id.clone(), slot);
     }
 
@@ -1108,8 +1178,8 @@ impl VoxApp {
         let salt = ("service_modeles", &service.id);
         match models_list.show(ui, salt, &service.models, 240.0, true) {
             Some(RowAction::Try(m)) => {
-                let id = Some(service.id.clone());
-                models_list.start(service.protocol, &service.base_url, None, id, m, ctx);
+                let key = TrialKey::Of(service.clone());
+                models_list.start(service.protocol, &service.base_url, key, m, ctx);
             }
             Some(RowAction::Forget(model)) => {
                 if let Some(m) = self
@@ -1174,8 +1244,8 @@ impl VoxApp {
                         });
                     });
                 ui.add_space(6.0);
-                if let Some(m) = &self.services_ui.message {
-                    kit::callout(ui, p.warn, m);
+                if let Some(why) = &d.failure {
+                    kit::callout(ui, p.warn, why);
                     ui.add_space(4.0);
                 }
                 // À une adresse de cet ordinateur : voxbridge n'envoie rien en
@@ -1217,16 +1287,14 @@ impl VoxApp {
                 Kind::Api(protocol) => self.save_service(&d, protocol),
             };
             match saved {
-                Ok(()) => self.services_ui.message = None,
+                Ok(()) => {}
                 Err(e) => {
-                    self.services_ui.message = Some(tr!("options.system_keyring"));
+                    d.failure = Some(tr!("options.system_keyring"));
                     self.services_ui.dialog = Some(d);
                 }
             }
         } else if !(cancel || closed) {
             self.services_ui.dialog = Some(d);
-        } else {
-            self.services_ui.message = None;
         }
     }
 
@@ -1324,12 +1392,13 @@ impl VoxApp {
     /// à l'essai servent tout de suite.
     fn save_gemini(&mut self, d: &ServiceDialog) -> Result<(), String> {
         secrets::save_gemini_api_key(d.key.trim())?;
-        crate::reader::forget_exhausted_voices();
+        crate::reader::forget_gemini_quotas();
         self.keys.saved(KeyId::Gemini, &d.key);
         self.note_gemini_key();
         if let Some(Ok(cache)) = d.gemini_result() {
             self.models.fill(cache);
         }
+        self.services_ui.tell(Declared::Gemini, None);
         self.assistant.keys_changed();
         Ok(())
     }
@@ -1401,7 +1470,7 @@ impl VoxApp {
             )
             .on_disabled_hover_text(tr!("options.give_its_address_first"));
             if test.clicked() {
-                let key = Some(d.key.trim().to_owned()).filter(|k| !k.is_empty());
+                let key = d.trial_key(&self.cfg.services, protocol);
                 let model =
                     (protocol == TriageProtocol::SystemOne).then(|| d.model.trim().to_owned());
                 // Même adresse et même format : les essais faits restent.
@@ -1417,7 +1486,6 @@ impl VoxApp {
                     protocol,
                     d.base_url.trim().to_owned(),
                     key,
-                    d.stored_key_id(),
                     model,
                     known,
                     ui.ctx(),
@@ -1437,10 +1505,8 @@ impl VoxApp {
                 let salt = "service_dialogue_modeles";
                 if let Some(RowAction::Try(m)) = d.list.show(ui, salt, &found.models, height, false)
                 {
-                    let (_, url, key, _) = d.access();
-                    let key = Some(key).filter(|k| !k.is_empty());
-                    d.list
-                        .start(protocol, &url, key, d.stored_key_id(), m, ui.ctx());
+                    let key = d.trial_key(&self.cfg.services, protocol);
+                    d.list.start(protocol, &d.base_url, key, m, ui.ctx());
                 }
                 discovery_notes(ui, found);
             }
@@ -1489,7 +1555,7 @@ impl VoxApp {
                 .services
                 .iter()
                 .find(|s| s.id == id)
-                .map(|s| s.models.clone())
+                .map(|s| kept_models(&s.models, matches!(d.key_change(), KeyChange::Save(_))))
                 .unwrap_or_default(),
         };
         let service = ServiceConfig {
@@ -1508,6 +1574,7 @@ impl VoxApp {
         if stale {
             self.services_ui.rediscover.remove(&id);
         }
+        self.services_ui.tell(Declared::Service(id), None);
         self.service_key_changed();
         Ok(())
     }
@@ -1598,9 +1665,11 @@ impl VoxApp {
             match secrets::delete_service_key(&id) {
                 // Sans clé, rien à effacer : un trousseau absent ne le garde pas.
                 Err(e) if !keyless => {
-                    self.services_ui.message = Some(tr!("options.system_keyring"));
+                    self.services_ui
+                        .tell(declared, Some(tr!("options.system_keyring")));
                 }
                 _ => {
+                    self.services_ui.tell(declared, None);
                     self.cfg.services.retain(|s| s.id != id);
                     self.keys.forget(&KeyId::Service(id.clone()));
                     self.services_ui.rediscover.remove(&id);
@@ -1644,12 +1713,15 @@ impl VoxApp {
         if answer == Some(true) {
             match secrets::delete_gemini_api_key() {
                 Ok(()) => {
-                    crate::reader::forget_exhausted_voices();
+                    crate::reader::forget_gemini_quotas();
                     self.refresh_key();
                     self.assistant.keys_changed();
-                    self.services_ui.message = None;
+                    self.services_ui.tell(Declared::Gemini, None);
                 }
-                Err(e) => self.services_ui.message = Some(tr!("options.system_keyring")),
+                Err(e) => {
+                    let why = tr!("options.system_keyring");
+                    self.services_ui.tell(Declared::Gemini, Some(why));
+                }
             }
         }
         if answer.is_some() {
@@ -1823,6 +1895,7 @@ mod tests {
         let found = Discovery {
             models: Vec::new(),
             errors: Vec::new(),
+            passing: Vec::new(),
             untested: 0,
             without_chat: 0,
             audio_unread: None,
@@ -1853,6 +1926,7 @@ mod tests {
         d.discovery = Some(Job::done(Some(Ok(Discovery {
             models: Vec::new(),
             errors: Vec::new(),
+            passing: Vec::new(),
             untested: 0,
             without_chat: 0,
             audio_unread: None,
@@ -1862,9 +1936,51 @@ mod tests {
         assert!(d.found().is_none(), "l'essai d'un autre modèle");
     }
 
-    /// Seul un ajout essayé sans clé déclare un service sans clé : « Ajouter
-    /// la clé de … » puis « Enregistrer » sans rien coller (ou un trousseau
-    /// illisible) le laisse tel quel.
+    /// Une clé remplacée sans essai ne laisse pas ses refus ; ce que le modèle
+    /// sait faire reste.
+    #[test]
+    fn a_new_key_forgets_the_refusals_of_the_old_one() {
+        let refused = ServiceModel {
+            id: "a".into(),
+            capability: Capability::Text,
+            refused: true,
+            error: "402".into(),
+            ..ServiceModel::default()
+        };
+        let models = [refused];
+        let again = &kept_models(&models, true)[0];
+        assert!(!again.refused && again.error.is_empty());
+        assert_eq!(again.capability, Capability::Text);
+        assert_eq!(kept_models(&models, false), models);
+    }
+
+    /// Un essai emploie la clé tapée, sinon celle du service tant qu'il reste
+    /// sur son serveur.
+    #[test]
+    fn a_trial_uses_the_typed_key_or_the_one_of_its_server() {
+        let services = [hosted()];
+        let key = |d: &ServiceDialog| d.trial_key(&services, TriageProtocol::Chat);
+        let mut d = ServiceDialog::edit(&services[0], true);
+        assert!(matches!(key(&d), TrialKey::Of(s) if s.id == "s1"));
+        d.base_url = "https://autre.example/v1".into();
+        assert!(matches!(key(&d), TrialKey::Without));
+        d.key = " sk-9 ".into();
+        assert!(matches!(key(&d), TrialKey::Typed(k) if k == "sk-9"));
+    }
+
+    /// L'échec d'un service s'efface avec lui seul.
+    #[test]
+    fn a_failure_belongs_to_its_service() {
+        let mut ui = ServicesUi::default();
+        let of = |id: &str| Declared::Service(id.to_owned());
+        ui.tell(of("a"), Some("panne".into()));
+        ui.tell(of("b"), Some("clé".into()));
+        ui.tell(of("b"), None);
+        assert_eq!(ui.messages, [(of("a"), "panne".to_owned())]);
+        ui.tell(of("a"), Some("encore".into()));
+        assert_eq!(ui.messages, [(of("a"), "encore".to_owned())]);
+    }
+
     /// La clé enregistrée suit son serveur, jamais l'adresse tapée.
     #[test]
     fn the_saved_key_never_follows_a_new_address() {
@@ -1890,6 +2006,9 @@ mod tests {
         assert_eq!(d.key_change(), KeyChange::Keep);
     }
 
+    /// Seul un ajout essayé sans clé déclare un service sans clé : « Ajouter
+    /// la clé de … » puis « Enregistrer » sans rien coller (ou un trousseau
+    /// illisible) le laisse tel quel.
     #[test]
     fn only_an_add_tried_without_key_is_keyless() {
         let mut d = ServiceDialog::add_here();

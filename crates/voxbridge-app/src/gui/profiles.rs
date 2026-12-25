@@ -33,6 +33,9 @@ pub(super) struct ProfileUi {
     /// Profil vers lequel passer remplacerait des réglages sans nom : à
     /// confirmer.
     replacing: Option<(Activity, String)>,
+    /// Un changement refusé parce que cette activité travaillait : dit tant
+    /// qu'elle travaille.
+    stop_first: Option<Activity>,
     /// Dernier échec, montré sur la page de son activité.
     error: Option<(Activity, String)>,
 }
@@ -357,7 +360,15 @@ impl VoxApp {
     }
 
     /// Le dernier échec d'un profil de `activity`, sous le titre de sa page.
-    pub(super) fn profile_error(&self, ui: &mut Ui, activity: Activity) {
+    pub(super) fn profile_error(&mut self, ui: &mut Ui, activity: Activity) {
+        if self.profile_ui.stop_first == Some(activity) {
+            if self.activity_busy(activity) {
+                ui.add_space(12.0);
+                kit::callout(ui, pal().live, stopped_first());
+            } else {
+                self.profile_ui.stop_first = None;
+            }
+        }
         if let Some((a, e)) = &self.profile_ui.error
             && *a == activity
         {
@@ -614,7 +625,7 @@ impl VoxApp {
                 self.profile_ui.replacing = None;
                 // Une séance a pu démarrer pendant la question.
                 if self.activity_busy(activity) {
-                    self.profile_ui.error = Some((activity, stopped_first().to_owned()));
+                    self.profile_ui.stop_first = Some(activity);
                 } else {
                     self.use_profile(ctx, activity, &name);
                 }

@@ -55,32 +55,43 @@ fn with_pacer<T>(model: &str, f: impl FnOnce(&mut Pacer) -> T) -> T {
     f(pacers.entry(model.to_owned()).or_default())
 }
 
+/// Combien de fois la clé Gemini a changé depuis le lancement.
+static KEY_CHANGES: AtomicU64 = AtomicU64::new(0);
+
 /// Fin du quota du jour des modèles épuisés (secondes Unix), gardée dans
 /// `~/.local/state/voxbridge/gemini-tts-quota.state` (`modèle=fin`).
 #[derive(Debug, Default, PartialEq)]
-struct Exhausted(BTreeMap<String, u64>);
+struct Exhausted {
+    until: BTreeMap<String, u64>,
+    /// La clé de ces quotas ([`KEY_CHANGES`]).
+    key: u64,
+}
 
 impl Exhausted {
     fn parse(text: &str) -> Self {
-        Self(
-            text.lines()
-                .filter_map(|l| l.split_once('='))
-                .filter_map(|(m, t)| Some((m.trim().to_owned(), t.trim().parse().ok()?)))
-                .collect(),
-        )
+        let until = text
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .filter_map(|(m, t)| Some((m.trim().to_owned(), t.trim().parse().ok()?)))
+            .collect();
+        Self { until, key: 0 }
     }
 
     fn format(&self) -> String {
-        self.0.iter().map(|(m, t)| format!("{m}={t}\n")).collect()
+        self.until
+            .iter()
+            .map(|(m, t)| format!("{m}={t}\n"))
+            .collect()
     }
 
     /// Temps restant avant le retour de `model` (nul s'il est disponible).
     fn remaining(&self, model: &str, now: u64) -> Duration {
-        Duration::from_secs(self.0.get(model).map_or(0, |&end| end.saturating_sub(now)))
+        let end = self.until.get(model).copied().unwrap_or(0);
+        Duration::from_secs(end.saturating_sub(now))
     }
 
     fn mark(&mut self, model: &str, until: u64) {
-        self.0.insert(model.to_owned(), until);
+        self.until.insert(model.to_owned(), until);
     }
 
     fn path() -> Option<PathBuf> {
@@ -88,12 +99,23 @@ impl Exhausted {
     }
 
     fn load() -> Self {
-        Self::path()
+        // Lu avant le fichier : effacé entre les deux, il ne reviendra pas.
+        let key = KEY_CHANGES.load(Ordering::Relaxed);
+        let kept = Self::path()
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .map_or_else(Self::default, |t| Self::parse(&t))
+            .map_or_else(Self::default, |t| Self::parse(&t));
+        Self { key, ..kept }
+    }
+
+    /// La clé Gemini a changé depuis : ces quotas ne sont pas les siens.
+    fn outdated(&self) -> bool {
+        self.key != KEY_CHANGES.load(Ordering::Relaxed)
     }
 
     fn save(&self) {
+        if self.outdated() {
+            return;
+        }
         if let Some(path) = Self::path() {
             // Perdu, ce compte ne coûte qu'un essai refusé de plus.
             let _ = voxbridge_paths::write_atomic(&path, self.format().as_bytes());
@@ -101,8 +123,11 @@ impl Exhausted {
     }
 }
 
-/// La clé Gemini change : les quotas retenus étaient ceux de l'ancienne.
-pub(crate) fn forget_exhausted_voices() {
+/// La clé Gemini change : les quotas retenus, du jour et par minute, étaient
+/// ceux de l'ancienne.
+pub(crate) fn forget_gemini_quotas() {
+    KEY_CHANGES.fetch_add(1, Ordering::Relaxed);
+    PACERS.locked().clear();
     if let Some(path) = Exhausted::path() {
         // Sans fichier, rien n'était retenu.
         let _ = std::fs::remove_file(path);
@@ -1374,7 +1399,7 @@ mod tests {
         );
         assert_eq!(back.remaining("autre", 0), Duration::ZERO);
         // Lignes illisibles ignorées.
-        assert_eq!(Exhausted::parse("x\ny=abc\n").0.len(), 0);
+        assert_eq!(Exhausted::parse("x\ny=abc\n").until.len(), 0);
     }
 
     /// Deux blocs à des fréquences différentes (Gemini puis voix locale) vers

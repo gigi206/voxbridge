@@ -1338,6 +1338,8 @@ precise_voices_followed_through_the_whole = "Precise: voices followed through th
 instruction = "Instruction"
 at_the_end = "At the end"
 the_result_is_always_shown_here = "The result is always shown here; in addition:"
+the_mic_went_away_during_the = "The microphone went away during the recording: what you said meanwhile is missing."
+the_voice_goes_nowhere = "The voice is neither played nor saved: tick one of the two to hear it."
 
 [window]
 restarted_with_the_new_settings = "Restarted with the new settings."
@@ -1533,6 +1535,7 @@ step_this_engine_doesnt_do_this = "step {}: this engine doesn't do this job"
 step_an_engine_doesnt_handle_this = "step {}: an engine doesn't handle this language ({name})"
 no_step_gives_this_output_any = "no step gives this output any text"
 add_a_speak_step_to_get = "add a “Say it aloud” step to get a voice"
+step_this_engine_needs_the_language = "step {}: this engine needs to know the language; choose it at the start, or translate first"
 
 [workflow_store]
 no_configuration_folder = "no configuration folder"

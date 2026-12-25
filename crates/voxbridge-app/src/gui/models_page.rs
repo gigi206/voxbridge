@@ -368,7 +368,7 @@ impl VoxApp {
             );
             self.service_group(ui, ctx, &rows, uses, empty);
         }
-        if let Some(m) = self.services_message() {
+        for m in self.services_messages() {
             ui.add_space(8.0);
             kit::callout(ui, pal().warn, &m);
         }

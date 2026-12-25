@@ -1338,6 +1338,8 @@ precise_voices_followed_through_the_whole = "Precisa: sigue las voces en todo el
 instruction = "Instrucción"
 at_the_end = "Al final"
 the_result_is_always_shown_here = "El resultado siempre se muestra aquí; además:"
+the_mic_went_away_during_the = "El micrófono desapareció durante la grabación: falta lo que dijiste mientras tanto."
+the_voice_goes_nowhere = "La voz no se reproduce ni se guarda: marca una de las dos opciones para oírla."
 
 [window]
 restarted_with_the_new_settings = "Reiniciado con los nuevos ajustes."
@@ -1533,6 +1535,7 @@ step_this_engine_doesnt_do_this = "paso {}: este motor no hace esta tarea"
 step_an_engine_doesnt_handle_this = "paso {}: un motor no admite este idioma ({name})"
 no_step_gives_this_output_any = "ningún paso da texto a esta salida"
 add_a_speak_step_to_get = "añade un paso «Decir en voz alta» para tener voz"
+step_this_engine_needs_the_language = "paso {}: este motor necesita conocer el idioma; elígelo al principio o traduce antes"
 
 [workflow_store]
 no_configuration_folder = "no hay carpeta de configuración"
