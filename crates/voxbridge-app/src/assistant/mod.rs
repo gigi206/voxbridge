@@ -487,8 +487,9 @@ impl InFlight {
         }
     }
 
-    fn done(&mut self, id: u64) {
-        self.0.remove(&id);
+    /// Demande `id` finie ; vrai si quelqu'un l'attendait.
+    fn done(&mut self, id: u64) -> bool {
+        self.0.remove(&id).is_some_and(|(wanted, _)| wanted)
     }
 
     fn cancel_all(&mut self) {
@@ -694,7 +695,7 @@ impl Worker {
                 }
             }
             Done::Ask { id, result } => {
-                self.in_flight.done(id);
+                let wanted = self.in_flight.done(id);
                 if let Some(a) = self.anticipation.as_mut() {
                     match result {
                         Ok(text) => {
@@ -704,7 +705,7 @@ impl Worker {
                         // Annulée parce que dépassée : rien à signaler.
                         Err(TextError::Cancelled) => {}
                         Err(e) => {
-                            a.failed(id, at);
+                            a.failed(id, at, wanted);
                             let message = e.to_string();
                             let _ =
                                 self.events
@@ -843,8 +844,7 @@ mod tests {
         assert_eq!(
             TextAccess::resolve(&s, Some("cle-g"), mistral),
             Err(
-                "aucun modèle de texte pour « à dire » (modèle de texte écarté : service m1 \
-                 retiré)"
+                "aucun modèle de texte pour « à dire » (modèle de texte écarté : service retiré)"
                     .into()
             )
         );
@@ -971,7 +971,7 @@ mod tests {
         assert!(next.load(Ordering::Relaxed));
         assert!(!shown.load(Ordering::Relaxed));
         // Réponse arrivée : sortie de la liste ; l'arrêt annule le reste.
-        f.done(0);
+        assert!(f.done(0) && !f.done(0));
         f.cancel_all();
         assert!(!shown.load(Ordering::Relaxed) && last.load(Ordering::Relaxed));
     }

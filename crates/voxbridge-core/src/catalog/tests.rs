@@ -262,11 +262,18 @@ fn engine_issue(i: &Issue) -> bool {
 }
 
 /// Le registre refuse exactement ce que `validate` refuse, pour les deux
-/// sens de traduction. Langues parlées connues de Nemotron : une autre
-/// n'échoue qu'au démarrage aujourd'hui, le registre la refuse avant.
+/// sens de traduction.
 #[test]
 fn flows_agree_with_validate() {
-    let sources = [None, Some("fr"), Some("en"), Some("de-DE"), Some("ja")];
+    let sources = [
+        None,
+        Some("fr"),
+        Some("en"),
+        Some("de-DE"),
+        Some("ja"),
+        // Que Nemotron ne transcrit pas.
+        Some("el"),
+    ];
     let targets = ["fr", "en", "ja", "nl", "pt-BR", "zh-Hans"];
     let mut cases = 0;
     for side in [Side::Incoming, Side::Outgoing] {
@@ -315,7 +322,7 @@ fn flows_agree_with_validate() {
             }
         }
     }
-    assert_eq!(cases, 2 * 3 * 5 * 6 * 4);
+    assert_eq!(cases, 2 * 3 * 6 * 6 * 4);
 }
 
 fn usage_parts(u: &Usage) -> HashSet<LocalPart> {
@@ -715,7 +722,13 @@ fn find<'a>(offers: &'a [Offer], engine: &str) -> &'a Availability {
 /// « Tout sur cet ordinateur » depuis la configuration de départ, puis
 /// l'assistant éteint.
 fn all_local(world: &World) -> (AppConfig, Chains, Vec<(Activity, NotLocal)>) {
-    let mut cfg = AppConfig::default();
+    all_local_from(AppConfig::default(), world)
+}
+
+fn all_local_from(
+    mut cfg: AppConfig,
+    world: &World,
+) -> (AppConfig, Chains, Vec<(Activity, NotLocal)>) {
     let mut chains = Chains::default();
     let mut stuck = Vec::new();
     let app = cfg.subtitles.app.is_some();
@@ -745,6 +758,24 @@ fn serving_engine(cfg: &AppConfig, chains: &Chains, a: Activity, slot: Slot) -> 
         .pick
         .engine
         .clone()
+}
+
+/// Des sous-titres déjà traduits le restent, sans rien en ligne ; sans
+/// carte graphique assez grande, la traduction s'éteint.
+#[test]
+fn going_local_keeps_the_subtitles_translated() {
+    let mut cfg = AppConfig::default();
+    cfg.subtitles.translate = true;
+    let (kept, chains, stuck) = all_local_from(cfg.clone(), &World::ready());
+    assert_eq!(stuck, vec![]);
+    assert!(kept.subtitles.translate);
+    let online = usages::online(&kept, &chains, &[usages::SUBTITLES_TRANSLATED], |_| true);
+    assert_eq!(online, usages::Online::default());
+    let small = World {
+        gpu: false,
+        ..World::ready()
+    };
+    assert!(!all_local_from(cfg, &small).0.subtitles.translate);
 }
 
 /// Rien de ce qui passe sur cet ordinateur ne partira en ligne, même

@@ -170,9 +170,7 @@ fn decision_engine(
         service: service.cloned(),
     };
     match resolved {
-        Err(e @ EndpointError::Incomplete) => missing(&e.to_string()),
-        Err(EndpointError::ServiceGone(_)) => missing(service_gone()),
-        Err(e @ EndpointError::NotText(_)) => missing(&e.to_string()),
+        Err(e) => missing(&e.to_string()),
         Ok(ep) => {
             let name = ep
                 .service
@@ -214,10 +212,7 @@ fn text_engine(resolved: &Result<TextEndpoint, EndpointError>) -> Engine {
             service: Some(s.id.clone()),
         },
         Err(e) => Engine {
-            label: match e {
-                EndpointError::ServiceGone(_) => service_gone().to_owned(),
-                other => other.to_string(),
-            },
+            label: e.to_string(),
             sink: Sink::Nowhere,
             parts: Vec::new(),
             service: None,

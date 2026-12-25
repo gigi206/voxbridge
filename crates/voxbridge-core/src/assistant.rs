@@ -152,8 +152,7 @@ fn push_text(
     let room = |r: &Reply| r.text.chars().count() + text.chars().count() < REPLY_MAX;
     match out.last_mut() {
         Some(r) if r.voice == voice && r.name == name && gap(r) <= REPLY_GAP && room(r) => {
-            r.text.push(' ');
-            r.text.push_str(text);
+            r.text = crate::text::join(&r.text, text);
             r.segments.extend(segment);
             r.provisional |= provisional;
             r.end = end.or(r.end);
@@ -865,8 +864,8 @@ pub struct Anticipation {
     early: EarlyPress,
     /// Fin de réplique couverte par la dernière demande, et sa piste.
     done_for: Option<(Track, f64)>,
-    /// Fin de réplique dont la réponse à l'écran vient d'un texte provisoire
-    /// (sous-titres traduits) : le texte définitif la met à jour.
+    /// Fin de réplique dont ce qui est à l'écran sera mis à jour : réponse
+    /// tirée d'un texte provisoire (sous-titres traduits), ou échec.
     provisional_for: Option<(Track, f64)>,
     /// Dernière demande sans échec connu, et son texte.
     latest: Option<(u64, String)>,
@@ -964,6 +963,8 @@ impl Anticipation {
         let them = Them::of(t, self.delay);
         let quiet = !them.speaking;
         let end = them.end();
+        // Un appui de plus ne repousse pas la fin de l'attente du premier.
+        let waiting_since = self.waiting_since.take();
         if quiet
             && end.is_some()
             && self.done_for == end
@@ -985,8 +986,10 @@ impl Anticipation {
             return Action::Show(id);
         }
         let coming = !quiet || (end.is_some() && self.done_for != end);
-        if self.early == EarlyPress::Wait && coming {
-            self.waiting_since = Some(now);
+        // Calcul d'avance suspendu après un échec : rien à attendre.
+        let paused = quiet && now < self.retry_at && them.current.ready(t, now);
+        if self.early == EarlyPress::Wait && coming && !paused {
+            self.waiting_since = waiting_since.or(Some(now));
             self.text_pending = false;
             return Action::Wait;
         }
@@ -1001,15 +1004,20 @@ impl Anticipation {
     pub fn answered(&mut self, id: u64) {
         if self.latest.as_ref().is_some_and(|(l, _)| *l == id) {
             self.failures = 0;
+            self.retry_at = f64::NEG_INFINITY;
         }
     }
 
     /// Demande `id` en échec à `now` : un appui ne la montrera pas, et le
     /// calcul d'avance la refait après 5 s, puis 10, 20, 40 et 60 s au plus.
-    pub fn failed(&mut self, id: u64, now: f64) {
+    /// `wanted` : son échec est à l'écran ; la réponse le remplacera.
+    pub fn failed(&mut self, id: u64, now: f64, wanted: bool) {
         if self.latest.as_ref().is_some_and(|(l, _)| *l == id) {
             self.latest = None;
-            self.done_for = None;
+            let covered = self.done_for.take();
+            if wanted && self.provisional_for.is_none() {
+                self.provisional_for = covered;
+            }
             self.failures += 1;
             let wait = RETRY_FIRST * 2f64.powi(self.failures as i32 - 1);
             self.retry_at = now + wait.min(RETRY_MAX);
@@ -2063,6 +2071,105 @@ mod tests {
         assert!(a.poll(&t, 20.0).is_none());
     }
 
+    /// Appuyer encore n'éloigne pas la réponse.
+    #[test]
+    fn pressing_again_does_not_wait_longer() {
+        let mut t = Transcript::default();
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::Wait);
+        t.speech(Voice::Them, true, 0.0);
+        t.apply(Voice::Them, &partial(0, "Et donc, pour le budget"), 1.0);
+        assert_eq!(a.press(&t, 10.0), Action::Wait);
+        assert_eq!(a.press(&t, 12.0), Action::Wait);
+        assert!(asked(a.poll(&t, 13.0)).wanted);
+    }
+
+    /// Appui pendant une toux, puis encore : la réponse montrée une fois ne
+    /// l'est pas de nouveau, ce qui la cacherait.
+    #[test]
+    fn a_shown_answer_ends_the_wait() {
+        let mut t = Transcript::default();
+        let mut a = Anticipation::new(EarlyPress::Wait);
+        them_speaks(&mut t, 0, "Tu viens demain ?", 0.0, 3.0);
+        t.apply(Voice::Them, &fin(0, "Tu viens demain ?", 0.0, 3.0), 3.5);
+        let req = asked(a.poll(&t, 4.0));
+        t.speech(Voice::Them, true, 6.0);
+        assert_eq!(a.press(&t, 6.1), Action::Wait);
+        t.speech(Voice::Them, false, 6.3);
+        t.apply(Voice::Them, &fin(1, "", 6.0, 6.3), 6.5);
+        assert_eq!(a.press(&t, 6.8), Action::Show(req.id));
+        assert_eq!(a.poll(&t, 9.2), None);
+    }
+
+    /// Un échec suspend le calcul d'avance : l'appui demande aussitôt.
+    #[test]
+    fn a_press_after_a_failure_asks_at_once() {
+        let mut t = Transcript::default();
+        let mut a = Anticipation::new(EarlyPress::Wait);
+        them_speaks(&mut t, 0, "Tu viens demain ?", 0.0, 3.0);
+        let first = asked(a.poll(&t, 4.0));
+        a.failed(first.id, 4.5, false);
+        assert!(asked(Some(a.press(&t, 5.0))).wanted);
+        // L'interlocuteur reparle : sa phrase est attendue.
+        t.speech(Voice::Them, true, 5.5);
+        assert_eq!(a.press(&t, 6.0), Action::Wait);
+    }
+
+    /// Le service répond de nouveau : la réplique suivante est préparée.
+    #[test]
+    fn an_answer_ends_the_pause_after_failures() {
+        let mut t = Transcript::default();
+        let mut a = Anticipation::new(EarlyPress::AskNow);
+        them_speaks(&mut t, 0, "Tu viens demain ?", 0.0, 3.0);
+        for now in [4.0, 10.0, 25.0, 50.0] {
+            let req = asked(a.poll(&t, now));
+            a.failed(req.id, now, false);
+        }
+        let req = asked(Some(a.press(&t, 55.0)));
+        a.answered(req.id);
+        t.apply(Voice::Them, &fin(0, "Tu viens demain ?", 0.0, 3.0), 55.5);
+        them_speaks(&mut t, 1, "Et Paul ?", 56.0, 57.0);
+        asked(a.poll(&t, 58.0));
+    }
+
+    /// Une demande voulue a échoué : la reprise remplace l'erreur à l'écran.
+    #[test]
+    fn a_retry_replaces_the_error_on_screen() {
+        let mut t = Transcript::default();
+        let mut a = Anticipation::new(EarlyPress::Wait);
+        them_speaks(&mut t, 0, "Tu viens demain ?", 0.0, 3.0);
+        assert_eq!(a.press(&t, 60.0), Action::Wait);
+        let req = asked(a.poll(&t, 60.0));
+        assert!(req.wanted);
+        a.failed(req.id, 61.0, true);
+        assert!(a.poll(&t, 65.9).is_none());
+        let retry = asked(a.poll(&t, 66.0));
+        assert!(retry.wanted && retry.update);
+        // Une nouvelle réplique entre-temps : demande ordinaire.
+        a.failed(retry.id, 67.0, true);
+        t.apply(Voice::Them, &fin(0, "Tu viens demain ?", 0.0, 3.0), 67.5);
+        them_speaks(&mut t, 1, "Et Paul ?", 68.0, 69.0);
+        let next = asked(a.poll(&t, 80.0));
+        assert!(!next.wanted && !next.update);
+    }
+
+    /// Le japonais et le chinois n'écrivent pas d'espace entre deux phrases.
+    #[test]
+    fn a_reply_joins_its_sentences_as_its_writing_does() {
+        for (a, b, joined) in [
+            (
+                "今日は雨です。",
+                "明日は晴れです。",
+                "今日は雨です。明日は晴れです。",
+            ),
+            ("Il pleut.", "Il fait froid.", "Il pleut. Il fait froid."),
+        ] {
+            let mut t = Transcript::default();
+            t.apply(Voice::Them, &fin(0, a, 0.0, 1.0), 1.5);
+            t.apply(Voice::Them, &fin(1, b, 1.5, 2.5), 3.0);
+            assert_eq!(replies(&t)[0].text, joined);
+        }
+    }
+
     #[test]
     fn a_translated_press_waits_for_the_text() {
         // Essai du 2026-10-21 : appui 2 s après la fin, texte traduit arrivé
@@ -2160,20 +2267,20 @@ mod tests {
         let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
         them_speaks(&mut t, 0, "Combien de temps de panne par an ?", 0.0, 3.0);
         let first = asked(a.poll(&t, 3.75));
-        a.failed(first.id, 4.0);
+        a.failed(first.id, 4.0, false);
         assert_eq!(a.latest(), None);
         // Nouvel essai d'avance après 5 s, pas avant.
         assert!(a.poll(&t, 8.95).is_none());
         let second = asked(a.poll(&t, 9.05));
         assert!(second.id > first.id);
-        a.failed(second.id, 9.5);
+        a.failed(second.id, 9.5, false);
         // Appui : jamais la réponse ratée, une nouvelle demande.
         let Action::Ask(third) = a.press(&t, 10.0) else {
             panic!("demande attendue")
         };
         assert!(third.wanted);
         // Un échec d'une demande dépassée ne change rien.
-        a.failed(first.id, 10.5);
+        a.failed(first.id, 10.5, false);
         assert_eq!(a.latest(), Some(third.id));
         a.answered(third.id);
         assert_eq!(a.press(&t, 11.0), Action::Show(third.id));

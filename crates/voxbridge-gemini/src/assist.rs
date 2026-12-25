@@ -31,7 +31,8 @@ use voxbridge_core::i18n::{self, tr};
 use voxbridge_core::sync::LockExt as _;
 
 use crate::http::{
-    MAX_ANSWER, answer_text, direct_if_local, error_message, limit_thinking, network_cause,
+    MAX_ANSWER, answer_text, body_error, direct_if_local, error_message, limit_thinking,
+    network_cause, short,
 };
 use crate::quota::{Pacer, QuotaPeriod, quota_limit};
 use crate::session::redact;
@@ -270,7 +271,7 @@ pub fn chat_stream_text(data: &str) -> Result<String, TextError> {
     let value: Value =
         serde_json::from_str(data).map_err(|e| TextError::Protocol(wording::event(&e)))?;
     if value.get("error").is_some() || value["object"] == "error" {
-        return Err(TextError::Protocol(chat_error_message(data)));
+        return Err(TextError::Protocol(body_error(data)));
     }
     Ok(chat_content(&value["choices"][0]["delta"]["content"]))
 }
@@ -282,7 +283,7 @@ pub fn anthropic_stream_text(data: &str) -> Result<String, TextError> {
         serde_json::from_str(data).map_err(|e| TextError::Protocol(wording::event(&e)))?;
     let delta = &value["delta"];
     match value["type"].as_str() {
-        Some("error") => Err(TextError::Protocol(chat_error_message(data))),
+        Some("error") => Err(TextError::Protocol(body_error(data))),
         Some("message_delta") if delta["stop_reason"] == "refusal" => Err(declined()),
         Some("content_block_delta") if delta["type"] == "text_delta" => {
             Ok(delta["text"].as_str().unwrap_or_default().to_owned())
@@ -313,10 +314,6 @@ fn chat_content(v: &Value) -> String {
             .collect(),
         _ => String::new(),
     }
-}
-
-fn short(text: &str) -> String {
-    text.chars().take(200).collect()
 }
 
 /// L'erreur justifie d'essayer le modèle de secours.
@@ -916,7 +913,7 @@ impl Client {
         if status == 402 {
             let text = body.read_to_string().unwrap_or_default();
             let pay = needs_payment();
-            let why = chat_error_message(&self.redact(&text));
+            let why = short(&body_error(&self.redact(&text)));
             return Err(TextError::Refused(tr!("gemini_assist.refused")));
         }
         if status != 200 {
@@ -964,7 +961,7 @@ fn slot_of(models: &mut Vec<Slot>, target: Target) -> usize {
 /// Erreur d'un service compatible OpenAI : `{error: {message}}` (OpenAI,
 /// LiteLLM), `{message}` (Mistral), ou texte.
 fn chat_error(status: u16, body: &str) -> TextError {
-    let message = chat_error_message(body);
+    let message = body_error(body);
     if status == 429 {
         TextError::RateLimited {
             retry_after: None,
@@ -974,19 +971,6 @@ fn chat_error(status: u16, body: &str) -> TextError {
     } else {
         TextError::Http { status, message }
     }
-}
-
-fn chat_error_message(body: &str) -> String {
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|v| match &v["error"] {
-            Value::String(s) => Some(s.clone()),
-            e => e["message"]
-                .as_str()
-                .or_else(|| v["message"].as_str())
-                .map(str::to_owned),
-        })
-        .unwrap_or_else(|| body.chars().take(300).collect())
 }
 
 /// Refus du format JSON imposé (fiches) : ses fiches iront au secours.

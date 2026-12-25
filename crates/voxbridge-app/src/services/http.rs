@@ -15,7 +15,9 @@ use std::time::Duration;
 use serde_json::Value;
 use voxbridge_core::config::TriageProtocol;
 use voxbridge_gemini::assist::{ANTHROPIC_VERSION, needs_payment, refused_for_key};
-use voxbridge_gemini::{MAX_ANSWER, direct_if_local, network_cause, read_cause};
+use voxbridge_gemini::{
+    MAX_ANSWER, direct_if_local, network_cause, read_cause, refusal_message, short,
+};
 
 use crate::i18n::tr;
 
@@ -270,25 +272,11 @@ fn hide(message: String, key: Option<&str>) -> String {
     }
 }
 
-/// Message court d'une erreur (`{error: {message}}` d'OpenAI et LiteLLM,
-/// `{message}` de Mistral, ou texte), sans la clé même recopiée par le service.
+/// Message court d'une erreur, sans la clé même recopiée par le service.
 pub fn error_message(text: &str, key: Option<&str>) -> String {
-    let message = serde_json::from_str::<Value>(text)
-        .ok()
-        .and_then(|v| match &v["error"] {
-            Value::String(s) => Some(s.clone()),
-            e => e["message"]
-                .as_str()
-                .or_else(|| v["message"].as_str())
-                .map(str::to_owned),
-        })
-        .unwrap_or_else(|| text.to_owned());
+    let message = refusal_message(text).unwrap_or_else(|| text.to_owned());
     // Avant de couper : un bout de clé resterait.
-    let short: String = hide(message, key)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    short.chars().take(160).collect()
+    short(&hide(message, key))
 }
 
 /// Faux service des essais : une réponse par connexion, dans l'ordre ; rend
@@ -610,7 +598,8 @@ mod tests {
     fn error_messages_are_short_and_on_one_line() {
         assert_eq!(error_message(r#"{"error":"non"}"#, None), "non");
         assert_eq!(error_message(r#"{"message":"a\n  b"}"#, None), "a b");
-        assert_eq!(error_message("x".repeat(300).as_str(), None).len(), 160);
+        let cut = error_message(&"x".repeat(300), None);
+        assert_eq!(cut.chars().count(), 160);
         // La clé coupée à la limite ne laisse pas de morceau.
         let echoed = format!("{} sk-secret123", "x".repeat(152));
         let shown = error_message(&echoed, Some("sk-secret123"));

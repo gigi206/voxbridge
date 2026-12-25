@@ -1571,7 +1571,6 @@ translated_mic = "翻訳マイク"
 local_translation = "ローカル翻訳"
 hibiki_1b_q6k_lighter = "Hibiki 1B q6k（軽量）"
 address_or_model_missing = "アドレスかモデルがありません"
-service_removed = "サービス{id}は削除されています"
 is_a_system_one_server_with = "{name}はSystem Oneサーバーで、テキストモデルがありません"
 
 [core_engine]

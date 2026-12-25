@@ -1571,7 +1571,6 @@ translated_mic = "翻译麦克风"
 local_translation = "本机翻译"
 hibiki_1b_q6k_lighter = "Hibiki 1B q6k（更轻量）"
 address_or_model_missing = "缺少地址或模型"
-service_removed = "服务 {id} 已移除"
 is_a_system_one_server_with = "{name} 是 System One 服务器，没有文本模型"
 
 [core_engine]

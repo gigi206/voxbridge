@@ -1569,7 +1569,6 @@ translated_mic = "Micro traduit"
 local_translation = "la traduction locale"
 hibiki_1b_q6k_lighter = "Hibiki 1B q6k (plus léger)"
 address_or_model_missing = "adresse ou modèle manquant"
-service_removed = "service {id} retiré"
 is_a_system_one_server_with = "{name} est un serveur System One, sans modèle de texte"
 
 [core_engine]

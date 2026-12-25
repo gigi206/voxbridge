@@ -45,13 +45,32 @@ pub(crate) fn error_message(error: &Value) -> String {
         .map_or_else(|| error.to_string(), str::to_owned)
 }
 
-/// Message d'erreur du corps d'une réponse refusée, sinon son début.
+/// Message d'une réponse refusée, entier : `{error: {message}}` (Gemini,
+/// OpenAI, LiteLLM), `{error}` ou `{message}` (Mistral).
+pub fn refusal_message(body: &str) -> Option<String> {
+    let v = serde_json::from_str::<Value>(body).ok()?;
+    let e = &v["error"];
+    [e, &e["message"], &v["message"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Message du corps d'une réponse refusée, sinon son début.
 pub(crate) fn body_error(body: &str) -> String {
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .map(|v| error_message(&v["error"]))
-        .filter(|m| m != "null")
-        .unwrap_or_else(|| body.chars().take(300).collect())
+    refusal_message(body).unwrap_or_else(|| body.chars().take(300).collect())
+}
+
+/// Longueur montrée d'un message de service.
+const SHORT: usize = 160;
+
+/// `message` tel que l'écran le montre : sur une ligne, et coupé.
+pub fn short(message: &str) -> String {
+    let line = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= SHORT {
+        return line;
+    }
+    line.chars().take(SHORT - 1).chain(['…']).collect()
 }
 
 /// Texte d'une réponse ou d'un événement du flux, réflexion exclue ; `None`
@@ -85,6 +104,26 @@ mod tests {
         assert_eq!(body_error(body), "API key not valid.");
         assert_eq!(body_error("pas du JSON"), "pas du JSON");
         assert_eq!(body_error("{}"), "{}");
+        assert_eq!(body_error(r#"{"error":"non"}"#), "non");
+        assert_eq!(body_error(r#"{"message":"Unauthorized"}"#), "Unauthorized");
+    }
+
+    /// Un service bavard ne remplit pas l'écran ; son message entier sert
+    /// encore à reconnaître un refus.
+    #[test]
+    fn a_long_message_is_cut_only_where_it_is_shown() {
+        let long = format!("{}\n response_format", "mot ".repeat(1_000));
+        let e = crate::text::TextError::Http {
+            status: 400,
+            message: long.clone(),
+        };
+        let shown = e.to_string();
+        assert!(
+            !shown.contains('\n') && shown.chars().count() < 200,
+            "{shown}"
+        );
+        assert!(shown.ends_with('…'));
+        assert!(matches!(&e, crate::text::TextError::Http { message, .. } if *message == long));
     }
 
     #[test]

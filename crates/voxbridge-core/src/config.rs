@@ -1242,8 +1242,8 @@ impl std::fmt::Display for EndpointError {
             EndpointError::Incomplete => {
                 f.write_str(crate::i18n::tr!("core_config.address_or_model_missing"))
             }
-            EndpointError::ServiceGone(id) => {
-                f.write_str(&crate::i18n::tr!("core_config.service_removed"))
+            EndpointError::ServiceGone(_) => {
+                f.write_str(crate::i18n::tr!("common.service_removed"))
             }
             EndpointError::NotText(name) => {
                 f.write_str(&crate::i18n::tr!("core_config.is_a_system_one_server_with"))
@@ -1284,7 +1284,7 @@ impl TextEndpoint {
     /// Nom affiché : le modèle, et son service s'il n'est pas Gemini.
     pub fn label(&self) -> String {
         match &self.service {
-            Some(s) => format!("{} ({})", self.model, s.name),
+            Some(s) => s.label(&self.model),
             None => self.model.clone(),
         }
     }
@@ -2021,7 +2021,7 @@ mod tests {
         );
         assert_eq!(
             a.cards_chain(&services)[0].as_ref().unwrap().label(),
-            "ministral-14b-2512 (Mistral)"
+            "ministral-14b-2512 · Mistral"
         );
         // Même nom chez Google : un autre modèle, gardé comme secours.
         a.backup_model = Some("ministral-14b-2512".into());
@@ -2101,6 +2101,9 @@ mod tests {
             t.endpoint(&[]),
             Err(EndpointError::ServiceGone("s1".into()))
         );
+        // Son identifiant ne dirait rien à personne.
+        let gone = EndpointError::ServiceGone("s18f3a".into()).to_string();
+        assert!(!gone.contains("s18f3a"), "{gone}");
         let no_model = TriageConfig {
             model: " ".into(),
             ..t.clone()

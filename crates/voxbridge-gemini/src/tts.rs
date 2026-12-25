@@ -19,7 +19,7 @@ use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::pcm::i16_to_f32;
 use voxbridge_core::text::sentence_ends;
 
-use crate::http::{MAX_ANSWER, agent, body_error, error_message, network_cause, read_cause};
+use crate::http::{MAX_ANSWER, agent, body_error, error_message, network_cause, read_cause, short};
 use crate::quota::{Quota, quota_of, retry_after};
 use crate::session::redact;
 use crate::wording;
@@ -58,6 +58,7 @@ pub enum TtsError {
 }
 
 fn quota_reached(message: &str) -> String {
+    let message = short(message);
     tr!("gemini_tts.gemini_quota_reached")
 }
 

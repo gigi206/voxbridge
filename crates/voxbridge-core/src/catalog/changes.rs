@@ -347,6 +347,10 @@ pub fn keep_local(
         let Some(step) = c.on(slot) else {
             continue;
         };
+        // Traduction qui ne sert qu'à une écoute en ligne : celle d'ici suit.
+        if activity == Activity::Conversation && slot == Slot::LiveTranslate && !listen_online(&c) {
+            continue;
+        }
         if here(slot, &step.pick) {
             continue;
         }
