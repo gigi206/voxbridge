@@ -132,6 +132,18 @@ pub fn row(
     control_width: f32,
     control: impl FnOnce(&mut Ui),
 ) -> Response {
+    row_tinted(ui, (icon, pal().sub), title, sub, control_width, control)
+}
+
+/// [`row`], l'icône dans sa couleur : l'état de ce que la ligne nomme.
+pub fn row_tinted(
+    ui: &mut Ui,
+    (icon, tint): (&str, Color32),
+    title: &str,
+    sub: &str,
+    control_width: f32,
+    control: impl FnOnce(&mut Ui),
+) -> Response {
     let p = pal();
     egui::Frame::new()
         .inner_margin(Margin::symmetric(18, 14))
@@ -144,7 +156,7 @@ pub fn row(
                 if sub.is_empty() {
                     ui.set_min_height(ROW_CONTROL);
                 }
-                ui.label(RichText::new(icon).font(regular(19.0)).color(p.sub));
+                ui.label(RichText::new(icon).font(regular(19.0)).color(tint));
                 ui.add_space(6.0);
                 let text_width = (ui.available_width() - control_width - 24.0).max(120.0);
                 let name = RichText::new(title).font(regular(15.0)).color(p.text);

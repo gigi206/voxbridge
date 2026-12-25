@@ -4,7 +4,7 @@
 //! sans frappe.
 //! Le service lui-même : [`super::dictation`].
 
-use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Ui, vec2};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Sense, Ui, vec2};
 use voxbridge_core::catalog::{
     self, Activity, Availability, DICTATION_TARGET, EngineId, Pick, Slot,
 };
@@ -1086,31 +1086,12 @@ fn status_row(
     control: impl FnOnce(&mut Ui),
 ) {
     let p = pal();
-    let (icon, color) = match status {
+    let icon = match status {
         Status::Done => (icons::CHECK_CIRCLE, p.local),
         Status::Todo => (icons::WARNING_CIRCLE, p.warn),
         Status::Later => (icons::CLOCK, p.faint),
     };
-    egui::Frame::new()
-        .inner_margin(Margin::symmetric(18, 14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
-                ui.label(RichText::new(icon).font(regular(19.0)).color(color));
-                ui.add_space(6.0);
-                let text_width = (ui.available_width() - control_width - 24.0).max(160.0);
-                ui.vertical(|ui| {
-                    ui.set_max_width(text_width);
-                    ui.label(RichText::new(title).font(regular(15.0)).color(p.text));
-                    ui.add(
-                        egui::Label::new(RichText::new(sub).font(regular(12.8)).color(p.sub))
-                            .wrap(),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), control);
-            });
-        });
+    kit::row_tinted(ui, icon, title, sub, control_width, control);
 }
 
 /// Niveau du micro pendant l'appui.
