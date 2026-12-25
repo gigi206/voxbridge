@@ -336,12 +336,14 @@ pub fn launch(
 }
 
 /// `server`, qui meurt avec le fil appelant : `setpriv` pose le signal puis
-/// exécute le serveur (même processus).
+/// exécute le serveur (même processus). SIGKILL, comme à l'arrêt ordinaire :
+/// llama-server prend un verrou dans son gestionnaire de SIGTERM et peut s'y
+/// bloquer, sa mémoire gardée sur la carte (vu une fois, le 2026-12-25).
 fn tied_to_caller(server: &Path) -> Command {
     match programs("setpriv").into_iter().next() {
         Some(setpriv) => {
             let mut command = from_root(&setpriv);
-            command.args(["--pdeathsig", "TERM", "--"]).arg(server);
+            command.args(["--pdeathsig", "KILL", "--"]).arg(server);
             command
         }
         None => from_root(server),
@@ -364,6 +366,7 @@ pub fn last_log_line(path: Option<&Path>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
@@ -398,6 +401,36 @@ mod tests {
 
     fn calls(file: &Path) -> usize {
         std::fs::read_to_string(file).map_or(0, |t| t.lines().count())
+    }
+
+    /// Même sourd à SIGTERM, un serveur ne survit pas au fil qui l'a lancé.
+    #[test]
+    fn a_server_dies_with_its_thread() {
+        if programs("setpriv").is_empty() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("voxbridge-lié-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = dir.join("llama-server");
+        std::fs::write(&server, "#!/bin/sh\ntrap '' TERM\necho\nexec sleep 20\n").unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = || {
+            let mut child = tied_to_caller(&server)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // Le signal est ignoré à partir de là.
+            let mut line = [0];
+            child.stdout.take().unwrap().read_exact(&mut line).unwrap();
+            child
+        };
+        let mut child = std::thread::scope(|s| s.spawn(start).join().unwrap());
+        let started = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(5), "toujours là");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Rien n'est cherché ni chargé dans le dossier d'où voxbridge est lancé.
