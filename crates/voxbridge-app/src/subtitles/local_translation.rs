@@ -731,19 +731,16 @@ impl Worker {
     /// manque, ou s'est arrêté.
     fn serve(&mut self, gguf: PathBuf) -> Option<Lost> {
         let started = Instant::now();
-        let never = |why: String| {
-            Some(Lost {
-                why,
-                served: Duration::ZERO,
-            })
-        };
         let hosting = match Hosting::get(gguf) {
             Ok(hosting) => hosting,
             Err(why) => {
                 self.notice(tr!(
                     "subtitles_local_translation.local_translation_unavailable_subtitles_without"
                 ));
-                return never(why);
+                return Some(Lost {
+                    why,
+                    served: Duration::ZERO,
+                });
             }
         };
         let server = Server::new(&hosting);
@@ -765,12 +762,17 @@ impl Worker {
                 return Some(Lost { why, served });
             }
             if started.elapsed() > READY_WAIT {
-                self.notice(
-                    tr!("subtitles_local_translation.local_translation_not_ready_after_2").into(),
-                );
-                let why = tr!("subtitles_local_translation.not_ready_after_2_min");
-                hosting.condemn(why);
-                return never(why.to_owned());
+                // Il a pu bien servir un autre avant de se bloquer.
+                let served = hosting.served();
+                if served < RELAUNCH_AFTER {
+                    self.notice(
+                        tr!("subtitles_local_translation.local_translation_not_ready_after_2")
+                            .into(),
+                    );
+                }
+                let why = tr!("subtitles_local_translation.not_ready_after_2_min").to_owned();
+                hosting.condemn(&why);
+                return Some(Lost { why, served });
             }
             self.receive(Duration::from_millis(200));
         }
