@@ -10,7 +10,7 @@ use x11rb::connection::Connection as _;
 use x11rb::errors::ConnectionError;
 
 /// Temps laissé, serveur X disparu, à ce qui se fait encore avant la fin.
-const LAST_WORDS: Duration = Duration::from_secs(3);
+pub const LAST_WORDS: Duration = Duration::from_secs(3);
 
 /// Termine le processus sur-le-champ, sans destructeurs ni `atexit`. Ce qu'il
 /// a lancé s'arrête de lui-même : fenêtres d'appoint (leur entrée se ferme),
@@ -29,28 +29,29 @@ pub fn within(limit: Duration) {
     });
 }
 
-/// Le serveur X disparu, fait `last` (au plus [`LAST_WORDS`]) puis termine le
-/// processus. Il y faut sa propre connexion : le fil de la fenêtre, lui, est
+/// Le serveur X disparu, fait `last`, en `limit` au plus (demandé à ce
+/// moment-là), puis termine le processus. Il y faut sa propre connexion : le fil de la fenêtre, lui, est
 /// retenu par libX11.
-pub fn when_x_server_dies(last: impl FnOnce() + Send + 'static) {
+pub fn when_x_server_dies(limit: fn() -> Duration, last: impl FnOnce() + Send + 'static) {
     if std::env::var_os("DISPLAY").is_none() {
         return;
     }
     std::thread::spawn(move || {
-        let Ok((x, _)) = x11rb::connect(None) else {
-            return;
+        let unwatched = |e: &dyn std::fmt::Display| {
+            eprintln!("voxbridge : serveur X non surveillé ({e})");
+        };
+        let x = match x11rb::connect(None) {
+            Ok((x, _)) => x,
+            Err(e) => return unwatched(&e),
         };
         loop {
             match x.wait_for_event() {
                 Ok(_) => {}
                 Err(ConnectionError::IoError(_)) => break,
-                Err(e) => {
-                    eprintln!("voxbridge : serveur X non surveillé ({e})");
-                    return;
-                }
+                Err(e) => return unwatched(&e),
             }
         }
-        within(LAST_WORDS);
+        within(limit());
         eprintln!("voxbridge : le serveur X a disparu, arrêt");
         last();
         now();

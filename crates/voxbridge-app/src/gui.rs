@@ -138,6 +138,15 @@ const OPEN: u8 = 0;
 const ENDING: u8 = 1;
 const ENDED: u8 = 2;
 
+/// Temps laissé à l'arrêt une fois le serveur X disparu : une fermeture déjà
+/// commencée n'a pas besoin de lui pour finir.
+fn time_without_x() -> Duration {
+    match CLOSING.load(Ordering::SeqCst) {
+        OPEN => crate::end::LAST_WORDS,
+        _ => CLOSE_LIMIT,
+    }
+}
+
 /// Attend, avant de sortir d'un signal, qu'une fermeture commencée finisse ;
 /// puis laisse à la fenêtre le temps de se détruire.
 fn wait_for_the_close(state: &AtomicU8, limit: Duration, pause: Duration) {
@@ -478,7 +487,10 @@ impl VoxApp {
         // Serveur X disparu : la fenêtre ne fermera rien, les applis
         // redirigées retrouvent leur sortie d'ici.
         let s = slots.clone();
-        crate::end::when_x_server_dies(move || Slots::stop_all(&s));
+        crate::end::when_x_server_dies(time_without_x, move || {
+            Slots::stop_all(&s);
+            wait_for_the_close(&CLOSING, CLOSE_LIMIT, Duration::ZERO);
+        });
         let (s, ctx, q) = (slots.clone(), cc.egui_ctx.clone(), quit.clone());
         ctrlc::set_handler(move || {
             // D'abord : ce fil ne rendra pas la main, un autre signal n'y
@@ -995,8 +1007,10 @@ impl Drop for VoxApp {
     fn drop(&mut self) {
         CLOSING.store(ENDING, Ordering::SeqCst);
         crate::end::within(QUIT_GUARD);
-        // D'abord : la suite peut attendre (des fichiers à finir).
+        // D'abord : la suite peut attendre (des fichiers à finir), et les applis
+        // redirigées retrouvent leur sortie. Arrêts déjà lancés compris.
         self.save_pending();
+        Slots::stop_all(&self.slots);
         self.local_models.cancel_all();
         self.analysis.cancel();
         self.reading.shutdown();
@@ -1008,9 +1022,6 @@ impl Drop for VoxApp {
         self.assistant.shutdown();
         self.finish_recordings();
         self.subtitles.shutdown();
-        // Arrête proprement les flux (rend aux applis leur routage) avant
-        // PipeWire, arrêts déjà lancés compris.
-        Slots::stop_all(&self.slots);
         self.workflows.shutdown();
         // Ce qu'une étape de l'arrêt aurait encore changé.
         self.save_pending();

@@ -2,21 +2,52 @@
 //! quelque chose, le portail `Inhibit` fait demander à GNOME, qui nomme
 //! voxbridge et dit pourquoi.
 
+use std::time::{Duration, Instant};
+
 use ashpd::desktop::inhibit::{InhibitFlags, InhibitOptions, InhibitProxy};
+use futures_util::StreamExt as _;
 use tokio::sync::oneshot;
 
 use crate::dictation::portal::register_app;
 
-/// Le blocage tenu : sa raison, et l'émetteur qui le lâche en tombant.
+/// Blocage refusé, ou perdu (portail redémarré) : redemandé au plus tôt après.
+const RETRY: Duration = Duration::from_secs(30);
+
+/// Le blocage tenu.
 #[derive(Default)]
-pub struct Hold(Option<(&'static str, oneshot::Sender<()>)>);
+pub struct Hold(Option<Held>);
+
+struct Held {
+    reason: &'static str,
+    asked: Instant,
+    /// Le lâche en tombant ; fermé si la demande n'a pas tenu.
+    release: oneshot::Sender<()>,
+}
 
 impl Hold {
-    /// Bloque pour cette raison ; `None` : lâche.
+    /// Bloque pour cette raison ; `None` : lâche. À rappeler tant qu'elle
+    /// dure : une demande qui n'a pas tenu est refaite.
     pub fn set(&mut self, reason: Option<&'static str>) {
-        if self.0.as_ref().map(|(held, _)| *held) != reason {
-            self.0 = reason.map(|reason| (reason, inhibit(reason)));
+        self.set_with(reason, Instant::now(), inhibit);
+    }
+
+    fn set_with(
+        &mut self,
+        reason: Option<&'static str>,
+        now: Instant,
+        ask: impl FnOnce(&'static str) -> oneshot::Sender<()>,
+    ) {
+        let lost = |held: &Held| {
+            held.release.is_closed() && now.saturating_duration_since(held.asked) >= RETRY
+        };
+        if self.0.as_ref().map(|held| held.reason) == reason && !self.0.as_ref().is_some_and(lost) {
+            return;
         }
+        self.0 = reason.map(|reason| Held {
+            reason,
+            asked: now,
+            release: ask(reason),
+        });
     }
 }
 
@@ -42,22 +73,55 @@ async fn held(reason: &str, released: oneshot::Receiver<()>) -> ashpd::Result<()
     // Sans ce nom, GNOME nomme le programme comme il peut : pas une raison
     // de renoncer.
     let _ = register_app().await;
-    let request = InhibitProxy::new()
-        .await?
+    let proxy = InhibitProxy::new().await?;
+    let mut portal = proxy.receive_owner_changed().await?;
+    let request = proxy
         .inhibit(
             None,
             InhibitFlags::Logout.into(),
             InhibitOptions::default().set_reason(reason),
         )
         .await?;
-    // Erreur : l'émetteur est tombé, c'est l'ordre de lâcher.
-    let _ = released.await;
-    request.close().await
+    tokio::select! {
+        // Erreur : l'émetteur est tombé, c'est l'ordre de lâcher.
+        _ = released => request.close().await,
+        // Le portail s'arrête ou redémarre : le blocage est parti avec lui.
+        _ = portal.next() => Ok(()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Une demande refusée, ou perdue avec le portail, est refaite sans hâte ;
+    /// une demande qui tient ne l'est pas.
+    #[test]
+    fn a_lost_hold_is_asked_again() {
+        let start = Instant::now();
+        let mut hold = Hold::default();
+        let mut asked = Vec::new();
+        let mut set = |reason, at, keep: bool| {
+            let mut kept = None;
+            hold.set_with(reason, start + Duration::from_secs(at), |reason| {
+                let (release, released) = oneshot::channel();
+                kept = keep.then_some(released);
+                asked.push((reason, at));
+                release
+            });
+            kept
+        };
+        // Refusée : le fil finit, son côté tombe.
+        set(Some("séance"), 0, false);
+        set(Some("séance"), 1, true);
+        let _held = set(Some("séance"), 30, true);
+        set(Some("séance"), 90, true);
+        // Une autre raison n'attend pas, et rien à bloquer ne demande rien.
+        set(Some("workflow"), 91, false);
+        set(None, 92, false);
+        set(None, 200, false);
+        assert_eq!(asked, [("séance", 0), ("séance", 30), ("workflow", 91)]);
+    }
 
     fn logout_inhibited() -> bool {
         let out = std::process::Command::new("gdbus")

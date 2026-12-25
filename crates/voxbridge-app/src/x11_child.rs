@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use eframe::egui::{self, X11WindowType};
-use voxbridge_core::i18n::Ui;
+use voxbridge_core::i18n::{Ui, io_reason};
 
 use crate::theme;
 
@@ -51,7 +51,7 @@ impl X11Child {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("{name} : {e}"))?;
+            .map_err(|e| format!("{name}{}{}", crate::i18n::colon(), io_reason(&e)))?;
         let stdin = child
             .stdin
             .take()
@@ -114,7 +114,7 @@ pub fn listen<T: Send + 'static>(
     tx: mpsc::Sender<T>,
     mut order: impl FnMut(Option<&str>) -> Option<T> + Send + 'static,
 ) {
-    crate::end::when_x_server_dies(|| {});
+    crate::end::when_x_server_dies(|| crate::end::LAST_WORDS, || {});
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
