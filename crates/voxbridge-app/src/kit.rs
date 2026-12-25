@@ -201,6 +201,18 @@ pub fn row_tinted(
         .response
 }
 
+/// La suite d'une [`row`] : sous son texte, dans la même case.
+pub fn under_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let margin = Margin {
+        left: 51,
+        right: 18,
+        top: 0,
+        bottom: 14,
+    };
+    let frame = egui::Frame::new().inner_margin(margin);
+    frame.show(ui, add).inner
+}
+
 /// Choix exclusif en pastilles accolées ; vrai si la valeur a changé.
 pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let p = pal();
@@ -783,11 +795,18 @@ pub fn list_label(ui: &mut Ui, text: &str) {
 pub fn list_note(ui: &mut Ui, text: &str) {
     egui::Frame::new()
         .inner_margin(Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(text).font(regular(12.8)).color(pal().sub)).wrap(),
-            );
-        });
+        .show(ui, |ui| note(ui, text));
+}
+
+/// Ce que dit une commande juste au-dessus : son état, son échec.
+pub fn note(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(pal().sub)).wrap());
+}
+
+/// Ce qui n'est pas un choix, dans une liste : aligné sur le texte des choix.
+pub fn in_list<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let frame = egui::Frame::new().inner_margin(Margin::symmetric(10, 0));
+    frame.show(ui, add).inner
 }
 
 /// Fond et texte d'une pastille de couleur `color` : un léger voile de cette

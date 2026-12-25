@@ -244,7 +244,7 @@ impl VoxApp {
         }
         ui.add_space(6.0);
         let mic = self.mic_heard(current.as_ref());
-        self.mic_test_row(ui, mic);
+        kit::in_list(ui, |ui| self.mic_test_row(ui, mic));
         ui.add_space(4.0);
     }
 
@@ -339,8 +339,7 @@ impl VoxApp {
                 },
             );
             let common = self.mic_heard(None);
-            self.mic_test_row(ui, common);
-            ui.add_space(8.0);
+            kit::under_row(ui, |ui| self.mic_test_row(ui, common));
             kit::divider(ui);
             kit::row(
                 ui,

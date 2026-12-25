@@ -1010,15 +1010,14 @@ impl VoxApp {
                 }
                 if s.mic_enabled && s.app.is_some() {
                     ui.add_space(4.0);
-                    kit::hint(
-                        ui,
-                        tr!("conversation_page.keep_headphones_on_otherwise_your_microphone"),
-                    );
+                    let note =
+                        tr!("conversation_page.keep_headphones_on_otherwise_your_microphone");
+                    kit::in_list(ui, |ui| kit::hint(ui, note));
                 }
                 if self.cfg.subtitles.mic_enabled {
                     ui.add_space(6.0);
                     let mic = self.mic_heard(self.cfg.subtitles.mic.as_ref());
-                    self.mic_test_row(ui, mic);
+                    kit::in_list(ui, |ui| self.mic_test_row(ui, mic));
                     ui.add_space(4.0);
                 }
             });

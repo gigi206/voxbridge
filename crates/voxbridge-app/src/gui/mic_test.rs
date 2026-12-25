@@ -106,23 +106,13 @@ impl VoxApp {
         let pass = ui.ctx().cumulative_pass_nr();
         let mut start = false;
         let mut stop = false;
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            if running {
-                stop =
-                    kit::button(ui, icons::STOP, tr!("common.stop"), Button::Quiet, true).clicked();
-            } else {
-                let can = mic.is_some();
-                start = kit::button(
-                    ui,
-                    icons::MICROPHONE,
-                    tr!("devices.try_the_microphone"),
-                    Button::Quiet,
-                    can,
-                )
-                .clicked();
-            }
-        });
+        if running {
+            stop = kit::button(ui, icons::STOP, tr!("common.stop"), Button::Quiet, true).clicked();
+        } else {
+            let label = tr!("devices.try_the_microphone");
+            let can = mic.is_some();
+            start = kit::button(ui, icons::MICROPHONE, label, Button::Quiet, can).clicked();
+        }
         if start && let Some(mic) = &mic {
             self.mic_test_error = None;
             let (producer, input) = rtrb::RingBuffer::new(RATE as usize);
@@ -142,7 +132,7 @@ impl VoxApp {
             .as_ref()
             .filter(|(of, _)| Some(of) == mic.as_ref())
         {
-            kit::list_note(ui, &tr!("dictation.microphone"));
+            kit::note(ui, &tr!("dictation.microphone"));
         }
         if let Some(test) = self
             .mic_test
@@ -153,8 +143,9 @@ impl VoxApp {
             test.shown = pass;
             test.poll(now);
             level_bar(ui, test.level);
+            ui.add_space(4.0);
             let silent = !test.heard && now.duration_since(test.started) > PATIENCE;
-            kit::list_note(
+            kit::note(
                 ui,
                 if silent {
                     tr!("devices.nothing_heard")
@@ -170,9 +161,8 @@ impl VoxApp {
 fn level_bar(ui: &mut Ui, level: f32) {
     let p = pal();
     ui.add_space(6.0);
-    let width = ui.available_width() - 16.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width + 8.0, 8.0), egui::Sense::hover());
-    let track = egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 0.0), egui::vec2(width, 8.0));
+    let width = ui.available_width();
+    let (track, _) = ui.allocate_exact_size(egui::vec2(width, 8.0), egui::Sense::hover());
     ui.painter().rect_filled(track, 4.0, p.hover);
     let filled =
         egui::Rect::from_min_size(track.min, egui::vec2(width * level.clamp(0.0, 1.0), 8.0));

@@ -346,31 +346,24 @@ impl VoxApp {
         }
         if let OriginalMix::Ducked { level } = &mut self.cfg.incoming.original_mix {
             let p = pal();
-            egui::Frame::new()
-                .inner_margin(Margin {
-                    left: 51,
-                    right: 18,
-                    top: 0,
-                    bottom: 14,
-                })
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(tr!("app_page.during_the_translation"))
-                                .font(regular(13.0))
-                                .color(p.sub),
-                        );
-                        let mut percent = *level * 100.0;
-                        ui.spacing_mut().slider_width = 180.0;
-                        ui.add(
-                            egui::Slider::new(&mut percent, 0.0..=100.0)
-                                .suffix(" %")
-                                .custom_formatter(|v, _| number(v, 0))
-                                .custom_parser(i18n::parse_number),
-                        );
-                        *level = percent / 100.0;
-                    });
+            kit::under_row(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr!("app_page.during_the_translation"))
+                            .font(regular(13.0))
+                            .color(p.sub),
+                    );
+                    let mut percent = *level * 100.0;
+                    ui.spacing_mut().slider_width = 180.0;
+                    ui.add(
+                        egui::Slider::new(&mut percent, 0.0..=100.0)
+                            .suffix(" %")
+                            .custom_formatter(|v, _| number(v, 0))
+                            .custom_parser(i18n::parse_number),
+                    );
+                    *level = percent / 100.0;
                 });
+            });
         }
     }
 }
