@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use voxbridge_core::config::OnScreen;
 use voxbridge_core::sync::LockExt as _;
@@ -34,8 +34,8 @@ use crate::theme;
 
 /// Lecture des textes.
 const PERIOD: Duration = Duration::from_millis(150);
-/// Phrase précédente montrée seulement si elle est arrivée au plus tant
-/// avant la plus récente.
+/// Une phrase plus vieille ne revient pas à l'écran ; la précédente n'est
+/// montrée que si elle est arrivée au plus tant avant la plus récente.
 const RECENT: f64 = 10.0;
 /// Phrases examinées par piste, depuis la fin (rangées par début de parole,
 /// pas par arrivée).
@@ -87,6 +87,8 @@ pub struct Shown {
     /// Inscription, sur l'horloge de la séance : rien d'arrivé avant ne se
     /// montre (la séance garde les phrases d'un arrêt à l'autre).
     pub since: f64,
+    /// Origine de cette horloge.
+    pub t0: Instant,
     /// Dit l'échec de la superposition (une fois) à la page.
     pub report: Box<dyn Fn(String) + Send>,
 }
@@ -134,6 +136,8 @@ struct Snap {
     tracks: Vec<(Track, Option<String>)>,
     mode: OnScreen,
     since: f64,
+    /// Instant présent, sur la même horloge.
+    now: f64,
 }
 
 impl Screen {
@@ -184,6 +188,7 @@ impl Screen {
             tracks: Vec::new(),
             switch: ScreenSwitch::default(),
             since: 0.0,
+            t0: Instant::now(),
             report: Box::new(|_| ()),
         })
     }
@@ -221,6 +226,7 @@ impl Screen {
     }
 
     fn snapshot(&self) -> Vec<Snap> {
+        let now = Instant::now();
         self.state()
             .shown
             .iter()
@@ -231,6 +237,7 @@ impl Screen {
                 tracks: s.tracks.clone(),
                 mode: s.switch.get(),
                 since: s.since,
+                now: now.saturating_duration_since(s.t0).as_secs_f64(),
             })
             .collect()
     }
@@ -349,6 +356,7 @@ fn lines_of(snaps: &[Snap]) -> Vec<Line> {
             tracks,
             mode: snap.mode,
             since: snap.since,
+            now: snap.now,
         })
         .collect();
     select(&views)
@@ -360,10 +368,13 @@ struct View<'a> {
     tracks: Vec<Track>,
     mode: OnScreen,
     since: f64,
+    now: f64,
 }
 
 /// Les deux dernières phrases arrivées (texte provisoire compris), la plus
-/// récente en dernier ; la précédente seulement si elle est récente. Le nom
+/// récente en dernier ; la précédente seulement si elle l'est de peu, et rien
+/// si toutes sont vieilles : un nom donné à leur voix, ou un flux qui
+/// s'arrête, les ferait revenir longtemps après. Le nom
 /// de la voix est donné quand les deux voix sont montrées ou que plusieurs
 /// interlocuteurs sont distingués ; ce qui a été entendu, quand la page le
 /// demande et qu'il diffère du texte.
@@ -378,6 +389,7 @@ fn select(views: &[View<'_>]) -> Vec<Line> {
         || views
             .iter()
             .any(|v| v.tracks.iter().any(|&t| v.t.distinguished(t)));
+    // Chaque ligne et son âge.
     let mut items: Vec<(f64, Line)> = Vec::new();
     for v in views {
         let original = v.mode == OnScreen::WithOriginal;
@@ -399,7 +411,7 @@ fn select(views: &[View<'_>]) -> Vec<Line> {
                     None => None,
                 };
                 items.push((
-                    e.arrived,
+                    v.now - e.arrived,
                     Line {
                         label: named.then(|| display_label(&v.t.label(e), true)),
                         color: speaker_color(v.t, track, v.t.speaker(e), dark),
@@ -410,7 +422,7 @@ fn select(views: &[View<'_>]) -> Vec<Line> {
             }
             if let Some(p) = partial {
                 items.push((
-                    p.arrived,
+                    v.now - p.arrived,
                     Line {
                         label: named.then(|| display_label(&v.t.partial_label(track), true)),
                         color: speaker_color(v.t, track, v.t.partial_speaker(track), dark),
@@ -423,13 +435,18 @@ fn select(views: &[View<'_>]) -> Vec<Line> {
             }
         }
     }
-    items.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let from = items.len().saturating_sub(2);
-    let mut last: Vec<(f64, Line)> = items.drain(from..).collect();
-    if last.len() == 2 && last[1].0 - last[0].0 > RECENT {
-        last.remove(0);
+    items.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let Some(newest) = items.last().map(|(age, _)| *age) else {
+        return Vec::new();
+    };
+    if newest > RECENT {
+        return Vec::new();
     }
-    last.into_iter().map(|(_, l)| l).collect()
+    let from = items.len().saturating_sub(2);
+    let last = items.drain(from..);
+    last.filter(|(age, _)| age - newest <= RECENT)
+        .map(|(_, l)| l)
+        .collect()
 }
 
 /// Ce qui a été entendu de la phrase `id` de `track`, pas encore rattaché,
@@ -467,6 +484,7 @@ mod tests {
             tracks: tracks.to_vec(),
             mode,
             since: 0.0,
+            now: 0.0,
         }
     }
 
@@ -515,6 +533,25 @@ mod tests {
             texts(&select(&[view(&t, &[THEM], OnScreen::Translation)])),
             ["nouvelle"]
         );
+    }
+
+    /// Longtemps après, un nom donné à la voix ne ramène pas ses phrases.
+    #[test]
+    fn old_sentences_do_not_come_back() {
+        let mut t = Transcript::default();
+        final_text(&mut t, THEM, 1, "avant", 4.0);
+        final_text(&mut t, THEM, 2, "dernière", 11.0);
+        let shown = |t: &Transcript, now| {
+            let v = View {
+                now,
+                ..view(t, &[THEM], OnScreen::Translation)
+            };
+            texts(&select(&[v])).join(" / ")
+        };
+        // L'âge de la précédente seule n'y change rien.
+        assert_eq!(shown(&t, 13.0), "avant / dernière");
+        assert_eq!(shown(&t, 20.0), "avant / dernière");
+        assert_eq!(shown(&t, 22.0), "");
     }
 
     #[test]
@@ -638,6 +675,7 @@ mod tests {
             tracks: vec![(THEM, None)],
             switch: ScreenSwitch::default(),
             since: 0.0,
+            t0: Instant::now(),
             report: Box::new(|_| {}),
         }
     }
@@ -689,6 +727,7 @@ mod tests {
                 .collect(),
             mode,
             since: 0.0,
+            now: 0.0,
         }
     }
 

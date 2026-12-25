@@ -210,6 +210,7 @@ fn show(
         tracks: vec![(crate::flow_text::track(side), sound)],
         switch,
         since: access.now(),
+        t0: access.t0(),
         report: Box::new(move |why| {
             let _ = out.send(FlowMsg {
                 side,

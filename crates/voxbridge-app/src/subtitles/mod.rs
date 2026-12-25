@@ -259,6 +259,7 @@ impl Subtitles {
             tracks,
             switch: session.overlay.clone(),
             since: seance.now(),
+            t0: seance.t0(),
             report: Box::new(move |why| {
                 let _ = events.send(SubtitleEvent::Overlay(tr!("subtitles.subtitle_overlay")));
             }),
