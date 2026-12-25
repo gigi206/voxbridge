@@ -22,7 +22,7 @@
 //! sur une phrase inachevée, le modèle traduit nettement moins bien, parfois
 //! à contresens (essais du 2026-12-24).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -226,7 +226,7 @@ pub struct Job {
     pub prefix: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum JobKind {
     /// Phrase figée numéro `n` du segment.
     Frozen(usize),
@@ -240,6 +240,8 @@ pub enum JobKind {
 struct Segment {
     frozen: Vec<String>,
     frozen_tr: BTreeMap<usize, String>,
+    /// Morceaux laissés dans leur langue, faute de traduction.
+    as_is: BTreeSet<JobKind>,
     /// Fin ouverte demandée, et nombre de ses mots déjà traduits.
     tail: String,
     tail_words: usize,
@@ -267,6 +269,14 @@ impl Segment {
         self.prev_tr.clear();
     }
 
+    /// Ne garde que les `keep` premières phrases figées.
+    fn truncate(&mut self, keep: usize) {
+        self.frozen.truncate(keep);
+        self.frozen_tr.retain(|&i, _| i < keep);
+        self.as_is
+            .retain(|kind| !matches!(kind, JobKind::Frozen(n) if *n >= keep));
+    }
+
     /// Phrases figées en tête de `text`, et leur longueur.
     fn kept(&self, text: &str) -> (usize, usize) {
         let mut covered = 0;
@@ -279,9 +289,11 @@ impl Segment {
             };
             // Elle doit toujours s'arrêter là : « It costs 3. » n'est pas la
             // phrase de « It costs 3.5 million. », ni « am 3. » celle de « am
-            // 3. Mai ». Une virgule n'en finit pas : on a choisi d'y couper.
+            // 3. Mai ». Une virgule n'en finit pas : on a choisi d'y couper,
+            // sauf si elle est devenue celle d'un nombre (« 25,000 »).
             let whole = after.is_empty()
-                || sentence.ends_with([',', '，', '、'])
+                || sentence.ends_with(['，', '、'])
+                || (sentence.ends_with(',') && after.starts_with(' '))
                 || sentence_ends(rest).contains(&sentence.len());
             if !whole {
                 break;
@@ -385,6 +397,9 @@ pub struct Streaming {
     jobs: VecDeque<Job>,
     /// Dernière fin ouverte demandée, la seule traduite.
     tail: Option<(u64, String)>,
+    /// Phrases rendues en tout ou en partie dans leur langue, jusqu'à
+    /// [`Self::left_as_is`].
+    left: BTreeSet<u64>,
 }
 
 impl Streaming {
@@ -447,8 +462,7 @@ impl Streaming {
         let s = self.segments.entry(id).or_default();
         let (keep, _) = s.kept(text);
         if keep < s.frozen.len() {
-            s.frozen.truncate(keep);
-            s.frozen_tr.retain(|&i, _| i < keep);
+            s.truncate(keep);
             self.jobs
                 .retain(|j| j.segment != id || !matches!(j.kind, JobKind::Frozen(n) if n >= keep));
             s.reset_tail();
@@ -513,8 +527,8 @@ impl Streaming {
             // Texte définitif réécrit (Cohere, ou coupé par voix) : tout est
             // retraduit ; ce qui attendait l'ancien ne sert plus.
             s.last = Some(span);
-            s.frozen.clear();
-            s.frozen_tr.clear();
+            s.truncate(0);
+            s.as_is.clear();
             s.final_tr = None;
             s.final_src = text.to_owned();
             s.reset_tail();
@@ -528,8 +542,7 @@ impl Streaming {
             return Vec::new();
         }
         let (keep, covered) = s.kept(text);
-        s.frozen.truncate(keep);
-        s.frozen_tr.retain(|&i, _| i < keep);
+        s.truncate(keep);
         s.last = Some(span);
         let rest = text[covered..].trim().to_owned();
         // Les traductions figées en attente au-delà du texte définitif ne
@@ -554,6 +567,9 @@ impl Streaming {
             return None;
         }
         s.shown = s.display();
+        if !s.as_is.is_empty() {
+            self.left.insert(id);
+        }
         let out = vec![
             SttEvent::Final {
                 id,
@@ -601,13 +617,24 @@ impl Streaming {
     pub fn failed(&mut self, job: &Job) -> Vec<SttEvent> {
         match job.kind {
             JobKind::Tail => Vec::new(),
-            JobKind::Frozen(_) | JobKind::Final => self.done(job, job.text.clone()),
+            JobKind::Frozen(_) | JobKind::Final => self.place(job, job.text.clone(), true),
         }
+    }
+
+    /// La phrase `id` vient d'être rendue ([`SttEvent::Final`]) en tout ou en
+    /// partie dans sa langue ; ne le dit qu'une fois.
+    pub fn left_as_is(&mut self, id: u64) -> bool {
+        self.left.remove(&id)
     }
 
     /// Traduction de `job` reçue (`fr` : début imposé compris) ; renvoie le
     /// français à afficher.
     pub fn done(&mut self, job: &Job, fr: String) -> Vec<SttEvent> {
+        self.place(job, fr, false)
+    }
+
+    /// Pose le texte de `job` à sa place ; `as_is` : resté dans sa langue.
+    fn place(&mut self, job: &Job, fr: String, as_is: bool) -> Vec<SttEvent> {
         let Some(s) = self.segments.get_mut(&job.segment) else {
             return Vec::new();
         };
@@ -640,6 +667,11 @@ impl Streaming {
                 s.prev_tr = fr;
                 s.tail_words = word_count(&job.text);
             }
+        }
+        if as_is {
+            s.as_is.insert(job.kind);
+        } else {
+            s.as_is.remove(&job.kind);
         }
         let id = job.segment;
         let display = s.display();
@@ -1092,6 +1124,66 @@ mod tests {
             assert_eq!(job.kind, JobKind::Tail);
             assert!(job.text.contains(number), "{:?}", job.text);
         }
+    }
+
+    /// Une phrase ratée puis reprise en entier n'est plus laissée dans sa
+    /// langue ; ratée en partie, elle l'est.
+    #[test]
+    fn a_sentence_is_left_as_is_only_while_a_part_of_it_is() {
+        let text = |events: Vec<SttEvent>| match events.first() {
+            Some(SttEvent::Final { text, .. }) => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        // Le texte provisoire rate, le définitif est traduit.
+        let mut s = Streaming::new();
+        let mut first = fin(0, "He went home");
+        if let SttEvent::Final { provisional, .. } = &mut first {
+            *provisional = true;
+        }
+        s.push(first);
+        let job = s.next_job().unwrap();
+        assert_eq!(text(s.failed(&job)), "He went home");
+        assert!(s.left_as_is(0));
+        s.push(fin(0, "He went home."));
+        let job = s.next_job().unwrap();
+        assert_eq!(
+            text(s.done(&job, "Il est rentré.".into())),
+            "Il est rentré."
+        );
+        assert!(!s.left_as_is(0));
+        // Une phrase figée rate, la suite est traduite.
+        s.push(partial(1, "He went home. Then he"));
+        let frozen = s.next_job().unwrap();
+        assert_eq!(frozen.kind, JobKind::Frozen(0));
+        s.failed(&frozen);
+        s.push(fin(1, "He went home. Then he slept."));
+        let job = s.next_job().unwrap();
+        s.done(&job, "Puis il a dormi.".into());
+        assert!(s.left_as_is(1) && !s.left_as_is(1));
+        // … ou elle est reconnue autrement : retraduite, elle ne l'est plus.
+        s.push(partial(2, "He went home. Then he"));
+        let frozen = s.next_job().unwrap();
+        s.failed(&frozen);
+        s.push(fin(2, "He went away. Then he slept."));
+        let job = s.next_job().unwrap();
+        assert_eq!(job.text, "He went away. Then he slept.");
+        s.done(&job, "Il est parti. Puis il a dormi.".into());
+        assert!(!s.left_as_is(2));
+    }
+
+    /// La virgule où l'on a coupé devient celle d'un nombre : la coupe est
+    /// reprise.
+    #[test]
+    fn a_cut_after_a_comma_is_undone_inside_a_number() {
+        let head = "a b c d e f g h i j k l m n o p q 25,";
+        let mut s = Streaming::new();
+        s.push(partial(0, &format!("{head} r s t")));
+        let job = s.next_job().unwrap();
+        assert_eq!((job.kind, job.text.as_str()), (JobKind::Frozen(0), head));
+        s.done(&job, "début".into());
+        s.push(fin(0, &format!("{head}000 dollars.")));
+        let job = s.next_job().unwrap();
+        assert_eq!(job.text, format!("{head}000 dollars."));
     }
 
     /// Fin ouverte non traduite : la source n'est ni affichée ni imposée en

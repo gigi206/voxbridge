@@ -46,6 +46,9 @@ const MAX_TOKENS: u32 = 512;
 /// Après une demande ratée : le temps que l'arrêt du serveur, s'il en est la
 /// cause, soit connu (il est regardé toutes les 200 ms).
 const EXIT_KNOWN: Duration = Duration::from_millis(300);
+/// Demandes ratées de suite, serveur en marche, avant de le croire perdu :
+/// bloqué, chacune attend [`REQUEST_TIMEOUT`].
+const MISSES: usize = 3;
 /// Phrases laissées telles quelles retenues au plus.
 const LEFT_KEPT: usize = 256;
 /// Attente des traductions d'un enregistrement ou d'un long texte :
@@ -521,10 +524,11 @@ impl Drop for Hosting {
     }
 }
 
-/// Service arrêté, ou jamais prêt.
+/// Service arrêté, bloqué, ou jamais prêt.
+#[derive(Debug)]
 struct Lost {
     why: String,
-    /// Temps pendant lequel il a servi.
+    /// Temps pendant lequel il a bien servi.
     served: Duration,
 }
 
@@ -592,16 +596,27 @@ impl Worker {
             return false;
         }
         self.mark_untranslated(why);
-        let mut left = self.left.locked();
-        left.insert(job.segment);
-        if left.len() > LEFT_KEPT {
-            left.pop_first();
-        }
-        drop(left);
+        self.render(events);
+        true
+    }
+
+    /// Envoie ce qui est traduit. Une phrase finie dit si elle reste dans sa
+    /// langue : une reprise peut l'avoir traduite.
+    fn render(&mut self, events: Vec<SttEvent>) {
         for event in events {
+            if let SttEvent::Final { id, .. } = &event {
+                let mut left = self.left.locked();
+                if self.streaming.left_as_is(*id) {
+                    left.insert(*id);
+                    if left.len() > LEFT_KEPT {
+                        left.pop_first();
+                    }
+                } else {
+                    left.remove(id);
+                }
+            }
             let _ = self.output.send(event);
         }
-        true
     }
 
     fn notice(&self, message: String) {
@@ -636,9 +651,8 @@ impl Worker {
             }
         }
         for event in events {
-            for event in self.streaming.push(event) {
-                let _ = self.output.send(event);
-            }
+            let events = self.streaming.push(event);
+            self.render(events);
         }
     }
 
@@ -721,33 +735,38 @@ impl Worker {
             "subtitles_local_translation.local_translation_ready_hy_mt3"
         ));
         hosting.loading.locked().take();
-        let ready = Instant::now();
-        let why = self.translate(
+        let lost = self.translate(
             |target, to, job| server.translate(target, to, job),
             || hosting.exited(),
         )?;
-        let served = ready.elapsed();
-        if served < RELAUNCH_AFTER {
+        if lost.served < RELAUNCH_AFTER {
             self.notice(
                 tr!("subtitles_local_translation.translation_server_stopped_subtitles_without")
                     .into(),
             );
         }
-        Some(Lost { why, served })
+        Some(lost)
     }
 
     /// Traduit ce qui arrive jusqu'à la fin de la voie, ou jusqu'à ce que plus
     /// personne n'attende. `Some` : le serveur s'est arrêté (`stopped` le
-    /// dit, même entre deux phrases), et pourquoi.
+    /// dit, même entre deux phrases) ou ne répond plus.
     fn translate(
         &mut self,
         mut ask: impl FnMut(&'static str, &Lang, &Job) -> Result<String, Miss>,
         stopped: impl Fn() -> Option<String>,
-    ) -> Option<String> {
+    ) -> Option<Lost> {
+        let ready = Instant::now();
         let mut failing = false;
+        // Demandes ratées de suite, et quand la première est partie.
+        let (mut misses, mut since) = (0, ready);
+        let lost = |why, until: Instant| {
+            let served = until.duration_since(ready);
+            Some(Lost { why, served })
+        };
         while !self.abandoned() {
             if let Some(why) = stopped() {
-                return Some(why);
+                return lost(why, Instant::now());
             }
             let Some(job) = self.streaming.next_job() else {
                 if self.closed {
@@ -756,24 +775,32 @@ impl Worker {
                 self.receive(Duration::from_millis(50));
                 continue;
             };
+            if misses == 0 {
+                since = Instant::now();
+            }
             match ask(self.target, &self.to, &job) {
                 Ok(translated) => {
-                    failing = false;
-                    for event in self.streaming.done(&job, translated) {
-                        let _ = self.output.send(event);
-                    }
+                    (failing, misses) = (false, 0);
+                    let events = self.streaming.done(&job, translated);
+                    self.render(events);
                 }
                 Err(miss) => {
                     let why = match miss {
                         // Ce texte seulement : le traducteur marche.
-                        Miss::Cut => tr!("overlay.incomplete_answer_cut_off").into(),
-                        Miss::Down(why) => match within(EXIT_KNOWN, &stopped) {
-                            Some(cause) => {
-                                self.leave(&job, &cause);
-                                return Some(cause);
+                        Miss::Cut => {
+                            misses = 0;
+                            tr!("overlay.incomplete_answer_cut_off").into()
+                        }
+                        Miss::Down(why) => {
+                            misses += 1;
+                            let cause = within(EXIT_KNOWN, &stopped);
+                            if cause.is_some() || misses == MISSES {
+                                let why = cause.unwrap_or(why);
+                                self.leave(&job, &why);
+                                return lost(why, since);
                             }
-                            None => why,
-                        },
+                            why
+                        }
                     };
                     if self.leave(&job, &why) {
                         if !failing {
@@ -948,7 +975,7 @@ mod tests {
             },
             || None,
         );
-        assert_eq!((asked, lost), (1, None));
+        assert!(asked == 1 && lost.is_none());
     }
 
     fn worker() -> (Sender<SttEvent>, Worker, Receiver<SttEvent>) {
@@ -976,7 +1003,7 @@ mod tests {
                 (looked.get() > 3).then(|| "tué".to_owned())
             },
         );
-        assert_eq!(lost.as_deref(), Some("tué"));
+        assert_eq!(lost.unwrap().why, "tué");
         let given: Vec<SttEvent> = output.try_iter().collect();
         assert!(given.contains(&fin(0, "Yes, of course.")), "{given:?}");
         assert!(given.contains(&original(0, "Yes, of course.")));
@@ -990,7 +1017,7 @@ mod tests {
             |_, _, _| panic!("rien à traduire"),
             || Some("tué".to_owned()),
         );
-        assert_eq!(lost.as_deref(), Some("tué"));
+        assert_eq!(lost.unwrap().why, "tué");
         assert_eq!(output.try_iter().count(), 0);
     }
 
@@ -1019,13 +1046,13 @@ mod tests {
             )
         };
         input.send(open).unwrap();
-        assert_eq!(ask(&mut worker), None);
+        assert!(ask(&mut worker).is_none());
         assert!(!output.try_iter().any(|e| matches!(e, SttEvent::Notice(_))));
         assert!(worker.left.locked().is_empty() && worker.failure.get().is_none());
         for (id, text) in [(0, "Yes, of course."), (1, "Goodbye.")] {
             worker.closed = false;
             input.send(fin(id, text)).unwrap();
-            assert_eq!(ask(&mut worker), None);
+            assert!(ask(&mut worker).is_none());
         }
         let given: Vec<SttEvent> = output.try_iter().collect();
         assert!(given.contains(&fin(0, "Yes, of course.")), "{given:?}");
@@ -1033,6 +1060,37 @@ mod tests {
         assert_eq!(*worker.left.locked(), BTreeSet::from([0]));
         assert!(!worker.gone.load(Ordering::Relaxed));
         assert_eq!(asked, [JobKind::Tail, JobKind::Final, JobKind::Final]);
+    }
+
+    /// Un serveur en marche qui rate tout est perdu, le temps des ratés non
+    /// compté comme servi ; chaque phrase donnée revient.
+    #[test]
+    fn a_server_that_answers_nothing_is_lost_after_a_few_misses() {
+        let (input, mut worker, output) = worker();
+        for id in 0..6 {
+            input.send(fin(id, "Some words to translate.")).unwrap();
+        }
+        worker.receive(Duration::ZERO);
+        let start = Instant::now();
+        let mut asked = 0;
+        let lost = worker.translate(
+            |_, _, _| {
+                asked += 1;
+                match asked {
+                    // Une réponse entre deux : il marche.
+                    3 => Ok("Des mots.".into()),
+                    _ => Err(Miss::Down("sans réponse".into())),
+                }
+            },
+            || None,
+        );
+        let lost = lost.expect("perdu");
+        assert_eq!(asked, 3 + MISSES);
+        assert_eq!(lost.why, "sans réponse");
+        // Chaque ratée attend de savoir si le serveur s'est arrêté.
+        assert!(lost.served + EXIT_KNOWN * 3 <= start.elapsed());
+        let sentences = |e: &SttEvent| matches!(e, SttEvent::Final { .. });
+        assert_eq!(output.try_iter().filter(sentences).count(), asked);
     }
 
     #[test]
