@@ -12,7 +12,7 @@ use std::sync::{Arc, mpsc};
 
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent, join_segments};
-use voxbridge_core::text::terminal;
+use voxbridge_core::text::{sentence_ends, terminal};
 
 use crate::asr::{CohereWorker, Nemotron, NemotronStream, Vad, VadEvent};
 
@@ -347,7 +347,7 @@ impl Redecoded {
 /// Texte d'une phrase en cours, sans la ponctuation que Cohere met au bout de
 /// chaque essai et retire au suivant.
 fn unfinished(text: &str) -> &str {
-    text.trim_end_matches(|c: char| ".…,;:".contains(c) || c.is_whitespace())
+    text.trim_end_matches(|c: char| ".…,;:。、，；：،؛".contains(c) || c.is_whitespace())
 }
 
 /// Sous-titres locaux.
@@ -784,10 +784,15 @@ impl LocalSubtitles {
 
 /// Dernier début de phrase de Nemotron dans `within`, là où couper.
 fn sentence_start(text: &str, words: &[(usize, usize)], within: Range<usize>) -> Option<usize> {
+    let ends = sentence_ends(text);
+    let starts = |byte: usize| {
+        ends.iter()
+            .any(|&end| end <= byte && text[end..byte].trim().is_empty())
+    };
     words
         .iter()
         .rev()
-        .filter(|(byte, _)| text[..*byte].trim_end().ends_with(terminal))
+        .filter(|(byte, _)| starts(*byte))
         .map(|(_, time)| time.saturating_sub(WORD_LAG))
         .find(|at| within.contains(at))
 }
@@ -975,6 +980,8 @@ mod tests {
         assert_eq!(unfinished("les livres de 3,5 …"), "les livres de 3,5");
         assert_eq!(unfinished("Vraiment ?"), "Vraiment ?");
         assert_eq!(unfinished("..."), "");
+        assert_eq!(unfinished("今日は。"), "今日は");
+        assert_eq!(unfinished("本当？"), "本当？");
     }
 
     fn part(id: u64, range: Range<usize>, result: Result<&str, &str>) -> Part {
@@ -1064,12 +1071,21 @@ mod tests {
             Some(5 * RATE - WORD_LAG)
         );
         assert_eq!(sentence_start(text, &words, RATE..4 * RATE), None);
-        let text = "元気？はい";
-        let words = [(0, 0), (9, 5 * RATE)];
-        assert_eq!(
-            sentence_start(text, &words, RATE..8 * RATE),
-            Some(5 * RATE - WORD_LAG)
-        );
+        // Ni un titre ni une date ne finissent une phrase ; un guillemet
+        // fermant, si.
+        for (text, word, starts) in [
+            ("元気？はい", "はい", true),
+            ("On a vu M. Dupont", "Dupont", false),
+            ("C'est fini. Dupont arrive", "Dupont", true),
+            ("Il a dit « oui. » Puis rien", "Puis", true),
+        ] {
+            let words = [(0, 0), (text.find(word).unwrap(), 5 * RATE)];
+            assert_eq!(
+                sentence_start(text, &words, RATE..8 * RATE),
+                starts.then_some(5 * RATE - WORD_LAG),
+                "{text}"
+            );
+        }
     }
 
     #[test]

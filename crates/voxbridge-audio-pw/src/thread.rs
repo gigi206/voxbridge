@@ -23,6 +23,9 @@ use crate::speech::{self, SpeechStats};
 use crate::virtual_mic::{PlayoutCounters, VirtualMic};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Attente des dernières requêtes à la fermeture : un serveur bloqué ne la
+/// retient pas.
+const LAST_REQUESTS: Duration = Duration::from_secs(1);
 /// Attente maximale du retour des applis redirigées avant de retirer la sortie
 /// virtuelle (voir [`Closing`]).
 const CLOSING_MAX: Duration = Duration::from_secs(2);
@@ -442,7 +445,7 @@ impl Drop for PwThread {
     }
 }
 
-/// Objets à garder en vie tant que le flux existe (flux + listener).
+/// Flux à garder en vie tant qu'il sert ([`crate::streams::Flow`]).
 pub(crate) type Keepalive = Box<dyn std::any::Any>;
 
 #[derive(Default)]
@@ -517,7 +520,7 @@ fn begin_stop_incoming(
         let _ = reply.send(());
         return;
     };
-    s.restore(metadata.borrow().as_ref().map(|(m, _)| m));
+    s.restore(metadata.borrow().as_ref().map(|(_, m)| m));
     if s.redirects() {
         *closing.borrow_mut() = Some(Closing {
             session: s,
@@ -533,7 +536,8 @@ fn begin_stop_incoming(
     }
 }
 
-type SharedMetadata = Rc<RefCell<Option<(pw::metadata::Metadata, pw::metadata::MetadataListener)>>>;
+/// L'écouteur d'abord : il se retire en écrivant dans la métadonnée.
+type SharedMetadata = Rc<RefCell<Option<(pw::metadata::MetadataListener, pw::metadata::Metadata)>>>;
 type SharedSession = Rc<RefCell<Option<IncomingSession>>>;
 /// Captures d'applications des écoutes, par numéro ; un numéro ne sert
 /// qu'une fois (le nœud d'une capture arrêtée peut traîner un instant).
@@ -618,7 +622,7 @@ fn sync_session(
             &graph.nodes,
             &graph.ports,
             &graph.targets,
-            meta.as_ref().map(|(m, _)| m),
+            meta.as_ref().map(|(_, m)| m),
         );
     }
 }
@@ -639,7 +643,7 @@ fn answer<T>(
 fn stop_session(metadata: &SharedMetadata, session: &SharedSession) {
     if let Some(mut s) = session.borrow_mut().take() {
         let meta = metadata.borrow();
-        s.restore(meta.as_ref().map(|(m, _)| m));
+        s.restore(meta.as_ref().map(|(_, m)| m));
         s.stop();
     }
 }
@@ -797,7 +801,7 @@ fn run(
                     if let Some(s) = sess.borrow().as_ref() {
                         s.redirect_again(&meta);
                     }
-                    *m.borrow_mut() = Some((meta, listener));
+                    *m.borrow_mut() = Some((listener, meta));
                 }
                 ObjectType::Link => {
                     if let Ok(input) = get("link.input.node").parse() {
@@ -848,7 +852,7 @@ fn run(
         .register();
     // Deux allers-retours : objets globaux, puis propriétés des métadonnées liées.
     for _ in 0..2 {
-        if let Err(e) = roundtrip(&mainloop, &core, &lost) {
+        if let Err(e) = roundtrip(&mainloop, &core, &lost, REPLY_TIMEOUT) {
             let _ = ready.send(Err(e));
             return;
         }
@@ -862,7 +866,7 @@ fn run(
             .nodes
             .values()
             .any(|n| n.serial == stale.sink_serial);
-        if let (false, Some((meta, _))) = (still_there, metadata.borrow().as_ref()) {
+        if let (false, Some((_, meta))) = (still_there, metadata.borrow().as_ref()) {
             cleaned = incoming::clean_stale_redirects(meta, &graph.borrow().targets, &stale);
         }
     }
@@ -1093,7 +1097,10 @@ fn run(
         }
     });
     let _ = closing_timer.update_timer(Some(CLOSING_TICK), Some(CLOSING_TICK));
-    let _ = ready.send(Ok(cleaned));
+    if ready.send(Ok(cleaned)).is_err() {
+        // [`PwThread::spawn`] n'a pas attendu : personne n'arrêterait ce fil.
+        return;
+    }
     mainloop.run();
     // Après `Quit` ou une perte de connexion : défaire ce qui resterait.
     finish_closing(&graph, &closing, true);
@@ -1105,7 +1112,7 @@ fn run(
     virtual_mic_there.store(false, Ordering::Relaxed);
     *speech.borrow_mut() = None;
     // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
-    let _ = roundtrip(&mainloop, &core, &lost);
+    let _ = roundtrip(&mainloop, &core, &lost, LAST_REQUESTS);
 }
 
 /// Le micro capturé doit exister, être une source et ne pas être notre micro virtuel.
@@ -1129,12 +1136,13 @@ fn check_mic_target(graph: &Graph, target: &str) -> Result<(), AudioError> {
     }
 }
 
-/// Attend que le serveur ait traité les requêtes envoyées ; échoue si la
-/// connexion est perdue (le serveur ne répondra plus).
+/// Attend que le serveur ait traité les requêtes envoyées, `max` au plus ;
+/// échoue aussi si la connexion est perdue (il ne répondra plus).
 fn roundtrip(
     mainloop: &pw::main_loop::MainLoopRc,
     core: &pw::core::CoreRc,
     lost: &AtomicBool,
+    max: Duration,
 ) -> Result<(), AudioError> {
     if lost.load(Ordering::Relaxed) {
         return Err(AudioError::Lost);
@@ -1151,9 +1159,21 @@ fn roundtrip(
             }
         })
         .register();
+    let late = Rc::new(std::cell::Cell::new(false));
+    let timer = mainloop.loop_().add_timer({
+        let (late, ml) = (late.clone(), mainloop.clone());
+        move |_| {
+            late.set(true);
+            ml.quit();
+        }
+    });
+    let _ = timer.update_timer(Some(max), None);
     while !done.get() {
         if lost.load(Ordering::Relaxed) {
             return Err(AudioError::Lost);
+        }
+        if late.get() {
+            return Err(AudioError::ThreadGone);
         }
         mainloop.run();
     }
@@ -1170,6 +1190,7 @@ fn json_name(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voxbridge_core::config::OriginalMix;
 
     /// Une réponse que plus personne n'attend est rendue pour être défaite.
     #[test]
@@ -1294,6 +1315,80 @@ mod tests {
         // Muet : un autre flux peut le prendre.
         pw.start_virtual_mic(consumer(), 24_000, cfg).unwrap();
         pw.stop_outgoing().unwrap();
+    }
+
+    /// Chaque flux ouvert puis fermé, plusieurs fois : rien n'écrit dans la
+    /// mémoire d'un flux parti (`MALLOC_PERTURB_` le ferait planter). Demande
+    /// une source `faux_micro` et une appli `essai-appli` qui joue.
+    #[test]
+    #[ignore = "serveur PipeWire"]
+    fn every_stream_opens_and_closes_again_and_again() {
+        let pw = PwThread::spawn().unwrap();
+        let cfg = PlayoutConfig::from_ms(24_000, 100, 100, 300);
+        let ring = || rtrb::RingBuffer::<f32>::new(48_000);
+        let pause = || std::thread::sleep(Duration::from_millis(60));
+        for round in 0..8 {
+            let mic = pw.start_mic("faux_micro", 16_000, ring().0).unwrap();
+            pw.start_dictation_mic("faux_micro", 16_000, ring().0)
+                .unwrap();
+            pw.start_subtitle_mic("faux_micro", 16_000, ring().0)
+                .unwrap();
+            let record = pw.start_record_mic("faux_micro", 48_000, ring().0).unwrap();
+            let app = pw
+                .start_app_capture("essai-appli", 16_000, ring().0)
+                .unwrap();
+            let done = Arc::new(AtomicBool::new(false));
+            pw.start_speech(ring().1, 24_000, None, done).unwrap();
+            // Une autre fréquence demande un autre micro virtuel.
+            pw.start_virtual_mic(ring().1, 24_000 + 1_000 * (round % 2), cfg)
+                .unwrap();
+            let mode =
+                [OriginalMix::Ducked { level: 0.2 }, OriginalMix::Unchanged][round as usize % 2];
+            let setup = IncomingSetup {
+                app: "essai-appli".into(),
+                output: None,
+                mode,
+                engine_rate: 16_000,
+                translation_rate: 24_000,
+                playout: cfg,
+            };
+            pw.start_incoming(setup, Some(ring().0), ring().1).unwrap();
+            for _ in 0..5 {
+                pause();
+            }
+            assert!(mic.frames.load(Ordering::Relaxed) > 0, "micro muet");
+            assert!(
+                app.stats.capture.frames.load(Ordering::Relaxed) > 0,
+                "appli muette"
+            );
+            pw.stop_incoming().unwrap().wait().unwrap();
+            pw.stop_outgoing().unwrap();
+            pw.stop_dictation_mic().unwrap();
+            pw.stop_subtitle_mic().unwrap();
+            pw.stop_record_mic(record).unwrap();
+            pw.stop_app_capture(app.id).unwrap();
+            pw.stop_speech().unwrap();
+        }
+    }
+
+    /// Un serveur qui ne répond plus ne retient pas la fermeture.
+    #[test]
+    #[ignore = "serveur PipeWire à part, son numéro dans VOXBRIDGE_PW_PID"]
+    fn a_frozen_server_does_not_hold_the_exit() {
+        let server = std::env::var("VOXBRIDGE_PW_PID").expect("VOXBRIDGE_PW_PID");
+        let signal = |name: &str| {
+            let sent = std::process::Command::new("kill")
+                .args([name, &server])
+                .status();
+            assert!(sent.unwrap().success());
+        };
+        let pw = PwThread::spawn().unwrap();
+        signal("-STOP");
+        let closing = Instant::now();
+        drop(pw);
+        let took = closing.elapsed();
+        signal("-CONT");
+        assert!(took < Duration::from_secs(2), "{took:?}");
     }
 
     #[test]

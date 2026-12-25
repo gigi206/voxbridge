@@ -1485,6 +1485,7 @@ gemini_stopped_takes_over = "Geminiが停止しました（{error}）。{name}�
 local_stopped_takes_over = "{error}。{name}に切り替え{rest}"
 backup = "{error}、予備：{relay_error}"
 no_silero_detector = "Silero検出器がないため、Geminiが自分で区切ります（間を置かずに話すと精度が下がります）"
+sound_lost_too_slow = "このコンピューターの処理が追いついていません：音声の一部を聞き取れませんでした"
 
 [subtitles_local_translation]
 llama_cpp_missing_or_without_nvidia = "llama.cppがないか、NVIDIAカードに対応していません。「モデルとサービス」でダウンロードしてください"

@@ -17,7 +17,7 @@ use voxbridge_core::config::{OWN_APP_NAME, VIRTUAL_MIC_NODE_NAME, virtual_mic_de
 use voxbridge_core::playout::{PlayoutBuffer, PlayoutConfig, PlayoutStats};
 use voxbridge_core::sync::LockExt as _;
 
-use crate::streams;
+use crate::streams::{self, Flow};
 use crate::thread::AudioError;
 
 /// Compteurs du tampon de sortie, lisibles depuis n'importe quel thread.
@@ -78,9 +78,7 @@ struct MicData {
 }
 
 pub(crate) struct VirtualMic {
-    // Dans cet ordre : le flux est libéré avant son écouteur.
-    _stream: pw::stream::StreamRc,
-    _listener: pw::stream::StreamListener<MicData>,
+    _flow: Flow<MicData>,
     feed: Feed,
     rate: u32,
 }
@@ -126,8 +124,7 @@ impl VirtualMic {
         let output = spa::utils::Direction::Output;
         streams::connect(&stream, output, false, rate, 1)?;
         Ok(Self {
-            _stream: stream,
-            _listener: listener,
+            _flow: Flow::new(stream, listener),
             feed,
             rate,
         })

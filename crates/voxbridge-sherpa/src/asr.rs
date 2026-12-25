@@ -379,7 +379,8 @@ impl NemotronStream {
 
 /// Début des mots de `text` (octet, instant) d'après les morceaux du modèle :
 /// un mot commence à un morceau précédé d'une espace, ou, dans une écriture
-/// qui n'en met pas, à chaque morceau qui commence par un caractère de mot.
+/// qui n'en met pas, à chaque morceau qui commence par un caractère de mot, et
+/// après elle (« はい。3時 »).
 /// Vide si les morceaux ne redonnent pas exactement le texte.
 fn word_starts(text: &str, tokens: &[String], times: &[f32]) -> Vec<(usize, f32)> {
     let joined = tokens.concat();
@@ -391,8 +392,9 @@ fn word_starts(text: &str, tokens: &[String], times: &[f32]) -> Vec<(usize, f32)
     let mut at = 0;
     for (token, time) in tokens.iter().zip(times) {
         let first = out.is_empty() && !token.trim().is_empty();
+        let after = joined[..at].ends_with(unspaced);
         let new_word = token.starts_with(char::is_whitespace)
-            || token.starts_with(|c: char| c.is_alphanumeric() && unspaced(c));
+            || token.starts_with(|c: char| c.is_alphanumeric() && (after || unspaced(c)));
         if (first || new_word) && at.max(lead) - lead < text.len() {
             let byte = if first { 0 } else { at.max(lead) - lead };
             match out.last_mut() {
@@ -704,6 +706,12 @@ mod tests {
         let words = word_starts(text, &tokens, &[0.1, 0.4, 0.9, 1.5, 1.8]);
         let at: Vec<&str> = words.iter().map(|(b, _)| &text[*b..]).collect();
         assert_eq!(at, [text, "にちは。元気", "元気", "気"]);
+        // Un nombre commence un mot, pas chacun de ses chiffres.
+        let tokens = ["はい", "。", "1", "2", "時"].map(str::to_owned);
+        let text = "はい。12時";
+        let words = word_starts(text, &tokens, &[0.1, 0.4, 0.9, 1.0, 1.2]);
+        let at: Vec<&str> = words.iter().map(|(b, _)| &text[*b..]).collect();
+        assert_eq!(at, [text, "12時", "時"]);
     }
 
     /// Un modèle illisible est dit, ses travaux échouent sans attendre, et

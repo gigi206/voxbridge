@@ -1485,6 +1485,7 @@ gemini_stopped_takes_over = "Gemini 已停止（{error}）：由 {name} 接替{r
 local_stopped_takes_over = "{error}：由 {name} 接替{rest}"
 backup = "{error}；备用：{relay_error}"
 no_silero_detector = "缺少 Silero 检测器：由 Gemini 自行断句（连续说话时不太可靠）"
+sound_lost_too_slow = "这台电脑处理不过来：部分声音没有被听到"
 
 [subtitles_local_translation]
 llama_cpp_missing_or_without_nvidia = "缺少 llama.cpp 或其不支持 NVIDIA 显卡：请在“模型与服务”中下载"

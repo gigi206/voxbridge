@@ -8,6 +8,33 @@ use pw::spa::pod::Pod;
 
 use crate::format;
 
+/// Flux et son écouteur. L'écouteur part le premier : il se retire en
+/// écrivant dans le flux.
+pub(crate) struct Flow<D> {
+    listener: Option<pw::stream::StreamListener<D>>,
+    pub(crate) stream: pw::stream::StreamRc,
+}
+
+impl<D> Flow<D> {
+    pub(crate) fn new(
+        stream: pw::stream::StreamRc,
+        listener: pw::stream::StreamListener<D>,
+    ) -> Self {
+        Self {
+            listener: Some(listener),
+            stream,
+        }
+    }
+}
+
+impl<D> Drop for Flow<D> {
+    fn drop(&mut self) {
+        // Débranché, le fil audio n'appelle plus l'écouteur.
+        let _ = self.stream.disconnect();
+        self.listener = None;
+    }
+}
+
 /// Branche `stream` en f32 à `rate` Hz sur `channels` voies. `autoconnect` :
 /// le serveur le relie à sa cible ; sinon seuls nos liens l'alimentent.
 pub(crate) fn connect(

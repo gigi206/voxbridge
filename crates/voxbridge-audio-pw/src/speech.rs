@@ -12,7 +12,7 @@ use pw::spa;
 use voxbridge_core::config::OWN_APP_NAME;
 use voxbridge_core::i18n::tr;
 
-use crate::streams;
+use crate::streams::{self, Flow};
 use crate::thread::{AudioError, Keepalive};
 
 /// `node.name` du flux de lecture.
@@ -83,8 +83,8 @@ pub(crate) fn start(
         *pw::keys::NODE_DESCRIPTION => tr!("common.read_aloud"),
         *pw::keys::APP_NAME => OWN_APP_NAME,
     };
-    // Sortie imposée (essais) : jamais déplacée vers une autre sortie si elle
-    // disparaît (les haut-parleurs).
+    // Sortie choisie : jamais déplacée vers une autre si elle disparaît (les
+    // haut-parleurs).
     if let Some(output) = output {
         props.insert(*pw::keys::TARGET_OBJECT, output);
         props.insert("node.dont-move", "true");
@@ -126,7 +126,7 @@ pub(crate) fn start(
         .register()?;
     let output = spa::utils::Direction::Output;
     streams::connect(&stream, output, true, rate, 1)?;
-    Ok((Box::new((stream, listener)), stats))
+    Ok((Box::new(Flow::new(stream, listener)), stats))
 }
 
 #[cfg(test)]

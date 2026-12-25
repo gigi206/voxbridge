@@ -1483,6 +1483,7 @@ gemini_stopped_takes_over = "Gemini si è arrestato ({error}): subentra {name}{r
 local_stopped_takes_over = "{error}: subentra {name}{rest}"
 backup = "{error}; riserva: {relay_error}"
 no_silero_detector = "manca il rilevatore Silero: Gemini divide il parlato da solo (meno affidabile quando si parla senza pause)"
+sound_lost_too_slow = "Questo computer è in ritardo: una parte dell'audio non è stata ascoltata"
 
 [subtitles_local_translation]
 llama_cpp_missing_or_without_nvidia = "llama.cpp assente o senza supporto per la scheda NVIDIA: da scaricare in «Modelli e servizi»"

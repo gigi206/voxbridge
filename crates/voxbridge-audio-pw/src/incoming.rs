@@ -26,7 +26,7 @@ use voxbridge_core::playout::{PlayoutBuffer, PlayoutConfig};
 
 use crate::app_capture::{DirectLinks, app_streams, capture_node};
 use crate::mic::CaptureStats;
-use crate::streams;
+use crate::streams::{self, Flow};
 use crate::thread::{AudioError, Keepalive, NodeInfo};
 use crate::virtual_mic::PlayoutCounters;
 
@@ -325,7 +325,7 @@ fn start_engine_capture(
         .register()?;
     let input = spa::utils::Direction::Input;
     streams::connect(&stream, input, autoconnect, setup.engine_rate, channels)?;
-    Ok(Box::new((stream, listener)))
+    Ok(Box::new(Flow::new(stream, listener)))
 }
 
 struct TranslationData {
@@ -405,7 +405,7 @@ fn start_translation_playback(
         .register()?;
     let output = spa::utils::Direction::Output;
     streams::connect(&stream, output, true, setup.translation_rate, 1)?;
-    Ok(Box::new((stream, listener)))
+    Ok(Box::new(Flow::new(stream, listener)))
 }
 
 struct OriginalCaptureData {
@@ -512,10 +512,8 @@ fn start_original_replay(
     let output = spa::utils::Direction::Output;
     streams::connect(&playback, output, true, ORIGINAL_RATE, ORIGINAL_CHANNELS)?;
     Ok(Box::new((
-        capture,
-        capture_listener,
-        playback,
-        playback_listener,
+        Flow::new(capture, capture_listener),
+        Flow::new(playback, playback_listener),
     )))
 }
 

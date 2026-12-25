@@ -10,16 +10,15 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 use moshi::candle::Device;
+use voxbridge_core::config::HibikiWeights;
 use voxbridge_core::latency::Percentiles;
 use voxbridge_core::pcm;
 use voxbridge_hibiki::model::{FRAME, HibikiFiles, SAMPLE_RATE, Translator, TranslatorOptions};
 use voxbridge_hibiki::scheduler::{ResetPolicy, ResetReason, ResetScheduler};
+use voxbridge_hibiki::weights::local_dir;
 
 /// 60 s / 80 ms.
 const STEPS_PER_MINUTE: usize = 750;
-
-const DEFAULT_MODEL_DIR: &str =
-    ".cache/voxbridge/models/kyutai/hibiki-1b-rs-q8/f1773534bf30050b3a372b14c3f62603d9f1fbfd";
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum DeviceArg {
@@ -33,7 +32,7 @@ struct Args {
     /// WAV mono 24 kHz en français.
     #[arg(long)]
     input: PathBuf,
-    /// Dossier des poids (défaut : ~/.cache/voxbridge/…/hibiki-1b-rs-q8/<révision>).
+    /// Dossier des poids (défaut : ceux de l'application, version légère).
     #[arg(long)]
     model_dir: Option<PathBuf>,
     #[arg(long, value_enum, default_value_t = DeviceArg::Cpu)]
@@ -68,7 +67,7 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let model_dir = match &args.model_dir {
         Some(dir) => dir.clone(),
-        None => PathBuf::from(std::env::var("HOME")?).join(DEFAULT_MODEL_DIR),
+        None => local_dir(HibikiWeights::Q8).context("poids Hibiki absents ou incomplets")?,
     };
     let device = match args.device {
         DeviceArg::Cpu => Device::Cpu,

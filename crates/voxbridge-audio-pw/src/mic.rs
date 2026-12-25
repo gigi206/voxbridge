@@ -15,7 +15,7 @@ use pw::spa;
 
 use voxbridge_core::config::OWN_APP_NAME;
 
-use crate::streams;
+use crate::streams::{self, Flow};
 use crate::thread::AudioError;
 
 /// Délai avant de retenter une reconnexion qui a échoué.
@@ -50,8 +50,7 @@ struct MicData {
 
 /// Flux de capture du micro et suivi de sa cible dans le graphe.
 pub(crate) struct MicCapture {
-    stream: pw::stream::StreamRc,
-    _listener: pw::stream::StreamListener<MicData>,
+    flow: Flow<MicData>,
     rate: u32,
     target: String,
     /// Identifiant du nœud cible tant qu'il existe.
@@ -94,9 +93,9 @@ impl MicCapture {
     /// moteur) et l'essai est refait après `RETRY_AFTER`.
     fn reconnect(&mut self) {
         // Un flux jamais reconnecté peut être déjà déconnecté : sans importance.
-        let _ = self.stream.disconnect();
+        let _ = self.flow.stream.disconnect();
         let input = spa::utils::Direction::Input;
-        if streams::connect(&self.stream, input, true, self.rate, 1).is_ok() {
+        if streams::connect(&self.flow.stream, input, true, self.rate, 1).is_ok() {
             self.retry_at = None;
             self.stats.unplugged.store(false, Ordering::Relaxed);
             self.stats.replugs.fetch_add(1, Ordering::Relaxed);
@@ -139,26 +138,16 @@ pub(crate) fn start(
         })
         .process(|stream, data| {
             streams::capture(stream, |samples| {
-                let n = samples.len().min(data.producer.slots());
-                if n > 0
-                    && let Ok(chunk) = data.producer.write_chunk_uninit(n)
-                {
-                    chunk.fill_from_iter(samples[..n].iter().map(|&b| f32::from_le_bytes(b)));
-                }
-                data.stats
-                    .frames
-                    .fetch_add(samples.len() as u64, Ordering::Relaxed);
-                data.stats
-                    .overflow
-                    .fetch_add((samples.len() - n) as u64, Ordering::Relaxed);
+                let (frames, lost) = streams::push_mono(&mut data.producer, samples, 1);
+                data.stats.frames.fetch_add(frames, Ordering::Relaxed);
+                data.stats.overflow.fetch_add(lost, Ordering::Relaxed);
             });
         })
         .register()?;
     streams::connect(&stream, spa::utils::Direction::Input, true, rate, 1)?;
     Ok((
         MicCapture {
-            stream,
-            _listener: listener,
+            flow: Flow::new(stream, listener),
             rate,
             target: target.to_owned(),
             target_id,

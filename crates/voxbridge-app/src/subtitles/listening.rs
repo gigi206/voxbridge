@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use voxbridge_audio_pw::AppCaptureStats;
+use voxbridge_audio_pw::{AppCaptureStats, CaptureStats};
 use voxbridge_core::config::{Lang, LocalAsr, SubtitleEngine};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_core::sync::LockExt as _;
@@ -73,6 +73,14 @@ fn silence_due(expected: f64, have: usize, quiet: Duration) -> usize {
         return 0;
     }
     ((target - have as f64) as usize).min(MAX_FILL)
+}
+
+/// Son que la capture a jeté faute de place depuis `seen` : il laisse un trou
+/// de cette durée après ce qui a été gardé.
+fn lost_since(seen: &mut u64, overflow: u64) -> usize {
+    let lost = overflow.saturating_sub(*seen);
+    *seen = overflow;
+    lost as usize
 }
 
 /// Ce qu'une écoute entend, et avec quoi.
@@ -505,12 +513,14 @@ impl Running {
     ) -> Result<Self, String> {
         let hearing = subscriber.hearing.clone();
         let (producer, input) = rtrb::RingBuffer::new(RING);
-        let (capture, sound) = match &hearing.source {
+        let (capture, captured, sound) = match &hearing.source {
             Source::App(app) => {
                 let capture = lock(&pw)
                     .start_app_capture(app, STT_RATE, producer)
                     .map_err(|e| e.to_string())?;
-                (Some((capture.id, capture.stats)), hearing.source.key(None))
+                let captured = capture.stats.capture.clone();
+                let capture = Some((capture.id, capture.stats));
+                (capture, captured, hearing.source.key(None))
             }
             Source::Mic(mic) => {
                 let target = match mic {
@@ -520,10 +530,10 @@ impl Running {
                         .map_err(|e| e.to_string())?
                         .ok_or(i18n::no_mic())?,
                 };
-                lock(&pw)
+                let captured = lock(&pw)
                     .start_subtitle_mic(&target, STT_RATE, producer)
                     .map_err(|e| e.to_string())?;
-                (None, hearing.source.key(Some(&target)))
+                (None, captured, hearing.source.key(Some(&target)))
             }
         };
         // Toujours connu ici : l'appli, ou le micro trouvé.
@@ -552,6 +562,7 @@ impl Running {
             lang: hearing.lang.clone(),
             hearing,
             input,
+            captured,
             t0,
             stop,
             joins: joining,
@@ -729,6 +740,8 @@ impl Drop for Listening {
 struct Core {
     hearing: Hearing,
     input: rtrb::Consumer<f32>,
+    /// Compteurs de sa capture.
+    captured: Arc<CaptureStats>,
     t0: Instant,
     stop: Arc<AtomicBool>,
     joins: mpsc::Receiver<(Who, Subscriber)>,
@@ -1060,6 +1073,8 @@ impl Core {
         let mut origin: Option<f64> = None;
         // Échantillons donnés à l'écoute.
         let mut fed = 0usize;
+        // Perdus par la capture, déjà remplacés par du silence.
+        let mut lost = 0u64;
         // Fin du dernier tour envoyé à Gemini (le suivant ne commence pas avant).
         let mut turn_end = 0usize;
         // Dernier abonné parti : réponse après la fin.
@@ -1096,6 +1111,14 @@ impl Core {
                     peak = pending[from..].iter().fold(0.0, |m, s| m.max(s.abs()));
                 }
                 last_input = now;
+            }
+            let hole = lost_since(&mut lost, self.captured.overflow.load(Ordering::Relaxed));
+            if hole > 0 {
+                // Dit la première fois seulement.
+                if hole as u64 == lost {
+                    self.notice(tr!("subtitles_listening.sound_lost_too_slow").into());
+                }
+                pending.extend(std::iter::repeat_n(0.0, hole));
             }
             if let Some(lane) = &self.lane {
                 lane.level(peak);
@@ -1554,6 +1577,16 @@ mod tests {
                 assert_eq!(n, 1, "{name} : phrase {id} dans {n} pistes {tracks:?}");
             }
         }
+    }
+
+    /// Le moteur en retard : le trou garde sa durée, une seule fois.
+    #[test]
+    fn a_lost_sound_leaves_a_hole_of_its_length() {
+        let mut seen = 0;
+        assert_eq!(lost_since(&mut seen, 0), 0);
+        assert_eq!(lost_since(&mut seen, 16_000), 16_000);
+        assert_eq!(lost_since(&mut seen, 16_000), 0);
+        assert_eq!(lost_since(&mut seen, 20_000), 4_000);
     }
 
     #[test]

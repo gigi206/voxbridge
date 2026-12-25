@@ -15,7 +15,7 @@ use voxbridge_core::config::OWN_APP_NAME;
 
 use crate::incoming::PortInfo;
 use crate::mic::CaptureStats;
-use crate::streams;
+use crate::streams::{self, Flow};
 use crate::thread::{AudioError, Keepalive, NodeInfo};
 
 /// Début du nom des nœuds de capture des écoutes (suivi de leur numéro).
@@ -147,7 +147,7 @@ pub(crate) fn app_streams(app: &str, nodes: &BTreeMap<u32, NodeInfo>) -> BTreeSe
 /// Compteurs de la capture des sous-titres.
 #[derive(Debug, Default)]
 pub struct AppCaptureStats {
-    pub capture: CaptureStats,
+    pub capture: Arc<CaptureStats>,
     /// Flux de l'application reliés en ce moment.
     pub app_streams: AtomicU64,
 }
@@ -211,7 +211,7 @@ impl SubtitleCapture {
                 app,
                 links: DirectLinks::new(node),
                 stats: stats.clone(),
-                _stream: Box::new((stream, listener)),
+                _stream: Box::new(Flow::new(stream, listener)),
             },
             stats,
         ))

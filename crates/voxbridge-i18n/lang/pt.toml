@@ -1483,6 +1483,7 @@ gemini_stopped_takes_over = "Gemini parou ({error}): {name} assume{rest}"
 local_stopped_takes_over = "{error}: {name} assume{rest}"
 backup = "{error}; reserva: {relay_error}"
 no_silero_detector = "detector Silero ausente: o próprio Gemini divide a fala (menos confiável quando se fala sem pausas)"
+sound_lost_too_slow = "Este computador está ficando para trás: parte do som não foi ouvida"
 
 [subtitles_local_translation]
 llama_cpp_missing_or_without_nvidia = "llama.cpp ausente ou sem suporte à placa NVIDIA: baixe em “Modelos e serviços”"
