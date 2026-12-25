@@ -192,6 +192,8 @@ pub fn run(args: DictateArgs) -> Result<()> {
             }
             match event {
                 DictationEvent::Level(l) => levels.push(l),
+                DictationEvent::Loading => println!("[{at:6.2}] chargement"),
+                DictationEvent::Ignored => println!("[{at:6.2}] appui ignoré"),
                 DictationEvent::Listening => println!("[{at:6.2}] écoute"),
                 DictationEvent::Transcribing => {
                     let max = levels.iter().copied().fold(0.0f32, f32::max);
@@ -211,7 +213,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
                     if let Some(p) = typist.as_ref().and_then(std::sync::Weak::upgrade)
                         && !o.text.is_empty()
                     {
-                        p.type_text(&o.text);
+                        p.type_text(&o.text, o.opened);
                     }
                     let correction = match &o.correction {
                         CorrectionResult::NotAsked => String::new(),

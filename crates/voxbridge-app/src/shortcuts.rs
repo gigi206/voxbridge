@@ -11,11 +11,16 @@
 
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use voxbridge_core::sync::LockExt as _;
 
+use crate::dictation::join_within;
 use crate::dictation::portal::{Portal, PortalEvent, Triggers};
 use crate::dictation::service::ShortcutSink;
+
+/// Attente maximale de l'arrêt du fil des appuis.
+const STOP_WAIT: Duration = Duration::from_secs(1);
 
 /// Où vont les appuis.
 #[derive(Default)]
@@ -81,8 +86,9 @@ impl Drop for Shortcuts {
     fn drop(&mut self) {
         // Portail fermé : son fil s'arrête, puis celui des appuis (entrée finie).
         drop(self.portal.take());
+        // GNOME peut tarder à répondre au portail : pas d'attente sans fin.
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            join_within(join, STOP_WAIT);
         }
     }
 }

@@ -33,6 +33,8 @@ const ERROR_FOR: Duration = Duration::from_secs(3);
 /// Ordre envoyé à la bulle (une ligne de texte).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Order {
+    /// Appuyé, mais le moteur se charge encore.
+    Load,
     Listen,
     Level(f32),
     Transcribe,
@@ -49,6 +51,7 @@ pub enum Order {
 impl Order {
     fn line(&self) -> String {
         match self {
+            Order::Load => "chargement".into(),
             Order::Listen => "ecoute".into(),
             Order::Level(l) => format!("niveau {l:.3}"),
             Order::Transcribe => "transcription".into(),
@@ -65,6 +68,7 @@ impl Order {
     fn parse(line: &str) -> Option<Self> {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         Some(match word {
+            "chargement" => Order::Load,
             "ecoute" => Order::Listen,
             "niveau" => Order::Level(rest.trim().parse().ok()?),
             "transcription" => Order::Transcribe,
@@ -134,6 +138,7 @@ impl Bubble {
                 self.levels.drain(..excess);
                 return;
             }
+            Order::Load => Show::Busy(tr!("bubble.loading")),
             Order::Transcribe => Show::Busy(tr!("common.transcribing")),
             Order::Correct => Show::Busy(tr!("bubble.correcting")),
             Order::Translate => Show::Busy(tr!("common.translating")),
@@ -301,6 +306,7 @@ mod tests {
     #[test]
     fn orders_survive_the_pipe() {
         for order in [
+            Order::Load,
             Order::Listen,
             Order::Level(0.25),
             Order::Transcribe,

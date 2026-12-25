@@ -19,7 +19,6 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,7 +28,7 @@ use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions};
 use ashpd::enumflags2::BitFlags;
 use futures_util::{Stream, StreamExt};
-use tokio::sync::mpsc as tmpsc;
+use tokio::sync::{OnceCell, mpsc as tmpsc};
 use voxbridge_core::sync::LockExt as _;
 
 use super::keymap::{Keymap, mostly_missing};
@@ -37,8 +36,8 @@ use super::launcher;
 use crate::i18n::tr;
 use crate::process::output_within;
 
-/// Identifiant de l'appli déjà déclaré aux portails par ce processus.
-static REGISTERED: AtomicBool = AtomicBool::new(false);
+/// Identifiant de l'appli déclaré aux portails par ce processus.
+static REGISTERED: OnceCell<()> = OnceCell::const_new();
 /// Identifiant du raccourci (celui de l'essai du spike, déjà connu de GNOME).
 const SHORTCUT_ID: &str = "dictee-espace";
 fn typing_error(e: &ashpd::Error) -> String {
@@ -67,8 +66,11 @@ const TYPE_GUARD: Duration = Duration::from_millis(300);
 const DIALOG_SUSPECTED: Duration = Duration::from_millis(1500);
 /// Contrôle du relâchement pendant l'appui.
 const TICK: Duration = Duration::from_millis(20);
-/// Appui le plus long sans répétition ni relâchement reçu.
+/// Appui le plus long sans répétition ni relâchement reçu : la dictée se dicte
+/// touches tenues…
 const MAX_HOLD: Duration = Duration::from_secs(300);
+/// … l'assistant ne demande qu'un appui bref.
+const BRIEF_HOLD: Duration = Duration::from_secs(2);
 
 /// Réponse de `gsettings` attendue au plus.
 const GSETTINGS_LIMIT: Duration = Duration::from_secs(2);
@@ -96,27 +98,43 @@ impl Default for KeyRepeat {
 }
 
 impl KeyRepeat {
-    /// Réglages de GNOME (`org.gnome.desktop.peripherals.keyboard`), sinon
-    /// ceux par défaut (500 ms, puis toutes les 30 ms).
-    pub fn from_gnome() -> Self {
+    /// Réglages de GNOME ; `None` s'ils ne se lisent pas.
+    fn from_gnome() -> Option<Self> {
+        let mut gsettings = voxbridge_paths::command("gsettings");
+        gsettings.args(["list-recursively", "org.gnome.desktop.peripherals.keyboard"]);
+        let out = output_within(&mut gsettings, GSETTINGS_LIMIT).ok()?;
+        let read = String::from_utf8_lossy(&out.stdout);
+        out.status.success().then(|| Self::parse(&read))
+    }
+
+    /// D'après `gsettings list-recursively` (« schéma clé valeur » par ligne) ;
+    /// ce qui manque garde sa valeur par défaut.
+    fn parse(settings: &str) -> Self {
         let get = |key: &str| {
-            let mut gsettings = voxbridge_paths::command("gsettings");
-            gsettings.args(["get", "org.gnome.desktop.peripherals.keyboard", key]);
-            output_within(&mut gsettings, GSETTINGS_LIMIT)
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            let mut lines = settings.lines().map(|l| l.splitn(3, ' ').skip(1));
+            lines.find_map(|mut l| (l.next() == Some(key)).then(|| l.next())?)
         };
-        let ms = |v: Option<String>, default: Duration| {
-            v.and_then(|v| v.rsplit(' ').next()?.parse::<u64>().ok())
+        let ms = |key: &str, default: Duration| {
+            get(key)
+                .and_then(|v| v.rsplit(' ').next()?.parse().ok())
                 .map_or(default, Duration::from_millis)
         };
         let base = Self::default();
         Self {
             enabled: get("repeat").is_none_or(|v| v != "false"),
-            delay: ms(get("delay"), base.delay),
-            interval: ms(get("repeat-interval"), base.interval),
+            delay: ms("delay", base.delay),
+            interval: ms("repeat-interval", base.interval),
         }
+    }
+
+    /// Relit les réglages dans son fil ; ils arrivent par `tx`.
+    fn refresh(tx: &tmpsc::UnboundedSender<Self>) {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            if let Some(read) = Self::from_gnome() {
+                let _ = tx.send(read);
+            }
+        });
     }
 
     /// Silence après lequel la touche est tenue pour relâchée.
@@ -137,14 +155,25 @@ pub enum Edge {
 /// et un appui plus court que le délai de répétition, sans répétition ni
 /// `Deactivated`, se termine à ce délai. Répétition coupée, un second
 /// `Activated` vaut relâchement.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Trigger {
     pressed_at: Option<Instant>,
     last: Option<Instant>,
     repeats: bool,
+    /// Répétition coupée : au-delà, la touche est tenue pour relâchée.
+    longest: Duration,
 }
 
 impl Trigger {
+    fn new(longest: Duration) -> Self {
+        Self {
+            pressed_at: None,
+            last: None,
+            repeats: false,
+            longest,
+        }
+    }
+
     pub fn activated(&mut self, now: Instant, repeat: &KeyRepeat) -> Option<Edge> {
         self.last = Some(now);
         if self.pressed_at.is_none() {
@@ -167,7 +196,7 @@ impl Trigger {
     pub fn tick(&mut self, now: Instant, repeat: &KeyRepeat) -> Option<Edge> {
         let (pressed_at, last) = (self.pressed_at?, self.last?);
         let released = if !repeat.enabled {
-            now.duration_since(pressed_at) >= MAX_HOLD
+            now.duration_since(pressed_at) >= self.longest
         } else if self.repeats {
             now.duration_since(last) >= repeat.gap()
         } else {
@@ -177,10 +206,6 @@ impl Trigger {
             self.pressed_at = None;
             Edge::Release
         })
-    }
-
-    pub fn is_pressed(&self) -> bool {
-        self.pressed_at.is_some()
     }
 }
 
@@ -244,7 +269,8 @@ pub enum PortalEvent {
 }
 
 enum Cmd {
-    Type(String),
+    /// Le texte, et l'ouverture du micro qui l'a entendu.
+    Type(String, Instant),
     Authorize,
     Quit,
 }
@@ -292,9 +318,10 @@ impl Portal {
         }
     }
 
-    /// Tape `text` dans la fenêtre active.
-    pub fn type_text(&self, text: &str) {
-        let _ = self.tx.send(Cmd::Type(text.to_owned()));
+    /// Tape `text`, entendu par un micro ouvert à `heard`, dans la fenêtre
+    /// active.
+    pub fn type_text(&self, text: &str, heard: Instant) {
+        let _ = self.tx.send(Cmd::Type(text.to_owned(), heard));
     }
 
     /// Demande l'autorisation de frappe (fenêtre de GNOME la première fois)
@@ -324,21 +351,40 @@ impl Drop for Portal {
 /// des raccourcis des lettres tapées.
 #[derive(Debug, Clone, Copy)]
 struct Hands {
-    held: bool,
+    /// Dernier appui, s'il est encore tenu.
+    held_since: Option<Instant>,
+    /// Le relâchement se voit toujours (touches répétées).
+    sees_release: bool,
     released_at: Option<Instant>,
 }
 
 impl Hands {
-    fn set(&mut self, held: bool, now: Instant) {
-        if self.held && !held {
+    const FREE: Self = Self {
+        held_since: None,
+        sees_release: true,
+        released_at: None,
+    };
+
+    fn set(&mut self, held_since: Option<Instant>, sees_release: bool, now: Instant) {
+        if self.held_since.is_some() && held_since.is_none() {
             self.released_at = Some(now);
         }
-        self.held = held;
+        self.held_since = held_since;
+        self.sees_release = sees_release;
+    }
+
+    /// Un raccourci est tenu pendant que se tape un texte entendu depuis
+    /// `heard`. Quand un relâchement peut se perdre, l'appui qui a donné ce
+    /// texte ne compte plus : il est fini, et l'attendre retiendrait la frappe
+    /// [`MAX_HOLD`].
+    fn hold(&self, heard: Instant) -> bool {
+        self.held_since
+            .is_some_and(|since| self.sees_release || since > heard)
     }
 
     /// Temps à laisser avant de commencer à taper.
-    fn before_typing(&self, now: Instant) -> Option<Duration> {
-        if self.held {
+    fn before_typing(&self, heard: Instant, now: Instant) -> Option<Duration> {
+        if self.hold(heard) {
             return Some(TICK);
         }
         let until = self.released_at? + TYPE_GUARD;
@@ -346,10 +392,7 @@ impl Hands {
     }
 }
 
-static HANDS: Mutex<Hands> = Mutex::new(Hands {
-    held: false,
-    released_at: None,
-});
+static HANDS: Mutex<Hands> = Mutex::new(Hands::FREE);
 
 /// Attend `future`, qui peut dépendre d'une réponse à une fenêtre de GNOME,
 /// sans cesser d'écouter les commandes : `None` si `Quit` arrive avant. Les
@@ -381,32 +424,38 @@ async fn next<T>(stream: &mut Option<Signals<T>>) -> Option<T> {
 }
 
 /// Se fait connaître des portails sous le nom du lanceur. L'identifiant doit
-/// être déclaré avant tout autre appel aux portails, et seulement si son
-/// lanceur existe (sinon « App info not found »). Une seule fois par
-/// processus : ashpd garde une connexion D-Bus pour tout le processus, et le
+/// être déclaré avant tout autre appel aux portails (qui arrive pendant la
+/// déclaration l'attend), et seulement si son lanceur existe (sinon « App info
+/// not found »). Une seule fois par processus : ashpd garde une connexion D-Bus pour tout le processus, et le
 /// portail refuse une seconde déclaration (« Connection already associated
 /// with an application ID », vu le 2026-10-16 après un redémarrage du
 /// service).
 pub(crate) async fn register_app() -> ashpd::Result<()> {
-    if launcher::installed()
-        && !REGISTERED.swap(true, Ordering::Relaxed)
-        && let Ok(id) = launcher::APP_ID.try_into()
-        && let Err(e) = ashpd::register_host_app(id).await
-        && !e.to_string().contains("already associated")
-    {
-        return Err(e);
+    if !launcher::installed() {
+        return Ok(());
     }
-    Ok(())
+    let register = || async {
+        let Ok(id) = launcher::APP_ID.try_into() else {
+            return Ok(());
+        };
+        match ashpd::register_host_app(id).await {
+            Err(e) if !e.to_string().contains("already associated") => Err(e),
+            _ => Ok(()),
+        }
+    };
+    REGISTERED.get_or_try_init(register).await.copied()
 }
 
 async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn Fn(PortalEvent)) {
-    if let Err(e) = register_app().await {
-        send(PortalEvent::Notice(tr!(
-            "dictation_portal.registering_the_app"
-        )));
-    }
     // Commandes arrivées pendant une attente.
     let mut later = VecDeque::new();
+    match unless_quit(register_app(), &mut rx, &mut later).await {
+        None => return,
+        Some(Ok(())) => {}
+        Some(Err(e)) => send(PortalEvent::Notice(tr!(
+            "dictation_portal.registering_the_app"
+        ))),
+    }
     let (mut activated, mut deactivated, mut changed, _session) = if shortcut {
         let Some(bound) = unless_quit(bind_shortcuts(), &mut rx, &mut later).await else {
             return;
@@ -429,10 +478,16 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
     } else {
         (None, None, None, None)
     };
-    let repeat = KeyRepeat::from_gnome();
-    let mut trigger = Trigger::default();
+    let mut repeat = KeyRepeat::default();
+    // Relus à chaque appui, avant qu'ils servent : ils changent dans les
+    // Paramètres de GNOME.
+    let (repeat_tx, mut repeat_rx) = tmpsc::unbounded_channel();
+    if shortcut {
+        KeyRepeat::refresh(&repeat_tx);
+    }
+    let mut trigger = Trigger::new(MAX_HOLD);
     // Raccourci de l'assistant : seul l'appui compte (répétitions ignorées).
-    let mut assistant = Trigger::default();
+    let mut assistant = Trigger::new(BRIEF_HOLD);
     let edge = |e: Option<Edge>| match e {
         Some(Edge::Press) => send(PortalEvent::Pressed),
         Some(Edge::Release) => send(PortalEvent::Released),
@@ -444,13 +499,14 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
     let mut typing: Option<Pin<Box<dyn Future<Output = ()> + '_>>> = None;
     loop {
         if typing.is_none()
-            && let Some(text) = waiting.pop_front()
+            && let Some((text, heard)) = waiting.pop_front()
         {
-            typing = Some(Box::pin(deliver(text, send, &state)));
+            typing = Some(Box::pin(deliver(text, heard, send, &state)));
         }
-        let pressed = trigger.is_pressed() || assistant.is_pressed();
+        let held_since = trigger.pressed_at.max(assistant.pressed_at);
         if shortcut {
-            HANDS.locked().set(pressed, Instant::now());
+            let now = Instant::now();
+            HANDS.locked().set(held_since, repeat.enabled, now);
         }
         tokio::select! {
             cmd = async {
@@ -466,14 +522,18 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
                     };
                     send(PortalEvent::Authorization(done));
                 }
-                Some(Cmd::Type(text)) => waiting.push_back(text),
+                Some(Cmd::Type(text, heard)) => waiting.push_back((text, heard)),
                 Some(Cmd::Quit) | None => break,
             },
             () = async { typing.as_mut().expect("frappe en cours").await }, if typing.is_some() => {
                 typing = None;
             }
+            Some(read) = repeat_rx.recv() => repeat = read,
             Some(a) = next(&mut activated) => {
                 let now = Instant::now();
+                if held_since.is_none() {
+                    KeyRepeat::refresh(&repeat_tx);
+                }
                 if a == SHORTCUT_ID {
                     match trigger.activated(now, &repeat) {
                         // Ce que ce nouvel appui veut dire dépend de la façon
@@ -496,7 +556,7 @@ async fn run(shortcut: bool, mut rx: tmpsc::UnboundedReceiver<Cmd>, send: &dyn F
                 }
             }
             Some(t) = next(&mut changed) => send(PortalEvent::ShortcutsChanged(t)),
-            () = tokio::time::sleep(TICK), if pressed => {
+            () = tokio::time::sleep(TICK), if held_since.is_some() => {
                 let now = Instant::now();
                 edge(trigger.tick(now, &repeat));
                 assistant.tick(now, &repeat);
@@ -665,9 +725,9 @@ struct Typing {
 }
 
 /// Tape `text` et dit ce qu'il en est.
-async fn deliver(text: String, send: &dyn Fn(PortalEvent), state: &Typing) {
+async fn deliver(text: String, heard: Instant, send: &dyn Fn(PortalEvent), state: &Typing) {
     let t = Instant::now();
-    let done = type_text(&text, &send, state).await;
+    let done = type_text(&text, heard, &send, state).await;
     state.open.set(false);
     // Arrêtée parce qu'on part : personne à qui le dire.
     if state.stop.get() {
@@ -711,6 +771,7 @@ impl From<String> for Failed {
 /// et ceux que le clavier n'a pas.
 async fn type_text(
     text: &str,
+    heard: Instant,
     send: &impl Fn(PortalEvent),
     state: &Typing,
 ) -> Result<(usize, Vec<char>), Failed> {
@@ -729,12 +790,13 @@ async fn type_text(
     state.open.set(true);
     if took >= DIALOG_SUSPECTED {
         let _ = session.close().await;
+        send(PortalEvent::Authorization(Ok(())));
         return Err(Failed::from(
             tr!("dictation_portal.typing_allowed_but_nothing_typed").to_owned(),
         ));
     }
     while !state.stop.get() {
-        let wait = HANDS.locked().before_typing(Instant::now());
+        let wait = HANDS.locked().before_typing(heard, Instant::now());
         let Some(wait) = wait else { break };
         tokio::time::sleep(wait).await;
     }
@@ -746,7 +808,7 @@ async fn type_text(
         // Nouvel appui : rien d'autre ne doit être tapé. La fin de l'appui
         // ne se voit pas sûrement après des touches virtuelles : pas de
         // reprise.
-        (state.stop.get() || HANDS.locked().held)
+        (state.stop.get() || HANDS.locked().hold(heard))
             .then(|| tr!("dictation_portal.typing_stopped_by_the_shortcut").to_owned())
     };
     let result = send_keys(&keyboard, &events, |sent| keymap.restore_caps(sent), halt).await;
@@ -827,11 +889,11 @@ mod tests {
     async fn quitting_does_not_wait_for_an_unanswered_window() {
         let (tx, mut rx) = tmpsc::unbounded_channel();
         let mut later = VecDeque::new();
-        let _ = tx.send(Cmd::Type("bonjour".into()));
+        let _ = tx.send(Cmd::Type("bonjour".into(), Instant::now()));
         let _ = tx.send(Cmd::Quit);
         let never = std::future::pending::<()>();
         assert_eq!(unless_quit(never, &mut rx, &mut later).await, None);
-        assert!(matches!(later.pop_front(), Some(Cmd::Type(t)) if t == "bonjour"));
+        assert!(matches!(later.pop_front(), Some(Cmd::Type(t, _)) if t == "bonjour"));
         // Réponse arrivée : rendue, rien n'est perdu.
         assert_eq!(unless_quit(async { 7 }, &mut rx, &mut later).await, Some(7));
     }
@@ -840,19 +902,51 @@ mod tests {
     #[test]
     fn typing_waits_for_the_hands_to_leave_the_shortcut() {
         let start = Instant::now();
-        let mut hands = Hands {
-            held: false,
-            released_at: None,
-        };
-        assert_eq!(hands.before_typing(start), None);
-        hands.set(true, start);
-        assert!(hands.before_typing(start).is_some());
-        hands.set(false, start);
-        assert_eq!(hands.before_typing(start), Some(TYPE_GUARD));
-        assert_eq!(hands.before_typing(start + TYPE_GUARD), None);
+        let mut hands = Hands::FREE;
+        let wait = |hands: &Hands, at| hands.before_typing(start, at);
+        assert_eq!(wait(&hands, start), None);
+        hands.set(Some(start), true, start);
+        assert!(wait(&hands, start).is_some());
+        hands.set(None, true, start);
+        assert_eq!(wait(&hands, start), Some(TYPE_GUARD));
+        assert_eq!(wait(&hands, start + TYPE_GUARD), None);
         // Sans appui entre-temps, le relâchement ne se redit pas.
-        hands.set(false, start + TYPE_GUARD);
+        hands.set(None, true, start + TYPE_GUARD);
         assert_eq!(hands.released_at, Some(start));
+    }
+
+    /// Répétition des touches coupée, relâchement perdu : le texte ne reste
+    /// pas en attente de l'appui qui l'a demandé. Un appui plus récent, lui,
+    /// tient peut-être encore Ctrl et Alt.
+    #[test]
+    fn a_lost_release_does_not_hold_the_text_back() {
+        let pressed = Instant::now();
+        let heard = pressed + ms(50);
+        let mut hands = Hands::FREE;
+        hands.set(Some(pressed), false, pressed);
+        assert!(!hands.hold(heard));
+        assert_eq!(hands.before_typing(heard, heard + ms(3000)), None);
+        // Touches répétées : encore tenue veut dire tenue.
+        hands.set(Some(pressed), true, pressed);
+        assert!(hands.hold(heard));
+        hands.set(Some(heard + ms(2000)), false, heard + ms(2000));
+        assert!(hands.hold(heard));
+    }
+
+    #[test]
+    fn key_repeat_is_read_from_gsettings() {
+        let read = "org.gnome.desktop.peripherals.keyboard delay uint32 800\n\
+                    org.gnome.desktop.peripherals.keyboard numlock-state false\n\
+                    org.gnome.desktop.peripherals.keyboard remember-numlock-state true\n\
+                    org.gnome.desktop.peripherals.keyboard repeat false\n\
+                    org.gnome.desktop.peripherals.keyboard repeat-interval uint32 100\n";
+        let expected = KeyRepeat {
+            enabled: false,
+            delay: ms(800),
+            interval: ms(100),
+        };
+        assert_eq!(KeyRepeat::parse(read), expected);
+        assert_eq!(KeyRepeat::parse(""), KeyRepeat::default());
     }
 
     fn ms(n: u64) -> Duration {
@@ -865,38 +959,35 @@ mod tests {
     fn typing_waits_for_the_keys_of_the_second_press() {
         let repeat = KeyRepeat::default();
         let t0 = Instant::now();
-        let mut hands = Hands {
-            held: false,
-            released_at: None,
-        };
-        let mut t = Trigger::default();
+        let mut hands = Hands::FREE;
+        let mut t = Trigger::new(MAX_HOLD);
         for (from, until) in [(0, 200), (2000, 2400)] {
             assert_eq!(t.activated(t0 + ms(from), &repeat), Some(Edge::Press));
-            hands.set(t.is_pressed(), t0 + ms(from));
-            assert_eq!(hands.before_typing(t0 + ms(until - 1)), Some(TICK));
+            hands.set(t.pressed_at, true, t0 + ms(from));
+            assert_eq!(hands.before_typing(t0, t0 + ms(until - 1)), Some(TICK));
             assert_eq!(t.deactivated(), Some(Edge::Release));
-            hands.set(t.is_pressed(), t0 + ms(until));
-            assert!(hands.before_typing(t0 + ms(until + 100)).is_some());
-            assert_eq!(hands.before_typing(t0 + ms(until) + TYPE_GUARD), None);
+            hands.set(t.pressed_at, true, t0 + ms(until));
+            assert!(hands.before_typing(t0, t0 + ms(until + 100)).is_some());
+            assert_eq!(hands.before_typing(t0, t0 + ms(until) + TYPE_GUARD), None);
         }
     }
 
     #[test]
     fn deactivated_releases() {
         let t0 = Instant::now();
-        let mut t = Trigger::default();
+        let mut t = Trigger::new(MAX_HOLD);
         assert_eq!(t.activated(t0, &KeyRepeat::default()), Some(Edge::Press));
         assert_eq!(t.activated(t0 + ms(530), &KeyRepeat::default()), None);
         assert_eq!(t.deactivated(), Some(Edge::Release));
         assert_eq!(t.deactivated(), None);
-        assert!(!t.is_pressed());
+        assert!(t.pressed_at.is_none());
     }
 
     #[test]
     fn end_of_repeats_releases_when_deactivated_is_lost() {
         let repeat = KeyRepeat::default();
         let t0 = Instant::now();
-        let mut t = Trigger::default();
+        let mut t = Trigger::new(MAX_HOLD);
         t.activated(t0, &repeat);
         // Tenue : aucune fin avant la première répétition (500 ms).
         assert_eq!(t.tick(t0 + ms(400), &repeat), None);
@@ -913,7 +1004,7 @@ mod tests {
     fn short_tap_ends_after_the_repeat_delay() {
         let repeat = KeyRepeat::default();
         let t0 = Instant::now();
-        let mut t = Trigger::default();
+        let mut t = Trigger::new(MAX_HOLD);
         t.activated(t0, &repeat);
         assert_eq!(t.tick(t0 + ms(600), &repeat), None);
         assert_eq!(t.tick(t0 + ms(620), &repeat), Some(Edge::Release));
@@ -928,7 +1019,7 @@ mod tests {
             ..KeyRepeat::default()
         };
         let t0 = Instant::now();
-        let mut t = Trigger::default();
+        let mut t = Trigger::new(MAX_HOLD);
         t.activated(t0, &repeat);
         assert_eq!(t.tick(t0 + Duration::from_secs(60), &repeat), None);
         assert_eq!(t.tick(t0 + MAX_HOLD, &repeat), Some(Edge::Release));
@@ -938,7 +1029,7 @@ mod tests {
             t.activated(t0 + Duration::from_secs(3), &repeat),
             Some(Edge::Release)
         );
-        assert!(!t.is_pressed());
+        assert!(t.pressed_at.is_none());
     }
 
     /// Arrêtée au milieu d'une frappe : rien ne reste enfoncé.

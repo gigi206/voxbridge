@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::i18n::{Ui, tr, tr_all};
+use crate::i18n::{Ui, io_reason, tr, tr_all};
 
 pub const APP_ID: &str = "io.github.voxbridge";
 const ICON: &str = include_str!("../../../../packaging/voxbridge.svg");
@@ -151,6 +151,12 @@ fn descriptions() -> String {
     .collect()
 }
 
+/// Un fichier du lanceur, et ce qui l'a empêché.
+fn failed(path: &Path, e: &std::io::Error) -> String {
+    let (colon, why) = (crate::i18n::colon(), io_reason(e));
+    format!("{}{colon}{why}", path.display())
+}
+
 /// Écrit le lanceur et son icône ; renvoie le chemin du lanceur.
 pub fn install() -> Result<PathBuf, String> {
     let (desktop, icon) = desktop_path()
@@ -159,9 +165,9 @@ pub fn install() -> Result<PathBuf, String> {
     let entry = desktop_entry(&exec_target()?)?;
     for (path, content) in [(&icon, ICON), (&desktop, entry.as_str())] {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+            std::fs::create_dir_all(dir).map_err(|e| failed(dir, &e))?;
         }
-        std::fs::write(path, content).map_err(|e| format!("{} : {e}", path.display()))?;
+        std::fs::write(path, content).map_err(|e| failed(path, &e))?;
     }
     refresh_icon_theme();
     Ok(desktop)
@@ -173,7 +179,7 @@ pub fn remove() -> Result<(), String> {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{} : {e}", path.display())),
+            Err(e) => return Err(failed(&path, &e)),
         }
     }
     refresh_icon_theme();

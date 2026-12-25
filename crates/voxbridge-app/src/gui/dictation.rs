@@ -176,6 +176,7 @@ impl DictationUi {
         self.applied = None;
         self.error = None;
         self.notice = None;
+        self.authorization = None;
     }
 
     /// Un modèle a été téléchargé ou supprimé : la dictée « indisponible » se
@@ -189,6 +190,11 @@ impl DictationUi {
     fn on_event(&mut self, event: ServiceEvent) {
         match event {
             ServiceEvent::Dictation(event) => match event {
+                // L'ancien moteur n'écrit plus : son nom part avec lui.
+                DictationEvent::Loading => {
+                    self.phase = Phase::Loading;
+                    self.engine = None;
+                }
                 DictationEvent::Ready { engine, .. } => {
                     self.phase = Phase::Ready;
                     self.engine = Some(engine);
@@ -209,6 +215,9 @@ impl DictationUi {
                     self.last = Some(outcome);
                     self.typed = None;
                     self.copied = None;
+                }
+                DictationEvent::Ignored => {
+                    self.notice = Some(tr!("dictation.press_ignored").into());
                 }
                 DictationEvent::Notice(n) => self.notice = Some(n),
                 DictationEvent::Failed(e) => {
@@ -240,6 +249,10 @@ impl DictationUi {
                         self.untyped = Some(Untyped { why, text });
                     }
                     self.typed = Some(Typed { chars, missing });
+                    // Tapé : GNOME l'a autorisé, quoi qu'il ait dit avant.
+                    if matches!(self.authorization, Some(Err(_))) {
+                        self.authorization = None;
+                    }
                 }
                 PortalEvent::TypeFailed { why, text, .. } => {
                     self.untyped = Some(Untyped { why, text });
@@ -329,13 +342,7 @@ impl VoxApp {
                 if d.applied.as_ref() != Some(&(settings.clone(), keys.clone())) {
                     // Les mêmes réglages (une clé de service changée) : le
                     // moteur relit les clés des services, sans recharger.
-                    let reload = d.applied.as_ref().is_none_or(|(old, old_keys)| {
-                        old.reloads(&settings) || old_keys.gemini_tail != keys.gemini_tail
-                    });
                     service.reconfigure(settings.clone(), gemini);
-                    if reload {
-                        d.phase = Phase::Loading;
-                    }
                     d.applied = Some((settings, keys));
                 }
             }

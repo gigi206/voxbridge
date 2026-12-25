@@ -204,7 +204,10 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
         DictationEvent::Done(o) if o.deliver == Some(DictationOutput::Copy) => Order::Copied,
         DictationEvent::Done(_) => Order::Hide,
         DictationEvent::Failed(e) => Order::Error(e.clone()),
-        DictationEvent::Ready { .. } | DictationEvent::Notice(_) => return None,
+        DictationEvent::Ignored => Order::Error(tr!("bubble.not_ready").into()),
+        DictationEvent::Loading | DictationEvent::Ready { .. } | DictationEvent::Notice(_) => {
+            return None;
+        }
     })
 }
 
@@ -286,6 +289,8 @@ fn run(
         }
     };
     let mut notice = TypingNotice::default();
+    // Un appui ne serait écouté qu'une fois le moteur chargé : la bulle le dit.
+    let mut loading = true;
     let mut clipboard = None;
     let mut tell = |order: &Order| {
         if let Some(b) = &mut bubble
@@ -313,6 +318,9 @@ fn run(
                 match &event {
                     PortalEvent::Pressed => {
                         notice.pressed();
+                        if loading {
+                            tell(&Order::Load);
+                        }
                         dictation.press_to_deliver(profile_here(&current));
                     }
                     PortalEvent::Released => dictation.release(),
@@ -324,6 +332,9 @@ fn run(
                             .map_or(current.trigger, |p| p.settings.trigger);
                         if trigger == DictationTrigger::HandsFree {
                             notice.pressed();
+                            if loading {
+                                tell(&Order::Load);
+                            }
                         }
                         dictation.press_again(profile);
                     }
@@ -347,11 +358,16 @@ fn run(
                 show(ServiceEvent::Portal(event));
             }
             Msg::Dictation(event) => {
+                match event {
+                    DictationEvent::Loading => loading = true,
+                    DictationEvent::Ready { .. } | DictationEvent::Failed(_) => loading = false,
+                    _ => {}
+                }
                 // Le texte est remis avant que la bulle ne le dise.
                 let delivered = match &event {
                     DictationEvent::Done(o) if !o.text.is_empty() => match o.deliver {
                         Some(DictationOutput::Type) => {
-                            portal.type_text(&o.text);
+                            portal.type_text(&o.text, o.opened);
                             None
                         }
                         Some(DictationOutput::Copy) => Some(match copy(&mut clipboard, &o.text) {
@@ -386,7 +402,7 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::time::Instant;
 
     use crate::dictation::{CorrectionResult, Outcome};
 
@@ -443,6 +459,7 @@ mod tests {
             after_release: Duration::from_millis(100),
             correction: CorrectionResult::NotAsked,
             translation: TranslationResult::NotAsked,
+            opened: Instant::now(),
             mic_delay: None,
             deliver,
             profile: None,
@@ -459,5 +476,9 @@ mod tests {
         assert_eq!(bubble_order(&done("bonjour", typed)), Some(Order::Hide));
         assert_eq!(bubble_order(&done("bonjour", None)), Some(Order::Hide));
         assert_eq!(bubble_order(&done("", copy)), Some(Order::Nothing));
+        // Un appui fait pendant un chargement a montré « Chargement… » : la
+        // bulle ne reste pas dessus.
+        let ignored = bubble_order(&DictationEvent::Ignored);
+        assert!(matches!(ignored, Some(Order::Error(_))));
     }
 }

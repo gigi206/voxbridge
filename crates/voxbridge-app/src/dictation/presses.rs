@@ -1,0 +1,294 @@
+//! Appuis de la dictée, et ce qui arrive pendant qu'elle ne peut pas
+//! écouter : la reconnaissance de l'énoncé d'avant, le chargement d'un moteur.
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use voxbridge_core::config::DictationTrigger;
+
+use super::{AppProfile, DictationSettings};
+
+/// Mains libres : un appui qui a attendu plus longtemps n'ouvre plus le micro.
+/// Rien ne dit qu'il est encore voulu, et ce qui serait entendu serait tapé.
+const HANDS_FREE_WAIT: Duration = Duration::from_secs(5);
+
+pub(super) enum Cmd {
+    Press(Press),
+    Release,
+    /// Le raccourci de nouveau enfoncé, son relâchement perdu (répétition des
+    /// touches coupée).
+    PressAgain(Press),
+    Update(Box<DictationSettings>, Option<String>),
+    /// Un modèle a été téléchargé ou supprimé.
+    ModelsChanged,
+    Quit,
+}
+
+/// Un appui.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Press {
+    pub at: Instant,
+    /// Son texte sera à taper.
+    pub to_deliver: bool,
+    /// Profil de l'application active, à la place des réglages en cours.
+    pub profile: Option<Box<AppProfile>>,
+}
+
+impl Press {
+    pub fn now(to_deliver: bool, profile: Option<AppProfile>) -> Self {
+        Self {
+            at: Instant::now(),
+            to_deliver,
+            profile: profile.map(Box::new),
+        }
+    }
+
+    /// Mains libres : son profil le dit, sinon les réglages (`base`).
+    fn hands_free(&self, base: DictationTrigger) -> bool {
+        let trigger = self.profile.as_ref().map_or(base, |p| p.settings.trigger);
+        trigger == DictationTrigger::HandsFree
+    }
+}
+
+/// Ce qui attend que la dictée soit de nouveau libre.
+#[derive(Default)]
+pub(super) struct Waiting {
+    /// L'appui encore tenu.
+    held: Option<Press>,
+    /// Un appui est passé sans être écouté.
+    lost: bool,
+    /// Réglages et clé à prendre.
+    pub settings: Option<(DictationSettings, Option<String>)>,
+    pub models_changed: bool,
+    pub quit: bool,
+}
+
+impl Waiting {
+    /// Façon de dicter d'un appui sans profil : celle des réglages qui
+    /// attendent, sinon des réglages en cours.
+    pub fn trigger(&self, current: DictationTrigger) -> DictationTrigger {
+        self.settings
+            .as_ref()
+            .map_or(current, |(next, _)| next.trigger)
+    }
+
+    pub fn press(&mut self, press: Press, base: DictationTrigger) {
+        // Mains libres : un second appui annule celui qui attendait.
+        if self.held.take_if(|held| held.hands_free(base)).is_some() {
+            self.lost = true;
+        } else {
+            self.held = Some(press);
+        }
+    }
+
+    /// Relâchement ; vrai s'il est celui d'un appui en attente.
+    pub fn release(&mut self) -> bool {
+        let was = self.held.take().is_some();
+        self.lost |= was;
+        was
+    }
+
+    /// Ce qu'une commande du raccourci ou du bouton veut dire. Elle concerne
+    /// l'appui qui attend, sinon celui qu'on écoute (`listening` : en mains
+    /// libres ?), sinon celui qu'elle porte : chacun a sa façon de dicter. En
+    /// mains libres, seuls les appuis comptent.
+    pub fn hear(&self, cmd: Cmd, listening: Option<bool>, base: DictationTrigger) -> Option<Cmd> {
+        let current = self.held.as_ref().map(|p| p.hands_free(base)).or(listening);
+        match cmd {
+            Cmd::Release if current == Some(true) => None,
+            Cmd::PressAgain(press) => Some(if current.unwrap_or_else(|| press.hands_free(base)) {
+                Cmd::Press(press)
+            } else {
+                Cmd::Release
+            }),
+            cmd => Some(cmd),
+        }
+    }
+
+    /// Garde ce qui n'est pas un appui.
+    pub fn keep(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Update(settings, key) => self.settings = Some((*settings, key)),
+            Cmd::ModelsChanged => self.models_changed = true,
+            Cmd::Quit => self.quit = true,
+            Cmd::Press(_) | Cmd::Release | Cmd::PressAgain(_) => {}
+        }
+    }
+
+    /// Tout ce qui est arrivé pendant que rien n'écoutait.
+    pub fn catch_up(&mut self, rx: &mpsc::Receiver<Cmd>, current: DictationTrigger) {
+        for cmd in rx.try_iter() {
+            let base = self.trigger(current);
+            match self.hear(cmd, None, base) {
+                Some(Cmd::Press(press)) => self.press(press, base),
+                Some(Cmd::Release) => {
+                    self.release();
+                }
+                Some(cmd) => self.keep(cmd),
+                None => {}
+            }
+        }
+    }
+
+    /// La dictée est libre : l'appui à ouvrir à présent, et si un autre a été
+    /// perdu.
+    pub fn next(&mut self, base: DictationTrigger, now: Instant) -> (Option<Press>, bool) {
+        let mut press = self.held.take();
+        let gave_up = |p: &mut Press| {
+            p.hands_free(base) && now.saturating_duration_since(p.at) > HANDS_FREE_WAIT
+        };
+        self.lost |= press.take_if(gave_up).is_some();
+        (press, std::mem::take(&mut self.lost))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxbridge_core::catalog::{self, Activity};
+    use voxbridge_core::config::AppConfig;
+
+    const HOLD: DictationTrigger = DictationTrigger::Hold;
+    const FREE: DictationTrigger = DictationTrigger::HandsFree;
+
+    fn press(to_deliver: bool) -> Press {
+        Press::now(to_deliver, None)
+    }
+
+    /// Profil d'application qui dicte de cette façon.
+    fn profile_with(trigger: DictationTrigger) -> Option<AppProfile> {
+        let cfg = AppConfig::default();
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
+        let mut settings = DictationSettings::new(&cfg, &chain);
+        settings.trigger = trigger;
+        Some(AppProfile {
+            name: "Mail".into(),
+            apps: Vec::new(),
+            settings,
+        })
+    }
+
+    /// Un appui complet reçu pendant la reconnaissance est dit perdu ; un
+    /// appui encore tenu attend.
+    #[test]
+    fn a_press_made_while_recognizing_is_not_lost_in_silence() {
+        let mut waiting = Waiting::default();
+        assert!(!waiting.release());
+        waiting.press(press(true), HOLD);
+        assert!(waiting.release());
+        assert_eq!(waiting.next(HOLD, Instant::now()), (None, true));
+        // Dit une fois.
+        assert_eq!(waiting.next(HOLD, Instant::now()), (None, false));
+        let held = press(false);
+        waiting.press(held.clone(), HOLD);
+        assert_eq!(waiting.next(HOLD, Instant::now()), (Some(held), false));
+        // Mains libres : un second appui annule celui qui attendait.
+        waiting.press(press(true), FREE);
+        waiting.press(press(true), FREE);
+        assert_eq!(waiting.next(FREE, Instant::now()), (None, true));
+    }
+
+    /// Appuyé pendant que le moteur se charge : la phrase entière est dite
+    /// perdue, le micro ne s'ouvre pas un instant pour rien.
+    #[test]
+    fn a_press_made_while_loading_is_told_lost() {
+        let (tx, rx) = mpsc::channel();
+        let mut waiting = Waiting::default();
+        tx.send(Cmd::Press(press(true))).unwrap();
+        tx.send(Cmd::ModelsChanged).unwrap();
+        tx.send(Cmd::Release).unwrap();
+        waiting.catch_up(&rx, HOLD);
+        assert_eq!(waiting.next(HOLD, Instant::now()), (None, true));
+        assert!(waiting.models_changed);
+        // Encore tenu : il s'ouvre, début perdu.
+        tx.send(Cmd::Press(press(true))).unwrap();
+        waiting.catch_up(&rx, HOLD);
+        let (held, lost) = waiting.next(HOLD, Instant::now());
+        assert!(held.is_some() && !lost);
+    }
+
+    /// Mains libres : le micro ne s'ouvre pas tout seul longtemps après
+    /// l'appui. « Maintenir » : tant que la touche est tenue, l'appui vaut.
+    #[test]
+    fn an_old_hands_free_press_does_not_open_the_microphone() {
+        let now = Instant::now();
+        let later = now + HANDS_FREE_WAIT + Duration::from_millis(1);
+        for (trigger, opens) in [(FREE, false), (HOLD, true)] {
+            for (at, opens) in [(now, true), (later, opens)] {
+                let mut waiting = Waiting::default();
+                waiting.press(
+                    Press {
+                        at: now,
+                        ..press(true)
+                    },
+                    trigger,
+                );
+                let (held, lost) = waiting.next(trigger, at);
+                assert_eq!((held.is_some(), lost), (opens, !opens));
+            }
+        }
+    }
+
+    /// Un relâchement concerne l'appui qui attend : sa façon de dicter compte,
+    /// pas celle de la dictée qui s'achève.
+    #[test]
+    fn a_waiting_press_is_read_with_its_own_trigger() {
+        // La dictée qui finit est en mains libres, l'appui en attente non :
+        // son relâchement l'enlève, sinon le micro resterait ouvert.
+        let mut waiting = Waiting::default();
+        waiting.press(press(true), HOLD);
+        assert!(matches!(
+            waiting.hear(Cmd::Release, Some(true), HOLD),
+            Some(Cmd::Release)
+        ));
+        // Et l'inverse : le relâchement d'un appui mains libres ne l'enlève pas.
+        let mut waiting = Waiting::default();
+        waiting.press(Press::now(true, profile_with(FREE)), HOLD);
+        assert!(waiting.hear(Cmd::Release, Some(false), HOLD).is_none());
+        // Son second appui l'annule, même sans profil.
+        waiting.press(press(true), HOLD);
+        assert_eq!(waiting.next(HOLD, Instant::now()), (None, true));
+    }
+
+    #[test]
+    fn hands_free_only_counts_presses() {
+        let idle = Waiting::default();
+        assert!(idle.hear(Cmd::Release, Some(true), HOLD).is_none());
+        assert!(matches!(
+            idle.hear(Cmd::Release, Some(false), FREE),
+            Some(Cmd::Release)
+        ));
+        let again = || Cmd::PressAgain(press(true));
+        assert!(matches!(
+            idle.hear(again(), Some(true), HOLD),
+            Some(Cmd::Press(Press {
+                to_deliver: true,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            idle.hear(again(), Some(false), FREE),
+            Some(Cmd::Release)
+        ));
+        assert!(matches!(
+            idle.hear(Cmd::Press(press(false)), None, FREE),
+            Some(Cmd::Press(Press {
+                to_deliver: false,
+                ..
+            }))
+        ));
+        // Au repos, le profil de l'appui dit sa façon de dicter ; pendant une
+        // écoute, c'est celle qui a commencé.
+        let again = || Cmd::PressAgain(Press::now(true, profile_with(FREE)));
+        assert!(matches!(
+            idle.hear(again(), None, HOLD),
+            Some(Cmd::Press(_))
+        ));
+        assert!(matches!(
+            idle.hear(again(), Some(false), HOLD),
+            Some(Cmd::Release)
+        ));
+        let again = || Cmd::PressAgain(Press::now(true, profile_with(HOLD)));
+        assert!(matches!(idle.hear(again(), None, FREE), Some(Cmd::Release)));
+    }
+}
