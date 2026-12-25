@@ -3,6 +3,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use voxbridge_gemini::text::TextError;
+
 use crate::i18n::stopped_unexpectedly;
 
 /// Résultat d'un travail dont le fil a paniqué.
@@ -13,6 +15,12 @@ pub(crate) trait Crashed {
 impl<X> Crashed for Result<X, String> {
     fn crashed() -> Self {
         Err(stopped_unexpectedly().to_owned())
+    }
+}
+
+impl<X> Crashed for Result<X, TextError> {
+    fn crashed() -> Self {
+        Err(TextError::Network(stopped_unexpectedly().to_owned()))
     }
 }
 

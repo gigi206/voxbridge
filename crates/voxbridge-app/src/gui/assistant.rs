@@ -617,6 +617,15 @@ mod tests {
 
     use super::*;
 
+    /// Écrit aussi dans le compte rendu : « Paul : » s'y cherche au clavier.
+    #[test]
+    fn a_quoted_reply_has_plain_spaces() {
+        assert_eq!(
+            about_reply("Paul", "On part lundi."),
+            "Paul : « On part lundi. »"
+        );
+    }
+
     /// Arrêtée pendant l'essai des modèles, la conversation avait démarré :
     /// l'assistant s'oublie sans accuser personne.
     #[test]

@@ -1064,7 +1064,7 @@ fn list_row(
 }
 
 /// La barre seule, `width` points de large ; `fraction` absente : durée
-/// inconnue, un segment qui va et vient.
+/// inconnue, un segment qui passe.
 pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>, width: f32) {
     let p = pal();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());

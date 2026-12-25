@@ -122,7 +122,7 @@ fn read_all(folder: &Path) -> Result<Vec<Language>, String> {
 /// Écrits aussi dans les fichiers : une espace ordinaire, celle du clavier de
 /// qui y cherche « Moi : ».
 fn written_in_files(key: &str) -> bool {
-    key == "i18n.colon" || key.starts_with("core_minutes.")
+    matches!(key, "i18n.colon" | "gui_assistant.quoted_tail") || key.starts_with("core_minutes.")
 }
 
 /// Un texte français, ses espaces devant « : ; ? ! » et dans les guillemets

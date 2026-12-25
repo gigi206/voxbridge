@@ -1,4 +1,4 @@
-//! Conversions PCM et découpage en blocs de taille fixe.
+//! Conversions PCM.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 

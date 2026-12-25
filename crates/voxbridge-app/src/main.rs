@@ -54,7 +54,7 @@ mod x11_child;
 
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use voxbridge_core::catalog::{self, Activity, EngineId, GeminiFamily, Pick, Slot};
 use voxbridge_core::config::{HibikiWeights, Lang, LocalVoice};
@@ -386,7 +386,8 @@ fn main() -> Result<()> {
         Some(Cmd::Incoming(args)) => incoming::run(args),
         Some(Cmd::Read(args)) => {
             let text = match &args.file {
-                Some(path) => std::fs::read_to_string(path)?,
+                Some(path) => std::fs::read_to_string(path)
+                    .with_context(|| format!("lecture de {}", path.display()))?,
                 None => args.text.join(" "),
             };
             reader::run_cli(&text, read_settings(&args, &settings::peek())?)
@@ -570,7 +571,8 @@ fn download_weights(weights: HibikiWeights) -> Result<()> {
             }
         }
     }
-    Ok(())
+    // Son fil s'est arrêté sans rendre de résultat.
+    bail!("{}", i18n::stopped_unexpectedly())
 }
 
 #[cfg(test)]

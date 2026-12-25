@@ -439,8 +439,8 @@ impl VoxApp {
         {
             return;
         }
-        // Sans attendre : l'arrêt du flux entrant garde le verrou jusqu'à 2 s
-        // (retour des applis redirigées) ; nouvel essai à l'image suivante.
+        // Sans attendre : l'arrêt d'une écoute tient le verrou le temps de sa
+        // réponse ; nouvel essai à l'image suivante.
         let pw = match self.pw.try_lock() {
             Ok(pw) => pw,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),

@@ -32,6 +32,7 @@ use voxbridge_gemini::assist::{Backend, Client, Target};
 use voxbridge_gemini::models;
 use voxbridge_gemini::text::TextError;
 
+use crate::guarded::guarded;
 use crate::i18n::tr;
 use crate::seance::{Access, SharedTranscript, lock_transcript};
 use crate::secrets::{KeyId, KeyRead, key_for};
@@ -582,7 +583,7 @@ impl Worker {
                 let order: Vec<usize> = open.iter().map(|(i, _)| *i).collect();
                 let outcome = run_chain(&order, |i| {
                     let client = &open.iter().find(|(j, _)| *j == i).expect("serveur").1;
-                    client.judge(&item.state)
+                    guarded(|| client.judge(&item.state))
                 });
                 let _ = done.send(Done::Triage {
                     key: item.key,
@@ -656,7 +657,7 @@ impl Worker {
         let prompt = with_context(&self.settings.context, &req.prompt);
         let (done, stop) = (done.clone(), self.stop.clone());
         std::thread::spawn(move || {
-            let result = client.cards(&prompt, &stop);
+            let result = guarded(|| client.cards(&prompt, &stop));
             let _ = done.send(Done::Cards { req, result });
         });
     }
@@ -674,12 +675,14 @@ impl Worker {
         let prompt = with_context(&self.settings.context, &req.prompt);
         let (events, done, t0, id) = (self.events.clone(), done.clone(), self.t0, req.id);
         std::thread::spawn(move || {
-            let result = client.ask(&prompt, &cancel, &mut |piece| {
-                let _ = events.send(AssistantEvent::Piece {
-                    id,
-                    piece: piece.to_owned(),
-                    at: t0.elapsed().as_secs_f64(),
-                });
+            let result = guarded(|| {
+                client.ask(&prompt, &cancel, &mut |piece| {
+                    let _ = events.send(AssistantEvent::Piece {
+                        id,
+                        piece: piece.to_owned(),
+                        at: t0.elapsed().as_secs_f64(),
+                    });
+                })
             });
             let _ = done.send(Done::Ask { id, result });
         });
