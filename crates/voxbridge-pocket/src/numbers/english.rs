@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use super::abbreviated::{Units, first_word, replace};
-use crate::rules::{self, apart};
+use super::abbreviated::Units;
+use crate::rules::{self, apart, first_word, replace};
 
 /// Montant anglais : le nombre, puis son échelle écrite (« million ») ou
 /// abrégée (« bn »).
@@ -55,7 +55,7 @@ static ENGLISH_SIGNS: LazyLock<[(Regex, &str); 17]> = LazyLock::new(|| {
         ("([0-9])~⅔", "${1} and two thirds"),
         (r"([\w-])@([\w-])", "${1} at ${2}"),
         (r"([0-9])~\+~", "${1} plus "),
-        ("([0-9])~=~", "${1} equals "),
+        ("([0-9]~| )=~", "${1} equals "),
         // « £5-10 ».
         ("([€£¥])~([0-9]+)[-–]([0-9])", "${2} to ${1}${3}"),
         (
@@ -80,8 +80,41 @@ static UNITS: LazyLock<Units> = LazyLock::new(|| {
         ("cm", "centimeter", "centimeters"),
         ("mm", "millimeter", "millimeters"),
         ("kg", "kilogram", "kilograms"),
+        ("ml", "milliliter", "milliliters"),
+        ("min", "minute", "minutes"),
     ])
 });
+
+/// « 3/5 of » : « three fifths of » ; les autres fractions ont leur signe.
+static PARTS: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"(^|[^\d/\p{L}])([1-9])/([5-9]|10) of\b", ""));
+
+fn part(c: &Captures) -> Option<String> {
+    const NAMES: [&str; 6] = ["fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+    let (part, whole): (usize, usize) = (c[2].parse().ok()?, c[3].parse().ok()?);
+    let name = NAMES.get(whole.checked_sub(5)?)?;
+    (part < whole).then(|| match part {
+        1 => format!("{}one {name} of", &c[1]),
+        _ => format!("{}{part} {name}s of", &c[1]),
+    })
+}
+
+/// « 9.58 s », « 5 l » : l'espace distingue l'unité de « the 90s ».
+static LETTERS: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b(\d[\d,.]*)[ \u{a0}\u{202f}]([shl])\b(['’-]\p{L})?", ""));
+
+fn letter_unit(c: &Captures) -> String {
+    let name = match &c[2] {
+        "s" => "second",
+        "h" => "hour",
+        _ => "liter",
+    };
+    match c.get(3) {
+        Some(_) => c[0].to_owned(),
+        None if &c[1] == "1" => format!("1 {name}"),
+        None => format!("{} {name}s", &c[1]),
+    }
+}
 
 /// « €5bn » → « 5 billion euros » ; `amount` : groupe du nombre, suivi des
 /// deux de l'échelle ; `sign` : celui du signe.
@@ -123,6 +156,10 @@ pub(crate) fn english(text: &str) -> String {
             format!("{}{} {}", &c[1], &c[2], &c[3])
         }
     });
+    signs = replace(&PARTS, &signs, |c, _| {
+        part(c).unwrap_or_else(|| c[0].into())
+    });
+    signs = replace(&LETTERS, &signs, |c, _| letter_unit(c));
     for (re, said) in &*ENGLISH_SIGNS {
         signs = re.replace_all(&signs, *said).into_owned();
     }

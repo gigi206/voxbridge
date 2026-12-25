@@ -95,6 +95,25 @@ fn year(n: u64) -> String {
         _ => cardinal(n),
     }
 }
+/// « eerste », « twaalfde », « eenentwintigste ».
+fn ordinal(n: u64, _female: bool) -> String {
+    let words = cardinal(n);
+    let unit = match n % 100 {
+        unit @ 1..20 => UNITS[unit as usize],
+        _ => return format!("{words}ste"),
+    };
+    let head = words.strip_suffix(unit).unwrap_or_default();
+    match unit {
+        "een" => format!("{head}eerste"),
+        "drie" => format!("{head}derde"),
+        "acht" => format!("{head}achtste"),
+        unit => format!("{head}{unit}de"),
+    }
+}
+/// « Lodewijk XIV » : « de Veertiende ».
+pub(super) fn reign(n: u64) -> String {
+    format!("de {}", ordinal(n, false))
+}
 fn time(h: u64, m: u64) -> String {
     match m {
         0 => format!("{} uur", cardinal(h)),
@@ -102,7 +121,7 @@ fn time(h: u64, m: u64) -> String {
     }
 }
 
-const UNITS_OF_MEASURE: [Unit; 17] = [
+const UNITS_OF_MEASURE: &[Unit] = &[
     ("km/h", "kilometer per uur", "kilometer per uur"),
     ("km/u", "kilometer per uur", "kilometer per uur"),
     ("m/s", "meter per seconde", "meter per seconde"),
@@ -120,6 +139,16 @@ const UNITS_OF_MEASURE: [Unit; 17] = [
     ("u", "uur", "uur"),
     ("min", "minuut", "minuten"),
     ("s", "seconde", "seconden"),
+    ("ha", "hectare", "hectare"),
+    ("ml", "milliliter", "milliliter"),
+    ("mg", "milligram", "milligram"),
+    ("kW", "kilowatt", "kilowatt"),
+    ("kWh", "kilowattuur", "kilowattuur"),
+    ("MB", "megabyte", "megabyte"),
+    ("GB", "gigabyte", "gigabyte"),
+    ("TB", "terabyte", "terabyte"),
+    ("MHz", "megahertz", "megahertz"),
+    ("GHz", "gigahertz", "gigahertz"),
 ];
 
 pub(super) static DUTCH: Tongue = Tongue {
@@ -128,7 +157,7 @@ pub(super) static DUTCH: Tongue = Tongue {
     day: cardinal,
     date: plain_date,
     time,
-    ordinal: None,
+    ordinal: Some(ordinal),
     counted: |_, _| None,
     of: "",
     male: &[],
@@ -165,7 +194,10 @@ pub(super) static DUTCH: Tongue = Tongue {
         ],
     ],
     half_female: ["een half", "en een half"],
-    units: &UNITS_OF_MEASURE,
+    elides: false,
+    parts: ["vijfde", "zesde", "zevende", "achtste", "negende", "tiende"],
+    several_parts: str::to_owned,
+    units: UNITS_OF_MEASURE,
     address: ("punt", "apenstaartje"),
     months: [
         "januari",
@@ -203,5 +235,19 @@ mod tests {
             assert_eq!(cardinal(n), s, "{n}");
         }
         assert_eq!(year(1990), "negentienhonderdnegentig");
+        for (n, s) in [
+            (1, "eerste"),
+            (2, "tweede"),
+            (3, "derde"),
+            (8, "achtste"),
+            (12, "twaalfde"),
+            (19, "negentiende"),
+            (20, "twintigste"),
+            (21, "eenentwintigste"),
+            (100, "honderdste"),
+            (103, "honderdderde"),
+        ] {
+            assert_eq!(ordinal(n, false), s, "{n}");
+        }
     }
 }

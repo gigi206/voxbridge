@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use crate::rules::{self, SIGN, apart};
+use crate::rules::{self, SIGN, apart, roman};
 
 const UNITS: [&str; 20] = [
     "zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze",
@@ -134,34 +134,6 @@ fn ordinal(n: u64) -> String {
     } else {
         format!("{c}ième")
     }
-}
-fn roman(s: &str) -> Option<u64> {
-    let v: Vec<u64> = s
-        .chars()
-        .map(|c| match c {
-            'I' => 1,
-            'V' => 5,
-            'X' => 10,
-            'L' => 50,
-            'C' => 100,
-            _ => 0,
-        })
-        .collect();
-    if v.contains(&0) {
-        return None;
-    }
-    let total = v
-        .iter()
-        .enumerate()
-        .map(|(i, &x)| {
-            if v.get(i + 1).is_some_and(|&y| y > x) {
-                -(x as i64)
-            } else {
-                x as i64
-            }
-        })
-        .sum::<i64>();
-    u64::try_from(total).ok()
 }
 /// « Louis XIV », « François Ier » écrit « François I ».
 fn reign(c: &Captures) -> String {
@@ -365,6 +337,10 @@ fn per(what: &str) -> &str {
     }
 }
 
+fn integer_of(digits: &str) -> u64 {
+    digits.parse().unwrap_or(0)
+}
+
 /// Numéro de version : « deux point un ».
 fn version(number: &str) -> String {
     let parts: Vec<String> = number.split('.').map(integer).collect();
@@ -496,11 +472,24 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         // « c'est du 10/10 » : une note.
         rule(
-            r"\b([cCnN]['’](?:est|était)(?: \p{L}+)? du) (\d{1,2})/(\d{1,2})\b",
-            |c| format!("{} {} sur {}", &c[1], &c[2], &c[3]),
+            r"\b([cCnN]['’](?:est|était)(?: (?:pas|plus|vraiment|toujours|encore|presque|bien))? du|[sS]ur du|(?:eu|fait|mis) du) (\d{1,2})/(5|10|20)\b",
+            |c| {
+                let note: Option<(u8, u8)> = c[2].parse().ok().zip(c[3].parse().ok());
+                match note {
+                    Some((points, out_of)) if points <= out_of => {
+                        format!("{} {points} sur {out_of}", &c[1])
+                    }
+                    _ => c[0].into(),
+                }
+            },
+        ),
+        // « le 1/2 litre ».
+        rule(
+            r"\b([lL]e|[dD]u|[aA]u) 1/2( (?:litre|kilo|mètre|verre|citron|sachet|paquet|tour)\b)",
+            |c| format!("{} demi{}", &c[1], &c[2]),
         ),
         rule(
-            r"\b([lL]e|[dD]u|[aA]u)[ \u{a0}](\d{1,2})/(\d{1,2})\b(~(?:d['’]|(?:de|des|du|plein|vide)\b)(~\d{1,2}~(?:h\b|h\d|heures?\b|:\d))?)?",
+            r"\b([lL]e|[dD]u|[aA]u)[ \u{a0}](\d{1,2})/(\d{1,2})\b(~(?:de(~\d{1,2}~(?:h\b|h\d|heures?\b|:\d))|d['’]|(?:de|des|du|plein|vide)\b))?",
             |c| {
                 let tail = c.get(4).map(|m| m.as_str());
                 // « le 1/3 des voix », mais « le 1/3 de 10h à 18h ».
@@ -514,6 +503,18 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                     || c[0].into(),
                     |day| format!("{} {day}{}", &c[1], tail.unwrap_or_default()),
                 )
+            },
+        ),
+        // « 3/5 des voix ».
+        rule(
+            &format!(r"(^|[^\d/\p{{L}}])([1-9])/([5-9]|10)\b({})", rules::OF_THE),
+            |c| {
+                let (part, whole): (u64, u64) = (integer_of(&c[2]), integer_of(&c[3]));
+                if part >= whole {
+                    return c[0].into();
+                }
+                let several = if part > 1 { "s" } else { "" };
+                format!("{}{} {}{several}{}", &c[1], &c[2], ordinal(whole), &c[4])
             },
         ),
         rule(r"\b(\d{1,2}):(\d\d)(?::\d\d)?\b", |c| {
@@ -569,9 +570,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 }
             },
         ),
-        rule("(\\d)?~([½¼¾⅓⅔])", |c| {
-            let whole = c.get(1).map_or("", |m| m.as_str());
-            format!("{whole} {}", part_in_words(&c[2], !whole.is_empty()))
+        rule("(\\d)?(~)([½¼¾⅓⅔])", |c| match c.get(1) {
+            Some(whole) => format!("{} {}", whole.as_str(), part_in_words(&c[3], true)),
+            // « d'1/3 » : rien entre les deux.
+            None => format!("{}{}", &c[2], part_in_words(&c[3], false)),
         }),
         // « un 1/2 litre ».
         rule(r"\b([uU]ne?)  ?une? demi\b", |c| format!("{} demi", &c[1])),
@@ -612,6 +614,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"(\d)~[-–](\d)", |c| format!("{} à {}", &c[1], &c[2])),
         rule(r"\b4[x×]4\b", |_| "quatre quatre".into()),
         rule(r"(\d)~[×x*]~(\d)", |c| format!("{} fois {}", &c[1], &c[2])),
+        rule(r"~×~", |_| " fois ".into()),
         // « 1h5m30s » : des minutes, pas des mètres.
         rule(r"\b(\d+)~h~(\d{1,2})~m(\d|\b)", |c| {
             let head = format!("{} h", &c[1]);
@@ -777,6 +780,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         r.push(unit(p, one, many));
     }
     r.extend([
+        // « le prix au m² » : l'unité seule.
+        rule(r"\b(m[²³]|km²)", |c| match &c[1] {
+            "km²" => "kilomètre carré".into(),
+            unit => per(unit).into(),
+        }),
         // Ordinaux, siècles, souverains.
         rule(r"\b1(?:re|ère|ere)(s?)\b", |c| format!("première{}", &c[1])),
         rule(r"\b1er(s?)\b", |c| format!("premier{}", &c[1])),
@@ -818,7 +826,14 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         rule(r"\b(?:Dr|Pr)\b\.?", |c| if c[0].starts_with('D') { "Docteur".into() } else { "Professeur".into() }),
         rule(r"\b[nN][°º]~", |_| "numéro ".into()), rule(r"\betc[.…]", |_| "et cetera.".into()),
-        // Signes entre nombres.
+        // « Rocky II », « acte III ».
+        rule(r"(\p{L}[.,]?[^\S\r\n])([IVX]{2,})\b", |c| {
+            roman(&c[2]).map_or(c[0].into(), |n| format!("{}{}", &c[1], cardinal(n)))
+        }),
+        // Signes entre nombres. « La saison 2023/2024 » : deux années.
+        rule(r"\b((?:19|20)\d\d)/((?:19|20)?\d\d)\b", |c| {
+            format!("{} {}", &c[1], &c[2])
+        }),
         rule(r"(\d)~/~(\d)", |c| format!("{} sur {}", &c[1], &c[2])),
         rule(r"~\+~", |_| " plus ".into()), rule(r"~=~", |_| " égale ".into()), rule(r"~&~", |_| " et ".into()),
         // « 81 tables » : féminin des noms les plus courants.
@@ -940,7 +955,7 @@ mod tests {
             ("-$5", "moins cinq dollars"),
             ("99€HT", "quatre-vingt-dix-neuf euros HT"),
             ("45°N", "quarante-cinq degrés N"),
-            ("¾ d'heure", " trois quarts d'heure"),
+            ("¾ d'heure", "trois quarts d'heure"),
             ("2½ heures", "deux heures et demie"),
             ("2½ tasses", "deux et demi tasses"),
             ("52 av. J.-C.", "cinquante-deux avant Jésus-Christ."),

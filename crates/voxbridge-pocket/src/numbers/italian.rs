@@ -110,7 +110,16 @@ const ORDINALS: [&str; 10] = [
     "primo", "secondo", "terzo", "quarto", "quinto", "sesto", "settimo", "ottavo", "nono", "decimo",
 ];
 fn ordinal(n: u64, female: bool) -> String {
-    ordinal_up_to_ten(&ORDINALS, n, female).unwrap_or_else(|| cardinal(n))
+    ordinal_up_to_ten(&ORDINALS, n, female).unwrap_or_else(|| {
+        let words = cardinal(n);
+        // « ventitreesimo », « ventiseiesimo » : la voyelle se dit.
+        let stem = if words.ends_with("tré") || words.ends_with("tre") || words.ends_with("sei") {
+            words.replace("tré", "tre")
+        } else {
+            words[..words.len() - 1].to_owned()
+        };
+        format!("{stem}esim{}", if female { "a" } else { "o" })
+    })
 }
 fn day(n: u64) -> String {
     if n == 1 { "primo".into() } else { cardinal(n) }
@@ -127,7 +136,7 @@ fn time(h: u64, m: u64) -> String {
     }
 }
 
-const UNITS_OF_MEASURE: [Unit; 15] = [
+const UNITS_OF_MEASURE: &[Unit] = &[
     ("km/h", "chilometro orario", "chilometri orari"),
     ("m/s", "metro al secondo", "metri al secondo"),
     ("km²", "chilometro quadrato", "chilometri quadrati"),
@@ -143,6 +152,16 @@ const UNITS_OF_MEASURE: [Unit; 15] = [
     ("h", "ora", "ore"),
     ("min", "minuto", "minuti"),
     ("s", "secondo", "secondi"),
+    ("ha", "ettaro", "ettari"),
+    ("ml", "millilitro", "millilitri"),
+    ("mg", "milligrammo", "milligrammi"),
+    ("kW", "chilowatt", "chilowatt"),
+    ("kWh", "chilowattora", "chilowattora"),
+    ("MB", "megabyte", "megabyte"),
+    ("GB", "gigabyte", "gigabyte"),
+    ("TB", "terabyte", "terabyte"),
+    ("MHz", "megahertz", "megahertz"),
+    ("GHz", "gigahertz", "gigahertz"),
 ];
 
 pub(super) static ITALIAN: Tongue = Tongue {
@@ -208,7 +227,10 @@ pub(super) static ITALIAN: Tongue = Tongue {
         ],
     ],
     half_female: ["mezza", "e mezza"],
-    units: &UNITS_OF_MEASURE,
+    elides: true,
+    parts: ["quinto", "sesto", "settimo", "ottavo", "nono", "decimo"],
+    several_parts: |part| format!("{}i", &part[..part.len() - 1]),
+    units: UNITS_OF_MEASURE,
     address: ("punto", "chiocciola"),
     months: [
         "gennaio",

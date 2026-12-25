@@ -149,7 +149,7 @@ fn time(h: u64, m: u64) -> String {
     }
 }
 
-const UNITS_OF_MEASURE: [Unit; 15] = [
+const UNITS_OF_MEASURE: &[Unit] = &[
     ("km/h", "quilômetro por hora", "quilômetros por hora"),
     ("m/s", "metro por segundo", "metros por segundo"),
     ("km²", "quilômetro quadrado", "quilômetros quadrados"),
@@ -165,6 +165,16 @@ const UNITS_OF_MEASURE: [Unit; 15] = [
     ("h", "hora", "horas"),
     ("min", "minuto", "minutos"),
     ("s", "segundo", "segundos"),
+    ("ha", "hectare", "hectares"),
+    ("ml", "mililitro", "mililitros"),
+    ("mg", "miligrama", "miligramas"),
+    ("kW", "quilowatt", "quilowatts"),
+    ("kWh", "quilowatt-hora", "quilowatts-hora"),
+    ("MB", "megabyte", "megabytes"),
+    ("GB", "gigabyte", "gigabytes"),
+    ("TB", "terabyte", "terabytes"),
+    ("MHz", "mega-hertz", "mega-hertz"),
+    ("GHz", "giga-hertz", "giga-hertz"),
 ];
 
 pub(super) static PORTUGUESE: Tongue = Tongue {
@@ -261,7 +271,10 @@ pub(super) static PORTUGUESE: Tongue = Tongue {
         ],
     ],
     half_female: ["meia", "e meia"],
-    units: &UNITS_OF_MEASURE,
+    elides: false,
+    parts: ["quinto", "sexto", "sétimo", "oitavo", "nono", "décimo"],
+    several_parts: |part| format!("{part}s"),
+    units: UNITS_OF_MEASURE,
     address: ("ponto", "arroba"),
     months: [
         "janeiro",

@@ -16,6 +16,7 @@ mod english;
 mod german;
 mod italian;
 mod portuguese;
+mod roman;
 mod spanish;
 
 use std::sync::LazyLock;
@@ -83,6 +84,12 @@ struct Tongue {
     fractions: [[&'static str; 5]; 2],
     /// ½ devant un nom féminin (« media hora », « dos y media horas »).
     half_female: [&'static str; 2],
+    /// « una » s'élide devant une voyelle (« un'ora »).
+    elides: bool,
+    /// Un cinquième à un dixième (« 3/5 de los votos »), et ce qui les met au
+    /// pluriel.
+    parts: [&'static str; 6],
+    several_parts: fn(&str) -> String,
     units: &'static [Unit],
     /// « . » et « @ » d'une adresse.
     address: (&'static str, &'static str),
@@ -220,6 +227,21 @@ fn before_noun(t: &Tongue, s: &str, female: bool) -> String {
         .unwrap_or_else(|| number(t, s))
 }
 
+/// « 3/5 » : « tres quintos » ; rien si ce n'en est pas une partie.
+fn part_of_a_whole(t: &Tongue, part: &str, whole: &str) -> Option<String> {
+    let (part, whole): (u64, usize) = (part.parse().ok()?, whole.parse().ok()?);
+    let name = t.parts.get(whole.checked_sub(5)?)?;
+    match part {
+        1 => Some(format!("{} {name}", before_noun(t, "1", false))),
+        _ if part < whole as u64 => Some(format!(
+            "{} {}",
+            (t.cardinal)(part),
+            (t.several_parts)(name)
+        )),
+        _ => None,
+    }
+}
+
 /// Entre un mot d'échelle et la monnaie : « millones de euros », mais « mil
 /// euros ».
 fn of(t: &Tongue, scale: &str) -> &'static str {
@@ -339,8 +361,8 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                     .replace('@', &format!(" {at} "))
             },
         ),
-        // Dates « 31.01.2020 », « 31/01/2020 », « 2020-01-31 ».
-        rule(r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b", |t, c| {
+        // Dates « 31.01.2020 », « 31/01/2020 », « 31-01-2020 », « 2020-01-31 ».
+        rule(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b", |t, c| {
             date(t, &c[1], &c[2], &c[3]).unwrap_or_else(|| c[0].into())
         }),
         rule(r"\b(\d{4})-(\d\d)-(\d\d)\b", |t, c| {
@@ -372,12 +394,19 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             rules::fraction(&c[2], &c[3])
                 .map_or_else(|| c[0].into(), |sign| format!("{}{sign}{}", &c[1], &c[4]))
         }),
-        rule(r"(\d)?~([½¼¾⅓⅔])(?:(~)(\p{L}+))?", |t, c| {
+        rule(
+            &format!(r"(^|[^\d/\p{{L}}])([1-9])/([5-9]|10)\b({})", rules::OF_THE),
+            |t, c| {
+                part_of_a_whole(t, &c[2], &c[3])
+                    .map_or_else(|| c[0].into(), |part| format!("{}{part}{}", &c[1], &c[4]))
+            },
+        ),
+        rule(r"(\d)?(~)([½¼¾⅓⅔])(?:(~)(\p{L}+))?", |t, c| {
             let whole = c.get(1).map_or("", |m| m.as_str());
             let after = usize::from(!whole.is_empty());
             let [half, quarter, three_quarters, third, two_thirds] = t.fractions[after];
-            let noun = c.get(4).map_or("", |m| m.as_str());
-            let part = match &c[2] {
+            let noun = c.get(5).map_or("", |m| m.as_str());
+            let part = match &c[3] {
                 "½" if t.female.contains(&noun) => t.half_female[after],
                 "½" => half,
                 "¼" => quarter,
@@ -385,11 +414,13 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 "⅓" => third,
                 _ => two_thirds,
             };
-            let space = c.get(3).map_or("", |m| m.as_str());
-            format!("{whole} {part}{space}{noun}")
+            // « dell'1/3 » : rien entre les deux.
+            let before = if whole.is_empty() { &c[2] } else { " " };
+            let space = c.get(4).map_or("", |m| m.as_str());
+            format!("{whole}{before}{part}{space}{noun}")
         }),
         rule(r"(\d)~\+~", |t, c| format!("{} {} ", &c[1], t.plus)),
-        rule(r"(\d)~=~", |t, c| format!("{} {} ", &c[1], t.equals)),
+        rule(r"(\d~| )=~", |t, c| format!("{} {} ", &c[1], t.equals)),
         rule(r"((?:<S>)~\d[\d.,]*|\d~(?:<S>))/(\p{L}{2,})", |t, c| {
             format!("{} {} {}", &c[1], t.per, &c[2])
         }),
@@ -459,7 +490,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             let noun = &c[2];
             let female = t.female.contains(&noun);
             if female || t.male.contains(&noun) {
-                format!("{} {noun}", before_noun(t, &c[1], female))
+                let count = before_noun(t, &c[1], female);
+                // « un'ora ».
+                if count == "una" && t.elides && noun.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                    return format!("un'{noun}");
+                }
+                format!("{count} {noun}")
             } else {
                 c[0].to_owned()
             }
@@ -505,7 +541,8 @@ fn time(t: &Tongue, h: &str, m: &str) -> String {
 /// espagnol, italien, portugais, néerlandais).
 pub(crate) fn spell_out(text: &str, language: Language) -> String {
     let t = tongue(language);
-    let mut s = abbreviated::in_full(text, language, t);
+    let mut s = roman::in_full(text, language, t);
+    s = abbreviated::in_full(&s, language, t);
     if language == Language::German {
         s = german::in_full(&s);
     }
@@ -661,11 +698,7 @@ mod tests {
             (German, "45°N", "fünfundvierzig Grad N"),
             (German, "5 Mio €", "fünf Millionen Euro"),
             (German, "¥500", "fünfhundert Yen"),
-            (
-                German,
-                "z. B. beispiel.de",
-                "zum Beispiel beispiel Punkt de",
-            ),
+            (German, "beispiel.de", "beispiel Punkt de"),
             (German, "a.b@web.de", "a Punkt b at web Punkt de"),
             (German, "am 25.12.", "am fünfundzwanzigsten Dezember."),
             (

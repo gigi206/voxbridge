@@ -8,66 +8,20 @@ use regex::{Captures, Regex};
 
 use super::{Tongue, is_one, time, tongue};
 use crate::Language;
-use crate::rules::{self, SIGN};
+use crate::rules::{self, SIGN, ends_sentence, first_word, replace};
 
 /// Unité : son abrégé, une, plusieurs.
 pub(super) type Unit = (&'static str, &'static str, &'static str);
 
-/// Ce qui remplace chaque expression trouvée, d'après ce qui la suit.
-pub(super) fn replace(re: &Regex, text: &str, write: impl Fn(&Captures, &str) -> String) -> String {
-    re.replace_all(text, |c: &Captures| {
-        let end = c.get(0).map_or(0, |m| m.end());
-        write(c, &text[end..])
-    })
-    .into_owned()
-}
-
-/// Le mot par lequel `text` commence, espaces passées ; vide s'il n'y en a pas.
-pub(super) fn first_word(text: &str) -> &str {
-    let text = text.trim_start();
-    text.split(|c: char| !c.is_alphabetic())
-        .next()
-        .unwrap_or_default()
-}
-
-/// Mots par lesquels une phrase allemande commence souvent ; tous les noms y
-/// ont une majuscule, qui ne prouve donc rien.
-const GERMAN_OPENERS: [&str; 34] = [
-    "Aber", "Als", "Am", "Auch", "Auf", "Bei", "Da", "Danach", "Dann", "Das", "Der", "Deshalb",
-    "Die", "Dies", "Diese", "Dort", "Ein", "Eine", "Er", "Es", "Heute", "Hier", "Ich", "Im", "In",
-    "Jetzt", "Mit", "Nach", "Sie", "So", "Und", "Was", "Wenn", "Wir",
-];
-
-/// Les mêmes en néerlandais, où les peuples ont une majuscule (« 17 mln.
-/// Nederlanders »).
-const DUTCH_OPENERS: [&str; 34] = [
-    "Aan", "Als", "Bij", "Daar", "Daarna", "Dan", "Dat", "De", "Deze", "Die", "Dit", "Door", "Een",
-    "En", "Er", "Het", "Hier", "Hij", "Ik", "In", "Maar", "Met", "Na", "Nu", "Om", "Ook", "Op",
-    "Toen", "Van", "Voor", "Wat", "We", "Wij", "Ze",
-];
-
-/// Le point d'un abrégé, suivi de `after`, finit aussi la phrase.
-pub(super) fn ends_sentence(after: &str, language: Language) -> bool {
-    let next = after.trim_start();
-    if next.is_empty() {
-        return true;
-    }
-    if next.len() == after.len() || next.starts_with("US$") || next.starts_with("R$") {
-        return false;
-    }
-    let word = first_word(next);
-    match language {
-        Language::German => GERMAN_OPENERS.contains(&word),
-        Language::Dutch => DUTCH_OPENERS.contains(&word),
-        // « 5 mln. Euro ».
-        _ => word.starts_with(char::is_uppercase) && !["Euro", "Dollari"].contains(&word),
-    }
-}
-
-/// Échelles abrégées de la presse : (langue, abrégé, un, plusieurs).
-const SCALES: [(Language, &str, &str, &str); 6] = [
+/// Échelles abrégées de la presse, et durées qu'un point abrège de même :
+/// (langue, abrégé, un, plusieurs).
+const SCALES: [(Language, &str, &str, &str); 10] = [
     (Language::German, "Mio", "Million", "Millionen"),
     (Language::German, "Mrd", "Milliarde", "Milliarden"),
+    (Language::German, "Tsd", "Tausend", "Tausend"),
+    (Language::German, "Std", "Stunde", "Stunden"),
+    (Language::German, "Min", "Minute", "Minuten"),
+    (Language::German, "Sek", "Sekunde", "Sekunden"),
     (Language::Italian, "mln", "milione", "milioni"),
     (Language::Italian, "mld", "miliardo", "miliardi"),
     (Language::Dutch, "mln", "miljoen", "miljoen"),
@@ -108,6 +62,9 @@ fn scales(text: String, language: Language) -> String {
 /// une durée.
 static HOURS: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"\b(\d{1,2})~([hu])~([0-5]\d)(\b|min)", ""));
+
+/// « all'1 » : une heure. « Dall'1 al 5 maggio » : non.
+static ONE_O_CLOCK: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"\b([aA]ll)['’]1\b", ""));
 
 /// « 50 m2 » : écrit « 50 m² ».
 static POWERS: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(\d~|/)(k?m)([23])\b", ""));
@@ -170,32 +127,37 @@ impl Units {
                 None => c[0].to_owned(),
             }
         });
-        self.measure
-            .replace_all(&s, |c: &Captures| {
-                let whole = c.get(0).map_or(0..0, |m| m.range());
-                let before = &s[..whole.start];
-                // « 15:30 h » est une heure.
-                let clock = before.ends_with(':');
-                let part = part_of_one(before, &c[1]);
-                let Some(unit) = self
-                    .name(&c[2], is_one(&c[1]) || part.is_some())
-                    .filter(|_| !clock && stands_alone(&c[2], &s[whole.end..]))
-                else {
-                    return c[0].to_owned();
-                };
-                let by = c.get(3).map_or_else(String::new, |m| {
-                    let other = self.name(m.as_str(), true).unwrap_or(m.as_str());
-                    format!(" {per} {other}")
-                });
-                // « medio litro », mais « tres cuartos de litro ».
-                let of = if part.is_some_and(|p| p != '½') {
-                    of
-                } else {
-                    ""
-                };
-                format!("{}{of} {unit}{by}", &c[1])
+        let s = self.measure.replace_all(&s, |c: &Captures| {
+            let whole = c.get(0).map_or(0..0, |m| m.range());
+            let before = &s[..whole.start];
+            // « 15:30 h » est une heure.
+            let clock = before.ends_with(':');
+            let part = part_of_one(before, &c[1]);
+            let Some(unit) = self
+                .name(&c[2], is_one(&c[1]) || part.is_some())
+                .filter(|_| !clock && stands_alone(&c[2], &s[whole.end..]))
+            else {
+                return c[0].to_owned();
+            };
+            let by = c.get(3).map_or_else(String::new, |m| {
+                let other = self.name(m.as_str(), true).unwrap_or(m.as_str());
+                format!(" {per} {other}")
+            });
+            // « medio litro », mais « tres cuartos de litro ».
+            let of = if part.is_some_and(|p| p != '½') {
+                of
+            } else {
+                ""
+            };
+            format!("{}{of} {unit}{by}", &c[1])
+        });
+        // « el precio por m² » : l'unité seule.
+        ["km²", "m²", "m³"]
+            .into_iter()
+            .filter(|short| s.contains(short))
+            .fold(s.clone().into_owned(), |s, short| {
+                s.replace(short, self.name(short, true).unwrap_or(short))
             })
-            .into_owned()
     }
 }
 
@@ -234,14 +196,96 @@ struct Patterns {
     day_month: Option<Regex>,
     /// « alle 14.30 », « a las 14.30 h » : l'heure au point.
     dotted_hour: Option<Regex>,
-    /// « el 3/4 » : un jour et un mois, après le mot qui les annonce.
-    slashed_day: Option<Regex>,
+    slashed_day: Option<SlashedDay>,
+    /// « 21e », « 1er », « 2a » : le nombre, puis sa terminaison.
+    ordinal: Option<Regex>,
+}
+
+/// « el 3/4 » : un jour et un mois, après le mot qui les annonce, ou une
+/// fraction (« el 3/4 de la población »).
+struct SlashedDay {
+    day: Regex,
+    /// Ce qui ne suit qu'une date : une année, une heure.
+    then_when: Regex,
+    /// Ce qui suit une fraction courante (« 3/4 de litro »).
+    of: Regex,
+}
+
+impl SlashedDay {
+    fn new(language: Language) -> Option<Self> {
+        let (announced, then_when, of) = match language {
+            Language::Spanish => (
+                "el|del|al|día",
+                r"(?:de|del) \d{4}\b|(?:a|desde|sobre|hacia|hasta) las? \d|de(?:sde)? \d{1,2}(?:[:.]\d\d)?~(?:h\b|a \d)",
+                r"del?\b",
+            ),
+            Language::Italian => (
+                "il|dal|al|del|giorno",
+                r"del? \d{4}\b|(?:alle|dalle|ore) \d|all['’]1\b",
+                r"(?:di|del|dello|della|dei|degli|delle|d['’]|dell['’])",
+            ),
+            Language::Portuguese => (
+                "dia|em|até",
+                r"de \d{4}\b|às \d|das \d{1,2}(?:[:.h]\d\d|~h\b| às\b)",
+                r"d(?:e|[oa]s?)\b",
+            ),
+            Language::Dutch => ("op|vanaf|sinds", r"om \d", r"van\b"),
+            _ => return None,
+        };
+        Some(Self {
+            day: rules::pattern(
+                &format!(r"(?i)\b({announced}) (\d{{1,2}})/(\d{{1,2}})\b"),
+                "",
+            ),
+            then_when: rules::pattern(&format!("^,?~(?:{then_when})"), ""),
+            of: rules::pattern(&format!("^~{of}"), ""),
+        })
+    }
+
+    /// `c`, suivi de `after`, est une fraction, non un jour et un mois.
+    fn is_a_part(&self, t: &Tongue, c: &Captures, after: &str) -> bool {
+        let word = c[1].to_lowercase();
+        if ["día", "dia", "giorno"].contains(&&*word) || self.then_when.is_match(after) {
+            return false;
+        }
+        if rules::fraction(&c[2], &c[3]).is_none() {
+            // « em 1/5 dos casos », mais « el 1/5 de cada año ».
+            return OF_THE.is_match(after) && super::part_of_a_whole(t, &c[2], &c[3]).is_some();
+        }
+        word == "em"
+            || self.of.is_match(after)
+            || after.trim_start().starts_with(t.percent)
+            || followed_by_a_unit(t, after)
+    }
+}
+
+static OF_THE: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(&format!("^(?:{})", rules::OF_THE), ""));
+
+/// « el 1/2 litro » ; « il 3/4 secondo il programma » : « selon », pas une
+/// seconde.
+fn followed_by_a_unit(t: &Tongue, after: &str) -> bool {
+    let word = first_word(after);
+    let rest = after.trim_start().get(word.len()..).unwrap_or_default();
+    let more = rest.trim_start().starts_with(char::is_alphabetic);
+    let unit = |(short, one, many): &Unit| {
+        let named = [one, many]
+            .iter()
+            .any(|name| name.split(' ').next() == Some(word));
+        named && !(*short == "s" && more)
+    };
+    !word.is_empty() && t.units.iter().any(unit)
 }
 
 /// Monnaies que chaque langue écrit aussi en toutes lettres, avec leur signe ;
-/// pas la livre, qui est aussi un poids (« 2,50 libras de carne »).
-fn currencies(t: &Tongue) -> [(&'static str, (&'static str, &'static str)); 3] {
-    [("€", t.euro), ("$", t.dollar), ("R$", t.real)]
+/// la livre, seulement où elle n'est pas aussi un poids (« 2,50 libras de
+/// carne »).
+fn currencies(t: &Tongue) -> Vec<(&'static str, (&'static str, &'static str))> {
+    let mut all = vec![("€", t.euro), ("$", t.dollar), ("R$", t.real)];
+    if t.pound.0 == "sterlina" {
+        all.push(("£", t.pound));
+    }
+    all
 }
 
 /// « 3,25 dólares canadienses » : la monnaie ne se dit pas au milieu.
@@ -267,10 +311,10 @@ static PATTERNS: LazyLock<HashMap<Language, Patterns>> = LazyLock::new(|| {
                 // Un ordinal : dans son fichier.
                 _ => None,
             };
-            let announced = match language {
-                Language::Spanish => Some("el|del|al|día"),
-                Language::Italian => Some("il|dal|al|del|giorno"),
-                Language::Portuguese => Some("dia|em|até"),
+            let ordinal = match language {
+                Language::Dutch => Some("ste|de|e"),
+                Language::Spanish => Some("er|[rtdmvn]?[oa]"),
+                Language::Italian | Language::Portuguese => Some("[oa]"),
                 _ => None,
             };
             let before_an_hour = match language {
@@ -282,7 +326,10 @@ static PATTERNS: LazyLock<HashMap<Language, Patterns>> = LazyLock::new(|| {
                 units: Units::new(t.units),
                 price: rules::pattern(
                     &format!(r"(\d[.,]\d\d~)({})\b", {
-                        let names = currencies(t).map(|(_, (one, many))| format!("{many}|{one}"));
+                        let names: Vec<String> = currencies(t)
+                            .iter()
+                            .map(|(_, (one, many))| format!("{many}|{one}"))
+                            .collect();
                         names.join("|")
                     }),
                     "",
@@ -293,12 +340,9 @@ static PATTERNS: LazyLock<HashMap<Language, Patterns>> = LazyLock::new(|| {
                     let p = format!(r"(?i)\b({words})~(\d{{1,2}})\.([0-5]\d)(?:~h)?\b");
                     rules::pattern(&p, "")
                 }),
-                slashed_day: announced.map(|words| {
-                    rules::pattern(
-                        &format!(r"(?i)\b({words}) (\d{{1,2}})/(\d{{1,2}})\b(~d\p{{L}}*\b)?"),
-                        "",
-                    )
-                }),
+                slashed_day: SlashedDay::new(language),
+                ordinal: ordinal
+                    .map(|end| rules::pattern(&format!(r"\b(\d{{1,15}})({end})\b"), "")),
             };
             (language, patterns)
         })
@@ -340,36 +384,35 @@ pub(super) fn in_full(text: &str, language: Language, t: &Tongue) -> String {
             (t.date)(&day, &c[2], "")
         });
     }
-    if let Some(re) = &patterns.slashed_day {
-        s = replace(re, &s, |c, after| {
-            let tail = c.get(4).map_or("", |m| m.as_str());
+    if language == Language::Italian {
+        s = ONE_O_CLOCK.replace_all(&s, "${1}'una").into_owned();
+    }
+    if let Some(slashed) = &patterns.slashed_day {
+        s = replace(&slashed.day, &s, |c, after| {
             // « el 3/4/2020 » a sa règle.
-            let part = after.starts_with('/') || is_a_part(t, c, tail, after);
+            let part = after.starts_with('/') || slashed.is_a_part(t, c, after);
             let date = rules::day_month(&c[2], &c[3], &t.months).filter(|_| !part);
             date.map_or_else(
                 || c[0].to_owned(),
-                |(day, month)| format!("{} {}{tail}", &c[1], (t.date)(&(t.day)(day), month, "")),
+                |(day, month)| format!("{} {}", &c[1], (t.date)(&(t.day)(day), month, "")),
             )
         });
     }
+    if let Some((re, ordinal)) = patterns.ordinal.as_ref().zip(t.ordinal) {
+        s = replace(re, &s, |c, _| {
+            let n = c[1].parse().unwrap_or(0);
+            let end = &c[2];
+            // « 12a » d'une adresse ; en néerlandais, tous.
+            if n == 0 || n > 10 && language != Language::Dutch {
+                return c[0].to_owned();
+            }
+            let said = ordinal(n, end.ends_with('a'));
+            // « 1er piso » : « primer ».
+            match said.strip_suffix('o') {
+                Some(short) if end == "er" => short.to_owned(),
+                _ => said,
+            }
+        });
+    }
     s
-}
-
-/// « el 3/4 de la población », « el 1/2 litro », « em 1/3 » : une fraction,
-/// non un jour et un mois.
-fn is_a_part(t: &Tongue, c: &Captures, tail: &str, after: &str) -> bool {
-    if !tail.is_empty() {
-        // « em 1/5 dos casos », mais « el 3/4 de 2024 », « el 1/3 de 10 a 18 h ».
-        let (part, whole) = (c[2].parse::<u8>(), c[3].parse::<u8>());
-        let less = part.is_ok_and(|p| whole.is_ok_and(|w| p < w && w <= 10));
-        return less && !after.trim_start().starts_with(|c: char| c.is_ascii_digit());
-    }
-    if rules::fraction(&c[2], &c[3]).is_none() {
-        return false;
-    }
-    let word = first_word(after);
-    let unit = |name: &str| !word.is_empty() && name.split(' ').next() == Some(word);
-    ["em", "até"].contains(&&*c[1].to_lowercase())
-        || after.trim_start().starts_with(t.percent)
-        || t.units.iter().any(|(_, one, many)| unit(one) || unit(many))
 }

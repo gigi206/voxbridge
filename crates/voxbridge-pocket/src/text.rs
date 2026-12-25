@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::{Language, letters, numbers, rules};
+use crate::{Language, abbreviations, letters, numbers, rules, signs};
 
 /// Morceaux d'au plus `max` jetons (comptés par `count`), à lire l'un après
 /// l'autre : phrases entières si possible, sinon coupées aux virgules, puis
@@ -81,17 +81,25 @@ fn finish(piece: &str) -> Option<String> {
 }
 
 /// « Section 2.B » : un seul numéro, pas deux phrases collées (« 2020.Then »,
-/// « 20.I think », « 12.C'est »).
+/// « 20.I think », « 12.C'est »). Un signe muet y sépare la lettre du nombre,
+/// qui en ferait une unité (« 2 H », « 3 L »).
 static LABEL: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"\b(\d{1,2})\.([A-HJ-Z])($|[^\w'’])", ""));
+
+/// « 5,- € », « 5,-- » : le tiret tient lieu de centimes.
+static PRICE_DASH: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"(\d),[-–—]{1,2}($|[^\d\p{L}])", ""));
 
 /// Texte sur une ligne, sans signe inconnu du modèle (ni chiffre, sauf en
 /// anglais).
 fn readable(text: &str, language: Language) -> String {
     let mut out = String::new();
-    for line in lines(text) {
-        let line = LABEL.replace_all(&line, "${1} ${2}${3}");
+    for line in lines(&signs::plain(text)) {
+        let line = LABEL.replace_all(&line, "${1}\u{2060}${2}${3}");
+        let line = PRICE_DASH.replace_all(&line, "${1}${2}");
         let line = capitals(&line, language);
+        let line = abbreviations::in_full(&line, language);
+        let line = signs::in_words(&line, language);
         let line = match language {
             Language::French => letters::spell_out(&line),
             Language::English => numbers::english(&line),
@@ -328,7 +336,7 @@ mod tests {
             ("Je pense…oui", "Je pense. oui."),
             (
                 "Rendez-vous à St.Jean, av. Foch",
-                "Rendez-vous à St. Jean, av. Foch.",
+                "Rendez-vous à Saint Jean, avenue Foch.",
             ),
             (
                 "Va sur impots.gouv.fr",

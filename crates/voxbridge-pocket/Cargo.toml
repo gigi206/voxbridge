@@ -18,6 +18,8 @@ xn = "0.2.16"
 safetensors = "0.7.0"
 serde_json.workspace = true
 regex.workspace = true
+# Déjà dans le lock (url).
+icu_normalizer = { version = "2.3.0", default-features = false, features = ["compiled_data"] }
 
 [lints]
 workspace = true

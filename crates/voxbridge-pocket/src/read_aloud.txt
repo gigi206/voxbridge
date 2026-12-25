@@ -81,7 +81,7 @@ es|1.500 personas, un 8 % más. → Mil quinientas personas, un ocho por ciento 
 es|30 €/noche, 5 €/m². → Treinta euros por noche, cinco euros por metro cuadrado.
 es|Tengo 21 años y 1 hermana. → Tengo veintiún años y uno hermana.
 es|El 1º de mayo, la 2ª vez. → El uno de mayo, la segunda vez.
-es|El siglo XXI empezó en 2001. → El siglo XXI empezó en dos mil uno.
+es|El siglo XXI empezó en 2001. → El siglo veintiuno empezó en dos mil uno.
 it|Costa 12,50 € a persona. → Costa dodici euro e cinquanta a persona.
 it|30 €/notte, 5 €/m². → Trenta euro per notte, cinque euro per metro quadrato.
 it|Alle 14.30 o alle 15:30. → Alle quattordici e trenta o alle quindici e trenta.
@@ -93,7 +93,7 @@ it|Una casa di 50 m² a 5 km. → Una casa di cinquanta metri quadrati a cinque 
 it|Versione 2.0.1. → Versione due punto zero punto uno.
 it|Il 3/4 arriva. → Il tre aprile arriva.
 it|1.500 persone, 8% in meno. → Millecinquecento persone, otto per cento in meno.
-it|21 anni, 28 giorni, 1 ora. → Ventuno anni, ventotto giorni, una ora.
+it|21 anni, 28 giorni, 1 ora. → Ventuno anni, ventotto giorni, un'ora.
 it|Il 1 gennaio 2020. → Il primo gennaio duemilaventi.
 it|5 l'anno, 3 m di altezza. → Cinque l'anno, tre metri di altezza.
 pt|Às 14h30, às 14h. → Às catorze e trinta, às catorze horas.
@@ -153,7 +153,7 @@ es|1,00 €, 1,50 €, 0,50 €, 12,5 €, 12,50 %. → Un euro, un euro con cin
 es|Del 3/4 al 15/4, el 25/12/2020. → Del tres de abril al quince de abril, el veinticinco de diciembre de dos mil veinte.
 es|15 h, 5 min, 3 s, 21 h. → Quince horas, cinco minutos, tres segundos, veintiuna horas.
 es|5 millones de personas, 2,5 kg. → Cinco millones de personas, dos coma cinco kilos.
-it|1 h, 5 min, 1 kg, 3 l d'acqua. → Una ora, cinque minuti, un chilo, tre litri d'acqua.
+it|1 h, 5 min, 1 kg, 3 l d'acqua. → Un'ora, cinque minuti, un chilo, tre litri d'acqua.
 it|Il 25/12 e il 1/3 dei voti. → Il venticinque dicembre e il un terzo dei voti.
 it|5 mln di euro, 2 mld. → Cinque milioni di euro, due miliardi.
 pt|1 pessoa, 1 km, 21 kg, 2 h. → Uma pessoa, um quilômetro, vinte e um quilos, duas horas.
@@ -170,7 +170,7 @@ it|12,50 euro, 3,25 dollari. → Dodici euro e cinquanta, tre dollari e venticin
 pt|12,50 reais, 1,50 euro. → Doze reais e cinquenta, um euro e cinquenta.
 nl|1,50 euro, 12,50 dollar. → Een euro vijftig, twaalf dollar vijftig.
 pt|O preço caiu em 1/3. → O preço caiu em um terço.
-pt|Em 25/12 ele chega, até 3/4. → Em vinte e cinco de dezembro ele chega, até três quartos.
+pt|Em 25/12 ele chega, até 3/4. → Em vinte e cinco de dezembro ele chega, até três de abril.
 es|Añade el 1/2 litro de leche. → Añade el medio litro de leche.
 es|Hasta el 3/4 de 2024. → Hasta el tres de abril de dos mil veinticuatro.
 it|È del 3/4 per cento. → È del tre quarti per cento.
@@ -184,7 +184,7 @@ de|Seit dem 25.12.24 und 14.07.89. → Seit dem fünfundzwanzigsten Dezember vie
 de|24.12. Heiligabend → Vierundzwanzigsten Dezember Heiligabend.
 de|iOS 17.2. und USB 3.2. laufen. → IOS siebzehn Komma zwei und USB drei Komma zwei laufen.
 de|Python 3.12.10 läuft. → Python drei Punkt zwölf Punkt zehn läuft.
-de|Siehe 3.2. und Nr. 4.5. dazu. → Siehe drei Komma zwei und Nr. vier Komma fünf dazu.
+de|Siehe 3.2. und Nr. 4.5. dazu. → Siehe drei Komma zwei und Nummer vier Komma fünf dazu.
 de|Seite 12. Kapitel 3 beginnt. → Seite zwölf. Kapitel drei beginnt.
 de|Im 3. Kapitel und in der 5. Klasse. → Im dritten Kapitel und in der fünften Klasse.
 de|1,25 Pfund Mehl, 12,50 Pfund. → Eins Komma zwei fünf Pfund Mehl, zwölf Komma fünf null Pfund.
@@ -227,7 +227,7 @@ de|Am 24. und 25.12.2024 frei, der 1.5.2020. → Am vierundzwanzigsten und fünf
 de|Die Messe (3.–5. Mai) und der 2. Weltkrieg. → Die Messe, dritten bis fünften Mai, und der zweite Weltkrieg.
 de|Nächster Termin: Montag, 3.2., dann 10.2. → Nächster Termin, Montag, dritten Februar, dann zehnten Februar.
 de|Gleis 3. Runde 2 beginnt. → Gleis drei. Runde zwei beginnt.
-de|§ 3.2. gilt, siehe Abschnitt 4.1. und 4.2. → Drei Komma zwei gilt, siehe Abschnitt vier Komma eins und vier Komma zwei.
+de|§ 3.2. gilt, siehe Abschnitt 4.1. und 4.2. → Paragraf drei Komma zwei gilt, siehe Abschnitt vier Komma eins und vier Komma zwei.
 de|Das Update auf 3.12. kommt am 3.12. → Das Update auf drei Komma eins zwei kommt am dritten Dezember.
 de|Es sind 5 Mio. Menschen, 3 Mio. Es reicht. → Es sind fünf Millionen Menschen, drei Millionen. Es reicht.
 de|2 h 30 min und 14 h 30. → Zwei Stunden dreißig Minuten und vierzehn Uhr dreißig.
@@ -238,7 +238,7 @@ fr|Au 1/3 de la course, le 3/4 du temps, le 1/3 à 10h. → Au tiers de la cours
 fr|Il a couru 1h05m, puis 1 h 00 m 30 s, puis 2h10m5s. → Il a couru une heure cinq minutes, puis une heure trente secondes, puis deux heures dix minutes cinq secondes.
 fr|3/4 l d'eau et 1/2 kg de sucre. → Trois quarts de litre d'eau et un demi kilo de sucre.
 fr|1.000.000,50 € et 2 000 000,00 €. → Un million d'euros cinquante et deux millions d'euros.
-en|2 1/2 kg, 1/3 km, 6 l/100 km. → 2 and a half kilograms, one third of a kilometer, 6 l per 100 kilometers.
+en|2 1/2 kg, 1/3 km, 6 l/100 km. → 2 and a half kilograms, one third of a kilometer, 6 liters per 100 kilometers.
 en|He is 20.I know. Chapter 3.A here. 2020.A man. → He is 20. I know. Chapter 3 A here. 2020. A man.
 en|On 1/2/2020 we met. → On 1 2 2020 we met.
 nl|5 mln. euro, 5 mln. Euro, 3 mld. In 2020. → Vijf miljoen euro, vijf miljoen Euro, drie miljard. In tweeduizend twintig.
@@ -257,3 +257,101 @@ fr|Ajoutez un 1/2 litre, une 1/2 heure, un 1/2 kg, un ½ citron. → Ajoutez un 
 en|On 2/3 office hours start, on 3/4 inches, on 1/3 miles. → On 2 3 office hours start, on three quarters inches, on one third miles.
 fr|Il en reste 12.C'est peu, voir 12.C. → Il en reste douze. C'est peu, voir douze C.
 de|Es dauert 2 h 30 Minuten. → Es dauert zwei Stunden dreißig Minuten.
+de|Am 1. Tag 20 km, am 2. Tag 30 km. → Am ersten Tag zwanzig Kilometer, am zweiten Tag dreißig Kilometer.
+de|Im 2. Weltkrieg 1944 zerstört. → Im zweiten Weltkrieg neunzehnhundertvierundvierzig zerstört.
+de|Zum 3. Mal 2024 gewählt. → Zum dritten Mal zweitausendvierundzwanzig gewählt.
+de|Im 3. Stock 12 Wohnungen. → Im dritten Stock zwölf Wohnungen.
+de|Seite 12. Kapitel 3 folgt. → Seite zwölf. Kapitel drei folgt.
+es|Abierto el 3/5 desde las 10 h. → Abierto el tres de mayo desde las diez horas.
+es|El 1/5 de cada año es fiesta. → El uno de mayo de cada año es fiesta.
+es|El 3/5 Daniel viene. → El tres de mayo Daniel viene.
+it|Il 2/6 di ogni anno. → Il due giugno di ogni anno.
+it|Il 5/6 dopo pranzo. → Il cinque giugno dopo pranzo.
+pt|A reunião é dia 5/6 de manhã. → A reunião é dia cinco de junho de manhã.
+pt|Dia 7/9 de cada ano. → Dia sete de setembro de cada ano.
+pt|Em 1/5 dos casos. → Em um quinto dos casos.
+de|Die Punkte 2.1. und 2.2. entfallen. → Die Punkte zwei Komma eins und zwei Komma zwei entfallen.
+de|Ziffer 5.2. des Vertrags gilt. → Ziffer fünf Komma zwei des Vertrags gilt.
+de|Anlage 3.1. zum Vertrag fehlt. → Anlage drei Komma eins zum Vertrag fehlt.
+de|Siehe auch 3.2. → Siehe auch drei Komma zwei.
+de|Aktuelle Version: 3.12. → Aktuelle Version, drei Komma eins zwei.
+de|Wir nutzen jetzt 3.12. Danach mehr. → Wir nutzen jetzt drei Komma eins zwei. Danach mehr.
+de|Die Note ist 2.3. → Die Note ist zwei Komma drei.
+de|Zu 3.2. wird nichts beschlossen. → Zu drei Komma zwei wird nichts beschlossen.
+de|Siehe Abschnitt 4.1. sowie 4.2. dazu. → Siehe Abschnitt vier Komma eins sowie vier Komma zwei dazu.
+de|Die Miete ist fällig. 3.2. Der Mieter zahlt. → Die Miete ist fällig. drei Komma zwei. Der Mieter zahlt.
+de|13.2. Haftung → Dreizehn Komma zwei. Haftung.
+de|Bitte Aufgabe 2.3. bis zum 10.1. abgeben. → Bitte Aufgabe zwei Komma drei bis zum zehnten Januar abgeben.
+de|Kapitel 3.2. bis zum 24.12. lesen. → Kapitel drei Komma zwei bis zum vierundzwanzigsten Dezember lesen.
+fr|C'est celle du 12/10. → C'est celle du douze octobre.
+fr|C'est daté du 3/12. → C'est daté du trois décembre.
+fr|C'est fermé du 24/12 jusqu'au 2/1. → C'est fermé du vingt-quatre décembre jusqu'au deux janvier.
+fr|Ce courrier n'est pas du 3/12. → Ce courrier n'est pas du trois décembre.
+fr|On est sur du 10/10. → On est sur du dix sur dix.
+fr|J'ai eu du 10/10 partout. → J'ai eu du dix sur dix partout.
+fr|C'est du 10/10. → C'est du dix sur dix.
+pt|Em 2/3 dos 27 países. → Em dois terços dos vinte e sete países.
+es|El 1/3 de 90 es 30. → El un tercio de noventa es treinta.
+it|Il 3/4 dei 27 Paesi. → Il tre quarti dei ventisette Paesi.
+fr|Il a fait le 1/3 des 35 heures. → Il a fait le tiers des trente-cinq heures.
+fr|Au 3/4 des 24 heures, il abandonne. → Aux trois quarts des vingt-quatre heures, il abandonne.
+it|Riunione il 3/4 ore 15. → Riunione il tre aprile ore quindici.
+it|Concerto il 1/2 ore 21. → Concerto il primo febbraio ore ventuno.
+it|Il 3/4 secondo il programma. → Il tre aprile secondo il programma.
+pt|Dia 3/4 segundo a agenda. → Dia três de abril segundo a agenda.
+fr|Voir la section 2.H pour la suite. → Voir la section deux H pour la suite.
+fr|Bâtiment 3.L, porte 4.V. → Bâtiment trois L, porte quatre V.
+fr|Lot 2.W. → Lot deux W.
+pt|Inscrições até 1/3. → Inscrições até primeiro de março.
+pt|Em 1/4 começa o curso. → Em um quarto começa o curso.
+fr|Plus d'1/3 des Français. → Plus d'un tiers des Français.
+nl|Het kost 5 mln. Volgens de minister is dat veel. → Het kost vijf miljoen. Volgens de minister is dat veel.
+it|12,50 sterline → Dodici sterline e cinquanta.
+fr|Ajoute le 1/2 litre de lait. → Ajoute le demi litre de lait.
+fr|10⁶ habitants, CO₂, H₂O, 5² = 25, x² + 1. → Dix puissance six habitants, CO deux, H deux O, cinq puissance deux égale vingt-cinq, x puissance deux plus un.
+fr|± 5 %, ≈ 3 km, < 5 €, > 10 %, ≤ 3, ≥ 4, § 12, ~5 km. → Plus ou moins cinq pour cent, environ trois kilomètres, inférieur à cinq euros, supérieur à dix pour cent, inférieur ou égal à trois, supérieur ou égal à quatre, paragraphe douze, environ cinq kilomètres.
+fr|3 × 4 = 12, 12 ÷ 3, 1'000 francs, 5,- €. → Trois fois quatre égale douze, douze divisé par trois, mille francs, cinq euros.
+fr|1/5 des Français et 3/8 des voix, saison 2023/2024. → Un cinquième des Français et trois huitièmes des voix, saison deux mille vingt-trois deux mille vingt-quatre.
+fr|p. 12, art. 3, chap. IV, fig. 2, vol. 2, 12 bd. Voltaire, 3 av. Foch, env. 200 m. → Page douze, article trois, chapitre quatre, figure deux, volume deux, douze boulevard Voltaire, trois avenue Foch, environ deux cents mètres.
+fr|C'est de l'art. Ensuite, 5 min. de pause. Il part 5 min. Puis revient. → C'est de l'art. Ensuite, cinq minutes de pause. Il part cinq minutes. Puis revient.
+fr|Rendez-vous le 12 janv. ou le 3 sept. prochain, p. ex. le matin. → Rendez-vous le douze janvier ou le trois septembre prochain, par exemple le matin.
+fr|Il mesure 3 m. Le 4x4 et 3 x 4. → Il mesure trois mètres. Le quatre quatre et trois fois quatre.
+en|± 5 %, ≈ 3 km, < 5 €, > 10%, ≤ 3, ≥ 4, § 12, ~5 dollars, ~$5. → Plus or minus 5 %, about 3 kilometers, less than 5 euros, greater than 10%, at most 3, at least 4, section 12, about 5 dollars, about $5.
+en|3 × 4 = 12, 1920x1080, 12 ÷ 3, x = 5. → 3 times 4 equals 12, 1920 by 1080, 12 divided by 3, x equals 5.
+en|See p. 12 and No. 5 of the book, vol. 2. No. 5 people came. → See page 12 and number 5 of the book, volume 2. No. 5 people came.
+en|It weighs 3 kg and 5 l, runs 45 min and 30 s, the 90s, 5 h's. → It weighs 3 kilograms and 5 liters, runs 45 minutes and 30 seconds, the 90s, 5 h's.
+en|He ran 3/5 of the race and 1/8 of a mile. → He ran 3 fifths of the race and one eighth of a mile.
+en|10⁶ people and H₂O, 10^-3. → 10 to the power of 6 people and H2O, 10 to the power of minus 3.
+de|± 5 %, ≈ 3 km, < 5 €, > 10 %, ≤ 3, ≥ 4, § 12, ~5 km. → Plus minus fünf Prozent, ungefähr drei Kilometer, kleiner als fünf Euro, größer als zehn Prozent, höchstens drei, mindestens vier, Paragraf zwölf, ungefähr fünf Kilometer.
+de|3 × 4 = 12, 1920x1080, x = 5, 10⁶, 25-12-2024, 1'000 Franken. → Drei mal vier gleich zwölf, neunzehnhundertzwanzig mal eintausendachtzig, x gleich fünf, zehn hoch sechs, fünfundzwanzigsten Dezember zweitausendvierundzwanzig, eintausend Franken.
+de|Siehe S. 12 und Nr. 5 im Buch, Abs. 2, Kapitel IV. → Siehe Seite zwölf und Nummer fünf im Buch, Absatz zwei, Kapitel vier.
+de|Es sind ca. 30 Leute, in 45 Min. oder 2 Std. Das reicht. In 1 Std. Pause. → Es sind circa dreißig Leute, in fünfundvierzig Minuten oder zwei Stunden. Das reicht. In eine Stunde Pause.
+de|Ludwig XIV. war König, Elisabeth II. auch. Im XIX. Jahrhundert. → Ludwig der Vierzehnte war König, Elisabeth die Zweite auch. Im neunzehnten Jahrhundert.
+de|Eine Datei von 10 MB und 5 kWh Strom, Hauptstr. 5, inkl. Versand. → Eine Datei von zehn Megabyte und fünf Kilowattstunden Strom, Hauptstraße fünf, inklusive Versand.
+de|z. B. heute, usw. und so, usw. Dann, d. h. morgen, u. a. er. → Zum Beispiel heute, und so weiter und so, und so weiter. Dann, das heißt morgen, unter anderem er.
+de|Um 500 v. Chr. und 200 n. Chr. in Rom, am 3. Okt. 2024. → Um fünfhundert vor Christus und zweihundert nach Christus in Rom, am dritten Oktober zweitausendvierundzwanzig.
+de|3/5 der Stimmen, 1/8 der Fläche. → Drei Fünftel der Stimmen, ein Achtel der Fläche.
+es|± 5 %, ≈ 3 km, < 5 €, 3 × 4 = 12, § 12, 10⁶, 25-12-2024. → Más menos cinco por ciento, aproximadamente tres kilómetros, menor que cinco euros, tres por cuatro igual a doce, párrafo doce, diez elevado a seis, veinticinco de diciembre de dos mil veinticuatro.
+es|Luis XIV, Carlos V, Isabel II, Alfonso XIII, el siglo V, el siglo XXI, capítulo IV, Rocky II. → Luis catorce, Carlos quinto, Isabel segunda, Alfonso trece, el siglo quinto, el siglo veintiuno, capítulo cuatro, Rocky dos.
+es|El Sr. García y la Sra. López, pág. 12, n.º 5, núm. 3, art. 4, aprox. 20, etc. → El señor García y la señora López, página doce, número cinco, número tres, artículo cuatro, aproximadamente veinte, etcétera.
+es|EE. UU. crece. En el 300 a. C. y p. ej. hoy. → Estados Unidos crece. En el trescientos antes de Cristo y por ejemplo hoy.
+es|El 1er piso, la 2a parte, 3er lugar, 5ta vez. → El primer piso, la segunda parte, tercer lugar, quinta vez.
+es|3/5 de los votos, 1/5 del total, 10 MB, 5 kWh. → Tres quintos de los votos, un quinto del total, diez megabytes, cinco kilovatios hora.
+it|± 5 %, ≈ 3 km, < 5 €, 3 × 4 = 12, § 12, 10⁶, 25-12-2024. → Più o meno cinque per cento, circa tre chilometri, minore di cinque euro, tre per quattro uguale a dodici, paragrafo dodici, dieci elevato a sei, venticinque dicembre duemilaventiquattro.
+it|Luigi XIV, Carlo V, Elisabetta II, il XXI secolo, nel secolo XIX, capitolo IV, Rocky II, VI ASPETTO TUTTI. → Luigi quattordicesimo, Carlo quinto, Elisabetta seconda, il ventunesimo secolo, nel secolo diciannovesimo, capitolo quattro, Rocky due, VI aspetto TUTTI.
+it|Il sig. Rossi e la sig.ra Bianchi, pag. 12, n. 5, art. 4, ca. 20, ecc. → Il signor Rossi e la signor ra Bianchi, pagina dodici, numero cinque, articolo quattro, circa venti, eccetera.
+it|Alle 1, all'1, 1 ora, 3/5 dei voti, 23ª, 21º, 12,50 sterline. → Alle uno, all'una, un'ora, tre quinti dei voti, ventitreesima, ventunesimo, dodici sterline e cinquanta.
+pt|± 5 %, ≈ 3 km, < 5 €, 3 × 4 = 12, § 12, 10⁶, 25-12-2024. → Mais ou menos cinco por cento, aproximadamente três quilômetros, menor que cinco euros, três vezes quatro igual a doze, parágrafo doze, dez elevado a seis, vinte e cinco de dezembro de dois mil e vinte e quatro.
+pt|Luís XIV, Carlos V, o século XXI, capítulo IV, 1a vez, 2o lugar. → Luís catorze, Carlos quinto, o século vinte e um, capítulo quatro, primeira vez, segundo lugar.
+pt|O Sr. Silva e a Sra. Costa, pág. 12, nº 5, art. 4, aprox. 20. → O senhor Silva e a senhora Costa, página doze, número cinco, artigo quatro, aproximadamente vinte.
+nl|± 5 %, ≈ 3 km, < 5 €, 3 × 4 = 12, § 12, 10⁶, 25-12-2024. → Plus min vijf procent, ongeveer drie kilometer, kleiner dan vijf euro, drie keer vier is gelijk aan twaalf, paragraaf twaalf, tien tot de macht zes, vijfentwintig december tweeduizend vierentwintig.
+nl|De 21e eeuw, 1e, 2de, 3e, 8ste, 100ste, de XXIe eeuw, Lodewijk XIV, hoofdstuk IV. → De eenentwintigste eeuw, eerste, tweede, derde, achtste, honderdste, de eenentwintigste eeuw, Lodewijk de veertiende, hoofdstuk vier.
+nl|Op 3/10 en 3/5 van de stemmen, € 5,-, nr. 5, blz. 12, ca. 20, bijv. dit, enz. → Op drie oktober en drie vijfde van de stemmen, vijf euro, nummer vijf, bladzijde twaalf, circa twintig, bijvoorbeeld dit, enzovoort.
+nl|Dhr. Jansen en mevr. de Vries, t/m 5, o.a. dit, d.w.z. dat. → De heer Jansen en mevrouw de Vries, tot en met vijf, onder andere dit, dat wil zeggen dat.
+fr|3 × 4 = 12, 4×4, 4x4, ×10, x² + 1, au m², le prix en km², 50 m², 3 m/s², 5 €/m². → Trois fois quatre égale douze, quatre quatre, quatre quatre, fois dix, x puissance deux plus un, au mètre carré, le prix en kilomètre carré, cinquante mètres carrés, trois mètres par seconde au carré, cinq euros par mètre carré.
+fr|Rocky IV, Super Bowl LII, taille XL, XXL. la bd de Tintin, le bd Voltaire, 3 av. de la Gare, 52 av. J.-C. → Rocky quatre, Super Bowl LII, taille XL, XXL. la bd de Tintin, le boulevard Voltaire, trois avenue de la Gare, cinquante-deux avant Jésus-Christ.
+de|Der Preis pro m², 50 m², x² + 1, 3 × 4 × 5. → Der Preis pro Quadratmeter, fünfzig Quadratmeter, x hoch zwei plus eins, drei mal vier mal fünf.
+es|El precio por m², 50 m², Sr. de la Torre, a las 10, 1 000 €. → El precio por metro cuadrado, cincuenta metros cuadrados, señor de la Torre, a las diez, mil euros.
+it|Dall'1 alle 3, all'1, all'11, l'1 maggio. → Dall'uno alle tre, all'una, all'undici, l'primo maggio.
+nl|Mevr. de Vries en dhr. Jansen. Hij zegt. → Mevrouw de Vries en de heer Jansen. Hij zegt.
+en|3 × 4 × 5, x² + 1, price per m², the m² price. → 3 times 4 times 5, x to the power of 2 plus 1, price per square meter, the square meter price.

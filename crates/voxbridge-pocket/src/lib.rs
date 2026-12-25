@@ -9,11 +9,13 @@
 //!
 //! Modèles CC-BY 4.0. Seul l'anglais sait lire les chiffres : voir [`text`].
 
+mod abbreviations;
 mod letters;
 mod model;
 mod numbers;
 mod pins;
 mod rules;
+mod signs;
 mod text;
 
 #[cfg(test)]

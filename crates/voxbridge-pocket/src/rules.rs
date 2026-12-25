@@ -1,7 +1,11 @@
 //! Ce que partagent les règles de mise en toutes lettres : l'écriture des
 //! motifs, leur application et la lecture d'un jour et d'un mois.
 
+use std::sync::LazyLock;
+
 use regex::{Captures, Match, Regex};
+
+use crate::Language;
 
 /// Motif d'une règle : `~` espace facultative (insécable comprise), `<N>` un
 /// nombre tel que `number` le reconnaît ; `\d` reste aux chiffres 0-9, sans
@@ -54,6 +58,10 @@ pub(crate) fn day_month<'a>(day: &str, month: &str, months: &[&'a str]) -> Optio
     Some((day, months.get(month.checked_sub(1)?)?))
 }
 
+/// Ce qui suit une partie d'un tout (« 3/5 des voix », « 1/8 der Stimmen »),
+/// toutes langues confondues ; pas « de cada año », qui suit une date.
+pub(crate) const OF_THE: &str = r" (?:d(?:es|u|er|el|e (?:la|los|las|sus?|leurs?|ses|nos))\b|de l['’]|dell(?:[aoe]\b|['’])|dei\b|degli\b|d[oa]s?\b|aller\b|vom\b|von den\b|van (?:de|het|alle|onze?)\b)";
+
 /// « 1/2 », « 2/3 »… : la fraction en un seul signe.
 pub(crate) fn fraction(part: &str, whole: &str) -> Option<char> {
     Some(match (part, whole) {
@@ -64,6 +72,37 @@ pub(crate) fn fraction(part: &str, whole: &str) -> Option<char> {
         ("3", "4") => '¾',
         _ => return None,
     })
+}
+
+/// Chiffres romains bien formés, jusqu'à 399 (pas « IIX »).
+static ROMAN: LazyLock<Regex> =
+    LazyLock::new(|| pattern("^C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$", ""));
+
+/// « XIV » → 14.
+pub(crate) fn roman(s: &str) -> Option<u64> {
+    if s.is_empty() || !ROMAN.is_match(s) {
+        return None;
+    }
+    let mut total = 0;
+    let mut largest = 0;
+    // De droite à gauche, un chiffre plus petit qu'un autre à sa droite se
+    // retranche.
+    for c in s.chars().rev() {
+        let value = match c {
+            'I' => 1,
+            'V' => 5,
+            'X' => 10,
+            'L' => 50,
+            _ => 100,
+        };
+        if value < largest {
+            total -= value;
+        } else {
+            total += value;
+            largest = value;
+        }
+    }
+    Some(total)
 }
 
 /// « 1.500.000 » : des milliers séparés par des points ; ni une version
@@ -80,4 +119,56 @@ pub(crate) fn dotted_thousands(number: &str) -> bool {
         && first.len() <= 3
         && !first.starts_with('0')
         && rest.iter().all(|g| g.len() == 3)
+}
+
+/// Ce qui remplace chaque expression trouvée, d'après ce qui la suit.
+pub(crate) fn replace(re: &Regex, text: &str, write: impl Fn(&Captures, &str) -> String) -> String {
+    re.replace_all(text, |c: &Captures| {
+        let end = c.get(0).map_or(0, |m| m.end());
+        write(c, &text[end..])
+    })
+    .into_owned()
+}
+
+/// Le mot par lequel `text` commence, espaces passées ; vide s'il n'y en a pas.
+pub(crate) fn first_word(text: &str) -> &str {
+    let text = text.trim_start();
+    text.split(|c: char| !c.is_alphabetic())
+        .next()
+        .unwrap_or_default()
+}
+
+/// Mots par lesquels une phrase allemande commence souvent ; tous les noms y
+/// ont une majuscule, qui ne prouve donc rien.
+const GERMAN_OPENERS: [&str; 34] = [
+    "Aber", "Als", "Am", "Auch", "Auf", "Bei", "Da", "Danach", "Dann", "Das", "Der", "Deshalb",
+    "Die", "Dies", "Diese", "Dort", "Ein", "Eine", "Er", "Es", "Heute", "Hier", "Ich", "Im", "In",
+    "Jetzt", "Mit", "Nach", "Sie", "So", "Und", "Was", "Wenn", "Wir",
+];
+
+/// Les mêmes en néerlandais, où les peuples ont une majuscule (« 17 mln.
+/// Nederlanders »).
+const DUTCH_OPENERS: [&str; 49] = [
+    "Aan", "Als", "Bij", "Daar", "Daarna", "Dan", "Dat", "De", "Deze", "Die", "Dit", "Door", "Een",
+    "En", "Er", "Het", "Hier", "Hij", "Ik", "In", "Maar", "Met", "Na", "Nu", "Om", "Ook", "Op",
+    "Toen", "Van", "Voor", "Wat", "We", "Wij", "Ze", "Alle", "Daarom", "Dus", "Niet", "Omdat",
+    "Ondanks", "Sinds", "Tijdens", "Toch", "Vandaag", "Volgens", "Waar", "Wie", "Zij", "Zo",
+];
+
+/// Le point d'un abrégé, suivi de `after`, finit aussi la phrase.
+pub(crate) fn ends_sentence(after: &str, language: Language) -> bool {
+    let next = after.trim_start();
+    if next.is_empty() {
+        return true;
+    }
+    if next.len() == after.len() || next.starts_with("US$") || next.starts_with("R$") {
+        return false;
+    }
+    let word = first_word(next);
+    match language {
+        Language::German => GERMAN_OPENERS.contains(&word),
+        Language::Dutch => DUTCH_OPENERS.contains(&word),
+        // « 5 mln. Euro ».
+        _ => word.starts_with(char::is_uppercase) && !["Euro", "Dollari"].contains(&word),
+    }
 }
