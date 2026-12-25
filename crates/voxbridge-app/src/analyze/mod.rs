@@ -148,6 +148,34 @@ fn phrases(samples: &[f32], cancelled: &dyn Fn() -> bool) -> Result<Vec<Range<us
         .collect())
 }
 
+/// Phrases d'un son, chaque prise (`starts` : leurs débuts) découpée pour
+/// elle-même : elle donne le même texte seule ou à la suite d'une autre.
+fn phrases_by_take(
+    samples: &[f32],
+    starts: &[usize],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<Range<usize>>, String> {
+    let mut out = Vec::new();
+    for take in stretches(starts, samples.len()) {
+        let from = take.start;
+        let found = phrases(&samples[take], cancelled)?;
+        out.extend(found.into_iter().map(|r| from + r.start..from + r.end));
+    }
+    Ok(out)
+}
+
+/// Part de chaque prise dans un son de `len` échantillons ; sans celles où il
+/// ne contient rien.
+fn stretches(starts: &[usize], len: usize) -> Vec<Range<usize>> {
+    let ends = starts.iter().skip(1).copied().chain([len]);
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(&from, to)| from.min(len)..to.min(len))
+        .filter(|r| !r.is_empty())
+        .collect()
+}
+
 fn seconds(sample: usize) -> f64 {
     sample as f64 / f64::from(STT_RATE)
 }
@@ -171,15 +199,20 @@ pub(crate) fn several_takes<'a>(files: impl Iterator<Item = &'a Path>) -> bool {
 
 /// Met bout à bout les prises qui se suivent (`takes`, une par son) : une
 /// seconde de silence les sépare. Le son d'une prise prolonge celui de la même
-/// voix, s'il y en a un.
-fn line_up(takes: &[String], sounds: Vec<(Voice, Vec<f32>)>) -> Vec<(Voice, Vec<f32>)> {
+/// voix, s'il y en a un. Rend aussi où commence chaque prise.
+fn line_up(
+    takes: &[String],
+    sounds: Vec<(Voice, Vec<f32>)>,
+) -> (Vec<(Voice, Vec<f32>)>, Vec<usize>) {
     let mut by_take: BTreeMap<&String, Vec<(Voice, Vec<f32>)>> = BTreeMap::new();
     for (take, sound) in takes.iter().zip(sounds) {
         by_take.entry(take).or_default().push(sound);
     }
     let mut out: Vec<(Voice, Vec<f32>)> = Vec::new();
+    let mut starts = Vec::new();
     let mut from = 0;
     for sounds in by_take.into_values() {
+        starts.push(from);
         let mut free: Vec<usize> = (0..out.len()).collect();
         for (voice, samples) in sounds {
             let same = free.iter().position(|&i| out[i].0 == voice);
@@ -197,7 +230,7 @@ fn line_up(takes: &[String], sounds: Vec<(Voice, Vec<f32>)>) -> Vec<(Voice, Vec<
         let longest = out.iter().map(|(_, s)| s.len()).max().unwrap_or(0);
         from = longest + STT_RATE as usize;
     }
-    out
+    (out, starts)
 }
 
 /// Réunit en un les sons de `voice`, qui commencent ensemble.
@@ -557,9 +590,10 @@ pub(crate) fn run(
             Sound::Take(_) => None,
         })
     };
+    let mut starts = vec![0];
     if several_takes(files()) {
         let takes: Vec<String> = files().filter_map(take_of).collect();
-        sounds = line_up(&takes, sounds);
+        (sounds, starts) = line_up(&takes, sounds);
     }
     // Les voix se distinguent sur un seul son : les fichiers des autres, pris
     // au même moment, sont réunis pour que leurs numéros ne se confondent pas.
@@ -568,7 +602,7 @@ pub(crate) fn run(
     }
     let mut reads = Vec::new();
     for (voice, samples) in sounds {
-        let phrases = phrases(&samples, &cancelled)?;
+        let phrases = phrases_by_take(&samples, &starts, &cancelled)?;
         if cancelled() {
             return Ok(Analyzed::default());
         }
@@ -804,12 +838,18 @@ mod tests {
             (Voice::Me, vec![0.1, 0.1]),
             (Voice::Them, vec![0.2]),
         ];
-        let lined = line_up(&takes, sounds);
+        let (lined, starts) = line_up(&takes, sounds);
         assert_eq!(lined[0], (Voice::Me, vec![0.1, 0.1]));
         let (voice, them) = &lined[1];
         assert_eq!((*voice, lined.len()), (Voice::Them, 2));
         assert_eq!(them.len(), 2 + STT_RATE as usize + 1);
         assert_eq!((them[0], them[1], them.last()), (0.2, 0.0, Some(&0.3)));
+        // Chaque prise se découpe à part ; rien pour celle où la voix manque.
+        let next = 2 + STT_RATE as usize;
+        assert_eq!(starts, [0, next]);
+        let parts = [0..next, next..next + 1];
+        assert_eq!(stretches(&starts, them.len()), parts);
+        assert_eq!(stretches(&[0, next, 2 * next], them.len()), parts);
     }
 
     #[test]
