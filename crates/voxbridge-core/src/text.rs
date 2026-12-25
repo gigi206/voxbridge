@@ -326,7 +326,6 @@ mod tests {
         assert_eq!(without_last_unit("mot"), "");
     }
 
-    /// Une seule idée de la fin de phrase, pour toutes les langues lues.
     /// Le numéro qu'annonce un abrégé n'est pas encore là.
     #[test]
     fn an_abbreviation_waits_for_its_number() {
@@ -337,6 +336,7 @@ mod tests {
         assert!(ends_sentence("C'est de l'art."));
     }
 
+    /// Une seule idée de la fin de phrase, pour toutes les langues lues.
     #[test]
     fn sentences_end_in_every_script() {
         let cut = |text: &str| {
