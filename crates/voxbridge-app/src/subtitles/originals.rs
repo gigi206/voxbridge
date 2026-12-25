@@ -49,14 +49,17 @@ const MOVES: [(usize, usize); 7] = [(1, 1), (1, 2), (2, 1), (1, 3), (3, 1), (1, 
 #[derive(Debug, Clone)]
 struct Sentence {
     text: String,
-    /// Arrivée de son dernier fragment (temps du flux).
+    /// Arrivée de son premier fragment, et du dernier (temps du flux).
+    from: f64,
     at: f64,
 }
 
 #[derive(Debug, Clone)]
 struct Translated {
     id: u64,
-    sentence: Sentence,
+    text: String,
+    /// Arrivée de son dernier fragment.
+    at: f64,
 }
 
 /// Rapprochement des phrases d'origine et des phrases traduites d'une voie.
@@ -102,49 +105,48 @@ impl Originals {
         }
         let tail = self.tail.get_or_insert_with(|| Sentence {
             text: String::new(),
+            from: now,
             at: now,
         });
         super::translated::append(&mut tail.text, fragment);
         tail.at = now;
-        let text = std::mem::take(&mut tail.text);
-        let mut from = 0;
+        let (text, mut from) = (std::mem::take(&mut tail.text), tail.from);
+        let mut start = 0;
         for end in sentence_ends(&text) {
-            let sentence = text[from..end].trim();
+            let sentence = text[start..end].trim();
             if !sentence.is_empty() {
-                self.push_source(sentence.to_owned(), now);
+                self.push_source(sentence.to_owned(), from, now);
+                // La suivante commence dans ce fragment.
+                from = now;
             }
-            from = end;
+            start = end;
         }
-        let rest = text[from..].trim();
-        match &mut self.tail {
-            Some(tail) if !rest.is_empty() => tail.text = rest.to_owned(),
-            _ => self.tail = None,
-        }
+        let rest = text[start..].trim();
+        self.tail = (!rest.is_empty()).then(|| Sentence {
+            text: rest.to_owned(),
+            from,
+            at: now,
+        });
     }
 
     /// Phrase traduite finie (`id` du sous-titre), son dernier fragment
     /// arrivé à `at`.
     pub fn translated(&mut self, id: u64, text: &str, at: f64) {
         self.translated_chars += text.chars().count();
-        self.translations.push(Translated {
-            id,
-            sentence: Sentence {
-                text: text.to_owned(),
-                at,
-            },
-        });
+        let text = text.to_owned();
+        self.translations.push(Translated { id, text, at });
     }
 
-    fn push_source(&mut self, text: String, at: f64) {
+    fn push_source(&mut self, text: String, from: f64, at: f64) {
         self.source_chars += text.chars().count();
-        self.sources.push(Sentence { text, at });
+        self.sources.push(Sentence { text, from, at });
     }
 
     fn close_tail(&mut self) {
         if let Some(tail) = self.tail.take()
             && !tail.text.trim().is_empty()
         {
-            self.push_source(tail.text, tail.at);
+            self.push_source(tail.text, tail.from, tail.at);
         }
     }
 
@@ -161,12 +163,9 @@ impl Originals {
             return SKIP_COST;
         }
         let expected = chars(sources) as f64 * ratio;
-        let got: usize = translations
-            .iter()
-            .map(|t| t.sentence.text.chars().count())
-            .sum();
+        let got: usize = translations.iter().map(|t| t.text.chars().count()).sum();
         let mut cost = ((got as f64 + 5.0) / (expected + 5.0)).ln().abs() * LENGTH_WEIGHT;
-        let lag = translations[translations.len() - 1].sentence.at - sources[sources.len() - 1].at;
+        let lag = translations[translations.len() - 1].at - sources[sources.len() - 1].at;
         if lag < EARLY {
             cost += (EARLY - lag) * 3.0;
         }
@@ -207,9 +206,8 @@ impl Originals {
         // Phrases d'origine en attente de leur traduction : les plus
         // récentes, tant que la dernière traduction est fraîche.
         let end = match self.translations.last() {
-            Some(last) if !finished && now - last.sentence.at < SETTLE => {
-                let waiting =
-                    |i: usize| sources[i..].iter().all(|s| s.at > last.sentence.at - LEAD);
+            Some(last) if !finished && now - last.at < SETTLE => {
+                let waiting = |i: usize| sources[i..].iter().all(|s| s.at > last.at - LEAD);
                 (0..=n)
                     .filter(|&i| i == n || waiting(i))
                     .min_by(|&a, &b| best[a][m].total_cmp(&best[b][m]))
@@ -234,12 +232,13 @@ impl Originals {
     /// Retire la parole que Gemini ne traduira plus : ce qui est arrivé après
     /// la dernière phrase traduite, muet depuis [`ORPHAN`] (tout, à l'arrêt :
     /// `finished`), trop long pour en être le reste ou sans aucune traduction
-    /// à quoi se joindre. Rend (texte, début et fin approchés).
+    /// à quoi se joindre. Rend (texte, arrivée de son premier et de son
+    /// dernier fragment).
     pub fn untranslated(&mut self, now: f64, finished: bool) -> Option<(String, f64, f64)> {
         if finished {
             self.close_tail();
         }
-        let after = self.translations.last().map(|t| t.sentence.at + LEAD);
+        let after = self.translations.last().map(|t| t.at + LEAD);
         let from = self
             .sources
             .iter()
@@ -256,7 +255,7 @@ impl Originals {
         let (first, last) = (stale.first()?, stale.last()?);
         // Sans traduction, elles ne disent rien du rapport des longueurs.
         self.source_chars -= chars(&stale);
-        Some((joined(&stale), first.at, last.at))
+        Some((joined(&stale), first.from, last.at))
     }
 
     /// Textes d'origine changés depuis le dernier passage, et la parole
@@ -312,7 +311,7 @@ impl Originals {
                 // Sans original (perdu par Gemini) : la traduction elle-même,
                 // écrite une fois, plutôt que rien.
                 let original = match n {
-                    _ if text.is_empty() => t.sentence.text.clone(),
+                    _ if text.is_empty() => t.text.clone(),
                     0 => text.clone(),
                     _ => String::new(),
                 };
@@ -348,6 +347,8 @@ impl Originals {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     /// Fragments relevés à l'essai S-l (dialogue, fr → en) : (heure, original
@@ -404,75 +405,36 @@ mod tests {
         (91.64, false, " per year at most?"),
     ];
 
-    /// Rejoue les fragments avec le découpage des sous-titres traduits, tick
-    /// toutes les 50 ms ; rend (traduction, original) par phrase.
+    /// Rejoue les fragments comme une voie traduite, tick toutes les 50 ms ;
+    /// rend (traduction, original) par phrase.
     fn replay(fragments: &[(f64, bool, &str)]) -> Vec<(String, String)> {
-        let mut phrases = super::super::translated::Phrases::default();
-        let mut originals = Originals::default();
-        let mut texts: HashMap<u64, String> = HashMap::new();
-        let mut shown: HashMap<u64, String> = HashMap::new();
-        let take = |events: Vec<SttEvent>,
-                    originals: &mut Originals,
-                    at: f64,
-                    texts: &mut HashMap<u64, String>| {
-            for e in events {
-                if let SttEvent::Final { id, text, .. } = e {
-                    originals.translated(id, &text, at);
-                    texts.insert(id, text);
+        let mut pairing = super::super::translated::Pairing::default();
+        let mut pairs: BTreeMap<u64, (String, String)> = BTreeMap::new();
+        let mut note = |events: Vec<SttEvent>| {
+            for event in events {
+                match event {
+                    SttEvent::Final { id, text, .. } => pairs.entry(id).or_default().0 = text,
+                    SttEvent::Original { id, text } => pairs.entry(id).or_default().1 = text,
+                    _ => {}
                 }
             }
         };
         let end = fragments.last().unwrap().0 + 5.0;
-        let mut next = 0;
+        let mut fragments = fragments.iter().peekable();
         let mut now = 0.0;
         while now < end {
-            while next < fragments.len() && fragments[next].0 <= now {
-                let (at, source, text) = fragments[next];
+            while let Some(&(at, source, text)) = fragments.next_if(|f| f.0 <= now) {
                 if source {
-                    originals.heard(text, at);
+                    pairing.heard(text, at);
                 } else {
-                    let closed = phrases.last_at();
-                    let events = phrases.text(text, at);
-                    take(events, &mut originals, closed, &mut texts);
-                }
-                next += 1;
-            }
-            let closed = phrases.last_at();
-            take(
-                phrases.tick(now).into_iter().collect(),
-                &mut originals,
-                closed,
-                &mut texts,
-            );
-            for e in originals.align(now, false) {
-                if let SttEvent::Original { id, text } = e {
-                    shown.insert(id, text);
+                    note(pairing.translated(text, at));
                 }
             }
+            note(pairing.tick(now));
             now += 0.05;
         }
-        let closed = phrases.last_at();
-        take(
-            phrases.finish().into_iter().collect(),
-            &mut originals,
-            closed,
-            &mut texts,
-        );
-        for e in originals.align(now, true) {
-            if let SttEvent::Original { id, text } = e {
-                shown.insert(id, text);
-            }
-        }
-        let mut ids: Vec<u64> = texts.keys().copied().collect();
-        ids.sort_unstable();
-        ids.into_iter()
-            .map(|id| {
-                (
-                    texts[&id].clone(),
-                    shown.get(&id).cloned().unwrap_or_default(),
-                )
-            })
-            .collect()
+        note(pairing.finish());
+        pairs.into_values().collect()
     }
 
     #[test]

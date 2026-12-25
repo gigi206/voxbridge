@@ -22,6 +22,9 @@ use crate::subtitles::translated::Translation;
 const TURN_PRE_ROLL: f64 = 0.75;
 /// Attente des derniers textes de Gemini à l'arrêt (le moteur en prend 3).
 const ENGINE_FINISH: Duration = Duration::from_secs(4);
+/// Attente de ce qu'un moteur remplacé avait à l'écran : il le rend sans rien
+/// demander à Google.
+const GIVE_BACK: Duration = Duration::from_secs(1);
 
 /// Ce qu'une écoute entend, et avec quoi.
 #[derive(Clone)]
@@ -297,6 +300,18 @@ impl Engine {
             Engine::Local(pipeline, _) => pipeline.finish(voices),
             Engine::Translate(translation) => translation.finish(position, ENGINE_FINISH),
             Engine::Turns { rx, .. } | Engine::Gemini(_, rx) => last_events(rx, ENGINE_FINISH),
+        }
+    }
+
+    /// Moteur remplacé : la phrase commencée, que personne ne finira (la
+    /// traduction en direct l'a déjà rendue avant de se dire muette).
+    pub(super) fn give_back(self) -> Vec<SttEvent> {
+        match self {
+            Engine::Turns { turns, rx, .. } => {
+                drop(turns);
+                last_events(&rx, GIVE_BACK)
+            }
+            Engine::Gemini(..) | Engine::Local(..) | Engine::Translate(_) => Vec::new(),
         }
     }
 }

@@ -208,6 +208,45 @@ struct Drain {
     input_quiet: Duration,
 }
 
+/// Google ne se laisse plus joindre depuis ce temps (réseau coupé, panne) : un
+/// relais peut prendre la suite. Assez long pour qu'une coupure brève ne fasse
+/// pas quitter Gemini.
+pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(60);
+
+/// Échecs de suite, le premier compris : la panne dure quand l'un d'eux arrive
+/// [`UNREACHABLE_AFTER`] après le premier. L'horloge seule ne suffit pas : le
+/// réseau peut être revenu depuis le dernier essai.
+#[derive(Debug, Default)]
+pub struct Outage {
+    since: Option<Instant>,
+    lasting: bool,
+}
+
+impl Outage {
+    pub fn failed(&mut self, now: Instant) {
+        let since = *self.since.get_or_insert(now);
+        self.lasting = now.saturating_duration_since(since) >= UNREACHABLE_AFTER;
+    }
+
+    /// Un essai a réussi.
+    pub fn over(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn lasting(&self) -> bool {
+        self.lasting
+    }
+
+    /// Attente avant l'essai suivant, `wait` au plus : l'un d'eux tombe au
+    /// terme de [`UNREACHABLE_AFTER`], pour ne pas décider plus tard.
+    pub(crate) fn wait(&self, now: Instant, wait: Duration) -> Duration {
+        self.since
+            .map(|since| (since + UNREACHABLE_AFTER).saturating_duration_since(now))
+            .filter(|left| !left.is_zero())
+            .map_or(wait, |left| wait.min(left))
+    }
+}
+
 pub struct Reconnector {
     cfg: ReconnectConfig,
     /// Connexion qui reçoit l'audio.
@@ -218,7 +257,12 @@ pub struct Reconnector {
     switch_deadline: Option<Instant>,
     draining: Option<Drain>,
     handle: Option<String>,
+    /// Connexions de suite qui n'ont rien donné.
     failures: u32,
+    /// Ouvertures ratées de suite : à part, l'active répond parfois encore.
+    open_failures: u32,
+    /// Plus aucune connexion depuis.
+    outage: Outage,
     retry_at: Option<Instant>,
     /// Premier audio envoyé resté sans `serverContent` depuis.
     awaiting_since: Option<Instant>,
@@ -238,6 +282,8 @@ impl Reconnector {
             draining: None,
             handle: None,
             failures: 0,
+            open_failures: 0,
+            outage: Outage::default(),
             retry_at: None,
             awaiting_since: None,
             quiet_since: None,
@@ -457,7 +503,7 @@ impl Reconnector {
 
     fn reconnecting(&self) -> Action {
         Action::Status(EngineStatus::Reconnecting {
-            attempt: self.failures + 1,
+            attempt: self.failures + self.open_failures + 1,
         })
     }
 
@@ -467,6 +513,7 @@ impl Reconnector {
     fn reopen(&mut self, now: Instant, dead: bool, actions: &mut Vec<Action>) {
         if !dead {
             self.failures = 0;
+            self.open_failures = 0;
         }
         actions.push(self.reconnecting());
         if dead {
@@ -535,9 +582,13 @@ impl Reconnector {
         self.awaiting_since = None;
         // Le `setupComplete` seul ne prouve rien : une connexion peut être
         // fermée juste après.
-        if new.conn.answered {
-            self.failures = 0;
-        }
+        self.failures = if new.conn.answered {
+            0
+        } else {
+            self.failures + self.open_failures
+        };
+        self.open_failures = 0;
+        self.outage.over();
         self.retry_at = None;
         actions.push(Action::Status(EngineStatus::Ready));
     }
@@ -564,13 +615,15 @@ impl Reconnector {
         self.pending = None;
         // Un handle refusé ou expiré ne doit pas bloquer les essais suivants.
         self.handle = None;
-        self.failures += 1;
-        self.retry_at = Some(now + self.backoff(self.failures));
+        self.open_failures += 1;
+        let attempt = self.failures + self.open_failures;
+        let mut wait = self.backoff(attempt);
         if self.active.is_none() {
-            actions.push(Action::Status(EngineStatus::Reconnecting {
-                attempt: self.failures,
-            }));
+            self.outage.failed(now);
+            wait = self.outage.wait(now, wait);
+            actions.push(Action::Status(EngineStatus::Reconnecting { attempt }));
         }
+        self.retry_at = Some(now + wait);
     }
 
     fn input_is_quiet(&self, now: Instant) -> bool {
@@ -1006,10 +1059,11 @@ mod tests {
                 resume_handle: None
             }]
         );
-        // Échecs suivants : 2 s, 4 s… plafonné à 30 s.
+        // Échecs suivants : 2 s, 4 s… plafonné à 30 s, l'un des essais tombant
+        // une minute après le premier échec.
         let mut t = t0 + secs(1);
         let mut conn = 2;
-        for expected in [2, 4, 8, 16, 30, 30] {
+        for expected in [2, 4, 8, 16, 29, 30] {
             r.handle(Event::Closed { conn }, t);
             assert_eq!(r.handle(Event::Tick, t + secs(expected) - ms(1)), vec![]);
             t += secs(expected);
@@ -1183,6 +1237,27 @@ mod tests {
                 resume_handle: None
             }]
         );
+    }
+
+    /// L'active répond entre chaque échec de la suivante : l'attente s'allonge
+    /// quand même.
+    #[test]
+    fn a_failing_rotation_backs_off_while_the_active_answers() {
+        let t0 = Instant::now();
+        let mut r = ready(t0);
+        let mut t = t0 + secs(480);
+        r.handle(Event::Tick, t);
+        for (conn, wait) in (1..).zip([1, 2, 4, 8]) {
+            let http_status = Some(429);
+            r.handle(Event::OpenFailed { conn, http_status }, t);
+            r.handle(Event::ServerContent { conn: 0 }, t + ms(250));
+            assert_eq!(r.handle(Event::Tick, t + secs(wait) - ms(1)), vec![]);
+            t += secs(wait);
+            assert!(matches!(
+                r.handle(Event::Tick, t)[..],
+                [Action::Open { .. }]
+            ));
+        }
     }
 
     #[test]

@@ -35,6 +35,7 @@ use crate::live::{
     poll_connecting, sleep_until,
 };
 use crate::protocol::{self, ServerMessage};
+use crate::reconnect::Outage;
 use crate::session::WsStream;
 use crate::stt::{Mode, TranscribeConfig, activity_message, setup_message};
 use crate::wording;
@@ -49,10 +50,6 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// (une vingtaine de secondes, attentes comprises) : un relais peut prendre la
 /// suite.
 pub const MUTE_AFTER: u32 = 5;
-/// Plus une connexion ne s'ouvre depuis ce temps (réseau coupé, Google en
-/// panne) : de même. Assez long pour qu'une coupure brève ne fasse pas quitter
-/// Gemini.
-pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(60);
 /// Tour assez long pour que son texte absent soit signalé (3 s).
 const NOTICED: usize = 3 * RATE;
 
@@ -123,8 +120,11 @@ pub(crate) struct Turns {
     retry_at: Option<Instant>,
     /// Connexions figées de suite (remis à zéro au premier message du serveur).
     stalls: u32,
-    /// Première des ouvertures échouées de suite.
-    unreachable_since: Option<Instant>,
+    /// Plus aucune connexion ne s'ouvre.
+    unreachable: Outage,
+    /// Des connexions s'ouvrent, et se coupent toutes pendant un tour, sans
+    /// texte ni refus de Google (mandataire, antivirus).
+    cut: Outage,
     /// Fermetures par Google d'affilée sans aucun texte entre elles.
     refusals: Refusals,
     /// Google a annoncé qu'il fermerait la connexion (`goAway`).
@@ -175,15 +175,25 @@ impl Turns {
         self.connected = true;
         self.connecting = false;
         self.retry_at = None;
-        self.unreachable_since = None;
+        self.unreachable.over();
         self.pump(now)
     }
 
-    /// Ouverture échouée à `now` : nouvel essai après `wait`.
-    pub(crate) fn connect_failed(&mut self, now: Instant, wait: Duration) {
+    /// Ouverture échouée à `now` : nouvel essai après l'attente rendue,
+    /// `wait` au plus.
+    pub(crate) fn connect_failed(&mut self, now: Instant, wait: Duration) -> Duration {
         self.connecting = false;
+        self.unreachable.failed(now.into_std());
+        let wait = self.unreachable.wait(now.into_std(), wait);
         self.retry_at = Some(now + wait);
-        self.unreachable_since.get_or_insert(now);
+        wait
+    }
+
+    /// Connexion coupée pendant un tour : renvoyé sur la prochaine, ouverte
+    /// après `wait` au plus.
+    pub(crate) fn cut(&mut self, now: Instant, wait: Duration) {
+        self.cut.failed(now.into_std());
+        self.lost(Some(now + self.cut.wait(now.into_std(), wait)));
     }
 
     /// Connexion perdue (ou fermée exprès) : le tour en cours chez Google
@@ -228,13 +238,10 @@ impl Turns {
         self.pump(now)
     }
 
-    /// Aucune réponse sur [`MUTE_AFTER`] connexions de suite, ou plus aucune
-    /// connexion depuis [`UNREACHABLE_AFTER`].
-    pub(crate) fn mute(&self, now: Instant) -> bool {
-        self.stalls >= MUTE_AFTER
-            || self
-                .unreachable_since
-                .is_some_and(|t| now.saturating_duration_since(t) >= UNREACHABLE_AFTER)
+    /// Aucune réponse sur [`MUTE_AFTER`] connexions de suite, ou plus une qui
+    /// s'ouvre ou qui tienne ([`Outage`]).
+    pub(crate) fn mute(&self) -> bool {
+        self.stalls >= MUTE_AFTER || self.unreachable.lasting() || self.cut.lasting()
     }
 
     /// Message du serveur, quel qu'il soit : la connexion répond.
@@ -265,6 +272,7 @@ impl Turns {
             }
             Incoming::Final(text) if front.phase != Phase::Waiting => {
                 self.refusals.answered();
+                self.cut.over();
                 front.interim.clear();
                 front.texts.push(text);
             }
@@ -422,6 +430,7 @@ impl Turns {
 
     fn finish(&mut self) -> Action {
         let turn = self.turns.pop_front().expect("tour en tête");
+        self.cut.over();
         let seconds = |s: usize| s as f64 / RATE as f64;
         Action::Emit(SttEvent::Final {
             id: turn.id,
@@ -532,8 +541,9 @@ impl GeminiTurns {
         Ok(Self { tx, mute })
     }
 
-    /// Google ne répond plus à aucune connexion, ou plus aucune ne s'ouvre
-    /// depuis une minute ; les essais continuent, et ceci redevient faux à sa première réponse.
+    /// Google ne répond plus à aucune connexion, ou plus aucune ne s'ouvre ou
+    /// ne tient depuis une minute ; les essais continuent, et ceci redevient
+    /// faux à sa première réponse.
     pub fn mute(&self) -> bool {
         self.mute.load(Ordering::Relaxed)
     }
@@ -649,17 +659,16 @@ impl Driver {
                 () = sleep_until(deadline) => self.on_deadline().await,
             };
             self.apply(actions).await;
-            self.mute
-                .store(self.turns.mute(Instant::now()), Ordering::Relaxed);
+            self.mute.store(self.turns.mute(), Ordering::Relaxed);
             if let Some(until) = self.closing
                 && (self.turns.is_empty() || self.refused || Instant::now() >= until)
             {
                 break;
             }
         }
-        if self.closing.is_some() {
-            self.flush();
-        }
+        // Moteur lâché sans attendre compris : son relais écrit d'abord ce qui
+        // était à l'écran.
+        self.flush();
         // Événements fermés avant la connexion : qui les lit n'attend pas
         // ses adieux.
         let conn = self.conn.take();
@@ -739,9 +748,8 @@ impl Driver {
                 Vec::new()
             }
             Err(e) => {
-                let wait = self.backoff.advance();
+                let wait = self.turns.connect_failed(now, self.backoff.advance());
                 self.emit(SttEvent::Notice(wording::retry_in(&e, wait)));
-                self.turns.connect_failed(now, wait);
                 Vec::new()
             }
         }
@@ -820,8 +828,7 @@ impl Driver {
         self.emit(SttEvent::Notice(wording::connection_lost_reconnecting(
             &reason,
         )));
-        self.turns
-            .lost(Some(Instant::now() + self.backoff.advance()));
+        self.turns.cut(Instant::now(), self.backoff.advance());
         Vec::new()
     }
 
@@ -904,6 +911,7 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reconnect::UNREACHABLE_AFTER;
 
     fn s(seconds: f64) -> usize {
         (seconds * RATE as f64) as usize
@@ -1214,11 +1222,11 @@ mod tests {
             t.tick(at);
         }
         assert_eq!(t.stalls, 44);
-        assert!(t.mute(at));
+        assert!(t.mute());
         // Google répond de nouveau : la série repart de zéro.
         t.connected(at);
         t.heard();
-        assert!(!t.mute(at));
+        assert!(!t.mute());
         t.end(s(1.0), at);
         t.message(Incoming::Complete, at);
         t.start(s(2.0), at);
@@ -1300,23 +1308,102 @@ mod tests {
         );
     }
 
-    /// Réseau coupé : muet au bout d'une minute, pas avant, et plus dès qu'une
-    /// connexion s'ouvre.
+    /// Réseau coupé : muet à l'essai qui échoue au bout d'une minute, pas
+    /// avant (le réseau revenu entre-temps, cet essai aurait réussi).
     #[test]
     fn a_network_down_for_a_minute_is_told_to_the_relay() {
         let now = Instant::now();
         let mut t = Turns::default();
         t.start(0, now);
         t.audio(s(1.0), now);
-        for after in [0, 5, 59] {
-            let at = now + Duration::from_secs(after);
-            t.connect_failed(at, Duration::from_secs(1));
-            assert!(!t.mute(at));
+        let mut backoff = Backoff::default();
+        let mut at = now;
+        for wait in [1, 2, 4, 8, 16, 29] {
+            let wait = Duration::from_secs(wait);
+            assert_eq!(t.connect_failed(at, backoff.advance()), wait);
+            assert!(!t.mute());
+            at += wait;
+            assert_eq!(t.next_deadline(), Some(at));
+            assert_eq!(t.tick(at), vec![Action::Connect]);
         }
-        let at = now + UNREACHABLE_AFTER;
-        assert!(t.mute(at));
+        assert_eq!(at, now + UNREACHABLE_AFTER);
+        assert!(!t.mute());
+        assert_eq!(t.connect_failed(at, backoff.advance()), RETRY_MAX);
+        assert!(t.mute());
         t.connected(at);
-        assert!(!t.mute(at));
+        assert!(!t.mute());
+    }
+
+    /// Connexions qui s'ouvrent, répondent au début du tour, puis se coupent
+    /// sans refus : muet au bout d'une minute ; un texte entre deux repart de
+    /// zéro.
+    #[test]
+    fn connections_always_cut_during_a_turn_are_told_to_the_relay() {
+        let now = Instant::now();
+        let cuts = |t: &mut Turns, mut at: Instant| {
+            let end = at + UNREACHABLE_AFTER;
+            while at < end {
+                assert!(!t.mute());
+                t.heard();
+                t.cut(at, Duration::from_secs(25));
+                at = t.next_deadline().expect("nouvel essai");
+                assert_eq!(t.tick(at), vec![Action::Connect]);
+                assert_eq!(t.connected(at)[0], Action::Start);
+            }
+            t.heard();
+            at
+        };
+        let mut t = Turns::default();
+        connect(&mut t, now);
+        t.audio(s(1.0), now);
+        let at = cuts(&mut t, now);
+        t.message(Incoming::Final("Bonjour.".into()), at);
+        t.cut(at, Duration::ZERO);
+        t.tick(at);
+        t.connected(at);
+        assert!(!t.mute());
+        let at = cuts(&mut t, at);
+        t.cut(at, Duration::ZERO);
+        assert!(t.mute());
+    }
+
+    /// Moteur lâché (le relais prend la suite) : la phrase à l'écran est
+    /// rendue, puis les événements se ferment.
+    #[test]
+    fn an_engine_let_go_gives_what_was_on_screen() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (events, rx) = mpsc::channel();
+        let config = TranscribeConfig {
+            model: "modele".into(),
+            languages: Vec::new(),
+            smart: false,
+            vocabulary: Vec::new(),
+        };
+        let mut driver = Driver::new(
+            "cle".into(),
+            config,
+            events,
+            Arc::new(|| {}),
+            Arc::default(),
+        );
+        let now = Instant::now();
+        connect(&mut driver.turns, now);
+        driver.turns.audio(s(1.0), now);
+        driver
+            .turns
+            .message(Incoming::Interim("Bonjour à tous".into()), now);
+        driver.turns.cut(now, RETRY_MAX);
+        let (tx, commands) = tmpsc::unbounded_channel();
+        tx.send(Cmd::Stop).unwrap();
+        runtime.block_on(driver.run(commands));
+        let given: Vec<SttEvent> = rx.iter().collect();
+        assert!(
+            matches!(&given[..], [SttEvent::Final { id: 0, text, .. }] if text.contains("Bonjour")),
+            "{given:?}"
+        );
     }
 
     /// Réseau coupé, puis plus personne ne parle : le tour trop vieux est clos

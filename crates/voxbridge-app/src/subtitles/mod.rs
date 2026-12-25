@@ -96,7 +96,7 @@ pub struct SubtitleSettings {
     /// Distinction précise sur la carte graphique.
     pub speakers_gpu: bool,
     pub engine: SubtitleEngine,
-    /// Nemotron prend le relais quand Gemini échoue.
+    /// Un modèle de cet ordinateur prend le relais quand Gemini échoue.
     pub fallback: bool,
     /// Modèle Gemini de transcription (liste « transcription »).
     pub transcribe_model: String,

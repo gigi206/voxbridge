@@ -27,7 +27,8 @@ use voxbridge_core::stt::{STT_RATE, SttEvent, dictation_text};
 use voxbridge_core::text::{ends_sentence, sentence_ends, unspaced};
 use voxbridge_core::voice::OutputSink;
 use voxbridge_gemini::engine::GeminiEngine;
-use voxbridge_gemini::turns::{MUTE_AFTER, UNREACHABLE_AFTER};
+use voxbridge_gemini::reconnect::Outage;
+use voxbridge_gemini::turns::MUTE_AFTER;
 
 use super::SOUND_PEAK;
 use super::listening::{RATE, TICK};
@@ -157,11 +158,13 @@ impl Phrases {
     }
 
     /// Parole écrite telle qu'entendue, sans traduction : une phrase à part,
-    /// entre deux autres ([`Self::idle`]).
-    pub fn as_is(&mut self, text: String, start: f64, end: f64) -> [SttEvent; 2] {
+    /// entre deux autres ([`Self::idle`]) ; `first_at`, `last_at` : arrivée
+    /// de son premier et de son dernier fragment.
+    pub fn as_is(&mut self, text: String, first_at: f64, last_at: f64) -> [SttEvent; 2] {
         let id = self.id;
         self.id += 1;
-        self.prev_end = self.prev_end.max(end);
+        let (start, end) = self.bounds(first_at, last_at);
+        self.prev_end = end;
         [
             SttEvent::Final {
                 id,
@@ -186,7 +189,7 @@ impl Phrases {
         if text.is_empty() {
             return None;
         }
-        let (start, end) = self.bounds();
+        let (start, end) = self.bounds(self.first_at, self.last_at);
         self.prev_end = end;
         let id = self.id;
         self.id += 1;
@@ -199,29 +202,26 @@ impl Phrases {
         })
     }
 
-    /// Bornes de la phrase : estimées d'après l'arrivée de son texte, puis
+    /// Bornes d'une phrase : estimées d'après l'arrivée de son texte, puis
     /// recalées sur un début et une fin de parole dans les fenêtres de retard.
-    fn bounds(&self) -> (f64, f64) {
+    fn bounds(&self, first_at: f64, last_at: f64) -> (f64, f64) {
         let from = self.prev_end;
-        let (early, late) = (
-            self.first_at - START_WINDOW.0,
-            self.first_at - START_WINDOW.1,
-        );
+        let (early, late) = (first_at - START_WINDOW.0, first_at - START_WINDOW.1);
         let start = self
             .starts
             .iter()
             .copied()
             .find(|&s| s >= from && (early..=late).contains(&s))
-            .unwrap_or(self.first_at - FIRST_LAG)
+            .unwrap_or(first_at - FIRST_LAG)
             .max(from);
-        let (early, late) = (self.last_at - END_WINDOW.0, self.last_at - END_WINDOW.1);
+        let (early, late) = (last_at - END_WINDOW.0, last_at - END_WINDOW.1);
         let end = self
             .ends
             .iter()
             .rev()
             .copied()
             .find(|&e| e > start && (early..=late).contains(&e))
-            .unwrap_or(self.last_at - TEXT_LAG)
+            .unwrap_or(last_at - TEXT_LAG)
             .max(start);
         (start, end)
     }
@@ -310,7 +310,7 @@ impl Pairing {
             return Vec::new();
         }
         match self.originals.untranslated(now, finished) {
-            Some((text, start, end)) => self.phrases.as_is(text, start, end).into(),
+            Some((text, first_at, last_at)) => self.phrases.as_is(text, first_at, last_at).into(),
             None => Vec::new(),
         }
     }
@@ -348,14 +348,14 @@ impl Pairing {
 struct Unanswered {
     open: bool,
     count: u32,
-    /// Dernière connexion perdue, aucune ouverte depuis.
-    closed_since: Option<Instant>,
+    /// Plus aucune connexion ne s'ouvre.
+    unreachable: Outage,
 }
 
 impl Unanswered {
     fn ready(&mut self) {
         self.open = true;
-        self.closed_since = None;
+        self.unreachable.over();
     }
 
     fn answered(&mut self) {
@@ -369,14 +369,11 @@ impl Unanswered {
             self.count = 0;
         }
         self.count += u32::from(std::mem::take(&mut self.open));
-        self.closed_since.get_or_insert(now);
+        self.unreachable.failed(now);
     }
 
-    fn mute(&self, now: Instant) -> bool {
-        self.count >= MUTE_AFTER
-            || self
-                .closed_since
-                .is_some_and(|t| now.saturating_duration_since(t) >= UNREACHABLE_AFTER)
+    fn mute(&self) -> bool {
+        self.count >= MUTE_AFTER || self.unreachable.lasting()
     }
 }
 
@@ -558,7 +555,7 @@ impl Translation {
             }
         }
         out.extend(self.pairing.tick(now));
-        let mute = self.unanswered.mute(Instant::now());
+        let mute = self.unanswered.mute();
         if mute && !self.mute {
             // Rien ne finira la phrase commencée : rendue avant le relais.
             out.extend(self.pairing.finish());
@@ -609,6 +606,8 @@ fn gemini_says(message: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use voxbridge_gemini::reconnect::UNREACHABLE_AFTER;
+
     use super::*;
 
     fn closed(events: &[SttEvent]) -> Vec<(String, f64, f64)> {
@@ -855,6 +854,25 @@ mod tests {
         assert!(!t.mute());
     }
 
+    /// Parole déjà dans la langue d'arrivée, jamais traduite : écrite avec sa
+    /// durée, le retard du texte retiré.
+    #[test]
+    fn speech_left_as_heard_keeps_its_bounds() {
+        let mut p = Pairing::default();
+        let fragments = [
+            (11.0, "Nous pouvons reprendre la réunion"),
+            (12.0, " de ce matin sur le budget"),
+            (13.0, " et le calendrier."),
+        ];
+        for (at, text) in fragments {
+            p.heard(text, at);
+            assert!(closed(&p.tick(at)).is_empty());
+        }
+        let out: Vec<SttEvent> = (13..30).flat_map(|at| p.tick(at.into())).collect();
+        let text = fragments.map(|(_, t)| t).concat();
+        assert_eq!(closed(&out), [(text, 8.0, 11.0)]);
+    }
+
     /// Réseau coupé : aucune connexion ne s'ouvre. Une minute de patience.
     #[test]
     fn an_unreachable_gemini_is_mute_after_a_minute() {
@@ -862,14 +880,14 @@ mod tests {
         let mut lost = Unanswered::default();
         lost.ready();
         lost.answered();
-        for attempt in 1..=2 * MUTE_AFTER {
-            lost.lost(attempt, now + Duration::from_secs(attempt.into()));
+        for (attempt, after) in (1..).zip([0, 1, 3, 7, 15, 31, 59]) {
+            lost.lost(attempt, now + Duration::from_secs(after));
+            assert!(!lost.mute());
         }
-        let back = now + Duration::from_secs(1) + UNREACHABLE_AFTER;
-        assert!(!lost.mute(back - Duration::from_secs(1)));
-        assert!(lost.mute(back));
+        lost.lost(8, now + UNREACHABLE_AFTER);
+        assert!(lost.mute());
         lost.ready();
-        assert!(!lost.mute(back));
+        assert!(!lost.mute());
     }
 
     /// Silence depuis longtemps à l'arrêt : le texte arrivé juste avant est

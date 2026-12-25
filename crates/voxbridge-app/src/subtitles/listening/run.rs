@@ -223,8 +223,15 @@ impl Core {
     /// Le moteur s'est arrêté, ou ne répond plus : un modèle de cet
     /// ordinateur prend la suite à l'échantillon `fed`, ses segments numérotés
     /// après les précédents. Erreur : personne ne la prend. Gemini muet que
-    /// personne ne relaie est réessayé.
-    fn replace(&mut self, engine: &mut Engine, trouble: Trouble, fed: usize) -> Result<(), String> {
+    /// personne ne relaie est réessayé. `origin` : début du flux sur l'horloge
+    /// de la séance.
+    fn replace(
+        &mut self,
+        engine: &mut Engine,
+        trouble: Trouble,
+        fed: usize,
+        origin: f64,
+    ) -> Result<(), String> {
         let before = engine.local_kind();
         let relay = self.hearing.next(before).map(|relay| match relay {
             Relay::Best => self.hearing.relay(),
@@ -255,13 +262,35 @@ impl Core {
             }
             Trouble::Stopped(error) => tr!("subtitles_listening.gemini_stopped_takes_over"),
         };
-        *engine = next;
-        self.engine_from = fed;
-        self.id_base = self.next_id;
+        self.take_over(engine, next, fed, origin);
         self.relayed(said);
         self.ready(engine);
         self.engine_started(engine, &mut Vec::new());
         Ok(())
+    }
+
+    /// `next` prend la place de `engine` à l'échantillon `fed`, une fois
+    /// donné ce que celui-ci avait à l'écran.
+    fn take_over(&mut self, engine: &mut Engine, next: Engine, fed: usize, origin: f64) {
+        let last = std::mem::replace(engine, next).give_back();
+        self.deliver(last, origin);
+        self.engine_from = fed;
+        self.id_base = self.next_id;
+    }
+
+    /// Donne aux abonnés ce que le moteur a rendu ; son erreur, s'il s'est
+    /// arrêté.
+    fn deliver(&mut self, events: Vec<SttEvent>, origin: f64) -> Option<String> {
+        let (events, failed) = self.shifted(events);
+        let lane = self.lane.is_some();
+        let (text, heard) = self.route(events, lane);
+        for (_, tap) in &self.taps {
+            tap.heard(&heard, origin);
+        }
+        if let Some(lane) = &mut self.lane {
+            lane.write(text, origin, self.links.t0.elapsed().as_secs_f64());
+        }
+        failed
     }
 
     /// Un modèle de cet ordinateur a pris la suite : pourquoi.
@@ -377,7 +406,6 @@ impl Core {
     }
 
     /// Un abonné arrive, le moteur tournant ; `fed` : son déjà écouté.
-    #[allow(clippy::too_many_arguments)]
     fn join(
         &mut self,
         (who, subscriber): (Who, Subscriber),
@@ -561,7 +589,6 @@ impl Core {
                 lane.listen(engine.local(), self.engine_from, &mut out);
             }
             out.extend(engine.poll(sound.position()));
-            let (out, failed) = self.shifted(out);
             // La Conversation partie (ici ou ailleurs) : ses phrases
             // inachevées passent au flux.
             let conversation = self.conversation_now();
@@ -569,20 +596,12 @@ impl Core {
                 self.owners.left(Writer::Conversation);
             }
             self.conversation = conversation;
-            let lane = self.lane.is_some();
-            let (lane_text, heard) = self.route(out, lane);
-            for (_, tap) in &self.taps {
-                tap.heard(&heard, origin);
-            }
-            if let Some(lane) = &mut self.lane {
-                lane.write(lane_text, origin, self.links.t0.elapsed().as_secs_f64());
-            }
-            let trouble = match failed {
+            let trouble = match self.deliver(out, origin) {
                 Some(error) => Some(Trouble::Stopped(error)),
                 None => (engine.mute() && !self.relay_failed).then_some(Trouble::Silent),
             };
             if let Some(trouble) = trouble
-                && let Err(message) = self.replace(&mut engine, trouble, sound.fed)
+                && let Err(message) = self.replace(&mut engine, trouble, sound.fed, origin)
             {
                 return self.fail(message);
             }
@@ -642,6 +661,70 @@ mod tests {
         // Langues différentes, ou l'une automatique : détection.
         assert!(settings(&[lane("fr-FR"), tap("en")]).unwrap().0.is_auto());
         assert!(settings(&[lane("auto"), tap("fr")]).unwrap().0.is_auto());
+    }
+
+    /// Gemini ne répond plus au milieu d'une phrase : elle est donnée avec ses
+    /// bornes avant que le relais, numéroté après elle, commence.
+    #[test]
+    fn a_sentence_on_screen_is_given_before_the_relay() {
+        use voxbridge_gemini::stt::TranscribeConfig;
+        use voxbridge_gemini::turns::GeminiTurns;
+        use voxbridge_sherpa::stt::SUBTITLE_LIMITS;
+        let engine = |events: Vec<SttEvent>| {
+            let (tx, rx) = mpsc::channel();
+            let config = TranscribeConfig {
+                model: String::new(),
+                languages: Vec::new(),
+                smart: false,
+                vocabulary: Vec::new(),
+            };
+            for event in events {
+                tx.send(event).unwrap();
+            }
+            // Sans tour, il n'ouvre aucune connexion.
+            let turns = GeminiTurns::spawn(String::new(), config, tx, Arc::new(|| {})).unwrap();
+            Engine::Turns { turns, rx, sent: 0 }
+        };
+        let hearing = || {
+            let (source, lang) = (crate::subtitles::Source::Mic(None), Lang::new("fr"));
+            Hearing::local(source, lang, LocalAsr::Cohere, SUBTITLE_LIMITS)
+        };
+        let (_capture, input) = rtrb::RingBuffer::new(1);
+        let (_joins, joins) = mpsc::channel();
+        let (_leaves, leaves) = mpsc::channel();
+        let links = Links {
+            input,
+            captured: Arc::default(),
+            t0: Instant::now(),
+            stop: Arc::default(),
+            joins,
+            leaves,
+            registry: None,
+            id: None,
+            sound: String::new(),
+        };
+        let (tap, heard) = mpsc::channel();
+        let subscriber = Subscriber {
+            hearing: hearing(),
+            kind: Kind::Tap(Tap::new(tap)),
+        };
+        let mut core = Core::new(hearing(), links, (Who::Tap(0), subscriber));
+        (core.id_base, core.next_id, core.engine_from) = (3, 5, 2 * RATE);
+        let mut current = engine(vec![SttEvent::Final {
+            id: 2,
+            text: "Bonjour à tous".into(),
+            start: Some(1.0),
+            end: None,
+            provisional: false,
+        }]);
+        core.take_over(&mut current, engine(Vec::new()), 7 * RATE, 10.0);
+        let given: Vec<TapEvent> = heard.try_iter().collect();
+        assert!(matches!(&given[..], [TapEvent::Heard(heard)] if matches!(
+            &heard[..],
+            [Recognized { event: SttEvent::Final { id: 5, start: Some(s), .. }, .. }]
+                if *s == 13.0
+        )),);
+        assert_eq!((core.id_base, core.engine_from), (6, 7 * RATE));
     }
 
     /// Le moteur en retard : le trou garde sa durée, une seule fois.

@@ -153,7 +153,7 @@ fn missing_with(
 }
 
 /// Traducteur d'une voie : reçoit les événements de la reconnaissance
-/// vocale, rend le français (et les autres événements tels quels).
+/// vocale, rend la traduction (et les autres événements tels quels).
 pub struct LocalTranslator {
     input: Option<Sender<SttEvent>>,
     output: Receiver<SttEvent>,
