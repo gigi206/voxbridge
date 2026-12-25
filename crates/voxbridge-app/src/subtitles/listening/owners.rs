@@ -15,10 +15,10 @@ pub(super) enum Writer {
 }
 
 /// Qui écrit chaque phrase : la Conversation si elle écoute ce son quand la
-/// phrase commence (à son premier événement), sinon le flux. Une phrase garde son écrivain jusqu'à sa
-/// fin ; celles encore en cours d'une page qui s'en va passent à l'autre
-/// (une phrase finie, provisoire en attendant ses voix, reste écrite par
-/// celle qui l'a écrite). Une phrase, un texte.
+/// phrase commence (à son premier événement), sinon le flux. Une phrase garde
+/// son écrivain jusqu'à sa fin ; celles encore en cours d'une page qui s'en va
+/// passent à l'autre (une phrase finie, provisoire en attendant ses voix, reste
+/// écrite par celle qui l'a écrite). Une phrase, un texte.
 #[derive(Debug, Default)]
 pub(super) struct Owners {
     /// Phrases inachevées : leur écrivain, et si elles sont finies

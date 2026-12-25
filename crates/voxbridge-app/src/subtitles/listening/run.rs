@@ -10,12 +10,10 @@ use voxbridge_core::config::{Lang, LocalAsr, SubtitleEngine};
 use voxbridge_core::stt::SttEvent;
 use voxbridge_sherpa::stt::PhraseLimits;
 
-use super::engine::{ENGINE_FINISH, Engine, Hearing, Relay, Trouble, last_events};
+use super::engine::{Engine, Hearing, Relay, Trouble};
 use super::owners::{Owners, Writer, shift};
 use super::registry::Listenings;
-use super::{
-    Kind, Leave, Left, Notify, RATE, Recognized, Subscriber, TICK, Tap, TapEvent, Who, seconds,
-};
+use super::{Kind, Leave, Left, Notify, RATE, Recognized, Subscriber, TICK, Tap, TapEvent, Who};
 use crate::i18n::tr;
 use crate::listen_setup::language;
 use crate::subtitles::SubtitleEvent;
@@ -29,9 +27,6 @@ const GAP_GRACE: Duration = Duration::from_millis(300);
 const CLOCK_SLACK: f64 = 0.1;
 /// Silence ajouté au plus en une fois (processus gelé : retard abandonné).
 const MAX_FILL: usize = RATE * 2;
-/// Son ajouté avant le début détecté d'un tour envoyé à Gemini (en plus du
-/// délai de détection) : mots entiers.
-const TURN_PRE_ROLL: f64 = 0.75;
 
 /// Silence à ajouter pour que le flux (`have` échantillons) rattrape
 /// l'horloge de la séance (`expected`), l'entrée étant muette depuis `quiet`.
@@ -70,6 +65,85 @@ fn settings(wants: &[(Who, Lang, PhraseLimits)]) -> Option<(Lang, PhraseLimits)>
     };
     let limits = wants.iter().map(|w| w.2).min_by_key(|l| l.long)?;
     Some((lang, limits))
+}
+
+/// Son d'une écoute, tenu à l'heure de la séance en attendant le moteur.
+struct Sound {
+    pending: Vec<f32>,
+    /// Dernier son reçu de la capture.
+    last_input: Instant,
+    /// Début du flux sur l'horloge de la séance, une fois connu.
+    origin: Option<f64>,
+    /// Échantillons donnés à l'écoute.
+    fed: usize,
+    /// Perdus par la capture, déjà remplacés par du silence.
+    lost: u64,
+}
+
+impl Sound {
+    fn new(now: Instant) -> Self {
+        Self {
+            pending: Vec::with_capacity(RATE),
+            last_input: now,
+            origin: None,
+            fed: 0,
+            lost: 0,
+        }
+    }
+
+    /// Prend ce que la capture a reçu ; sa crête.
+    fn read(&mut self, input: &mut rtrb::Consumer<f32>, now: Instant) -> f32 {
+        let available = input.slots();
+        if available == 0 {
+            return 0.0;
+        }
+        self.last_input = now;
+        let from = self.pending.len();
+        if let Ok(chunk) = input.read_chunk(available) {
+            self.pending.extend(chunk);
+        }
+        self.pending[from..]
+            .iter()
+            .fold(0.0, |max, sample| max.max(sample.abs()))
+    }
+
+    /// Met du silence à la place du son que la capture a jeté (`overflow`
+    /// échantillons depuis le début) ; vrai la première fois.
+    fn fill_lost(&mut self, overflow: u64) -> bool {
+        let hole = lost_since(&mut self.lost, overflow);
+        self.pending.extend(std::iter::repeat_n(0.0, hole));
+        hole > 0 && hole as u64 == self.lost
+    }
+
+    /// Rattrape l'horloge de la séance (`session`, en secondes) si l'entrée
+    /// est muette ; rend le début du flux, dès le premier son reçu ou une
+    /// entrée muette au départ.
+    fn keep_time(&mut self, session: f64, now: Instant) -> Option<f64> {
+        let quiet = now - self.last_input;
+        if let Some(origin) = self.origin {
+            let expected = (session - origin) * RATE as f64;
+            let due = silence_due(expected, self.fed + self.pending.len(), quiet);
+            self.pending.extend(std::iter::repeat_n(0.0, due));
+        } else if !self.pending.is_empty() || quiet >= GAP_GRACE {
+            let received = self.pending.len() as f64 / RATE as f64;
+            self.origin = Some((session - received).max(0.0));
+        }
+        self.origin
+    }
+
+    /// Donne les blocs complets à `hear` ; le reste attend le passage suivant.
+    fn blocks(&mut self, mut hear: impl FnMut(&[f32])) {
+        let (blocks, _) = self.pending.as_chunks::<BLOCK>();
+        blocks.iter().for_each(|block| hear(block));
+        let heard = blocks.len() * BLOCK;
+        self.pending.drain(..heard);
+        self.fed += heard;
+    }
+
+    /// Durée écoutée, en secondes.
+    fn position(&self) -> f64 {
+        self.fed as f64 / RATE as f64
+    }
 }
 
 /// Ce à quoi le fil d'une écoute est relié.
@@ -430,22 +504,14 @@ impl Core {
             tap.send(TapEvent::Ready);
         }
         self.engine_started(&mut engine, &mut Vec::new());
-        let mut last_input = Instant::now();
-        let mut pending: Vec<f32> = Vec::with_capacity(RATE);
-        let mut origin: Option<f64> = None;
-        // Échantillons donnés à l'écoute.
-        let mut fed = 0usize;
-        // Perdus par la capture, déjà remplacés par du silence.
-        let mut lost = 0u64;
-        // Fin du dernier tour envoyé à Gemini (le suivant ne commence pas avant).
-        let mut turn_end = 0usize;
+        let mut sound = Sound::new(Instant::now());
         // Dernier abonné parti : réponse après la fin.
         let mut last = None;
         while !self.links.stop.load(Ordering::Relaxed) {
             std::thread::sleep(TICK);
             let mut out = Vec::new();
             for joining in self.links.joins.try_iter().collect::<Vec<_>>() {
-                self.join(joining, &mut engine, fed, origin, &mut out);
+                self.join(joining, &mut engine, sound.fed, sound.origin, &mut out);
             }
             for leave in self.links.leaves.try_iter().collect::<Vec<_>>() {
                 if leave.last {
@@ -457,102 +523,44 @@ impl Core {
                     last = Some(leave.left);
                     break;
                 }
-                let left = self.leave(leave.who, &mut engine, origin, &mut out);
+                let left = self.leave(leave.who, &mut engine, sound.origin, &mut out);
                 let _ = leave.left.send(left);
             }
             if last.is_some() {
                 break;
             }
             let now = Instant::now();
-            let available = self.links.input.slots();
-            let mut peak = 0.0f32;
-            if available > 0 {
-                if let Ok(chunk) = self.links.input.read_chunk(available) {
-                    let from = pending.len();
-                    pending.extend(chunk);
-                    peak = pending[from..].iter().fold(0.0, |m, s| m.max(s.abs()));
-                }
-                last_input = now;
-            }
-            let hole = lost_since(
-                &mut lost,
-                self.links.captured.overflow.load(Ordering::Relaxed),
-            );
-            if hole > 0 {
-                // Dit la première fois seulement.
-                if hole as u64 == lost {
-                    self.notice(tr!("subtitles_listening.sound_lost_too_slow").into());
-                }
-                pending.extend(std::iter::repeat_n(0.0, hole));
+            let peak = sound.read(&mut self.links.input, now);
+            let overflow = self.links.captured.overflow.load(Ordering::Relaxed);
+            // Dit la première fois seulement.
+            if sound.fill_lost(overflow) {
+                self.notice(tr!("subtitles_listening.sound_lost_too_slow").into());
             }
             if let Some(lane) = &self.lane {
                 lane.level(peak);
             }
-            let session = self.links.t0.elapsed().as_secs_f64();
-            let at_origin = match origin {
-                Some(origin) => {
-                    let expected = (session - origin) * RATE as f64;
-                    let due = silence_due(expected, fed + pending.len(), now - last_input);
-                    pending.extend(std::iter::repeat_n(0.0, due));
-                    origin
-                }
-                // Début du flux : premier son reçu (ou entrée muette au départ).
-                None if !pending.is_empty() || now - last_input >= GAP_GRACE => {
-                    let at = (session - pending.len() as f64 / RATE as f64).max(0.0);
-                    if let Some(lane) = &self.lane {
-                        lane.set_origin(at);
-                    }
-                    origin = Some(at);
-                    at
-                }
-                None => continue,
+            let started = sound.origin.is_some();
+            let Some(origin) = sound.keep_time(self.links.t0.elapsed().as_secs_f64(), now) else {
+                continue;
             };
-            let blocks = pending.len() / BLOCK;
-            for block in pending.chunks(BLOCK).take(blocks) {
+            if let Some(lane) = self.lane.as_ref().filter(|_| !started) {
+                lane.set_origin(origin);
+            }
+            sound.blocks(|block| {
                 let first = self.lane.as_deref().map_or(0, |l| l.marks().len());
                 if let Some(lane) = &mut self.lane {
                     lane.hear(block);
                 }
-                let marks = self
-                    .lane
-                    .as_deref()
-                    .map_or(&[][..], |l| &l.marks()[first..]);
-                match &mut engine {
-                    Engine::Turns(turns, _) => {
-                        turns.audio(block);
-                        let post_roll = self.lane.as_deref().map_or(0.0, Lane::post_roll);
-                        for &(started, at) in marks {
-                            if started {
-                                let from = at.saturating_sub(seconds(TURN_PRE_ROLL)).max(turn_end);
-                                turns.start(from);
-                            } else {
-                                turn_end = at + seconds(post_roll);
-                                turns.end(turn_end);
-                            }
-                        }
-                    }
-                    Engine::Gemini(stt, _) => stt.audio(block),
-                    Engine::Local(pipeline, _) => out.extend(pipeline.push(block)),
-                    Engine::Translate(translation) => {
-                        translation.audio(block);
-                        for &(started, at) in marks {
-                            translation.speech(started, at as f64 / RATE as f64);
-                        }
-                    }
-                }
-                fed += BLOCK;
-            }
-            pending.drain(..blocks * BLOCK);
+                let (marks, post_roll) = match self.lane.as_deref() {
+                    Some(lane) => (&lane.marks()[first..], lane.post_roll()),
+                    None => (&[][..], 0.0),
+                };
+                out.extend(engine.hear(block, marks, post_roll));
+            });
             if let Some(lane) = &mut self.lane {
                 lane.listen(engine.local(), self.engine_from, &mut out);
             }
-            match &mut engine {
-                Engine::Turns(_, rx) | Engine::Gemini(_, rx) => out.extend(rx.try_iter()),
-                Engine::Translate(translation) => {
-                    out.extend(translation.poll(fed as f64 / RATE as f64));
-                }
-                Engine::Local(..) => {}
-            }
+            out.extend(engine.poll(sound.position()));
             let (out, failed) = self.shifted(out);
             // La Conversation partie (ici ou ailleurs) : ses phrases
             // inachevées passent au flux.
@@ -564,22 +572,22 @@ impl Core {
             let lane = self.lane.is_some();
             let (lane_text, heard) = self.route(out, lane);
             for (_, tap) in &self.taps {
-                tap.heard(&heard, at_origin);
+                tap.heard(&heard, origin);
             }
             if let Some(lane) = &mut self.lane {
-                lane.write(lane_text, at_origin, self.links.t0.elapsed().as_secs_f64());
+                lane.write(lane_text, origin, self.links.t0.elapsed().as_secs_f64());
             }
             let trouble = match failed {
                 Some(error) => Some(Trouble::Stopped(error)),
                 None => (engine.mute() && !self.relay_failed).then_some(Trouble::Silent),
             };
             if let Some(trouble) = trouble
-                && let Err(message) = self.replace(&mut engine, trouble, fed)
+                && let Err(message) = self.replace(&mut engine, trouble, sound.fed)
             {
                 return self.fail(message);
             }
         }
-        self.finish(engine, origin, fed as f64 / RATE as f64);
+        self.finish(engine, sound.origin, sound.position());
         if let Some(left) = last {
             let _ = left.send(Left::Done);
         }
@@ -590,21 +598,13 @@ impl Core {
     fn finish(&mut self, mut engine: Engine, origin: Option<f64>, position: f64) {
         // Gemini : la phrase en cours est demandée d'abord, les deux attentes
         // se recouvrent.
-        match &engine {
-            Engine::Turns(turns, _) => turns.finish(),
-            Engine::Gemini(stt, _) => stt.finish(),
-            Engine::Local(..) | Engine::Translate(_) => {}
-        }
+        engine.ask_the_end();
         if let Some(lane) = &mut self.lane {
             lane.close_voices(origin);
         }
-        let last = match &mut engine {
-            Engine::Local(pipeline, _) => match &self.lane {
-                Some(lane) => lane.voices(self.engine_from, |v| pipeline.finish(v)),
-                None => pipeline.finish(None),
-            },
-            Engine::Translate(translation) => translation.finish(position, ENGINE_FINISH),
-            Engine::Turns(_, rx) | Engine::Gemini(_, rx) => last_events(rx, ENGINE_FINISH),
+        let last = match &self.lane {
+            Some(lane) => lane.voices(self.engine_from, |v| engine.finish(v, position)),
+            None => engine.finish(None, position),
         };
         let (last, _) = self.shifted(last);
         let lane = self.lane.is_some();
@@ -665,5 +665,43 @@ mod tests {
         assert_eq!(silence_due(48_000.0, 16_000, Duration::from_millis(100)), 0);
         // Gel de plusieurs secondes : 2 s au plus d'un coup.
         assert_eq!(silence_due(16_000.0 * 60.0, 0, quiet), MAX_FILL);
+    }
+
+    /// Le son attend par blocs, commence à l'heure de la séance et la suit
+    /// quand l'application se tait.
+    #[test]
+    fn the_sound_starts_on_the_session_clock_and_follows_it() {
+        let start = Instant::now();
+        let mut sound = Sound::new(start);
+        let (mut capture, mut input) = rtrb::RingBuffer::new(RATE);
+        // Rien reçu, depuis peu : le début n'est pas encore connu.
+        assert_eq!(sound.read(&mut input, start), 0.0);
+        assert_eq!(sound.keep_time(5.0, start), None);
+        // Un quart de seconde reçu à 5,25 s : le flux commence à 5 s.
+        for _ in 0..RATE / 4 {
+            capture.push(-0.5).unwrap();
+        }
+        assert_eq!(sound.read(&mut input, start), 0.5);
+        assert_eq!(sound.keep_time(5.25, start), Some(5.0));
+        let mut heard = 0;
+        sound.blocks(|block| heard += block.len());
+        assert_eq!(heard, 2 * BLOCK);
+        assert_eq!((sound.fed, sound.pending.len()), (2 * BLOCK, BLOCK / 2));
+        // Une seconde sans son : du silence, au retard de la capture près.
+        let later = start + Duration::from_secs(1);
+        assert_eq!(sound.keep_time(6.25, later), Some(5.0));
+        let (have, due) = (sound.fed + sound.pending.len(), 1.25 - CLOCK_SLACK);
+        assert!((have as f64 - due * RATE as f64).abs() <= 1.0, "{have}");
+    }
+
+    /// Le son perdu laisse sa durée de silence ; il est dit une seule fois.
+    #[test]
+    fn a_lost_sound_is_told_once() {
+        let mut sound = Sound::new(Instant::now());
+        assert!(!sound.fill_lost(0));
+        assert!(sound.fill_lost(800));
+        assert!(!sound.fill_lost(800));
+        assert!(!sound.fill_lost(1_000));
+        assert_eq!(sound.pending.len(), 1_000);
     }
 }

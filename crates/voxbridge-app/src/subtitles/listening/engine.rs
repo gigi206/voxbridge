@@ -8,17 +8,20 @@ use voxbridge_core::stt::SttEvent;
 use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_gemini::turns::GeminiTurns;
 use voxbridge_sherpa::asr::{self, AsrModel, CohereWorker, Nemotron, Vad};
-use voxbridge_sherpa::stt::{self as local, LocalSubtitles, PhraseLimits, SubtitleModels};
+use voxbridge_sherpa::stt::{self as local, LocalSubtitles, PhraseLimits, SubtitleModels, Voices};
 
-use super::Notify;
+use super::{Notify, RATE, seconds};
 use crate::i18n::{self, tr};
 use crate::listen_setup::{gemini_languages, installed, language};
 use crate::subtitles::Source;
 use crate::subtitles::local_translation;
 use crate::subtitles::translated::Translation;
 
+/// Son ajouté avant le début détecté d'un tour envoyé à Gemini (en plus du
+/// délai de détection) : mots entiers.
+const TURN_PRE_ROLL: f64 = 0.75;
 /// Attente des derniers textes de Gemini à l'arrêt (le moteur en prend 3).
-pub(super) const ENGINE_FINISH: Duration = Duration::from_secs(4);
+const ENGINE_FINISH: Duration = Duration::from_secs(4);
 
 /// Ce qu'une écoute entend, et avec quoi.
 #[derive(Clone)]
@@ -74,7 +77,7 @@ impl Hearing {
         let (tx, rx) = mpsc::channel();
         if installed(AsrModel::Silero).is_ok() {
             let turns = GeminiTurns::spawn(key, config, tx, notify).map_err(|e| e.to_string())?;
-            return Ok(Engine::Turns(turns, rx));
+            return Ok(Engine::Turns { turns, rx, sent: 0 });
         }
         notices.push(tr!("subtitles_listening.no_silero_detector").into());
         GeminiStt::spawn(key, config, Mode::Subtitles, tx, notify)
@@ -190,8 +193,13 @@ fn subtitle_vad() -> Result<Vad, String> {
 
 /// Moteur d'une écoute.
 pub(super) enum Engine {
-    /// Tours découpés par Silero.
-    Turns(GeminiTurns, mpsc::Receiver<SttEvent>),
+    /// Tours découpés par Silero ; `sent` : fin du dernier envoyé (le
+    /// suivant ne commence pas avant).
+    Turns {
+        turns: GeminiTurns,
+        rx: mpsc::Receiver<SttEvent>,
+        sent: usize,
+    },
     /// Découpage par Gemini (Silero absent).
     Gemini(GeminiStt, mpsc::Receiver<SttEvent>),
     Local(Box<LocalSubtitles>, LocalAsr),
@@ -202,7 +210,7 @@ pub(super) enum Engine {
 impl Engine {
     pub(super) fn name(&self) -> &'static str {
         match self {
-            Engine::Turns(..) | Engine::Gemini(..) => "Gemini",
+            Engine::Turns { .. } | Engine::Gemini(..) => "Gemini",
             Engine::Translate(_) => tr!("subtitles_listening.gemini_translation"),
             Engine::Local(_, asr) => asr.name(),
         }
@@ -219,7 +227,7 @@ impl Engine {
     /// Gemini accepte les connexions et ne répond plus.
     pub(super) fn mute(&self) -> bool {
         match self {
-            Engine::Turns(turns, _) => turns.mute(),
+            Engine::Turns { turns, .. } => turns.mute(),
             Engine::Translate(translation) => translation.mute(),
             Engine::Gemini(..) | Engine::Local(..) => false,
         }
@@ -231,11 +239,77 @@ impl Engine {
             _ => None,
         }
     }
+
+    /// Écoute un bloc ; `marks` : débuts et fins de parole qu'il a révélés
+    /// (positions dans l'écoute) ; `post_roll` : son gardé après une fin.
+    /// Rend ce qu'un moteur local en tire aussitôt.
+    pub(super) fn hear(
+        &mut self,
+        block: &[f32],
+        marks: &[(bool, usize)],
+        post_roll: f64,
+    ) -> Vec<SttEvent> {
+        match self {
+            Engine::Turns { turns, sent, .. } => {
+                turns.audio(block);
+                for &(started, at) in marks {
+                    if started {
+                        turns.start(turn_start(at, *sent));
+                    } else {
+                        *sent = at + seconds(post_roll);
+                        turns.end(*sent);
+                    }
+                }
+            }
+            Engine::Gemini(stt, _) => stt.audio(block),
+            Engine::Local(pipeline, _) => return pipeline.push(block),
+            Engine::Translate(translation) => {
+                translation.audio(block);
+                for &(started, at) in marks {
+                    translation.speech(started, at as f64 / RATE as f64);
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Ce que Gemini a rendu depuis, `position` secondes étant écoutées.
+    pub(super) fn poll(&mut self, position: f64) -> Vec<SttEvent> {
+        match self {
+            Engine::Turns { rx, .. } | Engine::Gemini(_, rx) => rx.try_iter().collect(),
+            Engine::Translate(translation) => translation.poll(position),
+            Engine::Local(..) => Vec::new(),
+        }
+    }
+
+    /// Demande la phrase en cours à Gemini, sans l'attendre.
+    pub(super) fn ask_the_end(&self) {
+        match self {
+            Engine::Turns { turns, .. } => turns.finish(),
+            Engine::Gemini(stt, _) => stt.finish(),
+            Engine::Local(..) | Engine::Translate(_) => {}
+        }
+    }
+
+    /// Les derniers textes, attendus ; `voices` : les coupes par voix.
+    pub(super) fn finish(&mut self, voices: Option<&Voices>, position: f64) -> Vec<SttEvent> {
+        match self {
+            Engine::Local(pipeline, _) => pipeline.finish(voices),
+            Engine::Translate(translation) => translation.finish(position, ENGINE_FINISH),
+            Engine::Turns { rx, .. } | Engine::Gemini(_, rx) => last_events(rx, ENGINE_FINISH),
+        }
+    }
+}
+
+/// Début d'un tour dont la parole commence à `at` : un peu avant, mais pas
+/// dans le tour déjà envoyé jusqu'à `sent`.
+fn turn_start(at: usize, sent: usize) -> usize {
+    at.saturating_sub(seconds(TURN_PRE_ROLL)).max(sent)
 }
 
 /// Derniers événements d'un moteur prié de finir : jusqu'à la fermeture de
 /// son canal, au plus `limit`.
-pub(super) fn last_events(rx: &mpsc::Receiver<SttEvent>, limit: Duration) -> Vec<SttEvent> {
+fn last_events(rx: &mpsc::Receiver<SttEvent>, limit: Duration) -> Vec<SttEvent> {
     let deadline = Instant::now() + limit;
     std::iter::from_fn(|| {
         rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -270,5 +344,21 @@ mod tests {
         assert_eq!(hearing(SubtitleEngine::Gemini, false).next(None), None);
         let cohere = hearing(SubtitleEngine::Cohere, true);
         assert_eq!(cohere.next(Some(LocalAsr::Cohere)), None);
+    }
+
+    /// Un tour part un peu avant la parole, sans reprendre le précédent.
+    #[test]
+    fn a_turn_starts_before_its_speech_but_after_the_previous_turn() {
+        let second = RATE;
+        assert_eq!(
+            turn_start(10 * second, 0),
+            10 * second - seconds(TURN_PRE_ROLL)
+        );
+        assert_eq!(
+            turn_start(10 * second, 10 * second - 100),
+            10 * second - 100
+        );
+        // Parole dès le début de l'écoute.
+        assert_eq!(turn_start(100, 0), 0);
     }
 }
