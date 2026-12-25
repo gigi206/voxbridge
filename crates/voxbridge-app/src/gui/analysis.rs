@@ -20,7 +20,7 @@ use voxbridge_sherpa::asr::AsrModel;
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::chain::Need;
-use super::conversation_page::{CARD, Place};
+use super::conversation_page::Place;
 use super::file_list::FileList;
 use super::keep::Then;
 use super::local_models::LocalModel;
@@ -680,16 +680,10 @@ impl VoxApp {
             return;
         }
         ui.add_space(14.0);
-        egui::Frame::new()
-            .fill(pal().surface)
-            .stroke(egui::Stroke::new(1.0, pal().border))
-            .corner_radius(egui::CornerRadius::same(12))
-            .inner_margin(CARD)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.recap_row(ui, ctx);
-                self.recap_answers(ui);
-            });
+        kit::card(ui, |ui| {
+            self.recap_row(ui, ctx);
+            self.recap_answers(ui);
+        });
     }
 }
 

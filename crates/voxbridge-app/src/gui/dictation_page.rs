@@ -1161,7 +1161,7 @@ fn outcome_view(ui: &mut Ui, o: &Outcome) {
         line.on_hover_text(e);
     }
     let mut before = |label: String| {
-        ui.add(egui::Label::new(RichText::new(label).font(regular(12.8)).color(p.faint)).wrap());
+        kit::hint(ui, &label);
     };
     if let CorrectionResult::Applied { raw, .. } = &o.correction {
         before(tr!("dictation_page.before_correction"));

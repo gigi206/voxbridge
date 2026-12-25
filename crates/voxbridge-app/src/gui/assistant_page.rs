@@ -3,7 +3,7 @@
 //! session, ce qu'il a produit (réponses, fiches, résumés et questions).
 //! Logique : [`super::assistant`] et [`super::recap`].
 
-use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Stroke, Ui, vec2};
+use eframe::egui::{self, Align, Layout, RichText, Ui, vec2};
 use voxbridge_core::assistant::CardKind;
 use voxbridge_core::calibration::{self, MAX_THRESHOLD, MIN_THRESHOLD};
 use voxbridge_core::catalog::{Activity, Availability, EngineId, Slot};
@@ -14,7 +14,7 @@ use voxbridge_core::transcript::clock;
 use super::VoxApp;
 use super::assistant::{Applied, Tuning};
 use super::chain::{ChainState, Need, Part, Tile, TileKind};
-use super::conversation_page::{CARD, Place};
+use super::conversation_page::Place;
 use super::subtitles::Phase;
 use super::text_models::TrialOutcome;
 use crate::dictation::launcher;
@@ -310,7 +310,7 @@ impl VoxApp {
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     ui.spinner();
-                    faint(ui, tr!("assistant_page.trying"));
+                    kit::hint(ui, tr!("assistant_page.trying"));
                 });
             }
             Some(TrialOutcome::Failed(e)) => note(ui, &e, p.warn),
@@ -475,7 +475,7 @@ impl VoxApp {
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     ui.spinner();
-                    faint(ui, &tr!("assistant_page.tuning_test_sentences"));
+                    kit::hint(ui, &tr!("assistant_page.tuning_test_sentences"));
                     stop = kit::button(ui, "", tr!("common.stop"), Button::Quiet, true).clicked();
                 });
                 if stop {
@@ -659,125 +659,114 @@ impl VoxApp {
         // Noms comme dans la conversation : ceux donnés aux voix, « Vous ».
         let transcript = self.seance.transcript();
         let names = move |name: &str| recap::shown_name(&lock_transcript(&transcript), name, true);
-        egui::Frame::new()
-            .fill(p.surface)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(CARD)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(tr!("common.assistant"))
-                            .font(semibold(16.0))
-                            .color(p.text),
-                    );
-                    let launched = self.assistant.launched();
-                    let state = if self.assistant.starting()
-                        || (launched && !view.running && view.error.is_none())
-                    {
-                        tr!("assistant_page.starting")
-                    } else if launched && view.running {
-                        tr!("assistant_page.running")
-                    } else if launched {
-                        tr!("assistant_page.failed")
-                    } else if view.given.is_empty() && view.cards.is_empty() {
-                        // Pas lancé de la session.
-                        tr!("assistant_page.off_3")
-                    } else {
-                        tr!("assistant_page.stopped")
-                    };
-                    ui.label(RichText::new(state).font(regular(12.8)).color(p.faint));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if launched || self.assistant.starting() {
-                            let stop = kit::button(
-                                ui,
-                                icons::STOP,
-                                tr!("common.stop"),
-                                Button::Quiet,
-                                true,
-                            )
-                            .on_hover_text(tr!(
-                                "assistant_page.stops_the_assistant_only_the_session"
-                            ));
-                            if stop.clicked() {
-                                self.assistant.request_stop();
-                            }
-                        } else if self.assistant_reads()
-                            && (self.cfg.assistant.solicited || self.cfg.assistant.auto)
-                        {
-                            let ready = self.assistant_ready();
-                            let start = kit::button(
-                                ui,
-                                icons::PLAY,
-                                tr!("assistant_page.start"),
-                                Button::Quiet,
-                                ready,
-                            )
-                            .on_hover_text(tr!(
-                                "assistant_page.reads_the_current_session_conversation"
-                            ));
-                            if start.clicked() {
-                                self.start_assistant();
-                            }
-                        }
-                    });
-                });
-                for e in self.assistant.errors() {
-                    ui.add_space(6.0);
-                    kit::callout(ui, p.warn, &e);
-                }
-                for n in &view.notices {
-                    ui.add_space(6.0);
-                    kit::hint(ui, n);
-                }
-                // Pas lancé pendant la séance : ses modes, et pourquoi il
-                // ne peut pas démarrer.
-                if self.assistant_reads() && !launched_now(&self.assistant) {
-                    self.assistant_modes(ui);
-                }
-                ui.add_space(8.0);
-                let mut below = kit::Fill::new(ui, "sous_les_reponses");
-                let room = fill.map_or(480.0, |place| {
-                    let margin = f32::from(CARD.bottom) + place.margin();
-                    below.room(ui, margin)
-                });
-                let top = ui.cursor().top();
+        kit::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr!("common.assistant"))
+                        .font(semibold(16.0))
+                        .color(p.text),
+                );
                 let launched = self.assistant.launched();
-                egui::ScrollArea::vertical()
-                    .id_salt("assistant_panneau")
-                    .max_height(room.max(LIST_MIN))
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        let a = &self.cfg.assistant;
-                        let (solicited, auto) = (a.solicited, a.auto);
-                        if (launched && solicited) || !view.given.is_empty() {
-                            answers(ui, &view, &names);
+                let state = if self.assistant.starting()
+                    || (launched && !view.running && view.error.is_none())
+                {
+                    tr!("assistant_page.starting")
+                } else if launched && view.running {
+                    tr!("assistant_page.running")
+                } else if launched {
+                    tr!("assistant_page.failed")
+                } else if view.given.is_empty() && view.cards.is_empty() {
+                    // Pas lancé de la session.
+                    tr!("assistant_page.off_3")
+                } else {
+                    tr!("assistant_page.stopped")
+                };
+                ui.label(RichText::new(state).font(regular(12.8)).color(p.faint));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if launched || self.assistant.starting() {
+                        let stop =
+                            kit::button(ui, icons::STOP, tr!("common.stop"), Button::Quiet, true)
+                                .on_hover_text(tr!(
+                                    "assistant_page.stops_the_assistant_only_the_session"
+                                ));
+                        if stop.clicked() {
+                            self.assistant.request_stop();
                         }
-                        if (launched && auto) || !view.cards.is_empty() {
-                            cards(ui, &view, &names);
+                    } else if self.assistant_reads()
+                        && (self.cfg.assistant.solicited || self.cfg.assistant.auto)
+                    {
+                        let ready = self.assistant_ready();
+                        let start = kit::button(
+                            ui,
+                            icons::PLAY,
+                            tr!("assistant_page.start"),
+                            Button::Quiet,
+                            ready,
+                        )
+                        .on_hover_text(tr!(
+                            "assistant_page.reads_the_current_session_conversation"
+                        ));
+                        if start.clicked() {
+                            self.start_assistant();
                         }
-                        self.recap_answers(ui);
-                        if let Some((model, today)) = &view.calls {
-                            ui.add_space(8.0);
-                            let text = if *today > 1 {
-                                tr!("assistant_page.calls_today_to")
-                            } else {
-                                tr!("assistant_page.call_today_to")
-                            };
-                            faint(ui, &text);
-                        }
-                    });
-                // Dans la fenêtre, le cadre va jusqu'en bas, la question avec.
-                if fill == Some(Place::Window) {
-                    let list = ui.cursor().top() - top - ui.spacing().item_spacing.y;
-                    ui.add_space((room - list).max(0.0));
-                }
-                below.listed(ui);
-                ui.add_space(10.0);
-                self.recap_row(ui, ctx);
-                below.done(ui);
+                    }
+                });
             });
+            for e in self.assistant.errors() {
+                ui.add_space(6.0);
+                kit::callout(ui, p.warn, &e);
+            }
+            for n in &view.notices {
+                ui.add_space(6.0);
+                kit::hint(ui, n);
+            }
+            // Pas lancé pendant la séance : ses modes, et pourquoi il
+            // ne peut pas démarrer.
+            if self.assistant_reads() && !launched_now(&self.assistant) {
+                self.assistant_modes(ui);
+            }
+            ui.add_space(8.0);
+            let mut below = kit::Fill::new(ui, "sous_les_reponses");
+            let room = fill.map_or(480.0, |place| {
+                let margin = f32::from(kit::CARD.bottom) + place.margin();
+                below.room(ui, margin)
+            });
+            let top = ui.cursor().top();
+            let launched = self.assistant.launched();
+            egui::ScrollArea::vertical()
+                .id_salt("assistant_panneau")
+                .max_height(room.max(LIST_MIN))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let a = &self.cfg.assistant;
+                    let (solicited, auto) = (a.solicited, a.auto);
+                    if (launched && solicited) || !view.given.is_empty() {
+                        answers(ui, &view, &names);
+                    }
+                    if (launched && auto) || !view.cards.is_empty() {
+                        cards(ui, &view, &names);
+                    }
+                    self.recap_answers(ui);
+                    if let Some((model, today)) = &view.calls {
+                        ui.add_space(8.0);
+                        let text = if *today > 1 {
+                            tr!("assistant_page.calls_today_to")
+                        } else {
+                            tr!("assistant_page.call_today_to")
+                        };
+                        kit::hint(ui, &text);
+                    }
+                });
+            // Dans la fenêtre, le cadre va jusqu'en bas, la question avec.
+            if fill == Some(Place::Window) {
+                let list = ui.cursor().top() - top - ui.spacing().item_spacing.y;
+                ui.add_space((room - list).max(0.0));
+            }
+            below.listed(ui);
+            ui.add_space(10.0);
+            self.recap_row(ui, ctx);
+            below.done(ui);
+        });
     }
 
     /// Pendant la session, l'assistant pas lancé : ses deux modes, et ce
@@ -1009,7 +998,7 @@ impl VoxApp {
                         None => {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                faint(ui, tr!("assistant_page.answer_coming"));
+                                kit::hint(ui, tr!("assistant_page.answer_coming"));
                             });
                         }
                         Some(Err(e)) => kit::callout(ui, p.warn, e),
@@ -1020,7 +1009,7 @@ impl VoxApp {
             }
         }
         ui.add_space(6.0);
-        faint(ui, tr!("assistant_page.the_model_can_be_wrong_a"));
+        kit::hint(ui, tr!("assistant_page.the_model_can_be_wrong_a"));
         if let Some(i) = closed {
             self.subtitles.recap.exchanges.remove(i);
         }
@@ -1120,10 +1109,6 @@ fn section(ui: &mut Ui, title: &str) {
     ui.add_space(4.0);
 }
 
-fn faint(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).font(regular(12.5)).color(pal().faint)).wrap());
-}
-
 /// Réponses « à dire » : celle qui s'écrit, puis les dernières données.
 fn answers(
     ui: &mut Ui,
@@ -1142,7 +1127,7 @@ fn answers(
         ui.add_space(6.0);
     }
     if view.given.is_empty() {
-        faint(ui, tr!("assistant_page.ask_at_the_top_or_the"));
+        kit::hint(ui, tr!("assistant_page.ask_at_the_top_or_the"));
     }
     for (i, given) in view.given.iter().enumerate().rev().take(SHOWN) {
         // Temps écoulé, comme la conversation et le résumé.
@@ -1206,7 +1191,7 @@ fn cards(
         kit::hint(ui, &tr!("assistant_page.last_request_failed"));
     }
     if let Some(t) = &view.triage {
-        faint(
+        kit::hint(
             ui,
             &tr!(
                 "assistant_page.triage_lines_kept_dropped",
@@ -1215,14 +1200,14 @@ fn cards(
             ),
         );
         if let Some(server) = &t.server {
-            faint(ui, server);
+            kit::hint(ui, server);
         }
         if let Some(e) = &t.error {
             kit::hint(ui, &tr!("assistant_page.last_triage_incident"));
         }
     }
     if view.cards.is_empty() {
-        faint(ui, tr!("assistant_page.cards_arrive_when_a_line_calls"));
+        kit::hint(ui, tr!("assistant_page.cards_arrive_when_a_line_calls"));
     }
     for card in view.cards.iter().rev().take(SHOWN) {
         ui.add_space(6.0);

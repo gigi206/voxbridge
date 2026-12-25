@@ -88,6 +88,24 @@ pub fn section_head(
     });
 }
 
+/// Marge d'une carte ([`card`]).
+pub const CARD: Margin = Margin::symmetric(18, 14);
+
+/// Carte : surface bordée, sur toute la largeur.
+pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = pal();
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(CARD)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
 /// Groupe de réglages : surface bordée, lignes séparées par [`divider`].
 pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal();
@@ -735,6 +753,19 @@ pub fn list_look(ui: &mut Ui) {
     let v = ui.visuals_mut();
     v.selection.bg_fill = mix(p.surface, p.hover, 0.85);
     v.selection.stroke = Stroke::new(1.0, p.text);
+}
+
+/// Jauge d'un son, de −60 dBFS (rien) à 0 dBFS (plein).
+pub fn level_meter(ui: &mut Ui, db: f32, width: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
+    let round = CornerRadius::same(3);
+    ui.painter().rect_filled(rect, round, pal().well);
+    let fraction = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+    if fraction > 0.0 {
+        let mut fill = rect;
+        fill.set_width(rect.width() * fraction);
+        ui.painter().rect_filled(fill, round, color);
+    }
 }
 
 /// Intertitre d'une liste (« Sur cet ordinateur », « En ligne »).

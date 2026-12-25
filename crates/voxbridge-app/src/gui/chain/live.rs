@@ -1,6 +1,6 @@
 //! Pendant que la chaîne tourne : phrases en direct, écran, niveaux, coût.
 
-use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
+use eframe::egui::{self, Align, Layout, RichText, Sense, Ui, vec2};
 use voxbridge_core::config::{EngineKind, OnScreen, Side, TranslatedView};
 use voxbridge_core::engine::EngineStatus;
 
@@ -27,41 +27,26 @@ const PRICE_OUTPUT: f64 = 21.0;
 fn level_meters(ui: &mut Ui, levels: Option<(f32, f32)>) {
     let p = pal();
     let (input, output) = levels.unwrap_or((f32::NEG_INFINITY, f32::NEG_INFINITY));
-    egui::Frame::new()
-        .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(18, 14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 10.0;
-            for (label, db, color) in [
-                (tr!("chain.your_voice"), input, p.sub),
-                (tr!("chain.translated_voice"), output, p.text),
-            ] {
-                ui.horizontal(|ui| {
-                    ui.allocate_ui_with_layout(
-                        vec2(130.0, 18.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.set_min_width(130.0);
-                            ui.label(RichText::new(label).font(regular(13.5)).color(p.sub));
-                        },
-                    );
-                    let width = ui.available_width().min(360.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
-                    let painter = ui.painter();
-                    painter.rect_filled(rect, CornerRadius::same(3), p.well);
-                    // De −60 dBFS (rien) à 0 dBFS (plein).
-                    let fraction = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-                    if fraction > 0.0 {
-                        let mut fill = rect;
-                        fill.set_width(rect.width() * fraction);
-                        painter.rect_filled(fill, CornerRadius::same(3), color);
-                    }
-                });
-            }
-        });
+    kit::card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 10.0;
+        for (label, db, color) in [
+            (tr!("chain.your_voice"), input, p.sub),
+            (tr!("chain.translated_voice"), output, p.text),
+        ] {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(130.0, 18.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(130.0);
+                        ui.label(RichText::new(label).font(regular(13.5)).color(p.sub));
+                    },
+                );
+                let width = ui.available_width().min(360.0);
+                kit::level_meter(ui, db, width, color);
+            });
+        }
+    });
 }
 
 impl VoxApp {
@@ -240,30 +225,24 @@ impl VoxApp {
             let t = lock_transcript(&t);
             history_of(&t, &[flow_text::track(side)], None, TranslatedView::Both, p)
         };
-        egui::Frame::new()
-            .fill(p.surface)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(18, 14))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if h.lines.is_empty() && h.partials.is_empty() {
-                    ui.add(
-                        egui::Label::new(RichText::new(empty).font(regular(13.5)).color(p.faint))
-                            .wrap(),
-                    );
-                    return;
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("appli_en_direct")
-                    .max_height(320.0)
-                    .stick_to_bottom(true)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        history_lines(ui, &h, TranslatedView::Both, false);
-                    });
-            });
+        kit::card(ui, |ui| {
+            if h.lines.is_empty() && h.partials.is_empty() {
+                ui.add(
+                    egui::Label::new(RichText::new(empty).font(regular(13.5)).color(p.faint))
+                        .wrap(),
+                );
+                return;
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("appli_en_direct")
+                .max_height(320.0)
+                .stick_to_bottom(true)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    history_lines(ui, &h, TranslatedView::Both, false);
+                });
+        });
     }
 
     /// Coût estimé de la séance avec l'interprète en ligne.

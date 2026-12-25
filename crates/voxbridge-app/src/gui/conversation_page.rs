@@ -55,9 +55,6 @@ impl Place {
     }
 }
 
-/// Marges intérieures des deux cadres de la séance.
-pub(super) const CARD: Margin = Margin::symmetric(18, 14);
-
 impl VoxApp {
     /// La page entière.
     pub(super) fn conversation_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -267,39 +264,33 @@ impl VoxApp {
         let voices = self.subtitles.voice_views(&self.seance);
         let view = self.cfg.subtitles.translated_view;
         let history = self.subtitles.history(&self.seance, view, p);
-        egui::Frame::new()
-            .fill(p.surface)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(CARD)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.live_header(ui, phase, history.translated, place);
-                if phase != Phase::Idle {
-                    ui.add_space(6.0);
-                    ui.scope(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for v in &voices {
-                            self.voice_row(ui, v);
-                        }
-                    });
-                }
-                self.speaker_names_row(ui);
-                ui.add_space(8.0);
-                // Page d'une fenêtre basse, conversation en cours : les
-                // phrases vont jusqu'en bas, « Enregistrer » s'atteint en
-                // défilant. À l'arrêt, il reste en vue.
-                let short =
-                    place == Place::Page && phase != Phase::Idle && super::short_window(ui.ctx());
-                let mut fill = kit::Fill::new(ui, "sous_les_phrases").covering(short);
-                let below = if short { 0.0 } else { place.margin() };
-                let room = fill.room(ui, f32::from(CARD.bottom) + below);
-                self.history_list(ui, &history, room, place);
-                fill.listed(ui);
-                ui.add_space(10.0);
-                self.save_row(ui, phase, &history);
-                fill.done(ui);
-            });
+        kit::card(ui, |ui| {
+            self.live_header(ui, phase, history.translated, place);
+            if phase != Phase::Idle {
+                ui.add_space(6.0);
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for v in &voices {
+                        self.voice_row(ui, v);
+                    }
+                });
+            }
+            self.speaker_names_row(ui);
+            ui.add_space(8.0);
+            // Page d'une fenêtre basse, conversation en cours : les
+            // phrases vont jusqu'en bas, « Enregistrer » s'atteint en
+            // défilant. À l'arrêt, il reste en vue.
+            let short =
+                place == Place::Page && phase != Phase::Idle && super::short_window(ui.ctx());
+            let mut fill = kit::Fill::new(ui, "sous_les_phrases").covering(short);
+            let below = if short { 0.0 } else { place.margin() };
+            let room = fill.room(ui, f32::from(kit::CARD.bottom) + below);
+            self.history_list(ui, &history, room, place);
+            fill.listed(ui);
+            ui.add_space(10.0);
+            self.save_row(ui, phase, &history);
+            fill.done(ui);
+        });
     }
 
     /// La Conversation a écrit dans la séance (sinon, seules des
@@ -435,7 +426,7 @@ impl VoxApp {
                     (None, None) => (tr!("conversation_page.loading").to_owned(), p.warn),
                 };
                 if let Some(db) = v.db.filter(|_| v.failed.is_none()) {
-                    mini_meter(ui, db);
+                    kit::level_meter(ui, db, 90.0, p.local);
                     ui.add_space(4.0);
                 }
                 ui.label(RichText::new(text).font(regular(12.8)).color(tone));
@@ -574,7 +565,7 @@ impl VoxApp {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         if h.before > 0 {
-                            faint(
+                            kit::hint(
                                 ui,
                                 &tr!(
                                     "conversation_page.older_sentences_in_the_saved_file",
@@ -583,7 +574,7 @@ impl VoxApp {
                             );
                         }
                         if h.lines.is_empty() && h.partials.is_empty() {
-                            faint(
+                            kit::hint(
                                 ui,
                                 tr!("conversation_page.sentences_are_written_here_as_the"),
                             );
@@ -591,7 +582,7 @@ impl VoxApp {
                         history_lines(ui, h, view, to_place && !to_end);
                         let after = h.total - h.before - h.lines.len();
                         if after > 0 {
-                            faint(ui, &tr!("conversation_page.more_recent_sentences"));
+                            kit::hint(ui, &tr!("conversation_page.more_recent_sentences"));
                         }
                         if to_end {
                             ui.scroll_to_cursor(Some(Align::BOTTOM));
@@ -1142,24 +1133,6 @@ impl VoxApp {
 /// Liste qui s'ouvre sous un bouton.
 pub(super) fn popup_under(resp: &egui::Response, add: impl FnOnce(&mut Ui)) {
     kit::popup(resp, egui::RectAlign::BOTTOM_START, POPUP_WIDTH, add);
-}
-
-/// Jauge du son d'une voie, en petit (−60 à 0 dBFS).
-fn mini_meter(ui: &mut Ui, db: f32) {
-    let p = pal();
-    let (r, _) = ui.allocate_exact_size(vec2(90.0, 6.0), Sense::hover());
-    ui.painter().rect_filled(r, CornerRadius::same(3), p.well);
-    let fraction = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-    if fraction > 0.0 {
-        let mut fill = r;
-        fill.set_width(r.width() * fraction);
-        ui.painter()
-            .rect_filled(fill, CornerRadius::same(3), p.local);
-    }
-}
-
-fn faint(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).font(regular(12.8)).color(pal().faint)).wrap());
 }
 
 /// Phrases d'un historique, le nom de la voix quand elle change (ou après
