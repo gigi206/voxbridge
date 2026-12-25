@@ -141,6 +141,17 @@ impl SubtitlesUi {
         self.error.as_deref()
     }
 
+    /// Oublie la séance d'avant, rien ne tournant : résumé, passage cité, et
+    /// ce qu'elle disait d'une voie, d'un démarrage ou de la superposition.
+    fn new_seance(&mut self) {
+        self.recap = RecapUi::default();
+        self.cited = None;
+        self.voices = Vec::new();
+        self.states = Default::default();
+        self.error = None;
+        self.overlay = None;
+    }
+
     /// Passage cité choisi dans une réponse ; `None` : les dernières phrases.
     pub(super) fn cite(&mut self, line: Option<recap::Line>) {
         self.cited = line;
@@ -519,14 +530,7 @@ impl VoxApp {
         self.stop_recording();
         self.seance = Seance::default();
         self.analysis.forget_outcome();
-        let s = &mut self.subtitles;
-        s.recap = RecapUi::default();
-        s.cited = None;
-        // Ce qu'elle disait d'une voie ou d'un démarrage n'est pas de celle-ci.
-        s.voices = Vec::new();
-        s.states = Default::default();
-        s.error = None;
-        s.overlay = None;
+        self.subtitles.new_seance();
         self.assistant.new_seance();
         self.keep.new_seance(saved);
     }
@@ -589,5 +593,25 @@ mod tests {
         // traduction de l'appli doit écrire son texte elle-même.
         s.states[slot(Voice::Them)].failed = Some("plus de son".into());
         assert_eq!(s.listening(), [(Voice::Me, Source::Mic(None))]);
+    }
+
+    /// Un échec de la Conversation n'est pas montré au-dessus du texte de la
+    /// séance suivante (un fichier analysé).
+    #[test]
+    fn a_new_seance_forgets_the_errors_of_the_previous_one() {
+        let mut s = SubtitlesUi {
+            voices: vec![(Voice::Me, Source::Mic(None))],
+            error: Some("aucun micro".into()),
+            overlay: Some("superposition arrêtée".into()),
+            ..SubtitlesUi::default()
+        };
+        s.on_event(SubtitleEvent::Failed {
+            voice: Voice::Me,
+            message: "plus de son".into(),
+        });
+        s.new_seance();
+        assert_eq!((s.start_error(), s.overlay.as_deref()), (None, None));
+        assert!(s.voice_views(&Seance::default()).is_empty());
+        assert!(s.states.iter().all(|state| state.failed.is_none()));
     }
 }
