@@ -436,7 +436,7 @@ impl VoxApp {
             if kit::button(
                 ui,
                 icons::KEY,
-                super::options::add_gemini_label(),
+                super::declared::add_gemini_label(),
                 Button::Primary,
                 true,
             )

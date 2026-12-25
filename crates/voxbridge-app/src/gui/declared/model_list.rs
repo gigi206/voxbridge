@@ -1,0 +1,466 @@
+//! La liste des modèles d'un service : la lire (« Tester et découvrir »), y
+//! chercher, essayer un modèle, en retirer un.
+
+use std::collections::HashMap;
+
+use eframe::egui::{self, Align, Layout, RichText};
+use voxbridge_core::config::{Capability, ServiceConfig, ServiceModel, TriageProtocol};
+
+use crate::gui::VoxApp;
+use crate::gui::job::Job;
+use crate::gui::models_page::line;
+use crate::gui::text_models::fold;
+use crate::i18n::{stopped_unexpectedly, tr};
+use crate::kit::{self, Button};
+use crate::secrets;
+use crate::services::discovery::{self, DISCOVER_MAX, Discovery};
+use crate::theme::{self, pal, regular};
+
+/// Découverte en cours (« Tester et découvrir ») : vide tant qu'elle tourne.
+pub(super) type DiscoverySlot = Job<Result<Discovery, String>>;
+
+/// La clé d'un essai.
+pub(super) enum TrialKey {
+    /// Tapée dans la fenêtre.
+    Typed(String),
+    /// Celle du service enregistré.
+    Of(ServiceConfig),
+    /// Sans clé.
+    Without,
+}
+
+impl TrialKey {
+    /// Peut attendre le trousseau : hors du fil de la fenêtre.
+    fn read(self) -> Result<Option<String>, String> {
+        match self {
+            Self::Typed(key) => Ok(Some(key)),
+            Self::Of(service) => secrets::trial_key(&service),
+            Self::Without => Ok(None),
+        }
+    }
+}
+
+/// Lance une découverte dans son fil. `known` : essais déjà faits, repris.
+pub(super) fn spawn_discovery(
+    protocol: TriageProtocol,
+    base_url: String,
+    key: TrialKey,
+    model: Option<String>,
+    known: Vec<ServiceModel>,
+    ctx: &egui::Context,
+) -> DiscoverySlot {
+    Job::spawn(ctx, move || {
+        let same_key = !matches!(key, TrialKey::Typed(_));
+        let key = key.read()?;
+        let mut result = discovery::discover(protocol, &base_url, key.as_deref(), model.as_deref());
+        if let Ok(d) = &mut result {
+            d.keep_trials(&known, same_key);
+            if d.audio_unread.is_some() {
+                discovery::keep_audio(&mut d.models, &known);
+            }
+        }
+        result
+    })
+}
+
+/// Ce que le modèle sait faire d'après son dernier essai, ou pourquoi il n'a
+/// pas répondu ; sa couleur.
+fn capability_label(m: &ServiceModel) -> (String, egui::Color32) {
+    let p = pal();
+    if m.refused {
+        let text = match m.short_error() {
+            "" => tr!("options.refused_for_this_key"),
+            why => why,
+        };
+        return (text.to_owned(), p.warn);
+    }
+    match m.capability {
+        Capability::Decision => (tr!("options.triage_and_text").into(), p.local),
+        Capability::Text => (tr!("options.text").into(), p.local),
+        Capability::Transcription => (tr!("options.listening").into(), p.local),
+        Capability::Speech => {
+            let text = match m.voices.len() {
+                0 => tr!("options.voice").into(),
+                n => tr!("options.voice_to_choose_from"),
+            };
+            (text, p.local)
+        }
+        Capability::Unknown if !m.error.is_empty() => {
+            (tr!("options.no_answer", m.short_error()), p.warn)
+        }
+        Capability::Unknown => (tr!("options.not_tried").into(), p.faint),
+    }
+}
+
+/// Hauteur d'une ligne de la liste des modèles.
+const MODEL_ROW: f32 = 30.0;
+
+/// Essai d'un modèle en cours : vide tant qu'il tourne.
+type TrialSlot = Job<ServiceModel>;
+
+/// Liste des modèles d'un service : recherche, et essais demandés un par un.
+#[derive(Default)]
+pub(super) struct ModelList {
+    query: String,
+    trials: HashMap<String, TrialSlot>,
+}
+
+impl ModelList {
+    /// Note dans `models` les essais finis ; vrai s'il y en a eu.
+    pub(super) fn collect(&mut self, models: &mut [ServiceModel]) -> bool {
+        let before = self.trials.len();
+        self.trials.retain(|id, slot| {
+            let Some(done) = slot.result() else {
+                return true;
+            };
+            if let Some(m) = models.iter_mut().find(|m| m.id == *id) {
+                *m = done;
+            }
+            false
+        });
+        self.trials.len() < before
+    }
+
+    /// Affiche `models` sur `height` au plus ; renvoie ce qui a été cliqué.
+    /// `brief` : une longue liste ne montre que les modèles déjà essayés, tant
+    /// qu'on ne cherche rien ; ceux-là peuvent en être retirés.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        salt: impl egui::AsIdSalt,
+        models: &[ServiceModel],
+        height: f32,
+        brief: bool,
+    ) -> Option<RowAction> {
+        let p = pal();
+        let long = models.len() > DISCOVER_MAX;
+        let removable = long && brief;
+        if long {
+            let n = models.len();
+            ui.add(
+                theme::field(&mut self.query)
+                    .hint_text(tr!("options.search_among_models"))
+                    .desired_width(ui.available_width().min(360.0)),
+            );
+        } else {
+            self.query.clear();
+        }
+        let shown = matching(models, &self.query, long && brief);
+        if shown.is_empty() {
+            let query = self.query.trim().to_owned();
+            let text = if query.is_empty() {
+                tr!("options.no_model_tried_yet_search_for").to_owned()
+            } else {
+                tr!("options.no_model_matches")
+            };
+            ui.label(RichText::new(text).font(regular(12.8)).color(p.sub));
+            return None;
+        }
+        let mut wanted = None;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical()
+                .id_salt(salt)
+                .max_height(height)
+                // Dans la page qui défile, egui la bornerait à la place encore
+                // visible (deux lignes en bas de fenêtre) : `height` au moins,
+                // réduite au contenu.
+                .min_scrolled_height(height)
+                .auto_shrink([false, true])
+                .show_rows(ui, MODEL_ROW, shown.len(), |ui, rows| {
+                    for m in &shown[rows] {
+                        let trying = self.trials.contains_key(&m.id);
+                        if let Some(action) = model_row(ui, m, trying, removable) {
+                            wanted = Some(action);
+                        }
+                    }
+                });
+        });
+        wanted
+    }
+
+    /// Essaie `m` dans son fil.
+    pub(super) fn start(
+        &mut self,
+        protocol: TriageProtocol,
+        base_url: &str,
+        key: TrialKey,
+        m: ServiceModel,
+        ctx: &egui::Context,
+    ) {
+        let base_url = base_url.trim().to_owned();
+        let id_of = m.id.clone();
+        let failed = ServiceModel {
+            error: stopped_unexpectedly().to_owned(),
+            ..m.clone()
+        };
+        let trial = Job::spawn_or(
+            ctx,
+            move || failed,
+            move || match key.read() {
+                Ok(key) => discovery::try_model(protocol, &base_url, key.as_deref(), &m),
+                Err(error) => ServiceModel { error, ..m },
+            },
+        );
+        self.trials.insert(id_of, trial);
+    }
+}
+
+/// Les modèles d'un service enregistré sans nouvel essai. Un refus valait
+/// pour l'ancienne clé : une nouvelle l'efface.
+pub(super) fn kept_models(models: &[ServiceModel], new_key: bool) -> Vec<ServiceModel> {
+    let mut models = models.to_vec();
+    if new_key {
+        for m in models.iter_mut().filter(|m| m.refused) {
+            m.refused = false;
+            m.error.clear();
+        }
+    }
+    models
+}
+
+/// Modèles dont le nom ou un alias contient chaque mot de `query`, les essayés
+/// d'abord (utilisables, puis en échec) ; `tried_only` : sans recherche, eux
+/// seuls.
+fn matching<'a>(
+    models: &'a [ServiceModel],
+    query: &str,
+    tried_only: bool,
+) -> Vec<&'a ServiceModel> {
+    let query = fold(query);
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut shown: Vec<&ServiceModel> = models
+        .iter()
+        .filter(|m| {
+            if words.is_empty() {
+                return !tried_only || m.tried();
+            }
+            let names = fold(&format!("{} {}", m.id, m.aliases.join(" ")));
+            words.iter().all(|w| names.contains(w))
+        })
+        .collect();
+    shown.sort_by_key(|m| (!m.tried(), !usable(m)));
+    shown
+}
+
+/// Le modèle a répondu au dernier essai.
+pub(super) fn usable(m: &ServiceModel) -> bool {
+    !m.refused && m.capability != Capability::Unknown
+}
+
+/// Clic sur une ligne de la liste des modèles.
+pub(super) enum RowAction {
+    Try(ServiceModel),
+    /// Oublier l'essai : le modèle quitte la liste courte et les choix des
+    /// usages ; une recherche puis « Essayer » le remet.
+    Forget(String),
+}
+
+/// Le modèle tel que listé par le service, sans essai.
+fn forgotten(m: &ServiceModel) -> ServiceModel {
+    ServiceModel {
+        id: m.id.clone(),
+        aliases: m.aliases.clone(),
+        ..ServiceModel::default()
+    }
+}
+
+/// Un modèle : nom, alias, ce qu'il sait faire ou pourquoi il n'a pas répondu
+/// (détail au survol), « Essayer » s'il n'a pas répondu et, `removable`,
+/// « Retirer » s'il a été essayé.
+fn model_row(
+    ui: &mut egui::Ui,
+    m: &ServiceModel,
+    trying: bool,
+    removable: bool,
+) -> Option<RowAction> {
+    let p = pal();
+    let size = egui::vec2(ui.available_width(), MODEL_ROW);
+    let right = Layout::right_to_left(Align::Center);
+    ui.allocate_ui_with_layout(size, right, |ui| {
+        ui.set_min_height(MODEL_ROW);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let mut clicked = None;
+        if trying {
+            ui.spinner();
+            ui.label(
+                RichText::new(tr!("options.trying"))
+                    .font(regular(12.5))
+                    .color(p.sub),
+            );
+        } else {
+            if removable
+                && m.tried()
+                && kit::button(ui, "", tr!("common.remove"), Button::Small, true)
+                    .on_hover_text(tr!("options.removes_it_from_this_list_and"))
+                    .clicked()
+            {
+                clicked = Some(RowAction::Forget(m.id.clone()));
+            }
+            if !usable(m)
+                && kit::button(ui, "", tr!("options.try"), Button::Small, true)
+                    .on_hover_text(tr!("options.reads_the_services_list_again_which"))
+                    .clicked()
+            {
+                clicked = Some(RowAction::Try(m.clone()));
+            }
+            let (text, color) = capability_label(m);
+            let label = ui.label(RichText::new(text).font(regular(12.5)).color(color));
+            if !m.error.is_empty() {
+                label.on_hover_text(&m.error);
+            }
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let shown = voxbridge_core::config::shown_model(&m.id);
+            let name = RichText::new(shown).font(regular(13.5)).color(p.text);
+            let name = ui.add(egui::Label::new(name).truncate());
+            if shown != m.id {
+                name.on_hover_text(&m.id);
+            }
+            let alias = match m.aliases.as_slice() {
+                [] => return,
+                [one] => tr!("options.alias"),
+                [first, rest @ ..] => {
+                    let n = rest.len();
+                    tr!("options.alias_and_more")
+                }
+            };
+            ui.add(
+                egui::Label::new(RichText::new(alias).font(regular(12.0)).color(p.faint))
+                    .truncate(),
+            )
+            .on_hover_text(m.aliases.join("\n"));
+        });
+        clicked
+    })
+    .inner
+}
+
+/// Ce que la découverte n'a pas essayé.
+pub(super) fn discovery_notes(ui: &mut egui::Ui, d: &Discovery) {
+    let p = pal();
+    if let Some(why) = &d.audio_unread {
+        line(ui, &tr!("services_discovery.audio_lists_unread"), p.warn);
+    }
+    if d.untested > 0 {
+        let n = d.untested;
+        line(ui, &tr!("options.models_announced_each_try_is_one"), p.sub);
+    }
+    if d.without_chat > 0 {
+        let n = d.without_chat;
+        line(
+            ui,
+            &tr!("options.left_out_according_to_the_service"),
+            p.faint,
+        );
+    }
+}
+
+impl VoxApp {
+    /// Les modèles d'un service, ouverts sous sa ligne : les essayer, en
+    /// retirer un.
+    pub(super) fn service_models(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        service: &ServiceConfig,
+    ) {
+        let models_list = self
+            .services_ui
+            .lists
+            .entry(service.id.clone())
+            .or_default();
+        let salt = ("service_modeles", &service.id);
+        match models_list.show(ui, salt, &service.models, 240.0, true) {
+            Some(RowAction::Try(m)) => {
+                let key = TrialKey::Of(service.clone());
+                models_list.start(service.protocol, &service.base_url, key, m, ctx);
+            }
+            Some(RowAction::Forget(model)) => {
+                if let Some(m) = self
+                    .cfg
+                    .services
+                    .iter_mut()
+                    .find(|s| s.id == service.id)
+                    .and_then(|s| s.models.iter_mut().find(|m| m.id == model))
+                {
+                    *m = forgotten(m);
+                }
+                self.assistant.keys_changed();
+            }
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Une clé remplacée sans essai ne laisse pas ses refus ; ce que le modèle
+    /// sait faire reste.
+    #[test]
+    fn a_new_key_forgets_the_refusals_of_the_old_one() {
+        let refused = ServiceModel {
+            id: "a".into(),
+            capability: Capability::Text,
+            refused: true,
+            error: "402".into(),
+            ..ServiceModel::default()
+        };
+        let models = [refused];
+        let again = &kept_models(&models, true)[0];
+        assert!(!again.refused && again.error.is_empty());
+        assert_eq!(again.capability, Capability::Text);
+        assert_eq!(kept_models(&models, false), models);
+    }
+
+    #[test]
+    fn a_long_list_is_searched_and_shows_tried_models_first() {
+        let model = |id: &str| ServiceModel {
+            id: id.into(),
+            ..ServiceModel::default()
+        };
+        let models = [
+            model("acme/petit"),
+            ServiceModel {
+                error: "HTTP 500".into(),
+                ..model("acme/grand")
+            },
+            ServiceModel {
+                capability: Capability::Text,
+                ..model("autre/moyen")
+            },
+        ];
+        let ids = |query: &str, tried_only: bool| -> Vec<&str> {
+            matching(&models, query, tried_only)
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect()
+        };
+        assert_eq!(ids("", false), ["autre/moyen", "acme/grand", "acme/petit"]);
+        assert_eq!(ids("", true), ["autre/moyen", "acme/grand"]);
+        // Une recherche porte sur tous, essayés ou non.
+        assert_eq!(ids("PETIT acme", true), ["acme/petit"]);
+        assert!(ids("absent", false).is_empty());
+    }
+
+    #[test]
+    fn a_removed_model_is_no_longer_tried_but_keeps_its_aliases() {
+        let m = ServiceModel {
+            id: "acme/grand".into(),
+            capability: Capability::Text,
+            aliases: vec!["grand".into()],
+            refused: true,
+            error: "HTTP 429 : quota".into(),
+            voices: vec!["une".into()],
+        };
+        let f = forgotten(&m);
+        assert!(!f.tried());
+        assert_eq!(
+            (f.id.as_str(), f.aliases.as_slice()),
+            ("acme/grand", &["grand".to_owned()][..])
+        );
+    }
+}

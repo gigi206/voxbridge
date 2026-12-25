@@ -12,9 +12,9 @@ use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
+use super::declared::RowView;
 use super::local_models::{Fetch, LocalModel};
 use super::models::ago;
-use super::options::RowView;
 use super::profiles::Uses;
 use super::shell::Page;
 use crate::i18n::tr;
@@ -351,7 +351,7 @@ impl VoxApp {
         if let Some(pages) = &wanted {
             let text = tr!("models_page.google_gemini_isnt_declared_but_these");
             kit::callout_with(ui, pal().warn, &text, |ui| {
-                let label = super::options::add_gemini_label();
+                let label = super::declared::add_gemini_label();
                 if kit::button(ui, icons::KEY, label, Button::Quiet, true).clicked() {
                     self.open_add_gemini();
                 }
@@ -495,7 +495,7 @@ impl VoxApp {
                 add = kit::button(
                     ui,
                     icons::PLUS,
-                    super::options::add_server_label(),
+                    super::declared::add_server_label(),
                     Button::Quiet,
                     true,
                 )

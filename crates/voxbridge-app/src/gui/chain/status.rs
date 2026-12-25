@@ -415,7 +415,7 @@ impl VoxApp {
         let label = match &service {
             Some(s) => tr!("chain.add_the_key", s.name),
             None if self.gemini_source().is_none() => {
-                crate::gui::options::add_gemini_label().to_owned()
+                crate::gui::declared::add_gemini_label().to_owned()
             }
             None => tr!("chain.add_a_key").to_owned(),
         };

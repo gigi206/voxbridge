@@ -36,6 +36,7 @@ mod assistant;
 mod assistant_page;
 mod chain;
 mod conversation_page;
+mod declared;
 mod devices;
 mod dictation;
 mod dictation_page;
@@ -48,7 +49,6 @@ mod local_models;
 mod mic_test;
 mod models;
 mod models_page;
-mod options;
 mod profiles;
 mod reading;
 mod reading_page;
@@ -438,7 +438,7 @@ struct VoxApp {
     chain_views: chain::ChainViews,
     /// Modèles locaux : téléchargements et suppressions.
     local_models: LocalModels,
-    services_ui: options::ServicesUi,
+    services_ui: declared::ServicesUi,
     welcome: welcome_page::WelcomeUi,
     dictation: dictation::DictationUi,
     subtitles: subtitles::SubtitlesUi,
@@ -592,7 +592,7 @@ impl VoxApp {
             models: ModelList::default(),
             chain_views: Default::default(),
             local_models: LocalModels::default(),
-            services_ui: options::ServicesUi::default(),
+            services_ui: declared::ServicesUi::default(),
             welcome: Default::default(),
             dictation: dictation::DictationUi::default(),
             subtitles: subtitles::SubtitlesUi::default(),
