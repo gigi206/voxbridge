@@ -611,7 +611,7 @@ mod tests {
 
     use super::*;
     use crate::catalog::tests::{configs, scrubbed, service, with_chain_run_fields};
-    use crate::catalog::{EngineId, Pick, Slot, from_config};
+    use crate::catalog::{EngineId, Pick, Slot, VoiceKey, from_config};
     use crate::config::{DictationOutput, DictationTrigger};
     use crate::config::{
         EngineKind, InterfaceLanguage, Lang, LocalAsr, OverlayPosition, OverlaySize, SidebarChoice,
@@ -1192,6 +1192,11 @@ mod tests {
                 toml::Value::Table(t) => {
                     for (key, v) in t {
                         out.entry(name.to_owned()).or_default().insert(key.clone());
+                        // Une table par moteur (modèles, voix d'une étape) :
+                        // ses clés sont des données.
+                        if v.is_table() && matches!(key.as_str(), "models" | "voices") {
+                            continue;
+                        }
                         note(format!("{name}.{key}").trim_start_matches('.'), v, out);
                     }
                 }
@@ -1204,7 +1209,16 @@ mod tests {
             ..Default::default()
         };
         let mut fields = BTreeMap::new();
+        let filled = |s: &mut crate::config::ServiceConfig| {
+            s.keyless = true;
+            s.protocol = crate::config::TriageProtocol::Anthropic;
+            for m in &mut s.models {
+                m.voices = vec!["a".into()];
+                m.error = "a".into();
+            }
+        };
         for mut cfg in configs() {
+            cfg.services.iter_mut().for_each(filled);
             cfg.words.dictation = vec![word.clone()];
             cfg.words.reading = vec![word.clone()];
             // Facultatifs, écrits seulement remplis.
@@ -1223,6 +1237,28 @@ mod tests {
             let rest = toml::Value::Table(rest_of(&cfg).unwrap());
             note("", &rest, &mut fields);
         }
+        // Les chaînes ont toutes les mêmes étapes, les profils les mêmes
+        // réglages : une étape et un profil qui ont tout.
+        let chain = Chains::default().dictation;
+        let mut step = chain.steps[0].clone();
+        step.on = false;
+        step.pick.model = Some("a".into());
+        step.backups = vec![step.pick.clone()];
+        step.remembered = [(step.pick.engine.clone(), "a".into())].into();
+        step.voices = [(VoiceKey::of(&step.pick), "a".into())].into();
+        note("étape", &toml::Value::try_from(step).unwrap(), &mut fields);
+        let mut profiles = Profiles::default();
+        let dictation = Activity::Dictation;
+        let (apps, choices) = (vec!["a".to_owned()], toml::Table::new());
+        let name = "a".to_owned();
+        let profile = Profile {
+            name,
+            apps,
+            choices,
+        };
+        profiles.put(dictation, profile);
+        let written: toml::Table = toml::from_str(&profiles_to_text(&profiles).unwrap()).unwrap();
+        note("profil", &written[key(dictation)], &mut fields);
         let line = |(name, keys): (String, BTreeSet<String>)| {
             format!("[{name}] {}", Vec::from_iter(keys).join(" "))
         };
@@ -1243,14 +1279,17 @@ mod tests {
          [interface.overlay] position size\n\
          [outgoing] flow mic on_screen\n\
          [outgoing.flow] enabled target_lang\n\
+         [profil] apps name\n\
          [reader] language output\n\
          [recording] folder format mp3_kbps opus_kbps\n\
-         [services] base_url id models name protocol\n\
-         [services.models] aliases capability id refused\n\
+         [services] anthropic base_url id keyless models name protocol\n\
+         [services.models] aliases capability error id refused voices\n\
          [subtitles] app app_language export_assistant export_recap export_text mic mic_enabled mic_language overlay speakers_gpu translate_language translated_view\n\
          [words] dictation reading\n\
          [words.dictation] from to\n\
-         [words.reading] from to";
+         [words.reading] from to\n\
+         [étape] backups engine model models on slot voices\n\
+         [étape.backups] engine model";
 
     /// Une version d'avant ignore un champ qu'elle ne connaît pas, puis
     /// réécrit le fichier sans lui. En ajouter un : augmenter [`VERSION`],

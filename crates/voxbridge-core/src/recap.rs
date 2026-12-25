@@ -441,7 +441,8 @@ fn line_pieces(line: &str, lines: &[Line], done: bool) -> Vec<Piece> {
             break;
         };
         match citation(&inside[..close]) {
-            Some(numbers) => {
+            // Sans aucun numéro (« [A] », « [et] ») : le texte de la réponse.
+            Some(numbers) if !numbers.is_empty() => {
                 text.push_str(&rest[..open]);
                 let cited: Vec<Line> = numbers
                     .iter()
@@ -457,7 +458,7 @@ fn line_pieces(line: &str, lines: &[Line], done: bool) -> Vec<Piece> {
                     out.push(Piece::Cited(cited));
                 }
             }
-            None => text.push_str(&rest[..open + close + 2]),
+            _ => text.push_str(&rest[..open + close + 2]),
         }
         rest = &inside[close + 1..];
     }
@@ -514,6 +515,13 @@ pub fn to_text(pieces: &[Vec<Piece>], clock: impl Fn(f64) -> String) -> String {
 mod tests {
     use super::*;
     use crate::stt::SttEvent;
+
+    /// Une lettre ou un petit mot entre crochets n'est pas une citation.
+    #[test]
+    fn brackets_without_a_number_stay_in_the_answer() {
+        let answer = "[A] louer, [B] acheter [et] [E] attendre";
+        assert_eq!(pieces(answer, &[], true), [[Piece::Text(answer.into())]]);
+    }
 
     #[test]
     fn a_voice_without_a_name_stays_as_the_french_answer_wrote_it() {
