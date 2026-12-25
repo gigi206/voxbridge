@@ -14,7 +14,7 @@ use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::sync::LockExt as _;
 
 use crate::http::{answer_text, body_error, limit_thinking, network_cause, short};
-use crate::quota::{Quota, QuotaPeriod, quota_of, retry_after};
+use crate::quota::{Quota, QuotaPeriod, quota_of};
 use crate::session::redact;
 use crate::wording;
 
@@ -25,6 +25,8 @@ const MODELS_BASE: &str = concat!(rest_base!(), "/models/");
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
+        // La clé suivrait une redirection.
+        .max_redirects(0)
         // Dictées enchaînées (15 s par défaut, trop peu). Pas plus : une
         // connexion morte sans le dire (veille, réseau changé) ferait perdre
         // tout le délai de la correction.
@@ -73,7 +75,6 @@ pub enum TextError {
     Timeout(f32),
     #[error("{}", quota_reached(.message))]
     RateLimited {
-        retry_after: Option<Duration>,
         quota: Option<Quota>,
         message: String,
     },
@@ -84,6 +85,9 @@ pub enum TextError {
     Network(String),
     #[error("{}", wording::unexpected(.0))]
     Protocol(String),
+    /// Erreur dite par le service dans sa réponse en flux (surcharge, panne).
+    #[error("{}", wording::service_error(.0))]
+    Server(String),
     /// Le service refuse ce modèle avec cette clé (limite annoncée : 0
     /// requête par minute) ; le texte dit lequel.
     #[error("{0}")]
@@ -235,7 +239,6 @@ pub(crate) fn http_error(status: u16, body: &str) -> TextError {
     let message = body_error(body);
     if status == 429 {
         TextError::RateLimited {
-            retry_after: retry_after(&message),
             quota: quota_of(body),
             message,
         }
@@ -299,6 +302,16 @@ mod tests {
         assert_eq!(ask(&url).unwrap(), "Oui.");
         assert_eq!(ask(&url).unwrap(), "Oui.");
         assert_eq!(served.join().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_correction_does_not_follow_a_redirection() {
+        let (url, second) = crate::http::tests::redirecting();
+        assert!(matches!(
+            ask(&url),
+            Err(TextError::Http { status: 302, .. })
+        ));
+        assert!(second.accept().is_err(), "rien n'est parti ailleurs");
     }
 
     #[test]

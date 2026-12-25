@@ -12,15 +12,15 @@
 //!   (`stream`).
 //!
 //! Consignes et corps de requête de `spike_assistant` (mesures S-i),
-//! réflexion minimale quand le modèle l'accepte, délai de 20 s, connexion
-//! gardée ouverte (un seul `ureq::Agent`). Un modèle de secours, s'il est
+//! réflexion minimale quand le modèle l'accepte, délai de 20 s (un résumé ou
+//! une consigne : tant que la réponse avance, [`Patience`]), connexion gardée
+//! ouverte (un seul `ureq::Agent`). Un modèle de secours, s'il est
 //! choisi, prend le relais sur quota, erreur du serveur, délai dépassé ou
 //! panne réseau (non mesuré : pendant les essais, tous les modèles texte
 //! étaient saturés en même temps) ; une coupure avant la réponse est
 //! d'abord réessayée une fois sur le même modèle. Chaque appel, échec compris, est compté
 //! dans les appels du jour.
 
-use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -31,11 +31,9 @@ use voxbridge_core::i18n::{self, tr};
 use voxbridge_core::quota::{DailyCalls, quota_day};
 use voxbridge_core::sync::LockExt as _;
 
-use crate::http::{
-    MAX_ANSWER, answer_text, body_error, direct_if_local, error_message, limit_thinking,
-    network_cause, short,
-};
-use crate::quota::{Pacer, QuotaPeriod, quota_limit};
+use crate::http::{answer_text, body_error, direct_if_local, limit_thinking, network_cause, short};
+use crate::lines::{self, Next};
+use crate::quota::{Pacer, QuotaPeriod};
 use crate::session::redact;
 use crate::text::{TextError, http_error, refuses_thinking, thinking_allowed};
 use crate::wording;
@@ -56,9 +54,46 @@ const ASK_MAX_TOKENS: u32 = 200;
 /// 550 dans l'essai.
 const RECAP_MAX_TOKENS: u32 = 8192;
 
-/// Délai d'un résumé, lecture du flux comprise : 8 s dans l'essai avec
-/// Gemini 3.5 Flash Lite, 70 s avec 3.8 Flash.
-pub const RECAP_TIMEOUT: Duration = Duration::from_secs(120);
+/// Silence au plus pendant un résumé ou une consigne : la première réponse est
+/// venue en 8 s dans l'essai avec Gemini 3.5 Flash Lite, tout le résumé en
+/// 70 s avec 3.8 Flash ; un modèle de l'ordinateur lit d'abord tout le texte.
+const RECAP_SILENCE: Duration = Duration::from_secs(120);
+
+/// Réponse la plus longue : [`RECAP_MAX_TOKENS`] à deux ou trois jetons par
+/// seconde.
+const LONGEST: Duration = Duration::from_secs(3600);
+
+/// Ce qu'une demande peut attendre.
+#[derive(Debug, Clone, Copy)]
+enum Patience {
+    /// En tout, lecture de la réponse comprise.
+    Total(Duration),
+    /// Sans rien recevoir : une longue réponse qui avance n'est pas coupée.
+    Silence(Duration),
+}
+
+impl Patience {
+    fn limit(self) -> Duration {
+        let (Self::Total(limit) | Self::Silence(limit)) = self;
+        limit
+    }
+
+    fn set<B>(self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        let config = request.config();
+        match self {
+            Self::Total(limit) => config.timeout_global(Some(limit)).build(),
+            // Le silence dans la réponse est mesuré ligne à ligne
+            // ([`lines::next`]) ; [`LONGEST`] libère le fil qui lit.
+            Self::Silence(limit) => config
+                .timeout_resolve(Some(limit))
+                .timeout_connect(Some(limit))
+                .timeout_send_body(Some(limit))
+                .timeout_recv_response(Some(limit))
+                .timeout_recv_body(Some(LONGEST))
+                .build(),
+        }
+    }
+}
 
 /// Consigne du mode auto.
 pub const CARDS_SYSTEM: &str = "Tu assistes discrètement « Moi » pendant une conversation orale en \
@@ -151,17 +186,29 @@ pub fn chat_cards_body(model: &str, prompt: &str) -> String {
     .to_string()
 }
 
-fn chat_text_body(model: &str, system: &str, max_tokens: u32, prompt: &str) -> String {
-    json!({
+/// Longueur maximale d'une réponse chez un service compatible OpenAI, sous le
+/// nom que tous connaissent, puis sous celui qu'OpenAI exige de ses modèles
+/// qui réfléchissent (ils refusent le premier).
+pub const MAX_TOKENS: &str = "max_tokens";
+pub const MAX_COMPLETION_TOKENS: &str = "max_completion_tokens";
+
+/// Le refus (HTTP 400, son message) demande [`MAX_COMPLETION_TOKENS`].
+pub fn wants_completion_tokens(message: &str) -> bool {
+    message.contains(MAX_COMPLETION_TOKENS)
+}
+
+/// `limit` : le nom de la longueur maximale, et sa valeur.
+fn chat_text_body(model: &str, system: &str, limit: (&str, u32), prompt: &str) -> String {
+    let mut body = json!({
         "model": model,
         "stream": true,
-        "max_tokens": max_tokens,
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": prompt},
         ],
-    })
-    .to_string()
+    });
+    body[limit.0] = json!(limit.1);
+    body.to_string()
 }
 
 /// Version de l'API Anthropic demandée : la plus répandue chez les services
@@ -256,12 +303,24 @@ fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
         .collect())
 }
 
+/// Erreur envoyée dans le flux, à la place de la réponse ou de sa suite
+/// (`data`). Avec son numéro (Gemini, passerelles) : le refus HTTP qu'elle
+/// aurait été.
+fn stream_error(error: &Value, data: &str) -> TextError {
+    match error["code"].as_u64().and_then(|c| u16::try_from(c).ok()) {
+        Some(status @ 400..600) => http_error(status, data),
+        // La demande elle-même est refusée : elle le resterait ailleurs.
+        _ if error["type"] == "invalid_request_error" => TextError::Protocol(body_error(data)),
+        _ => TextError::Server(body_error(data)),
+    }
+}
+
 /// Texte d'un événement `data:` du flux.
 pub fn stream_text(data: &str) -> Result<String, TextError> {
     let value: Value =
         serde_json::from_str(data).map_err(|e| TextError::Protocol(wording::event(&e)))?;
     if value.get("error").is_some() {
-        return Err(TextError::Protocol(error_message(&value["error"])));
+        return Err(stream_error(&value["error"], data));
     }
     Ok(answer_text(&value).unwrap_or_default())
 }
@@ -272,7 +331,7 @@ pub fn chat_stream_text(data: &str) -> Result<String, TextError> {
     let value: Value =
         serde_json::from_str(data).map_err(|e| TextError::Protocol(wording::event(&e)))?;
     if value.get("error").is_some() || value["object"] == "error" {
-        return Err(TextError::Protocol(body_error(data)));
+        return Err(stream_error(&value["error"], data));
     }
     Ok(chat_content(&value["choices"][0]["delta"]["content"]))
 }
@@ -284,7 +343,7 @@ pub fn anthropic_stream_text(data: &str) -> Result<String, TextError> {
         serde_json::from_str(data).map_err(|e| TextError::Protocol(wording::event(&e)))?;
     let delta = &value["delta"];
     match value["type"].as_str() {
-        Some("error") => Err(TextError::Protocol(body_error(data))),
+        Some("error") => Err(stream_error(&value["error"], data)),
         Some("message_delta") if delta["stop_reason"] == "refusal" => Err(declined()),
         Some("content_block_delta") if delta["type"] == "text_delta" => {
             Ok(delta["text"].as_str().unwrap_or_default().to_owned())
@@ -323,6 +382,7 @@ fn relay(e: &TextError) -> bool {
         TextError::RateLimited { .. }
         | TextError::Timeout(_)
         | TextError::Network(_)
+        | TextError::Server(_)
         | TextError::Refused(_)
         | TextError::Unsupported(_) => true,
         // Panne, clé refusée, modèle retiré : l'autre modèle peut répondre.
@@ -401,9 +461,11 @@ impl Target {
         }
     }
 
-    /// Même modèle chez le même service.
+    /// Même modèle chez le même service, avec la même clé : le quota, le
+    /// rythme et les refus sont propres à une clé.
     fn same_model(&self, other: &Target) -> bool {
         self.model == other.model
+            && self.key() == other.key()
             && match (&self.backend, &other.backend) {
                 (Backend::Gemini { .. }, Backend::Gemini { .. }) => true,
                 (Backend::OpenAi { base_url: a, .. }, Backend::OpenAi { base_url: b, .. })
@@ -425,8 +487,10 @@ struct Slot {
     exhausted: Mutex<Option<i64>>,
     refused: AtomicBool,
     no_schema: AtomicBool,
-    /// Sa réflexion a pris toute la longueur permise ([`THINKING_ROOM`]).
+    /// Sa réflexion a pris la longueur permise ([`THINKING_ROOM`]).
     thinks: AtomicBool,
+    /// Il lui faut [`MAX_COMPLETION_TOKENS`].
+    completion_tokens: AtomicBool,
 }
 
 impl Slot {
@@ -438,6 +502,7 @@ impl Slot {
             refused: AtomicBool::new(false),
             no_schema: AtomicBool::new(false),
             thinks: AtomicBool::new(false),
+            completion_tokens: AtomicBool::new(false),
         }
     }
 
@@ -466,7 +531,6 @@ impl Slot {
             ))
         } else if self.exhausted_today() {
             Some(TextError::RateLimited {
-                retry_after: None,
                 quota: Some((0, QuotaPeriod::Day)),
                 message: tr!("gemini_assist.s_daily_quota_already_reached").into(),
             })
@@ -494,7 +558,7 @@ pub struct Client {
     cards_chain: Vec<usize>,
     ask_chain: Vec<usize>,
     calls: Arc<Mutex<DailyCalls>>,
-    timeout: Duration,
+    patience: Patience,
 }
 
 impl Client {
@@ -518,15 +582,16 @@ impl Client {
             cards_chain,
             ask_chain,
             calls,
-            timeout: TIMEOUT,
+            patience: Patience::Total(TIMEOUT),
         }
     }
 
-    /// Pour les résumés et les questions seulement : les modèles `chain`, et
-    /// le délai d'une longue réponse.
+    /// Pour les résumés, les questions et les consignes seulement : les
+    /// modèles `chain`, et de longues réponses, qui durent tant qu'elles
+    /// avancent.
     pub fn for_recap(chain: Vec<Target>, calls: Arc<Mutex<DailyCalls>>) -> Self {
         Self {
-            timeout: RECAP_TIMEOUT,
+            patience: Patience::Silence(RECAP_SILENCE),
             ..Self::with_chains(Vec::new(), chain, calls)
         }
     }
@@ -562,7 +627,8 @@ impl Client {
 
     /// Réponse « à dire » pour `prompt`, passée à `on_text` morceau par
     /// morceau ; `cancel` arrête l'attente et la lecture du flux. Renvoie le
-    /// texte entier. Une réponse commencée n'est jamais complétée par le
+    /// texte entier, « … » à la fin d'une réponse coupée faute de place (à dire
+    /// telle quelle, elle passerait pour complète). Une réponse commencée n'est jamais complétée par le
     /// modèle de secours (deux réponses se suivraient à l'écran).
     pub fn ask(
         &self,
@@ -571,7 +637,7 @@ impl Client {
         on_text: &mut dyn FnMut(&str),
     ) -> Result<String, TextError> {
         self.stream(&ask_system(), ASK_MAX_TOKENS, prompt, cancel, on_text)
-            .map(|(text, _)| text)
+            .map(|(text, cut)| if cut { text + "…" } else { text })
     }
 
     /// Résumé ou réponse sur une conversation (`voxbridge_core::recap`), en
@@ -596,19 +662,28 @@ impl Client {
         on_text: &mut dyn FnMut(&str),
     ) -> Result<(String, bool), TextError> {
         self.run(&self.ask_chain, false, Some(cancel), |slot, minimal| {
-            let first =
-                self.stream_once(slot, minimal, system, max_tokens, prompt, cancel, on_text);
-            // Rien que de la réflexion (Gemini sans réglage possible, service
-            // compatible OpenAI) : une seconde demande, avec plus de place ;
-            // les suivantes l'ont d'office. Anthropic l'a dès la première.
-            if matches!(slot.target.backend, Backend::Anthropic { .. })
-                || !matches!(&first, Ok((text, true)) if text.is_empty())
-                || slot.thinks.swap(true, Ordering::Relaxed)
-            {
+            // Anthropic compte toujours la réflexion dans la longueur.
+            let roomy = matches!(slot.target.backend, Backend::Anthropic { .. })
+                || slot.thinks.load(Ordering::Relaxed);
+            let more = max_tokens + THINKING_ROOM;
+            let room = if roomy { more } else { max_tokens };
+            let first = self.stream_once(slot, minimal, system, room, prompt, cancel, on_text);
+            // Coupée bien avant la longueur demandée : la réflexion a pris le
+            // reste (Gemini sans réglage possible, service compatible OpenAI).
+            // Les demandes suivantes ont plus de place, et celle-ci repart
+            // s'il n'y a encore rien à l'écran.
+            let Ok((text, true)) = &first else {
+                return first.and_then(not_empty);
+            };
+            if roomy || text.len() >= shortest(max_tokens) {
                 return first.and_then(not_empty);
             }
+            slot.thinks.store(true, Ordering::Relaxed);
+            if !text.is_empty() {
+                return first;
+            }
             self.wait_turn(slot, Some(cancel))?;
-            self.stream_once(slot, minimal, system, max_tokens, prompt, cancel, on_text)
+            self.stream_once(slot, minimal, system, more, prompt, cancel, on_text)
                 .and_then(not_empty)
         })
     }
@@ -625,12 +700,6 @@ impl Client {
         cancel: &AtomicBool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<(String, bool), TextError> {
-        let anthropic = matches!(slot.target.backend, Backend::Anthropic { .. });
-        let max_tokens = if anthropic || slot.thinks.load(Ordering::Relaxed) {
-            max_tokens + THINKING_ROOM
-        } else {
-            max_tokens
-        };
         let (body, parse): (_, StreamParser) = match &slot.target.backend {
             Backend::Gemini { .. } => (
                 self.post_gemini(
@@ -641,10 +710,7 @@ impl Client {
                 stream_text,
             ),
             Backend::OpenAi { .. } => (
-                self.post_service(
-                    slot,
-                    chat_text_body(slot.model(), system, max_tokens, prompt),
-                )?,
+                self.post_chat(slot, system, max_tokens, prompt, cancel)?,
                 chat_stream_text,
             ),
             Backend::Anthropic { .. } => (
@@ -667,6 +733,37 @@ impl Client {
         }
     }
 
+    /// Demande en flux à un service compatible OpenAI. La longueur maximale y
+    /// porte deux noms : le plus répandu d'abord, l'autre si le modèle
+    /// l'exige, retenu pour la suite.
+    fn post_chat(
+        &self,
+        slot: &Slot,
+        system: &str,
+        max_tokens: u32,
+        prompt: &str,
+        cancel: &AtomicBool,
+    ) -> Result<ureq::Body, TextError> {
+        let post = |name| {
+            let body = chat_text_body(slot.model(), system, (name, max_tokens), prompt);
+            self.post_service(slot, body)
+        };
+        if slot.completion_tokens.load(Ordering::Relaxed) {
+            return post(MAX_COMPLETION_TOKENS);
+        }
+        match post(MAX_TOKENS) {
+            Err(TextError::Http {
+                status: 400,
+                message,
+            }) if wants_completion_tokens(&message) => {
+                slot.completion_tokens.store(true, Ordering::Relaxed);
+                self.wait_turn(slot, Some(cancel))?;
+                post(MAX_COMPLETION_TOKENS)
+            }
+            other => other,
+        }
+    }
+
     /// Lit le flux : texte passé à `on_text`, et l'erreur qui l'a arrêté ;
     /// `cut` : limite de longueur atteinte.
     fn read_stream(
@@ -678,16 +775,19 @@ impl Client {
         on_text: &mut dyn FnMut(&str),
     ) -> (String, Option<TextError>) {
         let mut text = String::new();
-        let body = body.into_with_config().limit(MAX_ANSWER);
-        for line in BufReader::new(body.reader()).lines() {
-            if cancel.load(Ordering::Relaxed) {
-                return (text, Some(TextError::Cancelled));
-            }
-            let line = match line {
-                Ok(line) => line,
+        let lines = match lines::of(body) {
+            Ok(lines) => lines,
+            Err(e) => return (text, Some(TextError::Network(e.to_string()))),
+        };
+        loop {
+            let line = match lines::next(&lines, self.patience.limit(), cancel) {
+                Next::Line(Ok(line)) => line,
                 // Un délai dépassé reste un délai dépassé : pris pour une
                 // coupure, le même modèle serait rappelé.
-                Err(e) => return (text, Some(self.network(ureq::Error::from(e)))),
+                Next::Line(Err(e)) => return (text, Some(self.network(ureq::Error::from(e)))),
+                Next::Silent => return (text, Some(self.timed_out())),
+                Next::Cancelled => return (text, Some(TextError::Cancelled)),
+                Next::End => break,
             };
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                 continue;
@@ -855,19 +955,17 @@ impl Client {
     ) -> Result<ureq::Body, TextError> {
         self.record(slot.model());
         let url = format!("{}{}:{method}", self.base, slot.model());
-        let response = direct_if_local(self.agent.post(&url), &url)
-            .config()
-            .timeout_global(Some(self.timeout))
-            .build()
+        let response = self
+            .patience
+            .set(direct_if_local(self.agent.post(&url), &url))
             .header("x-goog-api-key", slot.target.key())
             .header("content-type", "application/json")
             .send(body)
             .map_err(|e| self.network(e))?;
         let status = response.status().as_u16();
-        let mut body = response.into_body();
+        let body = response.into_body();
         if status != 200 {
-            let text = body.read_to_string().unwrap_or_default();
-            return Err(http_error(status, &self.redact(&text)));
+            return Err(http_error(status, &self.refusal(body)));
         }
         Ok(body)
     }
@@ -887,10 +985,9 @@ impl Client {
         let key = slot.target.key().trim();
         self.record(slot.model());
         let url = format!("{}/{path}", base_url.trim().trim_end_matches('/'));
-        let request = direct_if_local(self.agent.post(&url), &url)
-            .config()
-            .timeout_global(Some(self.timeout))
-            .build();
+        let request = self
+            .patience
+            .set(direct_if_local(self.agent.post(&url), &url));
         let request = match &slot.target.backend {
             Backend::Anthropic { .. } => request.header("anthropic-version", ANTHROPIC_VERSION),
             _ => request,
@@ -910,25 +1007,40 @@ impl Client {
                 tr!("gemini_assist.refused_for_this_key_0_requests").into(),
             ));
         }
-        let mut body = response.into_body();
+        let body = response.into_body();
         if status == 402 {
-            let text = body.read_to_string().unwrap_or_default();
             let pay = needs_payment();
-            let why = short(&body_error(&self.redact(&text)));
+            let why = short(&body_error(&self.refusal(body)));
             return Err(TextError::Refused(tr!("gemini_assist.refused")));
         }
         if status != 200 {
-            let text = body.read_to_string().unwrap_or_default();
-            return Err(chat_error(status, &self.redact(&text)));
+            return Err(http_error(status, &self.refusal(body)));
         }
         Ok(body)
     }
 
     fn network(&self, e: ureq::Error) -> TextError {
         match e {
-            ureq::Error::Timeout(_) => TextError::Timeout(self.timeout.as_secs_f32()),
+            ureq::Error::Timeout(_) => self.timed_out(),
             other => TextError::Network(self.redact(&network_cause(&other))),
         }
+    }
+
+    fn timed_out(&self) -> TextError {
+        TextError::Timeout(self.patience.limit().as_secs_f32())
+    }
+
+    /// Ce que dit un refus, sans les clés, lu avec la même patience.
+    fn refusal(&self, body: ureq::Body) -> String {
+        let mut text = String::new();
+        if let Ok(lines) = lines::of(body) {
+            let go = AtomicBool::new(false);
+            while let Next::Line(Ok(line)) = lines::next(&lines, self.patience.limit(), &go) {
+                text.push_str(&line);
+                text.push('\n');
+            }
+        }
+        self.redact(&text)
     }
 
     /// `text` sans aucune des clés du client.
@@ -937,6 +1049,12 @@ impl Client {
             .iter()
             .fold(text.to_owned(), |t, s| redact(&t, s.target.key().trim()))
     }
+}
+
+/// En dessous (octets), une réponse coupée n'a pas pu prendre `max_tokens`
+/// jetons à elle seule : même en japonais, un jeton fait plus de deux octets.
+fn shortest(max_tokens: u32) -> usize {
+    max_tokens as usize * 3 / 2
 }
 
 fn not_empty((text, cut): (String, bool)) -> Result<(String, bool), TextError> {
@@ -956,21 +1074,6 @@ fn slot_of(models: &mut Vec<Slot>, target: Target) -> usize {
             models.push(Slot::new(target));
             models.len() - 1
         }
-    }
-}
-
-/// Erreur d'un service compatible OpenAI : `{error: {message}}` (OpenAI,
-/// LiteLLM), `{message}` (Mistral), ou texte.
-fn chat_error(status: u16, body: &str) -> TextError {
-    let message = body_error(body);
-    if status == 429 {
-        TextError::RateLimited {
-            retry_after: None,
-            quota: quota_limit(&message),
-            message,
-        }
-    } else {
-        TextError::Http { status, message }
     }
 }
 
@@ -1082,6 +1185,8 @@ mod tests {
         Cut(String),
         /// Flux annoncé, puis silence, connexion ouverte.
         Stall,
+        /// Flux dont chaque morceau vient après une pause.
+        Drip(Duration, Vec<String>),
     }
 
     /// Faux serveur HTTP : une connexion par réponse, dans l'ordre ; garde la
@@ -1125,6 +1230,14 @@ mod tests {
                         let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 100\r\n\r\n";
                         stream.write_all(head.as_bytes()).unwrap();
                         hung.push(stream);
+                    }
+                    Reply::Drip(pause, pieces) => {
+                        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                        stream.write_all(head.as_bytes()).unwrap();
+                        for piece in pieces {
+                            std::thread::sleep(pause);
+                            stream.write_all(piece.as_bytes()).unwrap();
+                        }
                     }
                     Reply::Cut(body) => {
                         let head = format!(
@@ -1200,7 +1313,7 @@ mod tests {
             calls.clone(),
         );
         c.base = fake.base.clone();
-        c.timeout = Duration::from_millis(400);
+        c.patience = Patience::Total(Duration::from_millis(400));
         (c, calls)
     }
 
@@ -1634,7 +1747,7 @@ mod tests {
         let calls = Arc::new(Mutex::new(DailyCalls::default()));
         let mut c = Client::with_chains(cards, ask, calls.clone());
         c.base = fake.base.clone();
-        c.timeout = Duration::from_millis(400);
+        c.patience = Patience::Total(Duration::from_millis(400));
         (c, calls)
     }
 
@@ -1824,6 +1937,160 @@ mod tests {
         assert_eq!(caps, [200, 4296, 4296]);
     }
 
+    fn chat_piece(text: &str, end: Option<&str>) -> Value {
+        json!({"choices": [{"delta": {"content": text}, "finish_reason": end}]})
+    }
+
+    /// La réflexion a pris presque toute la place : la réponse dite coupée ne
+    /// passe pas pour complète, et la suivante a plus de place.
+    #[test]
+    fn an_answer_cut_by_thinking_says_so_and_the_next_has_more_room() {
+        let cut = chat_sse(&[chat_piece("Elle mesure", Some("length"))]);
+        let full = chat_sse(&[chat_piece("Elle mesure 330 m.", Some("stop"))]);
+        // Longue et coupée : la place a servi à la réponse.
+        let long = "mot ".repeat(150);
+        let wordy = chat_sse(&[chat_piece(&long, Some("length"))]);
+        let sse = |body| Reply::Http(200, "text/event-stream", body);
+        let fake = fake(vec![
+            sse(cut),
+            sse(full.clone()),
+            sse(wordy),
+            sse(full.clone()),
+        ]);
+        let go = AtomicBool::new(false);
+        let caps = |from: usize| -> Vec<Value> {
+            let seen = fake.seen.lock().unwrap();
+            seen[from..]
+                .iter()
+                .map(|s| s.2["max_tokens"].clone())
+                .collect()
+        };
+        let (c, _) = mixed(&fake, vec![], vec![chat_target(&fake, "penseur")]);
+        assert_eq!(c.ask("p", &go, &mut |_| {}), Ok("Elle mesure…".into()));
+        let whole = Ok("Elle mesure 330 m.".to_owned());
+        assert_eq!(c.ask("p", &go, &mut |_| {}), whole);
+        assert_eq!(caps(0), [200, 4296]);
+        let (c, _) = mixed(&fake, vec![], vec![chat_target(&fake, "bavard")]);
+        let said = c.ask("p", &go, &mut |_| {}).unwrap();
+        assert!(said.ends_with("mot…"), "{said}");
+        assert_eq!(c.ask("p", &go, &mut |_| {}), whole);
+        assert_eq!(caps(2), [200, 200]);
+    }
+
+    /// OpenAI : ses modèles qui réfléchissent refusent `max_tokens`.
+    #[test]
+    fn a_model_that_wants_another_limit_name_gets_it() {
+        let no = r#"{"error":{"message":"'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.","type":"invalid_request_error"}}"#;
+        let yes = chat_sse(&[chat_piece("Oui.", Some("stop"))]);
+        let fake = fake(vec![
+            Reply::Http(400, "application/json", no.into()),
+            Reply::Http(200, "text/event-stream", yes.clone()),
+            Reply::Http(200, "text/event-stream", yes),
+        ]);
+        let (c, _) = mixed(&fake, vec![], vec![chat_target(&fake, "penseur")]);
+        let go = AtomicBool::new(false);
+        for _ in 0..2 {
+            assert_eq!(c.ask("p", &go, &mut |_| {}), Ok("Oui.".into()));
+        }
+        let seen = fake.seen.lock().unwrap();
+        assert_eq!(seen[0].2["max_tokens"], 200);
+        for later in &seen[1..] {
+            assert_eq!(later.2["max_completion_tokens"], 200);
+            assert!(later.2.get("max_tokens").is_none());
+        }
+    }
+
+    /// Le service accepte la demande, puis dit sa panne dans le flux : comme
+    /// un refus HTTP 5xx, au modèle suivant.
+    #[test]
+    fn an_error_before_any_text_goes_to_the_backup() {
+        let failing = |error: Value| Reply::Http(200, "text/event-stream", chat_sse(&[error]));
+        let fake = fake(vec![
+            failing(json!({"error": {"type": "overloaded_error", "message": "Overloaded"}})),
+            Reply::Http(200, "text/event-stream", sse(&["Le secours."])),
+            failing(json!({"error": {"code": 502, "message": "Bad gateway"}})),
+            Reply::Http(200, "text/event-stream", sse(&["Le secours."])),
+            failing(json!({"error": {"type": "invalid_request_error", "message": "Trop long"}})),
+        ]);
+        let backup = Target::gemini("secours", "clé");
+        let (c, _) = mixed(&fake, vec![], vec![chat_target(&fake, "choisi"), backup]);
+        let go = AtomicBool::new(false);
+        for _ in 0..2 {
+            let mut heard = String::new();
+            let said = c.ask("p", &go, &mut |piece| heard.push_str(piece));
+            assert_eq!(
+                (said, heard.as_str()),
+                (Ok("Le secours.".into()), "Le secours.")
+            );
+        }
+        // La demande elle-même est refusée : elle le serait aussi ailleurs.
+        let why = c.ask("p", &go, &mut |_| {}).unwrap_err();
+        assert!(why.to_string().contains("Trop long"), "{why}");
+        assert_eq!(fake.seen.lock().unwrap().len(), 5);
+    }
+
+    /// Le même service déclaré deux fois, chacun avec sa clé : le second sert
+    /// de secours au premier.
+    #[test]
+    fn two_keys_of_one_service_are_two_models() {
+        let spent = json!({"error": {"message": "limit: 10 requests per day"}}).to_string();
+        let yes = chat_sse(&[chat_piece("Oui.", Some("stop"))]);
+        let fake = fake(vec![
+            Reply::Http(429, "application/json", spent),
+            Reply::Http(200, "text/event-stream", yes),
+        ]);
+        let mut other = chat_target(&fake, "modèle");
+        other.backend = Backend::OpenAi {
+            base_url: fake.base.replace("/v1beta/models/", "/v1/"),
+            key: "seconde".into(),
+        };
+        let chain = vec![chat_target(&fake, "modèle"), other];
+        let (c, _) = mixed(&fake, vec![], chain);
+        let go = AtomicBool::new(false);
+        assert_eq!(c.ask("p", &go, &mut |_| {}), Ok("Oui.".into()));
+        let seen = fake.seen.lock().unwrap();
+        let keys: Vec<_> = seen.iter().map(|s| s.1.as_str()).collect();
+        assert_eq!(keys, ["Bearer cle-mistral", "Bearer seconde"]);
+    }
+
+    /// Un résumé qui avance dure ce qu'il faut ; muet, il échoue, et l'arrêt
+    /// demandé pendant ce silence est vu aussitôt.
+    #[test]
+    fn a_long_answer_is_cut_by_silence_only() {
+        let words = ["Un ", "long ", "résumé ", "qui ", "avance."];
+        let pieces = words.map(|w| format!("data: {}\r\n\r\n", answer(w)));
+        let pause = Duration::from_millis(150);
+        let fake = fake(vec![
+            Reply::Drip(pause, pieces.into()),
+            Reply::Stall,
+            Reply::Stall,
+        ]);
+        let calls = Arc::new(Mutex::new(DailyCalls::default()));
+        let mut c = Client::for_recap(vec![Target::gemini("m", "clé")], calls);
+        c.base = fake.base.clone();
+        assert!(matches!(c.patience, Patience::Silence(RECAP_SILENCE)));
+        c.patience = Patience::Silence(Duration::from_millis(400));
+        let go = AtomicBool::new(false);
+        let whole = c.recap("s", "p", &go, &mut |_| {});
+        assert_eq!(whole, Ok(("Un long résumé qui avance.".into(), false)));
+        assert_eq!(
+            cause(c.recap("s", "p", &go, &mut |_| {})),
+            Err(TextError::Timeout(0.4))
+        );
+        c.patience = Patience::Silence(Duration::from_secs(60));
+        let stop = AtomicBool::new(false);
+        let t = Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                stop.store(true, Ordering::Relaxed);
+            });
+            let stopped = c.recap("s", "p", &stop, &mut |_| {});
+            assert_eq!(stopped, Err(TextError::Cancelled));
+        });
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
     /// Serveur déclaré sans clé (clé vide) : la demande part sans en-tête de
     /// clé, au format OpenAI comme Anthropic.
     #[test]
@@ -1956,8 +2223,10 @@ mod tests {
     fn stream_errors_are_reported() {
         assert_eq!(
             stream_text(r#"{"error":{"message":"interrompu"}}"#),
-            Err(TextError::Protocol("interrompu".into()))
+            Err(TextError::Server("interrompu".into()))
         );
+        let spent = r#"{"error":{"code":429,"message":"limit: 10 requests per day"}}"#;
+        assert!(stream_text(spent).unwrap_err().daily_quota());
         assert_eq!(stream_text(&answer("ok")).unwrap(), "ok");
         let fake = fake(vec![Reply::Http(
             200,

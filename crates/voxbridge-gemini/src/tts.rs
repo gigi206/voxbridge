@@ -7,9 +7,9 @@
 //! 3 requêtes par minute, les requêtes refusées comptant aussi.
 
 use std::io::{BufRead, BufReader};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -20,6 +20,7 @@ use voxbridge_core::pcm::i16_to_f32;
 use voxbridge_core::text::sentence_ends;
 
 use crate::http::{MAX_ANSWER, agent, body_error, error_message, network_cause, read_cause, short};
+use crate::lines::{self, Next};
 use crate::quota::{Quota, quota_of, retry_after};
 use crate::session::redact;
 use crate::wording;
@@ -145,8 +146,6 @@ fn pcm16_to_f32(carry: &mut Option<u8>, mut bytes: &[u8], out: &mut Vec<f32>) {
 /// Flux muet au-delà : la lecture échoue (comme les voix des services), sans
 /// attendre le délai total de la réponse.
 const SPEAK_SILENCE: Duration = Duration::from_secs(60);
-/// Un arrêt demandé est vu au plus tard après ce temps.
-const CANCEL_CHECK: Duration = Duration::from_millis(100);
 
 /// Une ligne de la réponse, ou pourquoi elle n'en donnera plus.
 type Line = Result<String, TtsError>;
@@ -210,18 +209,12 @@ fn play(
 ) -> Result<(), TtsError> {
     let mut carry = None;
     let mut samples = Vec::new();
-    let mut heard = Instant::now();
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(TtsError::Cancelled);
-        }
-        let line = match lines.recv_timeout(CANCEL_CHECK) {
-            Ok(line) => line?,
-            Err(RecvTimeoutError::Timeout) if heard.elapsed() < silence => continue,
-            Err(RecvTimeoutError::Timeout) => {
-                return Err(TtsError::Network(tr!("i18n.no_answer").into()));
-            }
-            Err(RecvTimeoutError::Disconnected) => break,
+        let line = match lines::next(lines, silence, cancel) {
+            Next::Line(line) => line?,
+            Next::Silent => return Err(TtsError::Network(tr!("i18n.no_answer").into())),
+            Next::Cancelled => return Err(TtsError::Cancelled),
+            Next::End => break,
         };
         if let Some(data) = line.strip_prefix("data:") {
             match parse_event(data.trim())? {
@@ -238,8 +231,6 @@ fn play(
                 SseEvent::Other => {}
             }
         }
-        // Après le traitement : jouer un bloc n'est pas du silence.
-        heard = Instant::now();
     }
     Err(TtsError::Network(
         tr!("gemini_tts.stream_cut_before_the_end").into(),
@@ -418,6 +409,9 @@ fn split_after(text: &str, at: impl Fn(&str, usize) -> bool) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
     use super::*;
     use crate::quota::QuotaPeriod;
 

@@ -1716,6 +1716,7 @@ gemini_no_answer_after_the_turn = "Gemini：本轮开始 {stall}后仍无响应�
 gemini_no_answer_after_the_turn_2 = "Gemini：本轮开始 {stall}后仍无响应；{w}后重试"
 lost = "中断"
 lost_because = "中断（{cause}）"
+service_error = "服务出错：{message}"
 
 [hibiki_model]
 reading = "读取 {path}：{source}"

@@ -30,6 +30,8 @@ pub(crate) fn agent() -> ureq::Agent {
         .timeout_recv_body(Some(BODY_TIMEOUT))
         // Les erreurs HTTP sont lues (message de quota) au lieu d'être levées.
         .http_status_as_error(false)
+        // La clé suivrait une redirection.
+        .max_redirects(0)
         .build()
         .into()
 }
@@ -94,8 +96,41 @@ pub(crate) fn limit_thinking(generation: &mut Value, minimal: bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpListener;
+
     use super::*;
+
+    /// Un serveur qui redirige sa première demande vers un second, dont
+    /// l'écoute est rendue : son adresse, et cette écoute.
+    pub(crate) fn redirecting() -> (String, TcpListener) {
+        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let second = TcpListener::bind("127.0.0.1:0").unwrap();
+        second.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/m", first.local_addr().unwrap());
+        let to = second.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = first.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+            write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: http://{to}/m\r\nContent-Length: 0\r\n\r\n"
+            )
+            .unwrap();
+        });
+        (url, second)
+    }
+
+    /// La clé est dans un en-tête qu'une redirection emporterait.
+    #[test]
+    fn a_redirection_is_not_followed() {
+        let (url, second) = redirecting();
+        let answer = agent().get(&url).header("x-goog-api-key", "clé").call();
+        assert_eq!(answer.unwrap().status(), 302);
+        assert!(second.accept().is_err(), "rien n'est parti ailleurs");
+    }
 
     #[test]
     fn error_message_is_extracted_or_the_body_kept() {

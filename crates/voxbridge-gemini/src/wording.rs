@@ -15,6 +15,12 @@ pub(crate) fn http_refusal(status: u16, message: &str) -> String {
     tr!("gemini_wording.http_refusal")
 }
 
+/// « erreur du service : … ».
+pub(crate) fn service_error(message: &str) -> String {
+    let message = short(message);
+    tr!("gemini_wording.service_error")
+}
+
 pub(crate) fn unexpected(e: &dyn Display) -> String {
     let e = short(&e.to_string());
     tr!("gemini_wording.unexpected_answer")

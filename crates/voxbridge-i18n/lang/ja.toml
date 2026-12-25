@@ -1716,6 +1716,7 @@ gemini_no_answer_after_the_turn = "Gemini：ターン開始から{stall}経っ�
 gemini_no_answer_after_the_turn_2 = "Gemini：ターン開始から{stall}経っても応答がありません。{w}後に再試行します"
 lost = "途切れました"
 lost_because = "途切れました（{cause}）"
+service_error = "サービスのエラー：{message}"
 
 [hibiki_model]
 reading = "{path}の読み込み：{source}"

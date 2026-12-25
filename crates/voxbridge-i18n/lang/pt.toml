@@ -1714,6 +1714,7 @@ gemini_no_answer_after_the_turn = "Gemini: nenhuma resposta {stall} depois do in
 gemini_no_answer_after_the_turn_2 = "Gemini: nenhuma resposta {stall} depois do início do turno; nova tentativa em {w}"
 lost = "perdida"
 lost_because = "perdida ({cause})"
+service_error = "erro do serviço: {message}"
 
 [hibiki_model]
 reading = "leitura de {path}: {source}"

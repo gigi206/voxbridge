@@ -21,6 +21,7 @@ macro_rules! rest_base {
 pub mod assist;
 pub mod engine;
 mod http;
+mod lines;
 mod live;
 pub mod models;
 pub mod protocol;
