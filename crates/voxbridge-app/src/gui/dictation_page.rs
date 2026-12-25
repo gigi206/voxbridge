@@ -731,15 +731,8 @@ impl VoxApp {
         };
         let langs = voxbridge_core::catalog::langs(&self.cfg, ACTIVITY);
         let hibiki = self.cfg.hibiki.weights;
-        let mut out = Vec::new();
-        for (part, _) in EngineId::from(relay).parts(ACTIVITY, &langs, hibiki) {
-            for model in LocalModel::of_part(part) {
-                if !out.contains(&model) && !self.local_model_present(model) {
-                    out.push(model);
-                }
-            }
-        }
-        out
+        let parts = EngineId::from(relay).parts(ACTIVITY, &langs, hibiki);
+        self.absent_models(parts.into_iter().map(|(part, _)| part))
     }
 
     // ---- Mise en route ----

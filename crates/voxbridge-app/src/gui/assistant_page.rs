@@ -5,14 +5,14 @@
 
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Stroke, Ui, vec2};
 use voxbridge_core::assistant::CardKind;
-use voxbridge_core::calibration;
+use voxbridge_core::calibration::{self, MAX_THRESHOLD, MIN_THRESHOLD};
 use voxbridge_core::catalog::{Activity, Availability, EngineId, Slot};
 use voxbridge_core::offers::State;
 use voxbridge_core::recap::{self, Line, Piece};
 use voxbridge_core::transcript::clock;
 
 use super::VoxApp;
-use super::assistant::Tuning;
+use super::assistant::{Applied, Tuning};
 use super::chain::{ChainState, Need, Part, Tile, TileKind};
 use super::conversation_page::{CARD, Place};
 use super::subtitles::Phase;
@@ -57,15 +57,47 @@ impl VoxApp {
         let tiles = self.assistant_tiles(&acs);
         self.draw_chain(ui, &acs, &tiles, VoxApp::assistant_list);
         ui.add_space(12.0);
+        self.outdated_line(ui);
         self.assistant_status(ui, ctx, &acs);
+    }
+
+    /// L'assistant déjà lancé (sur une traduction) garde les réglages de
+    /// son départ : ceux qu'on vient de changer attendent son prochain
+    /// lancement.
+    fn outdated_line(&mut self, ui: &mut Ui) {
+        if !self.assistant_outdated() {
+            return;
+        }
+        let ready = self.assistant_ready();
+        let mut restart = false;
+        kit::callout_with(
+            ui,
+            pal().warn,
+            tr!("assistant_page.running_with_its_starting_settings"),
+            |ui| {
+                restart = kit::button(
+                    ui,
+                    icons::ARROWS_CLOCKWISE,
+                    tr!("assistant_page.restart_it"),
+                    Button::Quiet,
+                    ready,
+                )
+                .clicked();
+            },
+        );
+        ui.add_space(6.0);
+        if restart {
+            self.restart_assistant();
+        }
     }
 
     /// L'assistant peut démarrer avec la conversation : un mode allumé et
     /// un modèle de texte utilisable (décidé comme au lancement, secours
     /// compris). Un tri qui manque ne l'empêche pas : chaque réplique part.
+    /// Pendant l'essai de ses modèles, il attend sa fin pour partir.
     pub(super) fn assistant_ready(&mut self) -> bool {
         let a = &self.cfg.assistant;
-        (a.solicited || a.auto) && self.text_blocked().is_none() && !self.assistant.trial_running()
+        (a.solicited || a.auto) && self.text_blocked().is_none()
     }
 
     fn assistant_tiles(&mut self, acs: &ChainState) -> Vec<Tile> {
@@ -343,7 +375,6 @@ impl VoxApp {
             self.triage_buttons(ui, true, backup_engine == Some(EngineId::D3Mini));
             self.tuning_lines(ui, true);
         }
-        let _ = p;
     }
 
     /// « Régler » le seuil (choix ou secours) ; « Essayer » le choix.
@@ -351,6 +382,15 @@ impl VoxApp {
     fn triage_buttons(&mut self, ui: &mut Ui, backup: bool, local: bool) {
         let on_demand = tr!("assistant_page.d3_mini_only_starts_with_the");
         let busy = self.tuning_busy();
+        // Adresse ou modèle manquant, service retiré : rien à interroger.
+        let blocked = self
+            .triage_server(backup)
+            .and_then(Result::err)
+            .map(|e| e.to_string());
+        let why = |button: egui::Response| match &blocked {
+            Some(e) => button.on_disabled_hover_text(e),
+            None => button,
+        };
         let mut tune = false;
         let mut try_it = false;
         ui.horizontal(|ui| {
@@ -360,12 +400,13 @@ impl VoxApp {
                 icons::FUNNEL,
                 tr!("assistant_page.tune_the_threshold"),
                 Button::Quiet,
-                !busy,
+                !busy && blocked.is_none(),
             )
             .on_hover_text(tr!(
                 "assistant_page.sends_the_model_test_sentences_never",
                 calibration::samples().len()
             ));
+            let tune_button = why(tune_button);
             let tune_button = if local {
                 tune_button.on_hover_text(on_demand)
             } else {
@@ -378,9 +419,10 @@ impl VoxApp {
                     icons::PLAY,
                     tr!("assistant_page.try"),
                     Button::Quiet,
-                    !matches!(self.triage_tried(), Some(None)),
+                    blocked.is_none() && !matches!(self.triage_tried(), Some(None)),
                 )
                 .on_hover_text(tr!("assistant_page.sends_one_test_sentence_to_the"));
+                let try_button = why(try_button);
                 let try_button = if local {
                     try_button.on_hover_text(on_demand)
                 } else {
@@ -424,16 +466,11 @@ impl VoxApp {
     /// Avancement ou résultat du réglage du seuil, s'il porte sur `backup`.
     fn tuning_lines(&mut self, ui: &mut Ui, backup: bool) {
         let p = pal();
-        let Some(tuning) = self.tuning() else {
+        let Some(tuning) = self.tuning(backup) else {
             return;
         };
-        let decimal = |v: f64| crate::i18n::number(v, 2);
         match tuning {
-            Tuning::Running {
-                backup: b,
-                done,
-                total,
-            } if b == backup => {
+            Tuning::Running { done, total } => {
                 let mut stop = false;
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
@@ -445,22 +482,21 @@ impl VoxApp {
                     self.stop_tuning();
                 }
             }
-            Tuning::Failed { backup: b, error } if b == backup => {
-                note(ui, &tr!("assistant_page.tuning_failed"), p.warn)
-            }
-            Tuning::Done {
-                backup: b,
-                written,
-                result: c,
-            } if b == backup => {
-                let value = decimal(f64::from(c.threshold) / 100.0);
+            Tuning::Failed(error) => note(ui, &tr!("assistant_page.tuning_failed"), p.warn),
+            Tuning::Done { applied, result: c } => {
+                let value = crate::i18n::number(f64::from(c.threshold) / 100.0, 2);
                 let (skipped, total) = (c.ordinary_skipped, c.ordinary);
-                let text = if written {
-                    tr!("assistant_page.threshold_set_ordinary_lines_dropped_of")
-                } else if c.lost > 0 {
-                    tr!("assistant_page.this_model_separates_poorly_even_at", c.lost)
-                } else {
-                    tr!("assistant_page.threshold_found_not_applied_the_model")
+                let written = applied == Applied::Written;
+                let text = match applied {
+                    Applied::Written => {
+                        tr!("assistant_page.threshold_set_ordinary_lines_dropped_of")
+                    }
+                    Applied::Unsafe => {
+                        tr!("assistant_page.this_model_separates_poorly_even_at", c.lost)
+                    }
+                    Applied::ModelChanged => {
+                        tr!("assistant_page.threshold_found_not_applied_the_model")
+                    }
                 };
                 note(ui, &text, if written { p.local } else { p.warn });
                 if written && c.weak() {
@@ -471,7 +507,6 @@ impl VoxApp {
                     );
                 }
             }
-            _ => {}
         }
     }
 
@@ -1006,7 +1041,7 @@ fn threshold_slider(ui: &mut Ui, label: &str, value: &mut u8) {
                 .font(semibold(13.0))
                 .color(p.text),
         );
-        ui.add(egui::Slider::new(value, 5..=90).show_value(false));
+        ui.add(egui::Slider::new(value, MIN_THRESHOLD..=MAX_THRESHOLD).show_value(false));
     });
 }
 

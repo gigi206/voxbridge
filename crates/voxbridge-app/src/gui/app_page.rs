@@ -332,12 +332,14 @@ impl VoxApp {
             },
         );
         if chosen != mix_now {
-            let level = match self.cfg.incoming.original_mix {
-                OriginalMix::Ducked { level } => level,
-                _ => 0.2,
-            };
+            // Le niveau n'est écrit qu'avec « Baissé » : retenu pour y revenir.
+            if let OriginalMix::Ducked { level } = self.cfg.incoming.original_mix {
+                self.lowered_level = Some(level);
+            }
             self.cfg.incoming.original_mix = match chosen {
-                Mix::Lowered => OriginalMix::Ducked { level },
+                Mix::Lowered => OriginalMix::Ducked {
+                    level: self.lowered_level.unwrap_or(OriginalMix::LOWERED),
+                },
                 Mix::Unchanged => OriginalMix::Unchanged,
                 Mix::Muted => OriginalMix::Muted,
             };

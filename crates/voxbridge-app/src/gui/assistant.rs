@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use voxbridge_core::calibration::Calibration;
-use voxbridge_core::config::{DecisionEndpoint, TriageProtocol, text_endpoint};
+use voxbridge_core::config::{DecisionEndpoint, EndpointError, TriageProtocol, text_endpoint};
 
 use super::VoxApp;
 use super::job::{Crashed, Job, guarded};
@@ -30,12 +30,19 @@ const QUOTE_CHARS: usize = 90;
 /// Verdict d'un essai du tri : probabilité, durée, phrase gardée ou non.
 pub(super) type TriageVerdict = Result<(f64, Duration, bool), String>;
 
-/// Essai du modèle de décision, vide tant qu'il tourne.
-type TriageCheck = Job<TriageVerdict>;
+/// Essai du modèle de décision (probabilité, durée), vide tant qu'il tourne.
+type TriageCheck = Job<Result<(f64, Duration), String>>;
+
+/// L'assistant en marche, et les réglages de son départ : il les garde
+/// jusqu'à son arrêt.
+struct Launched {
+    runner: AssistantRunner,
+    settings: AssistantSettings,
+}
 
 #[derive(Default)]
 pub(super) struct AssistantUi {
-    runner: Option<AssistantRunner>,
+    launched: Option<Launched>,
     /// Arrêt en arrière-plan du dernier assistant arrêté.
     stopping: Option<std::thread::JoinHandle<()>>,
     /// État du dernier assistant, gardé après l'arrêt.
@@ -45,8 +52,8 @@ pub(super) struct AssistantUi {
     error: Option<String>,
     /// Ouverture des Paramètres de GNOME ratée.
     pub(super) settings_error: Option<String>,
-    /// Essai du tri, et le modèle essayé (montré tant qu'il est choisi).
-    triage_check: Option<((String, Option<String>), TriageCheck)>,
+    /// Essai du tri, et le serveur essayé (montré tant qu'il est choisi).
+    triage_check: Option<(DecisionEndpoint, TriageCheck)>,
     /// Réglage automatique du seuil, en cours ou fini.
     calibration: Option<CalibrationRun>,
     /// Essai des modèles de texte, en cours ou fini.
@@ -60,37 +67,41 @@ impl AssistantUi {
         self.error = None;
     }
 
-    /// Une clé ou un service a changé : refaire l'essai du tri.
+    /// Une clé ou un service a changé : les essais et le réglage finis ne
+    /// disent plus rien des modèles choisis.
     pub(super) fn keys_changed(&mut self) {
         self.triage_check = None;
+        self.trial.take_if(|t| !t.running());
+        self.calibration.take_if(|c| !c.running());
     }
 
     /// Arrêt immédiat (fermeture de voxbridge), avant celui des sous-titres.
     pub(super) fn shutdown(&mut self) {
         self.pending = false;
-        drop(self.runner.take());
+        drop(self.launched.take());
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.pending || self.runner.is_some()
+        self.pending || self.launched.is_some()
     }
 
-    /// Démarré ou en démarrage : le raccourci doit être déclaré.
-    pub(super) fn wants_shortcut(&self) -> bool {
-        self.busy()
+    /// En marche, il répond quand on demande (« Demander », raccourci) : le
+    /// mode de son départ, pas celui coché depuis.
+    pub(super) fn answers_requests(&self) -> bool {
+        self.launched.as_ref().is_some_and(|l| l.settings.solicited)
     }
 
     /// Où le raccourci envoie ses appuis (assistant en marche).
     pub(super) fn presses(&self) -> Option<std::sync::mpsc::Sender<()>> {
-        self.runner.as_ref().map(AssistantRunner::presses)
+        self.launched.as_ref().map(|l| l.runner.presses())
     }
 
     /// Arrêt en arrière-plan (le fil finit son tour et d3-mini s'arrête) : la
     /// fenêtre ne se fige pas.
     fn stop(&mut self) {
         self.pending = false;
-        if let Some(runner) = self.runner.take() {
-            self.stopping = Some(std::thread::spawn(move || drop(runner)));
+        if let Some(launched) = self.launched.take() {
+            self.stopping = Some(std::thread::spawn(move || drop(launched)));
         }
     }
 
@@ -109,7 +120,7 @@ impl AssistantUi {
 
     /// Lancé (il lit la séance).
     pub(super) fn launched(&self) -> bool {
-        self.runner.is_some()
+        self.launched.is_some()
     }
 
     pub(super) fn starting(&self) -> bool {
@@ -143,8 +154,8 @@ impl AssistantUi {
 
     /// « Demander » : même effet que le raccourci.
     pub(super) fn ask(&self) {
-        if let Some(runner) = &self.runner {
-            runner.press();
+        if let Some(launched) = &self.launched {
+            launched.runner.press();
         }
     }
 
@@ -193,16 +204,24 @@ struct CalibrationState {
     result: Option<Result<Calibration, String>>,
 }
 
+/// Ce qu'est devenu le seuil trouvé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Applied {
+    /// Écrit dans les réglages.
+    Written,
+    /// Il perdrait des répliques à garder.
+    Unsafe,
+    /// Un autre modèle a été choisi pendant le réglage.
+    ModelChanged,
+}
+
 /// Réglage du seuil du choix (`backup` faux) ou du secours, pour un modèle.
 struct CalibrationRun {
     backup: bool,
-    model: String,
-    service: Option<String>,
+    server: DecisionEndpoint,
     slot: Arc<Mutex<CalibrationState>>,
     cancel: Arc<AtomicBool>,
-    applied: bool,
-    /// Le seuil trouvé a été écrit dans les réglages.
-    written: bool,
+    applied: Option<Applied>,
 }
 
 impl CalibrationRun {
@@ -211,12 +230,10 @@ impl CalibrationRun {
         let cancel = Arc::new(AtomicBool::new(false));
         let run = Self {
             backup,
-            model: ep.model.clone(),
-            service: ep.service.clone(),
+            server: ep.clone(),
             slot: slot.clone(),
             cancel: cancel.clone(),
-            applied: false,
-            written: false,
+            applied: None,
         };
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -241,24 +258,38 @@ impl CalibrationRun {
     fn running(&self) -> bool {
         self.slot.lock().is_ok_and(|s| s.result.is_none())
     }
+
+    fn state(&self) -> CalibrationState {
+        self.slot.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// Ce qu'il y a à en dire ; `current` : le modèle réglé est toujours
+    /// choisi (un résultat ne dit rien d'un autre modèle).
+    fn tuning(&self, current: bool) -> Option<Tuning> {
+        let CalibrationState {
+            done,
+            total,
+            result,
+        } = self.state();
+        match (result, self.applied) {
+            (Some(Err(error)), _) => current.then_some(Tuning::Failed(error)),
+            (Some(Ok(result)), Some(applied)) => (current || applied == Applied::ModelChanged)
+                .then_some(Tuning::Done { applied, result }),
+            (None, _) | (Some(Ok(_)), None) => Some(Tuning::Running { done, total }),
+        }
+    }
 }
 
-/// Où en est le réglage du seuil, du choix ou de son secours (`backup`).
+/// Où en est le réglage du seuil.
+#[derive(Debug, PartialEq)]
 pub(super) enum Tuning {
     Running {
-        backup: bool,
         done: usize,
         total: usize,
     },
-    Failed {
-        backup: bool,
-        error: String,
-    },
+    Failed(String),
     Done {
-        backup: bool,
-        /// Écrit dans les réglages ; sinon, le modèle a changé pendant le
-        /// réglage ou il perdrait des répliques à garder.
-        written: bool,
+        applied: Applied,
         result: Calibration,
     },
 }
@@ -287,14 +318,15 @@ impl VoxApp {
     /// écrit (la Conversation, une traduction) ; l'arrête quand plus rien
     /// n'y écrit (une traduction relancée ne l'arrête pas).
     pub(super) fn drain_assistant(&mut self, ctx: &egui::Context) {
-        // Un seuil réglé s'écrit dès qu'il est trouvé, liste fermée ou non.
-        let _ = self.tuning();
+        self.apply_tuning();
         let reads = self.assistant_reads();
         let writing = self.subtitles.busy() || self.flow_writes(true);
-        if !writing && self.assistant.runner.is_some() {
+        if !writing && self.assistant.launched() {
             self.assistant.stop();
         }
-        if !self.assistant.pending {
+        // L'essai des modèles compte dans les appels du jour comme
+        // l'assistant : celui-ci part après.
+        if !self.assistant.pending || self.assistant.trial_running() {
             return;
         }
         if reads {
@@ -317,8 +349,8 @@ impl VoxApp {
             a.pending = false;
             // L'historique de la séance continue d'un lancement à l'autre.
             let view = a.view.get_or_insert_with(SharedView::default).clone();
-            match AssistantRunner::start(seance, settings, options, view) {
-                Ok(runner) => a.runner = Some(runner),
+            match AssistantRunner::start(seance, settings.clone(), options, view) {
+                Ok(runner) => a.launched = Some(Launched { runner, settings }),
                 Err(e) => a.error = Some(e),
             }
         } else if !writing {
@@ -335,6 +367,20 @@ impl VoxApp {
         let a = &mut self.assistant;
         a.error = None;
         a.pending = true;
+    }
+
+    /// Les réglages ont changé depuis le départ de l'assistant : il garde
+    /// les siens.
+    pub(super) fn assistant_outdated(&self) -> bool {
+        self.assistant.launched.as_ref().is_some_and(|l| {
+            l.settings != AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services)
+        })
+    }
+
+    /// Arrête l'assistant et le relance avec les réglages d'aujourd'hui.
+    pub(super) fn restart_assistant(&mut self) {
+        self.assistant.stop();
+        self.start_assistant();
     }
 
     /// Une clé de service vient d'être enregistrée ou retirée : sa présence
@@ -402,42 +448,54 @@ impl VoxApp {
 
     // ---- Tri : essai et réglage du seuil ----
 
+    /// Serveur du choix, ou du secours s'il y en a un.
+    pub(super) fn triage_server(
+        &self,
+        backup: bool,
+    ) -> Option<Result<DecisionEndpoint, EndpointError>> {
+        let t = &self.cfg.assistant.triage;
+        if backup {
+            t.backup_endpoint(&self.cfg.services)
+        } else {
+            Some(t.endpoint(&self.cfg.services))
+        }
+    }
+
+    /// `server` est encore le choix, ou le secours : le seuil à part.
+    fn still_chosen(&self, backup: bool, server: &DecisionEndpoint) -> bool {
+        self.triage_server(backup)
+            .is_some_and(|now| now.is_ok_and(|now| now.same_server(server)))
+    }
+
     /// Envoie une phrase d'essai au modèle de décision choisi.
     pub(super) fn try_triage(&mut self, ctx: &egui::Context) {
-        let Ok(ep) = self.cfg.assistant.triage.endpoint(&self.cfg.services) else {
+        let Some(Ok(server)) = self.triage_server(false) else {
             return;
         };
-        let tried = (ep.model.clone(), ep.service.clone());
+        let ep = server.clone();
         let check = Job::spawn(ctx, move || {
             let client = TriageClient::new(&ep, KeyRef::of(&ep).resolve());
             let started = Instant::now();
-            client
-                .judge(triage::SAMPLE)
-                .map(|p| (p, started.elapsed(), client.keeps(p)))
+            client.judge(triage::SAMPLE).map(|p| (p, started.elapsed()))
         });
-        self.assistant.triage_check = Some((tried, check));
+        self.assistant.triage_check = Some((server, check));
     }
 
     /// Essai du tri, s'il porte sur le modèle choisi : `Some(None)` tant
-    /// qu'il tourne.
+    /// qu'il tourne. Jugé au seuil d'aujourd'hui.
     pub(super) fn triage_tried(&self) -> Option<Option<TriageVerdict>> {
         let (tried, check) = self.assistant.triage_check.as_ref()?;
-        let t = &self.cfg.assistant.triage;
-        if tried.0 != t.model.trim() || tried.1 != t.service {
-            return None;
-        }
-        Some(check.result())
+        let now = self.triage_server(false)?.ok()?;
+        now.same_server(tried).then(|| {
+            check
+                .result()
+                .map(|r| r.map(|(p, took)| (p, took, now.keeps(p))))
+        })
     }
 
     /// Règle le seuil du choix, ou de son secours.
     pub(super) fn tune_threshold(&mut self, backup: bool, ctx: &egui::Context) {
-        let t = &self.cfg.assistant.triage;
-        let ep = if backup {
-            t.backup_endpoint(&self.cfg.services).and_then(Result::ok)
-        } else {
-            t.endpoint(&self.cfg.services).ok()
-        };
-        if let Some(ep) = ep {
+        if let Some(Ok(ep)) = self.triage_server(backup) {
             self.assistant.calibration = Some(CalibrationRun::start(backup, ep, ctx));
         }
     }
@@ -455,44 +513,45 @@ impl VoxApp {
         }
     }
 
-    /// Avancement ou résultat du réglage ; un résultat sûr est écrit une
-    /// fois, au modèle réglé s'il est toujours choisi.
-    pub(super) fn tuning(&mut self) -> Option<Tuning> {
-        let run = self.assistant.calibration.as_mut()?;
-        let state = run.slot.lock().map(|s| s.clone()).unwrap_or_default();
+    /// Écrit une fois le seuil trouvé, liste fermée ou non, s'il est sûr et
+    /// si le modèle réglé est toujours choisi.
+    fn apply_tuning(&mut self) {
+        let Some(run) = &self.assistant.calibration else {
+            return;
+        };
+        if run.applied.is_some() {
+            return;
+        }
+        let Some(Ok(found)) = run.state().result else {
+            return;
+        };
         let backup = run.backup;
-        Some(match state.result {
-            None => Tuning::Running {
-                backup,
-                done: state.done,
-                total: state.total,
-            },
-            Some(Err(error)) => Tuning::Failed { backup, error },
-            Some(Ok(c)) => {
-                if !run.applied && c.lost == 0 {
-                    run.applied = true;
-                    let t = &mut self.cfg.assistant.triage;
-                    let target = if backup {
-                        t.backup
-                            .as_mut()
-                            .filter(|b| b.model.trim() == run.model && b.service == run.service)
-                            .map(|b| &mut b.threshold)
-                    } else {
-                        (t.model.trim() == run.model && t.service == run.service)
-                            .then_some(&mut t.threshold)
-                    };
-                    if let Some(threshold) = target {
-                        *threshold = c.threshold;
-                        run.written = true;
-                    }
-                }
-                Tuning::Done {
-                    backup,
-                    written: run.written,
-                    result: c,
-                }
+        let applied = if found.lost > 0 {
+            Applied::Unsafe
+        } else if self.still_chosen(backup, &run.server) {
+            Applied::Written
+        } else {
+            Applied::ModelChanged
+        };
+        if applied == Applied::Written {
+            let t = &mut self.cfg.assistant.triage;
+            match &mut t.backup {
+                Some(b) if backup => b.threshold = found.threshold,
+                _ => t.threshold = found.threshold,
             }
-        })
+        }
+        if let Some(run) = &mut self.assistant.calibration {
+            run.applied = Some(applied);
+        }
+    }
+
+    /// Avancement ou résultat du réglage du choix, ou de son secours.
+    pub(super) fn tuning(&self, backup: bool) -> Option<Tuning> {
+        let run = self.assistant.calibration.as_ref()?;
+        if run.backup != backup {
+            return None;
+        }
+        run.tuning(self.still_chosen(backup, &run.server))
     }
 }
 
@@ -548,5 +607,63 @@ mod tests {
         let quoted = quote_tail(&words);
         assert!(quoted.starts_with("…mot ") && quoted.ends_with("écrit à la fin ?"));
         assert!(quoted.chars().count() <= QUOTE_CHARS + 1);
+    }
+
+    fn server(threshold: u8) -> DecisionEndpoint {
+        DecisionEndpoint {
+            protocol: TriageProtocol::SystemOne,
+            base_url: "http://127.0.0.1:1/v1".into(),
+            model: "m".into(),
+            threshold,
+            service: None,
+            keyless: false,
+        }
+    }
+
+    /// Un résultat ne se montre que sous le modèle réglé ; seul « le modèle
+    /// a changé pendant le réglage » se dit sous un autre.
+    #[test]
+    fn a_tuning_result_is_shown_under_its_model_only() {
+        let found = Calibration {
+            threshold: 30,
+            ordinary_skipped: 9,
+            ordinary: 10,
+            lost: 0,
+        };
+        let run = |result, applied| CalibrationRun {
+            backup: false,
+            server: server(50),
+            slot: Arc::new(Mutex::new(CalibrationState {
+                done: 3,
+                total: 9,
+                result,
+            })),
+            cancel: Arc::default(),
+            applied,
+        };
+        let failed = run(Some(Err("panne".into())), None);
+        assert_eq!(failed.tuning(true), Some(Tuning::Failed("panne".into())));
+        assert_eq!(failed.tuning(false), None);
+        let written = run(Some(Ok(found.clone())), Some(Applied::Written));
+        assert!(written.tuning(true).is_some() && written.tuning(false).is_none());
+        let changed = run(Some(Ok(found)), Some(Applied::ModelChanged));
+        assert!(changed.tuning(false).is_some());
+        assert!(matches!(
+            run(None, None).tuning(false),
+            Some(Tuning::Running { done: 3, total: 9 })
+        ));
+    }
+
+    /// Le verdict d'un essai suit le seuil ; il ne vaut que pour l'adresse
+    /// essayée.
+    #[test]
+    fn a_verdict_follows_the_threshold_not_the_address() {
+        assert!(!server(30).keeps(0.25) && server(20).keeps(0.25));
+        assert!(server(30).same_server(&server(20)));
+        let moved = DecisionEndpoint {
+            base_url: "http://127.0.0.1:2/v1".into(),
+            ..server(30)
+        };
+        assert!(!server(30).same_server(&moved));
     }
 }

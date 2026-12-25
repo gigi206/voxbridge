@@ -512,6 +512,11 @@ impl VoxApp {
         let s = &mut self.subtitles;
         s.recap = RecapUi::default();
         s.cited = None;
+        // Ce qu'elle disait d'une voie ou d'un démarrage n'est pas de celle-ci.
+        s.voices = Vec::new();
+        s.states = Default::default();
+        s.error = None;
+        s.overlay = None;
         self.assistant.new_seance();
         self.keep.new_seance(saved);
     }

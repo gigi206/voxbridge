@@ -45,7 +45,7 @@ const TRIAGE_FAILURES: u32 = 3;
 const TRIAGE_PAUSE: f64 = 60.0;
 
 /// Réglages d'une session de l'assistant.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AssistantSettings {
     pub auto: bool,
     /// Fiches du mode auto aussi à l'écran.

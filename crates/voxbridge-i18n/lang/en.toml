@@ -381,6 +381,8 @@ cards_arrive_when_a_line_calls = "Cards arrive when a line calls for one."
 question = "Question"
 check = "Check"
 term = "Term"
+running_with_its_starting_settings = "The assistant is running with the settings it started with: what you just changed waits for its next start."
+restart_it = "Restart it"
 
 [chain]
 search_a_backup = "Search a backup"

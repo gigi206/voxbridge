@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 use voxbridge_core::catalog::{Activity, EngineId, GeminiFamily, Slot};
 use voxbridge_core::config::TranslatedView;
-use voxbridge_core::transcript::{Track, Voice, clock};
+use voxbridge_core::transcript::{Track, Voice, clock, label_separator};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::chain::{ChainState, Part, Tile, TileKind};
@@ -253,7 +253,8 @@ impl VoxApp {
         }
         for v in &self.subtitles.voice_views(&self.seance) {
             if let Some(e) = &v.failed {
-                kit::callout(ui, p.warn, &format!("{} : {e}", self.voice_name(v)));
+                let text = format!("{}{}{e}", self.voice_name(v), label_separator());
+                kit::callout(ui, p.warn, &text);
                 ui.add_space(6.0);
             }
         }
@@ -643,7 +644,7 @@ impl VoxApp {
     /// la conversation ; rien si l'assistant n'est pas lancé en mode
     /// sollicité.
     pub(super) fn ask_button(&mut self, ui: &mut Ui) {
-        if !self.can_ask() {
+        if !self.assistant.answers_requests() {
             return;
         }
         let asked = kit::button(
@@ -660,13 +661,13 @@ impl VoxApp {
         }
     }
 
-    fn can_ask(&self) -> bool {
-        self.assistant.launched() && self.cfg.assistant.solicited
-    }
-
     /// Place des boutons du titre.
     fn title_buttons(&self) -> f32 {
-        if self.can_ask() { 310.0 } else { 170.0 }
+        if self.assistant.answers_requests() {
+            310.0
+        } else {
+            170.0
+        }
     }
 
     /// Démarrer ou arrêter la conversation ; dans la barre de titre de la
@@ -898,12 +899,12 @@ impl VoxApp {
         let apps = self.apps_playing();
         let mics = self.mics();
         let default = self.followed_mic(&mics);
-        let s = &mut self.cfg.subtitles;
         let max = ui.ctx().content_rect().height() * 0.6;
         egui::ScrollArea::vertical()
             .id_salt("conv_qui")
             .max_height(max)
             .show(ui, |ui| {
+                let s = &mut self.cfg.subtitles;
                 kit::list_label(ui, tr!("conversation_page.the_other_side_an_apps_sound"));
                 if kit::choice(
                     ui,
@@ -1019,6 +1020,12 @@ impl VoxApp {
                         ui,
                         tr!("conversation_page.keep_headphones_on_otherwise_your_microphone"),
                     );
+                }
+                if self.cfg.subtitles.mic_enabled {
+                    ui.add_space(6.0);
+                    let mic = self.mic_heard(self.cfg.subtitles.mic.as_ref());
+                    self.mic_test_row(ui, mic);
+                    ui.add_space(4.0);
                 }
             });
     }

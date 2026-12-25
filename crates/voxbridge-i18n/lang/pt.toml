@@ -381,6 +381,8 @@ cards_arrive_when_a_line_calls = "Os cartões chegam quando uma fala pede um."
 question = "Pergunta"
 check = "Verificação"
 term = "Termo"
+running_with_its_starting_settings = "O assistente está funcionando com as configurações do início: o que você acabou de mudar vale a partir do próximo início."
+restart_it = "Reiniciar"
 
 [chain]
 search_a_backup = "Buscar uma reserva"

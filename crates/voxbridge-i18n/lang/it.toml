@@ -381,6 +381,8 @@ cards_arrive_when_a_line_calls = "Le schede arrivano quando un intervento ne ric
 question = "Domanda"
 check = "Verifica"
 term = "Termine"
+running_with_its_starting_settings = "L'assistente funziona con le impostazioni del suo avvio: quello che hai appena cambiato varrà al prossimo avvio."
+restart_it = "Riavvialo"
 
 [chain]
 search_a_backup = "Cerca una riserva"

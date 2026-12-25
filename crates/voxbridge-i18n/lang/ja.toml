@@ -383,6 +383,8 @@ cards_arrive_when_a_line_calls = "発言に応じてカードが表示されま�
 question = "質問"
 check = "確認"
 term = "用語"
+running_with_its_starting_settings = "アシスタントは開始時の設定で動作しています。今の変更は次回の開始から有効になります。"
+restart_it = "再起動"
 
 [chain]
 search_a_backup = "予備を検索"

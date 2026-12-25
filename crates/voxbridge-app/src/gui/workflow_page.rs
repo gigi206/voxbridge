@@ -1371,8 +1371,8 @@ impl VoxApp {
             let name = self.pick_name(&step.pick);
             match states.first() {
                 Some(Availability::Download(parts)) => {
-                    for model in parts.iter().flat_map(|&part| LocalModel::of_part(part)) {
-                        if !self.local_model_present(model) && !missing.contains(&model) {
+                    for model in self.absent_models(parts.iter().copied()) {
+                        if !missing.contains(&model) {
                             missing.push(model);
                         }
                     }

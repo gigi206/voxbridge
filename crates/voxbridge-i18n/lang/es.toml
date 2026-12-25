@@ -381,6 +381,8 @@ cards_arrive_when_a_line_calls = "Las fichas llegan cuando una intervención lo 
 question = "Pregunta"
 check = "Verificación"
 term = "Término"
+running_with_its_starting_settings = "El asistente funciona con los ajustes de su inicio: lo que acabas de cambiar se aplicará la próxima vez que se inicie."
+restart_it = "Reiniciarlo"
 
 [chain]
 search_a_backup = "Buscar una reserva"

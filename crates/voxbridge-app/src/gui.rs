@@ -381,7 +381,11 @@ struct VoxApp {
     default_source: Option<String>,
     /// Essai d'un micro, tant qu'il est à l'écran, et son dernier raté.
     mic_test: Option<mic_test::MicTest>,
-    mic_test_error: Option<String>,
+    /// Le micro et ce qui l'a empêché.
+    mic_test_error: Option<(String, String)>,
+    /// Niveau du son d'origine réglé pour « Baissé », avant qu'un autre
+    /// choix le quitte.
+    lowered_level: Option<f32>,
     last_refresh: Option<Instant>,
     /// Clés du trousseau, lues hors du fil de la fenêtre.
     keys: keys::KeyStore,
@@ -540,6 +544,7 @@ impl VoxApp {
             default_source: None,
             mic_test: None,
             mic_test_error: None,
+            lowered_level: None,
             last_refresh: None,
             keys: {
                 let ctx = cc.egui_ctx.clone();
@@ -1237,7 +1242,8 @@ impl VoxApp {
         // Le raccourci de l'assistant ne sert qu'à « Demander » : rien à
         // déclarer pour les fiches seules.
         let wanted = self.cfg.dictation.enabled
-            || (self.assistant.wants_shortcut() && self.cfg.assistant.solicited);
+            || self.assistant.answers_requests()
+            || (self.assistant.starting() && self.cfg.assistant.solicited);
         match (&self.shortcuts, wanted) {
             (None, true) => {
                 let ctx = ctx.clone();

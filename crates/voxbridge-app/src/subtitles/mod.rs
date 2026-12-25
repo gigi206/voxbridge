@@ -45,7 +45,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use voxbridge_core::config::{AppConfig, Lang, OnScreen, SpeakerEngine, SubtitleEngine};
-use voxbridge_core::transcript::{Track, Voice};
+use voxbridge_core::transcript::{Track, Voice, display_label, label_separator};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 use voxbridge_sherpa::stt::SUBTITLE_LIMITS;
 
@@ -233,7 +233,10 @@ impl Subtitles {
                 kind: Kind::Lane(Box::new(lane)),
             };
             let listening = Listening::open(Some(&listenings), pw.clone(), t0, subscriber)
-                .map_err(|e| format!("{} : {e}", voice.label()))?;
+                .map_err(|e| {
+                    let who = display_label(voice.label(), true);
+                    format!("{who}{}{e}", label_separator())
+                })?;
             session.listenings.push(listening);
         }
         // Chaque voie avec son son : celui qu'un flux montre déjà ne se

@@ -359,18 +359,11 @@ impl VoxApp {
         steps: &[catalog::Step],
         states: &[Availability],
     ) -> Vec<LocalModel> {
-        let mut out: Vec<LocalModel> = Vec::new();
-        for state in states {
-            if let Availability::Download(parts) = state {
-                for &part in parts {
-                    for model in LocalModel::of_part(part) {
-                        if !out.contains(&model) && !self.local_model_present(model) {
-                            out.push(model);
-                        }
-                    }
-                }
-            }
-        }
+        let wanted = states.iter().filter_map(|state| match state {
+            Availability::Download(parts) => Some(parts),
+            _ => None,
+        });
+        let mut out = self.absent_models(wanted.flatten().copied());
         // Voix Pocket : la voix choisie, qui apporte sa langue (et manque
         // seule quand la langue est déjà là).
         let pocket = steps

@@ -184,9 +184,16 @@ impl AppSelector {
     }
 }
 
+impl OriginalMix {
+    /// Niveau de l'original abaissé, avant tout réglage.
+    pub const LOWERED: f32 = 0.2;
+}
+
 impl Default for OriginalMix {
     fn default() -> Self {
-        OriginalMix::Ducked { level: 0.2 }
+        OriginalMix::Ducked {
+            level: Self::LOWERED,
+        }
     }
 }
 
@@ -1199,6 +1206,22 @@ pub struct DecisionEndpoint {
     pub service: Option<String>,
     /// Son service est déclaré sans clé ([`ServiceConfig::keyless`]).
     pub keyless: bool,
+}
+
+impl DecisionEndpoint {
+    /// Une réplique jugée `probability` est gardée.
+    pub fn keeps(&self, probability: f64) -> bool {
+        probability >= f64::from(self.threshold) / 100.0
+    }
+
+    /// Même modèle au même endroit, quel que soit le seuil.
+    pub fn same_server(&self, other: &Self) -> bool {
+        let of = |ep: &Self| Self {
+            threshold: 0,
+            ..ep.clone()
+        };
+        of(self) == of(other)
+    }
 }
 
 /// Pourquoi le serveur choisi (décision ou texte) ne peut pas servir.

@@ -383,6 +383,8 @@ cards_arrive_when_a_line_calls = "当某句话需要时会出现提示卡。"
 question = "问题"
 check = "核实"
 term = "术语"
+running_with_its_starting_settings = "助手仍在使用启动时的设置：刚才的更改将在下次启动时生效。"
+restart_it = "重新启动"
 
 [chain]
 search_a_backup = "搜索备用"

@@ -19,9 +19,11 @@ use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_sherpa::asr::AsrModel;
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
+use super::chain::Need;
 use super::conversation_page::{CARD, Place};
 use super::file_list::FileList;
 use super::keep::Then;
+use super::local_models::LocalModel;
 use super::shell::Page;
 use super::{VoxApp, languages, wake};
 use crate::analyze::{self, Job, Progress, Sound, Speakers};
@@ -235,6 +237,21 @@ impl VoxApp {
         }
     }
 
+    /// Une voix est à distinguer dans ces fichiers (dans ceux de votre
+    /// micro, il n'y a que vous).
+    fn voices_to_tell(&self) -> bool {
+        let files = self.analysis.list.files();
+        self.cfg.analysis.speakers && files.iter().any(|(_, v)| *v == Voice::Them)
+    }
+
+    /// Modèles que cette analyse chargerait et qui ne sont pas là ; sans
+    /// fichier encore, ceux que demandent les réglages.
+    fn analysis_missing(&mut self) -> Vec<LocalModel> {
+        let mut a = self.cfg.analysis.clone();
+        a.speakers &= self.analysis.list.is_empty() || self.voices_to_tell();
+        self.absent_models(voxbridge_core::usages::analysis_parts(&a))
+    }
+
     /// Pourquoi « Analyser » ne peut pas partir.
     fn analysis_blocked(&self) -> Option<String> {
         let a = &self.cfg.analysis;
@@ -268,14 +285,7 @@ impl VoxApp {
                 }
             }
         }
-        if a.speakers
-            && self
-                .analysis
-                .list
-                .files()
-                .iter()
-                .any(|(_, v)| *v == Voice::Them)
-        {
+        if self.voices_to_tell() {
             let model = match a.speaker_engine {
                 SpeakerEngine::Precise => AsrModel::Diarizer,
                 SpeakerEngine::Light => AsrModel::Speakers,
@@ -609,6 +619,11 @@ impl VoxApp {
                 self.analysis.cancel();
             }
         } else {
+            let missing = self.analysis_missing();
+            if !missing.is_empty() {
+                self.download_box(ui, ctx, &missing, Need::Required);
+                ui.add_space(12.0);
+            }
             let blocked = self.analysis_blocked();
             let go = kit::gated_button(
                 ui,

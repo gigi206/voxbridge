@@ -381,6 +381,8 @@ cards_arrive_when_a_line_calls = "Les fiches arrivent quand une réplique en app
 question = "Question"
 check = "Vérification"
 term = "Terme"
+running_with_its_starting_settings = "L'assistant tourne avec les réglages de son départ : ce que vous venez de changer attend son prochain lancement."
+restart_it = "Le relancer"
 
 [chain]
 search_a_backup = "Chercher un relais"

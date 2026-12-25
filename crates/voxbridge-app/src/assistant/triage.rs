@@ -39,9 +39,7 @@ pub(crate) const DISCOVER_MAX_TOKENS: u32 = 256;
 pub struct TriageClient {
     http: Client,
     url: String,
-    protocol: TriageProtocol,
-    model: String,
-    threshold: f64,
+    server: DecisionEndpoint,
     /// Longueur maximale de la réponse d'une passerelle (découverte).
     max_tokens: Option<u32>,
     /// Port du serveur du tri de cette machine : à qui il est, avant d'y
@@ -79,9 +77,10 @@ impl TriageClient {
         Self {
             http: Client::new(cfg.protocol, key, timeout),
             url,
-            protocol: cfg.protocol,
-            model: cfg.model.trim().to_owned(),
-            threshold: f64::from(cfg.threshold) / 100.0,
+            server: DecisionEndpoint {
+                model: cfg.model.trim().to_owned(),
+                ..cfg.clone()
+            },
             max_tokens,
             port,
         }
@@ -89,7 +88,7 @@ impl TriageClient {
 
     /// La réplique de probabilité `p` est gardée.
     pub fn keeps(&self, p: f64) -> bool {
-        p >= self.threshold
+        self.server.keeps(p)
     }
 
     /// Probabilité que la réplique (`state`, texte de
@@ -109,10 +108,10 @@ impl TriageClient {
     }
 
     fn ask(&self, state: &str) -> Result<f64, Verdict> {
-        let mut body = request_body(self.protocol, &self.model, state);
+        let mut body = request_body(self.server.protocol, &self.server.model, state);
         if let Some(n) = self
             .max_tokens
-            .filter(|_| self.protocol != TriageProtocol::SystemOne)
+            .filter(|_| self.server.protocol != TriageProtocol::SystemOne)
         {
             body["max_tokens"] = json!(n);
         }
@@ -121,7 +120,7 @@ impl TriageClient {
             .post(&self.url, "application/json", body.to_string().as_bytes())
             .and_then(Answer::text)
             .map_err(Verdict::Service)?;
-        parse(self.protocol, &text).map_err(|why| {
+        parse(self.server.protocol, &text).map_err(|why| {
             Verdict::Answer(match why {
                 Unreadable::Refused(said) => Unreadable::Refused(self.http.error_message(&said)),
                 other => other,

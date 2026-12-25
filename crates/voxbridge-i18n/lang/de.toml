@@ -381,6 +381,8 @@ cards_arrive_when_a_line_calls = "Infokarten erscheinen, wenn ein Beitrag eine v
 question = "Frage"
 check = "Prüfung"
 term = "Begriff"
+running_with_its_starting_settings = "Der Assistent läuft mit den Einstellungen von seinem Start: Ihre Änderung gilt erst beim nächsten Start."
+restart_it = "Neu starten"
 
 [chain]
 search_a_backup = "Ersatz suchen"

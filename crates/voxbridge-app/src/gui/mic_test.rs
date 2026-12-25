@@ -67,9 +67,10 @@ impl MicTest {
         self.heard |= self.level >= HEARD;
     }
 
-    /// Plus à l'écran, ou oublié.
-    fn over(&self, pass: u64) -> bool {
-        pass > self.shown + 1 || self.started.elapsed() > TEST_MOST
+    /// Plus à l'écran, ou oublié ; `hidden` : fenêtre réduite ou masquée
+    /// (plus aucune image n'y passe, `pass` n'avance plus).
+    fn over(&self, pass: u64, hidden: bool) -> bool {
+        hidden || pass > self.shown + 1 || self.started.elapsed() > TEST_MOST
     }
 }
 
@@ -85,7 +86,8 @@ impl VoxApp {
     /// À chaque image : rend le micro d'un essai qui n'est plus à l'écran.
     pub(super) fn end_mic_test(&mut self, ctx: &egui::Context) {
         let pass = ctx.cumulative_pass_nr();
-        if self.mic_test.as_ref().is_some_and(|t| t.over(pass)) {
+        let hidden = ctx.input(|i| i.viewport().visible() == Some(false));
+        if self.mic_test.as_ref().is_some_and(|t| t.over(pass, hidden)) {
             self.mic_test = None;
         }
         if self.mic_test.is_some() {
@@ -122,20 +124,24 @@ impl VoxApp {
             }
         });
         if start && let Some(mic) = &mic {
+            self.mic_test_error = None;
             let (producer, input) = rtrb::RingBuffer::new(RATE as usize);
             match mic_capture(&self.pw, mic, RATE, producer) {
                 Ok(release) => {
                     self.mic_test = Some(MicTest::new(mic, input, release, pass));
-                    self.mic_test_error = None;
                     ui.ctx().request_repaint();
                 }
-                Err(e) => self.mic_test_error = Some(e),
+                Err(e) => self.mic_test_error = Some((mic.clone(), e)),
             }
         }
         if stop {
             self.mic_test = None;
         }
-        if let Some(e) = &self.mic_test_error {
+        if let Some((_, e)) = self
+            .mic_test_error
+            .as_ref()
+            .filter(|(of, _)| Some(of) == mic.as_ref())
+        {
             kit::list_note(ui, &tr!("dictation.microphone"));
         }
         if let Some(test) = self
@@ -201,8 +207,9 @@ mod tests {
         assert!(test.level > 0.9 && test.heard, "{}", test.level);
         test.poll(start + Duration::from_millis(250));
         assert!(test.level > 0.5 && test.level < 0.9, "{}", test.level);
-        assert!(!test.over(11));
-        assert!(test.over(12));
+        assert!(!test.over(11, false));
+        assert!(test.over(12, false));
+        assert!(test.over(10, true), "fenêtre réduite");
         assert!(!released.load(Ordering::Relaxed));
         drop(test);
         assert!(released.load(Ordering::Relaxed));

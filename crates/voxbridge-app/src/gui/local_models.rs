@@ -589,6 +589,20 @@ impl VoxApp {
         model.foreign().is_some() || self.local_models.status(model).0
     }
 
+    /// Modèles de ces pièces qui ne sont pas sur cet ordinateur, sans doublon.
+    pub(super) fn absent_models(
+        &mut self,
+        parts: impl IntoIterator<Item = LocalPart>,
+    ) -> Vec<LocalModel> {
+        let mut out = Vec::new();
+        for model in parts.into_iter().flat_map(LocalModel::of_part) {
+            if !out.contains(&model) && !self.local_model_present(model) {
+                out.push(model);
+            }
+        }
+        out
+    }
+
     /// Les pages que `model` sert, d'après `list` (« Dictée, Lecture à voix
     /// haute (relais) ») : celles dont un moteur passe par ses pièces ; pour
     /// une voix de Pocket, seulement là où elle est choisie (sa langue sert
