@@ -1023,6 +1023,8 @@ http_can_be_read_on_the_way = "该地址使用 http：密钥和发送的内容�
 
 [profiles]
 stop_this_page_to_switch_profiles = "请先停止本页再切换方案。"
+stop_the_assistant_to_switch_profiles = "请先停止助手再切换方案。"
+wait_for_the_answer_to_switch_profiles = "摘要或回答即将生成：请等待完成后再切换方案。"
 this_pages_profiles = "本页方案"
 no_profile = "无方案"
 each_one_keeps_this_pages_settings = "每个方案保存本页的设置。服务和模型为共用。"

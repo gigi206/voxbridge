@@ -112,10 +112,6 @@ fn also_text(profiles: &[(&str, Page)]) -> Option<String> {
     }
 }
 
-fn stopped_first() -> &'static str {
-    tr!("profiles.stop_this_page_to_switch_profiles")
-}
-
 /// Le bouton de la liste, à côté du titre : le profil actif (ou « Sans
 /// profil ») et une flèche.
 fn chip(ui: &mut Ui, label: &str, named: bool) -> egui::Response {
@@ -219,6 +215,19 @@ impl VoxApp {
         }
     }
 
+    /// Ce qui empêche `activity` de changer de profil ([`Self::activity_busy`]).
+    /// L'assistant et un résumé tournent aussi sans la conversation : sa page
+    /// n'a alors rien d'autre à arrêter.
+    fn stopped_first(&self, activity: Activity) -> &'static str {
+        if activity != Activity::Conversation || self.subtitles.busy() {
+            tr!("profiles.stop_this_page_to_switch_profiles")
+        } else if self.assistant.busy() {
+            tr!("profiles.stop_the_assistant_to_switch_profiles")
+        } else {
+            tr!("profiles.wait_for_the_answer_to_switch_profiles")
+        }
+    }
+
     /// Enregistre tout de suite ce qui attend de l'être.
     fn settle(&mut self) -> Result<(), String> {
         if !self.unsaved() && self.save_error.is_none() {
@@ -299,13 +308,14 @@ impl VoxApp {
             .iter()
             .map(|n| self.profiles.unreadable(activity, n).is_some())
             .collect();
+        let stopped_first = self.stopped_first(activity);
         // Un profil où aller : sans lui, « Arrêtez cette page » ne dit rien.
         let elsewhere = names.iter().any(|n| active.as_deref() != Some(n.as_str()));
         let (mut picked, mut new, mut manage) = (None, false, false);
         kit::popup(&resp, egui::RectAlign::BOTTOM_START, POPUP_WIDTH, |ui| {
             let sub = match (&locked, busy) {
                 (Some(why), _) => why.as_str(),
-                (None, true) if elsewhere => stopped_first(),
+                (None, true) if elsewhere => stopped_first,
                 _ => tr!("profiles.each_one_keeps_this_pages_settings"),
             };
             kit::popup_title(ui, tr!("profiles.profiles"), sub);
@@ -361,7 +371,7 @@ impl VoxApp {
         if self.profile_ui.stop_first == Some(activity) {
             if self.activity_busy(activity) {
                 ui.add_space(12.0);
-                kit::callout(ui, pal().live, stopped_first());
+                kit::callout(ui, pal().live, self.stopped_first(activity));
             } else {
                 self.profile_ui.stop_first = None;
             }

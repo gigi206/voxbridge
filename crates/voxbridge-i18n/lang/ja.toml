@@ -1023,6 +1023,8 @@ http_can_be_read_on_the_way = "httpのアドレスです。キーと送信内容
 
 [profiles]
 stop_this_page_to_switch_profiles = "プロファイルを切り替えるには、このページの処理を停止してください。"
+stop_the_assistant_to_switch_profiles = "プロファイルを切り替えるには、アシスタントを停止してください。"
+wait_for_the_answer_to_switch_profiles = "要約か返答を作成中です。プロファイルの切り替えは、完了を待ってから行ってください。"
 this_pages_profiles = "このページのプロファイル"
 no_profile = "プロファイルなし"
 each_one_keeps_this_pages_settings = "各プロファイルは、このページの設定を保持します。サービスとモデルは共通です。"

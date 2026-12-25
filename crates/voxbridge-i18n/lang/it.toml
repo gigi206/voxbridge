@@ -1021,6 +1021,8 @@ http_can_be_read_on_the_way = "Indirizzo http: la chiave e ciò che viene inviat
 
 [profiles]
 stop_this_page_to_switch_profiles = "Ferma questa pagina per cambiare profilo."
+stop_the_assistant_to_switch_profiles = "Ferma l'assistente per cambiare profilo."
+wait_for_the_answer_to_switch_profiles = "Sta arrivando un riassunto o una risposta: aspetta che arrivi per cambiare profilo."
 this_pages_profiles = "Profili di questa pagina"
 no_profile = "Nessun profilo"
 each_one_keeps_this_pages_settings = "Ognuno conserva le impostazioni di questa pagina. Servizi e modelli restano in comune."
