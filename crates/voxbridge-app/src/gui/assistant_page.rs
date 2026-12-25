@@ -723,7 +723,7 @@ impl VoxApp {
             }
             // Pas lancé pendant la séance : ses modes, et pourquoi il
             // ne peut pas démarrer.
-            if self.assistant_reads() && !launched_now(&self.assistant) {
+            if self.assistant_reads() && !self.assistant.busy() {
                 self.assistant_modes(ui);
             }
             ui.add_space(8.0);
@@ -1088,11 +1088,6 @@ fn cited_time(ui: &mut Ui, at: f64, tail: &str) -> egui::Response {
         .on_hover_text(tr!("assistant_page.see_this_passage_in_the_conversation"))
 }
 
-/// L'assistant tourne ou se branche.
-fn launched_now(a: &super::assistant::AssistantUi) -> bool {
-    a.launched() || a.starting()
-}
-
 /// Allumer ou éteindre un mode de l'assistant, en tête de sa liste.
 fn mode_check(ui: &mut Ui, on: &mut bool, detail: &str) {
     if kit::check(ui, *on, tr!("assistant_page.on"), detail, true).clicked() {
@@ -1141,13 +1136,11 @@ fn answers(
                         .color(p.local),
                 );
             }
-            if !head.is_empty() {
-                ui.label(
-                    RichText::new(head.join(" · "))
-                        .font(regular(12.0))
-                        .color(p.faint),
-                );
-            }
+            ui.label(
+                RichText::new(head.join(" · "))
+                    .font(regular(12.0))
+                    .color(p.faint),
+            );
         });
         answer_text(ui, &given.answer, names);
         ui.add_space(8.0);

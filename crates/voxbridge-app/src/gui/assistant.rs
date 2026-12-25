@@ -198,7 +198,7 @@ impl AssistantUi {
         self.error
             .iter()
             .cloned()
-            .chain(self.view().error)
+            .chain(self.read_view(|v| v.error.clone()))
             .collect()
     }
 

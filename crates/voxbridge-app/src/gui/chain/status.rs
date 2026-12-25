@@ -308,10 +308,7 @@ impl VoxApp {
                 Issue::LocalMissing(_) | Issue::HibikiWeightsMissing { .. }
             )
         };
-        let errors: Vec<&Issue> = errors
-            .into_iter()
-            .filter(|i| alone && missing.is_empty() || !absent(i))
-            .collect();
+        let errors: Vec<&Issue> = errors.into_iter().filter(|i| alone || !absent(i)).collect();
         if !missing.is_empty() {
             self.download_box(ui, ctx, missing, Need::Required);
             ui.add_space(8.0);
@@ -350,7 +347,7 @@ impl VoxApp {
             });
             ui.add_space(6.0);
         }
-        if !cs.optional.is_empty() && !cs.frozen && errors.is_empty() && stuck.is_empty() {
+        if !cs.optional.is_empty() && errors.is_empty() && stuck.is_empty() {
             self.download_box(ui, ctx, &cs.optional, Need::Optional);
             ui.add_space(8.0);
         }

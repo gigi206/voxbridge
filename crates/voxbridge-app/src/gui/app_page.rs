@@ -27,8 +27,6 @@ enum Mode {
 impl VoxApp {
     /// La page entière.
     pub(super) fn app_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        // La liste des applis se relit d'elle-même : la page aussi.
-        ctx.request_repaint_after(std::time::Duration::from_secs(2));
         let mut cs = self.chain_state(ACTIVITY, Side::Incoming);
         // Une sortie débranchée : PipeWire jouerait la traduction sur la
         // sortie par défaut, peut-être les haut-parleurs.

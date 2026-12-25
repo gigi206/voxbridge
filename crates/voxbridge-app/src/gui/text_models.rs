@@ -140,9 +140,10 @@ impl TrialRun {
         self.job.running()
     }
 
-    /// Avancement ou résultat, s'il porte sur `current`.
+    /// Avancement, ou résultat s'il porte sur `current`. En cours, il se dit
+    /// toujours : il grise « Essayer », quel que soit le modèle.
     pub(super) fn outcome(&self, current: &(TextChoice, TextChoice)) -> Option<TrialOutcome> {
-        if &self.tried != current {
+        if &self.tried != current && !self.running() {
             return None;
         }
         let done = self.job.with_result(|result| match result {
@@ -227,5 +228,32 @@ mod tests {
     fn durations_are_short_and_in_french() {
         assert_eq!(seconds(Duration::from_millis(1520)), "1,5 s");
         assert_eq!(seconds(Duration::from_millis(334)), "0,33 s");
+    }
+
+    /// « Essayer » est grisé par tout essai en cours : la page dit lequel
+    /// l'occupe, même après un changement de modèle.
+    #[test]
+    fn a_running_trial_shows_whatever_is_chosen() {
+        let choice = |model: &str| ((model.to_owned(), None), (model.to_owned(), None));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let job = Job::spawn(&egui::Context::default(), move || {
+            let _ = wait.recv();
+            Err("sans clé".to_owned())
+        });
+        let run = TrialRun {
+            tried: choice("a"),
+            job,
+        };
+        let other = choice("b");
+        assert!(matches!(run.outcome(&other), Some(TrialOutcome::Running)));
+        drop(go);
+        while run.running() {
+            std::thread::yield_now();
+        }
+        assert!(run.outcome(&other).is_none());
+        assert!(matches!(
+            run.outcome(&choice("a")),
+            Some(TrialOutcome::Failed(_))
+        ));
     }
 }

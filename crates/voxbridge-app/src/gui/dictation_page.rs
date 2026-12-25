@@ -137,8 +137,6 @@ impl VoxApp {
 
     /// La page entière.
     pub(super) fn dictation_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        // Micros, lanceur et autorisation se relisent d'eux-mêmes.
-        ctx.request_repaint_after(std::time::Duration::from_secs(2));
         let enabled = self.cfg.dictation.enabled;
         // Liaisons « en marche » seulement pendant une dictée : le micro ne
         // s'ouvre qu'à l'appui.

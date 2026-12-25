@@ -20,8 +20,6 @@ const ACTIVITY: Activity = Activity::MyVoice;
 impl VoxApp {
     /// La page entière.
     pub(super) fn voice_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        // La liste des micros se relit d'elle-même : la page aussi.
-        ctx.request_repaint_after(std::time::Duration::from_secs(2));
         // Hibiki ne traduit que du français vers l'anglais : une
         // configuration écrite à la main ou d'une version précédente est
         // remise d'aplomb, comme la page l'affiche.

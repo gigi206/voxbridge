@@ -85,9 +85,6 @@ pub(super) struct ChainState {
     /// Conversation : la voie de l'appli est ouverte (traduction et
     /// interlocuteurs en dépendent).
     pub(super) app: bool,
-    /// Réglages figés pendant la session (conversation) : les listes
-    /// s'ouvrent, grisées, sauf celle de la sortie.
-    pub(super) frozen: bool,
     pub(super) chain: Chain,
     pub(super) langs: Langs,
     world: World,

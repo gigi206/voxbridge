@@ -58,8 +58,6 @@ impl Place {
 impl VoxApp {
     /// La page entière.
     pub(super) fn conversation_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        // Les listes des applis et des micros se relisent d'elles-mêmes.
-        ctx.request_repaint_after(std::time::Duration::from_secs(2));
         let cs = self.conversation_state();
         let title = (
             ACTIVITY.title(),
@@ -67,7 +65,7 @@ impl VoxApp {
         );
         let blocked = cs.blocked;
         let tiles = self.conversation_tiles(&cs);
-        if cs.frozen {
+        if self.subtitles.phase() != Phase::Idle {
             // Session ouverte : la chaîne (figée) tient sur une ligne sous le
             // titre, la conversation prend la place.
             self.frozen_title(ui, ctx, title.0, &tiles);
@@ -116,10 +114,9 @@ impl VoxApp {
 
     /// La chaîne de la conversation, et ce qui l'empêche de démarrer.
     fn conversation_state(&mut self) -> ChainState {
-        let phase = self.subtitles.phase();
+        let running = self.subtitles.phase() == Phase::Running;
         let app = self.cfg.subtitles.app.is_some();
-        let mut cs = self.registry_state(ACTIVITY, app, phase == Phase::Running);
-        cs.frozen = phase != Phase::Idle;
+        let mut cs = self.registry_state(ACTIVITY, app, running);
         if !app && !self.cfg.subtitles.mic_enabled {
             cs.block(tr!("conversation_page.choose_who_to_listen_to_click").to_owned());
         }
@@ -649,7 +646,7 @@ impl VoxApp {
             icons::LIGHTBULB,
             tr!("conversation_page.ask"),
             Button::Quiet,
-            self.assistant.view().running,
+            self.assistant.read_view(|v| v.running),
         )
         .on_hover_text(tr!("conversation_page.what_you_could_answer_to_the"))
         .clicked();

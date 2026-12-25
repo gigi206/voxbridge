@@ -74,6 +74,8 @@ use reading::ReadingUi;
 use shell::Page;
 use translation::{FlowUi, Slots};
 
+/// Au plus tard, la page se redessine et relit d'elle-même appareils, applis,
+/// lanceur et autorisations.
 const REFRESH_PERIOD: Duration = Duration::from_secs(2);
 /// Marge sous le contenu d'une page.
 const PAGE_BOTTOM: i8 = 20;

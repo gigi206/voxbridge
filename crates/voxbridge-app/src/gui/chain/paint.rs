@@ -117,8 +117,10 @@ fn paint_tile(ui: &Ui, rect: Rect, tile: &Tile, hovered: bool, open: bool) {
 }
 
 /// Largeur sous laquelle une case couperait un mot de son nom, ou écrirait
-/// son étape sur la flèche.
-fn tile_min_width(ui: &Ui, tile: &Tile) -> f32 {
+/// son étape sur la flèche. `cut` : un mot s'y coupe où egui le fait
+/// lui-même, après un tiret ou un signe
+/// (`meta-llama/Llama-3.3-70B-Instruct`).
+fn tile_min_width(ui: &Ui, tile: &Tile, cut: bool) -> f32 {
     let width = |text: String, size| {
         let galley = ui.painter().layout_no_wrap(text, semibold(size), pal().sub);
         galley.size().x
@@ -126,10 +128,23 @@ fn tile_min_width(ui: &Ui, tile: &Tile) -> f32 {
     let head = width(format!("{}  {}", tile.icon, tile.stage), 12.5) + 20.0;
     tile.name
         .split_whitespace()
+        .flat_map(|word| word.split_inclusive(|c: char| cut && c.is_ascii_punctuation()))
         .map(|word| width(word.to_owned(), 15.5))
         .fold(head, f32::max)
         .ceil()
         + 28.0
+}
+
+/// Les minimums des cases en ligne, si `total` les contient : noms aux mots
+/// entiers, sinon coupés. `None` : l'une sous l'autre.
+fn inline_mins(ui: &Ui, total: f32, tiles: &[Tile]) -> Option<Vec<f32>> {
+    if total < TILE_MIN * tiles.len() as f32 {
+        return None;
+    }
+    [false, true]
+        .into_iter()
+        .map(|cut| tiles.iter().map(|t| tile_min_width(ui, t, cut)).collect())
+        .find(|mins: &Vec<f32>| mins.iter().sum::<f32>() <= total)
 }
 
 /// `total` partagé au prorata de `weights`, aucune part sous son minimum
@@ -294,10 +309,6 @@ impl VoxApp {
         let opening: Option<(u64, u64)> = ui.data(|d| d.get_temp(open_id));
         let opened = opening.is_some_and(|(_, at)| frame <= at + OPENING_FRAMES);
         let shown = kit::popup(resp, align, POPUP_WIDTH, |ui| {
-            // Session en cours : seul l'affichage (la sortie) change.
-            if cs.frozen && kind != TileKind::Output {
-                ui.disable();
-            }
             // Les étapes de moteur : la liste du registre, puis ce que la
             // page y ajoute.
             if let TileKind::Engine(slot) = kind {
@@ -346,11 +357,11 @@ impl VoxApp {
 fn place_tiles(ui: &mut Ui, cs: &ChainState, tiles: &[Tile]) -> Vec<(TileKind, Response)> {
     let n = tiles.len();
     let width = ui.available_width();
-    let inline = width - GAP * (n - 1) as f32 >= TILE_MIN * n as f32;
+    let total = width - GAP * (n - 1) as f32;
     let running = cs.running;
     let mut rects: Vec<Rect> = Vec::new();
     let mut clicked: Vec<(TileKind, Response)> = Vec::new();
-    if inline {
+    if let Some(mins) = inline_mins(ui, total, tiles) {
         // Les extrémités (appli, sortie) un peu plus étroites que les moteurs.
         let weights: Vec<f32> = tiles
             .iter()
@@ -360,8 +371,7 @@ fn place_tiles(ui: &mut Ui, cs: &ChainState, tiles: &[Tile]) -> Vec<(TileKind, R
                 _ => 0.95,
             })
             .collect();
-        let mins: Vec<f32> = tiles.iter().map(|t| tile_min_width(ui, t)).collect();
-        let widths = shares(width - GAP * (n - 1) as f32, &weights, &mins);
+        let widths = shares(total, &weights, &mins);
         let height = tiles
             .iter()
             .zip(&widths)
@@ -442,6 +452,36 @@ mod tests {
         assert_eq!(widths(&[130.0, 10.0, 95.0]), [130.0, 175.0, 95.0]);
         // Plus de minimums que de place : chacun garde le sien.
         assert_eq!(widths(&[200.0, 200.0, 200.0]), [200.0, 200.0, 200.0]);
+    }
+
+    /// Un nom de service sans espace ne pousse pas les dernières étapes hors
+    /// de la page.
+    #[test]
+    fn long_names_are_cut_then_stacked() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let long = "meta-llama/Llama-3.3-70B-Instruct · openrouter";
+        let tiles = ["Cohere", long, long, long, "Micro par défaut"].map(|name| Tile {
+            kind: TileKind::Source,
+            icon: icons::EAR,
+            stage: "Écoute".into(),
+            name: name.into(),
+            detail: String::new(),
+            badge: None,
+            wanting: false,
+        });
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let whole: Vec<f32> = tiles.iter().map(|t| tile_min_width(ui, t, false)).collect();
+            let needed: f32 = whole.iter().sum();
+            assert_eq!(inline_mins(ui, needed, &tiles), Some(whole.clone()));
+            // La place de la page à la taille de départ de la fenêtre.
+            assert!(needed > 796.0, "{needed}");
+            let cut = inline_mins(ui, 796.0, &tiles).expect("en ligne");
+            assert!(cut.iter().sum::<f32>() <= 796.0 && cut[1] < whole[1]);
+            let less = cut.iter().sum::<f32>() - 1.0;
+            assert_eq!(inline_mins(ui, less, &tiles), None);
+        });
+        output.textures_delta.clear();
     }
 
     /// Une liste ouverte survit à ce qui apparaît au-dessus de son étape

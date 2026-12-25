@@ -67,7 +67,7 @@ impl VoxApp {
             self.dev.autostop = None;
             self.subtitles.request_stop();
         }
-        if due(self.dev.ask) && self.assistant.view().running {
+        if due(self.dev.ask) && self.assistant.read_view(|v| v.running) {
             self.dev.ask = None;
             self.assistant.ask();
         }
