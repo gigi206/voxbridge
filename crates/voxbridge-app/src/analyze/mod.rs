@@ -262,6 +262,7 @@ fn tell_apart(
     cancel: &AtomicBool,
     report: &dyn Fn(Progress),
 ) -> Result<(), String> {
+    lock_transcript(transcript).tell_apart(read.voice, true);
     match speakers.engine {
         SpeakerEngine::Precise => {
             let file = installed(AsrModel::Diarizer)?.join(asr::DIARIZER.0);

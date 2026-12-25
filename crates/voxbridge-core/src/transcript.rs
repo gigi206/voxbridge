@@ -125,6 +125,9 @@ pub struct Entry {
     /// Écrite par un écrivain qui traduit : `text` est une traduction, même
     /// tant que son texte d'origine n'est pas arrivé.
     pub translated: bool,
+    /// Écrite par un écrivain qui distingue les voix : sans voix connue, elle
+    /// est d'un inconnu.
+    pub told: bool,
 }
 
 impl Entry {
@@ -249,6 +252,8 @@ struct Lane {
     next_id: u64,
     /// L'écrivain en cours traduit (son texte n'est pas l'entendu).
     translating: bool,
+    /// L'écrivain en cours distingue les voix.
+    telling: bool,
     partial: Option<Partial>,
     /// Sous-titres traduits : texte d'origine de la phrase en cours, et son
     /// numéro quand le moteur le donne.
@@ -284,6 +289,12 @@ impl Lane {
             .iter()
             .position(|c| *c == cluster)
             .map_or(Speaker::Unknown, |i| Speaker::Number(i + 1))
+    }
+
+    /// Voix de la dernière plage, si l'écrivain en cours les distingue.
+    fn last_heard(&self) -> Option<Speaker> {
+        let last = self.spans.last().filter(|_| self.telling)?;
+        Some(self.number(last.cluster))
     }
 
     fn given(&self, rank: usize) -> Option<&str> {
@@ -383,6 +394,13 @@ impl Transcript {
         lane.release();
         lane.id_base = lane.next_id;
         lane.translating = translating;
+        lane.telling = false;
+    }
+
+    /// L'écrivain en cours de `track` distingue les voix, ou ne le fait plus :
+    /// celles d'avant restent, les phrases suivantes n'en ont pas.
+    pub fn tell_apart(&mut self, track: impl Into<Track>, telling: bool) {
+        self.lane_mut(track).telling = telling;
     }
 
     /// L'écrivain de `track` s'arrête : plus rien n'y est en cours (phrase,
@@ -433,7 +451,7 @@ impl Transcript {
                 }
                 let start = start.map(|s| s + lane.origin);
                 let end = end.map(|e| refine_end(start, e + lane.origin, &lane.ends));
-                let translated = lane.translating;
+                let (translated, told) = (lane.translating, lane.telling);
                 // Texte réécrit : l'original déjà connu reste jusqu'au suivant.
                 let original = self
                     .entries
@@ -450,6 +468,7 @@ impl Transcript {
                     arrived: now,
                     original,
                     translated,
+                    told,
                 };
                 let at = self.upsert(entry);
                 self.drop_repeat(at);
@@ -579,7 +598,8 @@ impl Transcript {
         self.heard(e).map(|s| self.lane(e.track).shown(s))
     }
 
-    /// Voix du segment, sans tenir compte des noms donnés.
+    /// Voix du segment, sans tenir compte des noms donnés ; rien si personne
+    /// ne l'a cherchée.
     fn heard(&self, e: &Entry) -> Option<Speaker> {
         let lane = self.lane(e.track);
         if lane.spans.is_empty() {
@@ -587,7 +607,8 @@ impl Transcript {
         }
         let end = e.end.unwrap_or(e.arrived);
         let start = e.start.unwrap_or(end - 2.0);
-        lane.speaker_in(start, end).or(Some(Speaker::Unknown))
+        lane.speaker_in(start, end)
+            .or(e.told.then_some(Speaker::Unknown))
     }
 
     /// Nom affiché d'un segment : « Moi », « Interlocuteur », le nom donné à
@@ -609,16 +630,14 @@ impl Transcript {
     pub fn neutral_partial_label(&self, track: impl Into<Track>) -> String {
         let track = track.into();
         let lane = self.lane(track);
-        let speaker = lane.spans.last().map(|s| lane.number(s.cluster));
+        let speaker = lane.last_heard();
         Self::numbered(track.voice(), speaker, self.speakers(track) >= 2)
     }
 
     /// Voix de la phrase en cours de `track` : celle de la dernière plage.
     pub fn partial_speaker(&self, track: impl Into<Track>) -> Option<Speaker> {
         let lane = self.lane(track);
-        lane.spans
-            .last()
-            .map(|s| lane.shown(lane.number(s.cluster)))
+        lane.last_heard().map(|s| lane.shown(s))
     }
 
     /// Nom affiché de la phrase en cours de `track`.
@@ -929,6 +948,7 @@ mod tests {
     #[test]
     fn several_speakers_are_numbered_once_two_are_confirmed() {
         let mut t = Transcript::default();
+        t.tell_apart(Voice::Them, true);
         t.apply(Voice::Them, &fin(0, "Bonjour.", 0.0, 2.0), 2.5);
         t.apply(Voice::Them, &fin(1, "Salut.", 2.2, 3.0), 3.5);
         t.apply(Voice::Them, &fin(2, "Et moi.", 3.2, 4.0), 4.5);
@@ -1011,6 +1031,7 @@ mod tests {
     #[test]
     fn a_segment_takes_the_voice_covering_most_of_it() {
         let mut t = Transcript::default();
+        t.tell_apart(Voice::Them, true);
         t.speaker_span(Voice::Them, 0.0, 0.6, 1);
         t.speaker_span(Voice::Them, 0.8, 3.0, 0);
         t.confirm_speaker(Voice::Them, 0);
@@ -1071,6 +1092,45 @@ mod tests {
         assert_eq!(t.entries()[0].original.as_deref(), Some("Bonjour."));
     }
 
+    /// Relance sans distinguer les voix : ses phrases n'en ont pas, et se
+    /// réunissent ; celles d'avant gardent la leur.
+    #[test]
+    fn a_restart_without_voices_does_not_borrow_the_last_one() {
+        let restarted = |telling| {
+            let mut t = Transcript::default();
+            t.open(Voice::Them, false);
+            t.tell_apart(Voice::Them, true);
+            for (n, start) in [(0, 0.0), (1, 2.0)] {
+                t.speaker_span(Voice::Them, start, start + 1.0, n);
+                t.confirm_speaker(Voice::Them, n);
+                t.apply(
+                    Voice::Them,
+                    &fin(n.into(), "Bien.", start, start + 1.0),
+                    start + 1.5,
+                );
+            }
+            t.name_speaker(Voice::Them, 2, "Paul");
+            t.close(Voice::Them);
+            t.open(Voice::Them, false);
+            t.tell_apart(Voice::Them, telling);
+            t.apply(Voice::Them, &fin(0, "Et franchement", 10.0, 11.0), 11.5);
+            t.apply(Voice::Them, &fin(1, "c'est bien.", 11.7, 12.5), 13.0);
+            t
+        };
+        let labels =
+            |t: &Transcript| -> Vec<String> { t.phrases().iter().map(|e| t.label(e)).collect() };
+        let plain = restarted(false);
+        assert_eq!(labels(&plain), ["Interlocuteur 1", "Paul", "Interlocuteur"]);
+        assert_eq!(plain.phrases()[2].text, "Et franchement c'est bien.");
+        assert_eq!(plain.partial_label(Voice::Them), "Interlocuteur");
+        assert_eq!(plain.neutral_partial_label(Voice::Them), "Interlocuteur");
+        // Voix distinguées, celle-ci pas reconnue : peut-être deux inconnus.
+        let told = restarted(true);
+        let unknown = "Interlocuteur ?";
+        assert_eq!(labels(&told), ["Interlocuteur 1", "Paul", unknown, unknown]);
+        assert_eq!(told.partial_label(Voice::Them), "Paul");
+    }
+
     /// Traduction réunie à une phrase dont l'original n'est pas encore là :
     /// elle n'est pas écrite à sa place.
     #[test]
@@ -1097,6 +1157,7 @@ mod tests {
             arrived: 3.0,
             original: original.map(str::to_owned),
             translated: true,
+            told: false,
         };
         let me = line(Track::Flow(Voice::Me), "Hello.", Some("Bonjour."));
         let them = line(Track::Flow(Voice::Them), "Merci.", Some("Thanks."));

@@ -144,7 +144,9 @@ impl Lane {
                 .map_err(|e| lane.notice(tr!("subtitles_lane.speakers_not_told_apart")))
                 .ok()
         });
-        let silence = if lane.split.is_some() {
+        let telling = lane.split.is_some();
+        lane.writer.lock().tell_apart(voice, telling);
+        let silence = if telling {
             lane.post_roll = SPEAKER_POST_ROLL;
             SPEAKER_SILENCE
         } else {
@@ -357,6 +359,7 @@ impl Lane {
                 );
                 self.retired = Some(bridge);
             }
+            self.writer.lock().tell_apart(self.voice, false);
             if let Some(pipeline) = pipeline.as_deref_mut() {
                 out.extend(pipeline.set_by_voice(false));
             }
