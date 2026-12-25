@@ -129,6 +129,8 @@ pub(crate) mod tests {
                 "HTTP/1.1 302 Found\r\nLocation: http://{to}/m\r\nContent-Length: 0\r\n\r\n"
             )
             .unwrap();
+            // Raccrocher sur un corps pas encore lu ferait perdre la réponse.
+            while lines.next().is_some_and(|l| l.is_ok()) {}
         });
         (url, second)
     }
