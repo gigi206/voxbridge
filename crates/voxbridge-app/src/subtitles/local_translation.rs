@@ -49,6 +49,8 @@ const EXIT_KNOWN: Duration = Duration::from_millis(300);
 /// Demandes ratées de suite, serveur en marche, avant de le croire perdu :
 /// bloqué, chacune attend [`REQUEST_TIMEOUT`].
 const MISSES: usize = 3;
+/// Attente de la fin d'un serveur perdu avant d'en lancer un autre.
+const GONE_WAIT: Duration = Duration::from_secs(5);
 /// Phrases laissées telles quelles retenues au plus.
 const LEFT_KEPT: usize = 256;
 /// Attente des traductions d'un enregistrement ou d'un long texte :
@@ -449,12 +451,25 @@ struct Hosting {
 impl Hosting {
     /// Le serveur en service, sinon un nouveau.
     fn get(gguf: PathBuf) -> Result<Arc<Held<Self>>, String> {
-        SERVER.get(|h| h.exited().is_none(), || Self::launch(gguf))
+        SERVER.get(Self::serving, || Self::launch(gguf))
     }
 
     fn launch(gguf: PathBuf) -> Result<Self, String> {
         let port = free_port()
             .ok_or_else(|| tr!("subtitles_local_translation.no_free_port").to_owned())?;
+        Self::host(port, move || {
+            let what = tr!("subtitles_local_translation.translation");
+            llama::launch("hy-mt3", VRAM_NEEDED_MIB, what, |device| {
+                mt::server_args(&gguf, port, device)
+            })
+        })
+    }
+
+    /// Le serveur que `start` lance pour `port`, dans son fil.
+    fn host(
+        port: u16,
+        start: impl FnOnce() -> Result<llama::Launched, String> + Send + 'static,
+    ) -> Result<Self, String> {
         let (quit, stopped) = mpsc::channel::<()>();
         let (launched_tx, launched) = mpsc::channel();
         let exit = Arc::new(Mutex::new(None));
@@ -462,11 +477,7 @@ impl Hosting {
         let join = std::thread::Builder::new()
             .name("serveur-hy-mt3".into())
             .spawn(move || {
-                let what = tr!("subtitles_local_translation.translation");
-                let started = llama::launch("hy-mt3", VRAM_NEEDED_MIB, what, |device| {
-                    mt::server_args(&gguf, port, device)
-                });
-                let (mut child, log) = match started {
+                let (mut child, log) = match start() {
                     Ok(server) => {
                         let id = server.child.id();
                         let _ = launched_tx.send(Ok((id, server.key, server.loading)));
@@ -512,6 +523,25 @@ impl Hosting {
 
     fn exited(&self) -> Option<String> {
         self.exit.locked().clone()
+    }
+
+    /// En service ; sinon, attend qu'il ait rendu la carte au suivant.
+    fn serving(&self) -> bool {
+        if self.exited().is_none() {
+            return true;
+        }
+        let ended = || self.join.as_ref().is_none_or(JoinHandle::is_finished);
+        within(GONE_WAIT, || ended().then_some(()));
+        false
+    }
+
+    /// Perdu pour l'un, perdu pour tous : tenu par un second traducteur, un
+    /// serveur bloqué serait rendu à celui qui le relance.
+    fn condemn(&self, why: &str) {
+        self.exit.locked().get_or_insert_with(|| why.to_owned());
+        if let Some(stop) = &self.stop {
+            let _ = stop.send(());
+        }
     }
 }
 
@@ -726,7 +756,9 @@ impl Worker {
                 self.notice(
                     tr!("subtitles_local_translation.local_translation_not_ready_after_2").into(),
                 );
-                return never(tr!("subtitles_local_translation.not_ready_after_2_min").to_owned());
+                let why = tr!("subtitles_local_translation.not_ready_after_2_min");
+                hosting.condemn(why);
+                return never(why.to_owned());
             }
             self.receive(Duration::from_millis(200));
         }
@@ -739,6 +771,7 @@ impl Worker {
             |target, to, job| server.translate(target, to, job),
             || hosting.exited(),
         )?;
+        hosting.condemn(&lost.why);
         if lost.served < RELAUNCH_AFTER {
             self.notice(
                 tr!("subtitles_local_translation.translation_server_stopped_subtitles_without")
@@ -1122,6 +1155,36 @@ mod tests {
             .filter(|e| !matches!(e, SttEvent::Notice(_)))
             .collect();
         assert_eq!(given, fin(0, "Deux.").untranslated());
+    }
+
+    /// Un serveur bloqué que deux traducteurs tiennent : perdu pour l'un, il
+    /// s'arrête, l'autre le sait, et le suivant en a un nouveau.
+    #[test]
+    fn a_stuck_server_is_not_given_again() {
+        let shared = OnDemand::<Hosting>::new();
+        let get = || {
+            let start = || {
+                let child = std::process::Command::new("sleep").arg("60").spawn();
+                Ok(llama::Launched {
+                    child: child.map_err(|e| e.to_string())?,
+                    log: None,
+                    key: String::new(),
+                    loading: Loading::for_test(),
+                })
+            };
+            shared
+                .get(Hosting::serving, || Hosting::host(1, start))
+                .unwrap()
+        };
+        let (first, second) = (get(), get());
+        assert_eq!(first.pid, second.pid);
+        first.condemn("bloqué");
+        assert_eq!(second.exited().as_deref(), Some("bloqué"));
+        let third = get();
+        assert_ne!(third.pid, first.pid);
+        let running = |pid: u32| std::path::Path::new(&format!("/proc/{pid}")).exists();
+        assert!(!running(first.pid) && running(third.pid));
+        assert_eq!(third.exited(), None);
     }
 
     /// Traducteur muet, en retard ou mort : chaque phrase donnée revient.
