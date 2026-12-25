@@ -98,6 +98,38 @@ impl AssistantSettings {
         };
         chain.first().and_then(|r| r.as_ref().ok())
     }
+
+    /// Clés dont cette session se sert, chacune une fois : celles des modèles
+    /// de texte des modes choisis, et du tri.
+    pub fn key_ids(&self) -> Vec<KeyId> {
+        let text = [(self.auto, &self.cards), (self.solicited, &self.ask)];
+        let text = text
+            .into_iter()
+            .filter(|(used, _)| *used)
+            .flat_map(|(_, chain)| chain.iter().flatten())
+            .filter_map(|ep| match &ep.service {
+                None => Some(KeyId::Gemini),
+                Some(s) => (!s.keyless).then(|| KeyId::Service(s.id.clone())),
+            });
+        let mut ids: Vec<KeyId> = Vec::new();
+        for id in text.chain(triage_key_ids(&self.triage)) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+}
+
+/// Clés dont le tri se sert : celles de ses services aussi quand ils s'en
+/// passent au besoin (System One).
+pub fn triage_key_ids(servers: &[DecisionEndpoint]) -> Vec<KeyId> {
+    let services = servers
+        .iter()
+        .filter(|s| !s.keyless)
+        .filter_map(|s| s.service.clone())
+        .map(KeyId::Service);
+    std::iter::once(KeyId::Triage).chain(services).collect()
 }
 
 /// Modèles de texte d'une session, clés comprises (choix puis secours).
@@ -759,6 +791,52 @@ pub(crate) fn save_calls(calls: &DailyCalls) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Chaque mode a ses clés ; la clé facultative d'un serveur System One est
+    /// lue comme les autres, un service déclaré sans clé n'en fait rien lire.
+    #[test]
+    fn every_key_of_a_session_is_known() {
+        let service = |id: &str, keyless| ServiceConfig {
+            id: id.into(),
+            base_url: "https://exemple.org/v1".into(),
+            keyless,
+            ..ServiceConfig::default()
+        };
+        let services = [service("un", false), service("sans", true)];
+        let server = |service: Option<&str>, keyless| DecisionEndpoint {
+            protocol: TriageProtocol::SystemOne,
+            base_url: String::new(),
+            model: String::new(),
+            threshold: 50,
+            service: service.map(str::to_owned),
+            keyless,
+        };
+        let mut s = AssistantSettings {
+            triage: vec![
+                server(Some("un"), false),
+                server(Some("sans"), true),
+                server(None, false),
+            ],
+            ..AssistantSettings::from_config(
+                &AssistantConfig {
+                    auto: true,
+                    solicited: false,
+                    per_mode: true,
+                    model: "m".into(),
+                    service: Some("sans".into()),
+                    ask_model: "gemini-3.5-flash-lite".into(),
+                    ..AssistantConfig::default()
+                },
+                &services,
+            )
+        };
+        let one = KeyId::Service("un".into());
+        assert_eq!(triage_key_ids(&s.triage), [KeyId::Triage, one.clone()]);
+        // Les fiches se passent de clé ; « à dire » n'est pas demandé.
+        assert_eq!(s.key_ids(), [KeyId::Triage, one.clone()]);
+        s.solicited = true;
+        assert_eq!(s.key_ids(), [KeyId::Gemini, KeyId::Triage, one]);
+    }
 
     #[test]
     fn text_models_get_their_keys_or_are_dropped() {

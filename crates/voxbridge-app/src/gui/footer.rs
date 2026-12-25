@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 use eframe::egui;
 use voxbridge_core::catalog::Activity;
-use voxbridge_core::usages::{self, LocalPart, Reach, Sink};
+use voxbridge_core::config::Side;
+use voxbridge_core::usages::{self, LocalPart, Online, Reach, Sink};
 
 use super::VoxApp;
 use super::local_models::LocalModel;
@@ -27,8 +28,7 @@ const DICTATION_USAGES: &[&str] = &[
     usages::DICTATION_TRANSLATE,
 ];
 /// … et pour l'assistant.
-const ASSISTANT_USAGES: &[&str] = &[
-    usages::RECAP,
+pub(super) const ASSISTANT_USAGES: &[&str] = &[
     usages::ASSISTANT_TEXT,
     usages::ASSISTANT_ASK,
     usages::ASSISTANT_CARDS,
@@ -39,20 +39,14 @@ impl VoxApp {
     /// Pied de page : sur une page d'activité, ce qui sort de l'ordinateur,
     /// d'après les moteurs choisis et les clés trouvées, prête ou non à
     /// démarrer.
+    ///
+    /// Ce qui tourne y compte tel qu'à son départ : un moteur choisi depuis
+    /// n'arrête pas les envois.
     pub(super) fn footer(&mut self) -> Option<Footer> {
         let sent = |(reach, text)| Some(Footer::Privacy(reach, text));
-        // Conversation : l'assistant compte avant le départ (il part avec
-        // elle) ou s'il tourne ; le résumé toujours (« Résumer » reste à
-        // portée).
-        let idle = self.subtitles.phase() == super::subtitles::Phase::Idle;
-        let conversation = if idle || self.assistant.launched() {
-            [CONVERSATION_USAGES, ASSISTANT_USAGES].concat()
-        } else {
-            [CONVERSATION_USAGES, &[usages::RECAP]].concat()
-        };
         match self.page {
-            Page::Voice => sent(self.flow_privacy(Activity::MyVoice)),
-            Page::App => sent(self.flow_privacy(Activity::AppAudio)),
+            Page::Voice => sent(self.translation_privacy(Activity::MyVoice, Side::Outgoing)),
+            Page::App => sent(self.translation_privacy(Activity::AppAudio, Side::Incoming)),
             // Avant même « Activer » : ce qui partira en dictant.
             Page::Dictation => {
                 let mut list = usages::usages_once_dictating(&self.cfg, &self.chains);
@@ -64,13 +58,32 @@ impl VoxApp {
             Page::Reading => sent(self.online_text(&[usages::READING])),
             // Deux chaînes sur la page (ou la séance en cours) : une seule
             // phrase pour les deux.
-            Page::Conversation => sent(self.online_text(&conversation)),
-            Page::Files => sent(self.online_text(&[usages::ANALYSIS])),
-            // Ce que le workflow montré enverrait.
+            // L'assistant compte avant le départ (il part avec elle) ou s'il
+            // tourne ; le résumé toujours (« Résumer » reste à portée).
+            Page::Conversation => {
+                let running = self.assistant.online().cloned();
+                let idle = self.subtitles.phase() == super::subtitles::Phase::Idle;
+                let mut names = [CONVERSATION_USAGES, &[usages::RECAP]].concat();
+                if idle && running.is_none() {
+                    names.extend(ASSISTANT_USAGES);
+                }
+                let online = self.online(&names).and(&running.unwrap_or_default());
+                sent(online_sentence(&online))
+            }
+            // Avec un texte sous les yeux, « Résumer » aussi.
+            Page::Files => {
+                let names = [usages::ANALYSIS, usages::RECAP];
+                let shown = if self.seance.holds_file() { 2 } else { 1 };
+                sent(self.online_text(&names[..shown]))
+            }
+            // Ce que le workflow montré enverrait, et ce qu'envoie celui qui
+            // tourne.
             Page::Workflows => {
                 let selected = self.workflows.selected().map(std::slice::from_ref);
                 let list = usages::of_workflows(selected.unwrap_or_default(), &self.cfg.services);
-                sent(self.online_sentence(list, &[usages::WORKFLOWS]))
+                let online = self.online_of(list, &[usages::WORKFLOWS]);
+                let running = self.workflows.online().cloned().unwrap_or_default();
+                sent(online_sentence(&online.and(&running)))
             }
             Page::Settings => Some(Footer::Note(tr!("window.settings_are_saved_automatically"))),
             // « Modèles et services » le dit en tête des services.
@@ -78,11 +91,46 @@ impl VoxApp {
         }
     }
 
+    /// Ce qu'envoie la page d'une traduction : elle, et l'assistant quand il
+    /// lit ce qu'elle écrit.
+    fn translation_privacy(&self, activity: Activity, side: Side) -> (Reach, String) {
+        let (reach, text) = self.flow_privacy(activity, side);
+        let reads = self.flow_ui(side).running() && self.flow_engine(side).caps().text;
+        let Some(online) = self.assistant.online().filter(|_| reads) else {
+            return (reach, text);
+        };
+        let comma = tr!("common.list_comma");
+        let to = [online.main.as_slice(), &online.backup]
+            .concat()
+            .join(comma);
+        let assistant = match online.reach() {
+            Reach::Local => return (reach, text),
+            Reach::Backup => tr!("window.the_assistant_sends_the_text_as_a_backup"),
+            Reach::Sent => tr!("window.the_assistant_sends_the_text"),
+        };
+        match reach {
+            // « Rien ne quitte cet ordinateur » serait faux.
+            Reach::Local => (online.reach(), assistant),
+            _ => (reach, format!("{text} {assistant}")),
+        }
+    }
+
     /// Ce qui part en ligne pour ces usages ([`usages`]), clés et relais
     /// compris : jusqu'où, et la phrase qui le dit.
     pub(super) fn online_text(&mut self, names: &[&str]) -> (Reach, String) {
+        online_sentence(&self.online(names))
+    }
+
+    /// Où partent ces usages, clés et relais compris.
+    pub(super) fn online(&mut self, names: &[&str]) -> Online {
         let list = usages::usages(&self.cfg, &self.chains);
-        self.online_sentence(list, names)
+        self.online_of(list, names)
+    }
+
+    /// [`Self::online`] sur des usages déjà établis (ceux d'un enchaînement).
+    pub(super) fn online_of(&mut self, list: Vec<usages::Usage>, names: &[&str]) -> Online {
+        let ready = self.engine_ready();
+        usages::online_among(list, &self.cfg.services, names, ready)
     }
 
     /// [`Self::online_text`] sur des usages déjà établis (ceux d'un
@@ -92,9 +140,7 @@ impl VoxApp {
         list: Vec<usages::Usage>,
         names: &[&str],
     ) -> (Reach, String) {
-        let ready = self.engine_ready();
-        let online = usages::online_among(list, &self.cfg.services, names, ready);
-        (online.reach(), online_phrase(&online))
+        online_sentence(&self.online_of(list, names))
     }
 
     /// Un moteur peut servir au lancement : il est réglé, sa clé est trouvée
@@ -155,9 +201,14 @@ impl Footer {
     }
 }
 
+/// Jusqu'où va ce qui est traité, et la phrase qui le dit.
+fn online_sentence(online: &Online) -> (Reach, String) {
+    (online.reach(), online_phrase(online))
+}
+
 /// La phrase de ce qui part en ligne. Chaque secours relaie son propre choix,
 /// pas forcément le premier nommé : dit sans le nommer.
-fn online_phrase(online: &usages::Online) -> String {
+fn online_phrase(online: &Online) -> String {
     let comma = tr!("common.list_comma");
     let (main, backup) = (online.main.join(comma), online.backup.join(comma));
     match online.reach() {

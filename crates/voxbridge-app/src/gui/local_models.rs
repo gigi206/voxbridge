@@ -641,17 +641,17 @@ impl VoxApp {
         if used(&self.workflows.parts_in_use(&self.cfg.services)) {
             return Some(crate::i18n::tr!("local_models.a_workflow_uses_it_stop_it"));
         }
+        // Un flux garde les modèles de son départ, quoi qu'on ait choisi
+        // depuis.
         let incoming_local =
-            self.incoming.running() && self.cfg.incoming.flow.engine == EngineKind::Local;
+            self.incoming.running() && self.flow_engine(Side::Incoming) == EngineKind::Local;
+        let (cfg, chains) = self.flow_settings(Side::Incoming);
         let same_voice = match model {
-            LocalModel::PocketVoice(_, v) => v == self.cfg.incoming.local_voice,
+            LocalModel::PocketVoice(_, v) => v == cfg.incoming.local_voice,
             // La langue entière (ou la lecture, en français) : toutes ses voix.
             _ => true,
         };
-        if incoming_local
-            && same_voice
-            && used(&usages::flow_parts(&self.cfg, &self.chains, Side::Incoming))
-        {
+        if incoming_local && same_voice && used(&usages::flow_parts(cfg, chains, Side::Incoming)) {
             return Some(crate::i18n::tr!(
                 "local_models.an_apps_sound_is_being_translated"
             ));
@@ -688,7 +688,7 @@ impl VoxApp {
             // Le flux tourne avec les poids choisis à son démarrage : aucune
             // variante n'est supprimée pendant qu'Hibiki traduit.
             LocalModel::Hibiki(_) => (self.outgoing.running()
-                && self.cfg.outgoing.flow.engine == EngineKind::Hibiki)
+                && self.flow_engine(Side::Outgoing) == EngineKind::Hibiki)
                 .then_some(crate::i18n::tr!(
                     "local_models.hibiki_is_translating_right_now_stop"
                 )),
@@ -713,9 +713,11 @@ impl VoxApp {
 
     /// Le tri de l'assistant passe par le d3-mini que voxbridge lance.
     fn triage_runs_d3_mini(&self) -> bool {
-        usages::usages(&self.cfg, &self.chains)
-            .iter()
-            .any(|u| u.active && u.uses(LocalPart::D3Mini))
+        self.assistant.runs_d3_mini().unwrap_or_else(|| {
+            usages::usages(&self.cfg, &self.chains)
+                .iter()
+                .any(|u| u.active && u.uses(LocalPart::D3Mini))
+        })
     }
 
     /// Où en est un modèle, pour une ligne « Télécharger » (Pocket : la voix
@@ -944,7 +946,6 @@ fn pocket_voice_serves(
     Language::from_code(lang.as_str()) == Some(language) && voice == chosen
 }
 
-/// Pourquoi un modèle de la dictée en marche reste là.
 #[cfg(test)]
 mod tests {
     use super::*;

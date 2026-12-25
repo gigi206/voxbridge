@@ -71,6 +71,7 @@ impl VoxApp {
             // Session ouverte : la chaîne (figée) tient sur une ligne sous le
             // titre, la conversation prend la place.
             self.frozen_title(ui, ctx, title.0, &tiles);
+            self.profile_error(ui, ACTIVITY);
             ui.add_space(18.0);
             self.page_seance(ui, ctx);
             return;
@@ -463,6 +464,8 @@ impl VoxApp {
     fn speaker_names_row(&mut self, ui: &mut Ui) {
         let p = pal();
         let t = self.seance.transcript();
+        // L'historique (Ctrl+Z) d'un nom ne passe pas à la séance suivante.
+        let seance = self.seance.started_at();
         let mut names: Vec<String> = {
             let t = lock_transcript(&t);
             (1..=t.speakers(Voice::Them))
@@ -494,7 +497,7 @@ impl VoxApp {
                 visuals.selection.stroke.color = color;
                 visuals.selection.bg_fill = kit::mix(p.surface, color, 0.25);
                 let field = egui::TextEdit::singleline(name)
-                    .id_salt(("conv_nom", i))
+                    .id_salt(("conv_nom", seance, i))
                     .hint_text(tr!("conversation_page.speaker", i + 1))
                     .char_limit(40)
                     .desired_width(130.0)

@@ -518,6 +518,7 @@ the_default_version = "La version par défaut."
 lighter = "Plus légère."
 used_by_the_backup_on_this = "Le relais sur cet ordinateur et le découpage des phrases s'en servent."
 precise_speaker_tracking_uses_it_to = "La distinction précise des interlocuteurs s'en sert pour reconnaître les voix d'un démarrage à l'autre."
+the_translation_keeps_its_starting_settings = "La traduction en cours garde les réglages de son départ : les nouveaux ne peuvent pas encore servir."
 
 [conversation_page]
 what_is_said_during_a_call = "Ce qui se dit pendant un appel, écrit en direct ; l'assistant vous aide à répondre."
@@ -1353,6 +1354,8 @@ settings_are_saved_automatically = "Les réglages s'enregistrent d'eux-mêmes."
 sent_online = "Envoyé en ligne : {main}."
 sent_online_only_as_a_backup = "Envoyé en ligne : {main} ; {backup} seulement comme relais."
 sent_online_as_a_backup_only = "Envoyé en ligne seulement comme relais : {backup}."
+the_assistant_sends_the_text = "L'assistant envoie le texte à {to}."
+the_assistant_sends_the_text_as_a_backup = "L'assistant envoie le texte à {to}, seulement comme relais."
 
 [i18n]
 answer_too_large = "réponse trop grosse du service"

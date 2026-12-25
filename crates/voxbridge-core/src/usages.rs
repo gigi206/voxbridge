@@ -781,7 +781,7 @@ fn destination(e: &Engine, services: &[ServiceConfig]) -> Option<String> {
 }
 
 /// Destinations en ligne d'une page.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Online {
     /// Où partent les moteurs choisis (le premier secours quand le choix
     /// n'a pas sa clé).
@@ -804,6 +804,21 @@ pub enum Reach {
 }
 
 impl Online {
+    /// Avec ce qu'envoie un travail déjà lancé, tel qu'à son départ.
+    pub fn and(mut self, running: &Online) -> Self {
+        let join = |into: &mut Vec<String>, from: &[String]| {
+            for d in from {
+                if !into.contains(d) {
+                    into.push(d.clone());
+                }
+            }
+        };
+        join(&mut self.main, &running.main);
+        join(&mut self.backup, &running.backup);
+        self.backup.retain(|d| !self.main.contains(d));
+        self
+    }
+
     pub fn reach(&self) -> Reach {
         if !self.main.is_empty() {
             Reach::Sent
@@ -868,6 +883,22 @@ pub fn online_among(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ce qu'envoie un travail lancé s'ajoute à ce qu'enverraient les choix.
+    #[test]
+    fn a_running_job_still_counts_in_what_goes_online() {
+        let online = |main: &[&str], backup: &[&str]| Online {
+            main: main.iter().map(|&s| s.into()).collect(),
+            backup: backup.iter().map(|&s| s.into()).collect(),
+        };
+        let local = Online::default();
+        assert_eq!(local.clone().and(&local).reach(), Reach::Local);
+        let sent = local.and(&online(&["Google"], &["b.fr"]));
+        assert_eq!(sent, online(&["Google"], &["b.fr"]));
+        // Un relais de l'un, choisi par l'autre : il reçoit bien tout.
+        let both = online(&["a.fr"], &["Google"]).and(&sent);
+        assert_eq!(both, online(&["a.fr", "Google"], &["b.fr"]));
+    }
     use crate::catalog::GeminiFamily;
     use crate::config::LocalAsr;
     use crate::config::{

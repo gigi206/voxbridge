@@ -520,6 +520,7 @@ the_default_version = "默认版本。"
 lighter = "更轻量。"
 used_by_the_backup_on_this = "本机备用引擎和断句会用到。"
 precise_speaker_tracking_uses_it_to = "精确区分说话人时，用它在重新开始后认出之前的声音。"
+the_translation_keeps_its_starting_settings = "正在进行的翻译仍使用启动时的设置：新设置暂时还无法使用。"
 
 [conversation_page]
 what_is_said_during_a_call = "实时写下通话中所说的话；助手帮您回答。"
@@ -1355,6 +1356,8 @@ settings_are_saved_automatically = "设置会自动保存。"
 sent_online = "会发送到在线服务：{main}。"
 sent_online_only_as_a_backup = "会发送到在线服务：{main}；{backup} 仅作备用。"
 sent_online_as_a_backup_only = "仅作备用时发送到在线服务：{backup}。"
+the_assistant_sends_the_text = "助手会把文本发送到{to}。"
+the_assistant_sends_the_text_as_a_backup = "助手仅在作备用时才把文本发送到{to}。"
 
 [i18n]
 answer_too_large = "服务返回的内容过大"

@@ -518,6 +518,7 @@ the_default_version = "La versione predefinita."
 lighter = "Più leggera."
 used_by_the_backup_on_this = "Serve alla riserva su questo computer e a separare le frasi."
 precise_speaker_tracking_uses_it_to = "Serve alla distinzione precisa degli interlocutori per riconoscere le voci da un avvio all'altro."
+the_translation_keeps_its_starting_settings = "La traduzione in corso mantiene le impostazioni del suo avvio: quelle nuove non si possono ancora usare."
 
 [conversation_page]
 what_is_said_during_a_call = "Ciò che si dice in una chiamata, scritto in diretta; l'assistente ti aiuta a rispondere."
@@ -1353,6 +1354,8 @@ settings_are_saved_automatically = "Le impostazioni si salvano da sole."
 sent_online = "Inviato online: {main}."
 sent_online_only_as_a_backup = "Inviato online: {main}; {backup} solo come riserva."
 sent_online_as_a_backup_only = "Inviato online solo come riserva: {backup}."
+the_assistant_sends_the_text = "L'assistente invia il testo a {to}."
+the_assistant_sends_the_text_as_a_backup = "L'assistente invia il testo a {to} solo come riserva."
 
 [i18n]
 answer_too_large = "la risposta del servizio è troppo grande"

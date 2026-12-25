@@ -720,6 +720,11 @@ impl VoxApp {
                 ui.add_space(6.0);
                 kit::hint(ui, n);
             }
+            // Conversation en marche : les réglages, qui le disent sinon, ne
+            // sont pas sur la page.
+            if self.subtitles.phase() != Phase::Idle {
+                self.outdated_line(ui);
+            }
             // Pas lancé pendant la séance : ses modes, et pourquoi il
             // ne peut pas démarrer.
             if self.assistant_reads() && !launched_now(&self.assistant) {
@@ -732,18 +737,15 @@ impl VoxApp {
                 below.room(ui, margin)
             });
             let top = ui.cursor().top();
-            let launched = self.assistant.launched();
             egui::ScrollArea::vertical()
                 .id_salt("assistant_panneau")
                 .max_height(room.max(LIST_MIN))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    let a = &self.cfg.assistant;
-                    let (solicited, auto) = (a.solicited, a.auto);
-                    if (launched && solicited) || !view.given.is_empty() {
+                    if self.assistant.answers_requests() || !view.given.is_empty() {
                         answers(ui, &view, &names);
                     }
-                    if (launched && auto) || !view.cards.is_empty() {
+                    if self.assistant.gives_cards() || !view.cards.is_empty() {
                         cards(ui, &view, &names);
                     }
                     self.recap_answers(ui);

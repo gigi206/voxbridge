@@ -518,6 +518,7 @@ the_default_version = "The default version."
 lighter = "Lighter."
 used_by_the_backup_on_this = "Used by the backup on this computer and to split sentences."
 precise_speaker_tracking_uses_it_to = "Precise speaker tracking uses it to recognize voices from one start to the next."
+the_translation_keeps_its_starting_settings = "The current translation keeps the settings it started with: the new ones can't be used yet."
 
 [conversation_page]
 what_is_said_during_a_call = "What is said during a call, written live; the assistant helps you answer."
@@ -1353,6 +1354,8 @@ settings_are_saved_automatically = "Settings are saved automatically."
 sent_online = "Sent online: {main}."
 sent_online_only_as_a_backup = "Sent online: {main}; {backup} only as a backup."
 sent_online_as_a_backup_only = "Sent online only as a backup: {backup}."
+the_assistant_sends_the_text = "The assistant sends the text to {to}."
+the_assistant_sends_the_text_as_a_backup = "The assistant sends the text to {to} only as a backup."
 
 [i18n]
 answer_too_large = "the service's answer is too large"

@@ -518,6 +518,7 @@ the_default_version = "A versão padrão."
 lighter = "Mais leve."
 used_by_the_backup_on_this = "Usado pela reserva neste computador e pela divisão das frases."
 precise_speaker_tracking_uses_it_to = "O modo exato de diferenciação dos interlocutores usa isto para reconhecer as vozes de uma inicialização para outra."
+the_translation_keeps_its_starting_settings = "A tradução em andamento mantém as configurações do início: as novas ainda não podem ser usadas."
 
 [conversation_page]
 what_is_said_during_a_call = "O que se diz numa chamada, escrito ao vivo; o assistente ajuda você a responder."
@@ -1353,6 +1354,8 @@ settings_are_saved_automatically = "As configurações são salvas automaticamen
 sent_online = "Enviado pela internet: {main}."
 sent_online_only_as_a_backup = "Enviado pela internet: {main}; {backup} só como reserva."
 sent_online_as_a_backup_only = "Enviado pela internet só como reserva: {backup}."
+the_assistant_sends_the_text = "O assistente envia o texto para {to}."
+the_assistant_sends_the_text_as_a_backup = "O assistente envia o texto para {to} só como reserva."
 
 [i18n]
 answer_too_large = "a resposta do serviço é grande demais"

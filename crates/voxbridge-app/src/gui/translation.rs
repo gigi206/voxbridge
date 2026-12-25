@@ -8,6 +8,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use voxbridge_core::catalog::Chains;
 use voxbridge_core::config::{AppConfig, EngineKind, OnScreen, OriginalMix, Side};
 use voxbridge_core::engine::{EngineEvent, EngineStatus};
 use voxbridge_core::latency::Percentiles;
@@ -83,12 +84,24 @@ enum Phase {
     Restarting,
 }
 
+/// Ce avec quoi un flux est parti : il tourne ainsi jusqu'à son arrêt, quoi
+/// qu'on choisisse entre-temps.
+struct Started {
+    /// Voir [`restart_key`].
+    key: String,
+    cfg: AppConfig,
+    chains: Chains,
+}
+
 /// État affiché d'un sens de traduction.
 #[derive(Default)]
 pub(super) struct FlowUi {
     phase: Phase,
-    /// Réglages avec lesquels le flux tourne (voir `restart_key`).
-    started_key: Option<String>,
+    /// Le dernier départ.
+    started: Option<Box<Started>>,
+    /// Les réglages ont changé mais ne peuvent pas servir (un modèle à
+    /// télécharger…) : le flux tourne encore avec ceux de son départ.
+    pub(super) kept: bool,
     /// Réglage modifié en marche : depuis quand (anti-rebond).
     changed_since: Option<Instant>,
     pub(super) status: Option<EngineStatus>,
@@ -117,6 +130,19 @@ impl FlowUi {
     /// En marche ou sur le point de l'être.
     pub(super) fn busy(&self) -> bool {
         self.phase != Phase::Idle
+    }
+
+    /// Les réglages qui servent : ceux de son départ tant qu'il tourne,
+    /// sinon ceux du moment (`cfg`, `chains`).
+    fn settings<'a>(
+        &'a self,
+        cfg: &'a AppConfig,
+        chains: &'a Chains,
+    ) -> (&'a AppConfig, &'a Chains) {
+        match &self.started {
+            Some(started) if self.busy() => (&started.cfg, &started.chains),
+            _ => (cfg, chains),
+        }
     }
 
     /// Un arrêt est demandé : rien ne se change ni ne se relance d'ici.
@@ -220,6 +246,16 @@ impl VoxApp {
         })
     }
 
+    /// Les réglages d'un sens, tels qu'ils servent.
+    pub(super) fn flow_settings(&self, side: Side) -> (&AppConfig, &Chains) {
+        self.flow_ui(side).settings(&self.cfg, &self.chains)
+    }
+
+    /// Le moteur d'un sens : voir [`Self::flow_settings`].
+    pub(super) fn flow_engine(&self, side: Side) -> EngineKind {
+        self.flow_settings(side).0.flow(side).engine
+    }
+
     /// Une voix, un texte : chaque flux sait si la Conversation écrit le sien.
     pub(super) fn sync_covered(&self) {
         for side in [Side::Outgoing, Side::Incoming] {
@@ -233,7 +269,7 @@ impl VoxApp {
         [Side::Outgoing, Side::Incoming].into_iter().any(|side| {
             let f = self.flow_ui(side);
             let on = if busy { f.busy() } else { f.running() };
-            on && self.cfg.flow(side).engine.caps().text
+            on && self.flow_engine(side).caps().text
         })
     }
 
@@ -299,13 +335,17 @@ impl VoxApp {
             Some((self.seance.access(), covered.clone())),
         );
         *lock_slots(&self.slots).get(side) = Some(handle);
-        let key = restart_key(&self.cfg, side);
+        let started = Started {
+            key: restart_key(&self.cfg, side),
+            cfg: self.cfg.clone(),
+            chains: self.chains.clone(),
+        };
         let flow = self.flow_mut(side);
         flow.reset_live();
         flow.covered = covered;
         flow.phase = Phase::Running;
         flow.status = Some(EngineStatus::Connecting);
-        flow.started_key = Some(key);
+        flow.started = Some(Box::new(started));
     }
 
     /// Réglages modifiés pendant la traduction : le niveau de l'original
@@ -328,6 +368,8 @@ impl VoxApp {
                 _ => None,
             };
             let flow = self.flow_mut(side);
+            let changed = flow.started.as_ref().is_some_and(|s| s.key != key);
+            flow.kept = blocked && changed && flow.phase == Phase::Running;
             if flow.phase == Phase::Restarting {
                 flow.phase = Phase::Idle;
                 if !blocked {
@@ -344,7 +386,7 @@ impl VoxApp {
             if let (Some(level), Some(FlowStats::Incoming(stats))) = (level, &flow.stats) {
                 stats.set_duck_floor(level);
             }
-            if blocked || flow.started_key.as_deref() == Some(key.as_str()) {
+            if blocked || !changed {
                 flow.changed_since = None;
                 continue;
             }
@@ -439,6 +481,32 @@ mod tests {
         flow.phase = Phase::Running;
         flow.finished();
         assert_eq!(flow.phase, Phase::Idle);
+    }
+
+    /// Un moteur choisi en marche, qui ne peut pas encore servir : le flux
+    /// tourne avec l'ancien, et c'est l'ancien qu'on décrit.
+    #[test]
+    fn a_running_flow_is_described_as_it_started() {
+        let chains = Chains::default();
+        let mut now = AppConfig::default();
+        now.outgoing.flow.engine = EngineKind::Gemini;
+        let mut flow = FlowUi {
+            phase: Phase::Running,
+            started: Some(Box::new(Started {
+                key: restart_key(&now, Side::Outgoing),
+                cfg: now.clone(),
+                chains: chains.clone(),
+            })),
+            ..FlowUi::default()
+        };
+        now.outgoing.flow.engine = EngineKind::Hibiki;
+        let engine = |flow: &FlowUi| flow.settings(&now, &chains).0.outgoing.flow.engine;
+        assert_eq!(engine(&flow), EngineKind::Gemini);
+        flow.stop(true);
+        assert_eq!(engine(&flow), EngineKind::Gemini);
+        flow.stop(false);
+        flow.finished();
+        assert_eq!(engine(&flow), EngineKind::Hibiki);
     }
 
     #[test]

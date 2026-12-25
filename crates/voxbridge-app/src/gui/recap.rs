@@ -79,8 +79,7 @@ impl VoxApp {
     /// Où part en ligne le texte d'un résumé ou d'une question, dit en une
     /// phrase (rien s'il reste sur cette machine).
     pub(super) fn recap_notice(&mut self) -> Option<String> {
-        let ready = self.engine_ready();
-        let online = usages::online(&self.cfg, &self.chains, &[usages::RECAP], ready);
+        let online = self.online(&[usages::RECAP]);
         let main = online.main.join(tr!("common.list_comma"));
         let backup = online.backup.join(tr!("gui_recap.or"));
         let d = match online.reach() {

@@ -203,6 +203,14 @@ impl VoxApp {
             kit::hint(ui, notice);
             ui.add_space(6.0);
         }
+        if flow.kept {
+            kit::callout(
+                ui,
+                p.warn,
+                tr!("chain.the_translation_keeps_its_starting_settings"),
+            );
+            ui.add_space(8.0);
+        }
         // Une voix, un texte : la Conversation écrit ce qu'elle entend aussi.
         if running && flow.covered.get() {
             kit::hint(ui, tr!("chain.the_conversation_is_listening_to_this"));
@@ -245,11 +253,11 @@ impl VoxApp {
         });
     }
 
-    /// Coût estimé de la séance avec l'interprète en ligne.
+    /// Coût estimé de la séance avec l'interprète en ligne (le seul moteur
+    /// qui compte des jetons).
     fn gemini_cost(&self, side: Side) -> Option<String> {
         let flow = self.flow_ui(side);
-        let gemini = self.cfg.flow(side).engine == EngineKind::Gemini;
-        (gemini && flow.tokens.0 > 0).then(|| {
+        (flow.tokens.0 > 0).then(|| {
             let cost = flow.tokens.0 as f64 * PRICE_INPUT / 1e6
                 + flow.tokens.1 as f64 * PRICE_OUTPUT / 1e6;
             tr!("chain.about", number(cost, 3))
@@ -266,7 +274,7 @@ impl VoxApp {
             return None;
         }
         if matches!(flow.status, Some(EngineStatus::Connecting) | None) {
-            let local = match self.cfg.flow(side).engine {
+            let local = match self.flow_engine(side) {
                 EngineKind::Hibiki | EngineKind::Local => true,
                 EngineKind::Gemini => false,
             };
@@ -279,8 +287,8 @@ impl VoxApp {
         if let Some(FlowStats::Incoming(stats)) = &flow.stats
             && stats.app_streams.load(std::sync::atomic::Ordering::Relaxed) == 0
         {
-            let app = self
-                .cfg
+            let (cfg, _) = self.flow_settings(side);
+            let app = cfg
                 .incoming
                 .app
                 .as_ref()

@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke, Ui};
 use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Langs, Pick, Slot};
-use voxbridge_core::config::{Lang, ServiceConfig, virtual_mic_description};
+use voxbridge_core::config::{Lang, ServiceConfig, Side, virtual_mic_description};
 use voxbridge_core::offers::State;
 use voxbridge_core::usages::{self, LocalPart, Reach, Sink};
 use voxbridge_core::validate::{Issue, Severity};
@@ -273,12 +273,13 @@ impl VoxApp {
     }
 
     /// Ce qui part en ligne sur la page d'un flux (ma voix, une appli),
-    /// d'après les étapes de sa chaîne.
-    pub(in crate::gui) fn flow_privacy(&mut self, activity: Activity) -> (Reach, String) {
-        let chain = self.chain(activity);
-        let langs = catalog::langs(&self.cfg, activity);
+    /// d'après les étapes de sa chaîne : celle qui tourne, ou la choisie.
+    pub(in crate::gui) fn flow_privacy(&self, activity: Activity, side: Side) -> (Reach, String) {
+        let (cfg, chains) = self.flow_settings(side);
+        let chain = catalog::chain_of(cfg, chains, activity);
+        let langs = catalog::langs(cfg, activity);
         let steps = catalog::active(activity, &chain, &langs, false);
-        privacy(activity, &steps, &self.cfg.services)
+        privacy(activity, &steps, &cfg.services)
     }
 
     /// Ce qui manque pour démarrer, et les relais qui servent à la place.

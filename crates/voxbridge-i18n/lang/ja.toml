@@ -520,6 +520,7 @@ the_default_version = "標準版です。"
 lighter = "軽量版です。"
 used_by_the_backup_on_this = "このパソコンの予備と、文の区切りに使います。"
 precise_speaker_tracking_uses_it_to = "高精度の話者追跡で、停止して再開した後も同じ声を見分けるために使います。"
+the_translation_keeps_its_starting_settings = "進行中の翻訳は開始時の設定のまま続きます。新しい設定はまだ使えません。"
 
 [conversation_page]
 what_is_said_during_a_call = "通話中の会話をその場で書き起こします。アシスタントが返答を手伝います。"
@@ -1355,6 +1356,8 @@ settings_are_saved_automatically = "設定は自動で保存されます。"
 sent_online = "オンラインに送信：{main}。"
 sent_online_only_as_a_backup = "オンラインに送信：{main}（{backup}は予備のみ）。"
 sent_online_as_a_backup_only = "オンラインへの送信は予備のみ：{backup}。"
+the_assistant_sends_the_text = "アシスタントはテキストを{to}に送信します。"
+the_assistant_sends_the_text_as_a_backup = "アシスタントがテキストを{to}に送信するのは予備のときのみです。"
 
 [i18n]
 answer_too_large = "サービスの応答が大きすぎます"

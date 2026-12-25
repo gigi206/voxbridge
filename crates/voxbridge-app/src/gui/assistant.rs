@@ -12,17 +12,21 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use voxbridge_core::calibration::Calibration;
 use voxbridge_core::config::{DecisionEndpoint, EndpointError, TriageProtocol, text_endpoint};
+use voxbridge_core::local_decision;
+use voxbridge_core::usages::Online;
 
 use super::VoxApp;
+use super::footer::ASSISTANT_USAGES;
 use super::job::{Crashed, Job, guarded};
+use super::keys::KeyStore;
 use super::text_models::{TrialOutcome, TrialRun};
 use crate::assistant::runner::{
     AssistantRunner, AssistantView, RunnerOptions, SharedView, lock_view,
 };
 use crate::assistant::triage::{self, TriageClient};
-use crate::assistant::{AssistantSettings, TextAccess};
+use crate::assistant::{AssistantSettings, TextAccess, triage_key_ids};
 use crate::i18n::tr;
-use crate::secrets::{self, KeyId};
+use crate::secrets::{self, KeyId, KeyRead};
 
 /// Fin de la réplique citée au-dessus d'une réponse, en caractères.
 const QUOTE_CHARS: usize = 90;
@@ -38,6 +42,44 @@ type TriageCheck = Job<Result<(f64, Duration), String>>;
 struct Launched {
     runner: AssistantRunner,
     settings: AssistantSettings,
+    /// Clés lues au départ.
+    keys: HashMap<KeyId, KeyRead>,
+    /// Où part ce qu'il lit.
+    online: Online,
+}
+
+/// Ce que devient un démarrage demandé.
+#[derive(Debug, PartialEq, Eq)]
+enum Start {
+    Wait,
+    Go,
+    /// Ce qu'il devait lire a tourné, puis s'est arrêté.
+    Forget,
+    /// Ce qu'il devait lire n'a pas démarré.
+    Fail,
+}
+
+/// Démarrage demandé, `reads` : il a de quoi lire ; `writing` : ou va
+/// l'avoir ; `read` : l'a déjà eu depuis la demande ; `trial` : les modèles
+/// s'essaient (leurs appels comptent dans ceux du jour comme les siens, il
+/// part après).
+fn start_order(reads: bool, writing: bool, read: bool, trial: bool) -> Start {
+    match (reads, writing) {
+        (true, _) if !trial => Start::Go,
+        (true, _) | (_, true) => Start::Wait,
+        _ if read => Start::Forget,
+        _ => Start::Fail,
+    }
+}
+
+/// Une clé lue au départ (`then`) n'est plus celle de `keys` ; pas encore
+/// relue, on ne sait pas.
+fn key_replaced(then: Option<&KeyRead>, keys: &KeyStore, id: &KeyId) -> bool {
+    let then = then.and_then(|read| read.as_ref().ok()?.as_ref());
+    match keys.known(id) {
+        Some((now, _)) => then != Some(now),
+        None => then.is_some() && !keys.may_exist(id),
+    }
 }
 
 #[derive(Default)]
@@ -49,6 +91,8 @@ pub(super) struct AssistantUi {
     view: Option<SharedView>,
     /// Démarrage demandé : attend que la conversation tourne.
     pending: bool,
+    /// … et elle a tourné depuis la demande.
+    read: bool,
     error: Option<String>,
     /// Ouverture des Paramètres de GNOME ratée.
     pub(super) settings_error: Option<String>,
@@ -89,6 +133,27 @@ impl AssistantUi {
     /// mode de son départ, pas celui coché depuis.
     pub(super) fn answers_requests(&self) -> bool {
         self.launched.as_ref().is_some_and(|l| l.settings.solicited)
+    }
+
+    /// En marche, il fait des fiches : même remarque.
+    pub(super) fn gives_cards(&self) -> bool {
+        self.launched.as_ref().is_some_and(|l| l.settings.auto)
+    }
+
+    /// Où part ce que lit l'assistant en marche.
+    pub(super) fn online(&self) -> Option<&Online> {
+        self.launched.as_ref().map(|l| &l.online)
+    }
+
+    /// L'assistant en marche trie par le d3-mini que voxbridge lance ;
+    /// `None` : pas en marche.
+    pub(super) fn runs_d3_mini(&self) -> Option<bool> {
+        let triage = &self.launched.as_ref()?.settings.triage;
+        Some(
+            triage
+                .iter()
+                .any(|ep| local_decision::managed_port(ep).is_some()),
+        )
     }
 
     /// Où le raccourci envoie ses appuis (assistant en marche).
@@ -324,40 +389,57 @@ impl VoxApp {
         if !writing && self.assistant.launched() {
             self.assistant.stop();
         }
-        // L'essai des modèles compte dans les appels du jour comme
-        // l'assistant : celui-ci part après.
-        if !self.assistant.pending || self.assistant.trial_running() {
+        let trial = self.assistant.trial_running();
+        let a = &mut self.assistant;
+        if !a.pending {
             return;
         }
-        if reads {
-            let ctx = ctx.clone();
-            // Le fil de l'assistant reçoit les clés lues : il n'attend pas le
-            // trousseau, que la fermeture attendrait avec lui.
-            self.request_keys();
-            let settings = AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
-            self.keys.ensure(&triage_key_ids(&settings.triage));
-            let known = self.keys.snapshot();
-            let options = RunnerOptions {
-                keys: Box::new(move |id| known.get(id).cloned().unwrap_or(Ok(None))),
-                screen: true,
-                forward: None,
-                notify: Arc::new(move || super::wake(&ctx)),
-                after: self.assistant.stopping.take(),
-            };
-            let seance = self.seance.access();
-            let a = &mut self.assistant;
-            a.pending = false;
-            // L'historique de la séance continue d'un lancement à l'autre.
-            let view = a.view.get_or_insert_with(SharedView::default).clone();
-            match AssistantRunner::start(seance, settings.clone(), options, view) {
-                Ok(runner) => a.launched = Some(Launched { runner, settings }),
-                Err(e) => a.error = Some(e),
+        a.read |= reads;
+        match start_order(reads, writing, a.read, trial) {
+            Start::Wait => {}
+            Start::Go => self.launch_assistant(ctx),
+            Start::Forget => a.pending = false,
+            // La raison est dite avec la conversation.
+            Start::Fail => {
+                a.pending = false;
+                a.error =
+                    Some(tr!("gui_assistant.the_conversation_didnt_start_neither_did").into());
             }
-        } else if !writing {
-            // Conversation pas démarrée (la raison est dite avec elle).
-            let a = &mut self.assistant;
-            a.pending = false;
-            a.error = Some(tr!("gui_assistant.the_conversation_didnt_start_neither_did").into());
+        }
+    }
+
+    fn launch_assistant(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        // Le fil de l'assistant reçoit les clés lues : il n'attend pas le
+        // trousseau, que la fermeture attendrait avec lui.
+        self.request_keys();
+        let settings = AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services);
+        self.keys.ensure(&triage_key_ids(&settings.triage));
+        let keys = self.keys.snapshot();
+        let online = self.online(ASSISTANT_USAGES);
+        let known = keys.clone();
+        let options = RunnerOptions {
+            keys: Box::new(move |id| known.get(id).cloned().unwrap_or(Ok(None))),
+            screen: true,
+            forward: None,
+            notify: Arc::new(move || super::wake(&ctx)),
+            after: self.assistant.stopping.take(),
+        };
+        let seance = self.seance.access();
+        let a = &mut self.assistant;
+        a.pending = false;
+        // L'historique de la séance continue d'un lancement à l'autre.
+        let view = a.view.get_or_insert_with(SharedView::default).clone();
+        match AssistantRunner::start(seance, settings.clone(), options, view) {
+            Ok(runner) => {
+                a.launched = Some(Launched {
+                    runner,
+                    settings,
+                    keys,
+                    online,
+                });
+            }
+            Err(e) => a.error = Some(e),
         }
     }
 
@@ -367,13 +449,18 @@ impl VoxApp {
         let a = &mut self.assistant;
         a.error = None;
         a.pending = true;
+        a.read = false;
     }
 
-    /// Les réglages ont changé depuis le départ de l'assistant : il garde
-    /// les siens.
+    /// Les réglages, ou une clé dont il se sert, ont changé depuis le départ
+    /// de l'assistant : il garde les siens.
     pub(super) fn assistant_outdated(&self) -> bool {
         self.assistant.launched.as_ref().is_some_and(|l| {
             l.settings != AssistantSettings::from_config(&self.cfg.assistant, &self.cfg.services)
+                || l.settings
+                    .key_ids()
+                    .iter()
+                    .any(|id| key_replaced(l.keys.get(id), &self.keys, id))
         })
     }
 
@@ -552,43 +639,42 @@ impl VoxApp {
     }
 }
 
-/// Clés dont le tri se sert, à lire avant de lancer l'assistant : celles de
-/// ses services aussi quand ils s'en passent au besoin (System One), que
-/// [`VoxApp::request_keys`] ne demande pas.
-fn triage_key_ids(servers: &[DecisionEndpoint]) -> Vec<KeyId> {
-    let services = servers
-        .iter()
-        .filter(|s| !s.keyless)
-        .filter_map(|s| s.service.clone())
-        .map(KeyId::Service);
-    std::iter::once(KeyId::Triage).chain(services).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// La clé facultative d'un serveur System One est lue comme les autres ;
-    /// un service déclaré sans clé n'en fait rien lire.
+    /// Arrêtée pendant l'essai des modèles, la conversation avait démarré :
+    /// l'assistant s'oublie sans accuser personne.
     #[test]
-    fn every_triage_service_key_is_read() {
-        let server = |service: Option<&str>, keyless| DecisionEndpoint {
-            protocol: TriageProtocol::SystemOne,
-            base_url: String::new(),
-            model: String::new(),
-            threshold: 50,
-            service: service.map(str::to_owned),
-            keyless,
-        };
-        let servers = [
-            server(Some("un"), false),
-            server(Some("sans"), true),
-            server(None, false),
-        ];
-        assert_eq!(
-            triage_key_ids(&servers),
-            [KeyId::Triage, KeyId::Service("un".into())]
-        );
+    fn the_assistant_starts_with_what_it_reads() {
+        // Rien ne démarre.
+        assert_eq!(start_order(false, false, false, false), Start::Fail);
+        assert_eq!(start_order(false, false, false, true), Start::Fail);
+        // Elle démarre, puis tourne.
+        assert_eq!(start_order(false, true, false, false), Start::Wait);
+        assert_eq!(start_order(true, true, true, false), Start::Go);
+        // Les modèles s'essaient : après eux.
+        assert_eq!(start_order(true, true, true, true), Start::Wait);
+        assert_eq!(start_order(false, false, true, true), Start::Forget);
+        assert_eq!(start_order(false, false, true, false), Start::Forget);
+        // Une traduction se relance : elle écrira de nouveau.
+        assert_eq!(start_order(false, true, true, false), Start::Wait);
+    }
+
+    #[test]
+    fn a_replaced_key_is_noticed_once_read_again() {
+        let id = KeyId::Service("un".into());
+        let mut keys = KeyStore::new(|_, _| Ok(None), || {});
+        let then: KeyRead = Ok(Some("ancienne".into()));
+        // Pas encore relue.
+        assert!(!key_replaced(Some(&then), &keys, &id));
+        keys.saved(id.clone(), "ancienne");
+        assert!(!key_replaced(Some(&then), &keys, &id));
+        keys.saved(id.clone(), "nouvelle");
+        assert!(key_replaced(Some(&then), &keys, &id));
+        // Partie sans elle (absente, ou trousseau illisible) : trouvée depuis.
+        assert!(key_replaced(None, &keys, &id));
+        assert!(key_replaced(Some(&Err("verrouillé".into())), &keys, &id));
     }
 
     #[test]

@@ -518,6 +518,7 @@ the_default_version = "Die Standardversion."
 lighter = "Sparsamer."
 used_by_the_backup_on_this = "Wird vom Ersatz auf diesem Rechner und zum Trennen der Sätze genutzt."
 precise_speaker_tracking_uses_it_to = "Die genaue Stimmverfolgung erkennt damit Stimmen von einem Start zum nächsten wieder."
+the_translation_keeps_its_starting_settings = "Die laufende Übersetzung behält die Einstellungen von ihrem Start: Die neuen können noch nicht verwendet werden."
 
 [conversation_page]
 what_is_said_during_a_call = "Was während eines Anrufs gesagt wird, live mitgeschrieben; der Assistent hilft beim Antworten."
@@ -1353,6 +1354,8 @@ settings_are_saved_automatically = "Die Einstellungen werden automatisch gespeic
 sent_online = "Online gesendet: {main}."
 sent_online_only_as_a_backup = "Online gesendet: {main}; {backup} nur als Ersatz."
 sent_online_as_a_backup_only = "Nur als Ersatz online gesendet: {backup}."
+the_assistant_sends_the_text = "Der Assistent sendet den Text an {to}."
+the_assistant_sends_the_text_as_a_backup = "Der Assistent sendet den Text nur als Ersatz an {to}."
 
 [i18n]
 answer_too_large = "die Antwort des Dienstes ist zu groß"

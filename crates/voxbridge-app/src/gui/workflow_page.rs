@@ -15,7 +15,7 @@ use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Langs, Off
 use voxbridge_core::config::{Lang, LocalAsr, ServiceConfig, SpeakerEngine};
 use voxbridge_core::offers::State;
 use voxbridge_core::text::capitalized;
-use voxbridge_core::usages::{self, LocalPart};
+use voxbridge_core::usages::{self, LocalPart, Online};
 use voxbridge_core::workflow::{Kind, Output, Problem, Source, Step, Template, Workflow, choices};
 use voxbridge_pocket::Language;
 
@@ -107,8 +107,10 @@ struct Running {
     name: String,
     listening: Option<analyze::Progress>,
     step: usize,
-    /// Modèles qu'il charge, tels qu'au lancement.
+    /// Modèles qu'il charge et où part ce qu'il traite, tels qu'au
+    /// lancement.
     parts: Vec<LocalPart>,
+    online: Online,
 }
 
 /// Ce que rend un lancement, à mesure.
@@ -151,6 +153,11 @@ impl WorkflowUi {
             .iter()
             .find(|w| Some(&w.id) == taken)
             .map_or_else(Vec::new, |w| usages::workflow_parts(w, services))
+    }
+
+    /// Où part ce que traite le lancement en cours.
+    pub(super) fn online(&self) -> Option<&Online> {
+        self.run.as_ref().map(|r| &r.online)
     }
 
     /// Le workflow `id` est pris au micro ou lancé.
@@ -725,8 +732,10 @@ impl VoxApp {
         };
         match spawned {
             Ok(_) => {
+                let steps = usages::of_workflows(std::slice::from_ref(w), &self.cfg.services);
                 self.workflows.run = Some(Running {
                     parts: usages::workflow_parts(w, &self.cfg.services),
+                    online: self.online_of(steps, &[usages::WORKFLOWS]),
                     rx,
                     cancel,
                     name: title_of(w),
