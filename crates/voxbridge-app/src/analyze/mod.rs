@@ -6,7 +6,7 @@
 
 pub(crate) mod cli;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -117,9 +117,12 @@ fn name_of(path: &Path) -> String {
     )
 }
 
+/// Son donné d'un coup à la découpe en phrases : de quoi s'arrêter entre deux.
+const CUT_BLOCK: usize = 10 * STT_RATE as usize;
+
 /// Phrases de `samples` (Silero, réglé comme les sous-titres) : bornes en
-/// échantillons.
-fn phrases(samples: &[f32]) -> Result<Vec<Range<usize>>, String> {
+/// échantillons ; aucune une fois `cancelled`.
+fn phrases(samples: &[f32], cancelled: &dyn Fn() -> bool) -> Result<Vec<Range<usize>>, String> {
     let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
     let mut vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
     let mut out = Vec::new();
@@ -130,7 +133,12 @@ fn phrases(samples: &[f32]) -> Result<Vec<Range<usize>>, String> {
             }
         }
     };
-    vad.accept(samples, |_, events| keep(events));
+    for block in samples.chunks(CUT_BLOCK) {
+        if cancelled() {
+            return Ok(Vec::new());
+        }
+        vad.accept(block, |_, events| keep(events));
+    }
     keep(&vad.flush());
     let end = samples.len();
     Ok(out
@@ -147,6 +155,49 @@ fn seconds(sample: usize) -> f64 {
 /// Temps laissé au suivi des voix pour un son de `samples` échantillons.
 fn speakers_limit(samples: usize) -> Duration {
     SPEAKERS_LIMIT + SPEAKERS_PER_SOUND * Duration::from_secs_f64(seconds(samples))
+}
+
+/// Début de la prise dont vient ce fichier, si c'est un enregistrement.
+fn take_of(path: &Path) -> Option<String> {
+    crate::record::recorded(&name_of(path)).map(|r| r.started)
+}
+
+/// Des enregistrements de plusieurs prises, et rien d'autre : ils se suivent
+/// au lieu de commencer ensemble.
+pub(crate) fn several_takes<'a>(files: impl Iterator<Item = &'a Path>) -> bool {
+    let takes: Option<BTreeSet<String>> = files.map(take_of).collect();
+    takes.is_some_and(|takes| takes.len() > 1)
+}
+
+/// Met bout à bout les prises qui se suivent (`takes`, une par son) : une
+/// seconde de silence les sépare. Le son d'une prise prolonge celui de la même
+/// voix, s'il y en a un.
+fn line_up(takes: &[String], sounds: Vec<(Voice, Vec<f32>)>) -> Vec<(Voice, Vec<f32>)> {
+    let mut by_take: BTreeMap<&String, Vec<(Voice, Vec<f32>)>> = BTreeMap::new();
+    for (take, sound) in takes.iter().zip(sounds) {
+        by_take.entry(take).or_default().push(sound);
+    }
+    let mut out: Vec<(Voice, Vec<f32>)> = Vec::new();
+    let mut from = 0;
+    for sounds in by_take.into_values() {
+        let mut free: Vec<usize> = (0..out.len()).collect();
+        for (voice, samples) in sounds {
+            let same = free.iter().position(|&i| out[i].0 == voice);
+            let at = match same {
+                Some(i) => free.remove(i),
+                None => {
+                    out.push((voice, Vec::new()));
+                    out.len() - 1
+                }
+            };
+            let sound = &mut out[at].1;
+            sound.resize(from, 0.0);
+            sound.extend(samples);
+        }
+        let longest = out.iter().map(|(_, s)| s.len()).max().unwrap_or(0);
+        from = longest + STT_RATE as usize;
+    }
+    out
 }
 
 /// Réunit en un les sons de `voice`, qui commencent ensemble.
@@ -220,7 +271,16 @@ fn tell_apart(
                 .collect();
         }
         SpeakerEngine::Light => {
-            let prints = Some(VoicePrint::load(&installed(AsrModel::Speakers)?)?);
+            let dir = installed(AsrModel::Speakers)?;
+            let prints = match VoicePrint::load(&dir) {
+                Ok(prints) => Some(prints),
+                // Modèle abîmé : le texte reste possible, sans qui parle.
+                Err(e) => {
+                    let why = tr!("subtitles_lane.speakers_not_told_apart");
+                    report(Progress::Notice(why));
+                    return Ok(());
+                }
+            };
             let printed = read
                 .phrases
                 .iter()
@@ -440,6 +500,24 @@ pub(crate) struct Analyzed {
     pub(crate) untranslated: Option<String>,
 }
 
+impl Analyzed {
+    /// Ce qui manque au texte : des phrases non transcrites, ou restées dans
+    /// leur langue. Des échecs, comme [`incomplete_translation`].
+    pub(crate) fn missing(self) -> impl Iterator<Item = String> {
+        let lost = self.lost;
+        (lost > 0)
+            .then(|| tr!("analyze.sentences_not_transcribed"))
+            .into_iter()
+            .chain(self.untranslated.map(incomplete_translation))
+    }
+}
+
+/// Une traduction incomplète est un échec : rien ne doit être fait d'un texte
+/// resté en partie dans sa langue.
+pub(crate) fn incomplete_translation(why: String) -> String {
+    tr!("workflow.translation_incomplete")
+}
+
 /// Analyse `job` et écrit le texte dans `transcript` (vide au départ).
 /// `cancel` arrête entre deux phrases, ce qui est écrit reste.
 pub(crate) fn run(
@@ -461,6 +539,16 @@ pub(crate) fn run(
         }
         sounds.push((*voice, samples));
     }
+    let files = || {
+        job.sounds.iter().filter_map(|(sound, _)| match sound {
+            Sound::File(path) => Some(path.as_path()),
+            Sound::Take(_) => None,
+        })
+    };
+    if several_takes(files()) {
+        let takes: Vec<String> = files().filter_map(take_of).collect();
+        sounds = line_up(&takes, sounds);
+    }
     // Les voix se distinguent sur un seul son : les fichiers des autres, pris
     // au même moment, sont réunis pour que leurs numéros ne se confondent pas.
     if job.speakers.is_some() {
@@ -468,7 +556,10 @@ pub(crate) fn run(
     }
     let mut reads = Vec::new();
     for (voice, samples) in sounds {
-        let phrases = phrases(&samples)?;
+        let phrases = phrases(&samples, &cancelled)?;
+        if cancelled() {
+            return Ok(Analyzed::default());
+        }
         reads.push(Read {
             voice,
             samples,
@@ -679,6 +770,32 @@ mod tests {
         let hour = 3600 * STT_RATE as usize;
         assert_eq!(speakers_limit(0), SPEAKERS_LIMIT);
         assert!(speakers_limit(2 * hour) > Duration::from_secs(2 * 3600));
+    }
+
+    /// Deux prises d'une réunion se suivent, chacune avec ses deux sons ;
+    /// d'autres fichiers commencent ensemble.
+    #[test]
+    fn takes_recorded_one_after_another_follow_each_other() {
+        let several = |names: &[&str]| several_takes(names.iter().map(Path::new));
+        let (first, second) = ("séance-2026-12-22-09h34m05", "séance-2026-12-22-10h02m40");
+        let name = |take: &str, label: &str| format!("/tmp/{take}-{label}.opus");
+        let (mic, app) = (name(first, "micro"), name(first, "Firefox"));
+        let later = name(second, "Firefox");
+        assert!(!several(&[&mic, &app]), "une seule prise");
+        assert!(several(&[&mic, &app, &later]));
+        assert!(!several(&[&mic, &later, "/tmp/autre.mp3"]));
+        let takes = [second, first, first].map(str::to_owned);
+        let sounds = vec![
+            (Voice::Them, vec![0.3]),
+            (Voice::Me, vec![0.1, 0.1]),
+            (Voice::Them, vec![0.2]),
+        ];
+        let lined = line_up(&takes, sounds);
+        assert_eq!(lined[0], (Voice::Me, vec![0.1, 0.1]));
+        let (voice, them) = &lined[1];
+        assert_eq!((*voice, lined.len()), (Voice::Them, 2));
+        assert_eq!(them.len(), 2 + STT_RATE as usize + 1);
+        assert_eq!((them[0], them[1], them.last()), (0.2, 0.0, Some(&0.3)));
     }
 
     #[test]

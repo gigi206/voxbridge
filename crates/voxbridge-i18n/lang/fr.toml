@@ -744,6 +744,7 @@ the_file_chooser_of_this_desktop = "Le sélecteur de fichiers de ce bureau ne r�
 no_file_at_this_path = "Aucun fichier à ce chemin."
 audio_and_video = "Audio et vidéo"
 choose_files = "Choisir des fichiers"
+recordings_follow_each_other = "Ces enregistrements ont été faits l'un après l'autre : ils sont mis bout à bout, dans l'ordre."
 
 [keep]
 the_session_would_be_lost = "La séance n’est pas enregistrée : elle serait perdue."

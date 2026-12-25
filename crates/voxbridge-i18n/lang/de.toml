@@ -744,6 +744,7 @@ the_file_chooser_of_this_desktop = "Die Dateiauswahl dieser Desktop-Umgebung ant
 no_file_at_this_path = "Keine Datei unter diesem Pfad."
 audio_and_video = "Audio und Video"
 choose_files = "Dateien auswählen"
+recordings_follow_each_other = "Diese Aufnahmen sind nacheinander entstanden: Sie werden der Reihe nach aneinandergehängt."
 
 [keep]
 the_session_would_be_lost = "Die Sitzung ist nicht gespeichert und ginge verloren."

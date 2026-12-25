@@ -29,12 +29,21 @@ pub(super) enum Asked {
     Seance,
 }
 
+/// Une prise arrêtée dont la fin s'écrit encore.
+struct Ending {
+    recorder: Recorder,
+    take: u64,
+    stopped: Instant,
+}
+
 #[derive(Default)]
 pub(super) struct Recording {
     /// `Some` : l'interrupteur est mis.
     recorder: Option<Recorder>,
-    /// Arrêtés dont la fin s'écrit encore, avec l'instant de l'arrêt.
-    ending: Vec<(Recorder, Instant)>,
+    /// Prises commencées : le rang de la dernière.
+    take: u64,
+    /// Arrêtés dont la fin s'écrit encore.
+    ending: Vec<Ending>,
     asking: Option<Asked>,
     /// Le dernier enregistrement terminé, à dire jusqu'à « × ».
     last: Vec<PathBuf>,
@@ -69,7 +78,7 @@ impl VoxApp {
     /// `path` est un enregistrement dont l'écriture n'est pas finie.
     pub(super) fn being_recorded(&self, path: &Path) -> bool {
         let recording = self.recording.recorder.iter();
-        let ending = self.recording.ending.iter().map(|(r, _)| r);
+        let ending = self.recording.ending.iter().map(|e| &e.recorder);
         recording
             .chain(ending)
             .any(|r| r.writing().any(|p| p == path))
@@ -126,6 +135,7 @@ impl VoxApp {
             self.recording.errors = vec![tr!("gui_record.no_folder_to_record_into").to_owned()];
             return;
         };
+        self.recording.take += 1;
         self.recording.last.clear();
         self.recording.errors.clear();
         self.recording.open_error = None;
@@ -142,7 +152,11 @@ impl VoxApp {
         self.recording.asking = None;
         if let Some(mut recorder) = self.recording.recorder.take() {
             recorder.stop();
-            self.recording.ending.push((recorder, Instant::now()));
+            self.recording.ending.push(Ending {
+                recorder,
+                take: self.recording.take,
+                stopped: Instant::now(),
+            });
         }
     }
 
@@ -155,27 +169,31 @@ impl VoxApp {
         let done: Vec<_> = self
             .recording
             .ending
-            .extract_if(.., |(recorder, _)| recorder.done())
+            .extract_if(.., |e| e.recorder.done())
             .collect();
-        for (recorder, _) in done {
-            self.announce(recorder);
+        for ending in done {
+            self.announce(ending);
         }
     }
 
     /// Avant de quitter : attend que tous les fichiers soient entiers.
     pub(super) fn finish_recordings(&mut self) {
         self.stop_recording();
-        for (recorder, _) in std::mem::take(&mut self.recording.ending) {
-            self.announce(recorder);
+        for ending in std::mem::take(&mut self.recording.ending) {
+            self.announce(ending);
         }
     }
 
-    fn announce(&mut self, recorder: Recorder) {
-        let (files, errors) = recorder.finish();
+    fn announce(&mut self, ending: Ending) {
+        let (files, errors) = ending.recorder.finish();
         for e in &errors {
             eprintln!("voxbridge : {e}");
         }
-        self.recording.last.extend(files);
+        // Une autre prise a commencé : ces fichiers ne sont pas des siens
+        // (« Enregistrements récents » les montre).
+        if ending.take == self.recording.take {
+            self.recording.last.extend(files);
+        }
         self.recording.errors.extend(errors);
     }
 
@@ -286,7 +304,7 @@ impl VoxApp {
             self.record_errors(ui);
         }
         // Dit seulement si l'écriture se fait attendre.
-        let waiting = |(_, since): &(Recorder, Instant)| since.elapsed() >= Duration::from_secs(1);
+        let waiting = |e: &Ending| e.stopped.elapsed() >= Duration::from_secs(1);
         if self.recording.ending.iter().any(waiting) {
             let text = tr!("gui_record.the_recording_is_still_being_written");
             kit::callout(ui, p.sub, text);

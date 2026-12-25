@@ -384,16 +384,6 @@ fn group(listed: Vec<Listed>) -> (Vec<ServiceModel>, usize) {
     (models, without_chat)
 }
 
-/// Modèles annoncés par le service (`GET <adresse>/models`) : sonde sans
-/// texte de conversation, redirection refusée, réponse en 2 s au plus.
-/// Plus appelée par l'interface (le registre juge les serveurs) : garde le
-/// test de la liste, qui refuse les redirections.
-#[cfg(test)]
-fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
-    let listed = catalog(TriageProtocol::Chat, base_url, key, None).map_err(|e| e.to_string())?;
-    Ok(listed.into_iter().map(|m| m.id).collect())
-}
-
 /// Modèles d'écoute et de voix que le service ne met pas dans sa liste
 /// ordinaire (OpenRouter : `?output_modalities=transcription|speech`). Un
 /// service qui ignore le filtre renvoie sa liste : seuls les modèles qui se
@@ -1015,10 +1005,9 @@ mod tests {
             ),
             Duration::ZERO,
         );
-        assert_eq!(
-            list_models(&url, Some("sk-essai")),
-            Ok(vec!["d3-mini".to_owned()])
-        );
+        let listed = catalog(TriageProtocol::Chat, &url, Some("sk-essai"), None).unwrap();
+        let ids: Vec<&str> = listed.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["d3-mini"]);
         let request = rx.recv().unwrap();
         assert!(request.starts_with("GET /v1/models HTTP/1.1"), "{request}");
         assert!(
@@ -1034,10 +1023,8 @@ mod tests {
             ),
             Duration::ZERO,
         );
-        assert!(
-            list_models(&url, None)
-                .unwrap_err()
-                .contains("redirection refusée")
-        );
+        let refused = catalog(TriageProtocol::Chat, &url, None, None).map(|_| ());
+        let why = refused.unwrap_err().to_string();
+        assert!(why.contains("redirection refusée"), "{why}");
     }
 }

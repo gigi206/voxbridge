@@ -14,8 +14,8 @@
 //! siwis 22,05 kHz) : il est rouvert quand elle change.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -385,6 +385,8 @@ struct Shared {
     cancel: AtomicBool,
     /// Échantillons reçus mais pas encore versés dans le ring.
     pending: AtomicUsize,
+    /// Fréquence du dernier bloc reçu (0 : aucun encore).
+    rate: AtomicU32,
     /// Échantillons reçus depuis le début.
     voiced: AtomicUsize,
     /// Compteurs du flux PipeWire en cours (ouvert au premier bloc).
@@ -419,6 +421,7 @@ impl Shared {
 
     /// Envoie un bloc de voix à la lecture ; faux : plus personne n'écoute.
     fn push(&self, blocks: &mpsc::Sender<Block>, rate: u32, samples: &[f32]) -> bool {
+        self.rate.store(rate, Ordering::Relaxed);
         self.pending.fetch_add(samples.len(), Ordering::Relaxed);
         self.voiced.fetch_add(samples.len(), Ordering::Relaxed);
         blocks
@@ -706,14 +709,15 @@ fn local_missing() -> &'static str {
     tr!("reader.the_chosen_local_voice_is_missing")
 }
 
-/// Audio d'avance (file + ring), en durée (à la fréquence de Gemini, la plus
-/// haute : l'avance de la voix locale est un peu sous-estimée).
+/// Audio d'avance (file + ring), en durée, à la fréquence de ce qui arrive.
 fn ahead(shared: &Shared) -> Duration {
     let queued = shared
         .stats()
         .map_or(0, |s| s.queued.load(Ordering::Relaxed));
     let samples = shared.pending.load(Ordering::Relaxed) + queued;
-    Duration::from_secs_f64(samples as f64 / f64::from(TTS_RATE))
+    // Rien de reçu : rien d'avance, quelle que soit la fréquence.
+    let rate = shared.rate.load(Ordering::Relaxed).max(1);
+    Duration::from_secs_f64(samples as f64 / f64::from(rate))
 }
 
 /// Attend `delay` ; faux si la lecture est annulée entre-temps.
@@ -798,15 +802,9 @@ fn synthesize(
                     }
                 }
                 ReadVoice::Local { speaker, dir } => {
-                    if loaded[at].is_none() {
-                        let dir = dir.as_ref().ok_or(local_missing())?;
-                        loaded[at] = Some(Loaded::Local(Voice::load(*speaker, dir)?));
-                    }
-                    let Some(Loaded::Local(voice)) = loaded[at].as_mut() else {
-                        unreachable!("voix chargée juste avant");
-                    };
-                    local_chunk(voice, &part, shared, blocks)?;
-                    None
+                    local_voice(&mut loaded[at], *speaker, dir.as_deref())
+                        .and_then(|voice| local_chunk(voice, &part, shared, blocks))
+                        .err()
                 }
                 ReadVoice::Service(s) => {
                     let voice = loaded[at].get_or_insert_with(|| {
@@ -899,6 +897,22 @@ fn service_chunk(
             |rate, samples| shared.push(blocks, rate, samples),
         )
         .map_err(|e| format!("{}{}{e}", s.name, crate::i18n::colon()))
+}
+
+/// La voix de cet ordinateur, chargée à sa première demande.
+fn local_voice<'a>(
+    loaded: &'a mut Option<Loaded>,
+    speaker: Speaker,
+    dir: Option<&Path>,
+) -> Result<&'a mut Voice, String> {
+    if loaded.is_none() {
+        let dir = dir.ok_or_else(local_missing)?;
+        *loaded = Some(Loaded::Local(Voice::load(speaker, dir)?));
+    }
+    match loaded {
+        Some(Loaded::Local(voice)) => Ok(voice),
+        _ => unreachable!("voix chargée juste avant"),
+    }
 }
 
 /// Lit `chunk` avec une voix de cet ordinateur.
@@ -1612,6 +1626,60 @@ mod tests {
             sent.contains("\"voice\":\"nova\"") && sent.contains("\"model\":\"vif\""),
             "{sent}"
         );
+    }
+
+    /// Une voix de cet ordinateur qui ne se charge pas laisse la main, comme un
+    /// service qui ne répond pas.
+    #[test]
+    fn a_broken_local_voice_gives_way() {
+        use crate::services::http::testing::{http, serve};
+
+        let (url, _requests) = serve(vec![http(
+            "200 OK",
+            "content-type: audio/pcm\r\n",
+            [0u8; 4],
+        )]);
+        let empty = std::env::temp_dir().join(format!("vb-voix-vide-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        let settings = ReadSettings {
+            voices: vec![
+                ReadVoice::Local {
+                    speaker: Speaker::Siwis,
+                    dir: Some(empty.clone()),
+                },
+                ReadVoice::Service(ServiceVoice {
+                    id: "absent".into(),
+                    address: url,
+                    model: "tts".into(),
+                    voice: "nova".into(),
+                    name: "secours".into(),
+                    keyless: true,
+                }),
+            ],
+            output: None,
+            chunk_chars: tts::MAX_CHUNK_CHARS,
+            words: Vec::new(),
+        };
+        let shared = Arc::new(Shared::default());
+        let (blocks_tx, blocks) = mpsc::channel();
+        let told = std::cell::Cell::new(false);
+        let chunks = ["Bonjour.".to_owned()];
+        let read = synthesize(None, &chunks, &settings, &shared, &blocks_tx, &|e| {
+            told.set(told.get() || matches!(e, ReaderEvent::Notice(n) if n.contains("secours")));
+        });
+        std::fs::remove_dir_all(&empty).unwrap();
+        assert_eq!(read, Ok(()));
+        assert!(told.get() && blocks.try_iter().count() > 0);
+    }
+
+    /// L'avance se compte à la fréquence de la voix qui lit.
+    #[test]
+    fn what_is_ahead_is_counted_at_the_rate_received() {
+        let shared = Shared::default();
+        assert_eq!(ahead(&shared), Duration::ZERO);
+        let (blocks, _queued) = mpsc::channel();
+        shared.push(&blocks, 48_000, &[0.0; 48_000]);
+        assert_eq!(ahead(&shared), Duration::from_secs(1));
     }
 
     /// Un passage trop long pour un service lui arrive en plusieurs demandes,

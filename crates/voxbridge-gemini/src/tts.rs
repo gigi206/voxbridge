@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::json;
 use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::pcm::i16_to_f32;
+use voxbridge_core::text::sentence_ends;
 
 use crate::http::{MAX_ANSWER, agent, body_error, error_message, network_cause, read_cause};
 use crate::session::redact;
@@ -475,11 +476,10 @@ fn pieces(text: &str, max_chars: usize) -> Vec<&str> {
             out.push(paragraph);
             continue;
         }
+        // Une phrase finie, ou une ligne : une liste n'a pas de ponctuation.
+        let ends = sentence_ends(paragraph);
         for sentence in split_after(paragraph, |s, i| {
-            (s[..i].ends_with(['.', '!', '?', '…']) && s[i..].starts_with(char::is_whitespace))
-                // Chinois et japonais : pas d'espace après une phrase.
-                || (s[..i].ends_with(['。', '！', '？'])
-                    && !s[i..].starts_with(['」', '』', '”', '）']))
+            ends.binary_search(&i).is_ok() || s[..i].ends_with('\n')
         }) {
             if sentence.chars().count() <= max_chars {
                 out.push(sentence);
@@ -654,6 +654,24 @@ mod tests {
     fn short_text_is_one_chunk() {
         assert_eq!(split_text("  Bonjour.  ", 100), vec!["Bonjour."]);
         assert!(split_text("   ", 100).is_empty());
+    }
+
+    /// Ce qui finit une phrase est la règle commune : ni « M. », ni entre deux
+    /// mots quand la langue a sa propre ponctuation ; une liste, à la ligne.
+    #[test]
+    fn long_text_is_cut_where_a_sentence_or_a_line_ends() {
+        assert_eq!(
+            split_text("Il vient. Appelez M. Martin ce soir.", 28),
+            ["Il vient.", "Appelez M. Martin ce soir."]
+        );
+        assert_eq!(
+            split_text("यह पहला है। यह दूसरा है।", 14),
+            ["यह पहला है।", "यह दूसरा है।"]
+        );
+        assert_eq!(
+            split_text("- du pain\n- du lait frais", 20),
+            ["- du pain", "- du lait frais"]
+        );
     }
 
     #[test]

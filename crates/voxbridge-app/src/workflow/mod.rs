@@ -210,7 +210,10 @@ pub(crate) fn run(
                 }
             }
             Kind::Instruct => match instruct(i, step, &phrases, setup, cancel, report) {
-                Ok(answered) => phrases = answered,
+                Ok((answered, why)) => {
+                    phrases = answered;
+                    failures.extend(why);
+                }
                 Err(why) => failures.push(why),
             },
             Kind::Speak => voice = Some((step, workflow.language_at(i))),
@@ -335,7 +338,7 @@ fn listen(
     send(heard.clone(), translated.clone());
     let phrases = if translating { translated } else { heard };
     match listened {
-        Ok(done) => failures.extend(missing_from_the_text(done)),
+        Ok(done) => failures.extend(done.missing()),
         // Écoute abandonnée en route : ce qui est transcrit est gardé.
         Err(why) => {
             if phrases.is_empty() {
@@ -345,22 +348,6 @@ fn listen(
         }
     }
     Ok(phrases)
-}
-
-/// Ce qui manque au texte écouté : des phrases non transcrites, ou restées
-/// dans leur langue. Des échecs, comme [`incomplete_translation`].
-fn missing_from_the_text(done: analyze::Analyzed) -> impl Iterator<Item = String> {
-    let lost = done.lost;
-    (lost > 0)
-        .then(|| tr!("analyze.sentences_not_transcribed"))
-        .into_iter()
-        .chain(done.untranslated.map(incomplete_translation))
-}
-
-/// Une traduction incomplète est un échec : rien ne doit être fait d'un texte
-/// resté en partie dans sa langue.
-fn incomplete_translation(why: String) -> String {
-    tr!("workflow.translation_incomplete")
 }
 
 /// Traduction par Hy-MT3, phrase par phrase : les phrases, et l'échec s'il en
@@ -404,11 +391,12 @@ fn reassemble(
     for ((piece, original), owner) in done.texts.into_iter().zip(originals).zip(owners) {
         append(&mut out[owner].text, &piece.unwrap_or(original), to);
     }
-    (out, done.failure.map(incomplete_translation))
+    (out, done.failure.map(analyze::incomplete_translation))
 }
 
 /// La consigne appliquée au texte entier par le modèle choisi, sinon ses
-/// secours.
+/// secours ; et l'échec si la réponse est coupée : son début reste, rien ne
+/// se fait ensuite d'un texte incomplet.
 fn instruct(
     index: usize,
     step: &Step,
@@ -416,7 +404,7 @@ fn instruct(
     setup: &Setup,
     cancel: &AtomicBool,
     report: &dyn Fn(Progress),
-) -> Result<Vec<Phrase>, String> {
+) -> Result<(Vec<Phrase>, Option<String>), String> {
     let chain: Vec<_> = step
         .picks()
         .map(|p| {
@@ -448,17 +436,14 @@ fn instruct(
         });
     });
     if cancel.load(Ordering::Relaxed) {
-        return Ok(phrases.to_vec());
+        return Ok((phrases.to_vec(), None));
     }
-    if cut? {
-        report(Progress::Notice(
-            tr!("workflow.answer_cut_off_it_was_too").to_owned(),
-        ));
-    }
-    Ok(vec![Phrase {
+    let why = cut?.then(|| tr!("workflow.answer_cut_off_it_was_too").to_owned());
+    let answered = Phrase {
         text: answer.trim().to_owned(),
         ..Phrase::default()
-    }])
+    };
+    Ok((vec![answered], why))
 }
 
 /// Texte d'une suite de phrases : une par ligne, avec qui parle s'il est
@@ -767,12 +752,12 @@ mod tests {
     #[test]
     fn lost_sentences_are_a_failure() {
         let heard = |lost, untranslated: Option<&str>| {
-            missing_from_the_text(analyze::Analyzed {
+            let done = analyze::Analyzed {
                 segments: 4,
                 lost,
                 untranslated: untranslated.map(str::to_owned),
-            })
-            .collect::<Vec<_>>()
+            };
+            done.missing().collect::<Vec<_>>()
         };
         assert!(heard(0, None).is_empty());
         let failures = heard(2, Some("serveur arrêté"));
@@ -866,21 +851,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Une étape qui échoue : le texte obtenu avant est copié et écrit, avec
-    /// la raison, et l'étape suivante n'est pas jouée.
-    #[test]
-    fn a_step_that_fails_keeps_the_text_already_there() {
-        use crate::services::http::testing::nobody;
+    /// Un workflow « consigne puis voix » dont le service répond à `base_url` :
+    /// ce qu'il rend, et si la voix est partie. `name` : son dossier.
+    fn instruct_then_speak(base_url: String, name: &str) -> (Outcome, bool) {
         use voxbridge_core::config::{Capability, ServiceModel, TriageProtocol};
         use voxbridge_core::workflow::Source;
 
-        let dir = std::env::temp_dir().join(format!("voxbridge-step-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("voxbridge-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let service = ServiceConfig {
             id: "s".into(),
             name: "essai".into(),
             protocol: TriageProtocol::Chat,
-            base_url: nobody(),
+            base_url,
             models: vec![
                 ServiceModel {
                     id: "texte".into(),
@@ -929,11 +912,37 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(done.failure.is_some());
-        assert!(!spoke.get());
-        assert_eq!(done.copy.as_deref(), Some("Bonjour."));
         assert_eq!(done.saved, [dir.join("essai-d.txt")]);
         std::fs::remove_dir_all(&dir).unwrap();
+        (done, spoke.get())
+    }
+
+    /// Une étape qui échoue : le texte obtenu avant est copié et écrit, avec
+    /// la raison, et l'étape suivante n'est pas jouée.
+    #[test]
+    fn a_step_that_fails_keeps_the_text_already_there() {
+        let nobody = crate::services::http::testing::nobody();
+        let (done, spoke) = instruct_then_speak(nobody, "step");
+        assert!(done.failure.is_some() && !spoke);
+        assert_eq!(done.copy.as_deref(), Some("Bonjour."));
+    }
+
+    /// Une réponse coupée est un échec elle aussi : son début est rendu, mais
+    /// rien ne se dit d'un texte incomplet.
+    #[test]
+    fn an_answer_cut_short_stops_there() {
+        use crate::services::http::testing::{http, serve};
+
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Un début\"}}]}\n\n\
+                    data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n\
+                    data: [DONE]\n\n";
+        let stream = http("200 OK", "content-type: text/event-stream\r\n", body);
+        let (url, _requests) = serve(vec![stream]);
+        let (done, spoke) = instruct_then_speak(url, "cut");
+        let cut = tr!("workflow.answer_cut_off_it_was_too");
+        assert_eq!(done.failure.as_deref(), Some(cut));
+        assert!(!spoke);
+        assert_eq!(done.copy.as_deref(), Some("Un début"));
     }
 
     /// Arrêté avant le premier son : aucun fichier vide n'est laissé ni

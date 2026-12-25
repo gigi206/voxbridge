@@ -746,6 +746,7 @@ the_file_chooser_of_this_desktop = "このデスクトップのファイル選�
 no_file_at_this_path = "このパスにファイルはありません。"
 audio_and_video = "音声と動画"
 choose_files = "ファイルを選択"
+recordings_follow_each_other = "これらの録音は順番に行われたものです。時間順につなげて処理されます。"
 
 [keep]
 the_session_would_be_lost = "セッションは保存されていないため、失われます。"

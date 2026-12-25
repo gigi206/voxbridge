@@ -744,6 +744,7 @@ the_file_chooser_of_this_desktop = "The file chooser of this desktop does not an
 no_file_at_this_path = "No file at this path."
 audio_and_video = "Audio and video"
 choose_files = "Choose files"
+recordings_follow_each_other = "These recordings were made one after another: they are put end to end, in order."
 
 [keep]
 the_session_would_be_lost = "The session isn’t saved and would be lost."

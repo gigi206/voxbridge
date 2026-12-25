@@ -744,6 +744,7 @@ the_file_chooser_of_this_desktop = "O seletor de arquivos desta área de trabalh
 no_file_at_this_path = "Nenhum arquivo neste caminho."
 audio_and_video = "Áudio e vídeo"
 choose_files = "Escolher arquivos"
+recordings_follow_each_other = "Estas gravações foram feitas uma após a outra: elas são unidas em sequência, na ordem."
 
 [keep]
 the_session_would_be_lost = "A sessão não está salva e seria perdida."

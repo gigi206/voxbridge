@@ -371,7 +371,8 @@ fn wav(samples: &[f32], rate: u32) -> Vec<u8> {
     out
 }
 
-/// Séparateur du multipart : aléatoire, pour ne jamais se trouver dans l'audio.
+/// Séparateur du multipart, propre à chaque envoi (heure et processus) : trop
+/// long pour se trouver par hasard dans l'audio.
 fn boundary() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

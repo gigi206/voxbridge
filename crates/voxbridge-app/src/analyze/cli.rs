@@ -100,8 +100,12 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
             }
         }
     }
-    let written = done.map_err(anyhow::Error::msg)?.segments;
+    let done = done.map_err(anyhow::Error::msg)?;
+    let written = done.segments;
     eprintln!("{written} phrases en {:.1} s", t0.elapsed().as_secs_f64());
+    // Un texte incomplet n'est pas un succès pour qui lance la commande.
+    let missing: Vec<String> = done.missing().collect();
+    anyhow::ensure!(missing.is_empty(), "{}", missing.join("\n"));
     Ok(())
 }
 

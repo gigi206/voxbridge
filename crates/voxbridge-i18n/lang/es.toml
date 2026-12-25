@@ -744,6 +744,7 @@ the_file_chooser_of_this_desktop = "El selector de archivos de este escritorio n
 no_file_at_this_path = "No hay ningún archivo en esa ruta."
 audio_and_video = "Audio y vídeo"
 choose_files = "Elegir archivos"
+recordings_follow_each_other = "Estas grabaciones se hicieron una tras otra: se unen una a continuación de otra, en orden."
 
 [keep]
 the_session_would_be_lost = "La sesión no está guardada y se perdería."

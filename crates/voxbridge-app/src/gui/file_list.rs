@@ -12,6 +12,7 @@ use eframe::egui::{self, RichText, Ui};
 use voxbridge_core::transcript::Voice;
 
 use super::wake;
+use crate::analyze::several_takes;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
@@ -158,6 +159,12 @@ impl FileList {
                     }
                     if self.files.len() > 1 && !together.is_empty() {
                         ui.add_space(6.0);
+                        let files = self.files.iter().map(|(path, _)| path.as_path());
+                        let together = if several_takes(files) {
+                            tr!("file_list.recordings_follow_each_other")
+                        } else {
+                            together
+                        };
                         ui.label(RichText::new(together).font(regular(12.8)).color(p.faint));
                     }
                 });

@@ -746,6 +746,7 @@ the_file_chooser_of_this_desktop = "本桌面的文件选择器没有响应：�
 no_file_at_this_path = "该路径下没有文件。"
 audio_and_video = "音频和视频"
 choose_files = "选择文件"
+recordings_follow_each_other = "这些录音是先后录制的：将按顺序首尾相接处理。"
 
 [keep]
 the_session_would_be_lost = "会话尚未保存，将会丢失。"
