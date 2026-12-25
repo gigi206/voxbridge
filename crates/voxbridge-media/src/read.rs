@@ -263,10 +263,11 @@ fn decode_within(
             return Err(ReadError::RateChanged);
         }
         out.clear();
-        // Une heure absurde (au-delà de ce qui se lit) ne compte pas.
+        // Une heure absurde (au-delà de ce qui se lit) ne compte pas : `silence`
+        // peut alors être le plus grand des nombres.
         let missing = at.map_or(0.0, |at| at - made as f64 / f64::from(rate));
         let silence = (missing * f64::from(rate)) as u64;
-        if missing >= GAP && made + silence <= most {
+        if missing >= GAP && silence <= most.saturating_sub(made) {
             made += silence;
             let mut left = silence as usize;
             while left > 0 {
@@ -329,7 +330,7 @@ mod tests {
 
     /// WebM au son brut (8 kHz, mono) : un groupe d'une seconde à chacune des
     /// `at` (secondes).
-    fn matroska(at: &[u16]) -> Vec<u8> {
+    fn matroska(at: &[u64]) -> Vec<u8> {
         /// Élément EBML : son numéro, sa taille sur 4 octets, son contenu.
         fn element(id: &[u8], content: &[u8]) -> Vec<u8> {
             let size = (content.len() as u32 | 0x1000_0000).to_be_bytes();
@@ -361,7 +362,7 @@ mod tests {
         ]
         .concat();
         for &at in at {
-            let mut cluster = element(&[0xE7], &(u32::from(at) * 1000).to_be_bytes());
+            let mut cluster = element(&[0xE7], &(at * 1000).to_be_bytes());
             for tenth in 0..10u16 {
                 let mut block = vec![0x81];
                 block.extend((tenth * 100).to_be_bytes());
@@ -464,6 +465,24 @@ mod tests {
         assert!(got.whole && (got.seconds - 6.0).abs() < 0.05, "{got:?}");
         let loud = |at: f64| sound[(at * 8_000.0) as usize].abs() > 0.1;
         assert!(loud(0.5) && loud(1.5) && !loud(3.0) && loud(5.5));
+    }
+
+    /// Heure abîmée, au-delà de tout ce qui se lit : ignorée.
+    #[test]
+    fn an_absurd_time_is_not_silence() {
+        for at in [1 << 32, i64::MAX as u64 / 1000] {
+            let path = std::env::temp_dir().join(format!("voxbridge-heure-{}", std::process::id()));
+            std::fs::write(&path, matroska(&[0, at, at + 1])).unwrap();
+            let mut heard = 0;
+            let got = decode(&path, 8_000, &mut |block, _| {
+                heard += block.len();
+                heard < 80_000
+            });
+            std::fs::remove_file(path).unwrap();
+            assert!(heard < 80_000, "silence sans fin");
+            // Tout ce que symphonia en rend : au plus ces trois secondes.
+            assert!((1.0..3.05).contains(&got.unwrap().seconds));
+        }
     }
 
     /// Abîmé au milieu, ou interrompu : ce qui précède est gardé, et dit.
