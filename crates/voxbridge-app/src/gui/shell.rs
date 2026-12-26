@@ -47,7 +47,7 @@ pub(super) enum Page {
 }
 
 /// Pages de la barre latérale, de haut en bas : Alt+1 à Alt+9.
-const SIDEBAR: [Page; 9] = [
+pub(super) const SIDEBAR: [Page; 9] = [
     Page::Voice,
     Page::App,
     Page::Conversation,

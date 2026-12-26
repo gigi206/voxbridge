@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Lance les essais ignorés par `mise run test` qui passent sur cet ordinateur :
-# ils demandent un serveur PipeWire ou un modèle téléchargé. PipeWire tourne à
-# part, sans matériel, avec un faux micro et une fausse appli ; ni les réglages,
-# ni le trousseau, ni le bureau de la session ne sont visibles.
+# ils demandent un serveur PipeWire, un modèle téléchargé ou des réglages vides.
+# PipeWire tourne à part, sans matériel, avec un faux micro et une fausse appli ;
+# ni les réglages, ni le trousseau, ni le bureau de la session ne sont visibles.
 #
 # Seuls les essais nommés ici sont lancés : parmi les autres essais ignorés,
 # certains téléchargent, suppriment un modèle ou appellent un service payant.
@@ -23,6 +23,7 @@ voxbridge-app dictation::tests::a_crash_gives_the_microphone_back
 voxbridge-app dictation::tests::a_sentence_ends_when_the_shortcut_says_so
 voxbridge-app flows::tests::a_crashed_flow_gives_the_sound_back
 voxbridge-app subtitles::listening::tests::pages_that_hear_the_same_app_share_one_listening
+voxbridge-app gui::drawing::every_screen_is_drawn_in_every_language
 voxbridge-app reader::tests::rate_change_reopens_the_stream
 voxbridge-app reader::tests::stop_before_the_first_sound_opens_no_stream
 voxbridge-sherpa asr::tests::listeners_share_one_nemotron

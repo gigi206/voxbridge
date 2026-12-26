@@ -173,7 +173,7 @@ impl VoxApp {
     }
 
     /// Une image de la fenêtre.
-    fn seance_view(&mut self, ui: &mut Ui) {
+    pub(super) fn seance_view(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         if std::mem::take(&mut self.seance_window.fresh) {
             self.subtitles.place_list();

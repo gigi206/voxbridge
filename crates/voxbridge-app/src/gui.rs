@@ -34,6 +34,8 @@ mod dev;
 mod devices;
 mod dictation;
 mod dictation_page;
+#[cfg(test)]
+mod drawing;
 mod file_list;
 mod footer;
 mod job;

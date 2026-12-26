@@ -905,7 +905,7 @@ impl VoxApp {
         }
     }
 
-    fn new_workflow(&mut self, template: Template) {
+    pub(super) fn new_workflow(&mut self, template: Template) {
         let language = match template {
             Template::DictateTranslated => self.cfg.dictation.language.clone(),
             Template::SummarizeFile => self.cfg.analysis.language.clone(),
