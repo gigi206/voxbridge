@@ -1,0 +1,69 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Des propositions seulement, jamais de fusion automatique.",
+    "Ce qui peut casser attend une case cochée dans le ticket « Dependency Dashboard ».",
+    "vendor/ est ignoré par config:recommended."
+  ],
+  "extends": [
+    "config:recommended",
+    "schedule:weekly",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "timezone": "Europe/Paris",
+  "minimumReleaseAge": "7 days",
+  "osvVulnerabilityAlerts": true,
+  "packageRules": [
+    {
+      "description": "Ce qui ne devrait rien casser : un seul lot par semaine.",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "groupName": "versions compatibles"
+    },
+    {
+      "description": "Versions majeures : sur demande.",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Avant la 1.0, le deuxième chiffre casse autant qu'une version majeure.",
+      "matchCurrentVersion": "/^0\\./",
+      "matchUpdateTypes": ["minor"],
+      "groupName": null,
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "winit, x11rb, png et arboard : les versions dont egui se sert.",
+      "matchPackageNames": ["eframe", "egui-phosphor", "winit", "x11rb", "png", "arboard"],
+      "matchUpdateTypes": ["major", "minor"],
+      "groupName": "egui",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Une seule version de zbus pour tous.",
+      "matchPackageNames": ["zbus", "zbus-secret-service-keyring-store", "keyring-core", "ashpd", "ksni"],
+      "matchUpdateTypes": ["major", "minor"],
+      "groupName": "zbus",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Moteurs : liés aux copies de vendor/ et aux modèles téléchargés, à remesurer avant de changer.",
+      "matchPackageNames": [
+        "candle-**",
+        "moshi",
+        "ptts",
+        "safetensors",
+        "sherpa-onnx",
+        "transcribe-cpp",
+        "xn"
+      ],
+      "groupName": null,
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "mise installe seul une nouvelle version déclarée.",
+      "matchManagers": ["mise"],
+      "groupName": null,
+      "dependencyDashboardApproval": true
+    }
+  ]
+}
