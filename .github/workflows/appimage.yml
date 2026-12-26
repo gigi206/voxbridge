@@ -1,6 +1,7 @@
-# Un tag « v<version> », la version de Cargo.toml, construit l'AppImage et la
-# publie. Le dépôt est privé : la publication l'est aussi. Lancé à la main sur
-# une branche, il construit et contrôle, sans rien publier.
+# Un tag « v<version> », la version de Cargo.toml, construit l'AppImage et en
+# prépare la publication, à rendre visible à la main : le dépôt est public, et
+# l'AppImage contient les bibliothèques NVIDIA. Lancé à la main sur une branche,
+# il construit et contrôle, sans rien publier.
 name: AppImage
 
 on:
@@ -71,6 +72,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd dist && sha256sum ./*.AppImage >SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes \
             --title "voxbridge $VOXBRIDGE_VERSION" \
             "$VOXBRIDGE_APPIMAGE_OUT" dist/SHA256SUMS
