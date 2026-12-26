@@ -1213,6 +1213,7 @@ light = "浅色"
 dark = "深色"
 theme = "主题"
 refused_by_gnome = "被 GNOME 拒绝"
+version = "版本 {version}"
 
 [text_models]
 cards_read_in = "提示卡 {s} 读取完成（{n} 张）。"

@@ -1211,6 +1211,7 @@ light = "Chiaro"
 dark = "Scuro"
 theme = "Tema"
 refused_by_gnome = "Rifiutata da GNOME"
+version = "Versione {version}"
 
 [text_models]
 cards_read_in = "Schede lette in {s} ({n})."

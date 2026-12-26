@@ -372,6 +372,9 @@ impl VoxApp {
         self.recording_section(ui);
         ui.add_space(34.0);
         self.online_usages(ui);
+        ui.add_space(34.0);
+        let version = crate::VERSION;
+        kit::hint(ui, &tr!("shell.version"));
     }
 
     /// Taille et place de la superposition, et un aperçu.

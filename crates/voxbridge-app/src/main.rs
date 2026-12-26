@@ -88,8 +88,16 @@ pub(crate) fn spawn_detached(command: &mut std::process::Command) -> std::io::Re
     Ok(())
 }
 
+/// Version affichée (`--version`, page Réglages) : celle de `Cargo.toml`. Une
+/// AppImage construite hors d'un tag y ajoute son commit
+/// (`scripts/build_appimage.sh`).
+const VERSION: &str = match option_env!("VOXBRIDGE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Debug, Parser)]
-#[command(name = "voxbridge", about = "Traduction vocale temps réel")]
+#[command(name = "voxbridge", version = VERSION, about = "Traduction vocale temps réel")]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -578,6 +586,14 @@ fn download_weights(weights: HibikiWeights) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La construction de l'AppImage compare cette ligne à la version attendue.
+    #[test]
+    fn the_command_line_gives_the_version() {
+        let shown = Cli::try_parse_from(["voxbridge", "--version"]).unwrap_err();
+        assert_eq!(shown.to_string(), format!("voxbridge {VERSION}\n"));
+        assert!(VERSION.starts_with(env!("CARGO_PKG_VERSION")), "{VERSION}");
+    }
 
     /// Une voix donnée à un moteur qui ne lit pas en premier est refusée,
     /// au lieu d'être ignorée.

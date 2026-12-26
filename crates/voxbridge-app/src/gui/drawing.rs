@@ -174,6 +174,12 @@ fn every_screen_is_drawn_in_every_language() {
                     if !seen.iter().any(|t| t.text == title && t.size >= TITLE) {
                         defect("titre absent", title);
                     }
+                    if matches!(screen, Screen::Page(Page::Settings))
+                        && size.y > 1000.0
+                        && !seen.iter().any(|t| t.text.contains(crate::VERSION))
+                    {
+                        defect("version absente", crate::VERSION);
+                    }
                     for t in &seen {
                         if t.place.left() < t.clip.left() - 1.0
                             || t.place.right() > t.clip.right() + 1.0

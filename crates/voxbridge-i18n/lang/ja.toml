@@ -1213,6 +1213,7 @@ light = "ライト"
 dark = "ダーク"
 theme = "テーマ"
 refused_by_gnome = "GNOMEが拒否"
+version = "バージョン {version}"
 
 [text_models]
 cards_read_in = "{s}でカードを取得（{n}）。"

@@ -1211,6 +1211,7 @@ light = "Hell"
 dark = "Dunkel"
 theme = "Design"
 refused_by_gnome = "Von GNOME abgelehnt"
+version = "Version {version}"
 
 [text_models]
 cards_read_in = "Infokarten gelesen in {s} ({n})."
