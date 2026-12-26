@@ -534,10 +534,15 @@ impl Core {
         for message in notices {
             self.notice(message);
         }
-        let (mut engine, relay) = first?;
+        let (engine, relay) = first?;
         if let Some(why) = relay {
             self.relayed(why);
         }
+        self.follow(engine)
+    }
+
+    /// Écoute avec `engine`, prêt, jusqu'au départ du dernier abonné.
+    fn follow(&mut self, mut engine: Engine) -> Result<(), String> {
         self.ready(&engine);
         for (_, tap) in &self.taps {
             tap.send(TapEvent::Ready);
@@ -652,7 +657,16 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Weak;
+
+    use voxbridge_core::transcript::Voice;
+    use voxbridge_gemini::stt::TranscribeConfig;
+    use voxbridge_gemini::turns::GeminiTurns;
+
     use super::*;
+    use crate::seance::{Access, Seance};
+    use crate::subtitles::lane::tests::{fin, plain_lane, written};
+    use crate::subtitles::listening::registry::Open;
 
     #[test]
     fn a_shared_listening_hears_every_language_asked_and_cuts_for_the_voice() {
@@ -676,7 +690,7 @@ mod tests {
     /// Une écoute qui plante le dit à ses abonnés.
     #[test]
     fn a_crash_is_said() {
-        let (core, heard) = tapped();
+        let (core, heard, _outside) = tapped();
         core.or_failed(|_| panic!("essai"));
         assert!(matches!(
             &heard.try_iter().collect::<Vec<_>>()[..],
@@ -684,68 +698,292 @@ mod tests {
         ));
     }
 
-    /// Une écoute de Cohere sans son, et ce qu'en reçoit la voix abonnée.
-    fn tapped() -> (Core, mpsc::Receiver<TapEvent>) {
+    /// Son de l'écoute d'essai, et son numéro dans le registre.
+    const SOUND: &str = "app:essai";
+    const ID: u64 = 1;
+
+    /// Ce à quoi une écoute d'essai est reliée.
+    struct Outside {
+        hearing: Hearing,
+        capture: rtrb::Producer<f32>,
+        captured: Arc<CaptureStats>,
+        joins: mpsc::Sender<(Who, Subscriber)>,
+        leaves: mpsc::Sender<Leave>,
+        seance: Access,
+    }
+
+    impl Outside {
+        /// `who` part ; la réponse de l'écoute.
+        fn leave(&self, who: Who, last: bool) -> mpsc::Receiver<Left> {
+            let (left, wait) = mpsc::channel();
+            self.leaves.send(Leave { who, last, left }).unwrap();
+            wait
+        }
+
+        /// La Conversation, prête à s'abonner ; ce qu'en reçoit sa page.
+        fn conversation(&self) -> (Subscriber, mpsc::Receiver<SubtitleEvent>) {
+            let (lane, said, _) = plain_lane(&self.seance, None);
+            let subscriber = Subscriber {
+                hearing: self.hearing.clone(),
+                kind: Kind::Lane(Box::new(lane)),
+            };
+            (subscriber, said)
+        }
+
+        /// Le son commence.
+        fn sound(&mut self) {
+            for _ in 0..BLOCK {
+                self.capture.push(0.1).unwrap();
+            }
+        }
+
+        /// Les autres pages peuvent rejoindre l'écoute.
+        fn registered(&self) -> bool {
+            !self.seance.listenings().lock().open.is_empty()
+        }
+    }
+
+    /// Une écoute de la séance sans moteur, et ce qu'en reçoit la voix abonnée.
+    fn tapped() -> (Core, mpsc::Receiver<TapEvent>, Outside) {
         let (source, lang) = (crate::subtitles::Source::Mic(None), Lang::new("fr"));
         let limits = voxbridge_sherpa::stt::SUBTITLE_LIMITS;
         let hearing = Hearing::local(source, lang, LocalAsr::Cohere, limits);
+        let (capture, input) = rtrb::RingBuffer::new(RATE);
+        let (joins, joining) = mpsc::channel();
+        let (leaves, leaving) = mpsc::channel();
+        let seance = Seance::default().access();
+        let registry = seance.listenings();
+        registry.lock().open.push(Open {
+            id: ID,
+            running: Weak::new(),
+            subscribers: 1,
+            lane: false,
+        });
+        let captured = Arc::<CaptureStats>::default();
         let links = Links {
-            input: rtrb::RingBuffer::new(1).1,
-            captured: Arc::default(),
-            t0: Instant::now(),
+            input,
+            captured: captured.clone(),
+            // La séance dure déjà : son heure n'est pas celle du son.
+            t0: seance.t0() - Duration::from_secs(10),
             stop: Arc::default(),
-            joins: mpsc::channel().1,
-            leaves: mpsc::channel().1,
-            registry: None,
-            id: None,
-            sound: String::new(),
+            joins: joining,
+            leaves: leaving,
+            registry: Some(registry),
+            id: Some(ID),
+            sound: SOUND.to_owned(),
         };
         let (tap, heard) = mpsc::channel();
         let subscriber = Subscriber {
             hearing: hearing.clone(),
             kind: Kind::Tap(Tap::new(tap)),
         };
-        let core = Core::new(hearing, links, (Who::Tap(0), subscriber));
-        (core, heard)
+        let core = Core::new(hearing.clone(), links, (Who::Tap(0), subscriber));
+        let outside = Outside {
+            hearing,
+            capture,
+            captured,
+            joins,
+            leaves,
+            seance,
+        };
+        (core, heard, outside)
+    }
+
+    /// Un moteur qui rend ce que donne `rx` (sans tour, il n'ouvre aucune
+    /// connexion).
+    fn engine(rx: mpsc::Receiver<SttEvent>) -> Engine {
+        let config = TranscribeConfig {
+            model: String::new(),
+            languages: Vec::new(),
+            smart: false,
+            vocabulary: Vec::new(),
+        };
+        let (own, _) = mpsc::channel();
+        let turns = GeminiTurns::spawn(String::new(), config, own, Arc::new(|| {})).unwrap();
+        Engine::Turns { turns, rx, sent: 0 }
+    }
+
+    fn partial(id: u64) -> SttEvent {
+        SttEvent::Partial {
+            id,
+            text: "…".into(),
+        }
+    }
+
+    fn next<T>(rx: &mpsc::Receiver<T>) -> T {
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("rien n'est venu")
+    }
+
+    /// Prochain texte donné à la voix : son numéro, son début, et si c'est au
+    /// flux de l'écrire.
+    fn given(heard: &mpsc::Receiver<TapEvent>) -> (Option<u64>, Option<f64>, bool) {
+        let event = next(heard);
+        let TapEvent::Heard(texts) = &event else {
+            panic!("{event:?}");
+        };
+        assert_eq!(texts.len(), 1, "{texts:?}");
+        let start = match texts[0].event {
+            SttEvent::Final { start, .. } => start,
+            _ => None,
+        };
+        (texts[0].event.id(), start, texts[0].write)
+    }
+
+    /// Deux pages entendent le même son, la Conversation arrivant et repartant
+    /// en route : la voix reçoit tout, et chaque phrase est écrite par une
+    /// seule page, aux mêmes heures.
+    #[test]
+    fn each_sentence_of_a_shared_listening_is_written_by_one_page() {
+        let (core, heard, mut outside) = tapped();
+        let (says, rx) = mpsc::channel();
+        let say = |event| says.send(event).unwrap();
+        let running = std::thread::spawn(move || {
+            core.or_failed(|core| core.follow(engine(rx)));
+        });
+        assert!(matches!(next(&heard), TapEvent::Ready));
+        outside.sound();
+        say(partial(0));
+        assert_eq!(given(&heard), (Some(0), None, true));
+        let (conversation, said) = outside.conversation();
+        outside.joins.send((Who::Lane, conversation)).unwrap();
+        assert!(matches!(
+            next(&said),
+            SubtitleEvent::Ready { voice: Voice::Them, engine } if engine == "Gemini"
+        ));
+        let writes = || outside.seance.listenings().conversation_hears(SOUND);
+        say(fin(0, "Commencée avant elle.", 0.0));
+        assert!(matches!(given(&heard), (Some(0), Some(_), true)));
+        assert!(writes());
+        say(fin(1, "À elle.", 2.0));
+        let (id, start, flow) = given(&heard);
+        assert_eq!((id, flow), (Some(1), false));
+        say(partial(2));
+        assert_eq!(given(&heard), (Some(2), None, false));
+        let Left::Lane(lane, origin, last) = next(&outside.leave(Who::Lane, false)) else {
+            panic!("la voie n'est pas rendue");
+        };
+        lane.close(origin, last, 5.0);
+        assert!(!writes());
+        let entries = written(&outside.seance);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(
+            (entries[0].text.as_str(), entries[0].start),
+            ("À elle.", start)
+        );
+        say(fin(2, "Laissée au flux.", 4.0));
+        assert!(matches!(given(&heard), (Some(2), Some(_), true)));
+        // Le dernier part : ce que le moteur rend en finissant est donné.
+        let left = outside.leave(Who::Tap(0), true);
+        say(fin(3, "Dite à la fin.", 6.0));
+        drop(says);
+        assert!(matches!(next(&left), Left::Done));
+        assert!(matches!(given(&heard), (Some(3), Some(_), true)));
+        running.join().unwrap();
+        assert_eq!(written(&outside.seance).len(), 1);
+    }
+
+    /// La Conversation part d'ici quand une autre écoute écrit déjà ce son : le
+    /// flux écrit la phrase qu'elle laisse.
+    #[test]
+    fn a_sentence_left_for_another_listening_is_not_lost() {
+        let (mut core, heard, mut outside) = tapped();
+        let (conversation, _said) = outside.conversation();
+        core.add(Who::Lane, conversation);
+        let (says, rx) = mpsc::channel();
+        let running = std::thread::spawn(move || {
+            core.or_failed(|core| core.follow(engine(rx)));
+        });
+        assert!(matches!(next(&heard), TapEvent::Ready));
+        outside.sound();
+        says.send(fin(0, "Écrite ici.", 0.0)).unwrap();
+        let (_, start, flow) = given(&heard);
+        assert!(!flow);
+        says.send(partial(1)).unwrap();
+        assert_eq!(given(&heard), (Some(1), None, false));
+        let elsewhere = outside.seance.listenings();
+        elsewhere.conversation_writes(SOUND, true);
+        next(&outside.leave(Who::Lane, false));
+        assert!(elsewhere.conversation_hears(SOUND));
+        says.send(fin(1, "Laissée au flux.", 2.0)).unwrap();
+        assert!(matches!(given(&heard), (Some(1), Some(_), true)));
+        let entries = written(&outside.seance);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].start, start);
+        outside.leave(Who::Tap(0), true);
+        running.join().unwrap();
+    }
+
+    /// Le moteur s'arrête et personne ne le relaie : chacun le sait. Le son
+    /// perdu avant est dit une fois.
+    #[test]
+    fn a_stopped_engine_nobody_relays_ends_the_listening() {
+        let (mut core, heard, outside) = tapped();
+        let (conversation, said) = outside.conversation();
+        core.add(Who::Lane, conversation);
+        outside.captured.overflow.store(800, Ordering::Relaxed);
+        let (says, rx) = mpsc::channel();
+        let running = std::thread::spawn(move || {
+            core.or_failed(|core| core.follow(engine(rx)));
+        });
+        assert!(matches!(next(&heard), TapEvent::Ready));
+        assert_eq!(given(&heard), (None, None, false), "son perdu");
+        says.send(SttEvent::Failed("plus là".into())).unwrap();
+        assert!(matches!(next(&heard), TapEvent::Failed(why) if why == "plus là"));
+        running.join().unwrap();
+        assert!(heard.try_recv().is_err(), "dit une fois");
+        let said: Vec<_> = said.try_iter().collect();
+        assert!(
+            matches!(&said[..], [
+                SubtitleEvent::Ready { .. },
+                SubtitleEvent::Notice { .. },
+                SubtitleEvent::Failed { message, .. },
+            ] if message == "plus là"),
+            "{said:?}"
+        );
+        assert!(!outside.registered());
+        assert!(!outside.seance.listenings().conversation_hears(SOUND));
+    }
+
+    /// Qui arrivait ou partait au moment de l'erreur a sa réponse aussi.
+    #[test]
+    fn a_failure_answers_those_who_were_joining_or_leaving() {
+        let (mut core, _heard, outside) = tapped();
+        let (conversation, said) = outside.conversation();
+        outside.joins.send((Who::Lane, conversation)).unwrap();
+        let left = outside.leave(Who::Tap(0), false);
+        core.fail("plus là".into());
+        assert!(matches!(next(&said), SubtitleEvent::Failed { .. }));
+        assert!(matches!(next(&left), Left::Done));
+        assert!(!outside.registered());
+    }
+
+    /// Google ne répond plus et personne ne le relaie : on l'attend, sans rien
+    /// arrêter ni redire.
+    #[test]
+    fn a_silent_engine_nobody_relays_is_waited_for() {
+        let (mut core, heard, _outside) = tapped();
+        let mut current = engine(mpsc::channel().1);
+        core.replace(&mut current, Trouble::Silent, RATE, 0.0)
+            .unwrap();
+        assert!(core.relay_failed);
+        assert_eq!(current.name(), "Gemini");
+        assert!(heard.try_recv().is_err());
     }
 
     /// Gemini ne répond plus au milieu d'une phrase : elle est donnée avec ses
     /// bornes avant que le relais, numéroté après elle, commence.
     #[test]
     fn a_sentence_on_screen_is_given_before_the_relay() {
-        use voxbridge_gemini::stt::TranscribeConfig;
-        use voxbridge_gemini::turns::GeminiTurns;
-        let engine = |events: Vec<SttEvent>| {
-            let (tx, rx) = mpsc::channel();
-            let config = TranscribeConfig {
-                model: String::new(),
-                languages: Vec::new(),
-                smart: false,
-                vocabulary: Vec::new(),
-            };
-            for event in events {
-                tx.send(event).unwrap();
-            }
-            // Sans tour, il n'ouvre aucune connexion.
-            let turns = GeminiTurns::spawn(String::new(), config, tx, Arc::new(|| {})).unwrap();
-            Engine::Turns { turns, rx, sent: 0 }
-        };
-        let (mut core, heard) = tapped();
+        let (mut core, heard, _outside) = tapped();
         (core.id_base, core.next_id, core.engine_from) = (3, 5, 2 * RATE);
-        let mut current = engine(vec![SttEvent::Final {
-            id: 2,
-            text: "Bonjour à tous".into(),
-            start: Some(1.0),
-            end: None,
-            provisional: false,
-        }]);
-        core.take_over(&mut current, engine(Vec::new()), 7 * RATE, 10.0);
-        let given: Vec<TapEvent> = heard.try_iter().collect();
-        assert!(matches!(&given[..], [TapEvent::Heard(heard)] if matches!(
-            &heard[..],
-            [Recognized { event: SttEvent::Final { id: 5, start: Some(s), .. }, .. }]
-                if *s == 13.0
-        )),);
+        let (says, rx) = mpsc::channel();
+        says.send(fin(2, "Bonjour à tous", 1.0)).unwrap();
+        drop(says);
+        let mut current = engine(rx);
+        core.take_over(&mut current, engine(mpsc::channel().1), 7 * RATE, 10.0);
+        assert_eq!(given(&heard), (Some(5), Some(13.0), true));
+        assert!(heard.try_recv().is_err());
         assert_eq!((core.id_base, core.engine_from), (6, 7 * RATE));
     }
 

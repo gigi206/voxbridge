@@ -972,7 +972,15 @@ impl CohereDictation {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use sherpa_onnx::LinearResampler;
+
     use super::*;
+    use crate::asr::{self, AsrModel};
+    use crate::piper::{self, PiperVoice};
 
     #[test]
     fn live_text_has_no_final_punctuation() {
@@ -1172,5 +1180,177 @@ mod tests {
         assert_eq!(r.range(0..4), [2.0, 3.0]);
         assert_eq!(r.range(5..100), [5.0, 6.0]);
         assert_eq!(r.range(8..9), Vec::<f32>::new());
+    }
+
+    /// Dossier d'un modèle téléchargé.
+    fn installed(model: AsrModel) -> PathBuf {
+        model.local_dir().expect("modèle absent")
+    }
+
+    /// Demandés avant d'en charger un : l'essai finirait pendant qu'un fil
+    /// charge encore le sien.
+    fn needs(models: &[AsrModel]) {
+        for model in models {
+            installed(*model);
+        }
+    }
+
+    fn vad(silence: f32, longest: f32) -> Vad {
+        let silero = installed(AsrModel::Silero).join(asr::SILERO.0);
+        Vad::load(&silero, silence, longest).unwrap()
+    }
+
+    fn cohere(model: AsrModel, file: &str, threads: i32) -> CohereWorker {
+        CohereWorker::spawn(installed(model).join(file), threads).unwrap()
+    }
+
+    fn subtitles(models: SubtitleModels) -> LocalSubtitles {
+        LocalSubtitles::new(models, vad(SUBTITLE_SILENCE, LIVE_MAX_SPEECH), "fr")
+    }
+
+    const SENTENCES: [&str; 2] = [
+        "la réunion commence demain matin",
+        "merci de prévenir toute votre équipe",
+    ];
+
+    /// Ces phrases, dites par la voix siwis.
+    fn spoken() -> [Vec<f32>; 2] {
+        let voice = PiperVoice::load(&piper::local_dir().expect("voix absente")).unwrap();
+        SENTENCES.map(|text| {
+            let sound = Arc::new(Mutex::new(Vec::new()));
+            let heard = sound.clone();
+            let keep = move |samples: &[f32]| {
+                heard.lock().unwrap().extend_from_slice(samples);
+                true
+            };
+            voice.speak(&format!("{text}."), keep).unwrap();
+            let rate = piper::SAMPLE_RATE as i32;
+            let resampler = LinearResampler::create(rate, STT_RATE as i32).unwrap();
+            resampler.resample(&sound.lock().unwrap(), true)
+        })
+    }
+
+    /// Le texte sans casse ni ponctuation.
+    fn plain(text: &str) -> String {
+        let words = text.to_lowercase();
+        words
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_owned()
+    }
+
+    /// Phrases définitives : numéro, texte, début et fin.
+    fn definitives(events: &[SttEvent]) -> Vec<(u64, String, f64, f64)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SttEvent::Final {
+                    id,
+                    text,
+                    start: Some(start),
+                    end: Some(end),
+                    provisional: false,
+                } => Some((*id, plain(text), *start, *end)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Une phrase, une seconde de silence, une phrase : chacune est montrée
+    /// pendant qu'elle se dit, puis écrite une fois, à son heure.
+    /// `mise run test-isole local_subtitles`
+    #[test]
+    #[ignore = "modèles Nemotron, Cohere et Silero, voix siwis"]
+    fn local_subtitles_write_each_sentence_at_its_time() {
+        use AsrModel::{Cohere, CohereNano, Silero};
+        needs(&[AsrModel::Nemotron, Cohere, CohereNano, Silero]);
+        let [first, second] = spoken();
+        let again = first.len() + RATE;
+        let end = again + second.len();
+        let sound = [first.clone(), vec![0.0; RATE], second, vec![0.0; RATE]].concat();
+        let nemotron = Nemotron::load(&installed(AsrModel::Nemotron)).unwrap();
+        let cohere = SubtitleModels::Cohere {
+            nano: cohere(
+                AsrModel::CohereNano,
+                asr::COHERE_NANO.0,
+                asr::nano_threads(),
+            ),
+            last: cohere(AsrModel::Cohere, asr::COHERE.0, asr::cohere_threads()),
+        };
+        for models in [SubtitleModels::Nemotron(nemotron), cohere] {
+            let mut subtitles = subtitles(models);
+            let shown = |e: &SttEvent| matches!(e, SttEvent::Partial { .. });
+            let mut events = Vec::new();
+            for block in sound.chunks(RATE / 10) {
+                events.extend(subtitles.push(block));
+                // À l'heure du son jusqu'au premier texte : Cohere Nano écrit
+                // dans son fil.
+                if !events.iter().any(shown) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            events.extend(subtitles.finish(None));
+            let written = definitives(&events);
+            let texts: Vec<&str> = written.iter().map(|(_, text, ..)| text.as_str()).collect();
+            assert_eq!(texts, SENTENCES, "{events:?}");
+            assert!(events.iter().any(shown));
+            assert!(written[0].0 < written[1].0);
+            let times = [(0, first.len()), (again, end)];
+            for ((_, text, from, to), (start, end)) in written.iter().zip(times) {
+                let near = |at: f64, sample: usize| (at - seconds(sample)).abs() < 0.6;
+                assert!(near(*from, start) && near(*to, end), "{text} {from} {to}");
+            }
+        }
+    }
+
+    /// Deux voix qui s'enchaînent sans pause : le texte est coupé là où la
+    /// voix change.
+    #[test]
+    #[ignore = "modèles Nemotron et Silero, voix siwis"]
+    fn local_subtitles_are_cut_where_the_voice_changes() {
+        needs(&[AsrModel::Nemotron, AsrModel::Silero]);
+        let [first, second] = spoken();
+        let change = first.len();
+        let sound = [first, second, vec![0.0; RATE]].concat();
+        let cut = |range: &Range<usize>| {
+            if range.contains(&change) && range.start < change {
+                vec![range.start..change, change..range.end]
+            } else {
+                vec![range.clone()]
+            }
+        };
+        let nemotron = Nemotron::load(&installed(AsrModel::Nemotron)).unwrap();
+        let mut subtitles = subtitles(SubtitleModels::Nemotron(nemotron));
+        assert!(subtitles.set_by_voice(true).is_empty());
+        let mut events = Vec::new();
+        for (i, block) in sound.chunks(RATE / 10).enumerate() {
+            events.extend(subtitles.push(block));
+            let heard = i * RATE / 10;
+            events.extend(subtitles.cut(&Voices { heard, cut: &cut }));
+        }
+        let heard = sound.len();
+        events.extend(subtitles.finish(Some(&Voices { heard, cut: &cut })));
+        let written = definitives(&events);
+        let texts: Vec<&str> = written.iter().map(|(_, text, ..)| text.as_str()).collect();
+        assert_eq!(texts, SENTENCES, "{events:?}");
+        assert!((written[0].3 - seconds(change)).abs() < 1e-6);
+    }
+
+    /// Une dictée d'un seul appui, pause comprise : tout son texte, dans
+    /// l'ordre ; un silence n'en donne aucun.
+    #[test]
+    #[ignore = "modèles Cohere et Silero, voix siwis"]
+    fn a_local_dictation_gives_its_whole_text() {
+        needs(&[AsrModel::Cohere, AsrModel::Silero]);
+        let worker = cohere(AsrModel::Cohere, asr::COHERE.0, asr::cohere_threads());
+        let vad = || vad(DICTATION_SILENCE, DICTATION_MAX_SPEECH);
+        let [first, second] = spoken();
+        let mut dictation = CohereDictation::new(worker, vad(), "fr");
+        for block in [first, vec![0.0; RATE], second].concat().chunks(RATE / 10) {
+            dictation.push(block);
+        }
+        assert!(!dictation.jobs.is_empty(), "rien pendant l'appui");
+        let text = dictation.finish().unwrap();
+        let sentences: Vec<String> = text.split('.').map(plain).collect();
+        assert_eq!(sentences, [SENTENCES[0], SENTENCES[1], ""], "{text}");
     }
 }

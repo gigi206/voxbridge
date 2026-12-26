@@ -22,10 +22,14 @@ voxbridge-audio-pw thread::tests::a_frozen_server_does_not_hold_the_exit
 voxbridge-app dictation::tests::a_crash_gives_the_microphone_back
 voxbridge-app dictation::service::tests::a_crashed_dictation_starts_again
 voxbridge-app flows::tests::a_crashed_flow_gives_the_sound_back
+voxbridge-app subtitles::listening::tests::pages_that_hear_the_same_app_share_one_listening
 voxbridge-app reader::tests::rate_change_reopens_the_stream
 voxbridge-app reader::tests::stop_before_the_first_sound_opens_no_stream
 voxbridge-sherpa asr::tests::listeners_share_one_nemotron
 voxbridge-sherpa piper::tests::speaks_sentence_by_sentence
+voxbridge-sherpa stt::tests::local_subtitles_write_each_sentence_at_its_time
+voxbridge-sherpa stt::tests::local_subtitles_are_cut_where_the_voice_changes
+voxbridge-sherpa stt::tests::a_local_dictation_gives_its_whole_text
 voxbridge-hibiki weights::tests::local_files_match_pinned_hashes
 "
 

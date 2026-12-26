@@ -106,6 +106,30 @@ pub(crate) struct Lane {
 impl Lane {
     /// Ouvre la voie : suivi des voix et Silero chargés ici, hors de l'écoute.
     pub(super) fn new(setup: LaneSetup) -> Self {
+        let (voice, gpu) = (setup.voice, setup.speakers_gpu);
+        let speakers = setup.speakers;
+        let mut lane = Self::plain(setup);
+        lane.split = speakers.and_then(|kind| {
+            lane.voice_split(kind, gpu)
+                .map_err(|e| lane.notice(tr!("subtitles_lane.speakers_not_told_apart")))
+                .ok()
+        });
+        let telling = lane.split.is_some();
+        lane.writer.lock().tell_apart(voice, telling);
+        let silence = if telling {
+            lane.post_roll = SPEAKER_POST_ROLL;
+            SPEAKER_SILENCE
+        } else {
+            SPEECH_SILENCE
+        };
+        lane.speech = installed(AsrModel::Silero)
+            .and_then(|dir| Vad::load(&dir.join(asr::SILERO.0), silence, SPEECH_MAX))
+            .ok();
+        lane
+    }
+
+    /// Voie sans aucun modèle : ni prises de parole, ni voix distinguées.
+    fn plain(setup: LaneSetup) -> Self {
         let LaneSetup {
             voice,
             lang,
@@ -113,11 +137,10 @@ impl Lane {
             events,
             notify,
             levels,
-            speakers,
-            speakers_gpu,
             translate,
+            ..
         } = setup;
-        let mut lane = Self {
+        Self {
             voice,
             lang,
             writer,
@@ -138,24 +161,7 @@ impl Lane {
             phrases: Vec::new(),
             printed: Vec::new(),
             retired: None,
-        };
-        lane.split = speakers.and_then(|kind| {
-            lane.voice_split(kind, speakers_gpu)
-                .map_err(|e| lane.notice(tr!("subtitles_lane.speakers_not_told_apart")))
-                .ok()
-        });
-        let telling = lane.split.is_some();
-        lane.writer.lock().tell_apart(voice, telling);
-        let silence = if telling {
-            lane.post_roll = SPEAKER_POST_ROLL;
-            SPEAKER_SILENCE
-        } else {
-            SPEECH_SILENCE
-        };
-        lane.speech = installed(AsrModel::Silero)
-            .and_then(|dir| Vad::load(&dir.join(asr::SILERO.0), silence, SPEECH_MAX))
-            .ok();
-        lane
+        }
     }
 
     pub(super) fn voice(&self) -> Voice {
@@ -665,10 +671,196 @@ pub(crate) fn attribute(transcript: &mut Transcript, voice: Voice, voices: Settl
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+
+    use voxbridge_core::sync::LockExt as _;
+    use voxbridge_core::transcript::Entry;
+    use voxbridge_sherpa::diarize::Compute;
+
     use super::*;
+    use crate::seance::{Access, Seance};
 
     const S: usize = RATE;
+
+    /// Voie « Interlocuteur » de la séance `access`, sans aucun modèle ; ce
+    /// qu'elle dit à sa page, et combien de fois elle demande à se redessiner.
+    pub(in crate::subtitles) fn plain_lane(
+        access: &Access,
+        translate: Option<&str>,
+    ) -> (Lane, mpsc::Receiver<SubtitleEvent>, Arc<AtomicUsize>) {
+        let (events, said) = mpsc::channel();
+        let redrawn = Arc::<AtomicUsize>::default();
+        let count = redrawn.clone();
+        let lane = Lane::plain(LaneSetup {
+            voice: Voice::Them,
+            lang: Lang::new("fr"),
+            writer: access.writer(Voice::Them, translate.is_some()),
+            events,
+            notify: Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+            }),
+            levels: Levels::default(),
+            speakers: None,
+            speakers_gpu: false,
+            translate: translate.map(Lang::new),
+        });
+        (lane, said, redrawn)
+    }
+
+    pub(in crate::subtitles) fn fin(id: u64, text: &str, start: f64) -> SttEvent {
+        SttEvent::Final {
+            id,
+            text: text.into(),
+            start: Some(start),
+            end: Some(start + 1.0),
+            provisional: false,
+        }
+    }
+
+    /// Phrases écrites dans la séance.
+    pub(in crate::subtitles) fn written(access: &Access) -> Vec<Entry> {
+        access.transcript().locked().entries().to_vec()
+    }
+
+    fn original(id: u64, text: &str) -> SttEvent {
+        SttEvent::Original {
+            id,
+            text: text.into(),
+        }
+    }
+
+    /// Une voie arrivée en cours d'écoute : tout est ramené à l'horloge de la
+    /// séance ; un message va à la page, pas dans le texte ; un passage sans
+    /// rien de neuf ne redessine rien.
+    #[test]
+    fn a_pass_is_written_on_the_session_clock() {
+        let access = Seance::default().access();
+        let (mut lane, said, redrawn) = plain_lane(&access, None);
+        lane.joined(2 * S);
+        lane.set_origin(10.0);
+        lane.marks = vec![(true, S), (false, 3 * S)];
+        let heard = vec![fin(0, "Bonjour.", 3.0), SttEvent::Notice("coupé".into())];
+        lane.write(heard, 10.0, 16.0);
+        let entry = &written(&access)[0];
+        assert_eq!((entry.text.as_str(), entry.start), ("Bonjour.", Some(13.0)));
+        assert_eq!(entry.arrived, 16.0);
+        let transcript = access.transcript();
+        assert_eq!(transcript.locked().speech_ends(Voice::Them), [15.0]);
+        assert!(matches!(
+            &said.try_iter().collect::<Vec<_>>()[..],
+            [SubtitleEvent::Notice { message, .. }] if message == "coupé"
+        ));
+        assert_eq!(redrawn.load(Ordering::Relaxed), 1);
+        lane.write(Vec::new(), 10.0, 17.0);
+        assert_eq!(redrawn.load(Ordering::Relaxed), 1);
+    }
+
+    /// Déjà dans la langue d'arrivée : le texte du moteur local est aussi son
+    /// original ; celui de Gemini, qui traduit lui-même, est laissé.
+    #[test]
+    fn a_text_nobody_translates_is_its_own_original() {
+        let access = Seance::default().access();
+        let (mut lane, said, _) = plain_lane(&access, Some("fr-CA"));
+        lane.engine_started(true);
+        lane.write(vec![fin(0, "Bonjour.", 0.0)], 0.0, 1.0);
+        lane.engine_started(false);
+        lane.write(vec![fin(1, "À demain.", 2.0)], 0.0, 3.0);
+        let originals: Vec<_> = written(&access).into_iter().map(|e| e.original).collect();
+        assert_eq!(originals, [Some("Bonjour.".to_owned()), None]);
+        assert!(said.try_recv().is_err(), "rien à dire");
+    }
+
+    /// Traduite ici : seule la traduction s'écrit, et à l'arrêt la dernière
+    /// phrase aussi ; celle que personne n'a traduite reste, et c'est dit.
+    #[test]
+    fn a_translated_lane_writes_every_sentence_up_to_the_last() {
+        let access = Seance::default().access();
+        let (mut lane, said, _) = plain_lane(&access, Some("fr"));
+        let (translator, given, answer) = LocalTranslator::detached();
+        lane.translator = Some(translator);
+        lane.engine_started(true);
+        lane.write(vec![fin(0, "Hello.", 0.0)], 0.0, 1.0);
+        assert_eq!(
+            given.try_iter().collect::<Vec<_>>(),
+            [fin(0, "Hello.", 0.0)]
+        );
+        assert!(written(&access).is_empty());
+        let translated = |id, text: &str, from: &str| [fin(id, text, 0.0), original(id, from)];
+        for event in translated(0, "Bonjour.", "Hello.") {
+            answer.send(event).unwrap();
+        }
+        lane.write(Vec::new(), 0.0, 2.0);
+        // Une traduction en cours n'est pas son propre original.
+        let started = SttEvent::Partial {
+            id: 1,
+            text: "À".into(),
+        };
+        answer.send(started).unwrap();
+        lane.write(Vec::new(), 0.0, 3.0);
+        let transcript = access.transcript();
+        assert_eq!(transcript.locked().original_partial(Voice::Them), None);
+        for event in translated(1, "À demain.", "See you tomorrow.") {
+            answer.send(event).unwrap();
+        }
+        drop(answer);
+        let last = vec![fin(1, "See you tomorrow.", 2.0), fin(2, "Bye.", 3.0)];
+        lane.close(Some(0.0), last, 4.0);
+        let pairs: Vec<_> = written(&access)
+            .into_iter()
+            .map(|e| (e.text, e.original.unwrap_or_default()))
+            .collect();
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            pairs,
+            [
+                pair("Bonjour.", "Hello."),
+                pair("À demain.", "See you tomorrow."),
+                pair("Bye.", "Bye.")
+            ]
+        );
+        let said: Vec<_> = said.try_iter().collect();
+        assert!(
+            matches!(&said[..], [SubtitleEvent::Notice { .. }]),
+            "{said:?}"
+        );
+    }
+
+    /// Le suivi des voix s'arrête en route : dit une fois, et la suite
+    /// s'écrit sans voix.
+    #[test]
+    fn a_lost_voice_tracking_is_said_and_the_text_goes_on() {
+        let access = Seance::default().access();
+        let (mut lane, said, _) = plain_lane(&access, None);
+        let file = PathBuf::from("/nonexistent/voix.gguf");
+        lane.split = Some(VoiceSplit::Tracked {
+            diarizer: Diarizer::spawn(file, Compute::Processor, Source::Live).unwrap(),
+            turns: Turns::default(),
+            bridge: Bridge::new(false),
+            prints: None,
+            late: false,
+        });
+        lane.writer.lock().tell_apart(Voice::Them, true);
+        lane.write(vec![fin(0, "Avant.", 0.0)], 0.0, 1.0);
+        let limit = Instant::now() + Duration::from_secs(20);
+        while lane.by_voice() {
+            assert!(Instant::now() < limit, "suivi toujours là");
+            std::thread::sleep(Duration::from_millis(5));
+            lane.hear(&[0.0; RATE / 10]);
+            lane.listen(None, 0, &mut Vec::new());
+        }
+        lane.write(vec![fin(1, "Après.", 1.0)], 0.0, 2.0);
+        let told: Vec<_> = written(&access).iter().map(|e| e.told).collect();
+        assert_eq!(told, [true, false]);
+        let said: Vec<_> = said.try_iter().collect();
+        assert!(
+            matches!(&said[..], [SubtitleEvent::Notice { .. }]),
+            "{said:?}"
+        );
+    }
 
     /// Voie qui entend la voix 0 pendant 3 s, puis la voix 1.
     fn two_voices() -> Turns {

@@ -631,6 +631,104 @@ mod tests {
         assert_eq!(said.try_iter().collect::<Vec<_>>(), ["Un.", "Deux."]);
     }
 
+    /// Une traduction en marche, dont l'essai tient l'écoute et le traducteur.
+    struct Following {
+        heard: Sender<TapEvent>,
+        given: Receiver<SttEvent>,
+        answer: Sender<SttEvent>,
+        events: Receiver<EngineEvent>,
+        said: Receiver<String>,
+        stop: Arc<AtomicBool>,
+        running: JoinHandle<Result<(), String>>,
+    }
+
+    fn following() -> Following {
+        let (heard, listening) = mpsc::channel();
+        let (translator, given, answer) = LocalTranslator::detached();
+        let (events_tx, events) = mpsc::channel();
+        let (say, said) = mpsc::channel();
+        let stop = Arc::<AtomicBool>::default();
+        let flag = stop.clone();
+        let running = std::thread::spawn(move || {
+            let mut written = Written::default();
+            let (side, events) = (Side::Incoming, events_tx);
+            follow(
+                &listening,
+                &translator,
+                side,
+                &events,
+                &say,
+                &flag,
+                &mut written,
+            )
+        });
+        Following {
+            heard,
+            given,
+            answer,
+            events,
+            said,
+            stop,
+            running,
+        }
+    }
+
+    fn next<T>(rx: &Receiver<T>) -> T {
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("rien n'est venu")
+    }
+
+    fn sentence(id: u64, text: &str) -> SttEvent {
+        SttEvent::Final {
+            id,
+            text: text.into(),
+            start: Some(0.0),
+            end: Some(1.0),
+            provisional: false,
+        }
+    }
+
+    /// De l'écoute à la voix : prête, chaque phrase va au traducteur, et sa
+    /// traduction seule est dite ; l'arrêt n'attend rien.
+    #[test]
+    fn what_is_heard_is_translated_then_said() {
+        let f = following();
+        f.heard.send(TapEvent::Ready).unwrap();
+        assert!(matches!(
+            next(&f.events),
+            EngineEvent::Status {
+                status: EngineStatus::Ready,
+                ..
+            }
+        ));
+        let hello = Recognized {
+            event: sentence(0, "Hello."),
+            write: true,
+        };
+        f.heard.send(TapEvent::Heard(vec![hello])).unwrap();
+        assert_eq!(next(&f.given), sentence(0, "Hello."));
+        f.answer.send(sentence(0, "Bonjour.")).unwrap();
+        assert!(matches!(
+            next(&f.events),
+            EngineEvent::Segment { event, own: true, .. } if event == sentence(0, "Bonjour.")
+        ));
+        assert_eq!(next(&f.said), "Bonjour.");
+        f.stop.store(true, Ordering::Relaxed);
+        assert_eq!(f.running.join().unwrap(), Ok(()));
+        assert!(f.said.try_recv().is_err());
+    }
+
+    /// Une écoute en erreur, ou partie sans rien dire, arrête la traduction.
+    #[test]
+    fn a_lost_listening_stops_the_translation() {
+        let f = following();
+        f.heard.send(TapEvent::Failed("plus là".into())).unwrap();
+        assert_eq!(f.running.join().unwrap(), Err("plus là".to_owned()));
+        let f = following();
+        drop(f.heard);
+        assert!(f.running.join().unwrap().is_err());
+    }
+
     #[test]
     fn core_and_pocket_agree_on_the_languages() {
         let codes: Vec<&str> = Language::ALL.iter().map(|l| l.code()).collect();

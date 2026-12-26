@@ -374,3 +374,67 @@ impl Drop for Listening {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use voxbridge_audio_pw::PwThread;
+    use voxbridge_core::config::{Lang, LocalAsr};
+    use voxbridge_sherpa::asr::AsrModel;
+    use voxbridge_sherpa::stt::SUBTITLE_LIMITS;
+
+    use super::*;
+    use crate::seance::Seance;
+
+    /// Deux pages qui entendent la même appli partagent une écoute, rendue
+    /// quand la dernière part ; une autre peut alors commencer. Demande une
+    /// appli `essai-appli` qui joue.
+    #[test]
+    #[ignore = "serveur PipeWire, modèles Nemotron et Silero"]
+    fn pages_that_hear_the_same_app_share_one_listening() {
+        for model in [AsrModel::Nemotron, AsrModel::Silero] {
+            model.local_dir().expect("modèle absent");
+        }
+        let pw: SharedPw = Arc::new(Mutex::new(PwThread::spawn().unwrap()));
+        let seance = Seance::default().access();
+        let listenings = seance.listenings();
+        let open = || {
+            let app = Source::App("essai-appli".into());
+            let hearing = Hearing::local(app, Lang::new("fr"), LocalAsr::Nemotron, SUBTITLE_LIMITS);
+            let (tap, heard) = mpsc::channel();
+            let subscriber = Subscriber {
+                hearing,
+                kind: Kind::Tap(Tap::new(tap)),
+            };
+            let opened = Listening::open(Some(&listenings), pw.clone(), seance.t0(), subscriber);
+            (opened.unwrap(), heard)
+        };
+        let ready = |heard: &mpsc::Receiver<TapEvent>| {
+            let first = heard.recv_timeout(Duration::from_secs(60)).unwrap();
+            assert!(matches!(first, TapEvent::Ready), "{first:?}");
+        };
+        let subscribers = || -> Vec<usize> {
+            let registry = listenings.lock();
+            registry.open.iter().map(|o| o.subscribers).collect()
+        };
+        for _ in 0..2 {
+            let (first, heard) = open();
+            let (second, also) = open();
+            assert!(Arc::ptr_eq(&first.running, &second.running));
+            assert_eq!(subscribers(), [2]);
+            ready(&heard);
+            ready(&also);
+            assert_eq!(second.sound(), "app:essai-appli");
+            let limit = Instant::now() + Duration::from_secs(20);
+            while second.app_streams() != Some(1) {
+                assert!(Instant::now() < limit, "appli jamais reliée");
+                std::thread::sleep(TICK);
+            }
+            drop(first);
+            assert_eq!(subscribers(), [1]);
+            drop(second);
+            assert!(subscribers().is_empty());
+        }
+    }
+}
