@@ -6,39 +6,41 @@
 # OpenGL/Wayland, glibc au moins aussi récente que celle de la compilation,
 # et une police chinoise (Noto Sans CJK) pour l'interface en chinois.
 #
-# Rien n'est téléchargé ici : le runtime AppImage (type2-runtime) doit déjà se
-# trouver dans $RUNTIME, et la bibliothèque statique de sherpa-onnx dans
-# $SHERPA_ONNX_ARCHIVE_DIR (mise.toml), avec les empreintes attendues.
+# La bibliothèque statique de sherpa-onnx doit déjà se trouver dans
+# $SHERPA_ONNX_ARCHIVE_DIR (mise.toml), avec l'empreinte attendue ; elle n'est
+# téléchargée que si VOXBRIDGE_APPIMAGE_FETCH est défini.
 #
 # Usage : mise run appimage
 # CARGO_TARGET_DIR (chemin absolu) : compiler ailleurs que dans target/ ;
-# VOXBRIDGE_APPIMAGE_OUT : nom de l'AppImage produite.
+# VOXBRIDGE_APPIMAGE_OUT : nom de l'AppImage produite ;
+# VOXBRIDGE_VERSION : version affichée, sinon celle de Cargo.toml et le commit.
+# Un tag « v<version> » poussé sur GitHub la construit et la publie
+# (.github/workflows/appimage.yml).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-RUNTIME=${VOXBRIDGE_APPIMAGE_RUNTIME:-$HOME/.cache/voxbridge/appimage/runtime-x86_64}
-# Publication « continuous » du 2026-09-28 (commit 8f39b89) ; l'étiquette peut
-# bouger : l'empreinte épingle ce fichier-là. En changer : revoir sa section
-# dans packaging/LICENCES-TIERS.txt.
-RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
-RUNTIME_SHA256=156f4bdbde9c52d01814600013e0a273f0118dc2de98975f3c8c63427ec79074
+# type2-runtime (github.com/AppImage/type2-runtime), publication « continuous »
+# du 2026-09-28 (commit 8f39b89), gardé dans le dépôt : cette étiquette change de
+# contenu, et la dernière version datée (20251108) extrait dans des dossiers
+# lisibles par tous. En changer : revoir sa section dans
+# packaging/LICENCES-TIERS.txt.
+RUNTIME=packaging/runtime-x86_64
 TARGET=${CARGO_TARGET_DIR:-target}
 WORK=$TARGET/appimage
 APPDIR=$WORK/AppDir
 OUT=${VOXBRIDGE_APPIMAGE_OUT:-dist/voxbridge-x86_64.AppImage}
 
-if [[ ! -s $RUNTIME ]]; then
-    echo "runtime AppImage absent : $RUNTIME" >&2
-    echo "le télécharger : curl -fL --create-dirs -o '$RUNTIME' $RUNTIME_URL" >&2
-    exit 1
-fi
-echo "$RUNTIME_SHA256  $RUNTIME" | sha256sum --check --quiet - ||
-    { echo "empreinte du runtime inattendue : $RUNTIME" >&2; exit 1; }
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+export VOXBRIDGE_VERSION=${VOXBRIDGE_VERSION:-"$version ($(git describe --always --dirty --exclude '*'))"}
+echo "version : $VOXBRIDGE_VERSION"
 
 # Sans elle, la compilation de sherpa-onnx-sys la téléchargerait sur GitHub.
 SHERPA_ARCHIVE=${SHERPA_ONNX_ARCHIVE_DIR:?à lancer par mise run appimage}/sherpa-onnx-v1.13.8-linux-x64-static-lib.tar.bz2
 SHERPA_URL=https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-linux-x64-static-lib.tar.bz2
 SHERPA_SHA256=e1fdc5b67530e15741ef897fa5ffff297056f3bf0c6d829a27af9225a4c4b5a6
+if [[ ! -s $SHERPA_ARCHIVE && -n ${VOXBRIDGE_APPIMAGE_FETCH:-} ]]; then
+    curl -fsSL --retry 3 --create-dirs -o "$SHERPA_ARCHIVE" "$SHERPA_URL"
+fi
 if [[ ! -s $SHERPA_ARCHIVE ]]; then
     echo "bibliothèque sherpa-onnx absente : $SHERPA_ARCHIVE" >&2
     echo "la télécharger : curl -fL --create-dirs -o '$SHERPA_ARCHIVE' $SHERPA_URL" >&2
@@ -59,6 +61,9 @@ if grep -q 'NEEDED.*\[libcu' < <(readelf -d "$APPDIR/usr/bin/voxbridge-sans-cuda
     echo "la version sans CUDA dépend de CUDA" >&2
     exit 1
 fi
+shown=$("$APPDIR/usr/bin/voxbridge-sans-cuda" --version)
+[[ $shown == "voxbridge $VOXBRIDGE_VERSION" ]] ||
+    { echo "version affichée inattendue : $shown" >&2; exit 1; }
 
 # 2. Avec CUDA, en dernier : $TARGET/release/voxbridge reste la version CUDA.
 # RUNPATH $ORIGIN/../lib : les bibliothèques CUDA de l'AppImage pour ce seul
