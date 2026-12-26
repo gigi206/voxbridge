@@ -232,7 +232,7 @@ static PHONES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
 });
 
 /// Un numéro, chiffre à chiffre, une virgule entre ses groupes ; « 500-1000
-/// words » est un intervalle.
+/// words », « pages 995-1002 » sont des intervalles.
 fn phone(c: &Captures, _: &str) -> String {
     let groups: Vec<&str> = c[0]
         .split(|c: char| !c.is_ascii_digit())
@@ -240,7 +240,14 @@ fn phone(c: &Captures, _: &str) -> String {
         .collect();
     let digits: usize = groups.iter().map(|g| g.len()).sum();
     let round = |g: &&str| g.ends_with('0') && !g.starts_with('0');
-    if c[0].starts_with('+') && digits < 8 || groups.len() == 2 && groups.iter().all(round) {
+    let interval = match groups[..] {
+        [low, high] if low.len() == 3 && low != "555" && !high.starts_with('0') => {
+            let value = |s: &str| s.parse().unwrap_or(0_u32);
+            round(&low) && round(&high) || value(high) <= 2 * value(low)
+        }
+        _ => false,
+    };
+    if interval || c[0].starts_with('+') && digits < 8 {
         return c[0].to_owned();
     }
     let said: Vec<String> = groups
@@ -353,9 +360,9 @@ static ORDINALS: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"\b(\d{1,3}(?:,\d{3}){1,4}|\d{1,15})(?:st|nd|rd|th)\b", ""));
 
 /// « 10s », « 0.5s », des secondes : les pluriels sont des décennies (« in her
-/// 20s and 30s ») ; « 0s and 1s », « two 747s » n'en sont pas non plus.
+/// 20s and 30s ») ; « two 747s », « 0s and 1s » comptent autre chose.
 static SECONDS: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r"(^|[\s(~])(\d{1,2}\.\d+|\d{1,3})s\b", ""));
+    LazyLock::new(|| rules::pattern(r#"(^|[\s(~`"“])(\d{1,2}\.\d+|\d{1,3})s\b"#, ""));
 
 /// L'espace que [`LETTERS`] attend devant l'unité.
 fn seconds(c: &Captures, after: &str) -> String {
@@ -371,19 +378,15 @@ fn seconds(c: &Captures, after: &str) -> String {
 /// « 10s of », « 1000s of ».
 static MANY: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"\b(10{1,3})s of\b", ""));
 
-/// « the 1990s », « the 1990 s », « in his 30s », « two F-16s ».
-static PLURALS: LazyLock<Regex> = LazyLock::new(|| {
-    rules::pattern(
-        r"(\p{L}-)?\b(?:(1[1-9]\d0|20\d0) ?s|([2-9]0)s|(\d+)s)\b",
-        "",
-    )
-});
+/// « the 1990s », « the 1990 s », « in his 30s », « two 747s », « SHA-1s ».
+static PLURALS: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"(\p{L}-)?\b(?:(1\d\d0|20\d0) s|(\d+)s)\b", ""));
 
 fn plurals(c: &Captures, _: &str) -> String {
     let prefix = c.get(1).map_or("", |m| m.as_str());
-    let number = c.get(2).or(c.get(3));
-    let number = number.or(c.get(4).filter(|_| !prefix.is_empty()));
-    match number.and_then(|n| n.as_str().parse().ok()) {
+    // « within 1s » : un chiffre seul ne dit pas ce qu'il compte.
+    let written = c.get(3).filter(|n| n.len() > 1 || !prefix.is_empty());
+    match c.get(2).or(written).and_then(|n| n.as_str().parse().ok()) {
         Some(n) => format!("{prefix}{}", plural(n)),
         None => c[0].to_owned(),
     }
@@ -590,6 +593,10 @@ static FAHRENHEIT: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(\d~°)~F
 /// « .5 ».
 static NO_WHOLE: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(^|[\s(])\.(\d)", ""));
 
+/// « 10 000 », « 1 000 000 » : des milliers, écrits avec leur virgule.
+static SPACED: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b[1-9]\d{0,2}(?:[ \u{a0}\u{202f}]\d{3})+\b", ""));
+
 /// « 02139 », « 0800 » : un code, chiffre à chiffre ; pas la fin de « 1,000 ».
 static CODES: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(^|[\s(])(0\d{2,})\b", ""));
 
@@ -636,6 +643,9 @@ pub(super) fn prepared(text: &str) -> String {
     s = replace(&NAMES, &s, |c, after| match after.starts_with('-') {
         true => c[0].to_owned(),
         false => format!("{} {}", &c[1], &c[2]),
+    });
+    s = replace(&SPACED, &s, |c, _| {
+        c[0].replace([' ', '\u{a0}', '\u{202f}'], ",")
     });
     s = replace(&EMERGENCY, &s, emergency);
     s = replace(&SECONDS, &s, seconds);
@@ -801,6 +811,11 @@ mod tests {
             ("CVE-2015-1196", "CVE twenty fifteen eleven ninety-six"),
             ("Dial 0800.", "Dial zero eight zero zero."),
             ("500-1000 words", "five hundred to one thousand words"),
+            (
+                "pages 995-1002",
+                "pages nine hundred ninety-five to one thousand two",
+            ),
+            ("867-5309", "eight six seven, five three zero nine"),
             ("Call 911", "Call nine one one"),
             ("911 people", "nine hundred eleven people"),
         ]);
@@ -816,6 +831,10 @@ mod tests {
             ),
             ("1,2,3", "one, two, three"),
             ("1,000us", "one thousand us"),
+            (
+                "10 000 people, 1\u{a0}000\u{202f}000, $10 000",
+                "ten thousand people, one million, ten thousand dollars",
+            ),
             (
                 "10,000 files, 5,000,000 bytes, 0.002",
                 "ten thousand files, five million bytes, zero point zero zero two",
@@ -833,7 +852,10 @@ mod tests {
             ("the 1990s, his 30s", "the nineteen nineties, his thirties"),
             ("the 1900s", "the nineteen hundreds"),
             ("in her 20s and 30s", "in her twenties and thirties"),
-            ("two F-16s", "two F-sixteens"),
+            (
+                "two F-16s, two 747s",
+                "two F-sixteens, two seven hundred forty-sevens",
+            ),
             (
                 "a 10s delay, 0.5s",
                 "a ten second delay, zero point five seconds",
