@@ -232,7 +232,7 @@ static PHONES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
 });
 
 /// Un numéro, chiffre à chiffre, une virgule entre ses groupes ; « 500-1000
-/// words », « pages 995-1002 » sont des intervalles.
+/// words » est un intervalle.
 fn phone(c: &Captures, _: &str) -> String {
     let groups: Vec<&str> = c[0]
         .split(|c: char| !c.is_ascii_digit())
@@ -240,14 +240,7 @@ fn phone(c: &Captures, _: &str) -> String {
         .collect();
     let digits: usize = groups.iter().map(|g| g.len()).sum();
     let round = |g: &&str| g.ends_with('0') && !g.starts_with('0');
-    let interval = match groups[..] {
-        [low, high] if low.len() == 3 && low != "555" && !high.starts_with('0') => {
-            let value = |s: &str| s.parse().unwrap_or(0_u32);
-            round(&low) && round(&high) || value(high) <= 2 * value(low)
-        }
-        _ => false,
-    };
-    if interval || c[0].starts_with('+') && digits < 8 {
+    if c[0].starts_with('+') && digits < 8 || groups.len() == 2 && groups.iter().all(round) {
         return c[0].to_owned();
     }
     let said: Vec<String> = groups
@@ -362,7 +355,7 @@ static ORDINALS: LazyLock<Regex> =
 /// « 10s », « 0.5s », des secondes : les pluriels sont des décennies (« in her
 /// 20s and 30s ») ; « two 747s », « 0s and 1s » comptent autre chose.
 static SECONDS: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r#"(^|[\s(~`"“])(\d{1,2}\.\d+|\d{1,3})s\b"#, ""));
+    LazyLock::new(|| rules::pattern(r#"(^|[\s(`"“])(\d{1,2}\.\d+|\d{1,3})s\b"#, ""));
 
 /// L'espace que [`LETTERS`] attend devant l'unité.
 fn seconds(c: &Captures, after: &str) -> String {
@@ -811,11 +804,8 @@ mod tests {
             ("CVE-2015-1196", "CVE twenty fifteen eleven ninety-six"),
             ("Dial 0800.", "Dial zero eight zero zero."),
             ("500-1000 words", "five hundred to one thousand words"),
-            (
-                "pages 995-1002",
-                "pages nine hundred ninety-five to one thousand two",
-            ),
             ("867-5309", "eight six seven, five three zero nine"),
+            ("867-1234", "eight six seven, one two three four"),
             ("Call 911", "Call nine one one"),
             ("911 people", "nine hundred eleven people"),
         ]);
