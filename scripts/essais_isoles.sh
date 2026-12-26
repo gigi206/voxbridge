@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Lance les essais ignorés par `mise run test` qui passent sur cet ordinateur :
+# ils demandent un serveur PipeWire ou un modèle téléchargé. PipeWire tourne à
+# part, sans matériel, avec un faux micro et une fausse appli ; ni les réglages,
+# ni le trousseau, ni le bureau de la session ne sont visibles.
+#
+# Seuls les essais nommés ici sont lancés : parmi les autres essais ignorés,
+# certains téléchargent, suppriment un modèle ou appellent un service payant.
+#
+# Usage : mise run test-isole [partie du nom…]
+# Un essai dont le modèle n'est pas téléchargé est sauté, et dit.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# paquet essai
+ESSAIS="
+voxbridge-audio-pw thread::tests::second_virtual_mic_is_refused
+voxbridge-audio-pw thread::tests::virtual_mic_stays_after_stop
+voxbridge-audio-pw thread::tests::virtual_mic_nobody_waits_for_is_muted
+voxbridge-audio-pw thread::tests::every_stream_opens_and_closes_again_and_again
+voxbridge-audio-pw thread::tests::a_frozen_server_does_not_hold_the_exit
+voxbridge-app dictation::tests::a_crash_gives_the_microphone_back
+voxbridge-app dictation::service::tests::a_crashed_dictation_starts_again
+voxbridge-app flows::tests::a_crashed_flow_gives_the_sound_back
+voxbridge-app reader::tests::rate_change_reopens_the_stream
+voxbridge-app reader::tests::stop_before_the_first_sound_opens_no_stream
+voxbridge-sherpa asr::tests::listeners_share_one_nemotron
+voxbridge-sherpa piper::tests::speaks_sentence_by_sentence
+voxbridge-hibiki weights::tests::local_files_match_pinned_hashes
+"
+
+CHOISIS=()
+while read -r paquet essai; do
+    [[ -n $paquet ]] || continue
+    garde=$([[ $# -eq 0 ]] && echo oui || true)
+    for partie in "$@"; do [[ $essai == *"$partie"* ]] && garde=oui; done
+    [[ -n $garde ]] && CHOISIS+=("$paquet $essai")
+done <<<"$ESSAIS"
+[[ ${#CHOISIS[@]} -gt 0 ]] || { echo "aucun essai de ce nom" >&2; exit 1; }
+
+for outil in pipewire wireplumber pipewire-pulse pw-cli pw-play pactl python3; do
+    command -v "$outil" >/dev/null || { echo "$outil introuvable" >&2; exit 1; }
+done
+
+# Programme d'essai de chaque paquet, compilé avant d'isoler.
+declare -A PROGRAMMES
+PAQUETS=()
+for paquet in $(printf '%s\n' "${CHOISIS[@]}" | cut -d' ' -f1 | sort -u); do PAQUETS+=(-p "$paquet"); done
+while read -r paquet programme; do
+    PROGRAMMES[$paquet]=$programme
+done < <(cargo test --no-run --lib --bins "${PAQUETS[@]}" --message-format=json | python3 -c '
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m["reason"] == "compiler-artifact" and m["profile"]["test"] and m["executable"]:
+        print(m["package_id"].rsplit("/", 1)[-1].split("#")[0], m["executable"])')
+
+TRAVAIL=$(mktemp -d)
+LANCES=()
+menage() {
+    for pid in "${LANCES[@]}"; do
+        kill -CONT "$pid" 2>/dev/null || true
+        kill "$pid" 2>/dev/null || true
+    done
+    wait 2>/dev/null || true
+    rm -rf "${TRAVAIL:?}"
+}
+trap menage EXIT
+mkdir -p "$TRAVAIL"/{run,config,etat,tmp,maison/.cache}
+chmod 700 "$TRAVAIL/run"
+# Les modèles, et rien d'autre du dossier personnel.
+mkdir "$TRAVAIL/maison/.cache/voxbridge"
+[[ -d $HOME/.cache/voxbridge/models ]] &&
+    ln -s "$HOME/.cache/voxbridge/models" "$TRAVAIL/maison/.cache/voxbridge/models"
+A_PART=(env -i PATH="$PATH" LANG=fr_FR.UTF-8 HOME="$TRAVAIL/maison" TMPDIR="$TRAVAIL/tmp"
+    XDG_RUNTIME_DIR="$TRAVAIL/run" XDG_CONFIG_HOME="$TRAVAIL/config" XDG_STATE_HOME="$TRAVAIL/etat"
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent)
+
+lance() { # journal commande…
+    local journal=$TRAVAIL/$1.log
+    shift
+    "${A_PART[@]}" "$@" >"$journal" 2>&1 &
+    LANCES+=($!)
+}
+attend() { # quoi commande…
+    local quoi=$1
+    shift
+    for _ in $(seq 50); do
+        "${A_PART[@]}" "$@" >/dev/null 2>&1 && return
+        sleep 0.2
+    done
+    echo "$quoi ne répond pas" >&2
+    tail -n 5 "$TRAVAIL"/*.log >&2
+    exit 1
+}
+lance pipewire pipewire
+SERVEUR=${LANCES[0]}
+attend PipeWire pw-cli info 0
+# « policy » : relie les flux, sans ouvrir aucune carte son.
+lance wireplumber wireplumber -p policy
+lance pulse pipewire-pulse
+attend pipewire-pulse pactl info
+noeuds=$("${A_PART[@]}" pw-cli ls Node)
+if grep -qE 'alsa|bluez|v4l2' <<<"$noeuds"; then
+    echo "du matériel est visible : arrêt" >&2
+    exit 1
+fi
+noeud() { # nom classe positions
+    "${A_PART[@]}" pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$1
+        media.class=$2 object.linger=true audio.position=[$3] priority.session=2000 }" >/dev/null
+}
+noeud faux_micro Audio/Source/Virtual MONO
+noeud fausse_sortie Audio/Sink "FL FR"
+python3 - "$TRAVAIL/silence.wav" <<'FIN'
+import sys, wave
+with wave.open(sys.argv[1], "wb") as w:
+    w.setparams((1, 2, 8000, 0, "NONE", ""))
+    w.writeframes(bytes(2 * 8000 * 1800))
+FIN
+lance appli pw-play -P '{ application.name=essai-appli node.name=flux-essai }' "$TRAVAIL/silence.wav"
+flux() { grep -q flux-essai <<<"$("${A_PART[@]}" pw-cli ls Node)"; }
+for _ in $(seq 50); do flux && break; sleep 0.2; done
+flux || { echo "la fausse appli ne joue pas" >&2; exit 1; }
+
+reussis=0 sautes=0 echecs=0
+for choix in "${CHOISIS[@]}"; do
+    read -r paquet essai <<<"$choix"
+    sortie=$TRAVAIL/essai.txt
+    "${A_PART[@]}" VOXBRIDGE_PW_PID="$SERVEUR" timeout 300 "${PROGRAMMES[$paquet]}" \
+        --ignored --exact "$essai" >"$sortie" 2>&1 </dev/null || true
+    kill -CONT "$SERVEUR" # figé par un essai, si cet essai a échoué
+    # Un essai renommé ne lancerait rien, sans échouer : « 1 passed » exigé.
+    if grep -q '^test result: ok. 1 passed' "$sortie"; then
+        echo "réussi  $essai"
+        reussis=$((reussis + 1))
+    elif grep -qE '(modèle|voix|poids) absent' "$sortie"; then
+        echo "sauté   $essai : modèle non téléchargé"
+        sautes=$((sautes + 1))
+    else
+        echo "ÉCHEC   $essai"
+        sed 's/^/        /' "$sortie"
+        echecs=$((echecs + 1))
+    fi
+done
+echo "$reussis réussis, $sautes sautés, $echecs échecs"
+[[ $echecs -eq 0 ]]

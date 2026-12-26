@@ -35,6 +35,10 @@ run = "scripts/build_appimage.sh"
 [tasks.test]
 run = "cargo test --workspace"
 
+[tasks.test-isole]
+# Essais ignorés par `test` : PipeWire à part sans matériel, modèles téléchargés
+run = "scripts/essais_isoles.sh"
+
 [tasks.lint]
 run = [
   "cargo fmt --all --check",
