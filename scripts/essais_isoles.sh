@@ -48,16 +48,16 @@ done
 
 # Programme d'essai de chaque paquet, compilé avant d'isoler.
 declare -A PROGRAMMES
-PAQUETS=()
-for paquet in $(printf '%s\n' "${CHOISIS[@]}" | cut -d' ' -f1 | sort -u); do PAQUETS+=(-p "$paquet"); done
-while read -r paquet programme; do
-    PROGRAMMES[$paquet]=$programme
-done < <(cargo test --no-run --lib --bins "${PAQUETS[@]}" --message-format=json | python3 -c '
+for paquet in $(printf '%s\n' "${CHOISIS[@]}" | cut -d' ' -f1 | sort -u); do
+    cible=--lib
+    [[ $paquet == voxbridge-app ]] && cible=--bins
+    PROGRAMMES[$paquet]=$(cargo test --no-run "$cible" -p "$paquet" --message-format=json | python3 -c '
 import json, sys
 for line in sys.stdin:
     m = json.loads(line)
     if m["reason"] == "compiler-artifact" and m["profile"]["test"] and m["executable"]:
-        print(m["package_id"].rsplit("/", 1)[-1].split("#")[0], m["executable"])')
+        print(m["executable"])')
+done
 
 TRAVAIL=$(mktemp -d)
 LANCES=()
