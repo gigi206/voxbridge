@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use voxbridge_core::card::{code_runs_on, compute_cap, vram_mib};
+use voxbridge_core::card::{code_runs_on, compute_cap, driver_cuda, major_minor, vram_mib};
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_paths::programs;
 use voxbridge_sherpa::diarize::Compute;
@@ -24,17 +24,21 @@ const SMI_LIMIT: Duration = Duration::from_secs(20);
 pub const SMI_RETRY: Duration = Duration::from_secs(30);
 
 /// Ce que `nvidia-smi` répond à `--query-gpu=<query>`.
-fn nvidia_smi(query: &str) -> Result<String, String> {
+fn query_gpu(query: &str) -> Result<String, String> {
+    nvidia_smi(&[
+        &format!("--query-gpu={query}"),
+        "--format=csv,noheader,nounits",
+    ])
+}
+
+fn nvidia_smi(args: &[&str]) -> Result<String, String> {
     let missing = || tr!("assistant_local_server.no_nvidia_card_seen_nvidia_smi").to_owned();
     let program = programs("nvidia-smi")
         .into_iter()
         .next()
         .ok_or_else(missing)?;
     let mut smi = from_root(&program);
-    smi.args([
-        &format!("--query-gpu={query}"),
-        "--format=csv,noheader,nounits",
-    ]);
+    smi.args(args);
     let out = output_within(&mut smi, SMI_LIMIT).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => missing(),
         _ => format!("nvidia-smi{}{e}", crate::i18n::colon()),
@@ -44,14 +48,19 @@ fn nvidia_smi(query: &str) -> Result<String, String> {
 
 /// Mémoire graphique (Mio) : `memory.free` ou `memory.total`.
 fn vram(query: &str) -> Result<u64, String> {
-    vram_mib(&nvidia_smi(query)?).ok_or_else(|| {
+    vram_mib(&query_gpu(query)?).ok_or_else(|| {
         tr!("assistant_local_server.graphics_memory_unreadable_nvidia_smi").to_owned()
     })
 }
 
 /// Génération de la carte.
 fn generation() -> Result<(u32, u32), String> {
-    compute_cap(&nvidia_smi("compute_cap")?).ok_or_else(|| "compute_cap".to_owned())
+    compute_cap(&query_gpu("compute_cap")?).ok_or_else(|| "compute_cap".to_owned())
+}
+
+/// Version de CUDA que le pilote accepte.
+fn driver() -> Result<(u32, u32), String> {
+    driver_cuda(&nvidia_smi(&["-q", "-d", "COMPUTE"])?).ok_or_else(|| "CUDA Version".to_owned())
 }
 
 /// Mémoire graphique libre (Mio).
@@ -116,12 +125,47 @@ pub fn card_code() -> Result<(), String> {
 /// Comme [`card_code`], en attendant `nvidia-smi` au besoin (jamais dans le fil
 /// de la fenêtre).
 pub fn card_code_now() -> Result<(), String> {
-    let known = || {
-        let read = GENERATION.get()?.locked().read.clone()?;
-        read.1.ok()
-    };
     let built = built_for();
-    code_fits(built, built.map(|_| known().map_or_else(generation, Ok)))
+    code_fits(built, built.map(|_| waited(&GENERATION, generation)))
+}
+
+static DRIVER: OnceLock<Mutex<Asked<(u32, u32)>>> = OnceLock::new();
+
+/// Version de CUDA avec laquelle le programme CUDA de cette AppImage est
+/// compilé ; rien hors d'elle.
+fn built_with() -> Option<(u32, u32)> {
+    major_minor(nvidia::version())
+}
+
+/// Refus d'un pilote trop ancien pour Hibiki : c'est le pilote qui finit de
+/// compiler son code pour la carte (PTX), et il ne lit pas celui d'un CUDA plus
+/// récent que lui. Le suivi des voix, compilé d'avance, n'en dépend pas. Tant
+/// que rien ne le dit, rien n'est refusé.
+fn driver_fits(
+    built: Option<(u32, u32)>,
+    driver: Option<Result<(u32, u32), String>>,
+) -> Result<(), String> {
+    match (built, driver) {
+        (Some(built), Some(Ok(driver))) if driver < built => {
+            let [needed, accepted] =
+                [built, driver].map(|(major, minor)| format!("{major}.{minor}"));
+            Err(tr!("nvidia.driver_too_old"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Le pilote peut lire le code d'Hibiki, sans attendre.
+pub fn hibiki_driver() -> Result<(), String> {
+    let built = built_with();
+    driver_fits(built, built.and_then(|_| asked(&DRIVER, driver)))
+}
+
+/// Comme [`hibiki_driver`], en attendant `nvidia-smi` au besoin (jamais dans le
+/// fil de la fenêtre).
+pub fn hibiki_driver_now() -> Result<(), String> {
+    let built = built_with();
+    driver_fits(built, built.map(|_| waited(&DRIVER, driver)))
 }
 
 /// Où calculer le suivi des voix ; `wanted` : la carte graphique est demandée.
@@ -177,6 +221,15 @@ fn asked<T: Clone + Send + 'static>(
     now.read.as_ref().map(|(_, read)| read.clone())
 }
 
+/// La réponse gardée dans `cell`, sinon celle de `ask`, attendue.
+fn waited<T: Clone>(
+    cell: &OnceLock<Mutex<Asked<T>>>,
+    ask: fn() -> Result<T, String>,
+) -> Result<T, String> {
+    let known = || cell.get()?.locked().read.clone()?.1.ok();
+    known().map_or_else(ask, Ok)
+}
+
 /// Compte les réponses arrivées (carte, serveurs).
 static FACTS: AtomicU64 = AtomicU64::new(0);
 
@@ -215,5 +268,20 @@ mod tests {
         assert!(code_fits(None, card(7, 5)).is_ok());
         assert!(code_fits(Some("86"), None).is_ok());
         assert!(code_fits(Some("86"), Some(Err("?".into()))).is_ok());
+    }
+
+    #[test]
+    fn a_driver_older_than_the_cuda_of_the_code_is_refused_and_doubt_is_not() {
+        let driver = |major, minor| Some(Ok((major, minor)));
+        let why = driver_fits(Some((12, 4)), driver(12, 3)).unwrap_err();
+        assert!(why.contains("12.4") && why.contains("12.3"), "{why}");
+        // Même version majeure : ne suffit pas.
+        assert!(driver_fits(Some((13, 3)), driver(13, 0)).is_err());
+        assert!(driver_fits(Some((12, 4)), driver(12, 4)).is_ok());
+        assert!(driver_fits(Some((12, 4)), driver(13, 0)).is_ok());
+        // Hors de l'AppImage, pas encore lu, illisible : rien n'est refusé.
+        assert!(driver_fits(None, driver(12, 3)).is_ok());
+        assert!(driver_fits(Some((12, 4)), None).is_ok());
+        assert!(driver_fits(Some((12, 4)), Some(Err("?".into()))).is_ok());
     }
 }

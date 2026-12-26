@@ -100,6 +100,11 @@ fi
 ldd "$APPDIR/usr/bin/voxbridge" 9<&- |
     awk '$1 ~ /^libcu/ && $1 != "libcuda.so.1" { print $3 }' |
     xargs python3 -I scripts/liste_nvidia.py "$WORK/nvidia"
+# L'appli en déduit le pilote qu'il faut à Hibiki (gpu.rs), dont le code vient
+# de nvcc : la même version de CUDA.
+nvcc=$(nvcc --version | sed -n 's/.*release \([0-9.]*\),.*/\1/p')
+[[ -n $nvcc && $(head -1 "$WORK/nvidia/nvidia.txt") == "cuda-$nvcc."* ]] ||
+    { echo "bibliothèques d'une autre version de CUDA que nvcc (${nvcc:-illisible})" >&2; exit 1; }
 cp "$WORK/nvidia/nvidia.txt" "$WORK/nvidia/nvidia-licence.txt" "$APPDIR/usr/share/voxbridge/"
 echo "bibliothèques CUDA à télécharger : $(head -1 "$WORK/nvidia/nvidia.txt")"
 

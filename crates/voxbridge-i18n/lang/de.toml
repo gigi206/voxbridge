@@ -936,6 +936,7 @@ next_launch = "beenden Sie voxbridge und öffnen Sie es wieder, um die NVIDIA-Bi
 unusable = "NVIDIA-Treiber fehlt oder ist zu alt"
 quit_and_reopen = "Heruntergeladen. Beenden Sie voxbridge und öffnen Sie es wieder, um sie zu nutzen."
 driver_missing = "Heruntergeladen, aber voxbridge konnte sie nicht nutzen: Der NVIDIA-Treiber dieses Computers fehlt oder ist zu alt."
+driver_too_old = "NVIDIA-Treiber aktualisieren: Hibiki benötigt CUDA {needed}, dieser Treiber reicht nur bis {accepted}"
 download_them = "NVIDIA-Bibliotheken (CUDA {version}) herunterladen?"
 under_their_own_licence = "Sie gehören NVIDIA und stehen unter einer eigenen Lizenz. Mit dem Herunterladen nehmen Sie diese an."
 sizes_and_next_launch = "{download} herunterzuladen, {disk} auf der Festplatte. voxbridge nutzt sie ab dem nächsten Start."

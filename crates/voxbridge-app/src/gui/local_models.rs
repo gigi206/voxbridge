@@ -172,13 +172,15 @@ impl LocalModel {
     }
 
     /// Usages servis : llama.cpp sert d3-mini et Hy-MT3 ; les bibliothèques de
-    /// NVIDIA, Hibiki et, une fois là, le suivi des voix (qui s'en passe).
+    /// NVIDIA, Hibiki si le pilote lui suffit et, une fois là, le suivi des
+    /// voix (qui s'en passe).
     pub(super) fn parts(self) -> Vec<LocalPart> {
         match self {
             LocalModel::LlamaCpp => vec![LocalPart::D3Mini, LocalPart::HyMt3],
             LocalModel::NvidiaLibraries => HibikiWeights::ALL
                 .map(LocalPart::Hibiki)
                 .into_iter()
+                .filter(|_| gpu::hibiki_driver().is_ok())
                 .chain((nvidia::libraries() != Libraries::Missing).then_some(LocalPart::Diarizer))
                 .collect(),
             other => vec![other.part()],

@@ -938,6 +938,7 @@ next_launch = "NVIDIAライブラリを使うには、voxbridgeを終了して�
 unusable = "NVIDIAドライバーがないか、古すぎます"
 quit_and_reopen = "ダウンロードしました。使うには、voxbridgeを終了して開き直してください。"
 driver_missing = "ダウンロードしましたが、voxbridgeで使えませんでした。このコンピューターのNVIDIAドライバーがないか、古すぎます。"
+driver_too_old = "NVIDIAドライバーの更新が必要です。HibikiにはCUDA {needed}が必要ですが、このドライバーの対応は{accepted}までです"
 download_them = "NVIDIAライブラリ（CUDA {version}）をダウンロードしますか？"
 under_their_own_licence = "このライブラリはNVIDIAのもので、独自のライセンスで配布されています。ダウンロードすると、そのライセンスに同意したことになります。"
 sizes_and_next_launch = "ダウンロードは{download}、ディスク上では{disk}です。voxbridgeは次回の起動から使います。"

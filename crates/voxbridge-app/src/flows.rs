@@ -559,7 +559,8 @@ pub fn hibiki_weights_present(weights: HibikiWeights) -> bool {
 }
 
 /// Hibiki peut tourner ici : version CUDA (il ne tient pas le direct sur le
-/// processeur) et carte assez grande ; sinon la raison, rien à télécharger.
+/// processeur), carte assez grande et pilote assez récent ; sinon la raison,
+/// rien à télécharger.
 /// Les bibliothèques de NVIDIA à télécharger ne l'empêchent pas : elles
 /// viennent avec ses poids. Là toutes les deux, il attend la relance.
 pub fn hibiki_fits(weights: HibikiWeights) -> Result<(), String> {
@@ -568,6 +569,7 @@ pub fn hibiki_fits(weights: HibikiWeights) -> Result<(), String> {
         return Err(crate::i18n::tr!("flows.hibiki_needs_cuda").to_owned());
     }
     crate::gpu::card_code()?;
+    crate::gpu::hibiki_driver()?;
     crate::gpu::card_fits_for(weights.vram_needed_mib())?;
     let waits = match libraries {
         Libraries::Apart | Libraries::InUse | Libraries::Missing => false,
@@ -583,8 +585,10 @@ fn hibiki_engine(cfg: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
     use voxbridge_hibiki::model::{HibikiFiles, TranslatorOptions};
     use voxbridge_hibiki::worker::HibikiEngine;
 
-    // Au terminal, rien n'a encore regardé la carte.
-    crate::gpu::card_code_now().map_err(anyhow::Error::msg)?;
+    // Au terminal, rien n'a encore regardé la carte ni son pilote.
+    crate::gpu::card_code_now()
+        .and_then(|()| crate::gpu::hibiki_driver_now())
+        .map_err(anyhow::Error::msg)?;
     if let Some(why) = nvidia::trouble() {
         bail!("{why}");
     }
