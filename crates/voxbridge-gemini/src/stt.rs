@@ -1143,6 +1143,31 @@ mod tests {
         assert!(worker.connecting.is_none());
     }
 
+    /// Refusés pour de bon, les sous-titres ne se rouvrent plus : le relais
+    /// a pris la suite.
+    #[tokio::test]
+    async fn refused_subtitles_stay_closed() {
+        let server = FakeServer::start().await;
+        let (mut worker, events) = worker_on(&server, Mode::Subtitles);
+        worker.connect();
+        open_attempt(&mut worker, &server, REFUSED).await;
+        assert!(matches!(events.try_recv(), Ok(SttEvent::Failed(_))));
+        worker.connect();
+        assert!(worker.connecting.is_none());
+    }
+
+    /// La fin d'une réponse d'avant, arrivée pendant un appui, ne le termine
+    /// pas.
+    #[tokio::test]
+    async fn a_late_end_does_not_finish_the_next_press() {
+        let server = FakeServer::start().await;
+        let (mut worker, events) = worker_on(&server, Mode::Dictation);
+        worker.on_begin().await;
+        open_attempt(&mut worker, &server, None).await;
+        worker.dictation_item(Incoming::Complete);
+        assert!(worker.utterance.is_some() && events.try_recv().is_err());
+    }
+
     fn said(text: &str) -> Value {
         json!({"serverContent": {"inputTranscription": {"text": text}}})
     }

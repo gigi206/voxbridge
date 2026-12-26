@@ -251,9 +251,21 @@ pub(crate) fn http_error(status: u16, body: &str) -> TextError {
 mod tests {
     use super::*;
 
+    const QUOTA: &str = r#"{"error":{"code":429,"message":"Quota exceeded, limit: 500 requests per day. Please retry in 10h39m49s.","status":"RESOURCE_EXHAUSTED"}}"#;
+
+    /// Serveur local qui corrige tout en « Oui. » ([`answering`]).
+    fn server(answers: Vec<usize>) -> (String, std::thread::JoinHandle<usize>) {
+        let yes = r#"{"candidates":[{"content":{"parts":[{"text":"Oui."}]}}]}"#;
+        answering("200 OK", yes, answers)
+    }
+
     /// Serveur local : sur chaque connexion acceptée, `answers[i]` demandes,
     /// puis il la ferme. Renvoie l'adresse et le nombre de connexions.
-    fn server(answers: Vec<usize>) -> (String, std::thread::JoinHandle<usize>) {
+    fn answering(
+        status: &'static str,
+        body: &'static str,
+        answers: Vec<usize>,
+    ) -> (String, std::thread::JoinHandle<usize>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/m", listener.local_addr().unwrap());
@@ -276,10 +288,9 @@ mod tests {
                         }
                     }
                     reader.read_exact(&mut vec![0; length]).unwrap();
-                    let body = r#"{"candidates":[{"content":{"parts":[{"text":"Oui."}]}}]}"#;
                     write!(
                         stream,
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
                          Content-Length: {}\r\n\r\n{body}",
                         body.len()
                     )
@@ -363,8 +374,11 @@ mod tests {
 
     #[test]
     fn quota_errors_are_recognized() {
-        let body = r#"{"error":{"code":429,"message":"Quota exceeded, limit: 500 requests per day. Please retry in 10h39m49s.","status":"RESOURCE_EXHAUSTED"}}"#;
-        assert!(http_error(429, body).daily_quota());
+        assert!(http_error(429, QUOTA).daily_quota());
+        // Lu dans la réponse d'une correction, pas pris pour une panne.
+        let (url, served) = answering("429 Too Many Requests", QUOTA, vec![1]);
+        assert!(ask(&url).unwrap_err().daily_quota());
+        assert_eq!(served.join().unwrap(), 1);
         assert!(matches!(
             http_error(503, r#"{"error":{"message":"high demand"}}"#),
             TextError::Http { status: 503, .. }
