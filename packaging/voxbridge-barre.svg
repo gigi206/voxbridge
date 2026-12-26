@@ -1,15 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 256 256">
-  <!-- Icône de la barre du haut : le pont seul, sans fond, traits épais. -->
-  <defs>
-    <linearGradient id="voix" x1="20" y1="0" x2="236" y2="0" gradientUnits="userSpaceOnUse">
-      <stop offset="0.2" stop-color="#ffffff"/>
-      <stop offset="0.8" stop-color="#2bbbe8"/>
-    </linearGradient>
-  </defs>
-  <g fill="none" stroke="url(#voix)" stroke-linecap="round">
-    <path d="M 22 178 Q 128 -6 234 178" stroke-width="30"/>
-    <line x1="18" y1="212" x2="238" y2="212" stroke-width="28"/>
-    <line x1="88" y1="130" x2="88" y2="168" stroke-width="28"/>
-    <line x1="168" y1="116" x2="168" y2="168" stroke-width="28"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Barre du haut : l'onde seule, sans fond. Écrit par make_icons.py. -->
+  <g fill="none" stroke="#e9ecf2" stroke-width="26" stroke-linecap="round">
+    <line x1="40" y1="97" x2="40" y2="159"/>
+    <line x1="84" y1="26.6" x2="84" y2="229.4"/>
+    <line x1="128" y1="61.8" x2="128" y2="194.2"/>
+    <line x1="172" y1="97" x2="172" y2="159"/>
+    <line x1="216" y1="79.4" x2="216" y2="176.6"/>
   </g>
 </svg>

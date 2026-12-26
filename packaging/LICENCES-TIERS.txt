@@ -41,7 +41,7 @@ Voix locale Pocket (licences relevées sur les dépôts le 2026-12-16) :
 
 Icônes de l'interface (licences relevées le 2026-12-19) :
 
-- Phosphor Icons (police embarquée) : MIT, © Tobias Fried et Helena Zhang
+- Phosphor Icons (police embarquée, logo de l'appli) : MIT, © Tobias Fried et Helena Zhang
   https://github.com/phosphor-icons/web
 
 Fichiers audio, enregistrements et imports (licences relevées le 2026-12-22) :

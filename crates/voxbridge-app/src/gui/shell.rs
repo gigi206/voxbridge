@@ -177,7 +177,7 @@ impl VoxApp {
         theme::title_bar_drag(ui, ui.max_rect());
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let logo = RichText::new(icons::WAVEFORM)
+            let logo = RichText::new(icons::LOGO)
                 .font(theme::regular(20.0))
                 .color(p.text);
             ui.add(egui::Label::new(logo).selectable(false));
